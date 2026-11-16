@@ -26,3 +26,5 @@ serde_json = { workspace = true }
 tokio = { workspace = true, features = ["signal", "io-std", "io-util", "macros", "rt-multi-thread"] }
 eros = { workspace = true }
 rand = "0.8"
+ratatui = { version = "0.28", default-features = false, features = ["crossterm"] }
+tempfile = "3"

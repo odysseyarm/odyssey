@@ -14,6 +14,14 @@ mod accessory;
 mod bond;
 mod calibration;
 mod device;
+#[cfg(target_os = "linux")]
+mod devices;
+#[cfg(not(target_os = "linux"))]
+mod devices {
+    pub(super) fn run() -> eros::Result<()> {
+        eros::bail!("devices requires Linux")
+    }
+}
 mod mux;
 mod usb_discovery;
 
@@ -52,6 +60,8 @@ enum Commands {
         #[command(subcommand)]
         command: accessory::AccessoryCommands,
     },
+    /// Live USB product inventory and supported hub-port power controls
+    Devices,
 }
 
 #[tokio::main]
@@ -63,6 +73,7 @@ async fn main() -> ExitCode {
         Commands::Device { device, command } => device::handle_command(device, command).await,
         Commands::Bond(args) => bond::handle_bond(args).await,
         Commands::Accessory { command } => accessory::handle_command(command).await,
+        Commands::Devices => devices::run(),
     };
 
     match result {
