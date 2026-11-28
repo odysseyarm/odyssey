@@ -11,6 +11,29 @@ on:
     branches: [master]
     tags:
       - 'odyssey-desktop-v*.*.*'
+    # Tag pushes skip this filter, so Stable always builds. Every crate counts, which keeps
+    # the list right when Desktop gains a dependency.
+    # shortcut: the firmware crates and data Desktop reads are listed by hand; extend the
+    # list when crates/ gains another path dependency or embedded file under firmware/.
+    paths:
+      - crates/**
+      - firmware/cc312-verifier/**
+      - firmware/release-signing/**
+      - firmware/manifests/**
+      - firmware/memory/**
+      - tools/**
+      - nix/**
+      - flake.nix
+      - flake.lock
+      - Cargo.toml
+      - Cargo.lock
+      - rust-toolchain.toml
+      - .cargo/**
+      - THIRD_PARTY_NOTICES.txt
+      - .github/workflows/desktop-release.yml
+      - .github/scripts/windows-*.ps1
+      - .github/actions/setup-nix/**
+      - .github/actions/push-cache/**
   workflow_dispatch:
     inputs:
       publish_release:
@@ -21,10 +44,10 @@ on:
 permissions:
   contents: read
 
-# A newer master build cancels a running one, so an older build cannot publish over it.
+# Builds of one ref run in order and are never cancelled, so an older build cannot publish
+# over a newer one and the rolling Nightly is not left deleted halfway through a publish.
 concurrency:
   group: desktop-release-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref == 'refs/heads/master' }}
 
 jobs:
   check-version:

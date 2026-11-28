@@ -268,14 +268,16 @@ private key accordingly; mathematical purity does not authenticate a builder.
 
 ### Desktop release types
 
-Desktop publishes Stable from `odyssey-desktop-vX.Y.Z` tags. Each push to
-`master` publishes Nightly; `workflow_dispatch` on `master` publishes one on
-demand. Nightly is a single rolling prerelease tagged `odyssey-desktop-nightly`:
-each build replaces the previous one, and a newer push cancels a build still
-running. Nightly versions use the next patch and include the commit's UTC
-timestamp plus its hash, such as `0.7.6-nightly.20260619.t020000.gabcdef`, so
-rebuilding a commit reproduces its version. Desktop has no self-updater; users
-choose releases and install them manually.
+Desktop publishes Stable from `odyssey-desktop-vX.Y.Z` tags. A push to `master`
+that changes Desktop inputs (see `paths` in `desktop-release.yml`) publishes
+Nightly; `workflow_dispatch` on `master` publishes one on demand. Nightly is a
+single rolling prerelease tagged `odyssey-desktop-nightly`: each build replaces
+the previous one. Builds run one at a time, and while one runs only the newest
+waiting push is kept. Nightly versions use the next patch and include the
+commit's UTC timestamp plus its hash, such as
+`0.7.6-nightly.20260619.t020000.gabcdef`, so rebuilding a commit reproduces its
+version. Desktop has no self-updater; users choose releases and install them
+manually.
 
 For lab-only verification, dispatch with `publish_release=false`; build,
 installer and GUI checks still run, but no GitHub release or website is published.
