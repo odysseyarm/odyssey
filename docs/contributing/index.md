@@ -268,15 +268,18 @@ private key accordingly; mathematical purity does not authenticate a builder.
 
 ### Desktop release types
 
-Desktop publishes Stable from `odyssey-desktop-vX.Y.Z` tags. Scheduled runs
-publish Nightly twice daily; `workflow_dispatch` publishes one on demand. Nightly
-versions use the next patch and include UTC timestamp plus source commit, such as
-`0.7.6-nightly.20260619.t020000.gabcdef`. GitHub marks these releases as
-prereleases. Desktop has no self-updater; users choose releases and install them
-manually.
+Desktop publishes Stable from `odyssey-desktop-vX.Y.Z` tags. Each push to
+`master` publishes Nightly; `workflow_dispatch` on `master` publishes one on
+demand. Nightly is a single rolling prerelease tagged `odyssey-desktop-nightly`:
+each build replaces the previous one, and a newer push cancels a build still
+running. Nightly versions use the next patch and include the commit's UTC
+timestamp plus its hash, such as `0.7.6-nightly.20260619.t020000.gabcdef`, so
+rebuilding a commit reproduces its version. Desktop has no self-updater; users
+choose releases and install them manually.
 
 For lab-only verification, dispatch with `publish_release=false`; build,
 installer and GUI checks still run, but no GitHub release or website is published.
+A dispatch from any branch other than `master` never publishes.
 
 The app reports full SemVer. Windows Installer accepts only three numeric
 version fields, so MSI upgrade checks use the numeric `X.Y.Z` core; firmware
@@ -354,7 +357,7 @@ nix.settings.trusted-public-keys = [
 then fetch the path named by the release and install it:
 
 ```sh
-release=odyssey-desktop-v0.7.5  # choose a release tag that includes this asset
+release=odyssey-desktop-v0.7.5  # or odyssey-desktop-nightly; the release must include this asset
 store_path=$(curl -fsSL "https://github.com/odysseyarm/odyssey/releases/download/$release/odyssey-desktop-nixos-store-path.txt")
 nix copy --from https://cache.odysseyarm.com "$store_path"
 nix profile install "$store_path"
