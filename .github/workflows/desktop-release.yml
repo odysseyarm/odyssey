@@ -126,6 +126,12 @@ jobs:
           name: odyssey-desktop-windows-gui
           path: windows-gui-package
           if-no-files-found: error
+      - uses: ./.github/actions/push-cache
+        with:
+          public-builds: .#desktop-windows-deps
+          signing-key: ${{ secrets.NIX_SIGNING_KEY }}
+          access-key-id: ${{ secrets.R2_ACCESS_KEY_ID }}
+          secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
 
   bundle:
     name: Bundle MSI
@@ -250,6 +256,12 @@ jobs:
         with:
           name: odyssey-desktop-appimage
           path: dist
+      - uses: ./.github/actions/push-cache
+        with:
+          public-builds: .#desktop-appimage-deps
+          signing-key: ${{ secrets.NIX_SIGNING_KEY }}
+          access-key-id: ${{ secrets.R2_ACCESS_KEY_ID }}
+          secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
 
 
   nixos-prebuilt:
