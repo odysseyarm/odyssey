@@ -331,12 +331,6 @@ jobs:
       - uses: actions/download-artifact@v6
         with:
           name: odyssey-desktop-nixos-store-path
-      - name: Check out public Nix channels
-        uses: actions/checkout@v5
-        with:
-          repository: odysseyarm/odyssey-nix
-          ssh-key: ${{ secrets.NIX_PUBLISH_KEY }}
-          path: desktop-nix-publish
       - name: Publish release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -379,6 +373,12 @@ jobs:
             gh release upload "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --clobber "${assets[@]}"
           fi
       - uses: ./.github/actions/setup-nix
+      - name: Check out public Nix channels
+        uses: actions/checkout@v5
+        with:
+          repository: odysseyarm/odyssey-nix
+          ssh-key: ${{ secrets.NIX_PUBLISH_KEY }}
+          path: desktop-nix-publish
       - name: Publish public Nix binary channels
         env:
           GH_TOKEN: ${{ github.token }}
