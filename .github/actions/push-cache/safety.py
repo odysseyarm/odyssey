@@ -15,7 +15,7 @@ import zlib
 from collections.abc import Collection, Iterable
 from pathlib import Path
 from io import BufferedIOBase
-from typing import IO
+from typing import IO, Literal
 
 MAX_ARCHIVE_DEPTH = 8
 
@@ -88,7 +88,7 @@ def _scan_file(
         if magic[4] not in (1, 2) or magic[5] not in (1, 2):
             raise ValueError(f"Unsupported AppImage ELF header: {path}")
         width = 4 if magic[4] == 1 else 8
-        order = "little" if magic[5] == 1 else "big"
+        order: Literal["little", "big"] = "little" if magic[5] == 1 else "big"
         with open(path, "rb") as stream:
             stream.seek(32 if width == 4 else 40)
             section_offset = int.from_bytes(stream.read(width), order)
@@ -105,7 +105,7 @@ def _scan_file(
             squashfs_magic = stream.read(4)
         if offset < 16 or offset + 4 > size or squashfs_magic != b"hsqs":
             raise ValueError(f"Invalid AppImage SquashFS offset: {path}")
-        with tempfile.TemporaryDirectory() as extracted:
+        with tempfile.TemporaryDirectory() as directory:
             result = subprocess.run(
                 [
                     "unsquashfs",
@@ -113,7 +113,7 @@ def _scan_file(
                     "-o",
                     str(offset),
                     "-d",
-                    extracted,
+                    directory,
                     str(path),
                 ],
                 stdout=subprocess.PIPE,
@@ -123,21 +123,21 @@ def _scan_file(
                 raise ValueError(
                     f"Cannot extract AppImage {path}: {result.stderr.decode(errors='replace')}"
                 )
-            root = Path(extracted).resolve()
-            for current, dirs, files in os.walk(extracted, followlinks=False):
+            root = Path(directory).resolve()
+            for current, dirs, files in os.walk(directory, followlinks=False):
                 for name in dirs + files:
-                    item = Path(current) / name
-                    resolved = item.resolve()
+                    entry = Path(current) / name
+                    resolved = entry.resolve()
                     if not resolved.is_relative_to(root):
                         raise ValueError(
-                            f"AppImage contains escaping path or symlink: {item}"
+                            f"AppImage contains escaping path or symlink: {entry}"
                         )
-                    if item.is_symlink():
-                        if item.is_dir():
+                    if entry.is_symlink():
+                        if entry.is_dir():
                             dirs.remove(name)
                         continue
-                    if item.is_file() and scan_file(
-                        item, fingerprints, forbidden_paths, depth + 1, public_graph
+                    if entry.is_file() and scan_file(
+                        entry, fingerprints, forbidden_paths, depth + 1, public_graph
                     ):
                         return True
         return False
