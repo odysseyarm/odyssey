@@ -29,7 +29,7 @@ jobs:
         if: steps.impact.outputs.host_ci == 'true'
       - name: Check public cache boundaries
         if: steps.impact.outputs.cache == 'true'
-        run: nix shell --inputs-from . nixpkgs#python3 nixpkgs#zstd nixpkgs#jq nixpkgs#jujutsu --command bash .github/actions/push-cache/test.sh
+        run: nix shell --inputs-from . nixpkgs#python3 nixpkgs#zstd nixpkgs#jq nixpkgs#jujutsu nixpkgs#squashfsTools --command bash .github/actions/push-cache/test.sh
       - name: Build public host dependencies and repository tools
         id: deps
         if: steps.impact.outputs.host == 'true' || steps.impact.outputs.xtask == 'true'

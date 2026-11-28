@@ -344,6 +344,33 @@ the private infrastructure repository, not this contributor guide.
 
 ### NixOS package
 
+Users can select a binary channel without access to private source repositories:
+
+```nix
+inputs.odyssey.url = "github:odysseyarm/odyssey/nix-packages";
+
+# In a NixOS module receiving inputs and pkgs:
+environment.systemPackages = [
+  inputs.odyssey.packages.${pkgs.system}.stable
+  # Select .nightly instead for the rolling prerelease.
+];
+```
+
+The public flake supports `x86_64-linux` and wraps prebuilt AppImages as unfree
+packages. `flake.lock` pins the selected channel until `nix flake update` advances
+it. Release publication preserves digest-addressed downloads, so old lockfiles
+remain usable after the rolling GitHub release changes. Channel pins update only
+after the build, installer, and Windows GUI gates succeed.
+
+Windows and AppImage dependency layers exclude the embedded build version and
+are shared across builds. Approved finished outputs are cached separately from
+their private build closures; AppImages are unpacked for the source-leak scan.
+A changed commit still recompiles the application. An identical derivation can
+be substituted from cache; a cache miss builds normally.
+
+For direct installation of the native NixOS store output, the existing release
+asset and cache remain available:
+
 Desktop releases attach the pushed store path as
 `odyssey-desktop-nixos-store-path.txt`.
 
