@@ -16,12 +16,12 @@ channel=$1 version=$2 appimage=$(cd "$(dirname "$3")" && pwd)/$(basename "$3")
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 helper="$root/tools/desktop-nix-channels.py"
-template="$root/nix/desktop-flake/flake.nix"
+template="$root/nix/desktop-flake"
 for tool in aws curl gh git jq python3 sha256sum; do command -v "$tool" >/dev/null || {
   echo "Missing required command: $tool" >&2
   exit 1
 }; done
-[[ -f $helper && -f $template ]] || {
+[[ -f $helper && -f $template/flake.nix && -f $template/flake.lock ]] || {
   echo "Missing desktop flake publisher files" >&2
   exit 1
 }
@@ -57,7 +57,7 @@ if [[ -n $branch_ref ]]; then
 else
   git checkout -q --orphan nix-packages
 fi
-cp "$template" flake.nix
+cp "$template/flake.nix" "$template/flake.lock" .
 [[ -f channels.json ]] || printf '{}\n' >channels.json
 
 if [[ $channel == nightly ]] && ! python3 -c 'import json,sys; sys.exit(0 if "stable" in json.load(open(sys.argv[1])) else 1)' channels.json; then
@@ -80,7 +80,7 @@ if [[ $channel == nightly ]] && ! python3 -c 'import json,sys; sys.exit(0 if "st
 fi
 
 publish "$channel" "$appimage" "$version"
-git add flake.nix channels.json
+git add flake.nix flake.lock channels.json
 if git diff --cached --quiet; then
   echo "Desktop $channel already points at $version"
   exit 0
