@@ -135,7 +135,6 @@ let
   # ---- the app -------------------------------------------------------------------
   appCommon = common.mkArgs {
     pname = "odyssey-desktop-windows";
-    ODYSSEY_BUILD_VERSION = desktopVersion;
     vendorOverrides.overrideVendorCargoPackage = gpuiCrossBuild;
   };
   appBase = appCommon // {
@@ -146,7 +145,8 @@ let
     dontFixup = true;
   };
   # Both variants share one dependency build, and cargo recompiles only what the
-  # SDK-downloader feature (reqwest, sha2) changes.
+  # SDK-downloader feature (reqwest, sha2) changes. The layer carries no build
+  # version, so every Nightly of one lock file reuses it.
   appDeps = crane.buildDepsOnly (
     appBase
     // {
@@ -162,6 +162,7 @@ let
       // {
         pnameSuffix = "-${variant}";
         cargoArtifacts = appDeps;
+        ODYSSEY_BUILD_VERSION = desktopVersion;
         nativeBuildInputs = appBase.nativeBuildInputs ++ scrub;
         buildPhaseCargoCommand = "${cargoXwin} -p odyssey-desktop ${flags}";
         installPhaseCommand = ''
@@ -184,6 +185,7 @@ let
     // {
       pnameSuffix = "-gui";
       cargoArtifacts = appDeps;
+      ODYSSEY_BUILD_VERSION = desktopVersion;
       nativeBuildInputs = appBase.nativeBuildInputs ++ scrub ++ [ pkgs.jq ];
       buildPhaseCargoCommand = ''
         cargo xwin test --release --locked --offline --target ${target} -p odyssey-desktop \
@@ -386,6 +388,7 @@ in
   packages = {
     desktop-windows = desktopWindows;
     desktop-windows-gui = desktopWindowsGui;
+    desktop-windows-deps = appDeps;
     desktop-windows-online = online;
     desktop-windows-full = full;
     xtask-windows = xtask;

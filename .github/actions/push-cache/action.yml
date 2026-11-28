@@ -27,4 +27,4 @@ runs:
         CACHE_ACTION_PATH: ${{ github.action_path }}
         AWS_ACCESS_KEY_ID: ${{ inputs.access-key-id }}
         AWS_SECRET_ACCESS_KEY: ${{ inputs.secret-access-key }}
-      run: nix shell --inputs-from . nixpkgs#python3 nixpkgs#zstd nixpkgs#jq --command bash "$CACHE_ACTION_PATH/upload.sh"
+      run: nix shell --inputs-from . nixpkgs#python3 nixpkgs#zstd nixpkgs#jq nixpkgs#squashfsTools --command bash "$CACHE_ACTION_PATH/upload.sh"

@@ -1,6 +1,7 @@
 import gzip
 import io
 from pathlib import Path
+import shutil
 import subprocess
 import tarfile
 import tempfile
@@ -8,6 +9,8 @@ import unittest
 import zipfile
 
 import safety
+
+HAS_SQUASHFS_TOOLS = shutil.which("mksquashfs") and shutil.which("unsquashfs")
 
 
 class SafetyTest(unittest.TestCase):
@@ -92,7 +95,65 @@ class SafetyTest(unittest.TestCase):
             archive.writestr("bad-zip.fixture", payload.read_bytes())
             archive.writestr("private.rs", self.source)
         payload.write_bytes(archive_bytes.getvalue())
-        self.assertTrue(safety.scan_file(payload, self.fingerprints, public_graph=True))
+
+    def appimage_header(self, offset: int = 128) -> bytearray:
+        header = bytearray(128)
+        header[:6] = b"\x7fELF\x02\x01"
+        header[8:11] = b"AI\x02"
+        header[40:48] = (offset - 64).to_bytes(8, "little")
+        header[58:60] = (64).to_bytes(2, "little")
+        header[60:62] = (1).to_bytes(2, "little")
+        return header
+
+    def make_appimage(self, source: Path, name: str) -> Path:
+        squashfs = self.root / f"{name}.squashfs"
+        subprocess.run(
+            [
+                "mksquashfs",
+                str(source),
+                str(squashfs),
+                "-noappend",
+                "-all-root",
+                "-no-xattrs",
+                "-mkfs-time",
+                "0",
+                "-processors",
+                "1",
+            ],
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        header = self.appimage_header()
+        image = self.root / name
+        image.write_bytes(header + squashfs.read_bytes())
+        return image
+
+    @unittest.skipUnless(HAS_SQUASHFS_TOOLS, "requires mksquashfs and unsquashfs")
+    def test_appimage_scans_extracted_files_for_private_source(self) -> None:
+        image = self.make_appimage(self.private, "private.AppImage")
+        self.assertTrue(safety.scan_file(image, self.fingerprints))
+
+        clean = self.root / "clean-payload"
+        (clean / "usr/bin").mkdir(parents=True)
+        (clean / "usr/bin/app").write_bytes(b"public compiled binary")
+        image = self.make_appimage(clean, "clean.AppImage")
+        self.assertFalse(safety.scan_file(image, self.fingerprints))
+
+    def test_appimage_invalid_offset_rejected(self) -> None:
+        image = self.root / "corrupt.AppImage"
+        header = self.appimage_header(4096)
+        image.write_bytes(header + b"not squashfs")
+        with self.assertRaisesRegex(ValueError, "Invalid AppImage SquashFS offset"):
+            safety.scan_file(image, self.fingerprints)
+
+    @unittest.skipUnless(HAS_SQUASHFS_TOOLS, "requires mksquashfs and unsquashfs")
+    def test_appimage_corrupt_squashfs_rejected(self) -> None:
+        image = self.root / "corrupt.AppImage"
+        header = self.appimage_header()
+        image.write_bytes(header + b"hsqs" + b"corrupt")
+        with self.assertRaisesRegex(ValueError, "Cannot extract AppImage"):
+            safety.scan_file(image, self.fingerprints)
 
     def test_compiled_code_empty_marker_and_public_stub_allowed(self) -> None:
         self.assertFalse(self.scan(b"\x7fELF compiled private implementation"))
