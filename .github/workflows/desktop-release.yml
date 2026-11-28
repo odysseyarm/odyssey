@@ -331,6 +331,12 @@ jobs:
       - uses: actions/download-artifact@v6
         with:
           name: odyssey-desktop-nixos-store-path
+      - name: Check out public Nix channels
+        uses: actions/checkout@v5
+        with:
+          repository: odysseyarm/odyssey-nix
+          ssh-key: ${{ secrets.NIX_PUBLISH_KEY }}
+          path: desktop-nix-publish
       - name: Publish release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -378,6 +384,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          NIX_PUBLISH_DIR: ${{ github.workspace }}/desktop-nix-publish
         run: nix shell --inputs-from . nixpkgs#awscli2 --command bash tools/publish-desktop-nix.sh "$RELEASE_TYPE" "$VERSION" "Odyssey-$VERSION-x86_64.AppImage"
       - name: Refresh nightly downloads
         if: needs.check-version.outputs.release_type == 'nightly'

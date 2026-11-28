@@ -13,15 +13,15 @@ channel=$1 version=$2 appimage=$(cd "$(dirname "$3")" && pwd)/$(basename "$3")
 : "${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is required}"
 : "${AWS_ACCESS_KEY_ID:?AWS_ACCESS_KEY_ID is required}"
 : "${AWS_SECRET_ACCESS_KEY:?AWS_SECRET_ACCESS_KEY is required}"
+NIX_PUBLISH_DIR=$(cd "${NIX_PUBLISH_DIR:?NIX_PUBLISH_DIR is required}" && pwd)
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 helper="$root/tools/desktop-nix-channels.py"
-template="$root/nix/desktop-flake"
 for tool in aws curl gh git jq python3 sha256sum; do command -v "$tool" >/dev/null || {
   echo "Missing required command: $tool" >&2
   exit 1
 }; done
-[[ -f $helper && -f $template/flake.nix && -f $template/flake.lock ]] || {
+[[ -f $helper ]] || {
   echo "Missing desktop flake publisher files" >&2
   exit 1
 }
@@ -40,25 +40,16 @@ publish() {
     echo "Published AppImage digest mismatch: $url" >&2
     return 1
   }
-  python3 "$helper" "$work/repo/channels.json" "$channel" "$version" "$url" "$file"
+  python3 "$helper" "$NIX_PUBLISH_DIR/channels.json" "$channel" "$version" "$url" "$file"
 }
 
-mkdir "$work/repo"
-cd "$work/repo"
-git init -q
+cd "$NIX_PUBLISH_DIR"
+[[ -f flake.nix && -f flake.lock && -f channels.json ]] || {
+  echo "NIX_PUBLISH_DIR must be a checked-out odyssey-nix repository" >&2
+  exit 1
+}
 git config user.name 'Odyssey Release Bot'
 git config user.email 'release-bot@users.noreply.github.com'
-git config credential.helper '!gh auth git-credential'
-remote="https://github.com/$GITHUB_REPOSITORY.git"
-branch_ref=$(git ls-remote --heads "$remote" refs/heads/nix-packages)
-if [[ -n $branch_ref ]]; then
-  git fetch "$remote" refs/heads/nix-packages
-  git checkout -q -b nix-packages FETCH_HEAD
-else
-  git checkout -q --orphan nix-packages
-fi
-cp "$template/flake.nix" "$template/flake.lock" .
-[[ -f channels.json ]] || printf '{}\n' >channels.json
 
 if [[ $channel == nightly ]] && ! python3 -c 'import json,sys; sys.exit(0 if "stable" in json.load(open(sys.argv[1])) else 1)' channels.json; then
   release=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[]' |
@@ -80,10 +71,10 @@ if [[ $channel == nightly ]] && ! python3 -c 'import json,sys; sys.exit(0 if "st
 fi
 
 publish "$channel" "$appimage" "$version"
-git add flake.nix flake.lock channels.json
+git add channels.json
 if git diff --cached --quiet; then
   echo "Desktop $channel already points at $version"
   exit 0
 fi
 git commit -m "Update desktop $channel channel to $version"
-git push "$remote" HEAD:refs/heads/nix-packages
+git push origin HEAD:refs/heads/main

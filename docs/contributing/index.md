@@ -347,7 +347,7 @@ the private infrastructure repository, not this contributor guide.
 Users can select a binary channel without access to private source repositories:
 
 ```nix
-inputs.odyssey.url = "github:odysseyarm/odyssey/nix-packages";
+inputs.odyssey.url = "github:odysseyarm/odyssey-nix";
 
 # In a NixOS module receiving inputs and pkgs:
 environment.systemPackages = [
@@ -361,6 +361,10 @@ packages. `flake.lock` pins the selected channel until `nix flake update` advanc
 it. Release publication preserves digest-addressed downloads, so old lockfiles
 remain usable after the rolling GitHub release changes. Channel pins update only
 after the build, installer, and Windows GUI gates succeed.
+
+The `odysseyarm/odyssey-nix` repository owns the flake and its public nixpkgs
+lockfile. Release CI updates only `channels.json`, using that repository's
+write deploy key stored as the source repository's `NIX_PUBLISH_KEY` secret.
 
 Dependency lockfiles are addressed by their contents, not the enclosing source
 tree. Windows and AppImage dependency layers also exclude the embedded build
