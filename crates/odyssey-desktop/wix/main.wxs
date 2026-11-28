@@ -21,6 +21,9 @@
 
   Run `cargo xtask desktop bundle online|full`, or see .github/workflows/desktop-release.yml.
 -->
+<!-- cargo-packager writes Win64="$(var.Win64)" on each resource component it generates. Its
+     stock template defines the variable, so this one must as well; the installer is x64 only. -->
+<?define Win64 = "yes" ?>
 <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
     <Product
         Id="*"
