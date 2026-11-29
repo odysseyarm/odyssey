@@ -224,6 +224,18 @@ on the sensor's report grid, 1/64 pixel. The hub sends hints only to units on
 device protocol 0.3.0 or newer. Legacy
 ATS Lite does not adapt its exposure.
 
+PAG7665QN object reads accept a completed frame on the last allowed handshake
+poll. Missing second reports still time out after 100 polls. Host tests cover
+this boundary, detected-slot bounds, and image-mode recovery:
+
+```sh
+nix develop .#firmware --command cargo test \
+  --manifest-path firmware/pag7665qn/Cargo.toml \
+  --target x86_64-unknown-linux-gnu --features defmt/unstable-test --lib
+```
+
+`defmt/unstable-test` supplies host-side logging support for these tests only.
+
 ## Live image inspection and calibration
 
 Calibration runs inside `odyssey-vision-tool`. `viewer` is now a reusable
