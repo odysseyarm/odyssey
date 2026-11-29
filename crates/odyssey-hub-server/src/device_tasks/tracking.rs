@@ -217,27 +217,23 @@ impl DeviceTracker {
         let gap_us = match self.prev_accel_timestamp {
             Some(previous) => {
                 let elapsed = report.timestamp.wrapping_sub(previous);
-                let Some(gap) = elapsed.checked_sub(report.duration_us) else {
-                    return false;
-                };
-                if elapsed >= 1 << 31 {
-                    return false;
-                }
-                gap
+                elapsed
+                    .checked_sub(report.duration_us)
+                    .filter(|_| elapsed < 1 << 31)
             }
-            None => 0,
+            None => Some(0),
         };
-        if gap_us != 0 {
-            let seconds = gap_us as f32 * 1e-6;
-            if let Err(error) = self.foveated.predict_gap(
-                -self.previous_gyro.xzy(),
-                Duration::from_micros(u64::from(gap_us)),
-                IMU_GAP_NOISE,
-            ) {
-                tracing::warn!(?error, "Rejected IMU gap prediction");
-                return false;
-            }
-            self.madgwick.quat *= UnitQuaternion::from_scaled_axis(self.previous_gyro * seconds);
+        let coasted = gap_us.is_some_and(|gap_us| gap_us == 0 || self.coast(gap_us));
+        if !coasted {
+            // Unknown elapsed time: rejecting forever would stall on a clock jump.
+            tracing::warn!(
+                timestamp = report.timestamp,
+                "IMU timeline discontinuity; restarting tracking"
+            );
+            self.foveated.reset();
+            self.prev_accel_timestamp = Some(report.timestamp);
+            self.previous_gyro = report.gyro;
+            return true;
         }
         if report.duration_us != 0 {
             let dt = Duration::from_micros(u64::from(report.duration_us));
@@ -250,6 +246,20 @@ impl DeviceTracker {
         self.prev_accel_timestamp = Some(report.timestamp);
         self.previous_gyro = report.gyro;
         self.orientation = self.madgwick.quat.to_rotation_matrix();
+        true
+    }
+
+    fn coast(&mut self, gap_us: u32) -> bool {
+        if let Err(error) = self.foveated.predict_gap(
+            -self.previous_gyro.xzy(),
+            Duration::from_micros(u64::from(gap_us)),
+            IMU_GAP_NOISE,
+        ) {
+            tracing::warn!(?error, "Rejected IMU gap prediction");
+            return false;
+        }
+        let seconds = gap_us as f32 * 1e-6;
+        self.madgwick.quat *= UnitQuaternion::from_scaled_axis(self.previous_gyro * seconds);
         true
     }
 
@@ -945,7 +955,7 @@ mod tests {
     }
 
     #[test]
-    fn overlapping_and_invalid_reports_leave_clock_and_orientation_unchanged() {
+    fn non_finite_reports_are_dropped_and_clock_jumps_reanchor() {
         let mut tracker = DeviceTracker::new(None);
         let mut report = AccelReport {
             timestamp: u32::MAX - 999,
@@ -956,14 +966,28 @@ mod tests {
         assert!(tracker.predict_report(&report));
         let before = tracker.madgwick.quat;
         report.timestamp = 0;
-        report.duration_us = 1_001;
-        assert!(!tracker.predict_report(&report));
-        report.duration_us = 1_000;
         report.gyro.x = f32::NAN;
         assert!(!tracker.predict_report(&report));
         assert_eq!(tracker.madgwick.quat, before);
         report.gyro.x = 0.0;
         assert!(tracker.predict_report(&report));
         assert!((tracker.madgwick.quat.angle() - 4.0 * (0.0005_f32).atan()).abs() < 2e-6);
+
+        let anchored = tracker.madgwick.quat;
+        report.timestamp = 500;
+        assert!(
+            tracker.predict_report(&report),
+            "overlap re-anchors instead of stalling"
+        );
+        assert_eq!(tracker.prev_accel_timestamp, Some(500));
+        assert_eq!(tracker.madgwick.quat, anchored);
+        report.timestamp = 500 + (1 << 31);
+        assert!(
+            tracker.predict_report(&report),
+            "long jump re-anchors instead of stalling"
+        );
+        report.timestamp += 1_000;
+        assert!(tracker.predict_report(&report));
+        assert!((tracker.madgwick.quat.angle() - 6.0 * (0.0005_f32).atan()).abs() < 2e-6);
     }
 }
