@@ -114,7 +114,7 @@ def discover(db: sqlite3.Connection, state: Path) -> None:
                 )
             continue
         references = outputs
-        if policy == "closures":
+        if policy in ("closures", "private-closures"):
             references = subprocess.check_output(
                 ["nix-store", "--query", "--requisites", "--include-outputs", drv],
                 text=True,
@@ -168,9 +168,16 @@ def pending_selection(db: sqlite3.Connection) -> tuple[list[Any], dict[str, str]
 
 
 def flush(
-    db: sqlite3.Connection, state: Path, upload: Callable[[dict[str, str]], Any]
+    db: sqlite3.Connection,
+    state: Path,
+    upload: Callable[[dict[str, str]], Any],
+    *,
+    upload_private: bool = True,
 ) -> None:
     rows, selection = pending_selection(db)
+    if not upload_private:
+        rows = [row for row in rows if row[1] != "private-closures"]
+        selection["PRIVATE_BUILDS"] = ""
     if rows:
         upload(selection)
         with db:
@@ -250,6 +257,7 @@ def main() -> None:
                     env=os.environ | env,
                     check=True,
                 ),
+                upload_private=bool(os.environ.get("PRIVATE_SIGNING_KEY")),
             )
 
 

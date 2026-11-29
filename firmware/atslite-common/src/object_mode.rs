@@ -1059,6 +1059,7 @@ async fn imu_loop<I: ImuSensor, II: ImuInterrupt, const N: usize>(
             Ok(data) => data,
             Err(e) => {
                 defmt::error!("[object_mode] IMU read failed: {:?}", e);
+                integrator = odyssey_cv::imu::Integrator::default();
                 continue;
             }
         };

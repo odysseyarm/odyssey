@@ -19,6 +19,7 @@ pub mod crash_record;
 pub mod device_control;
 /// Since: Odyssey Desktop 0.7.0.
 pub mod device_control_task;
+pub mod icm_fifo;
 /// Since: Odyssey Desktop 0.7.0.
 pub mod nrf5340_init;
 /// Since: Odyssey Desktop 0.7.0.

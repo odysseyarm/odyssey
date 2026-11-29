@@ -224,6 +224,18 @@ on the sensor's report grid, 1/64 pixel. The hub sends hints only to units on
 device protocol 0.3.0 or newer. Legacy
 ATS Lite does not adapt its exposure.
 
+PAG7665QN object reads accept a completed frame on the last allowed handshake
+poll. Missing second reports still time out after 100 polls. Host tests cover
+this boundary, detected-slot bounds, and image-mode recovery:
+
+```sh
+nix develop .#firmware --command cargo test \
+  --manifest-path firmware/pag7665qn/Cargo.toml \
+  --target x86_64-unknown-linux-gnu --features defmt/unstable-test --lib
+```
+
+`defmt/unstable-test` supplies host-side logging support for these tests only.
+
 ## Live image inspection and calibration
 
 Calibration runs inside `odyssey-vision-tool`. `viewer` is now a reusable
@@ -552,9 +564,17 @@ chips exist, ICM supplies motion and LSM is reset into standby. Neither usable
 sensor means startup fails before boot confirmation.
 
 Both adapters provide board-frame m/s², rad/s and wrapping microseconds.
-ICM retains its 100 Hz external-clock configuration and drains each FIFO sample;
+ICM samples at 1 kHz using its external clock and drains each FIFO sample;
 LSM runs at 120 Hz using its factory-trimmed internal timestamp counter.
 LSM timestamps currently mark the paired-ready observation, not an exact FIFO
 sample edge. Its assumed `[y, x, -z]` axis mapping requires PCB or six-axis
 hardware verification before production.
+
+Both ATSlite ICM adapters treat `FIFO_FULL_INT` as a possible discontinuity
+(DS-000347 §§14.4, 14.21). They discard the buffered backlog, flush the FIFO,
+and resync elapsed timestamps to the host clock. The full flag alone does not
+prove packets were lost. Flush failures remain pending for retry. Report
+integration resets after read errors, so reports never integrate across recovery.
+Resync anchors at flush completion, not an exact sample edge. Lost motion cannot
+be reconstructed. Legacy fractional-tick conversion is unchanged.
 

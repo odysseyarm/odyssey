@@ -3,7 +3,7 @@
 use bytemuck::{cast_slice, from_bytes};
 use defmt::Format;
 use embassy_nrf::gpio::Input;
-use embassy_time::Delay;
+use embassy_time::{Delay, Instant};
 use embedded_hal_bus::spi::ExclusiveDevice;
 use icm426xx::fifo::FifoPacket4;
 use pag7665qn::mode::{self, ModeT};
@@ -38,6 +38,7 @@ pub enum SensorError {
     /// Since: Odyssey Desktop 0.6.0.
     InvalidData,
     Lsm(crate::lsm::LsmError),
+    FifoOverflow,
 }
 
 /// The PAG7665QN as an object_mode [`PagSensor`].
@@ -203,6 +204,7 @@ pub struct Icm42688Sensor {
     next_packet: usize,
     ts_micros: u32,
     ts_quarters: u32,
+    recovery: atslite_common::icm_fifo::Recovery,
 }
 
 impl Icm42688Sensor {
@@ -216,6 +218,7 @@ impl Icm42688Sensor {
             next_packet: 0,
             ts_micros: 0,
             ts_quarters: 0,
+            recovery: atslite_common::icm_fifo::Recovery::new(Instant::now().as_micros()),
         }
     }
 }
@@ -224,7 +227,7 @@ impl ImuSensor for Icm42688Sensor {
     type Error = SensorError;
 
     async fn read_data(&mut self) -> Result<ImuData, Self::Error> {
-        if !self.has_pending_data() {
+        if self.next_packet >= self.packet_count && !self.recovery.pending() {
             // Packets beyond the buffer stay in the FIFO for the next read.
             self.packet_count = self
                 .driver
@@ -233,10 +236,26 @@ impl ImuSensor for Icm42688Sensor {
                 .map_err(|_| SensorError::Spi)?
                 .min((ICM_FIFO_WORDS - 1) / 5);
             self.next_packet = 0;
-            if self.packet_count == 0 {
-                return Err(SensorError::InvalidData);
-            }
+            self.recovery
+                .observe_status(cast_slice::<u32, u8>(self.buffer)[1]);
         }
+        if self.recovery.pending() {
+            self.packet_count = 0;
+            self.driver
+                .ll()
+                .bank::<0>()
+                .signal_path_reset()
+                .async_modify(|w| w.fifo_flush(1))
+                .await
+                .map_err(|_| SensorError::Spi)?;
+            self.ts_micros = self.recovery.flushed(Instant::now().as_micros());
+            self.ts_quarters = 0;
+            return Err(SensorError::FifoOverflow);
+        }
+        if self.packet_count == 0 {
+            return Err(SensorError::InvalidData);
+        }
+
         let start = 4 + self.next_packet * 20;
         let pkt = from_bytes::<FifoPacket4>(&cast_slice(self.buffer)[start..start + 20]);
         self.next_packet += 1;
@@ -246,7 +265,7 @@ impl ImuSensor for Icm42688Sensor {
     }
 
     fn has_pending_data(&self) -> bool {
-        self.next_packet < self.packet_count
+        self.recovery.pending() || self.next_packet < self.packet_count
     }
 }
 

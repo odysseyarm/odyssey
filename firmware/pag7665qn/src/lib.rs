@@ -844,7 +844,7 @@ impl<I: Interface, D: DelayNs, M: mode::IsObject> Pag7665Qn<I, D, M> {
                 return Ok(None);
             }
             polls += 1;
-            if polls == HANDSHAKE_POLLS {
+            if polls == HANDSHAKE_POLLS && !frame_complete {
                 self.set_int_o_status(IntOStatus::ZERO).await?;
                 return Err(Error::Timeout);
             }
@@ -1037,6 +1037,10 @@ mod tests {
         fail_image_read: bool,
         locked: bool,
         frame_ready: bool,
+        object_count: u8,
+        second_report_poll: usize,
+        status_polls: usize,
+        object_reads: usize,
     }
 
     impl Interface for Sensor {
@@ -1062,8 +1066,28 @@ mod tests {
             match address {
                 regs::OP_MODE_ACTIVE => data[0] = self.active,
                 regs::REPORT_BUF_SEL => data[0] = u8::from(self.locked),
+                regs::INTO_STATUS if self.object_count != 0 => {
+                    self.status_polls += 1;
+                    data[0] =
+                        if self.status_polls == 1 || self.status_polls >= self.second_report_poll {
+                            2
+                        } else {
+                            0
+                        };
+                }
                 regs::INTO_STATUS => data[0] = if self.frame_ready { 2 } else { 0 },
                 regs::RPT_SRAM_DATA if self.fail_image_read => return Err(()),
+                regs::OBJ_COUNT => {
+                    data[0] = if self.object_reads == 0 {
+                        self.object_count
+                    } else {
+                        0
+                    };
+                }
+                regs::OBJ_DATA_START => {
+                    self.object_reads += 1;
+                    data.fill(self.object_reads as u8);
+                }
                 _ => data.fill(0),
             }
             Ok(())
@@ -1080,6 +1104,10 @@ mod tests {
                 fail_image_read: false,
                 locked: false,
                 frame_ready: true,
+                object_count: 0,
+                second_report_poll: 2,
+                status_polls: 0,
+                object_reads: 0,
             },
             timer: ReadyDelay { polls: 0 },
             mode: active,
@@ -1146,6 +1174,59 @@ mod tests {
         ));
         assert_eq!(driver.timer.polls, HANDSHAKE_POLLS);
         assert!(!driver.bus.locked);
+        assert!(!driver.bus.frame_ready);
+    }
+
+    #[test]
+    fn object_reports_read_only_detected_slots() {
+        for count in [1_u8, 8, 9, 16] {
+            let mut driver = sensor(Mode::Object);
+            driver.bus.object_count = count;
+            let mut objects = [types::Object::DEFAULT; 16];
+            let bytes = bytes_of_mut(&mut objects);
+            bytes.fill(0xaa);
+            assert_eq!(
+                ready(driver.try_get_objects::<Infallible>(&mut objects)).unwrap(),
+                Some(count)
+            );
+            let bytes = bytemuck::bytes_of(&objects);
+            let first_end = usize::from(count.min(8)) * 8;
+            let end = usize::from(count) * 8;
+            assert!(bytes[..first_end].iter().all(|&byte| byte == 1), "{count}");
+            assert!(
+                bytes[first_end..end].iter().all(|&byte| byte == 2),
+                "{count}"
+            );
+            assert!(bytes[end..].iter().all(|&byte| byte == 0xaa), "{count}");
+        }
+    }
+
+    #[test]
+    fn final_handshake_poll_accepts_second_object_report() {
+        let mut driver = sensor(Mode::Object);
+        driver.bus.object_count = 16;
+        driver.bus.second_report_poll = HANDSHAKE_POLLS;
+        let mut objects = [types::Object::DEFAULT; 16];
+        assert_eq!(
+            ready(driver.try_get_objects::<Infallible>(&mut objects)).unwrap(),
+            Some(16)
+        );
+        assert_eq!(objects[0].avg(), 1);
+        assert_eq!(objects[8].avg(), 2);
+        assert_eq!(driver.bus.status_polls, HANDSHAKE_POLLS);
+    }
+
+    #[test]
+    fn missing_second_object_report_times_out() {
+        let mut driver = sensor(Mode::Object);
+        driver.bus.object_count = 16;
+        driver.bus.second_report_poll = HANDSHAKE_POLLS + 1;
+        let mut objects = [types::Object::DEFAULT; 16];
+        assert!(matches!(
+            ready(driver.try_get_objects::<Infallible>(&mut objects)),
+            Err(Error::Timeout)
+        ));
+        assert_eq!(driver.bus.status_polls, HANDSHAKE_POLLS);
         assert!(!driver.bus.frame_ready);
     }
 }
