@@ -42,4 +42,13 @@ if [ -n "$derivations" ]; then
 fi
 cache_action_path=$(dirname "$(realpath "$0")")
 printf '%s\0' "$closure" "$provenance" "$private_sources" "$public_closure" | python3 "$cache_action_path/safety.py"
+# The Windows SDK licence forbids publishing the SDK, CRT, fxc or their download
+# inputs. A binary cache refuses paths with missing references, so anything that
+# depends on them stays build-local too.
+# shortcut: matched by store name, extend when a new Microsoft input is added.
+excluded=$(grep -E -- '-(xwin-msvc-sysroot-[^/]*|microsoft-fxc-[^/]*|VisualStudio\.[^/]*\.chman|[0-9a-f]{32}\.cab)$' <<<"$closure" || true)
+if [ -n "$excluded" ]; then
+  dependents=$(xargs nix-store --query --referrers-closure <<<"$excluded")
+  closure=$(grep -vxF -f <(printf '%s\n' "$dependents") <<<"$closure" || true)
+fi
 printf '%s\n' "$closure"
