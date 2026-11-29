@@ -190,9 +190,6 @@ let
         common.privateCheckout packages drv;
   };
   vendorOf = dir: craneLib.vendorCargoDeps (vendorArgs // { cargoLock = lockOf dir; });
-  # Firmware whose lock file names odyssey-cv gets `withPrivateSource` on its final
-  # build only; see "Private-source boundary" in common.nix.
-  usesPrivate = dir: lib.hasInfix "odyssey-cv.git" (builtins.readFile (lockOf dir));
   # -Z build-std compiles the standard library from the toolchain's rust-src, whose
   # own dependencies have to be vendored too.
   stdVendorOf =
@@ -286,7 +283,7 @@ let
           targetDir = if bank == null then "target" else "target-bank-${bank}";
         in
         craneLib.buildPackage (
-          (if usesPrivate dir then common.withPrivateSource args else args)
+          args
           // extraEnv
           // buildVersionEnv
           // lib.optionalAttrs (bank != null) {
@@ -680,8 +677,8 @@ let
     );
 in
 {
-  # Firmware packages built from the real odyssey-cv (see common.nix). Their ELFs
-  # keep DWARF for probe-rs, so publicCache in default.nix excludes them.
+  # Firmware packages that compile odyssey-cv. Their ELFs keep DWARF for
+  # probe-rs, so publicCache in default.nix excludes them.
   privatePackages =
     lib.concatMap
       (board: [
@@ -694,11 +691,6 @@ in
         "lite1"
         "legacy-atslite"
       ];
-  # Stub vendor directories that private-source-boundary inspects.
-  privateVendors = [
-    (stdVendorOf "firmware/lite1")
-    (stdVendorOf "firmware/legacy-atslite")
-  ];
   packages =
     lib.mapAttrs' (name: drv: lib.nameValuePair "firmware-lite1-${name}" drv) lite1
     // lib.mapAttrs' (name: drv: lib.nameValuePair "firmware-legacy-atslite-${name}" drv) legacyAtslite

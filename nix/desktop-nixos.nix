@@ -56,7 +56,7 @@ let
       doCheck = false;
     };
   desktop = craneLib.buildPackage (
-    common.withPrivateSource args
+    args
     // {
       # Host CI keeps this layer warm on master, so release runs reuse it.
       cargoArtifacts = hostArtifacts;

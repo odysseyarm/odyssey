@@ -27,6 +27,9 @@ jobs:
         run: python3 -m unittest discover -s .github/actions/impact -v
       - uses: ./.github/actions/setup-nix
         if: steps.impact.outputs.host_ci == 'true'
+        with:
+          private-access-key-id: ${{ secrets.PRIVATE_CACHE_ACCESS_KEY_ID }}
+          private-secret-access-key: ${{ secrets.PRIVATE_CACHE_SECRET_ACCESS_KEY }}
       - name: Check public cache boundaries
         if: steps.impact.outputs.cache == 'true'
         run: nix shell --inputs-from . nixpkgs#python3 nixpkgs#zstd nixpkgs#jq nixpkgs#jujutsu nixpkgs#squashfsTools --command bash .github/actions/push-cache/test.sh
@@ -43,10 +46,14 @@ jobs:
           (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
         uses: ./.github/actions/push-cache
         with:
-          public-builds: .#host.cargoArtifacts .#xtask
+          public-builds: .#xtask
+          private-builds: .#host.cargoArtifacts
           signing-key: ${{ secrets.NIX_SIGNING_KEY }}
           access-key-id: ${{ secrets.R2_ACCESS_KEY_ID }}
           secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          private-signing-key: ${{ secrets.PRIVATE_CACHE_SIGNING_KEY }}
+          private-access-key-id: ${{ secrets.PRIVATE_CACHE_ACCESS_KEY_ID }}
+          private-secret-access-key: ${{ secrets.PRIVATE_CACHE_SECRET_ACCESS_KEY }}
       - name: Build host applications
         if: steps.impact.outputs.host == 'true'
         run: nix build -L --no-link .#host

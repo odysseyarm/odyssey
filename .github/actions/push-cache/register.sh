@@ -26,11 +26,12 @@ nix eval --impure --raw --expr '
       else null;
     entries = policy:
       let
-        names = attrNames (if exported != null then getAttr policy exported else getAttr policy allowlist);
+        selected = if exported != null then exported else allowlist;
+        names = attrNames (selected.${policy} or {});
         drvFor = name: if exported != null then getAttr name (getAttr policy exported) else legacy name;
       in map (name:
         let drv = drvFor name; in concatStringsSep " "
           ([ policy name drv.drvPath ] ++ map (output: (getAttr output drv).outPath) drv.outputs)
       ) (filter (name: drvFor name != null) names);
-  in concatStringsSep "\n" ([ "private-source ${source.inputs.odyssey-cv.outPath}" ] ++ concatMap entries [ "closures" "outputs" ])
+  in concatStringsSep "\n" ([ "private-source ${source.inputs.odyssey-cv.outPath}" ] ++ concatMap entries [ "closures" "private-closures" "outputs" ])
 '

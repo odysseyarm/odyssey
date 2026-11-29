@@ -267,9 +267,6 @@ in
     // desktopNixos.checks
     // windows.checks
     // {
-      private-source-boundary = common.privateBoundaryCheck "odyssey-private-source-boundary" (
-        [ (common.vendor "." { }) ] ++ firmware.privateVendors
-      );
       # Runs mypy --strict (mypy.ini) over every tracked .py file, which is also
       # what the python-types workflow runs. The fileset keeps the derivation
       # independent of the rest of the tree.
@@ -306,12 +303,8 @@ in
       wire-proofs = wireProofs;
       slot-table-proofs = slotTableProofs;
     };
-  # What a trusted builder may publish to the public binary cache. Nothing
-  # else leaves the machine (.github/actions/push-cache/local.sh). `closures`
-  # are public workspaces and go up with their build dependencies. `outputs`
-  # compile private sources (see common.nix) or are bare proof markers, so only
-  # the finished output and its runtime closure are published. Firmware that
-  # compiles odyssey-cv is in neither list.
+  # Trusted builders publish approved closures and finished runtime outputs.
+  # Dependencies compiled from odyssey-cv stay in the private cache.
   publicCache = {
     closures =
       builtins.removeAttrs firmware.packages firmware.privatePackages
@@ -320,8 +313,10 @@ in
       // sdk.checks
       // {
         inherit (host.packages) xtask;
-        host-artifacts = host.artifacts;
       };
+    private-closures = {
+      host-artifacts = host.artifacts;
+    };
     outputs =
       desktopNixos.packages
       // lib.optionalAttrs (system == "x86_64-linux") {

@@ -9,6 +9,10 @@ inputs:
     description: Whitespace-separated firmware, SDK or xtask installables; includes build-time layers and public sources
     required: false
     default: ''
+  private-builds:
+    description: Installables whose full build closures may enter only the private cache
+    required: false
+    default: ''
   signing-key:
     description: Nix secret signing key (NIX_SIGNING_KEY)
     required: true
@@ -34,6 +38,7 @@ runs:
         PATHS: ${{ inputs.paths }}
         NIX_SIGNING_KEY: ${{ inputs.signing-key }}
         PUBLIC_BUILDS: ${{ inputs.public-builds }}
+        PRIVATE_BUILDS: ${{ inputs.private-builds }}
         CACHE_ACTION_PATH: ${{ github.action_path }}
         AWS_ACCESS_KEY_ID: ${{ inputs.access-key-id }}
         AWS_SECRET_ACCESS_KEY: ${{ inputs.secret-access-key }}
