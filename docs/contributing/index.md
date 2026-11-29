@@ -151,7 +151,7 @@ Schema derives follow Serde conversion types, transparent wrappers and byte-arra
 encoding. Nalgebra field overrides describe its actual tuple encoding. Unsupported
 Serde layout overrides fail schema compilation rather than silently using Rust
 layout. Host CI checks host and firmware feature configurations. Firmware omits
-unused image-response decoders by rejecting payloads while retaining enum slots;
+unused device-to-host decoders by rejecting payloads while retaining enum slots;
 never use `serde(skip)` or `skip_deserializing` to retire a published wire variant.
 The same Nix check runs schema-enabled host Clippy with warnings treated as errors.
 
@@ -248,10 +248,12 @@ selectors such as `@` refer to that workspace. Immutable Nix builds use
 need their own `.git` directory. Background uploads remain anchored to the
 registered checkout.
 
-The queue uses SQLite transactions and GC roots for pending output and
-approved build closures. Failed uploads keep those roots; successful uploads
-acknowledge the batch and release them. `--flush` needs no working-tree
-evaluation, so retry remains possible after changing checkout.
+The queue uses SQLite transactions and GC roots for pending outputs and
+approved build closures, public or private. Failed uploads keep those roots;
+successful uploads acknowledge the batch and release them. Without a private
+signing key, private builds stay pending and rooted while public uploads proceed.
+`--flush` needs no working-tree evaluation, so retry remains possible after
+changing checkout.
 
 It needs Nix, jj, Bash, Python 3.11+, jq and zstd,
 `NIX_SIGNING_KEY_FILE` naming a dedicated signing key whose public key is in

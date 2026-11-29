@@ -97,6 +97,33 @@ def check(
         assert rows
         assert selection["PRIVATE_BUILDS"] == drv
         assert not selection["PUBLIC_BUILDS"] and not selection["PATHS"]
+        root = state / "roots" / rows[0][0]
+        references = subprocess.check_output(
+            ["nix-store", "--query", "--requisites", str(root.resolve())], text=True
+        ).split()
+        assert {drv, output, dependency} <= set(references)
+        local.register(db, f"outputs public-output {drv} {output}")
+        local.discover(db, state)
+
+        def copy_public(selected: dict[str, str]) -> None:
+            subprocess.run(
+                [
+                    "nix",
+                    "copy",
+                    "--to",
+                    f"file://{work}/cache",
+                    *selected["PATHS"].split(),
+                ],
+                check=True,
+            )
+
+        local.flush(db, state, copy_public, upload_private=False)
+        rows, selection = local.pending_selection(db)
+        assert len(rows) == 1 and rows[0][1] == "private-closures"
+        assert selection["PRIVATE_BUILDS"] == drv and root.exists()
+        assert db.execute(
+            "SELECT status FROM approvals WHERE policy='outputs'"
+        ).fetchone() == ("uploaded",)
         db.close()
     print(
         "Queue self-check passed: revision changes, reboot recovery, retry retention, build-closure GC roots, and successful acknowledgement"
