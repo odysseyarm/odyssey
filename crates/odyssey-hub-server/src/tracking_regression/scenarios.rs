@@ -25,6 +25,10 @@ enum Trajectory {
     ResetRecovery,
     TimestampWrap,
     IrregularNoise,
+    ImuGap {
+        missing_frames: usize,
+        live_optics: bool,
+    },
     OffAxis,
 }
 
@@ -48,6 +52,34 @@ pub fn builtin_scenarios() -> Vec<Trace> {
         ("reset-outage-reacquisition", Trajectory::ResetRecovery),
         ("sensor-timestamp-wrap", Trajectory::TimestampWrap),
         ("irregular-timing-noise", Trajectory::IrregularNoise),
+        (
+            "imu-gap-20ms",
+            Trajectory::ImuGap {
+                missing_frames: 2,
+                live_optics: false,
+            },
+        ),
+        (
+            "imu-gap-50ms",
+            Trajectory::ImuGap {
+                missing_frames: 5,
+                live_optics: false,
+            },
+        ),
+        (
+            "imu-gap-100ms-confidence-recovery",
+            Trajectory::ImuGap {
+                missing_frames: 10,
+                live_optics: false,
+            },
+        ),
+        (
+            "imu-gap-100ms-live-optics",
+            Trajectory::ImuGap {
+                missing_frames: 10,
+                live_optics: true,
+            },
+        ),
     ]
     .into_iter()
     .map(|(name, trajectory)| generate(name, trajectory))
@@ -199,6 +231,13 @@ fn generate(name: &str, trajectory: Trajectory) -> Trace {
     let mut elapsed_us = 0_u64;
     let mut previous_elapsed_us = 0;
     let mut noise = Perturbation(0x0d15_ea5e_1234_5678);
+    let (missing_frames, live_optics) = match trajectory {
+        Trajectory::ImuGap {
+            missing_frames,
+            live_optics,
+        } => (missing_frames, live_optics),
+        _ => (0, false),
+    };
     for index in 0..FRAME_COUNT {
         if index != 0 {
             elapsed_us += if matches!(trajectory, Trajectory::IrregularNoise) {
@@ -226,6 +265,16 @@ fn generate(name: &str, trajectory: Trajectory) -> Trace {
             -proper_acceleration.z as f32,
             -proper_acceleration.y as f32,
         ];
+        let gyro = if matches!(trajectory, Trajectory::ImuGap { .. })
+            && elapsed_us > previous_elapsed_us
+        {
+            let (previous_pose, _) = camera_pose(trajectory, previous_elapsed_us);
+            let rotation = orientation(&previous_pose).inverse() * orientation(&pose);
+            let rate = rotation.scaled_axis() / ((elapsed_us - previous_elapsed_us) as f64 * 1e-6);
+            [-rate.x as f32, -rate.z as f32, -rate.y as f32]
+        } else {
+            [0.0; 3]
+        };
         frames.push(SceneFrame {
             id: format!("{name}-frame-{index:04}"),
             elapsed_us,
@@ -235,6 +284,12 @@ fn generate(name: &str, trajectory: Trajectory) -> Trace {
             visible_marker_ids,
             truth: truth.clone(),
         });
+        // Missing reports do not extend the measured interval of the first recovered IMU report.
+        let missing_imu = (60..60 + missing_frames).contains(&index);
+        if missing_imu && !live_optics {
+            previous_elapsed_us = elapsed_us;
+            continue;
+        }
         let is_loss = matches!(trajectory, Trajectory::OpticalLoss);
         let reset_recovery = matches!(trajectory, Trajectory::ResetRecovery);
         let initial_blackout = is_loss && index < 20;
@@ -263,22 +318,28 @@ fn generate(name: &str, trajectory: Trajectory) -> Trace {
                 *value += (noise.next() * 0.002) as f32;
             }
         }
-        let imu_valid =
-            !(unavailable || (is_loss && index == 20) || (reset_recovery && index == 50));
-        samples.push(Sample {
-            elapsed_us,
-            source_id: SOURCE_ID.into(),
-            input: Input::Imu {
-                timestamp: timestamp_origin.wrapping_add(elapsed_us as u32),
-                duration_us: (elapsed_us - previous_elapsed_us) as u32,
-                accel,
-                gyro: [0.0; 3],
-            },
-            truth: imu_valid.then(|| truth.clone()),
-            expectation: Some(imu_valid),
-            score,
-            image_artifacts: Vec::new(),
-        });
+        // The 100 ms fixture exceeds the existing 10-degree attitude uncertainty gate.
+        let confidence_restart = missing_frames == 10 && index == 70;
+        let imu_valid = !(unavailable
+            || (is_loss && index == 20)
+            || (reset_recovery && index == 50)
+            || confidence_restart);
+        if !missing_imu {
+            samples.push(Sample {
+                elapsed_us,
+                source_id: SOURCE_ID.into(),
+                input: Input::Imu {
+                    timestamp: timestamp_origin.wrapping_add(elapsed_us as u32),
+                    duration_us: (elapsed_us - previous_elapsed_us) as u32,
+                    accel,
+                    gyro,
+                },
+                truth: imu_valid.then(|| truth.clone()),
+                expectation: Some(imu_valid),
+                score,
+                image_artifacts: Vec::new(),
+            });
+        }
         previous_elapsed_us = elapsed_us;
         let mut points = [[0; 2]; 16];
         if !dropped {
@@ -343,8 +404,8 @@ fn camera_pose(trajectory: Trajectory, elapsed_us: u64) -> (ScenePose, [f64; 3])
     };
     let mut z = -2.0;
     let mut acceleration = [0.0; 3];
-    if matches!(trajectory, Trajectory::Motion) {
-        let time = elapsed_us.saturating_sub(200_000) as f64 / 1_000_000.0;
+    let time = elapsed_us.saturating_sub(200_000) as f64 / 1_000_000.0;
+    if matches!(trajectory, Trajectory::Motion | Trajectory::ImuGap { .. }) {
         aim[0] += 0.06 * (1.0 - (2.0 * time).cos());
         aim[1] += 0.06 * (1.0 - (1.3 * time).cos());
         z += 0.03 * (1.0 - (1.1 * time).cos());
@@ -360,6 +421,9 @@ fn camera_pose(trajectory: Trajectory, elapsed_us: u64) -> (ScenePose, [f64; 3])
         position_m: [aim[0] * WIDTH_M, aim[1] * HEIGHT_M, z],
         orientation_xyzw: if matches!(trajectory, Trajectory::StationaryRoll) {
             [0.0, 0.0, 0.02_f64.sin(), 0.02_f64.cos()]
+        } else if matches!(trajectory, Trajectory::ImuGap { .. }) {
+            let half_roll = 0.05 * (1.0 - (2.0 * time).cos());
+            [0.0, 0.0, half_roll.sin(), half_roll.cos()]
         } else {
             [0.0, 0.0, 0.0, 1.0]
         },
@@ -461,6 +525,47 @@ mod tests {
                         <= 10_000
                 );
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn imu_gap_preserves_measured_duration_and_bounds_optical_recovery() {
+        for trace in builtin_scenarios()
+            .into_iter()
+            .filter(|trace| trace.name.starts_with("imu-gap-"))
+        {
+            let mut previous_imu = None;
+            let recovered = trace
+                .samples
+                .iter()
+                .position(|sample| {
+                    matches!(sample.input, Input::Imu { .. })
+                        && previous_imu
+                            .replace(sample.elapsed_us)
+                            .is_some_and(|previous| sample.elapsed_us - previous > 10_000)
+                })
+                .expect("missing IMU interval");
+            let Input::Imu {
+                duration_us, gyro, ..
+            } = trace.samples[recovered].input
+            else {
+                panic!("first recovered sample must be IMU");
+            };
+            assert_eq!(duration_us, 10_000, "{}", trace.name);
+            assert!(gyro.iter().any(|rate| rate.abs() > 0.01));
+            let report = replay(&trace).await.expect("valid gap trace");
+            assert!(report.passed, "{}: {:?}", trace.name, report.violations);
+            assert_eq!(
+                report.capture.outputs[recovered].tracking.is_some(),
+                !trace.name.starts_with("imu-gap-100ms"),
+                "{}",
+                trace.name,
+            );
+            assert!(
+                report.capture.outputs[recovered + 1].tracking.is_some(),
+                "{}: first optical report must restore tracking",
+                trace.name,
+            );
         }
     }
 

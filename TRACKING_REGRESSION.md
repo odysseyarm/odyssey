@@ -111,6 +111,28 @@ both sources the same `device_uuid` and identical settings, but distinct `id` an
 `clock_basis` values. They feed one tracker. Different UUIDs keep independent
 tracker state. A reset from either source resets their shared device state.
 
+### Synthetic IMU gaps
+
+The gap fixtures translate and roll while reports are missing. Both sensor
+channels disappear for 20, 50, or 100 ms; a separate 100 ms case keeps optics
+running. The first recovered IMU report still covers only its measured 10 ms.
+No sensor reset, FIFO transaction, USB/BLE behavior, or physical noise is simulated.
+
+With the current desktop prior, the 20 and 50 ms joint outages retain tracking on
+the first recovered IMU report. A 100 ms gap adds more than 10 degrees of attitude
+standard deviation even before existing uncertainty is included. The measured
+prediction then hits the library's existing confidence reset gate. This case
+explicitly expects no tracking output for that IMU report and recovery on the next
+marker report; passing it does not establish uninterrupted 100 ms coasting.
+
+The live-optics case also resets on the first recovered IMU report despite marker
+updates during the gap. Optical corrections do not advance the IMU clock anchor;
+the gap prior is applied when IMU reports resume.
+
+`predict_gap` retaining initialization does not bypass the confidence checks in
+the next `predict`. Do not lower uncertainty to make a synthetic continuity test
+pass. Calibrate the motion prior and validate real-motion outages before rollout.
+
 ## Rendered scenes and experimental tracking models
 
 Scene descriptions carry camera geometry and poses separately from generated

@@ -955,6 +955,37 @@ mod tests {
     }
 
     #[test]
+    fn gap_prior_retains_initialization_until_confidence_gate_is_exceeded() {
+        let calibrations = edge_calibrations();
+        let seen = seen_from_front(&calibrations);
+        for (gap_ms, remains_initialized) in [(20, true), (50, true), (100, false)] {
+            let mut tracker = lite1_tracker();
+            tracker.observe_with(&seen, &[], MarkersReport::UNITS_PER_PX, &calibrations);
+            assert!(tracker.foveated.init());
+            assert!(tracker.coast(gap_ms * 1_000));
+            assert!(
+                tracker.foveated.init(),
+                "coasting itself retains initialization"
+            );
+            let attitude_sigma = tracker.foveated.filter.orientation_uncertainty().max();
+            let position_sigma = tracker.foveated.filter.position_uncertainty().max();
+            println!(
+                "gap={gap_ms}ms attitude_sigma={}deg position_sigma={position_sigma}m",
+                attitude_sigma.to_degrees(),
+            );
+            if !remains_initialized {
+                assert!(attitude_sigma > 10.0_f32.to_radians());
+            }
+            tracker.foveated.predict(
+                Vector3::new(0.0, -9.81, 0.0),
+                Vector3::zeros(),
+                Duration::from_millis(10),
+            );
+            assert_eq!(tracker.foveated.init(), remains_initialized, "{gap_ms}ms");
+        }
+    }
+
+    #[test]
     fn non_finite_reports_are_dropped_and_clock_jumps_reanchor() {
         let mut tracker = DeviceTracker::new(None);
         let mut report = AccelReport {
