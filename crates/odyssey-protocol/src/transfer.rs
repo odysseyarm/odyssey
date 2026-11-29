@@ -53,7 +53,8 @@ pub fn pack_queued<E>(
     Ok((used, None))
 }
 
-#[cfg(all(test, feature = "serde"))]
+// These tests decode the packed reports as a host does; firmware builds reject report payloads.
+#[cfg(all(test, feature = "serde", any(feature = "std", not(feature = "device"))))]
 mod tests {
     use nalgebra::{Point2, Vector3};
 

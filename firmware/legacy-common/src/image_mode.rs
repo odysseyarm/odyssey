@@ -213,9 +213,11 @@ pub async fn run<'r, L: L2capChannels>(
                                     break 'capture;
                                 }
                             }
-                            Either3::First(Either3::First(Err(_))) | Either3::Second(()) => {
+                            Either3::First(Either3::First(Err(WaitForPacketError::Usb(_))))
+                            | Either3::Second(()) => {
                                 break 'capture;
                             }
+                            Either3::First(Either3::First(Err(_))) => {}
                             Either3::First(Either3::Second(packet))
                             | Either3::First(Either3::Third(packet)) => {
                                 ota_busy_reply(l2cap, ota, packet).await;
@@ -288,9 +290,11 @@ pub async fn run<'r, L: L2capChannels>(
                                 break 'capture;
                             }
                         }
-                        Either3::First(Either3::First(Err(_))) | Either3::Second(()) => {
+                        Either3::First(Either3::First(Err(WaitForPacketError::Usb(_))))
+                        | Either3::Second(()) => {
                             break 'capture;
                         }
+                        Either3::First(Either3::First(Err(_))) => {}
                         Either3::First(Either3::Second(packet))
                         | Either3::First(Either3::Third(packet)) => {
                             ota_busy_reply(l2cap, ota, packet).await;

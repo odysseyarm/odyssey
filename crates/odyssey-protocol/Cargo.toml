@@ -24,7 +24,7 @@ postcard-schema-ng = { version = "0.4.1", optional = true, default-features = fa
 [features]
 default = ["std"]
 std = ["nalgebra/std", "odyssey-common/std", "serde?/std"]
-# Firmware never receives image response payloads, so no_std builds omit those decoders.
+# Firmware never receives responses, reports or image data, so no_std builds omit those decoders.
 device = []
 pyo3 = ["dep:pyo3", "std"]
 schema = ["serde", "dep:postcard-schema-ng"]

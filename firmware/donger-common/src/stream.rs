@@ -80,11 +80,7 @@ impl StreamInfos {
     ///
     /// Since: Odyssey Desktop 0.7.0.
     pub fn enable(&self, req_id: u8, ty: PacketType) {
-        defmt::info!(
-            "Enable stream {:?}, id = {=u8}",
-            defmt::Debug2Format(&ty),
-            req_id
-        );
+        defmt::info!("Enable stream {:?}, id = {=u8}", ty, req_id);
         let si = match ty {
             PacketType::AccelReport() => &self.imu,
             PacketType::ImpactReport() => &self.impact,

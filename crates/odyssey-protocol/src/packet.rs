@@ -55,7 +55,11 @@ pub enum PacketData {
     ///
     /// Wire baseline: device protocol 0.1.4.
     #[cfg_attr(feature = "minicbor", n(2))]
-    ReadRegisterResponse(#[cfg_attr(feature = "minicbor", n(0))] ReadRegisterResponse),
+    ReadRegisterResponse(
+        #[cfg_attr(feature = "minicbor", n(0))]
+        #[device_to_host]
+        ReadRegisterResponse,
+    ),
     /// Since: Odyssey Desktop 0.6.0.
     ///
     /// Wire baseline: device protocol 0.1.4.
@@ -88,7 +92,11 @@ pub enum PacketData {
     ///
     /// Wire baseline: device protocol 0.1.4.
     #[cfg_attr(feature = "minicbor", n(7))]
-    ReadPropResponse(#[cfg_attr(feature = "minicbor", n(0))] Props),
+    ReadPropResponse(
+        #[cfg_attr(feature = "minicbor", n(0))]
+        #[device_to_host]
+        Props,
+    ),
     /// Since: Odyssey Desktop 0.7.5.
     ///
     /// Wire baseline: device protocol 0.1.6.
@@ -98,27 +106,47 @@ pub enum PacketData {
     ///
     /// Wire baseline: device protocol 0.1.6.
     #[cfg_attr(feature = "minicbor", n(9))]
-    LegacyObjectReport(#[cfg_attr(feature = "minicbor", n(0))] ObjectReport),
+    LegacyObjectReport(
+        #[cfg_attr(feature = "minicbor", n(0))]
+        #[device_to_host]
+        ObjectReport,
+    ),
     /// Since: Odyssey Desktop 0.7.5.
     ///
     /// Wire baseline: device protocol 0.1.6.
     #[cfg_attr(feature = "minicbor", n(10))]
-    LegacyCombinedMarkersReport(#[cfg_attr(feature = "minicbor", n(0))] CombinedMarkersReport),
+    LegacyCombinedMarkersReport(
+        #[cfg_attr(feature = "minicbor", n(0))]
+        #[device_to_host]
+        CombinedMarkersReport,
+    ),
     /// Since: Odyssey Desktop 0.7.5.
     ///
     /// Wire baseline: device protocol 0.1.6.
     #[cfg_attr(feature = "minicbor", n(11))]
-    MarkersReport(#[cfg_attr(feature = "minicbor", n(0))] MarkersReport),
+    MarkersReport(
+        #[cfg_attr(feature = "minicbor", n(0))]
+        #[device_to_host]
+        MarkersReport,
+    ),
     /// Since: Odyssey Desktop 0.6.0.
     ///
     /// Wire baseline: device protocol 0.1.4.
     #[cfg_attr(feature = "minicbor", n(12))]
-    AccelReport(#[cfg_attr(feature = "minicbor", n(0))] AccelReport),
+    AccelReport(
+        #[cfg_attr(feature = "minicbor", n(0))]
+        #[device_to_host]
+        AccelReport,
+    ),
     /// Since: Odyssey Desktop 0.6.0.
     ///
     /// Wire baseline: device protocol 0.1.4.
     #[cfg_attr(feature = "minicbor", n(13))]
-    ImpactReport(#[cfg_attr(feature = "minicbor", n(0))] ImpactReport),
+    ImpactReport(
+        #[cfg_attr(feature = "minicbor", n(0))]
+        #[device_to_host]
+        ImpactReport,
+    ),
     /// Since: Odyssey Desktop 0.6.0.
     ///
     /// Wire baseline: device protocol 0.1.4.
@@ -148,7 +176,11 @@ pub enum PacketData {
     ///
     /// Wire baseline: device protocol 0.1.4.
     #[cfg_attr(feature = "minicbor", n(19))]
-    ReadVersionResponse(#[cfg_attr(feature = "minicbor", n(0))] Version),
+    ReadVersionResponse(
+        #[cfg_attr(feature = "minicbor", n(0))]
+        #[device_to_host]
+        Version,
+    ),
     /// Since: Odyssey Desktop 0.6.0.
     ///
     /// Wire baseline: device protocol 0.1.4.
@@ -161,7 +193,11 @@ pub enum PacketData {
     ///
     /// Wire baseline: device protocol 0.1.4.
     #[cfg_attr(feature = "minicbor", n(21))]
-    BatteryReport(#[cfg_attr(feature = "minicbor", n(0))] BatteryReport),
+    BatteryReport(
+        #[cfg_attr(feature = "minicbor", n(0))]
+        #[device_to_host]
+        BatteryReport,
+    ),
     /// Since: Odyssey Desktop 0.6.0.
     ///
     /// Wire baseline: device protocol 0.1.4.
@@ -175,7 +211,11 @@ pub enum PacketData {
     ///
     /// Wire baseline: device protocol 0.1.4.
     #[cfg_attr(feature = "minicbor", n(23))]
-    SetDeviceNameResponse(#[cfg_attr(feature = "minicbor", n(0))] SetDeviceNameResult),
+    SetDeviceNameResponse(
+        #[cfg_attr(feature = "minicbor", n(0))]
+        #[device_to_host]
+        SetDeviceNameResult,
+    ),
     /// Since: Odyssey Desktop 0.7.0.
     ///
     /// Wire baseline: device protocol 0.1.6.
@@ -187,14 +227,7 @@ pub enum PacketData {
     #[cfg_attr(feature = "minicbor", n(25))]
     ImageStatus(
         #[cfg_attr(feature = "minicbor", n(0))]
-        #[cfg_attr(
-            all(feature = "serde", feature = "device", not(feature = "std")),
-            serde(deserialize_with = "crate::serde_reject::image_response")
-        )]
-        #[cfg_attr(
-            all(feature = "minicbor", feature = "device", not(feature = "std")),
-            cbor(decode_with = "crate::cbor::reject_image_response")
-        )]
+        #[device_to_host]
         crate::image::ImageStatus,
     ),
     /// Since: Odyssey Desktop 0.7.0.
@@ -203,14 +236,7 @@ pub enum PacketData {
     #[cfg_attr(feature = "minicbor", n(26))]
     ImageChunk(
         #[cfg_attr(feature = "minicbor", n(0))]
-        #[cfg_attr(
-            all(feature = "serde", feature = "device", not(feature = "std")),
-            serde(deserialize_with = "crate::serde_reject::image_response")
-        )]
-        #[cfg_attr(
-            all(feature = "minicbor", feature = "device", not(feature = "std")),
-            cbor(decode_with = "crate::cbor::reject_image_response")
-        )]
+        #[device_to_host]
         crate::image::ImageChunk,
     ),
     /// Since: Odyssey Desktop 0.7.0.
@@ -219,14 +245,7 @@ pub enum PacketData {
     #[cfg_attr(feature = "minicbor", n(27))]
     ImageObject(
         #[cfg_attr(feature = "minicbor", n(0))]
-        #[cfg_attr(
-            all(feature = "serde", feature = "device", not(feature = "std")),
-            serde(deserialize_with = "crate::serde_reject::image_response")
-        )]
-        #[cfg_attr(
-            all(feature = "minicbor", feature = "device", not(feature = "std")),
-            cbor(decode_with = "crate::cbor::reject_image_response")
-        )]
+        #[device_to_host]
         crate::image::ImageObject,
     ),
     /// One radio OTA request frame (`crate::ota::Request`), host to device. The device answers
@@ -277,14 +296,22 @@ pub enum PacketData {
     ///
     /// Wire baseline: device protocol 0.4.0.
     #[cfg_attr(feature = "minicbor", n(32))]
-    SparseMarkersReport(#[cfg_attr(feature = "minicbor", n(0))] crate::SparseMarkersReport),
+    SparseMarkersReport(
+        #[cfg_attr(feature = "minicbor", n(0))]
+        #[device_to_host]
+        crate::SparseMarkersReport,
+    ),
     /// IMU reports of one stream that were queued together.
     ///
     /// Since: Unreleased.
     ///
     /// Wire baseline: device protocol 0.4.0.
     #[cfg_attr(feature = "minicbor", n(33))]
-    AccelBatch(#[cfg_attr(feature = "minicbor", n(0))] crate::AccelBatch),
+    AccelBatch(
+        #[cfg_attr(feature = "minicbor", n(0))]
+        #[device_to_host]
+        crate::AccelBatch,
+    ),
 }
 
 /// Since: Odyssey Desktop 0.6.0.

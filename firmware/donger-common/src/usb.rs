@@ -14,7 +14,7 @@ pub async fn write_serial<'d, D: embassy_usb::driver::Driver<'d>>(
     let max_packet_size = usize::from(snd.max_packet_size());
     for chunk in data.chunks(max_packet_size) {
         if let Err(e) = snd.write_packet(chunk).await {
-            defmt::warn!("USB write error: {:?}", defmt::Debug2Format(&e));
+            defmt::warn!("USB write error: {:?}", e);
             return;
         }
     }

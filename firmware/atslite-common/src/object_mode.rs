@@ -498,20 +498,14 @@ async fn usb_read_loop<const N: usize>(
                         .await;
                 }
                 Ok(_) => {}
-                Err(e) => defmt::error!(
-                    "[object_mode] USB packet deserialization failed: {:?}",
-                    defmt::Debug2Format(&e)
-                ),
+                Err(e) => defmt::error!("[object_mode] USB packet deserialization failed: {:?}", e),
             },
             Err(EndpointError::Disabled) => {
                 defmt::debug!("[object_mode] USB endpoint disabled, waiting for a host");
                 usb_rcv.wait_enabled().await;
             }
             Err(e) => {
-                defmt::error!(
-                    "[object_mode] USB read error: {:?}",
-                    defmt::Debug2Format(&e)
-                );
+                defmt::error!("[object_mode] USB read error: {:?}", e);
                 Timer::after_millis(10).await;
             }
         }
@@ -617,8 +611,8 @@ async fn recv_loop<P: PagSensor, const Q: usize, const R: usize>(
                 use odyssey_protocol::StreamUpdateAction as S;
                 defmt::info!(
                     "[object_mode] StreamUpdate: action={:?}, packet_id={:?}",
-                    defmt::Debug2Format(&s.action),
-                    defmt::Debug2Format(&s.packet_id)
+                    s.action,
+                    s.packet_id
                 );
                 match s.action {
                     S::Enable => stream_infos.enable(pkt.id, s.packet_id),
@@ -1008,17 +1002,14 @@ async fn stream_loop<const N: usize, const R: usize>(
                 // the newer ones on USB, so they are dropped. The data queue holds only reports;
                 // replies to BLE requests are on the control queue and still go out.
                 l2cap.data_tx.clear();
-                let queued = || reports.try_receive().ok();
-                let used = match crate::packing::pack_queued(pkt, queued, &mut usb_snd_buf) {
+                let mut queued = || reports.try_receive().ok();
+                let used = match crate::packing::pack_queued(pkt, &mut queued, &mut usb_snd_buf) {
                     Ok((used, unsent)) => {
                         held_report = unsent;
                         used
                     }
                     Err(e) => {
-                        defmt::error!(
-                            "[stream_loop] USB packet serialization failed: {:?}",
-                            defmt::Debug2Format(&e)
-                        );
+                        defmt::error!("[stream_loop] USB packet serialization failed: {:?}", e);
                         continue;
                     }
                 };
@@ -1035,10 +1026,7 @@ async fn stream_loop<const N: usize, const R: usize>(
                     Either::Second(Ok(())) => {}
                     Either::Second(Err(e)) => {
                         image_state.abort.signal(());
-                        defmt::error!(
-                            "[stream_loop] USB write error: {:?}",
-                            defmt::Debug2Format(&e)
-                        );
+                        defmt::error!("[stream_loop] USB write error: {:?}", e);
                     }
                 }
             }

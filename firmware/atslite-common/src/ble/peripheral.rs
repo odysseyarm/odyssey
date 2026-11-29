@@ -87,7 +87,6 @@ pub async fn run<C>(
             let conn = match advertised {
                 Either3::First(Ok(conn)) => conn,
                 Either3::First(Err(e)) => {
-                    let e = defmt::Debug2Format(&e);
                     defmt::warn!("[adv] error (will retry): {:?}", e);
                     Timer::after_millis(250).await;
                     continue;
@@ -109,10 +108,7 @@ pub async fn run<C>(
             let bondable = is_pairing_active() || bond_stored;
             defmt::info!("[adv] setting bondable={}", bondable);
             if let Err(e) = conn.raw().set_bondable(bondable) {
-                defmt::warn!(
-                    "[adv] Failed to configure connection: {:?}",
-                    defmt::Debug2Format(&e)
-                );
+                defmt::warn!("[adv] Failed to configure connection: {:?}", e);
                 disconnect_and_wait(&conn).await;
                 continue;
             }
@@ -127,7 +123,7 @@ pub async fn run<C>(
                 Either3::First(Err(e)) => {
                     defmt::warn!(
                         "[adv] GATT event handling failed: {:?}, dropping the link",
-                        defmt::Debug2Format(&e)
+                        e
                     );
                     disconnect_and_wait(&conn).await;
                 }
@@ -181,10 +177,7 @@ fn sync_bonds<C: Controller, P: PacketPool>(stack: &Stack<'_, C, P>) -> bool {
     for bond in stored {
         match stack.add_bond_information(bond) {
             Ok(()) => loaded = true,
-            Err(e) => defmt::warn!(
-                "[ble] Failed to load bond into host: {:?}",
-                defmt::Debug2Format(&e)
-            ),
+            Err(e) => defmt::warn!("[ble] Failed to load bond into host: {:?}", e),
         }
     }
     if !loaded {
@@ -213,7 +206,6 @@ async fn disconnect_and_wait<P: PacketPool>(conn: &GattConnection<'_, '_, P>) {
 async fn ble_task<C: Controller, P: PacketPool>(mut runner: Runner<'_, C, P>) {
     loop {
         if let Err(e) = runner.run().await {
-            let e = defmt::Debug2Format(&e);
             defmt::error!("[ble_task] error: {:?}", e);
         }
     }
@@ -227,10 +219,7 @@ async fn gatt_events_task(
     let reason = loop {
         match conn.next().await {
             GattConnectionEvent::Disconnected { reason } => {
-                defmt::info!(
-                    "[peripheral] Disconnected: {:?}",
-                    defmt::Debug2Format(&reason)
-                );
+                defmt::info!("[peripheral] Disconnected: {:?}", reason);
                 break reason;
             }
             GattConnectionEvent::Encrypted {
@@ -278,10 +267,7 @@ async fn gatt_events_task(
                 }
             }
             GattConnectionEvent::PairingFailed(err) => {
-                defmt::warn!(
-                    "[peripheral] Pairing failed: {:?}",
-                    defmt::Debug2Format(&err)
-                );
+                defmt::warn!("[peripheral] Pairing failed: {:?}", err);
             }
             GattConnectionEvent::Gatt { event } => {
                 defmt::trace!("[peripheral] GATT event");
@@ -303,15 +289,12 @@ async fn gatt_events_task(
             _ => {}
         }
     };
-    defmt::info!(
-        "[gatt_events_task] completed with reason: {:?}",
-        defmt::Debug2Format(&reason)
-    );
+    defmt::info!("[gatt_events_task] completed with reason: {:?}", reason);
 
     if let Err(err) = reason.to_result() {
         defmt::warn!(
             "[gatt_events_task] Disconnect reason {:?}, keeping bond",
-            defmt::Debug2Format(&err)
+            err
         );
     }
 
@@ -453,7 +436,7 @@ async fn accept_l2cap<'a, C: Controller, P: PacketPool>(
             defmt::error!(
                 "[custom_task] Failed to accept L2CAP channel {}: {:?}",
                 which,
-                defmt::Debug2Format(&e)
+                e
             );
             None
         }
@@ -609,10 +592,7 @@ async fn control_tx_task<'a, C: trouble_host::Controller, P: PacketPool>(
                         );
                     }
                     Ok(Err(e)) => {
-                        defmt::error!(
-                            "[control_tx_task] L2CAP control send failed: {:?}",
-                            defmt::Debug2Format(&e)
-                        );
+                        defmt::error!("[control_tx_task] L2CAP control send failed: {:?}", e);
                         return;
                     }
                     Err(_) => {
@@ -644,8 +624,8 @@ async fn data_tx_task<'a, C: trouble_host::Controller, P: PacketPool>(
             Some(pkt) => pkt,
             None => tx_queue.receive().await,
         };
-        let queued = || tx_queue.try_receive().ok();
-        let used = match crate::packing::pack_queued(first, queued, &mut tx_buf) {
+        let mut queued = || tx_queue.try_receive().ok();
+        let used = match crate::packing::pack_queued(first, &mut queued, &mut tx_buf) {
             Ok((used, unsent)) => {
                 held = unsent;
                 used
@@ -666,7 +646,7 @@ async fn data_tx_task<'a, C: trouble_host::Controller, P: PacketPool>(
             Ok(Err(e)) => {
                 defmt::warn!(
                     "[data_tx_task] L2CAP data send failed (dropping packet): {:?}",
-                    defmt::Debug2Format(&e)
+                    e
                 );
                 return;
             }
@@ -702,10 +682,7 @@ async fn control_rx_task<'a, C: trouble_host::Controller, P: PacketPool>(
                 }
             }
             Err(e) => {
-                defmt::error!(
-                    "[control_rx_task] L2CAP control receive error: {:?}",
-                    defmt::Debug2Format(&e)
-                );
+                defmt::error!("[control_rx_task] L2CAP control receive error: {:?}", e);
                 return;
             }
         }
@@ -733,10 +710,7 @@ async fn data_rx_task<'a, C: trouble_host::Controller, P: PacketPool>(
                 }
             },
             Err(e) => {
-                defmt::error!(
-                    "[data_rx_task] L2CAP data receive error: {:?}",
-                    defmt::Debug2Format(&e)
-                );
+                defmt::error!("[data_rx_task] L2CAP data receive error: {:?}", e);
                 return;
             }
         }
