@@ -74,6 +74,18 @@ sensor observations, and optional independent truth. Arrival `elapsed_us` is not
 the IMU's wrapping device timestamp. Preserve both. Replay has no wall-clock
 sleeps: timing comes from recorded sensor data, not machine speed.
 
+IMU inputs carry `duration_us`, the measured interval covered by their means.
+The difference between report timestamps can also include missing intervals;
+replay must not stretch the next report's motion across them. Generated traces
+derive durations from their source timeline, while imported packets retain the
+firmware duration. Traces without this required field must be regenerated.
+
+Missing-IMU prediction uses a separate motion prior. Its noise parameters describe
+unknown motion, not stationary sensor noise. Current desktop values are
+uncalibrated: validate coasting and optical reacquisition with deliberately
+removed IMU intervals in independent motion recordings before release. Synthetic
+tests check propagation and timing contracts, not those physical parameter values.
+
 The same evaluator accepts captured tracking outputs from another backend or a
 bench run. Capture must identify the exact input trace. Never reuse labels from
 one run with observations from another. A report with no independent truth cannot

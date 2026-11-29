@@ -91,6 +91,8 @@ impl legacy_common::platform::Imu for AtsliteImu {
             // ticks (32 kHz): µs = ticks * 1000 / 32.
             let timestamp_delta = 1000 * (pkt.timestamp() as u32) / 32;
             self.ts_micros = self.ts_micros.wrapping_add(timestamp_delta);
+            self.recovery
+                .sampled(self.ts_micros, Instant::now().as_micros());
 
             Ok(legacy_common::platform::ImuData {
                 accel: [ax, ay, az],
@@ -128,6 +130,7 @@ impl legacy_common::platform::ImuReporter for AtsliteImuReporter {
         let motion = self.0.push(timestamp, accel, gyro, report_hz)?;
         Some(legacy_common::odyssey_protocol::AccelReport {
             timestamp,
+            duration_us: motion.duration_us,
             accel: motion.accel,
             gyro: motion.gyro,
         })

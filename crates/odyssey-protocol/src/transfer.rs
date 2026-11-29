@@ -72,6 +72,7 @@ mod tests {
                 timestamp: u32::MAX - n,
                 accel: Vector3::new(1.0, 2.0, 3.0),
                 gyro: Vector3::new(4.0, 5.0, 6.0),
+                duration_us: 10_000,
             }),
         }
     }
@@ -126,20 +127,20 @@ mod tests {
     }
 
     #[test]
-    fn eight_queued_imu_reports_leave_as_one_batch_and_the_ninth_waits() {
+    fn eight_queued_imu_reports_fit_seven_and_the_eighth_waits() {
         let (buf, used, unsent, left) =
             pack(core::array::from_fn::<_, 9, _>(|n| accel(7, n as u32)));
-        assert_eq!(used, 235);
+        assert_eq!(used, 220);
         assert_eq!(
             decode(&buf[..used]),
-            [(7, numbers([0, 1, 2, 3, 4, 5, 6, 7]))]
+            [(7, numbers([0, 1, 2, 3, 4, 5, 6]))]
         );
-        let unsent = unsent.expect("the ninth report starts the next transfer");
+        let unsent = unsent.expect("the eighth report starts the next transfer");
         assert_eq!(
             decode(&postcard::to_stdvec(&unsent).expect("encodes")),
-            [(7, numbers([8]))]
+            [(7, numbers([7]))]
         );
-        assert_eq!(left, 0);
+        assert_eq!(left, 1);
     }
 
     #[test]
@@ -153,7 +154,7 @@ mod tests {
             accel(7, 4),
             accel(7, 5),
         ]);
-        assert_eq!(used, 98 + 119);
+        assert_eq!(used, 98 + 127);
         assert_eq!(
             decode(&buf[..used]),
             [(2, numbers([])), (7, numbers([0, 1, 2, 3]))]
@@ -184,17 +185,19 @@ mod tests {
     #[test]
     fn a_first_packet_at_the_target_takes_nothing_from_the_queue() {
         let mut buf = [0; 64];
+        let packet = accel(7, 0);
+        let length = postcard::to_stdvec(&packet).expect("packet encodes").len();
         let packed = pack_queued(
-            accel(7, 0),
+            packet.clone(),
             || panic!("the queue must stay untouched"),
             encode,
             &mut buf,
-            31,
+            length,
         )
         .expect("packs");
-        assert!(matches!(packed, (31, None)));
+        assert!(matches!(packed, (used, None) if used == length));
 
-        pack_queued(accel(7, 0), || None, encode, &mut [0; 30], TARGET)
+        pack_queued(packet, || None, encode, &mut buf[..length - 1], TARGET)
             .expect_err("the first packet does not fit the buffer");
     }
 }

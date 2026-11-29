@@ -2163,7 +2163,7 @@ dependencies = [
 [[package]]
 name = "odyssey-cv"
 version = "0.1.0"
-source = "git+ssh://git@github.com/odysseyarm/odyssey-cv.git#7570e6457e0121b2e19d62975748b1c8941cb66e"
+source = "git+ssh://git@github.com/odysseyarm/odyssey-cv.git#de8b5e859e25cab580a2af80d5e69c1bc1194669"
 dependencies = [
  "arrayvec",
  "microfft",

@@ -2,16 +2,23 @@
 
 #[derive(Debug)]
 pub struct Recovery {
-    epoch_micros: u64,
+    timestamp_micros: u32,
+    observed_micros: u64,
     pending: bool,
 }
 
 impl Recovery {
     pub fn new(epoch_micros: u64) -> Self {
         Self {
-            epoch_micros,
+            timestamp_micros: 0,
+            observed_micros: epoch_micros,
             pending: false,
         }
+    }
+
+    pub fn sampled(&mut self, timestamp_micros: u32, observed_micros: u64) {
+        self.timestamp_micros = timestamp_micros;
+        self.observed_micros = observed_micros;
     }
 
     pub fn observe_status(&mut self, status: u8) {
@@ -23,10 +30,14 @@ impl Recovery {
         self.pending
     }
 
-    /// Call only after a successful FIFO flush. Returns elapsed host microseconds, wrapping at 2^32.
+    /// Advances the sensor timeline by elapsed host time after the last drained sample.
     pub fn flushed(&mut self, now_micros: u64) -> u32 {
         self.pending = false;
-        now_micros.wrapping_sub(self.epoch_micros) as u32
+        let timestamp = self
+            .timestamp_micros
+            .wrapping_add(now_micros.wrapping_sub(self.observed_micros) as u32);
+        self.sampled(timestamp, now_micros);
+        timestamp
     }
 }
 
@@ -56,5 +67,16 @@ mod tests {
         assert_eq!(recovery.flushed(105_000), 100_000);
         recovery.observe_status(2);
         assert_eq!(recovery.flushed(5_000 + u64::from(u32::MAX) + 21), 20);
+    }
+
+    #[test]
+    fn recovery_keeps_sensor_timeline_when_host_elapsed_differs() {
+        let mut recovery = Recovery::new(5_000);
+        recovery.sampled(u32::MAX - 999, 1_000_000);
+        recovery.observe_status(2);
+        assert_eq!(recovery.flushed(1_080_000), 79_000);
+        recovery.sampled(89_000, 1_090_000);
+        recovery.observe_status(2);
+        assert_eq!(recovery.flushed(1_100_000), 99_000);
     }
 }

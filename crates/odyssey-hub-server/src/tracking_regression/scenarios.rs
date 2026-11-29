@@ -197,6 +197,7 @@ fn generate(name: &str, trajectory: Trajectory) -> Trace {
     let mut frames = Vec::with_capacity(FRAME_COUNT);
     let mut samples = Vec::with_capacity(FRAME_COUNT * 2);
     let mut elapsed_us = 0_u64;
+    let mut previous_elapsed_us = 0;
     let mut noise = Perturbation(0x0d15_ea5e_1234_5678);
     for index in 0..FRAME_COUNT {
         if index != 0 {
@@ -269,6 +270,7 @@ fn generate(name: &str, trajectory: Trajectory) -> Trace {
             source_id: SOURCE_ID.into(),
             input: Input::Imu {
                 timestamp: timestamp_origin.wrapping_add(elapsed_us as u32),
+                duration_us: (elapsed_us - previous_elapsed_us) as u32,
                 accel,
                 gyro: [0.0; 3],
             },
@@ -277,6 +279,7 @@ fn generate(name: &str, trajectory: Trajectory) -> Trace {
             score,
             image_artifacts: Vec::new(),
         });
+        previous_elapsed_us = elapsed_us;
         let mut points = [[0; 2]; 16];
         if !dropped {
             for (output, pixel) in points.iter_mut().zip(projected) {

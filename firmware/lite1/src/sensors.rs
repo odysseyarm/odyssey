@@ -261,6 +261,8 @@ impl ImuSensor for Icm42688Sensor {
         self.next_packet += 1;
         (self.ts_micros, self.ts_quarters) =
             advance_icm_timestamp(self.ts_micros, self.ts_quarters, pkt.timestamp());
+        self.recovery
+            .sampled(self.ts_micros, Instant::now().as_micros());
         icm_data(pkt, self.ts_micros)
     }
 

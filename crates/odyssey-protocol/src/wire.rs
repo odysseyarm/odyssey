@@ -244,7 +244,9 @@ pub(super) struct AccelReport {
     timestamp: u32,
     accel: [i16; 3],
     gyro: [i16; 3],
+    duration_us: u32,
 }
+const _: () = assert!(size_of::<AccelReport>() == 20);
 
 // accel: x, y, z, 2048 = 1g
 // gyro: x, y, z, 16.4 = 1dps
@@ -254,6 +256,7 @@ impl From<super::AccelReport> for AccelReport {
             timestamp: value.timestamp,
             accel: value.accel.data.0[0].map(|a| (a / 9.806_65 * 2048.0).round() as i16),
             gyro: value.gyro.data.0[0].map(|g| (g.to_degrees() * 16.4).round() as i16),
+            duration_us: value.duration_us,
         }
     }
 }
@@ -267,6 +270,7 @@ impl From<AccelReport> for super::AccelReport {
                 .gyro
                 .map(|g| (f32::from(g) / 16.4).to_radians())
                 .into(),
+            duration_us: value.duration_us,
         }
     }
 }

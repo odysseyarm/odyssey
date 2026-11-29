@@ -99,7 +99,7 @@ pub trait ImuReporter: Default {
 ///
 /// Since: Unreleased.
 #[derive(Default)]
-pub struct EverySample;
+pub struct EverySample(Option<u32>);
 
 impl ImuReporter for EverySample {
     fn push(
@@ -109,8 +109,10 @@ impl ImuReporter for EverySample {
         gyro: nalgebra::Vector3<f32>,
         _report_hz: u16,
     ) -> Option<crate::odyssey_protocol::AccelReport> {
+        let duration_us = timestamp.wrapping_sub(self.0.replace(timestamp)?);
         Some(crate::odyssey_protocol::AccelReport {
             timestamp,
+            duration_us,
             accel,
             gyro,
         })
