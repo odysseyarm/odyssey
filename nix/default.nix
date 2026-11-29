@@ -316,6 +316,7 @@ in
       };
     private-closures = {
       host-artifacts = host.artifacts;
+      tracking-artifacts = host.trackingArtifacts;
     };
     outputs =
       desktopNixos.packages

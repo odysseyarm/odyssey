@@ -7,6 +7,10 @@ on:
   merge_group:
   workflow_dispatch:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
@@ -33,7 +37,7 @@ jobs:
       - name: Check public cache boundaries
         if: steps.impact.outputs.cache == 'true'
         run: nix shell --inputs-from . nixpkgs#python3 nixpkgs#zstd nixpkgs#jq nixpkgs#jujutsu nixpkgs#squashfsTools --command bash .github/actions/push-cache/test.sh
-      - name: Build public host dependencies and repository tools
+      - name: Build host dependency layer and repository tools
         id: deps
         if: steps.impact.outputs.host == 'true' || steps.impact.outputs.xtask == 'true'
         run: bash .github/actions/push-cache/build.sh
@@ -54,27 +58,31 @@ jobs:
           private-signing-key: ${{ secrets.PRIVATE_CACHE_SIGNING_KEY }}
           private-access-key-id: ${{ secrets.PRIVATE_CACHE_ACCESS_KEY_ID }}
           private-secret-access-key: ${{ secrets.PRIVATE_CACHE_SECRET_ACCESS_KEY }}
-      - name: Build host applications
+      - name: Cache trusted PR host dependencies privately
+        if: >-
+          steps.deps.outcome == 'success' &&
+          github.repository == 'odysseyarm/odyssey' &&
+          github.event_name == 'pull_request' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          github.actor != 'dependabot[bot]'
+        uses: ./.github/actions/push-cache
+        with:
+          private-builds: .#host.cargoArtifacts
+          private-signing-key: ${{ secrets.PRIVATE_CACHE_SIGNING_KEY }}
+          private-access-key-id: ${{ secrets.PRIVATE_CACHE_ACCESS_KEY_ID }}
+          private-secret-access-key: ${{ secrets.PRIVATE_CACHE_SECRET_ACCESS_KEY }}
+      - name: Build, test and lint host applications
         if: steps.impact.outputs.host == 'true'
-        run: nix build -L --no-link .#host
-      - name: Test host applications
-        if: steps.impact.outputs.host == 'true'
-        run: nix build -L --no-link .#checks.x86_64-linux.host-tests
+        run: nix build -L --no-link --keep-going .#host .#checks.x86_64-linux.host-tests .#checks.x86_64-linux.host-lint .#checks.x86_64-linux.host-lint-bins
       - name: Check postcard compatibility on host and firmware
         if: steps.impact.outputs.protocols == 'true'
         run: nix build -L --no-link .#checks.x86_64-linux.postcard-compatibility .#checks.x86_64-linux.better-ota-tests .#checks.x86_64-linux.ota-channel-tests .#checks.x86_64-linux.release-signing-tests .#checks.x86_64-linux.lite1-secure-boot-tests
-      - name: Test repository tools
+      - name: Test and lint repository tools
         if: steps.impact.outputs.xtask == 'true'
-        run: nix build -L --no-link .#checks.x86_64-linux.xtask-tests
+        run: nix build -L --no-link --keep-going .#checks.x86_64-linux.xtask-tests .#checks.x86_64-linux.xtask-lint .#checks.x86_64-linux.xtask-lint-bins
       - name: Build nRF52840 tracker images
         if: steps.impact.outputs.xtask == 'true'
         run: nix build -L --no-link .#firmware-legacy-vm-images
-      - name: Lint host applications
-        if: steps.impact.outputs.host == 'true'
-        run: nix build -L --no-link .#checks.x86_64-linux.host-lint .#checks.x86_64-linux.host-lint-bins
-      - name: Lint repository tools
-        if: steps.impact.outputs.xtask == 'true'
-        run: nix build -L --no-link .#checks.x86_64-linux.xtask-lint .#checks.x86_64-linux.xtask-lint-bins
       - name: Prove release rules and wire layouts
         id: proofs
         if: steps.impact.outputs.proofs == 'true'

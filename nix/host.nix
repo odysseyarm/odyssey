@@ -36,14 +36,14 @@ let
   );
   trackingArgs = hostArgs // {
     pname = "odyssey-tracking-regression";
-    cargoExtraArgs = "--locked --offline -p odyssey-hub-server --features tracking-regression --bin tracking-regression";
+    cargoExtraArgs = "--locked --offline -p odyssey-sim -p odyssey-hub-server --features odyssey-hub-server/tracking-regression";
   };
-  # The host layer already compiles every dependency of this selection.
-  trackingArtifacts = hostArtifacts;
+  trackingArtifacts = craneLib.buildDepsOnly (trackingArgs // { doCheck = false; });
   tracking = craneLib.buildPackage (
     trackingArgs
     // {
       cargoArtifacts = trackingArtifacts;
+      cargoExtraArgs = trackingArgs.cargoExtraArgs + " --bin tracking-regression";
       doCheck = false;
       postInstall = ''
         install -Dm644 ${notices} "$out/share/licenses/odyssey/THIRD_PARTY_NOTICES.txt"
@@ -84,6 +84,7 @@ in
 {
   # Host dependency layer, shared with other native-glibc builds of this workspace.
   artifacts = hostArtifacts;
+  inherit trackingArtifacts;
   packages = {
     default = host;
     inherit host tracking xtask;
@@ -93,7 +94,6 @@ in
       trackingArgs
       // {
         cargoArtifacts = trackingArtifacts;
-        cargoExtraArgs = "--locked --offline -p odyssey-sim -p odyssey-hub-server --features odyssey-hub-server/tracking-regression";
         cargoNextestExtraArgs = "--test-threads $NIX_BUILD_CORES";
         postCheck = ''
           cargo test ''${CARGO_PROFILE:+--profile $CARGO_PROFILE} --locked --offline -p odyssey-sim -p odyssey-hub-server \

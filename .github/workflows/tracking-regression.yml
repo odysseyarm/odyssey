@@ -12,6 +12,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   tracking:
     runs-on: ubuntu-latest
@@ -28,6 +32,31 @@ jobs:
       - uses: ./.github/actions/setup-nix
         if: steps.impact.outputs.tracking == 'true'
         with:
+          private-access-key-id: ${{ secrets.PRIVATE_CACHE_ACCESS_KEY_ID }}
+          private-secret-access-key: ${{ secrets.PRIVATE_CACHE_SECRET_ACCESS_KEY }}
+      - name: Build tracking dependencies
+        id: deps
+        if: steps.impact.outputs.tracking == 'true'
+        run: nix build -L --no-link .#tracking.cargoArtifacts
+      - name: Cache tracking dependencies privately
+        if: >-
+          steps.deps.outcome == 'success' &&
+          github.repository == 'odysseyarm/odyssey' &&
+          (
+            (
+              (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') &&
+              (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
+            ) ||
+            (
+              github.event_name == 'pull_request' &&
+              github.event.pull_request.head.repo.full_name == github.repository &&
+              github.actor != 'dependabot[bot]'
+            )
+          )
+        uses: ./.github/actions/push-cache
+        with:
+          private-builds: .#tracking.cargoArtifacts
+          private-signing-key: ${{ secrets.PRIVATE_CACHE_SIGNING_KEY }}
           private-access-key-id: ${{ secrets.PRIVATE_CACHE_ACCESS_KEY_ID }}
           private-secret-access-key: ${{ secrets.PRIVATE_CACHE_SECRET_ACCESS_KEY }}
       - name: Test regression contracts
