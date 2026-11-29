@@ -37,11 +37,14 @@ def check(
             ["nix-store", "--query", "--requisites", str(root.resolve())], text=True
         ).split()
         assert output in references and dependency in references
-        assert subprocess.run(
-            ["nix-store", "--check-validity", unbuilt_output],
-            stderr=subprocess.DEVNULL,
-            check=False,
-        ).returncode != 0
+        assert (
+            subprocess.run(
+                ["nix-store", "--check-validity", unbuilt_output],
+                stderr=subprocess.DEVNULL,
+                check=False,
+            ).returncode
+            != 0
+        )
 
         def offline(_selection: dict[str, str]) -> None:
             raise OSError("Connection unavailable")

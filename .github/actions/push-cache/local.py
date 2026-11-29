@@ -48,7 +48,11 @@ def register(db: sqlite3.Connection, plan: str) -> None:
         if fields[0] == "private-source" and len(fields) == 2:
             private.append(store_path(fields[1]))
             continue
-        if len(fields) < 4 or fields[0] not in ("closures", "private-closures", "outputs"):
+        if len(fields) < 4 or fields[0] not in (
+            "closures",
+            "private-closures",
+            "outputs",
+        ):
             raise ValueError(f"Invalid approval: {line!r}")
         policy, _name, drv, *outputs = fields
         store_path(drv)
