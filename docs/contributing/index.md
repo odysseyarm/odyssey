@@ -277,15 +277,20 @@ private key accordingly; mathematical purity does not authenticate a builder.
 
 ### Desktop release types
 
-Desktop publishes Stable from `odyssey-desktop-vX.Y.Z` tags. Scheduled runs
-publish Nightly twice daily; `workflow_dispatch` publishes one on demand. Nightly
-versions use the next patch and include UTC timestamp plus source commit, such as
-`0.7.6-nightly.20260619.t020000.gabcdef`. GitHub marks these releases as
-prereleases. Desktop has no self-updater; users choose releases and install them
+Desktop publishes Stable from `odyssey-desktop-vX.Y.Z` tags. A push to `master`
+that changes Desktop inputs (see `paths` in `desktop-release.yml`) publishes
+Nightly; `workflow_dispatch` on `master` publishes one on demand. Nightly is a
+single rolling prerelease tagged `odyssey-desktop-nightly`: each build replaces
+the previous one. Builds run one at a time, and while one runs only the newest
+waiting push is kept. Nightly versions use the next patch and include the
+commit's UTC timestamp plus its hash, such as
+`0.7.6-nightly.20260619.t020000.gabcdef`, so rebuilding a commit reproduces its
+version. Desktop has no self-updater; users choose releases and install them
 manually.
 
 For lab-only verification, dispatch with `publish_release=false`; build,
 installer and GUI checks still run, but no GitHub release or website is published.
+A dispatch from any branch other than `master` never publishes.
 
 The app reports full SemVer. Windows Installer accepts only three numeric
 version fields, so MSI upgrade checks use the numeric `X.Y.Z` core; firmware
@@ -348,6 +353,40 @@ the private infrastructure repository, not this contributor guide.
 
 ### NixOS package
 
+Users can select a binary channel without access to private source repositories:
+
+```nix
+inputs.odyssey.url = "github:odysseyarm/odyssey-nix";
+
+# In a NixOS module receiving inputs and pkgs:
+environment.systemPackages = [
+  inputs.odyssey.packages.${pkgs.system}.stable
+  # Select .nightly instead for the rolling prerelease.
+];
+```
+
+The public flake supports `x86_64-linux` and wraps prebuilt AppImages as unfree
+packages. `flake.lock` pins the selected channel until `nix flake update` advances
+it. Release publication preserves digest-addressed downloads, so old lockfiles
+remain usable after the rolling GitHub release changes. Channel pins update only
+after the build, installer, and Windows GUI gates succeed.
+
+The `odysseyarm/odyssey-nix` repository owns the flake and its public nixpkgs
+lockfile. Release CI updates only `channels.json`, using that repository's
+write deploy key stored as the source repository's `NIX_PUBLISH_KEY` secret.
+
+Dependency lockfiles are addressed by their contents, not the enclosing source
+tree. Windows and AppImage dependency layers also exclude the embedded build
+version, so source-only changes can reuse dependencies. Manifests, toolchains,
+features and build flags still affect the cache key.
+Approved finished outputs are cached separately from their private build
+closures; AppImages are unpacked for the source-leak scan.
+A changed commit still recompiles the application. An identical derivation can
+be substituted from cache; a cache miss builds normally.
+
+For direct installation of the native NixOS store output, the existing release
+asset and cache remain available:
+
 Desktop releases attach the pushed store path as
 `odyssey-desktop-nixos-store-path.txt`.
 
@@ -363,7 +402,7 @@ nix.settings.trusted-public-keys = [
 then fetch the path named by the release and install it:
 
 ```sh
-release=odyssey-desktop-v0.7.5  # choose a release tag that includes this asset
+release=odyssey-desktop-v0.7.5  # or odyssey-desktop-nightly; the release must include this asset
 store_path=$(curl -fsSL "https://github.com/odysseyarm/odyssey/releases/download/$release/odyssey-desktop-nixos-store-path.txt")
 nix copy --from https://cache.odysseyarm.com "$store_path"
 nix profile install "$store_path"

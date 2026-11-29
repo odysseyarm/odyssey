@@ -179,7 +179,7 @@ let
       inherit pname cargoExtraArgs;
       version = "0.0.0";
       src = source;
-      cargoLock = source + "/${workspace}/Cargo.lock";
+      cargoLock = builtins.toFile "Cargo.lock" (builtins.readFile (source + "/${workspace}/Cargo.lock"));
       cargoVendorDir = vendor workspace vendorOverrides;
       postUnpack = lib.optionalString (workspace != ".") ''
         sourceRoot="$sourceRoot/${workspace}"

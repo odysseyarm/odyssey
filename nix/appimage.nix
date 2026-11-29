@@ -43,8 +43,6 @@ let
     }
     // nativeEnvironment
     // {
-      inherit version;
-      ODYSSEY_BUILD_VERSION = version;
       nativeBuildInputs = nativeInputs ++ backend.tools;
       buildInputs = libs;
       preBuild = backend.prelude + ''
@@ -60,13 +58,20 @@ let
       cargoBuildCommand = backend.build;
       doCheck = false;
     };
+  # The layer carries no build version, so every Nightly of one lock file reuses it.
   cargoArtifacts = craneLib.buildDepsOnly (
     args
     // {
       buildPhaseCargoCommand = "${backend.build} ${args.cargoExtraArgs}";
     }
   );
-  desktop = craneLib.buildPackage (common.withPrivateSource args // { inherit cargoArtifacts; });
+  desktop = craneLib.buildPackage (
+    common.withPrivateSource args
+    // {
+      inherit cargoArtifacts version;
+      ODYSSEY_BUILD_VERSION = version;
+    }
+  );
 
   # Portability contract, shared by the bundler and the verifier.
   #  * The loader, glibc and libgcc_s come from the host (PT_INTERP is the
@@ -221,5 +226,6 @@ let
 in
 {
   packages.desktop-appimage = appimage;
+  packages.desktop-appimage-deps = cargoArtifacts;
   checks.desktop-appimage-contract = contract;
 }

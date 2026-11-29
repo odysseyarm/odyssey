@@ -8,10 +8,34 @@ name: Desktop Release
 
 on:
   push:
+    branches: [master]
     tags:
       - 'odyssey-desktop-v*.*.*'
-  schedule:
-    - cron: '0 2,14 * * *'
+    # Tag pushes skip this filter, so Stable always builds. Every crate counts, which keeps
+    # the list right when Desktop gains a dependency.
+    # shortcut: the firmware crates and data Desktop reads are listed by hand; extend the
+    # list when crates/ gains another path dependency or embedded file under firmware/.
+    paths:
+      - crates/**
+      - firmware/cc312-verifier/**
+      - firmware/release-signing/**
+      - firmware/manifests/**
+      - firmware/memory/**
+      - firmware/dongle-fw/memory-dongle.kdl
+      - tools/**
+      - nix/**
+      - flake.nix
+      - flake.lock
+      - Cargo.toml
+      - Cargo.lock
+      - rust-toolchain.toml
+      - .cargo/**
+      - THIRD_PARTY_NOTICES.txt
+      - LICENSE
+      - .github/workflows/desktop-release.yml
+      - .github/scripts/windows-*.ps1
+      - .github/actions/setup-nix/**
+      - .github/actions/push-cache/**
   workflow_dispatch:
     inputs:
       publish_release:
@@ -21,6 +45,10 @@ on:
 
 permissions:
   contents: read
+
+# Serialize publication so an older build cannot replace a newer Nightly.
+concurrency:
+  group: desktop-release-${{ github.ref }}
 
 jobs:
   check-version:
@@ -55,11 +83,12 @@ jobs:
               exit 1
             fi
             next_patch=$((patch + 1))
-            stamp=$(date -u +%Y%m%d.t%H%M%S)
+            # Commit time, not build time: rebuilding a commit yields the same version and Nix outputs.
+            stamp=$(TZ=UTC git log -1 --format=%cd --date=format-local:%Y%m%d.t%H%M%S)
             sha=$(git rev-parse --short=12 "$GITHUB_SHA")
             version="$major.$minor.$next_patch-nightly.$stamp.g$sha"
             release_type=nightly
-            release_tag="odyssey-desktop-v$version"
+            release_tag=odyssey-desktop-nightly
           fi
           {
             echo "version=$version"
@@ -81,9 +110,12 @@ jobs:
       - uses: actions/checkout@v5
       - uses: ./.github/actions/setup-nix
       - name: Build Windows release and GUI smoke packages
+        id: build
         run: |
           out=$(nix build --impure -L --no-link --print-out-paths .#desktop-windows)
           gui=$(nix build --impure -L --no-link --print-out-paths .#desktop-windows-gui)
+          echo "out=$out" >> "$GITHUB_OUTPUT"
+          echo "gui=$gui" >> "$GITHUB_OUTPUT"
           mkdir prebuilt-windows
           cp -rL "$out"/. prebuilt-windows/
           mkdir windows-gui-package
@@ -98,6 +130,13 @@ jobs:
           name: odyssey-desktop-windows-gui
           path: windows-gui-package
           if-no-files-found: error
+      - uses: ./.github/actions/push-cache
+        with:
+          paths: ${{ steps.build.outputs.out }} ${{ steps.build.outputs.gui }}
+          public-builds: .#desktop-windows-deps
+          signing-key: ${{ secrets.NIX_SIGNING_KEY }}
+          access-key-id: ${{ secrets.R2_ACCESS_KEY_ID }}
+          secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
 
   bundle:
     name: Bundle MSI
@@ -198,7 +237,7 @@ jobs:
               }
               await new Promise(resolve => setTimeout(resolve, 30000));
             }
-            throw new Error('No admitted Windows GUI result. Non-maintainer pushes and scheduled/manual runs need exact-artifact approval in odysseyarm/odyssey-lab.');
+            throw new Error('No admitted Windows GUI result. Non-maintainer pushes and manual runs need exact-artifact approval in odysseyarm/odyssey-lab.');
 
   appimage:
     name: Bundle AppImage
@@ -214,14 +253,24 @@ jobs:
       - uses: actions/checkout@v5
       - uses: ./.github/actions/setup-nix
       - name: Build and verify AppImage
+        id: build
         run: |
-          ODYSSEY_BUILD_VERSION="$VERSION" nix build --impure -L .#desktop-appimage .#checks.x86_64-linux.desktop-appimage-contract
+          out=$(nix build --impure -L --no-link --print-out-paths .#desktop-appimage)
+          nix build --impure -L --no-link .#checks.x86_64-linux.desktop-appimage-contract
+          echo "out=$out" >> "$GITHUB_OUTPUT"
           mkdir -p dist
-          cp "result/Odyssey-$VERSION-x86_64.AppImage" dist/
+          cp "$out/Odyssey-$VERSION-x86_64.AppImage" dist/
       - uses: actions/upload-artifact@v6
         with:
           name: odyssey-desktop-appimage
           path: dist
+      - uses: ./.github/actions/push-cache
+        with:
+          paths: ${{ steps.build.outputs.out }}
+          public-builds: .#desktop-appimage-deps
+          signing-key: ${{ secrets.NIX_SIGNING_KEY }}
+          access-key-id: ${{ secrets.R2_ACCESS_KEY_ID }}
+          secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
 
 
   nixos-prebuilt:
@@ -263,7 +312,8 @@ jobs:
     name: Create GitHub Release
     runs-on: ubuntu-latest
     needs: [check-version, bundle, windows-ui-smoke, appimage, nixos-prebuilt]
-    if: (github.event_name == 'push' && github.ref_type == 'tag') || github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.publish_release)
+    # Only master may replace the rolling Nightly release; other branches build and test without publishing.
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish_release && github.ref == 'refs/heads/master')
     permissions:
       contents: write
     env:
@@ -271,6 +321,7 @@ jobs:
       RELEASE_TYPE: ${{ needs.check-version.outputs.release_type }}
       RELEASE_TAG: ${{ needs.check-version.outputs.release_tag }}
     steps:
+      - uses: actions/checkout@v5
       - uses: actions/download-artifact@v6
         with:
           name: odyssey-desktop-msi
@@ -280,35 +331,66 @@ jobs:
       - uses: actions/download-artifact@v6
         with:
           name: odyssey-desktop-nixos-store-path
-      # Re-running a tag replaces the artifacts. The release exists by then, so create
-      # it only when it is missing.
       - name: Publish release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NOTES: Windows installers, Linux AppImage, and a NixOS prebuilt package. Full Windows installer includes Orbbec camera software, so installing and calibrating need no internet connection. For computers that must never connect to the internet, install with OFFLINE_MODE=1 (see crates/odyssey-desktop/OFFLINE.md).
         run: |
           set -eu
-          if ! gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            if [ "$RELEASE_TYPE" = nightly ]; then
-              gh release create "$RELEASE_TAG" \
-                --repo "$GITHUB_REPOSITORY" \
-                --target "$GITHUB_SHA" \
-                --title "Odyssey Desktop Nightly $VERSION" \
-                --prerelease \
-                --notes "Nightly build $VERSION — Windows installers, Linux AppImage, and a NixOS prebuilt package. Full Windows installer includes Orbbec camera software, so installing and calibrating need no internet connection. For computers that must never connect to the internet, install with OFFLINE_MODE=1 (see crates/odyssey-desktop/OFFLINE.md)."
+          assets=(
+            "Odyssey-$VERSION-win-x64.msi"
+            "Odyssey-$VERSION-win-x64-full.msi"
+            "Odyssey-$VERSION-x86_64.AppImage"
+            "odyssey-desktop-nixos-store-path.txt"
+          )
+          if [ "$RELEASE_TYPE" = nightly ]; then
+            if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' > previous-assets; then
+              gh release upload "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --clobber "${assets[@]}"
+              gh api --method PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/$RELEASE_TAG" \
+                -f "sha=$GITHUB_SHA" -F force=true
+              gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+                --target "$GITHUB_SHA" --title "Odyssey Desktop Nightly $VERSION" \
+                --prerelease --latest=false --notes "Nightly build $VERSION — $NOTES"
+              while IFS= read -r asset; do
+                if [[ ! " ${assets[*]} " == *" $asset "* ]]; then
+                  gh release delete-asset "$RELEASE_TAG" "$asset" --repo "$GITHUB_REPOSITORY" --yes
+                fi
+              done < previous-assets
             else
+              gh release create "$RELEASE_TAG" "${assets[@]}" \
+                --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+                --title "Odyssey Desktop Nightly $VERSION" \
+                --prerelease --latest=false --notes "Nightly build $VERSION — $NOTES"
+            fi
+          else
+            if ! gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
               gh release create "$RELEASE_TAG" \
                 --repo "$GITHUB_REPOSITORY" \
                 --target "$GITHUB_SHA" \
                 --title "Odyssey Desktop v$VERSION" \
-                --notes "Odyssey $VERSION — Windows installers, Linux AppImage, and a NixOS prebuilt package. Full Windows installer includes Orbbec camera software, so installing and calibrating need no internet connection. For computers that must never connect to the internet, install with OFFLINE_MODE=1 (see crates/odyssey-desktop/OFFLINE.md)."
+                --notes "Odyssey $VERSION — $NOTES"
             fi
+            gh release upload "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --clobber "${assets[@]}"
           fi
-          gh release upload "$RELEASE_TAG" \
-            --repo "$GITHUB_REPOSITORY" --clobber \
-            "Odyssey-$VERSION-win-x64.msi" \
-            "Odyssey-$VERSION-win-x64-full.msi" \
-            "Odyssey-$VERSION-x86_64.AppImage" \
-            "odyssey-desktop-nixos-store-path.txt"
+      - uses: ./.github/actions/setup-nix
+      - name: Check out public Nix channels
+        uses: actions/checkout@v5
+        with:
+          repository: odysseyarm/odyssey-nix
+          ssh-key: ${{ secrets.NIX_PUBLISH_KEY }}
+          path: desktop-nix-publish
+      - name: Publish public Nix binary channels
+        env:
+          GH_TOKEN: ${{ github.token }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          NIX_PUBLISH_DIR: ${{ github.workspace }}/desktop-nix-publish
+        run: nix shell --inputs-from . nixpkgs#awscli2 --command bash tools/publish-desktop-nix.sh "$RELEASE_TYPE" "$VERSION" "Odyssey-$VERSION-x86_64.AppImage"
+      - name: Refresh nightly downloads
+        if: needs.check-version.outputs.release_type == 'nightly'
+        env:
+          GH_TOKEN: ${{ secrets.SITE_DISPATCH_TOKEN }}
+        run: gh api repos/odysseyarm/odysseyarm.github.io/dispatches -f event_type=odyssey-release
   website:
     needs: [check-version, github-release]
     if: needs.check-version.outputs.release_type == 'stable'

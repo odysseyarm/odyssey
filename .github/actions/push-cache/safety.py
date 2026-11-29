@@ -2,6 +2,7 @@
 import bz2
 import gzip
 import hashlib
+import os
 import lzma
 import shutil
 import subprocess
@@ -14,7 +15,7 @@ import zlib
 from collections.abc import Collection, Iterable
 from pathlib import Path
 from io import BufferedIOBase
-from typing import IO
+from typing import IO, Literal
 
 MAX_ARCHIVE_DEPTH = 8
 
@@ -79,8 +80,67 @@ def _scan_file(
         raise ValueError(f"Archive nesting exceeds {MAX_ARCHIVE_DEPTH}: {path}")
     with open(path, "rb") as stream:
         magic = stream.read(8)
+        stream.seek(8)
+        appimage_header = stream.read(8)
         stream.seek(257)
         tar_magic = stream.read(5)
+    if magic.startswith(b"\x7fELF") and appimage_header[:3] == b"AI\x02":
+        if magic[4] not in (1, 2) or magic[5] not in (1, 2):
+            raise ValueError(f"Unsupported AppImage ELF header: {path}")
+        width = 4 if magic[4] == 1 else 8
+        order: Literal["little", "big"] = "little" if magic[5] == 1 else "big"
+        with open(path, "rb") as stream:
+            stream.seek(32 if width == 4 else 40)
+            section_offset = int.from_bytes(stream.read(width), order)
+            stream.seek(46 if width == 4 else 58)
+            section_size = int.from_bytes(stream.read(2), order)
+            section_count = int.from_bytes(stream.read(2), order)
+        if not section_offset or not section_size or not section_count:
+            raise ValueError(f"Invalid AppImage SquashFS offset: {path}")
+        offset = section_offset + section_size * section_count
+        with open(path, "rb") as stream:
+            stream.seek(0, 2)
+            size = stream.tell()
+            stream.seek(offset)
+            squashfs_magic = stream.read(4)
+        if offset < 16 or offset + 4 > size or squashfs_magic != b"hsqs":
+            raise ValueError(f"Invalid AppImage SquashFS offset: {path}")
+        with tempfile.TemporaryDirectory() as directory:
+            result = subprocess.run(
+                [
+                    "unsquashfs",
+                    "-no-progress",
+                    "-o",
+                    str(offset),
+                    "-d",
+                    directory,
+                    str(path),
+                ],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+            if result.returncode:
+                raise ValueError(
+                    f"Cannot extract AppImage {path}: {result.stderr.decode(errors='replace')}"
+                )
+            root = Path(directory).resolve()
+            for current, dirs, files in os.walk(directory, followlinks=False):
+                for name in dirs + files:
+                    entry = Path(current) / name
+                    resolved = entry.resolve()
+                    if not resolved.is_relative_to(root):
+                        raise ValueError(
+                            f"AppImage contains escaping path or symlink: {entry}"
+                        )
+                    if entry.is_symlink():
+                        if entry.is_dir():
+                            dirs.remove(name)
+                        continue
+                    if entry.is_file() and scan_file(
+                        entry, fingerprints, forbidden_paths, depth + 1, public_graph
+                    ):
+                        return True
+        return False
     if magic.startswith(
         (
             b"7z\xbc\xaf\x27\x1c",
