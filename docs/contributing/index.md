@@ -200,8 +200,9 @@ Host and Tracking Regression workflows cancel superseded PR runs.
 
 Public uploads need `NIX_SIGNING_KEY`, `R2_ACCESS_KEY_ID` and
 `R2_SECRET_ACCESS_KEY`. Private-only uploads need only `PRIVATE_CACHE_SIGNING_KEY`,
-`PRIVATE_CACHE_ACCESS_KEY_ID` and `PRIVATE_CACHE_SECRET_ACCESS_KEY`. Selecting
-private paths without those credentials fails rather than claiming to cache them.
+`PRIVATE_CACHE_ACCESS_KEY_ID` and `PRIVATE_CACHE_SECRET_ACCESS_KEY`. Explicit
+`private-builds` uploads fail without those credentials. Automatically withheld
+Microsoft inputs can remain local when no private upload is requested.
 Jobs with private-cache read keys can consume that cache. Do not put private
 sources or compiled artifacts in GitHub's built-in Actions cache: fork PRs can
 restore base-branch caches.

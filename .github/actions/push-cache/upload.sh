@@ -6,8 +6,10 @@ cache_action_path=$(dirname "$(realpath "$0")")
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 selection=$(PRIVATE_SELECTION="$tmp/private-paths" bash "$cache_action_path/paths.sh")
-if [ -s "$tmp/private-paths" ]; then
+if [ -n "${PRIVATE_BUILDS:-}" ] && [ -s "$tmp/private-paths" ]; then
   : "${PRIVATE_SIGNING_KEY:?Set PRIVATE_SIGNING_KEY for private uploads}"
+fi
+if [ -n "${PRIVATE_SIGNING_KEY:-}" ] && [ -s "$tmp/private-paths" ]; then
   : "${PRIVATE_ACCESS_KEY_ID:?Set PRIVATE_ACCESS_KEY_ID for private uploads}"
   : "${PRIVATE_SECRET_ACCESS_KEY:?Set PRIVATE_SECRET_ACCESS_KEY for private uploads}"
 fi
@@ -22,7 +24,7 @@ if [ -n "$selection" ]; then
   nix store sign -k "$key" --stdin <<<"$selection"
   nix copy --no-recursive --to 's3://odyssey-cache?endpoint=a3499d8c0c6b0de52bda690ab62c8ded.r2.cloudflarestorage.com&region=auto&compression=zstd&parallel-compression=true' --stdin <<<"$selection"
 fi
-if [ -s "$tmp/private-paths" ]; then
+if [ -n "${PRIVATE_SIGNING_KEY:-}" ] && [ -s "$tmp/private-paths" ]; then
   printf '%s' "$PRIVATE_SIGNING_KEY" >"$tmp/private-key"
   nix store sign -r -k "$tmp/private-key" --stdin <"$tmp/private-paths"
   AWS_ACCESS_KEY_ID=$PRIVATE_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY=$PRIVATE_SECRET_ACCESS_KEY \

@@ -39,6 +39,7 @@ def check() -> None:
         nix.chmod(0o755)
         base = {"PATH": f"{bindir}:{os.environ['PATH']}", "CALL_LOG": str(log)}
         private = {
+            "PRIVATE_BUILDS": ".#tracking.cargoArtifacts",
             "PRIVATE_SIGNING_KEY": "private-key",
             "PRIVATE_ACCESS_KEY_ID": "private-id",
             "PRIVATE_SECRET_ACCESS_KEY": "private-secret",
@@ -81,6 +82,20 @@ def check() -> None:
         )
         assert public.returncode == 0, public.stderr
         assert "s3://odyssey-cache?" in log.read_text()
+        log.unlink()
+        withheld = run(
+            script,
+            base
+            | {
+                "TEST_PUBLIC": "1",
+                "TEST_PRIVATE": "1",
+                "NIX_SIGNING_KEY": "public-key",
+            },
+        )
+        assert withheld.returncode == 0, withheld.stderr
+        calls = log.read_text()
+        assert "s3://odyssey-cache?" in calls
+        assert "s3://odyssey-cache-private?" not in calls
 
 
 if __name__ == "__main__":

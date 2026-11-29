@@ -24,7 +24,7 @@ inputs:
     required: false
     default: ''
   private-signing-key:
-    description: Private cache signing key (PRIVATE_CACHE_SIGNING_KEY); required for nonempty private selections
+    description: Private cache signing key (PRIVATE_CACHE_SIGNING_KEY); required for explicit private-builds uploads
     required: false
     default: ''
   private-access-key-id:
