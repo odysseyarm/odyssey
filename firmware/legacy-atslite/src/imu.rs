@@ -7,7 +7,7 @@ use embassy_nrf::peripherals::{P0_21, SPIM4};
 use embassy_nrf::ppi::{self, Ppi};
 use embassy_nrf::timer::{self, Timer};
 use embassy_nrf::{Peri, interrupt, spim};
-use embassy_time::Delay;
+use embassy_time::{Delay, Instant};
 use embedded_hal_bus::spi::ExclusiveDevice;
 use icm426xx::{ICM42688, Ready};
 
@@ -22,6 +22,7 @@ pub struct AtsliteImu {
     next_packet: usize,
     // Sum of FIFO timestamp deltas, in microseconds.
     ts_micros: u32,
+    recovery: atslite_common::icm_fifo::Recovery,
 }
 
 /// Since: Odyssey Desktop 0.7.0.
@@ -41,7 +42,7 @@ impl legacy_common::platform::Imu for AtsliteImu {
         &mut self,
     ) -> impl Future<Output = Result<legacy_common::platform::ImuData, Self::Error>> {
         async move {
-            if self.next_packet >= self.packet_count {
+            if self.next_packet >= self.packet_count && !self.recovery.pending() {
                 // Packets beyond the buffer stay in the FIFO for the next read.
                 self.packet_count = self
                     .inner
@@ -50,10 +51,26 @@ impl legacy_common::platform::Imu for AtsliteImu {
                     .map_err(|_| ImuError)?
                     .min((FIFO_WORDS - 1) / 5);
                 self.next_packet = 0;
-                if self.packet_count == 0 {
-                    return Err(ImuError);
-                }
+                self.recovery
+                    .observe_status(bytemuck::cast_slice::<u32, u8>(&self.buffer)[1]);
             }
+            if self.recovery.pending() {
+                self.packet_count = 0;
+                self.inner
+                    .ll()
+                    .bank::<0>()
+                    .signal_path_reset()
+                    .async_modify(|w| w.fifo_flush(1))
+                    .await
+                    .map_err(|_| ImuError)?;
+                self.ts_micros = self.recovery.flushed(Instant::now().as_micros());
+                defmt::warn!("ICM FIFO full; discarded backlog and resynced timestamp");
+                return Err(ImuError);
+            }
+            if self.packet_count == 0 {
+                return Err(ImuError);
+            }
+
             let start = 4 + self.next_packet * 20;
             self.next_packet += 1;
             let pkt = bytemuck::from_bytes::<icm426xx::fifo::FifoPacket4>(
@@ -84,7 +101,7 @@ impl legacy_common::platform::Imu for AtsliteImu {
     }
 
     fn has_pending_data(&self) -> bool {
-        self.next_packet < self.packet_count
+        self.recovery.pending() || self.next_packet < self.packet_count
     }
 }
 
@@ -229,6 +246,7 @@ where
             packet_count: 0,
             next_packet: 0,
             ts_micros: 0,
+            recovery: atslite_common::icm_fifo::Recovery::new(Instant::now().as_micros()),
         },
         AtsliteImuInterrupt { int1 },
     )

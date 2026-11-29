@@ -630,6 +630,7 @@ async fn imu_loop<P: Platform>(
             Ok(data) => data,
             Err(_error) => {
                 defmt::error!("Failed to read IMU data");
+                reporter = P::ImuReporter::default();
                 continue;
             }
         };
