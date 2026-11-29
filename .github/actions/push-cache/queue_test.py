@@ -125,6 +125,36 @@ def check(
             "SELECT status FROM approvals WHERE policy='outputs'"
         ).fetchone() == ("uploaded",)
         db.close()
+        db = local.open_queue(state)
+
+        def copy_private(selected: dict[str, str]) -> None:
+            paths = subprocess.check_output(
+                [
+                    "nix-store",
+                    "--query",
+                    "--requisites",
+                    "--include-outputs",
+                    *selected["PRIVATE_BUILDS"].split(),
+                ],
+                text=True,
+            ).split()
+            subprocess.run(
+                [
+                    "nix",
+                    "copy",
+                    "--to",
+                    f"file://{work}/private-cache",
+                    *paths,
+                ],
+                check=True,
+            )
+
+        local.flush(db, state, copy_private)
+        assert not local.pending_selection(db)[0] and not root.is_symlink()
+        for path in (drv, output, dependency):
+            store_hash = Path(path).name.split("-", 1)[0]
+            assert (state / "private-cache" / f"{store_hash}.narinfo").is_file()
+        db.close()
     print(
         "Queue self-check passed: revision changes, reboot recovery, retry retention, build-closure GC roots, and successful acknowledgement"
     )
