@@ -131,10 +131,7 @@ mod tests {
         let (buf, used, unsent, left) =
             pack(core::array::from_fn::<_, 9, _>(|n| accel(7, n as u32)));
         assert_eq!(used, 220);
-        assert_eq!(
-            decode(&buf[..used]),
-            [(7, numbers([0, 1, 2, 3, 4, 5, 6]))]
-        );
+        assert_eq!(decode(&buf[..used]), [(7, numbers([0, 1, 2, 3, 4, 5, 6]))]);
         let unsent = unsent.expect("the eighth report starts the next transfer");
         assert_eq!(
             decode(&postcard::to_stdvec(&unsent).expect("encodes")),

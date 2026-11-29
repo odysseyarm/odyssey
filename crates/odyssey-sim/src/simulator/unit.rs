@@ -945,7 +945,10 @@ impl Unit {
     }
 
     fn emit_imu(&mut self, io: &mut Io<'_>) {
-        let duration_us = io.now_ms.saturating_sub(self.last_imu).saturating_mul(1_000);
+        let duration_us = io
+            .now_ms
+            .saturating_sub(self.last_imu)
+            .saturating_mul(1_000);
         let elapsed_s = duration_us as f64 / 1_000_000.0;
         let turned = std::mem::take(&mut self.turned);
         self.last_imu = io.now_ms;
