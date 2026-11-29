@@ -227,10 +227,7 @@ async fn gatt_events_task(
     let reason = loop {
         match conn.next().await {
             GattConnectionEvent::Disconnected { reason } => {
-                defmt::info!(
-                    "[peripheral] Disconnected: {:?}",
-                    defmt::Debug2Format(&reason)
-                );
+                defmt::info!("[peripheral] Disconnected: {:?}", reason);
                 break reason;
             }
             GattConnectionEvent::Encrypted {
@@ -303,15 +300,12 @@ async fn gatt_events_task(
             _ => {}
         }
     };
-    defmt::info!(
-        "[gatt_events_task] completed with reason: {:?}",
-        defmt::Debug2Format(&reason)
-    );
+    defmt::info!("[gatt_events_task] completed with reason: {:?}", reason);
 
     if let Err(err) = reason.to_result() {
         defmt::warn!(
             "[gatt_events_task] Disconnect reason {:?}, keeping bond",
-            defmt::Debug2Format(&err)
+            err
         );
     }
 
@@ -644,8 +638,8 @@ async fn data_tx_task<'a, C: trouble_host::Controller, P: PacketPool>(
             Some(pkt) => pkt,
             None => tx_queue.receive().await,
         };
-        let queued = || tx_queue.try_receive().ok();
-        let used = match crate::packing::pack_queued(first, queued, &mut tx_buf) {
+        let mut queued = || tx_queue.try_receive().ok();
+        let used = match crate::packing::pack_queued(first, &mut queued, &mut tx_buf) {
             Ok((used, unsent)) => {
                 held = unsent;
                 used

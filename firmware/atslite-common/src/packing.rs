@@ -11,7 +11,7 @@ const PACKING_TARGET: usize = crate::ble::peripheral::DATA_MPS as usize - 2;
 /// bytes used and the packet that did not fit, which starts the next transfer.
 pub(crate) fn pack_queued(
     first: Packet,
-    queued: impl FnMut() -> Option<Packet>,
+    queued: &mut dyn FnMut() -> Option<Packet>,
     buf: &mut [u8],
 ) -> Result<(usize, Option<Packet>), postcard::Error> {
     let encode = |packet: &Packet, out: &mut [u8]| {

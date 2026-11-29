@@ -21,6 +21,9 @@ pub fn postcard_schema(input: TokenStream) -> TokenStream {
 /// `no_cbor` skips minicbor, for types another type carries through a
 /// `serde(from = ..., into = ...)`.
 ///
+/// `#[device_to_host]` on an enum variant's field makes firmware (`device` without `std`)
+/// reject that payload instead of linking a decoder for something it only ever sends.
+///
 /// ```ignore
 /// #[protocol_type]
 /// #[repr(C)]
@@ -52,7 +55,34 @@ pub fn protocol_type(args: TokenStream, item: TokenStream) -> TokenStream {
             )]
         }
     });
-    let item = proc_macro2::TokenStream::from(item);
+    let mut item = syn::parse_macro_input!(item as syn::DeriveInput);
+    if let syn::Data::Enum(data) = &mut item.data {
+        for field in data
+            .variants
+            .iter_mut()
+            .flat_map(|variant| &mut variant.fields)
+        {
+            let attrs = field.attrs.len();
+            field
+                .attrs
+                .retain(|attr| !attr.path().is_ident("device_to_host"));
+            if field.attrs.len() == attrs {
+                continue;
+            }
+            field.attrs.push(syn::parse_quote! {
+                #[cfg_attr(
+                    all(feature = "serde", feature = "device", not(feature = "std")),
+                    serde(deserialize_with = "crate::serde_reject::device_to_host")
+                )]
+            });
+            field.attrs.push(syn::parse_quote! {
+                #[cfg_attr(
+                    all(feature = "minicbor", feature = "device", not(feature = "std")),
+                    cbor(decode_with = "crate::cbor::reject_device_to_host")
+                )]
+            });
+        }
+    }
 
     quote! {
         #[cfg_attr(feature = "defmt", derive(defmt::Format))]

@@ -1008,8 +1008,8 @@ async fn stream_loop<const N: usize, const R: usize>(
                 // the newer ones on USB, so they are dropped. The data queue holds only reports;
                 // replies to BLE requests are on the control queue and still go out.
                 l2cap.data_tx.clear();
-                let queued = || reports.try_receive().ok();
-                let used = match crate::packing::pack_queued(pkt, queued, &mut usb_snd_buf) {
+                let mut queued = || reports.try_receive().ok();
+                let used = match crate::packing::pack_queued(pkt, &mut queued, &mut usb_snd_buf) {
                     Ok((used, unsent)) => {
                         held_report = unsent;
                         used

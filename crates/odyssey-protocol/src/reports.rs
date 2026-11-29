@@ -332,7 +332,7 @@ mod tests {
         assert!(ack.join_accel(&accel_packet(91, 0)).is_none(), "not IMU");
     }
 
-    #[cfg(feature = "serde")]
+    #[cfg(all(feature = "serde", any(feature = "std", not(feature = "device"))))]
     #[test]
     fn postcard_roundtrip_preserves_report_float_bits() {
         let report = AccelReport {
@@ -362,7 +362,7 @@ mod tests {
         assert_eq!(report.gyro.x.to_bits(), 0xffc0_5678);
     }
 
-    #[cfg(feature = "serde")]
+    #[cfg(all(feature = "serde", any(feature = "std", not(feature = "device"))))]
     #[test]
     fn full_batch_fits_one_pdu_and_a_ninth_report_is_rejected() {
         let report = accel_report(u32::MAX);
