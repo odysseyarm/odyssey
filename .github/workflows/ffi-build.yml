@@ -37,6 +37,12 @@ on:
         required: false
       R2_SECRET_ACCESS_KEY:
         required: false
+      PRIVATE_CACHE_SIGNING_KEY:
+        required: false
+      PRIVATE_CACHE_ACCESS_KEY_ID:
+        required: false
+      PRIVATE_CACHE_SECRET_ACCESS_KEY:
+        required: false
 
 permissions:
   contents: read
@@ -101,6 +107,9 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: ./.github/actions/setup-nix
+        with:
+          private-access-key-id: ${{ secrets.PRIVATE_CACHE_ACCESS_KEY_ID }}
+          private-secret-access-key: ${{ secrets.PRIVATE_CACHE_SECRET_ACCESS_KEY }}
       # The MSVC CRT and Windows SDK are a hash-pinned fixed-output derivation
       # (nix/xwin.nix), so the build downloads nothing itself.
       - name: Build (nix, cargo-xwin)
@@ -115,6 +124,9 @@ jobs:
           signing-key: ${{ secrets.NIX_SIGNING_KEY }}
           access-key-id: ${{ secrets.R2_ACCESS_KEY_ID }}
           secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          private-signing-key: ${{ secrets.PRIVATE_CACHE_SIGNING_KEY }}
+          private-access-key-id: ${{ secrets.PRIVATE_CACHE_ACCESS_KEY_ID }}
+          private-secret-access-key: ${{ secrets.PRIVATE_CACHE_SECRET_ACCESS_KEY }}
       - name: Collect libs
         run: |
           set -eu

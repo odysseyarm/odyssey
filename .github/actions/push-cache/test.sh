@@ -107,11 +107,13 @@ grep -qxF "$public" isolated-paths
 wrapper_drv=$(nix-instantiate fixture.nix --argstr shell "$shell" --argstr private "$private" -A wrapper)
 wrapper=$(nix-store --realise "$wrapper_drv")
 microsoft=$(nix-store --query --references "$wrapper")
-PATHS="$wrapper" PUBLIC_BUILDS='' bash "$selector" >wrapper-paths
+PRIVATE_SELECTION=private-paths PATHS="$wrapper" PUBLIC_BUILDS='' bash "$selector" >wrapper-paths
+grep -qxF "$wrapper" private-paths
+grep -qxF "$microsoft" private-paths
 if grep -qxF -e "$wrapper" -e "$microsoft" wrapper-paths; then
   echo 'Microsoft path or its dependent selected for upload' >&2
   exit 1
 fi
 python3 "$repo/.github/actions/push-cache/safety_test.py"
 python3 "$repo/.github/actions/push-cache/revision_gate_test.py" "$shell" "$private"
-printf 'Cache self-check passed: build-only layer copied; private runtime/build closures and empty selection rejected; excluded Microsoft references stay unpublished; local selection keeps output-only and unbuilt derivations out.\n'
+printf 'Cache self-check passed: build-only layer copied; private runtime/build closures and empty selection rejected; excluded Microsoft references go only to the private selection; local selection keeps output-only and unbuilt derivations out.\n'

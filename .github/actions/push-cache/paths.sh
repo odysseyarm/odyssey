@@ -49,6 +49,9 @@ printf '%s\0' "$closure" "$provenance" "$private_sources" "$public_closure" | py
 excluded=$(grep -E -- '-(xwin-msvc-sysroot-[^/]*|microsoft-fxc-[^/]*|VisualStudio\.[^/]*\.chman|[0-9a-f]{32}\.cab)$' <<<"$closure" || true)
 if [ -n "$excluded" ]; then
   dependents=$(xargs nix-store --query --referrers-closure <<<"$excluded")
+  if [ -n "${PRIVATE_SELECTION:-}" ]; then
+    grep -xF -f <(printf '%s\n' "$dependents") <<<"$closure" >"$PRIVATE_SELECTION" || true
+  fi
   closure=$(grep -vxF -f <(printf '%s\n' "$dependents") <<<"$closure" || true)
 fi
 printf '%s\n' "$closure"

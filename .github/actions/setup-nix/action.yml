@@ -1,5 +1,13 @@
 name: Set up Odyssey Nix
 description: Install pinned Nix with the Odyssey binary cache as a substituter
+inputs:
+  private-access-key-id:
+    description: Read key for the private cache (PRIVATE_CACHE_ACCESS_KEY_ID); empty skips it
+    required: false
+    default: ''
+  private-secret-access-key:
+    required: false
+    default: ''
 runs:
   using: composite
   steps:
@@ -10,3 +18,21 @@ runs:
           cores = 2
           extra-substituters = https://cache.odysseyarm.com
           extra-trusted-public-keys = odysseyarm-1:pQObqsDwZYUoo1CsL/NGvRPF+aAfKtDyZALe7CVyuI0= odysseyarm-workstation-1:fqcXDRHowzPyoGwNRTfH5HcXOWvcRmF1Kl03zgOBojg=
+    - if: inputs.private-access-key-id != ''
+      shell: bash
+      env:
+        KEY_ID: ${{ inputs.private-access-key-id }}
+        SECRET: ${{ inputs.private-secret-access-key }}
+      run: |
+        # The daemon fetches substitutes, so it needs the credentials, not this shell.
+        printf '[default]\naws_access_key_id=%s\naws_secret_access_key=%s\n' "$KEY_ID" "$SECRET" |
+          sudo install -m 600 /dev/stdin /etc/nix/private-cache-credentials
+        sudo mkdir -p /etc/systemd/system/nix-daemon.service.d
+        printf '[Service]\nEnvironment=AWS_SHARED_CREDENTIALS_FILE=/etc/nix/private-cache-credentials\n' |
+          sudo tee /etc/systemd/system/nix-daemon.service.d/private-cache.conf >/dev/null
+        printf '%s\n' \
+          'extra-substituters = s3://odyssey-cache-private?endpoint=a3499d8c0c6b0de52bda690ab62c8ded.r2.cloudflarestorage.com&region=auto' \
+          'extra-trusted-public-keys = odysseyarm-private-1:v1gxNf+8O7NUVvwD4JkTl058C/lqBVWNNjCvhNVEjjs=' |
+          sudo tee -a /etc/nix/nix.conf >/dev/null
+        sudo systemctl daemon-reload
+        sudo systemctl restart nix-daemon
