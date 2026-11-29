@@ -66,7 +66,7 @@ let
     }
   );
   desktop = craneLib.buildPackage (
-    common.withPrivateSource args
+    args
     // {
       inherit cargoArtifacts version;
       ODYSSEY_BUILD_VERSION = version;

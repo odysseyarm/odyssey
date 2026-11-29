@@ -2,17 +2,17 @@
 """Persist exact approvals and retain built outputs until their upload succeeds."""
 
 import argparse
-from collections.abc import Callable
 import fcntl
 import hashlib
 import json
 import os
-from pathlib import Path
 import re
 import sqlite3
 import subprocess
-import tempfile
 import sys
+import tempfile
+from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 SCRIPTS = Path(__file__).resolve().parent
@@ -48,7 +48,11 @@ def register(db: sqlite3.Connection, plan: str) -> None:
         if fields[0] == "private-source" and len(fields) == 2:
             private.append(store_path(fields[1]))
             continue
-        if len(fields) < 4 or fields[0] not in ("closures", "outputs"):
+        if len(fields) < 4 or fields[0] not in (
+            "closures",
+            "private-closures",
+            "outputs",
+        ):
             raise ValueError(f"Invalid approval: {line!r}")
         policy, _name, drv, *outputs = fields
         store_path(drv)
@@ -100,7 +104,9 @@ def discover(db: sqlite3.Connection, state: Path) -> None:
         if recorded is not None and not set(outputs).issubset(json.loads(recorded)):
             raise ValueError(f"Build outputs differ from approval: {drv}")
         if subprocess.run(
-            ["nix-store", "--check-validity", *outputs], stderr=subprocess.DEVNULL
+            ["nix-store", "--check-validity", *outputs],
+            stderr=subprocess.DEVNULL,
+            check=False,
         ).returncode:
             if recorded is not None:
                 raise ValueError(
@@ -144,16 +150,19 @@ def pending_selection(db: sqlite3.Connection) -> tuple[list[Any], dict[str, str]
     rows = db.execute(
         "SELECT id,policy,drv,outputs,private_sources FROM approvals WHERE status='pending' ORDER BY id"
     ).fetchall()
-    outputs, closures, private = set(), set(), set()
+    outputs, closures, private_closures, private = set(), set(), set(), set()
     for _key, policy, drv, encoded, sources in rows:
         if policy == "closures":
             closures.add(drv)
+        elif policy == "private-closures":
+            private_closures.add(drv)
         else:
             outputs.update(json.loads(encoded))
         private.update(json.loads(sources))
     return rows, {
         "PATHS": " ".join(sorted(outputs)),
         "PUBLIC_BUILDS": " ".join(sorted(closures)),
+        "PRIVATE_BUILDS": " ".join(sorted(private_closures)),
         "PRIVATE_SOURCES": " ".join(sorted(private)),
     }
 

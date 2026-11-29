@@ -20,7 +20,7 @@ let
     };
   hostArtifacts = craneLib.buildDepsOnly (hostArgs // { doCheck = false; });
   host = craneLib.buildPackage (
-    common.withPrivateSource hostArgs
+    hostArgs
     // {
       cargoArtifacts = hostArtifacts;
       doCheck = false;
@@ -41,7 +41,7 @@ let
   # The host layer already compiles every dependency of this selection.
   trackingArtifacts = hostArtifacts;
   tracking = craneLib.buildPackage (
-    common.withPrivateSource trackingArgs
+    trackingArgs
     // {
       cargoArtifacts = trackingArtifacts;
       doCheck = false;
@@ -90,7 +90,7 @@ in
   };
   checks = {
     tracking-tests = craneLib.cargoNextest (
-      common.withPrivateSource trackingArgs
+      trackingArgs
       // {
         cargoArtifacts = trackingArtifacts;
         cargoExtraArgs = "--locked --offline -p odyssey-sim -p odyssey-hub-server --features odyssey-hub-server/tracking-regression";
@@ -102,7 +102,7 @@ in
       }
     );
     host-tests = craneLib.cargoNextest (
-      common.withPrivateSource hostArgs
+      hostArgs
       // {
         cargoNextestExtraArgs = "--test-threads $NIX_BUILD_CORES";
         cargoArtifacts = hostArtifacts;
@@ -133,14 +133,14 @@ in
       }
     );
     host-lint = craneLib.cargoClippy (
-      common.withPrivateSource hostArgs
+      hostArgs
       // {
         cargoArtifacts = hostArtifacts;
         cargoClippyExtraArgs = "--all-targets -- -D warnings -A dead_code_pub_in_binary";
       }
     );
     host-lint-bins = craneLib.cargoClippy (
-      common.withPrivateSource hostArgs
+      hostArgs
       // {
         cargoArtifacts = hostArtifacts;
         cargoClippyExtraArgs = "--bins -- -D warnings";

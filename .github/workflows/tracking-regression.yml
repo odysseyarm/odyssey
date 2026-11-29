@@ -27,6 +27,9 @@ jobs:
         id: impact
       - uses: ./.github/actions/setup-nix
         if: steps.impact.outputs.tracking == 'true'
+        with:
+          private-access-key-id: ${{ secrets.PRIVATE_CACHE_ACCESS_KEY_ID }}
+          private-secret-access-key: ${{ secrets.PRIVATE_CACHE_SECRET_ACCESS_KEY }}
       - name: Test regression contracts
         if: steps.impact.outputs.tracking == 'true'
         run: nix build -L --no-link .#checks.x86_64-linux.tracking-tests

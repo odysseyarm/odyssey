@@ -2,10 +2,10 @@
 """Exercise queue recovery with the real store fixtures created by test.sh."""
 
 import json
-from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from pathlib import Path
 
 import local
 
@@ -38,11 +38,12 @@ def check(
         ).split()
         assert output in references and dependency in references
         assert (
-            not subprocess.run(
+            subprocess.run(
                 ["nix-store", "--check-validity", unbuilt_output],
                 stderr=subprocess.DEVNULL,
+                check=False,
             ).returncode
-            == 0
+            != 0
         )
 
         def offline(_selection: dict[str, str]) -> None:
@@ -86,6 +87,16 @@ def check(
             raise AssertionError(
                 "Previously completed but missing output was silently skipped"
             )
+        db.close()
+    with tempfile.TemporaryDirectory() as work:
+        state = Path(work)
+        db = local.open_queue(state)
+        local.register(db, f"private-closures host-artifacts {drv} {output}")
+        local.discover(db, state)
+        rows, selection = local.pending_selection(db)
+        assert rows
+        assert selection["PRIVATE_BUILDS"] == drv
+        assert not selection["PUBLIC_BUILDS"] and not selection["PATHS"]
         db.close()
     print(
         "Queue self-check passed: revision changes, reboot recovery, retry retention, build-closure GC roots, and successful acknowledgement"

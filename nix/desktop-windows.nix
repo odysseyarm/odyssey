@@ -158,7 +158,7 @@ let
   app =
     { variant, flags }:
     crane.mkCargoDerivation (
-      common.withPrivateSource appBase
+      appBase
       // {
         pnameSuffix = "-${variant}";
         cargoArtifacts = appDeps;
@@ -181,7 +181,7 @@ let
     flags = "--no-default-features";
   };
   gui = crane.mkCargoDerivation (
-    common.withPrivateSource appBase
+    appBase
     // {
       pnameSuffix = "-gui";
       cargoArtifacts = appDeps;

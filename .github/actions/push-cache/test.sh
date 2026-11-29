@@ -32,6 +32,14 @@ in {
     source = builtins.storePath private;
     args = [ "-c" "printf '%s' \"$source\" > $out" ];
   };
+  privateConsumer = mk "cache-private-consumer" {
+    library = mk "cache-private-build" { source = builtins.storePath private; };
+    args = [ "-c" "printf '%s' \"$library\" > $out" ];
+  };
+  wrapper = mk "cache-wrapper" {
+    tool = mk "microsoft-fxc-0.0.0" {};
+    args = [ "-c" "printf '%s' \"$tool\" > $out" ];
+  };
 }
 NIX
 public_drv=$(nix-instantiate fixture.nix --argstr shell "$shell" --argstr private "$private" -A public)
@@ -52,10 +60,31 @@ if PATHS="$runtime" PUBLIC_BUILDS='' bash "$selector"; then
   echo 'Private runtime closure accepted' >&2
   exit 1
 fi
+private_build=$(nix-store --realise "$private_drv")
 if PATHS='' PUBLIC_BUILDS="$private_drv" bash "$selector"; then
-  echo 'Private build closure accepted' >&2
+  echo 'Private build accepted as public' >&2
   exit 1
 fi
+PRIVATE_SELECTION=private-build-paths PRIVATE_BUILDS="$private_drv" PATHS='' PUBLIC_BUILDS='' bash "$selector" >private-build-public
+if grep -qxF -e "$private" -e "$private_build" -e "$private_drv" private-build-public; then
+  echo 'Build closure derived from private source selected for public upload' >&2
+  exit 1
+fi
+grep -qxF "$private" private-build-paths
+grep -qxF "$private_build" private-build-paths
+if PRIVATE_BUILDS="$public_drv" PATHS="$public" PUBLIC_BUILDS='' bash "$selector"; then
+  echo 'Explicit private output also accepted as public' >&2
+  exit 1
+fi
+consumer_drv=$(nix-instantiate fixture.nix --argstr shell "$shell" --argstr private "$private" -A privateConsumer)
+consumer=$(nix-store --realise "$consumer_drv")
+if PRIVATE_BUILDS="$private_drv" PATHS="$consumer" PUBLIC_BUILDS='' bash "$selector"; then
+  echo 'Runtime reference to private output accepted publicly' >&2
+  exit 1
+fi
+PRIVATE_SELECTION=mixed-private PRIVATE_BUILDS="$private_drv" PATHS='' PUBLIC_BUILDS="$public_drv" bash "$selector" >mixed-public
+grep -qxF "$public" mixed-public
+grep -qxF "$private_build" mixed-private
 if PATHS='' PUBLIC_BUILDS='' bash "$selector"; then
   echo 'Empty cache selection accepted' >&2
   exit 1
@@ -100,6 +129,16 @@ if NIX_REMOTE="$isolated" nix-store --check-validity "$public_drv" 2>/dev/null; 
 fi
 NIX_REMOTE="$isolated" PATHS="$public" PUBLIC_BUILDS='' bash "$selector" >isolated-paths
 grep -qxF "$public" isolated-paths
+wrapper_drv=$(nix-instantiate fixture.nix --argstr shell "$shell" --argstr private "$private" -A wrapper)
+wrapper=$(nix-store --realise "$wrapper_drv")
+microsoft=$(nix-store --query --references "$wrapper")
+PRIVATE_SELECTION=private-paths PATHS="$wrapper" PUBLIC_BUILDS='' bash "$selector" >wrapper-paths
+grep -qxF "$wrapper" private-paths
+grep -qxF "$microsoft" private-paths
+if grep -qxF -e "$wrapper" -e "$microsoft" wrapper-paths; then
+  echo 'Microsoft path or its dependent selected for upload' >&2
+  exit 1
+fi
 python3 "$repo/.github/actions/push-cache/safety_test.py"
 python3 "$repo/.github/actions/push-cache/revision_gate_test.py" "$shell" "$private"
-printf 'Cache self-check passed: build-only layer copied; private runtime/build closures and empty selection rejected; local selection keeps output-only and unbuilt derivations out.\n'
+printf 'Cache self-check passed: build-only layer copied; private runtime closure and empty selection rejected; build closures derived from private source and excluded Microsoft references go only to the private selection; local selection keeps output-only and unbuilt derivations out.\n'

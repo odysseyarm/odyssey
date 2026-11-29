@@ -162,10 +162,10 @@ failures still run every suite.
 
 ### Binary cache
 
-`https://cache.odysseyarm.com` (Cloudflare R2) is the project's Nix binary
-cache. CI trusts `odysseyarm-1` and the dedicated `odysseyarm-workstation-1`
-signer (`.github/actions/setup-nix`). Host CI builds the host dependency layer
-(`.#host.cargoArtifacts`, built with the private-source stubs) and xtask through
+`https://cache.odysseyarm.com` (Cloudflare R2) is the project's public Nix
+binary cache. CI trusts `odysseyarm-1` and the dedicated
+`odysseyarm-workstation-1` signer (`.github/actions/setup-nix`). Host CI builds
+the host dependency layer (`.#host.cargoArtifacts`) and xtask through
 `.github/actions/push-cache/build.sh`. It uploads them before building the host
 applications, so an application, test or lint failure does not prevent dependency
 caching. Successful proof results are uploaded separately. Uploads require a
@@ -176,10 +176,23 @@ push SDK derivations and checks on trusted runs. Desktop releases push
 `desktop-nixos`.
 
 Public builds upload full Nix build closures, including build-time dependency
-outputs. The upload action rejects any closure containing the locked
-`odyssey-cv` source. Host application and tracking derivations that compile its
-real sources are never uploaded. Pull requests never push. Uploads need
-`NIX_SIGNING_KEY`, `R2_ACCESS_KEY_ID` and `R2_SECRET_ACCESS_KEY`.
+outputs. `odyssey-cv` is a real source dependency, not a stub or overlay.
+Public build closures containing its locked source are rejected. Microsoft
+Windows SDK, CRT and `fxc` inputs and their runtime dependents are withheld
+from public uploads. Workflows explicitly select private build closures with
+`private-builds` for `.#host.cargoArtifacts`, `.#desktop-windows-deps` and
+`.#desktop-appimage-deps`; those paths go only to private bucket
+`odyssey-cache-private` (signer `odysseyarm-private-1`). Host CI also warms its
+shared layer for NixOS builds. SDK public closures still withhold Microsoft
+inputs under this policy. `public-builds` remains for public outputs such as
+`.#xtask`; finished approved outputs, such as `desktop-nixos`, use `paths` and
+remain public only after scans reject any payload containing `odyssey-cv`
+source. Source scans remain enabled for public uploads. Pull requests never
+push. Uploads need `NIX_SIGNING_KEY`, `R2_ACCESS_KEY_ID` and
+`R2_SECRET_ACCESS_KEY`, plus `PRIVATE_CACHE_SIGNING_KEY`,
+`PRIVATE_CACHE_ACCESS_KEY_ID` and `PRIVATE_CACHE_SECRET_ACCESS_KEY` for private
+uploads. Jobs with private-cache read keys can consume that cache; without
+credentials, private paths build locally and are never uploaded.
 
 Check store selection, queue recovery, payload rejection and real local pushes:
 
@@ -187,11 +200,14 @@ Check store selection, queue recovery, payload rejection and real local pushes:
 nix shell --inputs-from . nixpkgs#python3 nixpkgs#zstd nixpkgs#jq nixpkgs#jujutsu --command bash .github/actions/push-cache/test.sh
 ```
 
-Builds on a trusted workstation can populate the same cache. `publicCache` in
-`nix/default.nix` is the whole list of what may leave the machine: `closures`
-(firmware, SDK, xtask and the host dependency layer) are uploaded with their
-build dependencies; `outputs` (proof results and `desktop-nixos`) are uploaded
-alone, with their runtime closure. From the repository root:
+Builds on a trusted workstation can populate the same caches. `publicCache` in
+`nix/default.nix` lists approved publications: `closures` (firmware, SDK and
+xtask) include build dependencies; `private-closures` (the host dependency
+layer) go only to the private cache; `outputs` (proof results and
+`desktop-nixos`) include only their runtime closure. Private uploads require
+`PRIVATE_SIGNING_KEY`, `PRIVATE_ACCESS_KEY_ID` and `PRIVATE_SECRET_ACCESS_KEY`
+in the uploader environment. Without them, private paths remain local. From
+the repository root:
 
 ```sh
 bash .github/actions/push-cache/local.sh            # upload what is built

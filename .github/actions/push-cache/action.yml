@@ -9,6 +9,10 @@ inputs:
     description: Whitespace-separated firmware, SDK or xtask installables; includes build-time layers and public sources
     required: false
     default: ''
+  private-builds:
+    description: Installables whose full build closures may enter only the private cache
+    required: false
+    default: ''
   signing-key:
     description: Nix secret signing key (NIX_SIGNING_KEY)
     required: true
@@ -16,6 +20,16 @@ inputs:
     required: true
   secret-access-key:
     required: true
+  private-signing-key:
+    description: Private cache signing key (PRIVATE_CACHE_SIGNING_KEY); empty keeps excluded paths local
+    required: false
+    default: ''
+  private-access-key-id:
+    required: false
+    default: ''
+  private-secret-access-key:
+    required: false
+    default: ''
 runs:
   using: composite
   steps:
@@ -24,7 +38,11 @@ runs:
         PATHS: ${{ inputs.paths }}
         NIX_SIGNING_KEY: ${{ inputs.signing-key }}
         PUBLIC_BUILDS: ${{ inputs.public-builds }}
+        PRIVATE_BUILDS: ${{ inputs.private-builds }}
         CACHE_ACTION_PATH: ${{ github.action_path }}
         AWS_ACCESS_KEY_ID: ${{ inputs.access-key-id }}
         AWS_SECRET_ACCESS_KEY: ${{ inputs.secret-access-key }}
-      run: nix shell --inputs-from . nixpkgs#python3 nixpkgs#zstd nixpkgs#jq nixpkgs#squashfsTools --command bash "$CACHE_ACTION_PATH/upload.sh"
+        PRIVATE_SIGNING_KEY: ${{ inputs.private-signing-key }}
+        PRIVATE_ACCESS_KEY_ID: ${{ inputs.private-access-key-id }}
+        PRIVATE_SECRET_ACCESS_KEY: ${{ inputs.private-secret-access-key }}
+      run: nix shell --inputs-from . nixpkgs#bash nixpkgs#python3 nixpkgs#zstd nixpkgs#jq nixpkgs#squashfsTools --command bash "$CACHE_ACTION_PATH/upload.sh"

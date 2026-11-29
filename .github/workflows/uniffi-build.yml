@@ -31,6 +31,12 @@ on:
         required: false
       R2_SECRET_ACCESS_KEY:
         required: false
+      PRIVATE_CACHE_SIGNING_KEY:
+        required: false
+      PRIVATE_CACHE_ACCESS_KEY_ID:
+        required: false
+      PRIVATE_CACHE_SECRET_ACCESS_KEY:
+        required: false
 
 permissions:
   contents: read
@@ -137,6 +143,9 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: ./.github/actions/setup-nix
+        with:
+          private-access-key-id: ${{ secrets.PRIVATE_CACHE_ACCESS_KEY_ID }}
+          private-secret-access-key: ${{ secrets.PRIVATE_CACHE_SECRET_ACCESS_KEY }}
       # maturin cross-compiles this target through its cargo-xwin backend, with the
       # hash-pinned sysroot from nix/xwin.nix.
       - name: Build wheels
@@ -155,6 +164,9 @@ jobs:
           signing-key: ${{ secrets.NIX_SIGNING_KEY }}
           access-key-id: ${{ secrets.R2_ACCESS_KEY_ID }}
           secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          private-signing-key: ${{ secrets.PRIVATE_CACHE_SIGNING_KEY }}
+          private-access-key-id: ${{ secrets.PRIVATE_CACHE_ACCESS_KEY_ID }}
+          private-secret-access-key: ${{ secrets.PRIVATE_CACHE_SECRET_ACCESS_KEY }}
       - name: Upload wheels
         uses: actions/upload-artifact@v6
         with:
@@ -211,6 +223,9 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: ./.github/actions/setup-nix
+        with:
+          private-access-key-id: ${{ secrets.PRIVATE_CACHE_ACCESS_KEY_ID }}
+          private-secret-access-key: ${{ secrets.PRIVATE_CACHE_SECRET_ACCESS_KEY }}
       - name: Build natives (nix)
         run: |
           set -eu
@@ -226,6 +241,9 @@ jobs:
           signing-key: ${{ secrets.NIX_SIGNING_KEY }}
           access-key-id: ${{ secrets.R2_ACCESS_KEY_ID }}
           secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          private-signing-key: ${{ secrets.PRIVATE_CACHE_SIGNING_KEY }}
+          private-access-key-id: ${{ secrets.PRIVATE_CACHE_ACCESS_KEY_ID }}
+          private-secret-access-key: ${{ secrets.PRIVATE_CACHE_SECRET_ACCESS_KEY }}
       - uses: actions/upload-artifact@v6
         with:
           name: dotnet-native-x86_64-unknown-linux-gnu
