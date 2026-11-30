@@ -7,7 +7,7 @@
 # needs a nightly. Bump the date deliberately, and reformat in the same commit:
 # rustfmt's output changes between nightlies.
 [toolchain]
-channel = "nightly-2026-10-18"
+channel = "nightly-2026-11-20"
 profile = "minimal"
 components = ["rustfmt", "clippy", "rust-src", "rust-analyzer", "llvm-tools"]
 targets = [

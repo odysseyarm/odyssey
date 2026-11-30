@@ -497,14 +497,14 @@ in
       ffiHostArgs
       // {
         cargoArtifacts = ffiHostDeps;
-        cargoClippyExtraArgs = "--all-targets -- -D warnings -A dead_code_pub_in_binary";
+        cargoClippyExtraArgs = "--all-targets -- -D warnings";
       }
     );
     sdk-uniffi-lint = craneLib.cargoClippy (
       uniffiHostArgs
       // {
         cargoArtifacts = uniffiHostDeps;
-        cargoClippyExtraArgs = "--workspace --all-targets -- -D warnings -A dead_code_pub_in_binary";
+        cargoClippyExtraArgs = "--workspace --all-targets -- -D warnings";
       }
     );
     sdk-uniffi-tests = uniffiTests;

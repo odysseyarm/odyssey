@@ -63,7 +63,7 @@ jobs:
           sparse-checkout-cone-mode: false
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: nightly-2026-10-18
+          toolchain: nightly-2026-11-20
       - uses: arduino/setup-protoc@v3
         with:
           version: "29.3"
