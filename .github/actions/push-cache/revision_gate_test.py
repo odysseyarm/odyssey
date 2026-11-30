@@ -86,7 +86,6 @@ def check(shell: str, private: str) -> None:
     packages.{system}.xtask = drv;
     packages.{system}.host = drv // {{ cargoArtifacts = artifacts; }};
     checks.{system}.host-lint = lint;
-    checks.{system}.host-lint-bins = lint;
     {f"legacyPackages.{system}.publicCache = {{ closures = {{ xtask = drv; host-artifacts = artifacts; }}; outputs = {{}}; }};" if policy else ""}
   }};
 }}''')

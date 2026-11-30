@@ -139,13 +139,6 @@ in
         cargoClippyExtraArgs = "--all-targets -- -D warnings";
       }
     );
-    host-lint-bins = craneLib.cargoClippy (
-      hostArgs
-      // {
-        cargoArtifacts = hostArtifacts;
-        cargoClippyExtraArgs = "--bins -- -D warnings";
-      }
-    );
     xtask-tests = craneLib.cargoNextest (
       xtaskArgs
       // {
@@ -158,13 +151,6 @@ in
       // {
         cargoArtifacts = xtaskArtifacts;
         cargoClippyExtraArgs = "--all-targets -- -D warnings";
-      }
-    );
-    xtask-lint-bins = craneLib.cargoClippy (
-      xtaskArgs
-      // {
-        cargoArtifacts = xtaskArtifacts;
-        cargoClippyExtraArgs = "--bins -- -D warnings";
       }
     );
   };

@@ -52,9 +52,7 @@ while IFS= read -r line; do
   if [[ ! ${checked[$commit]+present} ]]; then
     uri="git+file://${git_repo}?rev=${commit}"
     bash "$cache_action_path/build.sh" "$uri"
-    nix build --no-link --max-jobs 2 --cores 3 \
-      "$uri#checks.$system.host-lint" \
-      "$uri#checks.$system.host-lint-bins"
+    nix build --no-link --max-jobs 2 --cores 3 "$uri#checks.$system.host-lint"
     checked[$commit]=1
   fi
   remote_literal=$(jq -cn --arg remote "$remote" '$remote')
