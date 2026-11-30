@@ -145,6 +145,7 @@ codegen-units = 1
 debug = 2
 
 [patch.crates-io]
+embassy-boot = { git = "https://github.com/Abrahamh08/embassy", rev = "6956f911079b240f5928c7c367f2cb1bb2d6271f" }
 minicbor = { git = "https://github.com/Abrahamh08/minicbor" }
 minicbor-derive = { git = "https://github.com/Abrahamh08/minicbor" }
 minicbor-serde = { git = "https://github.com/Abrahamh08/minicbor" }

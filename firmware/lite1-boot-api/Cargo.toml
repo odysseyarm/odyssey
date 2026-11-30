@@ -60,4 +60,5 @@ defmt = { version = "0.3", optional = true }
 defmt = ["dep:defmt", "better-boot/defmt"]
 
 [patch.crates-io]
+embassy-boot = { git = "https://github.com/Abrahamh08/embassy", rev = "6956f911079b240f5928c7c367f2cb1bb2d6271f" }
 embassy-nrf = { git = "https://github.com/Abrahamh08/embassy", rev = "6956f911079b240f5928c7c367f2cb1bb2d6271f" }
