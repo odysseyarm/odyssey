@@ -27,6 +27,16 @@ pub(crate) fn at(dir: impl AsRef<Path>, program: impl AsRef<OsStr>) -> Command {
 /// rust-toolchain.toml), so rustup, the nix shells and CI need no binutils
 /// package. The host's own objcopy cannot read the ARM ELFs.
 pub(crate) fn llvm_objcopy() -> eros::Result<PathBuf> {
+    llvm_tool("llvm-objcopy")
+}
+
+/// Print an ELF's section sizes, replacing the linker's memory-usage table,
+/// which rustc reports as a warning and so fails warning-free builds.
+pub(crate) fn print_size(dir: &str, elf: impl AsRef<OsStr>) -> eros::Result<()> {
+    run(at(dir, llvm_tool("llvm-size")?).arg("-A").arg(elf))
+}
+
+fn llvm_tool(name: &str) -> eros::Result<PathBuf> {
     let sysroot = output(at(".", "rustc").args(["--print", "sysroot"]))?;
     let version = output(at(".", "rustc").arg("-vV"))?;
     let host = version
@@ -37,7 +47,7 @@ pub(crate) fn llvm_objcopy() -> eros::Result<PathBuf> {
         .join("lib/rustlib")
         .join(host)
         .join("bin")
-        .join(format!("llvm-objcopy{}", std::env::consts::EXE_SUFFIX));
+        .join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
     if !tool.is_file() {
         eros::bail!(
             "{} is missing: install the toolchain's llvm-tools component",

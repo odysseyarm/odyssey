@@ -761,6 +761,9 @@ fn output(name: &str) -> String {
 }
 
 fn objcopy(board: &Board, tool: &Path, format: &str, elf: &Path, out: &Path) -> eros::Result<()> {
+    if format == "ihex" {
+        cmd::print_size(board.dir, elf)?;
+    }
     cmd::run(
         cmd::at(board.dir, tool)
             .args(["-O", format])

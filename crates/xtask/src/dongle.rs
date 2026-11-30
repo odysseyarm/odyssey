@@ -237,6 +237,7 @@ fn hex() -> eros::Result<()> {
         ]))?,
     }
     let hex = hex_file();
+    cmd::print_size(DIR, elf())?;
     cmd::run(
         cmd::at(DIR, cmd::llvm_objcopy()?)
             .args(["-O", "ihex"])
