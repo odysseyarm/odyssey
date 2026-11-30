@@ -279,6 +279,8 @@ let
           // {
             pname = variant;
             cargoArtifacts = deps;
+            # Deps-only builds compile dummy sources, so only the real build denies warnings.
+            CARGO_BUILD_WARNINGS = "deny";
             doNotPostBuildInstallCargoBinaries = true;
             # llvm-objcopy converts the ELF later. Stripping it here would also need
             # a strip that understands ARM.
@@ -654,6 +656,7 @@ let
       args
       // {
         cargoArtifacts = craneLib.buildDepsOnly (args // { doCheck = false; });
+        CARGO_BUILD_WARNINGS = "deny";
         cargoNextestExtraArgs = "--test-threads $NIX_BUILD_CORES";
         postCheck = lib.optionalString (!lib.hasInfix "--lib" args.cargoExtraArgs) ''
           cargo test ''${CARGO_PROFILE:+--profile $CARGO_PROFILE} ${args.cargoExtraArgs} --doc
