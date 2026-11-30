@@ -737,11 +737,13 @@ async fn sparse_markers_and_accel_batches_reach_legacy_streams_in_order() {
             timestamp: 100,
             accel: Vector3::new(1.25, -2.5, 3.75),
             gyro: Vector3::new(4.5, 5.25, -6.0),
+            duration_us: 10,
         },
         AccelReport {
             timestamp: 117,
             accel: Vector3::new(-7.0, 8.125, 9.5),
             gyro: Vector3::new(10.0, -11.25, 12.5),
+            duration_us: 17,
         },
     ];
     let mut batch = heapless::Vec::new();

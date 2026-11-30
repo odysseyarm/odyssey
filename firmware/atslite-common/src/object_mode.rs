@@ -1076,6 +1076,7 @@ async fn imu_loop<I: ImuSensor, II: ImuInterrupt, const N: usize>(
                 id: stream_infos.imu.req_id(),
                 data: PacketData::AccelReport(odyssey_protocol::AccelReport {
                     timestamp: ts_micros,
+                    duration_us: motion.duration_us,
                     accel: motion.accel,
                     gyro: motion.gyro,
                 }),

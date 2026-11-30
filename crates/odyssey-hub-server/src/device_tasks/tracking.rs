@@ -27,7 +27,7 @@ use nalgebra::{
 };
 use odyssey_common::ros_opencv_intrinsics_type_convert;
 use odyssey_cv::dynamic_calibration::{CalibrationEstimator, Intrinsics, MARKERS, Refinement};
-use odyssey_cv::foveated::{FoveatedAimpointState, Marker};
+use odyssey_cv::foveated::{FoveatedAimpointState, GapNoise, Marker};
 use odyssey_cv::{helpers as ats_helpers, to_normalized_image_coordinates, undistort_points};
 use odyssey_hub_common::device::Device;
 use odyssey_hub_common::events::{
@@ -45,12 +45,16 @@ use super::marker_hint_sender::MarkerHintSender;
 use super::messages::DeviceTaskMessage;
 use super::sensor_streams::DeviceStreamEvent;
 
-/// Time step assumed for the first accelerometer sample, which has no predecessor.
-const FIRST_IMU_SAMPLE_DT: Duration = Duration::from_micros(10_000);
-
 /// Madgwick filter sample period before the real one is measured, and its gain.
 const MADGWICK_INITIAL_SAMPLE_PERIOD_S: f32 = 1.0 / 100.0;
 const MADGWICK_BETA: f32 = 0.1;
+
+// shortcut: uncalibrated handheld-motion prior, fit against gap-injected motion recordings before release.
+const IMU_GAP_NOISE: GapNoise = GapNoise {
+    acceleration_psd: 100.0,
+    angular_rate_variance: 0.25,
+    angular_acceleration_psd: 100.0,
+};
 
 /// Optics of one unit: both cameras and the transform between them.
 #[derive(Debug)]
@@ -85,6 +89,7 @@ impl CameraModels {
 pub(super) struct DeviceTracker {
     pub(super) foveated: FoveatedAimpointState,
     prev_accel_timestamp: Option<u32>,
+    previous_gyro: Vector3<f32>,
     madgwick: ahrs::Madgwick<f32>,
     orientation: Rotation3<f32>,
     cameras: CameraModels,
@@ -133,6 +138,7 @@ impl DeviceTracker {
         Self {
             foveated: FoveatedAimpointState::new(),
             prev_accel_timestamp: None,
+            previous_gyro: Vector3::zeros(),
             madgwick: ahrs::Madgwick::<f32>::new(MADGWICK_INITIAL_SAMPLE_PERIOD_S, MADGWICK_BETA),
             orientation: Rotation3::identity(),
             configured_near_field: cameras.near_field.clone(),
@@ -198,36 +204,74 @@ impl DeviceTracker {
         }
     }
 
+    fn predict_report(&mut self, report: &AccelReport) -> bool {
+        if report.duration_us >= 1 << 31
+            || !report
+                .accel
+                .iter()
+                .chain(report.gyro.iter())
+                .all(|v| v.is_finite())
+        {
+            return false;
+        }
+        let gap_us = match self.prev_accel_timestamp {
+            Some(previous) => {
+                let elapsed = report.timestamp.wrapping_sub(previous);
+                elapsed
+                    .checked_sub(report.duration_us)
+                    .filter(|_| elapsed < 1 << 31)
+            }
+            None => Some(0),
+        };
+        let coasted = gap_us.is_some_and(|gap_us| gap_us == 0 || self.coast(gap_us));
+        if !coasted {
+            // Unknown elapsed time: rejecting forever would stall on a clock jump.
+            tracing::warn!(
+                timestamp = report.timestamp,
+                "IMU timeline discontinuity; restarting tracking"
+            );
+            self.foveated.reset();
+            self.prev_accel_timestamp = Some(report.timestamp);
+            self.previous_gyro = report.gyro;
+            return true;
+        }
+        if report.duration_us != 0 {
+            let dt = Duration::from_micros(u64::from(report.duration_us));
+            // Same axis ordering as the vision module (negated xzy).
+            self.foveated
+                .predict(-report.accel.xzy(), -report.gyro.xzy(), dt);
+            *self.madgwick.sample_period_mut() = dt.as_secs_f32();
+            let _ = self.madgwick.update_imu(&report.gyro, &report.accel);
+        }
+        self.prev_accel_timestamp = Some(report.timestamp);
+        self.previous_gyro = report.gyro;
+        self.orientation = self.madgwick.quat.to_rotation_matrix();
+        true
+    }
+
+    fn coast(&mut self, gap_us: u32) -> bool {
+        if let Err(error) = self.foveated.predict_gap(
+            -self.previous_gyro.xzy(),
+            Duration::from_micros(u64::from(gap_us)),
+            IMU_GAP_NOISE,
+        ) {
+            tracing::warn!(?error, "Rejected IMU gap prediction");
+            return false;
+        }
+        let seconds = gap_us as f32 * 1e-6;
+        self.madgwick.quat *= UnitQuaternion::from_scaled_axis(self.previous_gyro * seconds);
+        true
+    }
+
     async fn on_accel(
         &mut self,
         device: &Device,
         report: &AccelReport,
         context: &DeviceTaskContext,
     ) {
-        let elapsed_us = match self.prev_accel_timestamp {
-            Some(previous) => u64::from(report.timestamp.wrapping_sub(previous)),
-            None => 0,
-        };
-        let dt = if elapsed_us == 0 {
-            FIRST_IMU_SAMPLE_DT
-        } else {
-            Duration::from_micros(elapsed_us)
-        };
-        // Same axis ordering as the vision module (negated xzy).
-        let accel = -report.accel.xzy();
-        let gyro = -report.gyro.xzy();
-        self.foveated.predict(accel, gyro, dt);
-        self.prev_accel_timestamp = Some(report.timestamp);
-
-        // The Madgwick filter only exists to give the marker pipeline a gravity vector.
-        if elapsed_us != 0 {
-            *self.madgwick.sample_period_mut() = elapsed_us as f32 / 1_000_000.0;
+        if !self.predict_report(report) {
+            return;
         }
-        let _ = self.madgwick.update_imu(
-            &Vector3::new(report.gyro.x, report.gyro.y, report.gyro.z),
-            &Vector3::new(report.accel.x, report.accel.y, report.accel.z),
-        );
-        self.orientation = self.madgwick.quat.to_rotation_matrix();
 
         context.emit_device_event(
             device,
@@ -889,5 +933,92 @@ mod tests {
             assert!((m.m11 - 12898.0).abs() < 0.1 && (m.m22 - 12898.0).abs() < 0.1);
             assert!((m.m13 - 10250.0).abs() < 0.1 && (m.m23 - 7670.0).abs() < 0.1);
         }
+    }
+
+    #[test]
+    fn first_recovered_report_uses_its_own_motion_duration() {
+        let mut tracker = DeviceTracker::new(None);
+        assert!(tracker.predict_report(&AccelReport {
+            timestamp: 1_000,
+            duration_us: 1_000,
+            accel: Vector3::z(),
+            gyro: Vector3::z(),
+        }));
+        assert!(tracker.predict_report(&AccelReport {
+            timestamp: 91_000,
+            duration_us: 10_000,
+            accel: Vector3::z(),
+            gyro: Vector3::z() * 3.0,
+        }));
+        let expected = 2.0 * (0.0005_f32).atan() + 0.08 + 2.0 * (0.015_f32).atan();
+        assert!((tracker.madgwick.quat.angle() - expected).abs() < 2e-6);
+    }
+
+    #[test]
+    fn gap_prior_retains_initialization_until_confidence_gate_is_exceeded() {
+        let calibrations = edge_calibrations();
+        let seen = seen_from_front(&calibrations);
+        for (gap_ms, remains_initialized) in [(20, true), (50, true), (100, false)] {
+            let mut tracker = lite1_tracker();
+            tracker.observe_with(&seen, &[], MarkersReport::UNITS_PER_PX, &calibrations);
+            assert!(tracker.foveated.init());
+            assert!(tracker.coast(gap_ms * 1_000));
+            assert!(
+                tracker.foveated.init(),
+                "coasting itself retains initialization"
+            );
+            let attitude_sigma = tracker.foveated.filter.orientation_uncertainty().max();
+            let position_sigma = tracker.foveated.filter.position_uncertainty().max();
+            println!(
+                "gap={gap_ms}ms attitude_sigma={}deg position_sigma={position_sigma}m",
+                attitude_sigma.to_degrees(),
+            );
+            if !remains_initialized {
+                assert!(attitude_sigma > 10.0_f32.to_radians());
+            }
+            tracker.foveated.predict(
+                Vector3::new(0.0, -9.81, 0.0),
+                Vector3::zeros(),
+                Duration::from_millis(10),
+            );
+            assert_eq!(tracker.foveated.init(), remains_initialized, "{gap_ms}ms");
+        }
+    }
+
+    #[test]
+    fn non_finite_reports_are_dropped_and_clock_jumps_reanchor() {
+        let mut tracker = DeviceTracker::new(None);
+        let mut report = AccelReport {
+            timestamp: u32::MAX - 999,
+            duration_us: 1_000,
+            accel: Vector3::z(),
+            gyro: Vector3::z(),
+        };
+        assert!(tracker.predict_report(&report));
+        let before = tracker.madgwick.quat;
+        report.timestamp = 0;
+        report.gyro.x = f32::NAN;
+        assert!(!tracker.predict_report(&report));
+        assert_eq!(tracker.madgwick.quat, before);
+        report.gyro.x = 0.0;
+        assert!(tracker.predict_report(&report));
+        assert!((tracker.madgwick.quat.angle() - 4.0 * (0.0005_f32).atan()).abs() < 2e-6);
+
+        let anchored = tracker.madgwick.quat;
+        report.timestamp = 500;
+        assert!(
+            tracker.predict_report(&report),
+            "overlap re-anchors instead of stalling"
+        );
+        assert_eq!(tracker.prev_accel_timestamp, Some(500));
+        assert_eq!(tracker.madgwick.quat, anchored);
+        report.timestamp = 500 + (1 << 31);
+        assert!(
+            tracker.predict_report(&report),
+            "long jump re-anchors instead of stalling"
+        );
+        report.timestamp += 1_000;
+        assert!(tracker.predict_report(&report));
+        assert!((tracker.madgwick.quat.angle() - 6.0 * (0.0005_f32).atan()).abs() < 2e-6);
     }
 }

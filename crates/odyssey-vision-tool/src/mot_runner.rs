@@ -326,34 +326,22 @@ async fn accel_stream(runner: &Mutex<MotRunner>, device: &VmDevice) -> Result<()
         .stream_accel()
         .await
         .context("failed to start accelerometer stream")?;
-    let mut prev_timestamp = None;
     while let Some(accel) = accel_stream.next().await {
         let mut runner = runner.lock();
         // Keep the raw report: playback applies the saved calibration itself.
         if runner.record_packets {
             runner.push_recorded_packet(PacketData::AccelReport(accel))?;
         }
-        let accel_odr = runner.general_config.accel_config.accel_odr;
-        eros::ensure!(accel_odr != 0, "accelerometer sample rate must be nonzero");
 
         // Bias and scale correction from the device's stored IMU config.
         let accel = odyssey_usb::packets::vm::AccelReport {
             accel: accel.corrected_accel(&runner.general_config.accel_config),
             gyro: accel.corrected_gyro(&runner.general_config.gyro_config),
             timestamp: accel.timestamp,
+            duration_us: accel.duration_us,
         };
+        let period = Duration::from_micros(u64::from(accel.duration_us));
 
-        // The device clock went backwards (e.g. it restarted or wrapped).
-        // Use the nominal period for the first sample of the new clock.
-        if prev_timestamp.is_some_and(|prev| accel.timestamp < prev) {
-            prev_timestamp = None;
-        }
-
-        let period = match prev_timestamp {
-            Some(previous) => Duration::from_micros(u64::from(accel.timestamp - previous)),
-            None => Duration::from_secs_f32(1. / f32::from(accel_odr)),
-        };
-        prev_timestamp = Some(accel.timestamp);
         if period.is_zero() {
             continue;
         }

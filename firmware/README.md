@@ -572,9 +572,19 @@ hardware verification before production.
 
 Both ATSlite ICM adapters treat `FIFO_FULL_INT` as a possible discontinuity
 (DS-000347 §§14.4, 14.21). They discard the buffered backlog, flush the FIFO,
-and resync elapsed timestamps to the host clock. The full flag alone does not
-prove packets were lost. Flush failures remain pending for retry. Report
-integration resets after read errors, so reports never integrate across recovery.
-Resync anchors at flush completion, not an exact sample edge. Lost motion cannot
-be reconstructed. Legacy fractional-tick conversion is unchanged.
+and advance the sensor timeline using elapsed host time since the last drained
+sample. The full flag alone does not prove packets were lost. Flush failures
+remain pending for retry. Report integration resets after read errors, so reports
+never integrate across recovery. Service times approximate the missing interval;
+they are not exact sample edges. Lost motion cannot be reconstructed. Legacy
+fractional-tick conversion is unchanged.
+
+`AccelReport.duration_us` carries only the measured integration interval. Firmware
+and desktop must be updated together; the unreleased report layout has no legacy
+decoder. The desktop separates timestamp gaps from measured motion, coasts its
+existing pose and velocity with increased motion uncertainty, then applies the
+first recovered report over its own duration. It does not reset tracking solely
+because recovery occurred. Existing uncertainty and optical matching safeguards
+still apply. The desktop's missing-motion noise values are provisional and need
+calibration with gap-injected motion recordings before release.
 

@@ -217,10 +217,12 @@ mod tests {
         let mut samples = futures::stream::iter([
             AccelReport {
                 timestamp: u32::MAX,
+                duration_us: 10_000,
                 ..AccelReport::default()
             },
             AccelReport {
                 timestamp: 0,
+                duration_us: 10_000,
                 ..AccelReport::default()
             },
         ]);

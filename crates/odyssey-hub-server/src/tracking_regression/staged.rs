@@ -96,6 +96,9 @@ pub fn trace_from_scene(
             source_id: camera.source_id.clone(),
             input: Input::Imu {
                 timestamp: SENSOR_CLOCK_ORIGIN.wrapping_add(frame.elapsed_us as u32),
+                duration_us: index.checked_sub(1).map_or(0, |previous| {
+                    (frame.elapsed_us - scene.frames[previous].elapsed_us) as u32
+                }),
                 accel: [-proper.x as f32, -proper.z as f32, -proper.y as f32],
                 gyro: [0.0; 3],
             },

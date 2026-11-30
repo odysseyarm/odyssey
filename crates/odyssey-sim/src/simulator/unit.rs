@@ -945,7 +945,11 @@ impl Unit {
     }
 
     fn emit_imu(&mut self, io: &mut Io<'_>) {
-        let elapsed_s = io.now_ms.saturating_sub(self.last_imu) as f64 / 1000.0;
+        let duration_us = io
+            .now_ms
+            .saturating_sub(self.last_imu)
+            .saturating_mul(1_000);
+        let elapsed_s = duration_us as f64 / 1_000_000.0;
         let turned = std::mem::take(&mut self.turned);
         self.last_imu = io.now_ms;
         if self.image_mode_generation.is_some() {
@@ -966,6 +970,7 @@ impl Unit {
                 timestamp: timestamp(io.now_ms),
                 accel: self.accel.into(),
                 gyro: gyro.into(),
+                duration_us: u32::try_from(duration_us).unwrap_or(u32::MAX),
             }),
             io,
         );

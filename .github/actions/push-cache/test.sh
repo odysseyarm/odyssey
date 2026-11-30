@@ -140,5 +140,6 @@ if grep -qxF -e "$wrapper" -e "$microsoft" wrapper-paths; then
   exit 1
 fi
 python3 "$repo/.github/actions/push-cache/safety_test.py"
+python3 "$repo/.github/actions/push-cache/upload_test.py"
 python3 "$repo/.github/actions/push-cache/revision_gate_test.py" "$shell" "$private"
 printf 'Cache self-check passed: build-only layer copied; private runtime closure and empty selection rejected; build closures derived from private source and excluded Microsoft references go only to the private selection; local selection keeps output-only and unbuilt derivations out.\n'

@@ -15,13 +15,16 @@ inputs:
     default: ''
   signing-key:
     description: Nix secret signing key (NIX_SIGNING_KEY)
-    required: true
+    required: false
+    default: ''
   access-key-id:
-    required: true
+    required: false
+    default: ''
   secret-access-key:
-    required: true
+    required: false
+    default: ''
   private-signing-key:
-    description: Private cache signing key (PRIVATE_CACHE_SIGNING_KEY); empty keeps excluded paths local
+    description: Private cache signing key (PRIVATE_CACHE_SIGNING_KEY); required for explicit private-builds uploads
     required: false
     default: ''
   private-access-key-id:

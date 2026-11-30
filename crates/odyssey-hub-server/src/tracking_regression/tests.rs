@@ -254,6 +254,7 @@ fn malformed_trace_and_nested_unknown_settings_are_rejected() {
     trace.thresholds.max_aim_rmse = Some(0.4);
     trace.samples[0].input = Input::Imu {
         timestamp: 4,
+        duration_us: 1_000,
         accel: [0.0, f32::INFINITY, 0.0],
         gyro: [0.0; 3],
     };

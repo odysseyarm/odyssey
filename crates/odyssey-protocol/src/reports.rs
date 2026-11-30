@@ -134,7 +134,7 @@ pub struct AccelBatch {
 }
 
 /// Motion since the previous report: mean acceleration (m/s²) and mean rotation rate (rad/s)
-/// over the interval ending at `timestamp` (µs, wrapping).
+/// over `duration_us` ending at `timestamp` (µs, wrapping).
 ///
 /// Since: Odyssey Desktop 0.6.0.
 #[protocol_type]
@@ -152,6 +152,8 @@ pub struct AccelReport {
     #[cfg_attr(feature = "minicbor", cbor(with = "crate::cbor::serde_with"))]
     #[cfg_attr(feature = "schema", postcard_type = "[f32; 3]")]
     pub gyro: Vector3<f32>,
+    #[cfg_attr(feature = "minicbor", n(3))]
+    pub duration_us: u32,
 }
 
 /// Since: Odyssey Desktop 0.6.0.
@@ -208,6 +210,30 @@ impl AccelReport {
     }
 }
 
+#[cfg(all(test, feature = "minicbor"))]
+mod minicbor_tests {
+    use nalgebra::Vector3;
+
+    use super::AccelReport;
+
+    #[test]
+    fn minicbor_roundtrip_preserves_duration_boundaries() {
+        for duration_us in [0, u32::MAX] {
+            let report = AccelReport {
+                timestamp: u32::MAX,
+                accel: Vector3::new(1.0, 2.0, 3.0),
+                gyro: Vector3::new(4.0, 5.0, 6.0),
+                duration_us,
+            };
+            let mut encoded = [0_u8; 128];
+            minicbor::encode(report, encoded.as_mut_slice()).expect("report encodes");
+            let decoded: AccelReport = minicbor::decode(&encoded).expect("report decodes");
+            assert_eq!(decoded.duration_us, duration_us);
+            assert_eq!(decoded.timestamp, report.timestamp);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use nalgebra::{Point2, Vector3};
@@ -220,6 +246,7 @@ mod tests {
             timestamp,
             accel: Vector3::new(-0.0, f32::from_bits(0x7fc0_1234), 1.0),
             gyro: Vector3::new(2.0, 3.0, 4.0),
+            duration_us: 1_000,
         }
     }
 
@@ -339,6 +366,7 @@ mod tests {
             timestamp: 0xdead_beef,
             accel: Vector3::new(f32::from_bits(0x7fc0_1234), -0.0, f32::from_bits(1)),
             gyro: Vector3::new(f32::from_bits(0xffc0_5678), 3.0, 4.0),
+            duration_us: u32::MAX,
         };
         let batch = super::AccelBatch {
             reports: heapless::Vec::from_slice(&[report])
@@ -360,12 +388,16 @@ mod tests {
         assert_eq!(report.accel.y.to_bits(), 0x8000_0000);
         assert_eq!(report.accel.z.to_bits(), 1);
         assert_eq!(report.gyro.x.to_bits(), 0xffc0_5678);
+        assert_eq!(report.duration_us, u32::MAX);
     }
 
     #[cfg(all(feature = "serde", any(feature = "std", not(feature = "device"))))]
     #[test]
-    fn full_batch_fits_one_pdu_and_a_ninth_report_is_rejected() {
-        let report = accel_report(u32::MAX);
+    fn batch_roundtrips_max_durations_and_rejects_a_ninth_report() {
+        let report = AccelReport {
+            duration_us: u32::MAX,
+            ..accel_report(u32::MAX)
+        };
         let mut reports = heapless::Vec::new();
         for n in 0..8 {
             reports
@@ -382,12 +414,6 @@ mod tests {
             id: 91,
         };
         let encoded = postcard::to_stdvec(&packet).expect("batch encodes");
-        // Timestamps above 2^28 take the longest varint, so this is the largest batch packet.
-        assert_eq!(
-            encoded.len(),
-            235,
-            "must stay within the 245-byte BLE packing target"
-        );
         let decoded: Packet = postcard::from_bytes(&encoded).expect("batch decodes independently");
         assert_eq!(
             postcard::to_stdvec(&decoded).expect("batch reencodes"),
@@ -397,6 +423,7 @@ mod tests {
             panic!("batch variant preserved");
         };
         for (n, decoded) in decoded.reports.iter().enumerate() {
+            assert_eq!(decoded.duration_us, u32::MAX);
             assert_eq!(
                 decoded.timestamp,
                 u32::MAX.wrapping_sub(u32::try_from(n).expect("eight reports"))

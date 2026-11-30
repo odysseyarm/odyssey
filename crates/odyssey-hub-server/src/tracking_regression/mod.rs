@@ -154,6 +154,8 @@ pub enum Input {
     Imu {
         /// Since: Odyssey Desktop 0.7.0.
         timestamp: u32,
+        /// Measured interval covered by this report, excluding missing motion.
+        duration_us: u32,
         /// Since: Odyssey Desktop 0.7.0.
         accel: [f32; 3],
         /// Since: Odyssey Desktop 0.7.0.
@@ -721,10 +723,12 @@ pub async fn replay(trace: &Trace) -> Result<Report, Error> {
         let event = match &sample.input {
             Input::Imu {
                 timestamp,
+                duration_us,
                 accel,
                 gyro,
             } => Some(DeviceStreamEvent::Accel(AccelReport {
                 timestamp: *timestamp,
+                duration_us: *duration_us,
                 accel: Vector3::from(*accel),
                 gyro: Vector3::from(*gyro),
             })),

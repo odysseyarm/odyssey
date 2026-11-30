@@ -66,6 +66,7 @@ pub fn import_recording(path: &Path, template: RecordingTemplate) -> Result<Trac
         let input = match packet.data {
             PacketData::AccelReport(report) => Input::Imu {
                 timestamp: report.timestamp,
+                duration_us: report.duration_us,
                 accel: report.accel.into(),
                 gyro: report.gyro.into(),
             },

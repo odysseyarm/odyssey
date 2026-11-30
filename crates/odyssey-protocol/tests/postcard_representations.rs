@@ -42,11 +42,17 @@ fn nalgebra_fields_keep_tuple_encoding() {
         timestamp: 300,
         accel: Vector3::new(1.25, -2.5, 3.75),
         gyro: Vector3::new(4.5, 5.25, -6.75),
+        duration_us: 10_000,
     };
     assert_eq!(
         postcard::to_stdvec(&accel).expect("acceleration"),
-        postcard::to_stdvec(&(300_u32, [1.25_f32, -2.5, 3.75], [4.5_f32, 5.25, -6.75]))
-            .expect("scalar arrays")
+        postcard::to_stdvec(&(
+            300_u32,
+            [1.25_f32, -2.5, 3.75],
+            [4.5_f32, 5.25, -6.75],
+            10_000_u32,
+        ))
+        .expect("scalar arrays")
     );
     let DataModelType::Struct {
         data: Data::Struct(fields),

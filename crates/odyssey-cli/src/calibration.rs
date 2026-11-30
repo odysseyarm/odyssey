@@ -322,10 +322,12 @@ mod tests {
     async fn gyro_bias_requires_complete_finite_samples() {
         let first = AccelReport {
             gyro: Vector3::new(1.0, -2.0, 3.0),
+            duration_us: 10_000,
             ..AccelReport::default()
         };
         let second = AccelReport {
             gyro: Vector3::new(3.0, -4.0, 5.0),
+            duration_us: 10_000,
             ..AccelReport::default()
         };
         let mut complete = futures::stream::iter([first, second]);
@@ -339,6 +341,7 @@ mod tests {
         collect_gyro_bias(&mut empty, 0).await.unwrap_err();
         let invalid = AccelReport {
             gyro: Vector3::new(f32::INFINITY, 0.0, 0.0),
+            duration_us: 10_000,
             ..AccelReport::default()
         };
         let mut non_finite = futures::stream::iter([invalid]);
