@@ -80,6 +80,6 @@ pub async fn pairing_monitor_task(settings: &'static crate::storage::Settings) -
 }
 
 /// Clears the pairing capture state. Call when pairing mode starts.
-pub fn on_pairing_start() {
+pub(crate) fn on_pairing_start() {
     reset_pairing_capture();
 }

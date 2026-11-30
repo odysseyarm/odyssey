@@ -23,6 +23,10 @@ use crate::platform::{L2capChannels, L2capReceiver, L2capSender};
 use crate::usb::UsbConfigHandle;
 
 /// Since: Odyssey Desktop 0.7.0.
+#[expect(
+    missing_debug_implementations,
+    reason = "fields are embassy or driver types without Debug"
+)]
 pub struct ImageStart {
     /// Since: Odyssey Desktop 0.7.0.
     pub id: u8,
@@ -36,6 +40,10 @@ pub struct ImageStart {
 /// the sensors, so the board can drop them and reuse their SPI peripheral and pins.
 ///
 /// Since: Unreleased.
+#[expect(
+    missing_debug_implementations,
+    reason = "fields are embassy or driver types without Debug"
+)]
 pub struct ImageHandoff<L> {
     /// Since: Unreleased.
     pub start: ImageStart,

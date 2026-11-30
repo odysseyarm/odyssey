@@ -5,7 +5,7 @@ mod settings_region {
         static __settings_start: u32;
         static __settings_end: u32;
     }
-    pub fn get_settings_region() -> core::ops::Range<u32> {
+    pub(crate) fn get_settings_region() -> core::ops::Range<u32> {
         let s = core::ptr::addr_of!(__settings_start) as u32;
         let e = core::ptr::addr_of!(__settings_end) as u32;
         s..e
@@ -29,10 +29,10 @@ use embassy_sync::mutex::Mutex as AsyncMutex;
 use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Timer, WithTimeout};
 use odyssey_protocol::mux::MAX_DEVICES;
-pub use settings_region::get_settings_region;
+pub(crate) use settings_region::get_settings_region;
 use static_cell::StaticCell;
 
-pub static LIST: StorageList<NoodleRawMutex> = StorageList::new();
+pub(crate) static LIST: StorageList<NoodleRawMutex> = StorageList::new();
 
 static NODE_BONDS: StorageListNode<BondsSettings> = StorageListNode::new("settings/bonds");
 static NODE_ACCESSORY_BONDS: StorageListNode<AccessoryBondsSettings> =
@@ -47,7 +47,11 @@ static ACCESSORY_STORES: embassy_sync::channel::Channel<
 static ACCESSORY_STORE_RESULTS: [Signal<ThreadModeRawMutex, (u64, Result<(), ()>)>; 3] =
     [const { Signal::new() }; 3];
 
-pub async fn persist_accessory_bond(bond: BondData, slot: usize, token: u64) -> Result<(), ()> {
+pub(crate) async fn persist_accessory_bond(
+    bond: BondData,
+    slot: usize,
+    token: u64,
+) -> Result<(), ()> {
     ACCESSORY_STORES
         .try_send((bond, slot, token))
         .map_err(|_| ())?;
@@ -68,12 +72,12 @@ pub async fn accessory_bond_worker(settings: &'static Settings) {
     }
 }
 
-pub const ACCESSORY_BOND_CAPACITY: usize = 6;
+pub(crate) const ACCESSORY_BOND_CAPACITY: usize = 6;
 
 #[derive(Debug, Clone, Encode, Decode, CborLen)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[cbor(map)]
-pub struct AccessoryBondsSettings {
+pub(crate) struct AccessoryBondsSettings {
     #[n(0)]
     pub slots: [Option<BondData>; ACCESSORY_BOND_CAPACITY],
 }
@@ -96,7 +100,7 @@ static SETTINGS_FLUSH: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 // Flash goes through nrf_mpsl::Flash so NVMC operations do not collide with
 // radio events.
 
-pub static SETTINGS_CELL: StaticCell<Settings> = StaticCell::new();
+pub(crate) static SETTINGS_CELL: StaticCell<Settings> = StaticCell::new();
 
 // cfg-noodle's scratch buffer is static. On the task stack it would overflow.
 const STORAGE_BUF_SIZE: usize =
@@ -105,13 +109,13 @@ static STORAGE_BUF: StaticCell<[u8; STORAGE_BUF_SIZE]> = StaticCell::new();
 static STORAGE_FLASH: StaticCell<Flash<nrf_mpsl::Flash<'static>, NoCache>> = StaticCell::new();
 
 /// One device's bond: address, LTK, IRK and security level.
-pub type BondData = odyssey_protocol::control::BondEntry;
+pub(crate) type BondData = odyssey_protocol::control::BondEntry;
 
 /// Bond slots for up to `MAX_DEVICES` devices.
 #[derive(Debug, Clone, Encode, Decode, CborLen)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[cbor(map)]
-pub struct BondsSettings {
+pub(crate) struct BondsSettings {
     /// `None` marks a free slot.
     #[n(0)]
     pub slots: [Option<BondData>; MAX_DEVICES],
@@ -121,7 +125,7 @@ pub struct BondsSettings {
 #[derive(Debug, Clone, Encode, Decode, CborLen)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[cbor(map)]
-pub struct ScanListSettings {
+pub(crate) struct ScanListSettings {
     #[n(0)]
     pub addresses: [Option<[u8; 6]>; MAX_DEVICES],
 }
@@ -146,7 +150,7 @@ impl Default for BondsSettings {
 #[derive(Debug, Clone, Copy, Encode, Decode, CborLen)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[cbor(map)]
-pub struct DeviceNameEntry {
+pub(crate) struct DeviceNameEntry {
     #[n(0)]
     pub bd_addr: [u8; 6],
     #[n(1)]
@@ -156,7 +160,7 @@ pub struct DeviceNameEntry {
 }
 
 impl DeviceNameEntry {
-    pub fn name(&self) -> heapless::String<32> {
+    pub(crate) fn name(&self) -> heapless::String<32> {
         let len = self.name_len.min(32) as usize;
         let mut s = heapless::String::new();
         if let Ok(text) = core::str::from_utf8(&self.name_bytes[..len]) {
@@ -172,7 +176,7 @@ impl DeviceNameEntry {
 #[derive(Debug, Clone, Encode, Decode, CborLen)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[cbor(map)]
-pub struct DeviceNamesSettings {
+pub(crate) struct DeviceNamesSettings {
     #[n(0)]
     pub entries: [Option<DeviceNameEntry>; MAX_DEVICES],
 }
@@ -236,7 +240,7 @@ async fn settings_worker(
         // Flushes eventually even if nothing signals.
         let tick_fut = Timer::after(auto_interval);
 
-        match embassy_futures::select::select(read_fut, select(write_fut, tick_fut)).await {
+        match select(read_fut, select(write_fut, tick_fut)).await {
             Either::First(_) => {
                 defmt::debug!("Storage: starting process_reads");
                 match LIST.process_reads(&mut *flash, &mut buffer[..]).await {
@@ -278,11 +282,11 @@ async fn settings_worker(
 }
 
 #[inline]
-pub fn settings_flush_now() {
+pub(crate) fn settings_flush_now() {
     SETTINGS_FLUSH.signal(());
 }
 
-pub struct Settings {
+pub(crate) struct Settings {
     #[allow(dead_code)]
     bonds: AsyncMutex<ThreadModeRawMutex, BondsSettings>,
     accessory_bonds: AsyncMutex<ThreadModeRawMutex, AccessoryBondsSettings>,
@@ -291,11 +295,11 @@ pub struct Settings {
 }
 
 impl Settings {
-    pub async fn get_accessory_bonds(&self) -> AccessoryBondsSettings {
+    pub(crate) async fn get_accessory_bonds(&self) -> AccessoryBondsSettings {
         self.accessory_bonds.lock().await.clone()
     }
 
-    pub async fn get_accessory_bond(&self, address: [u8; 6]) -> Option<BondData> {
+    pub(crate) async fn get_accessory_bond(&self, address: [u8; 6]) -> Option<BondData> {
         self.accessory_bonds
             .lock()
             .await
@@ -343,7 +347,7 @@ impl Settings {
     }
 
     #[allow(dead_code)]
-    pub async fn bonds_clear(&self) {
+    pub(crate) async fn bonds_clear(&self) {
         let mut bonds = self.bonds.lock().await;
         *bonds = BondsSettings::default();
         drop(bonds);
@@ -357,7 +361,7 @@ impl Settings {
     ///
     /// Fails when every slot is taken by another device.
     #[allow(dead_code)]
-    pub async fn add_bond(&self, bond: BondData) -> Result<(), ()> {
+    pub(crate) async fn add_bond(&self, bond: BondData) -> Result<(), ()> {
         let mut bonds = self.bonds.lock().await;
 
         for slot in bonds.slots.iter_mut() {
@@ -392,7 +396,7 @@ impl Settings {
     ///
     /// Fails when no bond for `bd_addr` exists.
     #[allow(dead_code)]
-    pub async fn remove_bond(&self, bd_addr: &[u8; 6]) -> Result<(), ()> {
+    pub(crate) async fn remove_bond(&self, bd_addr: &[u8; 6]) -> Result<(), ()> {
         let mut bonds = self.bonds.lock().await;
 
         for slot in bonds.slots.iter_mut() {
@@ -412,7 +416,7 @@ impl Settings {
     }
 
     #[allow(dead_code)]
-    pub async fn get_bond(&self, bd_addr: BdAddr) -> Option<BondData> {
+    pub(crate) async fn get_bond(&self, bd_addr: BdAddr) -> Option<BondData> {
         let bonds = self.bonds.lock().await;
         for bond_opt in bonds.slots.iter() {
             if let Some(bond) = bond_opt {
@@ -425,7 +429,7 @@ impl Settings {
     }
 
     #[allow(dead_code)]
-    pub async fn get_all_bonds(&self) -> BondsSettings {
+    pub(crate) async fn get_all_bonds(&self) -> BondsSettings {
         let bonds = self.bonds.lock().await;
         bonds.clone()
     }
@@ -433,7 +437,7 @@ impl Settings {
     /// Adds `address` to the in-memory scan list. When the list is full the
     /// oldest entry (index 0) is dropped. Always succeeds.
     #[allow(dead_code)]
-    pub async fn add_scan_target(&self, address: [u8; 6]) -> Result<(), ()> {
+    pub(crate) async fn add_scan_target(&self, address: [u8; 6]) -> Result<(), ()> {
         let mut scan_list = self.scan_list.lock().await;
 
         for slot in scan_list.addresses.iter() {
@@ -465,7 +469,7 @@ impl Settings {
     ///
     /// Fails when `address` is not in the list.
     #[allow(dead_code)]
-    pub async fn remove_scan_target(&self, address: &[u8; 6]) -> Result<(), ()> {
+    pub(crate) async fn remove_scan_target(&self, address: &[u8; 6]) -> Result<(), ()> {
         let mut scan_list = self.scan_list.lock().await;
 
         for slot in scan_list.addresses.iter_mut() {
@@ -482,7 +486,7 @@ impl Settings {
         Err(())
     }
 
-    pub async fn get_scan_targets(&self) -> heapless::Vec<[u8; 6], MAX_DEVICES> {
+    pub(crate) async fn get_scan_targets(&self) -> heapless::Vec<[u8; 6], MAX_DEVICES> {
         let scan_list = self.scan_list.lock().await;
         scan_list
             .addresses
@@ -491,7 +495,7 @@ impl Settings {
             .collect()
     }
 
-    pub async fn scan_list_clear(&self) {
+    pub(crate) async fn scan_list_clear(&self) {
         let mut scan_list = self.scan_list.lock().await;
         *scan_list = ScanListSettings::default();
         info!("Cleared all scan targets");
@@ -505,7 +509,7 @@ impl Settings {
         settings_flush_now();
     }
 
-    pub async fn set_device_name(&self, bd_addr: [u8; 6], name: &heapless::String<32>) {
+    pub(crate) async fn set_device_name(&self, bd_addr: [u8; 6], name: &heapless::String<32>) {
         let mut names = self.device_names.lock().await;
         for entry in names.entries.iter_mut() {
             if let Some(e) = entry {
@@ -539,7 +543,7 @@ impl Settings {
         defmt::warn!("No empty device name slot for {:02x}", bd_addr);
     }
 
-    pub async fn get_device_name(&self, bd_addr: &[u8; 6]) -> heapless::String<32> {
+    pub(crate) async fn get_device_name(&self, bd_addr: &[u8; 6]) -> heapless::String<32> {
         let names = self.device_names.lock().await;
         for entry in names.entries.iter() {
             if let Some(e) = entry {
@@ -554,7 +558,7 @@ impl Settings {
         heapless::String::new()
     }
 
-    pub async fn clear_device_names(&self) {
+    pub(crate) async fn clear_device_names(&self) {
         let mut names = self.device_names.lock().await;
         *names = DeviceNamesSettings::default();
         drop(names);
@@ -569,7 +573,7 @@ impl Settings {
 ///
 /// Panics if the linker-provided settings region is smaller than two flash
 /// pages, or if called twice.
-pub async fn init_settings(
+pub(crate) async fn init_settings(
     spawner: &Spawner,
     flash_dev: nrf_mpsl::Flash<'static>,
 ) -> &'static mut Settings {

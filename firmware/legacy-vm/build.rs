@@ -61,5 +61,4 @@ ERROR: the FLASH and SETTINGS regions are overlapping\");
     println!("cargo:rustc-link-arg-bins=--nmagic");
     println!("cargo:rustc-link-arg-bins=-Tlink.x");
     println!("cargo:rustc-link-arg-bins=-Tdefmt.x");
-    println!("cargo:rustc-link-arg-bins=--print-memory-usage");
 }

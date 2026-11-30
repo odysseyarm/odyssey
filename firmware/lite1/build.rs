@@ -147,5 +147,4 @@ ERROR: the ICMSG_TX and ICMSG_RX regions are overlapping\");
     ] {
         println!("cargo:rustc-link-arg-bins=--defsym={name}={address:#x}");
     }
-    println!("cargo:rustc-link-arg-bins=--print-memory-usage");
 }

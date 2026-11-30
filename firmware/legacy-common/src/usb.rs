@@ -27,7 +27,7 @@ type UsbActiveWatch = Watch<CriticalSectionRawMutex, bool, USB_STATE_WAITERS>;
 /// [`USB_STATE_WAITERS`] tasks can wait at once.
 ///
 /// Since: Odyssey Desktop 0.7.0.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub struct UsbConfigHandle {
     watch: &'static UsbActiveWatch,
 }

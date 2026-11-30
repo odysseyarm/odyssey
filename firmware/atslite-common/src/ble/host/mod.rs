@@ -18,9 +18,9 @@ mod icmsg_config {
     }
 
     /// Since: Odyssey Desktop 0.7.0.
-    pub const ALIGN: usize = 4;
+    pub(super) const ALIGN: usize = 4;
     /// Since: Odyssey Desktop 0.7.0.
-    pub fn get_icmsg_config() -> icmsg::MemoryConfig {
+    pub(super) fn get_icmsg_config() -> icmsg::MemoryConfig {
         // Linker symbols delimit a region, not one Rust allocation.
         let header_len = size_of::<icmsg::transport::SharedMemoryRegionHeader<ALIGN>>();
         let send_buffer_len = ((&raw const __icmsg_tx_end).addr()
@@ -147,11 +147,19 @@ pub async fn init(mut ipc: Ipc<'static>) -> BleController {
 }
 
 /// Since: Odyssey Desktop 0.7.0.
+#[expect(
+    missing_debug_implementations,
+    reason = "fields are embassy or driver types without Debug"
+)]
 pub struct IpcNotify<'d> {
     trigger: ipc::EventTrigger<'d>,
 }
 
 /// Since: Odyssey Desktop 0.7.0.
+#[expect(
+    missing_debug_implementations,
+    reason = "fields are embassy or driver types without Debug"
+)]
 pub struct IpcWait<'d> {
     event: ipc::Event<'d>,
 }
@@ -164,7 +172,7 @@ impl Notifier for IpcNotify<'_> {
 }
 
 impl WaitForNotify for IpcWait<'_> {
-    fn wait_for_notify(&mut self) -> impl core::future::Future<Output = ()> {
+    fn wait_for_notify(&mut self) -> impl Future<Output = ()> {
         async {
             defmt::trace!("wait (app)...");
             self.event.wait().await;

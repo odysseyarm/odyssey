@@ -1,7 +1,6 @@
 #![no_std]
 
 use core::convert::Infallible;
-use core::future::Future;
 
 use bytemuck::bytes_of_mut;
 use embedded_hal_async::delay::DelayNs;
@@ -23,108 +22,112 @@ use types::{CircleParams, IntOStatus, Roi};
 const HANDSHAKE_POLLS: usize = 100;
 
 // PAG7665QN register addresses, bank 0x00 unless noted.
+#[expect(
+    dead_code,
+    reason = "datasheet register map; not every register is driven yet"
+)]
 mod regs {
     // Identification
     /// Since: Odyssey Desktop 0.6.0.
-    pub const PART_ID_LO: u8 = 0x00;
+    pub(crate) const PART_ID_LO: u8 = 0x00;
     /// Since: Odyssey Desktop 0.6.0.
-    pub const PART_ID_HI: u8 = 0x01;
+    pub(crate) const PART_ID_HI: u8 = 0x01;
 
     // Status and control
     /// Since: Odyssey Desktop 0.6.0.
-    pub const INTO_STATUS: u8 = 0x04;
+    pub(crate) const INTO_STATUS: u8 = 0x04;
     /// Since: Odyssey Desktop 0.6.0.
-    pub const CPU_RESET_ENL: u8 = 0x0A;
+    pub(crate) const CPU_RESET_ENL: u8 = 0x0A;
     /// Since: Odyssey Desktop 0.6.0.
-    pub const REPORT_BUF_SEL: u8 = 0x0E;
+    pub(crate) const REPORT_BUF_SEL: u8 = 0x0E;
     /// Since: Odyssey Desktop 0.6.0.
-    pub const RPT_SRAM_DATA: u8 = 0x0F;
+    pub(crate) const RPT_SRAM_DATA: u8 = 0x0F;
 
     // Mode control
     /// Since: Odyssey Desktop 0.6.0.
-    pub const OP_MODE_HOST: u8 = 0x10;
+    pub(crate) const OP_MODE_HOST: u8 = 0x10;
     /// Since: Odyssey Desktop 0.6.0.
-    pub const SENSOR_SIZE_SEL: u8 = 0x12;
+    pub(crate) const SENSOR_SIZE_SEL: u8 = 0x12;
     /// Since: Odyssey Desktop 0.6.0.
-    pub const SENSOR_FRAME_RATE: u8 = 0x13;
+    pub(crate) const SENSOR_FRAME_RATE: u8 = 0x13;
     /// Since: Odyssey Desktop 0.6.0.
-    pub const OP_MODE_ACTIVE: u8 = 0x14;
+    pub(crate) const OP_MODE_ACTIVE: u8 = 0x14;
 
     // Firmware version
     /// Since: Odyssey Desktop 0.6.0.
-    pub const FW_MAJOR_VERSION: u8 = 0x15;
+    pub(crate) const FW_MAJOR_VERSION: u8 = 0x15;
     /// Since: Odyssey Desktop 0.6.0.
-    pub const FW_MINOR_VERSION: u8 = 0x7C;
+    pub(crate) const FW_MINOR_VERSION: u8 = 0x7C;
     /// Since: Odyssey Desktop 0.6.0.
-    pub const FW_CUSTOMER_NUM: u8 = 0x7D;
+    pub(crate) const FW_CUSTOMER_NUM: u8 = 0x7D;
     /// Since: Odyssey Desktop 0.6.0.
-    pub const FW_REVISION_NUM: u8 = 0x7E;
+    pub(crate) const FW_REVISION_NUM: u8 = 0x7E;
 
     // Circle detection parameters
     /// Since: Odyssey Desktop 0.6.0.
-    pub const CIRCLE_R_LB: u8 = 0x23;
+    pub(crate) const CIRCLE_R_LB: u8 = 0x23;
     /// Since: Odyssey Desktop 0.6.0.
-    pub const CIRCLE_R_UB: u8 = 0x24;
+    pub(crate) const CIRCLE_R_UB: u8 = 0x24;
     /// Since: Odyssey Desktop 0.6.0.
-    pub const CIRCLE_K_LB: u8 = 0x77;
+    pub(crate) const CIRCLE_K_LB: u8 = 0x77;
     /// Since: Odyssey Desktop 0.6.0.
-    pub const CIRCLE_K_UB: u8 = 0x78;
+    pub(crate) const CIRCLE_K_UB: u8 = 0x78;
 
     // Object output
     /// Since: Odyssey Desktop 0.6.0.
-    pub const OBJ_COUNT: u8 = 0x25;
+    pub(crate) const OBJ_COUNT: u8 = 0x25;
     /// Since: Odyssey Desktop 0.6.0.
-    pub const OBJ_DATA_START: u8 = 0x26; // 8 bytes per object, 8 objects max per read
+    pub(crate) const OBJ_DATA_START: u8 = 0x26; // 8 bytes per object, 8 objects max per read
 
     // Manual power control
     /// Since: Odyssey Desktop 0.6.0.
-    pub const MANUAL_POWER_CTRL: u8 = 0x2F;
+    pub(crate) const MANUAL_POWER_CTRL: u8 = 0x2F;
     /// Since: Odyssey Desktop 0.6.0.
-    pub const MANUAL_POWER_TRIG: u8 = 0x30;
+    pub(crate) const MANUAL_POWER_TRIG: u8 = 0x30;
 
     // Sensor settings. These addresses differ from the PAG7661QN.
     /// Since: Odyssey Desktop 0.6.0.
-    pub const SENSOR_EXPO: u8 = 0x67; // bit[7]=LED_Always_ON, bits[6:0]=time in 100 µs steps
+    pub(crate) const SENSOR_EXPO: u8 = 0x67; // bit[7]=LED_Always_ON, bits[6:0]=time in 100 µs steps
     /// Since: Odyssey Desktop 0.6.0.
-    pub const SENSOR_GAIN: u8 = 0x68; // Analog gain
+    pub(crate) const SENSOR_GAIN: u8 = 0x68; // Analog gain
     /// Since: Odyssey Desktop 0.6.0.
-    pub const OBJ_LIGHT_THRD: u8 = 0x6D;
+    pub(crate) const OBJ_LIGHT_THRD: u8 = 0x6D;
     /// Since: Odyssey Desktop 0.6.0.
-    pub const OBJ_AREA_LB_LO: u8 = 0x6E; // Area lower bound [7:0]
+    pub(crate) const OBJ_AREA_LB_LO: u8 = 0x6E; // Area lower bound [7:0]
     /// Since: Odyssey Desktop 0.6.0.
-    pub const OBJ_AREA_LB_HI: u8 = 0x6F; // Area lower bound [15:8]
+    pub(crate) const OBJ_AREA_LB_HI: u8 = 0x6F; // Area lower bound [15:8]
     /// Since: Odyssey Desktop 0.6.0.
-    pub const OBJ_AREA_UB_LO: u8 = 0x70; // Area upper bound [7:0]
+    pub(crate) const OBJ_AREA_UB_LO: u8 = 0x70; // Area upper bound [7:0]
     /// Since: Odyssey Desktop 0.6.0.
-    pub const OBJ_AREA_UB_HI: u8 = 0x71; // Area upper bound [15:8]
+    pub(crate) const OBJ_AREA_UB_HI: u8 = 0x71; // Area upper bound [15:8]
 
     // ROI (Region of Interest)
     /// Since: Odyssey Desktop 0.6.0.
-    pub const ROI_CTRL: u8 = 0x72; // bit[5]=X1[8], bit[4]=X0[8], bit[0]=ROI_EN
+    pub(crate) const ROI_CTRL: u8 = 0x72; // bit[5]=X1[8], bit[4]=X0[8], bit[0]=ROI_EN
     /// Since: Odyssey Desktop 0.6.0.
-    pub const ROI_X0_LO: u8 = 0x73; // X0[7:0]
+    pub(crate) const ROI_X0_LO: u8 = 0x73; // X0[7:0]
     /// Since: Odyssey Desktop 0.6.0.
-    pub const ROI_Y0: u8 = 0x74; // Y0[7:0]
+    pub(crate) const ROI_Y0: u8 = 0x74; // Y0[7:0]
     /// Since: Odyssey Desktop 0.6.0.
-    pub const ROI_X1_LO: u8 = 0x75; // X1[7:0]
+    pub(crate) const ROI_X1_LO: u8 = 0x75; // X1[7:0]
     /// Since: Odyssey Desktop 0.6.0.
-    pub const ROI_Y1: u8 = 0x76; // Y1[7:0]
+    pub(crate) const ROI_Y1: u8 = 0x76; // Y1[7:0]
 
     // Error registers
     /// Since: Odyssey Desktop 0.6.0.
-    pub const FW_ERROR_TYPE: u8 = 0x7A;
+    pub(crate) const FW_ERROR_TYPE: u8 = 0x7A;
     /// Since: Odyssey Desktop 0.6.0.
-    pub const FW_ERROR_CODE: u8 = 0x7B;
+    pub(crate) const FW_ERROR_CODE: u8 = 0x7B;
 
     // Bank select, reachable from every bank.
     /// Since: Odyssey Desktop 0.6.0.
-    pub const BANK_NO: u8 = 0x7F;
+    pub(crate) const BANK_NO: u8 = 0x7F;
 
     // Bank 0x06 registers
     /// Since: Odyssey Desktop 0.6.0.
-    pub mod bank6 {
+    pub(crate) mod bank6 {
         /// Since: Odyssey Desktop 0.6.0.
-        pub const SW_RESET: u8 = 0x1F;
+        pub(crate) const SW_RESET: u8 = 0x1F;
     }
 }
 
@@ -133,6 +136,7 @@ mod regs {
 /// cached so repeated accesses to the same bank skip the bank-select write.
 ///
 /// Since: Odyssey Desktop 0.6.0.
+#[derive(Debug)]
 pub struct Pag7665Qn<I, D, M> {
     bus: I,
     timer: D,
@@ -143,6 +147,7 @@ pub struct Pag7665Qn<I, D, M> {
 /// The PAG7665QN INT_O pin, returned next to the driver by [`Pag7665Qn::init_spi`].
 ///
 /// Since: Odyssey Desktop 0.6.0.
+#[derive(Debug)]
 pub struct Pag7665QnInterrupt<O> {
     /// Since: Odyssey Desktop 0.6.0.
     pub int_o: O,
@@ -325,7 +330,7 @@ impl<I: Interface, D: DelayNs, M: ModeT> Pag7665Qn<I, D, M> {
     }
 
     /// Since: Odyssey Desktop 0.6.0.
-    pub fn mode(&self) -> mode::Mode {
+    pub fn mode(&self) -> Mode {
         self.mode.mode()
     }
 
@@ -797,7 +802,7 @@ impl<I: Interface, D: DelayNs, M: mode::IsObject> Pag7665Qn<I, D, M> {
     ) -> Result<Option<u8>, Error<I::Error, EO, M::Error>> {
         self.mode.is_object().map_err(Error::ModeError)?;
         self._set_bank(0x00).await?;
-        let obj_bytes = bytemuck::bytes_of_mut(obj);
+        let obj_bytes = bytes_of_mut(obj);
 
         let mut frame_complete = false;
         let mut second_report_pending = false;

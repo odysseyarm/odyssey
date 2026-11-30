@@ -1,5 +1,3 @@
-use core::future::Future;
-
 use embassy_nrf::gpio::{Input, Level, Output, OutputDrive, Pin, Pull};
 use embassy_nrf::gpiote::{self, OutputChannelPolarity};
 use embassy_nrf::mode::Async;
@@ -15,6 +13,10 @@ use icm426xx::{ICM42688, Ready};
 const FIFO_WORDS: usize = 1 + 16 * 5;
 
 /// Since: Odyssey Desktop 0.7.0.
+#[expect(
+    missing_debug_implementations,
+    reason = "fields are embassy or driver types without Debug"
+)]
 pub struct AtsliteImu {
     inner: ICM42688<ExclusiveDevice<spim::Spim<'static, Async>, Output<'static>, Delay>, Ready>,
     buffer: [u32; FIFO_WORDS],
@@ -26,6 +28,10 @@ pub struct AtsliteImu {
 }
 
 /// Since: Odyssey Desktop 0.7.0.
+#[expect(
+    missing_debug_implementations,
+    reason = "fields are embassy or driver types without Debug"
+)]
 pub struct AtsliteImuInterrupt {
     int1: Input<'static, Async>,
 }
@@ -116,7 +122,7 @@ impl legacy_common::platform::ImuInterrupt for AtsliteImuInterrupt {
 /// Sums the 1 kHz samples into one report per `accel_odr`.
 ///
 /// Since: Unreleased.
-#[derive(Default)]
+#[derive(Default, Debug)]
 pub struct AtsliteImuReporter(odyssey_cv::imu::Integrator);
 
 impl legacy_common::platform::ImuReporter for AtsliteImuReporter {
@@ -126,9 +132,9 @@ impl legacy_common::platform::ImuReporter for AtsliteImuReporter {
         accel: nalgebra::Vector3<f32>,
         gyro: nalgebra::Vector3<f32>,
         report_hz: u16,
-    ) -> Option<legacy_common::odyssey_protocol::AccelReport> {
+    ) -> Option<odyssey_protocol::AccelReport> {
         let motion = self.0.push(timestamp, accel, gyro, report_hz)?;
-        Some(legacy_common::odyssey_protocol::AccelReport {
+        Some(odyssey_protocol::AccelReport {
             timestamp,
             duration_us: motion.duration_us,
             accel: motion.accel,

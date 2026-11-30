@@ -1,12 +1,11 @@
 //! Traits each board crate (legacy-vm, legacy-atslite) implements so the core
 //! logic here stays board-independent.
-use core::future::Future;
-
 use crate::odyssey_protocol::Packet;
 
 /// One IMU sample.
 ///
 /// Since: Odyssey Desktop 0.7.0.
+#[derive(Debug)]
 pub struct ImuData {
     /// Since: Odyssey Desktop 0.7.0.
     pub accel: [i32; 3],
@@ -92,13 +91,13 @@ pub trait ImuReporter: Default {
         accel: nalgebra::Vector3<f32>,
         gyro: nalgebra::Vector3<f32>,
         report_hz: u16,
-    ) -> Option<crate::odyssey_protocol::AccelReport>;
+    ) -> Option<odyssey_protocol::AccelReport>;
 }
 
 /// One report per sample, for sensors whose own filter sets the report rate.
 ///
 /// Since: Unreleased.
-#[derive(Default)]
+#[derive(Default, Debug)]
 pub struct EverySample(Option<u32>);
 
 impl ImuReporter for EverySample {
@@ -108,9 +107,9 @@ impl ImuReporter for EverySample {
         accel: nalgebra::Vector3<f32>,
         gyro: nalgebra::Vector3<f32>,
         _report_hz: u16,
-    ) -> Option<crate::odyssey_protocol::AccelReport> {
+    ) -> Option<odyssey_protocol::AccelReport> {
         let duration_us = timestamp.wrapping_sub(self.0.replace(timestamp)?);
-        Some(crate::odyssey_protocol::AccelReport {
+        Some(odyssey_protocol::AccelReport {
             timestamp,
             duration_us,
             accel,

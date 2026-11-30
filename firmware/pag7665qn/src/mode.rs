@@ -27,13 +27,13 @@ pub struct ModeError {
 }
 
 /// Since: Odyssey Desktop 0.6.0.
-#[derive(Copy, Clone)]
+#[derive(Copy, Clone, Debug)]
 pub struct Idle;
 /// Since: Odyssey Desktop 0.6.0.
-#[derive(Copy, Clone)]
+#[derive(Copy, Clone, Debug)]
 pub struct Image;
 /// Since: Odyssey Desktop 0.6.0.
-#[derive(Copy, Clone)]
+#[derive(Copy, Clone, Debug)]
 pub struct Object;
 
 /// Since: Odyssey Desktop 0.6.0.

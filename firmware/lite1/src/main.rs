@@ -17,7 +17,7 @@ use defmt_rtt as _;
 use donger_common::usb_device as usb;
 use embassy_embedded_hal::adapter::BlockingAsync;
 use embassy_executor::Spawner;
-use embassy_nrf::gpio::{self, Input, Level, Output, OutputDrive, Pin, Pull};
+use embassy_nrf::gpio::{Input, Level, Output, OutputDrive, Pin, Pull};
 use embassy_nrf::mode::Async;
 use embassy_nrf::nvmc::Nvmc;
 use embassy_nrf::spim::{self, Spim};
@@ -96,7 +96,7 @@ fn ota_flash_slots(
         static __ota_netcore_ram_end: u32;
     }
     let addr = |symbol: *const u32| symbol as u32;
-    let (app_a, app_b, stage, boot_state, netcore, app_ram, netcore_ram) = unsafe {
+    let (app_a, app_b, stage, boot_state, netcore, app_ram, netcore_ram) = {
         (
             addr(&raw const __bootloader_app_a_start)..addr(&raw const __bootloader_app_a_end),
             addr(&raw const __bootloader_app_b_start)..addr(&raw const __bootloader_app_b_end),
@@ -141,7 +141,7 @@ fn verify_boot_slots() {
         static __stage2_bootloader_end: u32;
     }
     let addr = |symbol: *const u32| symbol as u32;
-    let (app_a, app_b, stage2_start, stage2_end) = unsafe {
+    let (app_a, app_b, stage2_start, stage2_end) = {
         (
             addr(&raw const __ota_app_a_slot_start)..addr(&raw const __ota_app_a_slot_end),
             addr(&raw const __ota_app_b_slot_start)..addr(&raw const __ota_app_b_slot_end),
@@ -264,7 +264,7 @@ async fn main(spawner: Spawner) {
     spawner.spawn(watchdog_feeder(wdt_handle).unwrap());
 
     defmt::info!("Power button handling...");
-    let mut pwr_btn = Input::new_async(board.pmic.pwr_btn, Irqs, gpio::Pull::Up);
+    let mut pwr_btn = Input::new_async(board.pmic.pwr_btn, Irqs, Pull::Up);
     defmt::info!("handle_boot_vbus_policy...");
     handle_boot_vbus_policy(pmic, pmic_leds).await.unwrap();
     defmt::info!("handle_pending_ship...");
@@ -287,7 +287,7 @@ async fn main(spawner: Spawner) {
         atslite_common::ota::task(
             ota_flash_slots(nvmc),
             FIRMWARE_VERSION,
-            lite1::ble::netcore::netcore_release,
+            ble::netcore::netcore_release,
         )
         .unwrap(),
     );
@@ -481,7 +481,7 @@ async fn main(spawner: Spawner) {
     // BLE advertises the configured device name when one is set.
     lite1::settings::with_settings(|settings| {
         if !settings.general.name.is_empty() {
-            lite1::ble::peripheral::set_device_name_initial(settings.general.name.as_str());
+            ble::peripheral::set_device_name_initial(settings.general.name.as_str());
         }
     });
 
@@ -531,13 +531,13 @@ async fn main(spawner: Spawner) {
 
 #[embassy_executor::task]
 async fn pmic_irq_task(
-    irq_pin: embassy_nrf::Peri<'static, embassy_nrf::peripherals::P0_05>,
+    irq_pin: embassy_nrf::Peri<'static, peripherals::P0_05>,
     pmic: &'static AsyncMutex<NoopRawMutex, NPM1300<Twim<'static, Async>, Delay>>,
 ) {
     let port = irq_pin.port();
     let pin = irq_pin.pin();
     utils::set_pin_sense(&port, pin, pac::gpio::vals::Sense::High);
-    let mut irq = gpio::Input::new_async(irq_pin, Irqs, gpio::Pull::None);
+    let mut irq = Input::new_async(irq_pin, Irqs, Pull::None);
 
     loop {
         irq.wait_for_high().await;

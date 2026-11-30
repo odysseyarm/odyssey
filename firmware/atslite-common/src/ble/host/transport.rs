@@ -13,6 +13,10 @@ use super::uninit_write_buf::UninitWriteBuf;
 const STASH_MAX: usize = 1024;
 
 /// Since: Odyssey Desktop 0.7.0.
+#[expect(
+    missing_debug_implementations,
+    reason = "fields are embassy or driver types without Debug"
+)]
 pub struct MyTransport<M: RawMutex, W: icmsg::WaitForNotify, N: icmsg::Notifier> {
     reader: Mutex<M, icmsg::Receiver<W, { icmsg_config::ALIGN }>>,
     writer: Mutex<M, icmsg::Sender<N, { icmsg_config::ALIGN }>>,

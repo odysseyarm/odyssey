@@ -28,8 +28,7 @@ use legacy_atslite::pins::Board;
 use legacy_atslite::platform::AtslitePlatform;
 use legacy_atslite::pmic_leds::{LedIdx, LedState, PmicLedAnimator, PmicLedsHandle};
 use legacy_atslite::{
-    Irqs, ble, embassy_executor, embassy_nrf, imu, nrf5340_init, power, power_button, power_state,
-    split_board, utils,
+    Irqs, ble, imu, nrf5340_init, power, power_button, power_state, split_board, utils,
 };
 use legacy_common::object_mode::{ObjectModeContext, object_mode};
 use legacy_common::odyssey_protocol::control::device::TransportMode;
@@ -61,11 +60,9 @@ fn log_boot_state(label: &str) {
         let state_addr = &__bootloader_state_start as *const u32 as usize;
         defmt::info!("[bootlog {}] state_addr={:#010x}", label, state_addr);
         let flag = core::ptr::read_volatile(state_addr as *const u32);
-        let state_word =
-            core::ptr::read_volatile((state_addr + core::mem::size_of::<u32>()) as *const u32);
-        let state_struct = core::ptr::read_volatile(
-            (state_addr + core::mem::size_of::<u32>()) as *const BootStateRaw,
-        );
+        let state_word = core::ptr::read_volatile((state_addr + size_of::<u32>()) as *const u32);
+        let state_struct =
+            core::ptr::read_volatile((state_addr + size_of::<u32>()) as *const BootStateRaw);
         defmt::info!(
             "[bootlog {}] flag={:#010x}, state_word={:#010x}, active={}, pending={}, attempts={}",
             label,
@@ -126,7 +123,7 @@ fn ota_flash_slots(
         static __ota_netcore_ram_end: u32;
     }
     let addr = |symbol: *const u32| symbol as u32;
-    let (app_a, app_b, stage, boot_state, netcore, app_ram, netcore_ram) = unsafe {
+    let (app_a, app_b, stage, boot_state, netcore, app_ram, netcore_ram) = {
         (
             addr(&raw const __bootloader_app_a_start)..addr(&raw const __bootloader_app_a_end),
             addr(&raw const __bootloader_app_b_start)..addr(&raw const __bootloader_app_b_end),
@@ -195,7 +192,7 @@ async fn main(spawner: Spawner) {
         atslite_common::ota::task(
             ota_flash_slots(nvmc),
             FIRMWARE_VERSION,
-            legacy_atslite::ble::netcore::netcore_release,
+            ble::netcore::netcore_release,
         )
         .unwrap(),
     );
@@ -402,9 +399,7 @@ async fn main(spawner: Spawner) {
                 dfu_state,
                 embassy_time::Duration::from_millis(2500),
                 |func| {
-                    func.msos_feature(embassy_usb::msos::CompatibleIdFeatureDescriptor::new(
-                        "WINUSB", "",
-                    ));
+                    func.msos_feature(msos::CompatibleIdFeatureDescriptor::new("WINUSB", ""));
                     func.msos_feature(msos::RegistryPropertyFeatureDescriptor::new(
                         "DeviceInterfaceGUIDs",
                         msos::PropertyData::RegMultiSz(&[DFU_INTERFACE_GUID]),
@@ -546,8 +541,8 @@ async fn main(spawner: Spawner) {
         l2cap_channels,
         data_mode: active_transport,
         version: FIRMWARE_VERSION,
-        battery_soc: &legacy_atslite::power_state::SOC_PERCENT,
-        battery_charging: &legacy_atslite::power_state::VBUS_PRESENT,
+        battery_soc: &power_state::SOC_PERCENT,
+        battery_charging: &power_state::VBUS_PRESENT,
     };
 
     defmt::info!("Initialization complete; entering object mode");
@@ -569,7 +564,7 @@ async fn main(spawner: Spawner) {
     legacy_common::image_mode::run(handoff, move |camera| {
         let mut config = embassy_nrf::spis::Config::default();
         config.mode = embassy_nrf::spis::MODE_3;
-        if camera == legacy_common::odyssey_protocol::Port::Nf {
+        if camera == odyssey_protocol::Port::Nf {
             let (serial, sck, mosi, _miso, cs) = r2_bus;
             embassy_nrf::spis::Spis::new_rxonly(serial, sck, mosi, cs, Irqs, config)
         } else {
@@ -588,7 +583,7 @@ async fn pmic_irq_task(
     let port = irq_pin.port();
     let pin = irq_pin.pin();
     utils::set_pin_sense(&port, pin, pac::gpio::vals::Sense::High);
-    let mut irq = gpio::Input::new_async(irq_pin, Irqs, gpio::Pull::None);
+    let mut irq = Input::new_async(irq_pin, Irqs, gpio::Pull::None);
 
     loop {
         irq.wait_for_high().await;
@@ -644,7 +639,7 @@ async fn led_task(mut anim: PmicLedAnimator<'static, Twim<'static, Async>, Delay
 #[embassy_executor::task]
 async fn watchdog_feeder(mut wdt_handle: embassy_nrf::wdt::WatchdogHandle) {
     loop {
-        embassy_time::Timer::after_secs(30).await;
+        Timer::after_secs(30).await;
         wdt_handle.feed();
     }
 }
@@ -665,7 +660,7 @@ async fn ble_task(controller: ble::host::BleController, seed: [u8; 32]) {
 
 #[embassy_executor::task]
 async fn usb_pmic_config_task(
-    configured: legacy_common::usb::UsbConfigHandle,
+    configured: usb::UsbConfigHandle,
     pmic: &'static AsyncMutex<NoopRawMutex, NPM1300<Twim<'static, Async>, Delay>>,
 ) {
     configured.wait_until_active().await;

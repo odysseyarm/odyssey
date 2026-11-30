@@ -10,10 +10,10 @@ use static_cell::{ConstStaticCell, StaticCell};
 
 use crate::Irqs;
 
-pub type UsbDriver = NrfUsbDriver<'static, HardwareVbusDetect>;
+pub(crate) type UsbDriver = NrfUsbDriver<'static, HardwareVbusDetect>;
 
-pub const VID: u16 = 0x1915;
-pub const PID: u16 = 0x5212;
+pub(crate) const VID: u16 = 0x1915;
+pub(crate) const PID: u16 = 0x5212;
 
 const DEVICE_INTERFACE_GUIDS: &[&str] = &["{B0714FF4-0D68-4222-A73A-7CE3B8B9A601}"];
 
@@ -25,7 +25,7 @@ macro_rules! static_byte_buffer {
     }};
 }
 
-pub fn usb_device(
+pub(crate) fn usb_device(
     usbd: Peri<'static, USBD>,
 ) -> (
     Builder<'static, UsbDriver>,
@@ -68,7 +68,7 @@ pub fn usb_device(
     let msos_descriptor = static_byte_buffer!(256);
     let control_buf = static_byte_buffer!(64);
 
-    let mut builder = embassy_usb::Builder::new(
+    let mut builder = Builder::new(
         driver,
         config,
         config_descriptor,
@@ -201,7 +201,7 @@ impl embassy_usb::Handler for MyHandler {
 // a single consumer.
 static USB_CONFIG_WATCH: Watch<ThreadModeRawMutex, bool, 4> = Watch::new();
 
-pub fn usb_config_receiver() -> DynReceiver<'static, bool> {
+pub(crate) fn usb_config_receiver() -> DynReceiver<'static, bool> {
     USB_CONFIG_WATCH
         .dyn_receiver()
         .expect("usb config watch receivers exhausted")

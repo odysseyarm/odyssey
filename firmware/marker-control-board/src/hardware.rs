@@ -8,7 +8,7 @@ use embassy_time::Duration;
 const LED_MASK: u8 = 0xE0;
 
 /// Since: Odyssey Desktop 0.7.4.
-pub const DEVICE_INTERFACE_GUIDS: &[&str] = &["{265744E6-40E8-41C4-AE17-F6F2EB187F1C}"];
+pub(crate) const DEVICE_INTERFACE_GUIDS: &[&str] = &["{265744E6-40E8-41C4-AE17-F6F2EB187F1C}"];
 
 embassy_nrf::bind_interrupts!(pub struct Irqs {
     USBD => embassy_nrf::usb::InterruptHandler<peripherals::USBD>;
@@ -18,7 +18,7 @@ embassy_nrf::bind_interrupts!(pub struct Irqs {
 /// Also used before HAL initialization and in fatal/reset paths. Never raises an output.
 ///
 /// Since: Odyssey Desktop 0.7.4.
-pub fn force_markers_off() {
+pub(crate) fn force_markers_off() {
     pac::P0.outclr().write(|w| {
         w.set_pin(15, true);
         w.set_pin(17, true);
@@ -34,20 +34,20 @@ pub fn force_markers_off() {
 }
 
 /// Since: Odyssey Desktop 0.7.4.
-pub fn reset_safe() -> ! {
+pub(crate) fn reset_safe() -> ! {
     cortex_m::interrupt::disable();
     force_markers_off();
     cortex_m::peripheral::SCB::sys_reset()
 }
 
 /// Since: Odyssey Desktop 0.7.4.
-pub fn clear_reset_reason() {
+pub(crate) fn clear_reset_reason() {
     let reason = pac::POWER.resetreas().read();
     pac::POWER.resetreas().write_value(reason);
 }
 
 /// Since: Odyssey Desktop 0.7.4.
-pub fn serial_number() -> [u8; 12] {
+pub(crate) fn serial_number() -> [u8; 12] {
     let low = pac::FICR.deviceid(0).read().to_le_bytes();
     let high = pac::FICR.deviceid(1).read().to_le_bytes();
     let bytes = [low[0], low[1], low[2], low[3], high[0], high[1]];
@@ -60,7 +60,7 @@ pub fn serial_number() -> [u8; 12] {
 }
 
 /// Since: Odyssey Desktop 0.7.4.
-pub struct MarkerPins {
+pub(crate) struct MarkerPins {
     /// Since: Odyssey Desktop 0.7.4.
     pub output_1: embassy_nrf::Peri<'static, peripherals::P0_15>,
     /// Since: Odyssey Desktop 0.7.4.
@@ -78,14 +78,14 @@ pub struct MarkerPins {
 }
 
 /// Since: Odyssey Desktop 0.7.4.
-pub struct Markers<'d> {
+pub(crate) struct Markers<'d> {
     outputs: [Output<'d>; 4],
     twi: Twim<'d, embassy_nrf::mode::Async>,
 }
 
 impl<'d> Markers<'d> {
     /// Since: Odyssey Desktop 0.7.4.
-    pub fn new(p: MarkerPins, tx_ram_buffer: &'d mut [u8]) -> Self {
+    pub(crate) fn new(p: MarkerPins, tx_ram_buffer: &'d mut [u8]) -> Self {
         let outputs = [
             Output::new(p.output_1, Level::Low, OutputDrive::Standard),
             Output::new(p.output_2, Level::Low, OutputDrive::Standard),
@@ -106,7 +106,7 @@ impl<'d> Markers<'d> {
     ///
     /// Since: Odyssey Desktop 0.7.4.
     /// Returns an I2C error if the expander cannot be read or written.
-    pub fn configure_off(&mut self) -> Result<(), twim::Error> {
+    pub(crate) fn configure_off(&mut self) -> Result<(), twim::Error> {
         // Output register powers up as 0xFF: clear the LED bits before they become outputs.
         self.set_led(0)?;
         self.set(false)?;
@@ -128,7 +128,7 @@ impl<'d> Markers<'d> {
     ///
     /// Since: Odyssey Desktop 0.7.4.
     /// Returns an I2C error if the expander cannot be read or written.
-    pub fn set_led(&mut self, bits: u8) -> Result<(), twim::Error> {
+    pub(crate) fn set_led(&mut self, bits: u8) -> Result<(), twim::Error> {
         let mut value = [0];
         self.twi.blocking_write_read_timeout(
             0x20,
@@ -143,7 +143,7 @@ impl<'d> Markers<'d> {
 
     /// Since: Odyssey Desktop 0.7.4.
     /// Returns an I2C error if the expander cannot be read or written.
-    pub fn set(&mut self, on: bool) -> Result<(), twim::Error> {
+    pub(crate) fn set(&mut self, on: bool) -> Result<(), twim::Error> {
         for output in &mut self.outputs {
             output.set_low();
         }

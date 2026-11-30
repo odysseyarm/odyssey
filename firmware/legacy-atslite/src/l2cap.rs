@@ -1,5 +1,3 @@
-use core::future::Future;
-
 use legacy_common::odyssey_protocol::Packet;
 
 use crate::ble::l2cap_bridge::{
@@ -7,6 +5,7 @@ use crate::ble::l2cap_bridge::{
 };
 
 /// Since: Odyssey Desktop 0.7.0.
+#[derive(Debug)]
 pub struct AtsliteL2capChannels {
     control_rx: L2capRxWrapper,
     data_rx: L2capRxWrapper,
@@ -29,6 +28,7 @@ impl AtsliteL2capChannels {
 
 // Keep the concrete channel type so control and data channels stay distinct.
 /// Since: Odyssey Desktop 0.7.0.
+#[derive(Debug)]
 pub enum L2capRxWrapper {
     /// Since: Odyssey Desktop 0.7.0.
     Control(&'static L2capControlRxChannel),
@@ -37,6 +37,7 @@ pub enum L2capRxWrapper {
 }
 
 /// Since: Odyssey Desktop 0.7.0.
+#[derive(Debug)]
 pub enum L2capTxWrapper {
     /// Since: Odyssey Desktop 0.7.0.
     Control(&'static L2capControlTxChannel),

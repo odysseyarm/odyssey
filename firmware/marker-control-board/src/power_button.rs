@@ -1,10 +1,10 @@
 /// Since: Odyssey Desktop 0.7.4.
-pub const ENROLLMENT_HOLD_MS: u64 = 3000;
+pub(crate) const ENROLLMENT_HOLD_MS: u64 = 3000;
 
 /// Hold that clears every bond; well past [`ENROLLMENT_HOLD_MS`] so a wipe is never accidental.
 ///
 /// Since: Unreleased.
-pub const CLEAR_HOLD_MS: u64 = 10_000;
+pub(crate) const CLEAR_HOLD_MS: u64 = 10_000;
 
 /// Since: Odyssey Desktop 0.7.4.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

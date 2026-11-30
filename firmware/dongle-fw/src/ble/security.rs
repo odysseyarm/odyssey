@@ -6,20 +6,20 @@ use crate::storage::BondData;
 
 /// Commands for the single task that owns bond persistence. Clearing through
 /// the same queue prevents an in-flight store from resurrecting a cleared bond.
-pub enum BondCommand {
+pub(crate) enum BondCommand {
     Store(BondData),
     Clear,
 }
 
 /// One slot per device task, so simultaneous pairing completions all survive.
-pub static BOND_COMMANDS: Channel<CriticalSectionRawMutex, BondCommand, MAX_DEVICES> =
+pub(crate) static BOND_COMMANDS: Channel<CriticalSectionRawMutex, BondCommand, MAX_DEVICES> =
     Channel::new();
 
 // trouble-host's built-in security manager handles pairing. There is no
 // handler of our own.
 
 /// Converts a trouble-host bond into the form persisted in flash.
-pub fn bonddata_from_info(info: &trouble_host::prelude::BondInformation) -> BondData {
+pub(crate) fn bonddata_from_info(info: &trouble_host::prelude::BondInformation) -> BondData {
     let mut bd_addr = [0u8; 6];
     bd_addr.copy_from_slice(info.identity.bd_addr.raw());
 
@@ -42,7 +42,7 @@ pub fn bonddata_from_info(info: &trouble_host::prelude::BondInformation) -> Bond
 
 /// Converts a persisted bond back into trouble-host's form. An unknown
 /// `security_level` maps to `NoEncryption`.
-pub fn info_from_bonddata(bd: &BondData) -> trouble_host::prelude::BondInformation {
+pub(crate) fn info_from_bonddata(bd: &BondData) -> trouble_host::prelude::BondInformation {
     let security_level = match bd.security_level {
         0 => trouble_host::prelude::SecurityLevel::NoEncryption,
         1 => trouble_host::prelude::SecurityLevel::Encrypted,

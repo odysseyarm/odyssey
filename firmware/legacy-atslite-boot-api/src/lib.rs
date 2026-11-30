@@ -36,6 +36,7 @@ fn running_slot() -> u8 {
 }
 
 /// Since: Odyssey Desktop 0.7.0.
+#[derive(Debug)]
 pub struct BootConfirmation;
 
 impl BootConfirmation {
@@ -43,7 +44,7 @@ impl BootConfirmation {
     /// slots for [`Self::request_dfu_with`]. Call once the app has come up.
     ///
     /// Since: Odyssey Desktop 0.7.0.
-    pub fn mark_booted(nvmc: &mut Nvmc) -> Result<(), ()> {
+    pub fn mark_booted(nvmc: &mut Nvmc<'_>) -> Result<(), ()> {
         let manager = boot_state_manager();
 
         #[cfg(feature = "defmt")]
@@ -77,7 +78,7 @@ impl BootConfirmation {
     }
 
     /// Confirms the running image after its startup checks pass.
-    pub fn confirm_boot_with(nvmc: &mut Nvmc) -> Result<(), ()> {
+    pub fn confirm_boot_with(nvmc: &mut Nvmc<'_>) -> Result<(), ()> {
         Self::mark_booted(nvmc)
     }
 
@@ -85,7 +86,7 @@ impl BootConfirmation {
     /// active and pending slots cached by the last confirmation.
     ///
     /// Since: Odyssey Desktop 0.7.0.
-    pub fn request_dfu_with(nvmc: &mut Nvmc) -> Result<(), ()> {
+    pub fn request_dfu_with(nvmc: &mut Nvmc<'_>) -> Result<(), ()> {
         let manager = boot_state_manager();
 
         let active_slot = CACHED_ACTIVE_SLOT.load(Ordering::Acquire);

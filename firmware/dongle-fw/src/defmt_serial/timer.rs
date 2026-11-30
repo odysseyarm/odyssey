@@ -6,14 +6,14 @@ use embassy_time::{Duration, Instant};
 
 /// Copy of [`embassy_time::Timer`] that can be polled with [`NOOP_WAKER`], as
 /// the panic handler does: it skips scheduling a wake for that waker.
-pub struct Timer {
+pub(super) struct Timer {
     expires_at: Instant,
     yielded_once: bool,
 }
 impl Timer {
     /// Expire at specified [Instant](struct.Instant.html)
     /// Will expire immediately if the Instant is in the past.
-    pub fn at(expires_at: Instant) -> Self {
+    pub(super) fn at(expires_at: Instant) -> Self {
         Self {
             expires_at,
             yielded_once: false,
@@ -33,7 +33,7 @@ impl Timer {
     ///     Timer::after(Duration::from_secs(1)).await;
     /// }
     /// ```
-    pub fn after(duration: Duration) -> Self {
+    pub(super) fn after(duration: Duration) -> Self {
         Self {
             expires_at: Instant::now() + duration,
             yielded_once: false,
@@ -45,7 +45,7 @@ impl Timer {
     /// This method is a convenience wrapper for calling `Timer::after(Duration::from_ticks())`.
     /// For more details, refer to [`Timer::after()`] and [`Duration::from_ticks()`].
     #[inline]
-    pub fn after_ticks(ticks: u64) -> Self {
+    pub(super) fn after_ticks(ticks: u64) -> Self {
         Self::after(Duration::from_ticks(ticks))
     }
 
@@ -54,7 +54,7 @@ impl Timer {
     /// This method is a convenience wrapper for calling `Timer::after(Duration::from_nanos())`.
     /// For more details, refer to [`Timer::after()`] and [`Duration::from_nanos()`].
     #[inline]
-    pub fn after_nanos(nanos: u64) -> Self {
+    pub(super) fn after_nanos(nanos: u64) -> Self {
         Self::after(Duration::from_nanos(nanos))
     }
 
@@ -63,7 +63,7 @@ impl Timer {
     /// This method is a convenience wrapper for calling `Timer::after(Duration::from_micros())`.
     /// For more details, refer to [`Timer::after()`] and [`Duration::from_micros()`].
     #[inline]
-    pub fn after_micros(micros: u64) -> Self {
+    pub(super) fn after_micros(micros: u64) -> Self {
         Self::after(Duration::from_micros(micros))
     }
 
@@ -72,7 +72,7 @@ impl Timer {
     /// This method is a convenience wrapper for calling `Timer::after(Duration::from_millis())`.
     /// For more details, refer to [`Timer::after`] and [`Duration::from_millis()`].
     #[inline]
-    pub fn after_millis(millis: u64) -> Self {
+    pub(super) fn after_millis(millis: u64) -> Self {
         Self::after(Duration::from_millis(millis))
     }
 
@@ -81,7 +81,7 @@ impl Timer {
     /// This method is a convenience wrapper for calling `Timer::after(Duration::from_secs())`.
     /// For more details, refer to [`Timer::after`] and [`Duration::from_secs()`].
     #[inline]
-    pub fn after_secs(secs: u64) -> Self {
+    pub(super) fn after_secs(secs: u64) -> Self {
         Self::after(Duration::from_secs(secs))
     }
 }
@@ -102,4 +102,4 @@ impl Future for Timer {
 }
 
 // One static so the timer can recognise it by address.
-pub static NOOP_WAKER: &'static Waker = Waker::noop();
+pub(super) static NOOP_WAKER: &'static Waker = Waker::noop();

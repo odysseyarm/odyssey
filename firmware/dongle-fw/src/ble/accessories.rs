@@ -151,7 +151,7 @@ fn advertised_pairing_window(data: &[u8]) -> Option<u8> {
     None
 }
 
-pub fn advertisement(address: Address, data: &[u8]) {
+pub(crate) fn advertisement(address: Address, data: &[u8]) {
     let Some(profile) = advertised_profile(data) else {
         return;
     };
@@ -213,7 +213,7 @@ async fn send(mut message: MuxMsg, epoch: u32) {
     }
 }
 
-pub async fn submit(request: Request) {
+pub(crate) async fn submit(request: Request) {
     let epoch = EPOCH.load(Ordering::Acquire);
     if REQUESTS
         .try_send(Queued {
@@ -227,7 +227,7 @@ pub async fn submit(request: Request) {
     }
 }
 
-pub fn usb_lost() {
+pub(crate) fn usb_lost() {
     EPOCH.fetch_add(1, Ordering::AcqRel);
     TX_RESET.signal(());
     SCANNING.store(false, Ordering::Release);
@@ -247,7 +247,7 @@ pub fn usb_lost() {
 
 #[embassy_executor::task]
 pub async fn dispatcher(
-    stack: &'static trouble_host::Stack<'static, crate::Controller, crate::Pool>,
+    stack: &'static Stack<'static, crate::Controller, crate::Pool>,
     settings: &'static crate::storage::Settings,
     trackers: &'static super::central::ActiveConnections,
     spawner: embassy_executor::Spawner,
@@ -466,9 +466,9 @@ async fn find_ota_characteristic(
     }
 }
 
-#[embassy_executor::task(pool_size = odyssey_protocol::accessory::ACCESSORY_CAPACITY)]
+#[embassy_executor::task(pool_size = ACCESSORY_CAPACITY)]
 async fn accessory_session(
-    stack: &'static trouble_host::Stack<'static, crate::Controller, crate::Pool>,
+    stack: &'static Stack<'static, crate::Controller, crate::Pool>,
     settings: &'static crate::storage::Settings,
     slot: usize,
     peer: Peer,
