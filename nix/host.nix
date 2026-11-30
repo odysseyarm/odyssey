@@ -126,7 +126,7 @@ in
             --features schema,serde-no-std,device,minicbor --lib --tests
           cargo clippy --locked --offline -p odyssey-protocol -p odyssey-protocol-macros \
             --features odyssey-protocol/schema,odyssey-protocol/minicbor \
-            --all-targets -- -D warnings -A dead_code_pub_in_binary
+            --all-targets -- -D warnings
         '';
         doCheck = false;
         installPhaseCommand = "touch $out";
@@ -136,7 +136,7 @@ in
       hostArgs
       // {
         cargoArtifacts = hostArtifacts;
-        cargoClippyExtraArgs = "--all-targets -- -D warnings -A dead_code_pub_in_binary";
+        cargoClippyExtraArgs = "--all-targets -- -D warnings";
       }
     );
     host-lint-bins = craneLib.cargoClippy (
@@ -157,7 +157,7 @@ in
       xtaskArgs
       // {
         cargoArtifacts = xtaskArtifacts;
-        cargoClippyExtraArgs = "--all-targets -- -D warnings -A dead_code_pub_in_binary";
+        cargoClippyExtraArgs = "--all-targets -- -D warnings";
       }
     );
     xtask-lint-bins = craneLib.cargoClippy (

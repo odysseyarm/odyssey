@@ -245,7 +245,7 @@ impl Wizard {
 
 pub(super) async fn read_saved_screens() -> Option<[bool; SCREEN_COUNT]> {
     tokio::task::spawn_blocking(|| {
-        config::screens_dir().map_or_else(|_error| [false; SCREEN_COUNT], |dir| saved_screens(&dir))
+        config::screens_dir().map_or([false; SCREEN_COUNT], |dir| saved_screens(&dir))
     })
     .await
     .ok()
