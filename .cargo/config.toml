@@ -6,7 +6,6 @@ bin = ["run", "--package", "cargo-bin", "--"]
 xtask = ["run", "--manifest-path", "crates/xtask/Cargo.toml", "--"]
 # `cargo lint`: every crate in the workspace, tests and examples included.
 lint = ["clippy", "--workspace", "--all-targets", "--", "-D", "warnings"]
-lint-bins = ["clippy", "--workspace", "--bins", "--", "-D", "warnings"]
 
 # odyssey-cv is a private repo fetched over SSH. Cargo's built-in git transport
 # only tries ssh-agent, which fails on machines that key off ~/.ssh/config or an

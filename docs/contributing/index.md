@@ -79,8 +79,7 @@ Run the pinned toolchain's checks from the repository root:
 
 ```sh
 cargo --offline lint
-cargo --offline lint-bins
-nix build .#checks.x86_64-linux.xtask-lint .#checks.x86_64-linux.xtask-lint-bins
+nix build .#checks.x86_64-linux.xtask-lint
 nix build .#checks.x86_64-linux.sdk-ffi-lint .#checks.x86_64-linux.sdk-uniffi-lint
 ```
 
@@ -244,7 +243,7 @@ bash .github/actions/push-cache/local.sh --push --bookmark BRANCH
 
 The push entrypoint asks `jj git push --dry-run` what would move. For each distinct
 target revision, it builds the host dependency layer and xtask through the same
-`build.sh` entrypoint as CI, then builds `host-lint` and `host-lint-bins`. It
+`build.sh` entrypoint as CI, then builds `host-lint`. It
 registers every outgoing revision, flushes pending uploads, verifies that the
 push plan has not changed, then pushes. A build, lint or upload failure blocks
 the push.
