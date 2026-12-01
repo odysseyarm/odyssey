@@ -224,6 +224,7 @@ checksum = "fd307490d624467aa6f74b0eabb77633d1f758a7b25f12bceb0b22e08d9726f6"
 name = "better-boot"
 version = "0.1.0"
 dependencies = [
+ "bytemuck",
  "embassy-boot",
  "embedded-storage",
 ]
