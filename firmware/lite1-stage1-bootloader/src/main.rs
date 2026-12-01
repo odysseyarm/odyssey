@@ -147,7 +147,7 @@ static mut BOOT_ATTEMPTS: core::mem::MaybeUninit<[u32; 2]> = core::mem::MaybeUni
 // SAFETY: Exception ABI requires this unmangled symbol; the attempt record is a
 // fixed, aligned uninitialized RAM word pair only stage1 uses.
 unsafe extern "C" fn HardFault() {
-    let record = unsafe { &raw mut BOOT_ATTEMPTS as *mut [u32; 2] };
+    let record = &raw mut BOOT_ATTEMPTS as *mut [u32; 2];
     let [magic, count] = unsafe { record.read_volatile() };
     let failures = if magic == ATTEMPTS_MAGIC && count < MAX_BOOT_ATTEMPTS {
         count + 1

@@ -53,6 +53,7 @@ pub enum Paj7025Error<SpiError> {
 }
 
 /// Since: Odyssey Desktop 0.6.0.
+#[derive(Debug)]
 pub struct DeviceInterface<SpiDevice> {
     spi_device: Option<SpiDevice>,
 }
@@ -152,6 +153,7 @@ where
 }
 
 /// Since: Odyssey Desktop 0.6.0.
+#[derive(Debug)]
 pub struct Paj7025<SpiDevice, E>
 where
     SpiDevice: embedded_hal_async::spi::SpiDevice<Error = E>,
@@ -376,7 +378,7 @@ where
     ) -> Result<(), Paj7025Error<E>> {
         #[inline(always)]
         async fn w<SpiDevice, E>(
-            ll: &mut crate::low_level::Paj7025<crate::DeviceInterface<SpiDevice>>,
+            ll: &mut low_level::Paj7025<DeviceInterface<SpiDevice>>,
             bank: u8,
             reg: u8,
             val: u8,
@@ -393,7 +395,7 @@ where
 
         #[inline(always)]
         async fn w_multi<SpiDevice, E>(
-            ll: &mut crate::low_level::Paj7025<crate::DeviceInterface<SpiDevice>>,
+            ll: &mut low_level::Paj7025<DeviceInterface<SpiDevice>>,
             bank: u8,
             reg: u8,
             data: &[u8],

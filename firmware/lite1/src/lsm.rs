@@ -48,6 +48,10 @@ pub enum LsmError {
     NoFreshPair,
 }
 
+#[expect(
+    missing_debug_implementations,
+    reason = "fields are embassy or driver types without Debug"
+)]
 pub struct Lsm6dsv320xSensor {
     spi: LsmSpiDevice,
     timestamp_tick_us_q16: u32,

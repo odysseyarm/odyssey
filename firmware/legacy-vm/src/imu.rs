@@ -1,5 +1,4 @@
 use core::convert::Infallible;
-use core::future::Future;
 
 use bmi2::bmi2_async::Bmi2;
 use bmi2::config;
@@ -22,6 +21,10 @@ type Bmi2Type<const N: usize> = Bmi2<
 >;
 
 /// Since: Odyssey Desktop 0.7.0.
+#[expect(
+    missing_debug_implementations,
+    reason = "fields are embassy or driver types without Debug"
+)]
 pub struct VmImu<const N: usize> {
     inner: Bmi2Type<N>,
     // BMI270 timestamp tracking state
@@ -30,6 +33,10 @@ pub struct VmImu<const N: usize> {
 }
 
 /// Since: Odyssey Desktop 0.7.0.
+#[expect(
+    missing_debug_implementations,
+    reason = "fields are embassy or driver types without Debug"
+)]
 pub struct VmImuInterrupt {
     irq: Input<'static, Async>,
 }
@@ -122,29 +129,29 @@ pub fn round_accel_odr_hz(hz: u16) -> u16 {
 }
 
 /// Since: Odyssey Desktop 0.7.0.
-pub async fn init<SPI, IRQ, SCK, MOSI, MISO, CS, IRQ_PIN, const N: usize, const MAX: u16>(
+pub async fn init<SPI, IRQ, SCK, MOSI, MISO, CS, IrqPin, const N: usize, const MAX: u16>(
     spi: Peri<'static, SPI>,
     irqs: IRQ,
     sck: Peri<'static, SCK>,
     mosi: Peri<'static, MOSI>,
     miso: Peri<'static, MISO>,
     cs: Peri<'static, CS>,
-    irq: Peri<'static, IRQ_PIN>,
+    irq: Peri<'static, IrqPin>,
     accel_odr: u16,
 ) -> Result<(VmImu<N>, VmImuInterrupt), Error<DeviceError<spim::Error, Infallible>>>
 where
     SPI: spim::Instance,
     IRQ: Binding<<SPI as spim::Instance>::Interrupt, spim::InterruptHandler<SPI>>
         + Binding<
-            <IRQ_PIN as embassy_nrf::gpiote::GpiotePin>::Interrupt,
-            gpio::InterruptHandler<IRQ_PIN>,
+            <IrqPin as embassy_nrf::gpiote::GpiotePin>::Interrupt,
+            gpio::InterruptHandler<IrqPin>,
         > + Copy
         + 'static,
     SCK: spim::SckPin<SPI>,
     MOSI: spim::MosiPin<SPI>,
     MISO: spim::MisoPin<SPI>,
     CS: Pin,
-    IRQ_PIN: embassy_nrf::gpiote::GpiotePin,
+    IrqPin: embassy_nrf::gpiote::GpiotePin,
 {
     let irq = Input::new_async(irq, irqs, Pull::None);
 

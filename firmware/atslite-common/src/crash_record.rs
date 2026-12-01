@@ -15,7 +15,7 @@ const MAGIC: u32 = 0x4352_4153;
 /// What ended the previous boot.
 ///
 /// Since: Odyssey Desktop 0.7.1.
-#[derive(Clone, Copy, PartialEq, Eq, defmt::Format)]
+#[derive(Clone, Copy, PartialEq, Eq, defmt::Format, Debug)]
 #[repr(u32)]
 pub enum CrashKind {
     /// Since: Odyssey Desktop 0.7.1.
@@ -109,7 +109,7 @@ pub fn report_previous_boot() {
 // Tracker release builds use `-C panic=immediate-abort` and never reach this handler: the
 // panic site traps straight into HardFault, which records it as a fault at that PC.
 #[panic_handler]
-fn panic(_info: &PanicInfo) -> ! {
+fn panic(_info: &PanicInfo<'_>) -> ! {
     store(CrashKind::Panic, 0, 0);
     // UsageFault is disabled, so `udf` escalates to HardFault: an attached probe halts there
     // with the panic's stack intact, and otherwise the handler below resets.

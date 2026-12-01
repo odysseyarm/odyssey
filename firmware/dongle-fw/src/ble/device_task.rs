@@ -409,12 +409,7 @@ async fn run_connection(
     let tx_fut = async {
         let mut tx_buf = [0u8; 1024];
         loop {
-            let device_pkt = match embassy_futures::select::select(
-                device_queue.receive(),
-                shutdown.wait(),
-            )
-            .await
-            {
+            let device_pkt = match select(device_queue.receive(), shutdown.wait()).await {
                 embassy_futures::select::Either::First(pkt) => pkt,
                 embassy_futures::select::Either::Second(()) => return,
             };

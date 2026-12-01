@@ -51,6 +51,7 @@ impl Reset for ResetImmediate {
 ///
 /// Since: Odyssey Desktop 0.6.0.
 #[cfg(feature = "cortex-m")]
+#[derive(Debug)]
 pub struct ResetImmediate;
 
 #[cfg(feature = "cortex-m")]

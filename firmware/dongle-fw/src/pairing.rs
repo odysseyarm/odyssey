@@ -10,11 +10,11 @@ static PAIRING: AtomicBool = AtomicBool::new(false);
 static DEADLINE: Mutex<CriticalSectionRawMutex, RefCell<Option<Instant>>> =
     Mutex::new(RefCell::new(None));
 
-pub fn is_active() -> bool {
+pub(crate) fn is_active() -> bool {
     PAIRING.load(Ordering::Relaxed)
 }
 
-pub fn enter() {
+pub(crate) fn enter() {
     DEADLINE.lock(|deadline| *deadline.borrow_mut() = None);
     PAIRING.store(true, Ordering::Relaxed);
     crate::ble::central::reset_pairing_capture();
@@ -23,12 +23,12 @@ pub fn enter() {
 }
 
 /// Ends pairing and removes its deadline so a cancelled session cannot later time out.
-pub fn cancel() {
+pub(crate) fn cancel() {
     PAIRING.store(false, Ordering::Relaxed);
     DEADLINE.lock(|deadline| *deadline.borrow_mut() = None);
 }
 
-pub fn enter_with_timeout(timeout: Duration) {
+pub(crate) fn enter_with_timeout(timeout: Duration) {
     enter();
     DEADLINE.lock(|deadline| *deadline.borrow_mut() = Some(Instant::now() + timeout));
 }

@@ -6,18 +6,18 @@ use odyssey_protocol::control::usb_mux::UsbMuxCtrlMsg;
 use static_cell::StaticCell;
 
 // Device -> host: responses and async events.
-pub static CONTROL_EVT_CH: StaticCell<Channel<ThreadModeRawMutex, UsbMuxCtrlMsg, 4>> =
+pub(crate) static CONTROL_EVT_CH: StaticCell<Channel<ThreadModeRawMutex, UsbMuxCtrlMsg, 4>> =
     StaticCell::new();
 static EVT_PTR: AtomicPtr<Channel<ThreadModeRawMutex, UsbMuxCtrlMsg, 4>> =
     AtomicPtr::new(core::ptr::null_mut());
 
 // Host -> device: requests.
-pub static CONTROL_CMD_CH: StaticCell<Channel<ThreadModeRawMutex, UsbMuxCtrlMsg, 4>> =
+pub(crate) static CONTROL_CMD_CH: StaticCell<Channel<ThreadModeRawMutex, UsbMuxCtrlMsg, 4>> =
     StaticCell::new();
 static CMD_PTR: AtomicPtr<Channel<ThreadModeRawMutex, UsbMuxCtrlMsg, 4>> =
     AtomicPtr::new(core::ptr::null_mut());
 
-pub fn init() -> (
+pub(crate) fn init() -> (
     &'static Channel<ThreadModeRawMutex, UsbMuxCtrlMsg, 4>,
     &'static Channel<ThreadModeRawMutex, UsbMuxCtrlMsg, 4>,
 ) {
@@ -27,7 +27,7 @@ pub fn init() -> (
     )
 }
 
-pub fn register(
+pub(crate) fn register(
     evt_ch: &'static Channel<ThreadModeRawMutex, UsbMuxCtrlMsg, 4>,
     cmd_ch: &'static Channel<ThreadModeRawMutex, UsbMuxCtrlMsg, 4>,
 ) {
@@ -37,7 +37,7 @@ pub fn register(
 
 /// Queues an event for the host without blocking. Drops it, with a log line,
 /// when the channel is full or not yet registered.
-pub fn try_send_event(evt: UsbMuxCtrlMsg) {
+pub(crate) fn try_send_event(evt: UsbMuxCtrlMsg) {
     let p = EVT_PTR.load(Ordering::Acquire);
     if !p.is_null() {
         // SAFETY: EVT_PTR contains only the &'static channel installed by register.
@@ -52,7 +52,7 @@ pub fn try_send_event(evt: UsbMuxCtrlMsg) {
 }
 
 /// Takes a pending event without blocking. Used by EP0 control_in.
-pub fn try_recv_event() -> Option<UsbMuxCtrlMsg> {
+pub(crate) fn try_recv_event() -> Option<UsbMuxCtrlMsg> {
     let p = EVT_PTR.load(Ordering::Acquire);
     if !p.is_null() {
         // SAFETY: EVT_PTR contains only the &'static channel installed by register.
@@ -66,13 +66,13 @@ pub fn try_recv_event() -> Option<UsbMuxCtrlMsg> {
 
 /// Drops every pending event, so stale responses are not read as replies to a
 /// new request.
-pub fn clear_events() {
+pub(crate) fn clear_events() {
     while try_recv_event().is_some() {}
 }
 
 /// Queues a host command without blocking. Used by EP0 control_out. Drops the
 /// command when the channel is full or not yet registered.
-pub fn try_send_cmd(cmd: UsbMuxCtrlMsg) {
+pub(crate) fn try_send_cmd(cmd: UsbMuxCtrlMsg) {
     let p = CMD_PTR.load(Ordering::Acquire);
     if !p.is_null() {
         // SAFETY: CMD_PTR contains only the &'static channel installed by register.
@@ -87,7 +87,7 @@ pub fn try_send_cmd(cmd: UsbMuxCtrlMsg) {
 }
 
 /// Waits for the next host command by polling every 1 ms.
-pub async fn recv_cmd() -> UsbMuxCtrlMsg {
+pub(crate) async fn recv_cmd() -> UsbMuxCtrlMsg {
     loop {
         let p = CMD_PTR.load(Ordering::Acquire);
         if !p.is_null() {

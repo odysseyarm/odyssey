@@ -17,22 +17,22 @@ use crate::ble::task_slots::{self, ClaimError};
 use crate::storage::Settings;
 
 // Counters read when diagnosing link drops and host backpressure.
-pub static DROPPED_DATA_TO_HOST: AtomicU32 = AtomicU32::new(0);
-pub static DISCONNECT_COUNT: AtomicU32 = AtomicU32::new(0);
+pub(crate) static DROPPED_DATA_TO_HOST: AtomicU32 = AtomicU32::new(0);
+pub(crate) static DISCONNECT_COUNT: AtomicU32 = AtomicU32::new(0);
 
 // L2CAP PSMs for the ATS control and data channels. 0x0080 and up is the
 // dynamic LE PSM range.
-pub const L2CAP_PSM_CONTROL: u16 = 0x0080;
-pub const L2CAP_PSM_DATA: u16 = 0x0081;
+pub(crate) const L2CAP_PSM_CONTROL: u16 = 0x0080;
+pub(crate) const L2CAP_PSM_DATA: u16 = 0x0081;
 
 // Pairing only accepts advertisements whose Manufacturer Specific Data carries
 // this company ID followed by one of these product prefixes.
-pub const TARGET_COMPANY_ID: u16 = 1674; // 0x068A Raytac
-pub const PRODUCT_ID_PREFIXES: &[&[u8]] = &[b"ATS", b"ATS-LEG"];
+pub(crate) const TARGET_COMPANY_ID: u16 = 1674; // 0x068A Raytac
+pub(crate) const PRODUCT_ID_PREFIXES: &[&[u8]] = &[b"ATS", b"ATS-LEG"];
 
-pub type Uuid = [u8; 6];
+pub(crate) type Uuid = [u8; 6];
 
-pub static PAIRING_FOUND_ADDR: Signal<ThreadModeRawMutex, [u8; 6]> = Signal::new();
+pub(crate) static PAIRING_FOUND_ADDR: Signal<ThreadModeRawMutex, [u8; 6]> = Signal::new();
 static PAIRING_CAPTURED: AtomicBool = AtomicBool::new(false);
 
 // Bind the captured name to its address: another device can finish bonding
@@ -48,7 +48,7 @@ static DEVICE_NAMES: BlockingMutex<
     RefCell<heapless::LinearMap<[u8; 6], heapless::String<32>, MAX_DEVICES>>,
 > = BlockingMutex::new(RefCell::new(heapless::LinearMap::new()));
 
-pub fn update_device_name(addr: [u8; 6], name: heapless::String<32>) {
+pub(crate) fn update_device_name(addr: [u8; 6], name: heapless::String<32>) {
     DEVICE_NAMES.lock(|m| {
         let mut map = m.borrow_mut();
         if let Some(existing) = map.get_mut(&addr) {
@@ -59,26 +59,26 @@ pub fn update_device_name(addr: [u8; 6], name: heapless::String<32>) {
     });
 }
 
-pub fn clear_device_names() {
+pub(crate) fn clear_device_names() {
     DEVICE_NAMES.lock(|m| m.borrow_mut().clear());
 }
 
 // Wakes the central loop early, e.g. after bonds are cleared.
-pub static RESTART_CENTRAL: Signal<ThreadModeRawMutex, ()> = Signal::new();
+pub(crate) static RESTART_CENTRAL: Signal<ThreadModeRawMutex, ()> = Signal::new();
 
 // CONNECT_PENDING counts device tasks inside central.connect(). The background
 // scanner pauses while it is nonzero, because the controller rejects a connect
 // while a scan is running.
-pub static CONNECT_PENDING: AtomicU8 = AtomicU8::new(0);
-pub static SCAN_ACTIVE: AtomicBool = AtomicBool::new(false);
-pub static SCAN_STOPPED: Signal<CriticalSectionRawMutex, ()> = Signal::new();
-pub static SCAN_RESUME: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+pub(crate) static CONNECT_PENDING: AtomicU8 = AtomicU8::new(0);
+pub(crate) static SCAN_ACTIVE: AtomicBool = AtomicBool::new(false);
+pub(crate) static SCAN_STOPPED: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+pub(crate) static SCAN_RESUME: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 static CONNECT_LOCK: AsyncMutex<ThreadModeRawMutex, ()> = AsyncMutex::new(());
 
 /// Registers a pending connect and waits until the background scanner has
 /// stopped its scan session. Call before `central.connect()` and drop the
 /// returned lease once it returns, success or failure.
-pub async fn begin_connect() -> ConnectLease {
+pub(crate) async fn begin_connect() -> ConnectLease {
     let guard = CONNECT_LOCK.lock().await;
     CONNECT_PENDING.fetch_add(1, Ordering::Release);
     let lease = ConnectLease { _guard: guard };
@@ -91,7 +91,7 @@ pub async fn begin_connect() -> ConnectLease {
 /// A pending connect counted in [`CONNECT_PENDING`]. Dropping it releases the
 /// count, also when the device task is stopped mid-connect. The last one out
 /// resumes the background scanner.
-pub struct ConnectLease {
+pub(crate) struct ConnectLease {
     _guard: embassy_sync::mutex::MutexGuard<'static, ThreadModeRawMutex, ()>,
 }
 
@@ -104,13 +104,13 @@ impl Drop for ConnectLease {
     }
 }
 
-pub fn reset_pairing_capture() {
+pub(crate) fn reset_pairing_capture() {
     PAIRING_FOUND_ADDR.reset();
     PAIRING_CAPTURED.store(false, Ordering::Release);
     PAIRING_FOUND_NAME.lock(|n| *n.borrow_mut() = None);
 }
 
-pub fn report_scan_address(addr: [u8; 6], name: heapless::String<32>) {
+pub(crate) fn report_scan_address(addr: [u8; 6], name: heapless::String<32>) {
     if !PAIRING_CAPTURED.swap(true, Ordering::AcqRel) {
         info!("First device found during pairing: {:02x}, signaling", addr);
         PAIRING_FOUND_NAME.lock(|n| *n.borrow_mut() = Some((addr, name)));
@@ -119,12 +119,12 @@ pub fn report_scan_address(addr: [u8; 6], name: heapless::String<32>) {
 }
 
 /// Name last advertised by `addr`, or empty if it has not been seen.
-pub fn get_cached_device_name(addr: &[u8; 6]) -> heapless::String<32> {
+pub(crate) fn get_cached_device_name(addr: &[u8; 6]) -> heapless::String<32> {
     DEVICE_NAMES.lock(|m| m.borrow().get(addr).cloned().unwrap_or_default())
 }
 
 /// Name captured for `addr` during the last pairing scan, or empty for any other address.
-pub fn get_pairing_name(addr: &[u8; 6]) -> heapless::String<32> {
+pub(crate) fn get_pairing_name(addr: &[u8; 6]) -> heapless::String<32> {
     PAIRING_FOUND_NAME.lock(|n| {
         n.borrow()
             .as_ref()
@@ -136,7 +136,7 @@ pub fn get_pairing_name(addr: &[u8; 6]) -> heapless::String<32> {
 
 /// Parses the local name (AD type 0x08 shortened or 0x09 complete) from AD
 /// structures. Non-printable bytes are dropped.
-pub fn extract_local_name(data: &[u8]) -> heapless::String<32> {
+pub(crate) fn extract_local_name(data: &[u8]) -> heapless::String<32> {
     let mut i = 0;
     while i < data.len() {
         let len = data[i] as usize;
@@ -164,7 +164,7 @@ pub fn extract_local_name(data: &[u8]) -> heapless::String<32> {
 
 /// True when the advertisement carries Manufacturer Specific Data with
 /// [`TARGET_COMPANY_ID`] and one of [`PRODUCT_ID_PREFIXES`].
-pub fn adv_matches(data: &[u8]) -> bool {
+pub(crate) fn adv_matches(data: &[u8]) -> bool {
     let mut i = 0;
     while i < data.len() {
         let len = data[i] as usize;
@@ -196,9 +196,9 @@ pub fn adv_matches(data: &[u8]) -> bool {
     false
 }
 
-pub type DeviceQueue = Channel<ThreadModeRawMutex, DevicePacket, 32>;
+pub(crate) type DeviceQueue = Channel<ThreadModeRawMutex, DevicePacket, 32>;
 
-pub struct DeviceQueues {
+pub(crate) struct DeviceQueues {
     queues: AsyncMutex<
         ThreadModeRawMutex,
         heapless::LinearMap<Uuid, (&'static DeviceQueue, usize), MAX_DEVICES>,
@@ -209,10 +209,10 @@ static QUEUE_POOL: [DeviceQueue; MAX_DEVICES] = {
     const INIT: DeviceQueue = Channel::new();
     [INIT; MAX_DEVICES]
 };
-static ALLOCATED: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+static ALLOCATED: AtomicU8 = AtomicU8::new(0);
 
 impl DeviceQueues {
-    pub const fn new() -> Self {
+    pub(crate) const fn new() -> Self {
         Self {
             queues: AsyncMutex::new(heapless::LinearMap::new()),
         }
@@ -220,7 +220,7 @@ impl DeviceQueues {
 
     /// Hands `uuid` a free queue from the pool, emptied of anything left by
     /// the device that held it before.
-    pub async fn register(&self, uuid: &Uuid) -> Option<&'static DeviceQueue> {
+    pub(crate) async fn register(&self, uuid: &Uuid) -> Option<&'static DeviceQueue> {
         let mut map = self.queues.lock().await;
         if map.contains_key(uuid) {
             return None;
@@ -243,16 +243,16 @@ impl DeviceQueues {
         Some(queue)
     }
 
-    pub async fn get(&self, uuid: &Uuid) -> Option<&'static DeviceQueue> {
+    pub(crate) async fn get(&self, uuid: &Uuid) -> Option<&'static DeviceQueue> {
         let map = self.queues.lock().await;
         map.get(uuid).map(|(q, _)| *q)
     }
 
-    pub async fn get_queue(&self, uuid: &Uuid) -> Option<&'static DeviceQueue> {
+    pub(crate) async fn get_queue(&self, uuid: &Uuid) -> Option<&'static DeviceQueue> {
         self.get(uuid).await
     }
 
-    pub async fn unregister(&self, uuid: &Uuid) {
+    pub(crate) async fn unregister(&self, uuid: &Uuid) {
         let mut map = self.queues.lock().await;
         if let Some((_, idx)) = map.remove(uuid) {
             let mask = 1u8 << idx;
@@ -261,20 +261,20 @@ impl DeviceQueues {
     }
 }
 
-pub static DEVICE_QUEUES: StaticCell<DeviceQueues> = StaticCell::new();
+pub(crate) static DEVICE_QUEUES: StaticCell<DeviceQueues> = StaticCell::new();
 
-pub struct ActiveConnections {
+pub(crate) struct ActiveConnections {
     connections: AsyncMutex<ThreadModeRawMutex, heapless::LinearMap<Uuid, (), MAX_DEVICES>>,
 }
 
 impl ActiveConnections {
-    pub const fn new() -> Self {
+    pub(crate) const fn new() -> Self {
         Self {
             connections: AsyncMutex::new(heapless::LinearMap::new()),
         }
     }
 
-    pub async fn add(&self, uuid: &Uuid) -> bool {
+    pub(crate) async fn add(&self, uuid: &Uuid) -> bool {
         let mut map = self.connections.lock().await;
         let result = map.insert(*uuid, ()).is_ok();
         drop(map);
@@ -290,7 +290,7 @@ impl ActiveConnections {
         result
     }
 
-    pub async fn remove(&self, uuid: &Uuid) {
+    pub(crate) async fn remove(&self, uuid: &Uuid) {
         let mut map = self.connections.lock().await;
         let removed = map.remove(uuid).is_some();
         drop(map);
@@ -305,12 +305,12 @@ impl ActiveConnections {
     }
 
     #[allow(dead_code)]
-    pub async fn count(&self) -> usize {
+    pub(crate) async fn count(&self) -> usize {
         let map = self.connections.lock().await;
         map.len()
     }
 
-    pub async fn get_all(&self) -> heapless::Vec<Uuid, MAX_DEVICES> {
+    pub(crate) async fn get_all(&self) -> heapless::Vec<Uuid, MAX_DEVICES> {
         let map = self.connections.lock().await;
         let mut result = heapless::Vec::new();
         for (uuid, _) in map.iter() {
@@ -320,10 +320,10 @@ impl ActiveConnections {
     }
 }
 
-pub static ACTIVE_CONNECTIONS: StaticCell<ActiveConnections> = StaticCell::new();
+pub(crate) static ACTIVE_CONNECTIONS: StaticCell<ActiveConnections> = StaticCell::new();
 
 /// Spawns one connection task per scan target.
-pub struct BleManager {
+pub(crate) struct BleManager {
     device_packets: &'static crate::ble::DevicePacketChannel,
     device_queues: &'static DeviceQueues,
     settings: &'static Settings,
@@ -333,7 +333,7 @@ pub struct BleManager {
 }
 
 impl BleManager {
-    pub fn new(
+    pub(crate) fn new(
         device_packets: &'static crate::ble::DevicePacketChannel,
         device_queues: &'static DeviceQueues,
         settings: &'static Settings,
@@ -355,7 +355,7 @@ impl BleManager {
     /// Re-reads the scan targets every 2 s, or on [`RESTART_CENTRAL`], stops
     /// the task of every address that left them, and spawns a task for each
     /// target whose previous task, if any, has exited.
-    pub async fn run(&mut self) -> ! {
+    pub(crate) async fn run(&mut self) -> ! {
         info!("Starting BLE central manager");
 
         loop {

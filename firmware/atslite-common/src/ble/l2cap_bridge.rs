@@ -67,6 +67,7 @@ pub async fn send_control_flushed(pkt: Packet) {
     .await;
 }
 /// Since: Odyssey Desktop 0.7.0.
+#[derive(Debug)]
 pub struct L2capChannels {
     /// Since: Odyssey Desktop 0.7.0.
     pub control_rx: &'static L2capControlRxChannel,

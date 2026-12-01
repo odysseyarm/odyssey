@@ -16,9 +16,12 @@ pub enum OwnerAddressKind {
 }
 
 /// Since: Odyssey Desktop 0.7.4.
-#[expect(
-    missing_debug_implementations,
-    reason = "Debug output would expose persisted BLE keys"
+#[cfg_attr(
+    not(test),
+    expect(
+        missing_debug_implementations,
+        reason = "Debug output would expose persisted BLE keys"
+    )
 )]
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct OwnerBond {
@@ -345,7 +348,6 @@ impl<F: NorFlash> BondStore<F> {
 #[cfg(test)]
 mod tests {
     extern crate std;
-    use core::future::Future;
     use core::task::{Context, Poll, Waker};
 
     use embedded_storage_async::nor_flash::{ErrorType, ReadNorFlash};

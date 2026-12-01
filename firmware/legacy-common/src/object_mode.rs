@@ -43,6 +43,10 @@ type Receiver<'a, T, const N: usize> = embassy_sync::channel::Receiver<'a, NoopR
 /// Everything object_mode needs from the board.
 ///
 /// Since: Odyssey Desktop 0.7.0.
+#[expect(
+    missing_debug_implementations,
+    reason = "fields are embassy or driver types without Debug"
+)]
 pub struct ObjectModeContext<'a, 'd, P: Platform> {
     /// Near-field sensor.
     ///
@@ -753,6 +757,10 @@ async fn obj_loop<'d, T: embassy_nrf::timer::Instance>(
 }
 
 /// Since: Odyssey Desktop 0.7.0.
+#[expect(
+    missing_debug_implementations,
+    reason = "fields are embassy or driver types without Debug"
+)]
 pub struct PacketReader<'a> {
     rcv: &'a mut Endpoint<'static, Out>,
     transfer: usb::TransferReader<1024>,
@@ -781,6 +789,10 @@ impl<'a> PacketReader<'a> {
 }
 
 /// Since: Odyssey Desktop 0.7.0.
+#[expect(
+    missing_debug_implementations,
+    reason = "fields are embassy or driver types without Debug"
+)]
 pub struct PacketWriter<'a> {
     pub(crate) snd: &'a mut Endpoint<'static, In>,
 }
@@ -804,7 +816,7 @@ impl PacketWriter<'_> {
 }
 
 /// Since: Odyssey Desktop 0.7.0.
-#[derive(Format)]
+#[derive(Format, Debug)]
 pub enum WaitForPacketError {
     /// Since: Odyssey Desktop 0.7.0.
     Postcard(postcard::Error),

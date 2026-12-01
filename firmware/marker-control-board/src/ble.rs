@@ -38,10 +38,10 @@ use release_signing::Component;
 use trouble_host::att::{AttClient, AttCmd, AttReq};
 use trouble_host::prelude::{
     AdStructure, AddrKind, Address, Advertisement, AttErrorCode, BR_EDR_NOT_SUPPORTED, BdAddr,
-    BleHostError, BondInformation, Controller, DefaultPacketPool, Error, FromGatt, GapConfig,
-    GattConnection, GattConnectionEvent, GattEvent, HostResources, Identity, IdentityResolvingKey,
-    IoCapabilities, LE_GENERAL_DISCOVERABLE, LongTermKey, Peripheral, PeripheralConfig,
-    SecurityLevel, appearance, gatt_server, gatt_service,
+    BleHostError, BondInformation, Controller, DefaultPacketPool, Error, GapConfig, GattConnection,
+    GattConnectionEvent, GattEvent, HostResources, Identity, IdentityResolvingKey, IoCapabilities,
+    LE_GENERAL_DISCOVERABLE, LongTermKey, Peripheral, PeripheralConfig, SecurityLevel, appearance,
+    gatt_server, gatt_service,
 };
 
 use crate::hardware::{Markers, reset_safe};
@@ -51,7 +51,7 @@ include!(concat!(env!("OUT_DIR"), "/layout.rs"));
 static STATE: Mutex<CriticalSectionRawMutex, RefCell<OutputState>> =
     Mutex::new(RefCell::new(OutputState::new()));
 /// Since: Odyssey Desktop 0.7.4.
-pub static CHANGED: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+pub(crate) static CHANGED: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 static ENROLLMENT: Mutex<CriticalSectionRawMutex, RefCell<Enrollment>> =
     Mutex::new(RefCell::new(Enrollment::new()));
 static ENROLLMENT_CHANGED: Signal<CriticalSectionRawMutex, ()> = Signal::new();
@@ -259,7 +259,7 @@ impl Slots for MarkerSlots<'_, '_> {
         if app_size.is_none() || netcore_size.is_some() {
             return Err(Code::Unsupported);
         }
-        crate::OTA_COMMITTING.store(true, core::sync::atomic::Ordering::Release);
+        crate::OTA_COMMITTING.store(true, Ordering::Release);
         crate::OTA_COMMIT_REQUEST.signal(());
         if crate::OTA_COMMIT_RESULT.wait().await {
             Ok(())
@@ -278,14 +278,14 @@ fn state<R>(f: impl FnOnce(&mut OutputState) -> R) -> R {
 }
 
 /// Since: Odyssey Desktop 0.7.4.
-pub async fn outputs(mut markers: Markers<'_>) {
+pub(crate) async fn outputs(mut markers: Markers<'_>) {
     let mut previous = false;
     let mut previous_led = Led::Off;
     loop {
         let now = Instant::now().as_millis();
         let pairing = enrollment_active();
-        let inhibited = crate::DFU_PENDING.load(core::sync::atomic::Ordering::Acquire)
-            || crate::OTA_ACTIVE.load(core::sync::atomic::Ordering::Acquire);
+        let inhibited =
+            crate::DFU_PENDING.load(Ordering::Acquire) || crate::OTA_ACTIVE.load(Ordering::Acquire);
         let (on, lease, led) = state(|s| {
             (
                 s.on() && !inhibited,
@@ -331,7 +331,7 @@ fn open_enrollment() {
 }
 
 /// Since: Odyssey Desktop 0.7.4.
-pub async fn button(button: Input<'_>) {
+pub(crate) async fn button(button: Input<'_>) {
     let mut clicks = PowerButton::default();
     loop {
         let low = button.is_low();
@@ -372,7 +372,7 @@ pub async fn button(button: Input<'_>) {
 }
 
 /// Since: Odyssey Desktop 0.7.4.
-pub async fn run<C: Controller, F: NorFlash>(
+pub(crate) async fn run<C: Controller, F: NorFlash>(
     controller: C,
     flash: F,
     ota_flash: &AsyncMutex<NoopRawMutex, mpsl::Flash<'_>>,
@@ -455,7 +455,7 @@ pub async fn run<C: Controller, F: NorFlash>(
                     )
                     .await;
                 }
-                crate::OTA_ACTIVE.store(false, core::sync::atomic::Ordering::Release);
+                crate::OTA_ACTIVE.store(false, Ordering::Release);
                 CHANGED.signal(());
                 state(OutputState::disconnect);
                 CHANGED.signal(());
@@ -586,7 +586,7 @@ async fn session<F: NorFlash>(
         match event {
             GattConnectionEvent::Disconnected { .. } => {
                 receiver.abort();
-                crate::OTA_ACTIVE.store(false, core::sync::atomic::Ordering::Release);
+                crate::OTA_ACTIVE.store(false, Ordering::Release);
                 CHANGED.signal(());
                 return Ok(());
             }
@@ -730,7 +730,7 @@ async fn session<F: NorFlash>(
                     let status = ota_status(&receiver);
                     server.set(&server.markers.ota, &status.encode())?;
                     let active = status.staged != 0 || status.receiving.is_some();
-                    crate::OTA_ACTIVE.store(active, core::sync::atomic::Ordering::Release);
+                    crate::OTA_ACTIVE.store(active, Ordering::Release);
                     CHANGED.signal(());
                 }
                 let (mode, demand) = state(|s| (s.mode() as u8, u8::from(s.deadline().is_some())));

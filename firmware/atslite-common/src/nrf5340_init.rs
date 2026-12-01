@@ -43,7 +43,7 @@ unsafe fn configure_spu_for_network_core() {
         (addr.saturating_sub(RAM_BASE)) / RAM_REGION_SIZE
     }
 
-    let spu = embassy_nrf::pac::SPU_S;
+    let spu = pac::SPU_S;
 
     // Make all flash non-secure so the network core can reach it: app flash at 0x0000_0000
     // and network core flash at 0x0100_0000.
@@ -139,18 +139,18 @@ pub fn start_network_core_after_spu() {
     unsafe {
         (0x50005618 as *mut u32).write_volatile(1);
     }
-    embassy_nrf::pac::RESET
+    pac::RESET
         .network()
         .forceoff()
         .write(|w| w.set_forceoff(Forceoff::Release));
     // The net core runs from its own clock, so a short busy-wait is enough between toggles.
     cortex_m::asm::delay(512);
-    embassy_nrf::pac::RESET
+    pac::RESET
         .network()
         .forceoff()
         .write(|w| w.set_forceoff(Forceoff::Hold));
     cortex_m::asm::delay(128);
-    embassy_nrf::pac::RESET
+    pac::RESET
         .network()
         .forceoff()
         .write(|w| w.set_forceoff(Forceoff::Release));

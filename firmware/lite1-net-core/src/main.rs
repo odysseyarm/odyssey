@@ -60,7 +60,7 @@ const fn read_release_reply(release: u16) -> [u8; 9] {
 }
 
 embassy_nrf::bind_interrupts!(struct Irqs {
-    IPC => embassy_nrf::ipc::InterruptHandler<peripherals::IPC>;
+    IPC => ipc::InterruptHandler<peripherals::IPC>;
     RNG => rng::InterruptHandler<RNG>;
     EGU0 => mpsl::LowPrioInterruptHandler;
     CLOCK_POWER => mpsl::ClockInterruptHandler;
@@ -77,8 +77,8 @@ mod icmsg_config {
         static __icmsg_rx_end: u32;
     }
 
-    pub const ALIGN: usize = 4;
-    pub fn get_icmsg_config() -> icmsg::MemoryConfig {
+    pub(crate) const ALIGN: usize = 4;
+    pub(crate) fn get_icmsg_config() -> icmsg::MemoryConfig {
         // Linker symbols delimit a region, not one Rust allocation.
         let header_len = size_of::<icmsg::transport::SharedMemoryRegionHeader<ALIGN>>();
         let send_buffer_len = ((&raw const __icmsg_tx_end).addr()
@@ -107,8 +107,8 @@ const L2CAP_MTU: usize = 251;
 
 fn build_sdc<'d, const N: usize>(
     p: nrf_sdc::Peripherals<'d>,
-    rng: &'d mut rng::Rng<Async>,
-    mpsl: &'d MultiprotocolServiceLayer,
+    rng: &'d mut Rng<'_, Async>,
+    mpsl: &'d MultiprotocolServiceLayer<'_>,
     mem: &'d mut sdc::Mem<N>,
 ) -> Result<nrf_sdc::SoftdeviceController<'d>, nrf_sdc::Error> {
     sdc::Builder::new()?
@@ -179,7 +179,7 @@ async fn main(spawner: Spawner) {
     defmt::info!("{:?}", Debug2Format(&icmsg_config));
     // SAFETY: Linker-defined ICMSG regions are aligned shared-memory allocations owned by this core and peer.
     let icmsg = unsafe {
-        IcMsg::<_, _, { icmsg_config::ALIGN }>::init(
+        IcMsg::<_, _, { ALIGN }>::init(
             icmsg_config::get_icmsg_config(),
             IpcNotify {
                 trigger: ipc.event0.trigger_handle(),
@@ -213,8 +213,8 @@ async fn main(spawner: Spawner) {
         accuracy_ppm: 50,
         skip_wait_lfclk_started: mpsl::raw::MPSL_DEFAULT_SKIP_WAIT_LFCLK_STARTED != 0,
     };
-    static MPSL: StaticCell<MultiprotocolServiceLayer> = StaticCell::new();
-    let mpsl = MPSL.init(unwrap!(mpsl::MultiprotocolServiceLayer::new(
+    static MPSL: StaticCell<MultiprotocolServiceLayer<'_>> = StaticCell::new();
+    let mpsl = MPSL.init(unwrap!(MultiprotocolServiceLayer::new(
         mpsl_p, Irqs, lfclk_cfg
     )));
     spawner.must_spawn(mpsl_task(&*mpsl));
@@ -224,12 +224,12 @@ async fn main(spawner: Spawner) {
         p.PPI_CH11, p.PPI_CH12,
     );
 
-    static RNG_CELL: StaticCell<Rng<Async>> = StaticCell::new();
+    static RNG_CELL: StaticCell<Rng<'_, Async>> = StaticCell::new();
     let rng = RNG_CELL.init(Rng::new(p.RNG, Irqs));
 
     static SDC_MEM: StaticCell<sdc::Mem<11760>> = StaticCell::new();
     let sdc_mem = SDC_MEM.init(sdc::Mem::<11760>::new());
-    static SDC_CELL: StaticCell<sdc::SoftdeviceController> = StaticCell::new();
+    static SDC_CELL: StaticCell<sdc::SoftdeviceController<'_>> = StaticCell::new();
     let sdc = SDC_CELL.init(unwrap!(build_sdc(sdc_p, rng, mpsl, sdc_mem)));
 
     let (send, recv) = icmsg.split();
@@ -306,9 +306,9 @@ async fn exec_h4_to_sdc(
     sdc: &sdc::SoftdeviceController<'static>,
     pkt: &[u8],
 ) -> Result<(), CmdErr> {
-    let (kind, rest) = hci!(bt_hci::PacketKind::from_hci_bytes(pkt))?;
+    let (kind, rest) = hci!(PacketKind::from_hci_bytes(pkt))?;
     match kind {
-        bt_hci::PacketKind::Cmd => {
+        PacketKind::Cmd => {
             let (opcode, payload) = parse_cmd_after_h4(rest)?;
             defmt::debug!("opcode {}", opcode);
             if opcode.to_raw() == OPCODE_READ_RELEASE {
@@ -337,7 +337,7 @@ async fn exec_h4_to_sdc(
                 result => result,
             }
         }
-        bt_hci::PacketKind::AclData | bt_hci::PacketKind::IsoData => {
+        PacketKind::AclData | PacketKind::IsoData => {
             // The SDC methods assert these lengths before calling the controller. ICMSG input
             // is fallible, so reject malformed data here instead of panicking the core.
             if rest.len() < 4
@@ -345,14 +345,14 @@ async fn exec_h4_to_sdc(
             {
                 return Err(cmd::Error::Hci(param::Error::INVALID_HCI_PARAMETERS));
             }
-            if matches!(kind, bt_hci::PacketKind::AclData) {
+            if matches!(kind, PacketKind::AclData) {
                 io!(sdc.hci_data_put(rest))
             } else {
                 io!(sdc.hci_iso_data_put(rest))
             }
         }
-        bt_hci::PacketKind::SyncData => Err(cmd::Error::Hci(param::Error::UNSUPPORTED)),
-        bt_hci::PacketKind::Event => Err(cmd::Error::Hci(param::Error::UNSPECIFIED)),
+        PacketKind::SyncData => Err(cmd::Error::Hci(param::Error::UNSUPPORTED)),
+        PacketKind::Event => Err(cmd::Error::Hci(param::Error::UNSPECIFIED)),
     }
 }
 
@@ -367,7 +367,7 @@ async fn receive_task(
         let n = match recv.recv(&mut buf).await {
             Ok(n) => n,
             Err(e) => {
-                defmt::error!("Recv error: {:?}", defmt::Debug2Format(&e));
+                defmt::error!("Recv error: {:?}", Debug2Format(&e));
                 return;
             }
         };

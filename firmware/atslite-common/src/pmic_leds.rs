@@ -323,6 +323,10 @@ fn frames_in_state(state: LedState) -> u8 {
 /// Drives the PMIC LED outputs according to the current [`LedState`].
 ///
 /// Since: Odyssey Desktop 0.7.0.
+#[expect(
+    missing_debug_implementations,
+    reason = "fields are embassy or driver types without Debug"
+)]
 pub struct PmicLedAnimator<'a, I2c, Del>
 where
     I2c: embedded_hal_async::i2c::I2c,

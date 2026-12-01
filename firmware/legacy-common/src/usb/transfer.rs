@@ -11,6 +11,7 @@ pub(super) const BULK_MAX_PACKET_SIZE: u16 = 64;
 /// before reporting overflow, so their tail cannot become the next request.
 ///
 /// Since: Odyssey Desktop 0.7.0.
+#[derive(Debug)]
 pub struct TransferReader<const N: usize> {
     data: [u8; N],
     len: usize,

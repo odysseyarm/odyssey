@@ -23,9 +23,9 @@ static BATTERY_CHARGING: core::sync::atomic::AtomicBool = core::sync::atomic::At
 bind_interrupts!(struct Irqs {
     USBD => embassy_nrf::usb::InterruptHandler<peripherals::USBD>;
     CLOCK_POWER => embassy_nrf::usb::vbus_detect::InterruptHandler;
-    TWISPI0 => embassy_nrf::spim::InterruptHandler<peripherals::TWISPI0>, embassy_nrf::spis::InterruptHandler<peripherals::TWISPI0>;
-    TWISPI1 => embassy_nrf::spim::InterruptHandler<peripherals::TWISPI1>, embassy_nrf::spis::InterruptHandler<peripherals::TWISPI1>;
-    SPI2 => embassy_nrf::spim::InterruptHandler<peripherals::SPI2>;
+    TWISPI0 => spim::InterruptHandler<peripherals::TWISPI0>, embassy_nrf::spis::InterruptHandler<peripherals::TWISPI0>;
+    TWISPI1 => spim::InterruptHandler<peripherals::TWISPI1>, embassy_nrf::spis::InterruptHandler<peripherals::TWISPI1>;
+    SPI2 => spim::InterruptHandler<peripherals::SPI2>;
     GPIOTE => embassy_nrf::gpio::InterruptHandler<peripherals::P0_25>;
     TIMER1 => TimerIrq;
 });

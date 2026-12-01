@@ -23,8 +23,8 @@ use crate::defmt_serial::timer::NOOP_WAKER;
 type Driver = embassy_nrf::usb::Driver<'static, HardwareVbusDetect>;
 
 /// Adds a CDC-ACM interface, runs the USB device and initializes the logger.
-pub fn init(spawner: &mut Spawner, mut builder: Builder<'static, Driver>) {
-    static STATE: StaticCell<State> = StaticCell::new();
+pub(crate) fn init(spawner: &mut Spawner, mut builder: Builder<'static, Driver>) {
+    static STATE: StaticCell<State<'_>> = StaticCell::new();
     let state = STATE.init_with(State::new);
 
     let class = CdcAcmClass::new(&mut builder, state, 64);
@@ -154,7 +154,7 @@ fn push_log_bytes(mut bytes: &[u8]) {
 
 #[cfg(not(feature = "rtt"))]
 #[panic_handler]
-fn panic(info: &PanicInfo) -> ! {
+fn panic(info: &PanicInfo<'_>) -> ! {
     static PANICKED: AtomicBool = AtomicBool::new(false);
 
     cortex_m::interrupt::disable();

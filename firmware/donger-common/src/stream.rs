@@ -7,7 +7,7 @@ use odyssey_protocol::PacketType;
 /// Manages enabled/disabled state and request ID for a single data stream.
 ///
 /// Since: Odyssey Desktop 0.7.0.
-#[derive(Default)]
+#[derive(Default, Debug)]
 pub struct StreamInfo {
     req_id: AtomicU8,
     enable: AtomicBool,
@@ -48,7 +48,7 @@ impl StreamInfo {
 /// Enable state for each streamed packet type.
 ///
 /// Since: Odyssey Desktop 0.7.0.
-#[derive(Default)]
+#[derive(Default, Debug)]
 pub struct StreamInfos {
     /// Since: Odyssey Desktop 0.7.0.
     pub imu: StreamInfo,

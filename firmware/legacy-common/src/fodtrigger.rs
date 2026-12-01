@@ -13,12 +13,16 @@ use embassy_sync::signal::Signal;
 pub static FOD_TICK_SIG: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 
 /// Since: Odyssey Desktop 0.7.0.
+#[expect(
+    missing_debug_implementations,
+    reason = "fields are embassy or driver types without Debug"
+)]
 pub struct FodTrigger<'d, T: Instance> {
     timer: Timer<'d>,
     ppi_set: Ppi<'d, 1, 2>,
     ppi_clr: Ppi<'d, 1, 2>,
-    _nf_ch: gpiote::OutputChannel<'d>,
-    _wf_ch: gpiote::OutputChannel<'d>,
+    _nf_ch: OutputChannel<'d>,
+    _wf_ch: OutputChannel<'d>,
     running: bool,
     _t: PhantomData<T>,
 }

@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::str::FromStr;
 use std::{env, fs, io};
 
-pub fn build(bootloader: bool) -> io::Result<()> {
+pub(crate) fn build(bootloader: bool) -> io::Result<()> {
     let manifest = PathBuf::from(
         env::var_os("CARGO_MANIFEST_DIR").expect("Cargo sets its manifest directory"),
     );
@@ -51,7 +51,7 @@ pub fn build(bootloader: bool) -> io::Result<()> {
     fs::write(
         out.join("layout.rs"),
         format!(
-            "pub const ACTIVE_START: u32 = {:#x};\npub const ACTIVE_END: u32 = {:#x};\npub const RAM_START: u32 = {:#x};\npub const RAM_END: u32 = {:#x};\n",
+            "pub(crate) const ACTIVE_START: u32 = {:#x};\npub(crate) const ACTIVE_END: u32 = {:#x};\npub(crate) const RAM_START: u32 = {:#x};\npub(crate) const RAM_END: u32 = {:#x};\n",
             active.origin(),
             active.end(),
             ram.origin(),
@@ -61,7 +61,7 @@ pub fn build(bootloader: bool) -> io::Result<()> {
     fs::write(
         out.join("owner_bonds.rs"),
         format!(
-            "pub const OWNER_BONDS_START: u32 = {:#x};\n",
+            "pub(crate) const OWNER_BONDS_START: u32 = {:#x};\n",
             bonds.origin()
         ),
     )?;

@@ -12,7 +12,7 @@ use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::blocking_mutex::raw::NoopRawMutex;
 use nrf_sdc::vendor::*;
 
-pub type CmdErr = cmd::Error<nrf_sdc::Error>;
+pub(crate) type CmdErr = cmd::Error<nrf_sdc::Error>;
 
 macro_rules! dispatch_cmd {
     (
@@ -101,10 +101,10 @@ macro_rules! dispatch_cmd {
 use crate::IpcNotify;
 use crate::icmsg_config::ALIGN;
 
-pub async fn exec_cmd_by_opcode<'d, E>(
+pub(crate) async fn exec_cmd_by_opcode<'d, E>(
     send: &'static Mutex<NoopRawMutex, RefCell<icmsg::Sender<IpcNotify<'static>, ALIGN>>>,
     ctrl: &crate::sdc::SoftdeviceController<'d>,
-    opcode: bt_hci::cmd::Opcode,
+    opcode: cmd::Opcode,
     payload: &[u8],
 ) -> Result<(), CmdErr>
 where
@@ -124,7 +124,7 @@ where
         SetEventMaskPage2,
         ReadAuthenticatedPayloadTimeout,
         WriteAuthenticatedPayloadTimeout,
-        HostNumberOfCompletedPackets,
+        HostNumberOfCompletedPackets<'_>,
 
         // §7.4 Informational parameters
         ReadLocalVersionInformation,

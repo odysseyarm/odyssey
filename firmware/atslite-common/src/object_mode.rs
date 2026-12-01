@@ -8,7 +8,6 @@
 //! hints (`MARKER_HINT`) naming the spots it matched to the marker pattern. The module docs of
 //! `odyssey_cv::exposure` describe the whole loop.
 
-use core::future::Future;
 use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use donger_common::usb_device;
@@ -267,6 +266,10 @@ pub trait ImuSensor {
 }
 
 /// Since: Odyssey Desktop 0.7.0.
+#[expect(
+    missing_debug_implementations,
+    reason = "fields are embassy or driver types without Debug"
+)]
 pub struct ImuData {
     /// Board-frame acceleration in m/s².
     pub accel: [f32; 3],
@@ -332,6 +335,10 @@ async fn read_pag_settings<P: PagSensor>(pag: &mut P) -> Result<PagSettings, P::
 /// Hardware handed to [`run`]. Settings are borrowed synchronously through `with_settings`.
 ///
 /// Since: Odyssey Desktop 0.7.0.
+#[expect(
+    missing_debug_implementations,
+    reason = "fields are embassy or driver types without Debug"
+)]
 pub struct ObjectModeContext<'a, P, I, PI, II>
 where
     P: PagSensor,
@@ -909,7 +916,7 @@ async fn battery_loop<const N: usize>(
     stream_infos: &StreamInfos,
 ) -> ! {
     loop {
-        embassy_time::Timer::after_secs(1).await;
+        Timer::after_secs(1).await;
         if stream_infos.battery.enabled() {
             let percent = crate::power_state::SOC_PERCENT.load(Ordering::Relaxed);
             let charging = crate::power_state::VBUS_PRESENT.load(Ordering::Relaxed);
