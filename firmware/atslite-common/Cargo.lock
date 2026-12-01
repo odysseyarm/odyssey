@@ -241,6 +241,7 @@ checksum = "fd307490d624467aa6f74b0eabb77633d1f758a7b25f12bceb0b22e08d9726f6"
 name = "better-boot"
 version = "0.1.0"
 dependencies = [
+ "bytemuck",
  "embassy-boot",
  "embedded-storage",
 ]
@@ -383,7 +384,7 @@ dependencies = [
  "embedded-io 0.7.1",
  "embedded-io-async 0.7.0",
  "futures-intrusive",
- "heapless 0.9.2",
+ "heapless 0.8.0",
 ]
 
 [[package]]
