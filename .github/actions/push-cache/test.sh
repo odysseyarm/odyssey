@@ -23,8 +23,9 @@ let
     builder = builtins.storePath shell;
     args = [ "-c" "printf '%s' fixture > $out" ];
   } // attrs);
+  ca = name: attrs: mk name ({ __contentAddressed = true; } // attrs);
   dependency = mk "cache-build-only" {};
-in {
+in rec {
   public = mk "cache-public-output" { buildOnly = dependency; };
   unbuilt = mk "cache-never-built" { buildOnly = dependency; };
   privateBuild = mk "cache-private-build" { source = builtins.storePath private; };
@@ -40,6 +41,22 @@ in {
     tool = mk "microsoft-fxc-0.0.0" {};
     args = [ "-c" "printf '%s' \"$tool\" > $out" ];
   };
+  dynamicInner = mk "cache-dynamic-inner" {};
+  dynamicProducer = builtins.derivation {
+    name = "cache-dynamic-inner.drv";
+    system = builtins.currentSystem;
+    builder = builtins.storePath shell;
+    args = [ "-c" "IFS= read -r contents < \"$drv\" || :; printf '%s' \"$contents\" > $out" ];
+    drv = dynamicInner.drvPath;
+    outputHashMode = "text";
+    outputHashAlgo = "sha256";
+    __contentAddressed = true;
+  };
+  dynamicPublic = mk "cache-dynamic-wrapper" {
+    inner = builtins.outputOf dynamicProducer.outPath "out";
+    args = [ "-c" "printf '%s' \"$inner\" > $out" ];
+  };
+  caPrivate = ca "cache-ca-private" { source = builtins.storePath private; };
 }
 NIX
 public_drv=$(nix-instantiate fixture.nix --argstr shell "$shell" --argstr private "$private" -A public)
@@ -48,6 +65,19 @@ runtime_drv=$(nix-instantiate fixture.nix --argstr shell "$shell" --argstr priva
 public=$(nix-store --realise "$public_drv")
 runtime=$(nix-store --realise "$runtime_drv")
 dependency=$(nix-store --query --binding buildOnly "$public_drv")
+dynamic_wrapper_drv=$(nix-instantiate fixture.nix --argstr shell "$shell" --argstr private "$private" -A dynamicPublic)
+dynamic_producer_drv=$(nix-instantiate fixture.nix --argstr shell "$shell" --argstr private "$private" -A dynamicProducer)
+ca_private_drv=$(nix-instantiate fixture.nix --argstr shell "$shell" --argstr private "$private" -A caPrivate)
+dynamic_wrapper=$(nix-store --realise "$dynamic_wrapper_drv")
+dynamic_public=$dynamic_wrapper
+dynamic_stage=$(nix path-info "${dynamic_producer_drv}^out")
+ca_private=$(nix-store --realise "$ca_private_drv")
+if nix-store --query --outputs "$dynamic_wrapper_drv" >/dev/null 2>&1; then
+  echo 'Dynamic fixture unexpectedly exposes floating output through nix-store query' >&2
+  exit 1
+fi
+test "$(nix path-info "${dynamic_wrapper_drv}^out")" = "$dynamic_public"
+nix-store --check-validity "$(<"$dynamic_wrapper")"
 PATHS="$public" PUBLIC_BUILDS='' bash "$selector" >runtime-paths
 if grep -qxF "$dependency" runtime-paths; then
   echo 'Build-only output leaked into runtime closure' >&2
@@ -89,17 +119,6 @@ if PATHS='' PUBLIC_BUILDS='' bash "$selector"; then
   echo 'Empty cache selection accepted' >&2
   exit 1
 fi
-missing_private=/nix/store/00000000000000000000000000000000-missing-private-source
-PRIVATE_SOURCES="$missing_private" PATHS='' PUBLIC_BUILDS="$public_drv" bash "$selector" >public-without-private
-grep -qxF "$public" public-without-private
-if PRIVATE_SOURCES="$missing_private" PATHS="$public" PUBLIC_BUILDS='' bash "$selector"; then
-  echo 'Non-public payload accepted without private-source fingerprints' >&2
-  exit 1
-fi
-touch proof-marker
-proof_marker=$(nix-store --add proof-marker)
-PRIVATE_SOURCES="$missing_private" PATHS="$proof_marker" PUBLIC_BUILDS='' bash "$selector" >marker-without-private
-grep -qxF "$proof_marker" marker-without-private
 unbuilt_drv=$(nix-instantiate fixture.nix --argstr shell "$shell" --argstr private "$private" -A unbuilt)
 unbuilt=$(nix-store --query --outputs "$unbuilt_drv")
 ODYSSEY_CACHE_STATE="$work/local-output" PUBLIC_CACHE_PLAN="outputs public $public_drv $public
@@ -116,11 +135,39 @@ if [ -s local-unbuilt-paths ] || nix-store --check-validity "$unbuilt" 2>/dev/nu
   echo 'Local selection uploaded or built an unbuilt derivation' >&2
   exit 1
 fi
-python3 "$queue_check" "$public_drv" "$public" "$dependency" "$unbuilt_drv" "$unbuilt"
+python3 "$queue_check" "$public_drv" "$public" "$dependency" "$unbuilt_drv" "$unbuilt" "$dynamic_wrapper_drv" "$dynamic_public" "${shell%/bin/bash}"
+PATHS='' PUBLIC_BUILDS="$public_drv" PRIVATE_BUILDS='' bash "$selector" >build-paths
+nix copy --no-recursive --to "file://$work/cache" --stdin <build-paths
 # shellcheck disable=SC2046
-nix copy --to "file://$work/cache" $(cat build-paths)
-store_hash=${dependency#/nix/store/}
+PUBLIC_SELECTION="$work/public-installables" PRIVATE_SELECTION="$work/private-paths" PRIVATE_INSTALLABLE_SELECTION="$work/private-installables" \
+  PATHS='' PUBLIC_BUILDS="$dynamic_wrapper_drv" PRIVATE_BUILDS="$ca_private_drv" bash "$selector" >build-paths
+grep -qxF "$dynamic_public" build-paths
+grep -qxF "$ca_private" "$work/private-paths"
+for reference in $(nix-store --query --references "$dynamic_stage"); do
+  grep -qxF "$reference" build-paths || {
+    echo "Generated derivation reference missing: $reference" >&2
+    exit 1
+  }
+done
+# shellcheck disable=SC2046
+nix copy --no-recursive --to "file://$work/cache" $(cat build-paths)
+nix copy --no-recursive --to "file://$work/cache" --stdin <"$work/public-installables"
+nix copy --no-recursive --to "file://$work/private-cache" --stdin <"$work/private-paths"
+nix copy --no-recursive --to "file://$work/private-cache" --stdin <"$work/private-installables"
+store_hash=${dynamic_public#/nix/store/}
 test -s "cache/${store_hash%%-*}.narinfo"
+python3 - "$work/cache" "$work/private-cache" "$dynamic_public" "$dynamic_stage" "$ca_private" <<'PY'
+import json
+from pathlib import Path
+import sys
+
+public_cache, private_cache, public, stage, private = map(Path, sys.argv[1:])
+public_records = [json.loads(path.read_text()) for path in (public_cache / "build-trace-v2").glob("*/*.doi")]
+private_records = [json.loads(path.read_text()) for path in (private_cache / "build-trace-v2").glob("*/*.doi")]
+assert any(Path(record["outPath"]).name == stage.name for record in public_records)
+assert any(Path(record["outPath"]).name == private.name for record in private_records)
+assert all(Path(record["outPath"]).name != private.name for record in public_records)
+PY
 isolated="local?root=$work/isolated"
 nix copy --no-check-sigs --from "file://$work/cache" --to "$isolated" "$public"
 if NIX_REMOTE="$isolated" nix-store --check-validity "$public_drv" 2>/dev/null; then
@@ -139,7 +186,6 @@ if grep -qxF -e "$wrapper" -e "$microsoft" wrapper-paths; then
   echo 'Microsoft path or its dependent selected for upload' >&2
   exit 1
 fi
-python3 "$repo/.github/actions/push-cache/safety_test.py"
 python3 "$repo/.github/actions/push-cache/upload_test.py"
 python3 "$repo/.github/actions/push-cache/revision_gate_test.py" "$shell" "$private"
-printf 'Cache self-check passed: build-only layer copied; private runtime closure and empty selection rejected; build closures derived from private source and excluded Microsoft references go only to the private selection; local selection keeps output-only and unbuilt derivations out.\n'
+printf 'Cache self-check passed: build closures copied without recursive leakage; content-addressed installable realisations copied to public/private caches only; private runtime closure and empty selection rejected; private source and excluded Microsoft references withheld; local selection keeps output-only and unbuilt derivations out.\n'

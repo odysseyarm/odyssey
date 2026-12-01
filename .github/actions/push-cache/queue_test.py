@@ -11,7 +11,14 @@ import local
 
 
 def check(
-    drv: str, output: str, dependency: str, unbuilt_drv: str, unbuilt_output: str
+    drv: str,
+    output: str,
+    dependency: str,
+    unbuilt_drv: str,
+    unbuilt_output: str,
+    dynamic_drv: str,
+    dynamic_output: str,
+    dynamic_dependency: str,
 ) -> None:
     with tempfile.TemporaryDirectory() as work:
         state = Path(work) / "state"
@@ -91,7 +98,7 @@ def check(
     with tempfile.TemporaryDirectory() as work:
         state = Path(work)
         db = local.open_queue(state)
-        local.register(db, f"private-closures host-artifacts {drv} {output}")
+        local.register(db, f"private-closures tracking {drv} {output}")
         local.discover(db, state)
         rows, selection = local.pending_selection(db)
         assert rows
@@ -154,6 +161,31 @@ def check(
         for path in (drv, output, dependency):
             store_hash = Path(path).name.split("-", 1)[0]
             assert (state / "private-cache" / f"{store_hash}.narinfo").is_file()
+        db.close()
+    with tempfile.TemporaryDirectory() as work:
+        state = Path(work) / "state"
+        events = Path(work) / "events"
+        events.mkdir()
+        actual_drv = subprocess.check_output(
+            ["nix", "path-info", "--derivation", dynamic_output], text=True
+        ).strip()
+        assert actual_drv != dynamic_drv
+        (events / Path(actual_drv).name).write_text(f"{actual_drv}\n{dynamic_output}\n")
+        db = local.open_queue(state)
+        local.record_completed(db, events)
+        local.register(db, f"closures dynamic {dynamic_drv} {dynamic_output}")
+        local.discover(db, state)
+        rows, selection = local.pending_selection(db)
+        assert len(rows) == 1 and rows[0][2] == dynamic_drv
+        assert selection["PUBLIC_BUILDS"] == dynamic_drv
+        assert db.execute(
+            "SELECT outputs FROM approvals WHERE drv=?", (dynamic_drv,)
+        ).fetchone() == (json.dumps([dynamic_output]),)
+        root = state / "roots" / rows[0][0]
+        references = subprocess.check_output(
+            ["nix-store", "--query", "--requisites", str(root.resolve())], text=True
+        ).split()
+        assert dynamic_output in references and dynamic_dependency in references
         db.close()
     print(
         "Queue self-check passed: revision changes, reboot recovery, retry retention, build-closure GC roots, and successful acknowledgement"

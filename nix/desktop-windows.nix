@@ -1,33 +1,13 @@
 # Windows desktop release artifacts, cross-compiled from Linux in the Nix sandbox.
 #
-# What the Windows runner used to compile (the app twice, then cargo-packager and
-# the xtask) is built here, with the same Crane graph and the same hash-pinned MSVC
-# CRT + SDK as the SDK libraries (./xwin.nix). Only WiX itself still needs Windows,
-# so the release job downloads the `desktop-windows` output and runs
+# The Windows runner downloads `desktop-windows` and runs:
 #
 #   tools/xtask.exe desktop bundle <online|full> --prebuilt <that directory>
 #
 # `desktop-windows` layout (crates/xtask/src/desktop/prebuilt.rs reads exactly this):
 #
-#   online/odyssey-desktop.exe   default features: the app downloads the Orbbec SDK
-#   full/odyssey-desktop.exe     --no-default-features: no SDK downloader
-#   tools/cargo-packager.exe     version and source hash pinned from Cargo.toml
-#   tools/xtask.exe              crates/xtask
-#   packager.json                [package.metadata.packager] of crates/odyssey-desktop
-#   THIRD_PARTY_NOTICES.txt      notices installed beside the application
-#   prebuilt.json                versions and sha256 of every file above
-#
-# Parity with the native MSVC build this replaces: the same rustc, `--release`, the
-# default x86-64 CPU baseline, the dynamic CRT (cargo-xwin keeps rustc's default
-# unless RUSTFLAGS asks for +crt-static, which nothing here does).
-#
-# gpui compiles its HLSL shaders with Microsoft's fxc.exe at build time. fxc.exe
-# is the very binary from the pinned Windows SDK, run under headless Wine (a
-# throwaway prefix inside the build directory). Nothing of Wine or fxc ends up in
-# the outputs, only the DXBC it produced.
 {
   pkgs,
-  craneLib,
   common,
   ...
 }:
@@ -37,13 +17,12 @@ let
   inherit (xwin) target;
 
   pin = (builtins.fromTOML (builtins.readFile ../rust-toolchain.toml)).toolchain;
-  crane = craneLib.overrideToolchain (
-    pkgs.rust-bin.fromRustupToolchain {
-      inherit (pin) channel profile;
-      components = [ ];
-      targets = [ target ];
-    }
-  );
+  toolchain = pkgs.rust-bin.fromRustupToolchain {
+    inherit (pin) channel profile;
+    components = [ ];
+    targets = [ target ];
+  };
+  rustPlatform = common.rustPlatformFor toolchain;
 
   # A sandbox HOME and the cargo-xwin cache around the pinned sysroot.
   sandbox = ''
@@ -56,12 +35,7 @@ let
 
   cargoXwin = "cargo xwin build --release --locked --offline --target ${target}";
 
-  # Strip toolchain and vendored-source store paths (panic locations) from the
-  # binaries so the outputs do not drag the toolchain and every crate along.
-  scrub = [
-    crane.removeReferencesToRustToolchainHook
-    crane.removeReferencesToVendoredSourcesHook
-  ];
+  # Wine and fxc stay build-time tools; only generated DXBC enters outputs.
 
   # ---- Microsoft fxc.exe -------------------------------------------------------
   # `Windows SDK for Windows Store Apps Tools` of Windows SDK 10.0.26100 (the SDK
@@ -120,54 +94,69 @@ let
   # gpui-pre-windows 0.3.12 only compiles its shaders when the *host* is
   # Windows. The patch moves that decision to the target and keeps the rest of
   # upstream's build.rs. It is tied to this version and refuses any other.
-  gpuiCrossBuild =
-    { name, version, ... }:
-    drv:
-    if name != "gpui-pre-windows" then
-      drv
-    else
-      assert lib.assertMsg (version == "0.3.12")
-        "nix/patches/gpui-pre-windows-0.3.12-cross-build.patch is for gpui-pre-windows 0.3.12, not ${version}: port it";
-      drv.overrideAttrs (old: {
-        patches = (old.patches or [ ]) ++ [ ./patches/gpui-pre-windows-0.3.12-cross-build.patch ];
-      });
+  gpuiVendorBase = common.vendor "." { };
+  gpuiVendor =
+    # The vendor config names `cargo-vendor-dir`; the setup hook copies to the derivation name.
+    pkgs.runCommand "cargo-vendor-dir"
+      {
+        nativeBuildInputs = [
+          pkgs.patch
+          pkgs.coreutils
+        ];
+      }
+      ''
+        mkdir -p "$out"
+        cp -R --no-preserve=mode ${gpuiVendorBase}/. "$out/"
+        gpui=$(find -L "$out/sources" -mindepth 2 -maxdepth 2 -name gpui-pre-windows-0.3.12)
+        test -n "$gpui"
+        group=$(dirname "$gpui")
+        source=$(realpath "$group")
+        rm "$group"
+        cp -R --no-preserve=mode "$source" "$group"
+        if [ -L "$gpui" ]; then
+          source=$(realpath "$gpui")
+          rm "$gpui"
+          cp -R "$source" "$gpui"
+        fi
+        chmod -R u+w "$gpui"
+        patch -p1 -d "$gpui" < ${./patches/gpui-pre-windows-0.3.12-cross-build.patch}
+      '';
 
   # ---- the app -------------------------------------------------------------------
-  appCommon = common.mkArgs {
+  appCommon = common.cargoArgs {
     pname = "odyssey-desktop-windows";
-    vendorOverrides.overrideVendorCargoPackage = gpuiCrossBuild;
   };
   appBase = appCommon // {
-    nativeBuildInputs = appCommon.nativeBuildInputs ++ xwin.tools;
+    cargoDeps = gpuiVendor;
+    nativeBuildInputs =
+      appCommon.nativeBuildInputs
+      ++ [
+        toolchain
+        rustPlatform.cargoSetupHook
+        pkgs.removeReferencesTo
+      ]
+      ++ xwin.tools;
     GPUI_FXC_PATH = "${fxcUnderWine}";
     preBuild = sandbox + fxcPrefix;
-    doInstallCargoArtifacts = false;
+    doCheck = false;
     dontFixup = true;
   };
-  # Both variants share one dependency build, and cargo recompiles only what the
-  # SDK-downloader feature (reqwest, sha2) changes. The layer carries no build
-  # version, so every Nightly of one lock file reuses it.
-  appDeps = crane.buildDepsOnly (
-    appBase
-    // {
-      doCheck = false;
-      doInstallCargoArtifacts = true;
-      buildPhaseCargoCommand = "${cargoXwin} -p odyssey-desktop";
-    }
-  );
   app =
     { variant, flags }:
-    crane.mkCargoDerivation (
+    pkgs.stdenv.mkDerivation (
       appBase
       // {
-        pnameSuffix = "-${variant}";
-        cargoArtifacts = appDeps;
+        pname = "odyssey-desktop-windows-${variant}";
         ODYSSEY_BUILD_VERSION = desktopVersion;
-        nativeBuildInputs = appBase.nativeBuildInputs ++ scrub;
-        buildPhaseCargoCommand = "${cargoXwin} -p odyssey-desktop ${flags}";
-        installPhaseCommand = ''
+        buildPhase = ''
+          runHook preBuild
+          ${cargoXwin} -p odyssey-desktop ${flags}
+          runHook postBuild
+        '';
+        installPhase = ''
           mkdir -p $out/bin
           cp target/${target}/release/odyssey-desktop.exe $out/bin/
+          remove-references-to -t ${toolchain} -t ${gpuiVendor} "$out/bin/odyssey-desktop.exe"
         '';
       }
     );
@@ -180,25 +169,28 @@ let
     variant = "full";
     flags = "--no-default-features";
   };
-  gui = crane.mkCargoDerivation (
+  gui = pkgs.stdenv.mkDerivation (
     appBase
     // {
-      pnameSuffix = "-gui";
-      cargoArtifacts = appDeps;
+      pname = "odyssey-desktop-windows-gui";
       ODYSSEY_BUILD_VERSION = desktopVersion;
-      nativeBuildInputs = appBase.nativeBuildInputs ++ scrub ++ [ pkgs.jq ];
-      buildPhaseCargoCommand = ''
+      nativeBuildInputs = appBase.nativeBuildInputs ++ [ pkgs.jq ];
+      buildPhase = ''
+        runHook preBuild
         cargo xwin test --release --locked --offline --target ${target} -p odyssey-desktop \
           --no-default-features --features ui-automation,sim --test gui_smoke --no-run \
           --message-format=json-render-diagnostics > cargo-test-output.json
         jq -ers '[.[] | select(.reason == "compiler-artifact" and .target.name == "gui_smoke" and .executable != null) | .executable]
           | if length == 1 then .[0] else error("expected exactly one gui_smoke executable") end' \
           cargo-test-output.json > gui-smoke-executable.txt
+        runHook postBuild
       '';
-      installPhaseCommand = ''
+      installPhase = ''
         mkdir -p $out/app $out/tests
         cp target/${target}/release/odyssey-desktop.exe $out/app/
         cp "$(cat gui-smoke-executable.txt)" $out/tests/gui_smoke.exe
+        remove-references-to -t ${toolchain} -t ${gpuiVendor} "$out/app/odyssey-desktop.exe"
+        remove-references-to -t ${toolchain} -t ${gpuiVendor} "$out/tests/gui_smoke.exe"
       '';
     }
   );
@@ -226,33 +218,31 @@ let
       '';
 
   # ---- xtask (its own workspace and lockfile) ---------------------------------------
-  xtaskCommon = common.mkArgs {
+  xtaskArgs = common.cargoArgs {
     workspace = "crates/xtask";
     pname = "odyssey-xtask-windows";
   };
-  xtaskBase = xtaskCommon // {
-    nativeBuildInputs = xtaskCommon.nativeBuildInputs ++ xwin.tools;
-    preBuild = sandbox;
-    doInstallCargoArtifacts = false;
-    dontFixup = true;
-  };
-  xtaskDeps = crane.buildDepsOnly (
-    xtaskBase
+  xtask = pkgs.stdenv.mkDerivation (
+    xtaskArgs
     // {
+      nativeBuildInputs = [
+        toolchain
+        rustPlatform.cargoSetupHook
+        pkgs.removeReferencesTo
+      ]
+      ++ xwin.tools;
+      preBuild = sandbox;
       doCheck = false;
-      doInstallCargoArtifacts = true;
-      buildPhaseCargoCommand = cargoXwin;
-    }
-  );
-  xtask = crane.mkCargoDerivation (
-    xtaskBase
-    // {
-      cargoArtifacts = xtaskDeps;
-      nativeBuildInputs = xtaskBase.nativeBuildInputs ++ scrub;
-      buildPhaseCargoCommand = cargoXwin;
-      installPhaseCommand = ''
+      dontFixup = true;
+      buildPhase = ''
+        runHook preBuild
+        ${cargoXwin}
+        runHook postBuild
+      '';
+      installPhase = ''
         mkdir -p $out/bin
         cp target/${target}/release/xtask.exe $out/bin/
+        remove-references-to -t ${toolchain} -t ${xtaskArgs.cargoDeps} "$out/bin/xtask.exe"
       '';
     }
   );
@@ -274,41 +264,42 @@ let
       packagerSourceHashes.${packagerPin.version}
         or (throw "cargo-packager ${packagerPin.version} is pinned in Cargo.toml but has no source hash in nix/desktop-windows.nix");
   };
-  packagerBase = {
+  packagerVendor = rustPlatform.fetchCargoVendor {
+    src = packagerSource;
+    hash = "sha256-rSNBn8CkqJN52ApHjhH6wJpy23DLv5BSN/rjWZrl5mk=";
+  };
+  packagerBuild = pkgs.stdenv.mkDerivation {
     pname = "cargo-packager";
     inherit (packagerPin) version;
     src = packagerSource;
-    cargoVendorDir = crane.vendorCargoDeps { src = packagerSource; };
+    cargoDeps = packagerVendor;
     strictDeps = true;
-    nativeBuildInputs = xwin.tools;
+    nativeBuildInputs = [
+      pkgs.pkg-config
+      pkgs.protobuf
+      toolchain
+      rustPlatform.cargoSetupHook
+      pkgs.removeReferencesTo
+    ]
+    ++ xwin.tools;
     preBuild = sandbox;
-    doInstallCargoArtifacts = false;
     dontFixup = true;
+    buildPhase = ''
+      runHook preBuild
+      export CARGO_BUILD_JOBS="$NIX_BUILD_CORES"
+      ${cargoXwin} --bin cargo-packager
+      runHook postBuild
+    '';
+    installPhase = ''
+      mkdir -p $out/bin
+      cp target/${target}/release/cargo-packager.exe $out/bin/
+      remove-references-to -t ${toolchain} -t ${packagerVendor} "$out/bin/cargo-packager.exe"
+    '';
   };
-  packagerBuild = "${cargoXwin} --bin cargo-packager";
-  packagerDeps = crane.buildDepsOnly (
-    packagerBase
-    // {
-      doCheck = false;
-      doInstallCargoArtifacts = true;
-      buildPhaseCargoCommand = packagerBuild;
-    }
-  );
   cargoPackager =
     assert lib.assertMsg (packagerPin.locked or false
     ) "cargo-packager must stay `locked = true` in [workspace.metadata.bin]";
-    crane.mkCargoDerivation (
-      packagerBase
-      // {
-        cargoArtifacts = packagerDeps;
-        nativeBuildInputs = packagerBase.nativeBuildInputs ++ scrub;
-        buildPhaseCargoCommand = packagerBuild;
-        installPhaseCommand = ''
-          mkdir -p $out/bin
-          cp target/${target}/release/cargo-packager.exe $out/bin/
-        '';
-      }
-    );
+    packagerBuild;
 
   # ---- the bundle the Windows job downloads ---------------------------------------------
   desktopManifest = builtins.fromTOML (
@@ -388,7 +379,6 @@ in
   packages = {
     desktop-windows = desktopWindows;
     desktop-windows-gui = desktopWindowsGui;
-    desktop-windows-deps = appDeps;
     desktop-windows-online = online;
     desktop-windows-full = full;
     xtask-windows = xtask;

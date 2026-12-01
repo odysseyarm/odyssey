@@ -55,6 +55,8 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: ./.github/actions/setup-nix
+        with:
+          signing-key: ${{ secrets.NIX_SIGNING_KEY }}
       # The Nix build has no git metadata, so the clean-tree check of
       # `cargo xtask dongle dist` runs here, on the real checkout.
       - name: Check the tree is clean

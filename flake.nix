@@ -7,7 +7,10 @@
       url = "github:oxalica/rust-overlay/2218bb2a9ebb59adb5280d7be8e67ac792d26a01";
       inputs.nixpkgs.follows = "nixpkgs";
     };
-    crane.url = "github:ipetkov/crane/79fd63528501446749c09f08cad486a58c7d173e";
+    drowse = {
+      url = "github:figsoda/drowse/7cb3e3da1fcbcb927f1458b667291e04a5e76be6";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
     flake-compat = {
       url = "github:NixOS/flake-compat/5edf11c44bc78a0d334f6334cdaf7d60d732daab";
       flake = false;
@@ -27,7 +30,6 @@
       self,
       nixpkgs,
       rust-overlay,
-      crane,
       ...
     }:
     let

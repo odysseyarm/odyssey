@@ -9,7 +9,7 @@ name: UniFFI Build
 # based C/C++ FFI library (odyssey-hub-client-ffi).
 #
 # Every Rust artifact (wheels, C# natives, the C# bindings) is a Nix derivation
-# from nix/sdk.nix, built with Crane: linux through cargo-zigbuild against a
+# from nix/sdk.nix, built with drowse: linux through cargo-zigbuild against a
 # glibc 2.17 / musl baseline (manylinux2014 / musllinux_1_2, audited by maturin),
 # windows through cargo-xwin against a hash-pinned MSVC CRT + Windows SDK, macos
 # natively on a darwin builder. The public setup-nix cache is safe here: the SDK
@@ -96,6 +96,8 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: ./.github/actions/setup-nix
+        with:
+          signing-key: ${{ secrets.NIX_SIGNING_KEY }}
       - name: Lint SDK workspace
         if: matrix.platform.target == 'x86_64' && matrix.platform.manylinux == 'auto'
         run: nix build -L --no-link .#checks.x86_64-linux.sdk-uniffi-lint
@@ -144,6 +146,8 @@ jobs:
       - uses: actions/checkout@v5
       - uses: ./.github/actions/setup-nix
         with:
+          signing-key: ${{ secrets.NIX_SIGNING_KEY }}
+          private-signing-key: ${{ secrets.PRIVATE_CACHE_SIGNING_KEY }}
           private-access-key-id: ${{ secrets.PRIVATE_CACHE_ACCESS_KEY_ID }}
           private-secret-access-key: ${{ secrets.PRIVATE_CACHE_SECRET_ACCESS_KEY }}
       # maturin cross-compiles this target through its cargo-xwin backend, with the
@@ -182,6 +186,8 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: ./.github/actions/setup-nix
+        with:
+          signing-key: ${{ secrets.NIX_SIGNING_KEY }}
       - name: Build wheels
         id: build
         run: |
@@ -224,6 +230,8 @@ jobs:
       - uses: actions/checkout@v5
       - uses: ./.github/actions/setup-nix
         with:
+          signing-key: ${{ secrets.NIX_SIGNING_KEY }}
+          private-signing-key: ${{ secrets.PRIVATE_CACHE_SIGNING_KEY }}
           private-access-key-id: ${{ secrets.PRIVATE_CACHE_ACCESS_KEY_ID }}
           private-secret-access-key: ${{ secrets.PRIVATE_CACHE_SECRET_ACCESS_KEY }}
       - name: Build natives (nix)
@@ -263,6 +271,8 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: ./.github/actions/setup-nix
+        with:
+          signing-key: ${{ secrets.NIX_SIGNING_KEY }}
       - name: Build macos natives (nix)
         run: |
           set -eu

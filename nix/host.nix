@@ -1,67 +1,54 @@
 {
   pkgs,
-  craneLib,
   common,
+  toolchain,
+  rustGraph,
   nativeInputs,
   nativeLibraries,
   nativeEnvironment,
 }:
 let
   notices = ../THIRD_PARTY_NOTICES.txt;
-  hostArgs =
-    common.mkArgs {
-      pname = "odyssey-host";
-      cargoExtraArgs = "--locked --offline --workspace --features odyssey-hub-server/tracking-regression,odyssey-desktop/sim,odyssey-vision-tool/sim";
-    }
-    // nativeEnvironment
-    // {
-      nativeBuildInputs = nativeInputs;
-      buildInputs = nativeLibraries;
-    };
-  hostArtifacts = craneLib.buildDepsOnly (hostArgs // { doCheck = false; });
-  host = craneLib.buildPackage (
-    hostArgs
-    // {
-      cargoArtifacts = hostArtifacts;
-      doCheck = false;
-      meta.mainProgram = "odyssey-desktop";
-      postFixup = ''
-        for program in odyssey-desktop odyssey-vision-tool; do
-          wrapProgram "$out/bin/$program" \
-            --prefix LD_LIBRARY_PATH : "${nativeEnvironment.LD_LIBRARY_PATH}"
-        done
-        install -Dm644 ${notices} "$out/share/licenses/odyssey/THIRD_PARTY_NOTICES.txt"
-      '';
-    }
-  );
-  trackingArgs = hostArgs // {
-    pname = "odyssey-tracking-regression";
-    cargoExtraArgs = "--locked --offline -p odyssey-sim -p odyssey-hub-server --features odyssey-hub-server/tracking-regression";
+  hostGraph = rustGraph {
+    name = "odyssey-host-graph";
+    select = ''
+      project: map (name:
+        project.workspaceMembers.''${name}.build.override {
+          features = [ "default" ]
+            ++ (if name == "odyssey-hub-server" then [ "tracking-regression" ] else [])
+            ++ (if builtins.elem name [ "odyssey-desktop" "odyssey-vision-tool" ] then [ "sim" ] else []);
+        }
+      ) (builtins.attrNames project.workspaceMembers)
+    '';
   };
-  trackingArtifacts = craneLib.buildDepsOnly (trackingArgs // { doCheck = false; });
-  tracking = craneLib.buildPackage (
-    trackingArgs
-    // {
-      cargoArtifacts = trackingArtifacts;
-      cargoExtraArgs = trackingArgs.cargoExtraArgs + " --bin tracking-regression";
-      doCheck = false;
-      postInstall = ''
-        install -Dm644 ${notices} "$out/share/licenses/odyssey/THIRD_PARTY_NOTICES.txt"
-      '';
-    }
-  );
-  xtaskArgs = common.mkArgs {
+  host = pkgs.symlinkJoin {
+    name = "odyssey-host";
+    paths = [ hostGraph ];
+    nativeBuildInputs = [ pkgs.makeWrapper ];
+    postBuild = ''
+      for program in odyssey-desktop odyssey-vision-tool; do
+        wrapProgram "$out/bin/$program" \
+          --prefix LD_LIBRARY_PATH : "${nativeEnvironment.LD_LIBRARY_PATH}"
+      done
+      install -Dm644 ${notices} "$out/share/licenses/odyssey/THIRD_PARTY_NOTICES.txt"
+    '';
+    meta.mainProgram = "odyssey-desktop";
+  };
+  tracking = rustGraph {
+    name = "odyssey-tracking-regression";
+    select = ''
+      project: [
+        (project.workspaceMembers.odyssey-hub-server.build.override {
+          features = [ "default" "tracking-regression" ];
+        })
+      ]
+    '';
+  };
+  xtaskBinary = rustGraph {
+    name = "odyssey-xtask";
     workspace = "crates/xtask";
-    pname = "odyssey-xtask";
+    select = "project: [ project.workspaceMembers.xtask.build ]";
   };
-  xtaskArtifacts = craneLib.buildDepsOnly (xtaskArgs // { doCheck = false; });
-  xtaskBinary = craneLib.buildPackage (
-    xtaskArgs
-    // {
-      cargoArtifacts = xtaskArtifacts;
-      doCheck = false;
-    }
-  );
   xtask = pkgs.writeShellApplication {
     name = "xtask";
     runtimeInputs = [ pkgs.coreutils ];
@@ -80,78 +67,96 @@ let
       exec ${xtaskBinary}/bin/xtask "$@"
     '';
   };
+  platform = common.rustPlatformFor toolchain;
+  check =
+    {
+      name,
+      workspace ? ".",
+      command,
+      native ? true,
+    }:
+    let
+      args = common.cargoArgs {
+        inherit workspace;
+        pname = name;
+      };
+    in
+    pkgs.stdenv.mkDerivation (
+      args
+      // pkgs.lib.optionalAttrs native nativeEnvironment
+      // {
+        nativeBuildInputs =
+          args.nativeBuildInputs
+          ++ [
+            toolchain
+            platform.cargoSetupHook
+            pkgs.cargo-nextest
+          ]
+          ++ pkgs.lib.optionals native nativeInputs;
+        buildInputs = pkgs.lib.optionals native nativeLibraries;
+        dontConfigure = true;
+        buildPhase = ''
+          runHook preBuild
+          export CARGO_BUILD_JOBS="$NIX_BUILD_CORES"
+          ${command}
+          runHook postBuild
+        '';
+        installPhase = "touch $out";
+        dontFixup = true;
+      }
+    );
+  features = "--features odyssey-hub-server/tracking-regression,odyssey-desktop/sim,odyssey-vision-tool/sim";
 in
 {
-  # Host dependency layer, shared with other native-glibc builds of this workspace.
-  artifacts = hostArtifacts;
-  inherit trackingArtifacts;
+  inherit hostGraph;
   packages = {
     default = host;
     inherit host tracking xtask;
   };
   checks = {
-    tracking-tests = craneLib.cargoNextest (
-      trackingArgs
-      // {
-        cargoArtifacts = trackingArtifacts;
-        cargoNextestExtraArgs = "--test-threads $NIX_BUILD_CORES";
-        postCheck = ''
-          cargo test ''${CARGO_PROFILE:+--profile $CARGO_PROFILE} --locked --offline -p odyssey-sim -p odyssey-hub-server \
-            --features odyssey-hub-server/tracking-regression --doc
-        '';
-      }
-    );
-    host-tests = craneLib.cargoNextest (
-      hostArgs
-      // {
-        cargoNextestExtraArgs = "--test-threads $NIX_BUILD_CORES";
-        cargoArtifacts = hostArtifacts;
-        postCheck = ''
-          cargo test ''${CARGO_PROFILE:+--profile $CARGO_PROFILE} --locked --offline --workspace \
-            --features odyssey-hub-server/tracking-regression,odyssey-desktop/sim,odyssey-vision-tool/sim --doc
-        '';
-      }
-    );
-    postcard-compatibility = craneLib.mkCargoDerivation (
-      (common.mkArgs {
-        pname = "odyssey-postcard-compatibility";
-      })
-      // {
-        nativeBuildInputs = [ pkgs.cargo-nextest ];
-        cargoArtifacts = null;
-        buildPhaseCargoCommand = ''
-          cargo nextest run --test-threads "$NIX_BUILD_CORES" --locked --offline -p odyssey-protocol -p odyssey-protocol-macros \
-            --features odyssey-protocol/schema,odyssey-protocol/minicbor --lib --tests
-          cargo nextest run --test-threads "$NIX_BUILD_CORES" --locked --offline -p odyssey-protocol --no-default-features \
-            --features schema,serde-no-std,device,minicbor --lib --tests
-          cargo clippy --locked --offline -p odyssey-protocol -p odyssey-protocol-macros \
-            --features odyssey-protocol/schema,odyssey-protocol/minicbor \
-            --all-targets -- -D warnings
-        '';
-        doCheck = false;
-        installPhaseCommand = "touch $out";
-      }
-    );
-    host-lint = craneLib.cargoClippy (
-      hostArgs
-      // {
-        cargoArtifacts = hostArtifacts;
-        cargoClippyExtraArgs = "--all-targets -- -D warnings";
-      }
-    );
-    xtask-tests = craneLib.cargoNextest (
-      xtaskArgs
-      // {
-        cargoArtifacts = xtaskArtifacts;
-        cargoNextestExtraArgs = "--test-threads $NIX_BUILD_CORES";
-      }
-    );
-    xtask-lint = craneLib.cargoClippy (
-      xtaskArgs
-      // {
-        cargoArtifacts = xtaskArtifacts;
-        cargoClippyExtraArgs = "--all-targets -- -D warnings";
-      }
-    );
+    host-tests = check {
+      name = "odyssey-host-tests";
+      command = ''
+        cargo nextest run --release --locked --offline --workspace ${features} --test-threads "$NIX_BUILD_CORES"
+        cargo test --release --locked --offline --workspace ${features} --doc
+      '';
+    };
+    tracking-tests = check {
+      name = "odyssey-tracking-tests";
+      command = ''
+        cargo nextest run --release --locked --offline -p odyssey-sim -p odyssey-hub-server \
+          --features odyssey-hub-server/tracking-regression --test-threads "$NIX_BUILD_CORES"
+        cargo test --release --locked --offline -p odyssey-sim -p odyssey-hub-server \
+          --features odyssey-hub-server/tracking-regression --doc
+      '';
+    };
+    host-lint = check {
+      name = "odyssey-host-lint";
+      command = "cargo clippy --release --locked --offline --workspace ${features} --all-targets -- -D warnings";
+    };
+    postcard-compatibility = check {
+      name = "odyssey-postcard-compatibility";
+      native = false;
+      command = ''
+        cargo nextest run --release --test-threads "$NIX_BUILD_CORES" --locked --offline \
+          -p odyssey-protocol -p odyssey-protocol-macros --features odyssey-protocol/schema,odyssey-protocol/minicbor --lib --tests
+        cargo nextest run --release --test-threads "$NIX_BUILD_CORES" --locked --offline \
+          -p odyssey-protocol --no-default-features --features schema,serde-no-std,device,minicbor --lib --tests
+        cargo clippy --release --locked --offline -p odyssey-protocol -p odyssey-protocol-macros \
+          --features odyssey-protocol/schema,odyssey-protocol/minicbor --all-targets -- -D warnings
+      '';
+    };
+    xtask-tests = check {
+      name = "odyssey-xtask-tests";
+      workspace = "crates/xtask";
+      native = false;
+      command = ''cargo nextest run --release --locked --offline --test-threads "$NIX_BUILD_CORES"'';
+    };
+    xtask-lint = check {
+      name = "odyssey-xtask-lint";
+      workspace = "crates/xtask";
+      native = false;
+      command = "cargo clippy --release --locked --offline --all-targets -- -D warnings";
+    };
   };
 }

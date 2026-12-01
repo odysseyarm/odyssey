@@ -60,6 +60,8 @@ jobs:
           fi
       - uses: ./.github/actions/setup-nix
         if: steps.exists.outputs.skip != 'true'
+        with:
+          signing-key: ${{ secrets.NIX_SIGNING_KEY }}
       - name: Check the tag against the net-core source
         id: parse
         if: steps.exists.outputs.skip != 'true'
@@ -105,6 +107,8 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: ./.github/actions/setup-nix
+        with:
+          signing-key: ${{ secrets.NIX_SIGNING_KEY }}
       - name: Build the release artifacts
         env:
           BOARD: ${{ needs.resolve.outputs.board }}

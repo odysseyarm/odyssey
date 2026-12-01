@@ -10,7 +10,7 @@ revision=$(jj log --no-graph -r @ -T commit_id)
 ODYSSEY_CACHE_REPO="git+file://${repo}?rev=${revision}"
 if [ "$ODYSSEY_CACHE_FLAKE" = . ]; then ODYSSEY_CACHE_FLAKE=$ODYSSEY_CACHE_REPO; fi
 # shellcheck disable=SC2016
-nix eval --impure --raw --expr '
+metadata=$(nix eval --impure --raw --expr '
   let
     inherit (builtins) attrNames concatMap concatStringsSep currentSystem filter getAttr getEnv getFlake hasAttr map;
     source = getFlake (getEnv "ODYSSEY_CACHE_FLAKE");
@@ -20,8 +20,7 @@ nix eval --impure --raw --expr '
     packages = source.packages.${currentSystem} or {};
     checks = source.checks.${currentSystem} or {};
     legacy = name:
-      if name == "host-artifacts" && packages ? host then packages.host.cargoArtifacts
-      else if hasAttr name packages then getAttr name packages
+      if hasAttr name packages then getAttr name packages
       else if hasAttr name checks then getAttr name checks
       else null;
     entries = policy:
@@ -31,7 +30,25 @@ nix eval --impure --raw --expr '
         drvFor = name: if exported != null then getAttr name (getAttr policy exported) else legacy name;
       in map (name:
         let drv = drvFor name; in concatStringsSep " "
-          ([ policy name drv.drvPath ] ++ map (output: (getAttr output drv).outPath) drv.outputs)
+          ([ policy name drv.drvPath (concatStringsSep "," drv.outputs) ])
       ) (filter (name: drvFor name != null) names);
   in concatStringsSep "\n" ([ "private-source ${source.inputs.odyssey-cv.outPath}" ] ++ concatMap entries [ "closures" "private-closures" "outputs" ])
-'
+')
+while read -r policy name planned_drv output_names; do
+  if [ "$policy" = private-source ]; then
+    printf '%s %s\n' "$policy" "$name"
+    continue
+  fi
+  resolved_outputs=
+  IFS=, read -ra outputs <<<"$output_names"
+  for output in "${outputs[@]}"; do
+    output_path=$(nix path-info "${planned_drv}^${output}" 2>/dev/null) || {
+      resolved_outputs=$(nix-store --query --outputs "$planned_drv" 2>/dev/null) || resolved_outputs=
+      break
+    }
+    resolved_outputs="$resolved_outputs $output_path"
+  done
+  if [ -n "$resolved_outputs" ]; then
+    printf '%s %s%s\n' "$policy" "$name" "$(printf ' %s' "$planned_drv" $resolved_outputs)"
+  fi
+done <<<"$metadata"

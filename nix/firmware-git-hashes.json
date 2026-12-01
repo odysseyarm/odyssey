@@ -1,4 +1,10 @@
 {
+  "git+https://github.com/Abrahamh08/pure-release#59ac60649dd0b5f3aad98ab0dfce5586487de259": "sha256-fo2sQnzMgqX/E8FR/hy+2FXYQthKngdVa4YdS3dgzFs=",
+  "git+https://github.com/0e4ef622/sqpnp.git?branch=f32#1eac65c2df70802227bd79a989b23ba6bbe7e63b": "sha256-4R9J1ivtZXTPPaF+ph8c2+eKigcFYqcM0rtuEaTu0CA=",
+  "git+https://github.com/Abrahamh08/aprilgrid-rs.git#8459e7d245f5c672a3bc316e2205985fae068b25": "sha256-F681NE6fZG4IiX2w8OtGyfWmrMoeTWPJ2bOHNzx+j+4=",
+  "git+https://github.com/Abrahamh08/gpui-goo#2ea3573c128186b678c0bd86a55125434e23e9b9": "sha256-gY/sTJO0c4DUwJNcoSFPBx7DwcFPEt6p96hGrvy3qT0=",
+  "git+https://github.com/florg-32/dfu-nusb?branch=bump-nusb-0.2#4d29ec2e7a6dbf46370e7b43fbab568fbfbdef4c": "sha256-FWu2ZYXjTgHE7fsucyNumewD0L0sa8WV4sqSKqDeFlI=",
+  "git+https://github.com/jmagnuson/ahrs-rs?rev=0b04dfe5e23fd0af9dbea1d24116e4c5b69d3ed9#0b04dfe5e23fd0af9dbea1d24116e4c5b69d3ed9": "sha256-H4FhCNEpGQ/bYqS0tjdCMBoZBhTNCfbFe/i+AOW+SF8=",
   "git+https://github.com/0e4ef622/icmsg-rs#05ace2732af1993c00f1e3e5fd9765979b7823eb": "sha256-GkQPdBrA6AKRWxcQQok9/UECptrBBp+RLfPB94K01YQ=",
   "git+https://github.com/0e4ef622/icmsg-rs#ea048bb93bfec11f83a2e93eefa4b848395bfa58": "sha256-xBVTSoKd2DBhDblbMMvo2qGnnV7+cV5ofiERzfp8Tqc=",
   "git+https://github.com/Abrahamh08/aprilgrid-rs.git?rev=8459e7d245f5c672a3bc316e2205985fae068b25#8459e7d245f5c672a3bc316e2205985fae068b25": "sha256-F681NE6fZG4IiX2w8OtGyfWmrMoeTWPJ2bOHNzx+j+4=",
