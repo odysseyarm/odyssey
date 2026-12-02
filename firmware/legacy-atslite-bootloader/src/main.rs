@@ -478,7 +478,7 @@ fn check_dfu_state(
         let state_word = unsafe { core::ptr::read_volatile(state_addr as *const u32) };
         // SAFETY: boot state was written in fixed layout immediately after its marker word.
         let state_struct = unsafe {
-            core::ptr::read_volatile((state_addr + core::mem::size_of::<u32>()) as *const BootState)
+            core::ptr::read_volatile((state_addr + size_of::<u32>()) as *const BootState)
         };
 
         defmt::info!(
@@ -561,10 +561,7 @@ fn rewrite_state_page_with_netcore(
 
         let state_bytes = state.as_bytes();
         flash
-            .write(
-                (state_addr + core::mem::size_of::<u32>()) as u32,
-                state_bytes,
-            )
+            .write((state_addr + size_of::<u32>()) as u32, state_bytes)
             .map_err(|_| ())?;
 
         let (magic, addr, size) = if let Some((addr, size)) = netcore_info {
@@ -649,7 +646,7 @@ fn flag_dfu_requested(
         let mut flash = flash_cell.borrow_mut();
         // Preserve existing boot state while flipping the DFU flag word.
         // Prefer the state we already selected for boot, fall back to reading from flash.
-        let state_ptr = state_addr + core::mem::size_of::<u32>();
+        let state_ptr = state_addr + size_of::<u32>();
         let mut current_state = preserved_state;
         // SAFETY: state bytes occupy reserved readable flash after marker word.
         let flash_state = unsafe { core::ptr::read_volatile(state_ptr as *const BootState) };

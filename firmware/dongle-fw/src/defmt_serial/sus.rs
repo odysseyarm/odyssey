@@ -1,6 +1,6 @@
 //! Suspiciously unsafe things
 
-pub const fn fut_size<T, F, Fut>(_: F) -> usize
+pub(super) const fn fut_size<T, F, Fut>(_: F) -> usize
 where
     F: Fn(T) -> Fut + Copy,
     Fut: Future + 'static,
@@ -8,7 +8,7 @@ where
     size_of::<Fut>()
 }
 
-pub const fn fut_align<T, F, Fut>(_: F) -> usize
+pub(super) const fn fut_align<T, F, Fut>(_: F) -> usize
 where
     F: Fn(T) -> Fut + Copy,
     Fut: Future + 'static,
@@ -26,7 +26,7 @@ macro_rules! declare_static_future {
             use core::sync::atomic::{AtomicBool, Ordering};
             use super::*;
 
-            pub struct StaticFuture {
+            pub(super) struct StaticFuture {
                 is_init: AtomicBool,
                 fut: UnsafeCell<
                     MaybeUninit<(
@@ -39,7 +39,7 @@ macro_rules! declare_static_future {
             }
 
             impl StaticFuture {
-                pub const fn new() -> Self {
+                pub(super) const fn new() -> Self {
                     Self {
                         is_init: AtomicBool::new(false),
                         fut: UnsafeCell::new(MaybeUninit::uninit()),
@@ -50,7 +50,7 @@ macro_rules! declare_static_future {
                 /// # Safety
                 /// Caller must call once, with future matching task function used by this declaration.
                 /// Future must remain exclusively polled after initialization.
-                pub unsafe fn init<Fut>(&self, f: Fut) {
+                pub(super) unsafe fn init<Fut>(&self, f: Fut) {
                     unsafe {
                         self.fut.get().cast::<Fut>().write(f);
                         self.is_init.store(true, Ordering::Release);
@@ -60,7 +60,7 @@ macro_rules! declare_static_future {
                 ///
                 /// # Safety
                 /// Caller must ensure returned future is not polled concurrently or moved.
-                pub unsafe fn get(&self) -> Option<Pin<
+                pub(super) unsafe fn get(&self) -> Option<Pin<
                     &'static mut impl Future<Output = embassy_executor::_export::Never>
                 >> {
                     if self.is_init.load(Ordering::Acquire) {

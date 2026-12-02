@@ -1,12 +1,10 @@
 // The VM has no BLE: receivers pend forever and senders drop packets as if
 // they were delivered.
 
-use core::future::Future;
-
 use legacy_common::odyssey_protocol::Packet;
 
 /// Since: Odyssey Desktop 0.7.0.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub struct VmL2capChannels {
     /// Since: Odyssey Desktop 0.7.0.
     pub control_rx: MockReceiver,
@@ -31,11 +29,11 @@ impl VmL2capChannels {
 }
 
 /// Since: Odyssey Desktop 0.7.0.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub struct MockReceiver;
 
 /// Since: Odyssey Desktop 0.7.0.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub struct MockSender;
 
 impl legacy_common::platform::L2capChannels for VmL2capChannels {

@@ -44,6 +44,10 @@ pub enum SensorError {
 /// The PAG7665QN as an object_mode [`PagSensor`].
 ///
 /// Since: Odyssey Desktop 0.6.0.
+#[expect(
+    missing_debug_implementations,
+    reason = "fields are embassy or driver types without Debug"
+)]
 pub struct Pag7665QnSensor {
     /// Since: Odyssey Desktop 0.6.0.
     pub driver: PagDriver<mode::Mode>,
@@ -158,6 +162,10 @@ impl PagSensor for Pag7665QnSensor {
 /// The PAG7665QN INT_O line as an object_mode [`PagInterrupt`]. Waits for it to go high.
 ///
 /// Since: Odyssey Desktop 0.6.0.
+#[expect(
+    missing_debug_implementations,
+    reason = "fields are embassy or driver types without Debug"
+)]
 pub struct Pag7665QnInterrupt {
     /// Since: Odyssey Desktop 0.6.0.
     pub int_o: Input<'static, embassy_nrf::mode::Async>,
@@ -170,6 +178,10 @@ impl PagInterrupt for Pag7665QnInterrupt {
 }
 
 /// Boot-selected IMU; each adapter reports board-frame SI measurements.
+#[expect(
+    missing_debug_implementations,
+    reason = "fields are embassy or driver types without Debug"
+)]
 pub enum Imu {
     Icm(Icm42688Sensor),
     Lsm(crate::lsm::Lsm6dsv320xSensor),
@@ -197,6 +209,10 @@ impl ImuSensor for Imu {
 const ICM_FIFO_WORDS: usize = 1 + 16 * 5;
 
 /// The ICM-42688-P with buffered FIFO samples and its 32 kHz timestamp.
+#[expect(
+    missing_debug_implementations,
+    reason = "fields are embassy or driver types without Debug"
+)]
 pub struct Icm42688Sensor {
     driver: crate::imu::IcmDriver,
     buffer: &'static mut [u32; ICM_FIFO_WORDS],
@@ -293,6 +309,10 @@ fn icm_data(pkt: &FifoPacket4, timestamp_micros: u32) -> Result<ImuData, SensorE
 }
 
 /// Active-low data-ready line of the selected IMU.
+#[expect(
+    missing_debug_implementations,
+    reason = "fields are embassy or driver types without Debug"
+)]
 pub struct SensorInterrupt {
     pub int1: Input<'static, embassy_nrf::mode::Async>,
 }

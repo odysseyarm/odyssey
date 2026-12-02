@@ -53,6 +53,7 @@ pub fn next_copy_attempt(stored: u32) -> Option<u32> {
 ///
 /// Since: Odyssey Desktop 0.7.0.
 #[repr(C)]
+#[derive(Debug)]
 pub struct PcdCmd {
     /// Magic number (PCD_CMD_MAGIC when valid)
     ///
@@ -79,6 +80,7 @@ pub struct PcdCmd {
 ///
 /// Since: Odyssey Desktop 0.7.0.
 #[repr(C)]
+#[derive(Debug)]
 pub struct PcdStatus {
     /// Magic number (PCD_STATUS_MAGIC when valid)
     ///
@@ -249,6 +251,7 @@ impl PcdStatus {
 ///
 /// Since: Odyssey Desktop 0.7.0.
 #[repr(C)]
+#[derive(Debug)]
 pub struct PcdRegion {
     /// Since: Odyssey Desktop 0.7.0.
     pub cmd: PcdCmd,

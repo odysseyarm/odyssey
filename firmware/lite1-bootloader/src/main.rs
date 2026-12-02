@@ -689,10 +689,7 @@ fn rewrite_state_page_with_netcore(
 
         let state_bytes = state.as_bytes();
         flash
-            .write(
-                (state_addr + core::mem::size_of::<u32>()) as u32,
-                state_bytes,
-            )
+            .write((state_addr + size_of::<u32>()) as u32, state_bytes)
             .map_err(|_| ())?;
 
         let (magic, addr, size) = if let Some((addr, size)) = netcore_info {
@@ -778,7 +775,7 @@ fn flag_dfu_requested(
         let mut flash = flash_cell.borrow_mut();
         // The boot state after the flag word is kept: the one chosen for this
         // boot, or what flash holds.
-        let state_ptr = state_addr + core::mem::size_of::<u32>();
+        let state_ptr = state_addr + size_of::<u32>();
         let mut current_state = preserved_state;
         // SAFETY: State address is linker-defined, aligned, and readable while the flash mutex is held.
         let flash_state = unsafe { core::ptr::read_volatile(state_ptr as *const BootState) };

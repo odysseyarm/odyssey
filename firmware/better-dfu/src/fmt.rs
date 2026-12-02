@@ -272,7 +272,7 @@ impl LowerHex for Bytes<'_> {
 
 #[cfg(feature = "defmt")]
 impl<'a> defmt::Format for Bytes<'a> {
-    fn format(&self, fmt: defmt::Formatter) {
+    fn format(&self, fmt: defmt::Formatter<'_>) {
         defmt::write!(fmt, "{:02x}", self.0)
     }
 }

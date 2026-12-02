@@ -135,6 +135,7 @@ pub fn verify(message: &[u8], key: &[u8; 32], sig: &[u8; 64]) -> Result<bool, Er
     }
 }
 
+#[cfg(any(feature = "export-entry", test))]
 fn invalid_abi_parameters(
     message: *const u8,
     message_length: usize,

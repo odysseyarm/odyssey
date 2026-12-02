@@ -1,5 +1,4 @@
 use core::cell::Cell;
-use core::future::Future;
 
 pub(crate) async fn abandoned_entry(
     timer: impl Future<Output = ()>,

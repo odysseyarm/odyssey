@@ -46,20 +46,19 @@ bind_interrupts!(pub struct Irqs {
 });
 
 /// Since: Odyssey Desktop 0.7.0.
+#[derive(Debug)]
 pub struct TimerIrq;
 
-impl
-    interrupt::typelevel::Handler<
-        <embassy_nrf::peripherals::TIMER0 as embassy_nrf::timer::Instance>::Interrupt,
-    > for TimerIrq
+impl interrupt::typelevel::Handler<<peripherals::TIMER0 as embassy_nrf::timer::Instance>::Interrupt>
+    for TimerIrq
 {
     // SAFETY: interrupt handler contract grants exclusive access to this timer interrupt.
     unsafe fn on_interrupt() {
         // SAFETY: TIMER0 is owned by this interrupt handler and address comes from PAC.
         unsafe {
-            let regs = embassy_nrf::pac::timer::Timer::from_ptr(pac::TIMER0.as_ptr());
+            let regs = pac::timer::Timer::from_ptr(pac::TIMER0.as_ptr());
             regs.events_compare(1).write(|w| *w = 0);
         }
-        crate::legacy_common::fodtrigger::FOD_TICK_SIG.signal(());
+        legacy_common::fodtrigger::FOD_TICK_SIG.signal(());
     }
 }

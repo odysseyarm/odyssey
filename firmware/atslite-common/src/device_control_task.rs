@@ -246,12 +246,12 @@ async fn handle_cmd(
             info!("Reboot requested, sending ack then resetting");
             reply(origin, DeviceMsg::RebootAck(), false).await;
             // Give the host time to poll the RebootAck.
-            embassy_time::Timer::after_millis(50).await;
+            Timer::after_millis(50).await;
             // The host reboots straight after changing a setting, and the
             // settings worker writes asynchronously. Resetting through a page
             // erase loses the change and can leave the node undecodable, which
             // costs the device its next boot.
-            settings::settings_wait_settled(embassy_time::Duration::from_millis(500)).await;
+            settings::settings_wait_settled(Duration::from_millis(500)).await;
             cortex_m::peripheral::SCB::sys_reset();
         }
 

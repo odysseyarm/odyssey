@@ -101,3 +101,6 @@ opt-level = "z"
 debug = 2
 lto = "fat"
 codegen-units = 1
+
+[patch.crates-io]
+embassy-boot = { git = "https://github.com/Abrahamh08/embassy", rev = "6956f911079b240f5928c7c367f2cb1bb2d6271f" }

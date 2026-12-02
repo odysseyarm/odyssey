@@ -5,6 +5,7 @@ use embassy_nrf::peripherals::*;
 
 macro_rules! define_peripheral {
     ($name:ident { $( $field:ident : $pin:ident ),+ $(,)? }) => {
+        #[derive(Debug)]
         pub struct $name { $( pub $field: Peri<'static, $pin> ),+ }
     };
 }
@@ -13,6 +14,7 @@ macro_rules! group_peripherals {
     ($board:ident {
         $( $field:ident : $bag:ident { $( $bfield:ident = $pin:ident ),+ $(,)? } ),+ $(,)?
     }) => {
+        #[derive(Debug)]
         pub struct $board { $( pub $field: $bag ),+ }
 
         #[macro_export]

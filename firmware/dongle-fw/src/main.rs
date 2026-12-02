@@ -68,14 +68,14 @@ static BONDS_CLEARED: SyncSignal<ThreadModeRawMutex, ()> = SyncSignal::new();
 // the first one that matches the pairing filter.
 struct HostEventHandler;
 impl trouble_host::prelude::EventHandler for HostEventHandler {
-    fn on_adv_reports(&self, reports: trouble_host::scan::LeAdvReportsIter) {
+    fn on_adv_reports(&self, reports: trouble_host::scan::LeAdvReportsIter<'_>) {
         for r in reports {
             if let Ok(rep) = r {
                 let raw = rep.addr.raw();
                 let mut addr = [0u8; 6];
                 addr.copy_from_slice(raw);
-                let name = crate::ble::central::extract_local_name(rep.data);
-                crate::ble::accessories::advertisement(
+                let name = ble::central::extract_local_name(rep.data);
+                ble::accessories::advertisement(
                     trouble_host::Address {
                         kind: rep.addr_kind,
                         addr: rep.addr,
@@ -84,24 +84,24 @@ impl trouble_host::prelude::EventHandler for HostEventHandler {
                 );
                 // Cache names even outside pairing. ListBondsResponse reads them.
                 if !name.is_empty() {
-                    crate::ble::central::update_device_name(addr, name.clone());
+                    ble::central::update_device_name(addr, name.clone());
                 }
-                if crate::pairing::is_active() && crate::ble::central::adv_matches(rep.data) {
+                if pairing::is_active() && ble::central::adv_matches(rep.data) {
                     defmt::info!("pairing: adv/scan match {:02x}", addr);
-                    crate::ble::central::report_scan_address(addr, name);
+                    ble::central::report_scan_address(addr, name);
                     break;
                 }
             }
         }
     }
-    fn on_ext_adv_reports(&self, reports: trouble_host::scan::LeExtAdvReportsIter) {
+    fn on_ext_adv_reports(&self, reports: trouble_host::scan::LeExtAdvReportsIter<'_>) {
         for r in reports {
             if let Ok(rep) = r {
                 let raw = rep.addr.raw();
                 let mut addr = [0u8; 6];
                 addr.copy_from_slice(raw);
-                let name = crate::ble::central::extract_local_name(rep.data);
-                crate::ble::accessories::advertisement(
+                let name = ble::central::extract_local_name(rep.data);
+                ble::accessories::advertisement(
                     trouble_host::Address {
                         kind: rep.addr_kind,
                         addr: rep.addr,
@@ -109,11 +109,11 @@ impl trouble_host::prelude::EventHandler for HostEventHandler {
                     rep.data,
                 );
                 if !name.is_empty() {
-                    crate::ble::central::update_device_name(addr, name.clone());
+                    ble::central::update_device_name(addr, name.clone());
                 }
-                if crate::pairing::is_active() && crate::ble::central::adv_matches(rep.data) {
+                if pairing::is_active() && ble::central::adv_matches(rep.data) {
                     defmt::info!("pairing: adv match (EXT) {:02x}", addr);
-                    crate::ble::central::report_scan_address(addr, name);
+                    ble::central::report_scan_address(addr, name);
                     break;
                 }
             }
@@ -206,7 +206,7 @@ async fn main(mut spawner: Spawner) {
         skip_wait_lfclk_started: mpsl::raw::MPSL_DEFAULT_SKIP_WAIT_LFCLK_STARTED != 0,
     };
     // Timeslots let nrf_mpsl::Flash schedule NVMC operations between radio events.
-    static MPSL: StaticCell<mpsl::MultiprotocolServiceLayer> = StaticCell::new();
+    static MPSL: StaticCell<mpsl::MultiprotocolServiceLayer<'_>> = StaticCell::new();
     static MPSL_SESSION: StaticCell<mpsl::SessionMem<1>> = StaticCell::new();
     let session_mem = MPSL_SESSION.init(mpsl::SessionMem::<1>::new());
     let mpsl = MPSL.init(
@@ -405,8 +405,8 @@ async fn bond_storage_task(settings: &'static Settings) -> ! {
                 // responses, over PAIRING_FOUND_NAME, which may come from the primary
                 // ADV_IND before the scan response carrying the name arrived.
                 let paired_name = {
-                    let cached = crate::ble::central::get_cached_device_name(&bond.bd_addr);
-                    let pairing = crate::ble::central::get_pairing_name(&bond.bd_addr);
+                    let cached = ble::central::get_cached_device_name(&bond.bd_addr);
+                    let pairing = ble::central::get_pairing_name(&bond.bd_addr);
                     info!(
                         "bond_storage: cached_name={:?} pairing_name={:?}",
                         cached.as_str(),
@@ -422,14 +422,12 @@ async fn bond_storage_task(settings: &'static Settings) -> ! {
                     info!("bond_storage: no name to save");
                 }
 
-                control::try_send_event(UsbMuxCtrlMsg::PairingResult(
-                    odyssey_protocol::control::usb_mux::PairingOutcome::Ok(
-                        odyssey_protocol::control::BondedDevice {
-                            uuid: bond.bd_addr,
-                            name: paired_name.into(),
-                        },
-                    ),
-                ));
+                control::try_send_event(UsbMuxCtrlMsg::PairingResult(PairingOutcome::Ok(
+                    odyssey_protocol::control::BondedDevice {
+                        uuid: bond.bd_addr,
+                        name: paired_name.into(),
+                    },
+                )));
 
                 pairing::cancel();
                 info!("Pairing mode exited after successful bonding");
@@ -525,7 +523,7 @@ async fn ble_task(
     settings: &'static Settings,
     active_connections: &'static ActiveConnections,
     stack: &'static trouble_host::Stack<'static, Controller, Pool>,
-    spawner: embassy_executor::Spawner,
+    spawner: Spawner,
 ) -> ! {
     defmt::info!("ble_task: Creating BleManager");
     let mut ble_manager = BleManager::new(
@@ -551,7 +549,7 @@ async fn usb_rx_task(
 ) {
     loop {
         info!("USB RX task: waiting for USB configuration");
-        let mut cfg = crate::usb::usb_config_receiver();
+        let mut cfg = usb::usb_config_receiver();
         if cfg.try_get().unwrap_or(false) {
         } else {
             cfg.changed_and(|&v| v).await;
@@ -600,7 +598,7 @@ async fn host_responses_tx_task(
     let mut write_buf = [0u8; 256];
 
     loop {
-        let mut cfg = crate::usb::usb_config_receiver();
+        let mut cfg = usb::usb_config_receiver();
         if cfg.try_get().unwrap_or(false) {
         } else {
             cfg.changed_and(|&v| v).await;
@@ -674,7 +672,7 @@ async fn device_packets_tx_task(
     let mut held = None;
 
     loop {
-        let mut cfg = crate::usb::usb_config_receiver();
+        let mut cfg = usb::usb_config_receiver();
         if cfg.try_get().unwrap_or(false) {
         } else {
             cfg.changed_and(|&v| v).await;
@@ -886,7 +884,7 @@ async fn control_exec_task(settings: &'static Settings) -> ! {
                     if let Some(bd) = opt {
                         // The adv cache tracks the name the device advertises now,
                         // including after a USB rename. Flash is the fallback.
-                        let cached = crate::ble::central::get_cached_device_name(&bd.bd_addr);
+                        let cached = ble::central::get_cached_device_name(&bd.bd_addr);
                         let name = if !cached.is_empty() {
                             cached
                         } else {

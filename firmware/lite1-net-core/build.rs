@@ -130,6 +130,5 @@ ERROR: the ICMSG_TX and ICMSG_RX regions are overlapping\");
     println!("cargo:rustc-link-search={}", out_dir.display());
     println!("cargo:rustc-link-arg-bins=--nmagic");
     println!("cargo:rustc-link-arg-bins=-Tlink.x");
-    println!("cargo:rustc-link-arg-bins=--print-memory-usage");
     println!("cargo:rustc-link-arg-bins=-Tdefmt.x");
 }

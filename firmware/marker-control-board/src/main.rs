@@ -195,7 +195,7 @@ async fn main(spawner: Spawner) {
             accuracy_ppm: 50,
             skip_wait_lfclk_started: mpsl::raw::MPSL_DEFAULT_SKIP_WAIT_LFCLK_STARTED != 0,
         };
-        static MPSL: StaticCell<mpsl::MultiprotocolServiceLayer> = StaticCell::new();
+        static MPSL: StaticCell<mpsl::MultiprotocolServiceLayer<'_>> = StaticCell::new();
         static TIMESLOTS: StaticCell<mpsl::SessionMem<1>> = StaticCell::new();
         let Ok(service) = mpsl::MultiprotocolServiceLayer::with_timeslots(
             mpsl_p,

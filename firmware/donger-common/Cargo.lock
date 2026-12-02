@@ -1179,13 +1179,3 @@ source = "git+https://github.com/embassy-rs/xarxa?rev=8f6f33b131deb9ff3290e0e010
 dependencies = [
  "document-features",
 ]
-
-[[patch.unused]]
-name = "embassy-boot"
-version = "0.7.0"
-source = "git+https://github.com/Abrahamh08/embassy?rev=6956f911079b240f5928c7c367f2cb1bb2d6271f#6956f911079b240f5928c7c367f2cb1bb2d6271f"
-
-[[patch.unused]]
-name = "embassy-time-queue-utils"
-version = "0.3.2"
-source = "git+https://github.com/Abrahamh08/embassy?rev=6956f911079b240f5928c7c367f2cb1bb2d6271f#6956f911079b240f5928c7c367f2cb1bb2d6271f"

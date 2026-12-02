@@ -123,7 +123,7 @@ async fn settings_worker(
         // Write anyway every `auto_interval`, so changes land even if nobody signals.
         let tick_fut = Timer::after(auto_interval);
 
-        match embassy_futures::select::select(read_fut, select(write_fut, tick_fut)).await {
+        match select(read_fut, select(write_fut, tick_fut)).await {
             Either::First(_) => {
                 let start = Instant::now();
                 match LIST.process_reads(&mut flash, &mut buffer).await {
@@ -250,6 +250,7 @@ pub async fn init_board_nodes(settings: &mut Settings) {
 }
 
 /// Since: Odyssey Desktop 0.7.0.
+#[derive(Debug)]
 pub struct Settings {
     /// Since: Unreleased.
     pub ble_bonds: BleBonds,
@@ -418,7 +419,7 @@ mod heapless_str32_cbor {
     use cfg_noodle::minicbor::{Decoder, Encoder};
 
     /// Since: Odyssey Desktop 0.7.0.
-    pub fn encode<Ctx, W: Write>(
+    pub(super) fn encode<Ctx, W: Write>(
         s: &heapless::String<32>,
         e: &mut Encoder<W>,
         _ctx: &mut Ctx,
@@ -428,7 +429,7 @@ mod heapless_str32_cbor {
     }
 
     /// Since: Odyssey Desktop 0.7.0.
-    pub fn decode<'b, Ctx>(
+    pub(super) fn decode<'b, Ctx>(
         d: &mut Decoder<'b>,
         _ctx: &mut Ctx,
     ) -> Result<heapless::String<32>, Error> {
@@ -443,7 +444,7 @@ mod heapless_str32_cbor {
     }
 
     /// Since: Odyssey Desktop 0.7.0.
-    pub fn cbor_len<Ctx>(s: &heapless::String<32>, _ctx: &mut Ctx) -> usize {
+    pub(super) fn cbor_len<Ctx>(s: &heapless::String<32>, _ctx: &mut Ctx) -> usize {
         let n = s.as_bytes().len();
         // CBOR text string: 1-byte header for n ≤ 23, 2-byte header for n ≤ 255
         let header = if n <= 23 { 1 } else { 2 };

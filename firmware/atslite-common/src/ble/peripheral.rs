@@ -558,9 +558,9 @@ async fn custom_task<'a, C: Controller, P: PacketPool>(
     defmt::info!("[custom_task] exiting - L2CAP channels closed, BLE disconnected");
 }
 
-async fn control_tx_task<'a, C: trouble_host::Controller, P: PacketPool>(
-    stack: &'a trouble_host::Stack<'_, C, P>,
-    mut channel: trouble_host::l2cap::L2capChannelWriter<'a, P>,
+async fn control_tx_task<'a, C: Controller, P: PacketPool>(
+    stack: &'a Stack<'_, C, P>,
+    mut channel: L2capChannelWriter<'a, P>,
     tx_queue: &'static crate::ble::l2cap_bridge::L2capControlTxChannel,
 ) {
     defmt::info!("[control_tx_task] started");
@@ -576,11 +576,8 @@ async fn control_tx_task<'a, C: trouble_host::Controller, P: PacketPool>(
 
         match postcard::to_slice(&pkt, &mut tx_buf) {
             Ok(data) => {
-                match embassy_time::with_timeout(
-                    embassy_time::Duration::from_secs(5),
-                    channel.send(stack, data),
-                )
-                .await
+                match embassy_time::with_timeout(Duration::from_secs(5), channel.send(stack, data))
+                    .await
                 {
                     Ok(Ok(())) => {
                         crate::ble::l2cap_bridge::control_sent(tx_queue.is_empty());
@@ -610,9 +607,9 @@ async fn control_tx_task<'a, C: trouble_host::Controller, P: PacketPool>(
     }
 }
 
-async fn data_tx_task<'a, C: trouble_host::Controller, P: PacketPool>(
-    stack: &'a trouble_host::Stack<'_, C, P>,
-    mut channel: trouble_host::l2cap::L2capChannelWriter<'a, P>,
+async fn data_tx_task<'a, C: Controller, P: PacketPool>(
+    stack: &'a Stack<'_, C, P>,
+    mut channel: L2capChannelWriter<'a, P>,
     tx_queue: &'static crate::ble::l2cap_bridge::L2capDataTxChannel,
 ) {
     defmt::info!("[data_tx_task] started");
@@ -637,7 +634,7 @@ async fn data_tx_task<'a, C: trouble_host::Controller, P: PacketPool>(
         };
 
         match embassy_time::with_timeout(
-            embassy_time::Duration::from_secs(5),
+            Duration::from_secs(5),
             channel.send(stack, &tx_buf[..used]),
         )
         .await
@@ -659,9 +656,9 @@ async fn data_tx_task<'a, C: trouble_host::Controller, P: PacketPool>(
     }
 }
 
-async fn control_rx_task<'a, C: trouble_host::Controller, P: PacketPool>(
-    stack: &'a trouble_host::Stack<'_, C, P>,
-    mut channel: trouble_host::l2cap::L2capChannelReader<'a, P>,
+async fn control_rx_task<'a, C: Controller, P: PacketPool>(
+    stack: &'a Stack<'_, C, P>,
+    mut channel: L2capChannelReader<'a, P>,
     rx_queue: &'static crate::ble::l2cap_bridge::L2capControlRxChannel,
 ) {
     defmt::info!("[control_rx_task] started");
@@ -689,9 +686,9 @@ async fn control_rx_task<'a, C: trouble_host::Controller, P: PacketPool>(
     }
 }
 
-async fn data_rx_task<'a, C: trouble_host::Controller, P: PacketPool>(
-    stack: &'a trouble_host::Stack<'_, C, P>,
-    mut channel: trouble_host::l2cap::L2capChannelReader<'a, P>,
+async fn data_rx_task<'a, C: Controller, P: PacketPool>(
+    stack: &'a Stack<'_, C, P>,
+    mut channel: L2capChannelReader<'a, P>,
     rx_queue: &'static crate::ble::l2cap_bridge::L2capDataRxChannel,
 ) {
     defmt::info!("[data_rx_task] started");

@@ -16,9 +16,9 @@ use super::central::Uuid;
 
 /// A claimed slot, owned by exactly one device task.
 #[derive(Clone, Copy)]
-pub struct TaskSlot(usize);
+pub(crate) struct TaskSlot(usize);
 
-pub enum ClaimError {
+pub(crate) enum ClaimError {
     /// A task for this address is still alive, possibly finishing a stop.
     Running,
     /// Every slot is held by another address.
@@ -38,7 +38,7 @@ static RELEASED: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 ///
 /// [`ClaimError::Running`] while an earlier task for `addr` has not released
 /// its slot, [`ClaimError::Full`] when no slot is free.
-pub fn claim(addr: Uuid) -> Result<TaskSlot, ClaimError> {
+pub(crate) fn claim(addr: Uuid) -> Result<TaskSlot, ClaimError> {
     SLOTS.lock(|slots| {
         let mut slots = slots.borrow_mut();
         if slots.contains(&Some(addr)) {
@@ -56,19 +56,19 @@ pub fn claim(addr: Uuid) -> Result<TaskSlot, ClaimError> {
 
 /// Frees `slot`. The task that owns it calls this as its last action. The
 /// manager calls it only when spawning failed.
-pub fn release(slot: TaskSlot) {
+pub(crate) fn release(slot: TaskSlot) {
     SLOTS.lock(|slots| slots.borrow_mut()[slot.0] = None);
     RELEASED.signal(());
 }
 
 /// Resolves once the task in `slot` has been asked to stop. The task selects
 /// this against all of its work.
-pub async fn stop_requested(slot: TaskSlot) {
+pub(crate) async fn stop_requested(slot: TaskSlot) {
     STOP[slot.0].wait().await
 }
 
 /// Asks every task whose address is not in `targets` to stop. Does not wait.
-pub fn stop_untargeted(targets: &[Uuid]) {
+pub(crate) fn stop_untargeted(targets: &[Uuid]) {
     SLOTS.lock(|slots| {
         for (index, addr) in slots.borrow().iter().enumerate() {
             if addr.is_some_and(|addr| !targets.contains(&addr)) {
@@ -81,7 +81,7 @@ pub fn stop_untargeted(targets: &[Uuid]) {
 /// Asks every task to stop and waits until all of them have released their
 /// slots, which happens after they have disconnected and freed their device
 /// queue. Only one caller may wait at a time.
-pub async fn stop_all() {
+pub(crate) async fn stop_all() {
     loop {
         let any_live = SLOTS.lock(|slots| {
             let mut any_live = false;
