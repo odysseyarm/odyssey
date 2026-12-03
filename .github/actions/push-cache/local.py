@@ -115,10 +115,34 @@ def discover(db: sqlite3.Connection, state: Path) -> None:
             continue
         references = outputs
         if policy in ("closures", "private-closures"):
-            references = subprocess.check_output(
-                ["nix-store", "--query", "--requisites", "--include-outputs", drv],
-                text=True,
-            ).split()
+            # --include-outputs misses outputs resolved through dynamic derivations; the
+            # approved outputs are already resolved, so root them explicitly. Dynamic
+            # producers (`*.drv.drv`) also need their generated derivation's closure.
+            references = (
+                outputs
+                + subprocess.check_output(
+                    ["nix-store", "--query", "--requisites", "--include-outputs", drv],
+                    text=True,
+                ).split()
+            )
+            for producer in [path for path in references if path.endswith(".drv.drv")]:
+                generated = subprocess.run(
+                    ["nix", "path-info", f"{producer}^out"],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                ).stdout.strip()
+                if generated:
+                    references += subprocess.check_output(
+                        [
+                            "nix-store",
+                            "--query",
+                            "--requisites",
+                            "--include-outputs",
+                            generated,
+                        ],
+                        text=True,
+                    ).split()
         with tempfile.NamedTemporaryFile(mode="w", dir=state) as reference_file:
             json.dump(references, reference_file)
             reference_file.flush()

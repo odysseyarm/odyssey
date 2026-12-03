@@ -1,11 +1,10 @@
 {
   pkgs,
-  craneLib,
+  toolchain,
   common,
   nativeInputs,
   nativeLibraries,
   nativeEnvironment,
-  hostArtifacts,
 }:
 let
   inherit (pkgs) lib;
@@ -41,25 +40,27 @@ let
     pkgs.libxrandr
   ];
   runtimeLibraryPath = lib.makeLibraryPath runtimeLibraries + ":/run/opengl-driver/lib";
+  cargoArgs = common.cargoArgs {
+    pname = "odyssey-desktop-nixos";
+  };
   args =
-    common.mkArgs {
-      pname = "odyssey-desktop-nixos";
-      cargoExtraArgs = "--locked --offline --package odyssey-desktop";
-    }
+    cargoArgs
     // nativeEnvironment
     // {
       inherit version;
       ODYSSEY_BUILD_VERSION = version;
-      nativeBuildInputs = nativeInputs;
+      nativeBuildInputs = nativeInputs ++ cargoArgs.nativeBuildInputs;
       # strictDeps: pkg-config only sees OpenSSL (via openssl-sys) if it is a build input.
       buildInputs = nativeLibraries;
+      cargoBuildFlags = [
+        "--package"
+        "odyssey-desktop"
+      ];
       doCheck = false;
     };
-  desktop = craneLib.buildPackage (
+  desktop = (common.rustPlatformFor toolchain).buildRustPackage (
     args
     // {
-      # Host CI keeps this layer warm on master, so release runs reuse it.
-      cargoArtifacts = hostArtifacts;
       meta.mainProgram = mainBinary;
       postInstall = ''
         wrapProgram "$out/bin/${mainBinary}" \

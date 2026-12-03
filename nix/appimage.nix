@@ -1,6 +1,6 @@
 {
   pkgs,
-  craneLib,
+  toolchain,
   common,
   nativeInputs,
   nativeLibraries,
@@ -36,14 +36,18 @@ let
   # zigbuild links against a glibc 2.39 baseline (zig's version stubs), not
   # nixpkgs' glibc, so the binary binds only symbols a 2.39 host exports.
   backend = zigBackend "2.39" "x86_64-unknown-linux-gnu";
+  cargoArgs = common.cargoArgs {
+    pname = "odyssey-desktop";
+  };
   args =
-    common.mkArgs {
-      pname = "odyssey-desktop";
-      cargoExtraArgs = "--package odyssey-desktop";
-    }
+    cargoArgs
     // nativeEnvironment
     // {
-      nativeBuildInputs = nativeInputs ++ backend.tools;
+      nativeBuildInputs =
+        cargoArgs.nativeBuildInputs ++ nativeInputs ++ backend.tools ++ [ pkgs.removeReferencesTo ];
+      postFixup = ''
+        remove-references-to -t ${toolchain} -t ${cargoArgs.cargoDeps} "$out/bin/${mainBinary}"
+      '';
       buildInputs = libs;
       preBuild = backend.prelude + ''
         # zig's linker ignores NIX_LDFLAGS/LIBRARY_PATH, so name the native
@@ -55,21 +59,26 @@ let
         # metadata, which this app does not use).
         export CARGO_PROFILE_RELEASE_STRIP=symbols
       '';
-      cargoBuildCommand = backend.build;
       doCheck = false;
     };
-  # The layer carries no build version, so every Nightly of one lock file reuses it.
-  cargoArtifacts = craneLib.buildDepsOnly (
+  desktop = (common.rustPlatformFor toolchain).buildRustPackage (
     args
     // {
-      buildPhaseCargoCommand = "${backend.build} ${args.cargoExtraArgs}";
-    }
-  );
-  desktop = craneLib.buildPackage (
-    args
-    // {
-      inherit cargoArtifacts version;
+      inherit version;
       ODYSSEY_BUILD_VERSION = version;
+      cargoBuildFlags = [
+        "--package"
+        "odyssey-desktop"
+      ];
+      buildPhase = ''
+        runHook preBuild
+        ${backend.build} --package odyssey-desktop
+        runHook postBuild
+      '';
+      installPhase = ''
+        mkdir -p $out/bin
+        cp target/x86_64-unknown-linux-gnu/release/${mainBinary} $out/bin/
+      '';
     }
   );
 
@@ -226,6 +235,5 @@ let
 in
 {
   packages.desktop-appimage = appimage;
-  packages.desktop-appimage-deps = cargoArtifacts;
   checks.desktop-appimage-contract = contract;
 }

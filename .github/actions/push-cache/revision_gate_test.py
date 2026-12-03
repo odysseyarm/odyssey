@@ -72,8 +72,8 @@ def check(shell: str, private: str) -> None:
       outputs = [ "out" ];
       args = [ "-c" "printf fixture > $out" ];
     }};
-    artifacts = builtins.derivation {{
-      name = "{name}-deps"; system = "{system}"; inherit builder;
+    tracking = builtins.derivation {{
+      name = "{name}-tracking"; system = "{system}"; inherit builder;
       outputs = [ "out" ];
       args = [ "-c" "printf dependency > $out" ];
     }};
@@ -84,9 +84,10 @@ def check(shell: str, private: str) -> None:
     }};
   in {{
     packages.{system}.xtask = drv;
-    packages.{system}.host = drv // {{ cargoArtifacts = artifacts; }};
+    packages.{system}.host = drv;
+    packages.{system}.tracking = tracking;
     checks.{system}.host-lint = lint;
-    {f"legacyPackages.{system}.publicCache = {{ closures = {{ xtask = drv; host-artifacts = artifacts; }}; outputs = {{}}; }};" if policy else ""}
+    {f"legacyPackages.{system}.publicCache = {{ closures = {{ xtask = drv; host = drv; }}; private-closures = {{ tracking = tracking; }}; outputs = {{}}; }};" if policy else ""}
   }};
 }}''')
 
@@ -133,12 +134,15 @@ def check(shell: str, private: str) -> None:
 
         dry = run("jj", "push", "--bookmark", "cache-test", "--dry-run")
         assert not (state / "queue.sqlite").exists(), dry.stdout + dry.stderr
-        failed = run("jj", "push", "--bookmark", "cache-test", check=False)
-        assert failed.returncode != 0
-        assert not run(
-            "jj", "log", "--no-graph", "-r", "remote_bookmarks()", "-T", "commit_id"
-        ).stdout
-        assert (state / "queue.sqlite").exists(), failed.stdout + failed.stderr
+        pushed = run("jj", "push", "--bookmark", "cache-test")
+        assert (
+            run(
+                "jj", "log", "--no-graph", "-r", "remote_bookmarks()", "-T", "commit_id"
+            ).stdout
+            == second
+        ), pushed.stdout + pushed.stderr
+        failed = pushed
+        assert "Cache upload failed" in failed.stdout + failed.stderr
         db = local.open_queue(state)
         rows, _selection = local.pending_selection(db)
         assert len(rows) == 3, failed.stdout + failed.stderr
@@ -146,8 +150,11 @@ def check(shell: str, private: str) -> None:
             "nix",
             "eval",
             "--raw",
-            f"git+file://{repo}?rev={second}#host.cargoArtifacts.drvPath",
+            f"git+file://{repo}?rev={second}#host.drvPath",
         ).stdout
+        dependencies = run(
+            "nix", "path-info", "--derivation", dependencies
+        ).stdout.strip()
         assert dependencies in _selection["PUBLIC_BUILDS"].split(), _selection
 
         def copy(selection: dict[str, str]) -> None:
@@ -157,37 +164,18 @@ def check(shell: str, private: str) -> None:
                 env=env | selection,
                 text=True,
             ).split()
-            run("nix", "copy", "--to", f"file://{root}/cache", *selected)
+            if selected:
+                run("nix", "copy", "--to", f"file://{root}/cache", *selected)
 
         local.flush(db, state, copy)
         db.close()
-        pushed = run("jj", "push", "--bookmark", "cache-test")
-        assert (
-            run(
-                "jj", "log", "--no-graph", "-r", "remote_bookmarks()", "-T", "commit_id"
-            ).stdout
-            == second
-        ), pushed.stdout + pushed.stderr
         run("jj", "push", "--bookmark", "cache-test")
         run("jj", "bookmark", "create", "cache-ancestor", "-r", first)
         env["ODYSSEY_CACHE_STATE"] = str(root / "ancestor-queue")
-        failed = run(
-            "jj",
-            "push",
-            "--bookmark",
-            "cache-ancestor",
-            check=False,
-        )
-        assert failed.returncode != 0
+        failed = run("jj", "push", "--bookmark", "cache-ancestor")
         db = local.open_queue(root / "ancestor-queue")
         assert len(local.pending_selection(db)[0]) == 2, failed.stdout + failed.stderr
         db.close()
-        assert (
-            run(
-                "jj", "log", "--no-graph", "-r", "remote_bookmarks()", "-T", "commit_id"
-            ).stdout
-            == second
-        )
         env["ODYSSEY_CACHE_STATE"] = str(state)
         db = local.open_queue(state)
         local.discover(db, state)
@@ -238,20 +226,21 @@ def check(shell: str, private: str) -> None:
         assert "bookmark: linked-cache" in preview.stdout + preview.stderr, (
             preview.stdout + preview.stderr
         )
-        rejected = run("jj", "push", "--revisions", "@", cwd=linked, check=False)
-        assert rejected.returncode != 0, rejected.stdout + rejected.stderr
+        run("jj", "push", "--revisions", "@", cwd=linked)
         git_repo = run("jj", "git", "root", cwd=linked).stdout.strip()
         dependencies = run(
             "nix",
             "eval",
             "--raw",
-            f"git+file://{git_repo}?rev={linked_revision}#host.cargoArtifacts.drvPath",
+            f"git+file://{git_repo}?rev={linked_revision}#host.drvPath",
         ).stdout
+        dependencies = run(
+            "nix", "path-info", "--derivation", dependencies
+        ).stdout.strip()
         db = local.open_queue(state)
         assert dependencies in local.pending_selection(db)[1]["PUBLIC_BUILDS"].split()
         local.flush(db, state, copy)
         db.close()
-        run("jj", "push", "--revisions", "@", cwd=linked)
         assert (
             run(
                 "jj",
@@ -269,7 +258,7 @@ def check(shell: str, private: str) -> None:
             == default_revision
         )
     print(
-        "Revision gate self-check passed: configured jj push alias, linked-workspace selection and shared Git store, exact-revision dependencies, build and lint failures, legacy and current revisions, dry run, failed upload blocks push, successful upload permits push, no-op and deletion"
+        "Revision gate self-check passed: configured jj push alias, linked-workspace selection and shared Git store, exact-revision dependencies, build and lint failures, legacy and current revisions, dry run, failed upload keeps the push and the queue, no-op and deletion"
     )
 
 

@@ -2,23 +2,11 @@
 # library (sdk/odyssey-hub-client-uniffi) with its Python wheels, C# natives and
 # C# bindings.
 #
-# Every row of .github/workflows/ffi-build.yml and uniffi-build.yml is a Nix
-# output here, built with Crane so each (crate, target) dependency graph is its
-# own cached derivation:
-#
-#   linux gnu/musl   cargo-zigbuild. Zig supplies the target libc: the glibc
-#                    rows link against a glibc 2.17 baseline (manylinux2014),
-#                    NOT nixpkgs' glibc, and the musl rows against zig's musl.
-#   windows msvc     cargo-xwin against the hash-pinned sysroot in ./xwin.nix.
-#   macos            native cargo on a darwin builder (the x86_64 target is
-#                    cross-built on aarch64 by the same SDK).
-#
-# Python wheels come from maturin itself (same tool, wheel metadata, platform
-# tags and manylinux/musllinux audit as maturin-action), driven against the
-# vendored crates inside the sandbox.
+# Each SDK row is an isolated Cargo build with shared vendored source from
+# common.cargoArgs. Platform-specific frontends retain Zig, xwin and maturin
+# behavior used by release artifacts.
 {
   pkgs,
-  craneLib,
   common,
   toolchain,
 }:
@@ -26,8 +14,6 @@ let
   inherit (pkgs) lib stdenv;
   xwin = import ./xwin.nix { inherit pkgs; };
 
-  # The repo's one toolchain pin (channel only) plus exactly the std targets a
-  # build needs. Components stay empty: SDK builds need no clippy/rustfmt.
   pin = (builtins.fromTOML (builtins.readFile ../rust-toolchain.toml)).toolchain;
   toolchainFor =
     targets:
@@ -36,7 +22,7 @@ let
       components = [ ];
       targets = lib.unique targets;
     };
-  craneFor = targets: craneLib.overrideToolchain (toolchainFor targets);
+  rustPlatformFor = common.rustPlatformFor;
 
   ffi = {
     dir = "sdk/odyssey-hub-client-ffi";
@@ -48,12 +34,10 @@ let
   };
   argsFor =
     ws: suffix:
-    common.mkArgs {
+    common.cargoArgs {
       workspace = ws.dir;
       pname = "${ws.package}${suffix}";
-      vendorOverrides.outputHashes = builtins.fromJSON (builtins.readFile ./firmware-git-hashes.json);
     };
-
   gnu = {
     x86_64 = "x86_64-unknown-linux-gnu";
     x86 = "i686-unknown-linux-gnu";
@@ -151,67 +135,49 @@ let
       };
   backendFor = triple: backendWith (glibcFloor triple) triple;
 
-  # (workspace, target) -> the cached dependency build and a derivation helper
-  # that reuses it.
+  # One target build; cargoDeps is the shared vendored source, not compiled
+  # dependency artifacts.
   mkTarget =
     ws: triple:
     let
-      craneL = craneFor [ triple ];
       backend = backendFor triple;
       base = argsFor ws "-${triple}" // {
         nativeBuildInputs = (argsFor ws "").nativeBuildInputs ++ backend.tools;
         preBuild = backend.prelude;
-        doInstallCargoArtifacts = false;
-        # Keep the artifacts byte-for-byte: no strip/patchelf on foreign ELF.
+        doCheck = false;
         dontFixup = true;
       };
+      platform = rustPlatformFor (toolchainFor [ triple ]);
       cargoBuild = "${backend.build} -p ${ws.package} --lib";
-      deps = craneL.buildDepsOnly (
-        base
-        // {
-          doCheck = false;
-          doInstallCargoArtifacts = true;
-          # maturin runs the workspace's own `cargo run --bin uniffi-bindgen` on the
-          # host (dev profile). Build its dependencies here so they are cached too.
-          buildPhaseCargoCommand =
-            cargoBuild
-            + lib.optionalString (ws == uniffi) ''
-
-              cargo build --locked --offline -p odyssey-uniffi-bindgen
-            '';
-        }
-      );
-      derive = args: craneL.mkCargoDerivation (base // { cargoArtifacts = deps; } // args);
-      # Raw native artifacts: scrub toolchain/vendor store paths out of the
-      # binaries so the closure stays small (crane's own hooks, byte-preserving).
-      scrub = [
-        craneL.removeReferencesToRustToolchainHook
-        craneL.removeReferencesToVendoredSourcesHook
-      ];
+      derive = args: platform.buildRustPackage (base // args);
     in
     {
-      inherit deps;
       native =
         { suffix, install }:
         derive {
-          pnameSuffix = suffix;
-          nativeBuildInputs = base.nativeBuildInputs ++ scrub;
-          buildPhaseCargoCommand = cargoBuild;
-          installPhaseCommand = install;
+          pname = "${ws.package}${suffix}-${triple}";
+          buildPhase = ''
+            runHook preBuild
+            ${cargoBuild}
+            runHook postBuild
+          '';
+          installPhase = install;
         };
       wheel = derive {
-        pnameSuffix = "-wheel";
+        pname = "${ws.package}-wheel-${triple}";
         nativeBuildInputs = base.nativeBuildInputs ++ [
           pkgs.maturin
           pkgs.python3
         ];
         # nixpkgs' python hooks export _PYTHON_HOST_PLATFORM, which maturin
         # honors over its own manylinux/macOS platform tag detection.
-        buildPhaseCargoCommand = ''
+        buildPhase = ''
+          runHook preBuild
           unset _PYTHON_HOST_PLATFORM
           maturin build --release --locked --offline --out dist --target ${triple} ${backend.maturin}
+          runHook postBuild
         '';
-        installPhaseCommand = ''
+        installPhase = ''
           mkdir -p $out/dist
           cp dist/*.whl $out/dist/
         '';
@@ -315,75 +281,107 @@ let
   # UNIFFI_BINDGEN_CS_TAG in crates/xtask/src/sdk.rs).
   uniffiBindgenCs =
     let
-      args = {
-        pname = "uniffi-bindgen-cs";
-        version = "0.11.0+v0.31.0";
-        src = pkgs.fetchFromGitHub {
-          owner = "NordSecurity";
-          repo = "uniffi-bindgen-cs";
-          rev = "e10ce410eb3a10cc19c7928b93ea8d84e038c034"; # tag v0.11.0+v0.31.0
-          hash = "sha256-vrT6t5YV4jH+434so/4bL5sTyZatCm1XvzZXExhAuXU=";
-        };
-        strictDeps = true;
-        cargoExtraArgs = "--locked -p uniffi-bindgen-cs";
-        # Third-party generator: its own tests need a .NET fixture toolchain
-        # and are not part of this repo's gate.
-        doCheck = false;
+      src = pkgs.fetchFromGitHub {
+        owner = "NordSecurity";
+        repo = "uniffi-bindgen-cs";
+        rev = "e10ce410eb3a10cc19c7928b93ea8d84e038c034"; # tag v0.11.0+v0.31.0
+        hash = "sha256-vrT6t5YV4jH+434so/4bL5sTyZatCm1XvzZXExhAuXU=";
       };
     in
-    craneLib.buildPackage (args // { cargoArtifacts = craneLib.buildDepsOnly args; });
+    (rustPlatformFor toolchain).buildRustPackage {
+      pname = "uniffi-bindgen-cs";
+      version = "0.11.0+v0.31.0";
+      inherit src;
+      cargoHash = "sha256-TcGTugnewS4QxO8KHM/2tBSOuYSz7cnKMQbl4RuRyc0=";
+      cargoBuildFlags = [
+        "-p"
+        "uniffi-bindgen-cs"
+      ];
+      doCheck = false;
+    };
 
-  # Host builds of the UniFFI workspace: the repo's cs_bindgen post-processor and
-  # the crate's unit tests share one dependency build.
-  uniffiHostArgs = argsFor uniffi "-host" // {
-    cargoExtraArgs = "--locked --offline";
-  };
-  uniffiHostDeps = craneLib.buildDepsOnly uniffiHostArgs;
-  ffiHostArgs = argsFor ffi "-host";
-  ffiHostDeps = craneLib.buildDepsOnly ffiHostArgs;
-  csBindgen = craneLib.buildPackage (
+  # Build host tools separately; Cargo's vendored source is shared, compiled
+  # artifacts are not treated as a portable dependency cache.
+  uniffiHostArgs = argsFor uniffi "-host";
+  hostPlatform = rustPlatformFor toolchain;
+  csBindgen = hostPlatform.buildRustPackage (
     uniffiHostArgs
     // {
-      cargoArtifacts = uniffiHostDeps;
-      cargoExtraArgs = "--locked --offline --bin cs_bindgen";
-      doCheck = false; # tests run in checks.sdk-uniffi-tests
+      pname = "odyssey-hub-client-cs-bindgen";
+      doCheck = false;
+      buildPhase = ''
+        runHook preBuild
+        cargo build --locked --offline -p odyssey-hub-client-uniffi --bin cs_bindgen
+        runHook postBuild
+      '';
+      installPhase = ''
+        mkdir -p $out/bin
+        cp target/debug/cs_bindgen $out/bin/
+      '';
     }
   );
 
-  # C# bindings: uniffi-bindgen-cs reads the UniFFI metadata of the x86_64
-  # linux native (as CI always did) inside the crate's workspace, then
-  # cs_bindgen applies the visibility patches.
-  csBindings = craneLib.mkCargoDerivation (
+  # C# bindings use generated UniFFI metadata from the x86_64 Linux native.
+  csBindings = hostPlatform.buildRustPackage (
     argsFor uniffi "-csharp-bindings"
     // {
-      cargoArtifacts = null;
-      doInstallCargoArtifacts = false;
       nativeBuildInputs = (argsFor uniffi "").nativeBuildInputs ++ [
         csBindgen
         uniffiBindgenCs
       ];
       preBuild = sandbox;
-      buildPhaseCargoCommand = ''
+      doCheck = false;
+      buildPhase = ''
+        runHook preBuild
         cd dotnet/OdysseyHubClient
         cs_bindgen ${
           dotnetRows."sdk-dotnet-native-${gnu.x86_64}"
         }/libohc_uniffi.so OdysseyHubClient/generated
         cd ../..
+        runHook postBuild
       '';
-      installPhaseCommand = ''
+      installPhase = ''
         mkdir -p $out
         cp -r dotnet/OdysseyHubClient/OdysseyHubClient/generated/. $out/
       '';
     }
   );
 
-  uniffiTests = craneLib.cargoNextest (
-    uniffiHostArgs
-    // {
-      cargoArtifacts = uniffiHostDeps;
-      cargoNextestExtraArgs = "--test-threads $NIX_BUILD_CORES";
+  checkPlatform = rustPlatformFor (
+    pkgs.rust-bin.fromRustupToolchain {
+      inherit (pin) channel profile;
+      components = [ "clippy" ];
+      targets = [ ];
     }
   );
+  hostCheck =
+    {
+      pname,
+      args,
+      command,
+      nativeBuildInputs ? [ ],
+    }:
+    checkPlatform.buildRustPackage (
+      args
+      // {
+        inherit pname;
+        nativeBuildInputs = (args.nativeBuildInputs or [ ]) ++ nativeBuildInputs;
+        doCheck = false;
+        buildPhase = ''
+          runHook preBuild
+          ${command}
+          runHook postBuild
+        '';
+        installPhase = "touch $out";
+      }
+    );
+  ffiHostArgs = argsFor ffi "-host";
+  uniffiTests = hostCheck {
+    pname = "sdk-uniffi-tests";
+    args = uniffiHostArgs;
+    nativeBuildInputs = [ pkgs.cargo-nextest ];
+    command = "cargo nextest run --locked --offline --workspace --test-threads $NIX_BUILD_CORES";
+  };
 
   # `pip install <wheel>; import ohc_uniffi` for the wheel this builder can run.
   wheelImport =
@@ -493,20 +491,16 @@ in
     };
 
   checks = {
-    sdk-ffi-lint = craneLib.cargoClippy (
-      ffiHostArgs
-      // {
-        cargoArtifacts = ffiHostDeps;
-        cargoClippyExtraArgs = "--all-targets -- -D warnings";
-      }
-    );
-    sdk-uniffi-lint = craneLib.cargoClippy (
-      uniffiHostArgs
-      // {
-        cargoArtifacts = uniffiHostDeps;
-        cargoClippyExtraArgs = "--workspace --all-targets -- -D warnings";
-      }
-    );
+    sdk-ffi-lint = hostCheck {
+      pname = "sdk-ffi-lint";
+      args = ffiHostArgs;
+      command = "cargo clippy --locked --offline --all-targets -- -D warnings";
+    };
+    sdk-uniffi-lint = hostCheck {
+      pname = "sdk-uniffi-lint";
+      args = uniffiHostArgs;
+      command = "cargo clippy --locked --offline --workspace --all-targets -- -D warnings";
+    };
     sdk-uniffi-tests = uniffiTests;
     sdk-python-wheel-import = wheelImport "sdk-python-wheel-import" nativeWheel;
   };

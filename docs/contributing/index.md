@@ -10,7 +10,7 @@ fits together, how to build and test it, and how releases are made.
 
 ## Developer tools
 
-The repository's `flake.lock` pins Nixpkgs, Crane and the Rust overlay. Enter the
+The repository's `flake.lock` pins Nixpkgs, drowse and the Rust overlay. Enter the
 default environment with `nix develop`; `direnv` users can run `direnv allow`
 instead. No sibling Nix checkout is needed. `nix-shell` remains available through
 the locked flake-compat entry point.
@@ -23,10 +23,17 @@ nix build .#xtask
 nix build .#checks.x86_64-linux.tracking-tests
 ```
 
-Crane builds dependencies separately from application sources. Nix fetches pinned
-sources before sandboxed Cargo builds run offline. Host builds need access to the
-private `odyssey-cv` revision in `flake.lock`; its revision must match `Cargo.lock`.
-Public SDK and firmware workspaces do not need that private source.
+Host and repository-tool builds use drowse to generate a crate2nix build graph
+inside a dynamic derivation. Each crate is cached separately; generated Nix files
+stay in the store. Enable `ca-derivations`, `dynamic-derivations` and `recursive-nix`
+in Nix, and include `recursive-nix` in the builder's system features.
+Nix fetches pinned sources before sandboxed builds run offline. Host builds need
+access to the private `odyssey-cv` revision in `flake.lock`; its revision must
+match `Cargo.lock`. Public SDK and firmware workspaces do not need that source.
+SDK builds use the standard Nix Rust hooks with Zig, xwin and maturin for their
+published platform ABIs. Firmware builds use separately cached `core`,
+`compiler_builtins` and `alloc` derivations instead of rebuilding the sysroot with
+each application.
 
 Specialized environments are `nix develop .#sdk`, `.#firmware` and `.#tracking`.
 Firmware artifacts and SDK platform outputs are listed by `nix flake show`.
@@ -48,7 +55,9 @@ updates. Release patches and generated firmware manifests go through pull
 requests: review, passing `host`, `rustfmt` and `tracking` checks, then squash
 merge. `master` refuses direct pushes, force pushes and deletion, with no
 bypass actors. Zero required approvals lets maintainers merge their own PRs
-after reviewing the patch. Checks must be current with the base branch.
+after reviewing the patch. Pull requests merge through the merge queue, which
+squashes each one onto the current `master` and reruns the required checks on that
+result. A pull request therefore does not need updating after another one merges.
 Publish only from the merged `master` commit; a pre-squash PR head is not a
 release commit. See [firmware releases](../../firmware/manifests/README.md).
 
@@ -59,8 +68,8 @@ listed non-Cargo inputs, such as firmware manifests, Nix files and the
 toolchain pin. Pushes to master, scheduled runs, manual runs on master and any
 selector failure run every suite. A skipped suite reports success, so required
 checks never wait: `host`, `rustfmt`, `tracking`, `FFI CI result` and
-`UniFFI CI result`. `merge_group` is a trigger of every one of those workflows;
-a merge queue must not be required for `master` before they all carry it.
+`UniFFI CI result`. Each of those workflows triggers on `merge_group`, and a new
+required check must too, or queued merges wait until the queue times out.
 
 Vision-tool simulation attaches to `odyssey_sim::UNIT_UUID`; USB presence and
 reconnect generation come from that unit's snapshot, not global simulator state.
@@ -164,13 +173,13 @@ failures still run every suite.
 `https://cache.odysseyarm.com` (Cloudflare R2) is the project's public Nix
 binary cache. CI trusts `odysseyarm-1` and the dedicated
 `odysseyarm-workstation-1` signer (`.github/actions/setup-nix`). Host CI builds
-the host dependency layer (`.#host.cargoArtifacts`) and xtask through
-`.github/actions/push-cache/build.sh`. Dependencies are uploaded before host
-builds, tests and lint, so a later failure does not discard cache warming.
-Independent host build/test/lint targets share one Nix invocation; Nix schedules
-them within the runner's `max-jobs` and `cores` limits. Successful proof results
-are uploaded separately. Public uploads require a `push` or manual run on `main`
-or `master` in `odysseyarm/odyssey`.
+the host graph (`.#host`) and xtask through `.github/actions/push-cache/build.sh`.
+The graph is uploaded before tests and lint, so a later failure does not discard
+cache warming. Independent build/test/lint targets share one Nix invocation;
+Nix schedules them within the runner's `max-jobs` and `cores` limits.
+Cargo-driven nextest and Clippy checks use standard Nix Rust setup hooks.
+Successful proof results are uploaded separately. Public uploads require a
+`push` or manual run on `main` or `master` in `odysseyarm/odyssey`.
 Firmware release workflows push firmware derivations, checks and packaging
 closures; FFI and UniFFI workflows
 push SDK derivations and checks on trusted runs. Desktop releases push
@@ -180,19 +189,17 @@ Public builds upload full Nix build closures, including build-time dependency
 outputs. `odyssey-cv` is a real source dependency, not a stub or overlay.
 Public build closures containing its locked source are rejected. Microsoft
 Windows SDK, CRT and `fxc` inputs and their runtime dependents are withheld
-from public uploads. Workflows explicitly select private build closures with
-`private-builds` for `.#host.cargoArtifacts`, `.#tracking.cargoArtifacts`,
-`.#desktop-windows-deps` and `.#desktop-appimage-deps`; those paths go only to
-private bucket `odyssey-cache-private` (signer `odysseyarm-private-1`). Tracking
-has its own dependency layer for the simulator and hub server, without compiling
-desktop Rust dependencies. Host CI also warms its shared layer for NixOS builds.
+from public uploads. Workflows select `.#host` and `.#tracking` with
+`private-builds`; their build closures go only to private bucket
+`odyssey-cache-private` (signer `odysseyarm-private-1`). The tracking graph selects
+the hub server without compiling desktop Rust dependencies.
 SDK public closures still withhold Microsoft inputs under this policy.
 `public-builds` remains for public outputs such as `.#xtask`; finished approved
 outputs, such as `desktop-nixos`, use `paths` and remain public only after scans
 reject any payload containing `odyssey-cv` source.
 
 Same-repository pull requests, except Dependabot runs, publish host and tracking
-dependency layers privately after compilation, before tests. This trusts people
+build graphs privately after compilation, before tests. This trusts people
 who can push repository branches as private-cache publishers. Fork pull requests
 receive no upload credentials. PR jobs never receive public-cache write keys.
 Host and Tracking Regression workflows cancel superseded PR runs.
@@ -206,16 +213,16 @@ Jobs with private-cache read keys can consume that cache. Do not put private
 sources or compiled artifacts in GitHub's built-in Actions cache: fork PRs can
 restore base-branch caches.
 
-Check store selection, queue recovery, payload rejection and real local pushes:
+Check store selection, queue recovery and real local pushes:
 
 ```sh
-nix shell --inputs-from . nixpkgs#python3 nixpkgs#zstd nixpkgs#jq nixpkgs#jujutsu --command bash .github/actions/push-cache/test.sh
+nix shell --inputs-from . nixpkgs#python3 nixpkgs#jq nixpkgs#jujutsu --command bash .github/actions/push-cache/test.sh
 ```
 
 Builds on a trusted workstation can populate the same caches. `publicCache` in
 `nix/default.nix` lists approved publications: `closures` (firmware, SDK and
 xtask) include build dependencies; `private-closures` (host and tracking
-dependency layers) go only to the private cache; `outputs` (proof results and
+graphs) go only to the private cache; `outputs` (proof results and
 `desktop-nixos`) include only their runtime closure. Private uploads require
 `PRIVATE_SIGNING_KEY`, `PRIVATE_ACCESS_KEY_ID` and `PRIVATE_SECRET_ACCESS_KEY`
 in the uploader environment. The local queue leaves private paths pending when
@@ -242,11 +249,12 @@ bash .github/actions/push-cache/local.sh --push --bookmark BRANCH
 ```
 
 The push entrypoint asks `jj git push --dry-run` what would move. For each distinct
-target revision, it builds the host dependency layer and xtask through the same
+target revision, it builds the host graph and xtask through the same
 `build.sh` entrypoint as CI, then builds `host-lint`. It
-registers every outgoing revision, flushes pending uploads, verifies that the
-push plan has not changed, then pushes. A build, lint or upload failure blocks
-the push.
+registers every outgoing revision, verifies that the push plan has not
+changed, pushes, then flushes pending uploads. A build or lint failure blocks
+the push. An upload failure does not: the outputs stay queued for the next
+flush.
 
 Use the repository's `jj push` alias to invoke this entrypoint. Direct
 `jj git push` bypasses it. The alias is a local convenience, not an enforcement
@@ -268,12 +276,19 @@ signing key, private builds stay pending and rooted while public uploads proceed
 `--flush` needs no working-tree evaluation, so retry remains possible after
 changing checkout.
 
-It needs Nix, jj, Bash, Python 3.11+, jq and zstd,
+It needs Nix, jj, Bash, Python 3.11+ and jq,
 `NIX_SIGNING_KEY_FILE` naming a dedicated signing key whose public key is in
 CI's trusted keys, and bucket-scoped Cloudflare R2 credentials in the
 S3-compatible AWS form (`AWS_PROFILE` or
 `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY`). Keep both secrets outside the
 repository with mode `600`.
+
+Content-addressed outputs also need signed realisation records. Configure the
+daemon's `secret-key-files` with the signing-key file before building.
+`nix store sign` signs output paths but does not sign these records. Upload build
+installables with `nix copy`, rather than only their resolved store paths, to
+publish the records under the cache's `build-trace-v2/` prefix. That layout comes
+from Nix 2.35, so the workstation and CI must run the same Nix release.
 
 For automatic uploads, configure nix-daemon's `post-build-hook` to write
 `DRV_PATH` and `OUT_PATHS` as atomic records under a root-owned persistent
@@ -284,24 +299,21 @@ repeats if more builds finished during upload. Start it at login as well, and
 retry failures with backoff (30 seconds up to 15 minutes on this workstation).
 Root permissions and credentials stay separate.
 
-Before signing, the guard checks revision-bound private sources, retained
-derivation provenance and payload contents, including nested archives. GC'd
-deriver metadata is not rebuilt. Matching private Rust source bytes are
-rejected even after copying/renaming or compression. Public build closures
-and empty proof markers need no private-source fetch; other outputs require
-available private-source fingerprints.
-Malformed archive fixtures inside declared public build graphs are scanned
-as raw data; private-consuming outputs fail closed on archive decode errors.
-This is not arbitrary-secret detection: edited source and unrelated secrets
-still require review before approving a new output family. Compiled private
-code in the approved stripped desktop binary is intentional.
+Before signing, the guard refuses any public selection whose closure contains
+the revision-bound private source path, an explicit private build or a path
+that depends on one. File contents are not inspected: private source copied
+into an output without a store reference, and compiled private code, are
+caught only by review, so review every new output family before approving
+it. Compiled private code in the approved stripped desktop binary is
+intentional.
 
-CI substitutes a result only when its derivation matches exactly: sources,
-lockfiles, toolchains and target system. Every derivation here takes the
-filtered source tree, so any tracked Rust change gives new cache keys, and
-firmware images also embed the Git revision, so they match CI only when built
-from a clean committed tree. Build after committing if CI should reuse the
-result.
+Crate cache keys include the crate's sources, resolved features, dependencies,
+toolchain and target. Graph generation can rerun after a workspace change while
+unchanged crate outputs remain reusable. Cargo-native SDK builds and checks take
+the filtered source tree and cache complete results rather than sharing compiled
+Cargo artifacts. Firmware images also embed the Git revision, so they match CI
+only when built from a clean committed tree. Build after committing if CI should
+reuse the result.
 
 A trusted Nix signer can attest any store output, not just proofs. Protect its
 private key accordingly; mathematical purity does not authenticate a builder.

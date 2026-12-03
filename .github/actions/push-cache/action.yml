@@ -48,4 +48,4 @@ runs:
         PRIVATE_SIGNING_KEY: ${{ inputs.private-signing-key }}
         PRIVATE_ACCESS_KEY_ID: ${{ inputs.private-access-key-id }}
         PRIVATE_SECRET_ACCESS_KEY: ${{ inputs.private-secret-access-key }}
-      run: nix shell --inputs-from . nixpkgs#bash nixpkgs#python3 nixpkgs#zstd nixpkgs#jq nixpkgs#squashfsTools --command bash "$CACHE_ACTION_PATH/upload.sh"
+      run: nix shell --inputs-from . nixpkgs#bash nixpkgs#python3 nixpkgs#jq --command bash "$CACHE_ACTION_PATH/upload.sh"

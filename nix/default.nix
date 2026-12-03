@@ -25,11 +25,20 @@ let
   };
   inherit (pkgs) lib;
   toolchain = pkgs.rust-bin.fromRustupToolchainFile ../rust-toolchain.toml;
-  craneLib = (inputs.crane.mkLib pkgs).overrideToolchain toolchain;
   common = import ./common.nix {
-    inherit pkgs craneLib src;
+    inherit pkgs toolchain src;
     privateSource = inputs.odyssey-cv;
   };
+  rustGraph = import ./drowse.nix {
+    inherit
+      pkgs
+      inputs
+      system
+      common
+      toolchain
+      ;
+  };
+  platform = common.rustPlatformFor toolchain;
   orbbecSdk = pkgs.callPackage ./pkgs/orbbec-sdk.nix {
     pin = builtins.fromJSON (builtins.readFile ../crates/odyssey-desktop/orbbec-sdk.json);
   };
@@ -46,8 +55,8 @@ let
   verus = pkgs.callPackage ./pkgs/verus.nix {
     toolchain = pkgs.rust-bin.stable."1.99.1".default;
   };
-  releaseProofs = craneLib.mkCargoDerivation (
-    (common.mkArgs {
+  releaseProofs = pkgs.stdenv.mkDerivation (
+    (common.cargoArgs {
       workspace = "crates/xtask";
       pname = "release-proofs";
     })
@@ -56,9 +65,10 @@ let
         kani
         verus
         pkgs.jq
+        toolchain
+        platform.cargoSetupHook
       ];
-      cargoArtifacts = null;
-      buildPhaseCargoCommand = ''
+      buildPhase = ''
         manifest=$(cargo metadata --locked --offline --format-version 1 \
           | jq -er '.packages[] | select(.name == "pure-release") | .manifest_path')
         cp -rL "$(dirname "$manifest")" "$TMPDIR/pure-release"
@@ -68,24 +78,26 @@ let
           --lib --output-format terse
       '';
       doCheck = false;
-      doInstallCargoArtifacts = false;
-      installPhaseCommand = "touch $out";
+      installPhase = "touch $out";
     }
   );
-  wireProofs = craneLib.mkCargoDerivation (
-    (common.mkArgs {
+  wireProofs = pkgs.stdenv.mkDerivation (
+    (common.cargoArgs {
       pname = "odyssey-wire-proofs";
     })
     // {
-      nativeBuildInputs = [ kani ];
-      cargoArtifacts = null;
-      buildPhaseCargoCommand = ''
+      nativeBuildInputs = [
+        kani
+        toolchain
+        platform.cargoSetupHook
+      ];
+      buildPhase = ''
         cargo-kani kani -p odyssey-protocol --features minicbor --output-format terse
         cargo-kani kani -p odyssey-protocol --no-default-features --harness proofs:: --output-format terse
         cargo-kani kani -p odyssey-version --output-format terse
       '';
       doCheck = false;
-      installPhaseCommand = "touch $out";
+      installPhase = "touch $out";
     }
   );
   slotTableProofs = pkgs.runCommand "slot-table-proofs" { nativeBuildInputs = [ verus ]; } ''
@@ -94,59 +106,16 @@ let
     sh tools/verify-verus.sh
     touch "$out"
   '';
-  nativeInputs = [
-    pkgs.pkg-config
-    pkgs.protobuf
-    pkgs.cmake
-    pkgs.llvmPackages.libclang
-    pkgs.makeWrapper
-  ];
-  nativeLibraries = [
-    pkgs.openssl
-    pkgs.opencv4
-  ]
-  ++ lib.optionals pkgs.stdenv.hostPlatform.isLinux [
-    pkgs.udev
-    pkgs.dbus
-    pkgs.libxkbcommon
-    pkgs.libxcb
-    pkgs.fontconfig
-  ];
-  runtimeLibraries =
+  inherit (import ./native.nix { inherit pkgs; })
+    nativeInputs
     nativeLibraries
-    ++ [
-      pkgs.stdenv.cc.cc.lib
-      pkgs.zlib
-    ]
-    ++ lib.optionals pkgs.stdenv.hostPlatform.isLinux [
-      pkgs.wayland
-      pkgs.vulkan-loader
-      pkgs.libglvnd
-      pkgs.libx11
-      pkgs.libxcursor
-      pkgs.libxi
-      pkgs.libxrandr
-    ];
-  nativeEnvironment = {
-    PROTOC = "${pkgs.protobuf}/bin/protoc";
-    LIBCLANG_PATH = "${pkgs.llvmPackages.libclang.lib}/lib";
-    LIBRARY_PATH = lib.makeLibraryPath runtimeLibraries;
-    LD_LIBRARY_PATH =
-      lib.makeLibraryPath runtimeLibraries
-      + lib.optionalString pkgs.stdenv.hostPlatform.isLinux ":/run/opengl-driver/lib";
-  }
-  // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
-    OPENCV_CLANG_ARGS = builtins.concatStringsSep " " [
-      "-isystem ${pkgs.llvmPackages.libclang.lib}/lib/clang/${lib.versions.major pkgs.llvmPackages.libclang.version}/include"
-      "-isystem ${pkgs.stdenv.cc.cc}/include/c++/${pkgs.stdenv.cc.cc.version}"
-      "-isystem ${pkgs.stdenv.cc.cc}/include/c++/${pkgs.stdenv.cc.cc.version}/${pkgs.stdenv.hostPlatform.config}"
-      "-isystem ${pkgs.glibc.dev}/include"
-    ];
-  };
+    nativeEnvironment
+    ;
   host = import ./host.nix {
     inherit
       pkgs
-      craneLib
+      toolchain
+      rustGraph
       common
       nativeInputs
       nativeLibraries
@@ -156,7 +125,6 @@ let
   sdk = import ./sdk.nix {
     inherit
       pkgs
-      craneLib
       common
       toolchain
       ;
@@ -164,7 +132,6 @@ let
   firmware = import ./firmware.nix {
     inherit
       pkgs
-      craneLib
       common
       toolchain
       ;
@@ -176,7 +143,7 @@ let
       import ./appimage.nix {
         inherit
           pkgs
-          craneLib
+          toolchain
           common
           nativeInputs
           nativeLibraries
@@ -194,13 +161,12 @@ let
       import ./desktop-nixos.nix {
         inherit
           pkgs
-          craneLib
+          toolchain
           common
           nativeInputs
           nativeLibraries
           nativeEnvironment
           ;
-        hostArtifacts = host.artifacts;
       }
     else
       {
@@ -210,7 +176,7 @@ let
   windows =
     if system == "x86_64-linux" then
       import ./desktop-windows.nix {
-        inherit pkgs craneLib common;
+        inherit pkgs common;
       }
     else
       {
@@ -315,8 +281,8 @@ in
         inherit (host.packages) xtask;
       };
     private-closures = {
-      host-artifacts = host.artifacts;
-      tracking-artifacts = host.trackingArtifacts;
+      host = host.packages.host;
+      tracking = host.packages.tracking;
     };
     outputs =
       desktopNixos.packages

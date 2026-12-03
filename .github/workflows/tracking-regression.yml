@@ -32,13 +32,14 @@ jobs:
       - uses: ./.github/actions/setup-nix
         if: steps.impact.outputs.tracking == 'true'
         with:
+          private-signing-key: ${{ secrets.PRIVATE_CACHE_SIGNING_KEY }}
           private-access-key-id: ${{ secrets.PRIVATE_CACHE_ACCESS_KEY_ID }}
           private-secret-access-key: ${{ secrets.PRIVATE_CACHE_SECRET_ACCESS_KEY }}
-      - name: Build tracking dependencies
+      - name: Build tracking package graph
         id: deps
         if: steps.impact.outputs.tracking == 'true'
-        run: nix build -L --no-link .#tracking.cargoArtifacts
-      - name: Cache tracking dependencies privately
+        run: nix build -L --no-link .#tracking
+      - name: Cache tracking package graph privately
         if: >-
           steps.deps.outcome == 'success' &&
           github.repository == 'odysseyarm/odyssey' &&
@@ -55,7 +56,7 @@ jobs:
           )
         uses: ./.github/actions/push-cache
         with:
-          private-builds: .#tracking.cargoArtifacts
+          private-builds: .#tracking
           private-signing-key: ${{ secrets.PRIVATE_CACHE_SIGNING_KEY }}
           private-access-key-id: ${{ secrets.PRIVATE_CACHE_ACCESS_KEY_ID }}
           private-secret-access-key: ${{ secrets.PRIVATE_CACHE_SECRET_ACCESS_KEY }}

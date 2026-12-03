@@ -69,10 +69,11 @@ if ! "$saw_change"; then
   echo 'Unrecognized jj push plan; refusing unchecked push.' >&2
   exit 1
 fi
-bash "$cache_action_path/local.sh" --flush
 confirmed=$(jj --color never git push --dry-run "$@" 2>&1)
 if [ "$confirmed" != "$push_plan" ]; then
-  echo 'Push targets changed during cache upload; retry push.' >&2
+  echo 'Push targets changed during checks; retry push.' >&2
   exit 1
 fi
-exec jj git push "$@"
+jj git push "$@"
+# The cache is an optimisation: a failed upload stays queued and never fails the push.
+bash "$cache_action_path/local.sh" --flush || echo 'Cache upload failed; outputs stay queued for the next flush.' >&2

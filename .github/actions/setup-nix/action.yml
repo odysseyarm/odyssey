@@ -1,6 +1,14 @@
 name: Set up Odyssey Nix
 description: Install pinned Nix with the Odyssey binary cache as a substituter
 inputs:
+  signing-key:
+    description: Public cache signing key (NIX_SIGNING_KEY); empty skips it
+    required: false
+    default: ''
+  private-signing-key:
+    description: Private cache signing key (PRIVATE_CACHE_SIGNING_KEY); empty skips it
+    required: false
+    default: ''
   private-access-key-id:
     description: Read key for the private cache (PRIVATE_CACHE_ACCESS_KEY_ID); empty skips it
     required: false
@@ -13,11 +21,44 @@ runs:
   steps:
     - uses: cachix/install-nix-action@75c75c31ebece974e48ebc36b4ad125bd97bd97b
       with:
+        # Same release as the workstation: 2.35 changed the content-addressed cache
+        # format, so mismatched versions cannot share builds.
+        install_url: https://releases.nixos.org/nix/nix-2.35.3/install
         extra_nix_config: |
           max-jobs = 2
           cores = 2
+          # Any "experimental-features" text here stops the action adding its nix-command and
+          # flakes default, so list them; drowse adds the dynamic-derivation features.
+          experimental-features = nix-command flakes ca-derivations dynamic-derivations recursive-nix
+          extra-system-features = recursive-nix
           extra-substituters = https://cache.odysseyarm.com
           extra-trusted-public-keys = odysseyarm-1:pQObqsDwZYUoo1CsL/NGvRPF+aAfKtDyZALe7CVyuI0= odysseyarm-workstation-1:fqcXDRHowzPyoGwNRTfH5HcXOWvcRmF1Kl03zgOBojg=
+    - if: inputs.signing-key != '' || inputs.private-signing-key != ''
+      shell: bash
+      env:
+        SIGNING_KEY: ${{ inputs.signing-key }}
+        PRIVATE_SIGNING_KEY: ${{ inputs.private-signing-key }}
+      run: |
+        set -eu
+        files=
+        if [ -n "$SIGNING_KEY" ]; then
+          # BSD install on macOS cannot read /dev/stdin; umask keeps the key private from creation.
+          printf '%s' "$SIGNING_KEY" | sudo sh -c 'umask 077 && cat > /etc/nix/odyssey-signing-key'
+          files="$files /etc/nix/odyssey-signing-key"
+        fi
+        if [ -n "$PRIVATE_SIGNING_KEY" ]; then
+          printf '%s' "$PRIVATE_SIGNING_KEY" | sudo sh -c 'umask 077 && cat > /etc/nix/odyssey-private-signing-key'
+          files="$files /etc/nix/odyssey-private-signing-key"
+        fi
+        printf 'secret-key-files =%s\n' "$files" | sudo tee -a /etc/nix/nix.conf >/dev/null
+        if [ "$(uname)" = Darwin ]; then
+          sudo launchctl kickstart -k system/org.nixos.nix-daemon
+        else
+          sudo systemctl restart nix-daemon
+        fi
+        # launchctl kickstart returns before the daemon socket is back.
+        for _ in $(seq 30); do nix store info >/dev/null 2>&1 && break; sleep 1; done
+        nix store info >/dev/null
     - if: inputs.private-access-key-id != ''
       shell: bash
       env:
