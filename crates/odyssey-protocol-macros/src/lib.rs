@@ -24,15 +24,8 @@ pub fn postcard_schema(input: TokenStream) -> TokenStream {
 /// `#[device_to_host]` on an enum variant's field makes firmware (`device` without `std`)
 /// reject that payload instead of linking a decoder for something it only ever sends.
 ///
-/// ```ignore
-/// #[protocol_type]
-/// #[repr(C)]
-/// #[derive(Clone, Copy, Debug, PartialEq)]
-/// pub struct Version {
-///     #[cfg_attr(feature = "minicbor", n(0))]
-///     pub major: u8,
-/// }
-/// ```
+/// The [executable Version example](https://github.com/odysseyarm/odyssey/blob/master/crates/odyssey-protocol/tests/protocol_type.rs)
+/// checks the C layout and feature-gated wire encodings of a one-field struct.
 ///
 /// # Since
 /// Odyssey Desktop 0.6.0.

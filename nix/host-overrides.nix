@@ -1,6 +1,9 @@
 {
   pkgs,
   source,
+  # A test harness is a binary, so `dead_code_pub_in_binary` would flag a library's whole
+  # public API there; `dead_code` stays denied.
+  tests ? false,
 }:
 let
   inherit (pkgs) lib;
@@ -18,10 +21,14 @@ let
         {
           name = manifest.package.name;
           value = _: {
-            lints = builtins.removeAttrs lints [
-              "cargo"
-              "workspace"
-            ];
+            lints =
+              builtins.removeAttrs lints [
+                "cargo"
+                "workspace"
+              ]
+              // lib.optionalAttrs (tests && lints ? rust) {
+                rust = builtins.removeAttrs lints.rust [ "dead_code_pub_in_binary" ];
+              };
             capLints = "forbid";
             extraRustcOpts = [ "-Dwarnings" ];
             codegenUnits = 16;
