@@ -116,7 +116,7 @@ better-ota = { path = "../better-ota" }
 ota-channel = { path = "../ota-channel" }
 better-boot = { path = "../better-boot" }
 bootloader-info = { path = "../bootloader-info" }
-release-signing = { path = "../release-signing" }
+firmware-image = { path = "../firmware-image" }
 slot-table = { path = "../slot-table" }
 embedded-storage = "0.3"
 
@@ -130,11 +130,11 @@ ble-crypto = { path = "../ble-crypto" }
 
 [features]
 default = []
-signed-ota = ["better-ota/signed", "better-ota/oberon"]
-# Also trust the public development key. Dev and test builds only.
-dev-signing-key = ["better-ota/dev-signing-key"]
-# Modern ATS Lite secure boot: keep app flash secure from the network core.
+# Lite1 only: keeps app flash secure from the network core. Not an image-verification switch.
 secure-boot = []
+# nRF5340 apps hash images with Nordic's Oberon library instead of sha2 (smaller in the app banks).
+# Host builds leave it off because it links nrfxlib-sys.
+oberon = ["firmware-image/oberon"]
 
 [patch.crates-io]
 embassy-boot = { git = "https://github.com/Abrahamh08/embassy", rev = "6956f911079b240f5928c7c367f2cb1bb2d6271f" }

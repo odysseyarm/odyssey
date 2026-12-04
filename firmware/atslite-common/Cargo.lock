@@ -175,6 +175,7 @@ dependencies = [
  "embedded-io 0.7.1",
  "embedded-io-async 0.7.0",
  "embedded-storage",
+ "firmware-image",
  "heapless 0.9.2",
  "icm426xx",
  "icmsg",
@@ -187,7 +188,6 @@ dependencies = [
  "ota-channel",
  "pag7665qn",
  "postcard",
- "release-signing",
  "slot-table",
  "static_cell",
  "trouble-host",
@@ -250,8 +250,8 @@ dependencies = [
 name = "better-ota"
 version = "0.0.0"
 dependencies = [
+ "firmware-image",
  "odyssey-protocol",
- "release-signing",
 ]
 
 [[package]]
@@ -475,15 +475,6 @@ checksum = "7a0dd1ca384932ff3641c8718a02769f1698e7563dc6974ffd03346116310423"
 dependencies = [
  "find-msvc-tools",
  "shlex",
-]
-
-[[package]]
-name = "cc312-verifier"
-version = "0.1.0"
-dependencies = [
- "cc",
- "critical-section",
- "nrfxlib-sys",
 ]
 
 [[package]]
@@ -1424,6 +1415,14 @@ name = "find-msvc-tools"
 version = "0.1.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5baebc0774151f905a1a2cc41989300b1e6fbb29aff0ceffa1064fdd3088d582"
+
+[[package]]
+name = "firmware-image"
+version = "0.0.0"
+dependencies = [
+ "nrfxlib-sys",
+ "sha2",
+]
 
 [[package]]
 name = "fnv"
@@ -2503,16 +2502,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dc897dd8d9e8bd1ed8cdad82b5966c3e0ecae09fb1907d58efaa013543185d0a"
 
 [[package]]
-name = "release-signing"
-version = "0.0.0"
-dependencies = [
- "cc312-verifier",
- "nrfxlib-sys",
- "salty",
- "sha2",
-]
-
-[[package]]
 name = "rfc6979"
 version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2557,16 +2546,6 @@ name = "rustversion"
 version = "1.0.22"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b39cdef0fa800fc44525c84ccb54a029961a8215f9619753635a9c0d2538d46d"
-
-[[package]]
-name = "salty"
-version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b947325a585e90733e0e9ec097228f40b637cc346f9bd68f84d5c6297d0fcfef"
-dependencies = [
- "subtle",
- "zeroize",
-]
 
 [[package]]
 name = "scoped-tls"
@@ -3167,20 +3146,6 @@ name = "zeroize"
 version = "1.8.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b97154e67e32c85465826e8bcc1c59429aaaf107c1e4a9e53c8d8ccd5eff88d0"
-dependencies = [
- "zeroize_derive",
-]
-
-[[package]]
-name = "zeroize_derive"
-version = "1.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3c50655cbb0fe3fc43170059e702f1ce5e19b84cec58dc87b037a09935c2f328"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.117",
-]
 
 [[package]]
 name = "zmij"

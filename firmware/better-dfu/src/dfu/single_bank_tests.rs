@@ -92,8 +92,9 @@ impl Reset for NoReset {
     }
 }
 
-type Single<'a> = Control<'a, BlockingFirmwareUpdater<'a, Flash<32>, Flash<256>>, NoReset, 4>;
+type Single<'a> = Control<'a, BlockingFirmwareUpdater<'a, Flash<32>, Flash<256>>, NoReset, 128>;
 
+#[cfg(feature = "integrity")]
 fn control(aligned: &mut [u8], capacity: usize) -> (Single<'_>, Flash<32>, Flash<256>) {
     let dfu = Flash::erased();
     let state = Flash::erased();
@@ -102,12 +103,31 @@ fn control(aligned: &mut [u8], capacity: usize) -> (Single<'_>, Flash<32>, Flash
             dfu: dfu.clone(),
             state: state.clone(),
         },
-        aligned,
+        &mut aligned[..Flash::<256>::WRITE_SIZE],
     );
-    let mut handler =
-        Control::new_single_bank(updater, DfuAttributes::CAN_DOWNLOAD, NoReset, capacity);
+    let mut handler = Control::new_single_bank(
+        updater,
+        DfuAttributes::CAN_DOWNLOAD,
+        NoReset,
+        capacity,
+        Component::Lite1SecureApp,
+    );
     handler.interface = Some(InterfaceNumber(0));
     (handler, dfu, state)
+}
+
+#[cfg(feature = "integrity")]
+fn image(payload: &[u8]) -> std::vec::Vec<u8> {
+    let mut hash = firmware_image::Sha256::new();
+    hash.update(payload);
+    let header = firmware_image::dfu_header(
+        Component::Lite1SecureApp,
+        payload.len() as u32,
+        &hash.finalize(),
+    );
+    let mut image = std::vec::Vec::from(header);
+    image.extend_from_slice(payload);
+    image
 }
 
 fn download(handler: &mut Single<'_>, block: u16, data: &[u8]) {
@@ -134,52 +154,106 @@ fn status(handler: &mut Single<'_>) {
     let _ = handler.control_in(req, &mut reply);
 }
 
+#[cfg(feature = "integrity")]
 #[test]
-fn single_bank_pads_last_word_and_commits_only_after_final_block() {
-    let mut aligned = AlignedBuffer([0; 4]);
-    let (mut handler, dfu, state) = control(aligned.as_mut(), 8);
-    download(&mut handler, 0, &[1, 2, 3, 4]);
+fn single_bank_pads_last_word_and_commits_only_after_verified_payload() {
+    let payload = [1, 2, 3, 4, 5, 6, 7, 8, 9];
+    let image = image(&payload);
+    let mut aligned = AlignedBuffer([0; 128]);
+    let (mut handler, dfu, state) = control(aligned.as_mut(), 12);
+    let first = DFU_HEADER_LEN + 8;
+    download(&mut handler, 0, &image[..first]);
     status(&mut handler);
-    download(&mut handler, 1, &[5]);
+    download(&mut handler, 1, &image[first..]);
     assert_eq!(&state.0.borrow()[..4], &[0xff; 4]);
     status(&mut handler);
     download(&mut handler, 2, &[]);
-    assert_eq!(&dfu.0.borrow()[..8], &[1, 2, 3, 4, 5, 0xff, 0xff, 0xff]);
+    assert_eq!(
+        &dfu.0.borrow()[..12],
+        &[1, 2, 3, 4, 5, 6, 7, 8, 9, 0xff, 0xff, 0xff]
+    );
     assert!(matches!(
         handler.writer.get_state(),
         Ok(embassy_boot::State::Swap)
     ));
     assert!(matches!(handler.state, State::ManifestSync));
-    assert_eq!(&dfu.0.borrow()[8..], &[0xff; 24]);
+    assert_eq!(&dfu.0.borrow()[12..], &[0xff; 20]);
 }
 
+#[cfg(feature = "integrity")]
 #[test]
-fn single_bank_rejects_empty_out_of_order_and_scratch_overflow() {
-    for input in [0, 1, 2] {
-        let mut aligned = AlignedBuffer([0; 4]);
-        let (mut handler, dfu, state) = control(aligned.as_mut(), 4);
-        match input {
-            0 => download(&mut handler, 0, &[]),
-            1 => download(&mut handler, 1, &[1]),
-            _ => {
-                download(&mut handler, 0, &[1, 2, 3, 4]);
-                status(&mut handler);
-                download(&mut handler, 1, &[5]);
+fn single_bank_rejects_malformed_truncated_corrupt_extra_and_oversized_images() {
+    let payload = [1, 2, 3, 4, 5, 6, 7, 8, 9];
+    let good = image(&payload);
+    for case in 0..6 {
+        let mut aligned = AlignedBuffer([0; 128]);
+        let capacity = if case == 5 { 8 } else { 12 };
+        let (mut handler, _, state) = control(aligned.as_mut(), capacity);
+        match case {
+            0 => {
+                let mut malformed = good.clone();
+                malformed[0] ^= 1;
+                download(&mut handler, 0, &malformed);
             }
+            1 => download(&mut handler, 0, &good[..DFU_HEADER_LEN - 1]),
+            2 => {
+                download(&mut handler, 0, &good[..DFU_HEADER_LEN + 8]);
+                status(&mut handler);
+                download(&mut handler, 1, &[]);
+            }
+            3 => {
+                let mut corrupted = good.clone();
+                *corrupted.last_mut().unwrap() ^= 1;
+                download(&mut handler, 0, &corrupted);
+                status(&mut handler);
+                download(&mut handler, 1, &[]);
+            }
+            4 => {
+                let short = image(&payload[..8]);
+                download(&mut handler, 0, &short);
+                status(&mut handler);
+                download(&mut handler, 1, &[9]);
+            }
+            _ => download(&mut handler, 0, &good),
         }
-        assert!(matches!(handler.state, State::Error), "case {input}");
-        assert_eq!(&state.0.borrow()[..4], &[0xff; 4], "case {input}");
-        assert_eq!(&dfu.0.borrow()[4..], &[0xff; 28], "case {input}");
+        assert!(matches!(handler.state, State::Error), "case {case}");
+        assert_eq!(&state.0.borrow()[..4], &[0xff; 4], "case {case}");
     }
 }
 
+#[cfg(feature = "integrity")]
 #[test]
 fn single_bank_cannot_select_network_or_bootloader_targets() {
-    let mut aligned = AlignedBuffer([0; 4]);
-    let (mut handler, _, _) = control(aligned.as_mut(), 4);
+    let mut aligned = AlignedBuffer([0; 128]);
+    let (mut handler, _, _) = control(aligned.as_mut(), 12);
     let app_target = handler.target;
     handler.set_alternate_setting(InterfaceNumber(0), 1);
     assert_eq!(handler.target, app_target);
     handler.set_alternate_setting(InterfaceNumber(0), 2);
     assert_eq!(handler.target, app_target);
+}
+
+#[test]
+fn writer_without_component_accepts_raw_image() {
+    let payload = [1, 2, 3, 4, 5, 6, 7, 8, 9];
+    let mut aligned = AlignedBuffer([0; 128]);
+    let dfu = Flash::<32>::erased();
+    let updater = BlockingFirmwareUpdater::new(
+        FirmwareUpdaterConfig {
+            dfu: dfu.clone(),
+            state: Flash::<256>::erased(),
+        },
+        &mut aligned.as_mut()[..Flash::<256>::WRITE_SIZE],
+    );
+    let mut handler: Single<'_> =
+        Control::new(updater, DfuAttributes::CAN_DOWNLOAD, NoReset, false);
+    handler.interface = Some(InterfaceNumber(0));
+    download(&mut handler, 0, &payload);
+    status(&mut handler);
+    download(&mut handler, 1, &[]);
+    assert!(matches!(handler.state, State::ManifestSync));
+    assert_eq!(
+        &dfu.0.borrow()[..12],
+        &[1, 2, 3, 4, 5, 6, 7, 8, 9, 0xff, 0xff, 0xff]
+    );
 }

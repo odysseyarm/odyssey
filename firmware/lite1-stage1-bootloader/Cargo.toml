@@ -68,13 +68,11 @@ cortex-m-rt = "0.7.5"
 embassy-nrf = { version = "0.9.0", features = ["nrf5340-app-s", "unstable-pac"] }
 embassy-boot-nrf = "0.10.0"
 embassy-sync = "0.7.2"
-lite1-secure-boot = { path = "../lite1-secure-boot", default-features = false, features = ["hardware", "cc312"] }
-release-signing = { path = "../release-signing", default-features = false }
-cc312-verifier = { path = "../cc312-verifier", features = ["export-entry"] }
+lite1-boot = { path = "../lite1-boot" }
+firmware-image = { path = "../firmware-image", default-features = false }
 
 [features]
 default = []
-dev-signing-key = ["lite1-secure-boot/dev-signing-key"]
 defmt = [
     "dep:defmt",
     "dep:defmt-rtt",

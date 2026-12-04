@@ -62,20 +62,6 @@ impl<'a> DfuMarker for AppDfuMarker<'a> {
     }
 }
 
-fn verify_lite1_ota(
-    component: release_signing::Component,
-    size: u32,
-    version: [u32; 3],
-    hash: &[u8; 32],
-    signature: &[u8; release_signing::SIGNATURE_LEN],
-) -> bool {
-    let Ok(policy) = lite1_secure_boot::handoff::current_policy() else {
-        return false;
-    };
-    let message = release_signing::message(component, size, version, hash);
-    release_signing::verify_with_keys(policy.keys(), &message, signature)
-}
-
 fn ota_flash_slots(
     flash: &'static Mutex<NoopRawMutex, RefCell<Nvmc<'static>>>,
 ) -> atslite_common::ota::FlashSlots {
@@ -115,21 +101,18 @@ fn ota_flash_slots(
     } else {
         unreachable!("app code address must belong to one linked bank")
     };
-    atslite_common::ota::FlashSlots::new_with_verifier(
-        atslite_common::ota::Layout {
-            flash,
-            app_banks: [app_a, app_b],
-            running_app,
-            app_ram,
-            netcore_stage: stage,
-            netcore_active: netcore,
-            netcore_ram,
-            boot_state,
-            boot_journal: &raw const __bootloader_journal_start as u32,
-            product: atslite_common::ota::Product::Lite1,
-        },
-        Some(verify_lite1_ota),
-    )
+    atslite_common::ota::FlashSlots::new(atslite_common::ota::Layout {
+        flash,
+        app_banks: [app_a, app_b],
+        running_app,
+        app_ram,
+        netcore_stage: stage,
+        netcore_active: netcore,
+        netcore_ram,
+        boot_state,
+        boot_journal: &raw const __bootloader_journal_start as u32,
+        product: atslite_common::ota::Product::Lite1,
+    })
 }
 fn verify_boot_slots() {
     unsafe extern "C" {
@@ -155,20 +138,17 @@ fn verify_boot_slots() {
     } else if app_b.contains(&current) {
         app_b.start
     } else {
-        panic!("running app outside signed slots")
+        panic!("running app outside configured slots")
     };
-    let keys = lite1_secure_boot::handoff::current_policy()
-        .expect("missing or invalid operational trust policy");
     let stage2_len = stage2_end - stage2_start;
     let stage2 =
         unsafe { core::slice::from_raw_parts(stage2_start as *const u8, stage2_len as usize) };
-    lite1_secure_boot::verify_slot(
+    lite1_boot::verify_slot(
         stage2,
         stage2_start,
-        release_signing::Component::Lite1SecureBootloader,
-        keys.keys(),
+        firmware_image::Component::Lite1SecureBootloader,
     )
-    .expect("stage2 signature invalid");
+    .expect("stage2 integrity check failed");
     let mut stage2_version = [0; 3];
     for (version, bytes) in stage2_version
         .iter_mut()
@@ -177,8 +157,8 @@ fn verify_boot_slots() {
         *version = u32::from_le_bytes(bytes.try_into().expect("four-byte version word"));
     }
     assert!(
-        stage2_version >= [2, 0, 0],
-        "stage2 version older than 2.0.0"
+        stage2_version >= [3, 0, 0],
+        "stage2 version older than 3.0.0"
     );
     let app_len = if app_start == app_a.start {
         app_a.end - app_start
@@ -186,13 +166,8 @@ fn verify_boot_slots() {
         app_b.end - app_start
     };
     let app = unsafe { core::slice::from_raw_parts(app_start as *const u8, app_len as usize) };
-    lite1_secure_boot::verify_slot(
-        app,
-        app_start,
-        release_signing::Component::Lite1SecureApp,
-        keys.keys(),
-    )
-    .expect("application signature invalid");
+    lite1_boot::verify_slot(app, app_start, firmware_image::Component::Lite1SecureApp)
+        .expect("application integrity check failed");
     // Network flash is unreadable from this core; the network bootloader locks its slot.
 }
 

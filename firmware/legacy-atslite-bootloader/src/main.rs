@@ -148,6 +148,17 @@ impl<'d> DualBankFlashWriter<'d> {
 impl<'d> FirmwareWriter for DualBankFlashWriter<'d> {
     const WRITE_SIZE: usize = Nvmc::WRITE_SIZE;
     type Error = ();
+
+    fn component_for_target(&self, target: DfuTarget) -> Option<firmware_image::Component> {
+        Some(match target {
+            DfuTarget::AppBankA | DfuTarget::AppBankB => {
+                firmware_image::Component::LegacyAtsliteApp
+            }
+            DfuTarget::NetCore => firmware_image::Component::LegacyAtsliteNetCore,
+            DfuTarget::Bootloader => firmware_image::Component::LegacyAtsliteBootloader,
+        })
+    }
+
     fn write_for_target(
         &mut self,
         target: DfuTarget,
@@ -1173,11 +1184,6 @@ async fn main(spawner: Spawner) -> ! {
             DfuAttributes::CAN_DOWNLOAD | DfuAttributes::WILL_DETACH,
             ResetImmediate,
             active_bank_is_a,
-            [
-                release_signing::Component::LegacyAtsliteApp,
-                release_signing::Component::LegacyAtsliteNetCore,
-                release_signing::Component::LegacyAtsliteBootloader,
-            ],
         );
         state.set_firmware_version(env!("CARGO_PKG_VERSION"));
         state.set_state_flagger(&mut dfu_flagger);

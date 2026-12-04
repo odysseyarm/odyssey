@@ -4,12 +4,10 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 use eros::Context as _;
-use release_signing::Component;
 use serde_json::{Value, json};
 
 use super::board::{Board, Crate};
 use super::manifest::{self, NIGHTLY};
-use super::signing::{self, Signer};
 use super::{FileDigest, OUTPUT_DIR, download, listing};
 use crate::cmd;
 
@@ -262,7 +260,7 @@ pub(super) fn gen_release(
     // Applied here too, not only when src/release.rs picks the floor, so a
     // hand-run `gen-release` cannot write a lower one.
     let requires_bootloader = if board.name == "lite1" {
-        super::with_lite1_secure_boot_floor(requires_bootloader.clone())
+        super::with_lite1_integrity_floor(requires_bootloader.clone())
     } else {
         super::with_ats_ota_bootloader_floor(
             board.name == "legacy-atslite",
@@ -313,7 +311,7 @@ pub(super) fn gen_release(
     check_netcore_floor(firmwares, requires_netcore)?;
 
     let today = cmd::output(Command::new("date").arg("+%Y-%m-%d"))?;
-    let mut entry = json!({
+    let entry = json!({
         "version": version,
         "requires_bootloader": requires_bootloader.to_string(),
         "requires_netcore": requires_netcore,
@@ -334,44 +332,6 @@ pub(super) fn gen_release(
         },
         "released": today,
     });
-    let signer = Signer::required_from_env()?;
-    let app_version = signing::app_version(&version)?;
-    let files_to_sign: Vec<(&str, Component, [u32; 3])> = if board.name == "legacy-atslite" {
-        vec![
-            ("app-a", Component::LegacyAtsliteApp, app_version),
-            ("app-b", Component::LegacyAtsliteApp, app_version),
-            (
-                "net-core",
-                Component::LegacyAtsliteNetCore,
-                [net_core.release, 0, 0],
-            ),
-            (
-                "stage2-bootloader",
-                Component::LegacyAtsliteBootloader,
-                signing::app_version(&bootloader.version.to_string())?,
-            ),
-        ]
-    } else {
-        let (app_component, net_component, boot_component) = match board.name {
-            "lite1" => (
-                Component::Lite1SecureApp,
-                Component::Lite1SecureNetCore,
-                Component::Lite1SecureBootloader,
-            ),
-            name => eros::bail!("no signing components for board {name}"),
-        };
-        vec![
-            ("app-a", app_component, app_version),
-            ("app-b", app_component, app_version),
-            ("net-core", net_component, [net_core.release, 0, 0]),
-            (
-                "stage2-bootloader",
-                boot_component,
-                signing::app_version(&bootloader.version.to_string())?,
-            ),
-        ]
-    };
-    signer.sign_files(&mut entry, &files_to_sign)?;
     if board.name == "lite1" {
         super::modern::assemble_release_lite1(
             &entry,
@@ -379,7 +339,7 @@ pub(super) fn gen_release(
             &bootloader.data,
             &net_core.data,
         )
-        .context("could not assemble authenticated Lite1 release image")?;
+        .context("could not assemble unsigned Lite1 release image")?;
     }
     // The manifest lists newest first. check_netcore_floor reads firmwares[0].
     manifest::prepend(&mut manifest, dual.device, entry)?;
@@ -431,7 +391,7 @@ fn gen_single_release(
     let today = cmd::output(Command::new("date").arg("+%Y-%m-%d"))?;
     let path = cmd::root().join(manifest::MANIFESTS).join(NIGHTLY);
     let mut manifest = manifest::read(&path)?;
-    let mut entry = json!({
+    let entry = json!({
         "version": version,
         "requires_bootloader": requires_bootloader.to_string(),
         "requires_netcore": 0,
@@ -439,9 +399,6 @@ fn gen_single_release(
         "files": { "app": { "sha256": app.sha256, "size": app.size } },
         "released": today,
     });
-    let signer = Signer::required_from_env()?;
-    let files = [("app", Component::MarkerApp, signing::app_version(&version)?)];
-    signer.sign_files(&mut entry, &files)?;
     manifest::prepend(&mut manifest, board.name, entry)?;
     manifest::write(&path, &manifest)
 }

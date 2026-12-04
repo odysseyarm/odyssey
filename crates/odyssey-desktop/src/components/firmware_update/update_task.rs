@@ -188,7 +188,15 @@ async fn run_firmware_update(
     let mut downloads = Downloads::fetch(&device_type, firmware_entry, &steps, over_radio).await?;
     if over_radio {
         let client = client.ok_or_else(|| eros::error!("Hub client is disconnected"))?;
-        return run_radio_ota(manager, client, device, firmware_entry, &downloads).await;
+        return run_radio_ota(
+            manager,
+            client,
+            device,
+            &device_type,
+            firmware_entry,
+            &downloads,
+        )
+        .await;
     }
 
     session
@@ -240,6 +248,7 @@ async fn run_radio_ota(
     manager: &FirmwareUpdateManager,
     client: Client,
     device: Device,
+    device_type: &str,
     entry: &firmware::FirmwareEntry,
     downloads: &Downloads,
 ) -> eros::Result<()> {
@@ -278,6 +287,7 @@ async fn run_radio_ota(
         LinkMtu::Packet,
         entry,
         Images {
+            device_type,
             application: application("app"),
             app_a: application("app-a"),
             app_b: application("app-b"),
@@ -368,11 +378,7 @@ impl DfuSession<'_> {
             slot_name,
             alt,
             &firmware_data.data,
-            firmware::DfuSigning {
-                component: firmware_data.component,
-                version: firmware_data.version,
-                signature: firmware_data.signature.as_deref(),
-            },
+            &firmware_data.metadata,
             "Flash",
             |progress, total| FirmwareUpdateState::Flashing { progress, total },
         )

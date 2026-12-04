@@ -20,13 +20,6 @@ let
   };
 
   arm = pkgs.gcc-arm-embedded;
-  psaCrypto = pkgs.fetchFromGitHub {
-    name = "source";
-    owner = "zephyrproject-rtos";
-    repo = "tf-psa-crypto";
-    rev = "efdf9e209cc3b2c7be93ac81c7c96cd2550bbe27";
-    hash = "sha256-RR5qzEQw1sB9h7aRx1gwv1EEGLs4L4VY3PQO0I7PqUI=";
-  };
   # The DFU package is signed by nrfutil's nrf5sdk-tools extension. 1.1.0 is the
   # version the release workflow used to install by hand.
   nrfutil = pkgs.nrfutil.withExtensions [ "nrfutil-nrf5sdk-tools" ];
@@ -35,8 +28,6 @@ let
   bindgenEnv = {
     LIBCLANG_PATH = "${pkgs.llvmPackages.libclang.lib}/lib";
     BINDGEN_EXTRA_CLANG_ARGS = "--sysroot=${arm}/arm-none-eabi -I${arm}/arm-none-eabi/include";
-    PSA_CRYPTO_ROOT = psaCrypto;
-    CC_thumbv8m_main_none_eabihf = "${arm}/bin/arm-none-eabi-gcc";
   };
 
   # Sources: each firmware crate builds from only itself, the crates it reaches
@@ -760,30 +751,30 @@ in
       pname = "marker-control-board-tests";
       cargoExtraArgs = "--locked --offline --lib --target ${hostTriple}";
     };
-    # Host nextest check with dfu/application features enabled.
+    # Host nextest check with dfu/integrity/application features enabled.
     better-dfu-tests = testArgs {
       dir = "firmware/better-dfu";
       pname = "better-dfu-tests";
-      cargoExtraArgs = "--locked --offline --features dfu,application,embassy-time/std";
+      cargoExtraArgs = "--locked --offline --features dfu,integrity,application,embassy-time/std";
     };
     better-ota-tests = testArgs {
       dir = "firmware/better-ota";
       pname = "better-ota-tests";
-      cargoExtraArgs = "--locked --offline --features signed,dev-signing-key";
+      cargoExtraArgs = "--locked --offline";
     };
     ota-channel-tests = testArgs {
       dir = "firmware/ota-channel";
       pname = "ota-channel-tests";
       cargoExtraArgs = "--locked --offline --features embassy-sync/std --target ${hostTriple}";
     };
-    release-signing-tests = testArgs {
-      dir = "firmware/release-signing";
-      pname = "release-signing-tests";
-      cargoExtraArgs = "--locked --offline --features dev-signing-key";
+    firmware-image-tests = testArgs {
+      dir = "firmware/firmware-image";
+      pname = "firmware-image-tests";
+      cargoExtraArgs = "--locked --offline";
     };
-    lite1-secure-boot-tests = testArgs {
-      dir = "firmware/lite1-secure-boot";
-      pname = "lite1-secure-boot-tests";
+    lite1-boot-tests = testArgs {
+      dir = "firmware/lite1-boot";
+      pname = "lite1-boot-tests";
       cargoExtraArgs = "--locked --offline --target ${hostTriple}";
     };
   };

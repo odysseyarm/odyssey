@@ -8,9 +8,8 @@
 //!
 //! [`Link`] is already connected to the marker over whichever radio the user
 //! picked, the host's own adapter or an Odyssey dongle; `accessories/transport.rs`
-//! hides the difference. The marker needs no USB bootstrap: it has one
-//! bootloader, never updated over the radio, so [`MARKER_BOOTLOADER`] is a
-//! constant rather than a version the unit reports, as ATS Lite does.
+//! selects the transport. The marker has one bootloader, never updated over the radio, so
+//! [`MARKER_BOOTLOADER`] is a constant rather than a version the unit reports, as ATS Lite does.
 
 use std::time::Duration;
 
@@ -28,7 +27,7 @@ const RECONNECT_RETRY_DELAY: Duration = Duration::from_millis(500);
 
 /// The marker's bootloader version. Updating it needs SWD, and `cargo xtask
 /// firmware` only publishes marker entries that require exactly this version.
-const MARKER_BOOTLOADER: semver::Version = semver::Version::new(0, 0, 1);
+const MARKER_BOOTLOADER: semver::Version = semver::Version::new(1, 0, 0);
 
 /// Updates the connected marker to the firmware the manifest offers it.
 ///
@@ -118,6 +117,7 @@ pub(super) async fn update(
         firmware::ota::LinkMtu::Marker,
         &entry,
         firmware::ota::Images {
+            device_type: "marker-control-board",
             application: Some(app_image),
             app_a: None,
             app_b: None,

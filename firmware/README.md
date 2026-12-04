@@ -123,10 +123,9 @@ clears its boot-state page, so confirm ownership before flashing. `flash-app`
 preserves the bootloader but clears swap state. Use it only with the matching
 memory map.
 
-Application updates use `build/app.bin` through Desktop with signed-DFU support.
-For `dfu-util`, first create a signed `.dfu` envelope as described in
-[signed releases](manifests/README.md#signed-releases), then download it with
-`dfu-util -d 1915:5223 -a 0 -D app.dfu`. Older bootloaders still take raw `.bin`.
+Application updates use `build/app.bin` through Desktop, which prefixes the
+56-byte integrity header (role `MarkerApp`, size, SHA-256). Bootloader 1.0.0
+rejects raw uploads such as `dfu-util -d 1915:5223 -a 0 -D app.bin`.
 Desktop sends a runtime detach. For physical recovery, hold the power button
 (P0_11 low) while powering or resetting with USB attached. Missing or invalid
 application vectors also leave the board in DFU. The application USB PID is
@@ -144,8 +143,9 @@ A full-chip erase clears the owner and requires physical re-enrollment.
 Interrupted swaps resume. A trial image is confirmed only after the outputs and
 the current driver initialize successfully, and an unconfirmed image reverts on
 reset. Vector checks validate address ranges and Thumb entry; they do not prove
-authenticity. Bootloader 1.0.0 additionally requires a trusted release signature
-and matching image hash before activating a USB DFU download.
+authenticity. Bootloader 1.0.0 additionally requires a matching image header
+(role, size and SHA-256) before activating a USB DFU download. The hash detects
+corruption only.
 
 Release tags, compatibility floors, channel promotion and immutable published
 hashes follow [firmware manifest instructions](manifests/README.md#marker-control-board).
@@ -171,17 +171,21 @@ bonds for a random address of that form. A unit whose uuid did not already have
 those bits set changes address when it is updated, so a dongle bonded to it
 before the update has to be paired again.
 
-Modern ATS Lite, legacy ATS Lite and marker applications require trusted Ed25519
-release signatures before activating OTA updates. Their 1.0.0 bootloaders also
-authenticate USB DFU; see [signed releases](manifests/README.md#signed-releases).
+Modern ATS Lite, legacy ATS Lite and marker applications receive images over radio OTA
+protocol version 1: `Begin`, `Data`, `Commit` and `Abort` frames, with a CRC-32 and a
+SHA-256 readback check. The device builds the image integrity header itself from its
+image role, the size in `Begin` and the SHA-256 of the staged readback, and writes it
+before activation. These checks detect corruption, not publisher identity; see
+[image integrity](manifests/README.md#image-integrity-and-compatibility).
 
 Incomplete transfers are not activated. A complete image is read back and
 checked before the application or boot state changes. ATS Lite's stage2
 bootloader still performs the net-core install at reset; stage2 bootloader
 updates themselves remain USB-only. Newly generated ATS Lite releases require
-stage2 bootloader `1.0.0` or later. The direct-XIP journal cutover below still
-requires a paired SWD installation; do not offer it as a standalone bootloader
-update to released units. If a BLE update reports failure or the device enters
+stage2 bootloader `3.0.0` for modern Lite1 or `2.0.0` for legacy ATS Lite.
+The direct-XIP journal cutover below still requires a paired SWD installation;
+do not offer it as a standalone bootloader update to released units.
+If a BLE update reports failure or the device enters
 recovery, connect that same unit over USB and use Desktop's firmware update
 flow; it verifies bootloader, application and net-core versions after updates.
 
@@ -193,7 +197,7 @@ state on the first boot after an update.
 An interrupted radio transfer is cleared before the next transfer starts.
 Marker staging erases flash one page at a time so the first data write does
 not wait for the whole slot to erase. Network-core copies include flash-word
-padding; signed image lengths and hashes exclude that padding.
+padding; image lengths and hashes exclude that padding.
 
 ATS Lite stage2 bootloaders retry failed network-core copies within their
 existing attempt limit, then enter USB DFU. A fallback application bank becomes
@@ -335,8 +339,8 @@ copy of each links. Application
 trials use a two-page journal at `0xF6000..0xF8000`; DFU requests and net-core
 commands stay in the stage2 state page (`0xFA000` on legacy ATS Lite, `0xF5000` on
 modern). An unconfirmed application gets one boot before
-rollback. Modern secure-boot images use the layout below; legacy bank addresses
-and settings guard pages remain unchanged.
+rollback. Modern images use the layout below; legacy bank addresses and settings
+guard pages remain unchanged.
 Application-bank writes are rejected while an update is pending or on trial.
 
 This state format requires a paired bootloader/application installation.
@@ -346,104 +350,86 @@ or erase that bank when provisioning bank B. Older app/bootloader combinations
 are unsupported after this cutover. Do not publish these builds as standalone
 updates for released firmware.
 
-### Modern ATS Lite secure-boot cutover
+### Modern ATS Lite unsigned provisioning generation
 
-Modern stage2 `2.0.0` requires a matching immutable stage1 and signed-slot layout.
-Existing modern units require SWD reprovisioning; legacy ATS Lite keeps its
-existing format and authenticated-download path. Do not install stage2 `2.0.0`
-as a standalone update on a unit with the old stage1.
+Modern stage2 `3.0.0` uses an immutable unsigned stage1 and integrity-checked
+image slots. It does not authenticate firmware publishers. Stage2 `2.0.0` units
+enforce signatures and cannot receive this generation through OTA or a
+standalone stage2 update. Install a matching stage1, stage2 and application
+through physical SWD provisioning. No hardware is converted by building or
+publishing these sources.
+
+The intended future authentication scheme uses post-quantum signatures and a
+signed key policy in flash. Unsigned firmware reserves policy storage only.
+It contains no signature verifier, trusted key table or policy-update code.
+Adding authentication requires a different immutable stage1 installed through
+physical SWD provisioning. An OTA update cannot give unsigned units a trusted
+verifier.
+
+The reserved regions in `memory/memory-lite1.kdl` identify future policy
+staging (`reserved_policy_staging`) and power-safe policy copies
+(`reserved_policy_a` and `reserved_policy_b`). Each region is currently 4 KiB;
+these reservations do not establish that a PQ policy fits. The signed design
+must size its records before physical provisioning.
+
+The intended signed stage1 keeps root public keys and supports delegation to
+replaceable policy-management keys. A current authorized management key can
+add or revoke signing keys and authorize replacement management keys through
+a signed policy update. This permits policy changes after the original root
+private keys are lost, provided the required management keys remain available.
+Firmware-signing authority alone does not grant policy-management authority.
+Policy updates must survive power loss and reject rollback without restoring
+revoked keys through a recovery fallback. Signature placement, algorithms,
+thresholds and the persistent policy format remain design work; see the
+[image format](firmware-image/README.md#signed-firmware).
+
+Stock Fanstel and Laird dongles retain their vendor-required Nordic DFU
+package signatures. Those public vendor keys serve compatibility with the
+installed stock bootloaders; they are not Odyssey release keys. SSH, Git and
+Nix-cache signing are unrelated to this firmware policy.
 
 `memory/memory-lite1.kdl` defines the complete layout. Stage1 occupies
 `0x00000..0x08000`; stage2 occupies `0x08000..0x0F000`; each application bank is
-368 KiB. Stage2, application and network application slots begin with the
-132-byte signed DFU envelope, followed by erased bytes through offset 512.
-The vector table starts at offset 512. Signatures cover the raw executable,
-not this prefix. Swaps preserve the prefix and executable together.
-Secure-format signatures use distinct component IDs: application 9, network
-application 10, stage2 11. Historical raw-image IDs 0, 1 and 6 remain unchanged
-and cannot authorize secure slots, even when their vector addresses overlap.
+368 KiB. Stage2, application and network application slots begin with a
+56-byte image integrity header, followed by erased bytes through offset 512.
+The vector table starts at offset 512. The header records the component, payload
+length and SHA-256. Swaps preserve the prefix and executable together.
+Modern image roles retain IDs 9, 10 and 11 for application, network application
+and stage2 respectively. Bounds, padding, vector and hash checks detect damaged
+or misplaced images; they do not establish authenticity.
 
 Stage2's 28 KiB slot includes the 512-byte prefix. Release builds keep boot/DFU
 entry logs, warnings and errors; detailed state dumps use debug level to fit.
 
-Before verifying anything, stage1 runs power-up known-answer tests (FIPS 140-3):
-SHA-256 of `abc`, an Ed25519 verification of a fixed vector, and rejection of the
-same signature with one bit flipped. The test key is a fixed test vector and is
-never trusted for firmware.
+Every fatal stage1 error retries the boot three times, counting in uninitialized
+RAM that survives a soft reset but not power loss, then halts in a low-power wait
+with the network core held off. A transient glitch can recover without an
+unbounded reset loop. Stage1 never writes flash or OTP to count attempts.
 
-Every fatal stage1 error (self-test, trust policy, stage2 verification) retries
-the boot three times, counting in uninitialized RAM that survives a soft reset
-but not power loss, then halts in a low-power wait with the network core held
-off. A transient glitch recovers on its own; a persistent fault neither boots
-unverified code nor drains the battery in a reset loop. A manual reset or power
-cycle starts three fresh attempts. Stage1 never writes flash or OTP to count.
-
-Stage1 owns the verifier code and reserves `0x20000000..0x20002000` for its
-mutable state and policy handoff. The handoff at `0x20001E00` carries the accepted
-generation, everyday keys, current root keys and staging-page address;
-stage2 and the app never read the policy state pages. Later images use the fixed
-verifier ABI instead of linking a second implementation. Never initialize or
-reuse reserved RAM from another image. The app core cannot read network-core
-flash, so stage1 does not hash the network bootloader at boot. Instead the
-network bootloader blocks writes to its
+The RAM range `0x20000000..0x20002000` remains reserved outside later images.
+The obsolete policy staging page at `0xC7000` and policy state pages at `0xF8000`
+and `0xF9000` remain reserved rather than becoming settings or image storage.
+The app core cannot read network-core flash, so stage1 does not hash the network
+bootloader at boot. Instead the network bootloader blocks writes to its
 own 60 KiB with the network core's ACL before anything else runs; the lock lasts
 until reset. Stage1 still embeds the bootloader's hash, which the assembler
 checks so a stage1 is only provisioned with the network bootloader it was built
 with. During a network-core update, stage2 marks only the SPU regions covering
 DFU staging non-secure; stage1, stage2 and both app banks stay secure. Stage1
-verifies stage2 after swap or rollback. Stage2 verifies application slots before
-execution and network images before staging them for the network bootloader;
-missing or invalid metadata never enables an old-unit bypass.
+checks stage2 after swap or rollback. Stage2 checks application slots before
+execution and network images before staging them for the network bootloader.
+Missing or invalid integrity metadata never enables a raw-image fallback.
 
 `assemble-lite1` marks the factory stage2 as confirmed (`BOOT_MAGIC` in stage1's
-state page at `0xC8000`); without it stage1 would never accept a new trust policy
-on a freshly provisioned unit. Stage1's state page stays outside the locked
-policy unit below because stage2 writes it to request a swap.
+state page at `0xC8000`). Stage2 can write this page to request a swap.
+Application-bank trials, confirmation and rollback remain independent of image
+authentication. Existing version and compatibility gates still apply.
 
-Stage1's immutable 128-byte table at `0x7F50` and threshold word at `0x7F4C` (2 in
-production, 1 in development builds) are the root set a fresh unit starts with.
-Empty slots in that table stay empty, but signed root rotations can replace the
-entire active root set without replacing stage1.
-
-The staged trust-policy record occupies `0xC7000`, after a 132-byte transport
-prefix. Each record binds a generation, everyday keys, four root slots and their
-threshold. Every policy change needs threshold signatures from current roots.
-A root-set or threshold change also needs threshold signatures from proposed
-roots, so a revoked root cannot authorize anything. Duplicate signatures never
-count twice. Field uploads use an outer DFU envelope signed by one current root;
-stage1 independently checks the inner threshold signatures at boot. Factory
-assembly leaves the transport prefix erased.
-
-The accepted policy lives in two 4 KiB state pages at `0xF8000` and `0xF9000`,
-one 16 KiB flash unit that holds nothing else. Each page holds one record: magic,
-sequence number, the trust-list payload (generation, everyday keys, roots,
-threshold) and a SHA-256 over them. Only stage1 writes the pages, and it sets the
-unit read-only in the SPU before handing off; the lock lasts until reset. A unit
-with both pages blank takes the factory generation-1 record, which must be signed
-by the immutable root set. Afterwards stage1 accepts a staged record only when it
-is the next generation with threshold signatures from the stored roots. It
-programs the page not holding the current record, so a power cut leaves the old
-record in force and the next boot repeats the commit; a page failing its hash is
-ignored. Root rotations and key changes have no lifetime limit (generation is 16
-bit, sequence 32 bit). Rollback protection rests on the lock: software cannot
-rewrite the pages, but SWD can. Full chip recovery (CTRL-AP ERASEALL) erases them,
-so a recovered unit starts again from its factory roots and must be re-provisioned.
-
-Before accepting a new policy, stage1 requires confirmed stage2 and at least one
-application bank usable under its everyday keys. The network bootloader protects
-its own flash and the network application slot; the app core cannot directly
-recheck their contents.
-
-An everyday-key rotation first adds the replacement key, then installs
-replacement-signed images, then removes the old key: two trust generations, not
-one generation per firmware release. Firmware downgrades remain allowed when
-format and current trust policy permit them.
-
-Production provisioning must use verified signed `merged.hex`, read back the
+Production provisioning must use an assembled `merged.hex`, read back the
 complete programmed image, and verify normal boot and update recovery before
 locking debug. Keep ERASEPROTECT disabled: destructive CTRL-AP recovery remains
-available and erases settings and bonds. Manufacturing and signature commands
-are documented in [the release instructions](manifests/README.md).
+available and erases settings and bonds. Manufacturing commands are documented
+in [the release instructions](manifests/README.md).
 
 Program an assembled image over SWD from the firmware shell, which provides
 `nrfjprog`:
@@ -467,10 +453,10 @@ cargo xtask firmware lock-debug-lite1 --yes
 
 It programs APPROTECT, SECUREAPPROTECT and the network core's APPROTECT to the
 locked value and resets; SWD can then neither read nor write either core, so the
-locked trust pages and stage1 cannot be changed over the debug port. `nrfjprog
---recover` still unlocks a unit by erasing it, including settings and bonds, the
-trust state (back to factory roots) and stage1; reprovision afterwards. Do not
-lock development units.
+stage1 cannot be changed over the debug port. `nrfjprog --recover` still unlocks
+a unit by erasing it, including settings, bonds and stage1; reprovision
+afterwards. Do not lock development units. Debug locking does not authenticate
+images accepted by the unsigned update path.
 
 Desktop treats a USB reset during the final DFU status poll as expected only
 after the device acknowledges the zero-length download terminator and advertises

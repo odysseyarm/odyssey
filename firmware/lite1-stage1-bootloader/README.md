@@ -74,6 +74,8 @@ struct BootState {
 
 Validation starts with the magic number (`0x77c2_95f3`), which is compatible with embassy-boot. Images marked `BOOT_FLAG_BAD` are skipped. The vector table has to be valid too: stack pointer in RAM, thumb bit on the reset vector.
 
+Slot SHA-256 and vector checks detect corruption; they do not authenticate firmware or its publisher. A signed stage1 requires physical provisioning of a different immutable stage1. Existing signature-enforcing stage1 batches cannot boot unsigned images.
+
 ## Application Integration
 
 Your application must call `BootConfirmation::confirm_boot()` after successful initialization:

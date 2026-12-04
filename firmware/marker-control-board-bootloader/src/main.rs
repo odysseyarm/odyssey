@@ -115,7 +115,7 @@ fn main() -> ! {
         DfuAttributes::CAN_DOWNLOAD | DfuAttributes::WILL_DETACH,
         ResetImmediate,
         (ACTIVE_END - ACTIVE_START) as usize,
-        release_signing::Component::MarkerApp,
+        firmware_image::Component::MarkerApp,
     );
     state.set_firmware_version(env!("CARGO_PKG_VERSION"));
     let mut builder = Builder::new(

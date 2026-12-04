@@ -26,6 +26,7 @@ use embassy_sync::mutex::Mutex as AsyncMutex;
 use embassy_sync::signal::Signal;
 use embassy_time::{Instant, Timer};
 use embedded_storage_async::nor_flash::{NorFlash, ReadNorFlash};
+use firmware_image::Component;
 use marker_control_board::security::{BondStore, Enrollment, OwnerAddressKind, OwnerBond};
 use marker_control_board::{ButtonAction, Led, OutputState, PowerButton, valid_vectors};
 use nrf_sdc::mpsl;
@@ -34,7 +35,6 @@ use odyssey_protocol::marker_control::{
     parse_demand,
 };
 use odyssey_protocol::ota::{Code, Image, STATUS_LEN, Status};
-use release_signing::Component;
 use trouble_host::att::{AttClient, AttCmd, AttReq};
 use trouble_host::prelude::{
     AdStructure, AddrKind, Address, Advertisement, AttErrorCode, BR_EDR_NOT_SUPPORTED, BdAddr,

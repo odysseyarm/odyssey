@@ -63,18 +63,13 @@ pub struct FileEntry {
     /// application and reported by the unit as its net-core release.
     #[serde(default)]
     pub release: Option<u16>,
-    /// Ed25519 release signature as 128 hex characters over the message
-    /// `release_signing::message` builds for this asset. Absent on unsigned
-    /// releases and on entries that predate signing.
-    #[serde(default)]
-    pub signature: Option<String>,
 }
 
-/// Whether an ATS Lite 1 release may be installed on reported bootloader.
+/// Whether an ATS Lite 1 release may install on reported bootloader generation.
 ///
-/// `2.0.0` marks the signed-prefix stage1 format and immutable generation 1;
-/// crossing that boundary requires SWD reprovisioning, not a host bootloader
-/// update. Other device types, including legacy ATS Lite, retain old behavior.
+/// Raw images precede generation `2.0.0`, signed-format images occupy `2.x`, and
+/// unsigned metadata images begin at `3.0.0`. Generation boundaries require SWD
+/// reprovisioning; other device types retain their own compatibility rules.
 pub fn ats_lite_target_compatible(
     device_type: &str,
     entry: &FirmwareEntry,
@@ -83,13 +78,19 @@ pub fn ats_lite_target_compatible(
     if device_type != "atslite1" {
         return true;
     }
-    let secure_generation = semver::Version::new(2, 0, 0);
-    let target_is_secure = entry.requires_bootloader >= secure_generation;
-    match (actual_bootloader, target_is_secure) {
-        (None, true) => false,
-        (Some(actual), true) => actual >= &secure_generation,
-        (Some(actual), false) => actual < &secure_generation,
-        (None, false) => true,
+    let signed_generation = semver::Version::new(2, 0, 0);
+    let unsigned_generation = semver::Version::new(3, 0, 0);
+    let target_generation = if entry.requires_bootloader >= unsigned_generation {
+        2
+    } else {
+        u8::from(entry.requires_bootloader >= signed_generation)
+    };
+    match (actual_bootloader, target_generation) {
+        (None, 0) => true,
+        (Some(actual), 0) => actual < &signed_generation,
+        (Some(actual), 1) => actual >= &signed_generation && actual < &unsigned_generation,
+        (Some(actual), 2) => actual >= &unsigned_generation,
+        _ => false,
     }
 }
 
@@ -193,29 +194,42 @@ mod tests {
     }
 
     #[test]
-    fn secure_format_boundary_is_closed_and_legacy_is_unchanged() {
-        let old = release("0.0.0");
-        let secure = release("2.0.0");
-        let old_bootloader = semver::Version::new(1, 0, 0);
-        let secure_bootloader = semver::Version::new(2, 0, 0);
-        assert!(!ats_lite_target_compatible(
+    fn ats_lite_image_generations_do_not_cross_install() {
+        let raw = release("0.0.0");
+        let signed = release("2.0.0");
+        let unsigned = release("3.0.0");
+        let boot = |version| semver::Version::parse(version).expect("valid version");
+        assert!(ats_lite_target_compatible(
             "atslite1",
-            &secure,
-            Some(&old_bootloader)
-        ));
-        assert!(!ats_lite_target_compatible(
-            "atslite1",
-            &old,
-            Some(&secure_bootloader)
+            &raw,
+            Some(&boot("1.9.0"))
         ));
         assert!(ats_lite_target_compatible(
             "atslite1",
-            &secure,
-            Some(&secure_bootloader)
+            &signed,
+            Some(&boot("2.0.0"))
         ));
-        assert!(!ats_lite_target_compatible("atslite1", &secure, None));
-        assert!(ats_lite_target_compatible("legacy-atslite1", &secure, None));
-        assert!(ats_lite_target_compatible("atslite1", &old, None));
+        assert!(!ats_lite_target_compatible(
+            "atslite1",
+            &unsigned,
+            Some(&boot("2.9.9"))
+        ));
+        assert!(ats_lite_target_compatible(
+            "atslite1",
+            &unsigned,
+            Some(&boot("3.0.0"))
+        ));
+        assert!(!ats_lite_target_compatible(
+            "atslite1",
+            &signed,
+            Some(&boot("3.0.0"))
+        ));
+        assert!(!ats_lite_target_compatible("atslite1", &unsigned, None));
+        assert!(ats_lite_target_compatible(
+            "legacy-atslite1",
+            &unsigned,
+            None
+        ));
     }
 
     #[test]
@@ -260,19 +274,6 @@ mod tests {
             ReleaseSource::Bootloader { version: &version }.tag("unit"),
             "unit-bootloader-v0.0.4-rc.1"
         );
-    }
-
-    #[test]
-    fn file_signature_is_optional() {
-        let file = |signature: Option<&str>| {
-            let mut value = serde_json::json!({ "sha256": "abc", "size": 1 });
-            if let Some(signature) = signature {
-                value["signature"] = signature.into();
-            }
-            serde_json::from_value::<super::FileEntry>(value).expect("valid file entry")
-        };
-        assert_eq!(file(None).signature, None);
-        assert_eq!(file(Some("ab")).signature.as_deref(), Some("ab"));
     }
 
     #[test]

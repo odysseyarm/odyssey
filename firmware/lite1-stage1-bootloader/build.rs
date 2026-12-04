@@ -29,48 +29,13 @@ fn main() {
     let stage2_bootloader = &regions["flash"]["stage2_bootloader"];
     let stage1_state = &regions["flash"]["stage1_state"];
     let dfu = &regions["flash"]["dfu"];
-    let shared_verifier = &regions["ram"]["shared_verifier"];
     let low_ram = &regions["ram"]["low_ram"];
     let netcore_bootloader = &regions["netcore_flash"]["netcore_bootloader"];
 
     // embassy-boot's partitions: ACTIVE is the stage2 bootloader, DFU holds a
     // stage2 update, STATE tracks the swap.
-    const SHARED_VERIFIER_SIZE: u64 = 0x2000;
-    const SHARED_VERIFIER_START: u64 = 0x2000_0000;
-    if stage1_bootloader.origin() != 0 || stage1_bootloader.length() != 0x8000 {
-        panic!("stage1 flash must span 0x0000..0x8000");
-    }
-    if shared_verifier.origin() != SHARED_VERIFIER_START
-        || shared_verifier.length() != SHARED_VERIFIER_SIZE
-        || low_ram.origin() != SHARED_VERIFIER_START + SHARED_VERIFIER_SIZE
-    {
-        panic!("memory map must reserve verifier RAM before normal RAM");
-    }
     if netcore_bootloader.origin() != 0x0100_0000 || netcore_bootloader.length() != 60 * 1024 {
         panic!("network bootloader region must be 60 KiB at 0x01000000");
-    }
-    // Stage1 write-protects the whole 16 KiB flash unit holding the trust state pages
-    // before it hands off, so nothing that a later image writes may share that unit.
-    let state_a = &regions["flash"]["trust_state_a"];
-    let state_b = &regions["flash"]["trust_state_b"];
-    let unit = state_a.origin() & !0x3fff;
-    if state_a.origin() != unit || state_b.end() > unit + 0x4000 {
-        panic!("trust state pages must sit in one 16 KiB flash unit");
-    }
-    for name in [
-        "stage1_state",
-        "stage2_state",
-        "boot_journal",
-        "settings",
-        "dfu",
-        "trust_a",
-        "app_bank_a",
-        "app_bank_b",
-    ] {
-        let other = &regions["flash"][name];
-        if other.origin() < unit + 0x4000 && other.end() > unit {
-            panic!("{name} shares the write-protected trust state flash unit");
-        }
     }
     let linker_symbols = memoryspec
         .render_symbols()
@@ -106,8 +71,8 @@ __bootloader_state_end = ORIGIN(STATE) + LENGTH(STATE);
         stage1_state.length(),
         netcore_bootloader.origin(),
         netcore_bootloader.length(),
-        shared_verifier.origin(),
-        shared_verifier.length() + low_ram.length(),
+        low_ram.origin(),
+        low_ram.length(),
         linker_symbols,
     );
 
@@ -147,60 +112,28 @@ __bootloader_state_end = ORIGIN(STATE) + LENGTH(STATE);
     }
     fs::write(hash_output, digest_hex)
         .unwrap_or_else(|error| panic!("Failed to write netcore hash sidecar: {error}"));
-    let shared_sections = "\
+    let netcore_hash_section = "\
 SECTIONS
 {
-  .recovery_threshold __stage1_recovery_threshold :
-  {
-    KEEP(*(.recovery_threshold))
-  } > FLASH
-  ASSERT(SIZEOF(.recovery_threshold) == 4, \"recovery threshold must be one word\")
-
-  .recovery_anchors __stage1_recovery_anchors_start :
-  {
-    KEEP(*(.recovery_anchors))
-  } > FLASH
-  ASSERT(SIZEOF(.recovery_anchors) == 128, \"recovery anchor table must contain four public keys\")
-  ASSERT(ADDR(.recovery_anchors) + SIZEOF(.recovery_anchors) <= 0x7FD0, \"recovery anchors overlap netboot hash\")
-
   .netcore_bootloader_hash 0x7FD0 :
   {
     KEEP(*(.netcore_bootloader_hash))
   } > FLASH
   ASSERT(ADDR(.netcore_bootloader_hash) == 0x7FD0, \"netcore hash address changed\")
   ASSERT(SIZEOF(.netcore_bootloader_hash) == 32, \"netcore hash must be 32 bytes\")
-
-  .shared_verify_entry 0x7FF0 :
-  {
-    KEEP(*(.shared_verify_entry))
-  } > FLASH
-  ASSERT(ADDR(.shared_verify_entry) == 0x7FF0, \"shared verifier entry address changed\")
-  ASSERT(SIZEOF(.shared_verify_entry) == 16, \"shared verifier entry must be 16 bytes\")
-
-  .shared_verifier_bss (NOLOAD) : ALIGN(8)
-  {
-    __shared_verifier_bss_start = .;
-    KEEP(*(.shared_verifier_bss))
-    __shared_verifier_bss_end = .;
-  } > RAM
-  ASSERT(__edata <= __policy_handoff_start, \"stage1 data overlaps policy handoff\")
-  ASSERT(__ebss <= __policy_handoff_start, \"stage1 BSS overlaps policy handoff\")
-  ASSERT(__euninit <= __policy_handoff_start, \"stage1 uninit overlaps policy handoff\")
-  ASSERT(__shared_verifier_bss_start >= 0x20000000, \"shared verifier RAM base changed\")
-  ASSERT(__shared_verifier_bss_end <= __policy_handoff_start, \"verifier state overlaps policy handoff\")
 }
 INSERT AFTER .bss;
 ";
-    let shared_sections_path = out_dir.join("shared-verifier.x");
-    fs::write(&shared_sections_path, shared_sections)
-        .unwrap_or_else(|e| panic!("Failed to write shared verifier linker script: {e}"));
+    let hash_section_path = out_dir.join("netcore-hash.x");
+    fs::write(&hash_section_path, netcore_hash_section)
+        .unwrap_or_else(|e| panic!("Failed to write netcore hash linker script: {e}"));
 
     println!("cargo:rustc-link-search={}", out_dir.display());
     println!("cargo:rustc-link-arg-bins=--nmagic");
     println!("cargo:rustc-link-arg-bins=-Tlink.x");
     println!(
         "cargo:rustc-link-arg-bins=-T{}",
-        shared_sections_path.display()
+        hash_section_path.display()
     );
     if env::var("CARGO_FEATURE_DEFMT").is_ok() {
         println!("cargo:rustc-link-arg-bins=-Tdefmt.x");

@@ -587,7 +587,6 @@ impl Unit {
                     offset: 0,
                     firmware_version: [0, 0, 0],
                     netcore_release: 0,
-                    signature_required: false,
                 }
                 .encode(),
             )),

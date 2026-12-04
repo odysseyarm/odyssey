@@ -3,27 +3,22 @@ use std::collections::HashMap;
 use eros::Context as _;
 use odyssey_hub_server::firmware::{self, FileEntry, FirmwareEntry, UpdateStep};
 
-/// A downloaded application image and fields bound by its DFU signature.
+/// An application image and metadata needed by its DFU target.
 pub(super) struct DfuImage {
     pub(super) data: Vec<u8>,
-    pub(super) component: firmware::DfuComponent,
-    pub(super) version: [u32; 3],
-    pub(super) signature: Option<String>,
+    pub(super) metadata: firmware::DfuMetadata,
 }
 
 pub(super) struct ReleaseImage {
     pub(super) data: Vec<u8>,
     pub(super) release: u16,
-    pub(super) component: firmware::DfuComponent,
-    pub(super) signature: Option<String>,
+    pub(super) metadata: firmware::DfuMetadata,
 }
 
 pub(super) struct BootloaderImage {
     pub(super) data: Vec<u8>,
     pub(super) version: semver::Version,
-    pub(super) signed_version: [u32; 3],
-    pub(super) component: firmware::DfuComponent,
-    pub(super) signature: Option<String>,
+    pub(super) metadata: firmware::DfuMetadata,
 }
 
 /// Everything an update writes, fetched before the device is touched.
@@ -126,20 +121,19 @@ impl Downloads {
                 Some(ReleaseImage {
                     data,
                     release,
-                    component: component(device_type, "net-core", &entry.requires_bootloader)
-                        .ok_or_else(|| {
+                    metadata: firmware::DfuMetadata {
+                        component: component(device_type, "net-core", &entry.requires_bootloader)
+                            .ok_or_else(|| {
                             eros::error!("Unknown net-core component for {device_type}")
                         })?,
-                    signature: file.signature.clone(),
+                        requires_bootloader: entry.requires_bootloader.clone(),
+                    },
                 })
             }
             _ => None,
         };
 
         let mut applications = HashMap::new();
-        let app_version = entry
-            .version_parts()
-            .ok_or_else(|| eros::error!("Invalid application version {}", entry.version))?;
         for (slot_file, file) in application_files {
             tracing::info!("Downloading {} for {}", slot_file, entry.version);
             let data = download_image(
@@ -155,12 +149,13 @@ impl Downloads {
                 slot_file,
                 DfuImage {
                     data,
-                    component: component(device_type, "app", &entry.requires_bootloader)
-                        .ok_or_else(|| {
-                            eros::error!("Unknown application component for {device_type}")
-                        })?,
-                    version: app_version,
-                    signature: file.signature.clone(),
+                    metadata: firmware::DfuMetadata {
+                        component: component(device_type, "app", &entry.requires_bootloader)
+                            .ok_or_else(|| {
+                                eros::error!("Unknown application component for {device_type}")
+                            })?,
+                        requires_bootloader: entry.requires_bootloader.clone(),
+                    },
                 },
             );
         }
@@ -179,27 +174,20 @@ impl Downloads {
                     file,
                 )
                 .await?;
-                let part = |value: u64| {
-                    u32::try_from(value).context("Bootloader version exceeds signed metadata range")
-                };
-                let signed_version = [
-                    part(version.major)?,
-                    part(version.minor)?,
-                    part(version.patch)?,
-                ];
                 Some(BootloaderImage {
                     data,
                     version: version.clone(),
-                    signed_version,
-                    component: component(
-                        device_type,
-                        "stage2-bootloader",
-                        &entry.requires_bootloader,
-                    )
-                    .ok_or_else(|| {
-                        eros::error!("Unknown bootloader component for {device_type}")
-                    })?,
-                    signature: file.signature.clone(),
+                    metadata: firmware::DfuMetadata {
+                        component: component(
+                            device_type,
+                            "stage2-bootloader",
+                            &entry.requires_bootloader,
+                        )
+                        .ok_or_else(|| {
+                            eros::error!("Unknown bootloader component for {device_type}")
+                        })?,
+                        requires_bootloader: entry.requires_bootloader.clone(),
+                    },
                 })
             }
             None => None,
@@ -240,7 +228,6 @@ mod tests {
                         size: 1,
                         version: None,
                         release: None,
-                        signature: None,
                     },
                 )]),
                 released: None,
@@ -252,28 +239,25 @@ mod tests {
         }
     }
     #[test]
-    fn maps_marker_and_secure_release_to_signature_components() {
-        let legacy = semver::Version::new(1, 9, 9);
-        let secure = semver::Version::new(2, 0, 0);
+    fn maps_unsigned_and_secure_generations_to_secure_roles() {
+        let old = semver::Version::new(1, 9, 9);
+        let signed = semver::Version::new(2, 0, 0);
+        let unsigned = semver::Version::new(3, 0, 0);
         assert_eq!(
-            component("marker-control-board", "app", &legacy),
+            component("marker-control-board", "app", &old),
             Some(firmware::DfuComponent::MarkerApp)
         );
         assert_eq!(
-            component("atslite1", "app", &legacy),
+            component("atslite1", "app", &old),
             Some(firmware::DfuComponent::Lite1App)
         );
         assert_eq!(
-            component("atslite1", "app", &secure),
+            component("atslite1", "app", &signed),
             Some(firmware::DfuComponent::Lite1SecureApp)
         );
         assert_eq!(
-            component("atslite1", "net-core", &secure),
-            Some(firmware::DfuComponent::Lite1SecureNetCore)
-        );
-        assert_eq!(
-            component("atslite1", "stage2-bootloader", &secure),
-            Some(firmware::DfuComponent::Lite1SecureBootloader)
+            component("atslite1", "app", &unsigned),
+            Some(firmware::DfuComponent::Lite1SecureApp)
         );
     }
 }

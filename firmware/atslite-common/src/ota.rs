@@ -9,13 +9,12 @@
 //! describes the whole flow.
 
 use better_ota::Slots;
+use firmware_image::Component;
 use odyssey_protocol::ota::{Code, Image};
-use release_signing::Component;
 
 /// nRF5340 flash page, the erase unit.
 const PAGE_SIZE: u32 = 4096;
-/// Board the firmware runs on. Selects the signature component id, so a signed image for one
-/// product does not install on the other.
+/// Board the firmware runs on. Selects the image role recorded in integrity metadata.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Product {
     Lite1,
@@ -68,27 +67,14 @@ pub struct FlashSlots {
     layout: Layout,
     target_app: u8,
     erased_until: [u32; 2],
-    operational_verifier: Option<
-        fn(Component, u32, [u32; 3], &[u8; 32], &[u8; release_signing::SIGNATURE_LEN]) -> bool,
-    >,
 }
 
 impl FlashSlots {
     pub const fn new(layout: Layout) -> Self {
-        Self::new_with_verifier(layout, None)
-    }
-
-    pub const fn new_with_verifier(
-        layout: Layout,
-        operational_verifier: Option<
-            fn(Component, u32, [u32; 3], &[u8; 32], &[u8; release_signing::SIGNATURE_LEN]) -> bool,
-        >,
-    ) -> Self {
         Self {
             target_app: 1 - layout.running_app,
             layout,
             erased_until: [0; 2],
-            operational_verifier,
         }
     }
 
@@ -207,29 +193,10 @@ impl Slots for FlashSlots {
             (Product::LegacyAtslite, Image::NetCore) => Component::LegacyAtsliteNetCore,
         }
     }
-    #[cfg(feature = "signed-ota")]
-    fn verify_signature(
-        &self,
-        component: Component,
-        size: u32,
-        version: [u32; 3],
-        hash: &[u8; 32],
-        signature: &[u8; release_signing::SIGNATURE_LEN],
-    ) -> bool {
-        if self.layout.product == Product::Lite1 {
-            self.operational_verifier
-                .is_some_and(|verify| verify(component, size, version, hash, signature))
-        } else {
-            let message = release_signing::message(component, size, version, hash);
-            release_signing::verify(&message, signature)
-        }
-    }
-
-    #[cfg(feature = "signed-ota")]
     async fn write_header(
         &mut self,
         image: Image,
-        header: &[u8; release_signing::DFU_HEADER_LEN],
+        header: &[u8; firmware_image::DFU_HEADER_LEN],
     ) -> Result<(), Code> {
         use embedded_storage::nor_flash::NorFlash;
 
@@ -314,7 +281,7 @@ mod tests {
     use super::{Product, image_prefix};
 
     #[test]
-    fn signed_slot_prefix_applies_only_to_lite1() {
+    fn slot_prefix_applies_only_to_lite1() {
         assert_eq!(image_prefix(Product::Lite1), 512);
         assert_eq!(image_prefix(Product::LegacyAtslite), 0);
     }

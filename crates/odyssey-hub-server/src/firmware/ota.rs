@@ -78,18 +78,6 @@ pub enum OtaError {
     ImageUnsupported(Image),
     #[error("device did not return expected application/net-core versions after reboot")]
     VersionMismatch,
-    #[error("device only installs signed firmware but manifest image {0} has no signature")]
-    MissingSignature(&'static str),
-    #[error("manifest signature for {0} is not 128 hex characters")]
-    InvalidSignature(&'static str),
-    #[error("secure ATS Lite signature does not match release metadata")]
-    SignatureRejected,
-    #[error("secure ATS Lite device did not require signature verification")]
-    SignatureModeMismatch,
-    #[error(
-        "device rejected the firmware signature and kept its current firmware; the image is not signed by a release key it trusts"
-    )]
-    DeviceRejectedSignature,
 }
 
 /// Carries one OTA request frame to the device and returns its status reply.
@@ -123,6 +111,7 @@ pub struct VerifiedImage<'a> {
 /// `application` for a single image, `app_a`/`app_b` for dual-bank units.
 #[derive(Clone, Copy, Debug)]
 pub struct Images<'a> {
+    pub device_type: &'a str,
     pub application: Option<VerifiedImage<'a>>,
     pub app_a: Option<VerifiedImage<'a>>,
     pub app_b: Option<VerifiedImage<'a>>,
@@ -132,8 +121,8 @@ pub struct Images<'a> {
     /// `requires_bootloader` is above it is refused before any radio traffic.
     /// ATS Lite reports it over the control channel (`Device::bootloader_version`); see
     /// `RADIO_OTA_MIN_BOOTLOADER` in odyssey-desktop's
-    /// `firmware_update/update_manager.rs` for why. The marker has one
-    /// bootloader version; see `accessories/ota.rs`.
+    /// `firmware_update/update_manager.rs` for why. Marker physical-provisioning
+    /// generations define their compatible floor in `accessories/ota.rs`.
     pub known_bootloader_floor: &'a semver::Version,
 }
 
@@ -154,36 +143,6 @@ async fn exchange<T: OtaTransport>(
     Ok(status)
 }
 
-/// Builds the signature record for `file` when the device requires signatures: `version` as
-/// three little-endian words, then the signature. `version` is what the signature binds the
-/// image to: the application semver, or `[release, 0, 0]` for the net core. Devices that do
-/// not require signatures never get the frames, so older firmware that does not know the
-/// opcode is not sent it.
-fn signature_record(
-    status: &Status,
-    name: &'static str,
-    file: &FileEntry,
-    version: [u32; 3],
-) -> Result<Option<[u8; ota::SIGNATURE_RECORD_LEN]>, OtaError> {
-    if !status.signature_required {
-        return Ok(None);
-    }
-    let hex = file
-        .signature
-        .as_deref()
-        .ok_or(OtaError::MissingSignature(name))?;
-    let signature = hex::decode(hex)
-        .ok()
-        .and_then(|bytes| <[u8; ota::SIGNATURE_LEN]>::try_from(bytes).ok())
-        .ok_or(OtaError::InvalidSignature(name))?;
-    let mut record = [0; ota::SIGNATURE_RECORD_LEN];
-    for (index, word) in version.into_iter().enumerate() {
-        record[index * 4..index * 4 + 4].copy_from_slice(&word.to_le_bytes());
-    }
-    record[12..].copy_from_slice(&signature);
-    Ok(Some(record))
-}
-
 fn ensure_image(image: VerifiedImage<'_>, name: &'static str) -> Result<(), OtaError> {
     if image.bytes.is_empty()
         || u64::try_from(image.bytes.len()).ok() != Some(image.manifest.size)
@@ -193,40 +152,12 @@ fn ensure_image(image: VerifiedImage<'_>, name: &'static str) -> Result<(), OtaE
     }
     Ok(())
 }
-fn verify_secure_signature(
-    image: VerifiedImage<'_>,
-    component: release_signing::Component,
-    version: [u32; 3],
-    name: &'static str,
-) -> Result<(), OtaError> {
-    let signature: [u8; release_signing::SIGNATURE_LEN] = image
-        .manifest
-        .signature
-        .as_deref()
-        .ok_or(OtaError::MissingSignature(name))
-        .and_then(|signature| {
-            hex::decode(signature)
-                .ok()
-                .and_then(|bytes| bytes.try_into().ok())
-                .ok_or(OtaError::InvalidSignature(name))
-        })?;
-    let size =
-        u32::try_from(image.bytes.len()).map_err(|_too_long| OtaError::InvalidImage(name))?;
-    let hash: [u8; 32] = sha2::Sha256::digest(image.bytes).into();
-    let message = release_signing::message(component, size, version, &hash);
-    if release_signing::verify_production(&message, &signature) {
-        Ok(())
-    } else {
-        Err(OtaError::SignatureRejected)
-    }
-}
 
 async fn transfer<T: OtaTransport>(
     transport: &mut T,
     image: Image,
     bytes: &[u8],
     link: LinkMtu,
-    signature: Option<[u8; ota::SIGNATURE_RECORD_LEN]>,
 ) -> Result<(), OtaError> {
     let size =
         u32::try_from(bytes.len()).map_err(|_conversion_error| OtaError::InvalidImage("image"))?;
@@ -279,21 +210,6 @@ async fn transfer<T: OtaTransport>(
     if status.staged & image.bit() == 0 {
         return Err(OtaError::NotStaged(image));
     }
-    if let Some(record) = signature {
-        for (index, bytes) in record.chunks(chunk_size).enumerate() {
-            let offset = u8::try_from(index * chunk_size)
-                .map_err(|_conversion_error| OtaError::InvalidImage("signature"))?;
-            exchange(
-                transport,
-                Request::Signature {
-                    image,
-                    offset,
-                    bytes,
-                },
-            )
-            .await?;
-        }
-    }
     Ok(())
 }
 async fn transfer_safely<T: OtaTransport>(
@@ -301,9 +217,8 @@ async fn transfer_safely<T: OtaTransport>(
     image: Image,
     bytes: &[u8],
     link: LinkMtu,
-    signature: Option<[u8; ota::SIGNATURE_RECORD_LEN]>,
 ) -> Result<(), OtaError> {
-    match transfer(transport, image, bytes, link, signature).await {
+    match transfer(transport, image, bytes, link).await {
         Ok(()) => Ok(()),
         Err(error) => {
             let _ = exchange(transport, Request::Abort).await;
@@ -331,13 +246,11 @@ pub async fn send<T: OtaTransport>(
     entry: &FirmwareEntry,
     images: Images<'_>,
 ) -> Result<(), OtaError> {
-    if link == LinkMtu::Packet
-        && !odyssey_firmware_manifest::ats_lite_target_compatible(
-            "atslite1",
-            entry,
-            Some(images.known_bootloader_floor),
-        )
-    {
+    if !odyssey_firmware_manifest::ats_lite_target_compatible(
+        images.device_type,
+        entry,
+        Some(images.known_bootloader_floor),
+    ) {
         return Err(OtaError::IncompatibleBootloaderFormat);
     }
     if entry.requires_bootloader > *images.known_bootloader_floor {
@@ -346,38 +259,10 @@ pub async fn send<T: OtaTransport>(
             known: images.known_bootloader_floor.to_string(),
         });
     }
-    let secure_format =
-        link == LinkMtu::Packet && entry.requires_bootloader >= semver::Version::new(2, 0, 0);
-    if secure_format {
-        let component = release_signing::Component::Lite1SecureApp;
-        for image in [images.application, images.app_a, images.app_b]
-            .into_iter()
-            .flatten()
-        {
-            ensure_image(image, "application")?;
-            verify_secure_signature(image, component, images.app_version, "application")?;
-        }
-        if let Some(netcore) = images.netcore {
-            let release = netcore
-                .manifest
-                .release
-                .ok_or(OtaError::InvalidImage("net-core"))?;
-            ensure_image(netcore, "net-core")?;
-            verify_secure_signature(
-                netcore,
-                release_signing::Component::Lite1SecureNetCore,
-                [u32::from(release), 0, 0],
-                "net-core",
-            )?;
-        }
-    }
 
     let status = exchange(transport, Request::Query).await?;
     if status.supported == 0 {
         return Err(OtaError::Unsupported);
-    }
-    if secure_format && !status.signature_required {
-        return Err(OtaError::SignatureModeMismatch);
     }
     let (slot_name, application) = match status.app_slot {
         0 => ("app", images.application),
@@ -391,12 +276,6 @@ pub async fn send<T: OtaTransport>(
     if status.supported & app_image.bit() == 0 {
         return Err(OtaError::ImageUnsupported(app_image));
     }
-    let app_signature = signature_record(
-        &status,
-        "application",
-        application.manifest,
-        images.app_version,
-    )?;
 
     if let Some(netcore) = images.netcore {
         ensure_image(netcore, "net-core")?;
@@ -421,22 +300,9 @@ pub async fn send<T: OtaTransport>(
             return Err(OtaError::ImageUnsupported(Image::NetCore));
         }
         let netcore = images.netcore.ok_or(OtaError::MissingImage("net-core"))?;
-        let netcore_signature = signature_record(
-            &status,
-            "net-core",
-            netcore.manifest,
-            [u32::from(netcore_target), 0, 0],
-        )?;
-        transfer_safely(
-            transport,
-            Image::NetCore,
-            netcore.bytes,
-            link,
-            netcore_signature,
-        )
-        .await?;
+        transfer_safely(transport, Image::NetCore, netcore.bytes, link).await?;
     }
-    transfer_safely(transport, app_image, application.bytes, link, app_signature).await?;
+    transfer_safely(transport, app_image, application.bytes, link).await?;
     let status = match exchange(transport, Request::Query).await {
         Ok(status) => status,
         Err(error) => {
@@ -469,10 +335,8 @@ pub async fn send<T: OtaTransport>(
     // link. The versions seen after reconnecting are the authority.
     let committed = exchange(transport, Request::Commit).await;
     // A unit that answers the commit with an error did not commit and will not reboot.
-    match committed {
-        Err(OtaError::Device(Code::Signature)) => return Err(OtaError::DeviceRejectedSignature),
-        Err(error @ OtaError::Device(_)) => return Err(error),
-        _ => {}
+    if let Err(error @ OtaError::Device(_)) = committed {
+        return Err(error);
     }
     let verified = transport
         .verify_reconnected(images.app_version, expected_netcore)
@@ -490,9 +354,9 @@ pub async fn send<T: OtaTransport>(
 #[cfg(test)]
 mod tests {
     use better_ota::{Action, Receiver, Slots};
+    use firmware_image::Component;
     use odyssey_firmware_manifest::{FileEntry, FirmwareEntry};
     use odyssey_protocol::ota::{self, Code, Image, Request};
-    use release_signing::Component;
     use sha2::Digest as _;
 
     use super::{Images, LinkMtu, OtaError, OtaTransport, VerifiedImage, exchange, send, transfer};
@@ -501,6 +365,8 @@ mod tests {
         app: Vec<u8>,
         netcore: Vec<u8>,
         commits: usize,
+        headers: Vec<(Image, [u8; firmware_image::DFU_HEADER_LEN])>,
+        headers_at_commit: usize,
     }
 
     impl Flash {
@@ -509,6 +375,8 @@ mod tests {
                 app: vec![0xff; 256],
                 netcore: vec![0xff; 256],
                 commits: 0,
+                headers: Vec::new(),
+                headers_at_commit: 0,
             }
         }
     }
@@ -555,6 +423,15 @@ mod tests {
             }
         }
 
+        fn write_header(
+            &mut self,
+            image: Image,
+            header: &[u8; firmware_image::DFU_HEADER_LEN],
+        ) -> impl Future<Output = Result<(), Code>> {
+            self.headers.push((image, *header));
+            std::future::ready(Ok(()))
+        }
+
         fn valid(&mut self, _image: Image, _size: u32) -> impl Future<Output = Result<(), Code>> {
             std::future::ready(Ok(()))
         }
@@ -564,6 +441,7 @@ mod tests {
             _app_size: Option<u32>,
             _netcore_size: Option<u32>,
         ) -> impl Future<Output = Result<(), Code>> {
+            self.headers_at_commit = self.headers.len();
             self.commits += 1;
             std::future::ready(Ok(()))
         }
@@ -587,8 +465,7 @@ mod tests {
         target_netcore: u16,
         corrupt_next_data: bool,
         reset: bool,
-        require_signature: bool,
-        signatures: Vec<Vec<u8>>,
+        protocol_version: u8,
         refuse_commit: Option<Code>,
     }
 
@@ -603,8 +480,7 @@ mod tests {
                 target_netcore: 2,
                 corrupt_next_data,
                 reset: false,
-                require_signature: false,
-                signatures: Vec::new(),
+                protocol_version: ota::PROTOCOL_VERSION,
                 refuse_commit: None,
             }
         }
@@ -616,9 +492,6 @@ mod tests {
             if self.corrupt_next_data && frame.first() == Some(&2) && frame.len() > 5 {
                 frame[5] ^= 1;
                 self.corrupt_next_data = false;
-            }
-            if frame.first() == Some(&5) {
-                self.signatures.push(frame.clone());
             }
             if let (Some(code), Ok(Request::Commit)) = (self.refuse_commit, Request::decode(&frame))
             {
@@ -635,14 +508,15 @@ mod tests {
                 Ok(Action::Reset) => self.reset = true,
                 Ok(Action::Continue) | Err(_) => {}
             }
-            let mut status = self.receiver.status(
+            let status = self.receiver.status(
                 self.slot,
                 Image::Application.bit() | Image::NetCore.bit(),
                 self.app_version,
                 self.current_netcore,
             );
-            status.signature_required = self.require_signature;
-            Ok(status.encode())
+            let mut bytes = status.encode();
+            bytes[0] = self.protocol_version;
+            Ok(bytes)
         }
 
         fn verify_reconnected(
@@ -662,7 +536,6 @@ mod tests {
             size: bytes.len() as u64,
             version: None,
             release,
-            signature: None,
         }
     }
 
@@ -678,35 +551,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn secure_radio_target_requires_component_bound_signature_before_query() {
-        let app = b"secure application";
+    async fn status_with_another_protocol_version_is_refused_before_any_image_write() {
+        let app = b"unsigned application";
         let app_file = file(app, None);
-        let mut target = entry();
-        target.requires_bootloader = semver::Version::new(2, 0, 0);
-        let mut device = Device::new(false);
-
-        let result = send(
-            &mut device,
-            LinkMtu::Packet,
-            &target,
-            Images {
-                application: None,
-                app_a: None,
-                app_b: Some(VerifiedImage {
-                    bytes: app,
-                    manifest: &app_file,
-                }),
-                netcore: None,
-                app_version: [2, 0, 0],
-                known_bootloader_floor: &semver::Version::new(2, 0, 0),
-            },
-        )
-        .await;
-        assert!(matches!(
-            result,
-            Err(OtaError::MissingSignature("application"))
-        ));
-        assert_eq!(device.flash.commits, 0);
+        for version in [0, 2, 3] {
+            let mut device = Device::new(false);
+            device.protocol_version = version;
+            let result = update(&mut device, LinkMtu::Packet, (app, &app_file), None).await;
+            assert!(
+                matches!(result, Err(OtaError::Status(Code::InvalidFrame))),
+                "version {version}: {result:?}"
+            );
+            assert!(device.flash.app.iter().all(|byte| *byte == 0xff));
+            assert_eq!(device.flash.commits, 0);
+            assert_eq!(device.flash.headers.len(), 0);
+        }
     }
     #[tokio::test]
     async fn stages_target_bank_and_netcore_before_one_commit() {
@@ -723,6 +582,7 @@ mod tests {
             LinkMtu::Marker,
             &entry(),
             Images {
+                device_type: "atslite1",
                 application: None,
                 app_a: Some(VerifiedImage {
                     bytes: app_a,
@@ -760,6 +620,7 @@ mod tests {
             LinkMtu::Packet,
             &entry(),
             Images {
+                device_type: "atslite1",
                 application: None,
                 app_a: None,
                 app_b: Some(VerifiedImage {
@@ -824,15 +685,9 @@ mod tests {
         let app_file = file(app, None);
         let mut device = Device::new(false);
         device.target_netcore = device.current_netcore;
-        transfer(
-            &mut device,
-            Image::Application,
-            stale,
-            LinkMtu::Packet,
-            None,
-        )
-        .await
-        .expect("stage stale image");
+        transfer(&mut device, Image::Application, stale, LinkMtu::Packet)
+            .await
+            .expect("stage stale image");
         assert_ne!(device.receiver.status(2, 0, [0; 3], 0).staged, 0);
 
         update(&mut device, LinkMtu::Packet, (app, &app_file), None)
@@ -841,13 +696,6 @@ mod tests {
 
         assert_eq!(device.flash.commits, 1);
         assert_eq!(&device.flash.app[..app.len()], app);
-    }
-
-    fn signed_file(bytes: &[u8], release: Option<u16>, fill: u8) -> FileEntry {
-        FileEntry {
-            signature: Some(hex::encode([fill; ota::SIGNATURE_LEN])),
-            ..file(bytes, release)
-        }
     }
 
     async fn update(
@@ -865,6 +713,7 @@ mod tests {
             link,
             &entry(),
             Images {
+                device_type: "atslite1",
                 application: None,
                 app_a: None,
                 app_b: Some(VerifiedImage {
@@ -879,33 +728,13 @@ mod tests {
         .await
     }
 
-    /// Signature frames for a record of `version` and a signature of `fill` bytes, split into
-    /// chunks of at most `chunk` bytes.
-    fn frames(image: u8, version: [u32; 3], fill: u8, chunk: usize) -> Vec<Vec<u8>> {
-        let mut record = Vec::new();
-        for word in version {
-            record.extend(word.to_le_bytes());
-        }
-        record.extend([fill; ota::SIGNATURE_LEN]);
-        record
-            .chunks(chunk)
-            .enumerate()
-            .map(|(index, bytes)| {
-                let mut frame = vec![5, image, u8::try_from(index * chunk).expect("offset")];
-                frame.extend(bytes);
-                frame
-            })
-            .collect()
-    }
-
     #[tokio::test]
-    async fn historical_signature_follows_each_staged_image_on_one_x_bootloader() {
-        let app = b"signed application image";
-        let netcore = b"signed network core image";
-        let app_file = signed_file(app, None, 0xa1);
-        let netcore_file = signed_file(netcore, Some(2), 0xb2);
+    async fn device_builds_headers_from_component_size_and_sha256_before_commit() {
+        let app = b"application image";
+        let netcore = b"network core image";
+        let app_file = file(app, None);
+        let netcore_file = file(netcore, Some(2));
         let mut device = Device::new(false);
-        device.require_signature = true;
 
         update(
             &mut device,
@@ -914,105 +743,74 @@ mod tests {
             Some((netcore, &netcore_file)),
         )
         .await
-        .expect("signed update");
+        .expect("update");
 
-        let expected = [
-            frames(1, [2, 0, 0], 0xb2, ota::MAX_FRAME),
-            frames(0, [1, 2, 3], 0xa1, ota::MAX_FRAME),
-        ]
-        .concat();
-        assert_eq!(device.signatures, expected);
-        assert_eq!(device.signatures.len(), 2);
+        let header = |component, bytes: &[u8]| {
+            firmware_image::dfu_header(
+                component,
+                u32::try_from(bytes.len()).expect("size"),
+                &sha2::Sha256::digest(bytes).into(),
+            )
+        };
+        assert_eq!(
+            device.flash.headers,
+            [
+                (Image::Application, header(Component::Lite1App, app)),
+                (Image::NetCore, header(Component::Lite1NetCore, netcore)),
+            ]
+        );
+        assert_eq!(device.flash.headers_at_commit, 2);
         assert_eq!(device.flash.commits, 1);
     }
 
     #[tokio::test]
-    async fn device_requiring_signatures_refuses_unsigned_manifest_before_any_transfer() {
-        let app = b"unsigned application image";
+    async fn legacy_bootloader_numbers_do_not_select_modern_lite1_layout() {
+        let app = b"legacy unsigned application";
         let app_file = file(app, None);
         let mut device = Device::new(false);
-        device.require_signature = true;
-
-        let result = update(&mut device, LinkMtu::Packet, (app, &app_file), None).await;
-
-        assert!(matches!(
-            result,
-            Err(OtaError::MissingSignature("application"))
-        ));
-        assert_eq!(device.flash.app, vec![0xff; 256]);
-        assert_eq!(device.flash.commits, 0);
+        device.target_netcore = device.current_netcore;
+        let mut target = entry();
+        target.requires_bootloader = semver::Version::new(2, 0, 0);
+        send(
+            &mut device,
+            LinkMtu::Packet,
+            &target,
+            Images {
+                device_type: "legacy-atslite1",
+                application: None,
+                app_a: None,
+                app_b: Some(VerifiedImage {
+                    bytes: app,
+                    manifest: &app_file,
+                }),
+                netcore: None,
+                app_version: [1, 2, 3],
+                known_bootloader_floor: &semver::Version::new(3, 0, 0),
+            },
+        )
+        .await
+        .expect("legacy layout remains independent of modern stage1 generations");
+        assert_eq!(device.flash.commits, 1);
+        assert_eq!(&device.flash.app[..app.len()], app);
     }
 
     #[tokio::test]
-    async fn malformed_signature_is_rejected() {
+    async fn commit_refusal_reports_reason_without_waiting_for_reboot() {
         let app = b"application image";
-        let mut app_file = file(app, None);
-        app_file.signature = Some("abcd".into());
-        let mut device = Device::new(false);
-        device.require_signature = true;
-
-        let result = update(&mut device, LinkMtu::Packet, (app, &app_file), None).await;
-
-        assert!(matches!(
-            result,
-            Err(OtaError::InvalidSignature("application"))
-        ));
-    }
-
-    #[tokio::test]
-    async fn commit_refused_by_the_device_reports_its_reason_without_waiting_for_a_reboot() {
-        let app = b"signed application image";
-        let app_file = signed_file(app, None, 0xa1);
-        for (refusal, signature_rejected) in [(Code::Signature, true), (Code::Flash, false)] {
+        let app_file = file(app, None);
+        for refusal in [Code::Checksum, Code::Flash] {
             let mut device = Device::new(false);
-            device.require_signature = true;
             device.target_netcore = device.current_netcore;
             device.refuse_commit = Some(refusal);
 
             let result = update(&mut device, LinkMtu::Packet, (app, &app_file), None).await;
 
             assert!(
-                match &result {
-                    Err(OtaError::DeviceRejectedSignature) => signature_rejected,
-                    Err(OtaError::Device(code)) => !signature_rejected && *code == refusal,
-                    _ => false,
-                },
+                matches!(&result, Err(OtaError::Device(code)) if *code == refusal),
                 "unexpected OTA result for {refusal:?}: {result:?}"
             );
             assert_eq!(device.flash.commits, 0);
             assert!(!device.reset);
         }
-    }
-
-    #[tokio::test]
-    async fn device_not_requiring_signatures_is_never_sent_one() {
-        let app = b"signed application image";
-        let app_file = signed_file(app, None, 0xa1);
-        let mut device = Device::new(false);
-        device.target_netcore = device.current_netcore;
-
-        update(&mut device, LinkMtu::Packet, (app, &app_file), None)
-            .await
-            .expect("update");
-
-        assert_eq!(device.signatures.len(), 0);
-    }
-
-    #[tokio::test]
-    async fn marker_link_sends_the_signature_record_in_chunks_that_fit_one_gatt_write() {
-        let app = b"signed application image";
-        let app_file = signed_file(app, None, 0xa1);
-        let mut device = Device::new(false);
-        device.require_signature = true;
-        device.target_netcore = device.current_netcore;
-
-        update(&mut device, LinkMtu::Marker, (app, &app_file), None)
-            .await
-            .expect("signed marker update");
-
-        assert_eq!(device.signatures, frames(0, [1, 2, 3], 0xa1, 12));
-        assert_eq!(device.signatures.len(), 7);
-        assert!(device.signatures.iter().all(|frame| frame.len() <= 20));
-        assert_eq!(device.flash.commits, 1);
     }
 }

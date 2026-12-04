@@ -1,9 +1,7 @@
 //! The OTA state machine. `lib.rs` describes how it fits into the update flow.
 
-use odyssey_protocol::ota::{Code, Crc32, Image, MAX_FRAME, Request, SIGNATURE_RECORD_LEN, Status};
-use release_signing::Component;
-#[cfg(feature = "signed")]
-use {odyssey_protocol::ota::SIGNATURE_LEN, release_signing::Sha256};
+use firmware_image::{Component, DFU_HEADER_LEN, Sha256, dfu_header};
+use odyssey_protocol::ota::{Code, Crc32, Image, MAX_FRAME, Request, Status};
 
 /// Flash word size. Every write starts on, and (except for an image's tail) covers whole words.
 const WRITE_ALIGNMENT: usize = 4;
@@ -12,8 +10,6 @@ const VERIFY_CHUNK: usize = 64;
 /// Smallest image the receiver accepts: the stack pointer and reset vector the validity check
 /// reads.
 const MIN_IMAGE_SIZE: u32 = 8;
-/// Whether `Commit` requires a trusted signature on every staged image.
-const SIGNATURE_REQUIRED: bool = cfg!(feature = "signed");
 /// Largest data payload (`MAX_FRAME` minus opcode and offset) rounded up to a whole flash word.
 const MAX_WRITE: usize = (MAX_FRAME - 5).next_multiple_of(WRITE_ALIGNMENT);
 
@@ -45,26 +41,15 @@ pub trait Slots {
         offset: u32,
         data: &mut [u8],
     ) -> impl core::future::Future<Output = Result<(), Code>>;
-    /// Component id the image is signed as. Binds a signature to this board and image, so a
-    /// signed image for another product does not verify here.
+    /// Component id recorded in image metadata for this board and image.
     fn component(&self, image: Image) -> Component;
-    #[cfg(feature = "signed")]
-    fn verify_signature(
-        &self,
-        component: Component,
-        size: u32,
-        version: [u32; 3],
-        hash: &[u8; 32],
-        signature: &[u8; SIGNATURE_LEN],
-    ) -> bool {
-        let message = release_signing::message(component, size, version, hash);
-        release_signing::verify(&message, signature)
-    }
-    #[cfg(feature = "signed")]
+    /// Writes the integrity header the slot verifier checks at boot. Runs on `Commit`, after the
+    /// image passed the CRC-32 and validity checks and before the activation metadata is written.
+    /// Single-slot backends may ignore it.
     fn write_header(
         &mut self,
         _image: Image,
-        _header: &[u8; release_signing::DFU_HEADER_LEN],
+        _header: &[u8; DFU_HEADER_LEN],
     ) -> impl core::future::Future<Output = Result<(), Code>> {
         async { Ok(()) }
     }
@@ -102,20 +87,6 @@ struct Transfer {
     offset: u32,
 }
 
-/// A signature record assembled from in-order chunks.
-#[derive(Clone, Copy, Debug)]
-struct SignatureBuffer {
-    received: u8,
-    bytes: [u8; SIGNATURE_RECORD_LEN],
-}
-
-impl SignatureBuffer {
-    const EMPTY: Self = Self {
-        received: 0,
-        bytes: [0; SIGNATURE_RECORD_LEN],
-    };
-}
-
 /// Stages images and activates them only after explicit commit.
 ///
 /// One receiver serves one session. The transport must feed it one frame at a time and call
@@ -128,8 +99,8 @@ pub struct Receiver {
     transfer: Option<Transfer>,
     app_size: Option<u32>,
     netcore_size: Option<u32>,
-    /// Signature record received so far for each image, indexed by `Image as usize`.
-    signatures: [SignatureBuffer; 2],
+    /// SHA-256 of each staged image as read back from flash, indexed by `Image as usize`.
+    digests: [[u8; 32]; 2],
 }
 
 impl Default for Receiver {
@@ -146,7 +117,7 @@ impl Receiver {
             transfer: None,
             app_size: None,
             netcore_size: None,
-            signatures: [SignatureBuffer::EMPTY; 2],
+            digests: [[0; 32]; 2],
         }
     }
 
@@ -173,7 +144,6 @@ impl Receiver {
                 } else if self.staged_size(image).is_some() {
                     Err(Code::Busy)
                 } else {
-                    self.signatures[image as usize] = SignatureBuffer::EMPTY;
                     self.transfer = Some(Transfer {
                         image,
                         size,
@@ -184,11 +154,6 @@ impl Receiver {
                 }
             }
             Request::Data { offset, data } => self.data(slots, offset, data).await,
-            Request::Signature {
-                image,
-                offset,
-                bytes,
-            } => self.signature(image, offset, bytes),
             Request::Commit => self.commit(slots).await,
             Request::Abort => {
                 self.abort();
@@ -222,7 +187,6 @@ impl Receiver {
             offset: self.transfer.map_or(0, |transfer| transfer.offset),
             firmware_version,
             netcore_release,
-            signature_required: SIGNATURE_REQUIRED,
         }
     }
 
@@ -231,7 +195,6 @@ impl Receiver {
         self.transfer = None;
         self.app_size = None;
         self.netcore_size = None;
-        self.signatures = [SignatureBuffer::EMPTY; 2];
     }
 
     async fn data(
@@ -279,6 +242,7 @@ impl Receiver {
         }
 
         let mut crc = Crc32::new();
+        let mut hash = Sha256::new();
         let mut read_offset = 0;
         let mut bytes = [0; VERIFY_CHUNK];
         while read_offset < transfer.size {
@@ -292,6 +256,7 @@ impl Receiver {
                 return Err(Code::Flash);
             }
             crc.update(&bytes[..count]);
+            hash.update(&bytes[..count]);
             read_offset += count as u32;
         }
         if crc.finish() != transfer.checksum {
@@ -302,32 +267,12 @@ impl Receiver {
             self.abort();
             return Err(Code::Image);
         }
+        self.digests[transfer.image as usize] = hash.finalize();
         self.transfer = None;
         match transfer.image {
             Image::Application => self.app_size = Some(transfer.size),
             Image::NetCore => self.netcore_size = Some(transfer.size),
         }
-        Ok(Action::Continue)
-    }
-
-    fn signature(&mut self, image: Image, offset: u8, bytes: &[u8]) -> Result<Action, Code> {
-        // Only an image in flight or staged can be signed; anything else is out of order.
-        let present = self
-            .transfer
-            .is_some_and(|transfer| transfer.image == image)
-            || self.staged_size(image).is_some();
-        if !present {
-            return Err(Code::State);
-        }
-        let buffer = &mut self.signatures[image as usize];
-        if offset != buffer.received {
-            return Err(Code::Offset);
-        }
-        let start = usize::from(offset);
-        let end = start + bytes.len();
-        let target = buffer.bytes.get_mut(start..end).ok_or(Code::Size)?;
-        target.copy_from_slice(bytes);
-        buffer.received = u8::try_from(end).map_err(|_| Code::Size)?;
         Ok(Action::Continue)
     }
 
@@ -338,8 +283,7 @@ impl Receiver {
         if self.app_size.is_none() && self.netcore_size.is_none() {
             return Err(Code::State);
         }
-        // A failed verification or commit drops every staged image; the host restages.
-        if let Err(error) = self.verify_signatures(slots).await {
+        if let Err(error) = self.write_headers(slots).await {
             self.abort();
             return Err(error);
         }
@@ -353,51 +297,17 @@ impl Receiver {
         }
         self.app_size = None;
         self.netcore_size = None;
-        self.signatures = [SignatureBuffer::EMPTY; 2];
         Ok(Action::Reset)
     }
 
-    /// Without the `signed` feature neither the hash nor the verifier is compiled in: the ATS
-    /// application's flash bank has little room to spare.
-    #[cfg(not(feature = "signed"))]
-    async fn verify_signatures(&self, _slots: &mut impl Slots) -> Result<(), Code> {
-        Ok(())
-    }
-
-    /// Hashes each staged image as it sits in flash and checks its signature, so what is
-    /// verified is exactly what the bootloader will install.
-    #[cfg(feature = "signed")]
-    async fn verify_signatures(&self, slots: &mut impl Slots) -> Result<(), Code> {
+    /// Writes each staged image's integrity header: the board's component, the size from `Begin`
+    /// and the SHA-256 taken over the flash read-back that passed the CRC-32 check.
+    async fn write_headers(&self, slots: &mut impl Slots) -> Result<(), Code> {
         for image in [Image::Application, Image::NetCore] {
             let Some(size) = self.staged_size(image) else {
                 continue;
             };
-            let buffer = &self.signatures[image as usize];
-            if usize::from(buffer.received) != SIGNATURE_RECORD_LEN {
-                return Err(Code::Signature);
-            }
-            let (version_bytes, signature) = buffer.bytes.split_at(12);
-            let signature: &[u8; SIGNATURE_LEN] =
-                signature.try_into().map_err(|_| Code::Signature)?;
-            let mut version = [0; 3];
-            for (word, chunk) in version.iter_mut().zip(version_bytes.as_chunks::<4>().0) {
-                *word = u32::from_le_bytes(*chunk);
-            }
-            let mut hash = Sha256::new();
-            let mut offset = 0;
-            let mut bytes = [0; VERIFY_CHUNK];
-            while offset < size {
-                let count = (size - offset).min(VERIFY_CHUNK as u32) as usize;
-                slots.read(image, offset, &mut bytes[..count]).await?;
-                hash.update(&bytes[..count]);
-                offset += count as u32;
-            }
-            let digest = hash.finalize();
-            let component = slots.component(image);
-            if !slots.verify_signature(component, size, version, &digest, signature) {
-                return Err(Code::Signature);
-            }
-            let header = release_signing::dfu_header(component, size, version, &digest, signature);
+            let header = dfu_header(slots.component(image), size, &self.digests[image as usize]);
             slots.write_header(image, &header).await?;
         }
         Ok(())
@@ -420,8 +330,8 @@ impl Receiver {
 mod tests {
     use std::task::{Context, Poll, Waker};
 
+    use firmware_image::Component;
     use odyssey_protocol::ota::{self, Code, Image, Request};
-    use release_signing::Component;
 
     use super::{Action, Receiver, Slots};
 
@@ -433,12 +343,10 @@ mod tests {
         fail_read: bool,
         fail_valid: bool,
         fail_commit: bool,
-        writes: std::vec::Vec<(Image, u32, std::vec::Vec<u8>)>,
         committed: Option<(Option<u32>, Option<u32>)>,
-        headers: std::vec::Vec<[u8; release_signing::DFU_HEADER_LEN]>,
-        use_test_verifier: bool,
-        accept_signature: bool,
-        secure_format: bool,
+        writes: std::vec::Vec<(Image, u32, std::vec::Vec<u8>)>,
+        headers: std::vec::Vec<[u8; firmware_image::DFU_HEADER_LEN]>,
+        headers_at_commit: Option<usize>,
     }
     impl Flash {
         fn new() -> Self {
@@ -453,9 +361,7 @@ mod tests {
                 writes: std::vec::Vec::new(),
                 committed: None,
                 headers: std::vec::Vec::new(),
-                use_test_verifier: false,
-                accept_signature: false,
-                secure_format: false,
+                headers_at_commit: None,
             }
         }
         fn region(&mut self, image: Image) -> &mut [u8; 256] {
@@ -495,34 +401,15 @@ mod tests {
             }
         }
         fn component(&self, image: Image) -> Component {
-            match (self.secure_format, image) {
-                (false, Image::Application) => Component::Lite1App,
-                (false, Image::NetCore) => Component::Lite1NetCore,
-                (true, Image::Application) => Component::Lite1SecureApp,
-                (true, Image::NetCore) => Component::Lite1SecureNetCore,
+            match image {
+                Image::Application => Component::Lite1App,
+                Image::NetCore => Component::Lite1NetCore,
             }
         }
-        #[cfg(feature = "signed")]
-        fn verify_signature(
-            &self,
-            component: Component,
-            size: u32,
-            version: [u32; 3],
-            hash: &[u8; 32],
-            signature: &[u8; ota::SIGNATURE_LEN],
-        ) -> bool {
-            if self.use_test_verifier {
-                self.accept_signature
-            } else {
-                let message = release_signing::message(component, size, version, hash);
-                release_signing::verify(&message, signature)
-            }
-        }
-        #[cfg(feature = "signed")]
         async fn write_header(
             &mut self,
-            _image: Image,
-            header: &[u8; release_signing::DFU_HEADER_LEN],
+            _: Image,
+            header: &[u8; firmware_image::DFU_HEADER_LEN],
         ) -> Result<(), Code> {
             self.headers.push(*header);
             Ok(())
@@ -531,6 +418,7 @@ mod tests {
             if self.fail_commit {
                 return Err(Code::Flash);
             }
+            self.headers_at_commit = Some(self.headers.len());
             self.committed = Some((app, netcore));
             Ok(())
         }
@@ -603,7 +491,6 @@ mod tests {
         );
         assert_eq!(flash.writes.len(), 0);
     }
-    #[cfg(not(feature = "signed"))]
     #[test]
     fn stages_both_images_then_commits_once() {
         let mut receiver = Receiver::new();
@@ -762,7 +649,6 @@ mod tests {
         assert_eq!(flash.committed, None);
     }
 
-    #[cfg(not(feature = "signed"))]
     #[test]
     fn nonword_tail_gets_aligned_padding_but_checksum_uses_image_bytes() {
         let mut receiver = Receiver::new();
@@ -780,365 +666,57 @@ mod tests {
         );
     }
 
-    /// Data chunk of the marker's GATT link, which also sizes its signature chunks.
-    const MARKER_CHUNK: usize = 12;
-
-    fn send_record(
-        receiver: &mut Receiver,
-        flash: &mut Flash,
-        image: Image,
-        record: &[u8; ota::SIGNATURE_RECORD_LEN],
-        chunk: usize,
-    ) -> Result<(), Code> {
-        for (index, bytes) in record.chunks(chunk).enumerate() {
-            request(
-                receiver,
-                flash,
-                Request::Signature {
-                    image,
-                    offset: (index * chunk) as u8,
-                    bytes,
-                },
-            )?;
-        }
-        Ok(())
-    }
-
     #[test]
-    fn signature_needs_an_image_in_flight_or_staged() {
-        let mut receiver = Receiver::new();
-        let mut flash = Flash::new();
-        let record = [0; ota::SIGNATURE_RECORD_LEN];
-        let send = |receiver: &mut Receiver, flash: &mut Flash| {
-            send_record(receiver, flash, Image::Application, &record, MARKER_CHUNK)
-        };
-        assert_eq!(send(&mut receiver, &mut flash), Err(Code::State));
-        request(
-            &mut receiver,
-            &mut flash,
-            Request::Begin {
-                image: Image::NetCore,
-                size: 8,
-                crc32: 0,
-            },
-        )
-        .unwrap();
-        assert_eq!(send(&mut receiver, &mut flash), Err(Code::State));
-        request(&mut receiver, &mut flash, Request::Abort).unwrap();
-        transfer(&mut receiver, &mut flash, Image::Application, &[0; 8]).unwrap();
-        assert_eq!(send(&mut receiver, &mut flash), Ok(()));
-    }
-
-    #[test]
-    fn signature_chunks_must_be_contiguous_and_stay_inside_the_record() {
-        let mut receiver = Receiver::new();
-        let mut flash = Flash::new();
-        transfer(&mut receiver, &mut flash, Image::Application, &[0; 8]).unwrap();
-        let chunk = |offset, bytes| Request::Signature {
-            image: Image::Application,
-            offset,
-            bytes,
-        };
-        assert_eq!(
-            request(&mut receiver, &mut flash, chunk(12, &[0; 4])),
-            Err(Code::Offset)
-        );
-        assert_eq!(
-            request(&mut receiver, &mut flash, chunk(0, &[0; 12])),
-            Ok(Action::Continue)
-        );
-        assert_eq!(
-            request(&mut receiver, &mut flash, chunk(0, &[0; 12])),
-            Err(Code::Offset)
-        );
-        assert_eq!(
-            request(&mut receiver, &mut flash, chunk(12, &[0; 64])),
-            Ok(Action::Continue)
-        );
-        assert_eq!(
-            run(receiver.handle(&mut flash, &[5, 0, 76, 1])),
-            Err(Code::Size)
-        );
-    }
-
-    #[test]
-    fn signature_record_fits_one_frame_or_marker_sized_chunks_and_abort_restarts_it() {
-        let record = [7; ota::SIGNATURE_RECORD_LEN];
-        for chunk in [ota::SIGNATURE_RECORD_LEN, MARKER_CHUNK, 1] {
-            let mut receiver = Receiver::new();
-            let mut flash = Flash::new();
-            transfer(&mut receiver, &mut flash, Image::Application, &[0; 8]).unwrap();
-            assert_eq!(
-                send_record(
-                    &mut receiver,
-                    &mut flash,
-                    Image::Application,
-                    &record,
-                    chunk
-                ),
-                Ok(()),
-                "chunk {chunk}"
-            );
-        }
-        let mut receiver = Receiver::new();
-        let mut flash = Flash::new();
-        transfer(&mut receiver, &mut flash, Image::Application, &[0; 8]).unwrap();
-        request(
-            &mut receiver,
-            &mut flash,
-            Request::Signature {
-                image: Image::Application,
-                offset: 0,
-                bytes: &record[..40],
-            },
-        )
-        .unwrap();
-        request(&mut receiver, &mut flash, Request::Abort).unwrap();
-        transfer(&mut receiver, &mut flash, Image::Application, &[0; 8]).unwrap();
-        assert_eq!(
-            send_record(
-                &mut receiver,
-                &mut flash,
-                Image::Application,
-                &record,
-                MARKER_CHUNK
-            ),
-            Ok(())
-        );
-    }
-
-    #[cfg(feature = "signed")]
-    fn stage_with_signature(
-        receiver: &mut Receiver,
-        flash: &mut Flash,
-        image: Image,
-        bytes: &[u8],
-        version: [u32; 3],
-        signature: [u8; ota::SIGNATURE_LEN],
-    ) {
-        transfer(receiver, flash, image, bytes).unwrap();
-        let mut record = [0; ota::SIGNATURE_RECORD_LEN];
-        for (chunk, word) in record.as_chunks_mut::<4>().0.iter_mut().zip(version) {
-            chunk.copy_from_slice(&word.to_le_bytes());
-        }
-        record[12..].copy_from_slice(&signature);
-        send_record(receiver, flash, image, &record, MARKER_CHUNK).unwrap();
-    }
-
-    #[cfg(feature = "signed")]
-    #[test]
-    fn commit_with_partial_signature_record_is_refused() {
-        let mut receiver = Receiver::new();
-        let mut flash = Flash::new();
-        transfer(&mut receiver, &mut flash, Image::Application, &[1; 8]).unwrap();
-        request(
-            &mut receiver,
-            &mut flash,
-            Request::Signature {
-                image: Image::Application,
-                offset: 0,
-                bytes: &[0; MARKER_CHUNK],
-            },
-        )
-        .unwrap();
-        assert_eq!(
-            request(&mut receiver, &mut flash, Request::Commit),
-            Err(Code::Signature)
-        );
-        assert_eq!(flash.committed, None);
-    }
-
-    #[cfg(feature = "signed")]
-    #[test]
-    fn commit_without_signature_is_refused_and_drops_staged_images() {
-        let mut receiver = Receiver::new();
-        let mut flash = Flash::new();
-        transfer(&mut receiver, &mut flash, Image::Application, &[1; 8]).unwrap();
-        assert_eq!(
-            request(&mut receiver, &mut flash, Request::Commit),
-            Err(Code::Signature)
-        );
-        assert_eq!(receiver.status(0, 3, [0; 3], 0).staged, 0);
-        assert_eq!(flash.committed, None);
-    }
-
-    #[cfg(feature = "signed")]
-    #[test]
-    fn commit_with_untrusted_signature_is_refused() {
-        let mut receiver = Receiver::new();
-        let mut flash = Flash::new();
-        stage_with_signature(
-            &mut receiver,
-            &mut flash,
-            Image::Application,
-            &[1; 8],
-            [1, 2, 3],
-            [0x5a; ota::SIGNATURE_LEN],
-        );
-        assert_eq!(
-            request(&mut receiver, &mut flash, Request::Commit),
-            Err(Code::Signature)
-        );
-        assert_eq!(flash.committed, None);
-    }
-    #[cfg(feature = "signed")]
-    #[test]
-    fn complete_payload_hash_is_written_in_signed_header_before_activation() {
+    fn commit_writes_header_from_component_size_and_readback_sha256_before_activation() {
         let bytes = [0x2a; 73];
-        let version = [2, 3, 4];
-        let signature = [0x6b; ota::SIGNATURE_LEN];
+        let mut hash = firmware_image::Sha256::new();
+        hash.update(&bytes);
+        let digest = hash.finalize();
         let mut receiver = Receiver::new();
         let mut flash = Flash::new();
-        flash.secure_format = true;
-        flash.use_test_verifier = true;
-        flash.accept_signature = true;
-        stage_with_signature(
-            &mut receiver,
-            &mut flash,
-            Image::Application,
-            &bytes,
-            version,
-            signature,
-        );
+        transfer(&mut receiver, &mut flash, Image::Application, &bytes).unwrap();
         assert!(flash.headers.is_empty());
         assert_eq!(
             request(&mut receiver, &mut flash, Request::Commit),
             Ok(Action::Reset)
         );
-        let mut hash = release_signing::Sha256::new();
-        hash.update(&bytes);
-        let expected = release_signing::dfu_header(
-            Component::Lite1SecureApp,
-            bytes.len() as u32,
-            version,
-            &hash.finalize(),
-            &signature,
+        assert_eq!(
+            flash.headers,
+            [firmware_image::dfu_header(Component::Lite1App, 73, &digest)]
         );
-        assert_eq!(flash.headers.as_slice(), &[expected]);
-        assert!(flash.committed.is_some());
+        assert_eq!(flash.headers_at_commit, Some(1));
     }
 
-    #[cfg(feature = "signed")]
     #[test]
-    fn retired_operational_signer_cannot_write_header_or_activate() {
+    fn crc_failure_writes_no_header() {
         let mut receiver = Receiver::new();
         let mut flash = Flash::new();
-        flash.secure_format = true;
-        flash.use_test_verifier = true;
-        flash.accept_signature = false;
-        stage_with_signature(
+        request(
             &mut receiver,
             &mut flash,
-            Image::Application,
-            &[1; 8],
-            [1, 0, 0],
-            [0; ota::SIGNATURE_LEN],
+            Request::Begin {
+                image: Image::Application,
+                size: 8,
+                crc32: 0,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            request(
+                &mut receiver,
+                &mut flash,
+                Request::Data {
+                    offset: 0,
+                    data: &[7; 8]
+                }
+            ),
+            Err(Code::Checksum)
         );
         assert_eq!(
             request(&mut receiver, &mut flash, Request::Commit),
-            Err(Code::Signature)
+            Err(Code::State)
         );
         assert!(flash.headers.is_empty());
         assert_eq!(flash.committed, None);
-    }
-
-    #[cfg(all(feature = "signed", feature = "dev-signing-key"))]
-    mod dev_signed {
-        use release_signing::{Component, Sha256};
-
-        use super::{
-            Action, Code, Flash, Image, Receiver, Request, ota, request, stage_with_signature,
-        };
-
-        /// The public development seed, the same value as in `firmware/release-signing`.
-        const DEV_SEED: [u8; 32] = [
-            0xda, 0x87, 0xce, 0x81, 0xe4, 0xa7, 0x02, 0xa2, 0x7b, 0x21, 0xed, 0xf4, 0xe4, 0x59,
-            0x4f, 0x6f, 0xd2, 0x77, 0x18, 0x9e, 0xe3, 0x95, 0x8c, 0x64, 0x8e, 0x50, 0xec, 0x73,
-            0x35, 0xaa, 0x4b, 0x04,
-        ];
-        const APP: [u8; 8] = [9, 8, 7, 6, 5, 4, 3, 2];
-        const NETCORE: [u8; 8] = [1, 2, 3, 4, 5, 6, 7, 8];
-
-        fn sign(component: Component, bytes: &[u8], version: [u32; 3]) -> [u8; ota::SIGNATURE_LEN] {
-            let mut hash = Sha256::new();
-            hash.update(bytes);
-            let digest = hash.finalize();
-            let message = release_signing::message(component, bytes.len() as u32, version, &digest);
-            salty::Keypair::from(&DEV_SEED).sign(&message).to_bytes()
-        }
-
-        #[test]
-        fn valid_signatures_commit_both_images() {
-            let mut receiver = Receiver::new();
-            let mut flash = Flash::new();
-            let signed = sign;
-            stage_with_signature(
-                &mut receiver,
-                &mut flash,
-                Image::NetCore,
-                &NETCORE,
-                [2, 0, 0],
-                signed(Component::Lite1NetCore, &NETCORE, [2, 0, 0]),
-            );
-            stage_with_signature(
-                &mut receiver,
-                &mut flash,
-                Image::Application,
-                &APP,
-                [1, 2, 3],
-                signed(Component::Lite1App, &APP, [1, 2, 3]),
-            );
-            assert_eq!(
-                request(&mut receiver, &mut flash, Request::Commit),
-                Ok(Action::Reset)
-            );
-            assert_eq!(flash.committed, Some((Some(8), Some(8))));
-        }
-
-        #[test]
-        fn image_changed_after_staging_is_refused() {
-            let mut receiver = Receiver::new();
-            let mut flash = Flash::new();
-            stage_with_signature(
-                &mut receiver,
-                &mut flash,
-                Image::Application,
-                &APP,
-                [1, 2, 3],
-                sign(Component::Lite1App, &APP, [1, 2, 3]),
-            );
-            flash.app[3] ^= 1;
-            assert_eq!(
-                request(&mut receiver, &mut flash, Request::Commit),
-                Err(Code::Signature)
-            );
-            assert_eq!(flash.committed, None);
-        }
-
-        #[test]
-        fn signature_for_another_component_or_version_is_refused() {
-            let wrong = [
-                (Component::Lite1NetCore, [1, 2, 3], [1, 2, 3]),
-                (Component::MarkerApp, [1, 2, 3], [1, 2, 3]),
-                (Component::Lite1App, [1, 2, 3], [1, 2, 4]),
-            ];
-            for (component, signed_version, sent_version) in wrong {
-                let mut receiver = Receiver::new();
-                let mut flash = Flash::new();
-                stage_with_signature(
-                    &mut receiver,
-                    &mut flash,
-                    Image::Application,
-                    &APP,
-                    sent_version,
-                    sign(component, &APP, signed_version),
-                );
-                assert_eq!(
-                    request(&mut receiver, &mut flash, Request::Commit),
-                    Err(Code::Signature),
-                    "{component:?} {signed_version:?} {sent_version:?}"
-                );
-            }
-        }
     }
 }
