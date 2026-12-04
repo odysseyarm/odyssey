@@ -163,6 +163,13 @@ unused device-to-host decoders by rejecting payloads while retaining enum slots;
 never use `serde(skip)` or `skip_deserializing` to retire a published wire variant.
 The same Nix check runs schema-enabled host Clippy with warnings treated as errors.
 
+The macro documentation links to the executable `Version` example in
+`crates/odyssey-protocol/tests/protocol_type.rs`. Nextest runs its layout test
+in every feature configuration. Serde and minicbor enable their corresponding
+encoding tests, which pin the bytes at integer encoding boundaries. The
+postcard compatibility check runs these integration tests with both codecs
+enabled for host and device configurations.
+
 Pull requests and merge groups select this check from protocol crate dependencies,
 schema fixtures, and shared Cargo, Nix and check configuration. Unrelated host-only
 changes skip it. Main-branch pushes, events without a comparison base, and selector
@@ -177,7 +184,16 @@ the host graph (`.#host`) and xtask through `.github/actions/push-cache/build.sh
 The graph is uploaded before tests and lint, so a later failure does not discard
 cache warming. Independent build/test/lint targets share one Nix invocation;
 Nix schedules them within the runner's `max-jobs` and `cores` limits.
-Cargo-driven nextest and Clippy checks use standard Nix Rust setup hooks.
+Host and tracking tests compile per crate through drowse and run under nextest
+from its prebuilt-binary metadata. Their selected workspace features are resolved
+together before compilation, so a feature enabled by one member also applies
+to the dependencies it shares with another. Integration tests keep the
+`required-features` restrictions in their Cargo manifests. Local `cargo nextest`
+commands use the same test functions and `.config/nextest.toml`.
+`nix/nextest.nix` adapts the runner and shared feature-resolution code from
+[Dassie](https://github.com/justmoon/dassie/blob/a413f7d8f19c81f5428c8390b872a7a81b441690/nix/rust/default.nix).
+Its Apache-2.0 license is in `LICENSES/dassie-Apache-2.0.txt`.
+Clippy and the other Cargo-driven checks use standard Nix Rust setup hooks.
 Successful proof results are uploaded separately. Public uploads require a
 `push` or manual run on `main` or `master` in `odysseyarm/odyssey`.
 Firmware release workflows push firmware derivations, checks and packaging
@@ -194,9 +210,9 @@ from public uploads. Workflows select `.#host` and `.#tracking` with
 `odyssey-cache-private` (signer `odysseyarm-private-1`). The tracking graph selects
 the hub server without compiling desktop Rust dependencies.
 SDK public closures still withhold Microsoft inputs under this policy.
-`public-builds` remains for public outputs such as `.#xtask`; finished approved
-outputs, such as `desktop-nixos`, use `paths` and remain public only after scans
-reject any payload containing `odyssey-cv` source.
+`public-builds` remains for public outputs such as `.#xtask`. Finished approved
+outputs, such as `desktop-nixos`, use `paths`. Their runtime closures must exclude
+private source references; review also checks for source embedded without one.
 
 Same-repository pull requests, except Dependabot runs, publish host and tracking
 build graphs privately after compilation, before tests. This trusts people

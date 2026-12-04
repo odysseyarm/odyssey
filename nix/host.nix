@@ -44,6 +44,31 @@ let
       ]
     '';
   };
+  trackingTests = rustGraph {
+    name = "odyssey-tracking-tests";
+    select = ''
+      project: nextest [
+        { name = "odyssey-sim"; }
+        {
+          name = "odyssey-hub-server";
+          features = [ "default" "tracking-regression" ];
+        }
+      ]
+    '';
+  };
+  hostTests = rustGraph {
+    name = "odyssey-host-tests";
+    # Members without tests are named, so a member whose tests stop being found fails.
+    select = ''
+      project: nextest (map (name: {
+        inherit name;
+        tests = !(builtins.elem name [ "cargo-bin" "odyssey-hub" ]);
+        features = [ "default" ]
+          ++ (if name == "odyssey-hub-server" then [ "tracking-regression" ] else [])
+          ++ (if builtins.elem name [ "odyssey-desktop" "odyssey-vision-tool" ] then [ "sim" ] else []);
+      }) (builtins.attrNames project.workspaceMembers))
+    '';
+  };
   xtaskBinary = rustGraph {
     name = "odyssey-xtask";
     workspace = "crates/xtask";
@@ -114,22 +139,8 @@ in
     inherit host tracking xtask;
   };
   checks = {
-    host-tests = check {
-      name = "odyssey-host-tests";
-      command = ''
-        cargo nextest run --release --locked --offline --workspace ${features} --test-threads "$NIX_BUILD_CORES"
-        cargo test --release --locked --offline --workspace ${features} --doc
-      '';
-    };
-    tracking-tests = check {
-      name = "odyssey-tracking-tests";
-      command = ''
-        cargo nextest run --release --locked --offline -p odyssey-sim -p odyssey-hub-server \
-          --features odyssey-hub-server/tracking-regression --test-threads "$NIX_BUILD_CORES"
-        cargo test --release --locked --offline -p odyssey-sim -p odyssey-hub-server \
-          --features odyssey-hub-server/tracking-regression --doc
-      '';
-    };
+    host-tests = hostTests;
+    tracking-tests = trackingTests;
     host-lint = check {
       name = "odyssey-host-lint";
       command = "cargo clippy --release --locked --offline --workspace ${features} --all-targets -- -D warnings";

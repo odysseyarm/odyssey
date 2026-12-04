@@ -94,7 +94,10 @@ let
 in
 drowse.instantiate {
   inherit name;
-  NIX_CONFIG = "allow-import-from-derivation = false";
+  NIX_CONFIG = ''
+    allow-import-from-derivation = false
+    extra-experimental-features = ca-derivations
+  '';
   dontUnpack = true;
   expr = ''
     let
@@ -124,16 +127,26 @@ drowse.instantiate {
           src = builtins.storePath versions.''${attrs.version};
           workspace_member = null;
         } else { }) gitSources;
+      crateOverrides = tests: (import ${./.}/host-overrides.nix {
+        inherit pkgs tests;
+        source = builtins.storePath "${source}";
+      }) // gitOverrides;
+      buildRustCrateForPkgs = pkgs: pkgs.buildRustCrate.override {
+        rustc = builtins.storePath "${toolchain}";
+        cargo = builtins.storePath "${toolchain}";
+      };
       project = import ${generated}/${workspace}/Cargo.nix {
-        inherit pkgs;
-        buildRustCrateForPkgs = pkgs: pkgs.buildRustCrate.override {
-          rustc = builtins.storePath "${toolchain}";
-          cargo = builtins.storePath "${toolchain}";
+        inherit pkgs buildRustCrateForPkgs;
+        defaultCrateOverrides = crateOverrides false;
+      };
+      nextest = import ${./.}/nextest.nix {
+        inherit pkgs project;
+        toolchain = builtins.storePath "${toolchain}";
+        source = builtins.storePath "${source}";
+        buildRustCrateForPkgsFunc = pkgs: (buildRustCrateForPkgs pkgs).override {
+          defaultCrateOverrides = crateOverrides false;
         };
-        defaultCrateOverrides = (import ${./.}/host-overrides.nix {
-          inherit pkgs;
-          source = builtins.storePath "${source}";
-        }) // gitOverrides;
+        testCrateOverrides = crateOverrides true;
       };
       selected = (${select}) project;
     in pkgs.symlinkJoin {
