@@ -121,8 +121,10 @@ SECTIONS
   } > FLASH
   ASSERT(ADDR(.netcore_bootloader_hash) == 0x7FD0, \"netcore hash address changed\")
   ASSERT(SIZEOF(.netcore_bootloader_hash) == 32, \"netcore hash must be 32 bytes\")
+  ASSERT(__ebss == ADDR(.bss) + SIZEOF(.bss), \"stage1 .bss end must match its RAM section\")
+  ASSERT(__sheap == ADDR(.uninit) + SIZEOF(.uninit), \"stage1 heap must follow its RAM sections\")
 }
-INSERT AFTER .bss;
+INSERT AFTER .got;
 ";
     let hash_section_path = out_dir.join("netcore-hash.x");
     fs::write(&hash_section_path, netcore_hash_section)
