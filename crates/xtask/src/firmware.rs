@@ -3,6 +3,7 @@ mod manifest;
 mod modern;
 mod provision;
 mod release;
+mod rig;
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -91,6 +92,14 @@ pub(crate) enum Cmd {
     /// or write either core. Erase-all over the debug port still recovers the unit
     /// but wipes settings and bonds. Run only after the unit has booted.
     LockDebugLite1(provision::LockArgs),
+    /// Power a Lite1 on a test rig on through its YKUSH3 port, then pulse its
+    /// probe's nRESET line so it boots past the charging wait. Needs
+    /// `odyssey-cli` on `PATH` and a probe with nRESET wired to the unit.
+    WakeLite1(rig::RigArgs),
+    /// Power a Lite1 on a test rig off: switch its YKUSH3 port off, then set
+    /// ship mode through its probe and reset it. Needs `odyssey-cli` and
+    /// `probe-rs` on `PATH`.
+    OffLite1(rig::RigArgs),
     /// Build an offline firmware pack: everything an Odyssey in offline mode needs
     /// to update devices, in one folder, laid out like GitHub so nothing has to be
     /// named by hand.
@@ -224,6 +233,8 @@ pub(crate) fn run(command: Cmd) -> eros::Result<()> {
         Cmd::AssembleLite1(args) => modern::assemble_lite1(&args),
         Cmd::ProvisionLite1(args) => provision::provision_lite1(&args),
         Cmd::LockDebugLite1(args) => provision::lock_debug_lite1(&args),
+        Cmd::WakeLite1(args) => rig::wake_lite1(&args),
+        Cmd::OffLite1(args) => rig::off_lite1(&args),
         Cmd::BuildPack(args) => manifest::build_pack(&args),
         Cmd::Promote { device, version } => manifest::promote(&device, &version),
     }
