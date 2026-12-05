@@ -30,6 +30,9 @@ use probe_rs::probe::list::Lister;
 use super::LITE1;
 use crate::cmd;
 
+#[cfg(test)]
+mod tests;
+
 /// nRF5340 application core POWER.GPREGRET[0], secure address.
 const GPREGRET0: &str = "0x5000551C";
 /// `GPREGRET_PENDING_SHIP` in firmware/atslite-common/src/power.rs.
