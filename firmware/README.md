@@ -32,6 +32,41 @@ includes settings and security keys. `flash-app` writes only the application,
 and `reset` goes through probe-rs. Nordic `mergehex` is still used at build time
 to package images. It flashes nothing.
 
+## Test rig power control
+
+`wake-lite1` and `off-lite1` power a Lite1 on and off when it sits on a YKUSH3
+port with an SWD probe attached:
+
+```sh
+cargo xtask firmware wake-lite1 --probe <VID:PID:SERIAL> --ykush <serial> --port <1-3>
+cargo xtask firmware off-lite1 --probe <VID:PID:SERIAL> --ykush <serial> --port <1-3>
+```
+
+A Lite1 that powers up on USB can stay in a charging wait with its network core
+held in reset. probe-rs treats that held core as locked and will only attach
+after erasing the chip, so `wake-lite1` does not attach to wake the unit. It
+switches the port on, waits for the probe to read the supply, and pulses
+nRESET; the application boots straight through after a pin reset. It then
+waits until probe-rs can attach, which needs the network core the application
+releases, and repeats the pulse up to three times before failing. The probe
+must have nRESET wired to the unit, which rules out probes without a reset
+line, such as the Raspberry Pi Debug Probe.
+
+`off-lite1` switches the port off. A unit still in the charging wait then
+enters ship mode by itself. A booted unit keeps running on its battery, so the
+command sets the application's pending ship-mode flag through probe-rs and
+resets the unit, which then enters ship mode. The command reports which of the
+two happened. It counts the unit as off once the probe reads its supply below
+1.7 V. On probes that cannot measure the supply, three failed probe-rs reads in
+a row count instead, which a wiring fault also produces.
+
+Both commands need `odyssey-cli` on `PATH`, and `off-lite1` also needs
+`probe-rs`. They were run on one Lite1 with a J-Trace PRO. Every wake and every
+probe-path power-off was confirmed there. The charging-wait path of `off-lite1`
+is untested: in the last five power-ons without an nRESET pulse, the unit booted
+straight onto USB, and what decides between that and the charging wait has not
+been established.
+
 ## Marker control board
 
 `marker-control-board` targets **nRF52833_xxAA**. That means one Cortex-M4
