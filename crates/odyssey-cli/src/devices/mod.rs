@@ -267,6 +267,21 @@ pub(super) fn run() -> eros::Result<()> {
     result
 }
 
+pub(super) fn set_ykush_power(serial: &str, port: u8, on: bool) -> eros::Result<()> {
+    let inventory = backend::scan().context("Scan USB devices")?;
+    let target = Controller::Ykush3 {
+        serial: serial.to_owned(),
+    };
+    let Some(found) = inventory
+        .ports
+        .iter()
+        .find(|item| item.controller == target && item.number == port)
+    else {
+        eros::bail!("YKUSH3 {serial} port {port} not found");
+    };
+    backend::set_power(&found.controller, &found.hub, port, on)
+}
+
 fn scan_worker(work: &Receiver<Work>, results: &SyncSender<Update>, remembered: &mut cache::Cache) {
     while let Ok(request) = work.recv() {
         let update = match request {

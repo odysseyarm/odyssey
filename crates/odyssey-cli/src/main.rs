@@ -21,6 +21,10 @@ mod devices {
     pub(super) fn run() -> eros::Result<()> {
         eros::bail!("devices requires Linux")
     }
+
+    pub(super) fn set_ykush_power(_: &str, _: u8, _: bool) -> eros::Result<()> {
+        eros::bail!("devices requires Linux")
+    }
 }
 mod mux;
 mod usb_discovery;
@@ -61,7 +65,30 @@ enum Commands {
         command: accessory::AccessoryCommands,
     },
     /// Live USB product inventory and supported hub-port power controls
-    Devices,
+    Devices {
+        #[command(subcommand)]
+        command: Option<DevicesCommands>,
+    },
+}
+
+#[derive(Subcommand)]
+enum DevicesCommands {
+    /// Switch one YKUSH3 port without opening the console
+    Power {
+        /// Serial of the YKUSH3 board
+        #[arg(long)]
+        ykush: String,
+        /// Physical port, 1 to 3
+        #[arg(long)]
+        port: u8,
+        state: PowerState,
+    },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+enum PowerState {
+    On,
+    Off,
 }
 
 #[tokio::main]
@@ -73,7 +100,10 @@ async fn main() -> ExitCode {
         Commands::Device { device, command } => device::handle_command(device, command).await,
         Commands::Bond(args) => bond::handle_bond(args).await,
         Commands::Accessory { command } => accessory::handle_command(command).await,
-        Commands::Devices => devices::run(),
+        Commands::Devices { command: None } => devices::run(),
+        Commands::Devices {
+            command: Some(DevicesCommands::Power { ykush, port, state }),
+        } => devices::set_ykush_power(&ykush, port, state == PowerState::On),
     };
 
     match result {
