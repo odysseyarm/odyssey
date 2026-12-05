@@ -2,8 +2,9 @@
 //! Each `(bank, addresses)` pair is the sensor datasheet's register map. A
 //! multi-byte value is stored little-endian across the listed addresses.
 
+use odyssey_protocol::Port;
+
 use super::VmDevice;
-use crate::packets::vm::Port;
 
 macro_rules! read_register_spec {
     ($name:ident : $ty:ty = $bank:literal; [$($addr:literal),*]) => {

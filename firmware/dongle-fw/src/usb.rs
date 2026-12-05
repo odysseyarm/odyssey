@@ -1,11 +1,23 @@
+use core::cell::Cell;
+
+use better_boot::single_slot::DFU_REQUEST;
+use better_dfu::ResetDeferred;
+use better_dfu::application::{Control as DfuControl, DfuMarker, usb_dfu};
+use better_dfu::consts::DfuAttributes;
 use embassy_nrf::Peri;
 use embassy_nrf::peripherals::USBD;
 use embassy_nrf::usb::vbus_detect::HardwareVbusDetect;
 use embassy_nrf::usb::{Driver as NrfUsbDriver, Endpoint, In, Out};
-use embassy_sync::blocking_mutex::raw::ThreadModeRawMutex;
+use embassy_sync::blocking_mutex::Mutex;
+use embassy_sync::blocking_mutex::raw::{CriticalSectionRawMutex, ThreadModeRawMutex};
 use embassy_sync::watch::{DynReceiver, Watch};
+use embassy_time::Duration;
 use embassy_usb::msos::windows_version;
-use embassy_usb::{Builder, Config as UsbConfig, msos};
+use embassy_usb::types::StringIndex;
+use embassy_usb::{Builder, Config as UsbConfig, EndpointOptions, msos};
+use odyssey_protocol::USB_INTERFACE_PROTOCOL;
+use odyssey_protocol::usb_diagnostics::{STARTUP_INDEX, STARTUP_PREFIX, VERSION_INDEX};
+use odyssey_protocol::v1::EP0_TRANSFER;
 use static_cell::{ConstStaticCell, StaticCell};
 
 use crate::Irqs;
@@ -17,12 +29,30 @@ pub(crate) const PID: u16 = 0x5212;
 
 const DEVICE_INTERFACE_GUIDS: &[&str] = &["{B0714FF4-0D68-4222-A73A-7CE3B8B9A601}"];
 
+const STARTUP_CAPACITY: usize = 64;
+const _: () = assert!(2 + 2 * STARTUP_CAPACITY <= EP0_TRANSFER);
+static STARTUP_PHASE: Mutex<CriticalSectionRawMutex, Cell<&'static str>> =
+    Mutex::new(Cell::new("Initializing board"));
+
+pub(crate) fn publish_startup(phase: &'static str) {
+    STARTUP_PHASE.lock(|current| current.set(phase));
+    defmt::info!("Startup: {}", phase);
+}
+
 macro_rules! static_byte_buffer {
     ($size:expr) => {{
         static BUFFER: ::static_cell::ConstStaticCell<[u8; $size]> =
             ::static_cell::ConstStaticCell::new([0; $size]);
         BUFFER.take()
     }};
+}
+
+/// First six FICR DEVICEID bytes, used in `Hello` and to derive the static-random BLE address.
+pub(crate) fn device_serial() -> [u8; 6] {
+    let ficr = embassy_nrf::pac::FICR;
+    let low = ficr.deviceid(0).read().to_le_bytes();
+    let high = ficr.deviceid(1).read().to_le_bytes();
+    [low[0], low[1], low[2], low[3], high[0], high[1]]
 }
 
 pub(crate) fn usb_device(
@@ -65,8 +95,9 @@ pub(crate) fn usb_device(
 
     let config_descriptor = static_byte_buffer!(256);
     let bos_descriptor = static_byte_buffer!(256);
-    let msos_descriptor = static_byte_buffer!(256);
-    let control_buf = static_byte_buffer!(64);
+    // Two WinUSB functions (vendor and DFU runtime) need 338 bytes; overflow panics at boot.
+    let msos_descriptor = static_byte_buffer!(512);
+    let control_buf = static_byte_buffer!(EP0_TRANSFER);
 
     let mut builder = Builder::new(
         driver,
@@ -80,7 +111,17 @@ pub(crate) fn usb_device(
     builder.msos_descriptor(windows_version::WIN8_1, 0);
 
     static HANDLER: StaticCell<MyHandler> = StaticCell::new();
-    let handler = HANDLER.init(MyHandler);
+    let version_index = builder.string();
+    let startup_index = builder.string();
+    assert_eq!(
+        (u8::from(version_index), u8::from(startup_index)),
+        (VERSION_INDEX, STARTUP_INDEX)
+    );
+    let handler = HANDLER.init(MyHandler {
+        version_index,
+        startup_index,
+        startup_text: heapless::String::new(),
+    });
 
     builder.handler(&mut *handler);
 
@@ -92,16 +133,62 @@ pub(crate) fn usb_device(
         msos::PropertyData::RegMultiSz(DEVICE_INTERFACE_GUIDS),
     ));
     let mut interface = function.interface();
-    let mut alt = interface.alt_setting(0xFF, 0, 0, None);
-    let ep_out = alt.endpoint_bulk_out(Some(1u8.into()), 64);
-    let ep_in = alt.endpoint_bulk_in(Some(1u8.into()), 64);
+    let mut alt = interface.alt_setting(0xFF, 0, USB_INTERFACE_PROTOCOL, None);
+    let ep_out = alt.endpoint_bulk_out(Some(1u8.into()), EndpointOptions::new());
+    let ep_in = alt.endpoint_bulk_in(Some(1u8.into()), EndpointOptions::new());
     drop(function);
+    static DFU_CONTROL: StaticCell<DfuControl<AppDfuMarker, ResetDeferred>> = StaticCell::new();
+    let dfu_control = DFU_CONTROL.init(DfuControl::new(
+        AppDfuMarker,
+        DfuAttributes::WILL_DETACH,
+        ResetDeferred,
+    ));
+    usb_dfu(
+        &mut builder,
+        dfu_control,
+        Duration::from_millis(0),
+        |func| {
+            func.msos_feature(msos::CompatibleIdFeatureDescriptor::new("WINUSB", ""));
+            func.msos_feature(msos::RegistryPropertyFeatureDescriptor::new(
+                "DeviceInterfaceGUIDs",
+                msos::PropertyData::RegMultiSz(DEVICE_INTERFACE_GUIDS),
+            ));
+        },
+    );
     (builder, ep_in, ep_out)
 }
 
-struct MyHandler;
+struct AppDfuMarker;
+
+impl DfuMarker for AppDfuMarker {
+    fn mark_dfu(&mut self) {
+        embassy_nrf::pac::POWER
+            .gpregret2()
+            .write(|w| w.set_gpregret(DFU_REQUEST));
+    }
+}
+
+struct MyHandler {
+    version_index: StringIndex,
+    startup_index: StringIndex,
+    startup_text: heapless::String<STARTUP_CAPACITY>,
+}
 
 impl embassy_usb::Handler for MyHandler {
+    fn get_string(&mut self, index: StringIndex, _lang_id: u16) -> Option<&str> {
+        if index == self.version_index {
+            return Some(odyssey_version::cargo_semver!());
+        }
+        if index != self.startup_index {
+            return None;
+        }
+        self.startup_text.clear();
+        self.startup_text.push_str(STARTUP_PREFIX).ok()?;
+        let phase = STARTUP_PHASE.lock(Cell::get);
+        self.startup_text.push_str(phase).ok()?;
+        Some(self.startup_text.as_str())
+    }
+
     fn enabled(&mut self, enabled: bool) {
         if !enabled {
             USB_CONFIG_WATCH.sender().send(false);
@@ -140,7 +227,6 @@ impl embassy_usb::Handler for MyHandler {
         data: &[u8],
     ) -> Option<embassy_usb::control::OutResponse> {
         use embassy_usb::control::{OutResponse, Recipient, RequestType};
-        use odyssey_protocol::control::usb_mux::UsbMuxCtrlMsg;
 
         // Vendor|Interface, request SEND=0x30, wIndex=0
         if req.request_type == RequestType::Vendor
@@ -148,12 +234,15 @@ impl embassy_usb::Handler for MyHandler {
             && req.request == 0x30
             && req.index == 0
         {
-            match postcard::from_bytes::<UsbMuxCtrlMsg>(data) {
-                Ok(msg) => {
-                    crate::control::try_send_cmd(msg);
-                    Some(OutResponse::Accepted)
+            let Ok(command) = crate::control::Command::from_slice(data) else {
+                return Some(OutResponse::Rejected);
+            };
+            match crate::control::COMMANDS.try_send(command) {
+                Ok(()) => Some(OutResponse::Accepted),
+                Err(_) => {
+                    defmt::error!("Control command queue full, command dropped");
+                    Some(OutResponse::Rejected)
                 }
-                Err(_) => Some(OutResponse::Rejected),
             }
         } else {
             None
@@ -166,6 +255,7 @@ impl embassy_usb::Handler for MyHandler {
         buf: &'a mut [u8],
     ) -> Option<embassy_usb::control::InResponse<'a>> {
         use embassy_usb::control::{InResponse, Recipient, RequestType};
+        use odyssey_protocol::v1::frame::Writer;
 
         // Vendor|Interface, request RECV=0x31, wIndex=0
         if req.request_type == RequestType::Vendor
@@ -173,24 +263,16 @@ impl embassy_usb::Handler for MyHandler {
             && req.request == 0x31
             && req.index == 0
         {
-            defmt::trace!("Control IN: host polling for event");
-            if let Some(msg) = crate::control::try_recv_event() {
-                defmt::info!(
-                    "Control IN: sending event to host: {:?}",
-                    defmt::Debug2Format(&msg)
-                );
-                match postcard::to_slice(&msg, buf) {
-                    Ok(out) => Some(InResponse::Accepted(out)),
-                    Err(_) => {
-                        defmt::error!("Control IN: failed to serialize event");
-                        Some(InResponse::Rejected)
-                    }
-                }
-            } else {
-                defmt::trace!("Control IN: no event pending");
-                // A zero-length reply means "no event".
-                Some(InResponse::Accepted(&[]))
+            let Some(response) = crate::control::try_recv_response() else {
+                // A zero-length reply means the response is not ready yet.
+                return Some(InResponse::Accepted(&[]));
+            };
+            let mut writer = Writer::new(buf, EP0_TRANSFER);
+            if writer.push(&response).is_err() {
+                defmt::error!("Control IN: response does not fit the EP0 transfer");
+                return Some(InResponse::Rejected);
             }
+            Some(InResponse::Accepted(writer.finish()))
         } else {
             None
         }

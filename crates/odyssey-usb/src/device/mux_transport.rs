@@ -1,50 +1,40 @@
+//! The link to a dongle, and the table that routes the transfers of the units behind it.
+//!
+//! USB carries two channels to the dongle. EP0 carries requests and their responses only. Bulk
+//! carries relayed unit transfers both ways and everything unsolicited: device-list changes,
+//! pairing results and accessory events. The bulk reader therefore runs before any request.
+
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use heapless::Vec as HVec;
-use nusb::io::{EndpointRead, EndpointWrite};
-use nusb::transfer::Bulk;
-use tokio::sync::{mpsc, watch};
-use tokio_stream::wrappers::ReceiverStream;
-use tokio_util::sync::{CancellationToken, DropGuard};
-use tracing::{debug, info, trace};
+use nusb::Interface;
+use odyssey_protocol::v1::{DONGLE_RX, EP0_TRANSFER};
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
+use tracing::info;
 
-use super::hex_address::HexAddress;
-use super::mux_accessory::AccessoryDispatcher;
-use super::usb_bulk_io::{MessageReader, spawn_writer};
-use crate::packets::mux::{MAX_DEVICES, MuxMsg, Version};
-use crate::packets::vm::Packet;
+use super::control_transfer::spawn_ep0;
+use super::transport::{INCOMING_CAPACITY, Interest, OUTGOING_CAPACITY};
+use super::usb_bulk_io::{TransferReader, open_bulk_endpoints, spawn_writer};
+use crate::Result;
 
-/// Messages queued towards the dongle before `send` waits.
-const OUTGOING_CAPACITY: usize = 64;
-/// Messages queued from the dongle, per kind, before the reader waits.
-const INCOMING_CAPACITY: usize = 128;
-
-/// Device addresses the dongle currently reports.
-pub(super) type DeviceSnapshot = HVec<[u8; 6], MAX_DEVICES>;
-/// Both halves of a VM route have one owner. Replacing its incoming channel
-/// also cancels the old outgoing task, including any queued stream cleanup.
+/// Both halves of a unit route have one owner. Replacing its incoming channel also cancels the
+/// old outgoing task, including any queued stream cleanup.
 #[derive(Debug)]
-pub(super) struct DevicePacketRoute {
-    pub(super) sender: mpsc::Sender<Packet>,
+pub(super) struct UnitRoute {
+    pub(super) sender: mpsc::Sender<Vec<u8>>,
     pub(super) cancel: CancellationToken,
 }
 
-pub(super) type DevicePacketRoutes = Mutex<HashMap<[u8; 6], DevicePacketRoute>>;
+pub(super) type UnitRoutes = Mutex<HashMap<[u8; 6], UnitRoute>>;
 
-/// The routing table is a plain map that is never left half-updated, so a
-/// panic elsewhere while it was held does not invalidate it.
-pub(super) fn lock_routes(
-    routes: &DevicePacketRoutes,
-) -> MutexGuard<'_, HashMap<[u8; 6], DevicePacketRoute>> {
+/// The routing table is a plain map that is never left half-updated, so a panic elsewhere while
+/// it was held does not invalidate it.
+pub(super) fn lock_routes(routes: &UnitRoutes) -> MutexGuard<'_, HashMap<[u8; 6], UnitRoute>> {
     routes.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-pub(super) fn register_route(
-    routes: &DevicePacketRoutes,
-    address: [u8; 6],
-    route: DevicePacketRoute,
-) {
+pub(super) fn register_route(routes: &UnitRoutes, address: [u8; 6], route: UnitRoute) {
     let mut routes = lock_routes(routes);
     if let Some(previous) = routes.insert(address, route) {
         previous.cancel.cancel();
@@ -52,9 +42,9 @@ pub(super) fn register_route(
 }
 
 pub(super) fn unregister_route(
-    routes: &DevicePacketRoutes,
+    routes: &UnitRoutes,
     address: [u8; 6],
-    registered: &mpsc::WeakSender<Packet>,
+    registered: &mpsc::WeakSender<Vec<u8>>,
 ) {
     let mut routes = lock_routes(routes);
     if let Some(registered) = registered.upgrade()
@@ -66,208 +56,87 @@ pub(super) fn unregister_route(
     }
 }
 
-/// The link to a dongle: control messages, device snapshots, and the packets
-/// of every device behind it, demultiplexed.
-///
-/// Since: Odyssey Desktop 0.6.0.
+/// A dongle link before a [`MuxDevice`](super::MuxDevice) takes it over.
 #[derive(Debug)]
-pub struct MuxTransport {
-    writer: mpsc::Sender<MuxMsg>,
-    snapshots_rx: mpsc::Receiver<DeviceSnapshot>,
-    msg_rx: mpsc::Receiver<MuxMsg>,
-    accessories: Arc<AccessoryDispatcher>,
-    versions: watch::Receiver<Option<Version>>,
-    device_packets_tx: Arc<DevicePacketRoutes>,
-    lifetime: Arc<DropGuard>,
-}
-
-/// The parts of a [`MuxTransport`], see [`MuxTransport::split`].
-pub(super) struct MuxTransportParts {
-    pub(super) writer: mpsc::Sender<MuxMsg>,
-    pub(super) snapshots: ReceiverStream<DeviceSnapshot>,
-    pub(super) control: ReceiverStream<MuxMsg>,
-    pub(super) accessories: Arc<AccessoryDispatcher>,
-    pub(super) versions: watch::Receiver<Option<Version>>,
-    pub(super) device_packets_tx: Arc<DevicePacketRoutes>,
-    pub(super) lifetime: Arc<DropGuard>,
+pub(super) struct MuxTransport {
+    /// Transfers that carry requests to the dongle.
+    pub(super) control: mpsc::Sender<Vec<u8>>,
+    pub(super) control_limit: usize,
+    /// Transfers that carry relayed unit transfers to the dongle.
+    pub(super) bulk: mpsc::Sender<Vec<u8>>,
+    pub(super) bulk_limit: usize,
+    /// Transfers from the dongle, from either channel.
+    pub(super) incoming: mpsc::Receiver<Vec<u8>>,
+    pub(super) interest: Option<Arc<Interest>>,
+    pub(super) cancel: CancellationToken,
 }
 
 impl MuxTransport {
-    /// Since: Odyssey Desktop 0.6.0.
-    pub fn usb(in_ep: EndpointRead<Bulk>, out_ep: EndpointWrite<Bulk>) -> Self {
-        let (writer, writer_rx) = mpsc::channel::<MuxMsg>(OUTGOING_CAPACITY);
-        let (snapshots_tx, snapshots_rx) = mpsc::channel::<DeviceSnapshot>(INCOMING_CAPACITY);
-        let (msg_tx, msg_rx) = mpsc::channel::<MuxMsg>(INCOMING_CAPACITY);
-        let device_packets_tx = Arc::new(DevicePacketRoutes::default());
-        let routes = Arc::clone(&device_packets_tx);
-
+    /// Starts the EP0 task, the bulk writer and the bulk reader of a claimed dongle interface.
+    ///
+    /// # Errors
+    /// Returns the endpoint error when the interface lacks the bulk endpoints.
+    pub(super) fn usb(iface: Interface) -> Result<Self> {
+        let (in_ep, out_ep) = open_bulk_endpoints(&iface)?;
+        let (control, control_rx) = mpsc::channel(OUTGOING_CAPACITY);
+        let (bulk, bulk_rx) = mpsc::channel(OUTGOING_CAPACITY);
+        let (incoming_tx, incoming) = mpsc::channel(INCOMING_CAPACITY);
         let cancel = CancellationToken::new();
-        let accessories = AccessoryDispatcher::new(cancel.clone());
-        let reader_accessories = Arc::clone(&accessories);
-        let (versions_tx, versions) = watch::channel(None);
-        spawn_writer(out_ep, writer_rx, "mux usb", cancel.clone());
-        let lifetime = Arc::new(cancel.clone().drop_guard());
-
-        // Routes each message by kind. Ends when the endpoint fails.
-        let mut reader = MessageReader::new(in_ep, "mux usb");
+        let interest = Arc::new(Interest::default());
+        spawn_ep0(
+            iface,
+            control_rx,
+            incoming_tx.clone(),
+            Arc::clone(&interest),
+            cancel.clone(),
+        );
+        spawn_writer(out_ep, bulk_rx, "mux usb", cancel.clone());
+        let mut reader = TransferReader::new(in_ep, "mux usb");
+        let reader_cancel = cancel.clone();
         tokio::spawn(async move {
             loop {
-                let msg = tokio::select! {
-                    () = cancel.cancelled() => break,
-                    message = reader.next_message::<MuxMsg>() => match message {
-                        Some(message) => message,
+                let transfer = tokio::select! {
+                    () = reader_cancel.cancelled() => break,
+                    () = incoming_tx.closed() => break,
+                    transfer = reader.next_transfer() => match transfer {
+                        Some(transfer) => transfer,
                         None => break,
                     },
                 };
-                let route_message = route_message(
-                    msg,
-                    &snapshots_tx,
-                    &msg_tx,
-                    &routes,
-                    &reader_accessories,
-                    &versions_tx,
-                );
                 tokio::select! {
-                    () = cancel.cancelled() => break,
-                    () = route_message => {}
+                    () = reader_cancel.cancelled() => break,
+                    result = incoming_tx.send(transfer) => if result.is_err() { break; },
                 }
             }
-            cancel.cancel();
-            reader_accessories.close();
-            for (_, route) in lock_routes(&routes).drain() {
-                route.cancel.cancel();
-            }
+            reader_cancel.cancel();
             info!("mux usb reader exits");
         });
-
-        Self {
-            writer,
-            snapshots_rx,
-            msg_rx,
-            accessories,
-            versions,
-            device_packets_tx,
-            lifetime,
-        }
+        Ok(Self {
+            control,
+            control_limit: EP0_TRANSFER,
+            bulk,
+            bulk_limit: DONGLE_RX,
+            incoming,
+            interest: Some(interest),
+            cancel,
+        })
     }
 
-    /// Opens a typed in-process dongle link, using the same routing as USB.
-    ///
-    /// Since: Odyssey Desktop 0.7.0.
-    #[cfg(feature = "sim")]
-    pub fn from_channels(
-        writer: mpsc::Sender<MuxMsg>,
-        mut incoming: mpsc::Receiver<MuxMsg>,
+    /// A dongle link over in-process channels: `outgoing` receives every transfer the host
+    /// sends, `incoming` supplies what the dongle sends.
+    #[cfg(any(test, feature = "sim"))]
+    pub(super) fn from_channels(
+        outgoing: mpsc::Sender<Vec<u8>>,
+        incoming: mpsc::Receiver<Vec<u8>>,
     ) -> Self {
-        let (snapshots_tx, snapshots_rx) = mpsc::channel(INCOMING_CAPACITY);
-        let (msg_tx, msg_rx) = mpsc::channel(INCOMING_CAPACITY);
-        let device_packets_tx = Arc::new(DevicePacketRoutes::default());
-        let routes = Arc::clone(&device_packets_tx);
-        let cancel = CancellationToken::new();
-        let accessories = AccessoryDispatcher::new(cancel.clone());
-        let reader_accessories = Arc::clone(&accessories);
-        let (versions_tx, versions) = watch::channel(None);
-        let lifetime = Arc::new(cancel.clone().drop_guard());
-        tokio::spawn(async move {
-            loop {
-                let msg = tokio::select! {
-                    () = cancel.cancelled() => break,
-                    msg = incoming.recv() => match msg {
-                        Some(msg) => msg,
-                        None => break,
-                    },
-                };
-                tokio::select! {
-                    () = cancel.cancelled() => break,
-                    () = route_message(msg, &snapshots_tx, &msg_tx, &routes, &reader_accessories, &versions_tx) => {}
-                }
-            }
-            cancel.cancel();
-            reader_accessories.close();
-            for (_, route) in lock_routes(&routes).drain() {
-                route.cancel.cancel();
-            }
-        });
         Self {
-            writer,
-            snapshots_rx,
-            msg_rx,
-            accessories,
-            versions,
-            device_packets_tx,
-            lifetime,
-        }
-    }
-
-    pub(super) fn split(self) -> MuxTransportParts {
-        let Self {
-            writer,
-            snapshots_rx,
-            msg_rx,
-            accessories,
-            versions,
-            device_packets_tx,
-            lifetime,
-        } = self;
-        MuxTransportParts {
-            writer,
-            snapshots: ReceiverStream::new(snapshots_rx),
-            control: ReceiverStream::new(msg_rx),
-            accessories,
-            versions,
-            device_packets_tx,
-            lifetime,
-        }
-    }
-}
-
-async fn route_message(
-    msg: MuxMsg,
-    snapshots_tx: &mpsc::Sender<DeviceSnapshot>,
-    msg_tx: &mpsc::Sender<MuxMsg>,
-    routes: &DevicePacketRoutes,
-    accessories: &AccessoryDispatcher,
-    versions: &watch::Sender<Option<Version>>,
-) {
-    match msg {
-        MuxMsg::AccessoryCompletion(completion) => accessories.complete(completion),
-        MuxMsg::AccessoryEvent(event) => accessories.event(event),
-        MuxMsg::AccessoryRequest(_) => {
-            trace!("mux reader: ignoring host-directed accessory request");
-        }
-        MuxMsg::ReadVersionResponse(version) => {
-            versions.send_replace(Some(version));
-        }
-        MuxMsg::DevicesSnapshot(devices) => {
-            debug!("mux reader: routing DevicesSnapshot");
-            let _ = snapshots_tx.send(devices.0).await;
-        }
-        MuxMsg::DevicePacket(dev_pkt) => {
-            trace!(
-                "mux reader: routing DevicePacket for {}",
-                HexAddress(dev_pkt.dev)
-            );
-            // A full replaced route must not pin the reader or keep the old
-            // transport's incoming stream open.
-            let route = lock_routes(routes)
-                .get(&dev_pkt.dev)
-                .map(|route| (route.sender.clone(), route.cancel.clone()));
-            if let Some((tx, route_cancel)) = route {
-                tokio::select! {
-                    biased;
-                    () = route_cancel.cancelled() => {}
-                    _ = tx.send(dev_pkt.pkt) => {}
-                }
-            } else {
-                trace!(
-                    "mux reader: no receiver registered for device {}",
-                    HexAddress(dev_pkt.dev)
-                );
-            }
-        }
-        other => {
-            debug!("mux reader: routing control message");
-            let _ = msg_tx.send(other).await;
+            control: outgoing.clone(),
+            control_limit: DONGLE_RX,
+            bulk: outgoing,
+            bulk_limit: DONGLE_RX,
+            incoming,
+            interest: None,
+            cancel: CancellationToken::new(),
         }
     }
 }
@@ -275,11 +144,10 @@ async fn route_message(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::packets::vm::PacketData;
 
     #[tokio::test]
     async fn replacing_route_closes_old_link_and_stale_cleanup_keeps_new_link() {
-        let routes = DevicePacketRoutes::default();
+        let routes = UnitRoutes::default();
         let address = [1, 2, 3, 4, 5, 6];
         let (old_sender, mut old_receiver) = mpsc::channel(1);
         let old_registration = old_sender.downgrade();
@@ -287,7 +155,7 @@ mod tests {
         register_route(
             &routes,
             address,
-            DevicePacketRoute {
+            UnitRoute {
                 sender: old_sender,
                 cancel: old_cancel.clone(),
             },
@@ -297,7 +165,7 @@ mod tests {
         register_route(
             &routes,
             address,
-            DevicePacketRoute {
+            UnitRoute {
                 sender: new_sender,
                 cancel: new_cancel.clone(),
             },
@@ -309,18 +177,9 @@ mod tests {
             .get(&address)
             .unwrap()
             .sender
-            .try_send(Packet {
-                id: 17,
-                data: PacketData::Ack(),
-            })
+            .try_send(vec![17])
             .unwrap();
-        assert!(matches!(
-            new_receiver.recv().await,
-            Some(Packet {
-                id: 17,
-                data: PacketData::Ack()
-            })
-        ));
+        assert_eq!(new_receiver.recv().await, Some(vec![17]));
         assert!(!new_cancel.is_cancelled());
     }
 }

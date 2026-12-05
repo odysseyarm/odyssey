@@ -2,8 +2,8 @@ use std::time::Duration;
 
 use eframe::egui;
 use eros::Result;
+use odyssey_protocol::Port;
 use odyssey_usb::device::{ProductId, VmDevice};
-use odyssey_usb::packets::vm::Port;
 
 use super::{FIELD_WIDTH, form_grid, form_row, register_value, retry_checked};
 

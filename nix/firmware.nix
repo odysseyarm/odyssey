@@ -251,10 +251,8 @@ let
           variant ? name,
           bank ? null,
           extraEnv ? { },
+          targetDir ? (if bank == null then "target" else "target-bank-${bank}"),
         }:
-        let
-          targetDir = if bank == null then "target" else "target-bank-${bank}";
-        in
         rustPlatform.buildRustPackage (
           args
           // extraEnv
@@ -452,6 +450,13 @@ let
     target = triple.nrf52;
     extraArgs = "--bin dongle-fw";
   };
+  dongleBootloader =
+    (mkCrate {
+      dir = "firmware/dongle-bootloader";
+      bin = "dongle-bootloader";
+      target = triple.nrf52;
+    }).elf
+      { };
 
   lite1 = mkDualCore {
     name = "lite1";
@@ -584,31 +589,36 @@ let
     };
   };
 
-  dongleVersion = (tomlOf "firmware/dongle-fw").package.version;
   dongleDist = xtaskRun {
     name = "dongle-dist";
-    elfs = [ dongle ];
+    elfs = [
+      dongle
+      dongleBootloader
+    ];
     boardDir = "firmware/dongle-fw";
     command = "dongle dist";
     outDir = "dist";
     # What the release workflow checks before it uploads.
-    expect = map (suffix: "dongle-fw-${dongleVersion}${suffix}") [
-      ".hex"
-      ".uf2"
-      "-dfu-fanstel.zip"
-      "-dfu-laird.zip"
+    expect = [
+      "app.bin"
+      "bridge-fanstel.zip"
+      "bridge-laird.zip"
+      "bootloader-fanstel.zip"
+      "bootloader-laird.zip"
     ];
-    # Only what the packaging reads: the version, the flash layout that bounds the
-    # padded DFU image, and the two vendor signing keys, which are already tracked
-    # in the public repository.
+    # Provisioning packages use vendor signing keys; routine app updates use app.bin.
     source = mkSource {
       dirs = [ ];
-      files = map (file: "firmware/dongle-fw/${file}") [
-        "Cargo.toml"
-        "memory-dongle.kdl"
-        "fanstel-debug.pem"
-        "laird-dongle.pem"
-      ];
+      files =
+        (map (file: "firmware/dongle-fw/${file}") [
+          "Cargo.toml"
+          "fanstel-debug.pem"
+          "laird-dongle.pem"
+        ])
+        ++ [
+          "firmware/dongle-bootloader/Cargo.toml"
+          "firmware/memory/memory-dongle.kdl"
+        ];
     };
     tools = [ nrfutil ];
     # nrfutil keeps state under its home, which the sandbox has to provide.
@@ -616,6 +626,84 @@ let
       export HOME="$PWD/home" NRFUTIL_HOME="$PWD/home/nrfutil"
       mkdir -p "$HOME"
     '';
+  };
+
+  # `cargo xtask ... local-pack` over the Nix-built images: an offline pack of
+  # this checkout's firmware for Odyssey Desktop. xtask only reads versions here.
+  localPackSource = mkSource {
+    dirs = [ ];
+    files = [
+      "THIRD_PARTY_NOTICES.txt"
+      "crates/odyssey-desktop/Cargo.toml"
+      "firmware/dongle-fw/Cargo.toml"
+      "firmware/dongle-bootloader/Cargo.toml"
+      "firmware/marker-control-board/Cargo.toml"
+      "firmware/marker-control-board-bootloader/Cargo.toml"
+    ]
+    ++
+      lib.concatMap
+        (board: [
+          "firmware/${board}/Cargo.toml"
+          "firmware/${board}-bootloader/Cargo.toml"
+          "firmware/${board}-net-core/src/main.rs"
+        ])
+        [
+          "lite1"
+          "legacy-atslite"
+        ];
+  };
+  localPack =
+    name: devices:
+    pkgs.runCommand name { nativeBuildInputs = [ xtask ]; } ''
+      export ODYSSEY_REPO=${localPackSource}
+      ${lib.concatMapStrings (device: ''
+        ODYSSEY_BUILD_VERSION=${lib.escapeShellArg (common.buildVersionFor (tomlOf device.dir).package.version)} \
+          xtask ${device.command} local-pack "$out" --images ${device.images}
+      '') devices}
+    '';
+  localPackDevices = {
+    firmware-lite1-local-pack = {
+      dir = "firmware/lite1";
+      command = "firmware lite1";
+      images = (dualCoreImages "lite1" lite1).firmware-lite1-images;
+    };
+    firmware-legacy-atslite-local-pack = {
+      dir = "firmware/legacy-atslite";
+      command = "firmware legacy-atslite";
+      images = (dualCoreImages "legacy-atslite" legacyAtslite).firmware-legacy-atslite-images;
+    };
+    firmware-marker-control-board-local-pack = {
+      dir = "firmware/marker-control-board";
+      command = "firmware marker-control-board";
+      images = markerImages;
+    };
+    dongle-local-pack = {
+      dir = "firmware/dongle-fw";
+      command = "dongle";
+      images = dongleDist;
+    };
+  };
+  localPacks = lib.mapAttrs (name: device: localPack name [ device ]) localPackDevices // {
+    firmware-local-pack = localPack "firmware-local-pack" (lib.attrValues localPackDevices);
+  };
+  # cargo xtask firmware marker-control-board build: app.*, bootloader.*, merged.hex.
+  markerImages = xtaskRun {
+    name = "firmware-marker-control-board-images";
+    elfs = [
+      marker.app
+      marker.bootloader
+    ];
+    boardDir = "firmware/marker-control-board";
+    command = "firmware marker-control-board build";
+    outDir = "build";
+    expect = [
+      "app.bin"
+      "app.elf"
+      "app.hex"
+      "bootloader.elf"
+      "bootloader.hex"
+      "merged.hex"
+    ];
   };
 
   # Host tests the marker release workflow gates on. Dev profile keeps debug
@@ -672,11 +760,13 @@ in
         "firmware-${board}-app-b"
         "firmware-${board}-images"
         "firmware-${board}-images-dual-bank"
+        "firmware-${board}-local-pack"
       ])
       [
         "lite1"
         "legacy-atslite"
-      ];
+      ]
+    ++ [ "firmware-local-pack" ];
   packages =
     lib.mapAttrs' (name: drv: lib.nameValuePair "firmware-lite1-${name}" drv) lite1
     // lib.mapAttrs' (name: drv: lib.nameValuePair "firmware-legacy-atslite-${name}" drv) legacyAtslite
@@ -684,26 +774,9 @@ in
     // lib.mapAttrs' (name: drv: lib.nameValuePair "firmware-marker-control-board-${name}" drv) marker
     // {
       firmware-dongle-fw = dongle;
+      firmware-dongle-bootloader = dongleBootloader;
       dongle-dist = dongleDist;
-      # cargo xtask firmware marker-control-board build: app.*, bootloader.*, merged.hex.
-      firmware-marker-control-board-images = xtaskRun {
-        name = "firmware-marker-control-board-images";
-        elfs = [
-          marker.app
-          marker.bootloader
-        ];
-        boardDir = "firmware/marker-control-board";
-        command = "firmware marker-control-board build";
-        outDir = "build";
-        expect = [
-          "app.bin"
-          "app.elf"
-          "app.hex"
-          "bootloader.elf"
-          "bootloader.hex"
-          "merged.hex"
-        ];
-      };
+      firmware-marker-control-board-images = markerImages;
       firmware-legacy-vm-images = xtaskRun {
         name = "firmware-legacy-vm-images";
         elfs = [
@@ -720,6 +793,7 @@ in
         ];
       };
     }
+    // localPacks
     // dualCoreImages "lite1" lite1
     // dualCoreImages "legacy-atslite" legacyAtslite
     // bootloaderDist "lite1" "stage2-bootloader" lite1.bootloader

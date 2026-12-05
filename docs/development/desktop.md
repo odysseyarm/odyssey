@@ -1,0 +1,51 @@
+# Desktop development
+
+Odyssey Desktop combines the GPUI application with the local hub client and device workflows. Keep simulator and GUI checks isolated from physical-device claims.
+
+## Code locations
+
+- `crates/odyssey-desktop/src/` contains the application, views, and simulator control client.
+- [GUI smoke tests](../../crates/odyssey-desktop/tests/gui_smoke.rs) exercise real application widgets through semantic automation.
+- [Offline Desktop](../../crates/odyssey-desktop/OFFLINE.md) documents offline policy, firmware packs, and network behavior.
+- [Tracking regression tests](../tools/tracking-regression.md).
+
+## Simulator checks
+
+Simulator support requires the `sim` feature at build time and `--sim` or `ODYSSEY_SIM=1` at runtime. The `--no-discovery` option leaves physical devices, dongles, and Bluetooth discovery untouched. GUI automation uses simulator mode with discovery disabled, isolated temporary configuration, and private runtime directories.
+
+Run simulator compile and lint checks from repository root:
+
+```sh
+cargo check --locked --offline -p odyssey-vision-tool --features sim --all-targets
+cargo clippy --locked --offline -p odyssey-desktop --features sim --bin odyssey-sim-control --tests
+```
+
+The simulator-control binary communicates with a running simulator-enabled hub; it does not create its own simulator. Its usage text in `crates/odyssey-desktop/src/bin/odyssey-sim-control.rs` defines snapshot and scenario commands.
+
+## GUI smoke test
+
+The ignored native GUI smoke test starts its own desktop process with `--sim --no-discovery --temp-config calibrate --demo --diagonal 55`. It requires a native display and no other Odyssey hub. The test drives real text inputs, dialogs, and sidebar navigation, and checks widget semantics rather than screen coordinates.
+
+Run it with `cargo nextest` from repository root:
+
+```sh
+cargo nextest run --offline --locked -p odyssey-desktop \
+  --features ui-automation,sim --test gui_smoke --profile gui --run-ignored only
+```
+
+The test writes evidence to `target/gui-smoke/<PID-nonce>/` by default. Set `ODYSSEY_GUI_ARTIFACTS` to choose another artifact root, or `ODYSSEY_GUI_EXECUTABLE` to run a separately packaged instrumented app. Evidence includes screenshots, widget snapshots, and logs; failure handling attempts `failure.png` and `failure.json`. Screenshots support manual review and are not pixel baselines.
+
+The Windows release workflow runs hosted MSI install/uninstall checks and waits for a separate isolated GUI result. The GUI package and runner exercise simulator scenarios; these checks make no USB, Bluetooth, or DFU claims. Physical hardware coverage requires separately enrolled devices and exclusive device leases. See [desktop release workflow](../../.github/workflows/desktop-release.yml).
+
+## Calibration regression
+
+The headless save regression uses simulator storage and covers screen replacement, remembered display settings, and preservation after invalid input:
+
+```sh
+cargo nextest run -p odyssey-desktop --features sim \
+  -E 'test(saving_replaces_a_screen_and_a_rejected_calibration_keeps_it)'
+```
+
+Zeroing subscribes to tracking for the selected display's valid saved calibration. Changing screens replaces that request and clears tracking history; leaving Zero drops its request. Independent client subscriptions keep their requested screens active until their streams close.
+
+CLI calibration initialization runs on the foreground executor, outside platform callbacks that may hold an X11 display borrow. Calibration saves remain owned by the wizard task: a failed write must leave review available for retry, and Back or Escape must not reset the accepted result while saving.

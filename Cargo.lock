@@ -9357,6 +9357,7 @@ dependencies = [
  "nusb",
  "odyssey-hub-client",
  "odyssey-hub-common",
+ "odyssey-hub-server",
  "odyssey-protocol",
  "odyssey-usb",
  "rand 0.8.8",
@@ -9423,7 +9424,6 @@ dependencies = [
  "odyssey-hub-server",
  "odyssey-protocol",
  "odyssey-sim",
- "odyssey-usb",
  "odyssey-version",
  "parking_lot",
  "rand 0.9.5",
@@ -9494,11 +9494,9 @@ version = "0.0.0"
 dependencies = [
  "app_dirs2",
  "arrayvec 0.7.8",
- "bitflags 2.13.2",
  "json5",
  "nalgebra 0.35.0",
  "odyssey-common",
- "odyssey-usb",
  "serde",
  "serde_json",
  "tempfile",
@@ -9579,8 +9577,6 @@ dependencies = [
  "odyssey-common",
  "odyssey-hub-common",
  "odyssey-protocol",
- "odyssey-usb",
- "postcard",
  "prost",
  "tonic",
  "tonic-build",
@@ -9590,8 +9586,11 @@ dependencies = [
 name = "odyssey-playback"
 version = "0.0.0"
 dependencies = [
+ "nalgebra 0.35.0",
+ "odyssey-protocol",
  "odyssey-usb",
  "postcard",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -9599,10 +9598,8 @@ name = "odyssey-protocol"
 version = "0.0.0"
 dependencies = [
  "defmt",
- "enumn",
  "heapless 0.9.3",
  "minicbor",
- "minicbor-serde",
  "nalgebra 0.35.0",
  "odyssey-common",
  "odyssey-protocol-macros",
@@ -9613,6 +9610,7 @@ dependencies = [
  "serde",
  "serde_bytes",
  "serde_json",
+ "sha2 0.10.9",
 ]
 
 [[package]]
@@ -9682,10 +9680,8 @@ name = "odyssey-usb"
 version = "0.0.0"
 dependencies = [
  "backon",
- "enumn",
  "heapless 0.9.3",
  "libc",
- "minicbor",
  "nalgebra 0.35.0",
  "num-traits",
  "nusb",
@@ -9693,10 +9689,8 @@ dependencies = [
  "odyssey-protocol",
  "opencv-ros-camera",
  "parking_lot",
- "postcard",
  "rand 0.8.8",
  "serde",
- "serde_json",
  "socket2 0.6.5",
  "thiserror 2.0.21",
  "tokio",
@@ -9743,7 +9737,6 @@ dependencies = [
  "csv",
  "eframe",
  "egui_plot",
- "enumn",
  "eros",
  "nalgebra 0.35.0",
  "num-traits",
@@ -9756,7 +9749,6 @@ dependencies = [
  "odyssey-usb",
  "opencv-ros-camera",
  "parking_lot",
- "postcard",
  "rfd",
  "serde",
  "serde_json",

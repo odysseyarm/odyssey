@@ -1,4 +1,4 @@
-use legacy_common::odyssey_protocol::Packet;
+use legacy_common::odyssey_protocol::v1::{HostMsg, UnitMsg};
 
 use crate::ble::l2cap_bridge::{
     L2capControlRxChannel, L2capControlTxChannel, L2capDataRxChannel, L2capDataTxChannel, channels,
@@ -71,7 +71,7 @@ impl legacy_common::platform::L2capChannels for AtsliteL2capChannels {
 }
 
 impl legacy_common::platform::L2capReceiver for L2capRxWrapper {
-    fn receive(&self) -> impl Future<Output = Packet> {
+    fn receive(&self) -> impl Future<Output = HostMsg> {
         async move {
             match self {
                 L2capRxWrapper::Control(ch) => ch.receive().await,
@@ -82,19 +82,19 @@ impl legacy_common::platform::L2capReceiver for L2capRxWrapper {
 }
 
 impl legacy_common::platform::L2capSender for L2capTxWrapper {
-    fn send(&self, pkt: Packet) -> impl Future<Output = ()> {
+    fn send(&self, msg: UnitMsg) -> impl Future<Output = ()> {
         async move {
             match self {
-                L2capTxWrapper::Control(ch) => ch.send(pkt).await,
-                L2capTxWrapper::Data(ch) => ch.send(pkt).await,
+                L2capTxWrapper::Control(ch) => ch.send(msg).await,
+                L2capTxWrapper::Data(ch) => ch.send(msg).await,
             }
         }
     }
 
-    fn try_send(&self, pkt: Packet) -> Result<(), ()> {
+    fn try_send(&self, msg: UnitMsg) -> Result<(), ()> {
         match self {
-            L2capTxWrapper::Control(ch) => ch.try_send(pkt).map_err(|_| ()),
-            L2capTxWrapper::Data(ch) => ch.try_send(pkt).map_err(|_| ()),
+            L2capTxWrapper::Control(ch) => ch.try_send(msg).map_err(|_| ()),
+            L2capTxWrapper::Data(ch) => ch.try_send(msg).map_err(|_| ()),
         }
     }
 }

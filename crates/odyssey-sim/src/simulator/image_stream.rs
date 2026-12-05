@@ -1,20 +1,20 @@
 use nalgebra::{Matrix3, Rotation3, Vector3};
 use odyssey_protocol::image::{IMAGE_CHUNK_CAPACITY, ImageChunk, ImageStreamConfig};
-use odyssey_protocol::{Packet, PacketData};
+use odyssey_protocol::v1::UnitMsg;
 use tokio::sync::mpsc;
 
 use super::SensorModel;
+use super::transfer::{USB_TRANSFER, encode};
 
 // Leave room for command replies and IMU reports on the shared USB endpoint.
 const PACKETS_PER_TICK: usize = 32;
 const MODERN_BOARD_DISTANCE_M: f32 = 0.5;
 const LEGACY_BOARD_DISTANCE_M: f32 = 0.3;
 
-/// One bounded frame, transmitted incrementally through the real packet client.
+/// One bounded frame, transmitted incrementally through the host's USB client.
 /// This is an explicit synthetic optical scene, not emulated sensor firmware.
 pub(super) struct ImageSession {
     pub(super) generation: u32,
-    pub(super) request_id: u8,
     /// Modern only: the model ends the session at this simulated time.
     pub(super) lease_until_ms: u64,
     config: ImageStreamConfig,
@@ -31,7 +31,6 @@ pub(super) struct ImageSession {
 impl ImageSession {
     pub(super) fn new(
         generation: u32,
-        request_id: u8,
         config: ImageStreamConfig,
         sensor_model: SensorModel,
         lease_until_ms: u64,
@@ -39,7 +38,6 @@ impl ImageSession {
         let (width, height) = sensor_model.image_dimensions();
         Self {
             generation,
-            request_id,
             lease_until_ms,
             config,
             width,
@@ -59,7 +57,7 @@ impl ImageSession {
 
     /// Returns false when the endpoint has closed. A full endpoint retains the
     /// current cursor, so a partial frame never becomes a misleading full image.
-    pub(super) fn tick(&mut self, time_ms: u64, sender: &mpsc::Sender<Packet>) -> bool {
+    pub(super) fn tick(&mut self, time_ms: u64, sender: &mpsc::Sender<Vec<u8>>) -> bool {
         if self.offset == self.pixels.len() {
             if time_ms < self.next_frame_ms {
                 return !sender.is_closed();
@@ -84,7 +82,7 @@ impl ImageSession {
             let len = IMAGE_CHUNK_CAPACITY.min(self.pixels.len() - self.offset);
             let mut data = [0; IMAGE_CHUNK_CAPACITY];
             data[..len].copy_from_slice(&self.pixels[self.offset..self.offset + len]);
-            let data = PacketData::ImageChunk(ImageChunk {
+            let chunk = UnitMsg::ImageChunk(ImageChunk {
                 generation: self.generation,
                 frame_id: self.frame_id,
                 timestamp_us: self.timestamp_us,
@@ -97,10 +95,9 @@ impl ImageSession {
                 len: len as u16,
                 data,
             });
-            match sender.try_send(Packet {
-                id: self.request_id,
-                data,
-            }) {
+            let transfer =
+                encode(&chunk, USB_TRANSFER).expect("an image chunk fits a USB transfer");
+            match sender.try_send(transfer) {
                 Ok(()) => self.offset += len,
                 Err(mpsc::error::TrySendError::Full(_)) => break,
                 Err(mpsc::error::TrySendError::Closed(_)) => return false,

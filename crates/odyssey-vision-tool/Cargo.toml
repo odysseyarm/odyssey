@@ -30,7 +30,6 @@ odyssey-protocol = { path = "../odyssey-protocol" }
 tokio-stream = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true, features = ["env-filter"] }
-enumn = { workspace = true }
 parking_lot = { workspace = true }
 opencv-ros-camera = { git = "https://github.com/Abrahamh08/opencv-ros-camera", branch = "pod-minicbor-repro" }
 cam-geom = { workspace = true }
@@ -41,12 +40,9 @@ bevy = { version = "0.17.2", optional = true, default-features = false, features
 bevy_infinite_grid = { version = "0.17.0", optional = true }
 num-traits = { workspace = true }
 nusb = { workspace = true, features = ["tokio"] }
-postcard = { workspace = true, features = ["use-std"] }
+odyssey-playback = { path = "../odyssey-playback" }
 viewer = { path = "../../firmware/viewer" }
 odyssey-sim = { path = "../odyssey-sim", optional = true }
 
 # For mux-cli
 clap = { workspace = true, features = ["derive"] }
-
-[dev-dependencies]
-odyssey-playback = { path = "../odyssey-playback" }

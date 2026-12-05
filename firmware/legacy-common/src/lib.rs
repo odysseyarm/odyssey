@@ -7,8 +7,8 @@
 /// Since: Odyssey Desktop 0.7.0.
 pub mod platform;
 
-/// Since: Odyssey Desktop 0.7.0.
-pub mod device_control;
+/// Since: Unreleased.
+pub mod control;
 /// Since: Odyssey Desktop 0.7.0.
 pub mod fodtrigger;
 /// Since: Odyssey Desktop 0.7.0.

@@ -19,16 +19,11 @@
 
 /// Largest request frame: one opcode byte, a 4-byte offset and up to 240 data bytes.
 ///
-/// The unit's BLE host reassembles each received L2CAP SDU inside one 251-byte pool packet and
-/// closes the channel on anything larger, whatever MTU the channel announces. A
-/// [`crate::PacketData::OtaRequest`] carrying this frame encodes to at most 249 bytes.
+/// A marker board takes one frame per GATT write, so this bounds only the frame codec; the
+/// control channel carries chunks of at most [`crate::v1::MAX_OTA_DATA`].
 ///
 /// Since: Unreleased.
 pub const MAX_FRAME: usize = 245;
-/// One OTA request frame as a packet carries it.
-///
-/// Since: Unreleased.
-pub type Frame = crate::List<u8, MAX_FRAME>;
 /// Length of an encoded [`Status`].
 ///
 /// Since: Unreleased.
@@ -38,11 +33,6 @@ pub const STATUS_LEN: usize = 22;
 ///
 /// Since: Unreleased.
 pub const PROTOCOL_VERSION: u8 = 1;
-/// Oldest dongle mux protocol that relays the accessory commands `MarkerOta` and
-/// `MarkerOtaStatus` to a marker board.
-///
-/// Since: Unreleased.
-pub const MARKER_OTA_MUX_PROTOCOL: [u16; 3] = [0, 6, 0];
 
 /// Image a transfer targets.
 ///

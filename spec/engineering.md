@@ -1,6 +1,6 @@
 # Engineering
 
-The rules Odyssey's build, binary caches and CI follow, and why. The commands that carry them out are in [`docs/contributing`](../docs/contributing/index.md).
+Odyssey's build, binary caches, and CI follow the rules in this specification. The [build guide](../docs/development/builds.md) documents the commands that carry them out.
 
 ## Builds
 

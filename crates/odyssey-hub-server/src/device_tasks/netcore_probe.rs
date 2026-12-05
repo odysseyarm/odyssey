@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use backon::Retryable as _;
+use odyssey_protocol::v1::Capabilities;
 use odyssey_usb::Result;
 use odyssey_usb::device::VmDevice;
 use tokio::sync::mpsc;
@@ -8,14 +9,6 @@ use tokio::time::sleep;
 use tracing::debug;
 
 use super::messages::DeviceTaskMessage;
-use super::semver::semver_at_least;
-
-/// First device protocol that carries `PropKind::NetCoreRelease`. Older
-/// applications cannot decode the request.
-const NETCORE_RELEASE_PROTOCOL: [u16; 3] = [0, 1, 5];
-
-/// First device protocol that carries `PropKind::BootloaderVersion`.
-const BOOTLOADER_VERSION_PROTOCOL: [u16; 3] = [0, 2, 1];
 
 /// How a read of a device property reaches the application.
 #[derive(Clone)]
@@ -28,17 +21,19 @@ pub(super) enum ProbeLink {
 
 impl ProbeLink {
     async fn read(&self) -> Result<u16> {
-        match self {
-            Self::Control(device) => device.read_netcore_release().await,
-            Self::Packets(device) => device.read_netcore_release_over_packets().await,
-        }
+        let (Self::Control(device) | Self::Packets(device)) = self;
+        device.read_netcore_release().await
     }
 
     async fn read_bootloader_version(&self) -> Result<[u32; 3]> {
-        match self {
-            Self::Control(device) => device.read_bootloader_version().await,
-            Self::Packets(device) => device.read_bootloader_version_over_packets().await,
-        }
+        let (Self::Control(device) | Self::Packets(device)) = self;
+        device.read_bootloader_version().await
+    }
+
+    /// Whether the unit's `Hello` lists `capability`.
+    fn supports(&self, capability: Capabilities) -> bool {
+        let (Self::Control(device) | Self::Packets(device)) = self;
+        device.hello().capabilities.contains(capability)
     }
 }
 
@@ -121,12 +116,8 @@ enum ProbeMiss {
 /// reporting). Over Bluetooth a 0 is also what an unanswered read looks like,
 /// so only a positive release is reported there. A device protocol that cannot
 /// carry the property never starts a probe and stays unknown.
-pub(super) fn spawn_netcore_probe(
-    link: ProbeLink,
-    device_protocol: Option<[u16; 3]>,
-    handler: mpsc::Sender<DeviceTaskMessage>,
-) {
-    if !device_protocol.is_some_and(|p| semver_at_least(p, NETCORE_RELEASE_PROTOCOL)) {
+pub(super) fn spawn_netcore_probe(link: ProbeLink, handler: mpsc::Sender<DeviceTaskMessage>) {
+    if !link.supports(Capabilities::NETCORE_RELEASE) {
         return;
     }
     tokio::spawn(async move {
@@ -191,12 +182,8 @@ where
 /// Read the bootloader version over `link` and hand it to the device's handler
 /// task. A device protocol that cannot carry the property never starts a probe
 /// and stays unknown.
-pub(super) fn spawn_bootloader_probe(
-    link: ProbeLink,
-    device_protocol: Option<[u16; 3]>,
-    handler: mpsc::Sender<DeviceTaskMessage>,
-) {
-    if !device_protocol.is_some_and(|p| semver_at_least(p, BOOTLOADER_VERSION_PROTOCOL)) {
+pub(super) fn spawn_bootloader_probe(link: ProbeLink, handler: mpsc::Sender<DeviceTaskMessage>) {
+    if !link.supports(Capabilities::BOOTLOADER_VERSION) {
         return;
     }
     tokio::spawn(async move {
@@ -220,19 +207,10 @@ pub(super) fn spawn_bootloader_probe(
 pub(super) fn spawn_packet_probes(
     handler: &mpsc::WeakSender<DeviceTaskMessage>,
     events: &VmDevice,
-    device_protocol: [u16; 3],
 ) {
     if let Some(handler) = handler.upgrade() {
-        spawn_netcore_probe(
-            ProbeLink::Packets(events.clone()),
-            Some(device_protocol),
-            handler.clone(),
-        );
-        spawn_bootloader_probe(
-            ProbeLink::Packets(events.clone()),
-            Some(device_protocol),
-            handler,
-        );
+        spawn_netcore_probe(ProbeLink::Packets(events.clone()), handler.clone());
+        spawn_bootloader_probe(ProbeLink::Packets(events.clone()), handler);
     }
 }
 

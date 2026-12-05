@@ -112,7 +112,7 @@ where
 {
     dispatch_cmd!(send, ctrl, opcode, payload, [
         // §7.1 Link Control
-        Disconnect,
+        @async Disconnect,
         @async ReadRemoteVersionInformation,
 
         // §7.3 Controller & Baseband
@@ -128,7 +128,7 @@ where
 
         // §7.4 Informational parameters
         ReadLocalVersionInformation,
-        ReadLocalSupportedCmds,
+        // ReadLocalSupportedCmds and LeReadSupportedStates are absent from the nrfxlib 3.x controller library.
         ReadLocalSupportedFeatures,
         ReadBdAddr,
 
@@ -183,7 +183,6 @@ where
         @async LeEnableEncryption,
         LeLongTermKeyRequestReply,
         LeLongTermKeyRequestNegativeReply,
-        LeReadSupportedStates,
         LeSetDataLength,
         LeReadSuggestedDefaultDataLength,
         LeWriteSuggestedDefaultDataLength,

@@ -107,10 +107,10 @@ mod tests {
         DongleInfo {
             id: id.to_owned(),
             protocol_version: [0; 3],
-            control_protocol_version: [0; 3],
             firmware_version: [0; 3],
             connected_devices: vec![[0; 6]; connected],
             bonded_devices: Vec::new(),
+            state: crate::device_tasks::DongleState::Ready,
         }
     }
 

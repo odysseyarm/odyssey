@@ -10,7 +10,7 @@ use core::cell::RefCell;
 use embassy_sync::blocking_mutex::Mutex as BlockingMutex;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::signal::Signal;
-use odyssey_protocol::mux::MAX_DEVICES;
+use odyssey_protocol::v1::MAX_DEVICES;
 
 use super::central::Uuid;
 

@@ -28,13 +28,14 @@ use odyssey_protocol::image::{
     ImageStatusCode, ImageStreamConfig,
 };
 use odyssey_protocol::marker_hint::MarkerHint;
-use odyssey_protocol::wire::GeneralConfig;
-use odyssey_protocol::{
-    BatteryReport, ConfigKind, Packet, PacketData, PacketType, Props, ReadRegisterResponse,
+use odyssey_protocol::v1::{
+    Error, HostMsg, Request, Response, Stream, StreamAction, StreamUpdate, UNIT_USB_RX, UnitMsg,
 };
+use odyssey_protocol::{BatteryReport, Port, ReadRegisterResponse};
 
 use crate::ble::l2cap_bridge::{self, L2capChannels};
-use crate::device_control;
+use crate::device_control::{self, Origin};
+use crate::packing::PACKING_TARGET;
 use crate::settings::PagSettings;
 
 mod image_state;
@@ -52,6 +53,16 @@ const USB_REQUEST_QUEUE: usize = 2;
 /// Replies to USB requests waiting for the bulk IN endpoint. They bypass the report queue, so
 /// a backlog of reports does not delay them.
 const USB_REPLY_QUEUE: usize = 4;
+
+/// Replies to USB requests, shared with device control so a request read from bulk OUT is
+/// answered on bulk IN.
+static USB_REPLIES: Channel<UsbReply, USB_REPLY_QUEUE> = Channel::new();
+
+/// Queues a reply for the USB connection `generation`. Drops it if the queue is full; the
+/// bulk IN writer drops one for an older connection.
+pub(crate) fn try_send_usb_reply(msg: UnitMsg, generation: u32) {
+    let _ = USB_REPLIES.try_send(UsbReply { msg, generation });
+}
 
 /// A single static frame avoids both a 76 KiB task-stack temporary and heap allocation.
 const IMAGE_WIDTH: u16 = 320;
@@ -80,23 +91,29 @@ static USER_EXPOSURE: AtomicU8 = AtomicU8::new(0);
 /// next object snapshot.
 static MARKER_HINT: Signal<ThreadModeRawMutex, (MarkerHint, u32)> = Signal::new();
 
-/// USB packets retain the connection that received/produced them across queue backpressure.
-struct UsbPacket {
-    packet: Packet,
+/// A reply to a USB request, which keeps the connection that asked across queue backpressure.
+struct UsbReply {
+    msg: UnitMsg,
+    generation: u32,
+}
+
+/// A request read from USB bulk OUT with the connection it arrived on.
+struct UsbRequest {
+    msg: HostMsg,
     generation: u32,
 }
 
 #[derive(Clone, Copy)]
 struct UsbReplies<'a, const N: usize> {
-    sender: Sender<'a, UsbPacket, N>,
+    sender: Sender<'a, UsbReply, N>,
     generation: u32,
 }
 
 impl<const N: usize> UsbReplies<'_, N> {
-    fn try_send(&self, packet: Packet) -> Result<(), ()> {
+    fn try_send(&self, msg: UnitMsg) -> Result<(), ()> {
         self.sender
-            .try_send(UsbPacket {
-                packet,
+            .try_send(UsbReply {
+                msg,
                 generation: self.generation,
             })
             .map_err(|_| ())
@@ -104,7 +121,6 @@ impl<const N: usize> UsbReplies<'_, N> {
 }
 
 struct ImageRequest {
-    id: u8,
     command: ImageCommand,
     usb_generation: u32,
 }
@@ -131,24 +147,15 @@ impl ImageState {
     }
 }
 
-/// Request id and enable flag of one report stream.
+/// Enable flag of one report stream.
 #[derive(Default)]
 struct StreamInfo {
-    req_id: AtomicU8,
     enable: AtomicBool,
 }
 
 impl StreamInfo {
     fn enabled(&self) -> bool {
         self.enable.load(Ordering::Acquire)
-    }
-
-    fn req_id(&self) -> u8 {
-        self.req_id.load(Ordering::Relaxed)
-    }
-
-    fn set_req_id(&self, req_id: u8) {
-        self.req_id.store(req_id, Ordering::Relaxed);
     }
 
     fn set_enable(&self, enable: bool) {
@@ -176,28 +183,26 @@ impl StreamInfos {
         self.battery.enable.store(false, Ordering::Relaxed);
     }
 
-    fn enable(&self, req_id: u8, ty: PacketType) {
-        defmt::info!("Enable stream {:?}, id = {=u8}", ty, req_id);
-        let si = match ty {
-            PacketType::AccelReport() => &self.imu,
-            PacketType::ImpactReport() => &self.impact,
-            PacketType::MarkersReport() => &self.marker,
-            PacketType::BatteryReport() => &self.battery,
-            _ => return,
+    fn update(&self, update: StreamUpdate) -> Result<(), Error> {
+        defmt::info!("StreamUpdate: {:?}", update);
+        let enable = match update.action {
+            StreamAction::DisableAll => {
+                self.disable_all();
+                return Ok(());
+            }
+            StreamAction::Enable => true,
+            StreamAction::Disable => false,
+            StreamAction::Unknown(_) => return Err(Error::Unsupported),
         };
-        si.set_req_id(req_id);
-        si.set_enable(true);
-    }
-
-    fn disable(&self, ty: PacketType) {
-        let si = match ty {
-            PacketType::AccelReport() => &self.imu,
-            PacketType::ImpactReport() => &self.impact,
-            PacketType::MarkersReport() => &self.marker,
-            PacketType::BatteryReport() => &self.battery,
-            _ => return,
+        let stream = match update.stream {
+            Stream::Markers => &self.marker,
+            Stream::Accel => &self.imu,
+            Stream::Impact => &self.impact,
+            Stream::Battery => &self.battery,
+            Stream::Unknown(_) => return Err(Error::Unsupported),
         };
-        si.set_enable(false);
+        stream.set_enable(enable);
+        Ok(())
     }
 }
 
@@ -354,16 +359,6 @@ where
     pub imu: I,
     /// Since: Odyssey Desktop 0.7.0.
     pub imu_int: II,
-    /// Since: Odyssey Desktop 0.7.0.
-    pub device_id: [u8; 6],
-    /// Since: Odyssey Desktop 0.7.0.
-    pub product_id: u16,
-    /// `[major, minor, patch]`
-    ///
-    /// Since: Odyssey Desktop 0.7.0.
-    pub firmware_version: [u32; 3],
-    /// Complete SemVer build identity.
-    pub firmware_version_string: &'static str,
     /// USB bulk IN: reports and responses to the host.
     ///
     /// Since: Odyssey Desktop 0.7.0.
@@ -391,14 +386,14 @@ where
     II: ImuInterrupt,
 {
     defmt::info!("[object_mode] Starting object mode");
+    device_control::register_usb_sink(try_send_usb_reply);
 
-    // Packet queues live in statics: built as locals they inflate main's poll frame enough
+    // Message queues live in statics: built as locals they inflate main's poll frame enough
     // to overflow the startup stack once task spawns stack on top of it.
-    static REPORTS: Channel<Packet, 64> = Channel::new();
-    static USB_REQUESTS: Channel<UsbPacket, USB_REQUEST_QUEUE> = Channel::new();
-    static USB_REPLIES: Channel<UsbPacket, USB_REPLY_QUEUE> = Channel::new();
+    static REPORTS: Channel<UnitMsg, 64> = Channel::new();
+    static USB_REQUESTS: Channel<UsbRequest, USB_REQUEST_QUEUE> = Channel::new();
     static IMAGE_REQUESTS: Channel<ImageRequest, 2> = Channel::new();
-    static IMAGE_DATA: Channel<Packet, IMAGE_QUEUE> = Channel::new();
+    static IMAGE_DATA: Channel<UnitMsg, IMAGE_QUEUE> = Channel::new();
     let (usb_requests, usb_replies, image_requests, image_data) =
         (&USB_REQUESTS, &USB_REPLIES, &IMAGE_REQUESTS, &IMAGE_DATA);
     let image_state = ImageState::new();
@@ -416,10 +411,6 @@ where
         ctx.pag,
         &stream_infos,
         &l2cap,
-        ctx.device_id,
-        ctx.product_id,
-        ctx.firmware_version,
-        ctx.firmware_version_string,
         ctx.ota,
         usb_requests.receiver(),
         usb_replies.sender(),
@@ -482,10 +473,10 @@ where
 /// Reads requests from USB bulk OUT into `requests` while a host has the endpoint enabled.
 async fn usb_read_loop<const N: usize>(
     usb_rcv: &mut Endpoint<'static, Out>,
-    requests: Sender<'_, UsbPacket, N>,
+    requests: Sender<'_, UsbRequest, N>,
     usb_configured: UsbConfigHandle,
 ) {
-    let mut usb_buf = [0u8; 512];
+    let mut usb_buf = [0u8; UNIT_USB_RX];
     loop {
         let generation = usb_configured.generation();
         let transfer = match select(
@@ -498,18 +489,23 @@ async fn usb_read_loop<const N: usize>(
             Either::Second(result) => result,
         };
         match transfer {
-            Ok(n) => match postcard::from_bytes::<Packet>(&usb_buf[..n]) {
-                Ok(pkt) if generation == usb_configured.generation() => {
-                    requests
-                        .send(UsbPacket {
-                            packet: pkt,
-                            generation,
-                        })
-                        .await;
+            Ok(n) => {
+                if generation != usb_configured.generation() {
+                    continue;
                 }
-                Ok(_) => {}
-                Err(e) => defmt::error!("[object_mode] USB packet deserialization failed: {:?}", e),
-            },
+                for request in device_control::requests(&usb_buf[..n]) {
+                    match request {
+                        Ok(msg) => requests.send(UsbRequest { msg, generation }).await,
+                        Err(id) => try_send_usb_reply(
+                            UnitMsg::Response {
+                                id,
+                                result: Err(Error::Unsupported),
+                            },
+                            generation,
+                        ),
+                    }
+                }
+            }
             Err(EndpointError::Disabled) => {
                 defmt::debug!("[object_mode] USB endpoint disabled, waiting for a host");
                 usb_rcv.wait_enabled().await;
@@ -522,33 +518,70 @@ async fn usb_read_loop<const N: usize>(
     }
 }
 
+/// Queues `msg` for the transport a request arrived on. Returns `false` when the queue is full.
+/// With `blocking`, a BLE message waits for room instead.
+async fn reply<const R: usize>(
+    msg: UnitMsg,
+    request_transport: TransportMode,
+    usb_generation: u32,
+    ble_session: u32,
+    blocking: bool,
+    usb_replies: Sender<'_, UsbReply, R>,
+    l2cap: &L2capChannels,
+) -> bool {
+    match atslite_transport::reply_transport(request_transport, usb_device::is_active()) {
+        // stream_loop owns the USB IN endpoint. try_send keeps a USB host that stopped reading
+        // from stalling the BLE requests behind it.
+        Some(TransportMode::Usb) => usb_replies
+            .try_send(UsbReply {
+                msg,
+                generation: usb_generation,
+            })
+            .is_ok(),
+        Some(TransportMode::Ble) if ble_session == l2cap_bridge::session_generation() => {
+            if blocking {
+                l2cap.control_tx.send(msg).await;
+                true
+            } else {
+                l2cap.try_send(msg).is_ok()
+            }
+        }
+        Some(TransportMode::Ble) => {
+            // The handler awaited sensor I/O across a disconnect. Its reply belongs to the old
+            // session, even if another central has already reconnected.
+            defmt::debug!("[object_mode] BLE session changed before reply, dropping it");
+            true
+        }
+        None => {
+            defmt::debug!("[object_mode] USB went away before the reply, dropping it");
+            true
+        }
+    }
+}
+
 /// Handles requests from both transports as they arrive. Neither transport is ever switched
 /// off here: a host may send over BLE while USB carries the reports, and is answered over BLE.
 async fn recv_loop<P: PagSensor, const Q: usize, const R: usize>(
     pag: &AsyncMutex<NoopRawMutex, P>,
     stream_infos: &StreamInfos,
     l2cap: &L2capChannels,
-    device_id: [u8; 6],
-    product_id: u16,
-    firmware_version: [u32; 3],
-    firmware_version_string: &'static str,
     ota: ota_channel::OtaHandle,
-    usb_requests: Receiver<'_, UsbPacket, Q>,
-    usb_replies: Sender<'_, UsbPacket, R>,
+    usb_requests: Receiver<'_, UsbRequest, Q>,
+    usb_replies: Sender<'_, UsbReply, R>,
     image_requests: Sender<'_, ImageRequest, 2>,
     image_state: &ImageState,
     usb_configured: UsbConfigHandle,
 ) {
     loop {
-        let (request_transport, pkt, usb_generation) = match select3(
+        let (request_transport, msg, usb_generation) = match select3(
             usb_requests.receive(),
             l2cap.control_rx.receive(),
             l2cap.data_rx.receive(),
         )
         .await
         {
-            Either3::First(request) => (TransportMode::Usb, request.packet, request.generation),
-            Either3::Second(pkt) | Either3::Third(pkt) => (TransportMode::Ble, pkt, 0),
+            Either3::First(request) => (TransportMode::Usb, request.msg, request.generation),
+            Either3::Second(msg) | Either3::Third(msg) => (TransportMode::Ble, msg, 0),
         };
         if request_transport == TransportMode::Usb && usb_generation != usb_configured.generation()
         {
@@ -558,26 +591,25 @@ async fn recv_loop<P: PagSensor, const Q: usize, const R: usize>(
             TransportMode::Usb => 0,
             TransportMode::Ble => l2cap_bridge::session_generation(),
         };
+        let HostMsg::Request { id, body } = msg;
 
         let mut reset_after_reply = false;
-        let response = match pkt.data {
-            PacketData::WriteRegister(_) if !image_state.ownership.settings_writable() => {
-                Some(image_status(
-                    pkt.id,
-                    image_state.ownership.generation(),
-                    ImageStatusCode::Busy,
-                ))
+        // A status that follows the response, for commands whose outcome is an event.
+        let mut event = None;
+        // `None` when another task answers.
+        let result: Option<Result<Response, Error>> = match body {
+            Request::WriteRegister(_) if !image_state.ownership.settings_writable() => {
+                Some(Err(Error::Busy))
             }
-            PacketData::WriteRegister(register) => {
+            Request::WriteRegister(register) if register.port != Port::Nf => {
+                Some(Err(Error::InvalidArgument))
+            }
+            Request::WriteRegister(register) => {
                 let mut pag = pag.lock().await;
                 // The ownership state may have changed while this request waited on the
                 // sensor mutex. Never ACK a write that cleanup would subsequently overwrite.
                 if !image_state.ownership.settings_writable() {
-                    Some(image_status(
-                        pkt.id,
-                        image_state.ownership.generation(),
-                        ImageStatusCode::Busy,
-                    ))
+                    Some(Err(Error::Busy))
                 } else {
                     match pag
                         .write_register(register.bank, register.address, register.data)
@@ -587,134 +619,99 @@ async fn recv_loop<P: PagSensor, const Q: usize, const R: usize>(
                             if register.bank == 0 && register.address == EXPOSURE_REGISTER {
                                 USER_EXPOSURE.store(register.data, Ordering::Relaxed);
                             }
-                            Some(Packet {
-                                id: pkt.id,
-                                data: PacketData::Ack(),
-                            })
+                            Some(Ok(Response::Ok))
                         }
                         Err(e) => {
                             defmt::error!("[object_mode] WriteRegister failed: {:?}", e);
-                            None
+                            Some(Err(Error::Failed))
                         }
                     }
                 }
             }
 
-            PacketData::ReadRegister(register) => {
+            Request::ReadRegister(register) if register.port != Port::Nf => {
+                Some(Err(Error::InvalidArgument))
+            }
+            Request::ReadRegister(register) => {
                 let mut pag = pag.lock().await;
                 match pag.read_register(register.bank, register.address).await {
-                    Ok(data) => Some(Packet {
-                        id: pkt.id,
-                        data: PacketData::ReadRegisterResponse(ReadRegisterResponse {
-                            bank: register.bank,
-                            address: register.address,
-                            data,
-                        }),
-                    }),
+                    Ok(data) => Some(Ok(Response::Register(ReadRegisterResponse {
+                        bank: register.bank,
+                        address: register.address,
+                        data,
+                    }))),
                     Err(e) => {
                         defmt::error!("[object_mode] ReadRegister failed: {:?}", e);
+                        Some(Err(Error::Failed))
+                    }
+                }
+            }
+
+            Request::StreamUpdate(update) => {
+                Some(stream_infos.update(update).map(|()| Response::Ok))
+            }
+
+            Request::ImageCommand(command) => {
+                let generation = match command {
+                    ImageCommand::Start { generation, .. }
+                    | ImageCommand::Stop { generation }
+                    | ImageCommand::Renew { generation } => generation,
+                };
+                let usb = request_transport == TransportMode::Usb;
+                event = match command {
+                    ImageCommand::Renew { .. } => {
+                        if usb {
+                            let _ = image_requests.try_send(ImageRequest {
+                                command,
+                                usb_generation,
+                            });
+                        }
                         None
                     }
-                }
-            }
-
-            PacketData::StreamUpdate(s) => {
-                use odyssey_protocol::StreamUpdateAction as S;
-                defmt::info!(
-                    "[object_mode] StreamUpdate: action={:?}, packet_id={:?}",
-                    s.action,
-                    s.packet_id
-                );
-                match s.action {
-                    S::Enable => stream_infos.enable(pkt.id, s.packet_id),
-                    S::Disable => stream_infos.disable(s.packet_id),
-                    S::DisableAll => {
-                        defmt::info!("[object_mode] DisableAll streams");
-                        stream_infos.disable_all();
+                    _ if !usb => Some(image_status(generation, ImageStatusCode::UsbRequired)),
+                    ImageCommand::Start { config, .. } if config.camera != Port::Nf => {
+                        Some(image_status(generation, ImageStatusCode::UnsupportedCamera))
                     }
-                }
-                Some(Packet {
-                    id: pkt.id,
-                    data: PacketData::Ack(),
-                })
-            }
-
-            PacketData::ReadProp(kind) => {
-                use odyssey_protocol::PropKind;
-                let prop = match kind {
-                    PropKind::Uuid => Props::Uuid(device_id),
-                    PropKind::ProductId => Props::ProductId(product_id),
-                    PropKind::Name => Props::Name(crate::settings::with_settings(|s| {
-                        s.general.name.clone().into()
-                    })),
-                    PropKind::Version => {
-                        Props::Version(odyssey_protocol::Version::new(firmware_version))
+                    ImageCommand::Start { config, .. } if !(1..=15).contains(&config.fps) => {
+                        Some(image_status(generation, ImageStatusCode::CaptureError))
                     }
-                    PropKind::FirmwareVersion => Props::FirmwareVersion(
-                        odyssey_protocol::FirmwareVersionString::try_from(firmware_version_string)
-                            .expect("validated firmware version fits protocol identity"),
-                    ),
-                    PropKind::NetCoreRelease => {
-                        Props::NetCoreRelease(crate::ble::netcore::netcore_release())
-                    }
-                    PropKind::BootloaderVersion => {
-                        Props::BootloaderVersion(crate::bootloader_version::bootloader_version())
-                    }
+                    _ => image_requests
+                        .try_send(ImageRequest {
+                            command,
+                            usb_generation,
+                        })
+                        .err()
+                        // The sensor owner reports once it has actually changed/restored mode.
+                        .map(|_| image_status(generation, ImageStatusCode::Busy)),
                 };
-                Some(Packet {
-                    id: pkt.id,
-                    data: PacketData::ReadPropResponse(prop),
-                })
+                Some(Ok(Response::Ok))
             }
 
-            PacketData::ReadVersion() => Some(Packet {
-                id: pkt.id,
-                data: PacketData::ReadVersionResponse(odyssey_protocol::Version::new(
-                    firmware_version,
-                )),
+            Request::MarkerHint(hint) => {
+                match hint.validate() {
+                    Ok(()) => MARKER_HINT.signal((hint, now_ms())),
+                    Err(_) => defmt::warn!("[object_mode] Rejected invalid marker hint"),
+                }
+                Some(Ok(Response::Ok))
+            }
+
+            // OTA needs the image-state abort and the reset after the reply, so object mode
+            // serves it.
+            Request::Ota(step) => Some(if request_transport == TransportMode::Ble {
+                ota.step(&step).await.map(|(status, reset)| {
+                    reset_after_reply = reset;
+                    if reset {
+                        image_state.abort.signal(());
+                    }
+                    Response::Ota(status)
+                })
+            } else {
+                Err(Error::Unsupported)
             }),
 
-            PacketData::WriteConfig(config) => {
-                let wire_config: GeneralConfig = config.into();
-                defmt::info!("[object_mode] WriteConfig: {:?}", wire_config);
-                // Shared by USB control and object mode, and imu_loop reads the same live settings.
-                // Persisted on the next FlashSettings.
-                crate::settings::with_settings(|s| s.general.set_general_config(&wire_config));
-                Some(Packet {
-                    id: pkt.id,
-                    data: PacketData::Ack(),
-                })
-            }
-
-            PacketData::ReadConfig(kind) => {
-                defmt::info!("[object_mode] ReadConfig: {:?}", kind);
-                let wire_config = crate::settings::with_settings(|s| {
-                    let g = &s.general;
-                    match kind {
-                        ConfigKind::ImpactThreshold => {
-                            GeneralConfig::ImpactThreshold(g.impact_threshold)
-                        }
-                        ConfigKind::SuppressMs => GeneralConfig::SuppressMs(g.suppress_ms),
-                        ConfigKind::AccelConfig => {
-                            GeneralConfig::AccelConfig(g.accel_config.clone().into())
-                        }
-                        ConfigKind::GyroConfig => GeneralConfig::GyroConfig(g.gyro_config.clone()),
-                        ConfigKind::CameraModelNf => {
-                            GeneralConfig::CameraModelNf(g.camera_model_nf.clone())
-                        }
-                        ConfigKind::CameraModelWf => {
-                            GeneralConfig::CameraModelWf(g.camera_model_wf.clone())
-                        }
-                        ConfigKind::StereoIso => GeneralConfig::StereoIso(g.stereo_iso.clone()),
-                    }
-                });
-                Some(Packet {
-                    id: pkt.id,
-                    data: PacketData::ReadConfigResponse(wire_config.into()),
-                })
-            }
-
-            PacketData::FlashSettings() => {
+            // FlashSettings needs the PAG registers, so object mode serves it; device control
+            // serves every other request.
+            Request::FlashSettings => {
                 defmt::info!("[object_mode] FlashSettings received");
 
                 // Snapshot the PAG registers (NF sensor only) so they persist too.
@@ -736,176 +733,46 @@ async fn recv_loop<P: PagSensor, const Q: usize, const R: usize>(
                     settings.general_write();
                 });
                 defmt::info!("[object_mode] Settings queued for flash");
-
-                Some(Packet {
-                    id: pkt.id,
-                    data: PacketData::Ack(),
-                })
+                Some(Ok(Response::Ok))
             }
 
-            PacketData::LegacyWriteMode(_) => {
-                Some(image_status(pkt.id, 0, ImageStatusCode::Unsupported))
-            }
-
-            // Renew is never answered: a reply on the stream id would end the host session.
-            PacketData::ImageCommand(command @ ImageCommand::Renew { .. }) => {
-                if request_transport == TransportMode::Usb {
-                    let _ = image_requests.try_send(ImageRequest {
-                        id: pkt.id,
-                        command,
-                        usb_generation,
-                    });
-                }
-                None
-            }
-            PacketData::ImageCommand(command) => {
-                let generation = match command {
-                    ImageCommand::Start { generation, .. }
-                    | ImageCommand::Stop { generation }
-                    | ImageCommand::Renew { generation } => generation,
-                };
-                if request_transport != TransportMode::Usb {
-                    Some(image_status(
-                        pkt.id,
-                        generation,
-                        ImageStatusCode::UsbRequired,
-                    ))
-                } else if let ImageCommand::Start { config, .. } = command
-                    && (config.camera != odyssey_protocol::Port::Nf
-                        || !(1..=15).contains(&config.fps))
-                {
-                    let status = if config.camera != odyssey_protocol::Port::Nf {
-                        ImageStatusCode::UnsupportedCamera
-                    } else {
-                        ImageStatusCode::CaptureError
-                    };
-                    Some(image_status(pkt.id, generation, status))
-                } else if image_requests
-                    .try_send(ImageRequest {
-                        id: pkt.id,
-                        command,
-                        usb_generation,
-                    })
-                    .is_err()
-                {
-                    Some(image_status(pkt.id, generation, ImageStatusCode::Busy))
-                } else {
-                    // The sensor owner responds only after it has actually changed/restored mode.
-                    None
-                }
-            }
-
-            PacketData::SetDeviceName(name) => {
-                defmt::info!("[object_mode] SetDeviceName: {:?}", name.as_str());
-                // No ADV_RESTART_SIGNAL: this may be running inside the dongle's BLE
-                // connection, and a restart would drop it. The new name is advertised on the
-                // next advertising cycle.
-                crate::ble::peripheral::set_device_name_initial(name.as_str());
-                crate::settings::with_settings(|settings| {
-                    settings.general.name = name.into();
-                    settings.general_write();
-                });
-                Some(Packet {
-                    id: pkt.id,
-                    data: PacketData::SetDeviceNameResponse(
-                        odyssey_protocol::SetDeviceNameResult::Ok(),
-                    ),
-                })
-            }
-
-            // Responses and streaming reports are not commands.
-            PacketData::LegacyObjectReportRequest() => None,
-            PacketData::Ack() => None,
-            PacketData::ReadConfigResponse(_) => None,
-            PacketData::ReadPropResponse(_) => None,
-            PacketData::LegacyObjectReport(_) => None,
-            PacketData::LegacyCombinedMarkersReport(_) => None,
-            PacketData::MarkersReport(_) => None,
-            PacketData::AccelReport(_) => None,
-            PacketData::SparseMarkersReport(_) | PacketData::AccelBatch(_) => None,
-            PacketData::ImpactReport(_) => None,
-            PacketData::MarkerHint(hint) => {
-                match hint.validate() {
-                    Ok(()) => MARKER_HINT.signal((hint, now_ms())),
-                    Err(_) => defmt::warn!("[object_mode] Rejected invalid marker hint"),
-                }
-                None
-            }
-            PacketData::OtaRequest(frame) if request_transport == TransportMode::Ble => {
-                if let Some(reply) = ota.request(&frame).await {
-                    reset_after_reply = reply.reset;
-                    if reply.reset {
-                        image_state.abort.signal(());
-                    }
-                    Some(Packet {
-                        id: pkt.id,
-                        data: PacketData::OtaStatus(reply.status),
-                    })
-                } else {
-                    None
-                }
-            }
-            PacketData::OtaRequest(_) => None,
-            PacketData::OtaStatus(_) => None,
-            PacketData::DeviceControl(msg) => {
-                // USB has its own control transfers; only BLE carries device control as packets.
-                if request_transport == TransportMode::Ble {
-                    device_control::try_send_ble_cmd(msg, pkt.id, ble_session);
-                }
-                None
-            }
-            PacketData::Vendor(_, _) => None,
-            PacketData::ReadRegisterResponse(_) => None,
-            PacketData::ReadVersionResponse(_) => None,
-            PacketData::BatteryReport(_) => None,
-            PacketData::SetDeviceNameResponse(_) => None,
-            PacketData::ImageStatus(_) => None,
-            PacketData::ImageChunk(_) => None,
-            PacketData::ImageObject(_) => None,
-        };
-
-        // Id 255 asks for no reply.
-        let Some(r) = response.filter(|r| r.id != 255) else {
-            continue;
-        };
-        let queued =
-            match atslite_transport::reply_transport(request_transport, usb_device::is_active()) {
-                // stream_loop owns the USB IN endpoint. try_send keeps a USB host that stopped
-                // reading from stalling the BLE requests behind it.
-                Some(TransportMode::Usb) => usb_replies
-                    .try_send(UsbPacket {
-                        packet: r,
+            request => {
+                let origin = match request_transport {
+                    TransportMode::Usb => Origin::UsbBulk {
                         generation: usb_generation,
-                    })
-                    .is_ok(),
-                Some(TransportMode::Ble) if ble_session == l2cap_bridge::session_generation() => {
-                    if reset_after_reply {
-                        if r.is_control() {
-                            l2cap.control_tx.send(r).await;
-                        } else {
-                            l2cap.data_tx.send(r).await;
-                        }
-                        true
-                    } else {
-                        l2cap.try_send(r).is_ok()
-                    }
-                }
-                Some(TransportMode::Ble) => {
-                    // The handler awaited sensor I/O across a disconnect. Its reply belongs to
-                    // the old session, even if another central has already reconnected.
-                    defmt::debug!("[object_mode] BLE session changed before reply, dropping it");
-                    true
-                }
-                None => {
-                    defmt::debug!("[object_mode] USB went away before the reply, dropping it");
-                    true
-                }
-            };
-        if !queued {
-            defmt::warn!(
-                "[object_mode] Dropped {:?} reply - queue full",
-                request_transport
-            );
+                    },
+                    TransportMode::Ble => Origin::Ble {
+                        session: Some(ble_session),
+                    },
+                };
+                device_control::try_send_forwarded(id, request, origin);
+                None
+            }
+        };
+
+        let responses = result
+            .map(|result| UnitMsg::Response { id, result })
+            .into_iter()
+            .chain(event);
+        let mut queued = true;
+        for msg in responses {
+            queued = reply(
+                msg,
+                request_transport,
+                usb_generation,
+                ble_session,
+                reset_after_reply,
+                usb_replies,
+                l2cap,
+            )
+            .await;
+            if !queued {
+                defmt::warn!(
+                    "[object_mode] Dropped {:?} reply - queue full",
+                    request_transport
+                );
+                break;
+            }
         }
         if reset_after_reply && queued {
             while !image_state.ownership.settings_writable() {
@@ -920,7 +787,7 @@ async fn recv_loop<P: PagSensor, const Q: usize, const R: usize>(
 
 /// Sends a battery report once a second while the battery stream is enabled.
 async fn battery_loop<const N: usize>(
-    pkt_snd: Sender<'_, Packet, N>,
+    pkt_snd: Sender<'_, UnitMsg, N>,
     stream_infos: &StreamInfos,
 ) -> ! {
     loop {
@@ -928,12 +795,8 @@ async fn battery_loop<const N: usize>(
         if stream_infos.battery.enabled() {
             let percent = crate::power_state::SOC_PERCENT.load(Ordering::Relaxed);
             let charging = crate::power_state::VBUS_PRESENT.load(Ordering::Relaxed);
-            let id = stream_infos.battery.req_id();
-            let pkt = Packet {
-                id,
-                data: PacketData::BatteryReport(BatteryReport { percent, charging }),
-            };
-            if pkt_snd.try_send(pkt).is_err() {
+            let msg = UnitMsg::BatteryReport(BatteryReport { percent, charging });
+            if pkt_snd.try_send(msg).is_err() {
                 defmt::warn!("[battery_loop] channel full, dropping packet");
             }
         }
@@ -945,9 +808,9 @@ async fn battery_loop<const N: usize>(
 /// progress is abandoned the moment USB goes away, so reports move to BLE without waiting for
 /// a stalled transfer.
 async fn stream_loop<const N: usize, const R: usize>(
-    reports: Receiver<'_, Packet, N>,
-    usb_replies: Receiver<'_, UsbPacket, R>,
-    image_data: Receiver<'_, Packet, IMAGE_QUEUE>,
+    reports: Receiver<'_, UnitMsg, N>,
+    usb_replies: Receiver<'_, UsbReply, R>,
+    image_data: Receiver<'_, UnitMsg, IMAGE_QUEUE>,
     image_state: &ImageState,
     l2cap: &L2capChannels,
     usb_snd: &mut Endpoint<'static, In>,
@@ -955,7 +818,7 @@ async fn stream_loop<const N: usize, const R: usize>(
 ) {
     defmt::info!("[stream_loop] Started");
     let mut pkt_count: u32 = 0;
-    let mut usb_snd_buf = [0u8; 1024];
+    let mut usb_snd_buf = [0u8; PACKING_TARGET];
     let mut held_report = None;
 
     loop {
@@ -972,7 +835,7 @@ async fn stream_loop<const N: usize, const R: usize>(
                         continue;
                     }
                     (
-                        reply.packet,
+                        reply.msg,
                         atslite_transport::reply_transport(
                             TransportMode::Usb,
                             usb_device::is_active(),
@@ -986,10 +849,10 @@ async fn stream_loop<const N: usize, const R: usize>(
                     usb_configured.generation(),
                 ),
                 Either3::Third(pkt) => {
-                    let generation = match &pkt.data {
-                        PacketData::ImageChunk(chunk) => chunk.generation,
-                        _ => continue,
+                    let UnitMsg::ImageChunk(chunk) = &pkt else {
+                        continue;
                     };
+                    let generation = chunk.generation;
                     if !image_state
                         .ownership
                         .accepts(generation, usb_configured.generation())
@@ -1017,14 +880,20 @@ async fn stream_loop<const N: usize, const R: usize>(
                 // the newer ones on USB, so they are dropped. The data queue holds only reports;
                 // replies to BLE requests are on the control queue and still go out.
                 l2cap.data_tx.clear();
-                let mut queued = || reports.try_receive().ok();
-                let used = match crate::packing::pack_queued(pkt, &mut queued, &mut usb_snd_buf) {
+                let used = match crate::packing::pack_queued(
+                    pkt,
+                    || reports.try_receive().ok(),
+                    &mut usb_snd_buf,
+                ) {
                     Ok((used, unsent)) => {
                         held_report = unsent;
                         used
                     }
                     Err(e) => {
-                        defmt::error!("[stream_loop] USB packet serialization failed: {:?}", e);
+                        defmt::error!(
+                            "[stream_loop] USB serialization failed: {}",
+                            defmt::Debug2Format(&e)
+                        );
                         continue;
                     }
                 };
@@ -1059,7 +928,7 @@ async fn stream_loop<const N: usize, const R: usize>(
 async fn imu_loop<I: ImuSensor, II: ImuInterrupt, const N: usize>(
     imu: &mut I,
     imu_int: &mut II,
-    pkt_snd: Sender<'_, Packet, N>,
+    pkt_snd: Sender<'_, UnitMsg, N>,
     stream_infos: &StreamInfos,
 ) {
     let mut last_impact_ts_micros: Option<u32> = None;
@@ -1087,16 +956,13 @@ async fn imu_loop<I: ImuSensor, II: ImuInterrupt, const N: usize>(
         if let Some(motion) = integrator.push(ts_micros, accel, gyro, report_hz)
             && stream_infos.imu.enabled()
         {
-            let pkt = Packet {
-                id: stream_infos.imu.req_id(),
-                data: PacketData::AccelReport(odyssey_protocol::AccelReport {
-                    timestamp: ts_micros,
-                    duration_us: motion.duration_us,
-                    accel: motion.accel,
-                    gyro: motion.gyro,
-                }),
-            };
-            if pkt_snd.try_send(pkt).is_err() {
+            let msg = UnitMsg::AccelReport(odyssey_protocol::AccelReport {
+                timestamp: ts_micros,
+                duration_us: motion.duration_us,
+                accel: motion.accel,
+                gyro: motion.gyro,
+            });
+            if pkt_snd.try_send(msg).is_err() {
                 defmt::warn!("[object_mode] IMU channel full, dropping packet");
             }
         }
@@ -1118,14 +984,10 @@ async fn imu_loop<I: ImuSensor, II: ImuInterrupt, const N: usize>(
 
                 if should_send {
                     last_impact_ts_micros = Some(ts_micros);
-                    let id = stream_infos.impact.req_id();
-                    let pkt = Packet {
-                        id,
-                        data: PacketData::ImpactReport(odyssey_protocol::ImpactReport {
-                            timestamp: ts_micros,
-                        }),
-                    };
-                    if pkt_snd.try_send(pkt).is_err() {
+                    let msg = UnitMsg::ImpactReport(odyssey_protocol::ImpactReport {
+                        timestamp: ts_micros,
+                    });
+                    if pkt_snd.try_send(msg).is_err() {
                         defmt::warn!("[object_mode] Impact channel full, dropping packet");
                     }
                 }
@@ -1140,11 +1002,11 @@ async fn imu_loop<I: ImuSensor, II: ImuInterrupt, const N: usize>(
 async fn obj_loop<P: PagSensor, PI: PagInterrupt, const N: usize>(
     pag: &AsyncMutex<NoopRawMutex, P>,
     pag_int: &mut PI,
-    pkt_snd: Sender<'_, Packet, N>,
+    pkt_snd: Sender<'_, UnitMsg, N>,
     stream_infos: &StreamInfos,
     image_requests: Receiver<'_, ImageRequest, 2>,
-    usb_replies: Sender<'_, UsbPacket, USB_REPLY_QUEUE>,
-    image_data: &Channel<Packet, IMAGE_QUEUE>,
+    usb_replies: Sender<'_, UsbReply, USB_REPLY_QUEUE>,
+    image_data: &Channel<UnitMsg, IMAGE_QUEUE>,
     image_state: &ImageState,
     usb_configured: UsbConfigHandle,
 ) {
@@ -1196,18 +1058,15 @@ async fn obj_loop<P: PagSensor, PI: PagInterrupt, const N: usize>(
                     } else {
                         ImageStatusCode::Stopped
                     };
-                    let _ = usb_replies.try_send(image_status(request.id, generation, status));
+                    let _ = usb_replies.try_send(image_status(generation, status));
                 }
                 ImageCommand::Start { generation, config } => {
                     if !usb_device::is_active() {
                         continue;
                     }
                     if restore_pending {
-                        let _ = usb_replies.try_send(image_status(
-                            request.id,
-                            generation,
-                            ImageStatusCode::CaptureError,
-                        ));
+                        let _ = usb_replies
+                            .try_send(image_status(generation, ImageStatusCode::CaptureError));
                         continue;
                     }
                     image_state.abort.reset();
@@ -1230,18 +1089,14 @@ async fn obj_loop<P: PagSensor, PI: PagInterrupt, const N: usize>(
                         image_state.ownership.finish_restore(true);
                         image_state.restore_complete.signal(());
                         defmt::error!("[image] Cannot snapshot live settings: {:?}", e);
-                        let _ = usb_replies.try_send(image_status(
-                            request.id,
-                            generation,
-                            ImageStatusCode::CaptureError,
-                        ));
+                        let _ = usb_replies
+                            .try_send(image_status(generation, ImageStatusCode::CaptureError));
                         continue;
                     }
                     let end = image_session(
                         pag,
                         image,
                         &mut frame_id,
-                        request.id,
                         generation,
                         request.usb_generation,
                         config,
@@ -1264,13 +1119,13 @@ async fn obj_loop<P: PagSensor, PI: PagInterrupt, const N: usize>(
                         defmt::error!("[obj_loop] Failed to restore Object: {:?}", e);
                     }
                     match end {
-                        ImageEnd::Stop { id, generation } => {
+                        ImageEnd::Stop { generation } => {
                             let status = if restored.is_ok() {
                                 ImageStatusCode::Stopped
                             } else {
                                 ImageStatusCode::CaptureError
                             };
-                            let _ = usb_replies.try_send(image_status(id, generation, status));
+                            let _ = usb_replies.try_send(image_status(generation, status));
                         }
                         ImageEnd::LeaseExpired => {
                             let status = if restored.is_ok() {
@@ -1278,15 +1133,11 @@ async fn obj_loop<P: PagSensor, PI: PagInterrupt, const N: usize>(
                             } else {
                                 ImageStatusCode::CaptureError
                             };
-                            let _ =
-                                usb_replies.try_send(image_status(request.id, generation, status));
+                            let _ = usb_replies.try_send(image_status(generation, status));
                         }
                         ImageEnd::CaptureError => {
-                            let _ = usb_replies.try_send(image_status(
-                                request.id,
-                                generation,
-                                ImageStatusCode::CaptureError,
-                            ));
+                            let _ = usb_replies
+                                .try_send(image_status(generation, ImageStatusCode::CaptureError));
                         }
                         ImageEnd::Disconnected => {}
                     }
@@ -1403,7 +1254,7 @@ async fn restore_image_settings<P: PagSensor>(
 }
 
 fn send_markers<const N: usize>(
-    reports: Sender<'_, Packet, N>,
+    reports: Sender<'_, UnitMsg, N>,
     streams: &StreamInfos,
     objs: &[pag7665qn::types::Object],
 ) {
@@ -1413,22 +1264,16 @@ fn send_markers<const N: usize>(
             *point = nalgebra::Point2::new(obj.x(), obj.y());
         }
         let report = odyssey_protocol::MarkersReport { points };
-        let _ = reports.try_send(Packet {
-            id: streams.marker.req_id(),
-            data: report.into(),
-        });
+        let _ = reports.try_send(report.into());
     }
 }
 
-fn image_status(id: u8, generation: u32, status: ImageStatusCode) -> Packet {
-    Packet {
-        id,
-        data: PacketData::ImageStatus(ImageStatus { generation, status }),
-    }
+fn image_status(generation: u32, status: ImageStatusCode) -> UnitMsg {
+    UnitMsg::ImageStatus(ImageStatus { generation, status })
 }
 
 enum ImageEnd {
-    Stop { id: u8, generation: u32 },
+    Stop { generation: u32 },
     Disconnected,
     LeaseExpired,
     CaptureError,
@@ -1483,29 +1328,18 @@ async fn image_wait<F: Future>(
                     ImageCommand::Stop {
                         generation: stopped,
                     } if stopped == generation => {
-                        return Err(ImageEnd::Stop {
-                            id: request.id,
-                            generation,
-                        });
+                        return Err(ImageEnd::Stop { generation });
                     }
                     ImageCommand::Stop {
                         generation: stopped,
                     } => {
-                        let _ = replies.try_send(image_status(
-                            request.id,
-                            stopped,
-                            ImageStatusCode::Stopped,
-                        ));
+                        let _ = replies.try_send(image_status(stopped, ImageStatusCode::Stopped));
                     }
                     ImageCommand::Start {
                         generation: started,
                         ..
                     } => {
-                        let _ = replies.try_send(image_status(
-                            request.id,
-                            started,
-                            ImageStatusCode::Busy,
-                        ));
+                        let _ = replies.try_send(image_status(started, ImageStatusCode::Busy));
                     }
                 }
             }
@@ -1518,13 +1352,12 @@ async fn image_session<P: PagSensor>(
     pag: &AsyncMutex<NoopRawMutex, P>,
     image: &mut [u8; IMAGE_PIXELS],
     frame_id: &mut u32,
-    id: u8,
     generation: u32,
     usb_generation: u32,
     config: ImageStreamConfig,
     requests: Receiver<'_, ImageRequest, 2>,
     replies: UsbReplies<'_, USB_REPLY_QUEUE>,
-    data: &Channel<Packet, IMAGE_QUEUE>,
+    data: &Channel<UnitMsg, IMAGE_QUEUE>,
     state: &ImageState,
     usb: UsbConfigHandle,
 ) -> ImageEnd {
@@ -1538,7 +1371,7 @@ async fn image_session<P: PagSensor>(
         return ImageEnd::Disconnected;
     }
     if replies
-        .try_send(image_status(id, generation, ImageStatusCode::Started))
+        .try_send(image_status(generation, ImageStatusCode::Started))
         .is_err()
     {
         return ImageEnd::CaptureError;
@@ -1590,10 +1423,7 @@ async fn image_session<P: PagSensor>(
             match image_wait(
                 with_timeout(
                     Duration::from_millis(500),
-                    data.send(Packet {
-                        id,
-                        data: PacketData::ImageChunk(chunk),
-                    }),
+                    data.send(UnitMsg::ImageChunk(chunk)),
                 ),
                 generation,
                 usb_generation,

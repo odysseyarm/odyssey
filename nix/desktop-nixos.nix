@@ -22,7 +22,7 @@ let
     lib.findFirst (lib.hasSuffix ".png") (throw "odyssey-desktop packager metadata has no png icon")
       packager.icons;
   icon = common.source + "/crates/odyssey-desktop/${iconPath}";
-  notices = ../THIRD_PARTY_NOTICES.txt;
+  notices = common.desktopNotices;
   runtimeLibraries = (lib.filter (p: lib.getName p != "opencv") nativeLibraries) ++ [
     pkgs.freetype
     pkgs.stdenv.cc.cc.lib

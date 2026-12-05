@@ -47,6 +47,12 @@ on (and the home screen says why).
 
 Changes take effect the next time Odyssey starts.
 
+Offline mode appears as a quiet status in **Settings → About**. It does not add a
+banner to the setup screen. Missing or unreadable firmware packs are explained on
+**Devices**, where firmware updates are offered. A policy file that cannot be read
+or understood still shows a warning on the setup screen because it forces offline
+mode.
+
 ## The firmware pack
 
 In offline mode Odyssey reads firmware from a **firmware pack**: a folder laid out exactly like
@@ -58,8 +64,11 @@ atslite1-v0.1.22/app-a.bin                    an application release carries bot
 atslite1-v0.1.22/app-b.bin
 atslite1-netcore-v1/net-core.bin              net core and bootloader releases a manifest
 atslite1-bootloader-v4/stage2-bootloader.bin  entry refers to
-dongle-v0.1.14/dongle-fw-0.1.14-dfu-fanstel.zip
-dongle-v0.1.14/dongle-fw-0.1.14-dfu-laird.zip  dongle updates require both signed packages
+dongle-v<app-version>/app.bin                     dongle application update
+dongle-bootloader-v<stage-version>/bridge-fanstel.zip
+dongle-bootloader-v<stage-version>/bridge-laird.zip
+dongle-bootloader-v<stage-version>/bootloader-fanstel.zip
+dongle-bootloader-v<stage-version>/bootloader-laird.zip
 ```
 
 Odyssey offers a firmware release only when **every file it lists is in the folder at its listed
@@ -68,8 +77,16 @@ running). A missing or half-copied file means that release is left out, and the 
 file; it never starts an update that cannot finish. Each file is also checked against its
 hash when it is used.
 
-Dongle updates use the same in-app flow offline. Desktop selects the accepted
-vendor package automatically; customers need no command-line DFU tool.
+**Update dongle**, **Set up dongle**, and **Recover dongle** work offline with
+the same firmware pack. Setup installs the Odyssey update stage without
+replacing the factory bootloader. Desktop detects the vendor and selects its
+packages.
+
+If an application update fails or does not confirm, the dongle stays in Odyssey
+DFU. Select **Recover dongle** to retry over USB. The dongle does not return to
+the previous version. The pinhole returns the dongle to the factory
+bootloader; select **Set up dongle** again from there. Neither recovery path
+requires SWD or a command-line DFU tool.
 
 Where the folder is, in order: `ODYSSEY_FIRMWARE_PACK_DIR`, the registry value `FirmwarePackDir`,
 `firmware_pack_dir` in the policy file, then the default:

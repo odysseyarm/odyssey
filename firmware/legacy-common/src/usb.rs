@@ -1,3 +1,5 @@
+use core::sync::atomic::{AtomicU32, Ordering};
+
 use defmt::info;
 use embassy_nrf::Peri;
 use embassy_nrf::interrupt::typelevel::Binding;
@@ -5,11 +7,13 @@ use embassy_nrf::peripherals::USBD;
 use embassy_nrf::usb::vbus_detect::HardwareVbusDetect;
 use embassy_nrf::usb::{Driver as NrfUsbDriver, Endpoint, In, Out};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
+use embassy_sync::channel::{Channel, Receiver};
 use embassy_sync::watch::Watch;
 use embassy_usb::driver::{EndpointError, EndpointIn as _};
 use embassy_usb::msos::windows_version;
 use embassy_usb::types::StringIndex;
 use embassy_usb::{Config as UsbConfig, UsbDevice, msos};
+use odyssey_protocol::v1::UnitMsg;
 use static_cell::{ConstStaticCell, StaticCell};
 
 /// Most tasks that wait on the USB state at the same time. Each pending
@@ -95,6 +99,32 @@ pub async fn run_usb(mut dev: StaticUsbDevice) -> ! {
 
 static USB_ACTIVE: UsbActiveWatch = Watch::new_with(false);
 
+/// Counts USB connections: it changes whenever the device stops being active, even when a reset
+/// and reconfiguration both finish before a task next looks.
+static GENERATION: AtomicU32 = AtomicU32::new(0);
+
+/// The current USB connection.
+///
+/// Since: Unreleased.
+pub fn generation() -> u32 {
+    GENERATION.load(Ordering::Relaxed)
+}
+
+/// Messages other tasks send on bulk IN, with the connection they are for.
+static REPLIES: Channel<CriticalSectionRawMutex, (UnitMsg, u32), 4> = Channel::new();
+
+/// Queues `msg` for bulk IN of USB connection `generation`. Drops it if the queue is full; the
+/// bulk IN writer drops one for a connection that has ended.
+///
+/// Since: Unreleased.
+pub fn try_send_reply(msg: UnitMsg, generation: u32) {
+    let _ = REPLIES.try_send((msg, generation));
+}
+
+pub(crate) fn replies() -> Receiver<'static, CriticalSectionRawMutex, (UnitMsg, u32), 4> {
+    REPLIES.receiver()
+}
+
 /// Since: Odyssey Desktop 0.7.0.
 pub fn usb_device<Irqs>(
     pid: u16,
@@ -144,7 +174,7 @@ where
     let config_descriptor = static_byte_buffer!(256);
     let bos_descriptor = static_byte_buffer!(256);
     let msos_descriptor = static_byte_buffer!(512);
-    let control_buf = static_byte_buffer!(64);
+    let control_buf = static_byte_buffer!(256);
 
     let mut builder = embassy_usb::Builder::new(
         driver,
@@ -189,7 +219,8 @@ where
         msos::PropertyData::RegMultiSz(&[guid]),
     ));
     let mut interface = function.interface();
-    let mut alt = interface.alt_setting(0xFF, 0, 0, None);
+    // A host reads the protocol generation from here before it sends a byte.
+    let mut alt = interface.alt_setting(0xFF, 0, odyssey_protocol::USB_INTERFACE_PROTOCOL, None);
     let ep_out = alt.endpoint_bulk_out(None, bulk_endpoint());
     let ep_in = alt.endpoint_bulk_in(None, bulk_endpoint());
     drop(function);
@@ -212,6 +243,9 @@ impl MyHandler {
         let active = self.configured && !self.suspended;
         self.active.sender().send_if_modified(|state| {
             let changed = *state != Some(active);
+            if changed && !active {
+                GENERATION.fetch_add(1, Ordering::Relaxed);
+            }
             *state = Some(active);
             changed
         });
@@ -252,59 +286,6 @@ impl embassy_usb::Handler for MyHandler {
 
     fn get_string(&mut self, index: StringIndex, _lang_id: u16) -> Option<&str> {
         (index == self.firmware_version_index).then_some(self.firmware_version_string)
-    }
-
-    fn control_out(
-        &mut self,
-        req: embassy_usb::control::Request,
-        data: &[u8],
-    ) -> Option<embassy_usb::control::OutResponse> {
-        use embassy_usb::control::{OutResponse, Recipient, RequestType};
-        use odyssey_protocol::control::device::DeviceMsg;
-
-        // Vendor|Interface, request SEND=0x30. wIndex is not checked: a vendor
-        // request with code 0x30 can only be for our interface.
-        if req.request_type == RequestType::Vendor
-            && req.recipient == Recipient::Interface
-            && req.request == 0x30
-        {
-            match postcard::from_bytes::<DeviceMsg>(data) {
-                Ok(msg) => {
-                    crate::device_control::try_send_cmd(msg);
-                    Some(OutResponse::Accepted)
-                }
-                Err(_) => Some(OutResponse::Rejected),
-            }
-        } else {
-            None
-        }
-    }
-
-    fn control_in<'a>(
-        &'a mut self,
-        req: embassy_usb::control::Request,
-        buf: &'a mut [u8],
-    ) -> Option<embassy_usb::control::InResponse<'a>> {
-        use embassy_usb::control::{InResponse, Recipient, RequestType};
-
-        // Vendor|Interface, request RECV=0x31. wIndex is not checked: a vendor
-        // request with code 0x31 can only be for our interface.
-        if req.request_type == RequestType::Vendor
-            && req.recipient == Recipient::Interface
-            && req.request == 0x31
-        {
-            if let Some(msg) = crate::device_control::try_recv_event() {
-                match postcard::to_slice(&msg, buf) {
-                    Ok(out) => Some(InResponse::Accepted(out)),
-                    Err(_) => Some(InResponse::Rejected),
-                }
-            } else {
-                // No event pending: return zero-length success
-                Some(InResponse::Accepted(&[]))
-            }
-        } else {
-            None
-        }
     }
 }
 

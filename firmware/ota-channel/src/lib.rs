@@ -7,7 +7,8 @@
 use better_ota::{Action, Receiver, Slots};
 use embassy_sync::blocking_mutex::raw::ThreadModeRawMutex;
 use embassy_sync::channel::Channel;
-use odyssey_protocol::ota::{MAX_FRAME, STATUS_LEN};
+use odyssey_protocol::ota::{MAX_FRAME, STATUS_LEN, Status};
+use odyssey_protocol::v1::{Error, OtaRequest, OtaStatus};
 
 const QUEUE: usize = 1;
 
@@ -49,6 +50,24 @@ impl OtaHandle {
         frame.bytes[..bytes.len()].copy_from_slice(bytes);
         REQUESTS.send(frame).await;
         Some(REPLIES.receive().await)
+    }
+
+    /// Runs one protocol-1 OTA step. Returns the status to answer with and whether the caller
+    /// resets once that answer has gone out.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidArgument`] for a step that has no frame form, [`Error::Failed`] when the
+    /// receiver's status does not decode.
+    pub async fn step(&self, step: &OtaRequest) -> Result<(OtaStatus, bool), Error> {
+        let request = step.as_request().map_err(|_| Error::InvalidArgument)?;
+        let mut frame = [0; MAX_FRAME];
+        let len = request
+            .encode(&mut frame)
+            .map_err(|_| Error::InvalidArgument)?;
+        let reply = self.request(&frame[..len]).await.ok_or(Error::Failed)?;
+        let status = Status::decode(&reply.status).map_err(|_| Error::Failed)?;
+        Ok((status.into(), reply.reset))
     }
 }
 

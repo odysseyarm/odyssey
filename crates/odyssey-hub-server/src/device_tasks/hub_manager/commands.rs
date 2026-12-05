@@ -83,18 +83,67 @@ pub(super) fn dispatch(
 #[cfg(all(test, feature = "sim"))]
 mod tests {
     use odyssey_protocol::accessory::{Command, Completion, Error};
-    use odyssey_protocol::mux::{MuxMsg, Version};
+    use odyssey_protocol::v1::frame::{Item, Reader, Writer};
+    use odyssey_protocol::v1::{
+        Capabilities, DeviceKind, DongleRequest, DongleResponse, DongleToHost, Hello, HostToDongle,
+    };
+    use odyssey_protocol::{FirmwareVersionString, USB_INTERFACE_PROTOCOL};
+    use odyssey_usb::device::Session;
     use tokio::sync::oneshot;
 
     use super::*;
 
+    const TRANSFER_LIMIT: usize = 512;
+
+    fn transfer(message: &DongleToHost) -> Vec<u8> {
+        let mut buffer = [0; TRANSFER_LIMIT];
+        let mut writer = Writer::new(&mut buffer, TRANSFER_LIMIT);
+        writer
+            .push(message)
+            .expect("a dongle message fits one transfer");
+        writer.finish().to_vec()
+    }
+
+    async fn request(requests: &mut mpsc::Receiver<Vec<u8>>) -> (u16, DongleRequest) {
+        let bytes = requests.recv().await.expect("the host sent a message");
+        let Some(Item::Message(HostToDongle::Request { id, body })) =
+            Reader::<HostToDongle>::new(&bytes).next()
+        else {
+            panic!("expected a dongle request, got {bytes:?}");
+        };
+        (id, body)
+    }
+
     #[tokio::test]
     async fn blocked_tracker_control_does_not_block_marker_write_ack() {
-        let (outgoing, mut device_rx) = mpsc::channel(8);
-        let (device_tx, incoming) = mpsc::channel(8);
-        let (control_out, _control_rx) = mpsc::channel(8);
-        let (_control_tx, control_in) = mpsc::channel(8);
-        let hub = MuxDevice::from_simulated_channels(outgoing, incoming, control_out, control_in);
+        let (outgoing, mut requests) = mpsc::channel(8);
+        let (replies, incoming) = mpsc::channel(8);
+        let connecting = tokio::spawn(MuxDevice::connect_simulated(
+            USB_INTERFACE_PROTOCOL,
+            outgoing,
+            incoming,
+        ));
+        let (id, body) = request(&mut requests).await;
+        assert!(matches!(body, DongleRequest::Hello(_)));
+        let hello = Hello::new(
+            DeviceKind::Dongle,
+            0x5212,
+            [9; 6],
+            [1, 0, 0],
+            FirmwareVersionString::default(),
+            Capabilities::default(),
+            512,
+        );
+        replies
+            .send(transfer(&DongleToHost::Response {
+                id,
+                result: Ok(DongleResponse::Hello(hello)),
+            }))
+            .await
+            .unwrap();
+        let Ok(Session::Ready { device: hub, .. }) = connecting.await.unwrap() else {
+            panic!("the simulated dongle connects");
+        };
         let (commands_tx, commands_rx) = mpsc::channel(32);
         let (_blocked_tracker_commands, _lifetime) = dispatch(hub, commands_rx);
         for _ in 0..=super::super::DONGLE_COMMAND_CHANNEL_CAPACITY {
@@ -131,32 +180,31 @@ mod tests {
             .await
             .unwrap();
         let proof = async {
-            loop {
-                match device_rx.recv().await.unwrap() {
-                    MuxMsg::ReadVersion() => device_tx
-                        .send(MuxMsg::ReadVersionResponse(Version::new([1, 0, 0])))
-                        .await
-                        .unwrap(),
-                    MuxMsg::AccessoryRequest(request) => {
-                        assert_eq!(
-                            request.command,
-                            Command::MarkerDemand {
-                                address: [1; 6],
-                                active: true
-                            }
-                        );
-                        device_tx
-                            .send(MuxMsg::AccessoryCompletion(Completion {
-                                id: request.id,
-                                result: Err(Error::NotConnected),
-                            }))
-                            .await
-                            .unwrap();
-                        break;
-                    }
-                    other => panic!("unexpected mux request: {other:?}"),
+            let (id, body) = request(&mut requests).await;
+            let DongleRequest::Accessory(sent) = body else {
+                panic!("unexpected dongle request: {body:?}");
+            };
+            assert_eq!(
+                sent.command,
+                Command::MarkerDemand {
+                    address: [1; 6],
+                    active: true
                 }
-            }
+            );
+            replies
+                .send(transfer(&DongleToHost::Response {
+                    id,
+                    result: Ok(DongleResponse::Ok),
+                }))
+                .await
+                .unwrap();
+            replies
+                .send(transfer(&DongleToHost::AccessoryCompletion(Completion {
+                    id: sent.id,
+                    result: Err(Error::NotConnected),
+                })))
+                .await
+                .unwrap();
             let error = answer.await.unwrap().unwrap_err();
             assert!(error.contains("not connected"));
         };

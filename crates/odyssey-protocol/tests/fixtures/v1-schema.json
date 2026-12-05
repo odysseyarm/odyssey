@@ -1,0 +1,3478 @@
+{
+  "DongleToHost": {
+    "Enum": {
+      "name": "DongleToHost",
+      "variants": [
+        {
+          "data": {
+            "Struct": [
+              {
+                "name": "id",
+                "ty": "U16"
+              },
+              {
+                "name": "result",
+                "ty": {
+                  "Enum": {
+                    "name": "Result<T, E>",
+                    "variants": [
+                      {
+                        "data": {
+                          "Newtype": {
+                            "Enum": {
+                              "name": "DongleResponse",
+                              "variants": [
+                                {
+                                  "data": "Unit",
+                                  "name": "Ok"
+                                },
+                                {
+                                  "data": {
+                                    "Newtype": {
+                                      "Struct": {
+                                        "data": {
+                                          "Struct": [
+                                            {
+                                              "name": "kind",
+                                              "ty": "U16"
+                                            },
+                                            {
+                                              "name": "product_id",
+                                              "ty": "U16"
+                                            },
+                                            {
+                                              "name": "serial",
+                                              "ty": {
+                                                "ByteArray": {
+                                                  "max_len": 6
+                                                }
+                                              }
+                                            },
+                                            {
+                                              "name": "firmware_semver",
+                                              "ty": {
+                                                "Tuple": [
+                                                  "U32",
+                                                  "U32",
+                                                  "U32"
+                                                ]
+                                              }
+                                            },
+                                            {
+                                              "name": "firmware_version",
+                                              "ty": {
+                                                "String": {
+                                                  "max_len": 80
+                                                }
+                                              }
+                                            },
+                                            {
+                                              "name": "protocol",
+                                              "ty": {
+                                                "Struct": {
+                                                  "data": {
+                                                    "Struct": [
+                                                      {
+                                                        "name": "min",
+                                                        "ty": {
+                                                          "Tuple": [
+                                                            "U16",
+                                                            "U16",
+                                                            "U16"
+                                                          ]
+                                                        }
+                                                      },
+                                                      {
+                                                        "name": "max",
+                                                        "ty": {
+                                                          "Tuple": [
+                                                            "U16",
+                                                            "U16",
+                                                            "U16"
+                                                          ]
+                                                        }
+                                                      }
+                                                    ]
+                                                  },
+                                                  "name": "ProtocolRange"
+                                                }
+                                              }
+                                            },
+                                            {
+                                              "name": "data_schema_hash",
+                                              "ty": {
+                                                "ByteArray": {
+                                                  "max_len": 8
+                                                }
+                                              }
+                                            },
+                                            {
+                                              "name": "capabilities",
+                                              "ty": {
+                                                "Struct": {
+                                                  "data": {
+                                                    "Newtype": "U32"
+                                                  },
+                                                  "name": "Capabilities"
+                                                }
+                                              }
+                                            },
+                                            {
+                                              "name": "max_message",
+                                              "ty": "U16"
+                                            }
+                                          ]
+                                        },
+                                        "name": "Hello"
+                                      }
+                                    }
+                                  },
+                                  "name": "Hello"
+                                },
+                                {
+                                  "data": {
+                                    "Newtype": {
+                                      "Seq": {
+                                        "element": {
+                                          "Tuple": [
+                                            "U8",
+                                            "U8",
+                                            "U8",
+                                            "U8",
+                                            "U8",
+                                            "U8"
+                                          ]
+                                        },
+                                        "max_len": 3
+                                      }
+                                    }
+                                  },
+                                  "name": "Devices"
+                                },
+                                {
+                                  "data": {
+                                    "Newtype": {
+                                      "Seq": {
+                                        "element": {
+                                          "Struct": {
+                                            "data": {
+                                              "Struct": [
+                                                {
+                                                  "name": "addr",
+                                                  "ty": {
+                                                    "ByteArray": {
+                                                      "max_len": 6
+                                                    }
+                                                  }
+                                                },
+                                                {
+                                                  "name": "name",
+                                                  "ty": {
+                                                    "String": {
+                                                      "max_len": 32
+                                                    }
+                                                  }
+                                                }
+                                              ]
+                                            },
+                                            "name": "BondedDevice"
+                                          }
+                                        },
+                                        "max_len": 3
+                                      }
+                                    }
+                                  },
+                                  "name": "Bonds"
+                                }
+                              ]
+                            }
+                          }
+                        },
+                        "name": "Ok"
+                      },
+                      {
+                        "data": {
+                          "Newtype": "U16"
+                        },
+                        "name": "Err"
+                      }
+                    ]
+                  }
+                }
+              }
+            ]
+          },
+          "name": "Response"
+        },
+        {
+          "data": {
+            "Newtype": {
+              "Seq": {
+                "element": {
+                  "Tuple": [
+                    "U8",
+                    "U8",
+                    "U8",
+                    "U8",
+                    "U8",
+                    "U8"
+                  ]
+                },
+                "max_len": 3
+              }
+            }
+          },
+          "name": "DevicesChanged"
+        },
+        {
+          "data": {
+            "Newtype": {
+              "Struct": {
+                "data": {
+                  "Struct": [
+                    {
+                      "name": "result",
+                      "ty": {
+                        "Enum": {
+                          "name": "Result<T, E>",
+                          "variants": [
+                            {
+                              "data": {
+                                "Newtype": {
+                                  "Struct": {
+                                    "data": {
+                                      "Struct": [
+                                        {
+                                          "name": "addr",
+                                          "ty": {
+                                            "ByteArray": {
+                                              "max_len": 6
+                                            }
+                                          }
+                                        },
+                                        {
+                                          "name": "name",
+                                          "ty": {
+                                            "String": {
+                                              "max_len": 32
+                                            }
+                                          }
+                                        }
+                                      ]
+                                    },
+                                    "name": "BondedDevice"
+                                  }
+                                }
+                              },
+                              "name": "Ok"
+                            },
+                            {
+                              "data": {
+                                "Newtype": "U16"
+                              },
+                              "name": "Err"
+                            }
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                },
+                "name": "PairingResult"
+              }
+            }
+          },
+          "name": "PairingResult"
+        },
+        {
+          "data": {
+            "Newtype": {
+              "Struct": {
+                "data": {
+                  "Struct": [
+                    {
+                      "name": "id",
+                      "ty": "U32"
+                    },
+                    {
+                      "name": "result",
+                      "ty": {
+                        "Enum": {
+                          "name": "Result<T, E>",
+                          "variants": [
+                            {
+                              "data": {
+                                "Newtype": {
+                                  "Enum": {
+                                    "name": "Reply",
+                                    "variants": [
+                                      {
+                                        "data": {
+                                          "Tuple": []
+                                        },
+                                        "name": "Done"
+                                      },
+                                      {
+                                        "data": {
+                                          "Newtype": {
+                                            "Struct": {
+                                              "data": {
+                                                "Struct": [
+                                                  {
+                                                    "name": "total_capacity",
+                                                    "ty": "U8"
+                                                  },
+                                                  {
+                                                    "name": "tracker_capacity",
+                                                    "ty": "U8"
+                                                  },
+                                                  {
+                                                    "name": "accessory_capacity",
+                                                    "ty": "U8"
+                                                  },
+                                                  {
+                                                    "name": "connected_trackers",
+                                                    "ty": "U8"
+                                                  },
+                                                  {
+                                                    "name": "connected_accessories",
+                                                    "ty": "U8"
+                                                  },
+                                                  {
+                                                    "name": "connecting_accessories",
+                                                    "ty": "U8"
+                                                  }
+                                                ]
+                                              },
+                                              "name": "Capabilities"
+                                            }
+                                          }
+                                        },
+                                        "name": "Capabilities"
+                                      },
+                                      {
+                                        "data": {
+                                          "Newtype": {
+                                            "Tuple": [
+                                              "U8",
+                                              "U8",
+                                              "U8",
+                                              "U8",
+                                              "U8",
+                                              "U8",
+                                              "U8",
+                                              "U8",
+                                              "U8",
+                                              "U8",
+                                              "U8",
+                                              "U8",
+                                              "U8",
+                                              "U8",
+                                              "U8",
+                                              "U8",
+                                              "U8",
+                                              "U8",
+                                              "U8",
+                                              "U8",
+                                              "U8",
+                                              "U8"
+                                            ]
+                                          }
+                                        },
+                                        "name": "MarkerOtaStatus"
+                                      }
+                                    ]
+                                  }
+                                }
+                              },
+                              "name": "Ok"
+                            },
+                            {
+                              "data": {
+                                "Newtype": {
+                                  "Enum": {
+                                    "name": "Error",
+                                    "variants": [
+                                      {
+                                        "data": "Unit",
+                                        "name": "Unsupported"
+                                      },
+                                      {
+                                        "data": "Unit",
+                                        "name": "Busy"
+                                      },
+                                      {
+                                        "data": "Unit",
+                                        "name": "Capacity"
+                                      },
+                                      {
+                                        "data": "Unit",
+                                        "name": "NotConnected"
+                                      },
+                                      {
+                                        "data": "Unit",
+                                        "name": "UnknownPeer"
+                                      },
+                                      {
+                                        "data": "Unit",
+                                        "name": "InvalidProfile"
+                                      },
+                                      {
+                                        "data": "Unit",
+                                        "name": "Security"
+                                      },
+                                      {
+                                        "data": "Unit",
+                                        "name": "BondStorage"
+                                      },
+                                      {
+                                        "data": "Unit",
+                                        "name": "Timeout"
+                                      },
+                                      {
+                                        "data": "Unit",
+                                        "name": "Disconnected"
+                                      },
+                                      {
+                                        "data": "Unit",
+                                        "name": "Gatt"
+                                      },
+                                      {
+                                        "data": "Unit",
+                                        "name": "NotificationTooLarge"
+                                      }
+                                    ]
+                                  }
+                                }
+                              },
+                              "name": "Err"
+                            }
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                },
+                "name": "Completion"
+              }
+            }
+          },
+          "name": "AccessoryCompletion"
+        },
+        {
+          "data": {
+            "Newtype": {
+              "Enum": {
+                "name": "Event",
+                "variants": [
+                  {
+                    "data": {
+                      "Struct": [
+                        {
+                          "name": "address",
+                          "ty": {
+                            "Tuple": [
+                              "U8",
+                              "U8",
+                              "U8",
+                              "U8",
+                              "U8",
+                              "U8"
+                            ]
+                          }
+                        },
+                        {
+                          "name": "profile",
+                          "ty": {
+                            "Enum": {
+                              "name": "Profile",
+                              "variants": [
+                                {
+                                  "data": "Unit",
+                                  "name": "MarkerControlBoard"
+                                },
+                                {
+                                  "data": "Unit",
+                                  "name": "DryFireMag"
+                                },
+                                {
+                                  "data": "Unit",
+                                  "name": "MantisX"
+                                }
+                              ]
+                            }
+                          }
+                        },
+                        {
+                          "name": "name",
+                          "ty": {
+                            "Seq": {
+                              "element": "U8",
+                              "max_len": 32
+                            }
+                          }
+                        }
+                      ]
+                    },
+                    "name": "Discovered"
+                  },
+                  {
+                    "data": {
+                      "Struct": [
+                        {
+                          "name": "address",
+                          "ty": {
+                            "Tuple": [
+                              "U8",
+                              "U8",
+                              "U8",
+                              "U8",
+                              "U8",
+                              "U8"
+                            ]
+                          }
+                        },
+                        {
+                          "name": "profile",
+                          "ty": {
+                            "Enum": {
+                              "name": "Profile",
+                              "variants": [
+                                {
+                                  "data": "Unit",
+                                  "name": "MarkerControlBoard"
+                                },
+                                {
+                                  "data": "Unit",
+                                  "name": "DryFireMag"
+                                },
+                                {
+                                  "data": "Unit",
+                                  "name": "MantisX"
+                                }
+                              ]
+                            }
+                          }
+                        }
+                      ]
+                    },
+                    "name": "Connected"
+                  },
+                  {
+                    "data": {
+                      "Struct": [
+                        {
+                          "name": "address",
+                          "ty": {
+                            "Tuple": [
+                              "U8",
+                              "U8",
+                              "U8",
+                              "U8",
+                              "U8",
+                              "U8"
+                            ]
+                          }
+                        }
+                      ]
+                    },
+                    "name": "Disconnected"
+                  },
+                  {
+                    "data": {
+                      "Struct": [
+                        {
+                          "name": "address",
+                          "ty": {
+                            "Tuple": [
+                              "U8",
+                              "U8",
+                              "U8",
+                              "U8",
+                              "U8",
+                              "U8"
+                            ]
+                          }
+                        },
+                        {
+                          "name": "profile",
+                          "ty": {
+                            "Enum": {
+                              "name": "Profile",
+                              "variants": [
+                                {
+                                  "data": "Unit",
+                                  "name": "MarkerControlBoard"
+                                },
+                                {
+                                  "data": "Unit",
+                                  "name": "DryFireMag"
+                                },
+                                {
+                                  "data": "Unit",
+                                  "name": "MantisX"
+                                }
+                              ]
+                            }
+                          }
+                        },
+                        {
+                          "name": "data",
+                          "ty": {
+                            "Seq": {
+                              "element": "U8",
+                              "max_len": 64
+                            }
+                          }
+                        }
+                      ]
+                    },
+                    "name": "Notification"
+                  },
+                  {
+                    "data": {
+                      "Struct": [
+                        {
+                          "name": "address",
+                          "ty": {
+                            "Tuple": [
+                              "U8",
+                              "U8",
+                              "U8",
+                              "U8",
+                              "U8",
+                              "U8"
+                            ]
+                          }
+                        },
+                        {
+                          "name": "error",
+                          "ty": {
+                            "Enum": {
+                              "name": "Error",
+                              "variants": [
+                                {
+                                  "data": "Unit",
+                                  "name": "Unsupported"
+                                },
+                                {
+                                  "data": "Unit",
+                                  "name": "Busy"
+                                },
+                                {
+                                  "data": "Unit",
+                                  "name": "Capacity"
+                                },
+                                {
+                                  "data": "Unit",
+                                  "name": "NotConnected"
+                                },
+                                {
+                                  "data": "Unit",
+                                  "name": "UnknownPeer"
+                                },
+                                {
+                                  "data": "Unit",
+                                  "name": "InvalidProfile"
+                                },
+                                {
+                                  "data": "Unit",
+                                  "name": "Security"
+                                },
+                                {
+                                  "data": "Unit",
+                                  "name": "BondStorage"
+                                },
+                                {
+                                  "data": "Unit",
+                                  "name": "Timeout"
+                                },
+                                {
+                                  "data": "Unit",
+                                  "name": "Disconnected"
+                                },
+                                {
+                                  "data": "Unit",
+                                  "name": "Gatt"
+                                },
+                                {
+                                  "data": "Unit",
+                                  "name": "NotificationTooLarge"
+                                }
+                              ]
+                            }
+                          }
+                        }
+                      ]
+                    },
+                    "name": "Error"
+                  },
+                  {
+                    "data": {
+                      "Struct": [
+                        {
+                          "name": "address",
+                          "ty": {
+                            "Tuple": [
+                              "U8",
+                              "U8",
+                              "U8",
+                              "U8",
+                              "U8",
+                              "U8"
+                            ]
+                          }
+                        },
+                        {
+                          "name": "seconds_remaining",
+                          "ty": "U8"
+                        }
+                      ]
+                    },
+                    "name": "PairingWindow"
+                  }
+                ]
+              }
+            }
+          },
+          "name": "AccessoryEvent"
+        },
+        {
+          "data": {
+            "Struct": [
+              {
+                "name": "unit",
+                "ty": {
+                  "ByteArray": {
+                    "max_len": 6
+                  }
+                }
+              },
+              {
+                "name": "channel",
+                "ty": {
+                  "Enum": {
+                    "name": "Channel",
+                    "variants": [
+                      {
+                        "data": "Unit",
+                        "name": "Control"
+                      },
+                      {
+                        "data": "Unit",
+                        "name": "Data"
+                      }
+                    ]
+                  }
+                }
+              },
+              {
+                "name": "bytes",
+                "ty": {
+                  "Seq": {
+                    "element": "U8",
+                    "max_len": 243
+                  }
+                }
+              }
+            ]
+          },
+          "name": "Relay"
+        }
+      ]
+    }
+  },
+  "HostMsg": {
+    "Enum": {
+      "name": "HostMsg",
+      "variants": [
+        {
+          "data": {
+            "Struct": [
+              {
+                "name": "id",
+                "ty": "U16"
+              },
+              {
+                "name": "body",
+                "ty": {
+                  "Enum": {
+                    "name": "Request",
+                    "variants": [
+                      {
+                        "data": {
+                          "Newtype": {
+                            "Struct": {
+                              "data": {
+                                "Struct": [
+                                  {
+                                    "name": "protocol",
+                                    "ty": {
+                                      "Struct": {
+                                        "data": {
+                                          "Struct": [
+                                            {
+                                              "name": "min",
+                                              "ty": {
+                                                "Tuple": [
+                                                  "U16",
+                                                  "U16",
+                                                  "U16"
+                                                ]
+                                              }
+                                            },
+                                            {
+                                              "name": "max",
+                                              "ty": {
+                                                "Tuple": [
+                                                  "U16",
+                                                  "U16",
+                                                  "U16"
+                                                ]
+                                              }
+                                            }
+                                          ]
+                                        },
+                                        "name": "ProtocolRange"
+                                      }
+                                    }
+                                  }
+                                ]
+                              },
+                              "name": "HostHello"
+                            }
+                          }
+                        },
+                        "name": "Hello"
+                      },
+                      {
+                        "data": {
+                          "Newtype": "U16"
+                        },
+                        "name": "ReadProp"
+                      },
+                      {
+                        "data": {
+                          "Newtype": "U16"
+                        },
+                        "name": "ReadConfig"
+                      },
+                      {
+                        "data": {
+                          "Newtype": {
+                            "Enum": {
+                              "name": "ConfigValue",
+                              "variants": [
+                                {
+                                  "data": {
+                                    "Newtype": "U8"
+                                  },
+                                  "name": "ImpactThreshold"
+                                },
+                                {
+                                  "data": {
+                                    "Newtype": "U8"
+                                  },
+                                  "name": "SuppressMs"
+                                },
+                                {
+                                  "data": {
+                                    "Newtype": {
+                                      "Struct": {
+                                        "data": {
+                                          "Struct": [
+                                            {
+                                              "name": "odr",
+                                              "ty": "U16"
+                                            },
+                                            {
+                                              "name": "bias",
+                                              "ty": {
+                                                "Tuple": [
+                                                  "F32",
+                                                  "F32",
+                                                  "F32"
+                                                ]
+                                              }
+                                            },
+                                            {
+                                              "name": "scale",
+                                              "ty": {
+                                                "Tuple": [
+                                                  "F32",
+                                                  "F32",
+                                                  "F32"
+                                                ]
+                                              }
+                                            }
+                                          ]
+                                        },
+                                        "name": "AccelConfig"
+                                      }
+                                    }
+                                  },
+                                  "name": "Accel"
+                                },
+                                {
+                                  "data": {
+                                    "Newtype": {
+                                      "Struct": {
+                                        "data": {
+                                          "Struct": [
+                                            {
+                                              "name": "bias",
+                                              "ty": {
+                                                "Tuple": [
+                                                  "F32",
+                                                  "F32",
+                                                  "F32"
+                                                ]
+                                              }
+                                            }
+                                          ]
+                                        },
+                                        "name": "GyroConfig"
+                                      }
+                                    }
+                                  },
+                                  "name": "Gyro"
+                                },
+                                {
+                                  "data": {
+                                    "Newtype": {
+                                      "Struct": {
+                                        "data": {
+                                          "Struct": [
+                                            {
+                                              "name": "matrix",
+                                              "ty": {
+                                                "Tuple": [
+                                                  "F32",
+                                                  "F32",
+                                                  "F32",
+                                                  "F32",
+                                                  "F32",
+                                                  "F32",
+                                                  "F32",
+                                                  "F32",
+                                                  "F32"
+                                                ]
+                                              }
+                                            },
+                                            {
+                                              "name": "distortion",
+                                              "ty": {
+                                                "Tuple": [
+                                                  "F32",
+                                                  "F32",
+                                                  "F32",
+                                                  "F32",
+                                                  "F32"
+                                                ]
+                                              }
+                                            }
+                                          ]
+                                        },
+                                        "name": "CameraConfig"
+                                      }
+                                    }
+                                  },
+                                  "name": "CameraNf"
+                                },
+                                {
+                                  "data": {
+                                    "Newtype": {
+                                      "Struct": {
+                                        "data": {
+                                          "Struct": [
+                                            {
+                                              "name": "matrix",
+                                              "ty": {
+                                                "Tuple": [
+                                                  "F32",
+                                                  "F32",
+                                                  "F32",
+                                                  "F32",
+                                                  "F32",
+                                                  "F32",
+                                                  "F32",
+                                                  "F32",
+                                                  "F32"
+                                                ]
+                                              }
+                                            },
+                                            {
+                                              "name": "distortion",
+                                              "ty": {
+                                                "Tuple": [
+                                                  "F32",
+                                                  "F32",
+                                                  "F32",
+                                                  "F32",
+                                                  "F32"
+                                                ]
+                                              }
+                                            }
+                                          ]
+                                        },
+                                        "name": "CameraConfig"
+                                      }
+                                    }
+                                  },
+                                  "name": "CameraWf"
+                                },
+                                {
+                                  "data": {
+                                    "Newtype": {
+                                      "Struct": {
+                                        "data": {
+                                          "Struct": [
+                                            {
+                                              "name": "rotation",
+                                              "ty": {
+                                                "Tuple": [
+                                                  "F32",
+                                                  "F32",
+                                                  "F32",
+                                                  "F32",
+                                                  "F32",
+                                                  "F32",
+                                                  "F32",
+                                                  "F32",
+                                                  "F32"
+                                                ]
+                                              }
+                                            },
+                                            {
+                                              "name": "translation",
+                                              "ty": {
+                                                "Tuple": [
+                                                  "F32",
+                                                  "F32",
+                                                  "F32"
+                                                ]
+                                              }
+                                            }
+                                          ]
+                                        },
+                                        "name": "StereoConfig"
+                                      }
+                                    }
+                                  },
+                                  "name": "StereoIso"
+                                }
+                              ]
+                            }
+                          }
+                        },
+                        "name": "WriteConfig"
+                      },
+                      {
+                        "data": "Unit",
+                        "name": "FlashSettings"
+                      },
+                      {
+                        "data": {
+                          "Newtype": {
+                            "String": {
+                              "max_len": 32
+                            }
+                          }
+                        },
+                        "name": "SetName"
+                      },
+                      {
+                        "data": "Unit",
+                        "name": "ListBonds"
+                      },
+                      {
+                        "data": {
+                          "Newtype": {
+                            "Struct": {
+                              "data": {
+                                "Struct": [
+                                  {
+                                    "name": "addr",
+                                    "ty": {
+                                      "ByteArray": {
+                                        "max_len": 6
+                                      }
+                                    }
+                                  },
+                                  {
+                                    "name": "ltk",
+                                    "ty": {
+                                      "ByteArray": {
+                                        "max_len": 16
+                                      }
+                                    }
+                                  },
+                                  {
+                                    "name": "security_level",
+                                    "ty": "U8"
+                                  },
+                                  {
+                                    "name": "bonded",
+                                    "ty": "Bool"
+                                  },
+                                  {
+                                    "name": "irk",
+                                    "ty": {
+                                      "Option": {
+                                        "Tuple": [
+                                          "U8",
+                                          "U8",
+                                          "U8",
+                                          "U8",
+                                          "U8",
+                                          "U8",
+                                          "U8",
+                                          "U8",
+                                          "U8",
+                                          "U8",
+                                          "U8",
+                                          "U8",
+                                          "U8",
+                                          "U8",
+                                          "U8",
+                                          "U8"
+                                        ]
+                                      }
+                                    }
+                                  }
+                                ]
+                              },
+                              "name": "BondRecord"
+                            }
+                          }
+                        },
+                        "name": "AddBond"
+                      },
+                      {
+                        "data": {
+                          "Newtype": {
+                            "Struct": {
+                              "data": {
+                                "Struct": [
+                                  {
+                                    "name": "addr",
+                                    "ty": {
+                                      "ByteArray": {
+                                        "max_len": 6
+                                      }
+                                    }
+                                  }
+                                ]
+                              },
+                              "name": "BondRef"
+                            }
+                          }
+                        },
+                        "name": "RemoveBond"
+                      },
+                      {
+                        "data": "Unit",
+                        "name": "ClearBonds"
+                      },
+                      {
+                        "data": {
+                          "Newtype": {
+                            "Struct": {
+                              "data": {
+                                "Struct": [
+                                  {
+                                    "name": "timeout_ms",
+                                    "ty": "U32"
+                                  }
+                                ]
+                              },
+                              "name": "PairingStart"
+                            }
+                          }
+                        },
+                        "name": "StartPairing"
+                      },
+                      {
+                        "data": "Unit",
+                        "name": "CancelPairing"
+                      },
+                      {
+                        "data": "Unit",
+                        "name": "GetTransportMode"
+                      },
+                      {
+                        "data": {
+                          "Newtype": "U16"
+                        },
+                        "name": "SetTransportMode"
+                      },
+                      {
+                        "data": "Unit",
+                        "name": "Reboot"
+                      },
+                      {
+                        "data": {
+                          "Newtype": {
+                            "Struct": {
+                              "data": {
+                                "Struct": [
+                                  {
+                                    "name": "stream",
+                                    "ty": "U16"
+                                  },
+                                  {
+                                    "name": "action",
+                                    "ty": "U16"
+                                  }
+                                ]
+                              },
+                              "name": "StreamUpdate"
+                            }
+                          }
+                        },
+                        "name": "StreamUpdate"
+                      },
+                      {
+                        "data": {
+                          "Newtype": {
+                            "Struct": {
+                              "data": {
+                                "Struct": [
+                                  {
+                                    "name": "port",
+                                    "ty": {
+                                      "Enum": {
+                                        "name": "Port",
+                                        "variants": [
+                                          {
+                                            "data": "Unit",
+                                            "name": "Nf"
+                                          },
+                                          {
+                                            "data": "Unit",
+                                            "name": "Wf"
+                                          }
+                                        ]
+                                      }
+                                    }
+                                  },
+                                  {
+                                    "name": "bank",
+                                    "ty": "U8"
+                                  },
+                                  {
+                                    "name": "address",
+                                    "ty": "U8"
+                                  }
+                                ]
+                              },
+                              "name": "Register"
+                            }
+                          }
+                        },
+                        "name": "ReadRegister"
+                      },
+                      {
+                        "data": {
+                          "Newtype": {
+                            "Struct": {
+                              "data": {
+                                "Struct": [
+                                  {
+                                    "name": "port",
+                                    "ty": {
+                                      "Enum": {
+                                        "name": "Port",
+                                        "variants": [
+                                          {
+                                            "data": "Unit",
+                                            "name": "Nf"
+                                          },
+                                          {
+                                            "data": "Unit",
+                                            "name": "Wf"
+                                          }
+                                        ]
+                                      }
+                                    }
+                                  },
+                                  {
+                                    "name": "bank",
+                                    "ty": "U8"
+                                  },
+                                  {
+                                    "name": "address",
+                                    "ty": "U8"
+                                  },
+                                  {
+                                    "name": "data",
+                                    "ty": "U8"
+                                  }
+                                ]
+                              },
+                              "name": "WriteRegister"
+                            }
+                          }
+                        },
+                        "name": "WriteRegister"
+                      },
+                      {
+                        "data": {
+                          "Newtype": {
+                            "Struct": {
+                              "data": {
+                                "Struct": [
+                                  {
+                                    "name": "points",
+                                    "ty": {
+                                      "Tuple": [
+                                        {
+                                          "Tuple": [
+                                            "U16",
+                                            "U16"
+                                          ]
+                                        },
+                                        {
+                                          "Tuple": [
+                                            "U16",
+                                            "U16"
+                                          ]
+                                        },
+                                        {
+                                          "Tuple": [
+                                            "U16",
+                                            "U16"
+                                          ]
+                                        },
+                                        {
+                                          "Tuple": [
+                                            "U16",
+                                            "U16"
+                                          ]
+                                        },
+                                        {
+                                          "Tuple": [
+                                            "U16",
+                                            "U16"
+                                          ]
+                                        },
+                                        {
+                                          "Tuple": [
+                                            "U16",
+                                            "U16"
+                                          ]
+                                        }
+                                      ]
+                                    }
+                                  },
+                                  {
+                                    "name": "len",
+                                    "ty": "U8"
+                                  }
+                                ]
+                              },
+                              "name": "MarkerHint"
+                            }
+                          }
+                        },
+                        "name": "MarkerHint"
+                      },
+                      {
+                        "data": {
+                          "Newtype": {
+                            "Struct": {
+                              "data": {
+                                "Struct": [
+                                  {
+                                    "name": "tag",
+                                    "ty": "U8"
+                                  },
+                                  {
+                                    "name": "data",
+                                    "ty": {
+                                      "Struct": {
+                                        "data": {
+                                          "Struct": [
+                                            {
+                                              "name": "len",
+                                              "ty": "U8"
+                                            },
+                                            {
+                                              "name": "data",
+                                              "ty": {
+                                                "ByteArray": {
+                                                  "max_len": 98
+                                                }
+                                              }
+                                            }
+                                          ]
+                                        },
+                                        "name": "VendorData"
+                                      }
+                                    }
+                                  }
+                                ]
+                              },
+                              "name": "Vendor"
+                            }
+                          }
+                        },
+                        "name": "Vendor"
+                      },
+                      {
+                        "data": {
+                          "Newtype": {
+                            "Enum": {
+                              "name": "ImageCommand",
+                              "variants": [
+                                {
+                                  "data": {
+                                    "Struct": [
+                                      {
+                                        "name": "generation",
+                                        "ty": "U32"
+                                      },
+                                      {
+                                        "name": "config",
+                                        "ty": {
+                                          "Struct": {
+                                            "data": {
+                                              "Struct": [
+                                                {
+                                                  "name": "camera",
+                                                  "ty": {
+                                                    "Enum": {
+                                                      "name": "Port",
+                                                      "variants": [
+                                                        {
+                                                          "data": "Unit",
+                                                          "name": "Nf"
+                                                        },
+                                                        {
+                                                          "data": "Unit",
+                                                          "name": "Wf"
+                                                        }
+                                                      ]
+                                                    }
+                                                  }
+                                                },
+                                                {
+                                                  "name": "fps",
+                                                  "ty": "U8"
+                                                }
+                                              ]
+                                            },
+                                            "name": "ImageStreamConfig"
+                                          }
+                                        }
+                                      }
+                                    ]
+                                  },
+                                  "name": "Start"
+                                },
+                                {
+                                  "data": {
+                                    "Struct": [
+                                      {
+                                        "name": "generation",
+                                        "ty": "U32"
+                                      }
+                                    ]
+                                  },
+                                  "name": "Stop"
+                                },
+                                {
+                                  "data": {
+                                    "Struct": [
+                                      {
+                                        "name": "generation",
+                                        "ty": "U32"
+                                      }
+                                    ]
+                                  },
+                                  "name": "Renew"
+                                }
+                              ]
+                            }
+                          }
+                        },
+                        "name": "ImageCommand"
+                      },
+                      {
+                        "data": {
+                          "Newtype": {
+                            "Enum": {
+                              "name": "OtaRequest",
+                              "variants": [
+                                {
+                                  "data": "Unit",
+                                  "name": "Query"
+                                },
+                                {
+                                  "data": {
+                                    "Newtype": {
+                                      "Struct": {
+                                        "data": {
+                                          "Struct": [
+                                            {
+                                              "name": "image",
+                                              "ty": "U16"
+                                            },
+                                            {
+                                              "name": "size",
+                                              "ty": "U32"
+                                            },
+                                            {
+                                              "name": "crc32",
+                                              "ty": "U32"
+                                            }
+                                          ]
+                                        },
+                                        "name": "OtaBegin"
+                                      }
+                                    }
+                                  },
+                                  "name": "Begin"
+                                },
+                                {
+                                  "data": {
+                                    "Newtype": {
+                                      "Struct": {
+                                        "data": {
+                                          "Struct": [
+                                            {
+                                              "name": "offset",
+                                              "ty": "U32"
+                                            },
+                                            {
+                                              "name": "data",
+                                              "ty": {
+                                                "Seq": {
+                                                  "element": "U8",
+                                                  "max_len": 224
+                                                }
+                                              }
+                                            }
+                                          ]
+                                        },
+                                        "name": "OtaData"
+                                      }
+                                    }
+                                  },
+                                  "name": "Data"
+                                },
+                                {
+                                  "data": "Unit",
+                                  "name": "Commit"
+                                },
+                                {
+                                  "data": "Unit",
+                                  "name": "Abort"
+                                }
+                              ]
+                            }
+                          }
+                        },
+                        "name": "Ota"
+                      },
+                      {
+                        "data": "Unit",
+                        "name": "PowerOff"
+                      }
+                    ]
+                  }
+                }
+              }
+            ]
+          },
+          "name": "Request"
+        }
+      ]
+    }
+  },
+  "HostToDongle": {
+    "Enum": {
+      "name": "HostToDongle",
+      "variants": [
+        {
+          "data": {
+            "Struct": [
+              {
+                "name": "id",
+                "ty": "U16"
+              },
+              {
+                "name": "body",
+                "ty": {
+                  "Enum": {
+                    "name": "DongleRequest",
+                    "variants": [
+                      {
+                        "data": {
+                          "Newtype": {
+                            "Struct": {
+                              "data": {
+                                "Struct": [
+                                  {
+                                    "name": "protocol",
+                                    "ty": {
+                                      "Struct": {
+                                        "data": {
+                                          "Struct": [
+                                            {
+                                              "name": "min",
+                                              "ty": {
+                                                "Tuple": [
+                                                  "U16",
+                                                  "U16",
+                                                  "U16"
+                                                ]
+                                              }
+                                            },
+                                            {
+                                              "name": "max",
+                                              "ty": {
+                                                "Tuple": [
+                                                  "U16",
+                                                  "U16",
+                                                  "U16"
+                                                ]
+                                              }
+                                            }
+                                          ]
+                                        },
+                                        "name": "ProtocolRange"
+                                      }
+                                    }
+                                  }
+                                ]
+                              },
+                              "name": "HostHello"
+                            }
+                          }
+                        },
+                        "name": "Hello"
+                      },
+                      {
+                        "data": "Unit",
+                        "name": "ListDevices"
+                      },
+                      {
+                        "data": "Unit",
+                        "name": "SubscribeDevices"
+                      },
+                      {
+                        "data": "Unit",
+                        "name": "UnsubscribeDevices"
+                      },
+                      {
+                        "data": "Unit",
+                        "name": "ListBonds"
+                      },
+                      {
+                        "data": "Unit",
+                        "name": "ClearBonds"
+                      },
+                      {
+                        "data": {
+                          "Newtype": {
+                            "Struct": {
+                              "data": {
+                                "Struct": [
+                                  {
+                                    "name": "addr",
+                                    "ty": {
+                                      "ByteArray": {
+                                        "max_len": 6
+                                      }
+                                    }
+                                  },
+                                  {
+                                    "name": "ltk",
+                                    "ty": {
+                                      "ByteArray": {
+                                        "max_len": 16
+                                      }
+                                    }
+                                  },
+                                  {
+                                    "name": "security_level",
+                                    "ty": "U8"
+                                  },
+                                  {
+                                    "name": "bonded",
+                                    "ty": "Bool"
+                                  },
+                                  {
+                                    "name": "irk",
+                                    "ty": {
+                                      "Option": {
+                                        "Tuple": [
+                                          "U8",
+                                          "U8",
+                                          "U8",
+                                          "U8",
+                                          "U8",
+                                          "U8",
+                                          "U8",
+                                          "U8",
+                                          "U8",
+                                          "U8",
+                                          "U8",
+                                          "U8",
+                                          "U8",
+                                          "U8",
+                                          "U8",
+                                          "U8"
+                                        ]
+                                      }
+                                    }
+                                  }
+                                ]
+                              },
+                              "name": "BondRecord"
+                            }
+                          }
+                        },
+                        "name": "AddBond"
+                      },
+                      {
+                        "data": {
+                          "Newtype": {
+                            "Struct": {
+                              "data": {
+                                "Struct": [
+                                  {
+                                    "name": "unit",
+                                    "ty": {
+                                      "ByteArray": {
+                                        "max_len": 6
+                                      }
+                                    }
+                                  },
+                                  {
+                                    "name": "name",
+                                    "ty": {
+                                      "String": {
+                                        "max_len": 32
+                                      }
+                                    }
+                                  }
+                                ]
+                              },
+                              "name": "UpdateBondName"
+                            }
+                          }
+                        },
+                        "name": "UpdateBondName"
+                      },
+                      {
+                        "data": {
+                          "Newtype": {
+                            "Struct": {
+                              "data": {
+                                "Struct": [
+                                  {
+                                    "name": "timeout_ms",
+                                    "ty": "U32"
+                                  }
+                                ]
+                              },
+                              "name": "PairingStart"
+                            }
+                          }
+                        },
+                        "name": "StartPairing"
+                      },
+                      {
+                        "data": "Unit",
+                        "name": "CancelPairing"
+                      },
+                      {
+                        "data": {
+                          "Newtype": {
+                            "Struct": {
+                              "data": {
+                                "Struct": [
+                                  {
+                                    "name": "id",
+                                    "ty": "U32"
+                                  },
+                                  {
+                                    "name": "command",
+                                    "ty": {
+                                      "Enum": {
+                                        "name": "Command",
+                                        "variants": [
+                                          {
+                                            "data": {
+                                              "Tuple": []
+                                            },
+                                            "name": "Capabilities"
+                                          },
+                                          {
+                                            "data": {
+                                              "Struct": [
+                                                {
+                                                  "name": "enabled",
+                                                  "ty": "Bool"
+                                                }
+                                              ]
+                                            },
+                                            "name": "Scan"
+                                          },
+                                          {
+                                            "data": {
+                                              "Struct": [
+                                                {
+                                                  "name": "address",
+                                                  "ty": {
+                                                    "Tuple": [
+                                                      "U8",
+                                                      "U8",
+                                                      "U8",
+                                                      "U8",
+                                                      "U8",
+                                                      "U8"
+                                                    ]
+                                                  }
+                                                },
+                                                {
+                                                  "name": "profile",
+                                                  "ty": {
+                                                    "Enum": {
+                                                      "name": "Profile",
+                                                      "variants": [
+                                                        {
+                                                          "data": "Unit",
+                                                          "name": "MarkerControlBoard"
+                                                        },
+                                                        {
+                                                          "data": "Unit",
+                                                          "name": "DryFireMag"
+                                                        },
+                                                        {
+                                                          "data": "Unit",
+                                                          "name": "MantisX"
+                                                        }
+                                                      ]
+                                                    }
+                                                  }
+                                                },
+                                                {
+                                                  "name": "enroll",
+                                                  "ty": "Bool"
+                                                }
+                                              ]
+                                            },
+                                            "name": "Connect"
+                                          },
+                                          {
+                                            "data": {
+                                              "Struct": [
+                                                {
+                                                  "name": "address",
+                                                  "ty": {
+                                                    "Tuple": [
+                                                      "U8",
+                                                      "U8",
+                                                      "U8",
+                                                      "U8",
+                                                      "U8",
+                                                      "U8"
+                                                    ]
+                                                  }
+                                                }
+                                              ]
+                                            },
+                                            "name": "Disconnect"
+                                          },
+                                          {
+                                            "data": {
+                                              "Struct": [
+                                                {
+                                                  "name": "address",
+                                                  "ty": {
+                                                    "Tuple": [
+                                                      "U8",
+                                                      "U8",
+                                                      "U8",
+                                                      "U8",
+                                                      "U8",
+                                                      "U8"
+                                                    ]
+                                                  }
+                                                },
+                                                {
+                                                  "name": "active",
+                                                  "ty": "Bool"
+                                                }
+                                              ]
+                                            },
+                                            "name": "MarkerDemand"
+                                          },
+                                          {
+                                            "data": {
+                                              "Struct": [
+                                                {
+                                                  "name": "address",
+                                                  "ty": {
+                                                    "Tuple": [
+                                                      "U8",
+                                                      "U8",
+                                                      "U8",
+                                                      "U8",
+                                                      "U8",
+                                                      "U8"
+                                                    ]
+                                                  }
+                                                },
+                                                {
+                                                  "name": "mode",
+                                                  "ty": {
+                                                    "Enum": {
+                                                      "name": "Mode",
+                                                      "variants": [
+                                                        {
+                                                          "data": "Unit",
+                                                          "name": "Auto"
+                                                        },
+                                                        {
+                                                          "data": "Unit",
+                                                          "name": "Off"
+                                                        },
+                                                        {
+                                                          "data": "Unit",
+                                                          "name": "On"
+                                                        }
+                                                      ]
+                                                    }
+                                                  }
+                                                }
+                                              ]
+                                            },
+                                            "name": "MarkerMode"
+                                          },
+                                          {
+                                            "data": {
+                                              "Struct": [
+                                                {
+                                                  "name": "address",
+                                                  "ty": {
+                                                    "Tuple": [
+                                                      "U8",
+                                                      "U8",
+                                                      "U8",
+                                                      "U8",
+                                                      "U8",
+                                                      "U8"
+                                                    ]
+                                                  }
+                                                },
+                                                {
+                                                  "name": "frame",
+                                                  "ty": {
+                                                    "Struct": {
+                                                      "data": {
+                                                        "Struct": [
+                                                          {
+                                                            "name": "len",
+                                                            "ty": "U8"
+                                                          },
+                                                          {
+                                                            "name": "data",
+                                                            "ty": {
+                                                              "ByteArray": {
+                                                                "max_len": 98
+                                                              }
+                                                            }
+                                                          }
+                                                        ]
+                                                      },
+                                                      "name": "VendorData"
+                                                    }
+                                                  }
+                                                }
+                                              ]
+                                            },
+                                            "name": "MarkerOta"
+                                          },
+                                          {
+                                            "data": {
+                                              "Struct": [
+                                                {
+                                                  "name": "address",
+                                                  "ty": {
+                                                    "Tuple": [
+                                                      "U8",
+                                                      "U8",
+                                                      "U8",
+                                                      "U8",
+                                                      "U8",
+                                                      "U8"
+                                                    ]
+                                                  }
+                                                }
+                                              ]
+                                            },
+                                            "name": "MarkerOtaStatus"
+                                          }
+                                        ]
+                                      }
+                                    }
+                                  }
+                                ]
+                              },
+                              "name": "Request"
+                            }
+                          }
+                        },
+                        "name": "Accessory"
+                      }
+                    ]
+                  }
+                }
+              }
+            ]
+          },
+          "name": "Request"
+        },
+        {
+          "data": {
+            "Struct": [
+              {
+                "name": "unit",
+                "ty": {
+                  "ByteArray": {
+                    "max_len": 6
+                  }
+                }
+              },
+              {
+                "name": "channel",
+                "ty": {
+                  "Enum": {
+                    "name": "Channel",
+                    "variants": [
+                      {
+                        "data": "Unit",
+                        "name": "Control"
+                      },
+                      {
+                        "data": "Unit",
+                        "name": "Data"
+                      }
+                    ]
+                  }
+                }
+              },
+              {
+                "name": "bytes",
+                "ty": {
+                  "Seq": {
+                    "element": "U8",
+                    "max_len": 243
+                  }
+                }
+              }
+            ]
+          },
+          "name": "Relay"
+        }
+      ]
+    }
+  },
+  "UnitMsg": {
+    "Enum": {
+      "name": "UnitMsg",
+      "variants": [
+        {
+          "data": {
+            "Newtype": {
+              "Struct": {
+                "data": {
+                  "Struct": [
+                    {
+                      "name": "points",
+                      "ty": {
+                        "Tuple": [
+                          {
+                            "Tuple": [
+                              "U16",
+                              "U16"
+                            ]
+                          },
+                          {
+                            "Tuple": [
+                              "U16",
+                              "U16"
+                            ]
+                          },
+                          {
+                            "Tuple": [
+                              "U16",
+                              "U16"
+                            ]
+                          },
+                          {
+                            "Tuple": [
+                              "U16",
+                              "U16"
+                            ]
+                          },
+                          {
+                            "Tuple": [
+                              "U16",
+                              "U16"
+                            ]
+                          },
+                          {
+                            "Tuple": [
+                              "U16",
+                              "U16"
+                            ]
+                          },
+                          {
+                            "Tuple": [
+                              "U16",
+                              "U16"
+                            ]
+                          },
+                          {
+                            "Tuple": [
+                              "U16",
+                              "U16"
+                            ]
+                          },
+                          {
+                            "Tuple": [
+                              "U16",
+                              "U16"
+                            ]
+                          },
+                          {
+                            "Tuple": [
+                              "U16",
+                              "U16"
+                            ]
+                          },
+                          {
+                            "Tuple": [
+                              "U16",
+                              "U16"
+                            ]
+                          },
+                          {
+                            "Tuple": [
+                              "U16",
+                              "U16"
+                            ]
+                          },
+                          {
+                            "Tuple": [
+                              "U16",
+                              "U16"
+                            ]
+                          },
+                          {
+                            "Tuple": [
+                              "U16",
+                              "U16"
+                            ]
+                          },
+                          {
+                            "Tuple": [
+                              "U16",
+                              "U16"
+                            ]
+                          },
+                          {
+                            "Tuple": [
+                              "U16",
+                              "U16"
+                            ]
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                },
+                "name": "MarkersReport"
+              }
+            }
+          },
+          "name": "MarkersReport"
+        },
+        {
+          "data": {
+            "Newtype": {
+              "Struct": {
+                "data": {
+                  "Struct": [
+                    {
+                      "name": "mask",
+                      "ty": "U16"
+                    },
+                    {
+                      "name": "points",
+                      "ty": {
+                        "Seq": {
+                          "element": {
+                            "Tuple": [
+                              "U16",
+                              "U16"
+                            ]
+                          },
+                          "max_len": 16
+                        }
+                      }
+                    }
+                  ]
+                },
+                "name": "SparseMarkersReport"
+              }
+            }
+          },
+          "name": "SparseMarkersReport"
+        },
+        {
+          "data": {
+            "Newtype": {
+              "Struct": {
+                "data": {
+                  "Struct": [
+                    {
+                      "name": "timestamp",
+                      "ty": "U32"
+                    },
+                    {
+                      "name": "accel",
+                      "ty": {
+                        "Tuple": [
+                          "F32",
+                          "F32",
+                          "F32"
+                        ]
+                      }
+                    },
+                    {
+                      "name": "gyro",
+                      "ty": {
+                        "Tuple": [
+                          "F32",
+                          "F32",
+                          "F32"
+                        ]
+                      }
+                    },
+                    {
+                      "name": "duration_us",
+                      "ty": "U32"
+                    }
+                  ]
+                },
+                "name": "AccelReport"
+              }
+            }
+          },
+          "name": "AccelReport"
+        },
+        {
+          "data": {
+            "Newtype": {
+              "Struct": {
+                "data": {
+                  "Struct": [
+                    {
+                      "name": "reports",
+                      "ty": {
+                        "Seq": {
+                          "element": {
+                            "Struct": {
+                              "data": {
+                                "Struct": [
+                                  {
+                                    "name": "timestamp",
+                                    "ty": "U32"
+                                  },
+                                  {
+                                    "name": "accel",
+                                    "ty": {
+                                      "Tuple": [
+                                        "F32",
+                                        "F32",
+                                        "F32"
+                                      ]
+                                    }
+                                  },
+                                  {
+                                    "name": "gyro",
+                                    "ty": {
+                                      "Tuple": [
+                                        "F32",
+                                        "F32",
+                                        "F32"
+                                      ]
+                                    }
+                                  },
+                                  {
+                                    "name": "duration_us",
+                                    "ty": "U32"
+                                  }
+                                ]
+                              },
+                              "name": "AccelReport"
+                            }
+                          },
+                          "max_len": 8
+                        }
+                      }
+                    }
+                  ]
+                },
+                "name": "AccelBatch"
+              }
+            }
+          },
+          "name": "AccelBatch"
+        },
+        {
+          "data": {
+            "Newtype": {
+              "Struct": {
+                "data": {
+                  "Struct": [
+                    {
+                      "name": "timestamp",
+                      "ty": "U32"
+                    }
+                  ]
+                },
+                "name": "ImpactReport"
+              }
+            }
+          },
+          "name": "ImpactReport"
+        },
+        {
+          "data": {
+            "Newtype": {
+              "Struct": {
+                "data": {
+                  "Struct": [
+                    {
+                      "name": "percent",
+                      "ty": "U8"
+                    },
+                    {
+                      "name": "charging",
+                      "ty": "Bool"
+                    }
+                  ]
+                },
+                "name": "BatteryReport"
+              }
+            }
+          },
+          "name": "BatteryReport"
+        },
+        {
+          "data": {
+            "Newtype": {
+              "Struct": {
+                "data": {
+                  "Struct": [
+                    {
+                      "name": "nf_points",
+                      "ty": {
+                        "Tuple": [
+                          {
+                            "Tuple": [
+                              "U16",
+                              "U16"
+                            ]
+                          },
+                          {
+                            "Tuple": [
+                              "U16",
+                              "U16"
+                            ]
+                          },
+                          {
+                            "Tuple": [
+                              "U16",
+                              "U16"
+                            ]
+                          },
+                          {
+                            "Tuple": [
+                              "U16",
+                              "U16"
+                            ]
+                          },
+                          {
+                            "Tuple": [
+                              "U16",
+                              "U16"
+                            ]
+                          },
+                          {
+                            "Tuple": [
+                              "U16",
+                              "U16"
+                            ]
+                          },
+                          {
+                            "Tuple": [
+                              "U16",
+                              "U16"
+                            ]
+                          },
+                          {
+                            "Tuple": [
+                              "U16",
+                              "U16"
+                            ]
+                          },
+                          {
+                            "Tuple": [
+                              "U16",
+                              "U16"
+                            ]
+                          },
+                          {
+                            "Tuple": [
+                              "U16",
+                              "U16"
+                            ]
+                          },
+                          {
+                            "Tuple": [
+                              "U16",
+                              "U16"
+                            ]
+                          },
+                          {
+                            "Tuple": [
+                              "U16",
+                              "U16"
+                            ]
+                          },
+                          {
+                            "Tuple": [
+                              "U16",
+                              "U16"
+                            ]
+                          },
+                          {
+                            "Tuple": [
+                              "U16",
+                              "U16"
+                            ]
+                          },
+                          {
+                            "Tuple": [
+                              "U16",
+                              "U16"
+                            ]
+                          },
+                          {
+                            "Tuple": [
+                              "U16",
+                              "U16"
+                            ]
+                          }
+                        ]
+                      }
+                    },
+                    {
+                      "name": "wf_points",
+                      "ty": {
+                        "Tuple": [
+                          {
+                            "Tuple": [
+                              "U16",
+                              "U16"
+                            ]
+                          },
+                          {
+                            "Tuple": [
+                              "U16",
+                              "U16"
+                            ]
+                          },
+                          {
+                            "Tuple": [
+                              "U16",
+                              "U16"
+                            ]
+                          },
+                          {
+                            "Tuple": [
+                              "U16",
+                              "U16"
+                            ]
+                          },
+                          {
+                            "Tuple": [
+                              "U16",
+                              "U16"
+                            ]
+                          },
+                          {
+                            "Tuple": [
+                              "U16",
+                              "U16"
+                            ]
+                          },
+                          {
+                            "Tuple": [
+                              "U16",
+                              "U16"
+                            ]
+                          },
+                          {
+                            "Tuple": [
+                              "U16",
+                              "U16"
+                            ]
+                          },
+                          {
+                            "Tuple": [
+                              "U16",
+                              "U16"
+                            ]
+                          },
+                          {
+                            "Tuple": [
+                              "U16",
+                              "U16"
+                            ]
+                          },
+                          {
+                            "Tuple": [
+                              "U16",
+                              "U16"
+                            ]
+                          },
+                          {
+                            "Tuple": [
+                              "U16",
+                              "U16"
+                            ]
+                          },
+                          {
+                            "Tuple": [
+                              "U16",
+                              "U16"
+                            ]
+                          },
+                          {
+                            "Tuple": [
+                              "U16",
+                              "U16"
+                            ]
+                          },
+                          {
+                            "Tuple": [
+                              "U16",
+                              "U16"
+                            ]
+                          },
+                          {
+                            "Tuple": [
+                              "U16",
+                              "U16"
+                            ]
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                },
+                "name": "CombinedMarkersReport"
+              }
+            }
+          },
+          "name": "LegacyCombinedMarkersReport"
+        },
+        {
+          "data": {
+            "Struct": [
+              {
+                "name": "id",
+                "ty": "U16"
+              },
+              {
+                "name": "result",
+                "ty": {
+                  "Enum": {
+                    "name": "Result<T, E>",
+                    "variants": [
+                      {
+                        "data": {
+                          "Newtype": {
+                            "Enum": {
+                              "name": "Response",
+                              "variants": [
+                                {
+                                  "data": "Unit",
+                                  "name": "Ok"
+                                },
+                                {
+                                  "data": {
+                                    "Newtype": {
+                                      "Struct": {
+                                        "data": {
+                                          "Struct": [
+                                            {
+                                              "name": "kind",
+                                              "ty": "U16"
+                                            },
+                                            {
+                                              "name": "product_id",
+                                              "ty": "U16"
+                                            },
+                                            {
+                                              "name": "serial",
+                                              "ty": {
+                                                "ByteArray": {
+                                                  "max_len": 6
+                                                }
+                                              }
+                                            },
+                                            {
+                                              "name": "firmware_semver",
+                                              "ty": {
+                                                "Tuple": [
+                                                  "U32",
+                                                  "U32",
+                                                  "U32"
+                                                ]
+                                              }
+                                            },
+                                            {
+                                              "name": "firmware_version",
+                                              "ty": {
+                                                "String": {
+                                                  "max_len": 80
+                                                }
+                                              }
+                                            },
+                                            {
+                                              "name": "protocol",
+                                              "ty": {
+                                                "Struct": {
+                                                  "data": {
+                                                    "Struct": [
+                                                      {
+                                                        "name": "min",
+                                                        "ty": {
+                                                          "Tuple": [
+                                                            "U16",
+                                                            "U16",
+                                                            "U16"
+                                                          ]
+                                                        }
+                                                      },
+                                                      {
+                                                        "name": "max",
+                                                        "ty": {
+                                                          "Tuple": [
+                                                            "U16",
+                                                            "U16",
+                                                            "U16"
+                                                          ]
+                                                        }
+                                                      }
+                                                    ]
+                                                  },
+                                                  "name": "ProtocolRange"
+                                                }
+                                              }
+                                            },
+                                            {
+                                              "name": "data_schema_hash",
+                                              "ty": {
+                                                "ByteArray": {
+                                                  "max_len": 8
+                                                }
+                                              }
+                                            },
+                                            {
+                                              "name": "capabilities",
+                                              "ty": {
+                                                "Struct": {
+                                                  "data": {
+                                                    "Newtype": "U32"
+                                                  },
+                                                  "name": "Capabilities"
+                                                }
+                                              }
+                                            },
+                                            {
+                                              "name": "max_message",
+                                              "ty": "U16"
+                                            }
+                                          ]
+                                        },
+                                        "name": "Hello"
+                                      }
+                                    }
+                                  },
+                                  "name": "Hello"
+                                },
+                                {
+                                  "data": {
+                                    "Newtype": {
+                                      "Enum": {
+                                        "name": "Prop",
+                                        "variants": [
+                                          {
+                                            "data": {
+                                              "Newtype": {
+                                                "ByteArray": {
+                                                  "max_len": 6
+                                                }
+                                              }
+                                            },
+                                            "name": "Uuid"
+                                          },
+                                          {
+                                            "data": {
+                                              "Newtype": "U16"
+                                            },
+                                            "name": "ProductId"
+                                          },
+                                          {
+                                            "data": {
+                                              "Newtype": {
+                                                "String": {
+                                                  "max_len": 32
+                                                }
+                                              }
+                                            },
+                                            "name": "Name"
+                                          },
+                                          {
+                                            "data": {
+                                              "Newtype": "U16"
+                                            },
+                                            "name": "NetCoreRelease"
+                                          },
+                                          {
+                                            "data": {
+                                              "Newtype": {
+                                                "Tuple": [
+                                                  "U32",
+                                                  "U32",
+                                                  "U32"
+                                                ]
+                                              }
+                                            },
+                                            "name": "BootloaderVersion"
+                                          },
+                                          {
+                                            "data": {
+                                              "Newtype": {
+                                                "String": {
+                                                  "max_len": 80
+                                                }
+                                              }
+                                            },
+                                            "name": "FirmwareVersion"
+                                          }
+                                        ]
+                                      }
+                                    }
+                                  },
+                                  "name": "Prop"
+                                },
+                                {
+                                  "data": {
+                                    "Newtype": {
+                                      "Enum": {
+                                        "name": "ConfigValue",
+                                        "variants": [
+                                          {
+                                            "data": {
+                                              "Newtype": "U8"
+                                            },
+                                            "name": "ImpactThreshold"
+                                          },
+                                          {
+                                            "data": {
+                                              "Newtype": "U8"
+                                            },
+                                            "name": "SuppressMs"
+                                          },
+                                          {
+                                            "data": {
+                                              "Newtype": {
+                                                "Struct": {
+                                                  "data": {
+                                                    "Struct": [
+                                                      {
+                                                        "name": "odr",
+                                                        "ty": "U16"
+                                                      },
+                                                      {
+                                                        "name": "bias",
+                                                        "ty": {
+                                                          "Tuple": [
+                                                            "F32",
+                                                            "F32",
+                                                            "F32"
+                                                          ]
+                                                        }
+                                                      },
+                                                      {
+                                                        "name": "scale",
+                                                        "ty": {
+                                                          "Tuple": [
+                                                            "F32",
+                                                            "F32",
+                                                            "F32"
+                                                          ]
+                                                        }
+                                                      }
+                                                    ]
+                                                  },
+                                                  "name": "AccelConfig"
+                                                }
+                                              }
+                                            },
+                                            "name": "Accel"
+                                          },
+                                          {
+                                            "data": {
+                                              "Newtype": {
+                                                "Struct": {
+                                                  "data": {
+                                                    "Struct": [
+                                                      {
+                                                        "name": "bias",
+                                                        "ty": {
+                                                          "Tuple": [
+                                                            "F32",
+                                                            "F32",
+                                                            "F32"
+                                                          ]
+                                                        }
+                                                      }
+                                                    ]
+                                                  },
+                                                  "name": "GyroConfig"
+                                                }
+                                              }
+                                            },
+                                            "name": "Gyro"
+                                          },
+                                          {
+                                            "data": {
+                                              "Newtype": {
+                                                "Struct": {
+                                                  "data": {
+                                                    "Struct": [
+                                                      {
+                                                        "name": "matrix",
+                                                        "ty": {
+                                                          "Tuple": [
+                                                            "F32",
+                                                            "F32",
+                                                            "F32",
+                                                            "F32",
+                                                            "F32",
+                                                            "F32",
+                                                            "F32",
+                                                            "F32",
+                                                            "F32"
+                                                          ]
+                                                        }
+                                                      },
+                                                      {
+                                                        "name": "distortion",
+                                                        "ty": {
+                                                          "Tuple": [
+                                                            "F32",
+                                                            "F32",
+                                                            "F32",
+                                                            "F32",
+                                                            "F32"
+                                                          ]
+                                                        }
+                                                      }
+                                                    ]
+                                                  },
+                                                  "name": "CameraConfig"
+                                                }
+                                              }
+                                            },
+                                            "name": "CameraNf"
+                                          },
+                                          {
+                                            "data": {
+                                              "Newtype": {
+                                                "Struct": {
+                                                  "data": {
+                                                    "Struct": [
+                                                      {
+                                                        "name": "matrix",
+                                                        "ty": {
+                                                          "Tuple": [
+                                                            "F32",
+                                                            "F32",
+                                                            "F32",
+                                                            "F32",
+                                                            "F32",
+                                                            "F32",
+                                                            "F32",
+                                                            "F32",
+                                                            "F32"
+                                                          ]
+                                                        }
+                                                      },
+                                                      {
+                                                        "name": "distortion",
+                                                        "ty": {
+                                                          "Tuple": [
+                                                            "F32",
+                                                            "F32",
+                                                            "F32",
+                                                            "F32",
+                                                            "F32"
+                                                          ]
+                                                        }
+                                                      }
+                                                    ]
+                                                  },
+                                                  "name": "CameraConfig"
+                                                }
+                                              }
+                                            },
+                                            "name": "CameraWf"
+                                          },
+                                          {
+                                            "data": {
+                                              "Newtype": {
+                                                "Struct": {
+                                                  "data": {
+                                                    "Struct": [
+                                                      {
+                                                        "name": "rotation",
+                                                        "ty": {
+                                                          "Tuple": [
+                                                            "F32",
+                                                            "F32",
+                                                            "F32",
+                                                            "F32",
+                                                            "F32",
+                                                            "F32",
+                                                            "F32",
+                                                            "F32",
+                                                            "F32"
+                                                          ]
+                                                        }
+                                                      },
+                                                      {
+                                                        "name": "translation",
+                                                        "ty": {
+                                                          "Tuple": [
+                                                            "F32",
+                                                            "F32",
+                                                            "F32"
+                                                          ]
+                                                        }
+                                                      }
+                                                    ]
+                                                  },
+                                                  "name": "StereoConfig"
+                                                }
+                                              }
+                                            },
+                                            "name": "StereoIso"
+                                          }
+                                        ]
+                                      }
+                                    }
+                                  },
+                                  "name": "Config"
+                                },
+                                {
+                                  "data": {
+                                    "Newtype": {
+                                      "Seq": {
+                                        "element": {
+                                          "Struct": {
+                                            "data": {
+                                              "Struct": [
+                                                {
+                                                  "name": "addr",
+                                                  "ty": {
+                                                    "ByteArray": {
+                                                      "max_len": 6
+                                                    }
+                                                  }
+                                                },
+                                                {
+                                                  "name": "connected",
+                                                  "ty": "Bool"
+                                                }
+                                              ]
+                                            },
+                                            "name": "BondSlot"
+                                          }
+                                        },
+                                        "max_len": 4
+                                      }
+                                    }
+                                  },
+                                  "name": "Bonds"
+                                },
+                                {
+                                  "data": {
+                                    "Newtype": "U16"
+                                  },
+                                  "name": "TransportMode"
+                                },
+                                {
+                                  "data": {
+                                    "Newtype": {
+                                      "Struct": {
+                                        "data": {
+                                          "Struct": [
+                                            {
+                                              "name": "bank",
+                                              "ty": "U8"
+                                            },
+                                            {
+                                              "name": "address",
+                                              "ty": "U8"
+                                            },
+                                            {
+                                              "name": "data",
+                                              "ty": "U8"
+                                            }
+                                          ]
+                                        },
+                                        "name": "ReadRegisterResponse"
+                                      }
+                                    }
+                                  },
+                                  "name": "Register"
+                                },
+                                {
+                                  "data": {
+                                    "Newtype": {
+                                      "Struct": {
+                                        "data": {
+                                          "Struct": [
+                                            {
+                                              "name": "error",
+                                              "ty": "U16"
+                                            },
+                                            {
+                                              "name": "app_slot",
+                                              "ty": "U8"
+                                            },
+                                            {
+                                              "name": "supported",
+                                              "ty": "U8"
+                                            },
+                                            {
+                                              "name": "staged",
+                                              "ty": "U8"
+                                            },
+                                            {
+                                              "name": "receiving",
+                                              "ty": {
+                                                "Option": "U16"
+                                              }
+                                            },
+                                            {
+                                              "name": "offset",
+                                              "ty": "U32"
+                                            },
+                                            {
+                                              "name": "firmware_semver",
+                                              "ty": {
+                                                "Tuple": [
+                                                  "U32",
+                                                  "U32",
+                                                  "U32"
+                                                ]
+                                              }
+                                            },
+                                            {
+                                              "name": "netcore_release",
+                                              "ty": "U16"
+                                            }
+                                          ]
+                                        },
+                                        "name": "OtaStatus"
+                                      }
+                                    }
+                                  },
+                                  "name": "Ota"
+                                }
+                              ]
+                            }
+                          }
+                        },
+                        "name": "Ok"
+                      },
+                      {
+                        "data": {
+                          "Newtype": "U16"
+                        },
+                        "name": "Err"
+                      }
+                    ]
+                  }
+                }
+              }
+            ]
+          },
+          "name": "Response"
+        },
+        {
+          "data": {
+            "Newtype": {
+              "Struct": {
+                "data": {
+                  "Struct": [
+                    {
+                      "name": "result",
+                      "ty": {
+                        "Enum": {
+                          "name": "Result<T, E>",
+                          "variants": [
+                            {
+                              "data": {
+                                "Newtype": {
+                                  "Struct": {
+                                    "data": {
+                                      "Struct": [
+                                        {
+                                          "name": "addr",
+                                          "ty": {
+                                            "ByteArray": {
+                                              "max_len": 6
+                                            }
+                                          }
+                                        },
+                                        {
+                                          "name": "name",
+                                          "ty": {
+                                            "String": {
+                                              "max_len": 32
+                                            }
+                                          }
+                                        }
+                                      ]
+                                    },
+                                    "name": "BondedDevice"
+                                  }
+                                }
+                              },
+                              "name": "Ok"
+                            },
+                            {
+                              "data": {
+                                "Newtype": "U16"
+                              },
+                              "name": "Err"
+                            }
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                },
+                "name": "PairingResult"
+              }
+            }
+          },
+          "name": "PairingResult"
+        },
+        {
+          "data": {
+            "Newtype": {
+              "Struct": {
+                "data": {
+                  "Struct": [
+                    {
+                      "name": "generation",
+                      "ty": "U32"
+                    },
+                    {
+                      "name": "status",
+                      "ty": {
+                        "Enum": {
+                          "name": "ImageStatusCode",
+                          "variants": [
+                            {
+                              "data": "Unit",
+                              "name": "Started"
+                            },
+                            {
+                              "data": "Unit",
+                              "name": "Stopped"
+                            },
+                            {
+                              "data": "Unit",
+                              "name": "UnsupportedCamera"
+                            },
+                            {
+                              "data": "Unit",
+                              "name": "UsbRequired"
+                            },
+                            {
+                              "data": "Unit",
+                              "name": "Busy"
+                            },
+                            {
+                              "data": "Unit",
+                              "name": "CaptureError"
+                            },
+                            {
+                              "data": "Unit",
+                              "name": "Unsupported"
+                            },
+                            {
+                              "data": "Unit",
+                              "name": "RebootRequired"
+                            },
+                            {
+                              "data": "Unit",
+                              "name": "LeaseExpired"
+                            }
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                },
+                "name": "ImageStatus"
+              }
+            }
+          },
+          "name": "ImageStatus"
+        },
+        {
+          "data": {
+            "Newtype": {
+              "Struct": {
+                "data": {
+                  "Struct": [
+                    {
+                      "name": "generation",
+                      "ty": "U32"
+                    },
+                    {
+                      "name": "frame_id",
+                      "ty": "U32"
+                    },
+                    {
+                      "name": "timestamp_us",
+                      "ty": "U32"
+                    },
+                    {
+                      "name": "objects_timestamp_us",
+                      "ty": "U32"
+                    },
+                    {
+                      "name": "camera",
+                      "ty": {
+                        "Enum": {
+                          "name": "Port",
+                          "variants": [
+                            {
+                              "data": "Unit",
+                              "name": "Nf"
+                            },
+                            {
+                              "data": "Unit",
+                              "name": "Wf"
+                            }
+                          ]
+                        }
+                      }
+                    },
+                    {
+                      "name": "width",
+                      "ty": "U16"
+                    },
+                    {
+                      "name": "height",
+                      "ty": "U16"
+                    },
+                    {
+                      "name": "object_count",
+                      "ty": "U8"
+                    },
+                    {
+                      "name": "offset",
+                      "ty": "U32"
+                    },
+                    {
+                      "name": "len",
+                      "ty": "U16"
+                    },
+                    {
+                      "name": "data",
+                      "ty": {
+                        "ByteArray": {
+                          "max_len": 192
+                        }
+                      }
+                    }
+                  ]
+                },
+                "name": "ImageChunk"
+              }
+            }
+          },
+          "name": "ImageChunk"
+        },
+        {
+          "data": {
+            "Newtype": {
+              "Struct": {
+                "data": {
+                  "Struct": [
+                    {
+                      "name": "generation",
+                      "ty": "U32"
+                    },
+                    {
+                      "name": "frame_id",
+                      "ty": "U32"
+                    },
+                    {
+                      "name": "index",
+                      "ty": "U8"
+                    },
+                    {
+                      "name": "feature",
+                      "ty": {
+                        "Struct": {
+                          "data": {
+                            "Struct": [
+                              {
+                                "name": "id",
+                                "ty": "U8"
+                              },
+                              {
+                                "name": "x",
+                                "ty": "F32"
+                              },
+                              {
+                                "name": "y",
+                                "ty": "F32"
+                              },
+                              {
+                                "name": "area",
+                                "ty": "U32"
+                              },
+                              {
+                                "name": "mean_brightness",
+                                "ty": "U8"
+                              },
+                              {
+                                "name": "max_brightness",
+                                "ty": {
+                                  "Option": "U8"
+                                }
+                              },
+                              {
+                                "name": "bounds",
+                                "ty": {
+                                  "Option": {
+                                    "Tuple": [
+                                      "U16",
+                                      "U16",
+                                      "U16",
+                                      "U16"
+                                    ]
+                                  }
+                                }
+                              },
+                              {
+                                "name": "radius",
+                                "ty": {
+                                  "Option": "F32"
+                                }
+                              },
+                              {
+                                "name": "aspect_ratio",
+                                "ty": {
+                                  "Option": "F32"
+                                }
+                              },
+                              {
+                                "name": "is_circle",
+                                "ty": {
+                                  "Option": "Bool"
+                                }
+                              }
+                            ]
+                          },
+                          "name": "ObjectFeature"
+                        }
+                      }
+                    }
+                  ]
+                },
+                "name": "ImageObject"
+              }
+            }
+          },
+          "name": "ImageObject"
+        },
+        {
+          "data": {
+            "Newtype": {
+              "Struct": {
+                "data": {
+                  "Struct": [
+                    {
+                      "name": "tag",
+                      "ty": "U8"
+                    },
+                    {
+                      "name": "data",
+                      "ty": {
+                        "Struct": {
+                          "data": {
+                            "Struct": [
+                              {
+                                "name": "len",
+                                "ty": "U8"
+                              },
+                              {
+                                "name": "data",
+                                "ty": {
+                                  "ByteArray": {
+                                    "max_len": 98
+                                  }
+                                }
+                              }
+                            ]
+                          },
+                          "name": "VendorData"
+                        }
+                      }
+                    }
+                  ]
+                },
+                "name": "Vendor"
+              }
+            }
+          },
+          "name": "Vendor"
+        }
+      ]
+    }
+  }
+}

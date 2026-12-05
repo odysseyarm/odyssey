@@ -16,6 +16,7 @@ use odyssey_hub_common::device::Device;
 use odyssey_hub_common::events::Event;
 use odyssey_hub_common::firmware_version::FirmwareVersion;
 use odyssey_protocol::ProductId;
+use odyssey_usb::device::Session;
 use tokio::sync::{Mutex, broadcast, mpsc, oneshot};
 use tokio::time::sleep;
 use tracing::{debug, info, trace, warn};
@@ -24,8 +25,8 @@ use super::context::{
     DeviceAddress, DeviceHandles, DeviceOffsets, DeviceTaskContext, ScreenCalibrations,
     ShotDelayWatchers, ShotDelays,
 };
-use super::hub_manager::{HubManager, HubManagerInit};
-use super::messages::Message;
+use super::hub_manager::{HubManager, HubManagerInit, spawn_unserved_dongle};
+use super::messages::{DongleState, Message};
 
 /// The application version in USB string descriptor 4, `None` when it is missing or
 /// is not an Odyssey release version.
@@ -396,8 +397,17 @@ impl UsbDeviceManager {
         }
 
         info!("Attempting to connect to hub/dongle device");
+        let serial = dev_info.serial_number().unwrap_or("unknown").to_owned();
         let hub = match odyssey_usb::device::MuxDevice::connect_usb(dev_info.clone()).await {
-            Ok(hub) => hub,
+            Ok(Session::Ready { device, .. }) => device,
+            Ok(Session::UpdateRequired) => {
+                self.list_unserved_dongle(dev_info, serial, DongleState::UpdateRequired);
+                return;
+            }
+            Ok(Session::DesktopUpdateRequired) => {
+                self.list_unserved_dongle(dev_info, serial, DongleState::DesktopUpdateRequired);
+                return;
+            }
             Err(e) => {
                 warn!("Failed to connect to USB hub device: {}", e);
                 return;
@@ -415,11 +425,30 @@ impl UsbDeviceManager {
         let (shutdown, shutdown_rx) = oneshot::channel();
         let task = HubManager::spawn(HubManagerInit {
             hub,
-            serial: dev_info.serial_number().unwrap_or("unknown").to_owned(),
+            serial,
             context: self.context.clone(),
             device_handles: Arc::clone(&self.device_handles),
             shutdown: shutdown_rx,
         });
+        self.hubs.push(RunningHub {
+            info: dev_info.clone(),
+            task,
+            shutdown,
+        });
+    }
+
+    /// Puts a dongle outside the protocol range in the dongle list. Its update goes through
+    /// the stock bootloader, which needs no protocol traffic. `hubs` owns the entry so the
+    /// dongle leaves the list when it is unplugged.
+    fn list_unserved_dongle(
+        &mut self,
+        dev_info: &nusb::DeviceInfo,
+        serial: String,
+        state: DongleState,
+    ) {
+        warn!("Dongle {serial} is {state:?}; listing it without talking to it");
+        let (shutdown, shutdown_rx) = oneshot::channel();
+        let task = spawn_unserved_dongle(self.context.clone(), serial, state, shutdown_rx);
         self.hubs.push(RunningHub {
             info: dev_info.clone(),
             task,
@@ -455,7 +484,18 @@ impl UsbDeviceManager {
             if simulated.dongles.contains_key(&dongle.uuid) {
                 continue;
             }
-            let hub = simulated.simulator.connect_dongle(dongle.uuid);
+            let hub = match simulated
+                .simulator
+                .connect_dongle(dongle.uuid)
+                .await
+                .and_then(Session::into_device)
+            {
+                Ok(hub) => hub,
+                Err(error) => {
+                    warn!("Failed to connect to simulated dongle: {error}");
+                    continue;
+                }
+            };
             match hub.subscribe_device_list().await {
                 Ok(()) => {
                     let (shutdown, shutdown_rx) = oneshot::channel();
@@ -493,7 +533,7 @@ impl UsbDeviceManager {
                 None => false,
             };
             if !connected {
-                self.on_simulated_unit(simulated.simulator.connect_unit_usb(unit.uuid), id)
+                self.on_simulated_unit(simulated.simulator.connect_unit_usb(unit.uuid).await, id)
                     .await;
             }
         }

@@ -10,6 +10,12 @@ pub const DEMAND_UUID: [u8; 16] = 0x9b7a0002_4f4e_4f44_5953_53455941524du128.to_
 pub const MODE_UUID: [u8; 16] = 0x9b7a0003_4f4e_4f44_5953_53455941524du128.to_be_bytes();
 /// Since: Unreleased.
 pub const OTA_UUID: [u8; 16] = 0x9b7a0004_4f4e_4f44_5953_53455941524du128.to_be_bytes();
+/// Read-only characteristic holding one length-prefixed protocol-1 [`Hello`](crate::v1::Hello),
+/// as `v1::frame::Writer` frames it. It reports the board's full firmware version. The
+/// demand, mode and OTA characteristics stay raw.
+///
+/// Since: Unreleased.
+pub const HELLO_UUID: [u8; 16] = 0x9b7a0005_4f4e_4f44_5953_53455941524du128.to_be_bytes();
 /// Since: Odyssey Desktop 0.7.4.
 pub const LEASE_MILLIS: u64 = 6000;
 /// Since: Odyssey Desktop 0.7.4.
@@ -30,6 +36,7 @@ pub fn parse_pairing_state(data: &[u8]) -> Option<u8> {
 }
 
 /// Since: Odyssey Desktop 0.7.4.
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all))]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "schema", derive(odyssey_protocol_macros::PostcardSchema))]

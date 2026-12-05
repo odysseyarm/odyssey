@@ -154,14 +154,11 @@ fn valid_build_version(version: &str) -> bool {
         return true;
     }
     if let Some(metadata) = suffix.strip_prefix("dev+g") {
-        let (revision, dirty) = metadata
-            .strip_suffix(".dirty")
-            .map_or((metadata, false), |revision| (revision, true));
+        let revision = metadata.strip_suffix(".dirty").unwrap_or(metadata);
         return revision.len() == 12
             && revision
                 .bytes()
-                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-            && (dirty || !metadata.ends_with(".dirty"));
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte));
     }
     let Some(nightly) = suffix.strip_prefix("nightly.") else {
         return false;

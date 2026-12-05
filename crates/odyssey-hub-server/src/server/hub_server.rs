@@ -13,7 +13,7 @@ use tonic::Status;
 use super::rpc_error::RpcError;
 use super::task_sender::TaskSender;
 use crate::device_list::DeviceList;
-use crate::device_tasks::{DeviceTaskMessage, DongleInfo, DongleTaskMessage};
+use crate::device_tasks::{DeviceTaskMessage, DongleInfo, DongleState, DongleTaskMessage};
 use crate::dongle_list::DongleList;
 use crate::screen_watch::Calibrations;
 
@@ -232,6 +232,19 @@ where
     })
 }
 
+fn wire_state(state: DongleState) -> odyssey_hub_server_interface::DongleState {
+    use odyssey_hub_server_interface::DongleState as Wire;
+    match state {
+        DongleState::Ready => Wire::Ready,
+        DongleState::UpdateRequired => Wire::UpdateRequired,
+        DongleState::DesktopUpdateRequired => Wire::DesktopUpdateRequired,
+    }
+}
+
+#[expect(
+    deprecated,
+    reason = "released SDK clients still decode the retired field"
+)]
 fn dongle_list_reply_from(dongles: &[DongleInfo]) -> DongleListReply {
     DongleListReply {
         dongle_list: dongles
@@ -245,8 +258,9 @@ fn dongle_list_reply_from(dongles: &[DongleInfo]) -> DongleListReply {
                     .map(|addr| addr.to_vec())
                     .collect(),
                 protocol_version: reported_version(d.protocol_version),
-                control_protocol_version: reported_version(d.control_protocol_version),
                 bonded_devices: d.bonded_devices.iter().map(|addr| addr.to_vec()).collect(),
+                state: wire_state(d.state) as i32,
+                control_protocol_version: None,
             })
             .collect(),
     }
@@ -657,10 +671,10 @@ mod tests {
         let dongle = DongleInfo {
             id: "serial".to_owned(),
             protocol_version: [0, 0, 0],
-            control_protocol_version: [1, 2, 3],
             firmware_version: [0, 4, 0],
             connected_devices: vec![[1; 6]],
             bonded_devices: Vec::new(),
+            state: DongleState::Ready,
         };
 
         let reply = dongle_list_reply_from(&[dongle]);
@@ -668,14 +682,35 @@ mod tests {
         let reply = &reply.dongle_list[0];
         assert_eq!(reply.protocol_version, None);
         assert_eq!(
-            reply.control_protocol_version,
-            Some(FirmwareVersion {
-                major: 1,
-                minor: 2,
-                patch: 3
-            })
+            reply.firmware_version.as_ref().map(|v| (v.major, v.minor)),
+            Some((0, 4))
         );
-        assert_eq!(reply.firmware_version.as_ref().map(|v| v.minor), Some(4));
         assert_eq!(reply.connected_devices, vec![vec![1; 6]]);
+    }
+
+    #[test]
+    fn a_dongle_outside_the_protocol_range_reports_its_state() {
+        let dongle = |state| DongleInfo {
+            id: "serial".to_owned(),
+            protocol_version: [0, 0, 0],
+            firmware_version: [0, 0, 0],
+            connected_devices: Vec::new(),
+            bonded_devices: Vec::new(),
+            state,
+        };
+
+        let reply = dongle_list_reply_from(&[
+            dongle(DongleState::UpdateRequired),
+            dongle(DongleState::DesktopUpdateRequired),
+        ]);
+
+        let states: Vec<i32> = reply.dongle_list.iter().map(|d| d.state).collect();
+        assert_eq!(
+            states,
+            [
+                odyssey_hub_server_interface::DongleState::UpdateRequired as i32,
+                odyssey_hub_server_interface::DongleState::DesktopUpdateRequired as i32,
+            ]
+        );
     }
 }

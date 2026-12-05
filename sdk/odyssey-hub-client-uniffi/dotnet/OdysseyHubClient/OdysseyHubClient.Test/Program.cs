@@ -162,20 +162,8 @@ await Task.WhenAny(
                                     Console.WriteLine("Zero result: failure");
                                 }
                                 break;
-                            case Ohc.uniffi.DeviceEventKind.PacketEvent packet:
-                                switch (packet.V1.Data) {
-                                    case Ohc.uniffi.PacketData.Unsupported _:
-                                        Console.WriteLine("Unsupported packet");
-                                        break;
-                                    case Ohc.uniffi.PacketData.VendorEvent vendorPacketData:
-                                        Console.WriteLine("Printing vendor packet:");
-                                        Console.WriteLine("\ttype: {0}", packet.V1.Ty);
-                                        Console.WriteLine("\tdata: {0}", BitConverter.ToString(vendorPacketData.V1.Data));
-                                        break;
-                                }
-                                break;
-                            case Ohc.uniffi.DeviceEventKind.CapabilitiesChanged _:
-                                Console.WriteLine("Device capabilities changed");
+                            case Ohc.uniffi.DeviceEventKind.StateChanged _:
+                                Console.WriteLine("Device state changed");
                                 break;
                             default:
                                 break;

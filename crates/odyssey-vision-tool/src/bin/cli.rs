@@ -8,9 +8,9 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand};
 use eros::{Context as _, Result};
 use nusb::MaybeFuture as _;
-use odyssey_protocol::control::device::TransportMode;
+use odyssey_protocol::Port;
+use odyssey_protocol::v1::TransportMode;
 use odyssey_usb::device::VmDevice;
-use odyssey_usb::packets::vm::Port;
 
 /// Nordic Semiconductor's USB vendor id.
 const NORDIC_VENDOR_ID: u16 = 0x1915;
@@ -42,9 +42,11 @@ async fn connect_first_usb_mode_device() -> Result<VmDevice> {
     }) {
         match VmDevice::probe_transport_mode(&info).await {
             Ok(TransportMode::Usb) => {
-                return Ok(VmDevice::connect_usb(info)
+                return VmDevice::connect_usb(info)
                     .await
-                    .context("failed to connect to device")?);
+                    .context("failed to connect to device")?
+                    .into_device()
+                    .map_err(|error| eros::error!("{error}"));
             }
             Ok(mode) => {
                 eprintln!(

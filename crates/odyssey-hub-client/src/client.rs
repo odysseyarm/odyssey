@@ -12,7 +12,7 @@ use odyssey_hub_server_interface::service_client::ServiceClient;
 use tonic::transport::{Channel, Endpoint, Uri};
 use tower::service_fn;
 
-pub use crate::dongle::DongleInfo;
+pub use crate::dongle::{DongleInfo, DongleState};
 pub use crate::error::{ClientError, RpcError};
 
 /// Connection to the hub's local gRPC socket.
@@ -721,11 +721,11 @@ impl DeviceClient {
         Ok(())
     }
 
-    /// Lists the unit's stored BLE bonds. Needs a USB control link and device
-    /// protocol 0.2.2 or newer.
+    /// Lists the unit's stored BLE bonds. Needs a USB control link and a unit that
+    /// supports bond management.
     ///
     /// # Errors
-    /// Returns an error if the hub RPC fails, including firmware that is too old.
+    /// Returns an error if the hub RPC fails, including a unit without bond management.
     /// Since: Unreleased.
     pub async fn list_bonds(&self) -> Result<Vec<Bond>, ClientError> {
         let reply = self
@@ -756,7 +756,7 @@ impl DeviceClient {
     ///
     /// # Errors
     /// Returns an error if the hub RPC fails, the unit has no such bond, or the
-    /// firmware is too old.
+    /// unit does not support bond management.
     /// Since: Unreleased.
     pub async fn remove_bond(&self, bd_addr: [u8; 6]) -> Result<(), ClientError> {
         self.rpc
@@ -793,12 +793,9 @@ impl DeviceClient {
             .map_err(|_unknown| invalid_reply("unknown system pairing result"))?)
     }
 
-    /// Ask a device without [`DeviceCapabilities::AUTO_TRANSPORT`] to stream over USB
-    /// (`usb_mode`) or Bluetooth. It stores the choice and reboots. The reply is the mode
-    /// it confirmed. A device with `AUTO_TRANSPORT` picks its link itself, so the request
-    /// is ignored and the reply says whether USB carries its events now.
-    ///
-    /// [`DeviceCapabilities::AUTO_TRANSPORT`]: common::device::DeviceCapabilities::AUTO_TRANSPORT
+    /// Asks a device to stream over USB (`usb_mode`) or Bluetooth. The device stores the choice
+    /// and reboots. The reply is the mode it confirmed. A device with `auto_transport` ignores
+    /// the request and replies with whether it currently streams over USB.
     ///
     /// # Errors
     /// Returns an error if the hub RPC fails.

@@ -1,100 +1,64 @@
-//! Device control messages carried over USB vendor requests and the BLE L2CAP control channel:
-//! pairing, bond management and version queries on lite/vm devices.
+//! Device control carried over USB bulk and the BLE L2CAP control channel: protocol-1 requests
+//! in, responses and events out.
 
-use core::sync::atomic::{AtomicPtr, Ordering};
+use core::cell::Cell;
 
-use embassy_sync::blocking_mutex::raw::{CriticalSectionRawMutex, ThreadModeRawMutex};
+use embassy_sync::blocking_mutex::Mutex;
+use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::channel::Channel;
-use odyssey_protocol::control::device::DeviceMsg;
-use static_cell::StaticCell;
+use odyssey_protocol::v1::frame::{Item, Reader};
+use odyssey_protocol::v1::{BLE_SDU, HostMsg, Request, UNIT_USB_RX, UnitMsg};
 
-/// Device -> host messages: responses and async events.
-///
-/// Since: Odyssey Desktop 0.7.0.
-pub static CONTROL_EVT_CH: StaticCell<Channel<ThreadModeRawMutex, DeviceMsg, 8>> =
-    StaticCell::new();
-static EVT_PTR: AtomicPtr<Channel<ThreadModeRawMutex, DeviceMsg, 8>> =
-    AtomicPtr::new(core::ptr::null_mut());
-
-/// Host -> device requests.
-///
-/// Since: Odyssey Desktop 0.7.0.
-pub static CONTROL_CMD_CH: StaticCell<Channel<ThreadModeRawMutex, DeviceMsg, 8>> =
-    StaticCell::new();
-static CMD_PTR: AtomicPtr<Channel<ThreadModeRawMutex, DeviceMsg, 8>> =
-    AtomicPtr::new(core::ptr::null_mut());
-
-/// Since: Odyssey Desktop 0.7.0.
-pub fn init() -> (
-    &'static Channel<ThreadModeRawMutex, DeviceMsg, 8>,
-    &'static Channel<ThreadModeRawMutex, DeviceMsg, 8>,
-) {
-    (
-        CONTROL_EVT_CH.init(Channel::new()),
-        CONTROL_CMD_CH.init(Channel::new()),
-    )
+/// A decoded request from any transport.
+#[derive(Debug)]
+pub(crate) struct Command {
+    pub(crate) id: u16,
+    pub(crate) request: Request,
 }
 
-/// Since: Odyssey Desktop 0.7.0.
-pub fn register(
-    evt_ch: &'static Channel<ThreadModeRawMutex, DeviceMsg, 8>,
-    cmd_ch: &'static Channel<ThreadModeRawMutex, DeviceMsg, 8>,
-) {
-    EVT_PTR.store(evt_ch as *const _ as *mut _, Ordering::Release);
-    CMD_PTR.store(cmd_ch as *const _ as *mut _, Ordering::Release);
-}
+static CMD_CH: Channel<CriticalSectionRawMutex, (Command, Origin), 8> = Channel::new();
 
-/// Queues an event for the host. Drops it if the channel is full or not registered yet.
-///
-/// Since: Odyssey Desktop 0.7.0.
-pub fn try_send_event(evt: DeviceMsg) {
-    let p = EVT_PTR.load(Ordering::Acquire);
-    if !p.is_null() {
-        // SAFETY: register stores a live `'static` channel pointer before publication.
-        let ch: &Channel<ThreadModeRawMutex, DeviceMsg, 8> = unsafe { &*p };
-        let _ = ch.try_send(evt);
-    }
-}
-
-/// Pops a pending event. EP0 `control_in` calls this.
-///
-/// Since: Odyssey Desktop 0.7.0.
-pub fn try_recv_event() -> Option<DeviceMsg> {
-    let p = EVT_PTR.load(Ordering::Acquire);
-    if !p.is_null() {
-        // SAFETY: register stores a live `'static` channel pointer before publication.
-        let ch: &Channel<ThreadModeRawMutex, DeviceMsg, 8> = unsafe { &*p };
-        if let Ok(m) = ch.try_receive() {
-            return Some(m);
+/// The requests of one received transfer. A request whose body does not decode is `Err` with its
+/// id, for the caller to answer `Error::Unsupported`. Request id 0 and anything else unreadable
+/// is dropped.
+pub(crate) fn requests(transfer: &[u8]) -> impl Iterator<Item = Result<HostMsg, u16>> + '_ {
+    Reader::<HostMsg>::new(transfer).filter_map(|item| match item {
+        Item::Message(HostMsg::Request { id: 0, .. }) => {
+            defmt::warn!("Dropping a request with id 0");
+            None
         }
-    }
-    None
-}
-
-/// Queues a host command. EP0 `control_out` calls this. Drops it if the channel is full.
-///
-/// Since: Odyssey Desktop 0.7.0.
-pub fn try_send_cmd(cmd: DeviceMsg) {
-    let p = CMD_PTR.load(Ordering::Acquire);
-    if !p.is_null() {
-        // SAFETY: register stores a live `'static` channel pointer before publication.
-        let ch: &Channel<ThreadModeRawMutex, DeviceMsg, 8> = unsafe { &*p };
-        let _ = ch.try_send(cmd);
-    }
-}
-
-/// Waits for the next host command, or for registration during startup.
-///
-/// Since: Odyssey Desktop 0.7.0.
-pub async fn recv_cmd() -> DeviceMsg {
-    loop {
-        let p = CMD_PTR.load(Ordering::Acquire);
-        if !p.is_null() {
-            // SAFETY: register stores a live `'static` channel pointer before publication.
-            let ch: &Channel<ThreadModeRawMutex, DeviceMsg, 8> = unsafe { &*p };
-            return ch.receive().await;
+        Item::Message(message) => Some(Ok(message)),
+        Item::Undecodable(id) => Some(Err(id)),
+        Item::Unknown(tag) => {
+            defmt::warn!("Dropping unknown host message tag {=u16}", tag);
+            None
         }
-        embassy_time::Timer::after_millis(1).await;
+        Item::Malformed(why) => {
+            defmt::warn!(
+                "Dropping malformed host message: {}",
+                defmt::Debug2Format(&why)
+            );
+            None
+        }
+    })
+}
+
+/// Where responses and events for USB bulk IN go. The board that owns the bulk IN endpoint
+/// registers it, since this crate's own object mode is not the only one.
+static USB_SINK: Mutex<CriticalSectionRawMutex, Cell<Option<fn(UnitMsg, u32)>>> =
+    Mutex::new(Cell::new(None));
+
+/// Registers the sink for messages to USB connection `generation`, which drops one for a
+/// connection that has ended.
+///
+/// Since: Unreleased.
+pub fn register_usb_sink(sink: fn(UnitMsg, u32)) {
+    USB_SINK.lock(|slot| slot.set(Some(sink)));
+}
+
+pub(crate) fn send_usb(msg: UnitMsg, generation: u32) {
+    if let Some(sink) = USB_SINK.lock(Cell::get) {
+        sink(msg, generation);
     }
 }
 
@@ -103,12 +67,13 @@ pub async fn recv_cmd() -> DeviceMsg {
 /// Since: Unreleased.
 #[derive(Clone, Copy, Debug)]
 pub enum Origin {
-    /// Replies go to the USB event queue.
-    Usb,
-    /// Replies go to the L2CAP control channel with the request's packet id.
+    /// Read from USB bulk. Replies go to the bulk IN queue of the same USB connection.
+    UsbBulk {
+        /// USB connection the request arrived on; a reply for an older one is dropped.
+        generation: u32,
+    },
+    /// Replies go to the L2CAP channels.
     Ble {
-        /// Packet id of the request.
-        id: u8,
         /// BLE session the request arrived in. `None` delivers to whichever session is up, for
         /// results that outlive the link that asked, such as a pairing that drops it.
         session: Option<u32>,
@@ -116,34 +81,35 @@ pub enum Origin {
 }
 
 impl Origin {
-    /// The same origin, delivered to whichever BLE session is up.
-    pub(crate) fn detached(self) -> Self {
+    /// Where an event that follows a request from this origin goes. A BLE event goes to
+    /// whichever session is up, because pairing can drop the one that asked. A USB event keeps
+    /// its connection, so a host that reconnected never receives it.
+    pub(crate) fn for_events(self) -> Self {
         match self {
-            Self::Ble { id, .. } => Self::Ble { id, session: None },
-            Self::Usb => Self::Usb,
+            Self::Ble { .. } => Self::Ble { session: None },
+            bulk @ Self::UsbBulk { .. } => bulk,
         }
     }
-}
 
-static BLE_CMD_CH: Channel<CriticalSectionRawMutex, (DeviceMsg, Origin), 4> = Channel::new();
-
-/// Queues a command that arrived over BLE. Drops it if the queue is full.
-///
-/// Since: Unreleased.
-pub fn try_send_ble_cmd(cmd: DeviceMsg, id: u8, session: u32) {
-    let origin = Origin::Ble {
-        id,
-        session: Some(session),
-    };
-    let _ = BLE_CMD_CH.try_send((cmd, origin));
-}
-
-/// Waits for the next command from either transport.
-///
-/// Since: Unreleased.
-pub async fn recv_any_cmd() -> (DeviceMsg, Origin) {
-    match embassy_futures::select::select(recv_cmd(), BLE_CMD_CH.receive()).await {
-        embassy_futures::select::Either::First(cmd) => (cmd, Origin::Usb),
-        embassy_futures::select::Either::Second(cmd) => cmd,
+    /// Largest transfer the unit accepts from this origin, as `Hello` advertises it.
+    pub(crate) fn max_message(self) -> u16 {
+        let limit = match self {
+            Self::UsbBulk { .. } => UNIT_USB_RX,
+            Self::Ble { .. } => BLE_SDU,
+        };
+        u16::try_from(limit).expect("transfer limits fit u16")
     }
+}
+
+/// Queues a request that arrived over BLE or USB bulk and that a board's own request handler
+/// does not serve, so the device control task answers it. `false` when the queue is full.
+///
+/// Since: Unreleased.
+pub fn try_send_forwarded(id: u16, request: Request, origin: Origin) -> bool {
+    CMD_CH.try_send((Command { id, request }, origin)).is_ok()
+}
+
+/// Waits for the next command from any transport.
+pub(crate) async fn recv_cmd() -> (Command, Origin) {
+    CMD_CH.receive().await
 }

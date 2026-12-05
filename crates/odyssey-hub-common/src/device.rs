@@ -18,43 +18,59 @@ pub enum Transport {
     UdpMux,
 }
 
-bitflags::bitflags! {
-    /// Bit flags for the operations a device supports.
+/// The USB firmware update mode available on the device.
+///
+/// Since: Unreleased.
+#[repr(u8)]
+#[derive(uniffi::Enum, Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum DfuMode {
+    /// The hub has no USB firmware update path for this device.
     ///
-    /// Since: Odyssey Desktop 0.5.0 (earliest tagged release).
-    #[repr(C)]
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-    pub struct DeviceCapabilities: u8 {
-        /// USB control interface: pairing, config, DFU.
-        ///
-        /// Since: Odyssey Desktop 0.5.0 (earliest tagged release).
-        const CONTROL = 0b01;
-        /// Packet and event streams.
-        ///
-        /// Since: Odyssey Desktop 0.5.0 (earliest tagged release).
-        const EVENTS = 0b10;
-        /// Firmware flashing is available without the control protocol.
-        /// Bootloader entries report `[0, 0, 0]`; DFU-only applications also set `DFU_RUNTIME_ONLY`.
-        ///
-        /// Since: Odyssey Desktop 0.5.0 (earliest tagged release).
-        const DFU = 0b100;
-        /// `netcore_release` is a settled reading, not a read still in progress.
-        /// Without this flag a 0 can also mean "not answered yet", which a unit shows for a
-        /// while after every boot, so such a 0 must not be judged as behind.
-        ///
-        /// Since: Odyssey Desktop 0.6.5.
-        const NETCORE_KNOWN = 0b1000;
-        /// The firmware picks its data link itself: USB while plugged into a computer,
-        /// Bluetooth otherwise. There is no transport mode to choose, and
-        /// `SetTransportMode` only reports the link in use.
-        ///
-        /// Since: Odyssey Desktop 0.7.0.
-        const AUTO_TRANSPORT = 0b1_0000;
-        /// Application exposes USB DFU runtime but no Odyssey control or event interfaces.
-        ///
-        /// Since: Odyssey Desktop 0.7.4.
-        const DFU_RUNTIME_ONLY = 0b10_0000;
-    }
+    /// Since: Unreleased.
+    #[default]
+    None,
+    /// The device is in its bootloader.
+    ///
+    /// Since: Unreleased.
+    Bootloader,
+    /// The application accepts a USB DFU detach request.
+    ///
+    /// Since: Unreleased.
+    Application,
+}
+
+/// Why the hub limits service for a device.
+///
+/// Since: Unreleased.
+#[repr(u8)]
+#[derive(uniffi::Enum, Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum DeviceGate {
+    /// The hub imposes no compatibility restriction.
+    ///
+    /// Since: Unreleased.
+    #[default]
+    None,
+    /// Firmware predates postcard format generation 1. The hub neither controls nor streams the unit
+    /// and sends it nothing; it can only be updated over USB DFU.
+    /// Since: Unreleased.
+    UpdateRequired,
+    /// The firmware's minimum supported wire-protocol version exceeds this Desktop build's
+    /// maximum supported wire-protocol version. The hub sends no traffic until Desktop is updated.
+    /// Since: Unreleased.
+    DesktopUpdateRequired,
+    /// The unit is reached over Bluetooth or a dongle and does not answer the postcard-generation
+    /// handshake. It has to be connected over USB to be updated; the hub neither controls nor streams it.
+    /// Since: Unreleased.
+    ConnectOverUsb,
+    /// The unit and this Desktop disagree about the data schema on the same protocol
+    /// version, so the hub refuses its report streams. Control still works.
+    ///
+    /// Since: Unreleased.
+    SchemaMismatch,
+    /// The hub reported a gate this client does not recognize.
+    ///
+    /// Since: Unreleased.
+    Unknown,
 }
 
 /// How the device sends events and sensor data.
@@ -81,8 +97,19 @@ pub struct Device {
     pub uuid: [u8; 6],
     /// Since: Odyssey Desktop 0.5.0 (earliest tagged release).
     pub transport: Transport,
-    /// Since: Odyssey Desktop 0.5.0 (earliest tagged release).
-    pub capabilities: DeviceCapabilities,
+    /// The hub holds a control link for configuration, pairing and bonds.
+    ///
+    /// Since: Unreleased.
+    pub control: bool,
+    /// The USB firmware update mode available on this link.
+    ///
+    /// Since: Unreleased.
+    pub dfu: DfuMode,
+    /// The firmware selects USB while plugged into a computer and Bluetooth otherwise.
+    /// `SetTransportMode` only reports the link in use.
+    ///
+    /// Since: Unreleased.
+    pub auto_transport: bool,
     /// The full application version reported by the device, or from its USB descriptor
     /// when the protocol does not expose it. The numeric core may differ from
     /// `firmware_version`: a runtime-only DFU application reports only its major there.
@@ -107,11 +134,15 @@ pub struct Device {
     ///
     /// Since: Odyssey Desktop 0.5.0 (earliest tagged release).
     pub name: [u8; 33],
+    /// The release counter is a settled reading, not a read still in progress.
+    ///
+    /// Since: Unreleased.
+    pub netcore_known: bool,
     /// Release counter of the nRF5340 net core (BLE controller) firmware, 0 if unknown.
     ///
     /// Unknown covers a device whose application predates the property, a net core
     /// that does not report one, and a read that has not completed yet. A 0 only
-    /// means "reported no release" once [`DeviceCapabilities::NETCORE_KNOWN`] is set.
+    /// means "reported no release" when [`Self::netcore_known`] is true.
     ///
     /// Since: Odyssey Desktop 0.6.4.
     pub netcore_release: u16,
@@ -122,6 +153,10 @@ pub struct Device {
     ///
     /// Since: Unreleased.
     pub bootloader_version: [u32; 3],
+    /// Why the hub limits service for this device.
+    ///
+    /// Since: Unreleased.
+    pub gate: DeviceGate,
 }
 
 impl Device {

@@ -24,6 +24,7 @@ macro_rules! declare_static_future {
             use core::mem::MaybeUninit;
             use core::pin::Pin;
             use core::sync::atomic::{AtomicBool, Ordering};
+
             use super::*;
 
             pub(super) struct StaticFuture {
@@ -60,9 +61,9 @@ macro_rules! declare_static_future {
                 ///
                 /// # Safety
                 /// Caller must ensure returned future is not polled concurrently or moved.
-                pub(super) unsafe fn get(&self) -> Option<Pin<
-                    &'static mut impl Future<Output = embassy_executor::_export::Never>
-                >> {
+                pub(super) unsafe fn get(
+                    &self,
+                ) -> Option<Pin<&'static mut impl Future<Output = !>>> {
                     if self.is_init.load(Ordering::Acquire) {
                         unsafe { Some(Pin::static_mut(self._get($func))) }
                     } else {

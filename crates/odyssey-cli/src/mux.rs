@@ -1,19 +1,14 @@
 //! Commands for the mux dongle.
 
-use std::time::Duration;
-
 use clap::Subcommand;
 use eros::Context as _;
 use nusb::DeviceInfo;
-use odyssey_usb::device::MuxDevice;
+use odyssey_hub_server::firmware::dongle::{self, DongleUpdateProgress};
+use odyssey_hub_server::firmware::{self, FirmwareChannel};
+use odyssey_protocol::v1::PairingError;
+use odyssey_usb::device::{MuxDevice, PairingEvent};
 
-use crate::usb_discovery::{
-    NORDIC_VENDOR_ID, format_bd_addr, list_muxes, list_nordic_devices, product_name,
-};
-
-/// USB product id of the vendors' Nordic DFU bootloaders.
-const BOOTLOADER_PRODUCT_ID: u16 = 0x521F;
-const BOOTLOADER_TIMEOUT: Duration = Duration::from_secs(10);
+use crate::usb_discovery::{format_bd_addr, list_muxes, product_name};
 
 #[derive(Subcommand)]
 pub(crate) enum MuxCommands {
@@ -34,8 +29,12 @@ pub(crate) enum MuxCommands {
     PairCancel,
     /// Clear all bonds
     ClearBonds,
-    /// Reset into the vendor bootloader for a serial DFU update
-    EnterBootloader,
+    /// Set up one mux with Odyssey's update stage and application
+    ///
+    /// Enter factory DFU before running. Uses the newest nightly mux release.
+    /// To enter factory DFU, press and release pinhole reset on Laird/Ezurio
+    /// or hold Bootloader while connecting USB on Fanstel. If nothing appears, repeat once.
+    Provision,
 }
 
 fn select_mux(device_index: Option<usize>) -> eros::Result<DeviceInfo> {
@@ -65,35 +64,11 @@ fn select_mux(device_index: Option<usize>) -> eros::Result<DeviceInfo> {
 }
 
 async fn connect_to_mux(device_index: Option<usize>) -> eros::Result<MuxDevice> {
-    Ok(MuxDevice::connect_usb(select_mux(device_index)?)
+    MuxDevice::connect_usb(select_mux(device_index)?)
         .await
-        .context("Failed to connect to mux")?)
-}
-
-async fn cmd_enter_bootloader(info: DeviceInfo) -> eros::Result<()> {
-    let device = MuxDevice::connect_usb(info.clone())
-        .await
-        .context("Failed to connect to mux")?;
-    device.enter_bootloader().await.context(
-        "The dongle refused the command; firmware before 0.1.15 needs its reset/DFU button",
-    )?;
-    drop(device);
-    let start = std::time::Instant::now();
-    while start.elapsed() < BOOTLOADER_TIMEOUT {
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        if list_nordic_devices()?.iter().any(|found| {
-            found.vendor_id() == NORDIC_VENDOR_ID
-                && found.product_id() == BOOTLOADER_PRODUCT_ID
-                && found.bus_id() == info.bus_id()
-                && found.port_chain() == info.port_chain()
-        }) {
-            println!("Dongle is in its bootloader");
-            return Ok(());
-        }
-    }
-    eros::bail!(
-        "The dongle did not come back as its bootloader within {BOOTLOADER_TIMEOUT:?}; its bootloader may ignore the request, so press its reset/DFU button"
-    )
+        .context("Failed to connect to mux")?
+        .into_device()
+        .map_err(|error| eros::error!("{error}"))
 }
 
 fn cmd_list_devices() -> eros::Result<()> {
@@ -135,21 +110,14 @@ async fn cmd_list(device: &MuxDevice) -> eros::Result<()> {
     Ok(())
 }
 
-async fn cmd_version(device: &MuxDevice) -> eros::Result<()> {
-    let version = device
-        .read_version()
-        .await
-        .context("Failed to read version")?;
-
+fn cmd_version(device: &MuxDevice) {
+    let hello = device.hello();
+    println!("Firmware version: {}", hello.firmware_version.as_str());
+    let [min, max] = [hello.protocol.min, hello.protocol.max];
     println!(
-        "Firmware version: {}.{}.{}",
-        version.firmware_semver[0], version.firmware_semver[1], version.firmware_semver[2]
+        "Protocol versions: {}.{}.{} to {}.{}.{}",
+        min[0], min[1], min[2], max[0], max[1], max[2]
     );
-    println!(
-        "Protocol version: {}.{}.{}",
-        version.protocol_semver[0], version.protocol_semver[1], version.protocol_semver[2]
-    );
-    Ok(())
 }
 
 async fn cmd_pair(device: &MuxDevice, timeout: u32) -> eros::Result<()> {
@@ -164,17 +132,20 @@ async fn cmd_pair(device: &MuxDevice, timeout: u32) -> eros::Result<()> {
         .await
         .context("Error waiting for pairing event")?
     {
-        odyssey_usb::device::PairingEvent::Result(bond) => {
-            println!("Paired with device {}", format_bd_addr(bond.uuid));
+        PairingEvent::Result(bond) => {
+            println!("Paired with device {}", format_bd_addr(bond.addr));
             Ok(())
         }
-        odyssey_usb::device::PairingEvent::Timeout => {
+        PairingEvent::Failed(PairingError::Timeout) => {
             println!("Pairing timed out");
             Ok(())
         }
-        odyssey_usb::device::PairingEvent::Cancelled => {
+        PairingEvent::Failed(PairingError::Cancelled) => {
             println!("Pairing cancelled");
             Ok(())
+        }
+        PairingEvent::Failed(error) => {
+            eros::bail!("Pairing failed: {error:?}")
         }
     }
 }
@@ -221,6 +192,63 @@ async fn cmd_usb_info(device_index: Option<usize>) -> eros::Result<()> {
     Ok(())
 }
 
+async fn cmd_provision(device_index: Option<usize>) -> eros::Result<()> {
+    if device_index.is_some() {
+        eros::bail!(
+            "'mux provision' does not take --device. Connect exactly one mux in factory bootloader mode."
+        );
+    }
+
+    let mut targets = dongle::connected_targets()
+        .await
+        .context("Failed to enumerate muxes")?
+        .into_iter()
+        .filter(|target| target.factory_bootloader);
+    let Some(target) = targets.next() else {
+        eros::bail!(
+            "No mux in factory bootloader mode. Enter factory DFU and retry (see 'mux provision --help')."
+        );
+    };
+    if targets.next().is_some() {
+        eros::bail!(
+            "Multiple muxes in factory bootloader mode. Disconnect all but the mux you want to provision."
+        );
+    }
+
+    let mut manifest = firmware::fetch_manifest(FirmwareChannel::Nightly)
+        .await
+        .context("Failed to fetch the nightly firmware manifest")?;
+    let entry = manifest
+        .devices
+        .remove("dongle")
+        .and_then(|device| device.firmwares.into_iter().next())
+        .ok_or_else(|| eros::error!("The nightly firmware manifest has no mux release"))?;
+
+    println!(
+        "Provisioning mux {} with Odyssey firmware {}.",
+        target.id, entry.version
+    );
+    eprintln!("Keep the mux connected during setup. If setup fails, enter factory DFU and retry.");
+    let id = dongle::provision_dongle(target, entry, |progress| match progress {
+        DongleUpdateProgress::Downloading => println!("Downloading provisioning firmware..."),
+        DongleUpdateProgress::WaitingForButton => {
+            println!(
+                "Enter factory DFU again: press and release pinhole reset on Laird/Ezurio, or hold Bootloader while connecting USB on Fanstel. If nothing appears, repeat once."
+            );
+        }
+        DongleUpdateProgress::InstallingBootloader => println!("Installing Odyssey update stage..."),
+        DongleUpdateProgress::WaitingForBootloader => println!("Waiting for Odyssey DFU..."),
+        DongleUpdateProgress::Flashing { written, total } => {
+            println!("Flashing Odyssey firmware: {written}/{total} bytes");
+        }
+        DongleUpdateProgress::Reconnecting => println!("Waiting for mux to reconnect..."),
+    })
+    .await
+    .context("Mux provisioning failed")?;
+    println!("Provisioned mux {id}.");
+    Ok(())
+}
+
 pub(crate) async fn handle_command(
     device_index: Option<usize>,
     command: MuxCommands,
@@ -228,13 +256,14 @@ pub(crate) async fn handle_command(
     match command {
         MuxCommands::ListDevices => cmd_list_devices(),
         MuxCommands::UsbInfo => cmd_usb_info(device_index).await,
+        MuxCommands::Provision => cmd_provision(device_index).await,
         MuxCommands::List => {
             let device = connect_to_mux(device_index).await?;
             cmd_list(&device).await
         }
         MuxCommands::Version => {
-            let device = connect_to_mux(device_index).await?;
-            cmd_version(&device).await
+            cmd_version(&connect_to_mux(device_index).await?);
+            Ok(())
         }
         MuxCommands::Pair { timeout } => {
             let device = connect_to_mux(device_index).await?;
@@ -248,6 +277,5 @@ pub(crate) async fn handle_command(
             let device = connect_to_mux(device_index).await?;
             cmd_clear_bonds(&device).await
         }
-        MuxCommands::EnterBootloader => cmd_enter_bootloader(select_mux(device_index)?).await,
     }
 }

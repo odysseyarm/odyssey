@@ -1,4 +1,3 @@
-mod cobs;
 mod control_transfer;
 mod general_settings;
 mod hex_address;
@@ -7,29 +6,26 @@ mod l2cap_transport;
 mod mux_accessory;
 mod mux_device;
 mod mux_transport;
-mod packet_stream;
-mod packet_transport;
-mod response_slots;
+mod request_table;
 mod retry;
+mod session;
+mod transport;
+mod transport_links;
 mod usb_bulk_io;
 mod vm_connection_info;
 mod vm_device;
 
 /// Since: Odyssey Desktop 0.6.0.
-pub use cobs::COBS_DELIMITER;
-/// Since: Odyssey Desktop 0.6.0.
 pub use general_settings::GeneralSettings;
 /// Since: Odyssey Desktop 0.6.0.
-pub use mux_device::{MuxDevice, PairingEvent};
-/// Since: Odyssey Desktop 0.6.0.
-pub use mux_transport::MuxTransport;
+pub use mux_device::{DeviceSnapshot, MuxDevice, PairingEvent};
 /// Since: Odyssey Desktop 0.6.0.
 pub use odyssey_protocol::ProductId;
-/// Since: Odyssey Desktop 0.6.0.
-pub use packet_stream::PacketStream;
-/// Since: Odyssey Desktop 0.6.0.
-pub use packet_transport::{PacketTransport, PacketTransportTx};
+/// Since: Unreleased.
+pub use session::{SchemaMismatch, Session, schema_mismatch};
 /// Since: Odyssey Desktop 0.6.0.
 pub use vm_connection_info::VmConnectionInfo;
+/// Since: Unreleased.
+pub use vm_device::MarkerReport;
 /// Since: Odyssey Desktop 0.6.0.
-pub use vm_device::VmDevice;
+pub use vm_device::{StreamKind, VmDevice};

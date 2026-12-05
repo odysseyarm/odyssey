@@ -76,11 +76,61 @@ pub(super) fn device_port<'a>(device: &Device, inventory: &'a Inventory) -> Opti
     let parent = normalize_location(&parent)?;
     let mut matches = inventory.ports.iter().filter(|port| {
         port.reported_power.is_some()
-            && port.number == number
+            && usb_port_number(&port.controller, port.number) == Some(number)
             && normalize_location(&port.hub).as_deref() == Some(parent.as_str())
     });
     let found = matches.next()?;
     matches.next().is_none().then_some(found)
+}
+
+fn usb_port_number(controller: &Controller, physical: u8) -> Option<u8> {
+    match controller {
+        // YKUSH3's physical socket 1 corresponds to USB hub port 3.
+        Controller::Ykush3 { .. } => (1..=3).contains(&physical).then(|| 4 - physical),
+        Controller::Uhubctl => (physical != 0).then_some(physical),
+    }
+}
+
+#[test]
+fn ykush_devices_use_physical_socket_numbers() {
+    let controller = Controller::Ykush3 {
+        serial: "board".into(),
+    };
+    let inventory = Inventory {
+        devices: vec![],
+        ports: (1..=3)
+            .map(|number| Port {
+                hub: "3-4".into(),
+                controller: controller.clone(),
+                number,
+                reported_power: Some(true),
+                description: String::new(),
+            })
+            .collect(),
+        power_status: String::new(),
+    };
+    for (physical, location) in [(1, "003-4.3"), (2, "003-4.2"), (3, "003-4.1")] {
+        let device = Device {
+            name: String::new(),
+            vid: 0x1915,
+            pid: 0x5211,
+            serial: None,
+            location: location.into(),
+            present: true,
+        };
+        assert_eq!(
+            device_port(&device, &inventory).map(|port| port.number),
+            Some(physical)
+        );
+        let selected = usb_port_number(&controller, physical);
+        assert!(downstream_of(location, "3-4", selected));
+        let other = if physical == 1 { 2 } else { 1 };
+        assert!(!downstream_of(
+            location,
+            "3-4",
+            usb_port_number(&controller, other)
+        ));
+    }
 }
 
 pub(super) fn normalize_location(location: &str) -> Option<String> {
@@ -210,6 +260,110 @@ pub(super) fn scan() -> eros::Result<Inventory> {
         ports,
         power_status: statuses.join("; "),
     })
+}
+
+pub(super) fn prepare_power_off(
+    controller: &Controller,
+    hub: &str,
+    port: Option<u8>,
+) -> eros::Result<()> {
+    let port = port
+        .map(|physical| usb_port_number(controller, physical).context("Invalid physical USB port"))
+        .transpose()?;
+    let targets = nusb::list_devices()
+        .wait()?
+        .filter(|info| {
+            info.vendor_id() == 0x1915
+                && matches!(info.product_id(), 0x520f..=0x5211)
+                && downstream_of(&format_location(info), hub, port)
+        })
+        .collect::<Vec<_>>();
+    if targets.is_empty() {
+        return Ok(());
+    }
+    eros::ensure!(
+        targets.iter().all(|info| info.product_id() != 0x520f),
+        "ATS VM does not support ship mode; USB power was not cut"
+    );
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(async {
+            use futures::StreamExt as _;
+            use odyssey_usb::device::VmDevice;
+
+            for info in targets {
+                let id = info.id();
+                let mut changes = nusb::watch_devices()?;
+                let device = VmDevice::connect_usb_any_mode(info).await?.into_device()?;
+                device
+                    .power_off()
+                    .await
+                    .context("ATS refused ship mode; USB power was not cut")?;
+                drop(device);
+                let disappearance: eros::Result<()> = tokio::time::timeout(TIMEOUT, async {
+                    loop {
+                        if !nusb::list_devices()
+                            .await?
+                            .any(|current| current.id() == id)
+                        {
+                            return Ok(());
+                        }
+                        eros::ensure!(changes.next().await.is_some(), "USB device watcher ended");
+                    }
+                })
+                .await
+                .context("ATS did not reset into ship mode; USB power was not cut")?;
+                disappearance?;
+            }
+            Ok(())
+        })
+}
+
+fn downstream_of(location: &str, hub: &str, port: Option<u8>) -> bool {
+    let (Some(location), Some(hub)) = (normalize_location(location), normalize_location(hub))
+    else {
+        return false;
+    };
+    let target = match port {
+        Some(port) if port != 0 => {
+            format!("{hub}{}{port}", if hub.contains('-') { "." } else { "-" })
+        }
+        Some(_) => return false,
+        None => {
+            return location.starts_with(&format!(
+                "{hub}{}",
+                if hub.contains('-') { "." } else { "-" }
+            ));
+        }
+    };
+    location == target || location.starts_with(&format!("{target}."))
+}
+
+#[test]
+fn ship_mode_targets_only_devices_losing_power() {
+    for (location, hub, port, expected) in [
+        ("3-4.3", "3-4", Some(3), true),
+        ("003-04.03", "3-4", Some(3), true),
+        ("3-4.3", "003-04", Some(3), true),
+        ("3-4.3.1", "3-4", Some(3), true),
+        ("3-4.2", "3-4", Some(3), false),
+        ("3-4.30", "3-4", Some(3), false),
+        ("3-4", "3-4", None, false),
+        ("3-4.3", "3-4", None, true),
+        ("3-40.3", "3-4", None, false),
+        ("3-4.3", "3", Some(4), true),
+        ("3-4.3", "3", None, true),
+        ("30-4.3", "3", None, false),
+        ("3-4.3", "invalid", None, false),
+        ("3-4.3", "3-4", Some(0), false),
+    ] {
+        assert_eq!(
+            downstream_of(location, hub, port),
+            expected,
+            "{location} {hub} {port:?}"
+        );
+    }
 }
 
 pub(super) fn set_all_power(controller: &Controller, hub: &str, on: bool) -> eros::Result<()> {

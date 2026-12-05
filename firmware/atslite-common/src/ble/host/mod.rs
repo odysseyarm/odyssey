@@ -9,6 +9,8 @@ use embassy_time::{Delay, Duration, with_timeout};
 use icmsg::{IcMsg, Notifier, WaitForNotify};
 use transport::MyTransport;
 
+use crate::startup_diagnostics::Phase;
+
 mod icmsg_config {
     unsafe extern "C" {
         static mut __icmsg_tx_start: u32;
@@ -104,6 +106,7 @@ pub type BleController =
 
 /// Since: Odyssey Desktop 0.7.0.
 pub async fn init(mut ipc: Ipc<'static>) -> BleController {
+    Phase::NetCore.publish();
     // SAFETY: valid linker symbols are supplied by the board linker script; slot 0 is the network core and has not started.
     unsafe {
         grant_spu(Some(0));
@@ -134,12 +137,17 @@ pub async fn init(mut ipc: Ipc<'static>) -> BleController {
             icmsg
         }
         Ok(Err(e)) => {
+            Phase::NetCoreError.publish();
             defmt::error!("ICMSG init error (app): {:?}", Debug2Format(&e));
             defmt::panic!("Failed to initialize IcMsg (app)");
         }
-        Err(_) => defmt::panic!("ICMSG init timed out waiting for net core"),
+        Err(_) => {
+            Phase::NetCoreTimeout.publish();
+            defmt::panic!("ICMSG init timed out waiting for net core");
+        }
     };
 
+    Phase::Services.publish();
     let (send, recv) = icmsg.split();
 
     let driver: MyTransport<NoopRawMutex, _, _> = MyTransport::new(recv, send);

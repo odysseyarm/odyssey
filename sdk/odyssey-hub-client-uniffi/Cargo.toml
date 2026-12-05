@@ -101,7 +101,6 @@ tokio = "1.37.0"
 tokio-util = "0.7.10"
 tonic = "0.11.0"
 nalgebra = "0.35"
-odyssey-usb = { path = "../../crates/odyssey-usb" }
 uniffi = { version = "0.31.0", features = ["tokio"] }
 thiserror = "2.0.17"
 tokio-stream = "0.1.17"

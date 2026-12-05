@@ -1,6 +1,6 @@
 # Odyssey specification
 
-This directory holds what the code cannot say about Odyssey: what each part is for, how the parts fit together, the rules that span them, and why the design is what it is. The code is the only source for everything else: values, layouts and lists. Procedures for working in the repository are in [`docs/contributing`](../docs/contributing/index.md).
+This directory holds Odyssey's cross-component contracts, architectural rules, and design rationale. The code defines values, layouts, and enumerated options. Start with [CONTRIBUTING.md](../CONTRIBUTING.md) to submit a change, or the [documentation index](../docs/README.md) for development guides.
 
 The layout is inspired by [Dassie's `spec/`](https://github.com/justmoon/dassie/tree/main/spec). The shared rules are adapted from [Dassie at revision `a413f7d`](https://github.com/justmoon/dassie/tree/a413f7d8f19c81f5428c8390b872a7a81b441690/spec), under the [Apache-2.0 license](../LICENSES/dassie-Apache-2.0.txt): [what belongs here](#what-belongs-here), [keeping it current](#keeping-it-current), [CI rebuilds only what changed](engineering.md#ci-rebuilds-only-what-changed), and [adding or changing a decision](decisions/README.md#adding-or-changing-a-decision). The examples, paths and project-specific decisions describe Odyssey.
 
@@ -17,8 +17,6 @@ The layout is inspired by [Dassie's `spec/`](https://github.com/justmoon/dassie/
 | `flake.nix`, `nix/` | [Builds](engineering.md#builds) |
 | `.github/actions/push-cache/`, `.github/actions/setup-nix/` | [Binary caches](engineering.md#binary-caches) |
 | `.github/workflows/` | [CI](engineering.md#ci) |
-
-Area docs for the firmware, the protocol, tracking, the SDK and the desktop app are not written yet. Each one gets a file in `areas/` and a row in this index when it is written.
 
 ## What belongs here
 

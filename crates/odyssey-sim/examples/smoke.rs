@@ -6,14 +6,16 @@
 use std::time::Duration;
 
 use eros::Context as _;
-use odyssey_protocol::control::device::TransportMode;
 use odyssey_protocol::image::{IMAGE_LEASE_TIMEOUT_MS, ImageStatusCode, ImageStreamConfig};
-use odyssey_protocol::{ConfigKind, GeneralConfig, PacketData, Port, PropKind, Props};
+use odyssey_protocol::v1::{
+    BLE_SDU, Capabilities, ConfigId, ConfigValue, DeviceKind, Prop, PropId, TransportMode,
+};
+use odyssey_protocol::{PROTOCOL_RANGE, Port, USB_INTERFACE_PROTOCOL};
 use odyssey_sim::{
     Command, DONGLE_UUID, ScenarioStep, SensorModel, Simulator, Target, Transport, UNIT_UUID,
     unit_uuid,
 };
-use odyssey_usb::device::{PairingEvent, VmDevice};
+use odyssey_usb::device::{PairingEvent, Session, VmDevice};
 use tokio_stream::StreamExt as _;
 
 #[tokio::main(flavor = "current_thread")]
@@ -22,44 +24,46 @@ async fn main() -> eros::Result<()> {
     let handle = sim.handle();
     handle.execute(Command::UnitUsb { plugged: true }).await?;
     handle.execute(Command::DongleUsb { plugged: true }).await?;
-    let usb = sim.connect_unit_usb(UNIT_UUID);
-    let dongle = sim.connect_dongle(DONGLE_UUID);
+    let Session::Ready { device: usb, hello } = sim.connect_unit_usb(UNIT_UUID).await? else {
+        eros::bail!("a protocol-1 unit must answer Hello");
+    };
+    assert_eq!(hello.kind, DeviceKind::Tracker);
+    assert_eq!(hello.serial, UNIT_UUID);
+    assert_eq!(hello.protocol, PROTOCOL_RANGE);
+    assert!(!hello.capabilities.contains(Capabilities::OTA));
+    let dongle = sim.connect_dongle(DONGLE_UUID).await?.into_device()?;
     assert_eq!(usb.read_uuid().await?, UNIT_UUID);
     assert_eq!(usb.get_transport_mode().await?, TransportMode::Usb);
     assert_eq!(
         usb.set_transport_mode(TransportMode::Ble).await?,
         TransportMode::Usb
     );
-    let version = usb.read_version().await?;
+    usb.write_config(ConfigValue::ImpactThreshold(73)).await?;
     assert_eq!(
-        version,
-        match usb.request(PacketData::ReadVersion()).await? {
-            PacketData::ReadVersionResponse(version) => version,
-            other => eros::bail!("unexpected version response {other:?}"),
-        }
-    );
-    usb.write_config(GeneralConfig::ImpactThreshold(73)).await?;
-    assert_eq!(
-        usb.read_config(ConfigKind::ImpactThreshold).await?,
-        GeneralConfig::ImpactThreshold(73)
+        usb.read_config(ConfigId::ImpactThreshold).await?,
+        ConfigValue::ImpactThreshold(73)
     );
     usb.write_register(Port::Nf, 2, 3, 0xa5).await?;
     assert_eq!(usb.read_register(Port::Nf, 2, 3).await?, 0xa5);
     usb.read_all_config().await?;
     let mut errors = handle.errors();
-    usb.write_vendor(0x90, &[1, 2]).await?;
-    usb.read_prop(PropKind::Uuid).await?;
+    assert!(matches!(
+        usb.write_vendor(0x90, &[1, 2]).await,
+        Err(odyssey_usb::Error::Device(
+            odyssey_protocol::v1::Error::Unsupported
+        ))
+    ));
     assert!(matches!(
         errors.recv().await?,
         odyssey_sim::SimError::Unsupported(_)
     ));
     dongle.start_pairing(5000).await?;
     usb.start_pairing(5000).await?;
-    assert_eq!(usb.wait_pairing_event().await?.uuid, DONGLE_UUID);
+    assert_eq!(usb.wait_pairing_event().await?.addr, DONGLE_UUID);
     assert!(
-        matches!(dongle.wait_pairing_event().await?, PairingEvent::Result(device) if device.uuid == UNIT_UUID)
+        matches!(dongle.wait_pairing_event().await?, PairingEvent::Result(device) if device.addr == UNIT_UUID)
     );
-    assert_eq!(dongle.list_bonds().await?[0].uuid, UNIT_UUID);
+    assert_eq!(dongle.list_bonds().await?[0].addr, UNIT_UUID);
     assert_eq!(dongle.request_devices().await?.as_slice(), &[UNIT_UUID]);
 
     let mut accel = usb.stream_accel().await?;
@@ -123,8 +127,8 @@ async fn main() -> eros::Result<()> {
     );
     // Sensor capture must not starve control or the independent IMU stream.
     assert_eq!(
-        usb.read_config(ConfigKind::ImpactThreshold).await?,
-        GeneralConfig::ImpactThreshold(73)
+        usb.read_config(ConfigId::ImpactThreshold).await?,
+        ConfigValue::ImpactThreshold(73)
     );
     loop {
         let sample = tokio::time::timeout(Duration::from_secs(1), accel.next())
@@ -220,7 +224,7 @@ async fn main() -> eros::Result<()> {
     abandoned.stop().await?;
     let mut impact = usb.stream_impact().await?;
     // A request/reply fences stream registration before the cross-channel manual command.
-    usb.read_prop(PropKind::Uuid).await?;
+    usb.read_prop(PropId::Uuid).await?;
     handle.execute(Command::Shot).await?;
     let shot = tokio::time::timeout(Duration::from_secs(2), impact.next())
         .await?
@@ -238,10 +242,15 @@ async fn main() -> eros::Result<()> {
     usb.read_uuid()
         .await
         .expect_err("the unplugged USB link must fail");
-    let ble = VmDevice::open_via_mux(dongle.clone(), UNIT_UUID);
+    let Session::Ready { device: ble, hello } =
+        VmDevice::open_via_mux(dongle.clone(), UNIT_UUID).await?
+    else {
+        eros::bail!("a bonded unit must answer Hello over the relay");
+    };
+    assert_eq!(usize::from(hello.max_message), BLE_SDU);
     assert!(matches!(
-        ble.read_prop(PropKind::Uuid).await?,
-        Props::Uuid(UNIT_UUID)
+        ble.read_prop(PropId::Uuid).await?,
+        Prop::Uuid(UNIT_UUID)
     ));
     assert_eq!(ble.read_register(Port::Nf, 2, 3).await?, 0xa5);
     assert!(matches!(
@@ -249,7 +258,7 @@ async fn main() -> eros::Result<()> {
         Err(odyssey_usb::Error::ImageUsbRequired)
     ));
     let mut battery = ble.stream_battery().await?;
-    ble.read_prop(PropKind::Uuid).await?;
+    ble.read_prop(PropId::Uuid).await?;
     handle
         .execute(Command::Battery {
             percent: 42,
@@ -273,17 +282,17 @@ async fn main() -> eros::Result<()> {
     handle.execute(Command::BleRange { in_range: true }).await?;
     assert_eq!(dongle.request_devices().await?.as_slice(), &[UNIT_UUID]);
     handle.execute(Command::UnitUsb { plugged: true }).await?;
-    let reconnected = sim.connect_unit_usb(UNIT_UUID);
+    let reconnected = sim.connect_unit_usb(UNIT_UUID).await?.into_device()?;
     assert_eq!(reconnected.read_uuid().await?, UNIT_UUID);
     dongle.clear_bonds().await?;
     assert!(!handle.snapshot().units[0].bonded);
-    assert!(dongle.list_bonds().await?.is_empty());
+    assert_eq!(dongle.list_bonds().await?.len(), 0);
     assert!(dongle.request_devices().await?.is_empty());
     handle
         .execute(Command::DongleUsb { plugged: false })
         .await?;
     handle.execute(Command::DongleUsb { plugged: true }).await?;
-    let new_dongle = sim.connect_dongle(DONGLE_UUID);
+    let new_dongle = sim.connect_dongle(DONGLE_UUID).await?.into_device()?;
     assert!(new_dongle.request_devices().await?.is_empty());
 
     let second = unit_uuid(1);
@@ -291,17 +300,19 @@ async fn main() -> eros::Result<()> {
     handle
         .execute_on(Target::unit(second), Command::UnitUsb { plugged: true })
         .await?;
-    let second_usb = sim.connect_unit_usb(second);
+    let second_usb = sim.connect_unit_usb(second).await?.into_device()?;
     assert_eq!(second_usb.read_uuid().await?, second);
     assert_eq!(reconnected.read_uuid().await?, UNIT_UUID);
     handle
         .execute_on(Target::unit(second), Command::Pair { timeout_ms: 1000 })
         .await?;
     assert_eq!(new_dongle.request_devices().await?.as_slice(), &[second]);
-    let second_ble = VmDevice::open_via_mux(new_dongle.clone(), second);
+    let second_ble = VmDevice::open_via_mux(new_dongle.clone(), second)
+        .await?
+        .into_device()?;
     assert!(matches!(
-        second_ble.read_prop(PropKind::Uuid).await?,
-        Props::Uuid(uuid) if uuid == second
+        second_ble.read_prop(PropId::Uuid).await?,
+        Prop::Uuid(uuid) if uuid == second
     ));
     handle.execute(Command::RemoveUnit { uuid: second }).await?;
     assert!(new_dongle.request_devices().await?.is_empty());
@@ -309,6 +320,7 @@ async fn main() -> eros::Result<()> {
         .read_uuid()
         .await
         .expect_err("the removed unit's USB link must fail");
+    descriptor_gates(&sim).await?;
     sim.shutdown().await?;
     assert!(!handle.snapshot().running);
     assert!(handle.execute(Command::Shot).await.is_err());
@@ -353,7 +365,7 @@ async fn main() -> eros::Result<()> {
     manual.shutdown().await?;
     legacy_images().await?;
     println!(
-        "simulator smoke passed: USB protocol/config/registers, image-only pixels above 5 FPS, tracking pause/resume, independent control/IMU, stop/drop/restart, legacy NF/WF reboot recovery, BLE image rejection, subscribed reports, pairing/bonds, USB→BLE failover, range, hotplug, shutdown"
+        "simulator smoke passed: postcard hello/config/registers, image-only pixels above 5 FPS, tracking pause/resume, independent control/IMU, stop/drop/restart, legacy NF/WF reboot recovery, BLE image rejection, subscribed reports, pairing/bonds, relayed hello/props, USB descriptor gates, USB→BLE failover, range, hotplug, shutdown"
     );
     Ok(())
 }
@@ -363,7 +375,7 @@ async fn legacy_images() -> eros::Result<()> {
     let handle = sim.handle();
     handle.execute(Command::UnitUsb { plugged: true }).await?;
     for camera in [Port::Nf, Port::Wf] {
-        let usb = sim.connect_unit_usb(UNIT_UUID);
+        let usb = sim.connect_unit_usb(UNIT_UUID).await?.into_device()?;
         let mut images = usb
             .stream_images(ImageStreamConfig { camera, fps: 5 })
             .await?;
@@ -398,7 +410,7 @@ async fn legacy_images() -> eros::Result<()> {
         )
         .await??;
     }
-    let usb = sim.connect_unit_usb(UNIT_UUID);
+    let usb = sim.connect_unit_usb(UNIT_UUID).await?.into_device()?;
     let mut markers = usb.stream_markers().await?;
     let before = tokio::time::timeout(Duration::from_secs(2), markers.next())
         .await?
@@ -415,5 +427,62 @@ async fn legacy_images() -> eros::Result<()> {
     .await??;
     assert!(after.points[0].x < before.points[0].x);
     sim.shutdown().await?;
+    Ok(())
+}
+
+/// A fielded unit (descriptor protocol 0) and a unit or dongle of a newer generation are never
+/// sent a byte; a current descriptor opens again.
+async fn descriptor_gates(sim: &Simulator) -> eros::Result<()> {
+    let handle = sim.handle();
+    let fielded = unit_uuid(2);
+    handle.execute(Command::AddUnit { uuid: fielded }).await?;
+    let on_fielded = Target::unit(fielded);
+    handle
+        .execute_on(on_fielded, Command::UnitUsb { plugged: true })
+        .await?;
+    handle
+        .execute_on(on_fielded, Command::UnitInterfaceProtocol { protocol: 0 })
+        .await?;
+    assert!(matches!(
+        sim.connect_unit_usb(fielded).await?,
+        Session::UpdateRequired
+    ));
+    handle
+        .execute_on(
+            on_fielded,
+            Command::UnitInterfaceProtocol {
+                protocol: USB_INTERFACE_PROTOCOL + 1,
+            },
+        )
+        .await?;
+    assert!(matches!(
+        sim.connect_unit_usb(fielded).await?,
+        Session::DesktopUpdateRequired
+    ));
+    handle
+        .execute_on(
+            on_fielded,
+            Command::UnitInterfaceProtocol {
+                protocol: USB_INTERFACE_PROTOCOL,
+            },
+        )
+        .await?;
+    let unit = sim.connect_unit_usb(fielded).await?.into_device()?;
+    assert_eq!(unit.read_uuid().await?, fielded);
+
+    handle
+        .execute(Command::DongleInterfaceProtocol { protocol: 0 })
+        .await?;
+    assert!(matches!(
+        sim.connect_dongle(DONGLE_UUID).await?,
+        Session::UpdateRequired
+    ));
+    handle
+        .execute(Command::DongleInterfaceProtocol {
+            protocol: USB_INTERFACE_PROTOCOL,
+        })
+        .await?;
+    let dongle = sim.connect_dongle(DONGLE_UUID).await?.into_device()?;
+    dongle.request_devices().await?;
     Ok(())
 }

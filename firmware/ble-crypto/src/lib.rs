@@ -4,6 +4,11 @@ use core::cell::RefCell;
 
 use critical_section::Mutex;
 use embassy_crypto::driver::Rng;
+#[cfg(any(feature = "oberon", test))]
+mod cmac;
+#[cfg(feature = "oberon")]
+mod oberon;
+#[cfg(not(feature = "oberon"))]
 use embassy_crypto_rustcrypto as _;
 use rand_chacha::ChaCha20Rng;
 use rand_core::{RngCore, SeedableRng};

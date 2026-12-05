@@ -10,7 +10,7 @@ use core::panic::PanicInfo;
 use cortex_m::peripheral::SCB;
 use cortex_m_rt::ExceptionFrame;
 
-const MAGIC: u32 = 0x4352_4153;
+const MAGIC: u32 = 0x4352_4154;
 
 /// What ended the previous boot.
 ///
@@ -35,11 +35,12 @@ struct CrashRecord {
     pc: u32,
     lr: u32,
     cfsr: u32,
+    startup_phase: u32,
 }
 
 impl CrashRecord {
     fn checksum(&self) -> u32 {
-        MAGIC ^ self.kind ^ self.pc ^ self.lr ^ self.cfsr
+        MAGIC ^ self.kind ^ self.pc ^ self.lr ^ self.cfsr ^ self.startup_phase
     }
 
     fn kind(&self) -> Option<CrashKind> {
@@ -72,6 +73,7 @@ fn store(kind: CrashKind, pc: u32, lr: u32) {
         lr,
         // SAFETY: a read of the always-mapped System Control Block.
         cfsr: unsafe { (*SCB::PTR).cfsr.read() },
+        startup_phase: u32::from(crate::startup_diagnostics::current()),
     };
     record.check = record.checksum();
     // SAFETY: the record is static and only touched by this module's handlers.
@@ -88,9 +90,13 @@ fn store(kind: CrashKind, pc: u32, lr: u32) {
 pub fn report_previous_boot() {
     // Read only: the boards' boot VBUS policy reads and clears RESETREAS after this.
     let reason = embassy_nrf::pac::RESET.resetreas().read();
+    crate::startup_diagnostics::record_reset_flags(reason.0);
     defmt::info!("reset reason RESETREAS={=u32:#010x}", reason.0);
 
     let Some(record) = read() else { return };
+    if let Ok(phase) = u8::try_from(record.startup_phase) {
+        crate::startup_diagnostics::record_previous_crash(phase);
+    }
     defmt::warn!(
         "previous boot crashed: {} pc={=u32:#010x} lr={=u32:#010x} cfsr={=u32:#010x}",
         record.kind(),

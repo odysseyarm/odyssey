@@ -1,7 +1,6 @@
 use arrayvec::ArrayVec;
 use nalgebra::{Isometry3, Matrix3, Matrix3x1, Point2, Rotation3};
 use odyssey_cv::foveated::FoveatedAimpointState;
-use odyssey_usb::packets::vm::legacy::MotData;
 
 /// Since: Odyssey Desktop 0.6.0.
 #[derive(Debug)]
@@ -12,11 +11,6 @@ pub struct MotState {
 
     /// Since: Odyssey Desktop 0.6.0.
     pub distance: f32,
-
-    /// Since: Odyssey Desktop 0.6.0.
-    pub nf_data: Option<ArrayVec<MotData, 16>>,
-    /// Since: Odyssey Desktop 0.6.0.
-    pub wf_data: Option<ArrayVec<MotData, 16>>,
 
     /// Since: Odyssey Desktop 0.6.0.
     pub nf_points: ArrayVec<(u8, Point2<f32>), 16>,
@@ -66,8 +60,6 @@ impl Default for MotState {
         Self {
             fv_aimpoint: Point2::new(0.0, 0.0),
             distance: 0.0,
-            nf_data: None,
-            wf_data: None,
             legacy_markers: true,
             screen_id: 0,
             orientation: Rotation3::identity(),

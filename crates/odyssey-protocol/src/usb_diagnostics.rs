@@ -1,0 +1,23 @@
+//! Odyssey application firmware exposes diagnostics through standard, device-recipient USB
+//! `GET_DESCRIPTOR` requests on endpoint zero. The host does not claim an interface or open a
+//! tracker or dongle session. Older firmware may stall these optional requests.
+//!
+//! Startup text starts with [`STARTUP_PREFIX`] and continues with a nonempty printable ASCII
+//! status. Products choose their own milestones. Hosts display the text verbatim and must not
+//! interpret it as proof that startup, image confirmation, or a firmware update succeeded.
+//! Bootloaders are outside this contract.
+
+/// USB string descriptor containing the running application's semantic version.
+///
+/// Since: Unreleased.
+pub const VERSION_INDEX: u8 = 4;
+
+/// USB string descriptor containing the startup status.
+///
+/// Since: Unreleased.
+pub const STARTUP_INDEX: u8 = 5;
+
+/// Prefix identifying version 1 of the startup status text.
+///
+/// Since: Unreleased.
+pub const STARTUP_PREFIX: &str = "odyssey-startup-v1:";

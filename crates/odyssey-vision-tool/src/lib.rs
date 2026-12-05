@@ -19,12 +19,8 @@ pub mod mot_runner;
 mod mot_state;
 /// Since: Odyssey Desktop 0.6.0.
 pub mod plots_window;
-/// Since: Odyssey Desktop 0.7.0.
-pub mod recording;
 /// Since: Odyssey Desktop 0.6.0.
 pub mod run_canvas;
-/// Since: Odyssey Desktop 0.6.0.
-pub mod run_raw_canvas;
 mod screen_info;
 /// Since: Odyssey Desktop 0.6.0.
 pub mod test_canvas;

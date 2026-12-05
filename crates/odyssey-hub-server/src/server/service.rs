@@ -456,10 +456,7 @@ impl Service for HubServer {
                 };
                 match event {
                     Ok(ev) => {
-                        let encoded = Event::try_from(ev).map_err(|error| {
-                            Status::internal(format!("failed to encode hub event: {error}"))
-                        });
-                        if tx.send(encoded).await.is_err() {
+                        if tx.send(Ok(Event::from(ev))).await.is_err() {
                             break;
                         }
                     }
@@ -534,10 +531,10 @@ impl Service for HubServer {
         if tag < 0x81 {
             return Err(RpcError::InvalidField("vendor tag (expected 0x81..=0xfe)").into());
         }
-        if data.len() > odyssey_protocol::VendorData::CAPACITY {
+        if data.len() > odyssey_protocol::v1::VendorData::CAPACITY {
             return Err(Status::invalid_argument(format!(
                 "vendor payload exceeds {} bytes",
-                odyssey_protocol::VendorData::CAPACITY
+                odyssey_protocol::v1::VendorData::CAPACITY
             )));
         }
         let task = self.device_task("write_vendor", requested_uuid(device)?)?;

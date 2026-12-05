@@ -51,24 +51,26 @@ unused_dependencies = "deny"
 unused_workspace_dependencies = "deny"
 
 [dependencies]
-embassy-executor = { version = "0.9.1", features = ["arch-cortex-m", "executor-thread", "defmt"] }
-embassy-nrf = { version = "0.9.0", features = ["nrf52840", "time-driver-rtc1", "gpiote", "time", "nfc-pins-as-gpio", "defmt"] }
-embassy-time = { version = "0.5.0", features = ["defmt", "defmt-timestamp-uptime"] }
-embassy-usb = { version = "0.5.1", features = ["defmt"] }
-embassy-usb-driver = "0.2.0"
+better-boot = { path = "../better-boot", default-features = false }
+better-dfu = { path = "../better-dfu", default-features = false, features = ["application", "cortex-m"] }
+embassy-executor = { version = "0.10.0", features = ["platform-cortex-m", "executor-thread", "defmt"] }
+embassy-nrf = { version = "0.11.0", features = ["nrf52840", "time-driver-rtc1", "time", "nfc-pins-as-gpio", "defmt", "unstable-pac"] }
+embassy-time = { version = "0.5.1", features = ["defmt", "defmt-timestamp-uptime"] }
+embassy-usb = { version = "0.6.0", default-features = false, features = ["device", "class-cdc-acm", "defmt"] }
+embassy-usb-driver = "0.3.0"
 embassy-time-driver = "0.2.0"
-embassy-sync = { version = "0.7.2", features = ["defmt"] }
+embassy-sync = { version = "0.8.0", features = ["defmt"] }
 embassy-futures = "0.1.2"
 backon = { version = "1.6", default-features = false, features = ["embassy-sleep"] }
-embassy-embedded-hal = "0.5.0"
+embassy-embedded-hal = "0.6.0"
 
 defmt-rtt = { version = "0.4", optional = true }
 panic-probe = { version = "0.3", features = ["print-defmt"], optional = true }
 
-trouble-host = { git = "https://github.com/embassy-rs/trouble.git", rev = "1212da1", default-features = false, features = ["central", "gatt", "derive", "default-packet-pool", "default-packet-pool-size-64", "defmt", "security", "scan"] }
-nrf-sdc = { git = "https://github.com/alexmoon/nrf-sdc.git", rev = "8ac007c", default-features = false, features = ["defmt", "nrf52840", "central", "peripheral"] }
-nrf-mpsl = { git = "https://github.com/alexmoon/nrf-sdc.git", rev = "8ac007c", default-features = false, features = ["nrf52840", "defmt", "critical-section-impl"] }
-bt-hci = "0.7.0"
+trouble-host = { git = "https://github.com/embassy-rs/trouble.git", rev = "da44b34f67e1ee8efe977a5a975804b8b21962d4", default-features = false, features = ["central", "gatt", "derive", "default-packet-pool", "default-packet-pool-size-64", "defmt", "security", "scan"] }
+nrf-sdc = { git = "https://github.com/alexmoon/nrf-sdc.git", rev = "fc5a943384a7a4f026051bc6f76f0d353484d402", default-features = false, features = ["defmt", "nrf52840", "central", "peripheral"] }
+nrf-mpsl = { git = "https://github.com/alexmoon/nrf-sdc.git", rev = "fc5a943384a7a4f026051bc6f76f0d353484d402", default-features = false, features = ["nrf52840", "defmt", "critical-section-impl"] }
+bt-hci = "0.11.0"
 
 cortex-m-rt = "0.7.5"
 cortex-m = { version = "0.7.7", features = ["inline-asm"] }
@@ -77,21 +79,18 @@ static_cell = "2.1.1"
 heapless = "0.9.1"
 embedded-storage = "0.3.1"
 embedded-storage-async = "0.4.1"
-sequential-storage = { version = "5.0.1", features = ["defmt-03"] }
 futures = { version = "0.3", default-features = false }
-postcard = { version = "1.0", default-features = false, features = ["heapless"] }
 critical-section = "1.2.0"
-rand_core = { version = "0.6", default-features = false }
-rand_chacha = { version = "0.3", default-features = false }
+ble-crypto = { path = "../ble-crypto" }
 
 # Match cfg-noodle's minicbor line for local derives/storage types.
 minicbor = { version = "2.0.0", default-features = false, features = ["derive"] }
 
-odyssey-protocol = { path = "../../crates/odyssey-protocol", default-features = false, features = ["minicbor", "serde-no-std", "defmt"] }
+odyssey-protocol = { path = "../../crates/odyssey-protocol", default-features = false, features = ["minicbor", "serde-no-std", "defmt", "device"] }
 odyssey-version = { path = "../../crates/odyssey-version" }
 
 # Use cfg-noodle with our minicbor version
-cfg-noodle = { version = "0.5", default-features = false, features = ["defmt"] }
+cfg-noodle = { version = "0.8", default-features = false, features = ["defmt"] }
 serde = { version = "1.0", default-features = false, features = ["derive"] }
 
 [build-dependencies]
@@ -110,15 +109,16 @@ codegen-units = 1
 
 [patch.crates-io]
 kdl = { git = "https://github.com/Abrahamh08/kdl-rs", rev = "bb49e5a671f4186046a2acb2df0342e4c0a498ab" }
-embassy-usb = { git = "https://github.com/Abrahamh08/embassy", branch = "usbfs-fix" }
-embassy-usb-driver = { git = "https://github.com/Abrahamh08/embassy", branch = "usbfs-fix" }
-embassy-nrf = { git = "https://github.com/Abrahamh08/embassy", branch = "usbfs-fix" }
-embassy-time = { git = "https://github.com/Abrahamh08/embassy", branch = "usbfs-fix" }
-embassy-time-driver = { git = "https://github.com/Abrahamh08/embassy", branch = "usbfs-fix" }
-embassy-futures = { git = "https://github.com/Abrahamh08/embassy", branch = "usbfs-fix" }
-embassy-sync = { git = "https://github.com/Abrahamh08/embassy", branch = "usbfs-fix" }
-embassy-embedded-hal = { git = "https://github.com/Abrahamh08/embassy", branch = "usbfs-fix" }
-embassy-executor = { git = "https://github.com/Abrahamh08/embassy", branch = "usbfs-fix" }
+embassy-usb = { git = "https://github.com/Abrahamh08/embassy", rev = "6956f911079b240f5928c7c367f2cb1bb2d6271f" }
+embassy-usb-driver = { git = "https://github.com/Abrahamh08/embassy", rev = "6956f911079b240f5928c7c367f2cb1bb2d6271f" }
+embassy-nrf = { git = "https://github.com/Abrahamh08/embassy", rev = "6956f911079b240f5928c7c367f2cb1bb2d6271f" }
+embassy-time = { git = "https://github.com/Abrahamh08/embassy", rev = "6956f911079b240f5928c7c367f2cb1bb2d6271f" }
+embassy-time-driver = { git = "https://github.com/Abrahamh08/embassy", rev = "6956f911079b240f5928c7c367f2cb1bb2d6271f" }
+embassy-time-queue-utils = { git = "https://github.com/Abrahamh08/embassy", rev = "6956f911079b240f5928c7c367f2cb1bb2d6271f" }
+embassy-futures = { git = "https://github.com/Abrahamh08/embassy", rev = "6956f911079b240f5928c7c367f2cb1bb2d6271f" }
+embassy-sync = { git = "https://github.com/Abrahamh08/embassy", rev = "6956f911079b240f5928c7c367f2cb1bb2d6271f" }
+embassy-embedded-hal = { git = "https://github.com/Abrahamh08/embassy", rev = "6956f911079b240f5928c7c367f2cb1bb2d6271f" }
+embassy-executor = { git = "https://github.com/Abrahamh08/embassy", rev = "6956f911079b240f5928c7c367f2cb1bb2d6271f" }
 minicbor = { git = "https://github.com/Abrahamh08/minicbor" }
 minicbor-derive = { git = "https://github.com/Abrahamh08/minicbor" }
 minicbor-serde = { git = "https://github.com/Abrahamh08/minicbor" }

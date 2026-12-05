@@ -9,8 +9,7 @@
 //!
 //! For marker OTA, [`Link::marker_ota_exchange`] writes the frame to the OTA
 //! GATT characteristic on the native radio, or sends `MarkerOta` and
-//! `MarkerOtaStatus` commands to a dongle that speaks mux
-//! [`odyssey_protocol::ota::MARKER_OTA_MUX_PROTOCOL`] or newer. ATS Lite OTA does
+//! `MarkerOtaStatus` commands to a dongle. ATS Lite OTA does
 //! not use this module; its frames go through the hub's vendor-packet RPC
 //! (see `firmware/ota.rs`).
 
@@ -26,7 +25,8 @@ use odyssey_hub_common::accessory::{
 };
 use odyssey_protocol::accessory::{Capabilities, Command, Event, Profile, Reply};
 use odyssey_protocol::marker_control::{self, Mode};
-use odyssey_protocol::{VendorData, ota};
+use odyssey_protocol::ota;
+use odyssey_protocol::v1::VendorData;
 use tokio::sync::{broadcast, mpsc, watch};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -216,8 +216,7 @@ impl Link {
 
     /// Sends one OTA request frame and returns the marker's status reply.
     ///
-    /// Both radios take the frame and the status read as separate steps, and a
-    /// dongle too old for marker OTA is refused before anything is sent.
+    /// Both radios take the frame and the status read as separate steps.
     pub(super) async fn marker_ota_exchange(
         &mut self,
         frame: &[u8],
@@ -261,14 +260,6 @@ impl Link {
             Self::Dongle {
                 list, id, address, ..
             } => {
-                if !list.snapshot().iter().any(|dongle| {
-                    dongle.id == *id && dongle.protocol_version >= ota::MARKER_OTA_MUX_PROTOCOL
-                }) {
-                    return Err(
-                        "Marker OTA requires an Odyssey dongle with mux 0.6.0+; update dongle over USB"
-                            .into(),
-                    );
-                }
                 let mut data = [0; MARKER_OTA_FRAME_CAPACITY];
                 data[..frame.len()].copy_from_slice(frame);
                 let frame = VendorData {

@@ -3,7 +3,7 @@
 
 use futures::StreamExt as _;
 use futures::stream::BoxStream;
-use odyssey_hub_common::device::{DeviceCapabilities, EventsTransport};
+use odyssey_hub_common::device::EventsTransport;
 use odyssey_protocol::image::{ImageFrame, ImageStatusCode, ImageStreamConfig};
 use odyssey_usb::image::ImageStream;
 use tonic::Status;
@@ -105,14 +105,7 @@ impl DeviceHandler {
         }
         if self.device.events_transport != EventsTransport::Wired
             || !self.device.events_connected
-            || !self
-                .device
-                .capabilities
-                .contains(DeviceCapabilities::EVENTS)
-            || !self
-                .device
-                .capabilities
-                .contains(DeviceCapabilities::CONTROL)
+            || !self.device.control
         {
             return Err(Status::failed_precondition(
                 "image capture requires connected USB events transport",

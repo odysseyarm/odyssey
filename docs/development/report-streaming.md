@@ -1,0 +1,133 @@
+# Report streaming
+
+ATS firmware streams sensor measurements as `UnitMsg` values over USB or BLE.
+A dongle relays unit transfers without decoding their payloads. The host expands
+compact reports before dispatch, so tracking and SDK subscribers receive
+individual measurements.
+
+The [protocol module](../../crates/odyssey-protocol/src/v1/mod.rs) defines the
+wire contract. This guide describes transport boundaries, ordering, and
+compatibility requirements for changes to that contract.
+
+## Framing
+
+Postcard is the wire codec. A transfer contains consecutive messages, each
+prefixed by its encoded length. Requests carry a nonzero ID that the response
+echoes. Reports carry no request ID.
+
+Every link uses the shared [frame reader and writer](../../crates/odyssey-protocol/src/v1/frame.rs).
+The reader decodes each message inside a bounded, zero-filled buffer. It ignores
+trailing bytes and permits missing optional tail fields, which supports the
+compatible extensions described in [evolution rules](#evolution-rules).
+Nested fields cannot use that extension rule because their position determines
+where subsequent values begin.
+
+An unknown message can be skipped when its length is valid. An undecodable
+request receives `Error::Unsupported` under its request ID when recoverable.
+A broken length stops parsing that transfer because the next message boundary
+cannot be established. Code enums decode unrecognized numeric codes to `Unknown`.
+
+## Channels and relay
+
+| Link | Control traffic | Streamed reports |
+|---|---|---|
+| Direct USB | Bulk OUT requests and bulk IN responses/events | Shared bulk IN, after waiting responses |
+| BLE | Separate control L2CAP channel | Separate data L2CAP channel |
+| Dongle relay | `Relay` with `Channel::Control` | `Relay` with `Channel::Data` |
+
+The BLE channels prevent queued reports from occupying the control queue.
+The host sends unit requests on the control channel only.
+Units use bulk USB requests; the dongle also accepts requests addressed to
+itself through EP0. Dongle events and relayed traffic arrive on bulk IN.
+The [dongle protocol](../../crates/odyssey-protocol/src/v1/dongle.rs) defines those messages.
+
+Relayed payloads must fit the dongle's transfer buffer after relay framing.
+Firmware therefore sizes packed reports and OTA chunks to
+`MAX_RELAYED_TRANSFER`, even on a direct USB link. The
+[protocol limits](../../crates/odyssey-protocol/src/v1/limits.rs) and
+[firmware packing target](../../firmware/atslite-common/src/packing.rs)
+are the sources for byte budgets. This shared target has not been tuned for
+direct USB throughput.
+
+## Report packing and measurement time
+
+Sparse marker reports retain occupied slot IDs and integer coordinates.
+The host rejects a mask whose occupied-slot count differs from its point count.
+Firmware chooses the dense or sparse encoding according to encoded size.
+An IMU batch retains each report's timestamp, duration, and float values.
+The [report types](../../crates/odyssey-protocol/src/reports.rs) define expansion
+and the batch bound.
+
+A sender takes the first queued message and packs only messages already waiting.
+It does not wait to fill a batch. It joins only adjacent IMU reports and never
+moves a report past another message. A message that does not fit starts the next
+transfer. Joining and transfer packing are separate operations.
+
+The host expands compact forms before
+[stream dispatch](../../crates/odyssey-usb/src/device/vm_device/streams.rs).
+The tracker uses device measurement times, not arrival spacing. A burst of
+received messages therefore does not compress their measurement intervals.
+Packing cannot restore a report dropped before transmission.
+
+Reporting rate is configurable, not a capacity guarantee. Queueing,
+serialization, retransmissions, and controller scheduling still add delay.
+Sustainable rates and end-to-end latency require hardware measurements with
+all supported connections and competing traffic present.
+
+## Handshake and compatibility
+
+`Hello` is the first exchange on each link. It advertises identity, an inclusive
+protocol range, capabilities, a data-schema hash, and a message limit.
+USB interface format generation is checked before the host sends protocol bytes.
+
+| Check | Required behavior |
+|---|---|
+| USB format generation | Reject unsupported formats before decoding or sending protocol traffic. Firmware with format byte zero requires a USB update. |
+| Protocol range | Require overlapping numeric major/minor/patch ranges. A shared pre-1.0 major version alone does not establish compatibility. |
+| Missing relayed or BLE `Hello` | Require direct USB for an update rather than guessing the protocol. |
+| Capability bits | Gate optional features even when protocol ranges overlap. |
+| Exact-version data-schema mismatch | Refuse report streams on released builds while keeping control available. Development builds warn and continue. |
+| Peer message limit | Never send a transfer larger than the peer advertises. |
+
+[Protocol constants](../../crates/odyssey-protocol/src/version.rs) define the
+numeric wire version independently from firmware identity. Firmware identities
+may include development suffixes; wire versions do not. Before 1.0, a minor
+version change can break compatibility. For 0.0.x, a patch change can also break it.
+An incompatible change to the `Hello` bootstrap requires a USB format-generation
+change so incompatible USB devices can be rejected before decoding.
+
+The hub exposes compatibility outcomes through `Device.gate` and the
+`control`, `dfu`, and `events_connected` fields. SDK clients must preserve those
+gates and treat unrecognized gate values as requiring a client update.
+Firmware release dependencies such as `min_desktop` and bootloader requirements
+are separate [update checks](../../firmware/manifests/README.md).
+
+## Evolution rules
+
+Within a compatible protocol range:
+
+- Message variants are append-only. Do not reorder or remove existing variants.
+- Struct fields remain frozen except optional fields appended to a struct that
+  is the direct, final payload of a message variant. Nested structs and list
+  elements remain frozen.
+- A changed data-schema hash requires a protocol-version entry in
+  [the hash fixture](../../crates/odyssey-protocol/tests/fixtures/data-schema-hashes.json).
+  Do not overwrite an existing entry.
+- Optional features require a capability gate. Rust API availability metadata
+  does not replace peer negotiation.
+
+Run the wire and schema checks with their required features:
+
+```sh
+cargo test --locked --offline -p odyssey-protocol --features serde --test v1_wire
+cargo test --locked --offline -p odyssey-protocol --features schema --test schema_evolution
+```
+
+The [schema evolution test](../../crates/odyssey-protocol/tests/schema_evolution.rs)
+checks the wire contract against `v1-schema.json`. Host tests cover decoding,
+encoding, reconstruction, ordering, and packing bounds. They do not exercise
+firmware loops or establish radio latency, USB throughput, or update recovery.
+
+Tracking recordings bind their header to the protocol version and data-schema
+hash. A reader rejects a missing or mismatched header; protocol changes must
+account for that recording boundary as well.

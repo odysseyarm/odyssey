@@ -6,7 +6,6 @@
 use core::convert::Infallible;
 use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
-use defmt::Format;
 use embassy_futures::join::join3;
 use embassy_futures::select::{Either, Either3, select, select3};
 use embassy_nrf::spim::Error;
@@ -19,20 +18,22 @@ use nalgebra::Vector3;
 use paj7025::Paj7025Error;
 
 use crate::Paj;
+use crate::control::{Control, requests};
 use crate::fodtrigger::FodTrigger;
 use crate::image_mode::{ImageHandoff, ImageStart};
 use crate::odyssey_protocol::control::device::TransportMode;
 use crate::odyssey_protocol::image::{ImageCommand, ImageStatus, ImageStatusCode};
-use crate::odyssey_protocol::{
-    self, BatteryReport, ConfigKind, Packet, PacketData, PacketType, PropKind, Props,
-    ReadRegisterResponse, wire,
+use crate::odyssey_protocol::v1::frame::{WriteError, Writer};
+use crate::odyssey_protocol::v1::{
+    ConfigValue, Error as ControlError, HostMsg, MAX_MESSAGE, Request, Response, Stream,
+    StreamAction, StreamUpdate, UNIT_USB_RX, UnitMsg,
 };
+use crate::odyssey_protocol::{self, BatteryReport, ReadRegisterResponse};
 use crate::platform::{
-    Imu, ImuInterrupt, ImuReporter, L2capChannels, L2capReceiver, L2capSender, Platform,
+    Imu, ImuInterrupt, ImuReporter, L2capChannels, L2capReceiver, L2capSender, Link, Platform,
 };
 use crate::settings::{PajsSettings, Settings};
 use crate::usb::{self, UsbConfigHandle};
-use crate::utils::impl_from;
 
 mod transport;
 
@@ -71,7 +72,7 @@ pub struct ObjectModeContext<'a, 'd, P: Platform> {
     /// Since: Odyssey Desktop 0.7.0.
     pub usb_configured: UsbConfigHandle,
     /// Since: Odyssey Desktop 0.7.0.
-    pub settings: &'a mut Settings,
+    pub settings: &'static mut Settings,
     /// Since: Odyssey Desktop 0.7.0.
     pub l2cap_channels: P::L2capChannels,
     /// Transport that carries reports right now. Requests are accepted from every transport.
@@ -103,40 +104,47 @@ pub struct ObjectModeContext<'a, 'd, P: Platform> {
 /// Returns the sensor error that ended tracking.
 ///
 /// Since: Odyssey Desktop 0.7.0.
-pub async fn object_mode<P: Platform>(
+pub async fn object_mode<'a, P: Platform>(
     pid: u16,
-    mut ctx: ObjectModeContext<'_, '_, P>,
+    mut ctx: ObjectModeContext<'a, '_, P>,
 ) -> Result<ImageHandoff<P::L2capChannels>, Paj7025Error<DeviceError<Error, Infallible>>> {
     defmt::info!("Entering Object Mode on {}", P::NAME);
-    let pkt_writer = PacketWriter {
+    let pkt_writer = TransferWriter {
         snd: &mut ctx.usb_snd,
     };
-    let mut pkt_rcv = PacketReader::new(&mut ctx.usb_rcv);
-    let pkt_channel = Channel::<Packet, 64>::new();
+    let mut pkt_rcv = RequestReader::new(&mut ctx.usb_rcv);
+    let pkt_channel = Channel::<UnitMsg, 64>::new();
     let stream_infos = StreamInfos::new();
     let impact_settings = ImpactSettings::new(&ctx.settings.general);
     let near = ctx.paj7025r2;
     let wide = ctx.paj7025r3;
+    let mut control = Control {
+        pid,
+        device_id: P::device_id(),
+        version: ctx.version,
+        firmware_version_string: ctx.firmware_version_string,
+        capabilities: P::CAPABILITIES,
+        settings: ctx.settings,
+        netcore_release: P::netcore_release,
+        bootloader_version: P::bootloader_version,
+        set_ble_name: P::set_ble_name,
+        data_mode: ctx.data_mode,
+        forward: P::forward_control,
+        set_pending_ship_flag: P::set_pending_ship_flag,
+        ota: P::OTA,
+    };
 
     let a = usb_rcv_loop::<P>(
-        pid,
         near,
         wide,
         &stream_infos,
         pkt_channel.sender(),
         &mut pkt_rcv,
         ctx.usb_configured,
-        ctx.settings,
+        &mut control,
         &ctx.l2cap_channels,
-        P::device_id(),
-        ctx.version,
-        ctx.firmware_version_string,
-        P::netcore_release,
-        P::bootloader_version,
         &impact_settings,
         P::round_accel_odr,
-        P::set_ble_name,
-        ctx.data_mode,
     );
     let b = usb_snd_loop(
         pkt_writer,
@@ -184,50 +192,41 @@ pub async fn object_mode<P: Platform>(
         usb_rcv: ctx.usb_rcv,
         usb_configured: ctx.usb_configured,
         l2cap_channels: ctx.l2cap_channels,
-        ota: P::OTA,
+        control,
     })
 }
 
-#[derive(Debug, Clone, Copy)]
-enum PacketSource {
-    Usb,
-    Ble,
-}
-
 async fn usb_rcv_loop<'d, P: Platform>(
-    pid: u16,
     paj7025r2: &AsyncMutex<NoopRawMutex, Paj<'d>>,
     paj7025r3: &AsyncMutex<NoopRawMutex, Paj<'d>>,
     stream_infos: &StreamInfos,
-    pkt_snd: Sender<'_, Packet, 64>,
-    pkt_rcv: &mut PacketReader<'_>,
+    pkt_snd: Sender<'_, UnitMsg, 64>,
+    pkt_rcv: &mut RequestReader<'_>,
     usb_configured: UsbConfigHandle,
-    settings: &mut Settings,
+    control: &mut Control,
     l2cap_channels: &P::L2capChannels,
-    device_id: [u8; 8],
-    version: [u32; 3],
-    firmware_version_string: &'static str,
-    netcore_release: fn() -> u16,
-    bootloader_version: fn() -> [u32; 3],
     impact_settings: &ImpactSettings,
     round_accel_odr: fn(u16) -> u16,
-    set_ble_name: fn(&str),
-    data_mode: fn() -> TransportMode,
 ) -> Result<ImageStart, Paj7025Error<DeviceError<Error, Infallible>>> {
     // A cancelled USB read loses the packets the driver already copied, so the reader runs for
-    // the whole loop and hands complete packets over through `inbox`.
-    let inbox = Channel::<Packet, 1>::new();
+    // the whole loop and hands requests over through `inbox`, with the connection they arrived in.
+    let inbox = Channel::<(Result<HostMsg, u16>, u32), 1>::new();
     let usb_reader = async {
         loop {
-            match pkt_rcv.wait_for_packet().await {
-                Ok(pkt) => inbox.send(pkt).await,
-                Err(WaitForPacketError::Usb(EndpointError::Disabled)) => {
+            match pkt_rcv.wait_for_transfer().await {
+                Ok(transfer) => {
+                    let generation = usb::generation();
+                    for request in requests(transfer) {
+                        inbox.send((request, generation)).await;
+                    }
+                }
+                Err(EndpointError::Disabled) => {
                     defmt::debug!("USB endpoint disabled; waiting for a host...");
                     usb_configured.wait_until_active().await;
-                    defmt::debug!("USB host attached; resuming packet handling");
+                    defmt::debug!("USB host attached; resuming request handling");
                 }
                 Err(e) => {
-                    defmt::error!("Failed to read USB packet: {}", e);
+                    defmt::error!("Failed to read USB transfer: {}", e);
                     embassy_time::Timer::after_millis(100).await;
                 }
             }
@@ -237,309 +236,174 @@ async fn usb_rcv_loop<'d, P: Platform>(
         loop {
             // Requests are taken from every transport whichever one carries reports, so neither is
             // parked on a transport choice that has gone stale.
-            let (src, pkt) = match select3(
+            let (link, request) = match select3(
                 inbox.receive(),
                 l2cap_channels.control_rx().receive(),
                 l2cap_channels.data_rx().receive(),
             )
             .await
             {
-                Either3::First(pkt) => (PacketSource::Usb, pkt),
-                Either3::Second(pkt) => (PacketSource::Ble, pkt),
-                Either3::Third(pkt) => (PacketSource::Ble, pkt),
+                Either3::First((request, generation)) => (Link::Usb { generation }, request),
+                Either3::Second(msg) | Either3::Third(msg) => (
+                    Link::Ble {
+                        session: l2cap_channels.session_generation(),
+                    },
+                    Ok(msg),
+                ),
             };
-            let ble_generation =
-                matches!(src, PacketSource::Ble).then(|| l2cap_channels.session_generation());
 
             let mut reset_after_reply = false;
-            let response = match pkt.data {
-                PacketData::WriteRegister(register) => {
-                    let paj = match register.port {
-                        odyssey_protocol::Port::Nf => paj7025r2,
-                        odyssey_protocol::Port::Wf => paj7025r3,
-                    };
-                    let mut paj = paj.lock().await;
-                    paj.write_register(register.bank, register.address, &[register.data])
-                        .await?;
-                    paj.ll
-                        .control()
-                        .bank_0()
-                        .bank_0_sync_updated_flag()
-                        .write_async(|x| x.set_value(1))
-                        .await?;
-                    paj.ll
-                        .control()
-                        .bank_1()
-                        .bank_1_sync_updated_flag()
-                        .write_async(|x| x.set_value(1))
-                        .await?;
-                    Some(Packet {
-                        id: pkt.id,
-                        data: PacketData::Ack(),
-                    })
-                }
-                PacketData::ReadRegister(register) => {
-                    defmt::debug!("[app] ReadRegister: acquiring paj lock");
-                    let paj = match register.port {
-                        odyssey_protocol::Port::Nf => paj7025r2,
-                        odyssey_protocol::Port::Wf => paj7025r3,
-                    };
-                    let mut paj = paj.lock().await;
-                    defmt::debug!(
-                        "[app] ReadRegister: lock acquired, reading bank={}, addr={}",
-                        register.bank,
-                        register.address
-                    );
-                    let mut data: [u8; 1] = [0];
-                    paj.read_register(register.bank, register.address, &mut data)
-                        .await?;
-                    defmt::debug!("[app] ReadRegister: read complete, data={}", data[0]);
-                    Some(Packet {
-                        id: pkt.id,
-                        data: PacketData::ReadRegisterResponse(ReadRegisterResponse {
-                            bank: register.bank,
-                            address: register.address,
-                            data: data[0],
+            // A status that follows the response, for commands whose outcome is an event.
+            let mut event = None;
+            // `None` when another task answers.
+            let (id, result) = match request {
+                Err(id) => (id, Some(Err(ControlError::Unsupported))),
+                Ok(HostMsg::Request { id, body }) => match control.handle(id, body, link).await {
+                    Ok(handled) => {
+                        reset_after_reply = handled.reset;
+                        (id, handled.result)
+                    }
+                    Err(sensor) => (
+                        id,
+                        Some(match sensor {
+                            Request::WriteRegister(register) => {
+                                let paj = match register.port {
+                                    odyssey_protocol::Port::Nf => paj7025r2,
+                                    odyssey_protocol::Port::Wf => paj7025r3,
+                                };
+                                let mut paj = paj.lock().await;
+                                paj.write_register(
+                                    register.bank,
+                                    register.address,
+                                    &[register.data],
+                                )
+                                .await?;
+                                paj.ll
+                                    .control()
+                                    .bank_0()
+                                    .bank_0_sync_updated_flag()
+                                    .write_async(|x| x.set_value(1))
+                                    .await?;
+                                paj.ll
+                                    .control()
+                                    .bank_1()
+                                    .bank_1_sync_updated_flag()
+                                    .write_async(|x| x.set_value(1))
+                                    .await?;
+                                Ok(Response::Ok)
+                            }
+                            Request::ReadRegister(register) => {
+                                defmt::debug!("[app] ReadRegister: acquiring paj lock");
+                                let paj = match register.port {
+                                    odyssey_protocol::Port::Nf => paj7025r2,
+                                    odyssey_protocol::Port::Wf => paj7025r3,
+                                };
+                                let mut paj = paj.lock().await;
+                                let mut data: [u8; 1] = [0];
+                                paj.read_register(register.bank, register.address, &mut data)
+                                    .await?;
+                                Ok(Response::Register(ReadRegisterResponse {
+                                    bank: register.bank,
+                                    address: register.address,
+                                    data: data[0],
+                                }))
+                            }
+                            Request::StreamUpdate(update) => {
+                                stream_infos.update(update).map(|()| Response::Ok)
+                            }
+                            Request::ImageCommand(command) => {
+                                let usb = matches!(link, Link::Usb { .. });
+                                event = match command {
+                                    ImageCommand::Renew { .. } => None,
+                                    ImageCommand::Start { generation, config }
+                                        if !(1..=15).contains(&config.fps) =>
+                                    {
+                                        Some(image_status(
+                                            generation,
+                                            ImageStatusCode::CaptureError,
+                                        ))
+                                    }
+                                    ImageCommand::Start { generation, config }
+                                        if usb && (control.data_mode)() == TransportMode::Usb =>
+                                    {
+                                        return Ok(ImageStart {
+                                            request_id: id,
+                                            generation,
+                                            config,
+                                        });
+                                    }
+                                    ImageCommand::Start { generation, .. } => {
+                                        Some(image_status(generation, ImageStatusCode::UsbRequired))
+                                    }
+                                    ImageCommand::Stop { generation } => Some(image_status(
+                                        generation,
+                                        if usb {
+                                            ImageStatusCode::Stopped
+                                        } else {
+                                            ImageStatusCode::UsbRequired
+                                        },
+                                    )),
+                                };
+                                Ok(Response::Ok)
+                            }
+                            Request::WriteConfig(mut value) => {
+                                // Round accel_odr to the nearest rate this platform's sensor
+                                // supports.
+                                if let ConfigValue::Accel(accel) = &mut value {
+                                    accel.odr = round_accel_odr(accel.odr);
+                                }
+                                control.settings.general.set_general_config(&value);
+                                // imu_loop reads the impact settings through atomics.
+                                match value {
+                                    ConfigValue::ImpactThreshold(v) => {
+                                        impact_settings.set_threshold(v);
+                                    }
+                                    ConfigValue::SuppressMs(v) => {
+                                        impact_settings.set_suppress_ms(v)
+                                    }
+                                    _ => {}
+                                }
+                                Ok(Response::Ok)
+                            }
+                            Request::FlashSettings => {
+                                control.settings.pajs = PajsSettings::read_from_pajs(
+                                    &mut *paj7025r2.lock().await,
+                                    &mut *paj7025r3.lock().await,
+                                )
+                                .await?;
+                                control.settings.write();
+                                defmt::info!("[app] FlashSettings: settings written to flash");
+                                Ok(Response::Ok)
+                            }
+                            _ => unreachable!("Control::handle answers every other request"),
                         }),
-                    })
-                }
-                PacketData::WriteConfig(config) => {
-                    let mut wire_config: wire::GeneralConfig = config.into();
-                    // Round accel_odr to the nearest rate this platform's sensor supports.
-                    if let wire::GeneralConfig::AccelConfig(ref mut ac) = wire_config {
-                        ac.accel_odr = round_accel_odr(ac.accel_odr);
-                    }
-                    settings.general.set_general_config(&wire_config);
-                    // imu_loop reads the impact settings through atomics.
-                    match &wire_config {
-                        wire::GeneralConfig::ImpactThreshold(v) => {
-                            impact_settings.set_threshold(*v)
-                        }
-                        wire::GeneralConfig::SuppressMs(v) => impact_settings.set_suppress_ms(*v),
-                        _ => {}
-                    }
-                    Some(Packet {
-                        id: pkt.id,
-                        data: PacketData::Ack(),
-                    })
-                }
-                PacketData::ReadConfig(kind) => {
-                    defmt::info!("[app] building ReadConfig response for {:?}", kind);
-                    let wire_config = match kind {
-                        ConfigKind::ImpactThreshold => {
-                            wire::GeneralConfig::ImpactThreshold(settings.general.impact_threshold)
-                        }
-                        ConfigKind::SuppressMs => {
-                            wire::GeneralConfig::SuppressMs(settings.general.suppress_ms)
-                        }
-                        ConfigKind::AccelConfig => {
-                            wire::GeneralConfig::AccelConfig(settings.general.accel_config.into())
-                        }
-                        ConfigKind::GyroConfig => {
-                            wire::GeneralConfig::GyroConfig(settings.general.gyro_config.clone())
-                        }
-                        ConfigKind::CameraModelNf => wire::GeneralConfig::CameraModelNf(
-                            settings.general.camera_model_nf.clone(),
-                        ),
-                        ConfigKind::CameraModelWf => wire::GeneralConfig::CameraModelWf(
-                            settings.general.camera_model_wf.clone(),
-                        ),
-                        ConfigKind::StereoIso => {
-                            wire::GeneralConfig::StereoIso(settings.general.stereo_iso.clone())
-                        }
-                    };
-                    Some(Packet {
-                        id: pkt.id,
-                        data: PacketData::ReadConfigResponse(wire_config.into()),
-                    })
-                }
-                PacketData::FlashSettings() => {
-                    defmt::info!(
-                        "[app] FlashSettings received. Current impact_threshold={}, suppress_ms={}",
-                        settings.general.impact_threshold,
-                        settings.general.suppress_ms
-                    );
-                    settings.pajs = PajsSettings::read_from_pajs(
-                        &mut *paj7025r2.lock().await,
-                        &mut *paj7025r3.lock().await,
-                    )
-                    .await?;
-                    settings.write();
-                    defmt::info!("[app] FlashSettings: settings written to flash");
-                    Some(Packet {
-                        id: pkt.id,
-                        data: PacketData::Ack(),
-                    })
-                }
-                PacketData::ReadProp(kind) => {
-                    let prop = match kind {
-                        PropKind::Uuid => Props::Uuid(device_id[..6].try_into().unwrap()),
-                        PropKind::ProductId => Props::ProductId(pid),
-                        PropKind::Name => Props::Name(settings.general.name.clone().into()),
-                        PropKind::Version => {
-                            Props::Version(odyssey_protocol::Version::new(version))
-                        }
-                        PropKind::FirmwareVersion => Props::FirmwareVersion(
-                            odyssey_protocol::FirmwareVersionString::try_from(
-                                firmware_version_string,
-                            )
-                            .expect("validated firmware version fits protocol identity"),
-                        ),
-                        PropKind::NetCoreRelease => Props::NetCoreRelease(netcore_release()),
-                        PropKind::BootloaderVersion => {
-                            Props::BootloaderVersion(bootloader_version())
-                        }
-                    };
-                    Some(Packet {
-                        id: pkt.id,
-                        data: PacketData::ReadPropResponse(prop),
-                    })
-                }
-                PacketData::StreamUpdate(s) => {
-                    use odyssey_protocol::StreamUpdateAction as S;
-                    match s.action {
-                        S::Enable => stream_infos.enable(pkt.id, s.packet_id),
-                        S::Disable => stream_infos.disable(s.packet_id),
-                        S::DisableAll => stream_infos.disable_all(),
-                    }
-                    Some(Packet {
-                        id: pkt.id,
-                        data: PacketData::Ack(),
-                    })
-                }
-                PacketData::LegacyWriteMode(odyssey_protocol::legacy::Mode::Object) => {
-                    settings.transient.mode = odyssey_protocol::legacy::Mode::Object;
-                    settings.transient_write();
-                    Some(Packet {
-                        id: pkt.id,
-                        data: PacketData::Ack(),
-                    })
-                }
-                PacketData::LegacyWriteMode(odyssey_protocol::legacy::Mode::Image) => {
-                    Some(Packet {
-                        id: pkt.id,
-                        data: PacketData::ImageStatus(ImageStatus {
-                            generation: 0,
-                            status: ImageStatusCode::Unsupported,
-                        }),
-                    })
-                }
-                PacketData::ImageCommand(command) => {
-                    let (generation, status) = match command {
-                        ImageCommand::Renew { .. } => continue,
-                        ImageCommand::Start { generation, config }
-                            if !(1..=15).contains(&config.fps) =>
-                        {
-                            (generation, ImageStatusCode::CaptureError)
-                        }
-                        ImageCommand::Start { generation, config }
-                            if matches!(src, PacketSource::Usb)
-                                && data_mode() == TransportMode::Usb =>
-                        {
-                            return Ok(ImageStart {
-                                id: pkt.id,
-                                generation,
-                                config,
-                            });
-                        }
-                        ImageCommand::Start { generation, .. } => {
-                            (generation, ImageStatusCode::UsbRequired)
-                        }
-                        ImageCommand::Stop { generation } => (
-                            generation,
-                            if matches!(src, PacketSource::Usb) {
-                                ImageStatusCode::Stopped
-                            } else {
-                                ImageStatusCode::UsbRequired
-                            },
-                        ),
-                    };
-                    Some(Packet {
-                        id: pkt.id,
-                        data: PacketData::ImageStatus(ImageStatus { generation, status }),
-                    })
-                }
-                PacketData::ReadVersion() => Some(Packet {
-                    id: pkt.id,
-                    data: PacketData::ReadVersionResponse(odyssey_protocol::Version::new(version)),
-                }),
-                PacketData::LegacyObjectReportRequest() => None,
-                PacketData::Ack() => None,
-                PacketData::ReadConfigResponse(_) => None,
-                PacketData::ReadPropResponse(_) => None,
-                PacketData::LegacyObjectReport(_) => None,
-                PacketData::LegacyCombinedMarkersReport(_) => None,
-                PacketData::MarkersReport(_) => None,
-                PacketData::AccelReport(_) => None,
-                PacketData::SparseMarkersReport(_) | PacketData::AccelBatch(_) => None,
-                PacketData::ImpactReport(_) => None,
-                PacketData::OtaRequest(frame) if matches!(src, PacketSource::Ble) => {
-                    if let Some(ota) = P::OTA
-                        && let Some(reply) = ota.request(&frame).await
-                    {
-                        reset_after_reply = reply.reset;
-                        Some(Packet {
-                            id: pkt.id,
-                            data: PacketData::OtaStatus(reply.status),
-                        })
-                    } else {
-                        None
-                    }
-                }
-                PacketData::OtaRequest(_) => None,
-                PacketData::OtaStatus(_) => None,
-                PacketData::MarkerHint(_) => None,
-                PacketData::DeviceControl(_) => None,
-                PacketData::Vendor(_, _) => None,
-                PacketData::ReadRegisterResponse(_) => None,
-                PacketData::ReadVersionResponse(_) => None,
-                PacketData::BatteryReport(_) => None,
-                PacketData::ImageStatus(_) => None,
-                PacketData::ImageChunk(_) => None,
-                PacketData::ImageObject(_) => None,
-                PacketData::SetDeviceName(name) => {
-                    defmt::info!("[object_mode] SetDeviceName: {:?}", name.as_str());
-                    set_ble_name(name.as_str());
-                    settings.general.name = name.into();
-                    settings.write();
-                    Some(Packet {
-                        id: pkt.id,
-                        data: PacketData::SetDeviceNameResponse(
-                            odyssey_protocol::SetDeviceNameResult::Ok(),
-                        ),
-                    })
-                }
-                PacketData::SetDeviceNameResponse(_) => None,
+                    ),
+                },
             };
 
-            if let Some(r) = response
-                && r.id != 255
-            {
-                match src {
-                    PacketSource::Usb => {
-                        pkt_snd.send(r).await;
-                    }
-                    PacketSource::Ble => {
-                        // Sensor I/O can span a disconnect/reconnect. Never hand
-                        // the new central a response belonging to the old session.
-                        if ble_generation != Some(l2cap_channels.session_generation()) {
+            // Sensor I/O can span a disconnect/reconnect. Never hand the new central a response
+            // belonging to the old session.
+            let stale = matches!(link, Link::Ble { session }
+                if session != l2cap_channels.session_generation());
+            if !stale {
+                let responses = result
+                    .map(|result| UnitMsg::Response { id, result })
+                    .into_iter()
+                    .chain(event);
+                for msg in responses {
+                    match link {
+                        Link::Usb { .. } => pkt_snd.send(msg).await,
+                        Link::Ble { .. } => {
+                            let queue = if msg.is_report() {
+                                l2cap_channels.data_tx()
+                            } else {
+                                l2cap_channels.control_tx()
+                            };
                             if reset_after_reply {
-                                P::settings_wait_settled(embassy_time::Duration::from_millis(500))
-                                    .await;
-                                cortex_m::peripheral::SCB::sys_reset();
+                                queue.send(msg).await;
+                            } else if queue.try_send(msg).is_err() {
+                                defmt::warn!("[app] Dropped BLE response - channel full");
                             }
-                            continue;
-                        }
-                        if r.is_control() {
-                            if reset_after_reply {
-                                l2cap_channels.control_tx().send(r).await;
-                            } else if l2cap_channels.control_tx().try_send(r).is_err() {
-                                defmt::warn!("[app] Dropped control response - channel full");
-                            }
-                        } else if reset_after_reply {
-                            l2cap_channels.data_tx().send(r).await;
-                        } else if l2cap_channels.data_tx().try_send(r).is_err() {
-                            defmt::warn!("[app] Dropped data response - channel full");
                         }
                     }
                 }
@@ -561,37 +425,50 @@ async fn usb_rcv_loop<'d, P: Platform>(
 /// A USB write in progress is abandoned when USB goes away, so reports move to
 /// BLE without waiting for a stalled transfer.
 async fn usb_snd_loop<L: L2capChannels>(
-    mut pkt_writer: PacketWriter<'_>,
-    pkt_rcv: Receiver<'_, Packet, 64>,
+    mut pkt_writer: TransferWriter<'_>,
+    pkt_rcv: Receiver<'_, UnitMsg, 64>,
     usb_configured: UsbConfigHandle,
     l2cap_channels: &L,
     data_mode: fn() -> TransportMode,
 ) -> ! {
+    let replies = usb::replies();
     loop {
-        let pkt = pkt_rcv.receive().await;
-        // BLE replies bypass this queue. All queued control packets belong to USB.
-        let Some(transport) = transport::queued_transport(&pkt, data_mode(), usb::is_active())
+        let msg = match select(pkt_rcv.receive(), replies.receive()).await {
+            Either::First(msg) => msg,
+            // Answers of the board's control task, for the connection that asked.
+            Either::Second((msg, generation)) => {
+                if generation != usb::generation() {
+                    continue;
+                }
+                msg
+            }
+        };
+        // BLE replies bypass this queue. All queued responses and events belong to USB.
+        let Some(transport) = transport::queued_transport(&msg, data_mode(), usb::is_active())
         else {
             continue;
         };
         match transport {
             TransportMode::Usb => {
-                let write = pkt_writer.write_packet(&pkt);
+                let write = pkt_writer.write_message(&msg);
                 match select(usb_configured.wait_until_inactive(), write).await {
                     Either::Second(Ok(())) => {}
                     Either::Second(Err(error)) => {
-                        defmt::warn!("[usb_snd_loop] USB write failed: {:?}", error);
+                        defmt::warn!(
+                            "[usb_snd_loop] USB write failed: {}",
+                            defmt::Debug2Format(&error)
+                        );
                     }
                     Either::First(()) => {
-                        defmt::debug!("[usb_snd_loop] USB went away mid-write, packet dropped");
+                        defmt::debug!("[usb_snd_loop] USB went away mid-write, message dropped");
                     }
                 }
             }
             TransportMode::Ble => {
-                if pkt.is_control() {
-                    let _ = l2cap_channels.control_tx().try_send(pkt);
+                if msg.is_report() {
+                    let _ = l2cap_channels.data_tx().try_send(msg);
                 } else {
-                    let _ = l2cap_channels.data_tx().try_send(pkt);
+                    let _ = l2cap_channels.control_tx().try_send(msg);
                 }
             }
         }
@@ -599,7 +476,7 @@ async fn usb_snd_loop<L: L2capChannels>(
 }
 
 async fn battery_loop(
-    pkt_snd: Sender<'_, Packet, 64>,
+    pkt_snd: Sender<'_, UnitMsg, 64>,
     stream_infos: &StreamInfos,
     battery_soc: &'static AtomicU8,
     battery_charging: &'static AtomicBool,
@@ -609,12 +486,8 @@ async fn battery_loop(
         if stream_infos.battery.enabled() {
             let percent = battery_soc.load(Ordering::Relaxed);
             let charging = battery_charging.load(Ordering::Relaxed);
-            let id = stream_infos.battery.req_id();
-            let pkt = Packet {
-                id,
-                data: PacketData::BatteryReport(BatteryReport { percent, charging }),
-            };
-            if pkt_snd.try_send(pkt).is_err() {
+            let msg = UnitMsg::BatteryReport(BatteryReport { percent, charging });
+            if pkt_snd.try_send(msg).is_err() {
                 defmt::warn!("[object_mode] Battery channel full, dropping packet");
             }
         }
@@ -624,7 +497,7 @@ async fn battery_loop(
 async fn imu_loop<P: Platform>(
     imu: &mut P::Imu,
     imu_int: &mut P::ImuInterrupt,
-    pkt_snd: Sender<'_, Packet, 64>,
+    pkt_snd: Sender<'_, UnitMsg, 64>,
     stream_infos: &StreamInfos,
     impact_settings: &ImpactSettings,
 ) {
@@ -669,11 +542,7 @@ async fn imu_loop<P: Platform>(
         if let Some(report) = reporter.push(ts_micros, accel, gyro, crate::settings::accel_odr())
             && stream_infos.imu.enabled()
         {
-            let pkt = Packet {
-                id: stream_infos.imu.req_id(),
-                data: PacketData::AccelReport(report),
-            };
-            if pkt_snd.try_send(pkt).is_err() {
+            if pkt_snd.try_send(UnitMsg::AccelReport(report)).is_err() {
                 defmt::warn!("Failed to send IMU data due to full channel");
             }
         }
@@ -695,14 +564,10 @@ async fn imu_loop<P: Platform>(
 
                 if should_send {
                     last_impact_ts_micros = Some(ts_micros);
-                    let id = stream_infos.impact.req_id();
-                    let pkt = Packet {
-                        id,
-                        data: PacketData::ImpactReport(odyssey_protocol::ImpactReport {
-                            timestamp: ts_micros,
-                        }),
-                    };
-                    if pkt_snd.try_send(pkt).is_err() {
+                    let msg = UnitMsg::ImpactReport(odyssey_protocol::ImpactReport {
+                        timestamp: ts_micros,
+                    });
+                    if pkt_snd.try_send(msg).is_err() {
                         defmt::warn!("Failed to send impact report due to full channel");
                     }
                 }
@@ -715,7 +580,7 @@ async fn obj_loop<'d, T: embassy_nrf::timer::Instance>(
     r2: &AsyncMutex<NoopRawMutex, Paj<'d>>,
     r3: &AsyncMutex<NoopRawMutex, Paj<'d>>,
     mut trigger: FodTrigger<'_, T>,
-    pkt_snd: Sender<'_, Packet, 64>,
+    pkt_snd: Sender<'_, UnitMsg, 64>,
     stream_infos: &StreamInfos,
 ) -> Result<Infallible, Paj7025Error<DeviceError<Error, Infallible>>> {
     // TODO: starting the trigger freezes everything when used with the raw USB driver.
@@ -734,29 +599,25 @@ async fn obj_loop<'d, T: embassy_nrf::timer::Instance>(
             r3.lock().await.read_register(5, 0, &mut bytes).await?;
             objs[1] = paj7025::parse_bank5(bytes);
 
-            let id = stream_infos.marker.req_id();
-            let pkt = Packet {
-                id,
-                data: PacketData::LegacyCombinedMarkersReport(
-                    odyssey_protocol::legacy::CombinedMarkersReport {
-                        nf_points: objs[0].map(|o| {
-                            if o.cx().value() == 4095 && o.cy().value() == 4095 {
-                                nalgebra::Point2::origin()
-                            } else {
-                                nalgebra::Point2::new(o.cx().value(), o.cy().value())
-                            }
-                        }),
-                        wf_points: objs[1].map(|o| {
-                            if o.cx().value() == 4095 && o.cy().value() == 4095 {
-                                nalgebra::Point2::origin()
-                            } else {
-                                nalgebra::Point2::new(4095 - o.cx().value(), 4095 - o.cy().value())
-                            }
-                        }),
-                    },
-                ),
-            };
-            let r = pkt_snd.try_send(pkt);
+            let msg = UnitMsg::LegacyCombinedMarkersReport(
+                odyssey_protocol::legacy::CombinedMarkersReport {
+                    nf_points: objs[0].map(|o| {
+                        if o.cx().value() == 4095 && o.cy().value() == 4095 {
+                            nalgebra::Point2::origin()
+                        } else {
+                            nalgebra::Point2::new(o.cx().value(), o.cy().value())
+                        }
+                    }),
+                    wf_points: objs[1].map(|o| {
+                        if o.cx().value() == 4095 && o.cy().value() == 4095 {
+                            nalgebra::Point2::origin()
+                        } else {
+                            nalgebra::Point2::new(4095 - o.cx().value(), 4095 - o.cy().value())
+                        }
+                    }),
+                },
+            );
+            let r = pkt_snd.try_send(msg);
             if r.is_err() {
                 defmt::warn!("Failed to send marker data due to full channel");
             }
@@ -766,17 +627,19 @@ async fn obj_loop<'d, T: embassy_nrf::timer::Instance>(
     }
 }
 
+/// Reads the transfers the host sends on USB bulk OUT.
+///
 /// Since: Odyssey Desktop 0.7.0.
 #[expect(
     missing_debug_implementations,
     reason = "fields are embassy or driver types without Debug"
 )]
-pub struct PacketReader<'a> {
+pub struct RequestReader<'a> {
     rcv: &'a mut Endpoint<'static, Out>,
-    transfer: usb::TransferReader<1024>,
+    transfer: usb::TransferReader<UNIT_USB_RX>,
 }
 
-impl<'a> PacketReader<'a> {
+impl<'a> RequestReader<'a> {
     /// Since: Odyssey Desktop 0.7.0.
     pub fn new(rcv: &'a mut Endpoint<'static, Out>) -> Self {
         Self {
@@ -785,60 +648,89 @@ impl<'a> PacketReader<'a> {
         }
     }
 
+    /// Waits for one complete transfer. One longer than the unit accepts fails with
+    /// [`EndpointError::BufferOverflow`].
+    ///
     /// # Errors
     ///
-    /// Returns USB endpoint errors or postcard decoding errors.
+    /// Returns USB endpoint errors.
     ///
     /// Since: Odyssey Desktop 0.7.0.
-    pub async fn wait_for_packet(&mut self) -> Result<Packet, WaitForPacketError> {
+    pub async fn wait_for_transfer(&mut self) -> Result<&[u8], EndpointError> {
         defmt::debug!("Read transfer start");
         let data = self.transfer.read(self.rcv).await?;
         defmt::debug!("Read transfer done");
-        Ok(postcard::from_bytes(data)?)
+        Ok(data)
     }
 }
 
+/// Writes one message per transfer on USB bulk IN.
+///
 /// Since: Odyssey Desktop 0.7.0.
 #[expect(
     missing_debug_implementations,
     reason = "fields are embassy or driver types without Debug"
 )]
-pub struct PacketWriter<'a> {
+pub struct TransferWriter<'a> {
     pub(crate) snd: &'a mut Endpoint<'static, In>,
 }
 
-impl PacketWriter<'_> {
+impl TransferWriter<'_> {
     /// # Errors
     ///
-    /// Returns postcard encoding errors or USB endpoint errors.
+    /// Returns [`TransferError::Frame`] for a message that does not fit one transfer and
+    /// [`TransferError::Usb`] for USB endpoint errors.
     ///
     /// Since: Odyssey Desktop 0.7.0.
-    pub async fn write_packet(&mut self, pkt: &Packet) -> Result<(), WaitForPacketError> {
-        let payload = postcard::to_vec::<_, 1024>(pkt)?;
-        defmt::debug!(
-            "[USB] write_packet: payload_len={}, pkt_id={}",
-            payload.len(),
-            pkt.id
-        );
-        usb::write_transfer(self.snd, &payload, true).await?;
+    pub async fn write_message(&mut self, msg: &UnitMsg) -> Result<(), TransferError> {
+        // The length prefix of a message up to MAX_MESSAGE takes at most two bytes.
+        let mut buf = [0u8; MAX_MESSAGE + 2];
+        let limit = buf.len();
+        let mut writer = Writer::new(&mut buf, limit);
+        writer.push(msg)?;
+        let payload = writer.finish();
+        defmt::debug!("[USB] write_message: payload_len={}", payload.len());
+        usb::write_transfer(self.snd, payload, true).await?;
         Ok(())
     }
 }
 
 /// Since: Odyssey Desktop 0.7.0.
-#[derive(Format, Debug)]
-pub enum WaitForPacketError {
+#[derive(Debug)]
+pub enum TransferError {
     /// Since: Odyssey Desktop 0.7.0.
-    Postcard(postcard::Error),
-    /// Since: Odyssey Desktop 0.7.0.
-    Packet(odyssey_protocol::Error),
+    Frame(WriteError),
     /// Since: Odyssey Desktop 0.7.0.
     Usb(EndpointError),
 }
 
-impl_from!(WaitForPacketError::Postcard(postcard::Error));
-impl_from!(WaitForPacketError::Packet(odyssey_protocol::Error));
-impl_from!(WaitForPacketError::Usb(EndpointError));
+impl From<WriteError> for TransferError {
+    fn from(error: WriteError) -> Self {
+        Self::Frame(error)
+    }
+}
+
+impl From<EndpointError> for TransferError {
+    fn from(error: EndpointError) -> Self {
+        Self::Usb(error)
+    }
+}
+
+/// Enable flag of one report stream.
+#[derive(Default)]
+struct StreamInfo {
+    enable: AtomicBool,
+}
+
+impl StreamInfo {
+    fn enabled(&self) -> bool {
+        self.enable.load(Ordering::Acquire)
+    }
+
+    fn set_enable(&self, enable: bool) {
+        self.enable.store(enable, Ordering::Release);
+    }
+}
 
 #[derive(Default)]
 struct StreamInfos {
@@ -860,53 +752,31 @@ impl StreamInfos {
         self.battery.enable.store(false, Ordering::Relaxed);
     }
 
-    fn enable(&self, req_id: u8, ty: PacketType) {
-        defmt::info!("Enable {}, id = {=u8}", ty, req_id);
-        let si = match ty {
-            PacketType::AccelReport() => &self.imu,
-            PacketType::ImpactReport() => &self.impact,
-            PacketType::LegacyCombinedMarkersReport() => &self.marker,
-            PacketType::BatteryReport() => &self.battery,
-            _ => return,
+    fn update(&self, update: StreamUpdate) -> Result<(), ControlError> {
+        defmt::info!("StreamUpdate: {:?}", update);
+        let enable = match update.action {
+            StreamAction::DisableAll => {
+                self.disable_all();
+                return Ok(());
+            }
+            StreamAction::Enable => true,
+            StreamAction::Disable => false,
+            StreamAction::Unknown(_) => return Err(ControlError::Unsupported),
         };
-        si.set_req_id(req_id);
-        si.set_enable(true);
-    }
-
-    fn disable(&self, ty: PacketType) {
-        let si = match ty {
-            PacketType::AccelReport() => &self.imu,
-            PacketType::ImpactReport() => &self.impact,
-            PacketType::LegacyCombinedMarkersReport() => &self.marker,
-            PacketType::BatteryReport() => &self.battery,
-            _ => return,
+        let stream = match update.stream {
+            Stream::Markers => &self.marker,
+            Stream::Accel => &self.imu,
+            Stream::Impact => &self.impact,
+            Stream::Battery => &self.battery,
+            Stream::Unknown(_) => return Err(ControlError::Unsupported),
         };
-        si.set_enable(false);
+        stream.set_enable(enable);
+        Ok(())
     }
 }
 
-#[derive(Default)]
-struct StreamInfo {
-    req_id: AtomicU8,
-    enable: AtomicBool,
-}
-
-impl StreamInfo {
-    fn enabled(&self) -> bool {
-        self.enable.load(Ordering::Acquire)
-    }
-
-    fn req_id(&self) -> u8 {
-        self.req_id.load(Ordering::Relaxed)
-    }
-
-    fn set_req_id(&self, req_id: u8) {
-        self.req_id.store(req_id, Ordering::Relaxed);
-    }
-
-    fn set_enable(&self, enable: bool) {
-        self.enable.store(enable, Ordering::Release);
-    }
+fn image_status(generation: u32, status: ImageStatusCode) -> UnitMsg {
+    UnitMsg::ImageStatus(ImageStatus { generation, status })
 }
 
 struct ImpactSettings {

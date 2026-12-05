@@ -6,10 +6,10 @@ use arrayvec::ArrayVec;
 use eros::{Context as _, Result, bail};
 use nalgebra::{Isometry3, Matrix3, Point2, Rotation3, Translation3, UnitVector3, Vector3};
 use odyssey_cv::{calculate_rotational_offset, to_normalized_image_coordinates};
-use odyssey_protocol::MarkersReport;
-use odyssey_usb::device::{GeneralSettings, VmDevice};
-use odyssey_usb::packets::vm::PacketData;
-use odyssey_usb::packets::vm::legacy::{CombinedMarkersReport, MotData};
+use odyssey_protocol::legacy::CombinedMarkersReport;
+use odyssey_protocol::v1::UnitMsg;
+use odyssey_protocol::{AccelReport, MarkersReport};
+use odyssey_usb::device::{GeneralSettings, MarkerReport, VmDevice};
 use opencv_ros_camera::RosOpenCvIntrinsics;
 use parking_lot::Mutex;
 use tokio_stream::StreamExt as _;
@@ -38,7 +38,7 @@ pub struct MotRunner {
     /// Since: Odyssey Desktop 0.6.0.
     pub datapoints: Arc<Mutex<Vec<TestFrame>>>,
     /// Since: Odyssey Desktop 0.6.0.
-    pub packets: Arc<Mutex<Vec<(u128, PacketData)>>>,
+    pub packets: Arc<Mutex<Vec<(u128, UnitMsg)>>>,
     /// Since: Odyssey Desktop 0.6.0.
     pub wfnf_realign: bool,
     /// Since: Odyssey Desktop 0.6.0.
@@ -59,13 +59,13 @@ impl std::fmt::Debug for MotRunner {
 }
 
 impl MotRunner {
-    /// Appends `packet_data` to the recording, stamped with the current time.
-    fn push_recorded_packet(&self, packet_data: PacketData) -> Result<()> {
+    /// Appends `report` to the recording, stamped with the current time.
+    fn push_recorded_packet(&self, report: UnitMsg) -> Result<()> {
         let timestamp = std::time::SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .context("cannot record packets before the Unix epoch")?
             .as_millis();
-        self.packets.lock().push((timestamp, packet_data));
+        self.packets.lock().push((timestamp, report));
         Ok(())
     }
 }
@@ -90,34 +90,6 @@ pub async fn run(runner: Arc<Mutex<MotRunner>>) -> Result<()> {
     }
 }
 
-/// # Errors
-///
-/// Returns an error when no device is selected, starting the object report
-/// stream fails, or the stream ends.
-///
-/// Since: Odyssey Desktop 0.6.0.
-pub async fn frame_loop(runner: Arc<Mutex<MotRunner>>) -> Result<()> {
-    let device = runner.lock().device.clone().context("no device selected")?;
-    let mut mot_data_stream = device
-        .stream_legacy_objects()
-        .await
-        .context("failed to start object report stream")?;
-    while let Some(mot_data) = mot_data_stream.next().await {
-        let nf_data = ArrayVec::<MotData, MAX_MARKERS>::from_iter(mot_data.mot_data_nf);
-        let wf_data = ArrayVec::<MotData, MAX_MARKERS>::from_iter(mot_data.mot_data_wf);
-
-        let mut runner = runner.lock();
-        let state = &mut runner.state;
-        state.nf_data = Some(nf_data);
-        state.wf_data = Some(wf_data);
-
-        if runner.record_packets {
-            runner.push_recorded_packet(PacketData::LegacyObjectReport(mot_data))?;
-        }
-    }
-    bail!("object report stream ended")
-}
-
 fn update_raycast(runner: &mut MotRunner) {
     let screen_calibrations = &runner.screen_calibrations;
     let fv_state = &mut runner.state.fv_state;
@@ -136,11 +108,6 @@ fn update_raycast(runner: &mut MotRunner) {
         runner.state.fv_aimpoint = aimpoint_and_d.0;
         runner.state.distance = aimpoint_and_d.1;
     }
-}
-
-enum AnyMarkers {
-    Legacy(CombinedMarkersReport),
-    Current(MarkersReport),
 }
 
 /// One camera's detected points, after dropping empty slots, undistorting
@@ -213,29 +180,19 @@ fn realign_stereo_rotation(
 }
 
 async fn markers_loop(runner: &Mutex<MotRunner>, device: &VmDevice) -> Result<()> {
-    let mut legacy_markers_stream = device
-        .stream_legacy_combined_markers()
-        .await
-        .context("failed to start legacy combined markers stream")?;
     let mut markers_stream = device
-        .stream_markers()
+        .stream_marker_reports()
         .await
         .context("failed to start markers stream")?;
 
     loop {
-        // Either subscription ending is a session failure, even while the
-        // other remains alive. Merging streams would hide that partial loss.
-        let report = tokio::select! {
-            report = legacy_markers_stream.next() => {
-                AnyMarkers::Legacy(report.context("legacy combined markers stream ended")?)
-            },
-            report = markers_stream.next() => {
-                AnyMarkers::Current(report.context("markers stream ended")?)
-            },
-        };
+        let report = markers_stream
+            .next()
+            .await
+            .context("markers stream ended")?;
         let (legacy, nf_points, wf_points) = match report {
-            AnyMarkers::Current(report) => (false, report.points, Default::default()),
-            AnyMarkers::Legacy(report) => (true, report.nf_points, report.wf_points),
+            MarkerReport::Current(report) => (false, report.points, Default::default()),
+            MarkerReport::Legacy(report) => (true, report.nf_points, report.wf_points),
         };
 
         let mut runner = runner.lock();
@@ -299,15 +256,15 @@ async fn markers_loop(runner: &Mutex<MotRunner>, device: &VmDevice) -> Result<()
         runner.state.push_aimpoint(gravity_angle);
 
         if runner.record_packets {
-            let packet_data = if legacy {
-                PacketData::LegacyCombinedMarkersReport(CombinedMarkersReport {
+            let report = if legacy {
+                UnitMsg::LegacyCombinedMarkersReport(CombinedMarkersReport {
                     nf_points,
                     wf_points,
                 })
             } else {
-                PacketData::MarkersReport(MarkersReport { points: nf_points })
+                UnitMsg::MarkersReport(MarkersReport { points: nf_points })
             };
-            runner.push_recorded_packet(packet_data)?;
+            runner.push_recorded_packet(report)?;
         }
     }
 }
@@ -330,13 +287,13 @@ async fn accel_stream(runner: &Mutex<MotRunner>, device: &VmDevice) -> Result<()
         let mut runner = runner.lock();
         // Keep the raw report: playback applies the saved calibration itself.
         if runner.record_packets {
-            runner.push_recorded_packet(PacketData::AccelReport(accel))?;
+            runner.push_recorded_packet(UnitMsg::AccelReport(accel))?;
         }
 
         // Bias and scale correction from the device's stored IMU config.
-        let accel = odyssey_usb::packets::vm::AccelReport {
-            accel: accel.corrected_accel(&runner.general_config.accel_config),
-            gyro: accel.corrected_gyro(&runner.general_config.gyro_config),
+        let accel = AccelReport {
+            accel: accel.corrected_accel(&runner.general_config.accel_config.into()),
+            gyro: accel.corrected_gyro(&runner.general_config.gyro_config.into()),
             timestamp: accel.timestamp,
             duration_us: accel.duration_us,
         };
@@ -386,7 +343,7 @@ async fn impact_loop(runner: &Mutex<MotRunner>, device: &VmDevice) -> Result<()>
             });
         }
         if runner.record_packets {
-            runner.push_recorded_packet(PacketData::ImpactReport(impact))?;
+            runner.push_recorded_packet(UnitMsg::ImpactReport(impact))?;
         }
     }
     bail!("impact stream ended")

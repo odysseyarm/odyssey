@@ -1,7 +1,7 @@
-// The VM has no BLE: receivers pend forever and senders drop packets as if
+// The VM has no BLE: receivers pend forever and senders drop messages as if
 // they were delivered.
 
-use legacy_common::odyssey_protocol::Packet;
+use legacy_common::odyssey_protocol::v1::{HostMsg, UnitMsg};
 
 /// Since: Odyssey Desktop 0.7.0.
 #[derive(Clone, Copy, Debug)]
@@ -63,20 +63,20 @@ impl legacy_common::platform::L2capChannels for VmL2capChannels {
 }
 
 impl legacy_common::platform::L2capReceiver for MockReceiver {
-    fn receive(&self) -> impl Future<Output = Packet> {
+    fn receive(&self) -> impl Future<Output = HostMsg> {
         async move { core::future::pending().await }
     }
 }
 
 impl legacy_common::platform::L2capSender for MockSender {
-    fn send(&self, _pkt: Packet) -> impl Future<Output = ()> {
+    fn send(&self, _msg: UnitMsg) -> impl Future<Output = ()> {
         async move {
-            // The packet is dropped. The VM has no BLE.
+            // The message is dropped. The VM has no BLE.
         }
     }
 
-    fn try_send(&self, _pkt: Packet) -> Result<(), ()> {
-        // The packet is dropped. The VM has no BLE.
+    fn try_send(&self, _msg: UnitMsg) -> Result<(), ()> {
+        // The message is dropped. The VM has no BLE.
         Ok(())
     }
 }

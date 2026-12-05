@@ -114,13 +114,14 @@ pub(crate) enum DeviceTaskMessage {
     /// The net core release counter read back from the application. Sent by the
     /// probe that starts when the control endpoint attaches, because the
     /// application only learns it once its BLE controller has answered. Marks the
-    /// reading as settled (`NETCORE_KNOWN`), including a settled 0.
+    /// reading as settled (`Device::netcore_known`), including a settled 0.
     SetNetCoreRelease(u16),
     /// The installed bootloader's version read back from the application, `[0, 0, 0]`
     /// when the bootloader predates reporting. Sent by the probe that starts with the
     /// control endpoint or, for a unit with no cable, the Bluetooth events link.
     SetBootloaderVersion([u32; 3]),
-    /// List the unit's stored BLE bonds. Needs a USB control link and device protocol 0.2.2.
+    /// List the unit's stored BLE bonds. Needs a USB control link and a unit that lists
+    /// `BOND_MANAGEMENT`.
     ListBonds {
         reply: Reply<Vec<BondInfo>>,
     },
@@ -155,7 +156,6 @@ pub(crate) enum DeviceTaskMessage {
     /// For automatic firmware on USB it becomes the standby link.
     AddEventsDevice {
         device: VmDevice,
-        protocol_version: [u16; 3],
         hub: MuxDevice,
         address: [u8; 6],
         owner: Arc<()>,
@@ -164,7 +164,6 @@ pub(crate) enum DeviceTaskMessage {
     AddControlDevice {
         device: VmDevice,
         dfu: bool,
-        events_protocol_version: [u16; 3],
         transport_selection: TransportSelection,
     },
     /// The direct USB connection went away.
@@ -200,20 +199,32 @@ pub(crate) enum DongleTaskMessage {
     },
 }
 
+/// Whether the hub can talk to a dongle.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum DongleState {
+    #[default]
+    Ready,
+    /// The firmware predates postcard format generation 1. It is updated through its
+    /// bootloader; nothing is sent to it.
+    UpdateRequired,
+    /// The firmware's minimum supported wire-protocol version exceeds this Desktop build's
+    /// maximum supported wire-protocol version; nothing is sent to it.
+    DesktopUpdateRequired,
+}
+
 /// A dongle as the dongle list shows it.
 #[derive(Clone, Debug)]
 pub(crate) struct DongleInfo {
     /// USB serial number.
     pub id: String,
-    /// Mux endpoint protocol version.
+    /// Newest protocol version the dongle speaks.
     pub protocol_version: [u16; 3],
-    /// Control endpoint protocol version.
-    pub control_protocol_version: [u16; 3],
     pub firmware_version: [u32; 3],
     /// BLE addresses of the connected ATS units.
     pub connected_devices: Vec<[u8; 6]>,
     /// BLE addresses of the bonded ATS units.
     pub bonded_devices: Vec<[u8; 6]>,
+    pub state: DongleState,
 }
 
 /// Messages emitted by `device_tasks` to the rest of the system.

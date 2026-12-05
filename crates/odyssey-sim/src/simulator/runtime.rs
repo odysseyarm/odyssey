@@ -3,10 +3,6 @@ use std::sync::{Arc, Mutex};
 use std::task::Poll;
 use std::time::Duration;
 
-use odyssey_protocol::Packet;
-use odyssey_protocol::control::device::DeviceMsg;
-use odyssey_protocol::control::usb_mux::UsbMuxCtrlMsg;
-use odyssey_protocol::mux::MuxMsg;
 use tokio::sync::{Notify, mpsc, watch};
 
 use super::model::Model;
@@ -20,34 +16,15 @@ impl Drop for Publication {
     }
 }
 
-/// The host's side of one endpoint. `controls` may close before `packets`.
-struct Endpoint<P, C> {
-    packets: mpsc::Receiver<P>,
-    controls: Option<mpsc::Receiver<C>>,
-}
-
-enum Received<P, C> {
-    Packet(P),
-    Control(C),
-    /// The host dropped the endpoint.
-    Closed,
-}
-
-/// The next message from any endpoint, with the address it arrived at.
-async fn receive<P, C>(endpoints: &mut BTreeMap<Uuid, Endpoint<P, C>>) -> (Uuid, Received<P, C>) {
+/// The next transfer from any endpoint, with the address it arrived at. `None` means the host
+/// dropped the endpoint.
+async fn receive(
+    endpoints: &mut BTreeMap<Uuid, mpsc::Receiver<Vec<u8>>>,
+) -> (Uuid, Option<Vec<u8>>) {
     std::future::poll_fn(|context| {
-        for (uuid, endpoint) in endpoints.iter_mut() {
-            if let Poll::Ready(packet) = endpoint.packets.poll_recv(context) {
-                return Poll::Ready((*uuid, packet.map_or(Received::Closed, Received::Packet)));
-            }
-            if let Some(controls) = &mut endpoint.controls {
-                match controls.poll_recv(context) {
-                    Poll::Ready(Some(message)) => {
-                        return Poll::Ready((*uuid, Received::Control(message)));
-                    }
-                    Poll::Ready(None) => endpoint.controls = None,
-                    Poll::Pending => {}
-                }
+        for (uuid, transfers) in endpoints.iter_mut() {
+            if let Poll::Ready(transfer) = transfers.poll_recv(context) {
+                return Poll::Ready((*uuid, transfer));
             }
         }
         Poll::Pending
@@ -64,8 +41,8 @@ pub(crate) async fn run(
     notify: Arc<Notify>,
 ) {
     let publication = Publication(snapshots);
-    let mut units: BTreeMap<Uuid, Endpoint<Packet, DeviceMsg>> = BTreeMap::new();
-    let mut dongles: BTreeMap<Uuid, Endpoint<MuxMsg, UsbMuxCtrlMsg>> = BTreeMap::new();
+    let mut units: BTreeMap<Uuid, mpsc::Receiver<Vec<u8>>> = BTreeMap::new();
+    let mut dongles: BTreeMap<Uuid, mpsc::Receiver<Vec<u8>>> = BTreeMap::new();
     let mut ticker = tokio::time::interval(Duration::from_millis(10));
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     ticker.tick().await;
@@ -84,16 +61,14 @@ pub(crate) async fn run(
                             if let Some(unit) = model.units.get_mut(&uuid) && unit.plugged {
                                 unit.disconnect_usb();
                                 unit.usb = Some(connection.replies);
-                                unit.control = Some(connection.events);
-                                units.insert(uuid, Endpoint { packets: connection.packets, controls: Some(connection.controls) });
+                                units.insert(uuid, connection.transfers);
                             }
                         }
                         Pending::Dongle(uuid, connection) => {
                             if let Some(dongle) = model.dongles.get_mut(&uuid) && dongle.plugged {
                                 dongle.disconnect_mux();
                                 dongle.mux = Some(connection.replies);
-                                dongle.control = Some(connection.events);
-                                dongles.insert(uuid, Endpoint { packets: connection.packets, controls: Some(connection.controls) });
+                                dongles.insert(uuid, connection.transfers);
                             }
                         }
                     }
@@ -108,18 +83,16 @@ pub(crate) async fn run(
             },
             (uuid, received) = receive(&mut units) => {
                 match received {
-                    Received::Packet(packet) => model.unit_packet(uuid, packet),
-                    Received::Control(message) => model.unit_control(uuid, message),
-                    Received::Closed => {
+                    Some(transfer) => model.unit_transfer(uuid, &transfer),
+                    None => {
                         if let Some(unit) = model.units.get_mut(&uuid) { unit.disconnect_usb(); }
                     }
                 }
             },
             (uuid, received) = receive(&mut dongles) => {
                 match received {
-                    Received::Packet(message) => model.mux_message(uuid, message),
-                    Received::Control(message) => model.dongle_control(uuid, message),
-                    Received::Closed => {
+                    Some(transfer) => model.mux_transfer(uuid, &transfer),
+                    None => {
                         if let Some(dongle) = model.dongles.get_mut(&uuid) { dongle.disconnect_mux(); }
                     }
                 }

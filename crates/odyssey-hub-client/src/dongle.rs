@@ -7,16 +7,48 @@ use odyssey_hub_server_interface as proto;
 pub struct DongleInfo {
     /// Since: Odyssey Desktop 0.5.0 (earliest tagged release).
     pub id: String,
+    /// Newest protocol version the dongle speaks.
+    ///
     /// Since: Odyssey Desktop 0.5.0 (earliest tagged release).
-    pub protocol_version: [u16; 3], // mux endpoint protocol
-    /// Since: Odyssey Desktop 0.5.0 (earliest tagged release).
-    pub control_protocol_version: [u16; 3], // control endpoint protocol
+    pub protocol_version: [u16; 3],
     /// Since: Odyssey Desktop 0.5.0 (earliest tagged release).
     pub firmware_version: [u32; 3],
     /// Since: Odyssey Desktop 0.5.0 (earliest tagged release).
     pub connected_devices: Vec<[u8; 6]>,
     /// Since: Odyssey Desktop 0.5.0 (earliest tagged release).
     pub bonded_devices: Vec<[u8; 6]>,
+    /// Whether the hub talks to the dongle. A dongle that is not ready reports no versions and
+    /// no devices.
+    ///
+    /// Since: Unreleased.
+    pub state: DongleState,
+}
+
+/// Whether the hub can talk to a dongle.
+///
+/// Since: Unreleased.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DongleState {
+    /// The dongle answers and its devices are listed.
+    #[default]
+    Ready,
+    /// Firmware older than wire protocol 1. Only a bootloader update reaches it.
+    UpdateRequired,
+    /// The dongle speaks a newer protocol than this Desktop.
+    DesktopUpdateRequired,
+    /// The hub reports a state this client does not recognise.
+    ///
+    /// Since: Unreleased.
+    Unknown,
+}
+
+fn dongle_state(state: i32) -> DongleState {
+    match proto::DongleState::try_from(state) {
+        Ok(proto::DongleState::Ready) => DongleState::Ready,
+        Ok(proto::DongleState::UpdateRequired) => DongleState::UpdateRequired,
+        Ok(proto::DongleState::DesktopUpdateRequired) => DongleState::DesktopUpdateRequired,
+        Err(_unknown) => DongleState::Unknown,
+    }
 }
 
 impl TryFrom<proto::Dongle> for DongleInfo {
@@ -26,10 +58,10 @@ impl TryFrom<proto::Dongle> for DongleInfo {
         Ok(Self {
             id: dongle.id,
             protocol_version: protocol_version_triplet(dongle.protocol_version)?,
-            control_protocol_version: protocol_version_triplet(dongle.control_protocol_version)?,
             firmware_version: firmware_version_triplet(dongle.firmware_version),
             connected_devices: addresses(&dongle.connected_devices)?,
             bonded_devices: addresses(&dongle.bonded_devices)?,
+            state: dongle_state(dongle.state),
         })
     }
 }
@@ -78,20 +110,25 @@ mod tests {
     }
 
     #[test]
-    fn converts_versions_and_defaults_missing_ones_to_zero() {
+    #[expect(
+        deprecated,
+        reason = "the wire message still carries the retired field"
+    )]
+    fn converts_versions() {
         let info = DongleInfo::try_from(proto::Dongle {
             id: "dongle-1".to_owned(),
             firmware_version: Some(version(1, 2, 3)),
             protocol_version: Some(version(4, 5, 6)),
-            control_protocol_version: None,
             connected_devices: vec![],
             bonded_devices: vec![],
+            state: proto::DongleState::UpdateRequired.into(),
+            control_protocol_version: None,
         })
         .unwrap();
         assert_eq!(info.id, "dongle-1");
         assert_eq!(info.firmware_version, [1, 2, 3]);
         assert_eq!(info.protocol_version, [4, 5, 6]);
-        assert_eq!(info.control_protocol_version, [0, 0, 0]);
+        assert_eq!(info.state, DongleState::UpdateRequired);
     }
 
     #[test]
@@ -107,5 +144,15 @@ mod tests {
         })
         .unwrap();
         assert_eq!(info.firmware_version, [65_536, 0, 0]);
+    }
+
+    #[test]
+    fn preserves_dongles_with_unknown_states() {
+        let info = DongleInfo::try_from(proto::Dongle {
+            state: 99,
+            ..proto::Dongle::default()
+        })
+        .expect("unknown states do not invalidate dongles");
+        assert_eq!(info.state, DongleState::Unknown);
     }
 }

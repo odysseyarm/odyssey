@@ -15,14 +15,14 @@ impl FirmwareVersionString {
     }
 }
 
-impl TryFrom<&str> for FirmwareVersionString {
-    type Error = FirmwareVersionStringError;
+impl core::str::FromStr for FirmwareVersionString {
+    type Err = FirmwareVersionStringError;
 
-    fn try_from(value: &str) -> Result<Self, Self::Error> {
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
         let mut result = heapless::String::new();
         result
             .push_str(value)
-            .map_err(|_| FirmwareVersionStringError::TooLong)?;
+            .map_err(|_capacity| FirmwareVersionStringError::TooLong)?;
         Ok(Self(result))
     }
 }
@@ -39,35 +39,4 @@ impl core::ops::Deref for FirmwareVersionString {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FirmwareVersionStringError {
     TooLong,
-}
-
-#[cfg(feature = "minicbor")]
-impl<C> minicbor::Encode<C> for FirmwareVersionString {
-    fn encode<W: minicbor::encode::Write>(
-        &self,
-        e: &mut minicbor::Encoder<W>,
-        _ctx: &mut C,
-    ) -> Result<(), minicbor::encode::Error<W::Error>> {
-        e.str(self.as_str())?;
-        Ok(())
-    }
-}
-
-#[cfg(feature = "minicbor")]
-impl<C> minicbor::CborLen<C> for FirmwareVersionString {
-    fn cbor_len(&self, _ctx: &mut C) -> usize {
-        let len = self.as_str().len();
-        len + if len <= 23 { 1 } else { 2 }
-    }
-}
-
-#[cfg(feature = "minicbor")]
-impl<'b, C> minicbor::Decode<'b, C> for FirmwareVersionString {
-    fn decode(
-        d: &mut minicbor::Decoder<'b>,
-        _ctx: &mut C,
-    ) -> Result<Self, minicbor::decode::Error> {
-        Self::try_from(d.str()?)
-            .map_err(|_| minicbor::decode::Error::message("firmware version exceeds 80 bytes"))
-    }
 }

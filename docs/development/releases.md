@@ -1,0 +1,23 @@
+# Releases
+
+Odyssey publishes desktop releases and firmware assets from GitHub Actions. Changes to release manifests and release tooling go through reviewed pull requests; see the [contributor workflow](../../CONTRIBUTING.md) for merge requirements. This page records publication triggers and gates.
+
+## Desktop channels
+
+[Desktop Release](../../.github/workflows/desktop-release.yml) builds Stable releases from tags named `odyssey-desktop-vX.Y.Z`. The tag must match `crates/odyssey-desktop/Cargo.toml` and use clean `X.Y.Z` SemVer. Pushes to `master` that change paths listed in the workflow publish Nightly; a manual run on `master` can publish one on demand. A manual run with `publish_release=false` builds and checks without publishing. Runs dispatched from other branches never publish.
+
+Nightly uses one rolling prerelease, `odyssey-desktop-nightly`. Its version is the next patch after the crate version, with the source commit's UTC timestamp and short hash. Publication serializes runs and retains only the newest queued run. Rebuilding the same commit reproduces its version. Stable tags keep the package version unchanged. Windows installers use the numeric `X.Y.Z` portion for MSI upgrade checks; firmware compatibility uses full SemVer, so a Nightly remains below the corresponding Stable version floor.
+
+The release job waits for Windows installer bundling and install/uninstall smoke checks, the isolated Windows GUI result, the AppImage build and contract check, and the NixOS build and glibc check. Only after those jobs succeed does it publish the Windows installers, AppImage, and NixOS store-path asset. Stable releases also publish the matching Rust API docs. Nightly publication refreshes website downloads; stable and nightly both update public Nix channels after GitHub release publication.
+
+The public `odysseyarm/odyssey-nix` repository holds `stable` and `nightly` channel metadata. Channel updates publish the AppImage under a digest-addressed immutable URL, verify the downloaded digest, then update `channels.json`. A flake lock pins its selected channel until `nix flake update` advances it. See [NixOS installation](../install/nixos.md).
+
+The full Windows installer includes Orbbec camera software and supports installation and camera calibration without internet access. For computers that must never connect to the internet, use `OFFLINE_MODE=1`; see the [offline-mode reference](../../crates/odyssey-desktop/OFFLINE.md). The online installer and AppImage do not bundle that camera software.
+
+## Firmware and bootloader tags
+
+The [dongle release workflow](../../.github/workflows/dongle-release.yml) builds on `dongle-vX.Y.Z` tags. The tag version must match `firmware/dongle-fw/Cargo.toml`. A manual workflow run builds and uploads artifacts but does not publish a release. The tag workflow leaves an existing GitHub release untouched.
+
+The [bootloader release workflow](../../.github/workflows/bootloader-release.yml) builds tags named `<device>-bootloader-v<version>` for supported bootloader devices. The version must match the relevant firmware bootloader crate. A manual run takes a tag string and builds artifacts without publishing. A tag push skips publication if a release with that tag already exists, protecting assets that a firmware release may already reference. Bootloader assets are referenced by manifests and must not be deleted.
+
+Firmware images embed their source revision; build release artifacts from the clean committed revision that CI should publish. The release workflows validate their relevant inputs and versions. Preserve generated assets and their manifest hashes when updating published firmware; see [offline firmware pack contents](../../crates/odyssey-desktop/OFFLINE.md#the-firmware-pack).

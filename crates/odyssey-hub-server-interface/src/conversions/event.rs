@@ -21,13 +21,9 @@ impl From<common::events::TrackingEvent> for device_event::TrackingEvent {
     }
 }
 
-/// Packet events carry a postcard payload, so encoding can fail and must not
-/// unwind the hub's event-forwarding task.
-impl TryFrom<common::events::Event> for Event {
-    type Error = postcard::Error;
-
-    fn try_from(value: common::events::Event) -> Result<Self, Self::Error> {
-        Ok(match value {
+impl From<common::events::Event> for Event {
+    fn from(value: common::events::Event) -> Self {
+        match value {
             common::events::Event::DeviceEvent(common::events::DeviceEvent(device, kind)) => {
                 let device_pb: Device = device.into();
                 let oneof = match kind {
@@ -49,11 +45,6 @@ impl TryFrom<common::events::Event> for Event {
                             timestamp: e.timestamp,
                         })
                     }
-                    common::events::DeviceEventKind::PacketEvent(pkt) => {
-                        device_event::DeviceEventOneof::Packet(device_event::PacketEvent {
-                            bytes: postcard::to_allocvec(&pkt)?,
-                        })
-                    }
                     common::events::DeviceEventKind::ZeroResult(success) => {
                         device_event::DeviceEventOneof::ZeroResult(device_event::ZeroResultEvent {
                             success,
@@ -64,7 +55,7 @@ impl TryFrom<common::events::Event> for Event {
                             device_event::SaveZeroResultEvent { success },
                         )
                     }
-                    common::events::DeviceEventKind::CapabilitiesChanged => {
+                    common::events::DeviceEventKind::StateChanged => {
                         device_event::DeviceEventOneof::CapabilitiesChanged(
                             device_event::CapabilitiesChangedEvent {},
                         )
@@ -113,7 +104,7 @@ impl TryFrom<common::events::Event> for Event {
                     },
                 )),
             },
-        })
+        }
     }
 }
 
@@ -169,11 +160,6 @@ impl TryFrom<Event> for common::events::Event {
                             timestamp: e.timestamp,
                         })
                     }
-                    device_event::DeviceEventOneof::Packet(device_event::PacketEvent { bytes }) => {
-                        let pkt: odyssey_usb::packets::vm::Packet =
-                            postcard::from_bytes(&bytes).map_err(|_conversion_error| ())?;
-                        common::events::DeviceEventKind::PacketEvent(pkt)
-                    }
                     device_event::DeviceEventOneof::ZeroResult(e) => {
                         common::events::DeviceEventKind::ZeroResult(e.success)
                     }
@@ -181,8 +167,9 @@ impl TryFrom<Event> for common::events::Event {
                         common::events::DeviceEventKind::SaveZeroResult(e.success)
                     }
                     device_event::DeviceEventOneof::CapabilitiesChanged(_) => {
-                        common::events::DeviceEventKind::CapabilitiesChanged
+                        common::events::DeviceEventKind::StateChanged
                     }
+                    device_event::DeviceEventOneof::Packet(_) => return Err(()),
                     device_event::DeviceEventOneof::PairingResult(e) => {
                         common::events::DeviceEventKind::PairingResult {
                             success: e.success,
@@ -251,13 +238,5 @@ mod tests {
         ));
         common::events::Event::try_from(event)
             .expect_err("missing angular velocity must be rejected");
-    }
-
-    #[test]
-    fn malformed_packet_is_an_error() {
-        let event = wire_event(device_event::DeviceEventOneof::Packet(
-            device_event::PacketEvent { bytes: vec![] },
-        ));
-        common::events::Event::try_from(event).expect_err("empty packet must be rejected");
     }
 }

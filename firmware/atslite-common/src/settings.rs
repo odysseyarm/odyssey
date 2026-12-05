@@ -19,16 +19,16 @@ use core::cell::RefCell;
 use cfg_noodle::flash::Flash;
 use cfg_noodle::minicbor::{CborLen, Decode, Encode};
 use cfg_noodle::mutex::raw_impls::cs::CriticalSectionRawMutex as NoodleRawMutex;
-use cfg_noodle::sequential_storage::cache::NoCache;
+use cfg_noodle::sequential_storage::cache::Cache;
 use cfg_noodle::{StorageList, StorageListNode, minicbor};
 use defmt::Format;
 use embassy_executor::Spawner;
-use embassy_futures::select::{Either, select};
+use embassy_futures::join::join4;
 use embassy_nrf::nvmc::{Nvmc, PAGE_SIZE};
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::blocking_mutex::raw::{CriticalSectionRawMutex, ThreadModeRawMutex};
 use embassy_sync::signal::Signal;
-use embassy_time::{Duration, Instant, Timer, WithTimeout as _};
+use embassy_time::Duration;
 /// Since: Odyssey Desktop 0.7.0.
 pub use settings_region::get_settings_region;
 
@@ -80,77 +80,24 @@ async fn settings_worker(
     region: core::ops::Range<u32>,
     auto_interval: Duration,
 ) {
-    let mut flash = Flash::new(flash_dev, region, NoCache::new());
-
+    let mut flash = Flash::new(flash_dev, region, Cache::new_uncached());
     let mut buffer = [0u8; 4080];
-
-    loop {
-        let read_fut = async {
-            LIST.needs_read().await;
-            loop {
-                if LIST
-                    .needs_read()
-                    .with_timeout(Duration::from_millis(100))
-                    .await
-                    .is_err()
-                {
-                    break;
-                }
+    donger_common::settings_worker::run(
+        &LIST,
+        &mut flash,
+        &mut buffer,
+        &SETTINGS_FLUSH,
+        &SETTINGS_SETTLED,
+        auto_interval,
+        |error| {
+            if matches!(error, cfg_noodle::error::LoadStoreError::FlashRead(_)) {
+                crate::startup_diagnostics::Phase::SettingsUnreadable.publish();
+            } else {
+                crate::startup_diagnostics::Phase::SettingsInconsistent.publish();
             }
-        };
-
-        let write_fut = async {
-            let wait_write = async {
-                LIST.needs_write().await;
-                loop {
-                    if LIST
-                        .needs_write()
-                        .with_timeout(Duration::from_millis(1000))
-                        .await
-                        .is_err()
-                    {
-                        break;
-                    }
-                }
-            };
-            // Woken by queued writes or by an explicit flush.
-            match select(wait_write, SETTINGS_FLUSH.wait()).await {
-                Either::First(_) => {}
-                Either::Second(_) => {}
-            }
-        };
-
-        // Write anyway every `auto_interval`, so changes land even if nobody signals.
-        let tick_fut = Timer::after(auto_interval);
-
-        match select(read_fut, select(write_fut, tick_fut)).await {
-            Either::First(_) => {
-                let start = Instant::now();
-                match LIST.process_reads(&mut flash, &mut buffer).await {
-                    Ok(rpt) => defmt::debug!("process_reads ok: {:?}", rpt),
-                    Err(e) => defmt::error!("process_reads err: {:?}", e),
-                }
-                defmt::trace!("reads in {:?}", start.elapsed());
-            }
-            Either::Second(Either::First(_)) | Either::Second(Either::Second(_)) => {
-                let start = Instant::now();
-                match LIST.process_writes(&mut flash, &mut buffer).await {
-                    Ok(rpt) => defmt::debug!("process_writes ok: {:?}", rpt),
-                    Err(e) => defmt::debug!("process_writes err: {:?}", e),
-                }
-                defmt::trace!("writes in {:?}", start.elapsed());
-
-                // Garbage-collect after every write pass.
-                let start = Instant::now();
-                match LIST.process_garbage(&mut flash, &mut buffer).await {
-                    Ok(rpt) => defmt::trace!("process_garbage ok: {:?}", rpt),
-                    Err(e) => defmt::error!("process_garbage err: {:?}", e),
-                }
-                defmt::trace!("gc in {:?}", start.elapsed());
-                SETTINGS_SETTLED.signal(());
-            }
-        }
-    }
+        },
+    )
+    .await
 }
 
 /// Since: Odyssey Desktop 0.7.0.
@@ -197,20 +144,20 @@ pub async fn init_core(
     spawner.spawn(settings_worker(flash_dev, region.clone(), Duration::from_secs(10)).unwrap());
 }
 
-/// Loads the BLE bonds into owned settings, moving a bond stored by single-bond firmware into
-/// the first slot. Call after `init_core()`, then load any board-specific nodes before
-/// publishing the settings for the application tasks.
+/// Loads every node of this crate, moving a bond stored by single-bond firmware into the first
+/// slot. Call after `init_core()`. Await it together with any board-specific node loading, for
+/// example with `join`, so one flash read serves all of them, then `publish` the result.
 ///
 /// Since: Odyssey Desktop 0.7.0.
 pub async fn init_nodes() -> Settings {
-    let mut h_legacy = NODE_BLE_BOND
-        .attach_with_default(&LIST, ble_bond_default)
-        .await
-        .unwrap();
-    let mut h_bonds = NODE_BLE_BONDS
-        .attach_with_default(&LIST, BleBonds::default)
-        .await
-        .unwrap();
+    let (h_legacy, h_bonds, h_general, h_pag) = join4(
+        NODE_BLE_BOND.attach_with_default(&LIST, ble_bond_default),
+        NODE_BLE_BONDS.attach_with_default(&LIST, BleBonds::default),
+        NODE_GENERAL.attach_with_default(&LIST, GeneralSettings::default),
+        NODE_PAG.attach_with_default(&LIST, PagSettings::default),
+    )
+    .await;
+    let (mut h_legacy, mut h_bonds) = (h_legacy.unwrap(), h_bonds.unwrap());
 
     let mut bonds = h_bonds.load();
     let legacy = h_legacy.load();
@@ -225,28 +172,9 @@ pub async fn init_nodes() -> Settings {
 
     Settings {
         ble_bonds: bonds,
-        general: GeneralSettings::default(),
-        pag: PagSettings::default(),
+        general: h_general.unwrap().load(),
+        pag: h_pag.unwrap().load(),
     }
-}
-
-/// Attaches the general and PAG nodes and loads them into `settings`. For boards that use this
-/// crate's `GeneralSettings`/`PagSettings`, such as lite1. Call after `init_nodes()`.
-///
-/// Since: Odyssey Desktop 0.7.0.
-pub async fn init_board_nodes(settings: &mut Settings) {
-    let h_general = NODE_GENERAL
-        .attach_with_default(&LIST, GeneralSettings::default)
-        .await
-        .unwrap();
-
-    let h_pag = NODE_PAG
-        .attach_with_default(&LIST, PagSettings::default)
-        .await
-        .unwrap();
-
-    settings.general = h_general.load();
-    settings.pag = h_pag.load();
 }
 
 /// Since: Odyssey Desktop 0.7.0.
@@ -516,16 +444,16 @@ impl Default for GeneralSettings {
 
 impl GeneralSettings {
     /// Since: Odyssey Desktop 0.7.0.
-    pub fn set_general_config(&mut self, config: &odyssey_protocol::wire::GeneralConfig) {
-        use odyssey_protocol::wire::GeneralConfig as GC;
-        match config {
-            GC::ImpactThreshold(v) => self.impact_threshold = *v,
-            GC::SuppressMs(v) => self.suppress_ms = *v,
-            GC::AccelConfig(v) => self.accel_config = v.clone().into(),
-            GC::GyroConfig(v) => self.gyro_config = v.clone(),
-            GC::CameraModelNf(v) => self.camera_model_nf = v.clone(),
-            GC::CameraModelWf(v) => self.camera_model_wf = v.clone(),
-            GC::StereoIso(v) => self.stereo_iso = v.clone(),
+    pub fn set_general_config(&mut self, config: &odyssey_protocol::v1::ConfigValue) {
+        use odyssey_protocol::v1::ConfigValue as CV;
+        match *config {
+            CV::ImpactThreshold(v) => self.impact_threshold = v,
+            CV::SuppressMs(v) => self.suppress_ms = v,
+            CV::Accel(v) => self.accel_config = v.into(),
+            CV::Gyro(v) => self.gyro_config = v.into(),
+            CV::CameraNf(v) => self.camera_model_nf = v.into(),
+            CV::CameraWf(v) => self.camera_model_wf = v.into(),
+            CV::StereoIso(v) => self.stereo_iso = v.into(),
         }
     }
 }

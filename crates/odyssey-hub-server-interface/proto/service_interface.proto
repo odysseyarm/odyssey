@@ -116,16 +116,33 @@ enum EventsTransport {
   BLUETOOTH = 1; // Events arrive over BLE.
 }
 
+enum DeviceGate {
+  DEVICE_GATE_NONE = 0;
+  DEVICE_GATE_UPDATE_REQUIRED = 1;
+  DEVICE_GATE_DESKTOP_UPDATE_REQUIRED = 2;
+  DEVICE_GATE_CONNECT_OVER_USB = 3;
+  DEVICE_GATE_SCHEMA_MISMATCH = 4;
+}
+
+enum DfuMode {
+  DFU_MODE_NONE = 0;
+  DFU_MODE_BOOTLOADER = 1;
+  DFU_MODE_APPLICATION = 2;
+}
+
 message Device {
   bytes uuid = 1;
   Transport transport = 2;
   FirmwareVersion firmware_version = 3; // May be unset; check presence before use.
-  uint32 capabilities = 4; // Bitfield: 0x01 = CONTROL, 0x02 = EVENTS, 0x04 = DFU, 0x08 = NETCORE_KNOWN, 0x10 = AUTO_TRANSPORT
+  // Bitfield: 0x01 = CONTROL, 0x02 = EVENTS, 0x04 = DFU, 0x08 = NETCORE_KNOWN, 0x10 = AUTO_TRANSPORT.
+  // Filled for released clients; read `control`, `events_connected`, `dfu`,
+  // `netcore_known` and `auto_transport` instead.
+  uint32 capabilities = 4 [deprecated = true];
   EventsTransport events_transport = 5;
   bool events_connected = 6; // True while events are arriving.
   uint32 product_id = 7; // USB PID (0x520F=AtsVm, 0x5210=AtsLite, 0x5211=Lite1, 0x5212=Mux), 0=unknown
   string name = 8; // BLE bond name, USB product string, or a name the user set.
-  uint32 netcore_release = 9; // nRF5340 net core release counter, 0=unknown or not reported
+  uint32 netcore_release = 9; // nRF5340 net core release counter, 0 when `netcore_known` is false.
   // `X.Y.Z` (Stable) or `X.Y.Z-nightly.YYYYMMDD.tHHMMSS.g<12 hex>` (Nightly),
   // absent when the device reported no Odyssey release version.
   // # Since
@@ -136,6 +153,11 @@ message Device {
   // # Since
   // Unreleased.
   FirmwareVersion bootloader_version = 11;
+  DeviceGate gate = 12;
+  bool control = 13;
+  DfuMode dfu = 14;
+  bool auto_transport = 15;
+  bool netcore_known = 16; // `netcore_release` is a settled reading.
 }
 
 // Only the first message's fields are read; later messages are lease renewals.
@@ -205,10 +227,6 @@ message DeviceEvent {
     uint32 timestamp = 1;
   }
 
-  message PacketEvent {
-    bytes bytes = 1;
-  }
-
   message ZeroResultEvent {
     bool success = 1;
   }
@@ -216,9 +234,14 @@ message DeviceEvent {
     bool success = 1;
   }
 
-  message CapabilitiesChangedEvent {
-    // The changed capabilities are in `DeviceEvent.device`.
+  // Raw device packets are no longer forwarded; this event is never sent.
+  message PacketEvent {
+    option deprecated = true;
+    bytes bytes = 1;
   }
+
+  // The device's new state is in `DeviceEvent.device`.
+  message CapabilitiesChangedEvent {}
 
   message PairingResultEvent {
     bool success = 1;
@@ -236,7 +259,7 @@ message DeviceEvent {
     AccelerometerEvent accelerometer = 2;
     TrackingEvent tracking = 3;
     ImpactEvent impact = 4;
-    PacketEvent packet = 7;
+    PacketEvent packet = 7 [deprecated = true];
     ZeroResultEvent zero_result = 8;
     SaveZeroResultEvent save_zero_result = 9;
     CapabilitiesChangedEvent capabilities_changed = 10;
@@ -462,9 +485,17 @@ message Dongle {
   string id = 1; // USB serial number or unique identifier
   FirmwareVersion firmware_version = 2;
   repeated bytes connected_devices = 3; // BLE addresses of connected devices
-  FirmwareVersion protocol_version = 4; // Mux endpoint protocol version, despite the generic name.
+  FirmwareVersion protocol_version = 4; // Newest protocol version the dongle speaks.
   repeated bytes bonded_devices = 5; // BLE addresses of bonded devices
-  FirmwareVersion control_protocol_version = 6; // dongle control endpoint protocol version
+  // Always empty: the dongle has one protocol, reported in `protocol_version`.
+  FirmwareVersion control_protocol_version = 6 [deprecated = true];
+  DongleState state = 7;
+}
+
+enum DongleState {
+  DONGLE_STATE_READY = 0;
+  DONGLE_STATE_UPDATE_REQUIRED = 1; // Firmware predates postcard format generation 1. Nothing is sent to it.
+  DONGLE_STATE_DESKTOP_UPDATE_REQUIRED = 2; // Firmware's minimum supported wire-protocol version exceeds this Desktop build's maximum. Nothing is sent to it.
 }
 
 message SubscribeDongleListRequest {}

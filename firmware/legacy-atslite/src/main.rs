@@ -6,21 +6,28 @@
 #![no_std]
 
 use core::cell::RefCell;
+use core::convert::Infallible;
+use core::future::pending;
+use core::pin::pin;
 
+use atslite_common::startup_diagnostics::{self, Phase};
 use better_dfu::application::DfuMarker;
 use better_dfu::consts::DfuAttributes;
 use better_dfu::{Control, ResetDeferred, usb_dfu};
 use defmt_rtt as _;
 use embassy_embedded_hal::adapter::BlockingAsync;
 use embassy_executor::Spawner;
+use embassy_futures::join::join;
+use embassy_futures::select::{Either, select};
 use embassy_nrf::gpio::{self, Input, Pin};
 use embassy_nrf::mode::Async;
 use embassy_nrf::nvmc::Nvmc;
 use embassy_nrf::twim::{self, Twim};
 use embassy_nrf::{pac, peripherals};
 use embassy_sync::blocking_mutex::Mutex;
-use embassy_sync::blocking_mutex::raw::NoopRawMutex;
+use embassy_sync::blocking_mutex::raw::{CriticalSectionRawMutex, NoopRawMutex};
 use embassy_sync::mutex::Mutex as AsyncMutex;
+use embassy_sync::signal::Signal;
 use embassy_time::{Delay, Timer};
 use embassy_usb::msos;
 use legacy_atslite::l2cap::AtsliteL2capChannels;
@@ -30,6 +37,7 @@ use legacy_atslite::pmic_leds::{LedIdx, LedState, PmicLedAnimator, PmicLedsHandl
 use legacy_atslite::{
     Irqs, ble, imu, nrf5340_init, power, power_button, power_state, split_board, utils,
 };
+use legacy_atslite_boot_api::BootConfirmation;
 use legacy_common::object_mode::{ObjectModeContext, object_mode};
 use legacy_common::odyssey_protocol::control::device::TransportMode;
 use legacy_common::{Paj, settings, usb};
@@ -41,6 +49,10 @@ const DFU_INTERFACE_GUID: &str = "{72DC6483-1013-4BC3-B1CF-6A02DDAEFCE5}";
 
 const FIRMWARE_VERSION: [u32; 3] = odyssey_version::cargo_version!();
 const FIRMWARE_VERSION_STRING: &str = odyssey_version::cargo_semver!();
+
+// Leave time for startup crashes in USB, BLE, or tracking to roll back the trial image.
+const BOOT_CONFIRM_DELAY_SECS: u64 = 10;
+static BLE_STARTED: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 
 unsafe extern "C" {
     static __bootloader_state_start: u32;
@@ -88,7 +100,7 @@ impl<'a> DfuMarker for AppDfuMarker<'a> {
 
         let result = self.flash.lock(|flash_cell| {
             let mut flash = flash_cell.borrow_mut();
-            legacy_atslite_boot_api::BootConfirmation::request_dfu_with(&mut flash)
+            BootConfirmation::request_dfu_with(&mut flash)
         });
 
         match result {
@@ -184,11 +196,12 @@ async fn main(spawner: Spawner) {
     let (_cp, p) = nrf5340_init::init();
     defmt::info!("nrf5340_init complete");
 
-    // NVMC is shared between DFU and settings.
     defmt::info!("Initializing NVMC...");
     static NVMC: StaticCell<Mutex<NoopRawMutex, RefCell<Nvmc<'static>>>> = StaticCell::new();
     let nvmc = NVMC.init_with(|| Mutex::new(RefCell::new(Nvmc::new(p.NVMC))));
     defmt::info!("NVMC initialized");
+    BootConfirmation::cache_boot_state();
+    log_boot_state("at startup");
     spawner.spawn(
         atslite_common::ota::task(
             ota_flash_slots(nvmc),
@@ -201,8 +214,6 @@ async fn main(spawner: Spawner) {
     defmt::info!("Splitting board peripherals...");
     let board: Board = split_board!(p);
     defmt::info!("Board peripherals split");
-
-    // Boot is confirmed after IMU init, further down.
 
     defmt::info!("Initializing PMIC...");
     let mut twim_cfg = twim::Config::default();
@@ -273,6 +284,7 @@ async fn main(spawner: Spawner) {
     spawner.spawn(power_button_task(pwr_btn_task, pmic, pmic_leds).unwrap());
     defmt::info!("Power tasks spawned");
 
+    Phase::Sensors.publish();
     defmt::info!("Initializing PAJ sensors...");
     let mut paj_cfg = embassy_nrf::spim::Config::default();
     paj_cfg.frequency = embassy_nrf::spim::Frequency::M8;
@@ -356,24 +368,8 @@ async fn main(spawner: Spawner) {
     .await;
     defmt::info!("IMU initialized");
 
-    // boot-api's mark_booted also caches the boot state for later DFU requests.
-    log_boot_state("before mark_booted");
-
-    nvmc.lock(|flash_cell| {
-        let mut flash = flash_cell.borrow_mut();
-        legacy_atslite_boot_api::BootConfirmation::mark_booted(&mut *flash)
-            .expect("Failed to mark boot");
-    });
-
-    log_boot_state("after mark_booted");
-
-    // Device control channels exist before USB, because the host sends control
-    // requests right after enumeration. The same channels are registered in
-    // common (USB handler) and atslite_common (device_control_task) so both
-    // share one set of queues.
-    let (ctrl_evt_ch, ctrl_cmd_ch) = legacy_common::device_control::init();
-    legacy_common::device_control::register(ctrl_evt_ch, ctrl_cmd_ch);
-    atslite_common::device_control::register(ctrl_evt_ch, ctrl_cmd_ch);
+    // The control task answers bonds and pairing on the legacy USB link.
+    atslite_common::device_control::register_usb_sink(usb::try_send_reply);
 
     static DFU_STATE: StaticCell<Control<AppDfuMarker<'static>, ResetDeferred>> = StaticCell::new();
     let dfu_state = DFU_STATE.init(Control::new(
@@ -393,6 +389,7 @@ async fn main(spawner: Spawner) {
         Irqs,
         vbus,
         |builder| {
+            startup_diagnostics::register(builder);
             // DFU runtime interface, for detach.
             usb_dfu(
                 builder,
@@ -411,42 +408,28 @@ async fn main(spawner: Spawner) {
     spawner.spawn(usb::run_usb(usb_dev).unwrap());
     spawner.spawn(dfu_reset_task().unwrap());
 
-    // Flash writes on the nRF5340 keep running in hardware after the NVMC call
-    // returns, and re-creating NVMC while the controller is busy corrupts the
-    // latest write. 200 ms covers the boot confirmation write at 0xD000.
-    Timer::after_millis(200).await;
-
+    Phase::Settings.publish();
     let nvmc_async = nvmc.lock(|_f| {
-        // Stealing NVMC is sound here: nothing else writes flash in normal
-        // operation, and a DFU detach resets the device.
-        // SAFETY: serialized flash owner is sole NVMC owner. DFU detaches by resetting.
+        // SAFETY: All NVMC access runs on the thread executor and uses blocking operations.
         BlockingAsync::new(unsafe { Nvmc::new(peripherals::NVMC::steal()) })
     });
-    // Settings come up in phases. First the shared settings worker owned by atslite-common.
     use atslite_common::settings as shared_settings;
     shared_settings::init_core(&spawner, nvmc_async).await;
 
-    // Then the legacy board-specific nodes, on the shared LIST.
-    let settings_ref = {
+    // The legacy nodes and atslite-common's nodes ("settings/general" among them, which
+    // device_control_task uses for FlashSettings, SetDeviceName and WriteConfig) share the
+    // worker's LIST, so loading them together costs one flash read.
+    let (settings_ref, atslite_settings) = join(
+        settings::init_legacy_settings(&shared_settings::LIST, shared_settings::settings_flush_now),
+        shared_settings::init_nodes(),
+    )
+    .await;
+    Phase::SensorSettings.publish();
+    {
         let mut r2 = paj_r2_mutex.lock().await;
         let mut r3 = paj_r3_mutex.lock().await;
-        settings::init_legacy_settings(
-            &shared_settings::LIST,
-            shared_settings::settings_flush_now,
-            &mut *r2,
-            &mut *r3,
-        )
-        .await
-        .unwrap()
-    };
-
-    // Load the shared settings before publishing them to other tasks.
-    let mut atslite_settings = shared_settings::init_nodes().await;
-
-    // General settings node (atslite-common schema), loaded from flash. This
-    // makes atslite_common own "settings/general", the key and schema that
-    // device_control_task uses for FlashSettings, SetDeviceName, WriteConfig.
-    shared_settings::init_board_nodes(&mut atslite_settings).await;
+        settings_ref.apply(&mut r2, &mut r3).await.unwrap();
+    }
 
     // Copy general settings into legacy common settings, which object_mode
     // reads through its &mut common::Settings.
@@ -468,16 +451,14 @@ async fn main(spawner: Spawner) {
     settings_ref.general.accel_config.accel_odr =
         imu::round_accel_odr_hz(settings_ref.general.accel_config.accel_odr);
 
-    // Boot state again, to catch corruption from settings init.
     log_boot_state("after settings init");
     defmt::info!("Settings initialization complete");
 
-    // A BLE FlashSettings (bulk PacketData::FlashSettings ->
+    // A BLE FlashSettings control frame (served in legacy-common object_mode ->
     // common::Settings::write()) persists general settings through
     // atslite-common's flash node.
     settings::register_general_write_fn(sync_and_write_general);
 
-    // Its channels were registered before USB init.
     spawner.spawn(
         legacy_atslite::device_control_task::device_control_task(
             FIRMWARE_VERSION,
@@ -549,9 +530,12 @@ async fn main(spawner: Spawner) {
     };
 
     defmt::info!("Initialization complete; entering object mode");
-    let handoff = match object_mode(0x5210, ctx).await {
-        Ok(handoff) => handoff,
-        Err(e) => {
+    Phase::Tracking.publish();
+    let mut confirmation = pin!(confirm_after_grace(nvmc));
+    let handoff = match select(object_mode(0x5210, ctx), confirmation.as_mut()).await {
+        Either::First(Ok(handoff)) => handoff,
+        Either::First(Err(e)) => {
+            Phase::TrackingError.publish();
             defmt::error!(
                 "object_mode exited with error: {:?}",
                 defmt::Debug2Format(&e)
@@ -560,11 +544,12 @@ async fn main(spawner: Spawner) {
                 Timer::after_secs(1).await;
             }
         }
+        Either::Second(never) => match never {},
     };
     // The sensors hold the register SPI borrows; dropping them frees the buses for image mode.
     drop(paj_r2_mutex);
     drop(paj_r3_mutex);
-    legacy_common::image_mode::run(handoff, move |camera| {
+    let image_mode = legacy_common::image_mode::run::<AtslitePlatform>(handoff, move |camera| {
         let mut config = embassy_nrf::spis::Config::default();
         config.mode = embassy_nrf::spis::MODE_3;
         if camera == odyssey_protocol::Port::Nf {
@@ -574,8 +559,20 @@ async fn main(spawner: Spawner) {
             let (serial, sck, mosi, _miso, cs) = r3_bus;
             embassy_nrf::spis::Spis::new_rxonly(serial, sck, mosi, cs, Irqs, config)
         }
-    })
-    .await
+    });
+    match select(image_mode, confirmation).await {
+        Either::First(never) => never,
+        Either::Second(never) => match never {},
+    }
+}
+
+async fn confirm_after_grace(flash: &Mutex<NoopRawMutex, RefCell<Nvmc<'static>>>) -> Infallible {
+    BLE_STARTED.wait().await;
+    Timer::after_secs(BOOT_CONFIRM_DELAY_SECS).await;
+    flash.lock(|cell| {
+        BootConfirmation::mark_booted(&mut cell.borrow_mut()).expect("Failed to mark boot");
+    });
+    pending().await
 }
 
 #[embassy_executor::task]
@@ -663,7 +660,11 @@ async fn power_button_task(
 
 #[embassy_executor::task]
 async fn ble_task(controller: ble::host::BleController, seed: [u8; 32]) {
-    ble::peripheral::run(controller, seed, "ATS USB", b"ATS").await;
+    join(
+        ble::peripheral::run(controller, seed, "ATS USB", b"ATS"),
+        async { BLE_STARTED.signal(()) },
+    )
+    .await;
 }
 
 #[embassy_executor::task]
@@ -712,7 +713,7 @@ async fn handle_pending_ship(
     defmt::trace!("Pending ship but VBUS present -> wait for removal");
     // Faux-off with VBUS present keeps the red charging LED on.
     leds.set_state(LedState::BattCharging).await;
-    embassy_futures::select::select(
+    select(
         async {
             power::VBUS_REMOVED_SIG.wait().await;
             pmic.lock().await.enter_ship_mode().await.unwrap();

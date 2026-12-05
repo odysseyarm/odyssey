@@ -348,7 +348,7 @@ let
         cp ${full}/bin/odyssey-desktop.exe $out/full/
         cp ${cargoPackager}/bin/cargo-packager.exe ${xtask}/bin/xtask.exe $out/tools/
         cp ${packagerConfig} $out/packager.json
-        cp ${common.source}/THIRD_PARTY_NOTICES.txt $out/
+        cp ${common.desktopNotices} $out/THIRD_PARTY_NOTICES.txt
 
         # Each is a 64-bit Windows binary, and the apps carry their icon and manifest.
         for exe in $out/online/odyssey-desktop.exe $out/full/odyssey-desktop.exe \

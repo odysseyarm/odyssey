@@ -1,19 +1,21 @@
-//! The dispatcher supervises this future alongside packet delivery. It is the
-//! sole owner of image sessions and never detaches cancellation cleanup tasks.
-use std::sync::{Arc, Weak};
+//! The dispatcher supervises this future alongside message delivery. It is the sole owner of
+//! image sessions and never detaches cancellation cleanup tasks.
+use std::sync::Arc;
+use std::time::Duration;
 
-use odyssey_protocol::image::{ImageCommand, ImageStatusCode, ImageStreamConfig};
-use odyssey_protocol::{Packet, PacketData, PacketType};
+use odyssey_protocol::image::{ImageCommand, ImageStatus, ImageStatusCode, ImageStreamConfig};
+use odyssey_protocol::v1::{Request, UnitMsg};
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
-use super::super::packet_transport::PacketTransportTx;
-use super::State;
+use super::Core;
 use crate::image::{ImageStream, Reassembler};
 use crate::{Error, Result};
 
 // Bounded startup plus uncertain-start cleanup fits the hub's control deadline.
-const IMAGE_COMMAND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(1);
+const IMAGE_COMMAND_TIMEOUT: Duration = Duration::from_secs(1);
+/// Image messages queued for the session before the dispatcher waits.
+const IMAGE_QUEUE: usize = 64;
 
 pub(super) struct ImageRequest {
     pub config: ImageStreamConfig,
@@ -23,14 +25,13 @@ pub(super) struct ImageRequest {
 }
 
 pub(super) async fn supervise(
-    transport: PacketTransportTx,
-    state: Weak<State>,
+    core: Arc<Core>,
     mut requests: mpsc::Receiver<ImageRequest>,
     shutdown: CancellationToken,
 ) {
     let mut unsupported = false;
-    // A random initial generation avoids collisions after reconnecting to a
-    // unit which still has a session from a previous host process.
+    // A random initial generation avoids collisions after reconnecting to a unit which still
+    // has a session from a previous host process.
     let mut generation = rand::random::<u32>();
     loop {
         let request = tokio::select! {
@@ -46,67 +47,29 @@ pub(super) async fn supervise(
             continue;
         }
         generation = generation.wrapping_add(1);
-        let Some(state) = state.upgrade() else {
-            let _ = request.ready.send(Err(Error::Closed));
-            break;
-        };
-        let (slot, mut packets) = match state.reserve_stream(64, PacketType::ImageChunk()) {
-            Ok(slot) => slot,
-            Err(error) => {
-                let _ = request.ready.send(Err(error));
-                continue;
-            }
-        };
-        let start = async {
-            transport
-                .send(Packet {
-                    id: slot.id,
-                    data: PacketData::ImageCommand(ImageCommand::Start {
-                        generation,
-                        config: request.config,
-                    }),
-                })
-                .await
-                .map_err(|_closed| Error::Closed)?;
-            loop {
-                match packets.recv().await {
-                    Some(PacketData::ImageStatus(status)) if status.generation != generation => {}
-                    Some(PacketData::ImageChunk(chunk)) if chunk.generation != generation => {}
-                    Some(PacketData::ImageObject(object)) if object.generation != generation => {}
-                    Some(PacketData::ImageStatus(status)) => {
-                        return match status.status {
-                            ImageStatusCode::Started => Ok(()),
-                            ImageStatusCode::Unsupported => Err(Error::ImageUnsupported),
-                            ImageStatusCode::UsbRequired => Err(Error::ImageUsbRequired),
-                            other => Err(Error::ImageStatus(other)),
-                        };
-                    }
-                    Some(PacketData::Ack()) => return Err(Error::ImageUnsupported),
-                    Some(other) => return Err(Error::unexpected(&other)),
-                    None => return Err(Error::Closed),
-                }
-            }
-        };
+        let (route, mut events) = mpsc::channel(IMAGE_QUEUE);
+        *core.images.lock() = Some(route);
         let started = tokio::select! {
             biased;
             () = shutdown.cancelled() => Err(Error::Closed),
             () = request.cancel.cancelled() => Err(Error::Closed),
-            result = tokio::time::timeout(IMAGE_COMMAND_TIMEOUT, start) => result.unwrap_or(Err(Error::Timeout(IMAGE_COMMAND_TIMEOUT))),
+            result = tokio::time::timeout(
+                IMAGE_COMMAND_TIMEOUT,
+                command(&core, &mut events, generation, ImageCommand::Start { generation, config: request.config }),
+            ) => result.unwrap_or(Err(Error::Timeout(IMAGE_COMMAND_TIMEOUT))).and_then(started),
         };
         if let Err(error) = started {
-            // Release ingress before requesting Stop: otherwise a final USB
-            // image burst could fill the queue ahead of the control response.
-            drop(packets);
             unsupported = matches!(error, Error::ImageUnsupported);
-            // Only an uncertain/cancelled startup can have enabled capture.
-            // A truthful refusal never needs a second request to old firmware.
+            // Only an uncertain or cancelled startup can have enabled capture. A truthful
+            // refusal never needs a second request to the unit.
             if !matches!(
                 error,
                 Error::ImageUnsupported | Error::ImageUsbRequired | Error::ImageStatus(_)
-            ) && let Err(error) = stop(&transport, &state, generation).await
+            ) && let Err(error) = stop(&core, &mut events, generation).await
             {
                 tracing::debug!(?error, "image startup cleanup");
             }
+            *core.images.lock() = None;
             let _ = request.ready.send(Err(error));
             continue;
         }
@@ -121,27 +84,27 @@ pub(super) async fn supervise(
                     biased;
                     () = shutdown.cancelled() => { frames.send(Err(Error::Closed)); break; },
                     () = request.cancel.cancelled() => break,
-                    // Do not queue competing physical sessions behind a stream
-                    // whose consumer may keep it open indefinitely.
+                    // Do not queue competing physical sessions behind a stream whose consumer
+                    // may keep it open indefinitely.
                     competing = requests.recv(), if accepts_competitors => match competing {
                         Some(competing) => { let _ = competing.ready.send(Err(Error::ImageStatus(ImageStatusCode::Busy))); },
                         None => accepts_competitors = false,
                     },
                     () = frames.renewal_requested() => {
-                        let renew = Packet { id: slot.id, data: PacketData::ImageCommand(ImageCommand::Renew { generation }) };
-                        if transport.send(renew).await.is_err() { frames.send(Err(Error::Closed)); break; }
+                        let renew = Request::ImageCommand(ImageCommand::Renew { generation });
+                        if core.send_detached(renew).await.is_err() { frames.send(Err(Error::Closed)); break; }
                     },
-                    packet = packets.recv() => match packet {
-                        Some(PacketData::ImageChunk(chunk)) => match assembler.chunk(&chunk) {
+                    message = events.recv() => match message {
+                        Some(UnitMsg::ImageChunk(chunk)) => match assembler.chunk(&chunk) {
                             Ok(Some(frame)) => frames.send(Ok(frame)),
                             Ok(None) => {},
                             Err(error) => { frames.send(Err(error)); break; },
                         },
-                        Some(PacketData::ImageObject(object)) => if let Err(error) = assembler.object(object) {
+                        Some(UnitMsg::ImageObject(object)) => if let Err(error) = assembler.object(object) {
                             frames.send(Err(error));
                             break;
                         },
-                        Some(PacketData::ImageStatus(status)) if status.generation == generation => {
+                        Some(UnitMsg::ImageStatus(status)) if status.generation == generation => {
                             frames.send(Err(Error::ImageStatus(status.status)));
                             break;
                         },
@@ -151,40 +114,67 @@ pub(super) async fn supervise(
                 }
             }
         }
-        drop(packets);
-        // The stream slot stays reserved until Stop is acknowledged. Late data
-        // is discarded with this session and cannot reach a replacement.
-        let result = stop(&transport, &state, generation).await;
-        drop(slot);
+        // Late data is discarded with this session and cannot reach a replacement.
+        let result = stop(&core, &mut events, generation).await;
+        *core.images.lock() = None;
         drop(frames);
         let _ = done.send(result);
     }
+    *core.images.lock() = None;
 }
 
-async fn stop(transport: &PacketTransportTx, state: &Arc<State>, generation: u32) -> Result<()> {
-    tokio::time::timeout(IMAGE_COMMAND_TIMEOUT, async {
-        let (mut slot, reply) = state.reserve_oneshot()?;
-        transport
-            .send(Packet {
-                id: slot.id,
-                data: PacketData::ImageCommand(ImageCommand::Stop { generation }),
-            })
-            .await
-            .map_err(|_closed| Error::Closed)?;
-        slot.sent = true;
-        let reply = reply.await.map_err(|_closed| Error::Closed)?;
-        slot.finished = true;
-        match reply {
-            PacketData::ImageStatus(status) if status.generation == generation => {
-                match status.status {
-                    ImageStatusCode::Stopped => Ok(()),
-                    ImageStatusCode::RebootRequired => {
-                        Err(Error::ImageStatus(ImageStatusCode::RebootRequired))
-                    }
-                    _ => Err(Error::ImageStatus(status.status)),
+/// What a start status means for the caller.
+fn started(status: ImageStatus) -> Result<()> {
+    match status.status {
+        ImageStatusCode::Started => Ok(()),
+        ImageStatusCode::Unsupported => Err(Error::ImageUnsupported),
+        ImageStatusCode::UsbRequired => Err(Error::ImageUsbRequired),
+        other => Err(Error::ImageStatus(other)),
+    }
+}
+
+/// Sends `command` and returns the status the unit reports for `generation`. The response and
+/// the status are separate messages in either order, so both are awaited while the queue keeps
+/// draining: a full queue would stall the dispatcher and with it the response.
+async fn command(
+    core: &Core,
+    events: &mut mpsc::Receiver<UnitMsg>,
+    generation: u32,
+    command: ImageCommand,
+) -> Result<ImageStatus> {
+    let request = core.request_ok(Request::ImageCommand(command));
+    tokio::pin!(request);
+    let mut answered = false;
+    let mut status = None;
+    loop {
+        tokio::select! {
+            result = &mut request, if !answered => match result {
+                Ok(()) => answered = true,
+                Err(Error::Device(odyssey_protocol::v1::Error::Unsupported)) => {
+                    return Err(Error::ImageUnsupported);
                 }
-            }
-            other => Err(Error::unexpected(&other)),
+                Err(error) => return Err(error),
+            },
+            message = events.recv() => match message {
+                Some(UnitMsg::ImageStatus(reported)) if reported.generation == generation => {
+                    status = Some(reported);
+                }
+                Some(_) => {}
+                None => return Err(Error::Closed),
+            },
+        }
+        if answered && let Some(status) = status {
+            return Ok(status);
+        }
+    }
+}
+
+async fn stop(core: &Core, events: &mut mpsc::Receiver<UnitMsg>, generation: u32) -> Result<()> {
+    tokio::time::timeout(IMAGE_COMMAND_TIMEOUT, async {
+        let status = command(core, events, generation, ImageCommand::Stop { generation }).await?;
+        match status.status {
+            ImageStatusCode::Stopped => Ok(()),
+            other => Err(Error::ImageStatus(other)),
         }
     })
     .await

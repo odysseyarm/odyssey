@@ -4,8 +4,11 @@ use embassy_futures::select::{Either3, select3};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Timer};
+use odyssey_protocol::v1::frame::Writer;
+use odyssey_protocol::v1::{BLE_SDU, BondSlot, BondedDevice, PairingError, PairingResult};
 use trouble_host::prelude::*;
 
+use crate::packing::PACKING_TARGET;
 use crate::settings;
 
 const CONNECTIONS_MAX: usize = 1;
@@ -20,7 +23,7 @@ const L2CAP_PSM_DATA: u16 = 0x0081;
 
 /// Largest PDU payload on the data channel: a 251-byte link-layer payload less the four-byte
 /// L2CAP header.
-pub(crate) const DATA_MPS: u16 = 251 - 4;
+const DATA_MPS: u16 = 251 - 4;
 
 #[gatt_server]
 struct Server {}
@@ -247,9 +250,7 @@ async fn gatt_events_task(
                     if !stored {
                         defmt::warn!("[peripheral] Rejecting bond: every slot is in use");
                         if pairing_active {
-                            PAIRING_COMPLETE_SIGNAL.signal(Err(
-                                odyssey_protocol::control::device::PairingError::BondsFull,
-                            ));
+                            PAIRING_COMPLETE_SIGNAL.signal(Err(PairingError::BondsFull));
                         }
                         request_disconnect();
                         continue;
@@ -458,20 +459,19 @@ async fn custom_task<'a, C: Controller, P: PacketPool>(
 ) {
     defmt::info!("[custom_task] started");
 
-    const PAYLOAD_LEN_CTRL: u16 = 512;
     const L2CAP_MTU_CTRL: u16 = 251;
 
-    const PAYLOAD_LEN_THROUGHPUT: u16 = 2510;
-
+    // The central sizes its SDUs to this MTU, so it never sends a transfer the unit would
+    // close the link over.
     let l2cap_control_config = L2capChannelConfig {
-        mtu: Some(PAYLOAD_LEN_CTRL - 6),
+        mtu: Some(BLE_SDU as u16),
         mps: Some(L2CAP_MTU_CTRL - 4),
         flow_policy: CreditFlowPolicy::Every(4),
         initial_credits: Some(16),
     };
 
     let l2cap_data_config = L2capChannelConfig {
-        mtu: Some(PAYLOAD_LEN_THROUGHPUT - 6),
+        mtu: Some(BLE_SDU as u16),
         mps: Some(DATA_MPS),
         flow_policy: CreditFlowPolicy::Every(4),
         initial_credits: Some(16),
@@ -564,44 +564,39 @@ async fn control_tx_task<'a, C: Controller, P: PacketPool>(
     tx_queue: &'static crate::ble::l2cap_bridge::L2capControlTxChannel,
 ) {
     defmt::info!("[control_tx_task] started");
-    let mut tx_buf = [0u8; 1024];
+    let mut tx_buf = [0u8; PACKING_TARGET];
 
     loop {
-        let pkt = tx_queue.receive().await;
-        defmt::info!(
-            "[control_tx_task] TX control: starting send (id={})",
-            pkt.id
-        );
+        let msg = tx_queue.receive().await;
+        let mut writer = Writer::new(&mut tx_buf, PACKING_TARGET);
+        if let Err(e) = writer.push(&msg) {
+            defmt::error!(
+                "[control_tx_task] Failed to serialize control message: {}",
+                defmt::Debug2Format(&e)
+            );
+            continue;
+        }
+        let data = writer.finish();
         let send_start = embassy_time::Instant::now();
 
-        match postcard::to_slice(&pkt, &mut tx_buf) {
-            Ok(data) => {
-                match embassy_time::with_timeout(Duration::from_secs(5), channel.send(stack, data))
-                    .await
-                {
-                    Ok(Ok(())) => {
-                        crate::ble::l2cap_bridge::control_sent(tx_queue.is_empty());
-                        let duration_ms = send_start.elapsed().as_millis();
-                        defmt::info!(
-                            "[control_tx_task] TX control: send complete (id={}, duration={}ms)",
-                            pkt.id,
-                            duration_ms
-                        );
-                    }
-                    Ok(Err(e)) => {
-                        defmt::error!("[control_tx_task] L2CAP control send failed: {:?}", e);
-                        return;
-                    }
-                    Err(_) => {
-                        // send() may already have emitted part of a segmented SDU. Another send
-                        // on this channel would be interpreted as its continuation, so reconnect.
-                        defmt::error!("[control_tx_task] L2CAP control send timeout, closing link");
-                        return;
-                    }
-                }
+        match embassy_time::with_timeout(Duration::from_secs(5), channel.send(stack, data)).await {
+            Ok(Ok(())) => {
+                crate::ble::l2cap_bridge::control_sent(tx_queue.is_empty());
+                defmt::info!(
+                    "[control_tx_task] TX control: send complete ({} bytes, {}ms)",
+                    data.len(),
+                    send_start.elapsed().as_millis()
+                );
+            }
+            Ok(Err(e)) => {
+                defmt::error!("[control_tx_task] L2CAP control send failed: {:?}", e);
+                return;
             }
             Err(_) => {
-                defmt::error!("[control_tx_task] Failed to serialize control packet");
+                // send() may already have emitted part of a segmented SDU. Another send
+                // on this channel would be interpreted as its continuation, so reconnect.
+                defmt::error!("[control_tx_task] L2CAP control send timeout, closing link");
+                return;
             }
         }
     }
@@ -613,25 +608,28 @@ async fn data_tx_task<'a, C: Controller, P: PacketPool>(
     tx_queue: &'static crate::ble::l2cap_bridge::L2capDataTxChannel,
 ) {
     defmt::info!("[data_tx_task] started");
-    let mut tx_buf = [0u8; 1024];
+    let mut tx_buf = [0u8; PACKING_TARGET];
     let mut held = None;
 
     loop {
         let first = match held.take() {
-            Some(pkt) => pkt,
+            Some(msg) => msg,
             None => tx_queue.receive().await,
         };
-        let mut queued = || tx_queue.try_receive().ok();
-        let used = match crate::packing::pack_queued(first, &mut queued, &mut tx_buf) {
-            Ok((used, unsent)) => {
-                held = unsent;
-                used
-            }
-            Err(e) => {
-                defmt::error!("[data_tx_task] Failed to serialize data packet: {:?}", e);
-                continue;
-            }
-        };
+        let used =
+            match crate::packing::pack_queued(first, || tx_queue.try_receive().ok(), &mut tx_buf) {
+                Ok((used, unsent)) => {
+                    held = unsent;
+                    used
+                }
+                Err(e) => {
+                    defmt::error!(
+                        "[data_tx_task] Failed to serialize data message: {}",
+                        defmt::Debug2Format(&e)
+                    );
+                    continue;
+                }
+            };
 
         match embassy_time::with_timeout(
             Duration::from_secs(5),
@@ -642,7 +640,7 @@ async fn data_tx_task<'a, C: Controller, P: PacketPool>(
             Ok(Ok(())) => {}
             Ok(Err(e)) => {
                 defmt::warn!(
-                    "[data_tx_task] L2CAP data send failed (dropping packet): {:?}",
+                    "[data_tx_task] L2CAP data send failed (dropping transfer): {:?}",
                     e
                 );
                 return;
@@ -656,25 +654,25 @@ async fn data_tx_task<'a, C: Controller, P: PacketPool>(
     }
 }
 
+/// Reads SDUs of the control channel and queues their requests. A request the reader cannot
+/// decode is refused on the spot.
 async fn control_rx_task<'a, C: Controller, P: PacketPool>(
     stack: &'a Stack<'_, C, P>,
     mut channel: L2capChannelReader<'a, P>,
     rx_queue: &'static crate::ble::l2cap_bridge::L2capControlRxChannel,
 ) {
     defmt::info!("[control_rx_task] started");
-    let mut rx_buf = [0u8; 1024];
+    // A larger SDU fails the receive, which closes the link.
+    let mut rx_buf = [0u8; BLE_SDU];
 
     loop {
         match channel.receive(stack, &mut rx_buf).await {
             Ok(len) => {
                 defmt::info!("[control_rx_task] RX control: {} bytes", len);
-                match postcard::from_bytes::<odyssey_protocol::Packet>(&rx_buf[..len]) {
-                    Ok(pkt) => {
-                        defmt::info!("[control_rx_task] RX control packet id={}", pkt.id);
-                        rx_queue.send(pkt).await;
-                    }
-                    Err(_) => {
-                        defmt::error!("[control_rx_task] Failed to deserialize control packet");
+                for request in crate::device_control::requests(&rx_buf[..len]) {
+                    match request {
+                        Ok(msg) => rx_queue.send(msg).await,
+                        Err(id) => crate::ble::l2cap_bridge::refuse(id),
                     }
                 }
             }
@@ -692,20 +690,22 @@ async fn data_rx_task<'a, C: Controller, P: PacketPool>(
     rx_queue: &'static crate::ble::l2cap_bridge::L2capDataRxChannel,
 ) {
     defmt::info!("[data_rx_task] started");
-    let mut rx_buf = [0u8; 1024];
+    let mut rx_buf = [0u8; BLE_SDU];
 
     loop {
         match channel.receive(stack, &mut rx_buf).await {
-            Ok(len) => match postcard::from_bytes::<odyssey_protocol::Packet>(&rx_buf[..len]) {
-                Ok(pkt) => {
-                    if rx_queue.try_send(pkt).is_err() {
-                        defmt::warn!("[data_rx_task] data_rx queue full, dropping data packet");
+            Ok(len) => {
+                for request in crate::device_control::requests(&rx_buf[..len]) {
+                    match request {
+                        Ok(msg) => {
+                            if rx_queue.try_send(msg).is_err() {
+                                defmt::warn!("[data_rx_task] data_rx queue full, dropping request");
+                            }
+                        }
+                        Err(id) => crate::ble::l2cap_bridge::refuse(id),
                     }
                 }
-                Err(_) => {
-                    defmt::error!("[data_rx_task] Failed to deserialize data packet");
-                }
-            },
+            }
             Err(e) => {
                 defmt::error!("[data_rx_task] L2CAP data receive error: {:?}", e);
                 return;
@@ -729,10 +729,8 @@ static DISCONNECT_REQUEST: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 static ADVERTISING_STALE: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 
 static PAIRING: AtomicBool = AtomicBool::new(false);
-static PAIRING_COMPLETE_SIGNAL: Signal<
-    CriticalSectionRawMutex,
-    Result<[u8; 6], odyssey_protocol::control::device::PairingError>,
-> = Signal::new();
+static PAIRING_COMPLETE_SIGNAL: Signal<CriticalSectionRawMutex, Result<[u8; 6], PairingError>> =
+    Signal::new();
 /// Raised once an advertising cycle with the pairing data is running, so device control can tell
 /// the host to pair only when the unit is actually connectable as a new peer.
 static PAIRING_ADVERTISING: Signal<CriticalSectionRawMutex, ()> = Signal::new();
@@ -812,41 +810,34 @@ pub fn is_pairing_active() -> bool {
 }
 
 /// Since: Odyssey Desktop 0.7.0.
-pub async fn wait_for_pairing_complete() -> odyssey_protocol::control::device::PairingOutcome {
-    match PAIRING_COMPLETE_SIGNAL.wait().await {
-        Ok(addr) => odyssey_protocol::control::device::PairingOutcome::Ok(
-            odyssey_protocol::control::BondedDevice {
-                uuid: addr,
+pub async fn wait_for_pairing_complete() -> PairingResult {
+    PairingResult {
+        result: PAIRING_COMPLETE_SIGNAL
+            .wait()
+            .await
+            .map(|addr| BondedDevice {
+                addr,
                 name: get_device_name().into(),
-            },
-        ),
-        Err(error) => odyssey_protocol::control::device::PairingOutcome::Err(error),
+            }),
     }
 }
 
 /// The stored bonds, marking the host whose link is open.
 ///
 /// Since: Unreleased.
-pub fn bond_slots() -> odyssey_protocol::List<
-    odyssey_protocol::control::BondSlot,
-    { odyssey_protocol::control::MAX_BONDS },
-> {
+pub fn bond_slots() -> odyssey_protocol::List<BondSlot, { odyssey_protocol::control::MAX_BONDS }> {
     let connected = CONNECTED_PEER.lock(core::cell::Cell::get);
     let mut slots = odyssey_protocol::List::default();
     if settings::is_initialized() {
         settings::with_settings(|s| {
             for bond in s.bond_infos() {
-                let mut bd_addr = [0u8; 6];
-                bd_addr.copy_from_slice(bond.identity.addr.addr.raw());
-                if slots
-                    .0
-                    .iter()
-                    .any(|slot: &odyssey_protocol::control::BondSlot| slot.bd_addr == bd_addr)
-                {
+                let mut addr = [0u8; 6];
+                addr.copy_from_slice(bond.identity.addr.addr.raw());
+                if slots.0.iter().any(|slot: &BondSlot| slot.addr == addr) {
                     continue;
                 }
-                let _ = slots.0.push(odyssey_protocol::control::BondSlot {
-                    bd_addr,
+                let _ = slots.0.push(BondSlot {
+                    addr,
                     connected: connected.is_some_and(|peer| bond.identity.match_identity(&peer)),
                 });
             }

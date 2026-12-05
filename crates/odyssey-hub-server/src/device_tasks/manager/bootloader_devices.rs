@@ -1,6 +1,6 @@
 //! USB DFU-only peripherals and bootloader recovery entries without hub protocol handlers.
 
-use odyssey_hub_common::device::{Device, DeviceCapabilities, EventsTransport, Transport};
+use odyssey_hub_common::device::{Device, DeviceGate, DfuMode, EventsTransport, Transport};
 use odyssey_hub_common::firmware_version::FirmwareVersion;
 use tracing::{info, warn};
 
@@ -94,14 +94,16 @@ impl UsbDeviceManager {
         }
 
         info!("Surfacing USB DFU device {:02x?} (PID 0x{:04x})", uuid, pid);
-        let mut capabilities = DeviceCapabilities::DFU;
-        if application_version.is_some() {
-            capabilities.insert(DeviceCapabilities::DFU_RUNTIME_ONLY);
-        }
         let entry = Device {
             uuid,
             transport: Transport::Usb,
-            capabilities,
+            control: false,
+            dfu: if application_version.is_some() {
+                DfuMode::Application
+            } else {
+                DfuMode::Bootloader
+            },
+            auto_transport: false,
             firmware_identity: firmware_identity.unwrap_or_default(),
             firmware_version: application_version.unwrap_or([0, 0, 0]),
             events_transport: EventsTransport::Wired,
@@ -112,8 +114,10 @@ impl UsbDeviceManager {
                 crate::firmware::app_pid(pid)
             },
             name: Device::name_bytes(dev_info.product_string().unwrap_or("")),
+            netcore_known: false,
             netcore_release: 0,
             bootloader_version: [0, 0, 0],
+            gate: DeviceGate::None,
         };
         self.dfu_devices
             .insert(direct_usb_id.to_owned(), entry.clone());
@@ -123,7 +127,7 @@ impl UsbDeviceManager {
     }
 
     /// The UUID a bootloader goes by. The serial number encodes it in both modes.
-    fn bootloader_uuid(&self, dev_info: &nusb::DeviceInfo) -> Option<DeviceAddress> {
+    pub(super) fn bootloader_uuid(&self, dev_info: &nusb::DeviceInfo) -> Option<DeviceAddress> {
         use crate::device_tasks::usb_probe::uuid_from_usb_serial;
 
         if let Some(uuid) = uuid_from_usb_serial(dev_info.serial_number()) {

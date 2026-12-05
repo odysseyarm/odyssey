@@ -1,22 +1,26 @@
 use std::collections::{BTreeMap, VecDeque};
 
 use nalgebra::{Quaternion, UnitQuaternion, Vector3};
-use odyssey_protocol::control::device::{self, ClearBondsError, DeviceMsg, TransportMode};
-use odyssey_protocol::control::{AddBondError, AddBondResult, BondEntry, BondSlot, MAX_BONDS};
+use odyssey_protocol::control::{BondEntry, MAX_BONDS};
 use odyssey_protocol::image::{IMAGE_LEASE_TIMEOUT_MS, ImageCommand, ImageStatus, ImageStatusCode};
-use odyssey_protocol::mux::{DevicePacket, MuxMsg};
+use odyssey_protocol::v1::frame::{Item, Reader};
+use odyssey_protocol::v1::{
+    BLE_SDU, BondSlot, BondedDevice, CameraConfig, Capabilities, ConfigValue, DeviceKind, Error,
+    GyroConfig, Hello, HostMsg, PairingError, PairingResult, Prop, PropId, Request, Response,
+    Stream, StreamAction, TransportMode, UnitMsg,
+};
 use odyssey_protocol::{
-    AccelReport, BatteryReport, ConfigKind, DeviceName, GeneralConfig, ImpactReport, List, Packet,
-    PacketData, PacketType, ProductId, PropKind, Props, ReadRegisterResponse, SetDeviceNameResult,
-    StreamUpdateAction, Version, ota,
+    AccelReport, BatteryReport, DeviceName, ImpactReport, List, ProductId, ReadRegisterResponse,
+    USB_INTERFACE_PROTOCOL,
 };
 use tokio::sync::mpsc;
 
 use super::image_stream::ImageSession;
 use super::model::{Errors, send};
 use super::plant::Sensor;
+use super::transfer::{USB_TRANSFER, encode, relay};
 use super::world::World;
-use super::{SensorModel, SimError, Transport, UnitState, Uuid};
+use super::{SensorModel, SimError, Transport, UnitState, Uuid, firmware_version};
 use crate::dataset::ScenePose;
 
 pub(crate) type Registers = BTreeMap<(u8, u8), u8>;
@@ -123,11 +127,19 @@ struct Course {
     ahead: VecDeque<(u64, ScenePose)>,
 }
 
+/// The link a request arrived on, which is where its answer goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Link {
+    Usb,
+    /// Relayed by the dongle the unit is connected to.
+    Ble,
+}
+
 /// What a unit needs from the rest of the model while it handles one event.
 pub(crate) struct Io<'a> {
     pub(crate) now_ms: u64,
-    /// Mux endpoint of the dongle the unit is connected to over BLE.
-    pub(crate) ble: Option<&'a mpsc::Sender<MuxMsg>>,
+    /// Endpoint of the dongle the unit is connected to over BLE.
+    pub(crate) ble: Option<&'a mpsc::Sender<Vec<u8>>>,
     pub(crate) world: &'a World,
     pub(crate) errors: &'a mut Errors,
 }
@@ -137,15 +149,14 @@ pub(crate) struct Unit {
     pub(crate) name: String,
     pub(crate) plugged: bool,
     pub(crate) usb_generation: u64,
+    /// The `bInterfaceProtocol` of the vendor interface descriptor. 0 is fielded firmware, which
+    /// reads no protocol-1 transfer and sends none.
+    pub(crate) interface_protocol: u8,
     pub(crate) in_range: bool,
     pub(crate) bonded: bool,
     /// The dongle this unit is connected to over BLE.
     pub(crate) link: Option<Uuid>,
-    pub(crate) usb: Option<mpsc::Sender<Packet>>,
-    pub(crate) control: Option<mpsc::Sender<DeviceMsg>>,
-    /// Replies to a `DeviceControl` packet, collected while it is handled so they go back
-    /// over the link it came in on instead of the USB control endpoint.
-    capture: Option<Vec<DeviceMsg>>,
+    pub(crate) usb: Option<mpsc::Sender<Vec<u8>>>,
     /// The bond the simulated dongle link uses.
     pub(crate) bond: Option<BondEntry>,
     /// Bonds of other hosts, such as the desktop's own adapter. Together with `bond`
@@ -165,11 +176,12 @@ pub(crate) struct Unit {
     battery_percent: u8,
     charging: bool,
     shots: u64,
-    configs: [GeneralConfig; 7],
-    persisted: [GeneralConfig; 7],
+    configs: [ConfigValue; 7],
+    persisted: [ConfigValue; 7],
     registers: Registers,
     persisted_registers: Registers,
-    streams: [Option<u8>; 256],
+    /// Markers, accel and impact, in that order. Battery reports need no enable.
+    streams: [bool; 3],
     last_shot: Option<u64>,
     last_imu: u64,
     last_markers: u64,
@@ -182,33 +194,40 @@ pub(crate) struct Unit {
     sensor: Option<Sensor>,
 }
 
+fn stream_index(stream: Stream) -> Option<usize> {
+    match stream {
+        Stream::Markers => Some(0),
+        Stream::Accel => Some(1),
+        Stream::Impact => Some(2),
+        Stream::Battery | Stream::Unknown(_) => None,
+    }
+}
+
 impl Unit {
     pub(crate) fn new(uuid: Uuid, sensor_model: SensorModel, world: &World) -> Self {
-        let camera: odyssey_protocol::wire::CameraCalibrationParams =
-            odyssey_protocol::wire::CameraCalibrationParams {
-                camera_matrix: sensor_model.camera_matrix(),
-                dist_coeffs: [0.0; 5],
-            };
+        let camera = CameraConfig {
+            matrix: sensor_model.camera_matrix(),
+            distortion: [0.0; 5],
+        };
         let configs = [
-            GeneralConfig::ImpactThreshold(100),
-            GeneralConfig::SuppressMs(100),
-            GeneralConfig::AccelConfig(odyssey_protocol::AccelConfig::default()),
-            GeneralConfig::GyroConfig(odyssey_protocol::GyroConfig::default()),
-            GeneralConfig::CameraModelNf(camera.clone().into()),
-            GeneralConfig::CameraModelWf(camera.into()),
-            GeneralConfig::StereoIso(nalgebra::Isometry3::default()),
+            ConfigValue::ImpactThreshold(100),
+            ConfigValue::SuppressMs(100),
+            ConfigValue::Accel(odyssey_protocol::AccelConfig::default().into()),
+            ConfigValue::Gyro(GyroConfig::default()),
+            ConfigValue::CameraNf(camera),
+            ConfigValue::CameraWf(camera),
+            ConfigValue::StereoIso(nalgebra::Isometry3::<f32>::identity().into()),
         ];
         let mut unit = Self {
             uuid,
             name: "Odyssey Simulator".to_owned(),
             plugged: false,
             usb_generation: 0,
+            interface_protocol: USB_INTERFACE_PROTOCOL,
             in_range: true,
             bonded: false,
             link: None,
             usb: None,
-            control: None,
-            capture: None,
             bond: None,
             host_bonds: Vec::new(),
             pairing_deadline: None,
@@ -225,11 +244,11 @@ impl Unit {
             battery_percent: 100,
             charging: false,
             shots: 0,
-            persisted: configs.clone(),
+            persisted: configs,
             configs,
             registers: reset_registers(sensor_model),
             persisted_registers: reset_registers(sensor_model),
-            streams: [None; 256],
+            streams: [false; 3],
             last_shot: None,
             last_imu: 0,
             last_markers: 0,
@@ -250,6 +269,7 @@ impl Unit {
         state.name.clone_from(&self.name);
         state.usb = self.plugged;
         state.usb_generation = self.usb_generation;
+        state.interface_protocol = self.interface_protocol;
         state.ble_in_range = self.in_range;
         state.dongle = self.link;
         state.bonded = self.bonded;
@@ -271,7 +291,6 @@ impl Unit {
 
     pub(crate) fn disconnect_usb(&mut self) {
         self.usb = None;
-        self.control = None;
         self.images = None;
     }
 
@@ -285,12 +304,33 @@ impl Unit {
         }
     }
 
-    pub(crate) fn event(&mut self, event: DeviceMsg, errors: &mut Errors) {
-        if let Some(captured) = &mut self.capture {
-            captured.push(event);
+    /// A unit with another descriptor is another firmware, so the host must reopen it.
+    pub(crate) fn set_interface_protocol(&mut self, protocol: u8) {
+        if self.interface_protocol != protocol {
+            self.interface_protocol = protocol;
+            self.usb_generation = self.usb_generation.wrapping_add(1);
+            self.disconnect_usb();
+        }
+    }
+
+    /// Sends one message to the host on `link`. A unit that speaks no protocol 1 sends nothing.
+    fn deliver(
+        &self,
+        message: &UnitMsg,
+        link: Link,
+        ble: Option<&mpsc::Sender<Vec<u8>>>,
+        errors: &mut Errors,
+    ) {
+        if self.interface_protocol == 0 {
             return;
         }
-        if let Err(error) = send(self.control.as_ref(), event) {
+        let sent = match link {
+            Link::Usb => {
+                encode(message, USB_TRANSFER).and_then(|transfer| send(self.usb.as_ref(), transfer))
+            }
+            Link::Ble => relay(self.uuid, message, ble),
+        };
+        if let Err(error) = sent {
             errors.report(error);
         }
     }
@@ -311,14 +351,14 @@ impl Unit {
             let connected = self.link == Some(entry.bd_addr);
             // At most MAX_BONDS bonds are ever stored, so the push cannot overflow.
             let _ = slots.0.push(BondSlot {
-                bd_addr: entry.bd_addr,
+                addr: entry.bd_addr,
                 connected,
             });
         }
         slots
     }
 
-    fn add_bond(&mut self, entry: BondEntry) -> AddBondResult {
+    fn add_bond(&mut self, entry: BondEntry) -> Result<(), Error> {
         if self.bond.is_none_or(|bond| bond.bd_addr == entry.bd_addr) {
             self.bond = Some(entry);
         } else if let Some(existing) = self
@@ -330,32 +370,36 @@ impl Unit {
         } else if self.bond_count() < MAX_BONDS {
             self.host_bonds.push(entry);
         } else {
-            return AddBondResult::Err(AddBondError::Full);
-        }
-        AddBondResult::Ok()
-    }
-
-    fn remove_bond(&mut self, bd_addr: Uuid) -> Result<(), ClearBondsError> {
-        if self.bond.is_some_and(|bond| bond.bd_addr == bd_addr) {
-            self.bond = None;
-        } else if let Some(index) = self
-            .host_bonds
-            .iter()
-            .position(|bond| bond.bd_addr == bd_addr)
-        {
-            self.host_bonds.remove(index);
-        } else {
-            return Err(ClearBondsError::NotFound);
+            return Err(Error::Failed);
         }
         Ok(())
     }
 
-    pub(crate) fn cancel_pairing(&mut self, error: device::PairingError, errors: &mut Errors) {
+    fn remove_bond(&mut self, addr: Uuid) -> Result<(), Error> {
+        if self.bond.is_some_and(|bond| bond.bd_addr == addr) {
+            self.bond = None;
+        } else if let Some(index) = self.host_bonds.iter().position(|bond| bond.bd_addr == addr) {
+            self.host_bonds.remove(index);
+        } else {
+            return Err(Error::InvalidArgument);
+        }
+        Ok(())
+    }
+
+    /// Tells the USB host how a pairing attempt ended, as the unsolicited message the firmware
+    /// sends.
+    pub(crate) fn pairing_result(
+        &self,
+        result: Result<BondedDevice, PairingError>,
+        errors: &mut Errors,
+    ) {
+        let message = UnitMsg::PairingResult(PairingResult { result });
+        self.deliver(&message, Link::Usb, None, errors);
+    }
+
+    pub(crate) fn cancel_pairing(&mut self, error: PairingError, errors: &mut Errors) {
         if self.pairing_deadline.take().is_some() {
-            self.event(
-                DeviceMsg::PairingResult(device::PairingOutcome::Err(error)),
-                errors,
-            );
+            self.pairing_result(Err(error), errors);
         }
     }
 
@@ -456,7 +500,7 @@ impl Unit {
     }
 
     pub(crate) fn shot(&mut self, io: &mut Io<'_>) {
-        let GeneralConfig::SuppressMs(suppress) = self.configs[1] else {
+        let ConfigValue::SuppressMs(suppress) = self.configs[1] else {
             unreachable!()
         };
         if self
@@ -466,9 +510,10 @@ impl Unit {
             self.last_shot = Some(io.now_ms);
             self.shots = self.shots.wrapping_add(1);
             self.report(
-                PacketData::ImpactReport(ImpactReport {
+                &UnitMsg::ImpactReport(ImpactReport {
                     timestamp: timestamp(io.now_ms),
                 }),
+                Some(Stream::Impact),
                 io,
             );
         }
@@ -492,191 +537,255 @@ impl Unit {
     }
 
     fn persist(&mut self) {
-        self.persisted = self.configs.clone();
+        self.persisted = self.configs;
         self.persisted_registers = self.registers.clone();
     }
 
-    fn write_config(&mut self, config: GeneralConfig) {
-        let index = match &config {
-            GeneralConfig::ImpactThreshold(_) => 0,
-            GeneralConfig::SuppressMs(_) => 1,
-            GeneralConfig::AccelConfig(_) => 2,
-            GeneralConfig::GyroConfig(_) => 3,
-            GeneralConfig::CameraModelNf(_) => 4,
-            GeneralConfig::CameraModelWf(_) => 5,
-            GeneralConfig::StereoIso(_) => 6,
+    fn write_config(&mut self, config: ConfigValue) {
+        let index = match config {
+            ConfigValue::ImpactThreshold(_) => 0,
+            ConfigValue::SuppressMs(_) => 1,
+            ConfigValue::Accel(_) => 2,
+            ConfigValue::Gyro(_) => 3,
+            ConfigValue::CameraNf(_) => 4,
+            ConfigValue::CameraWf(_) => 5,
+            ConfigValue::StereoIso(_) => 6,
         };
         self.configs[index] = config;
     }
 
-    fn prop(&self, kind: PropKind) -> Props {
-        match kind {
-            PropKind::Uuid => Props::Uuid(self.uuid),
-            PropKind::ProductId => Props::ProductId(match self.sensor_model {
-                SensorModel::Pag7665qn => ProductId::AtsPro,
-                SensorModel::Paj7025 => ProductId::AtsLite,
-            } as u16),
-            PropKind::Name => Props::Name(DeviceName::from_str_lossy(&self.name)),
-            PropKind::Version => Props::Version(Version::new([0, 0, 0])),
-            // Zero means no net-core firmware release, not a fabricated real release.
-            PropKind::NetCoreRelease => Props::NetCoreRelease(0),
-            PropKind::BootloaderVersion => Props::BootloaderVersion([0, 0, 0]),
+    fn product_id(&self) -> ProductId {
+        match self.sensor_model {
+            SensorModel::Pag7665qn => ProductId::AtsPro,
+            SensorModel::Paj7025 => ProductId::AtsLite,
         }
     }
 
-    pub(crate) fn packet(&mut self, packet: Packet, ble: bool, io: &mut Io<'_>) {
-        if ble && self.link.is_none() || !ble && !self.plugged {
+    /// Features the simulated firmware has. No OTA: the simulator has no update slot to stage
+    /// an image in, and the firmware identity property is not modelled.
+    const CAPABILITIES: Capabilities = Capabilities::BATTERY_STREAM
+        .union(Capabilities::NETCORE_RELEASE)
+        .union(Capabilities::AUTO_TRANSPORT)
+        .union(Capabilities::BOOTLOADER_VERSION)
+        .union(Capabilities::BOND_MANAGEMENT)
+        .union(Capabilities::DERIVED_BLE_ADDRESS)
+        .union(Capabilities::MARKER_HINT)
+        .union(Capabilities::DEVICE_CONTROL);
+
+    fn hello(&self, link: Link) -> Hello {
+        let max_message = match link {
+            Link::Usb => USB_TRANSFER,
+            Link::Ble => BLE_SDU,
+        };
+        Hello::new(
+            DeviceKind::Tracker,
+            self.product_id() as u16,
+            self.uuid,
+            [0, 0, 0],
+            firmware_version(),
+            Self::CAPABILITIES,
+            max_message as u16,
+        )
+    }
+
+    fn prop(&self, id: PropId) -> Result<Prop, Error> {
+        Ok(match id {
+            PropId::Uuid => Prop::Uuid(self.uuid),
+            PropId::ProductId => Prop::ProductId(self.product_id() as u16),
+            PropId::Name => Prop::Name(DeviceName::from_str_lossy(&self.name)),
+            // Zero means no net-core firmware release, not a fabricated real release.
+            PropId::NetCoreRelease => Prop::NetCoreRelease(0),
+            PropId::BootloaderVersion => Prop::BootloaderVersion([0, 0, 0]),
+            PropId::FirmwareVersion | PropId::Unknown(_) => return Err(Error::Unsupported),
+        })
+    }
+
+    /// The transfer a host sent on `link`: USB bulk, or relayed by the dongle.
+    pub(crate) fn transfer(&mut self, bytes: &[u8], link: Link, io: &mut Io<'_>) {
+        let reachable = match link {
+            Link::Usb => self.plugged,
+            Link::Ble => self.link.is_some(),
+        };
+        if self.interface_protocol == 0 || !reachable {
             return;
         }
-        let id = packet.id;
-        let response = match packet.data {
-            PacketData::ReadVersion() => {
-                Some(PacketData::ReadVersionResponse(Version::new([0, 0, 0])))
+        for item in Reader::<HostMsg>::new(bytes) {
+            match item {
+                Item::Message(HostMsg::Request { id, body }) => self.request(id, body, link, io),
+                Item::Undecodable(id) => self.answer(id, Err(Error::Unsupported), link, io),
+                Item::Unknown(tag) => io.errors.unsupported(("unknown host message", tag)),
+                Item::Malformed(_) => io
+                    .errors
+                    .report(SimError::InvalidInput("malformed host message")),
             }
-            PacketData::ReadProp(kind) => Some(PacketData::ReadPropResponse(self.prop(kind))),
-            PacketData::ReadConfig(kind) => Some(PacketData::ReadConfigResponse(
-                self.configs[kind as usize].clone(),
-            )),
-            PacketData::WriteConfig(config) => {
-                self.write_config(config);
-                Some(PacketData::Ack())
+        }
+    }
+
+    fn answer(&self, id: u16, result: Result<Response, Error>, link: Link, io: &mut Io<'_>) {
+        let message = UnitMsg::Response { id, result };
+        self.deliver(&message, link, io.ble, io.errors);
+    }
+
+    fn request(&mut self, id: u16, body: Request, link: Link, io: &mut Io<'_>) {
+        if id == 0 {
+            io.errors.report(SimError::InvalidInput("request id 0"));
+            return;
+        }
+        let mut follow_up = None;
+        let result = self.handle_request(body, link, io.now_ms, &mut follow_up, io.errors);
+        self.answer(id, result, link, io);
+        if let Some(message) = follow_up {
+            self.deliver(&message, link, io.ble, io.errors);
+        }
+    }
+
+    fn handle_request(
+        &mut self,
+        request: Request,
+        link: Link,
+        now_ms: u64,
+        follow_up: &mut Option<UnitMsg>,
+        errors: &mut Errors,
+    ) -> Result<Response, Error> {
+        Ok(match request {
+            Request::Hello(_) => Response::Hello(self.hello(link)),
+            Request::ReadProp(id) => Response::Prop(self.prop(id)?),
+            Request::GetTransportMode | Request::SetTransportMode(_) => {
+                Response::TransportMode(TransportMode::Usb)
             }
-            PacketData::FlashSettings() => {
+            Request::ReadConfig(id) => Response::Config(
+                self.configs
+                    .get(usize::from(id.code()))
+                    .copied()
+                    .ok_or(Error::InvalidArgument)?,
+            ),
+            Request::WriteConfig(value) => {
+                self.write_config(value);
+                Response::Ok
+            }
+            Request::FlashSettings => {
                 self.persist();
-                Some(PacketData::Ack())
+                Response::Ok
             }
-            PacketData::WriteRegister(register) => {
+            Request::SetName(name) => {
+                name.as_str().clone_into(&mut self.name);
+                Response::Ok
+            }
+            Request::CancelPairing => {
+                *follow_up = self.pairing_deadline.take().map(|_deadline| {
+                    UnitMsg::PairingResult(PairingResult {
+                        result: Err(PairingError::Cancelled),
+                    })
+                });
+                Response::Ok
+            }
+            Request::StartPairing(start) => {
+                if self.bond_count() >= MAX_BONDS {
+                    *follow_up = Some(UnitMsg::PairingResult(PairingResult {
+                        result: Err(PairingError::BondsFull),
+                    }));
+                } else {
+                    self.pairing_deadline =
+                        Some(now_ms.saturating_add(u64::from(start.timeout_ms)));
+                }
+                Response::Ok
+            }
+            Request::ClearBonds => {
+                self.clear_bonds();
+                self.ble_resume = now_ms.saturating_add(10);
+                Response::Ok
+            }
+            Request::AddBond(record) => {
+                let result = self.add_bond(BondEntry::from(record));
+                self.ble_resume = now_ms.saturating_add(10);
+                result?;
+                Response::Ok
+            }
+            Request::ListBonds => Response::Bonds(self.bond_slots()),
+            Request::RemoveBond(bond) => {
+                self.remove_bond(bond.addr)?;
+                self.ble_resume = now_ms.saturating_add(10);
+                Response::Ok
+            }
+            Request::Reboot => {
+                self.configs = self.persisted;
+                self.registers = self.persisted_registers.clone();
+                self.streams = [false; 3];
+                self.reboot_at = Some(now_ms.saturating_add(50));
+                Response::Ok
+            }
+            Request::StreamUpdate(update) => {
+                match update.action {
+                    StreamAction::DisableAll => self.streams = [false; 3],
+                    StreamAction::Enable | StreamAction::Disable => {
+                        let enable = update.action == StreamAction::Enable;
+                        match stream_index(update.stream) {
+                            Some(index) => self.streams[index] = enable,
+                            // Battery reports need no enable; enabling one asks for a report now.
+                            None if update.stream == Stream::Battery => {
+                                if enable {
+                                    self.last_battery = None;
+                                }
+                            }
+                            None => return Err(Error::InvalidArgument),
+                        }
+                    }
+                    StreamAction::Unknown(_) => return Err(Error::InvalidArgument),
+                }
+                Response::Ok
+            }
+            Request::WriteRegister(register) => {
                 // Lite has one PAG sensor. Firmware ignores the requested port.
                 self.registers
                     .insert((register.bank, register.address), register.data);
-                Some(PacketData::Ack())
+                Response::Ok
             }
-            PacketData::ReadRegister(register) => {
+            Request::ReadRegister(register) => {
                 let data = self
                     .registers
                     .get(&(register.bank, register.address))
                     .copied()
                     .unwrap_or(0);
-                Some(PacketData::ReadRegisterResponse(ReadRegisterResponse {
+                Response::Register(ReadRegisterResponse {
                     bank: register.bank,
                     address: register.address,
                     data,
-                }))
+                })
             }
-            PacketData::MarkerHint(hint) if self.sensor.is_some() => {
+            Request::MarkerHint(hint) => {
+                let Some(sensor) = &mut self.sensor else {
+                    errors.unsupported(hint);
+                    return Err(Error::Unsupported);
+                };
                 match hint.validate() {
-                    Ok(()) => {
-                        if let Some(sensor) = &mut self.sensor {
-                            sensor.hint(hint.points(), io.now_ms);
-                        }
-                    }
-                    Err(_) => io
-                        .errors
-                        .report(SimError::InvalidInput("malformed marker hint")),
+                    Ok(()) => sensor.hint(hint.points(), now_ms),
+                    Err(_) => errors.report(SimError::InvalidInput("malformed marker hint")),
                 }
-                None
+                Response::Ok
             }
-            // The simulator has no update slot to stage an image in.
-            PacketData::OtaRequest(_) => Some(PacketData::OtaStatus(
-                ota::Status {
-                    error: ota::Code::Unsupported,
-                    app_slot: 0,
-                    supported: 0,
-                    staged: 0,
-                    receiving: None,
-                    offset: 0,
-                    firmware_version: [0, 0, 0],
-                    netcore_release: 0,
-                }
-                .encode(),
-            )),
-            PacketData::DeviceControl(message) => {
-                self.capture = Some(Vec::new());
-                self.handle_control(message, io.now_ms, io.errors);
-                for reply in self.capture.take().unwrap_or_default() {
-                    if id != 255 {
-                        self.reply(
-                            Packet {
-                                id,
-                                data: PacketData::DeviceControl(reply),
-                            },
-                            ble,
-                            io,
-                        );
-                    }
-                }
-                None
+            Request::ImageCommand(command) => {
+                *follow_up = self
+                    .image_command(command, link, now_ms)
+                    .map(UnitMsg::ImageStatus);
+                Response::Ok
             }
-            PacketData::SetDeviceName(name) => {
-                name.as_str().clone_into(&mut self.name);
-                Some(PacketData::SetDeviceNameResponse(SetDeviceNameResult::Ok()))
+            Request::Vendor(vendor) => {
+                errors.unsupported(vendor);
+                return Err(Error::Unsupported);
             }
-            PacketData::ImageCommand(command) => self
-                .image_command(id, command, ble, io.now_ms)
-                .map(PacketData::ImageStatus),
-            PacketData::LegacyWriteMode(odyssey_protocol::legacy::Mode::Image) => {
-                Some(PacketData::ImageStatus(ImageStatus {
-                    generation: 0,
-                    status: ImageStatusCode::Unsupported,
-                }))
-            }
-            PacketData::LegacyWriteMode(odyssey_protocol::legacy::Mode::Object) => {
-                Some(PacketData::Ack())
-            }
-            PacketData::StreamUpdate(update) => {
-                let index = u8::from(update.packet_id) as usize;
-                match update.action {
-                    StreamUpdateAction::DisableAll => self.streams.fill(None),
-                    StreamUpdateAction::Disable => self.streams[index] = None,
-                    // Like the firmware, a stream the unit never sends is
-                    // acknowledged and stays silent.
-                    StreamUpdateAction::Enable => {
-                        self.streams[index] = Some(id);
-                        if matches!(update.packet_id, PacketType::BatteryReport()) {
-                            self.last_battery = None;
-                        }
-                    }
-                }
-                Some(PacketData::Ack())
-            }
-            data => {
-                io.errors.unsupported(data);
-                None
-            }
-        };
-        if id == 255 {
-            return;
-        }
-        if let Some(data) = response {
-            self.reply(Packet { id, data }, ble, io);
-        }
+            // No update slot to stage an image in, and no power switch to cut.
+            Request::Ota(_) | Request::PowerOff => return Err(Error::Unsupported),
+        })
     }
 
-    fn reply(&self, packet: Packet, ble: bool, io: &mut Io<'_>) {
-        let result = if ble {
-            send(
-                io.ble,
-                MuxMsg::DevicePacket(DevicePacket {
-                    dev: self.uuid,
-                    pkt: packet,
-                }),
-            )
-        } else {
-            send(self.usb.as_ref(), packet)
-        };
-        if let Err(error) = result {
-            io.errors.report(error);
-        }
-    }
-
-    /// `None` for Renew, which firmware never answers.
+    /// `None` for Renew, which firmware never reports on.
     fn image_command(
         &mut self,
-        request_id: u8,
         command: ImageCommand,
-        ble: bool,
+        link: Link,
         now_ms: u64,
     ) -> Option<ImageStatus> {
+        let ble = link == Link::Ble;
         let (generation, status) = match command {
             ImageCommand::Renew { generation } => {
                 if !ble
@@ -706,7 +815,6 @@ impl Unit {
                     }
                     self.images = Some(ImageSession::new(
                         generation,
-                        request_id,
                         config,
                         self.sensor_model,
                         now_ms.saturating_add(IMAGE_LEASE_TIMEOUT_MS),
@@ -736,92 +844,6 @@ impl Unit {
             }
         };
         Some(ImageStatus { generation, status })
-    }
-
-    pub(crate) fn control_message(&mut self, message: DeviceMsg, now_ms: u64, errors: &mut Errors) {
-        if !self.plugged {
-            return;
-        }
-        self.handle_control(message, now_ms, errors);
-    }
-
-    fn handle_control(&mut self, message: DeviceMsg, now_ms: u64, errors: &mut Errors) {
-        match message {
-            DeviceMsg::ReadProp(kind) => {
-                self.event(DeviceMsg::ReadPropResponse(self.prop(kind)), errors);
-            }
-            DeviceMsg::GetTransportMode() | DeviceMsg::SetTransportMode(_) => {
-                self.event(DeviceMsg::TransportModeStatus(TransportMode::Usb), errors);
-            }
-            DeviceMsg::ReadConfig(kind) => self.event(
-                DeviceMsg::ReadConfigResponse(self.configs[kind as usize].clone()),
-                errors,
-            ),
-            DeviceMsg::WriteConfig(config) => {
-                self.write_config(config);
-                self.event(DeviceMsg::WriteConfigAck(), errors);
-            }
-            DeviceMsg::FlashSettings() => {
-                self.persist();
-                self.event(DeviceMsg::FlashSettingsAck(), errors);
-            }
-            DeviceMsg::SetDeviceName(name) => {
-                name.as_str().clone_into(&mut self.name);
-                self.event(
-                    DeviceMsg::SetDeviceNameResponse(SetDeviceNameResult::Ok()),
-                    errors,
-                );
-            }
-            DeviceMsg::StartPairing(parameters) => {
-                self.event(DeviceMsg::StartPairingResponse(), errors);
-                if self.bond_count() >= MAX_BONDS {
-                    self.event(
-                        DeviceMsg::PairingResult(device::PairingOutcome::Err(
-                            device::PairingError::BondsFull,
-                        )),
-                        errors,
-                    );
-                } else {
-                    self.pairing_deadline =
-                        Some(now_ms.saturating_add(u64::from(parameters.timeout_ms)));
-                }
-            }
-            DeviceMsg::CancelPairing() => {
-                self.cancel_pairing(device::PairingError::Cancelled, errors);
-            }
-            DeviceMsg::ClearBond() => {
-                self.clear_bonds();
-                self.ble_resume = now_ms.saturating_add(10);
-                self.event(
-                    DeviceMsg::ClearBondResponse(device::ClearBondResult::Ok()),
-                    errors,
-                );
-            }
-            DeviceMsg::AddBond(entry) => {
-                let result = self.add_bond(entry);
-                self.ble_resume = now_ms.saturating_add(10);
-                self.event(DeviceMsg::AddBondResponse(result), errors);
-            }
-            DeviceMsg::ListBonds() => {
-                let slots = self.bond_slots();
-                self.event(DeviceMsg::ListBondsResponse(slots), errors);
-            }
-            DeviceMsg::RemoveBond(bd_addr) => {
-                let result = self.remove_bond(bd_addr);
-                if result.is_ok() {
-                    self.ble_resume = now_ms.saturating_add(10);
-                }
-                self.event(DeviceMsg::RemoveBondResponse(result.into()), errors);
-            }
-            DeviceMsg::Reboot() => {
-                self.event(DeviceMsg::RebootAck(), errors);
-                self.configs = self.persisted.clone();
-                self.registers = self.persisted_registers.clone();
-                self.streams.fill(None);
-                self.reboot_at = Some(now_ms.saturating_add(50));
-            }
-            other => errors.unsupported(other),
-        }
     }
 
     /// Move the unit and its timers forward to `now_ms`.
@@ -863,7 +885,7 @@ impl Unit {
             .pairing_deadline
             .is_some_and(|deadline| deadline <= now_ms)
         {
-            self.cancel_pairing(device::PairingError::Timeout, errors);
+            self.cancel_pairing(PairingError::Timeout, errors);
         }
         if self.reboot_at.is_some_and(|deadline| deadline <= now_ms) {
             self.reboot_at = None;
@@ -877,10 +899,10 @@ impl Unit {
     /// Send the periodic reports that are due.
     pub(crate) fn emit(&mut self, io: &mut Io<'_>) {
         let now_ms = io.now_ms;
-        let GeneralConfig::AccelConfig(config) = &self.configs[2] else {
+        let ConfigValue::Accel(config) = &self.configs[2] else {
             unreachable!()
         };
-        let interval = 1000 / u64::from(config.accel_odr.max(1));
+        let interval = 1000 / u64::from(config.odr.max(1));
         if now_ms.saturating_sub(self.last_imu) >= interval.max(1) {
             self.emit_imu(io);
         }
@@ -897,17 +919,12 @@ impl Unit {
             && let Some(images) = &self.images
             && now_ms >= images.lease_until_ms
         {
-            let expired = Packet {
-                id: images.request_id,
-                data: PacketData::ImageStatus(ImageStatus {
-                    generation: images.generation,
-                    status: ImageStatusCode::LeaseExpired,
-                }),
-            };
+            let expired = UnitMsg::ImageStatus(ImageStatus {
+                generation: images.generation,
+                status: ImageStatusCode::LeaseExpired,
+            });
             self.images = None;
-            if let Err(error) = send(self.usb.as_ref(), expired) {
-                io.errors.report(error);
-            }
+            self.deliver(&expired, Link::Usb, None, io.errors);
         }
         if let Some(images) = &mut self.images
             && self
@@ -919,28 +936,22 @@ impl Unit {
         }
     }
 
-    fn report(&mut self, data: PacketData, io: &mut Io<'_>) {
-        let packet = Packet { id: 0, data };
-        let Some(id) = self.streams[u8::from(packet.ty()) as usize] else {
+    /// Sends a stream report to whichever host holds the unit: USB when plugged, else its
+    /// dongle. `stream` is the enable the report waits for; battery reports wait for none.
+    fn report(&self, message: &UnitMsg, stream: Option<Stream>, io: &mut Io<'_>) {
+        if let Some(stream) = stream
+            && !stream_index(stream).is_some_and(|index| self.streams[index])
+        {
             return;
-        };
-        let packet = Packet { id, ..packet };
-        let result = if self.plugged {
-            send(self.usb.as_ref(), packet)
+        }
+        let link = if self.plugged {
+            Link::Usb
         } else if self.link.is_some() {
-            send(
-                io.ble,
-                MuxMsg::DevicePacket(DevicePacket {
-                    dev: self.uuid,
-                    pkt: packet,
-                }),
-            )
+            Link::Ble
         } else {
             return;
         };
-        if let Err(error) = result {
-            io.errors.report(error);
-        }
+        self.deliver(message, link, io.ble, io.errors);
     }
 
     fn emit_imu(&mut self, io: &mut Io<'_>) {
@@ -965,12 +976,13 @@ impl Unit {
         }
         let gyro = self.gyro;
         self.report(
-            PacketData::AccelReport(AccelReport {
+            &UnitMsg::AccelReport(AccelReport {
                 timestamp: timestamp(io.now_ms),
                 accel: self.accel.into(),
                 gyro: gyro.into(),
                 duration_us: u32::try_from(duration_us).unwrap_or(u32::MAX),
             }),
+            Some(Stream::Accel),
             io,
         );
     }
@@ -980,12 +992,14 @@ impl Unit {
         if self.images.is_some() || self.image_mode_generation.is_some() {
             return;
         }
-        let camera = &self.configs[ConfigKind::CameraModelNf as usize];
+        let ConfigValue::CameraNf(camera) = self.configs[4] else {
+            unreachable!()
+        };
         let report = match &mut self.sensor {
             Some(sensor) => {
-                let markers = io
-                    .world
-                    .targets(&self.pose, camera, self.sensor_model.report_grid());
+                let markers =
+                    io.world
+                        .targets(&self.pose, &camera, self.sensor_model.report_grid());
                 // The sensor drops frames while it re-enters Object mode after an exposure write.
                 let Some(frame) = sensor.frame(&mut self.registers, io.now_ms, &markers) else {
                     return;
@@ -994,18 +1008,19 @@ impl Unit {
             }
             None => io
                 .world
-                .markers(&self.pose, camera, self.sensor_model.report_grid()),
+                .markers(&self.pose, &camera, self.sensor_model.report_grid()),
         };
-        self.report(PacketData::MarkersReport(report), io);
+        self.report(&UnitMsg::from(report), Some(Stream::Markers), io);
     }
 
     fn emit_battery(&mut self, io: &mut Io<'_>) {
         self.last_battery = Some(io.now_ms);
         self.report(
-            PacketData::BatteryReport(BatteryReport {
+            &UnitMsg::BatteryReport(BatteryReport {
                 percent: self.battery_percent,
                 charging: self.charging,
             }),
+            None,
             io,
         );
     }
@@ -1017,22 +1032,32 @@ fn timestamp(now_ms: u64) -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use odyssey_protocol::StreamUpdate;
     use odyssey_protocol::marker_hint::MarkerHint;
+    use odyssey_protocol::v1::{BondRecord, BondRef, StreamUpdate};
+    use odyssey_protocol::{DATA_SCHEMA_HASH, MarkersReport, PROTOCOL_RANGE};
     use tokio::sync::broadcast;
 
     use super::super::model::Model;
     use super::super::plant::Distractor;
+    use super::super::transfer::{encode_request, read_all};
     use super::super::{Command, Target, UNIT_UUID};
     use super::*;
 
     const EXPOSURE_REGISTER: (u8, u8) = (0, 0x67);
 
-    fn hint_packet(hint: MarkerHint) -> Packet {
-        Packet {
-            id: 255,
-            data: PacketData::MarkerHint(hint),
+    fn markers_of(message: UnitMsg) -> Option<MarkersReport> {
+        match message {
+            UnitMsg::MarkersReport(report) => Some(report),
+            UnitMsg::SparseMarkersReport(sparse) => MarkersReport::try_from(sparse).ok(),
+            _ => None,
         }
+    }
+
+    fn enable(stream: Stream) -> Request {
+        Request::StreamUpdate(StreamUpdate {
+            stream,
+            action: StreamAction::Enable,
+        })
     }
 
     /// A unit streaming markers with a bright round lamp in view. With `hint` the
@@ -1046,7 +1071,7 @@ mod tests {
         model
             .command(Target::default(), Command::UnitUsb { plugged: true })
             .unwrap();
-        let (sender, mut packets) = mpsc::channel(1024);
+        let (sender, mut transfers) = mpsc::channel(1024);
         let unit = model.units.get_mut(&UNIT_UUID).unwrap();
         unit.usb = Some(sender);
         unit.sensor
@@ -1057,33 +1082,27 @@ mod tests {
                 px: [590.0, 40.0],
                 intensity: 1.0,
             });
-        model.unit_packet(
-            UNIT_UUID,
-            Packet {
-                id: 1,
-                data: PacketData::StreamUpdate(StreamUpdate {
-                    packet_id: PacketType::MarkersReport(),
-                    action: StreamUpdateAction::Enable,
-                }),
-            },
-        );
+        model.unit_transfer(UNIT_UUID, &encode_request(1, enable(Stream::Markers)));
         let mut markers = Vec::new();
         for time in (10..=duration_ms).step_by(10) {
             model.tick(time);
-            while let Ok(packet) = packets.try_recv() {
-                if let PacketData::MarkersReport(report) = packet.data {
-                    // The lamp is the last point a frame reports.
-                    markers = report
-                        .points
-                        .iter()
-                        .filter(|point| **point != nalgebra::Point2::origin())
-                        .take(6)
-                        .map(|point| [point.x, point.y])
-                        .collect();
+            while let Ok(transfer) = transfers.try_recv() {
+                for message in read_all::<UnitMsg>(&transfer) {
+                    if let Some(report) = markers_of(message) {
+                        // The lamp is the last point a frame reports.
+                        markers = report
+                            .points
+                            .iter()
+                            .filter(|point| **point != nalgebra::Point2::origin())
+                            .take(6)
+                            .map(|point| [point.x, point.y])
+                            .collect();
+                    }
                 }
             }
             if hint && time % 100 == 0 && !markers.is_empty() {
-                model.unit_packet(UNIT_UUID, hint_packet(MarkerHint::new(&markers)));
+                let request = Request::MarkerHint(MarkerHint::new(&markers));
+                model.unit_transfer(UNIT_UUID, &encode_request(2, request));
             }
         }
         model
@@ -1094,7 +1113,7 @@ mod tests {
     }
 
     #[test]
-    fn a_hint_packet_keeps_the_unit_from_chasing_a_lamp() {
+    fn a_hint_request_keeps_the_unit_from_chasing_a_lamp() {
         let stock = exposure(&Model::new(broadcast::channel(1).0, SensorModel::Pag7665qn));
         let chased = exposure(&model_beside_a_lamp(false, broadcast::channel(16).0, 3000));
         let hinted = exposure(&model_beside_a_lamp(true, broadcast::channel(16).0, 3000));
@@ -1109,7 +1128,7 @@ mod tests {
         let mut model = model_beside_a_lamp(false, errors, 10);
         let mut hint = MarkerHint::new(&[[1, 2]]);
         hint.points[3] = [9, 9];
-        model.unit_packet(UNIT_UUID, hint_packet(hint));
+        model.unit_transfer(UNIT_UUID, &encode_request(3, Request::MarkerHint(hint)));
         assert!(matches!(
             reported.try_recv(),
             Ok(SimError::InvalidInput("malformed marker hint"))
@@ -1126,104 +1145,179 @@ mod tests {
         }
     }
 
-    fn unit_with_control() -> (Model, mpsc::Receiver<DeviceMsg>) {
+    fn unit_on_usb() -> (Model, mpsc::Receiver<Vec<u8>>) {
         let mut model = Model::new(broadcast::channel(16).0, SensorModel::Pag7665qn);
-        let (sender, replies) = mpsc::channel(16);
+        let (sender, transfers) = mpsc::channel(16);
         let unit = model.units.get_mut(&UNIT_UUID).unwrap();
-        unit.control = Some(sender);
+        unit.usb = Some(sender);
         unit.plugged = true;
         unit.clear_bonds();
-        (model, replies)
+        (model, transfers)
     }
 
-    fn ask(model: &mut Model, msg: DeviceMsg) {
-        let unit = model.units.get_mut(&UNIT_UUID).unwrap();
-        unit.control_message(msg, 0, &mut model.errors);
+    /// Sends `request` as request 1 and returns what the unit sent back.
+    fn ask(
+        model: &mut Model,
+        transfers: &mut mpsc::Receiver<Vec<u8>>,
+        request: Request,
+    ) -> Vec<UnitMsg> {
+        model.unit_transfer(UNIT_UUID, &encode_request(1, request));
+        let mut messages = Vec::new();
+        while let Ok(transfer) = transfers.try_recv() {
+            messages.extend(read_all::<UnitMsg>(&transfer));
+        }
+        messages
+    }
+
+    fn answered(messages: &[UnitMsg]) -> &Result<Response, Error> {
+        let Some(UnitMsg::Response { id, result }) = messages.first() else {
+            panic!("the unit sent no response: {messages:?}");
+        };
+        assert_eq!(*id, 1, "a response echoes the request id");
+        result
+    }
+
+    fn add_bond(last: u8) -> Request {
+        Request::AddBond(BondRecord::from(bond_entry(last)))
+    }
+
+    #[test]
+    fn hello_names_the_protocol_and_claims_no_ota() {
+        let (mut model, mut transfers) = unit_on_usb();
+        let request = Request::Hello(odyssey_protocol::v1::HostHello {
+            protocol: PROTOCOL_RANGE,
+        });
+        let messages = ask(&mut model, &mut transfers, request);
+        let Ok(Response::Hello(hello)) = answered(&messages) else {
+            panic!("Hello is answered: {messages:?}");
+        };
+        assert_eq!(hello.kind, DeviceKind::Tracker);
+        assert_eq!(hello.serial, UNIT_UUID);
+        assert_eq!(hello.protocol, PROTOCOL_RANGE);
+        assert_eq!(hello.data_schema_hash, DATA_SCHEMA_HASH);
+        assert_eq!(usize::from(hello.max_message), USB_TRANSFER);
+        assert!(hello.capabilities.contains(Capabilities::BOND_MANAGEMENT));
+        assert!(!hello.capabilities.contains(Capabilities::OTA));
+    }
+
+    #[test]
+    fn a_request_the_unit_cannot_decode_is_answered_unsupported() {
+        let (mut model, mut transfers) = unit_on_usb();
+        // HostMsg::Request, id 1, then a Request variant that does not exist.
+        model.unit_transfer(UNIT_UUID, &[4, 0, 1, 0xc8, 0x01]);
+        let transfer = transfers.try_recv().expect("the request is refused");
+        let messages = read_all::<UnitMsg>(&transfer);
+        assert!(
+            matches!(answered(&messages), Err(Error::Unsupported)),
+            "{messages:?}"
+        );
+    }
+
+    #[test]
+    fn a_unit_whose_descriptor_reads_protocol_zero_ignores_every_transfer() {
+        let (mut model, _transfers) = unit_on_usb();
+        model
+            .command(
+                Target::default(),
+                Command::UnitInterfaceProtocol { protocol: 0 },
+            )
+            .unwrap();
+        // Re-enumeration dropped the endpoint; a host that reached the unit anyway gets nothing.
+        let (sender, mut silent) = mpsc::channel(16);
+        model.units.get_mut(&UNIT_UUID).unwrap().usb = Some(sender);
+        model.unit_transfer(
+            UNIT_UUID,
+            &encode_request(
+                1,
+                Request::Hello(odyssey_protocol::v1::HostHello {
+                    protocol: PROTOCOL_RANGE,
+                }),
+            ),
+        );
+        model.tick(2000);
+        silent.try_recv().unwrap_err();
+    }
+
+    #[test]
+    fn streams_report_only_while_enabled() {
+        let (mut model, mut transfers) = unit_on_usb();
+        let reports = |model: &mut Model, transfers: &mut mpsc::Receiver<Vec<u8>>, to: u64| {
+            model.tick(to);
+            let mut accel = 0;
+            while let Ok(transfer) = transfers.try_recv() {
+                accel += read_all::<UnitMsg>(&transfer)
+                    .iter()
+                    .filter(|message| {
+                        matches!(message, UnitMsg::AccelReport(_) | UnitMsg::AccelBatch(_))
+                    })
+                    .count();
+            }
+            accel
+        };
+        assert_eq!(reports(&mut model, &mut transfers, 100), 0);
+        let messages = ask(&mut model, &mut transfers, enable(Stream::Accel));
+        assert!(matches!(answered(&messages), Ok(Response::Ok)));
+        assert!(reports(&mut model, &mut transfers, 200) > 0);
+        let messages = ask(
+            &mut model,
+            &mut transfers,
+            Request::StreamUpdate(StreamUpdate {
+                stream: Stream::Accel,
+                action: StreamAction::DisableAll,
+            }),
+        );
+        assert!(matches!(answered(&messages), Ok(Response::Ok)));
+        assert_eq!(reports(&mut model, &mut transfers, 300), 0);
     }
 
     #[test]
     fn four_bonds_fill_the_unit_and_the_fifth_is_refused() {
-        let (mut model, mut replies) = unit_with_control();
+        let (mut model, mut transfers) = unit_on_usb();
         for last in 0..MAX_BONDS as u8 {
-            ask(&mut model, DeviceMsg::AddBond(bond_entry(last)));
-            assert!(matches!(
-                replies.try_recv(),
-                Ok(DeviceMsg::AddBondResponse(AddBondResult::Ok()))
-            ));
+            let messages = ask(&mut model, &mut transfers, add_bond(last));
+            assert!(matches!(answered(&messages), Ok(Response::Ok)));
         }
-        ask(&mut model, DeviceMsg::AddBond(bond_entry(9)));
-        assert!(matches!(
-            replies.try_recv(),
-            Ok(DeviceMsg::AddBondResponse(AddBondResult::Err(
-                AddBondError::Full
-            )))
-        ));
-        ask(
+        let messages = ask(&mut model, &mut transfers, add_bond(9));
+        assert!(matches!(answered(&messages), Err(Error::Failed)));
+        let messages = ask(
             &mut model,
-            DeviceMsg::StartPairing(device::StartPairing { timeout_ms: 1000 }),
+            &mut transfers,
+            Request::StartPairing(odyssey_protocol::v1::PairingStart { timeout_ms: 1000 }),
         );
-        assert!(matches!(
-            replies.try_recv(),
-            Ok(DeviceMsg::StartPairingResponse())
-        ));
-        assert!(matches!(
-            replies.try_recv(),
-            Ok(DeviceMsg::PairingResult(device::PairingOutcome::Err(
-                device::PairingError::BondsFull
-            )))
-        ));
+        assert!(matches!(answered(&messages), Ok(Response::Ok)));
+        assert!(
+            matches!(
+                messages.get(1),
+                Some(UnitMsg::PairingResult(PairingResult {
+                    result: Err(PairingError::BondsFull)
+                }))
+            ),
+            "{messages:?}"
+        );
         assert!(model.units[&UNIT_UUID].pairing_deadline.is_none());
     }
 
     #[test]
     fn list_and_remove_bonds_follow_the_firmware() {
-        let (mut model, mut replies) = unit_with_control();
+        let (mut model, mut transfers) = unit_on_usb();
         for last in [1, 2] {
-            ask(&mut model, DeviceMsg::AddBond(bond_entry(last)));
-            replies.try_recv().unwrap();
+            let messages = ask(&mut model, &mut transfers, add_bond(last));
+            assert!(matches!(answered(&messages), Ok(Response::Ok)));
         }
-        ask(&mut model, DeviceMsg::ListBonds());
-        let Ok(DeviceMsg::ListBondsResponse(slots)) = replies.try_recv() else {
-            panic!("ListBonds is answered");
+        let messages = ask(&mut model, &mut transfers, Request::ListBonds);
+        let Ok(Response::Bonds(slots)) = answered(&messages) else {
+            panic!("ListBonds is answered: {messages:?}");
         };
         assert_eq!(slots.len(), 2);
         assert!(slots.iter().all(|slot| !slot.connected));
-        ask(&mut model, DeviceMsg::RemoveBond(bond_entry(2).bd_addr));
-        assert!(matches!(
-            replies.try_recv(),
-            Ok(DeviceMsg::RemoveBondResponse(device::ClearBondResult::Ok()))
-        ));
-        ask(&mut model, DeviceMsg::RemoveBond(bond_entry(2).bd_addr));
-        assert!(matches!(
-            replies.try_recv(),
-            Ok(DeviceMsg::RemoveBondResponse(device::ClearBondResult::Err(
-                ClearBondsError::NotFound
-            )))
-        ));
-    }
-
-    #[test]
-    fn device_control_packets_are_answered_with_the_request_id() {
-        let mut model = Model::new(broadcast::channel(16).0, SensorModel::Pag7665qn);
-        let (sender, mut packets) = mpsc::channel(16);
-        let unit = model.units.get_mut(&UNIT_UUID).unwrap();
-        unit.usb = Some(sender);
-        unit.plugged = true;
-        unit.clear_bonds();
-        for data in [
-            PacketData::DeviceControl(DeviceMsg::ListBonds()),
-            PacketData::OtaRequest(ota::Frame::default()),
-        ] {
-            model.unit_packet(UNIT_UUID, Packet { id: 7, data });
-        }
-        let first = packets.try_recv().expect("ListBonds is answered");
-        assert_eq!(first.id, 7);
-        assert!(matches!(
-            first.data,
-            PacketData::DeviceControl(DeviceMsg::ListBondsResponse(_))
-        ));
-        let second = packets.try_recv().expect("the OTA request is answered");
-        assert_eq!(second.id, 7);
-        assert!(matches!(second.data, PacketData::OtaStatus(_)));
+        let remove = || {
+            Request::RemoveBond(BondRef {
+                addr: bond_entry(2).bd_addr,
+            })
+        };
+        let messages = ask(&mut model, &mut transfers, remove());
+        assert!(matches!(answered(&messages), Ok(Response::Ok)));
+        let messages = ask(&mut model, &mut transfers, remove());
+        assert!(matches!(answered(&messages), Err(Error::InvalidArgument)));
     }
 }

@@ -1,7 +1,6 @@
 use odyssey_hub_common as common;
 
 use crate::funny::{Matrix3f32, Matrix3x1f32, Vector2f32, Vector3f32};
-use crate::packet::PacketEvent;
 
 /// Since: FFI SDK 0.1.0 (earliest tagged release).
 #[repr(C)]
@@ -93,10 +92,10 @@ pub enum DeviceEventKind {
     ZeroResult(bool),
     /// Since: FFI SDK 0.1.0 (earliest tagged release).
     SaveZeroResult(bool),
-    /// Since: FFI SDK 0.1.0 (earliest tagged release).
-    PacketEvent(PacketEvent),
-    /// Since: FFI SDK 0.1.0 (earliest tagged release).
-    CapabilitiesChanged,
+    /// The device snapshot reflects a change in its state.
+    ///
+    /// Since: Unreleased.
+    StateChanged,
 }
 
 impl From<common::events::AccelerometerEvent> for AccelerometerEvent {
@@ -192,12 +191,7 @@ impl TryFrom<common::events::Event> for Event {
                     common::events::DeviceEventKind::SaveZeroResult(b) => {
                         DeviceEventKind::SaveZeroResult(b)
                     }
-                    common::events::DeviceEventKind::PacketEvent(p) => {
-                        DeviceEventKind::PacketEvent(p.into())
-                    }
-                    common::events::DeviceEventKind::CapabilitiesChanged => {
-                        DeviceEventKind::CapabilitiesChanged
-                    }
+                    common::events::DeviceEventKind::StateChanged => DeviceEventKind::StateChanged,
                     common::events::DeviceEventKind::PairingResult { .. }
                     | common::events::DeviceEventKind::BatteryEvent(_) => return Err(()),
                 };

@@ -62,7 +62,7 @@ unused_workspace_dependencies = "deny"
 
 [dependencies]
 # Local crates
-donger-common = { path = "../donger-common", features = ["atslite"] }
+donger-common = { path = "../donger-common", features = ["atslite", "settings"] }
 atslite-transport = { path = "../atslite-transport" }
 
 # Core
@@ -109,8 +109,7 @@ bt-hci-transport = { version = "0.1", features = ["defmt"] }
 icmsg = { git = "https://github.com/0e4ef622/icmsg-rs" }
 
 # Protocol
-odyssey-protocol = { path = "../../crates/odyssey-protocol", default-features = false, features = ["minicbor", "serde-no-std", "defmt"] }
-postcard = { version = "1.1.3", features = ["use-defmt"] }
+odyssey-protocol = { path = "../../crates/odyssey-protocol", default-features = false, features = ["minicbor", "serde-no-std", "device", "defmt"] }
 odyssey-cv = { git = "ssh://git@github.com/odysseyarm/odyssey-cv.git", default-features = false }
 better-ota = { path = "../better-ota" }
 ota-channel = { path = "../ota-channel" }
@@ -121,7 +120,7 @@ slot-table = { path = "../slot-table" }
 embedded-storage = "0.3"
 
 # Settings persistence
-cfg-noodle = { git = "https://github.com/tweedegolf/cfg-noodle", rev = "05374a374479d13b1cafa45d633ab826f18a0ca3", default-features = false, features = ["defmt"] }
+cfg-noodle = { version = "0.8", default-features = false, features = ["defmt"] }
 
 heapless = "0.9"
 
@@ -132,9 +131,9 @@ ble-crypto = { path = "../ble-crypto" }
 default = []
 # Lite1 only: keeps app flash secure from the network core. Not an image-verification switch.
 secure-boot = []
-# nRF5340 apps hash images with Nordic's Oberon library instead of sha2 (smaller in the app banks).
-# Host builds leave it off because it links nrfxlib-sys.
-oberon = ["firmware-image/oberon"]
+# nRF5340 apps hash images and run BLE AES/ECDH with Nordic's Oberon library instead of
+# RustCrypto (smaller in the app banks). Host builds leave it off because it links nrfxlib-sys.
+oberon = ["firmware-image/oberon", "ble-crypto/oberon"]
 
 [patch.crates-io]
 embassy-boot = { git = "https://github.com/Abrahamh08/embassy", rev = "6956f911079b240f5928c7c367f2cb1bb2d6271f" }

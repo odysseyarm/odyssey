@@ -23,7 +23,7 @@ let
     lib.findFirst (lib.hasSuffix ".png") (throw "odyssey-desktop packager metadata has no png icon")
       packager.icons;
   icon = common.source + "/crates/odyssey-desktop/${iconPath}";
-  notices = ../THIRD_PARTY_NOTICES.txt;
+  notices = common.desktopNotices;
   imageName = "Odyssey-${version}-x86_64.AppImage";
 
   # The desktop app only: no opencv (nothing in its dependency graph links it),

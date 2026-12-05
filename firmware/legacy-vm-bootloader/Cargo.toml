@@ -61,18 +61,17 @@ odyssey-version = { path = "../../crates/odyssey-version" }
 defmt = { version = "1", optional = true }
 defmt-rtt = { version = "1", optional = true }
 
-embassy-nrf = { version = "0.8.0", features = ["nrf52840", "time-driver-rtc1"] }
-embassy-boot = { version = "0.6.1" }
+embassy-nrf = { version = "0.11.0", features = ["nrf52840", "time-driver-rtc1", "time"] }
+embassy-boot = "0.7.0"
 cortex-m = { version = "0.7.6", features = ["inline-asm", "critical-section-single-core"] }
-embassy-sync = "0.7.2"
+embassy-sync = "0.8.0"
 cortex-m-rt = "0.7.5"
-cfg-if = "1.0.3"
 better-dfu = { path = "../better-dfu", features = ["dfu", "cortex-m"] }
-embassy-usb = { version = "0.5.1", default-features = false }
+embassy-usb = { version = "0.6.0", default-features = false, features = ["device"] }
 embassy-futures = "0.1.2"
 # `block_on` runs this bootloader without embassy-executor, whose timer queue
 # embassy-time links by default.
-embassy-time = { version = "0.5.0", features = ["generic-queue-8"] }
+embassy-time = { version = "0.5.1", features = ["generic-queue-8"] }
 
 [features]
 defmt = [
@@ -81,3 +80,15 @@ defmt = [
     "embassy-boot/defmt",
     "embassy-nrf/defmt",
 ]
+
+[patch.crates-io]
+embassy-boot = { git = "https://github.com/Abrahamh08/embassy", rev = "6956f911079b240f5928c7c367f2cb1bb2d6271f" }
+embassy-nrf = { git = "https://github.com/Abrahamh08/embassy", rev = "6956f911079b240f5928c7c367f2cb1bb2d6271f" }
+embassy-time = { git = "https://github.com/Abrahamh08/embassy", rev = "6956f911079b240f5928c7c367f2cb1bb2d6271f" }
+embassy-time-driver = { git = "https://github.com/Abrahamh08/embassy", rev = "6956f911079b240f5928c7c367f2cb1bb2d6271f" }
+embassy-time-queue-utils = { git = "https://github.com/Abrahamh08/embassy", rev = "6956f911079b240f5928c7c367f2cb1bb2d6271f" }
+embassy-usb = { git = "https://github.com/Abrahamh08/embassy", rev = "6956f911079b240f5928c7c367f2cb1bb2d6271f" }
+embassy-usb-driver = { git = "https://github.com/Abrahamh08/embassy", rev = "6956f911079b240f5928c7c367f2cb1bb2d6271f" }
+embassy-sync = { git = "https://github.com/Abrahamh08/embassy", rev = "6956f911079b240f5928c7c367f2cb1bb2d6271f" }
+embassy-futures = { git = "https://github.com/Abrahamh08/embassy", rev = "6956f911079b240f5928c7c367f2cb1bb2d6271f" }
+embassy-embedded-hal = { git = "https://github.com/Abrahamh08/embassy", rev = "6956f911079b240f5928c7c367f2cb1bb2d6271f" }

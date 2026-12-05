@@ -1,76 +1,35 @@
 //! What a dongle is, and which units it has bonded.
 
-use odyssey_protocol::control::BondedDevice;
+use odyssey_protocol::v1::BondedDevice;
 use odyssey_usb::device::MuxDevice;
-use tracing::{info, warn};
+use tracing::info;
 
 use super::HubManager;
 use crate::device_tasks::context::DeviceAddress;
-use crate::device_tasks::messages::DongleInfo;
-use crate::device_tasks::semver::semver_at_least;
-
-/// First control protocol version that can list the dongle's bonds.
-const LIST_BONDS_CONTROL_PROTOCOL: [u16; 3] = [0, 1, 1];
+use crate::device_tasks::messages::{DongleInfo, DongleState};
 
 /// A dongle as it identifies itself.
 pub(super) struct DongleIdentity {
     /// USB serial number
     pub(super) id: String,
-    /// Mux endpoint protocol version
+    /// Newest protocol version the dongle speaks
     protocol_version: [u16; 3],
-    /// Control endpoint protocol version
-    control_protocol_version: [u16; 3],
     firmware_version: [u32; 3],
 }
 
 impl DongleIdentity {
-    /// Ask the dongle for its versions. A dongle that does not answer is registered with
-    /// versions 0.0.0 rather than skipped.
-    pub(super) async fn read(hub: &MuxDevice, serial: &str) -> Self {
-        let id = serial.to_owned();
-        let (protocol_version, firmware_version) = match hub.read_version().await {
-            Ok(version) => {
-                info!(
-                    "Dongle protocol {}.{}.{} firmware {}.{}.{}",
-                    version.protocol_semver[0],
-                    version.protocol_semver[1],
-                    version.protocol_semver[2],
-                    version.firmware_semver[0],
-                    version.firmware_semver[1],
-                    version.firmware_semver[2]
-                );
-                (version.protocol_semver, version.firmware_semver)
-            }
-            Err(e) => {
-                warn!("Failed to read dongle version: {}", e);
-                ([0, 0, 0], [0, 0, 0])
-            }
-        };
-        let control_protocol_version = match hub.read_ctrl_version().await {
-            Ok(version) => {
-                info!(
-                    "Dongle control protocol {}.{}.{}",
-                    version.protocol_semver[0],
-                    version.protocol_semver[1],
-                    version.protocol_semver[2]
-                );
-                version.protocol_semver
-            }
-            Err(e) => {
-                warn!("Failed to read dongle control protocol version: {}", e);
-                [0, 0, 0]
-            }
-        };
+    /// The identity from the dongle's `Hello`, which every connected dongle has answered.
+    pub(super) fn from_hello(hub: &MuxDevice, serial: &str) -> Self {
+        let hello = hub.hello();
+        info!(
+            "Dongle protocol {:?} firmware {:?}",
+            hello.protocol.max, hello.firmware_semver
+        );
         Self {
-            id,
-            protocol_version,
-            control_protocol_version,
-            firmware_version,
+            id: serial.to_owned(),
+            protocol_version: hello.protocol.max,
+            firmware_version: hello.firmware_semver,
         }
-    }
-
-    pub(super) fn supports_list_bonds(&self) -> bool {
-        semver_at_least(self.control_protocol_version, LIST_BONDS_CONTROL_PROTOCOL)
     }
 
     pub(super) fn info(
@@ -81,10 +40,10 @@ impl DongleIdentity {
         DongleInfo {
             id: self.id.clone(),
             protocol_version: self.protocol_version,
-            control_protocol_version: self.control_protocol_version,
             firmware_version: self.firmware_version,
             connected_devices,
             bonded_devices,
+            state: DongleState::Ready,
         }
     }
 }
@@ -92,9 +51,6 @@ impl DongleIdentity {
 impl HubManager {
     /// List the dongle's bonds on startup and adopt their names, overwriting what is known.
     pub(super) async fn list_bonds_at_startup(&self) -> Vec<DeviceAddress> {
-        if !self.dongle.supports_list_bonds() {
-            return Vec::new();
-        }
         let bonds = match self.hub.list_bonds().await {
             Ok(bonds) => bonds,
             Err(e) => {
@@ -105,32 +61,28 @@ impl HubManager {
         tracing::info!("list_bonds (startup): {} bonds returned", bonds.len());
         for bond in &bonds {
             tracing::info!(
-                "  bond: uuid={:02x?} name={:?}",
-                bond.uuid,
+                "  bond: addr={:02x?} name={:?}",
+                bond.addr,
                 bond.name.as_str()
             );
         }
         let mut bond_names = self.context.bond_names.lock().await;
         for bond in bonds.iter().filter(|bond| !bond.name.is_empty()) {
-            bond_names.insert(bond.uuid, bond.name.to_string());
+            bond_names.insert(bond.addr, bond.name.to_string());
         }
         tracing::info!(
             "bond_names after startup list_bonds: {:?}",
             bond_names.keys().collect::<Vec<_>>()
         );
-        bonds.iter().map(|bond| bond.uuid).collect()
+        bonds.iter().map(|bond| bond.addr).collect()
     }
 
-    /// List the dongle's bonds for a dongle-list update. Empty if the dongle cannot list
-    /// them or fails to.
+    /// List the dongle's bonds for a dongle-list update. Empty if the dongle fails to.
     pub(super) async fn refresh_bonded_devices(&self) -> Vec<DeviceAddress> {
-        if !self.dongle.supports_list_bonds() {
-            return Vec::new();
-        }
         match self.hub.list_bonds().await {
             Ok(bonds) => {
                 self.remember_missing_bond_names(&bonds).await;
-                bonds.iter().map(|bond| bond.uuid).collect()
+                bonds.iter().map(|bond| bond.addr).collect()
             }
             Err(e) => {
                 tracing::warn!("Failed to refresh dongle bonds: {}", e);
@@ -146,7 +98,7 @@ impl HubManager {
         let mut bond_names = self.context.bond_names.lock().await;
         for bond in bonds.iter().filter(|bond| !bond.name.is_empty()) {
             bond_names
-                .entry(bond.uuid)
+                .entry(bond.addr)
                 .or_insert_with(|| bond.name.to_string());
         }
     }

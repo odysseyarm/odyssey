@@ -5,16 +5,14 @@ mod image_stream;
 mod model;
 mod plant;
 mod runtime;
+mod transfer;
 mod unit;
 mod world;
 
 use std::sync::{Arc, Mutex};
 
-use odyssey_protocol::control::device::DeviceMsg;
-use odyssey_protocol::control::usb_mux::UsbMuxCtrlMsg;
-use odyssey_protocol::mux::MuxMsg;
-use odyssey_protocol::{MarkersReport, Packet};
-use odyssey_usb::device::{MuxDevice, VmDevice};
+use odyssey_protocol::{FirmwareVersionString, MarkersReport};
+use odyssey_usb::device::{MuxDevice, Session, VmDevice};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Notify, broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
@@ -34,6 +32,12 @@ pub const UNIT_UUID: Uuid = unit_uuid(0);
 /// Since: Odyssey Desktop 0.7.0.
 pub const DONGLE_UUID: Uuid = dongle_uuid(0);
 const CAPACITY: usize = 64;
+
+fn firmware_version() -> FirmwareVersionString {
+    "odyssey-sim"
+        .parse()
+        .expect("the name fits the 80-byte bound")
+}
 
 /// Address of the `index`th simulated unit.
 ///
@@ -294,6 +298,22 @@ pub enum Command {
         /// Since: Odyssey Desktop 0.7.0.
         plugged: bool,
     },
+    /// The `bInterfaceProtocol` of the unit's USB descriptor. A unit at 0 is fielded firmware
+    /// and reads no protocol-1 transfer. Changing it re-enumerates the unit.
+    ///
+    /// Since: Unreleased.
+    UnitInterfaceProtocol {
+        /// Since: Unreleased.
+        protocol: u8,
+    },
+    /// The `bInterfaceProtocol` of the dongle's USB descriptor, with the meaning it has for a
+    /// unit.
+    ///
+    /// Since: Unreleased.
+    DongleInterfaceProtocol {
+        /// Since: Unreleased.
+        protocol: u8,
+    },
     /// Whether the unit can reach its dongle, or one it is pairing with.
     ///
     /// Since: Odyssey Desktop 0.7.0.
@@ -400,6 +420,10 @@ pub struct UnitState {
     pub usb: bool,
     /// Since: Odyssey Desktop 0.7.5.
     pub usb_generation: u64,
+    /// `bInterfaceProtocol` of the unit's USB descriptor.
+    ///
+    /// Since: Unreleased.
+    pub interface_protocol: u8,
     /// Since: Odyssey Desktop 0.7.5.
     pub ble_in_range: bool,
     /// The dongle this unit is connected to over BLE.
@@ -443,6 +467,10 @@ pub struct DongleState {
     pub usb: bool,
     /// Since: Odyssey Desktop 0.7.5.
     pub usb_generation: u64,
+    /// `bInterfaceProtocol` of the dongle's USB descriptor.
+    ///
+    /// Since: Unreleased.
+    pub interface_protocol: u8,
     /// Since: Odyssey Desktop 0.7.5.
     pub pairing: bool,
     /// Since: Odyssey Desktop 0.7.5.
@@ -507,19 +535,18 @@ pub enum SimError {
     },
 }
 
+/// The model's side of one host endpoint. Each `Vec<u8>` is one protocol-1 transfer.
 #[derive(Debug)]
-struct Connection<P, C> {
-    packets: mpsc::Receiver<P>,
-    replies: mpsc::Sender<P>,
-    controls: mpsc::Receiver<C>,
-    events: mpsc::Sender<C>,
+struct Connection {
+    transfers: mpsc::Receiver<Vec<u8>>,
+    replies: mpsc::Sender<Vec<u8>>,
 }
 
 /// A host endpoint opened but not yet installed by the model task.
 #[derive(Debug)]
 enum Pending {
-    Unit(Uuid, Connection<Packet, DeviceMsg>),
-    Dongle(Uuid, Connection<MuxMsg, UsbMuxCtrlMsg>),
+    Unit(Uuid, Connection),
+    Dongle(Uuid, Connection),
 }
 
 #[derive(Debug)]
@@ -546,8 +573,8 @@ impl SimulatorHandle {
     pub fn subscribe(&self) -> watch::Receiver<Snapshot> {
         self.snapshots.clone()
     }
-    /// The wire protocol has no generic error packet. Unsupported requests are
-    /// ignored, as in firmware, and reported here instead of receiving a fake ACK.
+    /// Requests the simulator does not implement are answered with `Error::Unsupported` and
+    /// reported here too, so a test sees what the model could not do.
     ///
     /// Since: Odyssey Desktop 0.7.0.
     pub fn errors(&self) -> broadcast::Receiver<SimError> {
@@ -701,43 +728,46 @@ impl Simulator {
         self.notify.notify_one();
     }
 
-    /// Opens a host endpoint. Presence is controlled independently with `UnitUsb`.
-    /// Reopening replaces the previous endpoint, like claiming a USB interface.
+    /// Opens a host endpoint and runs the handshake against the unit's simulated USB
+    /// descriptor. Presence is controlled independently with `UnitUsb`. Reopening replaces the
+    /// previous endpoint, like claiming a USB interface.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the simulator has no such unit, or when the handshake does.
     ///
     /// Since: Odyssey Desktop 0.7.0.
-    pub fn connect_unit_usb(&self, uuid: Uuid) -> VmDevice {
-        let (outgoing, packets) = mpsc::channel(CAPACITY);
+    pub async fn connect_unit_usb(&self, uuid: Uuid) -> odyssey_usb::Result<Session> {
+        let interface_protocol = self
+            .handle
+            .snapshot()
+            .unit(uuid)
+            .map(|unit| unit.interface_protocol)
+            .ok_or(odyssey_usb::Error::Closed)?;
+        let (outgoing, transfers) = mpsc::channel(CAPACITY);
         let (replies, incoming) = mpsc::channel(CAPACITY);
-        let (control_outgoing, controls) = mpsc::channel(CAPACITY);
-        let (events, control_incoming) = mpsc::channel(CAPACITY);
-        self.open(Pending::Unit(
-            uuid,
-            Connection {
-                packets,
-                replies,
-                controls,
-                events,
-            },
-        ));
-        VmDevice::from_simulated_channels(outgoing, incoming, control_outgoing, control_incoming)
+        self.open(Pending::Unit(uuid, Connection { transfers, replies }));
+        VmDevice::connect_simulated(interface_protocol, outgoing, incoming).await
     }
 
+    /// Opens a host endpoint to the dongle, as [`Simulator::connect_unit_usb`] does for a unit.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the simulator has no such dongle, or when the handshake does.
+    ///
     /// Since: Odyssey Desktop 0.7.0.
-    pub fn connect_dongle(&self, uuid: Uuid) -> MuxDevice {
-        let (outgoing, packets) = mpsc::channel(CAPACITY);
+    pub async fn connect_dongle(&self, uuid: Uuid) -> odyssey_usb::Result<Session<MuxDevice>> {
+        let interface_protocol = self
+            .handle
+            .snapshot()
+            .dongle(uuid)
+            .map(|dongle| dongle.interface_protocol)
+            .ok_or(odyssey_usb::Error::Closed)?;
+        let (outgoing, transfers) = mpsc::channel(CAPACITY);
         let (replies, incoming) = mpsc::channel(CAPACITY);
-        let (control_outgoing, controls) = mpsc::channel(CAPACITY);
-        let (events, control_incoming) = mpsc::channel(CAPACITY);
-        self.open(Pending::Dongle(
-            uuid,
-            Connection {
-                packets,
-                replies,
-                controls,
-                events,
-            },
-        ));
-        MuxDevice::from_simulated_channels(outgoing, incoming, control_outgoing, control_incoming)
+        self.open(Pending::Dongle(uuid, Connection { transfers, replies }));
+        MuxDevice::connect_simulated(interface_protocol, outgoing, incoming).await
     }
 
     /// Execute scenario steps in order and return final snapshot.

@@ -13,7 +13,7 @@ use futures::StreamExt as _;
 use nalgebra::Vector3;
 use nusb::MaybeFuture as _;
 use odyssey_usb::device::VmDevice;
-use odyssey_usb::packets::vm::AccelReport;
+use odyssey_usb::vm::AccelReport;
 
 mod calibration;
 mod serial_ports;
@@ -96,9 +96,12 @@ async fn run(args: Args) -> eros::Result<()> {
         device_info.serial_number().unwrap_or("(no serial number)")
     );
 
-    let mut device = VmDevice::connect_usb(device_info)
+    let session = VmDevice::connect_usb(device_info)
         .await
         .context("Failed to connect to device")?;
+    let mut device = session
+        .into_device()
+        .map_err(|error| eros::error!("{error}"))?;
     println!("Connected to device");
 
     if let Some(gyro_path) = args.gyro {

@@ -1,0 +1,86 @@
+use odyssey_protocol_macros::protocol_type;
+
+use super::PairingError;
+use crate::DeviceName;
+
+/// A bond to install with `AddBond`.
+///
+/// Since: Unreleased.
+#[protocol_type(no_cbor)]
+#[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BondRecord {
+    /// Identity address of the bonded host.
+    #[cfg_attr(feature = "serde", serde(with = "serde_bytes"))]
+    pub addr: [u8; 6],
+    /// Long-term key.
+    #[cfg_attr(feature = "serde", serde(with = "serde_bytes"))]
+    pub ltk: [u8; 16],
+    /// BLE security level the bond was made at.
+    pub security_level: u8,
+    /// Whether the slot holds a bond.
+    pub bonded: bool,
+    /// Identity resolving key, plain array: `serde_bytes` does not cover an `Option`.
+    pub irk: Option<[u8; 16]>,
+}
+
+/// Identity address of a bonded host, for `RemoveBond`.
+///
+/// Since: Unreleased.
+#[protocol_type(no_cbor)]
+#[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BondRef {
+    /// Identity address of the bonded host.
+    #[cfg_attr(feature = "serde", serde(with = "serde_bytes"))]
+    pub addr: [u8; 6],
+}
+
+/// One stored bond, as listed by `ListBonds`.
+///
+/// Since: Unreleased.
+#[protocol_type(no_cbor)]
+#[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BondSlot {
+    /// Identity address of the bonded host.
+    #[cfg_attr(feature = "serde", serde(with = "serde_bytes"))]
+    pub addr: [u8; 6],
+    /// Whether this host holds the unit's BLE link right now.
+    pub connected: bool,
+}
+
+/// A paired peer: a host to a tracker, a tracker to a dongle.
+///
+/// Since: Unreleased.
+#[protocol_type(no_cbor)]
+#[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BondedDevice {
+    /// Identity address or uuid of the peer.
+    #[cfg_attr(feature = "serde", serde(with = "serde_bytes"))]
+    pub addr: [u8; 6],
+    /// Name the peer reported.
+    pub name: DeviceName,
+}
+
+/// Arguments of `StartPairing`.
+///
+/// Since: Unreleased.
+#[protocol_type(no_cbor)]
+#[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PairingStart {
+    /// How long the unit accepts a new host, in milliseconds.
+    pub timeout_ms: u32,
+}
+
+/// Unsolicited outcome of a pairing attempt.
+///
+/// Since: Unreleased.
+#[protocol_type(no_cbor)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PairingResult {
+    /// The new bond, or why there is none.
+    pub result: Result<BondedDevice, PairingError>,
+}

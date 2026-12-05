@@ -7,15 +7,15 @@ use std::sync::Arc;
 use arc_swap::ArcSwap;
 use nalgebra::{Point2, Vector3};
 use odyssey_common::ScreenCalibration;
-use odyssey_hub_common::device::{Device, DeviceCapabilities, EventsTransport, Transport};
+use odyssey_hub_common::device::{Device, DeviceGate, DfuMode, EventsTransport, Transport};
 use odyssey_hub_common::events::{DeviceEvent, DeviceEventKind, Event, TrackingEvent};
 use odyssey_hub_common::firmware_version::FirmwareVersion;
+use odyssey_protocol::legacy::CombinedMarkersReport;
+use odyssey_protocol::{AccelReport, MarkersReport};
 use odyssey_sim::dataset::SceneDescription;
 /// Since: Odyssey Desktop 0.7.0.
 pub use odyssey_sim::dataset::SceneTruth as Truth;
 use odyssey_usb::device::GeneralSettings;
-use odyssey_usb::packets::vm::legacy::CombinedMarkersReport;
-use odyssey_usb::packets::vm::{AccelReport, MarkersReport};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use tokio::sync::{Mutex, RwLock, broadcast, mpsc};
@@ -58,6 +58,9 @@ pub enum Error {
     /// Since: Odyssey Desktop 0.7.0.
     #[error("tracking regression CBOR: {0}")]
     CborEncode(#[from] minicbor_serde::error::EncodeError<core::convert::Infallible>),
+    /// Since: Unreleased.
+    #[error("tracking regression recording: {0}")]
+    Playback(#[from] odyssey_playback::Error),
 }
 
 /// Since: Odyssey Desktop 0.7.0.
@@ -710,15 +713,19 @@ pub async fn replay(trace: &Trace) -> Result<Report, Error> {
         let device = Device {
             uuid: source.device_uuid,
             transport: Transport::Usb,
-            capabilities: DeviceCapabilities::EVENTS,
+            control: false,
+            dfu: DfuMode::None,
+            auto_transport: false,
             firmware_identity: FirmwareVersion::default(),
             firmware_version: [0; 3],
             events_transport: EventsTransport::Wired,
             events_connected: true,
             product_id: 0,
             name: Device::name_bytes(&source.id),
+            netcore_known: false,
             netcore_release: 0,
             bootloader_version: [0, 0, 0],
+            gate: DeviceGate::None,
         };
         let event = match &sample.input {
             Input::Imu {

@@ -7,5 +7,10 @@ edition.workspace = true
 workspace = true
 
 [dependencies]
+odyssey-protocol = { workspace = true, features = ["std", "serde-std"] }
 odyssey-usb = { workspace = true }
 postcard = { workspace = true, features = ["use-std"] }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+nalgebra = "0.35"

@@ -6,11 +6,20 @@ edition = "2024"
 [dependencies]
 critical-section = "1.2"
 embassy-crypto = { git = "https://github.com/Abrahamh08/embassy", rev = "6956f911079b240f5928c7c367f2cb1bb2d6271f" }
-embassy-crypto-rustcrypto = { git = "https://github.com/Abrahamh08/embassy", rev = "6956f911079b240f5928c7c367f2cb1bb2d6271f", features = ["embassy-crypto-aes128-ecb", "embassy-crypto-aes128-cmac", "embassy-crypto-p256-ecdh"] }
+embassy-crypto-rustcrypto = { git = "https://github.com/Abrahamh08/embassy", rev = "6956f911079b240f5928c7c367f2cb1bb2d6271f", optional = true, features = ["embassy-crypto-aes128-ecb", "embassy-crypto-aes128-cmac", "embassy-crypto-p256-ecdh"] }
+nrfxlib-sys = { git = "https://github.com/Abrahamh08/nrfxlib-sys", features = ["nrf5340"], optional = true }
 rand_chacha = { version = "0.3", default-features = false }
 rand_core = { version = "0.6", default-features = false }
 
+[features]
+default = ["rustcrypto"]
+rustcrypto = ["dep:embassy-crypto-rustcrypto"]
+# nRF5340 apps already link Oberon for image hashing; reusing it drops the RustCrypto AES and P-256 code.
+# Takes precedence over `rustcrypto`.
+oberon = ["dep:nrfxlib-sys"]
+
 [dev-dependencies]
+aes = "0.9.4"
 critical-section = { version = "1.2", features = ["std"] }
 
 [workspace]

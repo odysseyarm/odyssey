@@ -14,13 +14,17 @@ use embedded_hal_bus::spi::DeviceError;
 use paj7025::Paj7025Error;
 
 use crate::Paj;
-use crate::object_mode::{PacketReader, PacketWriter, WaitForPacketError};
+use crate::control::{Control, requests};
+use crate::object_mode::{RequestReader, TransferWriter};
+use crate::odyssey_protocol::Port;
 use crate::odyssey_protocol::image::{
     IMAGE_CHUNK_CAPACITY, ImageChunk, ImageCommand, ImageStatus, ImageStatusCode, ImageStreamConfig,
 };
-use crate::odyssey_protocol::{Packet, PacketData, Port};
-use crate::platform::{L2capChannels, L2capReceiver, L2capSender};
-use crate::usb::UsbConfigHandle;
+use crate::odyssey_protocol::v1::{
+    Error, HostMsg, OtaCode, OtaRequest, Request, Response, UnitMsg,
+};
+use crate::platform::{L2capChannels, L2capReceiver, L2capSender, Link, Platform};
+use crate::usb::{self, UsbConfigHandle};
 
 /// Since: Odyssey Desktop 0.7.0.
 #[expect(
@@ -28,8 +32,10 @@ use crate::usb::UsbConfigHandle;
     reason = "fields are embassy or driver types without Debug"
 )]
 pub struct ImageStart {
-    /// Since: Odyssey Desktop 0.7.0.
-    pub id: u8,
+    /// Id of the `Start` request, which is answered once image mode is entered.
+    ///
+    /// Since: Unreleased.
+    pub request_id: u16,
     /// Since: Odyssey Desktop 0.7.0.
     pub generation: u32,
     /// Since: Odyssey Desktop 0.7.0.
@@ -60,8 +66,11 @@ pub struct ImageHandoff<L> {
     pub usb_configured: UsbConfigHandle,
     /// Since: Unreleased.
     pub l2cap_channels: L,
+    /// Identity, settings and platform hooks, so image mode answers the requests that need no
+    /// sensor.
+    ///
     /// Since: Unreleased.
-    pub ota: Option<ota_channel::OtaHandle>,
+    pub control: Control,
 }
 
 /// Switches `sensor` to image output and releases its register SPI.
@@ -150,9 +159,12 @@ pub async fn prepare(
 /// `receiver` builds the image receiver for a camera; it runs only if the sensor reached image
 /// output, after the board has dropped both register drivers.
 ///
+/// Besides image commands it answers the requests that need no sensor; the ones that do get
+/// `Busy`.
+///
 /// Since: Odyssey Desktop 0.7.0.
-pub async fn run<'r, L: L2capChannels>(
-    handoff: ImageHandoff<L>,
+pub async fn run<'r, P: Platform>(
+    handoff: ImageHandoff<P::L2capChannels>,
     receiver: impl FnOnce(Port) -> Spis<'r, Async>,
 ) -> ! {
     let ImageHandoff {
@@ -162,38 +174,52 @@ pub async fn run<'r, L: L2capChannels>(
         mut usb_rcv,
         usb_configured: usb,
         l2cap_channels,
-        ota,
+        mut control,
     } = handoff;
     let l2cap = &l2cap_channels;
-    let mut writer = PacketWriter { snd: &mut usb_snd };
-    let mut reader = PacketReader::new(&mut usb_rcv);
+    let mut writer = TransferWriter { snd: &mut usb_snd };
+    let mut reader = RequestReader::new(&mut usb_rcv);
     // A cancelled USB read loses the packets the driver already copied, so one reader runs for
-    // the rest of image mode and hands each result over through `inbox`.
-    let inbox = Channel::<NoopRawMutex, Result<Packet, WaitForPacketError>, 1>::new();
+    // the rest of image mode and hands each request over through `inbox`.
+    let inbox = Channel::<NoopRawMutex, Inbound, 1>::new();
     let usb_reader = async {
         loop {
-            let result = reader.wait_for_packet().await;
-            let disabled = matches!(
-                result,
-                Err(WaitForPacketError::Usb(EndpointError::Disabled))
-            );
-            inbox.send(result).await;
-            if disabled {
-                usb.wait_until_active().await;
+            match reader.wait_for_transfer().await {
+                Ok(transfer) => {
+                    let generation = usb::generation();
+                    for request in requests(transfer) {
+                        inbox
+                            .send(match request {
+                                Ok(message) => Inbound::Request(message, Link::Usb { generation }),
+                                Err(id) => Inbound::Undecodable(id),
+                            })
+                            .await;
+                    }
+                }
+                Err(error) => {
+                    inbox.send(Inbound::Usb).await;
+                    if error == EndpointError::Disabled {
+                        usb.wait_until_active().await;
+                    }
+                }
+            }
+        }
+    };
+    // Answers of the board's control task wait here for the one task that owns bulk IN.
+    let reply_pump = async {
+        let replies = usb::replies();
+        loop {
+            let (msg, generation) = replies.receive().await;
+            if generation == usb::generation() {
+                inbox.send(Inbound::Reply(msg)).await;
             }
         }
     };
     let handler = async {
+        respond(&mut writer, start.request_id, Ok(Response::Ok), usb).await;
         if prepared {
             let mut spis = receiver(start.config.camera);
-            status(
-                &mut writer,
-                start.id,
-                start.generation,
-                ImageStatusCode::Started,
-                usb,
-            )
-            .await;
+            status(&mut writer, start.generation, ImageStatusCode::Started, usb).await;
             // Static DMA storage outlives every cancellation. SPIS is dropped
             // (disabled) before recovery can accept further host requests.
             let raw = crate::utils::static_byte_buffer!(98 * 101);
@@ -206,35 +232,32 @@ pub async fn run<'r, L: L2capChannels>(
                     let mut capture = core::pin::pin!(capture);
                     loop {
                         match select3(
-                            select3(
-                                inbox.receive(),
-                                l2cap.control_rx().receive(),
-                                l2cap.data_rx().receive(),
-                            ),
+                            next_inbound(&inbox, l2cap),
                             usb.wait_until_inactive(),
                             capture.as_mut(),
                         )
                         .await
                         {
-                            Either3::First(Either3::First(Ok(packet))) => {
-                                if command(&mut writer, packet, &start, usb).await {
+                            Either3::First(inbound) => {
+                                if serve::<P>(
+                                    inbound,
+                                    &mut writer,
+                                    &mut control,
+                                    l2cap,
+                                    &start,
+                                    usb,
+                                    true,
+                                )
+                                .await
+                                {
                                     break 'capture;
                                 }
                             }
-                            Either3::First(Either3::First(Err(WaitForPacketError::Usb(_))))
-                            | Either3::Second(()) => {
-                                break 'capture;
-                            }
-                            Either3::First(Either3::First(Err(_))) => {}
-                            Either3::First(Either3::Second(packet))
-                            | Either3::First(Either3::Third(packet)) => {
-                                ota_busy_reply(l2cap, ota, packet).await;
-                            }
+                            Either3::Second(()) => break 'capture,
                             Either3::Third(Ok(Ok(len))) => break len,
                             Either3::Third(_) => {
                                 status(
                                     &mut writer,
-                                    start.id,
                                     start.generation,
                                     ImageStatusCode::CaptureError,
                                     usb,
@@ -254,25 +277,22 @@ pub async fn run<'r, L: L2capChannels>(
                 for (index, pixels) in raw[..98 * 98].chunks(IMAGE_CHUNK_CAPACITY).enumerate() {
                     let mut data = [0; IMAGE_CHUNK_CAPACITY];
                     data[..pixels.len()].copy_from_slice(pixels);
-                    let packet = Packet {
-                        id: start.id,
-                        data: PacketData::ImageChunk(ImageChunk {
-                            generation: start.generation,
-                            frame_id,
-                            timestamp_us,
-                            objects_timestamp_us: 0,
-                            camera: start.config.camera,
-                            width: 98,
-                            height: 98,
-                            object_count: 0,
-                            offset: (index * IMAGE_CHUNK_CAPACITY) as u32,
-                            len: pixels.len() as u16,
-                            data,
-                        }),
-                    };
+                    let chunk = UnitMsg::ImageChunk(ImageChunk {
+                        generation: start.generation,
+                        frame_id,
+                        timestamp_us,
+                        objects_timestamp_us: 0,
+                        camera: start.config.camera,
+                        width: 98,
+                        height: 98,
+                        object_count: 0,
+                        offset: (index * IMAGE_CHUNK_CAPACITY) as u32,
+                        len: pixels.len() as u16,
+                        data,
+                    });
                     match select(
                         usb.wait_until_inactive(),
-                        with_timeout(Duration::from_millis(500), writer.write_packet(&packet)),
+                        with_timeout(Duration::from_millis(500), writer.write_message(&chunk)),
                     )
                     .await
                     {
@@ -283,30 +303,28 @@ pub async fn run<'r, L: L2capChannels>(
                 frame_id = frame_id.wrapping_add(1);
                 loop {
                     match select3(
-                        select3(
-                            inbox.receive(),
-                            l2cap.control_rx().receive(),
-                            l2cap.data_rx().receive(),
-                        ),
+                        next_inbound(&inbox, l2cap),
                         usb.wait_until_inactive(),
                         Timer::at(frame_start + period),
                     )
                     .await
                     {
-                        Either3::First(Either3::First(Ok(packet))) => {
-                            if command(&mut writer, packet, &start, usb).await {
+                        Either3::First(inbound) => {
+                            if serve::<P>(
+                                inbound,
+                                &mut writer,
+                                &mut control,
+                                l2cap,
+                                &start,
+                                usb,
+                                true,
+                            )
+                            .await
+                            {
                                 break 'capture;
                             }
                         }
-                        Either3::First(Either3::First(Err(WaitForPacketError::Usb(_))))
-                        | Either3::Second(()) => {
-                            break 'capture;
-                        }
-                        Either3::First(Either3::First(Err(_))) => {}
-                        Either3::First(Either3::Second(packet))
-                        | Either3::First(Either3::Third(packet)) => {
-                            ota_busy_reply(l2cap, ota, packet).await;
-                        }
+                        Either3::Second(()) => break 'capture,
                         Either3::Third(()) => break,
                     }
                 }
@@ -316,7 +334,6 @@ pub async fn run<'r, L: L2capChannels>(
             // A partial transition is just as irreversible as a completed one.
             status(
                 &mut writer,
-                start.id,
                 start.generation,
                 ImageStatusCode::CaptureError,
                 usb,
@@ -326,114 +343,188 @@ pub async fn run<'r, L: L2capChannels>(
         // No return to object_mode and no register requests after image entry, even
         // if USB disconnects/reconnects or startup failed halfway through.
         loop {
-            match select3(
-                inbox.receive(),
-                l2cap.control_rx().receive(),
-                l2cap.data_rx().receive(),
+            let inbound = next_inbound(&inbox, l2cap).await;
+            let leave = serve::<P>(
+                inbound,
+                &mut writer,
+                &mut control,
+                l2cap,
+                &start,
+                usb,
+                false,
             )
-            .await
-            {
-                Either3::First(Ok(packet)) => {
-                    let (generation, code) = match packet.data {
-                        PacketData::ImageCommand(ImageCommand::Renew { .. }) => continue,
-                        PacketData::ImageCommand(ImageCommand::Stop { generation })
-                            if generation != start.generation =>
-                        {
-                            (generation, ImageStatusCode::Stopped)
-                        }
-                        PacketData::ImageCommand(
-                            ImageCommand::Start { generation, .. }
-                            | ImageCommand::Stop { generation },
-                        ) => (generation, ImageStatusCode::RebootRequired),
-                        _ => (start.generation, ImageStatusCode::RebootRequired),
-                    };
-                    status(&mut writer, packet.id, generation, code, usb).await;
-                }
-
-                Either3::First(Err(_)) => Timer::after_millis(20).await,
-                Either3::Second(packet) | Either3::Third(packet) => {
-                    ota_busy_reply(l2cap, ota, packet).await;
-                }
+            .await;
+            // A broken USB read or a stop has nothing left to end; do not spin on it.
+            if leave {
+                Timer::after_millis(20).await;
             }
         }
     };
-    match select(handler, usb_reader).await {
-        Either::First(never) | Either::Second(never) => never,
+    match select3(handler, usb_reader, reply_pump).await {
+        Either3::First(never) | Either3::Second(never) | Either3::Third(never) => never,
     }
 }
 
-async fn ota_busy_reply<L: L2capChannels>(
+/// What image mode reads: a request from either link, or something for bulk IN.
+enum Inbound {
+    Request(HostMsg, Link),
+    /// A USB request whose body does not decode, with its id.
+    Undecodable(u16),
+    /// An answer of the board's control task, for the current USB connection.
+    Reply(UnitMsg),
+    /// A USB read error. The caller leaves image mode or waits for a host.
+    Usb,
+}
+
+async fn next_inbound<L: L2capChannels>(
+    usb: &Channel<NoopRawMutex, Inbound, 1>,
     l2cap: &L,
-    ota: Option<ota_channel::OtaHandle>,
-    packet: Packet,
-) {
-    let PacketData::OtaRequest(_) = packet.data else {
-        return;
-    };
-    let Some(ota) = ota else {
-        return;
-    };
-    let Some(reply) = ota.request(&[0]).await else {
-        return;
-    };
-    let Ok(mut status) = odyssey_protocol::ota::Status::decode(&reply.status) else {
-        return;
-    };
-    status.error = odyssey_protocol::ota::Code::Busy;
-    let response = Packet {
-        id: packet.id,
-        data: PacketData::OtaStatus(status.encode()),
-    };
-    if response.is_control() {
-        l2cap.control_tx().send(response).await;
-    } else {
-        l2cap.data_tx().send(response).await;
+) -> Inbound {
+    match select3(
+        usb.receive(),
+        l2cap.control_rx().receive(),
+        l2cap.data_rx().receive(),
+    )
+    .await
+    {
+        Either3::First(inbound) => inbound,
+        Either3::Second(message) | Either3::Third(message) => Inbound::Request(
+            message,
+            Link::Ble {
+                session: l2cap.session_generation(),
+            },
+        ),
     }
 }
 
-async fn command(
-    writer: &mut PacketWriter<'_>,
-    packet: Packet,
+/// Handles one thing image mode read. `capturing` is whether a capture session is still running.
+/// Returns whether the capture ends or USB failed.
+async fn serve<P: Platform>(
+    inbound: Inbound,
+    writer: &mut TransferWriter<'_>,
+    control: &mut Control,
+    l2cap: &P::L2capChannels,
     active: &ImageStart,
     usb: UsbConfigHandle,
+    capturing: bool,
 ) -> bool {
-    let (generation, code, stop) = match packet.data {
-        PacketData::ImageCommand(ImageCommand::Renew { .. }) => return false,
-        PacketData::ImageCommand(ImageCommand::Stop { generation })
-            if generation == active.generation =>
-        {
-            (generation, ImageStatusCode::RebootRequired, true)
+    let (HostMsg::Request { id, body }, link) = match inbound {
+        Inbound::Request(message, link) => (message, link),
+        Inbound::Undecodable(id) => {
+            respond(writer, id, Err(Error::Unsupported), usb).await;
+            return false;
         }
-        PacketData::ImageCommand(ImageCommand::Stop { generation }) => {
-            (generation, ImageStatusCode::Stopped, false)
+        Inbound::Reply(msg) => {
+            send(writer, msg, usb).await;
+            return false;
         }
-        PacketData::ImageCommand(ImageCommand::Start { generation, .. }) => {
-            (generation, ImageStatusCode::Busy, false)
-        }
-        _ => (active.generation, ImageStatusCode::RebootRequired, false),
+        Inbound::Usb => return true,
     };
-    status(writer, packet.id, generation, code, usb).await;
+    let mut stop = false;
+    let mut reset = false;
+    let mut event = None;
+    let result = match body {
+        // Image mode owns the OTA receiver's attention: the status reads busy and nothing
+        // advances.
+        Request::Ota(_) => Some(match (link, control.ota) {
+            (Link::Ble { .. }, Some(ota)) => {
+                ota.step(&OtaRequest::Query).await.map(|(mut status, _)| {
+                    status.error = OtaCode::Busy;
+                    Response::Ota(status)
+                })
+            }
+            _ => Err(Error::Unsupported),
+        }),
+        body => match control.handle(id, body, link).await {
+            Ok(handled) => {
+                reset = handled.reset;
+                handled.result
+            }
+            Err(Request::ImageCommand(command)) => {
+                let usb_link = matches!(link, Link::Usb { .. });
+                let (generation, code) = match command {
+                    ImageCommand::Renew { .. } => (active.generation, None),
+                    ImageCommand::Stop { generation }
+                        if generation == active.generation && usb_link =>
+                    {
+                        stop = capturing;
+                        (generation, Some(ImageStatusCode::RebootRequired))
+                    }
+                    ImageCommand::Stop { generation } if generation != active.generation => {
+                        (generation, Some(ImageStatusCode::Stopped))
+                    }
+                    ImageCommand::Start { generation, .. } if capturing => {
+                        (generation, Some(ImageStatusCode::Busy))
+                    }
+                    ImageCommand::Start { generation, .. } | ImageCommand::Stop { generation } => {
+                        (generation, Some(ImageStatusCode::RebootRequired))
+                    }
+                };
+                event = code.map(|code| {
+                    UnitMsg::ImageStatus(ImageStatus {
+                        generation,
+                        status: code,
+                    })
+                });
+                Some(Ok(Response::Ok))
+            }
+            // The sensors are released, and the settings they would change are frozen.
+            Err(_) => Some(Err(Error::Busy)),
+        },
+    };
+    let messages = result
+        .map(|result| UnitMsg::Response { id, result })
+        .into_iter()
+        .chain(event);
+    for msg in messages {
+        match link {
+            Link::Usb { generation } => {
+                if generation == usb::generation() {
+                    send(writer, msg, usb).await;
+                }
+            }
+            Link::Ble { session } => {
+                if session == l2cap.session_generation() {
+                    l2cap.control_tx().send(msg).await;
+                }
+            }
+        }
+    }
+    if reset {
+        Timer::after_millis(100).await;
+        P::settings_wait_settled(Duration::from_millis(500)).await;
+        cortex_m::peripheral::SCB::sys_reset();
+    }
     stop
 }
 
+async fn respond(
+    writer: &mut TransferWriter<'_>,
+    id: u16,
+    result: Result<Response, Error>,
+    usb: UsbConfigHandle,
+) {
+    send(writer, UnitMsg::Response { id, result }, usb).await;
+}
+
 async fn status(
-    writer: &mut PacketWriter<'_>,
-    id: u8,
+    writer: &mut TransferWriter<'_>,
     generation: u32,
     code: ImageStatusCode,
     usb: UsbConfigHandle,
 ) {
-    let packet = Packet {
-        id,
-        data: PacketData::ImageStatus(ImageStatus {
-            generation,
-            status: code,
-        }),
-    };
+    let msg = UnitMsg::ImageStatus(ImageStatus {
+        generation,
+        status: code,
+    });
+    send(writer, msg, usb).await;
+}
+
+async fn send(writer: &mut TransferWriter<'_>, msg: UnitMsg, usb: UsbConfigHandle) {
     // Neither an absent reader nor a suspended host may retain capture forever.
     let _ = select(
         usb.wait_until_inactive(),
-        with_timeout(Duration::from_millis(500), writer.write_packet(&packet)),
+        with_timeout(Duration::from_millis(500), writer.write_message(&msg)),
     )
     .await;
 }

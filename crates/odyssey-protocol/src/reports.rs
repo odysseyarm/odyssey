@@ -1,20 +1,18 @@
 use nalgebra::{Point2, Vector3};
 use odyssey_protocol_macros::protocol_type;
 
-use crate::{AccelConfig, GyroConfig};
+use crate::v1::{AccelConfig, GyroConfig};
 
 /// What the tracking sensor sees: marker positions on the sensor's report grid
 /// ([`Self::UNITS_PER_PX`] units per native pixel), with empty slots at the origin.
 ///
 /// Since: Odyssey Desktop 0.7.5.
-#[protocol_type]
+#[protocol_type(no_cbor)]
 #[repr(C)]
 #[cfg_attr(feature = "pyo3", pyo3::pyclass)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MarkersReport {
     /// Since: Odyssey Desktop 0.7.5.
-    #[cfg_attr(feature = "minicbor", n(0))]
-    #[cfg_attr(feature = "minicbor", cbor(with = "crate::cbor::serde_with"))]
     #[cfg_attr(feature = "schema", postcard_type = "[[u16; 2]; 16]")]
     pub points: [Point2<u16>; 16],
 }
@@ -35,17 +33,14 @@ impl MarkersReport {
 /// The [crate documentation](crate) links the report streaming design.
 ///
 /// Since: Unreleased.
-#[protocol_type]
+#[protocol_type(no_cbor)]
 #[repr(C)]
 #[cfg_attr(feature = "pyo3", pyo3::pyclass)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SparseMarkersReport {
     /// Occupied marker slots, indexed from zero.
-    #[cfg_attr(feature = "minicbor", n(0))]
     pub mask: u16,
     /// Occupied points ordered by their original slot indices.
-    #[cfg_attr(feature = "minicbor", n(1))]
-    #[cfg_attr(feature = "minicbor", cbor(with = "crate::cbor::serde_with"))]
     #[cfg_attr(feature = "schema", postcard_type = "crate::List<[u16; 2], 16>")]
     pub points: crate::List<Point2<u16>, 16>,
 }
@@ -82,21 +77,6 @@ impl From<MarkersReport> for SparseMarkersReport {
     }
 }
 
-impl From<MarkersReport> for crate::PacketData {
-    /// Picks the marker form with the shorter postcard encoding: the dense form when
-    /// at most one slot is empty, the sparse form otherwise.
-    fn from(report: MarkersReport) -> Self {
-        let sparse = SparseMarkersReport::from(report);
-        // Sparse spends a mask of up to three bytes and a count byte; dense spends two
-        // bytes on each empty slot.
-        if sparse.points.len() <= 14 {
-            Self::SparseMarkersReport(sparse)
-        } else {
-            Self::MarkersReport(report)
-        }
-    }
-}
-
 impl TryFrom<SparseMarkersReport> for MarkersReport {
     type Error = SparseMarkersError;
 
@@ -122,14 +102,12 @@ impl TryFrom<SparseMarkersReport> for MarkersReport {
 /// The [crate documentation](crate) links the report streaming design.
 ///
 /// Since: Unreleased.
-#[protocol_type]
+#[protocol_type(no_cbor)]
 #[repr(C)]
 #[cfg_attr(feature = "pyo3", pyo3::pyclass)]
 #[derive(Clone, Debug)]
 pub struct AccelBatch {
     /// Reports in measurement-time order.
-    #[cfg_attr(feature = "minicbor", n(0))]
-    #[cfg_attr(feature = "minicbor", cbor(with = "crate::cbor::serde_with"))]
     pub reports: crate::List<AccelReport, 8>,
 }
 
@@ -137,47 +115,38 @@ pub struct AccelBatch {
 /// over `duration_us` ending at `timestamp` (µs, wrapping).
 ///
 /// Since: Odyssey Desktop 0.6.0.
-#[protocol_type]
+#[protocol_type(no_cbor)]
 #[repr(C)]
 #[cfg_attr(feature = "pyo3", pyo3::pyclass)]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct AccelReport {
-    #[cfg_attr(feature = "minicbor", n(0))]
     pub timestamp: u32,
-    #[cfg_attr(feature = "minicbor", n(1))]
-    #[cfg_attr(feature = "minicbor", cbor(with = "crate::cbor::serde_with"))]
     #[cfg_attr(feature = "schema", postcard_type = "[f32; 3]")]
     pub accel: Vector3<f32>,
-    #[cfg_attr(feature = "minicbor", n(2))]
-    #[cfg_attr(feature = "minicbor", cbor(with = "crate::cbor::serde_with"))]
     #[cfg_attr(feature = "schema", postcard_type = "[f32; 3]")]
     pub gyro: Vector3<f32>,
-    #[cfg_attr(feature = "minicbor", n(3))]
     pub duration_us: u32,
 }
 
 /// Since: Odyssey Desktop 0.6.0.
-#[protocol_type]
+#[protocol_type(no_cbor)]
 #[repr(C)]
 #[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ImpactReport {
     /// Since: Odyssey Desktop 0.6.0.
-    #[cfg_attr(feature = "minicbor", n(0))]
     pub timestamp: u32,
 }
 
 /// Since: Odyssey Desktop 0.6.0.
-#[protocol_type]
+#[protocol_type(no_cbor)]
 #[repr(C)]
 #[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BatteryReport {
     /// Since: Odyssey Desktop 0.6.0.
-    #[cfg_attr(feature = "minicbor", n(0))]
     pub percent: u8,
     /// Since: Odyssey Desktop 0.6.0.
-    #[cfg_attr(feature = "minicbor", n(1))]
     pub charging: bool,
 }
 
@@ -185,18 +154,18 @@ impl AccelReport {
     /// Since: Odyssey Desktop 0.6.0.
     pub fn corrected_accel(&self, accel_config: &AccelConfig) -> Vector3<f32> {
         Vector3::new(
-            (self.accel.x - accel_config.b_x) / accel_config.s_x,
-            (self.accel.y - accel_config.b_y) / accel_config.s_y,
-            (self.accel.z - accel_config.b_z) / accel_config.s_z,
+            (self.accel.x - accel_config.bias[0]) / accel_config.scale[0],
+            (self.accel.y - accel_config.bias[1]) / accel_config.scale[1],
+            (self.accel.z - accel_config.bias[2]) / accel_config.scale[2],
         )
     }
 
     /// Since: Odyssey Desktop 0.6.0.
     pub fn corrected_gyro(&self, gyro_config: &GyroConfig) -> Vector3<f32> {
         Vector3::new(
-            self.gyro.x - gyro_config.b_x,
-            self.gyro.y - gyro_config.b_y,
-            self.gyro.z - gyro_config.b_z,
+            self.gyro.x - gyro_config.bias[0],
+            self.gyro.y - gyro_config.bias[1],
+            self.gyro.z - gyro_config.bias[2],
         )
     }
 }
@@ -210,36 +179,13 @@ impl AccelReport {
     }
 }
 
-#[cfg(all(test, feature = "minicbor"))]
-mod minicbor_tests {
-    use nalgebra::Vector3;
-
-    use super::AccelReport;
-
-    #[test]
-    fn minicbor_roundtrip_preserves_duration_boundaries() {
-        for duration_us in [0, u32::MAX] {
-            let report = AccelReport {
-                timestamp: u32::MAX,
-                accel: Vector3::new(1.0, 2.0, 3.0),
-                gyro: Vector3::new(4.0, 5.0, 6.0),
-                duration_us,
-            };
-            let mut encoded = [0_u8; 128];
-            minicbor::encode(report, encoded.as_mut_slice()).expect("report encodes");
-            let decoded: AccelReport = minicbor::decode(&encoded).expect("report decodes");
-            assert_eq!(decoded.duration_us, duration_us);
-            assert_eq!(decoded.timestamp, report.timestamp);
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use nalgebra::{Point2, Vector3};
 
     use super::{AccelReport, MarkersReport, SparseMarkersError, SparseMarkersReport};
-    use crate::{List, Packet, PacketData};
+    use crate::List;
+    use crate::v1::UnitMsg;
 
     fn accel_report(timestamp: u32) -> AccelReport {
         AccelReport {
@@ -247,13 +193,6 @@ mod tests {
             accel: Vector3::new(-0.0, f32::from_bits(0x7fc0_1234), 1.0),
             gyro: Vector3::new(2.0, 3.0, 4.0),
             duration_us: 1_000,
-        }
-    }
-
-    fn accel_packet(id: u8, timestamp: u32) -> Packet {
-        Packet {
-            id,
-            data: PacketData::AccelReport(accel_report(timestamp)),
         }
     }
 
@@ -313,12 +252,12 @@ mod tests {
                     }
                 }),
             };
-            let dense = postcard::to_stdvec(&PacketData::MarkersReport(report)).expect("encodes");
-            let chosen = PacketData::from(report);
+            let dense = postcard::to_stdvec(&UnitMsg::MarkersReport(report)).expect("encodes");
+            let chosen = UnitMsg::from(report);
             let encoded = postcard::to_stdvec(&chosen).expect("encodes");
             assert!(encoded.len() <= dense.len(), "{occupied} occupied");
             assert_eq!(
-                matches!(chosen, PacketData::SparseMarkersReport(_)),
+                matches!(chosen, UnitMsg::SparseMarkersReport(_)),
                 occupied <= 14,
                 "{occupied} occupied"
             );
@@ -327,16 +266,15 @@ mod tests {
 
     #[test]
     fn queued_accel_reports_join_in_order_up_to_one_full_batch() {
-        let mut joined = accel_packet(91, 0);
+        let mut joined = UnitMsg::AccelReport(accel_report(0));
         for timestamp in 1..8 {
             joined = joined
-                .join_accel(&accel_packet(91, timestamp))
+                .join_accel(&UnitMsg::AccelReport(accel_report(timestamp)))
                 .expect("eight reports share a batch");
         }
-        let PacketData::AccelBatch(batch) = &joined.data else {
+        let UnitMsg::AccelBatch(batch) = &joined else {
             panic!("joined reports form a batch");
         };
-        assert_eq!(joined.id, 91);
         let timestamps: heapless::Vec<u32, 8> = batch
             .reports
             .iter()
@@ -344,19 +282,19 @@ mod tests {
             .collect();
         assert_eq!(timestamps, [0, 1, 2, 3, 4, 5, 6, 7]);
 
-        assert!(joined.join_accel(&accel_packet(91, 8)).is_none(), "ninth");
         assert!(
-            accel_packet(91, 0)
-                .join_accel(&accel_packet(92, 1))
+            joined
+                .join_accel(&UnitMsg::AccelReport(accel_report(8)))
                 .is_none(),
-            "another stream id"
+            "ninth"
         );
-        let ack = Packet {
-            id: 91,
-            data: PacketData::Ack(),
-        };
-        assert!(accel_packet(91, 0).join_accel(&ack).is_none(), "not IMU");
-        assert!(ack.join_accel(&accel_packet(91, 0)).is_none(), "not IMU");
+        let battery = UnitMsg::BatteryReport(super::BatteryReport {
+            percent: 50,
+            charging: false,
+        });
+        let accel = UnitMsg::AccelReport(accel_report(0));
+        assert!(accel.join_accel(&battery).is_none(), "not IMU");
+        assert!(battery.join_accel(&accel).is_none(), "not IMU");
     }
 
     #[cfg(all(feature = "serde", any(feature = "std", not(feature = "device"))))]
@@ -373,13 +311,9 @@ mod tests {
                 .expect("one report fits")
                 .into(),
         };
-        let packet = Packet {
-            data: PacketData::AccelBatch(batch),
-            id: 91,
-        };
-        let bytes = postcard::to_stdvec(&packet).expect("serialize packet");
-        let decoded: Packet = postcard::from_bytes(&bytes).expect("deserialize packet");
-        let PacketData::AccelBatch(decoded) = decoded.data else {
+        let bytes = postcard::to_stdvec(&UnitMsg::AccelBatch(batch)).expect("serialize message");
+        let decoded: UnitMsg = postcard::from_bytes(&bytes).expect("deserialize message");
+        let UnitMsg::AccelBatch(decoded) = decoded else {
             panic!("batch variant preserved");
         };
         let report = decoded.reports.first().expect("batch has report");
@@ -407,19 +341,16 @@ mod tests {
                 })
                 .expect("eight reports fit");
         }
-        let packet = Packet {
-            data: PacketData::AccelBatch(super::AccelBatch {
-                reports: reports.into(),
-            }),
-            id: 91,
-        };
-        let encoded = postcard::to_stdvec(&packet).expect("batch encodes");
-        let decoded: Packet = postcard::from_bytes(&encoded).expect("batch decodes independently");
+        let message = UnitMsg::AccelBatch(super::AccelBatch {
+            reports: reports.into(),
+        });
+        let encoded = postcard::to_stdvec(&message).expect("batch encodes");
+        let decoded: UnitMsg = postcard::from_bytes(&encoded).expect("batch decodes independently");
         assert_eq!(
             postcard::to_stdvec(&decoded).expect("batch reencodes"),
             encoded
         );
-        let PacketData::AccelBatch(decoded) = decoded.data else {
+        let UnitMsg::AccelBatch(decoded) = decoded else {
             panic!("batch variant preserved");
         };
         for (n, decoded) in decoded.reports.iter().enumerate() {

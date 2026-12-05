@@ -72,7 +72,7 @@ moved since. [Scoring shots](./shots.md) shows how to find where it was aimed.
 | `SaveZeroResult(bool)` | Answer to saving or clearing a zero. |
 | `AccelerometerEvent` | Raw motion: `accel` in m/s² and `gyro`, in the device's sensor axes, and the device `timestamp`. `euler_angles` is not filled in. |
 | `BatteryEvent` | `percent` charged, and whether it is `charging`. |
-| `CapabilitiesChanged` | The device's connection changed, for example it lost or regained its tracking channel. Re-read anything you cached about it. |
+| `StateChanged` | The event carries the tracker snapshot after a change, such as loss or recovery of its tracking connection. Replace any cached state with the event's snapshot. |
 
 ## Timestamps
 

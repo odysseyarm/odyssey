@@ -1,0 +1,169 @@
+//! What a client needs from a link: whole transfers in both directions.
+//!
+//! A transfer is one USB bulk transfer, one BLE SDU or one relayed buffer, holding messages
+//! framed by [`odyssey_protocol::v1::frame`]. The USB, Bluetooth, dongle relay and simulator
+//! links all reduce to this, so one client serves them all.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use odyssey_protocol::v1::frame::{Item, Message, Reader, Writer};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use tokio::sync::{Notify, mpsc};
+use tokio_util::sync::CancellationToken;
+use tracing::{debug, warn};
+
+use crate::{Error, Result};
+
+/// Transfers queued towards the peer before `send` waits.
+pub(super) const OUTGOING_CAPACITY: usize = 64;
+/// Transfers queued from the peer before the reader waits.
+pub(super) const INCOMING_CAPACITY: usize = 128;
+
+/// Concrete construction path, never inferred from a USB product name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum LinkKind {
+    Usb,
+    Relayed,
+    /// The host's own Bluetooth adapter, straight to the unit.
+    #[cfg(target_os = "linux")]
+    Ble,
+    #[cfg(any(test, feature = "sim"))]
+    Simulated,
+}
+
+impl LinkKind {
+    /// Whether the unit is reached over a radio, where a peer without this wire format has no
+    /// descriptor to tell it apart and can only be recognised by its silence.
+    pub(super) const fn is_radio(self) -> bool {
+        match self {
+            Self::Relayed => true,
+            #[cfg(target_os = "linux")]
+            Self::Ble => true,
+            Self::Usb => false,
+            #[cfg(any(test, feature = "sim"))]
+            Self::Simulated => false,
+        }
+    }
+}
+
+/// Counts the requests of the dongle link that wait for a response on EP0, which has no way
+/// for the device to push: the EP0 task polls only while one is outstanding.
+#[derive(Debug, Default)]
+pub(super) struct Interest {
+    waiters: AtomicUsize,
+    changed: Notify,
+}
+
+impl Interest {
+    pub(super) fn hold(self: &Arc<Self>) -> InterestGuard {
+        self.waiters.fetch_add(1, Ordering::AcqRel);
+        self.changed.notify_one();
+        InterestGuard(Arc::clone(self))
+    }
+
+    pub(super) fn active(&self) -> bool {
+        self.waiters.load(Ordering::Acquire) > 0
+    }
+
+    pub(super) async fn changed(&self) {
+        self.changed.notified().await;
+    }
+}
+
+#[derive(Debug)]
+pub(super) struct InterestGuard(Arc<Interest>);
+
+impl Drop for InterestGuard {
+    fn drop(&mut self) {
+        self.0.waiters.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// A link before a client takes it over.
+#[derive(Debug)]
+pub(super) struct Transport {
+    /// Transfers for the peer's control channel.
+    pub(super) writer: mpsc::Sender<Vec<u8>>,
+    /// Transfers from the peer, from either of its channels.
+    pub(super) incoming: mpsc::Receiver<Vec<u8>>,
+    pub(super) cancel: CancellationToken,
+    pub(super) kind: LinkKind,
+    /// Largest transfer the link carries to the peer, before the peer's own `Hello` limit.
+    pub(super) limit: usize,
+}
+
+/// The sending half of a [`Transport`], with the size every transfer must respect.
+#[derive(Clone, Debug)]
+pub(super) struct TransferTx {
+    pub(super) writer: mpsc::Sender<Vec<u8>>,
+    pub(super) limit: usize,
+}
+
+impl TransferTx {
+    pub(super) fn encode<M: Serialize>(&self, message: &M) -> Result<Vec<u8>> {
+        encode(message, self.limit)
+    }
+
+    pub(super) async fn send<M: Serialize>(&self, message: &M) -> Result<()> {
+        let transfer = self.encode(message)?;
+        self.writer
+            .send(transfer)
+            .await
+            .map_err(|_closed| Error::Closed)
+    }
+
+    pub(super) fn with_limit(&self, limit: usize) -> Self {
+        Self {
+            writer: self.writer.clone(),
+            limit: self.limit.min(limit),
+        }
+    }
+}
+
+/// One message as a transfer of at most `limit` bytes.
+pub(super) fn encode<M: Serialize>(message: &M, limit: usize) -> Result<Vec<u8>> {
+    let mut buffer = vec![0; limit];
+    let mut writer = Writer::new(&mut buffer, limit);
+    writer.push(message).map_err(Error::MessageTooLarge)?;
+    Ok(writer.finish().to_vec())
+}
+
+/// The readable messages of `transfer`, in order. Variants a newer peer defines and unreadable
+/// messages are logged and skipped, so one bad message never hides the ones after it.
+pub(super) fn messages<M: Message + DeserializeOwned>(
+    transfer: &[u8],
+    label: &'static str,
+) -> Vec<M> {
+    let mut readable = Vec::new();
+    for item in Reader::<M>::new(transfer) {
+        match item {
+            Item::Message(message) => readable.push(message),
+            Item::Unknown(tag) => debug!("{label}: skipping unknown message tag {tag}"),
+            Item::Undecodable(id) => debug!("{label}: skipping undecodable request {id}"),
+            Item::Malformed(why) => warn!("{label}: skipping malformed message: {why:?}"),
+        }
+    }
+    readable
+}
+
+#[cfg(test)]
+mod tests {
+    use odyssey_protocol::v1::{HostMsg, Request};
+
+    use super::*;
+
+    #[test]
+    fn a_message_beyond_the_limit_is_refused() {
+        let message = HostMsg::Request {
+            id: 1,
+            body: Request::Reboot,
+        };
+        encode(&message, 64).unwrap();
+        assert!(matches!(
+            encode(&message, 2),
+            Err(Error::MessageTooLarge(_))
+        ));
+    }
+}

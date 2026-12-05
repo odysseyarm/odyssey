@@ -161,4 +161,9 @@ in
     sourceHash
     gitHashes
     ;
+  desktopNotices = pkgs.writeText "THIRD_PARTY_NOTICES.txt" (
+    builtins.readFile ../THIRD_PARTY_NOTICES.txt
+    + "\n\nInter 4.1 — https://github.com/rsms/inter/releases/tag/v4.1\n\n"
+    + builtins.readFile ../crates/odyssey-desktop/fonts/LICENSE.txt
+  );
 }
