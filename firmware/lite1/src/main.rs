@@ -12,7 +12,7 @@ use core::cell::RefCell;
 
 use better_dfu::application::DfuMarker;
 use better_dfu::consts::DfuAttributes;
-use better_dfu::{Control, ResetImmediate, usb_dfu};
+use better_dfu::{Control, ResetDeferred, usb_dfu};
 use defmt_rtt as _;
 use donger_common::usb_device as usb;
 use embassy_embedded_hal::adapter::BlockingAsync;
@@ -385,12 +385,11 @@ async fn main(spawner: Spawner) {
     });
     defmt::info!("Boot confirmed");
 
-    static DFU_STATE: StaticCell<Control<AppDfuMarker<'static>, ResetImmediate>> =
-        StaticCell::new();
+    static DFU_STATE: StaticCell<Control<AppDfuMarker<'static>, ResetDeferred>> = StaticCell::new();
     let dfu_state = DFU_STATE.init(Control::new(
         AppDfuMarker { flash: nvmc },
         DfuAttributes::CAN_DOWNLOAD | DfuAttributes::WILL_DETACH,
-        ResetImmediate,
+        ResetDeferred,
     ));
 
     // The configured device name doubles as the USB product string.
@@ -443,6 +442,7 @@ async fn main(spawner: Spawner) {
         },
     );
     spawner.spawn(usb::run_usb(usb_dev).unwrap());
+    spawner.spawn(dfu_reset_task().unwrap());
 
     spawner.spawn(
         lite1::device_control_task::device_control_task(
@@ -598,6 +598,11 @@ async fn usb_pmic_config_task(
 
 fn active_transport() -> TransportMode {
     atslite_transport::report_transport(usb::is_active())
+}
+
+#[embassy_executor::task]
+async fn dfu_reset_task() -> ! {
+    better_dfu::run_reset().await
 }
 
 #[embassy_executor::task]

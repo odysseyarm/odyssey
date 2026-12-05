@@ -1172,12 +1172,12 @@ pub async fn send_dfu_detach(uuid: &[u8; 6], vid: u16, pid: u16) -> Result<(), D
     let dfu = DfuNusb::open(device, interface, 0)?;
     let dfu_async = dfu.into_async_dfu();
 
-    // A WILL_DETACH device resets at once and the control transfer stalls.
     match dfu_async.detach().await {
-        Ok(()) => {
-            // The device did not reset by itself. A USB reset starts the bootloader.
+        Ok(()) if !dfu_async.will_detach() => {
+            // Host-reset devices acknowledge DETACH before the USB reset starts DFU.
             let _ = dfu_async.usb_reset().await;
         }
+        Ok(()) => {}
         Err(e) => {
             let reset_interrupted_transfer = matches!(
                 &e,
@@ -1187,7 +1187,8 @@ pub async fn send_dfu_detach(uuid: &[u8; 6], vid: u16, pid: u16) -> Result<(), D
                         | nusb::transfer::TransferError::Disconnected
                 )
             );
-            if !reset_interrupted_transfer
+            if !dfu_async.will_detach()
+                || !reset_interrupted_transfer
                 || wait_for_dfu_device(uuid, vid, pid, Duration::from_secs(10))
                     .await
                     .is_err()
@@ -1557,6 +1558,12 @@ pub async fn update_firmware(
     tracing::info!("Firmware update complete!");
     Ok(())
 }
+
+#[cfg(test)]
+mod hardware_tests;
+
+#[cfg(test)]
+mod legacy_hardware_tests;
 
 #[cfg(test)]
 mod tests {

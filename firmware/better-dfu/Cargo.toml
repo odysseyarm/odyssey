@@ -79,7 +79,8 @@ firmware-image = { path = "../firmware-image", optional = true }
 [dev-dependencies]
 # Named here so Cargo.lock carries the `std` time driver the tests link; a
 # vendored build cannot fetch what only a command-line feature asks for.
-embassy-time = { version = "0.5.0", features = ["std"] }
+embassy-time = { version = "0.5.0", features = ["std", "generic-queue-8"] }
+critical-section = { version = "1.2", features = ["std"] }
 
 [features]
 dfu = []
@@ -87,5 +88,6 @@ integrity = ["dep:firmware-image"]
 application = ["dep:embassy-time"]
 defmt = ["dep:defmt", "embassy-boot/defmt", "embassy-usb/defmt"]
 log = ["dep:log"]
-cortex-m = ["dep:cortex-m"]
+cortex-m = ["dep:cortex-m", "dep:embassy-time"]
 esp32c3-hal = ["dep:esp32c3-hal"]
+

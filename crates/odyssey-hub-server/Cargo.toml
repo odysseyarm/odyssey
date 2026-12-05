@@ -79,6 +79,7 @@ memory-spec = "0.3"
 winres = "0.1.12"
 
 [dev-dependencies]
+expect-test = "1.5"
 odyssey-autocalib = { workspace = true }
 postcard = { workspace = true, features = ["use-std"] }
 better-ota = { path = "../../firmware/better-ota" }

@@ -37,7 +37,7 @@ use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::blocking_mutex::raw::{CriticalSectionRawMutex, NoopRawMutex};
 use embassy_sync::mutex::Mutex as AsyncMutex;
 use embassy_sync::signal::Signal;
-use embassy_time::Duration;
+use embassy_time::{Duration, Timer};
 use embassy_usb::{Builder, msos};
 use hardware::{DEVICE_INTERFACE_GUIDS, Irqs, Markers, force_markers_off, reset_safe};
 use nrf_sdc::{self as sdc, mpsl};
@@ -269,6 +269,7 @@ async fn main(spawner: Spawner) {
                         if updater.lock().await.mark_dfu().await.is_err() {
                             reset_safe();
                         }
+                        Timer::after_millis(u64::from(better_dfu::USB_STATUS_GRACE_MS)).await;
                         reset_safe();
                     }
                     embassy_futures::select::Either::Second(()) => {

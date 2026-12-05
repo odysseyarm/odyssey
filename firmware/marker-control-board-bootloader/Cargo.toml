@@ -61,7 +61,9 @@ better-dfu = { path = "../better-dfu", features = ["dfu", "integrity", "cortex-m
 embassy-boot = "0.7.0"
 embassy-nrf = { version = "0.11.0", features = ["nrf52833", "time-driver-rtc1", "time", "nfc-pins-as-gpio", "unstable-pac"] }
 firmware-image = { path = "../firmware-image" }
-embassy-time = "0.5.1"
+# `block_on` runs this bootloader without embassy-executor, whose timer queue
+# embassy-time links by default.
+embassy-time = { version = "0.5.1", features = ["generic-queue-8"] }
 embassy-usb = { version = "0.6.0", default-features = false, features = ["device"] }
 embassy-sync = "0.8.0"
 embassy-futures = "0.1.2"
