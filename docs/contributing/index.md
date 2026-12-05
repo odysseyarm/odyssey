@@ -670,6 +670,18 @@ boards are sequential, not atomic. A failure stops the remaining boards and
 does not roll back earlier changes. An unknown state on any targeted board
 blocks the entire request.
 
+A script can switch one YKUSH3 port without the console:
+
+```sh
+cargo run --release --offline --locked -p odyssey-cli -- devices power --ykush <serial> --port <1-3> on|off
+```
+
+The command scans the USB devices, finds the board by serial, and uses the same
+topology recheck and state readback as the console. It does not ask for
+confirmation, and it exits with an error if the board or port is not found or
+the state read back differs from the request. It switches the YKUSH3 directly
+and works without `uhubctl` installed.
+
 `uhubctl` also switches the matching USB2/USB3 companion for that physical port;
 switching only one logical hub can leave USB power on
 ([upstream explanation](https://github.com/mvp/uhubctl#usb-30-duality-note)).
