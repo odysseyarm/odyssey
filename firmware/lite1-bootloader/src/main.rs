@@ -9,9 +9,9 @@ mod dfu_timeout;
 use core::cell::{Cell, RefCell};
 use core::sync::atomic::Ordering;
 
-use better_boot::{BootState, BootStateManager, STATE_MAGIC};
+use better_boot::{BootState, BootStateManager};
 use better_dfu::consts::DfuAttributes;
-use better_dfu::{Control, DfuTarget, FirmwareWriter, ResetImmediate, usb_dfu};
+use better_dfu::{Control, DfuTarget, FirmwareWriter, ResetDeferred, usb_dfu};
 use cortex_m_rt::exception;
 #[cfg(feature = "defmt")]
 use defmt_rtt as _;
@@ -334,7 +334,7 @@ impl<'d> FirmwareWriter for DualBankFlashWriter<'d> {
                     padded
                 );
 
-                // The flash copy covers a hard reset, which USB DFU's WILL_DETACH causes.
+                // Host-issued USB reset completes DFU manifestation.
                 if let Err(_) =
                     persist_netcore_dfu_info(self.flash, dfu_addr, self.netcore_dfu_size as u32)
                 {
@@ -679,78 +679,6 @@ fn persist_netcore_copy_attempt(
     )
 }
 
-/// Writes SWAP_MAGIC to the state word so the next boot enters DFU.
-fn flag_dfu_requested(
-    flash: &Mutex<embassy_sync::blocking_mutex::raw::NoopRawMutex, RefCell<Nvmc<'_>>>,
-    preserved_state: BootState,
-) {
-    // The RAM flag gets the next boot into DFU even if the flash write fails.
-    let app_dfu_flag = get_app_dfu_flag();
-    app_dfu_flag.magic = APP_DFU_FLAG_MAGIC;
-    app_dfu_flag.dfu_requested = 1;
-
-    // SAFETY: Linker script defines the boot-state flash partition.
-    unsafe extern "C" {
-        static __bootloader_state_start: u32;
-    }
-    // SAFETY: The linker symbol points to the boot-state flash partition.
-    let state_addr = unsafe { &__bootloader_state_start as *const u32 as usize };
-
-    flash.lock(|flash_cell| {
-        let mut flash = flash_cell.borrow_mut();
-        // The boot state after the flag word is kept: the one chosen for this
-        // boot, or what flash holds.
-        let state_ptr = state_addr + size_of::<u32>();
-        let mut current_state = preserved_state;
-        // SAFETY: State address is linker-defined, aligned, and readable while the flash mutex is held.
-        let flash_state = unsafe { core::ptr::read_volatile(state_ptr as *const BootState) };
-        if flash_state.magic == STATE_MAGIC {
-            current_state = flash_state;
-        }
-        if current_state.magic != STATE_MAGIC {
-            defmt::warn!(
-                "State magic invalid when flagging DFU; RAM flag set, skipping flash update"
-            );
-            return;
-        }
-
-        let page_start = state_addr & !(PAGE_SIZE - 1);
-        let page_end = page_start + PAGE_SIZE;
-
-        if let Err(_) = flash.erase(page_start as u32, page_end as u32) {
-            defmt::warn!("Failed to erase state page at {:#x}", page_start);
-            return;
-        }
-
-        if let Err(_) = flash.write(state_addr as u32, &better_boot::SWAP_MAGIC.to_le_bytes()) {
-            defmt::warn!("Failed to write SWAP_MAGIC at {:#x}", state_addr);
-            return;
-        }
-
-        let state_bytes = current_state.as_bytes();
-        if let Err(_) = flash.write((state_addr + 4) as u32, state_bytes) {
-            defmt::warn!("Failed to rewrite boot state at {:#x}", state_addr + 4);
-            return;
-        }
-
-        // SAFETY: State address is linker-defined and aligned; flash write completed before read-back.
-        let verify_flag = unsafe { core::ptr::read_volatile(state_addr as *const u32) };
-
-        defmt::debug!(
-            "Flagged DFU requested (SWAP_MAGIC) at {:#x} (read-back={:#010x}); preserved state active={}, pending={}, attempts={}",
-            state_addr,
-            verify_flag,
-            current_state.active_slot,
-            current_state.pending_slot,
-            current_state.boot_counter
-        );
-
-        // Flash writes must complete before the reset.
-        cortex_m::asm::dsb();
-        cortex_m::asm::isb();
-    });
-}
-
 #[embassy_executor::task]
 async fn watchdog_feeder(mut wdt_handle: embassy_nrf::wdt::WatchdogHandle) {
     use embassy_time::{Duration, Timer};
@@ -1083,7 +1011,7 @@ async fn main(spawner: Spawner) -> ! {
         && !netcore_gave_up
         && valid_resume_slot(entry_state.active_slot);
 
-    let (boot_offset, boot_bank_name, boot_state) = select_boot_bank(&flash);
+    let (boot_offset, boot_bank_name, _) = select_boot_bank(&flash);
     if boot_offset.is_none() {
         should_enter_dfu = true;
     }
@@ -1178,23 +1106,14 @@ async fn main(spawner: Spawner) -> ! {
 
         let dual_bank_writer = DualBankFlashWriter::new(&flash);
 
-        // Marks DFU requested on detach or reset.
-        let mut dfu_flagger = {
-            let boot_state = boot_state;
-            let flash_ref = &flash;
-            move || flag_dfu_requested(flash_ref, boot_state)
-        };
-
         let download_started = Cell::new(false);
         let mut state = Control::new(
             dual_bank_writer,
-            // Self-detach: the device resets itself after manifest.
             DfuAttributes::CAN_DOWNLOAD | DfuAttributes::WILL_DETACH,
-            ResetImmediate,
+            ResetDeferred,
             active_bank_is_a,
         );
         state.set_firmware_version(env!("CARGO_PKG_VERSION"));
-        state.set_state_flagger(&mut dfu_flagger);
         state.set_bootloader_label(concat!("BOOTLOADER ", env!("CARGO_PKG_VERSION")));
         state.set_download_started_flag(&download_started);
 
@@ -1229,17 +1148,17 @@ async fn main(spawner: Spawner) -> ! {
         let mut dev = builder.build();
 
         if !resume_after_timeout {
-            dev.run().await;
+            embassy_futures::join::join(dev.run(), better_dfu::run_reset()).await;
         } else {
             select(
-                dev.run(),
+                select(dev.run(), better_dfu::run_reset()),
                 dfu_timeout::abandoned_entry(Timer::after(DFU_ENTRY_TIMEOUT), &download_started),
             )
             .await;
             dev.disable().await;
             if write_boot_state(&flash, &entry_state).is_err() {
                 defmt::error!("Cannot clear abandoned DFU request; staying in recovery");
-                dev.run().await;
+                embassy_futures::join::join(dev.run(), better_dfu::run_reset()).await;
             } else {
                 defmt::debug!("No DFU download within 60 seconds; booting confirmed application");
             }

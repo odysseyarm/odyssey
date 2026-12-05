@@ -8,7 +8,7 @@
 use core::cell::RefCell;
 
 use better_dfu::consts::DfuAttributes;
-use better_dfu::{Control, ResetImmediate, usb_dfu};
+use better_dfu::{Control, ResetDeferred, usb_dfu};
 use cortex_m_rt::{entry, exception};
 #[cfg(feature = "defmt")]
 use defmt_rtt as _;
@@ -28,6 +28,7 @@ const DEVICE_INTERFACE_GUIDS: &[&str] = &["{265744E6-40E8-41C4-AE17-F6F2EB187F1C
 
 const VERSION: [u32; 3] = odyssey_version::parse_cargo_version(env!("CARGO_PKG_VERSION"));
 const BOOTLOADER_BCD_DEVICE: u16 = odyssey_version::firmware_bcd_device(VERSION[0]);
+
 #[entry]
 fn main() -> ! {
     let p = embassy_nrf::init(Default::default());
@@ -71,7 +72,7 @@ fn main() -> ! {
         let mut state = Control::<_, _, 4096>::new(
             updater,
             DfuAttributes::CAN_DOWNLOAD | DfuAttributes::WILL_DETACH,
-            ResetImmediate,
+            ResetDeferred,
             false, // active_bank_is_a, irrelevant for a single-bank layout
         );
         state.set_firmware_version(env!("CARGO_PKG_VERSION"));
@@ -105,7 +106,10 @@ fn main() -> ! {
 
         let mut dev = builder.build();
 
-        embassy_futures::block_on(dev.run());
+        embassy_futures::block_on(embassy_futures::join::join(
+            dev.run(),
+            better_dfu::run_reset(),
+        ));
     }
 
     // SAFETY: bootloader owns Cortex-M peripherals after app has returned; active_offset is aligned linked vector table.

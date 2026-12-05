@@ -81,49 +81,63 @@ impl<MARK: DfuMarker, RST: Reset> Control<MARK, RST> {
             None => false,
         }
     }
+
+    fn expire_detach(&mut self) {
+        if let (Some(start), Some(timeout)) = (self.detach_start, self.timeout)
+            && Instant::now() - start >= timeout
+        {
+            self.detach_start = None;
+            self.timeout = None;
+            self.state = State::AppIdle;
+        }
+    }
 }
 
 impl<MARK: DfuMarker, RST: Reset> Handler for Control<MARK, RST> {
     fn reset(&mut self) {
-        if let Some(start) = self.detach_start {
-            let delta = Instant::now() - start;
-            let timeout = self
-                .timeout
-                .expect("a detach start always records its timeout");
-            trace!(
-                "Received RESET with delta = {}, timeout = {}",
-                delta.as_millis(),
-                timeout.as_millis()
-            );
-            if delta < timeout {
-                self.dfu_marker.mark_dfu();
-                self.reset.sys_reset();
-            }
+        self.expire_detach();
+        if self.detach_start.take().is_some()
+            || (self.state == State::AppDetach && self.attrs.contains(DfuAttributes::WILL_DETACH))
+        {
+            self.timeout = None;
+            self.state = State::AppIdle;
+            self.dfu_marker.mark_dfu();
+            self.reset.sys_reset();
         }
     }
 
-    fn control_out(&mut self, req: embassy_usb::control::Request, _: &[u8]) -> Option<OutResponse> {
+    fn control_out(
+        &mut self,
+        req: embassy_usb::control::Request,
+        data: &[u8],
+    ) -> Option<OutResponse> {
         if !self.addressed_to_us(&req) {
             return None;
         }
 
         trace!("Received request {}", req);
+        self.expire_detach();
 
         match Request::try_from(req.request) {
-            Ok(Request::Detach) => {
+            Ok(Request::Detach)
+                if self.state == State::AppIdle && req.length == 0 && data.is_empty() =>
+            {
                 self.state = State::AppDetach;
-                if self.attrs.contains(DfuAttributes::WILL_DETACH) {
-                    trace!("Received DETACH, performing reset");
-                    self.dfu_marker.mark_dfu();
-                    self.reset.sys_reset();
-                } else {
+                if !self.attrs.contains(DfuAttributes::WILL_DETACH) {
                     self.detach_start = Some(Instant::now());
                     self.timeout = Some(Duration::from_millis(u64::from(req.value)));
-                    trace!("Received DETACH, awaiting USB reset");
+                } else {
+                    self.dfu_marker.mark_dfu();
+                    self.reset.sys_reset();
                 }
                 Some(OutResponse::Accepted)
             }
-            _ => None,
+            _ => {
+                self.detach_start = None;
+                self.timeout = None;
+                self.state = State::AppIdle;
+                Some(OutResponse::Rejected)
+            }
         }
     }
 
@@ -137,6 +151,7 @@ impl<MARK: DfuMarker, RST: Reset> Handler for Control<MARK, RST> {
         }
 
         trace!("Received request {}", req);
+        self.expire_detach();
 
         match Request::try_from(req.request) {
             Ok(Request::GetStatus) => {
@@ -146,6 +161,13 @@ impl<MARK: DfuMarker, RST: Reset> Handler for Control<MARK, RST> {
                 buf.copy_from_slice(&[Status::Ok as u8, 0x32, 0x00, 0x00, self.state as u8, 0x00]);
                 Some(InResponse::Accepted(buf))
             }
+            Ok(Request::GetState) => {
+                let Some(state) = buf.first_mut() else {
+                    return Some(InResponse::Rejected);
+                };
+                *state = self.state as u8;
+                Some(InResponse::Accepted(&buf[..1]))
+            }
             _ => None,
         }
     }
@@ -154,9 +176,9 @@ impl<MARK: DfuMarker, RST: Reset> Handler for Control<MARK, RST> {
 /// Adds a USB DFU 1.1 runtime interface to `builder` and registers `handler` for it. The builder can be used as
 /// normal afterwards.
 ///
-/// The handler answers `DFU_GETSTATUS` and `DFU_DETACH`. A USB reset that arrives within the DETACH request's `wTimeout`
-/// (immediately, if `WILL_DETACH` is set) calls [`DfuMarker::mark_dfu`] and resets the system. The bootloader must
-/// recognise that mark and expose a DFU-mode device to carry out the transfer with the host.
+/// The handler answers `DFU_GETSTATUS`, `DFU_GETSTATE`, and `DFU_DETACH`. With `WILL_DETACH`,
+/// the completed DETACH status stage calls [`DfuMarker::mark_dfu`] and resets the system.
+/// Otherwise, a host USB reset within `wTimeout` marks DFU and resets.
 ///
 /// `timeout` is advertised as wDetachTimeOut in the functional descriptor, in milliseconds truncated to `u16`.
 ///
@@ -221,7 +243,7 @@ mod tests {
     }
 
     #[test]
-    fn immediate_detach_marks_and_resets_even_with_zero_timeout() {
+    fn self_detach_with_zero_timeout_accepts_and_requests_deferred_reset() {
         let marked = Cell::new(false);
         let reset = Cell::new(false);
         let mut handler = Control::new(
@@ -244,5 +266,37 @@ mod tests {
         assert!(marked.get());
         assert!(reset.get());
         assert!(matches!(handler.state, State::AppDetach));
+    }
+
+    #[test]
+    fn expired_detach_does_not_mark_or_reset() {
+        let marked = Cell::new(false);
+        let reset = Cell::new(false);
+        let mut handler = Control::new(Marker(&marked), DfuAttributes::empty(), ResetFlag(&reset));
+        handler.interface = Some(InterfaceNumber(0));
+        let detach =
+            embassy_usb::control::Request::parse(&[0x21, Request::Detach as u8, 0, 0, 0, 0, 0, 0]);
+        assert!(matches!(
+            handler.control_out(detach, &[]),
+            Some(OutResponse::Accepted)
+        ));
+        let get_state = embassy_usb::control::Request::parse(&[
+            0xa1,
+            Request::GetState as u8,
+            0,
+            0,
+            0,
+            0,
+            1,
+            0,
+        ]);
+        let mut buf = [0xff];
+        assert!(matches!(
+            handler.control_in(get_state, &mut buf),
+            Some(InResponse::Accepted([0]))
+        ));
+        handler.reset();
+        assert!(!marked.get());
+        assert!(!reset.get());
     }
 }

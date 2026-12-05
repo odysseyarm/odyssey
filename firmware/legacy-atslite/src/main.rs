@@ -9,7 +9,7 @@ use core::cell::RefCell;
 
 use better_dfu::application::DfuMarker;
 use better_dfu::consts::DfuAttributes;
-use better_dfu::{Control, ResetImmediate, usb_dfu};
+use better_dfu::{Control, ResetDeferred, usb_dfu};
 use defmt_rtt as _;
 use embassy_embedded_hal::adapter::BlockingAsync;
 use embassy_executor::Spawner;
@@ -374,12 +374,11 @@ async fn main(spawner: Spawner) {
     legacy_common::device_control::register(ctrl_evt_ch, ctrl_cmd_ch);
     atslite_common::device_control::register(ctrl_evt_ch, ctrl_cmd_ch);
 
-    static DFU_STATE: StaticCell<Control<AppDfuMarker<'static>, ResetImmediate>> =
-        StaticCell::new();
+    static DFU_STATE: StaticCell<Control<AppDfuMarker<'static>, ResetDeferred>> = StaticCell::new();
     let dfu_state = DFU_STATE.init(Control::new(
         AppDfuMarker { flash: nvmc },
         DfuAttributes::CAN_DOWNLOAD | DfuAttributes::WILL_DETACH,
-        ResetImmediate,
+        ResetDeferred,
     ));
 
     let vbus = embassy_nrf::usb::vbus_detect::HardwareVbusDetect::new(Irqs);
@@ -409,6 +408,7 @@ async fn main(spawner: Spawner) {
         },
     );
     spawner.spawn(usb::run_usb(usb_dev).unwrap());
+    spawner.spawn(dfu_reset_task().unwrap());
 
     // Flash writes on the nRF5340 keep running in hardware after the NVMC call
     // returns, and re-creating NVMC while the controller is busy corrupts the
@@ -573,6 +573,11 @@ async fn main(spawner: Spawner) {
         }
     })
     .await
+}
+
+#[embassy_executor::task]
+async fn dfu_reset_task() -> ! {
+    better_dfu::run_reset().await
 }
 
 #[embassy_executor::task]
