@@ -12,6 +12,7 @@ use std::process::Stdio;
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
+use camino::Utf8Path;
 use eros::Context as _;
 use pure_release::{Fact, Layout, Refusal, Regressed, State};
 use serde_json::Value;
@@ -110,10 +111,6 @@ struct Wire {
 const DEVICE_WIRE: Wire = Wire {
     file: "crates/odyssey-protocol/src/version.rs",
     constant: "DEVICE_PROTOCOL",
-};
-const MUX_WIRE: Wire = Wire {
-    file: "crates/odyssey-protocol/src/mux.rs",
-    constant: "MUX_PROTOCOL",
 };
 
 struct Component {
@@ -217,7 +214,7 @@ const COMPONENTS: [Component; COMPONENT_COUNT] = [
         Role::Workflow,
     ),
     Component {
-        wires: &[DEVICE_WIRE, MUX_WIRE],
+        wires: &[DEVICE_WIRE],
         ..component("dongle", "firmware/dongle-fw", Role::Dongle)
     },
     Component {
@@ -344,11 +341,12 @@ fn closure(component: &Component) -> eros::Result<Closure> {
 /// The directories of `dir`'s package and of every path dependency it builds
 /// with, plus its lock file. Registry and git dependencies are pinned by the lock.
 fn local_closure(metadata: &Value, root: &Path, dir: &str) -> eros::Result<Closure> {
-    let relative = |path: &Path| -> eros::Result<String> {
+    let root = Utf8Path::from_path(root).context("the repository path is not UTF-8")?;
+    let relative = |path: &Utf8Path| -> eros::Result<String> {
         let path = path
             .strip_prefix(root)
-            .with_context(|| format!("{} is outside the repository", path.display()))?;
-        Ok(path.to_string_lossy().into_owned())
+            .with_context(|| format!("{path} is outside the repository"))?;
+        Ok(path.as_str().to_owned())
     };
     let manifest = root.join(dir).join("Cargo.toml");
     let packages = metadata["packages"]
@@ -356,8 +354,8 @@ fn local_closure(metadata: &Value, root: &Path, dir: &str) -> eros::Result<Closu
         .context("cargo metadata lists no packages")?;
     let start = packages
         .iter()
-        .find(|package| package["manifest_path"].as_str().map(Path::new) == Some(&manifest))
-        .with_context(|| format!("cargo metadata does not list {}", manifest.display()))?;
+        .find(|package| package["manifest_path"].as_str().map(Utf8Path::new) == Some(&manifest))
+        .with_context(|| format!("cargo metadata does not list {manifest}"))?;
     let nodes = metadata["resolve"]["nodes"]
         .as_array()
         .context("cargo metadata has no dependency graph")?;
@@ -393,7 +391,7 @@ fn local_closure(metadata: &Value, root: &Path, dir: &str) -> eros::Result<Closu
         let manifest = package["manifest_path"]
             .as_str()
             .context("a package has no manifest path")?;
-        let dir = Path::new(manifest)
+        let dir = Utf8Path::new(manifest)
             .parent()
             .context("a manifest path has no directory")?;
         paths.push(relative(dir)?);
@@ -402,7 +400,7 @@ fn local_closure(metadata: &Value, root: &Path, dir: &str) -> eros::Result<Closu
     let workspace = metadata["workspace_root"]
         .as_str()
         .context("cargo metadata has no workspace root")?;
-    paths.push(relative(&Path::new(workspace).join("Cargo.lock"))?);
+    paths.push(relative(&Utf8Path::new(workspace).join("Cargo.lock"))?);
     Ok(Closure {
         package: start["name"].as_str().unwrap_or_default().to_owned(),
         paths,
@@ -753,20 +751,14 @@ fn bump(names: &[String]) -> eros::Result<()> {
 fn raise(row: &Row) -> eros::Result<Vec<u64>> {
     let dir = cmd::root().join(row.component.dir);
     if !is_netcore(row) {
-        cmd::run(cmd::at(".", "cargo").args([
-            "release",
-            "version",
-            "patch",
-            "--manifest-path",
-            &dir.join("Cargo.toml").to_string_lossy(),
-            "--package",
-            &row.closure.package,
-            "--config",
-            &cmd::root().join("release.toml").to_string_lossy(),
-            "--isolated",
-            "--execute",
-            "--no-confirm",
-        ]))?;
+        cmd::run(
+            cmd::at(".", "cargo")
+                .args(["release", "version", "patch", "--manifest-path"])
+                .arg(dir.join("Cargo.toml"))
+                .args(["--package", &row.closure.package, "--config"])
+                .arg(cmd::root().join("release.toml"))
+                .args(["--isolated", "--execute", "--no-confirm"]),
+        )?;
         return Ok(parse_version(&cmd::package_version(row.component.dir)?)
             .context("cargo-release produced an unsupported package version")?);
     }
@@ -950,11 +942,26 @@ fn publish_app(
         .and_then(|floor| u32::try_from(floor).ok())
         .unwrap_or(0);
     firmware::run(board.cmd(Task::Build))?;
+    // Stage1 and the network bootloader are not published separately, so
+    // gen-release takes them from the local build. It assembles merged.hex
+    // from the published stage2 and net core pinned by the entry, so a hex
+    // left by the local build must not ship.
+    let build = cmd::root().join(row.component.dir).join("build");
+    for stale in ["merged.hex", "merged.trace"] {
+        let path = build.join(stale);
+        if path.is_file() {
+            fs::remove_file(&path)
+                .with_context(|| format!("could not remove {}", path.display()))?;
+        }
+    }
     firmware::run(board.cmd(Task::GenRelease {
         requires_bootloader: bootloader_floor,
         requires_netcore: netcore_floor,
         min_desktop,
     }))?;
+    if !build.join("merged.hex").is_file() {
+        eros::bail!("gen-release did not assemble build/merged.hex from the published parts");
+    }
     let title = format!("{device} v{version}");
     let notes = format!("{} application firmware {version}", board.product());
     let mut assets = vec!["build/app-a.bin", "build/app-b.bin", "build/merged.hex"];

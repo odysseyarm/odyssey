@@ -123,6 +123,7 @@ SECTIONS
   ASSERT(SIZEOF(.netcore_bootloader_hash) == 32, \"netcore hash must be 32 bytes\")
   ASSERT(__ebss == ADDR(.bss) + SIZEOF(.bss), \"stage1 .bss end must match its RAM section\")
   ASSERT(__sheap == ADDR(.uninit) + SIZEOF(.uninit), \"stage1 heap must follow its RAM sections\")
+  ASSERT(__ebss >= ORIGIN(RAM) && __ebss <= ORIGIN(RAM) + LENGTH(RAM), \"bss end must remain in RAM\")
 }
 INSERT AFTER .got;
 ";

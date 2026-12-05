@@ -686,7 +686,7 @@ async fn watchdog_feeder(mut wdt_handle: embassy_nrf::wdt::WatchdogHandle) {
     defmt::debug!("Watchdog feeder task started (feeding every 30s)");
 
     loop {
-        wdt_handle.pet();
+        wdt_handle.feed();
         Timer::after(Duration::from_secs(30)).await;
     }
 }
@@ -701,8 +701,8 @@ async fn main(spawner: Spawner) -> ! {
     // must feed it.
     let mut wdt_config = embassy_nrf::wdt::Config::default();
     wdt_config.timeout_ticks = 32768 * 60; // 32.768 kHz ticks
-    wdt_config.action_during_sleep = embassy_nrf::wdt::SleepConfig::RUN;
-    wdt_config.action_during_debug_halt = embassy_nrf::wdt::HaltConfig::PAUSE;
+    wdt_config.action_during_sleep = embassy_nrf::wdt::SleepConfig::Run;
+    wdt_config.action_during_debug_halt = embassy_nrf::wdt::HaltConfig::Pause;
     let (_wdt, [wdt_handle]) = match embassy_nrf::wdt::Watchdog::try_new(p.WDT0, wdt_config) {
         Ok(wdt) => wdt,
         Err(_) => {
@@ -711,9 +711,7 @@ async fn main(spawner: Spawner) -> ! {
         }
     };
 
-    spawner
-        .spawn(watchdog_feeder(wdt_handle))
-        .expect("Failed to spawn watchdog feeder");
+    spawner.spawn(watchdog_feeder(wdt_handle).expect("Failed to spawn watchdog feeder"));
 
     let flash = Mutex::new(RefCell::new(Nvmc::new(p.NVMC)));
 
@@ -865,7 +863,7 @@ async fn main(spawner: Spawner) -> ! {
             }
 
             spu.extdomain(0).perm().write(|w| {
-                w.set_securemapping(vals::ExtdomainPermSecuremapping::NON_SECURE);
+                w.set_securemapping(vals::ExtdomainPermSecuremapping::NonSecure);
                 w.set_lock(false);
             });
 
@@ -903,17 +901,17 @@ async fn main(spawner: Spawner) -> ! {
             embassy_nrf::pac::RESET_S
                 .network()
                 .forceoff()
-                .write(|w| w.set_forceoff(Forceoff::RELEASE));
+                .write(|w| w.set_forceoff(Forceoff::Release));
             cortex_m::asm::delay(5 * 64);
             embassy_nrf::pac::RESET_S
                 .network()
                 .forceoff()
-                .write(|w| w.set_forceoff(Forceoff::HOLD));
+                .write(|w| w.set_forceoff(Forceoff::Hold));
             cortex_m::asm::delay(1 * 64);
             embassy_nrf::pac::RESET_S
                 .network()
                 .forceoff()
-                .write(|w| w.set_forceoff(Forceoff::RELEASE));
+                .write(|w| w.set_forceoff(Forceoff::Release));
             (0x50005618 as *mut u32).write_volatile(0);
         }
         defmt::debug!("Network core bootloader started");
@@ -1190,7 +1188,7 @@ async fn main(spawner: Spawner) -> ! {
         embassy_nrf::pac::RESET_S
             .network()
             .forceoff()
-            .write(|w| w.set_forceoff(Forceoff::HOLD));
+            .write(|w| w.set_forceoff(Forceoff::Hold));
         defmt::debug!("Network core stopped");
     }
 

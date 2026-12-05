@@ -3,23 +3,20 @@ use std::time::Instant;
 
 use futures::StreamExt as _;
 use gpui::{AnyElement, IntoElement as _, ParentElement as _, Styled as _, div};
-use odyssey_hub_client::client::DongleInfo;
+use odyssey_hub_client::client::{DongleInfo, DongleState};
 use odyssey_hub_server::firmware::dongle::DongleTarget;
 use odyssey_hub_server::firmware::{self, FirmwareEntry, FirmwareManifest};
 use tokio::sync::watch;
 
 use super::device_firmware_update::flash_progress;
-use super::dongle_task::start_update;
+use super::dongle_task::{DongleOperation, start_update};
 use super::update_check::{desktop_version, format_version};
 use super::update_manager::FirmwareUpdateManager;
 use super::update_state::FirmwareUpdateState;
 use crate::components::ui::{ButtonKind, button, card, card_title};
 use crate::runtime;
 use crate::theme::Palette;
-
-/// First device protocol with compact report variants that require a matching dongle
-/// decoder. The dongle reports the device protocol used by its decoder on control.
-const COMPACT_REPORTS_PROTOCOL: [u16; 3] = [0, 4, 0];
+use crate::views::dongle_message;
 
 #[derive(Clone)]
 pub(super) struct VersionSnapshot {
@@ -82,27 +79,23 @@ impl FirmwareUpdateManager {
 
 pub(super) fn watch_dongles(manager: FirmwareUpdateManager) {
     runtime::spawn(async move {
-        let discovery = async {
+        let discovery: eros::Result<()> = async {
             let mut watch = nusb::watch_devices()?;
             loop {
                 let targets = firmware::dongle::connected_targets().await?;
                 manager.dongles.lock().targets = targets;
                 manager.bump();
                 if watch.next().await.is_none() {
-                    return Err::<(), firmware::dongle::DongleUpdateError>(
-                        std::io::Error::new(
-                            std::io::ErrorKind::UnexpectedEof,
-                            "USB discovery stopped",
-                        )
-                        .into(),
-                    );
+                    eros::bail!("USB discovery stopped");
                 }
             }
         }
         .await;
         if let Err(error) = discovery {
             tracing::warn!("Dongle updater USB discovery failed: {error}");
-            manager.dongles.lock().discovery_error = Some(error.to_string());
+            manager.dongles.lock().discovery_error = Some(format!(
+                "Couldn't look for dongles. Check the USB plug, then close and reopen Odyssey. ({error})"
+            ));
             manager.bump();
         }
     });
@@ -116,6 +109,20 @@ fn offered(manifest: &FirmwareManifest, installed: [u32; 3]) -> Option<&Firmware
     firmware::version_newer(installed, entry.version_parts()?).then_some(entry)
 }
 
+const SETUP_ASSETS: [&str; 5] = [
+    "app",
+    "bridge-laird",
+    "bridge-fanstel",
+    "bootloader-laird",
+    "bootloader-fanstel",
+];
+
+fn supports_setup(entry: &FirmwareEntry) -> bool {
+    SETUP_ASSETS
+        .iter()
+        .all(|key| entry.files.contains_key(*key))
+}
+
 pub(crate) fn dongle_update_cards(
     manager: &FirmwareUpdateManager,
     manifest: Option<&FirmwareManifest>,
@@ -125,14 +132,22 @@ pub(crate) fn dongle_update_cards(
     let mut rows: Vec<_> = updates
         .jobs
         .values()
-        .map(|job| (job.target.clone(), Some(job.clone())))
+        .map(|job| (job.target.clone(), Some(job.clone()), false))
         .collect();
     for target in &updates.targets {
-        if !rows.iter().any(|(listed, _)| listed.same_port(target)) {
-            rows.push((target.clone(), None));
+        if let Some((listed, job, connected)) = rows
+            .iter_mut()
+            .find(|(listed, _, _)| listed.same_port(target))
+        {
+            if job.as_ref().is_none_or(|job| !job.active) {
+                *listed = target.clone();
+            }
+            *connected = true;
+        } else {
+            rows.push((target.clone(), None, true));
         }
     }
-    rows.sort_by(|(left, _), (right, _)| left.id.cmp(&right.id));
+    rows.sort_by(|(left, _, _), (right, _, _)| left.id.cmp(&right.id));
     let versions = updates.versions.borrow().dongles.clone();
     let discovery_error = updates.discovery_error.clone();
     drop(updates);
@@ -140,42 +155,69 @@ pub(crate) fn dongle_update_cards(
     if let Some(error) = discovery_error {
         cards.push(
             card(p)
-                .child(card_title(p, "Dongle updater unavailable"))
+                .child(card_title(p, "Dongle updates unavailable"))
                 .child(error)
                 .into_any_element(),
         );
     }
-    for (target, job) in rows {
-        let entry = job.as_ref().map(|job| &job.entry).or_else(|| {
-            let manifest = manifest?;
-            if target.in_bootloader {
-                firmware::select_firmware(manifest, "dongle", &desktop_version(), 0).offered
-            } else {
-                let installed = versions
-                    .iter()
-                    .find(|info| info.id.eq_ignore_ascii_case(&target.id))?
-                    .firmware_version;
-                offered(manifest, installed)
+    for (target, job, connected) in rows {
+        let info = versions
+            .iter()
+            .find(|info| info.id.eq_ignore_ascii_case(&target.id));
+        let dongle_state = info.map_or(DongleState::Ready, |info| info.state);
+        let message = dongle_message(dongle_state);
+        let state = job.as_ref().map(|job| &job.state);
+        let active = job.as_ref().is_some_and(|job| job.active);
+        let done = matches!(state, Some(FirmwareUpdateState::Complete));
+        let setup = target.factory_bootloader && !active && !done;
+        let retained_entry = job.as_ref().map(|job| &job.entry);
+        let entry = retained_entry
+            .filter(|entry| !setup || supports_setup(entry))
+            .or_else(|| {
+                let manifest = manifest?;
+                // The hub reports no firmware version for a dongle below protocol 1, which any release replaces.
+                if target.in_bootloader || dongle_state == DongleState::UpdateRequired {
+                    firmware::select_firmware(manifest, "dongle", &desktop_version(), 0)
+                        .offered
+                        .filter(|entry| !setup || supports_setup(entry))
+                } else {
+                    offered(manifest, info?.firmware_version)
+                }
+            });
+        let missing_setup = setup && entry.is_none();
+        let message = if missing_setup {
+            Some("The files for setting up this dongle are missing. Contact Odyssey support.")
+        } else {
+            message
+        };
+        let Some(entry) = entry.or(retained_entry).filter(|_| {
+            job.is_some() || target.factory_bootloader || dongle_state != DongleState::Unknown
+        }) else {
+            if let Some(message) = message {
+                cards.push(
+                    card(p)
+                        .gap_2()
+                        .child(card_title(p, "Dongle firmware"))
+                        .child(div().text_sm().child(format!("Dongle {}", target.id)))
+                        .child(div().text_xs().text_color(p.warning_ink).child(message))
+                        .into_any_element(),
+                );
             }
-        });
-        let Some(entry) = entry else {
             continue;
         };
-        let state = job.as_ref().map(|job| &job.state);
         let mut content = card(p)
             .gap_2()
             .child(card_title(p, "Dongle firmware"))
             .child(
                 div()
                     .text_sm()
-                    .child(format!("Dongle {} · v{}", target.id, entry.version)),
+                    .child(format!("Dongle {} · Version {}", target.id, entry.version)),
             );
-        if let Some(installed) = versions
-            .iter()
-            .find(|info| info.id.eq_ignore_ascii_case(&target.id))
-        {
+        if let Some(message) = message {
+            content = content.child(div().text_xs().text_color(p.warning_ink).child(message));
+        } else if let Some(installed) = info {
             content = content.child(div().text_xs().text_color(p.fg_muted).child(format!(
-                "Installed v{}",
+                "Installed version {}",
                 format_version(installed.firmware_version)
             )));
         }
@@ -184,11 +226,32 @@ pub(crate) fn dongle_update_cards(
                 content = content.child(flash_progress("Updating dongle…", *progress, *total, p));
             }
             Some(FirmwareUpdateState::WaitingForDfu) => {
-                content = content.child(div().text_sm().child("Press the dongle’s reset/DFU button to enter bootloader mode. Keep it in the same USB port. Desktop will continue automatically."));
+                content = content.child(div().text_sm().child(
+                    "Waiting for the dongle to restart… Leave it plugged into the same USB port.",
+                ));
             }
             Some(FirmwareUpdateState::Failed(error)) => {
-                content = content.child(div().text_sm().text_color(p.danger_ink).child(error.clone()))
-                    .child(div().text_xs().text_color(p.fg_muted).child("Keep the dongle in the same USB port and retry. If needed, press its reset/DFU button again. No command-line tools are required."));
+                content = content
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(p.danger_ink)
+                            .child(error.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(p.fg_muted)
+                            .child(if missing_setup {
+                                "Leave the dongle plugged into the same USB port. Ask Odyssey support for the setup files."
+                            } else if target.factory_bootloader {
+                                "Leave the dongle plugged into the same USB port. Choose Set up dongle again."
+                            } else if target.in_bootloader {
+                                "Leave the dongle plugged into the same USB port. Choose Recover dongle."
+                            } else {
+                                "Leave the dongle plugged into the same USB port and choose Retry update. If you need to start setup again, press the pinhole button and choose Set up dongle."
+                            }),
+                    );
             }
             Some(state) => {
                 content = content.child(
@@ -198,44 +261,56 @@ pub(crate) fn dongle_update_cards(
                         .child(state.status_text()),
                 );
             }
-            None if versions.iter().any(|info| {
-                info.id.eq_ignore_ascii_case(&target.id)
-                    && info.control_protocol_version < COMPACT_REPORTS_PROTOCOL
-            }) =>
-            {
-                content = content.child(div().text_sm().text_color(p.danger_ink).child("Trackers with current firmware cannot track through this dongle until it is updated. Connected trackers and accessories will disconnect during the update."));
+            None if message.is_some() => {}
+            None if setup => {
+                content = content.child(
+                    div().text_sm().text_color(p.fg_muted).child(
+                        "Leave the dongle plugged in and follow the steps on screen. Its original update mode will still be there if you need it.",
+                    ),
+                );
+            }
+            None if target.in_bootloader => {
+                content = content.child(
+                    div().text_sm().text_color(p.fg_muted).child(
+                        "Leave the dongle plugged in until recovery is complete. The dongle won't go back to the previous version on its own.",
+                    ),
+                );
             }
             None => {
-                content = content.child(div().text_sm().text_color(p.fg_muted).child("Connected trackers and accessories will disconnect during the update. Leave the dongle plugged in until Desktop confirms completion."));
+                content = content.child(div().text_sm().text_color(p.fg_muted).child("Trackers and accessories will stop responding during the update. Leave the dongle plugged in until Odyssey says the update is complete."));
             }
         }
-        if job.as_ref().is_none_or(|job| !job.active) {
-            let done = matches!(state, Some(FirmwareUpdateState::Complete));
+        let setup_required = matches!(state, Some(FirmwareUpdateState::DongleSetupRequired));
+        let waiting_for_setup = setup_required && !target.in_bootloader;
+        if !active && (done || connected && !missing_setup && !waiting_for_setup) {
             let manager = manager.clone();
             let entry = entry.clone();
             let label = if done {
-                "Done"
+                "Dismiss result"
+            } else if setup {
+                "Set up dongle"
+            } else if setup_required || target.in_bootloader {
+                "Recover dongle"
             } else if job.is_some() {
                 "Retry update"
-            } else if target.in_bootloader {
-                "Recover dongle"
             } else {
                 "Update dongle"
             };
-            let key = target.id.clone();
+            let key = job
+                .as_ref()
+                .map_or_else(|| target.id.clone(), |job| job.target.id.clone());
+            let (kind, operation) = if setup {
+                (ButtonKind::Primary, DongleOperation::Provision)
+            } else {
+                (ButtonKind::Secondary, DongleOperation::Update)
+            };
             content = content.child(
-                button(
-                    format!("update-dongle-{key}"),
-                    label,
-                    ButtonKind::Secondary,
-                    p,
-                )
-                .on_click(move |_, _, _| {
+                button(format!("update-dongle-{key}"), label, kind, p).on_click(move |_, _, _| {
                     if done {
                         manager.dongles.lock().jobs.remove(&key);
                         manager.bump();
                     } else {
-                        start_update(manager.clone(), target.clone(), entry.clone());
+                        start_update(manager.clone(), target.clone(), entry.clone(), operation);
                     }
                 }),
             );
@@ -254,6 +329,25 @@ mod tests {
             serde_json::json!({ "version": version, "requires_bootloader": "0.0.0", "requires_netcore": 0, "min_desktop": min_desktop, "files": {} })
         }).collect();
         serde_json::from_value(serde_json::json!({ "version": 2, "devices": { "dongle": { "firmwares": firmwares } } })).unwrap()
+    }
+
+    #[test]
+    fn setup_requires_app_and_both_vendors_packages() {
+        let manifest = manifest(&[("0.2.0", "0.0.0")]);
+        let mut entry = offered(&manifest, [0, 1, 0]).unwrap().clone();
+        for key in SETUP_ASSETS {
+            let asset = serde_json::from_value(serde_json::json!({
+                "sha256": "00", "size": 1,
+            }))
+            .unwrap();
+            entry.files.insert(key.into(), asset);
+        }
+        assert!(supports_setup(&entry));
+        for key in SETUP_ASSETS {
+            let asset = entry.files.remove(key).unwrap();
+            assert!(!supports_setup(&entry), "missing {key}");
+            entry.files.insert(key.into(), asset);
+        }
     }
 
     #[test]

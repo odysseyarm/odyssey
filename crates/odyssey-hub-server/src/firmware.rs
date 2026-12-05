@@ -19,7 +19,7 @@ use nusb::MaybeFuture as _;
 use odyssey_firmware_manifest::asset_filename;
 pub use odyssey_firmware_manifest::{
     DeviceManifest, FileEntry, FirmwareEntry, FirmwareManifest, ReleaseSource,
-    ats_lite_target_compatible,
+    installable_without_factory_update,
 };
 use odyssey_version::legacy_bootloader_version;
 use sha2::{Digest as _, Sha256};
@@ -310,7 +310,7 @@ pub struct FirmwareOffer<'a> {
     pub held_back: Option<&'a FirmwareEntry>,
     /// Newer release held back by running net-core floor.
     pub net_core_blocked: Option<&'a FirmwareEntry>,
-    /// Newer release blocked by incompatible ATS Lite image format.
+    /// Newer release blocked by a factory-update boundary between the unit's bootloader and its floor.
     pub format_blocked: Option<&'a FirmwareEntry>,
 }
 
@@ -335,10 +335,10 @@ pub fn select_firmware<'a>(
     select_firmware_with_bootloader(manifest, device_type, desktop, running_netcore, None)
 }
 
-/// Select firmware while enforcing ATS Lite 1 bootloader-format compatibility.
+/// Select firmware while enforcing the device's factory-update boundaries.
 ///
-/// Unknown actual bootloader blocks generation-prefixed targets. Historical raw
-/// targets remain available only when reported generation allows them.
+/// An unknown actual bootloader counts as `0.0.0`, so it blocks entries on the
+/// far side of a boundary. See [`installable_without_factory_update`].
 pub fn select_firmware_with_bootloader<'a>(
     manifest: &'a FirmwareManifest,
     device_type: &str,
@@ -368,7 +368,11 @@ pub fn select_firmware_with_bootloader<'a>(
         };
         if !desktop_ok {
             offer.held_back.get_or_insert(entry);
-        } else if !ats_lite_target_compatible(device_type, entry, actual_bootloader) {
+        } else if !installable_without_factory_update(
+            &device.factory_update_at,
+            entry,
+            actual_bootloader,
+        ) {
             offer.format_blocked.get_or_insert(entry);
         } else if entry.requires_netcore > running_netcore {
             offer.net_core_blocked.get_or_insert(entry);
@@ -381,7 +385,7 @@ pub fn select_firmware_with_bootloader<'a>(
 }
 
 /// The net core release to judge a unit by, or `None` when the hub has no settled
-/// reading of it (`DeviceCapabilities::NETCORE_KNOWN`).
+/// reading of it (`Device::netcore_known`).
 ///
 /// The application reports 0 until its BLE controller has answered, which is
 /// also what a unit shows for a while after every reboot or transport swap, so
@@ -440,7 +444,7 @@ pub fn build_download_url(device_type: &str, source: ReleaseSource<'_>, filename
         "{}/{}/{}",
         RELEASES_BASE_URL,
         source.tag(device_type),
-        asset_filename(device_type, source, filename)
+        asset_filename(filename)
     )
 }
 
@@ -633,8 +637,6 @@ pub enum DfuError {
     /// Since: Odyssey Desktop (unreleased).
     #[error("invalid bootloader version")]
     InvalidBootloaderVersion(#[from] semver::Error),
-    #[error("device bootloader enforces signed images; physical reprovisioning required")]
-    SignedBootloader,
     /// Since: Odyssey Desktop (unreleased).
     #[error("DFU image metadata does not match target bootloader generation")]
     IncompatibleDfuComponent,
@@ -876,6 +878,12 @@ pub async fn read_bootloader_release_for_device(
     pid: u16,
 ) -> Result<Option<semver::Version>, DfuError> {
     let info = find_bootloader_by_uuid(uuid, vid, pid)?;
+    read_bootloader_release(&info).await
+}
+
+async fn read_bootloader_release(
+    info: &nusb::DeviceInfo,
+) -> Result<Option<semver::Version>, DfuError> {
     let bcd_device = info.device_version();
     if bcd_device & 0xF000 == 0xF000 {
         return legacy_bootloader_semver(bcd_device)
@@ -1345,7 +1353,7 @@ where
     F: FnMut(usize, usize) + Unpin,
 {
     let version = read_bootloader_release_for_device(uuid, vid, pid).await?;
-    let use_metadata = transfer_generation(metadata, version.as_ref())? == 2;
+    let use_metadata = transfer_uses_header(metadata, version.as_ref())?;
     let info = find_bootloader_by_uuid(uuid, vid, pid)?;
     let device = info.open().wait()?;
     let header = if use_metadata {
@@ -1382,54 +1390,39 @@ where
     Ok(())
 }
 
-/// Image format for this transfer: 0 raw, 2 unsigned integrity header.
+/// Whether this transfer carries an integrity header (else raw image).
 ///
 /// A bootloader that reports no version is raw. The stage2 image takes the format of the
 /// running bootloader, not of the release's floor: a raw unit receives the stage2 that
-/// brings it up to the unsigned generation. Signed (generation 1) units need SWD.
-fn transfer_generation(
+/// brings it up to the header format. Other components must match the format their
+/// `requires_bootloader` floor implies.
+fn transfer_uses_header(
     metadata: &DfuMetadata,
     actual: Option<&semver::Version>,
-) -> Result<u8, DfuError> {
-    let actual_generation = actual.map_or(0, |v| format_generation(metadata.component, v));
+) -> Result<bool, DfuError> {
+    let actual_header = actual.is_some_and(|v| uses_header(metadata.component, v));
     let stage2 = matches!(
         metadata.component,
         DfuComponent::Lite1Bootloader
             | DfuComponent::Lite1SecureBootloader
             | DfuComponent::LegacyAtsliteBootloader
     );
-    let target_generation = if stage2 {
-        actual_generation
-    } else {
-        format_generation(metadata.component, &metadata.requires_bootloader)
-    };
-    if actual_generation == 1 || target_generation == 1 {
-        return Err(DfuError::SignedBootloader);
-    }
-    if actual_generation != target_generation {
+    let target_header = stage2 || uses_header(metadata.component, &metadata.requires_bootloader);
+    if !stage2 && actual_header != target_header {
         return Err(DfuError::IncompatibleDfuComponent);
     }
-    Ok(target_generation)
+    Ok(actual_header)
 }
 
-/// Generation of a bootloader `version`: 0 raw, 1 signature-enforcing, 2 unsigned header.
-fn format_generation(component: DfuComponent, version: &semver::Version) -> u8 {
-    let (signed, unsigned) = match component {
-        DfuComponent::Lite1App
-        | DfuComponent::Lite1NetCore
-        | DfuComponent::Lite1Bootloader
-        | DfuComponent::Lite1SecureApp
-        | DfuComponent::Lite1SecureNetCore
-        | DfuComponent::Lite1SecureBootloader => (Some(2), 3),
-        // The marker bootloader shipped with unsigned headers from 1.0.0.
-        DfuComponent::MarkerApp => (None, 1),
-        _ => (Some(1), 2),
+/// Whether a bootloader `version` expects integrity-header images for `component`.
+fn uses_header(component: DfuComponent, version: &semver::Version) -> bool {
+    let floor = match component {
+        // Marker and provisioned dongle bootloaders use integrity headers from 1.0.0.
+        DfuComponent::MarkerApp | DfuComponent::DongleApp => semver::Version::new(1, 0, 0),
+        // ATS Lite (both boards): the first stage2 of the header format.
+        _ => semver::Version::new(0, 0, 6),
     };
-    if version.major >= unsigned {
-        2
-    } else {
-        u8::from(signed.is_some_and(|signed| version.major >= signed))
-    }
+    *version >= floor
 }
 
 /// The bootloader is not (yet) enumerated in DFU mode.
@@ -1533,7 +1526,7 @@ pub async fn update_firmware(
     metadata: &DfuMetadata,
     actual_bootloader: Option<&semver::Version>,
 ) -> Result<(), DfuError> {
-    transfer_generation(metadata, actual_bootloader)?;
+    transfer_uses_header(metadata, actual_bootloader)?;
 
     tracing::info!("Starting firmware update for {:04x}:{:04x}", vid, pid);
     tracing::info!("Sending DFU detach...");
@@ -1572,36 +1565,40 @@ mod tests {
     use super::*;
 
     #[test]
-    fn dfu_refuses_signed_generation_and_selects_unsigned_metadata_floor() {
-        use DfuComponent::{LegacyAtsliteApp, Lite1App, MarkerApp};
+    fn header_format_starts_at_the_device_family_floor() {
+        use DfuComponent::{DongleApp, LegacyAtsliteApp, Lite1App, MarkerApp};
         let v = |version| semver::Version::parse(version).expect("valid version");
-        assert_eq!(format_generation(Lite1App, &v("2.9.9")), 1);
-        assert_eq!(format_generation(Lite1App, &v("3.0.0")), 2);
-        assert_eq!(format_generation(LegacyAtsliteApp, &v("1.9.9")), 1);
-        assert_eq!(format_generation(LegacyAtsliteApp, &v("2.0.0")), 2);
-        assert_eq!(format_generation(LegacyAtsliteApp, &v("0.9.0")), 0);
-        assert_eq!(format_generation(MarkerApp, &v("0.9.0")), 0);
-        assert_eq!(format_generation(MarkerApp, &v("1.0.0")), 2);
+        assert!(!uses_header(Lite1App, &v("0.0.5")));
+        assert!(uses_header(Lite1App, &v("0.0.6")));
+        assert!(!uses_header(LegacyAtsliteApp, &v("0.0.5")));
+        assert!(uses_header(LegacyAtsliteApp, &v("0.0.6")));
+        assert!(!uses_header(MarkerApp, &v("0.9.0")));
+        assert!(uses_header(MarkerApp, &v("1.0.0")));
+        assert!(uses_header(DongleApp, &v("1.0.0")));
     }
 
     #[test]
-    fn transfer_generation_treats_missing_version_as_raw_and_stage2_follows_running_bootloader() {
+    fn transfer_header_treats_missing_version_as_raw_and_stage2_follows_running_bootloader() {
         use DfuComponent::LegacyAtsliteBootloader;
         let v = |version| semver::Version::parse(version).expect("valid version");
         let raw_app = DfuMetadata {
             component: DfuComponent::LegacyAtsliteApp,
             requires_bootloader: v("0.0.0"),
         };
-        assert_eq!(transfer_generation(&raw_app, None).unwrap(), 0);
+        assert!(!transfer_uses_header(&raw_app, None).unwrap());
         let stage2 = DfuMetadata {
             component: LegacyAtsliteBootloader,
-            requires_bootloader: v("2.0.0"),
+            requires_bootloader: v("0.0.6"),
         };
-        assert_eq!(transfer_generation(&stage2, Some(&v("0.5.0"))).unwrap(), 0);
-        assert_eq!(transfer_generation(&stage2, Some(&v("2.0.0"))).unwrap(), 2);
+        assert!(!transfer_uses_header(&stage2, Some(&v("0.0.5"))).unwrap());
+        assert!(transfer_uses_header(&stage2, Some(&v("0.0.6"))).unwrap());
+        let headed_app = DfuMetadata {
+            component: DfuComponent::LegacyAtsliteApp,
+            requires_bootloader: v("0.0.6"),
+        };
         assert!(matches!(
-            transfer_generation(&stage2, Some(&v("1.0.0"))),
-            Err(DfuError::SignedBootloader)
+            transfer_uses_header(&headed_app, Some(&v("0.0.5"))),
+            Err(DfuError::IncompatibleDfuComponent)
         ));
     }
     #[test]
@@ -1956,11 +1953,12 @@ mod tests {
     }
 
     #[test]
-    fn format_gate_selects_historical_release_and_reports_blocked_target() {
+    fn boundary_gate_selects_historical_release_and_reports_blocked_target() {
         let mut manifest = manifest_with(&[("2.0.0", "0.1.0"), ("1.9.0", "0.1.0")]);
-        let releases = &mut manifest.devices.get_mut("atslite1").unwrap().firmwares;
-        releases[0].requires_bootloader = semver::Version::new(2, 0, 0);
-        let actual = semver::Version::new(1, 0, 0);
+        let device = manifest.devices.get_mut("atslite1").unwrap();
+        device.factory_update_at = vec![semver::Version::new(0, 0, 6)];
+        device.firmwares[0].requires_bootloader = semver::Version::new(0, 0, 6);
+        let actual = semver::Version::new(0, 0, 5);
         let offer = select_firmware_with_bootloader(
             &manifest,
             "atslite1",

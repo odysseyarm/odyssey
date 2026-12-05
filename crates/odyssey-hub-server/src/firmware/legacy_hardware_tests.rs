@@ -1,55 +1,84 @@
 use std::env;
 use std::path::PathBuf;
 
-use odyssey_usb::device::VmDevice;
+use odyssey_usb::device::{Session, VmDevice};
 
 use super::*;
 
 #[tokio::test]
 #[ignore = "updates an assigned fielded legacy Lite over USB; requires ODYSSEY_LEGACY_HIL_UUID and ODYSSEY_LEGACY_HIL_IMAGES"]
-async fn fielded_legacy_usb_update_preserves_stage1_and_boots_published_release() -> eros::Result<()>
-{
+async fn fielded_legacy_usb_update_preserves_stage1_and_reaches_protocol_one() -> eros::Result<()> {
     let mut uuid = [0; 6];
     hex::decode_to_slice(env::var("ODYSSEY_LEGACY_HIL_UUID")?, &mut uuid)?;
     let images = PathBuf::from(env::var("ODYSSEY_LEGACY_HIL_IMAGES")?);
-    let manifest: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../firmware/manifests/releases.nightly.json"
-    ))?;
-    let entry = manifest["devices"]["legacy-atslite1"]["firmwares"]
-        .as_array()
-        .and_then(|entries| entries.iter().find(|entry| entry["version"] == "0.1.24"))
-        .ok_or_else(|| eros::error!("published legacy release 0.1.24 missing"))?;
+    // This unit cannot be recovered over SWD, so refuse another board's build before any write.
+    eros::ensure!(
+        images.to_string_lossy().contains("legacy-atslite"),
+        "{} is not a legacy ATS Lite image directory",
+        images.display()
+    );
     let mut payloads = Vec::new();
     for name in ["net-core", "app-a", "app-b"] {
-        let payload = std::fs::read(images.join(format!("{name}.bin")))?;
+        payloads.push(std::fs::read(images.join(format!("{name}.bin")))?);
+    }
+    for app in &payloads[1..] {
         eros::ensure!(
-            payload.len() as u64
-                == entry["files"][name]["size"]
-                    .as_u64()
-                    .ok_or_else(|| eros::error!("release size missing"))?,
-            "release size mismatch for {name}"
+            app.windows(14).any(|bytes| bytes == b"ATS USB Legacy"),
+            "an application image lacks the legacy ATS Lite USB product string"
         );
-        eros::ensure!(
-            hex::encode(Sha256::digest(&payload))
-                == entry["files"][name]["sha256"]
-                    .as_str()
-                    .ok_or_else(|| eros::error!("release hash missing"))?,
-            "release hash mismatch for {name}"
-        );
-        payloads.push(payload);
     }
     let (vid, pid) = (0x1915, 0x5210);
-    let device = VmDevice::connect_usb_any_mode(find_device_by_uuid(&uuid, vid, pid)?).await?;
-    let before = device.read_version().await?.firmware_semver;
-    drop(device);
+    let session = VmDevice::connect_usb_any_mode(find_device_by_uuid(&uuid, vid, pid)?).await?;
+    eros::ensure!(
+        matches!(session, Session::UpdateRequired),
+        "the assigned unit must run fielded firmware that predates the integrity-header format"
+    );
+    drop(session);
     send_dfu_detach(&uuid, vid, pid).await?;
     wait_for_dfu_device(&uuid, vid, pid, Duration::from_secs(10)).await?;
-    let bootloader = read_bootloader_release_for_device(&uuid, vid, pid).await?;
+    let mut bootloader = read_bootloader_release_for_device(&uuid, vid, pid).await?;
+    // This application confirms its boot in the 0.0.6 stage2 journal, so an older stage2
+    // is replaced first, as Odyssey does. Stage1 swaps it in and reverts a failed boot.
+    let stage2_floor = semver::Version::new(0, 0, 6);
+    if bootloader
+        .as_ref()
+        .is_none_or(|version| version < &stage2_floor)
+    {
+        let stage2 = std::fs::read(images.join("stage2-bootloader.bin"))?;
+        let alt = find_bootloader_alt_for_device(&uuid, vid, pid)?;
+        let stage2_metadata = DfuMetadata {
+            component: DfuComponent::LegacyAtsliteBootloader,
+            requires_bootloader: stage2_floor.clone(),
+        };
+        flash_firmware(&uuid, vid, pid, "BOOT", alt, &stage2, &stage2_metadata).await?;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+        loop {
+            eros::ensure!(
+                tokio::time::Instant::now() < deadline,
+                "unit did not return after the stage2 update"
+            );
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            if is_device_in_app_mode(&uuid, vid, pid) {
+                send_dfu_detach(&uuid, vid, pid).await?;
+                wait_for_dfu_device(&uuid, vid, pid, Duration::from_secs(10)).await?;
+            }
+            if is_device_in_dfu_mode(&uuid, vid, pid) {
+                break;
+            }
+        }
+        bootloader = read_bootloader_release_for_device(&uuid, vid, pid).await?;
+        eros::ensure!(
+            bootloader
+                .as_ref()
+                .is_some_and(|version| version >= &stage2_floor),
+            "stage2 update did not take effect, found {bootloader:?}"
+        );
+    }
     let metadata = DfuMetadata {
         component: DfuComponent::LegacyAtsliteApp,
-        requires_bootloader: semver::Version::new(0, 0, 0),
+        requires_bootloader: semver::Version::new(0, 0, 6),
     };
-    transfer_generation(&metadata, bootloader.as_ref())?;
+    transfer_uses_header(&metadata, bootloader.as_ref())?;
     let net_alt = find_netcore_alt_for_device(&uuid, vid, pid)?;
     flash_firmware(
         &uuid,
@@ -100,9 +129,15 @@ async fn fielded_legacy_usb_update_preserves_stage1_and_boots_published_release(
         );
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    let device = VmDevice::connect_usb_any_mode(find_device_by_uuid(&uuid, vid, pid)?).await?;
-    let after = device.read_version().await?.firmware_semver;
-    assert_eq!(after, [0, 1, 24]);
+    let device = VmDevice::connect_usb_any_mode(find_device_by_uuid(&uuid, vid, pid)?)
+        .await?
+        .into_device()?;
+    let hello = device.hello();
+    eros::ensure!(
+        hello.protocol.contains(odyssey_protocol::DEVICE_PROTOCOL),
+        "the updated unit must speak this build's protocol, found {:?}",
+        hello.protocol
+    );
     // The application reports release 0 until its BLE controller has answered.
     let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
     let mut net_core = device.read_netcore_release().await?;
@@ -110,7 +145,37 @@ async fn fielded_legacy_usb_update_preserves_stage1_and_boots_published_release(
         tokio::time::sleep(Duration::from_millis(500)).await;
         net_core = device.read_netcore_release().await?;
     }
-    assert_eq!(net_core, 3);
-    println!("legacy application: {before:?} -> {after:?}; net core: 3; stage1: not written");
+    eros::ensure!(net_core != 0, "the net core did not report its release");
+    // The application confirms its boot 10 s after start. Only a reboot after that shows the
+    // bank was committed: an unconfirmed trial falls back to the previous release.
+    let installed = hello.firmware_version.clone();
+    tokio::time::sleep(Duration::from_secs(20)).await;
+    device.reboot().await?;
+    drop(device);
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    while !is_device_in_app_mode(&uuid, vid, pid) {
+        eros::ensure!(
+            tokio::time::Instant::now() < deadline,
+            "legacy application did not return after the reboot"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let session = VmDevice::connect_usb_any_mode(find_device_by_uuid(&uuid, vid, pid)?).await?;
+    let Session::Ready { hello: after, .. } = &session else {
+        eros::bail!(
+            "the unit fell back to firmware that predates postcard format generation 1 after the reboot"
+        );
+    };
+    eros::ensure!(
+        after.firmware_version == installed,
+        "the unit runs {} after the reboot, not the installed {}",
+        after.firmware_version.as_str(),
+        installed.as_str()
+    );
+    println!(
+        "legacy application: before postcard format generation 1 -> {}; net core: {net_core}; stage1: not written",
+        installed.as_str()
+    );
     Ok(())
 }

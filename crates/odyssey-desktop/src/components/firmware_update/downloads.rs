@@ -35,7 +35,7 @@ fn component(
     requires_bootloader: &semver::Version,
 ) -> Option<firmware::DfuComponent> {
     use firmware::DfuComponent;
-    let secure = device_type == "atslite1" && requires_bootloader >= &semver::Version::new(2, 0, 0);
+    let secure = device_type == "atslite1" && requires_bootloader >= &semver::Version::new(0, 0, 6);
     match (device_type, role, secure) {
         ("atslite1", "app", true) => Some(DfuComponent::Lite1SecureApp),
         ("atslite1", "net-core", true) => Some(DfuComponent::Lite1SecureNetCore),
@@ -77,11 +77,11 @@ async fn download_image(
 /// manifest size. Reject both before any update can detach the device.
 fn validate_image_size(name: &str, actual: usize, expected: u64) -> eros::Result<()> {
     if actual == 0 {
-        eros::bail!("Firmware image {name} is empty");
+        eros::bail!("A firmware file is empty. Contact Odyssey support. ({name})");
     }
     if actual as u64 != expected {
         eros::bail!(
-            "Firmware image {name} has {actual} bytes, but the manifest declares {expected}"
+            "A firmware file is the wrong size. Contact Odyssey support. ({name}: {actual} bytes, expected {expected})"
         );
     }
     Ok(())
@@ -103,7 +103,7 @@ impl Downloads {
     ) -> eros::Result<Self> {
         let application_files = entry.application_files().ok_or_else(|| {
             eros::error!(
-                "Firmware release must contain app or both app-a and app-b, not mixed images"
+                "This update has the wrong set of firmware files. Contact Odyssey support."
             )
         })?;
         let netcore = match published_release(entry, "net-core") {
@@ -124,7 +124,7 @@ impl Downloads {
                     metadata: firmware::DfuMetadata {
                         component: component(device_type, "net-core", &entry.requires_bootloader)
                             .ok_or_else(|| {
-                            eros::error!("Unknown net-core component for {device_type}")
+                            eros::error!("The Bluetooth firmware doesn't fit this device. Contact Odyssey support. ({device_type})")
                         })?,
                         requires_bootloader: entry.requires_bootloader.clone(),
                     },
@@ -152,7 +152,7 @@ impl Downloads {
                     metadata: firmware::DfuMetadata {
                         component: component(device_type, "app", &entry.requires_bootloader)
                             .ok_or_else(|| {
-                                eros::error!("Unknown application component for {device_type}")
+                                eros::error!("The firmware doesn't fit this device. Contact Odyssey support. ({device_type})")
                             })?,
                         requires_bootloader: entry.requires_bootloader.clone(),
                     },
@@ -184,7 +184,7 @@ impl Downloads {
                             &entry.requires_bootloader,
                         )
                         .ok_or_else(|| {
-                            eros::error!("Unknown bootloader component for {device_type}")
+                            eros::error!("The update mode file doesn't fit this device. Contact Odyssey support. ({device_type})")
                         })?,
                         requires_bootloader: entry.requires_bootloader.clone(),
                     },
@@ -239,10 +239,9 @@ mod tests {
         }
     }
     #[test]
-    fn maps_unsigned_and_secure_generations_to_secure_roles() {
-        let old = semver::Version::new(1, 9, 9);
-        let signed = semver::Version::new(2, 0, 0);
-        let unsigned = semver::Version::new(3, 0, 0);
+    fn ats_lite_floor_of_0_0_6_selects_secure_roles() {
+        let old = semver::Version::new(0, 0, 5);
+        let headed = semver::Version::new(0, 0, 6);
         assert_eq!(
             component("marker-control-board", "app", &old),
             Some(firmware::DfuComponent::MarkerApp)
@@ -252,11 +251,7 @@ mod tests {
             Some(firmware::DfuComponent::Lite1App)
         );
         assert_eq!(
-            component("atslite1", "app", &signed),
-            Some(firmware::DfuComponent::Lite1SecureApp)
-        );
-        assert_eq!(
-            component("atslite1", "app", &unsigned),
+            component("atslite1", "app", &headed),
             Some(firmware::DfuComponent::Lite1SecureApp)
         );
     }

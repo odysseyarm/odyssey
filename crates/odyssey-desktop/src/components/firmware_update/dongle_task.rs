@@ -4,7 +4,9 @@ use std::time::{Duration, Instant};
 use eros::Context as _;
 use futures::FutureExt as _;
 use odyssey_hub_server::firmware::FirmwareEntry;
-use odyssey_hub_server::firmware::dongle::{self, DongleTarget, DongleUpdateProgress};
+use odyssey_hub_server::firmware::dongle::{
+    self, DongleTarget, DongleUpdateError, DongleUpdateProgress,
+};
 use tokio::sync::watch;
 
 use super::dongle_update::{DongleJob, VersionSnapshot};
@@ -23,10 +25,13 @@ impl Drop for Claim {
             job.active = false;
             if !matches!(
                 job.state,
-                FirmwareUpdateState::Complete | FirmwareUpdateState::Failed(_)
+                FirmwareUpdateState::Complete
+                    | FirmwareUpdateState::Failed(_)
+                    | FirmwareUpdateState::DongleSetupRequired
             ) {
                 job.state = FirmwareUpdateState::Failed(
-                    "Dongle update stopped. Keep it in the same USB port and retry.".into(),
+                    "The dongle update stopped. Leave it plugged in and follow the steps below."
+                        .into(),
                 );
             }
         }
@@ -34,10 +39,17 @@ impl Drop for Claim {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum DongleOperation {
+    Update,
+    Provision,
+}
+
 pub(super) fn start_update(
     manager: FirmwareUpdateManager,
     target: DongleTarget,
     entry: FirmwareEntry,
+    operation: DongleOperation,
 ) {
     let id = target.id.clone();
     let mut updates = manager.dongles.lock();
@@ -48,6 +60,7 @@ pub(super) fn start_update(
     {
         return;
     }
+    updates.jobs.retain(|_, job| !job.target.same_port(&target));
     updates.jobs.insert(
         id.clone(),
         DongleJob {
@@ -67,17 +80,22 @@ pub(super) fn start_update(
     };
     runtime::spawn(async move {
         let _claim = claim;
-        let result = AssertUnwindSafe(run_update(&manager, &id, target, entry, versions))
-            .catch_unwind()
-            .await
-            .unwrap_or_else(|_| Err(eros::error!("Dongle update task stopped unexpectedly")));
+        let result = AssertUnwindSafe(run_update(
+            &manager, &id, target, entry, operation, versions,
+        ))
+        .catch_unwind()
+        .await
+        .unwrap_or_else(|_| Err(eros::error!("The update stopped unexpectedly")));
         match result {
-            Ok(()) => manager.set_dongle_state(&id, FirmwareUpdateState::Complete),
+            Ok(state) => manager.set_dongle_state(&id, state),
             Err(error) => {
                 tracing::error!("Dongle {id} update failed: {error:?}");
                 manager.set_dongle_state(
                     &id,
-                    FirmwareUpdateState::Failed(crate::error_message(&error)),
+                    FirmwareUpdateState::Failed(format!(
+                        "Couldn't finish the dongle update. Follow the steps below. ({})",
+                        crate::error_message(&error)
+                    )),
                 );
             }
         }
@@ -89,14 +107,15 @@ async fn run_update(
     id: &str,
     target: DongleTarget,
     entry: FirmwareEntry,
+    operation: DongleOperation,
     versions: watch::Receiver<VersionSnapshot>,
-) -> eros::Result<()> {
-    let expected = entry
-        .version_parts()
-        .ok_or_else(|| eros::error!("Unreadable dongle firmware version"))?;
+) -> eros::Result<FirmwareUpdateState> {
+    let expected = entry.version_parts().ok_or_else(|| {
+        eros::error!("Couldn't read the version of the dongle update. Contact Odyssey support.")
+    })?;
     let progress_manager = manager.clone();
     let key = id.to_owned();
-    let returned_id = dongle::update_dongle(target, entry, move |progress| {
+    let on_progress = move |progress| {
         let state = match progress {
             DongleUpdateProgress::Downloading => FirmwareUpdateState::Downloading,
             DongleUpdateProgress::WaitingForBootloader => FirmwareUpdateState::WaitingForDfu,
@@ -105,19 +124,38 @@ async fn run_update(
                 total,
             },
             DongleUpdateProgress::Reconnecting => FirmwareUpdateState::Verifying,
+            DongleUpdateProgress::WaitingForButton => FirmwareUpdateState::WaitingForDongleButton,
+            DongleUpdateProgress::InstallingBootloader => {
+                FirmwareUpdateState::InstallingDongleBootloader
+            }
         };
         progress_manager.set_dongle_state(&key, state);
-    })
-    .await
-    .context("Dongle firmware update failed")?;
+    };
+    let result = match operation {
+        DongleOperation::Update => dongle::update_dongle(target, entry, on_progress).await,
+        DongleOperation::Provision => dongle::provision_dongle(target, entry, on_progress).await,
+    };
+    let returned_id = match result {
+        Err(DongleUpdateError::ProvisioningRequired | DongleUpdateError::BootloaderTimeout)
+            if operation == DongleOperation::Update =>
+        {
+            return Ok(FirmwareUpdateState::DongleSetupRequired);
+        }
+        result => result.context("Dongle firmware update failed")?,
+    };
     let transferred_at = manager
         .dongles
         .lock()
         .jobs
         .get(id)
         .and_then(|job| job.transferred_at)
-        .ok_or_else(|| eros::error!("Dongle transfer did not complete"))?;
-    wait_for_version(versions, &returned_id, expected, transferred_at).await
+        .ok_or_else(|| {
+            eros::error!(
+                "Couldn't finish sending the update to the dongle. Follow the steps below."
+            )
+        })?;
+    wait_for_version(versions, &returned_id, expected, transferred_at).await?;
+    Ok(FirmwareUpdateState::Complete)
 }
 
 async fn wait_for_version(
@@ -145,12 +183,12 @@ async fn wait_for_version(
         }
     };
     tokio::time::timeout(Duration::from_secs(30), wait).await
-        .map_err(|_elapsed| eros::error!("Dongle reconnected, but Desktop could not confirm firmware {}.{}.{}. Reconnect it and check its version before retrying.", expected[0], expected[1], expected[2]))?
+        .map_err(|_elapsed| eros::error!("Couldn't confirm that the dongle is running firmware {}.{}.{}. Check its version before trying again.", expected[0], expected[1], expected[2]))?
 }
 
 #[cfg(test)]
 mod tests {
-    use odyssey_hub_client::client::DongleInfo;
+    use odyssey_hub_client::client::{DongleInfo, DongleState};
 
     use super::*;
 
@@ -159,9 +197,9 @@ mod tests {
             id: id.into(),
             firmware_version,
             protocol_version: [0; 3],
-            control_protocol_version: [0; 3],
             connected_devices: Vec::new(),
             bonded_devices: Vec::new(),
+            state: DongleState::Ready,
         }
     }
 

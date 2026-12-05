@@ -45,9 +45,10 @@ fn main() -> ! {
     let flash = Mutex::<NoopRawMutex, _>::new(RefCell::new(flash));
     let config = BootLoaderConfig::from_linkerfile_blocking(&flash, &flash, &flash);
     let active_offset = config.active.offset();
+    let active_size = config.active.size() as usize;
     let bl: BootLoader = BootLoader::prepare(config);
 
-    let slot = unsafe { core::slice::from_raw_parts(active_offset as *const u8, 28 * 1024) };
+    let slot = unsafe { core::slice::from_raw_parts(active_offset as *const u8, active_size) };
     lite1_boot::verify_slot(slot, active_offset, Component::Lite1SecureBootloader)
         .unwrap_or_else(|_| panic!("active stage2 integrity check failed"));
     unsafe {

@@ -1,13 +1,16 @@
-use gpui::{AnyElement, IntoElement as _, ParentElement as _, Styled as _, div};
+use gpui::{
+    AnyElement, FontWeight, InteractiveElement as _, IntoElement as _, ParentElement as _,
+    Styled as _, TestSupportExt as _, div,
+};
 use odyssey_hub_client::client::Client;
-use odyssey_hub_common::device::Device;
+use odyssey_hub_common::device::{Device, DeviceGate};
 use odyssey_hub_server::firmware::FirmwareManifest;
 
 use super::update_check::{format_version, is_in_bootloader};
 use super::update_manager::FirmwareUpdateManager;
 use super::update_notes::{HeldBack, NetCoreBlocked, held_back_note, net_core_blocked_note};
 use super::update_task::start_firmware_update;
-use crate::components::ui::{ButtonKind, button};
+use crate::components::ui::{self, ButtonKind, button};
 use crate::theme::Palette;
 
 pub(super) struct Offer<'a> {
@@ -21,7 +24,7 @@ pub(super) struct Offer<'a> {
     pub format_blocked: Option<&'a str>,
 }
 
-/// The yellow "update available" line with its notes and the Update button.
+/// An installable update, its compatibility notes and the action to start it.
 pub(super) fn update_available(
     device: &Device,
     manifest: Option<&FirmwareManifest>,
@@ -31,27 +34,60 @@ pub(super) fn update_available(
     p: &Palette,
 ) -> AnyElement {
     let available = offer.available;
-    let text = if is_in_bootloader(device) {
-        format!("Device in DFU mode — flash v{available}")
+    let required = device.gate == DeviceGate::UpdateRequired;
+    let title = if is_in_bootloader(device) {
+        "Ready to install firmware"
+    } else if required {
+        "Firmware update needed"
     } else {
-        format!(
-            "Update available: v{} → v{available}",
-            format_version(offer.current)
-        )
+        "Firmware update available"
     };
-    let mut row = div()
+    let current = device.firmware_identity.known().map_or_else(
+        || format_version(offer.current),
+        |version| version.to_string(),
+    );
+    let version = if offer.current == [0, 0, 0] && device.firmware_identity.known().is_none() {
+        format!("Version {available}")
+    } else {
+        format!("From {current} to {available}")
+    };
+    let mut details = div()
         .flex()
-        .items_center()
-        .gap_2()
-        .child(div().text_xs().text_color(p.warning_ink).child(text));
+        .flex_col()
+        .flex_1()
+        .min_w_0()
+        .gap_1()
+        .child(
+            div()
+                .text_sm()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(if required { p.warning_ink } else { p.fg_strong })
+                .child(title),
+        )
+        .child(
+            div()
+                .id("firmware-offer-version")
+                .test_support()
+                .text_xs()
+                .text_color(p.fg_muted)
+                .child(version),
+        );
+    if required {
+        details = details.child(
+            div()
+                .text_xs()
+                .text_color(p.fg)
+                .child("Install the update with the USB cable plugged in."),
+        );
+    }
     if let Some(held_back) = offer.held_back {
-        row = row.child(held_back_note(held_back, p));
+        details = details.child(held_back_note(held_back, p));
     }
     if let Some(blocked) = offer.net_core_blocked {
-        row = row.child(net_core_blocked_note(blocked, Some(available), p));
+        details = details.child(net_core_blocked_note(blocked, Some(available), p));
     }
     if let Some(blocked) = offer.format_blocked {
-        row = row.child(
+        details = details.child(
             div()
                 .text_xs()
                 .text_color(p.warning_ink)
@@ -62,12 +98,22 @@ pub(super) fn update_available(
     let (manager, manifest, device) = (manager.clone(), manifest.cloned(), device.clone());
     let device_type = offer.device_type.to_owned();
     let (vid, pid) = (offer.vid, offer.pid);
+    let row = ui::card(p)
+        .id("firmware-update-offer")
+        .test_support()
+        .p_3()
+        .flex_row()
+        .w_full()
+        .min_w_0()
+        .items_start()
+        .gap_2()
+        .child(details);
     row.child(
         // The state is refreshed on a timer, so a second click can land before
         // this branch stops being rendered.
         button(
             format!("update-{:02x?}", device.uuid),
-            "Update",
+            "Install update",
             ButtonKind::Primary,
             p,
         )
@@ -87,3 +133,7 @@ pub(super) fn update_available(
     )
     .into_any_element()
 }
+
+#[cfg(all(test, feature = "ui-automation"))]
+#[path = "update_available_tests.rs"]
+mod tests;

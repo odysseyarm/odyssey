@@ -5,42 +5,40 @@ use serde::Deserialize;
 use super::DongleUpdateError;
 use super::nordic::Package;
 
-const MAX_APPLICATION: u64 = super::layout::APPLICATION_SIZE as u64;
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Manifest {
-    manifest: ApplicationManifest,
+    manifest: Contents,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ApplicationManifest {
-    application: Application,
+struct Contents {
+    application: Files,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Application {
+struct Files {
     bin_file: String,
     dat_file: String,
 }
 
-pub(super) fn parse(bytes: &[u8]) -> Result<Package, DongleUpdateError> {
+pub(super) fn parse(bytes: &[u8], maximum: u32) -> Result<Package, DongleUpdateError> {
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes))?;
     let manifest = member(&mut archive, "manifest.json", 16 * 1024)?;
     let manifest: Manifest = serde_json::from_slice(&manifest)?;
-    let application = manifest.manifest.application;
-    if application.bin_file == application.dat_file
-        || application.bin_file == "manifest.json"
-        || application.dat_file == "manifest.json"
+    let files = manifest.manifest.application;
+    if files.bin_file == files.dat_file
+        || files.bin_file == "manifest.json"
+        || files.dat_file == "manifest.json"
     {
         return Err(DongleUpdateError::InvalidPackage(
             "overlapping package members",
         ));
     }
-    let init = member(&mut archive, &application.dat_file, 4096)?;
-    let image = member(&mut archive, &application.bin_file, MAX_APPLICATION)?;
+    let init = member(&mut archive, &files.dat_file, 4096)?;
+    let image = member(&mut archive, &files.bin_file, u64::from(maximum))?;
     Ok(Package { init, image })
 }
 
@@ -92,27 +90,27 @@ mod tests {
         zip.finish().unwrap().into_inner()
     }
 
-    const MANIFEST: &[u8] =
+    const APPLICATION: &[u8] =
         br#"{"manifest":{"application":{"bin_file":"app.bin","dat_file":"app.dat"}}}"#;
+    const BOOTLOADER: &[u8] =
+        br#"{"manifest":{"bootloader":{"bin_file":"app.bin","dat_file":"app.dat"}}}"#;
 
     #[test]
-    fn only_nonempty_application_packages_are_flashable() {
-        let parsed = parse(&archive(MANIFEST, b"application image")).unwrap();
-        assert_eq!(parsed.image, b"application image");
+    fn package_type_and_image_size_must_match() {
+        let package = archive(APPLICATION, b"image");
+        let parsed = parse(&package, 5).unwrap();
+        assert_eq!(parsed.image, b"image");
         assert_eq!(parsed.init, b"signed init");
         assert!(matches!(
-            parse(&archive(MANIFEST, b"")),
-            Err(DongleUpdateError::InvalidPackage(_))
-        ));
-        assert!(matches!(
-            parse(&archive(
-                br#"{"manifest":{"bootloader":{"bin_file":"app.bin","dat_file":"app.dat"}}}"#,
-                b"bootloader"
-            )),
+            parse(&archive(BOOTLOADER, b"image"), 5),
             Err(DongleUpdateError::Json(_))
         ));
         assert!(matches!(
-            parse(&archive(MANIFEST, &vec![0; MAX_APPLICATION as usize + 1])),
+            parse(&package, 4),
+            Err(DongleUpdateError::InvalidPackage(_))
+        ));
+        assert!(matches!(
+            parse(&archive(APPLICATION, b""), 5),
             Err(DongleUpdateError::InvalidPackage(_))
         ));
     }

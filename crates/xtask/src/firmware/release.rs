@@ -4,6 +4,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 use eros::Context as _;
+use odyssey_firmware_manifest::{ReleaseSource, asset_filename};
 use serde_json::{Value, json};
 
 use super::board::{Board, Crate};
@@ -259,14 +260,8 @@ pub(super) fn gen_release(
 ) -> eros::Result<()> {
     // Applied here too, not only when src/release.rs picks the floor, so a
     // hand-run `gen-release` cannot write a lower one.
-    let requires_bootloader = if board.name == "lite1" {
-        super::with_lite1_integrity_floor(requires_bootloader.clone())
-    } else {
-        super::with_ats_ota_bootloader_floor(
-            board.name == "legacy-atslite",
-            requires_bootloader.clone(),
-        )
-    };
+    let requires_bootloader =
+        super::with_ats_ota_bootloader_floor(true, requires_bootloader.clone());
     if board.name == "marker-control-board" {
         return gen_single_release(board, &requires_bootloader, requires_netcore, min_desktop);
     }
@@ -339,7 +334,15 @@ pub(super) fn gen_release(
             &bootloader.data,
             &net_core.data,
         )
-        .context("could not assemble unsigned Lite1 release image")?;
+        .context("could not assemble integrity-header Lite1 release image")?;
+    } else {
+        super::modern::assemble_release_legacy(
+            &entry,
+            &board.path(OUTPUT_DIR),
+            &bootloader.data,
+            &net_core.data,
+        )
+        .context("could not assemble legacy ATS Lite release image")?;
     }
     // The manifest lists newest first. check_netcore_floor reads firmwares[0].
     manifest::prepend(&mut manifest, dual.device, entry)?;
@@ -358,6 +361,42 @@ pub(super) fn gen_release(
         bootloader.digest.sha256, bootloader.digest.size
     );
     Ok(())
+}
+
+/// A one-release pack from this checkout's build, for testing an update before
+/// publishing it. The entry requires the stage2 it carries, so hosts install it
+/// first, as they would a published release.
+pub(super) fn local_pack(board: &Board, out: &Path, images: &Path) -> eros::Result<()> {
+    let stage2 = version(Part::Bootloader, &board.bootloader)?;
+    if board.name == "marker-control-board" {
+        let entry = json!({
+            "version": build_version(board.dir)?,
+            "requires_bootloader": stage2.to_string(),
+            "requires_netcore": 0,
+            "files": { "app": {} },
+        });
+        return manifest::write_local_pack(out, images, board.name, entry);
+    }
+    let dual = board.dual_core()?;
+    let floor = super::with_ats_ota_bootloader_floor(true, stage2.clone());
+    if floor != stage2 {
+        eros::bail!(
+            "stage2 {stage2} is below the {} release floor {floor}",
+            board.name
+        );
+    }
+    let entry = json!({
+        "version": build_version(board.dir)?,
+        "requires_bootloader": stage2.to_string(),
+        "requires_netcore": 0,
+        "files": {
+            "app-a": {},
+            "app-b": {},
+            "net-core": { "release": read_counter(&dual.net_core.main_rs())? },
+            "stage2-bootloader": { "version": stage2.to_string() },
+        },
+    });
+    manifest::write_local_pack(out, images, dual.device, entry)
 }
 
 fn read_digest(board: &Board, name: &str) -> eros::Result<FileDigest> {
@@ -403,22 +442,30 @@ fn gen_single_release(
     manifest::write(&path, &manifest)
 }
 
-/// Adds `device`'s nightly entry for a release whose images this repo only
-/// announces, not installs: each file is a published asset, hashed as downloaded.
-/// `assets` pairs a manifest file key with its asset name in release `tag`.
+/// Adds a single-application nightly entry from published assets.
 pub(crate) fn gen_asset_release(
     device: &str,
-    tag: &str,
     version: &str,
+    bootloader_version: &semver::Version,
     min_desktop: &str,
-    assets: &[(String, String)],
+    keys: &[&str],
 ) -> eros::Result<()> {
     if !is_plain_version(min_desktop) {
         eros::bail!("min_desktop must be a version like 0.6.0, got '{min_desktop}'.");
     }
     let base = std::env::var("RELEASES_BASE_URL").unwrap_or_else(|_| RELEASES_BASE_URL.to_owned());
+
     let mut files = serde_json::Map::new();
-    for (key, asset) in assets {
+    for &key in keys {
+        let source = if key.starts_with("bootloader-") || key.starts_with("bridge-") {
+            ReleaseSource::Bootloader {
+                version: bootloader_version,
+            }
+        } else {
+            ReleaseSource::Application { version }
+        };
+        let tag = source.tag(device);
+        let asset = asset_filename(key);
         let data = download(&format!("{base}/{tag}/{asset}"))
             .with_context(|| format!("no published asset {asset} in {tag}"))?;
         if data.is_empty() {
@@ -426,7 +473,7 @@ pub(crate) fn gen_asset_release(
         }
         let digest = FileDigest::of(&data);
         files.insert(
-            key.clone(),
+            key.to_owned(),
             json!({ "sha256": digest.sha256, "size": digest.size }),
         );
     }
@@ -438,7 +485,7 @@ pub(crate) fn gen_asset_release(
         device,
         json!({
             "version": version,
-            "requires_bootloader": "0.0.0",
+            "requires_bootloader": bootloader_version.to_string(),
             "requires_netcore": 0,
             "min_desktop": min_desktop,
             "files": files,

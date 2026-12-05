@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use backon::Retryable as _;
 use eros::Context as _;
-use odyssey_hub_common::device::{Device, DeviceCapabilities};
+use odyssey_hub_common::device::Device;
 use odyssey_hub_server::firmware;
 
 use super::dfu_session::DfuSession;
@@ -33,8 +33,7 @@ const NETCORE_RESET_TIMEOUT: Duration = Duration::from_secs(20);
 
 fn netcore_not_reported(published: u16) -> eros::ErrorUnion {
     eros::error!(
-        "the net core did not report release {published}; the device may have no radio, \
-         run the update again"
+        "Couldn't confirm Bluetooth firmware release {published}. Bluetooth may be unavailable. Leave it plugged in and try again."
     )
 }
 
@@ -43,7 +42,7 @@ fn netcore_not_reported(published: u16) -> eros::ErrorUnion {
 fn reported_netcore_release(devices: &[Device], uuid: [u8; 6]) -> Option<u16> {
     devices
         .iter()
-        .find(|d| d.uuid == uuid && d.capabilities.contains(DeviceCapabilities::CONTROL))
+        .find(|d| d.uuid == uuid && d.control)
         .map(|d| d.netcore_release)
 }
 
@@ -110,7 +109,7 @@ impl DfuSession<'_> {
             alt,
             &image.data,
             &image.metadata,
-            "Net core flash",
+            "Bluetooth firmware installation",
             |progress, total| FirmwareUpdateState::FlashingNetCore { progress, total },
         )
         .await?;
@@ -124,8 +123,8 @@ impl DfuSession<'_> {
         // the application image into a device that is about to reset.
         if !self.wait_for_bootloader_reset(NETCORE_RESET_TIMEOUT).await {
             eros::bail!(
-                "Device did not reset within {}s after the net core download. Leave it \
-                 connected and run the update again.",
+                "It didn't restart within {} seconds after receiving the Bluetooth firmware. \
+                 Leave it plugged in and try again.",
                 NETCORE_RESET_TIMEOUT.as_secs()
             );
         }
@@ -133,8 +132,8 @@ impl DfuSession<'_> {
             .await
             .with_context(|| {
                 format!(
-                    "Device did not come back within {}s after the net core update. \
-                     Leave it connected and run the update again.",
+                    "It didn't come back within {} seconds after the Bluetooth update. \
+                     Leave it plugged in and try again.",
                     NETCORE_INSTALL_TIMEOUT.as_secs()
                 )
             })?;

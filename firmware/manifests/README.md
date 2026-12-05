@@ -8,11 +8,7 @@ channel and download the images from GitHub releases.
 | `releases.nightly.json` | Users who chose Nightly in Settings | `cargo xtask firmware <board> gen-release` adds an entry |
 | `releases.stable.json` | Everyone else (the default) | `cargo xtask firmware promote` copies an entry from nightly |
 
-Nightly used to be called alpha. A saved `alpha` choice reads as nightly, and
-`--channel alpha` still works in xtask. Older Desktops request
-`releases.alpha.json`, which no longer exists, so they see no firmware updates
-until they are updated. There is no beta tier. An entry is nightly until
-somebody promotes it to stable.
+Entries are published to Nightly before promotion to Stable.
 
 Hosts parse a manifest whole or not at all, and take the **first** entry they
 can install, so entries are newest-first and one malformed entry hides every
@@ -21,9 +17,8 @@ parses both files.
 
 Both files use manifest schema 2. `requires_bootloader` is a SemVer string, and
 `0.0.0` means no minimum. Stage2 bootloader file entries pin a SemVer `version`,
-while net-core entries keep numeric `release` counters. Schema 2 requires an
-updated Desktop, so publish that Desktop before these manifests. Hosts enforcing
-schema 1 reject them. Offline packs also need schema 2 manifests.
+while net-core entries keep numeric `release` counters. Online hosts and offline
+packs must support this schema before they can use these manifests.
 
 ## Version text the hub reads
 
@@ -74,64 +69,16 @@ locally from the published assets. Commit each manifest change on a branch and
 submit it as a separate PR. Name components to publish only those, and
 `--dry-run` prints the tags.
 
-`min_desktop` is the oldest Desktop release from which every later one speaks
-the firmware's wire version (`DEVICE_PROTOCOL`, or `MUX_PROTOCOL` for the
-dongle), and it never goes below the device's previous entry.
-`requires_bootloader` and `requires_netcore` carry over from the previous entry.
-Raise one with `gen-release` by hand.
+`min_desktop` is the oldest Desktop release from which every later one supports
+the firmware's numeric wire-version range.
+The host does not compare firmware release SemVer with Desktop release SemVer.
+The minimum never goes
+below the device's previous entry. `requires_bootloader` and `requires_netcore`
+carry over from the previous entry. Raise one with `gen-release` by hand.
 
-Generated ATS Lite, dongle, and marker nightly entries need their own PRs after
-the assets are published. Each one is reviewed, passes the required checks and
-is squash-merged before units are offered its release. The marker workflow opens
-its PR itself and explicitly dispatches the required checks.
-
-The bump and publish decisions come from the
-[`pure-release`](https://github.com/Abrahamh08/pure-release) dependency. Component
-mapping, dependency discovery and publishing I/O remain in `crates/xtask/src/release.rs`.
-Its component table is listed in publish order, with each net core and
-bootloader before the application that delivers it.
-Host CI runs Verus and Kani against the dependency revision in `crates/xtask/Cargo.lock`:
-
-```
-nix build .#checks.x86_64-linux.release-proofs .#checks.x86_64-linux.wire-proofs
-```
-
-Verus verifies the five release properties for component tables of any size
-and shape. Its strict gate rejects unproved assumptions and skipped executable
-bodies. Kani independently checks every table of five components that each
-ship inside at most two others:
-
-- changed components are never up to date, and source-version regressions are refused
-- a part heading to units makes the application that delivers it need a
-  release, and nothing else is made to
-- one automatic bump reaches a fixed point, and default publication then
-  accepts every ready component
-- a named bump also raises the application of each named part
-- publication releases only ready components, each part before its
-  application, and refuses a part whose application is not being released
-
-The net-core counter increment and the Desktop floor are outside these proofs.
-Both are plain code in `crates/xtask/src/release.rs`; the floor has a unit test.
-
-Wire proofs call production codecs against fixed byte layouts, which is a
-stronger check than an encode/decode roundtrip. Coverage includes legacy object
-records, object and marker reports, packet headers, current marker GATT writes
-and device-version CBOR encoding plus fixed-width unsigned-16-bit CBOR decoding.
-Legacy proofs use `std`. Marker proofs also run without default features. Marker
-GATT input lengths are bounded to 0..=3, and other payloads have fixed protocol
-sizes. The dependency-free version crate proves decimal BCD majors 0..=99 and
-reversible legacy counter identities 1..=5, and it refuses all other u16
-counters and u32 triples.
-
-Fixed payload proofs use fixed buffers and do not model heap allocation. An
-arbitrary checked position covers every byte or suffix position without
-repeating the same property in an unrolled loop. The Desktop-floor proof uses
-Kissat. Solver selection is per harness, based on measured verification time.
-
-These checks do not infer whether an arbitrary source change needs a major
-version bump. Uncovered packet payloads, transport behavior, semantic changes,
-GitHub responses, dependency discovery and real hardware remain outside the
-proofs. A successful proof does not guarantee that an entire release is safe.
+Generated manifest changes need separate reviewed PRs after asset publication.
+They must pass the required checks and be squash-merged before units are offered
+the release.
 
 ## Components and tags
 
@@ -145,6 +92,8 @@ release pins the exact component releases it was tested with.
 | Net core | `<device>-netcore-v<N>` | counter `N` in `firmware/<board>-net-core/src/main.rs` | `net-core.{bin,hex,elf}` |
 | Marker application | `marker-control-board-v<semver>` | Cargo version | `app.{bin,hex,elf}`, `merged.hex`, factory `bootloader.{hex,elf}` |
 | Marker factory bootloader | `marker-control-board-bootloader-v<semver>` | bootloader Cargo version | `bootloader.{bin,hex,elf}` (SWD only) |
+| Dongle application | `dongle-v<semver>` | `firmware/dongle-fw` Cargo version | `app.bin` |
+| Dongle update stage | `dongle-bootloader-v<semver>` | `firmware/dongle-bootloader` Cargo version | `bootloader-{fanstel,laird}.zip`, `bridge-{fanstel,laird}.zip` |
 
 `<device>` is the manifest device key: `atslite1` (board `lite1`) or
 `legacy-atslite1` (board `legacy-atslite`). Run every command from the
@@ -157,16 +106,33 @@ and `requires_netcore` is `0`. Older entries keep their historical floor. Never 
 `stage2-bootloader` to this device. Its bootloader cannot update itself through
 DFU.
 
-`dongle` entries are installed by Odyssey Desktop 0.7.5 and newer. The dongle
-keeps its maker's bootloader (Fanstel or Laird, Nordic serial DFU), so `files`
-contains both `dfu-fanstel` and `dfu-laird`, `requires_bootloader` is `"0.0.0"`
-and `requires_netcore` is `0`. Assets are named
-`dongle-fw-<semver>-dfu-<maker>.zip`. Desktop checks size and hash, tries the
-signed init packets before writing an application, and selects the package the
-bootloader accepts. It follows the same physical USB port through the bootloader
-and the reconnect, and it confirms the full dongle identity and reported
-firmware version before showing success. Offline packs must carry both ZIPs.
-After publication, run `cargo xtask dongle gen-release <min_desktop>`.
+Build dongle release artifacts with `cargo xtask dongle dist`. Each dongle
+setup entry lists five assets with their SHA-256 hashes and byte sizes. The
+`app` key resolves to `app.bin` in `dongle-v<semver>`. The `bridge-laird`,
+`bridge-fanstel`, `bootloader-laird`, and `bootloader-fanstel` keys resolve
+to their vendor ZIPs in `dongle-bootloader-v<semver>`, using the entry's
+`requires_bootloader` version. Offline packs use the same filenames and tag
+directories.
+
+Publish the update stage tag first if its release does not exist. The
+Bootloader Release workflow checks the tag against
+`firmware/dongle-bootloader/Cargo.toml` and leaves existing releases untouched.
+After both tags have published their assets, run
+`cargo xtask dongle gen-release <min_desktop>` to download and hash the
+published bytes.
+
+The `requires_bootloader` field pins the required Odyssey update stage
+release. The `requires_netcore` field is `0`. **Set up dongle** uses the factory
+bootloader to install the Odyssey stage as a Nordic application. The factory
+bootloader stays in place. The pinhole returns to factory DFU, where setup can
+be run again over USB.
+
+Routine application updates use `app.bin`. The host verifies the complete image
+before requesting buttonless Odyssey DFU, follows the USB device through the
+update, and checks the reported application version after reconnection. The
+stage writes a single application slot. If the image fails to install or
+confirm, the stage waits in Odyssey DFU for **Recover dongle**. It does not
+return to the previous application version, and USB recovery does not need SWD.
 
 A bootloader's firmware version comes from its Cargo package SemVer and is
 reported through USB descriptor 4, and `bcdDevice` carries its decimal major
@@ -178,7 +144,6 @@ Bootloader major versions mark breaking update-interface changes, minor versions
 add compatible features and patch versions fix bugs. Manifest minimum versions
 remain explicit compatibility claims. SemVer alone does not prove flash-layout
 compatibility, or that a bootloader can install the next release.
-
 
 Both ATS Lite stage2 bootloaders validate each bank's initial stack pointer and
 Thumb reset vector before jumping. Pending banks get two boot attempts before
@@ -227,13 +192,10 @@ The net core (the nRF5340 BLE controller) is released on its own under
    `net-core.bin`, never a local build, and records `release` on the `net-core`
    file entry.
 
-The device reports the counter itself, so a host reads it back to verify the
-copy. A net core that fails to install simply does not answer. Nothing reports
-the net core while the device is in the stage2 bootloader, and a net core update
-leaves the device there until an application is written, so the read-back only
-happens once the new application is running. Reading it needs device protocol
-0.1.5 or newer. Older firmware cannot decode the request, so a host must not ask
-it, and it treats such a device's net core as unknown.
+The device reports the running net-core counter so the host can verify the
+copy after the application boots. Stage2 cannot report that running counter.
+A missing or unsupported reading remains unknown; it must not satisfy a
+nonzero net-core floor.
 
 Do not delete a published net-core release. Manifest entries point at it.
 
@@ -279,11 +241,11 @@ cargo xtask firmware <board> gen-release <requires_bootloader> <requires_netcore
   bootloader release, so set this floor from explicit compatibility knowledge.
   `"0.0.0"` does not promise compatibility with every future bootloader version.
 
-  Newly generated modern Lite1 application entries require stage2 `3.0.0` or
-  later. Newly generated legacy ATS Lite entries require bootloader `2.0.0` or
-  later and marker entries require `1.0.0` or later. Earlier signed-generation
-  devices require physical SWD reprovisioning; do not offer unsigned releases
-  to them.
+  Newly generated ATS Lite entries (Lite1 and legacy) require stage2 `0.0.6`
+  or later, the first stage2 of the integrity-header image format; marker
+  entries require `1.0.0` or later. A unit that would cross a
+  `factory_update_at` version needs a factory update over SWD; do not offer
+  such releases to it.
 - `requires_netcore`: the net-core release the unit must already be **running**,
   as it reports, before this entry may be installed. `0` for none. The host
   checks it against the net core the unit runs now and never against the one
@@ -329,23 +291,16 @@ run these refusals against synthetic manifests and leave committed manifests alo
 
 ### Marker control board
 
-Initial installation requires SWD, because old upstream firmware has no USB DFU
-loader. `cargo xtask firmware marker-control-board build` creates
-`build/merged.hex` for factory programming and `build/app.{bin,hex,elf}` for
-application releases. `check` checks both crates, and `dist-bootloader` produces
-independent factory artifacts. `flash`, `flash-chiperase`, `flash-recover`, and
-`flash-app` use `nRF52833_xxAA`. Full sector flashing resets boot state from
-`firmware/memory/memory-marker-control-board.kdl` and never touches nRF5340
-state addresses. Probe commands write hardware. Invoke them only with the device
-owner's approval.
+Initial installation requires SWD when the device has no compatible USB DFU
+loader. Build and flashing commands, memory bounds, and owner-bond preservation
+requirements are documented in [the firmware guide](../README.md#marker-control-board).
 
 Set `[package.metadata.firmware] min-desktop` in the application Cargo.toml to
-the oldest tested Desktop version. Marker DFU-only discovery and single-image
-updates require **0.7.3+**. Desktop lists markers without tracker controls and
-verifies the application version from USB `bcdDevice` after updating. Submit the
-application version and compatibility floor for review and squash-merge before
-publishing. The final release tag must point to the merged `master` SHA, never
-to a pre-squash branch SHA.
+the oldest tested Desktop version. Desktop verifies firmware identity after
+updating.
+Submit the application version and compatibility floor for review and squash
+merge before publishing. The final release tag must point to the merged
+`master` SHA.
 
 *Marker Control Board Release* builds application and factory images, then
 publishes immutable GitHub assets. Run
@@ -377,41 +332,39 @@ carry net-core/bootloader files or a nonzero net-core requirement. Shared asset
 paths must agree on SHA-256 and size across selected entries.
 Checksums and relative paths are validated before packing.
 
-## Image integrity and compatibility
+## Image integrity and OTA compatibility
 
-Firmware image metadata records the role, payload size and SHA-256.
-SHA-256 detects corruption; it does not authenticate the publisher. Existing
-signature-enforcing bootloaders cannot install unsigned images. Those units
-require physical SWD reprovisioning before this format can boot.
+The [image format](../firmware-image/README.md) records image role, payload size,
+and SHA-256. SHA-256 detects corruption, not publisher identity.
 
-Unsigned image containers require stage2 `3.0.0` for modern Lite1 and `2.0.0`
-for legacy ATS Lite. Marker boards use bootloader `1.0.0`. Provision marker
-applications and their matching bootloader together. The host uses the marker's
-factory bootloader floor; it does not measure its bootloader version over
-Bluetooth.
-Historical manifest entries and published assets remain unchanged. Product
-versions, minimum bootloader requirements and downgrade checks still apply.
+The [firmware guide](../README.md#lite1-provisioning-and-image-integrity)
+describes the physical provisioning boundary of the Lite1 layout change at
+stage2 `0.0.6` (the `factory_update_at` rule under Schema rules). Never update a
+bootloader independently of an incompatible application layout.
+Stage1 remains immutable during updates. Bootloader replacement is not atomic.
 
-Release payload assets remain raw binaries. `gen-release` records their SHA-256
-and size. Modern physical provisioning adds role-specific 56-byte image headers
-and erased padding through offset 512. Assembly checks the network-core
-bootloader hash, image bounds and slot layout.
+`gen-release` hashes published raw binaries and records their size.
+Physical image assembly verifies header roles, bounds, and slot layouts.
+Radio OTA validates the staged readback before activation; incompatible OTA
+versions must be rejected before transfer. Neither hashes nor unsigned OTA
+can install a trusted verifier.
 
-Radio OTA uses the unsigned v1 wire. The device computes SHA-256 over the
-received image and writes its own integrity header before activation. Hosts
-refuse devices that report any other OTA protocol version, including signed v2
-devices, before transferring an image.
-
-Stock Fanstel/Laird dongle DFU packages retain the signatures required by their
-vendor bootloaders. They do not use Odyssey release keys.
-
-Future authenticated batches need a different stage1 installed through physical
-provisioning. Unsigned batches cannot gain a trusted verifier through OTA.
+The factory Fanstel and Laird bootloaders require vendor-signed bridge and stage
+packages. Those packages use vendor compatibility keys, not Odyssey release keys.
 
 ## Schema rules
 
 - Hosts that predate a field ignore it. Adding a field never stops them parsing,
   but they also do not act on it: they still take the newest entry.
 - `requires_bootloader`, `requires_netcore`, and `min_desktop` are required by shared manifest schema. Hosts reject incomplete manifests; xtask validates before writing and preserves unknown JSON fields.
+- `factory_update_at` (optional, per device type) lists stage2 versions a unit
+  cannot cross by an ordinary update. Only `atslite1` lists one, `0.0.6`:
+  Lite1's flash layout changed there, so a unit on `0.0.5` or older needs a
+  factory update over SWD. An entry is installable only if no boundary `b` satisfies
+  `min(actual, req) < b <= max(actual, req)`, where `actual` is the unit's
+  reported stage2 (unknown counts as `0.0.0`) and `req` is the entry's
+  `requires_bootloader`. Hosts that predate the field ignore it; `min_desktop`
+  keeps them away from entries that depend on it. Legacy ATS Lite has no
+  boundary and updates over USB.
 - A change old hosts must not act on at all needs a bump of the manifest's
   top-level `version`, which hosts built after that check refuse to read.

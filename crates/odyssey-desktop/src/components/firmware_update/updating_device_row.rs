@@ -11,12 +11,12 @@ fn state_display(state: &FirmwareUpdateState) -> String {
         FirmwareUpdateState::Flashing { progress, total }
         | FirmwareUpdateState::FlashingNetCore { progress, total } => {
             format!(
-                "{} {}%",
+                "{} {}%. Leave it plugged in.",
                 state.status_text(),
                 percent_complete(*progress, *total)
             )
         }
-        FirmwareUpdateState::Failed(error) => format!("Failed: {error}"),
+        FirmwareUpdateState::Failed(error) => error.clone(),
         _ => state.status_text().to_string(),
     }
 }
@@ -56,16 +56,10 @@ pub(crate) fn updating_device_row(
                         .items_center()
                         .gap_3()
                         .child(div().size_2().rounded_full().bg(dot))
-                        .child(
-                            div()
-                                .text_sm()
-                                .font_family("monospace")
-                                .text_color(p.fg)
-                                .child(format!(
-                                    "{:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
-                                    uuid[0], uuid[1], uuid[2], uuid[3], uuid[4], uuid[5]
-                                )),
-                        ),
+                        .child(div().text_sm().text_color(p.fg).child(format!(
+                            "{:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
+                            uuid[0], uuid[1], uuid[2], uuid[3], uuid[4], uuid[5]
+                        ))),
                 )
                 .child(div().text_xs().text_color(ink).child(state_display(&state))),
         );
@@ -73,7 +67,7 @@ pub(crate) fn updating_device_row(
         row = row
             .child(ui::progress_bar(p, percent_complete(progress, total)))
             .child(div().text_xs().text_color(p.fg_muted).child(format!(
-                "{} / {} KB",
+                "{} of {} kilobytes",
                 progress / BYTES_PER_KB,
                 total / BYTES_PER_KB
             )));
@@ -82,16 +76,20 @@ pub(crate) fn updating_device_row(
         let manager = manager.clone();
         row = row
             .child(div().text_xs().text_color(p.fg_muted).child(if is_error {
-                "Reconnect the tracker over USB to retry. Recovery remains available when it reappears."
+                "Plug it in with the USB cable. Look for it in Devices to try again."
             } else {
-                "Update finished. Reconnect the tracker if it has not returned automatically."
+                "If it hasn't come back, plug it in with the USB cable."
             }))
-            .child(ui::button(
-                gpui::SharedString::from(format!("dismiss-update-{}", hex::encode(uuid))),
-                "Dismiss result",
-                ui::ButtonKind::Secondary,
-                p,
-            ).small().on_click(move |_, _, _| manager.dismiss_result(uuid)));
+            .child(
+                ui::button(
+                    gpui::SharedString::from(format!("dismiss-update-{}", hex::encode(uuid))),
+                    "Dismiss result",
+                    ui::ButtonKind::Secondary,
+                    p,
+                )
+                .small()
+                .on_click(move |_, _, _| manager.dismiss_result(uuid)),
+            );
     }
     row.into_any_element()
 }

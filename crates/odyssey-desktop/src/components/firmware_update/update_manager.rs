@@ -17,14 +17,13 @@ use super::update_state::FirmwareUpdateState;
 use crate::hub::HubHandle;
 use crate::runtime;
 
-/// Lowest ATS Lite stage2 bootloader that Bluetooth (radio) OTA may rely on:
-/// `0.2.0`, stage2 v3.
+/// Lowest ATS Lite stage2 bootloader that Bluetooth (radio) OTA may rely on: `0.0.3`.
 ///
-/// The released stage2 bootloaders, v1 and v2, do not bound their net-core
+/// The released stage2 bootloaders `0.0.1` and `0.0.2` do not bound their net-core
 /// install retries. A net-core update that goes wrong over Bluetooth can leave
-/// such a unit retrying in the bootloader with only USB left to recover it. v3
+/// such a unit retrying in the bootloader with only USB left to recover it. `0.0.3`
 /// bounds the retries, so every Bluetooth update of an ATS Lite is allowed only
-/// for a unit that reports v3 or newer.
+/// for a unit that reports `0.0.3` or newer.
 ///
 /// The unit reports its bootloader through the device's `BootloaderVersion`
 /// property (`Device::bootloader_version`), read from the record the bootloader
@@ -41,7 +40,7 @@ use crate::runtime;
 ///   is above it.
 ///
 /// The marker has no stage2 and is not subject to this gate.
-pub(super) const RADIO_OTA_MIN_BOOTLOADER: semver::Version = semver::Version::new(0, 2, 0);
+pub(super) const RADIO_OTA_MIN_BOOTLOADER: semver::Version = semver::Version::new(0, 0, 3);
 
 /// The bootloader version `device` reports, or `None` when it reports none or
 /// one below [`RADIO_OTA_MIN_BOOTLOADER`].
@@ -378,7 +377,7 @@ impl FirmwareUpdateManager {
 
 #[cfg(test)]
 mod tests {
-    use odyssey_hub_common::device::{DeviceCapabilities, EventsTransport, Transport};
+    use odyssey_hub_common::device::{DeviceGate, DfuMode, EventsTransport, Transport};
     use odyssey_hub_common::firmware_version::FirmwareVersion;
 
     use super::*;
@@ -387,7 +386,9 @@ mod tests {
         Device {
             uuid: [4; 6],
             transport: Transport::UsbMux,
-            capabilities: DeviceCapabilities::empty(),
+            control: false,
+            dfu: DfuMode::None,
+            auto_transport: false,
             firmware_identity: FirmwareVersion::default(),
             firmware_version: [1, 2, 3],
             events_transport: EventsTransport::Bluetooth,
@@ -395,7 +396,9 @@ mod tests {
             product_id: 0x5211,
             name: Device::name_bytes(""),
             netcore_release: 0,
+            netcore_known: false,
             bootloader_version,
+            gate: DeviceGate::None,
         }
     }
 
@@ -406,12 +409,16 @@ mod tests {
             None
         );
         assert_eq!(
-            radio_ota_bootloader_version(&device_reporting([0, 1, 9])),
+            radio_ota_bootloader_version(&device_reporting([0, 0, 2])),
             None
         );
         assert_eq!(
-            radio_ota_bootloader_version(&device_reporting([0, 2, 0])),
+            radio_ota_bootloader_version(&device_reporting([0, 0, 3])),
             Some(RADIO_OTA_MIN_BOOTLOADER)
+        );
+        assert_eq!(
+            radio_ota_bootloader_version(&device_reporting([0, 0, 6])),
+            Some(semver::Version::new(0, 0, 6))
         );
         assert_eq!(
             radio_ota_bootloader_version(&device_reporting([1, 0, 3])),
@@ -456,11 +463,14 @@ mod tests {
         let claim = manager.try_claim(uuid).expect("the device is idle");
         manager.set_before_update_state(uuid, FirmwareUpdateState::Idle);
         assert_eq!(manager.get_state(uuid), FirmwareUpdateState::Downloading);
-        manager.set_state(uuid, FirmwareUpdateState::Failed("Disconnected".into()));
+        manager.set_state(
+            uuid,
+            FirmwareUpdateState::Failed("The update stopped unexpectedly. Try again.".into()),
+        );
         manager.set_before_update_state(uuid, FirmwareUpdateState::Idle);
         assert_eq!(
             manager.get_state(uuid),
-            FirmwareUpdateState::Failed("Disconnected".into())
+            FirmwareUpdateState::Failed("The update stopped unexpectedly. Try again.".into())
         );
         assert!(manager.try_claim(uuid).is_none());
         drop(claim);
@@ -494,10 +504,10 @@ mod tests {
 
         cache.finish(uuid, old_epoch, Some(semver::Version::new(1, 0, 0)));
         assert_eq!(cache.versions.get(&uuid), None);
-        cache.finish(uuid, new_epoch, Some(semver::Version::new(2, 0, 0)));
+        cache.finish(uuid, new_epoch, Some(semver::Version::new(0, 0, 6)));
         assert_eq!(
             cache.versions.get(&uuid),
-            Some(&Some(semver::Version::new(2, 0, 0)))
+            Some(&Some(semver::Version::new(0, 0, 6)))
         );
     }
 }

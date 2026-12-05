@@ -11,8 +11,8 @@
 //!
 //! - ATS Lite: `RadioOtaTransport` in odyssey-desktop's
 //!   `firmware_update/update_task.rs`. Frames go through the hub's
-//!   `exchange_ota` RPC and out over the device's selected packet link, BLE
-//!   through a mux dongle. Chunking is [`LinkMtu::Packet`].
+//!   `exchange_ota` RPC and out through `VmDevice::ota_exchange` over the device's selected
+//!   link, BLE through a mux dongle. Chunking is [`LinkMtu::Packet`].
 //! - Marker control board: `MarkerOtaTransport` in `accessories/ota.rs`. Frames
 //!   go to the marker's OTA GATT characteristic, either on the host's own
 //!   Bluetooth adapter or relayed by an Odyssey dongle (`accessories/transport.rs`
@@ -27,16 +27,15 @@ use odyssey_firmware_manifest::{FileEntry, FirmwareEntry};
 use odyssey_protocol::ota::{self, Code, Image, Request, Status};
 use sha2::Digest as _;
 
-/// [`Request::Data`] header: opcode and 4-byte offset.
-const DATA_HEADER_LEN: usize = 5;
-const PACKET_DATA_CHUNK: usize = ota::MAX_FRAME - DATA_HEADER_LEN;
+/// A relayed transfer carries at most this many OTA data bytes; the message framing takes the rest.
+const PACKET_DATA_CHUNK: usize = odyssey_protocol::v1::MAX_OTA_DATA;
 const MARKER_DATA_CHUNK: usize = 12;
 
-/// Data bytes per [`Request::Data`] frame. The frame adds a 5-byte header, so
-/// the packet chunk plus header fills [`ota::MAX_FRAME`].
+/// Data bytes per [`Request::Data`] frame. A unit link carries the frame as an `OtaRequest::Data`,
+/// whose chunk is limited to `v1::MAX_OTA_DATA`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LinkMtu {
-    /// `OtaRequest` packets over the unit's packet link.
+    /// `OtaRequest` messages over the unit's link.
     Packet,
     Marker,
 }
@@ -66,10 +65,6 @@ pub enum OtaError {
     InvalidImage(&'static str),
     #[error("target bootloader floor {floor} exceeds known compatible floor {known}")]
     BootloaderFloor { floor: String, known: String },
-    #[error(
-        "ATS Lite image format is incompatible with installed bootloader; SWD reprovisioning required"
-    )]
-    IncompatibleBootloaderFormat,
     #[error("device staged bitmap does not include {0:?}")]
     NotStaged(Image),
     #[error("device did not acknowledge expected OTA offset {expected}; got {actual}")]
@@ -246,13 +241,6 @@ pub async fn send<T: OtaTransport>(
     entry: &FirmwareEntry,
     images: Images<'_>,
 ) -> Result<(), OtaError> {
-    if !odyssey_firmware_manifest::ats_lite_target_compatible(
-        images.device_type,
-        entry,
-        Some(images.known_bootloader_floor),
-    ) {
-        return Err(OtaError::IncompatibleBootloaderFormat);
-    }
     if entry.requires_bootloader > *images.known_bootloader_floor {
         return Err(OtaError::BootloaderFloor {
             floor: entry.requires_bootloader.to_string(),
@@ -764,13 +752,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn legacy_bootloader_numbers_do_not_select_modern_lite1_layout() {
+    async fn legacy_ats_lite_updates_over_ota_on_the_header_format_stage2() {
         let app = b"legacy unsigned application";
         let app_file = file(app, None);
         let mut device = Device::new(false);
         device.target_netcore = device.current_netcore;
         let mut target = entry();
-        target.requires_bootloader = semver::Version::new(2, 0, 0);
+        target.requires_bootloader = semver::Version::new(0, 0, 6);
         send(
             &mut device,
             LinkMtu::Packet,
@@ -785,11 +773,11 @@ mod tests {
                 }),
                 netcore: None,
                 app_version: [1, 2, 3],
-                known_bootloader_floor: &semver::Version::new(3, 0, 0),
+                known_bootloader_floor: &semver::Version::new(0, 0, 6),
             },
         )
         .await
-        .expect("legacy layout remains independent of modern stage1 generations");
+        .expect("legacy ATS Lite has no factory-update boundary");
         assert_eq!(device.flash.commits, 1);
         assert_eq!(&device.flash.app[..app.len()], app);
     }

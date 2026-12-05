@@ -113,9 +113,10 @@ The bootloader is USB DFU 1.1 compatible and exposes 3 alt interfaces:
 On Windows the WinUSB driver is assigned automatically. DFU transfers begin with
 the firmware-image integrity header (component, payload length and
 SHA-256); the bootloader verifies payload hash before marking image for boot.
-The header detects corruption but does not authenticate publisher. Stage 1
-bootloaders enforcing older signed-image formats cannot accept these unsigned
-images and require physical reprovisioning. The bootloader updates itself by
+The header detects corruption but does not authenticate publisher. This stage2
+is version 0.0.6, the first of the integrity-header format. Legacy ATS Lite's
+flash layout did not change from earlier stage2 releases (`0.0.1` to `0.0.5`),
+so there is no factory-update boundary and units update over USB. The bootloader updates itself by
 swap with rollback protection, and it calls `mark_booted()` on successful boot
 to prevent rollback.
 

@@ -7,13 +7,13 @@
 //! The click is handled by `update_task.rs`, which re-selects the entry the
 //! same way so the version shown is the version installed.
 
-use odyssey_hub_common::device::{Device, DeviceCapabilities, Transport};
+use odyssey_hub_common::device::{Device, DeviceGate, DfuMode, Transport};
 use odyssey_hub_common::firmware_version::FirmwareVersion;
 use odyssey_hub_server::firmware::{self, FirmwareManifest};
 
 use super::update_manager::RADIO_OTA_MIN_BOOTLOADER;
 use super::update_notes::{HeldBack, NetCoreBlocked};
-use super::update_state::FirmwareUpdateState;
+use super::update_state::{FACTORY_UPDATE_BODY, FirmwareUpdateState};
 
 /// The Odyssey Desktop version this build is, for matching against the oldest
 /// desktop each firmware release declares it needs.
@@ -29,11 +29,7 @@ pub(super) fn format_version(version: [u32; 3]) -> String {
 
 /// DFU recovery entry, not a control-capable or DFU-only running application.
 pub(super) fn is_in_bootloader(device: &Device) -> bool {
-    device.capabilities.contains(DeviceCapabilities::DFU)
-        && !device.capabilities.contains(DeviceCapabilities::CONTROL)
-        && !device
-            .capabilities
-            .contains(DeviceCapabilities::DFU_RUNTIME_ONLY)
+    device.dfu == DfuMode::Bootloader
 }
 
 /// The ATS Lite device types, whose Bluetooth updates depend on the stage2
@@ -95,9 +91,12 @@ pub(super) fn check_for_update_with_bootloader(
     let device_version = device.firmware_version;
     let installed = device.firmware_identity.known();
     let is_dfu_device = is_in_bootloader(device);
+    // Firmware below the control floor is updated whatever version it reports: the host
+    // cannot control it, and only a newer release restores that.
+    let update_required = device.gate == DeviceGate::UpdateRequired;
 
     if device.product_id == 0
-        || device_version == [0, 0, 0] && installed.is_none() && !is_dfu_device
+        || device_version == [0, 0, 0] && installed.is_none() && !is_dfu_device && !update_required
     {
         return FirmwareUpdateState::Idle;
     }
@@ -122,14 +121,11 @@ pub(super) fn check_for_update_with_bootloader(
     // A zero the hub has not settled on yet can mean the net core has
     // not answered (e.g. right after a transport swap), so it is not
     // judged as "behind".
-    let readable_netcore = firmware::known_netcore_release(
-        device
-            .capabilities
-            .contains(DeviceCapabilities::NETCORE_KNOWN),
-        device.netcore_release,
-    );
+    let readable_netcore =
+        firmware::known_netcore_release(device.netcore_known, device.netcore_release);
     let is_newer = |fw: &firmware::FirmwareEntry| {
         is_dfu_device
+            || update_required
             || installed.map_or_else(
                 || firmware::is_worth_installing(fw, device_version, readable_netcore),
                 |installed| {
@@ -138,8 +134,9 @@ pub(super) fn check_for_update_with_bootloader(
                         .is_ok_and(|available| {
                             // Manifest selection enforces bootloader, netcore, and desktop floors;
                             // local Dev identity cannot suppress selected published firmware by version.
-                            installed.channel
+                            (installed.channel
                                 == odyssey_hub_common::firmware_version::FirmwareChannel::Dev
+                                && available != installed)
                                 || available > installed
                                 || available == installed
                                     && fw
@@ -182,7 +179,7 @@ pub(super) fn check_for_update_with_bootloader(
     let available_version = available_fw.version.clone();
     let format_blocked = offer.format_blocked.map(|blocked| {
         format!(
-            "Newer v{} requires SWD reprovisioning; incompatible bootloader format.",
+            "Version {} needs a factory update. {FACTORY_UPDATE_BODY}",
             blocked.version
         )
     });
@@ -199,10 +196,7 @@ pub(super) fn check_for_update_with_bootloader(
     let radio_ota = is_ats_lite(device_type)
         && device.transport == Transport::UsbMux
         && device.events_connected;
-    if device.capabilities.contains(DeviceCapabilities::DFU)
-        || device.capabilities.contains(DeviceCapabilities::CONTROL)
-        || radio_ota
-    {
+    if device.dfu != DfuMode::None || device.control || radio_ota {
         if !matches!(current_state, FirmwareUpdateState::Available { .. }) {
             if is_dfu_device {
                 tracing::info!(
@@ -269,7 +263,9 @@ mod tests {
         let mut device = Device {
             uuid: [1; 6],
             transport: Transport::Usb,
-            capabilities: DeviceCapabilities::DFU | DeviceCapabilities::DFU_RUNTIME_ONLY,
+            control: false,
+            dfu: DfuMode::Application,
+            auto_transport: false,
             firmware_identity: FirmwareVersion::default(),
             firmware_version: [0, 1, 0],
             events_transport: EventsTransport::Wired,
@@ -277,7 +273,9 @@ mod tests {
             product_id: 0x5213,
             name: [0; 33],
             netcore_release: 0,
+            netcore_known: false,
             bootloader_version: [0, 0, 0],
+            gate: DeviceGate::None,
         };
         assert!(!is_in_bootloader(&device));
         assert!(matches!(
@@ -290,9 +288,13 @@ mod tests {
             check_for_update(&manifest, &device, &FirmwareUpdateState::Idle),
             FirmwareUpdateState::Idle
         ));
-        device
-            .capabilities
-            .remove(DeviceCapabilities::DFU_RUNTIME_ONLY);
+        device.gate = DeviceGate::UpdateRequired;
+        assert!(matches!(
+            check_for_update(&manifest, &device, &FirmwareUpdateState::Idle),
+            FirmwareUpdateState::Available { .. }
+        ));
+        device.gate = DeviceGate::None;
+        device.dfu = DfuMode::Bootloader;
         assert!(is_in_bootloader(&device));
         assert!(matches!(
             check_for_update(&manifest, &device, &FirmwareUpdateState::Idle),
@@ -326,7 +328,9 @@ mod tests {
         let mut device = Device {
             uuid: [1; 6],
             transport: Transport::Usb,
-            capabilities: DeviceCapabilities::CONTROL,
+            control: true,
+            dfu: DfuMode::None,
+            auto_transport: false,
             firmware_identity: identity(older),
             firmware_version: [0, 1, 1],
             events_transport: EventsTransport::Wired,
@@ -334,7 +338,9 @@ mod tests {
             product_id: 0x5213,
             name: [0; 33],
             netcore_release: 0,
+            netcore_known: false,
             bootloader_version: [0, 0, 0],
+            gate: DeviceGate::None,
         };
         let state = check_for_update(
             &make_manifest(&[newer, older]),
@@ -364,6 +370,15 @@ mod tests {
         assert!(
             matches!(state, FirmwareUpdateState::Available { available, .. } if available == "0.1.1")
         );
+        device.firmware_identity = identity("0.1.25-dev+g1210b30776cb.dirty");
+        assert!(matches!(
+            check_for_update(
+                &make_manifest(&["0.1.25-dev+g1210b30776cb.dirty"]),
+                &device,
+                &FirmwareUpdateState::Idle,
+            ),
+            FirmwareUpdateState::Idle
+        ));
     }
     #[test]
     fn ats_ble_netcore_update_requires_reported_bounded_retry_bootloader() {
@@ -398,7 +413,9 @@ mod tests {
         let mut device = Device {
             uuid: [1; 6],
             transport: Transport::UsbMux,
-            capabilities: DeviceCapabilities::CONTROL,
+            control: true,
+            dfu: DfuMode::None,
+            auto_transport: false,
             firmware_identity: "0.1.0".parse().expect("valid version"),
             firmware_version: [0, 1, 0],
             events_transport: EventsTransport::Bluetooth,
@@ -406,7 +423,9 @@ mod tests {
             product_id: 0x5211,
             name: [0; 33],
             netcore_release: 1,
+            netcore_known: false,
             bootloader_version: [0, 0, 0],
+            gate: DeviceGate::None,
         };
 
         assert!(ats_ble_update_needs_usb("atslite1", &device, target, None,));
@@ -420,7 +439,7 @@ mod tests {
             Some(&reported_bootloader),
         ));
 
-        device.capabilities = DeviceCapabilities::EVENTS;
+        device.control = false;
         assert!(matches!(
             check_for_update_with_bootloader(
                 &manifest,

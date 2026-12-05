@@ -22,8 +22,8 @@ use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
 use super::{
-    FileEntry, FirmwareChannel, FirmwareEntry, FirmwareManifest, ReleaseSource,
-    SUPPORTED_MANIFEST_VERSION, verify_sha256,
+    FirmwareChannel, FirmwareEntry, FirmwareManifest, ReleaseSource, SUPPORTED_MANIFEST_VERSION,
+    verify_sha256,
 };
 
 /// A release left out of the offered ones, and why.
@@ -57,46 +57,20 @@ pub fn manifest_path(dir: &Path, channel: FirmwareChannel) -> PathBuf {
 
 /// Where a file of a release is, relative to the pack.
 fn relative_path(device: &str, source: ReleaseSource<'_>, filename: &str) -> PathBuf {
-    PathBuf::from(source.tag(device)).join(super::asset_filename(device, source, filename))
-}
-
-fn source_of<'a>(
-    entry: &'a FirmwareEntry,
-    key: &str,
-    file: &'a FileEntry,
-) -> Option<ReleaseSource<'a>> {
-    match key {
-        "net-core" => file
-            .release
-            .map(|release| ReleaseSource::NetCore { release }),
-        "stage2-bootloader" => file
-            .version
-            .as_ref()
-            .map(|version| ReleaseSource::Bootloader { version }),
-        _ => Some(ReleaseSource::Application {
-            version: &entry.version,
-        }),
-    }
+    PathBuf::from(source.tag(device)).join(super::asset_filename(filename))
 }
 
 /// Everything wrong with one release in this folder.
 fn problems(dir: &Path, device: &str, entry: &FirmwareEntry) -> Vec<String> {
     let mut found = Vec::new();
-    if device == "dongle" {
-        if !["dfu-fanstel", "dfu-laird"]
-            .iter()
-            .all(|key| entry.files.contains_key(*key))
-        {
-            found.push("the manifest must list both signed dongle packages".into());
-        }
-    } else if entry.application_files().is_none() {
+    if entry.application_files().is_none() {
         found.push("the manifest must list app or both app-a and app-b, not mixed images".into());
     }
     let mut keys: Vec<_> = entry.files.keys().collect();
     keys.sort();
     for key in keys {
         let file = &entry.files[key];
-        let Some(source) = source_of(entry, key, file) else {
+        let Some(source) = entry.asset_source(key) else {
             continue;
         };
         let relative = relative_path(device, source, key);
@@ -312,6 +286,43 @@ mod tests {
     }
 
     #[test]
+    fn dongle_pack_reads_stage_and_bridge_zips_from_the_stage_release() {
+        let dir = scratch("dongle");
+        let file = serde_json::json!({ "sha256": sha(b"data"), "size": 4 });
+        let manifest = serde_json::json!({
+            "version": 2,
+            "devices": { "dongle": { "firmwares": [{
+                "version": "0.1.16", "requires_bootloader": "1.0.0", "requires_netcore": 0,
+                "min_desktop": "0.7.5",
+                "files": {
+                    "app": file,
+                    "bridge-laird": file,
+                    "bridge-fanstel": file,
+                    "bootloader-laird": file,
+                    "bootloader-fanstel": file
+                }
+            }] } }
+        });
+        put(
+            &dir,
+            "releases.nightly.json",
+            manifest.to_string().as_bytes(),
+        );
+        for path in [
+            "dongle-v0.1.16/app.bin",
+            "dongle-bootloader-v1.0.0/bridge-laird.zip",
+            "dongle-bootloader-v1.0.0/bridge-fanstel.zip",
+            "dongle-bootloader-v1.0.0/bootloader-laird.zip",
+            "dongle-bootloader-v1.0.0/bootloader-fanstel.zip",
+        ] {
+            put(&dir, path, b"data");
+        }
+        let loaded = load_manifest(&dir, FirmwareChannel::Nightly).unwrap();
+        assert!(loaded.manifest.devices.contains_key("dongle"));
+        assert_eq!(loaded.dropped.len(), 0);
+    }
+
+    #[test]
     fn single_core_pack_installs_without_dual_bank_or_netcore_images() {
         let dir = scratch("single-core");
         let image = b"single application";
@@ -349,14 +360,14 @@ mod tests {
     }
 
     #[test]
-    fn dongle_pack_reads_signed_zips_and_refuses_a_missing_vendor() {
-        let dir = scratch("dongle");
-        let bytes = b"signed package";
+    fn dongle_pack_requires_its_application_image() {
+        let dir = scratch("dongle-app");
+        let bytes = b"dongle application";
         let file = serde_json::json!({"size": bytes.len(), "sha256": sha(bytes)});
         let manifest = serde_json::json!({
             "version": 2, "devices": {"dongle": {"firmwares": [{
-                "version": "0.1.13", "requires_bootloader": "0.0.0", "requires_netcore": 0,
-                "min_desktop": "0.7.4", "files": {"dfu-fanstel": file, "dfu-laird": file}
+                "version": "0.1.16", "requires_bootloader": "1.0.0", "requires_netcore": 0,
+                "min_desktop": "0.7.5", "files": {"app": file}
             }]}}
         });
         put(
@@ -364,16 +375,10 @@ mod tests {
             "releases.nightly.json",
             manifest.to_string().as_bytes(),
         );
-        for vendor in ["fanstel", "laird"] {
-            put(
-                &dir,
-                &format!("dongle-v0.1.13/dongle-fw-0.1.13-dfu-{vendor}.zip"),
-                bytes,
-            );
-        }
+        put(&dir, "dongle-v0.1.16/app.bin", bytes);
         let loaded = load_manifest(&dir, FirmwareChannel::Nightly).unwrap();
         let entry = &loaded.manifest.devices["dongle"].firmwares[0];
-        let file = &entry.files["dfu-fanstel"];
+        let file = &entry.files["app"];
         assert_eq!(
             read_file(
                 &dir,
@@ -381,14 +386,14 @@ mod tests {
                 ReleaseSource::Application {
                     version: &entry.version
                 },
-                "dfu-fanstel",
+                "app",
                 &file.sha256,
                 file.size
             )
             .unwrap(),
             bytes
         );
-        std::fs::remove_file(dir.join("dongle-v0.1.13/dongle-fw-0.1.13-dfu-laird.zip")).unwrap();
+        std::fs::remove_file(dir.join("dongle-v0.1.16/app.bin")).unwrap();
         assert!(matches!(
             load_manifest(&dir, FirmwareChannel::Nightly),
             Err(super::super::FirmwareSourceError::IncompletePack { .. })

@@ -7,14 +7,16 @@
 
 use gpui::{AnyElement, IntoElement as _, ParentElement as _, Styled as _, div};
 use odyssey_hub_client::client::Client;
-use odyssey_hub_common::device::Device;
+use odyssey_hub_common::device::{Device, DeviceGate};
 use odyssey_hub_server::firmware::FirmwareManifest;
 
 use super::update_available::{Offer, update_available};
 use super::update_check::{check_for_update_with_bootloader, format_version};
 use super::update_manager::FirmwareUpdateManager;
 use super::update_notes::{held_back_note, net_core_blocked_note};
-use super::update_state::{BYTES_PER_KB, FirmwareUpdateState, percent_complete};
+use super::update_state::{
+    BYTES_PER_KB, FACTORY_UPDATE_BODY, FirmwareUpdateState, percent_complete,
+};
 use crate::components::ui;
 use crate::theme::Palette;
 
@@ -31,6 +33,10 @@ pub(crate) fn device_firmware_update(
     p: &Palette,
     expanded: bool,
 ) -> AnyElement {
+    if device.gate == DeviceGate::Unknown {
+        return div().into_any_element();
+    }
+
     let device_uuid = device.uuid;
     let current_state = manager.get_state(device_uuid);
     if current_state.is_before_update() {
@@ -46,26 +52,27 @@ pub(crate) fn device_firmware_update(
     }
 
     let state = manager.get_state(device_uuid);
-    if !expanded
-        && matches!(state, FirmwareUpdateState::Available { .. })
-        && device
-            .capabilities
-            .contains(odyssey_hub_common::device::DeviceCapabilities::CONTROL)
-    {
+    if !expanded && matches!(state, FirmwareUpdateState::Available { .. }) && device.control {
         return div()
             .text_xs()
             .text_color(p.accent_ink)
-            .child("Firmware update available — open Advanced device details to manage.")
+            .child("Firmware update available. Open Advanced settings to update.")
             .into_any_element();
     }
+    let update_required = device.gate == DeviceGate::UpdateRequired;
     match &state {
+        FirmwareUpdateState::Idle if update_required => div()
+            .text_xs()
+            .text_color(p.warning_ink)
+            .child("An update is needed before use. No update fits. Contact Odyssey support.")
+            .into_any_element(),
         FirmwareUpdateState::Idle => div().into_any_element(),
         FirmwareUpdateState::NeedsUsbConnection { current, available } => div()
             .flex()
             .items_center()
             .gap_2()
             .child(div().text_xs().text_color(p.warning_ink).child(format!(
-                "Update available: v{} → v{available}",
+                "Update from {} to {available}",
                 format_version(*current)
             )))
             .child(
@@ -73,19 +80,27 @@ pub(crate) fn device_firmware_update(
                     .text_xs()
                     .italic()
                     .text_color(p.fg_muted)
-                    .child("Plug in USB to update"),
+                    .child(state.status_text()),
             )
             .into_any_element(),
         FirmwareUpdateState::NeedsNewerDesktop(held_back) => held_back_note(held_back, p),
         FirmwareUpdateState::BootloaderUnknown => div()
             .text_xs()
             .text_color(p.warning_ink)
-            .child("Checking device bootloader version; firmware unchanged.")
+            .child(state.status_text())
             .into_any_element(),
         FirmwareUpdateState::IncompatibleBootloader => div()
+            .flex()
+            .flex_col()
+            .gap_1()
             .text_xs()
             .text_color(p.warning_ink)
-            .child("Incompatible ATS Lite bootloader. Firmware unchanged; SWD reprovisioning required.")
+            .child(
+                div()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(state.status_text()),
+            )
+            .child(FACTORY_UPDATE_BODY)
             .into_any_element(),
         FirmwareUpdateState::NetCoreBlockedNoPath(blocked) => {
             net_core_blocked_note(blocked, None, p)
@@ -123,6 +138,9 @@ pub(crate) fn device_firmware_update(
         FirmwareUpdateState::Downloading
         | FirmwareUpdateState::Detaching
         | FirmwareUpdateState::WaitingForDfu
+        | FirmwareUpdateState::WaitingForDongleButton
+        | FirmwareUpdateState::InstallingDongleBootloader
+        | FirmwareUpdateState::DongleSetupRequired
         | FirmwareUpdateState::VerifyingNetCore
         | FirmwareUpdateState::InstallingNetCore
         | FirmwareUpdateState::Rebooting
@@ -143,7 +161,7 @@ pub(crate) fn device_firmware_update(
                             "ack-firmware-{}",
                             hex::encode(device_uuid)
                         )),
-                        "Done",
+                        "Dismiss result",
                         ui::ButtonKind::Secondary,
                         p,
                     )
@@ -162,10 +180,10 @@ pub(crate) fn device_firmware_update(
                 .text_color(p.danger_ink)
                 .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(state.status_text()))
                 .child(error.clone())
-                .child("Reconnect this same device, using USB if it is in recovery mode, then check for update again.")
+                .child("If you see update mode, plug the same device in with its USB cable. Then choose Check for update.")
                 .child(ui::button(
                     gpui::SharedString::from(format!("retry-firmware-{}", hex::encode(device_uuid))),
-                    "Check update again",
+                    "Check for update",
                     ui::ButtonKind::Secondary,
                     p,
                 ).small().on_click(move |_, _, _| manager.retry_failed(device_uuid)))
@@ -191,11 +209,11 @@ pub(super) fn flash_progress(
             div()
                 .text_xs()
                 .text_color(p.accent_ink)
-                .child(format!("{label} {percent}%")),
+                .child(format!("{label} {percent}%. Leave it plugged in.")),
         )
         .child(ui::progress_bar(p, percent))
         .child(div().text_xs().text_color(p.fg_muted).child(format!(
-            "{} / {} KB",
+            "{} of {} kilobytes",
             progress / BYTES_PER_KB,
             total / BYTES_PER_KB
         )))

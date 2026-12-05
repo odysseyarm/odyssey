@@ -18,6 +18,7 @@ struct Bootloader {
     malformed: bool,
     fail_final_execute: bool,
     installed_size: u32,
+    empty_application: bool,
     unsupported_layout_query: bool,
 }
 
@@ -33,9 +34,13 @@ impl Bootloader {
             FIRMWARE_VERSION if self.unsupported_layout_query => code = 2,
             FIRMWARE_VERSION => {
                 let (kind, address, length) = if packet[1] == 0 {
-                    (2, 0xe0000_u32, 0x1e000_u32)
+                    (2, 0xf4000_u32, 0xa000_u32)
                 } else {
-                    (1, super::super::layout::APP_ORIGIN, self.installed_size)
+                    (
+                        if self.empty_application { 0xff } else { 1 },
+                        super::super::layout::APP_ORIGIN,
+                        self.installed_size,
+                    )
                 };
                 payload.push(kind);
                 payload.extend_from_slice(&0_u32.to_le_bytes());
@@ -170,39 +175,65 @@ fn package(vendor: u8) -> Package {
     }
 }
 
-#[test]
-fn chooses_accepted_signature_before_writing_and_checks_all_objects() {
-    for signed_for in [1, 2] {
-        let mut device = Bootloader {
-            signed_for,
-            image: vec![9; 6],
-            ..Default::default()
-        };
-        let packages = [package(1), package(2)];
-        let mut progress = Vec::new();
-        transfer(&mut device, &packages, |done, total| {
-            progress.push((done, total));
-        })
-        .unwrap();
-        assert_eq!(device.image, packages[0].image);
-        assert_eq!(device.executed, 3);
-        assert_eq!(device.rejected, usize::from(signed_for == 2));
-        assert_eq!(progress, [(0, 9), (4, 9), (8, 9), (9, 9)]);
-    }
+fn transfer(
+    device: &mut Bootloader,
+    package: &Package,
+    progress: impl FnMut(usize, usize),
+) -> Result<(), Error> {
+    let mut link = Link::connect(device)?;
+    link.query()?;
+    link.flash(package, progress)
 }
 
 #[test]
-fn unknown_vendor_never_erases_or_writes_application() {
+fn checks_all_signed_image_objects() {
+    let mut device = Bootloader {
+        signed_for: 2,
+        image: vec![9; 6],
+        ..Default::default()
+    };
+    let package = package(2);
+    let mut progress = Vec::new();
+    transfer(&mut device, &package, |done, total| {
+        progress.push((done, total));
+    })
+    .unwrap();
+    assert_eq!(device.image, package.image);
+    assert_eq!(device.executed, 3);
+    assert_eq!(device.rejected, 0);
+    assert_eq!(progress, [(0, 9), (4, 9), (8, 9), (9, 9)]);
+}
+
+#[test]
+fn bad_signature_never_writes_image() {
     let mut device = Bootloader {
         signed_for: 3,
         ..Default::default()
     };
     assert!(matches!(
-        transfer(&mut device, &[package(1), package(2)], |_, _| {}),
-        Err(Error::NoMatchingSignature)
+        transfer(&mut device, &package(1), |_, _| {}),
+        Err(Error::Rejected {
+            operation: EXECUTE,
+            code: 0x05 | 0x06,
+            ..
+        })
     ));
     assert_eq!(device.image, Vec::<u8>::new());
     assert_eq!(device.executed, 0);
+}
+
+#[test]
+fn rejected_vendor_key_tries_next_before_image_write() {
+    let mut device = Bootloader {
+        signed_for: 2,
+        ..Default::default()
+    };
+    let packages = [package(1), package(2)];
+    let mut link = Link::connect(&mut device).unwrap();
+    link.query().unwrap();
+    assert_eq!(link.flash_first_accepted(&packages, |_, _| {}).unwrap(), 1);
+    assert_eq!(device.rejected, 1);
+    assert_eq!(device.image, packages[1].image);
 }
 
 #[test]
@@ -215,7 +246,7 @@ fn corrupted_offset_or_checksum_never_executes_unverified_bytes() {
             ..Default::default()
         };
         assert!(matches!(
-            transfer(&mut device, &[package(1)], |_, _| {}),
+            transfer(&mut device, &package(1), |_, _| {}),
             Err(Error::Checksum)
         ));
         assert!(!device.accepted);
@@ -230,7 +261,7 @@ fn malformed_reply_and_rejected_execute_cannot_report_completion() {
         ..Default::default()
     };
     assert!(matches!(
-        transfer(&mut device, &[package(1)], |_, _| {}),
+        transfer(&mut device, &package(1), |_, _| {}),
         Err(Error::Protocol(_))
     ));
     let mut device = Bootloader {
@@ -240,7 +271,7 @@ fn malformed_reply_and_rejected_execute_cannot_report_completion() {
     };
     let mut progress = Vec::new();
     assert!(matches!(
-        transfer(&mut device, &[package(1)], |done, _| progress.push(done)),
+        transfer(&mut device, &package(1), |done, _| progress.push(done)),
         Err(Error::Rejected {
             operation: EXECUTE,
             code: 0x0a,
@@ -251,21 +282,16 @@ fn malformed_reply_and_rejected_execute_cannot_report_completion() {
 }
 
 #[test]
-fn refuses_staging_over_bonds_before_any_init_or_image_write() {
+fn blank_unit_ignores_absent_application_fields() {
     let mut device = Bootloader {
-        installed_size: 417_592,
+        empty_application: true,
+        installed_size: u32::MAX,
         ..Default::default()
     };
-    let package = Package {
-        init: vec![1],
-        image: vec![0; 417_592],
-    };
-    assert!(matches!(
-        transfer(&mut device, &[package], |_, _| {}),
-        Err(Error::UnsafeLayout)
-    ));
-    assert_eq!(device.init, Vec::<u8>::new());
-    assert_eq!(device.image, Vec::<u8>::new());
+    let query = Link::connect(&mut device).unwrap().query().unwrap();
+    assert_eq!(query.installed_size, 0);
+    assert_eq!(query.application_version, 0);
+    assert_eq!(query.application_origin, super::super::layout::STAGE_ORIGIN);
 }
 
 #[test]
@@ -274,29 +300,7 @@ fn missing_layout_query_stops_before_erase() {
         unsupported_layout_query: true,
         ..Default::default()
     };
-    assert!(transfer(&mut device, &[package(1)], |_, _| {}).is_err());
+    assert!(transfer(&mut device, &package(1), |_, _| {}).is_err());
     assert_eq!(device.init, Vec::<u8>::new());
     assert_eq!(device.image, Vec::<u8>::new());
-}
-
-#[test]
-fn permits_only_bond_safe_bank_or_single_bank_placement() {
-    let maximum = super::super::layout::APPLICATION_SIZE as usize;
-    assert!(matches!(
-        validate_placement(0xe0000, 300_000, 417_592),
-        Ok(())
-    ));
-    assert!(matches!(
-        validate_placement(0xe0000, 417_592, maximum),
-        Ok(())
-    ));
-    validate_placement(0xe0000, 417_592, 417_592)
-        .expect_err("a placement that ends at the settings page is refused");
-    validate_placement(0xe0000, 4096, maximum)
-        .expect_err("a placement beyond the application area is refused");
-    assert!(matches!(validate_placement(0xe0000, 0, maximum), Ok(())));
-    validate_placement(0xe0000, 300_000, maximum + 1)
-        .expect_err("a placement one byte past the maximum is refused");
-    validate_placement(u32::MAX, u32::MAX, maximum)
-        .expect_err("an overflowing placement is refused");
 }

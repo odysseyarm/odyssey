@@ -56,7 +56,7 @@ impl DfuSession<'_> {
             alt,
             &image.data,
             &image.metadata,
-            "Bootloader flash",
+            "Update mode installation",
             |progress, total| FirmwareUpdateState::Flashing { progress, total },
         )
         .await?;
@@ -70,7 +70,9 @@ impl DfuSession<'_> {
             .wait_for_bootloader_reset(BOOTLOADER_RESET_TIMEOUT)
             .await
         {
-            eros::bail!("Device did not reset after the bootloader update");
+            eros::bail!(
+                "It didn't restart after installing the update mode files. Leave it plugged in and try again."
+            );
         }
         self.return_to_dfu(BOOTLOADER_RETURN_TIMEOUT)
             .await
@@ -84,7 +86,7 @@ impl DfuSession<'_> {
             .context("Could not read the bootloader after updating it")?;
         if !firmware::bootloader_took_update(now.as_ref(), &image.version) {
             eros::bail!(
-                "Bootloader reports {now:?} after updating to version {}",
+                "Update mode didn't install as expected. Leave it plugged in and try again. (Reported: {now:?}. Expected: {})",
                 image.version
             );
         }

@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use board::{Board, Cores, Crate, Flash, LEGACY_ATSLITE, LEGACY_VM, LITE1, MARKER_CONTROL_BOARD};
 use eros::Context as _;
-pub(crate) use manifest::nightly_head;
+pub(crate) use manifest::{nightly_head, write_local_pack};
 use release::Part;
 pub(crate) use release::{counter, gen_asset_release};
 use sha2::{Digest as _, Sha256};
@@ -33,30 +33,16 @@ const LITE1_BOOT_STATE_PAGES: [&str; 2] = ["0xC8000", "0xF5000"];
 const GUARD_PAGES: [&str; 2] = ["0xFC000", "0xFD000"];
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(120);
 
-/// First legacy ATS Lite unsigned-integrity bootloader generation.
-const ATS_OTA_MIN_BOOTLOADER: semver::Version = semver::Version::new(2, 0, 0);
-/// First Lite1 unsigned-integrity stage2 generation.
-const LITE1_INTEGRITY_MIN_BOOTLOADER: semver::Version = semver::Version::new(3, 0, 0);
+/// First ATS Lite stage2 (both boards) of the integrity-header image format.
+const ATS_OTA_MIN_BOOTLOADER: semver::Version = semver::Version::new(0, 0, 6);
 
-/// Raises legacy ATS Lite release floors to unsigned bootloader generation 2.
+/// Raises ATS Lite (Lite1 and legacy) release floors to the integrity-header stage2.
 pub(crate) fn with_ats_ota_bootloader_floor(
     is_ats_lite: bool,
     requested: semver::Version,
 ) -> semver::Version {
     if is_ats_lite && requested.cmp_precedence(&ATS_OTA_MIN_BOOTLOADER).is_lt() {
         ATS_OTA_MIN_BOOTLOADER
-    } else {
-        requested
-    }
-}
-
-/// Raises modern Lite1 application floor to unsigned-integrity stage2 generation 3.
-pub(super) fn with_lite1_integrity_floor(requested: semver::Version) -> semver::Version {
-    if requested
-        .cmp_precedence(&LITE1_INTEGRITY_MIN_BOOTLOADER)
-        .is_lt()
-    {
-        LITE1_INTEGRITY_MIN_BOOTLOADER
     } else {
         requested
     }
@@ -214,6 +200,17 @@ pub(crate) enum Task {
         /// is not automatically the desktop shipping alongside it.
         min_desktop: String,
     },
+    /// Write an offline firmware pack holding this checkout's build, to test an
+    /// update through Odyssey Desktop before publishing it. Point Desktop at OUT
+    /// with `ODYSSEY_OFFLINE=1` and `ODYSSEY_FIRMWARE_PACK_DIR`.
+    LocalPack {
+        /// The folder to write the pack into.
+        out: PathBuf,
+        /// Prebuilt images, such as a Nix `firmware-<board>-images` output.
+        /// Without it, the board is built first and `build/` is used.
+        #[arg(long)]
+        images: Option<PathBuf>,
+    },
 }
 
 pub(crate) fn run(command: Cmd) -> eros::Result<()> {
@@ -292,6 +289,15 @@ fn run_task(board: &Board, task: Task) -> eros::Result<()> {
             requires_netcore,
             min_desktop,
         } => release::gen_release(board, &requires_bootloader, requires_netcore, &min_desktop),
+        Task::LocalPack { out, images } => {
+            let images = if let Some(images) = images {
+                images
+            } else {
+                build_full(board)?;
+                board.path(OUTPUT_DIR)
+            };
+            release::local_pack(board, &out, &images)
+        }
     }
 }
 
@@ -1033,7 +1039,7 @@ mod tests {
     }
 
     #[test]
-    fn legacy_atslite_floor_requires_unsigned_bootloader_generation() {
+    fn ats_lite_floor_requires_integrity_header_bootloader() {
         let minimum = ATS_OTA_MIN_BOOTLOADER;
         assert_eq!(
             with_ats_ota_bootloader_floor(true, semver::Version::new(0, 0, 0)),
@@ -1042,13 +1048,13 @@ mod tests {
         assert_eq!(
             with_ats_ota_bootloader_floor(
                 true,
-                semver::Version::parse("1.0.0-rc.1").expect("valid prerelease"),
+                semver::Version::parse("0.0.6-rc.1").expect("valid prerelease"),
             ),
             minimum
         );
         assert_eq!(
-            with_ats_ota_bootloader_floor(true, semver::Version::new(2, 1, 0)),
-            semver::Version::new(2, 1, 0)
+            with_ats_ota_bootloader_floor(true, semver::Version::new(0, 0, 7)),
+            semver::Version::new(0, 0, 7)
         );
         assert_eq!(
             with_ats_ota_bootloader_floor(false, semver::Version::new(0, 0, 0)),
