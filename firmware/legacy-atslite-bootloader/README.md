@@ -110,7 +110,14 @@ The bootloader is USB DFU 1.1 compatible and exposes 3 alt interfaces:
 - Alt 1: Network Core (for netcore updates)
 - Alt 2: Bootloader (for bootloader self-updates via swap)
 
-On Windows the WinUSB driver is assigned automatically. Images are validated with magic numbers and CRC. The bootloader updates itself by swap with rollback protection, and it calls `mark_booted()` on successful boot to prevent rollback.
+On Windows the WinUSB driver is assigned automatically. DFU transfers begin with
+the firmware-image integrity header (component, payload length and
+SHA-256); the bootloader verifies payload hash before marking image for boot.
+The header detects corruption but does not authenticate publisher. Stage 1
+bootloaders enforcing older signed-image formats cannot accept these unsigned
+images and require physical reprovisioning. The bootloader updates itself by
+swap with rollback protection, and it calls `mark_booted()` on successful boot
+to prevent rollback.
 
 ## See Also
 

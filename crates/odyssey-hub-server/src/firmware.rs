@@ -11,8 +11,9 @@ use std::num::NonZeroU8;
 use std::time::Duration;
 
 use backon::{ConstantBuilder, Retryable as _};
-use dfu_core::DfuIo as _;
 use dfu_nusb::DfuNusb;
+pub use firmware_image::Component as DfuComponent;
+use firmware_image::{DFU_HEADER_LEN, dfu_header};
 use futures::io::{AsyncReadExt as _, Cursor};
 use nusb::MaybeFuture as _;
 use odyssey_firmware_manifest::asset_filename;
@@ -21,16 +22,13 @@ pub use odyssey_firmware_manifest::{
     ats_lite_target_compatible,
 };
 use odyssey_version::legacy_bootloader_version;
-pub use release_signing::Component as DfuComponent;
 use sha2::{Digest as _, Sha256};
 use thiserror::Error;
 
 use crate::policy;
 
-/// Where firmware manifests are published. Promotion from nightly to stable is a
-/// deliberate copy of an entry between the two files. `cargo xtask desktop build
-/// --deployment dev` sets `ODYSSEY_FIRMWARE_MANIFEST_URL` for HITL hosts; it never
-/// changes which signing keys are trusted.
+/// Firmware manifest base URL. Promotion from nightly to stable is a deliberate
+/// copy of an entry between the two files.
 const MANIFEST_BASE_URL: &str = match option_env!("ODYSSEY_FIRMWARE_MANIFEST_URL") {
     Some(url) => url,
     None => "https://raw.githubusercontent.com/odysseyarm/odyssey/master/firmware/manifests",
@@ -339,8 +337,8 @@ pub fn select_firmware<'a>(
 
 /// Select firmware while enforcing ATS Lite 1 bootloader-format compatibility.
 ///
-/// Unknown actual bootloader blocks secure-format targets. Historical targets
-/// remain available unless a secure bootloader is known.
+/// Unknown actual bootloader blocks generation-prefixed targets. Historical raw
+/// targets remain available only when reported generation allows them.
 pub fn select_firmware_with_bootloader<'a>(
     manifest: &'a FirmwareManifest,
     device_type: &str,
@@ -635,17 +633,13 @@ pub enum DfuError {
     /// Since: Odyssey Desktop (unreleased).
     #[error("invalid bootloader version")]
     InvalidBootloaderVersion(#[from] semver::Error),
+    #[error("device bootloader enforces signed images; physical reprovisioning required")]
+    SignedBootloader,
     /// Since: Odyssey Desktop (unreleased).
-    #[error("release signature is missing or invalid for enforcing bootloader")]
-    SignatureRejected,
-    /// Since: Odyssey Desktop (unreleased).
-    #[error("signed DFU image metadata is missing for enforcing bootloader")]
-    MissingDfuMetadata,
-    /// Since: Odyssey Desktop (unreleased).
-    #[error("DFU component does not match installed ATS Lite bootloader format")]
+    #[error("DFU image metadata does not match target bootloader generation")]
     IncompatibleDfuComponent,
     /// Since: Odyssey Desktop (unreleased).
-    #[error("signed DFU image length exceeds protocol limit")]
+    #[error("DFU image length exceeds protocol limit")]
     DfuImageTooLarge,
     /// Since: Odyssey Desktop 0.5.0 (earliest tagged release).
     #[error("DFU error: {0}")]
@@ -1211,7 +1205,7 @@ pub async fn send_dfu_detach(uuid: &[u8; 6], vid: u16, pid: u16) -> Result<(), D
 ///
 /// The device must already be in its bootloader. `slot` is `APP_A` or `APP_B`,
 /// written through alt setting `alt`. Progress is logged every 10%.
-/// `signing.component` must match image-format generation; the installed version is checked before flash.
+/// `metadata.component` must match image role; bootloader format generation must match release floor.
 ///
 /// # Errors
 /// Returns [`DfuError`] if the bootloader cannot be found, opened, or claimed, or
@@ -1224,9 +1218,9 @@ pub async fn flash_firmware(
     slot: &str,
     alt: u8,
     firmware: &[u8],
-    signing: DfuSigning<'_>,
+    metadata: &DfuMetadata,
 ) -> Result<(), DfuError> {
-    flash_firmware_with_progress(uuid, vid, pid, slot, alt, firmware, signing, |_, _| {}).await
+    flash_firmware_with_progress(uuid, vid, pid, slot, alt, firmware, metadata, |_, _| {}).await
 }
 
 /// Reader that logs download progress every 10% and reports each read to `callback`.
@@ -1308,7 +1302,7 @@ pub async fn flash_firmware_with_progress<F>(
     slot: &str,
     alt: u8,
     firmware: &[u8],
-    signing: DfuSigning<'_>,
+    metadata: &DfuMetadata,
     progress_callback: F,
 ) -> Result<(), DfuError>
 where
@@ -1321,92 +1315,15 @@ where
         slot,
         alt,
         firmware,
-        Some(signing),
+        metadata,
         progress_callback,
     )
     .await
 }
-
-/// What a signature-enforcing bootloader checks an image against.
-///
-/// Since: Odyssey Desktop (unreleased).
-#[derive(Debug, Clone, Copy)]
-pub struct DfuSigning<'a> {
-    /// Since: Odyssey Desktop (unreleased).
+#[derive(Debug, Clone)]
+pub struct DfuMetadata {
     pub component: DfuComponent,
-    /// Application `SemVer`, or `[release, 0, 0]` for a net core.
-    ///
-    /// Since: Odyssey Desktop (unreleased).
-    pub version: [u32; 3],
-    /// Hex signature from the manifest, when the release carries one.
-    ///
-    /// Since: Odyssey Desktop (unreleased).
-    pub signature: Option<&'a str>,
-}
-
-/// [`flash_firmware_with_progress`] for bootloaders that may enforce signatures:
-/// a bootloader 1.0.0 or newer receives the signed header ahead of the image.
-///
-/// # Errors
-/// Returns [`DfuError`] if the bootloader cannot be found, opened, or claimed, if
-/// an enforcing bootloader is given no signature a production key made, or if the
-/// DFU transfer fails.
-///
-/// Since: Odyssey Desktop (unreleased).
-#[expect(
-    clippy::too_many_arguments,
-    reason = "extends flash_firmware_with_progress, whose device and slot arguments are public API"
-)]
-pub async fn flash_firmware_signed_with_progress<F>(
-    uuid: &[u8; 6],
-    vid: u16,
-    pid: u16,
-    slot: &str,
-    alt: u8,
-    firmware: &[u8],
-    signing: DfuSigning<'_>,
-    progress_callback: F,
-) -> Result<(), DfuError>
-where
-    F: FnMut(usize, usize) + Unpin,
-{
-    flash_image(
-        uuid,
-        vid,
-        pid,
-        slot,
-        alt,
-        firmware,
-        Some(signing),
-        progress_callback,
-    )
-    .await
-}
-
-fn component_secure_generation(component: release_signing::Component) -> Option<bool> {
-    use release_signing::Component;
-    match component {
-        Component::Lite1App | Component::Lite1NetCore | Component::Lite1Bootloader => Some(false),
-        Component::Lite1SecureApp
-        | Component::Lite1SecureNetCore
-        | Component::Lite1SecureBootloader => Some(true),
-        _ => None,
-    }
-}
-
-fn requires_signed_dfu(version: Option<&semver::Version>) -> bool {
-    version.is_some_and(|version| version.major >= 1)
-}
-
-fn dfu_message(
-    firmware: &[u8],
-    component: release_signing::Component,
-    version: [u32; 3],
-) -> Result<(u32, [u8; 32], [u8; release_signing::MESSAGE_LEN]), DfuError> {
-    let size = u32::try_from(firmware.len()).map_err(|_overflow| DfuError::DfuImageTooLarge)?;
-    let hash: [u8; 32] = Sha256::digest(firmware).into();
-    let message = release_signing::message(component, size, version, &hash);
-    Ok((size, hash, message))
+    pub requires_bootloader: semver::Version,
 }
 
 #[expect(
@@ -1420,87 +1337,98 @@ async fn flash_image<F>(
     slot: &str,
     alt: u8,
     firmware: &[u8],
-    signing: Option<DfuSigning<'_>>,
-    mut progress_callback: F,
+    metadata: &DfuMetadata,
+    mut progress: F,
 ) -> Result<(), DfuError>
 where
     F: FnMut(usize, usize) + Unpin,
 {
-    let bootloader_version = read_bootloader_release_for_device(uuid, vid, pid).await?;
-    if let Some(signing) = signing
-        && let Some(secure_component) = component_secure_generation(signing.component)
-    {
-        let secure_bootloader = bootloader_version
-            .as_ref()
-            .is_some_and(|version| version >= &semver::Version::new(2, 0, 0));
-        if secure_component != secure_bootloader {
-            return Err(DfuError::IncompatibleDfuComponent);
-        }
-    }
+    let version = read_bootloader_release_for_device(uuid, vid, pid).await?;
+    let use_metadata = transfer_generation(metadata, version.as_ref())? == 2;
     let info = find_bootloader_by_uuid(uuid, vid, pid)?;
     let device = info.open().wait()?;
-    let header = if requires_signed_dfu(bootloader_version.as_ref()) {
-        let DfuSigning {
-            component,
-            version,
-            signature: Some(signature),
-        } = signing.ok_or(DfuError::MissingDfuMetadata)?
-        else {
-            return Err(DfuError::MissingDfuMetadata);
-        };
-        let signature: [u8; release_signing::SIGNATURE_LEN] = hex::decode(signature)
-            .ok()
-            .and_then(|bytes| bytes.try_into().ok())
-            .ok_or(DfuError::SignatureRejected)?;
-        let (size, image_hash, message) = dfu_message(firmware, component, version)?;
-        if !release_signing::verify_production(&message, &signature) {
-            return Err(DfuError::SignatureRejected);
-        }
-        Some(release_signing::dfu_header(
-            component,
-            size,
-            version,
-            &image_hash,
-            &signature,
+    let header = if use_metadata {
+        let hash: [u8; 32] = Sha256::digest(firmware).into();
+        Some(dfu_header(
+            metadata.component,
+            u32::try_from(firmware.len()).map_err(|_overflow| DfuError::DfuImageTooLarge)?,
+            &hash,
         ))
     } else {
         None
     };
-    let header_len = header
-        .as_ref()
-        .map_or(0, |_| release_signing::DFU_HEADER_LEN);
-    let total_size = firmware.len() + header_len;
-    let transfer_length =
-        u32::try_from(total_size).map_err(|_overflow| DfuError::DfuImageTooLarge)?;
-    let interface_num = find_dfu_interface(&device)?;
-    let interface = device.claim_interface(interface_num).wait()?;
+    let header_len = header.as_ref().map_or(0, |_| DFU_HEADER_LEN);
+    let total = firmware
+        .len()
+        .checked_add(header_len)
+        .ok_or(DfuError::DfuImageTooLarge)?;
+    let transfer = u32::try_from(total).map_err(|_overflow| DfuError::DfuImageTooLarge)?;
+    let interface = find_dfu_interface(&device)?;
+    let interface = device.claim_interface(interface).wait()?;
     let dfu = DfuNusb::open(device, interface, alt)?;
-    let transfer_size = dfu.functional_descriptor().transfer_size as usize;
-
-    tracing::info!(
-        "Flashing {} bytes to slot {} (alt {}), transfer_size={}",
-        total_size,
-        slot,
-        alt,
-        transfer_size
-    );
-
+    tracing::info!("Flashing {} bytes to slot {slot}", firmware.len());
     if let Some(header) = header {
         let reader = Cursor::new(header).chain(Cursor::new(firmware));
         let callback = move |written: usize, _total: usize| {
-            progress_callback(
-                written.saturating_sub(release_signing::DFU_HEADER_LEN),
-                firmware.len(),
-            );
+            progress(written.saturating_sub(DFU_HEADER_LEN), firmware.len());
         };
-        let cursor = ProgressReader::new(reader, total_size, Some(callback));
-        dfu_download::download(&dfu, cursor, transfer_length).await?;
+        let cursor = ProgressReader::new(reader, total, Some(callback));
+        dfu_download::download(&dfu, cursor, transfer).await?;
     } else {
-        let cursor =
-            ProgressReader::new(Cursor::new(firmware), total_size, Some(progress_callback));
-        dfu_download::download(&dfu, cursor, transfer_length).await?;
+        let cursor = ProgressReader::new(Cursor::new(firmware), total, Some(progress));
+        dfu_download::download(&dfu, cursor, transfer).await?;
     }
     Ok(())
+}
+
+/// Image format for this transfer: 0 raw, 2 unsigned integrity header.
+///
+/// A bootloader that reports no version is raw. The stage2 image takes the format of the
+/// running bootloader, not of the release's floor: a raw unit receives the stage2 that
+/// brings it up to the unsigned generation. Signed (generation 1) units need SWD.
+fn transfer_generation(
+    metadata: &DfuMetadata,
+    actual: Option<&semver::Version>,
+) -> Result<u8, DfuError> {
+    let actual_generation = actual.map_or(0, |v| format_generation(metadata.component, v));
+    let stage2 = matches!(
+        metadata.component,
+        DfuComponent::Lite1Bootloader
+            | DfuComponent::Lite1SecureBootloader
+            | DfuComponent::LegacyAtsliteBootloader
+    );
+    let target_generation = if stage2 {
+        actual_generation
+    } else {
+        format_generation(metadata.component, &metadata.requires_bootloader)
+    };
+    if actual_generation == 1 || target_generation == 1 {
+        return Err(DfuError::SignedBootloader);
+    }
+    if actual_generation != target_generation {
+        return Err(DfuError::IncompatibleDfuComponent);
+    }
+    Ok(target_generation)
+}
+
+/// Generation of a bootloader `version`: 0 raw, 1 signature-enforcing, 2 unsigned header.
+fn format_generation(component: DfuComponent, version: &semver::Version) -> u8 {
+    let (signed, unsigned) = match component {
+        DfuComponent::Lite1App
+        | DfuComponent::Lite1NetCore
+        | DfuComponent::Lite1Bootloader
+        | DfuComponent::Lite1SecureApp
+        | DfuComponent::Lite1SecureNetCore
+        | DfuComponent::Lite1SecureBootloader => (Some(2), 3),
+        // The marker bootloader shipped with unsigned headers from 1.0.0.
+        DfuComponent::MarkerApp => (None, 1),
+        _ => (Some(1), 2),
+    };
+    if version.major >= unsigned {
+        2
+    } else {
+        u8::from(signed.is_some_and(|signed| version.major >= signed))
+    }
 }
 
 /// The bootloader is not (yet) enumerated in DFU mode.
@@ -1590,7 +1518,7 @@ pub async fn wait_for_dfu_device(
 ///
 /// Detach it into DFU mode, wait up to 10 seconds for bootloader enumeration, flash
 /// the exposed slot, then allow it to reset into the new firmware.
-/// `actual_bootloader` is checked against `signing.component` before detach.
+/// `actual_bootloader` (`None` = raw) is checked against `metadata` before detach.
 ///
 /// # Errors
 /// Returns [`DfuError`] if detach, DFU enumeration, slot selection, or flashing
@@ -1601,16 +1529,10 @@ pub async fn update_firmware(
     vid: u16,
     pid: u16,
     firmware: &[u8],
-    signing: DfuSigning<'_>,
+    metadata: &DfuMetadata,
     actual_bootloader: Option<&semver::Version>,
 ) -> Result<(), DfuError> {
-    if let Some(secure_component) = component_secure_generation(signing.component) {
-        let secure_bootloader =
-            actual_bootloader.is_some_and(|version| version >= &semver::Version::new(2, 0, 0));
-        if secure_component != secure_bootloader {
-            return Err(DfuError::IncompatibleDfuComponent);
-        }
-    }
+    transfer_generation(metadata, actual_bootloader)?;
 
     tracing::info!("Starting firmware update for {:04x}:{:04x}", vid, pid);
     tracing::info!("Sending DFU detach...");
@@ -1630,7 +1552,7 @@ pub async fn update_firmware(
     tracing::info!("Target slot: {} (alt {})", slot_name, alt);
 
     tracing::info!("Flashing firmware...");
-    flash_firmware(uuid, vid, pid, slot_name, alt, firmware, signing).await?;
+    flash_firmware(uuid, vid, pid, slot_name, alt, firmware, metadata).await?;
 
     tracing::info!("Firmware update complete!");
     Ok(())
@@ -1643,48 +1565,37 @@ mod tests {
     use super::*;
 
     #[test]
-    fn signed_dfu_selection_uses_running_bootloader_major() {
-        for version in [
-            None,
-            Some(semver::Version::new(0, 0, 1)),
-            Some(semver::Version::new(0, 0, 5)),
-            Some(semver::Version::new(0, 9, 9)),
-        ] {
-            assert!(!requires_signed_dfu(version.as_ref()), "{version:?}");
-        }
-        for version in [semver::Version::new(1, 0, 0), semver::Version::new(2, 0, 0)] {
-            assert!(requires_signed_dfu(Some(&version)), "{version}");
-        }
+    fn dfu_refuses_signed_generation_and_selects_unsigned_metadata_floor() {
+        use DfuComponent::{LegacyAtsliteApp, Lite1App, MarkerApp};
+        let v = |version| semver::Version::parse(version).expect("valid version");
+        assert_eq!(format_generation(Lite1App, &v("2.9.9")), 1);
+        assert_eq!(format_generation(Lite1App, &v("3.0.0")), 2);
+        assert_eq!(format_generation(LegacyAtsliteApp, &v("1.9.9")), 1);
+        assert_eq!(format_generation(LegacyAtsliteApp, &v("2.0.0")), 2);
+        assert_eq!(format_generation(LegacyAtsliteApp, &v("0.9.0")), 0);
+        assert_eq!(format_generation(MarkerApp, &v("0.9.0")), 0);
+        assert_eq!(format_generation(MarkerApp, &v("1.0.0")), 2);
     }
 
     #[test]
-    fn signed_dfu_message_binds_component_version_and_image() {
-        let image = b"exact image bytes";
-        let base = dfu_message(image, release_signing::Component::Lite1App, [2, 3, 4])
-            .unwrap()
-            .2;
-        assert_ne!(
-            base,
-            dfu_message(image, release_signing::Component::Lite1NetCore, [2, 3, 4])
-                .unwrap()
-                .2
-        );
-        assert_ne!(
-            base,
-            dfu_message(image, release_signing::Component::Lite1App, [2, 3, 5])
-                .unwrap()
-                .2
-        );
-        assert_ne!(
-            base,
-            dfu_message(
-                b"changed image bytes",
-                release_signing::Component::Lite1App,
-                [2, 3, 4]
-            )
-            .unwrap()
-            .2
-        );
+    fn transfer_generation_treats_missing_version_as_raw_and_stage2_follows_running_bootloader() {
+        use DfuComponent::LegacyAtsliteBootloader;
+        let v = |version| semver::Version::parse(version).expect("valid version");
+        let raw_app = DfuMetadata {
+            component: DfuComponent::LegacyAtsliteApp,
+            requires_bootloader: v("0.0.0"),
+        };
+        assert_eq!(transfer_generation(&raw_app, None).unwrap(), 0);
+        let stage2 = DfuMetadata {
+            component: LegacyAtsliteBootloader,
+            requires_bootloader: v("2.0.0"),
+        };
+        assert_eq!(transfer_generation(&stage2, Some(&v("0.5.0"))).unwrap(), 0);
+        assert_eq!(transfer_generation(&stage2, Some(&v("2.0.0"))).unwrap(), 2);
+        assert!(matches!(
+            transfer_generation(&stage2, Some(&v("1.0.0"))),
+            Err(DfuError::SignedBootloader)
+        ));
     }
     #[test]
     fn test_version_newer() {
@@ -2414,7 +2325,6 @@ mod tests {
                         size: 1,
                         version: None,
                         release: None,
-                        signature: None,
                     },
                 );
             }

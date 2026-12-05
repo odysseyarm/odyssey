@@ -71,8 +71,8 @@ embedded-storage-async = "0.4.1"
 
 [target.'cfg(all(target_arch = "arm", target_os = "none"))'.dependencies]
 better-dfu = { path = "../better-dfu", features = ["application", "cortex-m"] }
-better-ota = { path = "../better-ota", features = ["signed"] }
-release-signing = { path = "../release-signing" }
+better-ota = { path = "../better-ota" }
+firmware-image = { path = "../firmware-image" }
 embassy-boot = "0.7.0"
 embassy-executor = { version = "0.10.0", features = ["platform-cortex-m", "executor-thread"] }
 embassy-nrf = { version = "0.11.0", features = ["nrf52833", "time-driver-rtc1", "time", "nfc-pins-as-gpio", "unstable-pac"] }
@@ -90,9 +90,6 @@ trouble-host = { git = "https://github.com/embassy-rs/trouble.git", rev = "da44b
 ble-crypto = { path = "../ble-crypto" }
 static_cell = "2.1.1"
 
-[features]
-# Also trust the public development key. Dev and test builds only.
-dev-signing-key = ["better-ota/dev-signing-key"]
 
 [build-dependencies]
 memory-spec = "0.3.0"

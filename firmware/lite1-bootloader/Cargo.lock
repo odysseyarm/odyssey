@@ -54,7 +54,7 @@ dependencies = [
  "embassy-sync 0.7.2",
  "embassy-usb",
  "embedded-storage",
- "release-signing",
+ "firmware-image",
 ]
 
 [[package]]
@@ -133,25 +133,6 @@ name = "byteorder"
 version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1fd0f2584146f6f2ef48085050886acf353beff7305ebd1ae69500e27c67f64b"
-
-[[package]]
-name = "cc"
-version = "1.2.49"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "90583009037521a116abf44494efecd645ba48b6622457080f080b85544e2215"
-dependencies = [
- "find-msvc-tools",
- "shlex",
-]
-
-[[package]]
-name = "cc312-verifier"
-version = "0.1.0"
-dependencies = [
- "cc",
- "critical-section",
- "nrfxlib-sys",
-]
 
 [[package]]
 name = "cexpr"
@@ -672,10 +653,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "find-msvc-tools"
-version = "0.1.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3a3076410a55c90011c298b04d0cfa770b00fa04e1e3c97d3f6c9de105a03844"
+name = "firmware-image"
+version = "0.0.0"
+dependencies = [
+ "nrfxlib-sys",
+ "sha2",
+]
 
 [[package]]
 name = "fixed"
@@ -805,8 +788,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "lite1-boot"
+version = "0.0.0"
+dependencies = [
+ "firmware-image",
+]
+
+[[package]]
 name = "lite1-bootloader"
-version = "2.0.0"
+version = "3.0.0"
 dependencies = [
  "better-boot",
  "better-dfu",
@@ -824,26 +814,18 @@ dependencies = [
  "embassy-usb",
  "embedded-hal-async",
  "embedded-storage",
+ "firmware-image",
+ "lite1-boot",
  "lite1-pcd",
- "lite1-secure-boot",
  "memory-spec",
  "odyssey-version",
  "panic-probe",
- "release-signing",
  "static_cell",
 ]
 
 [[package]]
 name = "lite1-pcd"
 version = "0.1.0"
-
-[[package]]
-name = "lite1-secure-boot"
-version = "0.0.0"
-dependencies = [
- "cc312-verifier",
- "release-signing",
-]
 
 [[package]]
 name = "litrs"
@@ -1125,16 +1107,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7a2d987857b319362043e95f5353c0535c1f58eec5336fdfcf626430af7def58"
 
 [[package]]
-name = "release-signing"
-version = "0.0.0"
-dependencies = [
- "cc312-verifier",
- "nrfxlib-sys",
- "salty",
- "sha2",
-]
-
-[[package]]
 name = "rustc-hash"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1147,16 +1119,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "138e3e0acb6c9fb258b19b67cb8abd63c00679d2851805ea151465464fe9030a"
 dependencies = [
  "semver",
-]
-
-[[package]]
-name = "salty"
-version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b947325a585e90733e0e9ec097228f40b637cc346f9bd68f84d5c6297d0fcfef"
-dependencies = [
- "subtle",
- "zeroize",
 ]
 
 [[package]]
@@ -1211,12 +1173,6 @@ name = "strsim"
 version = "0.11.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7da8b5736845d9f2fcb837ea5d9e2628564b3b043a70948a3f0b778838c5fb4f"
-
-[[package]]
-name = "subtle"
-version = "2.6.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 
 [[package]]
 name = "syn"
@@ -1346,26 +1302,6 @@ name = "zerocopy-derive"
 version = "0.8.31"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d8a8d209fdf45cf5138cbb5a506f6b52522a25afccc534d1475dad8e31105c6a"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.111",
-]
-
-[[package]]
-name = "zeroize"
-version = "1.9.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e13084392c5e4bc371903e2935a5eaeed24905a7511356b883835e18a78f6879"
-dependencies = [
- "zeroize_derive",
-]
-
-[[package]]
-name = "zeroize_derive"
-version = "1.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3c50655cbb0fe3fc43170059e702f1ce5e19b84cec58dc87b037a09935c2f328"
 dependencies = [
  "proc-macro2",
  "quote",

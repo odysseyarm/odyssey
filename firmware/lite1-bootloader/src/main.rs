@@ -82,8 +82,7 @@ fn get_app_dfu_flag() -> &'static mut AppDfuFlag {
 struct DualBankFlashWriter<'d> {
     flash: &'d Mutex<embassy_sync::blocking_mutex::raw::NoopRawMutex, RefCell<Nvmc<'d>>>,
     netcore_dfu_size: usize,
-    signed_header: [u8; release_signing::DFU_HEADER_LEN],
-    signed_size: usize,
+    image_size: usize,
 }
 
 impl<'d> DualBankFlashWriter<'d> {
@@ -93,8 +92,7 @@ impl<'d> DualBankFlashWriter<'d> {
         Self {
             flash,
             netcore_dfu_size: 0,
-            signed_header: [0xff; release_signing::DFU_HEADER_LEN],
-            signed_size: 0,
+            image_size: 0,
         }
     }
 
@@ -130,12 +128,6 @@ impl<'d> DualBankFlashWriter<'d> {
                             - &raw const __netcore_primary_start as usize);
                     (start, end)
                 }
-                DfuTarget::TrustList => {
-                    let start = lite1_secure_boot::handoff::pending_record_address()
-                        .expect("pending trust page missing")
-                        as usize;
-                    (start, start + PAGE_SIZE)
-                }
                 DfuTarget::Bootloader => {
                     // Stage1 swaps the bootloader in from here.
                     let start = &__bootloader_dfu_region_start as *const u32 as usize;
@@ -147,44 +139,41 @@ impl<'d> DualBankFlashWriter<'d> {
             }
         }
     }
+    fn component(target: DfuTarget) -> firmware_image::Component {
+        match target {
+            DfuTarget::AppBankA | DfuTarget::AppBankB => firmware_image::Component::Lite1SecureApp,
+            DfuTarget::NetCore => firmware_image::Component::Lite1SecureNetCore,
+            DfuTarget::Bootloader => firmware_image::Component::Lite1SecureBootloader,
+        }
+    }
+
     fn verify_completed(&self, target: DfuTarget) -> Result<(), ()> {
-        if target == DfuTarget::TrustList || self.signed_size == 0 {
+        if self.image_size == 0 {
             return Err(());
         }
         let (start, end) = self.get_bank_range(target);
-        let (logical_address, component) = match target {
-            DfuTarget::AppBankA | DfuTarget::AppBankB => {
-                (start as u32, release_signing::Component::Lite1SecureApp)
-            }
+        let logical_address = match target {
+            DfuTarget::AppBankA | DfuTarget::AppBankB => start as u32,
             DfuTarget::NetCore => {
                 unsafe extern "C" {
                     static __netcore_primary_start: u32;
                 }
-                (
-                    &raw const __netcore_primary_start as u32,
-                    release_signing::Component::Lite1SecureNetCore,
-                )
+                &raw const __netcore_primary_start as u32
             }
             DfuTarget::Bootloader => {
                 unsafe extern "C" {
                     static __stage2_bootloader_start: u32;
                 }
-                (
-                    &raw const __stage2_bootloader_start as u32,
-                    release_signing::Component::Lite1SecureBootloader,
-                )
+                &raw const __stage2_bootloader_start as u32
             }
-            DfuTarget::TrustList => return Err(()),
         };
-        let slot_len = 512usize.checked_add(self.signed_size).ok_or(())?;
+        let slot_len = 512usize.checked_add(self.image_size).ok_or(())?;
         if slot_len > end.saturating_sub(start) {
             return Err(());
         }
-        let policy = lite1_secure_boot::handoff::current_policy().map_err(|_| ())?;
         // SAFETY: linker-defined slot contains the bounded completed image.
         let slot = unsafe { core::slice::from_raw_parts(start as *const u8, slot_len) };
-        lite1_secure_boot::verify_slot(slot, logical_address, component, policy.keys())
-            .map_err(|_| ())
+        lite1_boot::verify_slot(slot, logical_address, Self::component(target)).map_err(|_| ())
     }
 }
 
@@ -192,54 +181,19 @@ impl<'d> FirmwareWriter for DualBankFlashWriter<'d> {
     const WRITE_SIZE: usize = Nvmc::WRITE_SIZE;
     type Error = ();
 
-    fn start_signed_download(
-        &mut self,
-        _target: DfuTarget,
-        component: release_signing::Component,
-        header: &[u8],
-    ) -> Result<release_signing::DfuVerifier, better_dfu::consts::Status> {
-        let policy = lite1_secure_boot::handoff::current_policy()
-            .map_err(|_| better_dfu::consts::Status::ErrVerify)?;
-        let keys = if _target == DfuTarget::TrustList {
-            policy.root_keys()
-        } else {
-            policy.keys()
-        };
-        let verifier = release_signing::DfuVerifier::new_with_keys(component, header, keys)
-            .map_err(|_| better_dfu::consts::Status::ErrVerify)?;
-        self.signed_header.copy_from_slice(header);
-        self.signed_size = verifier.image_size() as usize;
-        if _target == DfuTarget::TrustList
-            && (self.signed_size == 0 || self.signed_size > release_signing::POLICY_RECORD_MAX)
-        {
-            return Err(better_dfu::consts::Status::ErrAddress);
-        }
-        Ok(verifier)
+    fn component_for_target(&self, target: DfuTarget) -> Option<firmware_image::Component> {
+        Some(Self::component(target))
     }
 
-    fn commit_signed_header(
+    fn write_integrity_header(
         &mut self,
         target: DfuTarget,
-        header: &[u8; release_signing::DFU_HEADER_LEN],
+        header: &[u8; firmware_image::DFU_HEADER_LEN],
     ) -> Result<(), ()> {
+        let verifier =
+            firmware_image::DfuVerifier::new(Self::component(target), header).map_err(|_| ())?;
+        self.image_size = verifier.image_size() as usize;
         let (start, _) = self.get_bank_range(target);
-        if target == DfuTarget::TrustList {
-            let record_len = self.signed_size;
-            if record_len == 0 || record_len > release_signing::POLICY_RECORD_MAX {
-                return Err(());
-            }
-            let (page_start, page_end) = self.get_bank_range(target);
-            let page_len = release_signing::DFU_HEADER_LEN
-                .checked_add(record_len)
-                .ok_or(())?;
-            if page_len > page_end.saturating_sub(page_start) {
-                return Err(());
-            }
-            return self.flash.lock(|flash_cell| {
-                let mut flash = flash_cell.borrow_mut();
-                flash.write(page_start as u32, header).map_err(|_| ())
-            });
-        }
         self.flash.lock(|flash_cell| {
             flash_cell
                 .borrow_mut()
@@ -258,11 +212,7 @@ impl<'d> FirmwareWriter for DualBankFlashWriter<'d> {
             return Err(());
         }
         let bank_len = bank_end.saturating_sub(bank_start);
-        let prefix = if target == DfuTarget::TrustList {
-            release_signing::DFU_HEADER_LEN
-        } else {
-            512
-        };
+        let prefix = 512;
         let payload_capacity = bank_len.checked_sub(prefix).ok_or(())?;
         if offset > payload_capacity || data.len() > payload_capacity - offset {
             return Err(());
@@ -277,7 +227,7 @@ impl<'d> FirmwareWriter for DualBankFlashWriter<'d> {
         );
 
         let is_app = matches!(target, DfuTarget::AppBankA | DfuTarget::AppBankB);
-        if offset == 0 && !is_app && target != DfuTarget::TrustList {
+        if offset == 0 && !is_app {
             clear_netcore_dfu_info(self.flash)?;
             unsafe extern "C" {
                 static __stage1_state_start: u32;
@@ -350,16 +300,13 @@ impl<'d> FirmwareWriter for DualBankFlashWriter<'d> {
             target
         );
 
-        if target == DfuTarget::TrustList {
-            return Ok(());
-        }
         self.verify_completed(target)?;
         // The bank written last is preferred on the next boot.
         let target_slot = match target {
             DfuTarget::AppBankA => SLOT_A,
             DfuTarget::AppBankB => SLOT_B,
             DfuTarget::NetCore => {
-                self.netcore_dfu_size = 512 + self.signed_size;
+                self.netcore_dfu_size = 512 + self.image_size;
                 defmt::debug!(
                     "Setting netcore DFU pending via PCD, size: {}",
                     self.netcore_dfu_size
@@ -435,7 +382,6 @@ impl<'d> FirmwareWriter for DualBankFlashWriter<'d> {
 
                 return Ok(());
             }
-            DfuTarget::TrustList => return Err(()),
         };
 
         self.flash.lock(|flash_cell| {
@@ -456,17 +402,16 @@ fn stored_boot_state() -> BootState {
     unsafe { core::ptr::read_volatile(address as *const BootState) }
 }
 
-fn valid_app_slot(start: usize, end: usize, keys: &[release_signing::PublicKey]) -> bool {
+fn valid_app_slot(start: usize, end: usize) -> bool {
     if end <= start {
         return false;
     }
     // SAFETY: linker-defined app bank is readable mapped flash.
     let slot = unsafe { core::slice::from_raw_parts(start as *const u8, end - start) };
-    lite1_secure_boot::verify_slot(
+    lite1_boot::verify_slot(
         slot,
         start as u32,
-        release_signing::Component::Lite1SecureApp,
-        keys,
+        firmware_image::Component::Lite1SecureApp,
     )
     .is_ok()
 }
@@ -489,10 +434,7 @@ fn valid_resume_slot(slot: u8) -> bool {
         }
         _ => return false,
     };
-    let Ok(policy) = lite1_secure_boot::handoff::current_policy() else {
-        return false;
-    };
-    valid_app_slot(bank.start, bank.end, policy.keys())
+    valid_app_slot(bank.start, bank.end)
 }
 fn valid_staged_netcore(address: u32, size: u32) -> bool {
     unsafe extern "C" {
@@ -505,29 +447,17 @@ fn valid_staged_netcore(address: u32, size: u32) -> bool {
     if address != start || size < 512 || size > end.saturating_sub(start) {
         return false;
     }
-    let Ok(policy) = lite1_secure_boot::handoff::current_policy() else {
-        return false;
-    };
     let Ok(len) = usize::try_from(size) else {
         return false;
     };
     // SAFETY: validated PCD address and size lie inside linker-defined DFU staging region.
     let slot = unsafe { core::slice::from_raw_parts(address as *const u8, len) };
-    let Ok(verifier) = release_signing::DfuVerifier::new_with_keys(
-        release_signing::Component::Lite1SecureNetCore,
-        &slot[..release_signing::DFU_HEADER_LEN],
-        policy.keys(),
-    ) else {
-        return false;
-    };
-    size == 512 + verifier.image_size()
-        && lite1_secure_boot::verify_slot(
-            slot,
-            &raw const __netcore_primary_start as u32,
-            release_signing::Component::Lite1SecureNetCore,
-            policy.keys(),
-        )
-        .is_ok()
+    lite1_boot::verify_slot(
+        slot,
+        &raw const __netcore_primary_start as u32,
+        firmware_image::Component::Lite1SecureNetCore,
+    )
+    .is_ok()
 }
 
 /// Selects a valid application bank and persists its boot decision.
@@ -547,21 +477,16 @@ fn select_boot_bank(
     let bank_a_end = &raw const __bootloader_app_a_end as usize;
     let bank_b_start = &raw const __bootloader_app_b_start as usize;
     let bank_b_end = &raw const __bootloader_app_b_end as usize;
-    let policy = lite1_secure_boot::handoff::current_policy().ok();
-    let bank_a_valid = policy
-        .as_ref()
-        .is_some_and(|policy| valid_app_slot(bank_a_start, bank_a_end, policy.keys()));
-    let bank_b_valid = policy
-        .as_ref()
-        .is_some_and(|policy| valid_app_slot(bank_b_start, bank_b_end, policy.keys()));
+    let bank_a_valid = valid_app_slot(bank_a_start, bank_a_end);
+    let bank_b_valid = valid_app_slot(bank_b_start, bank_b_end);
 
     defmt::debug!(
-        "Bank A: addr={:#x}, signed-valid={}",
+        "Bank A: addr={:#x}, integrity-valid={}",
         bank_a_start,
         bank_a_valid
     );
     defmt::debug!(
-        "Bank B: addr={:#x}, signed-valid={}",
+        "Bank B: addr={:#x}, integrity-valid={}",
         bank_b_start,
         bank_b_valid
     );
@@ -1267,13 +1192,7 @@ async fn main(spawner: Spawner) -> ! {
             DfuAttributes::CAN_DOWNLOAD | DfuAttributes::WILL_DETACH,
             ResetImmediate,
             active_bank_is_a,
-            [
-                release_signing::Component::Lite1SecureApp,
-                release_signing::Component::Lite1SecureNetCore,
-                release_signing::Component::Lite1SecureBootloader,
-            ],
         );
-        state.set_trust_component(release_signing::Component::Lite1TrustList);
         state.set_firmware_version(env!("CARGO_PKG_VERSION"));
         state.set_state_flagger(&mut dfu_flagger);
         state.set_bootloader_label(concat!("BOOTLOADER ", env!("CARGO_PKG_VERSION")));

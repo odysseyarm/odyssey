@@ -1,11 +1,11 @@
 [workspace]
 
 [package]
-name = "release-signing"
+name = "firmware-image"
 version = "0.0.0"
 edition = "2024"
 publish = false
-description = "Ed25519 release-signature message format and trusted keys shared by firmware and host tooling"
+description = "Firmware image metadata and corruption checks shared by firmware and host tooling"
 
 [lints.rust]
 missing_debug_implementations = "warn"
@@ -39,13 +39,9 @@ unimplemented = "warn"
 unused_dependencies = "deny"
 
 [dependencies]
-salty = { version = "0.3", default-features = false }
 sha2 = { version = "0.11", default-features = false }
 nrfxlib-sys = { git = "https://github.com/Abrahamh08/nrfxlib-sys", features = ["nrf5340"], optional = true }
-cc312-verifier = { path = "../cc312-verifier", optional = true }
 
 [features]
-# nRF5340: CryptoCell Ed25519 with Oberon SHA-512, and Oberon image SHA-256.
-oberon = ["dep:nrfxlib-sys", "dep:cc312-verifier"]
-# Trusts the development key below. Dev and test builds only: its seed is public.
-dev-signing-key = []
+# nRF5340 image SHA-256 through Nordic's Oberon library.
+oberon = ["dep:nrfxlib-sys"]

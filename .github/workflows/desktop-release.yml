@@ -17,8 +17,7 @@ on:
     # list when crates/ gains another path dependency or embedded file under firmware/.
     paths:
       - crates/**
-      - firmware/cc312-verifier/**
-      - firmware/release-signing/**
+      - firmware/firmware-image/**
       - firmware/manifests/**
       - firmware/memory/**
       - firmware/dongle-fw/memory-dongle.kdl

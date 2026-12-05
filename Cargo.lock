@@ -1110,8 +1110,8 @@ dependencies = [
 name = "better-ota"
 version = "0.0.0"
 dependencies = [
+ "firmware-image",
  "odyssey-protocol",
- "release-signing",
 ]
 
 [[package]]
@@ -4259,6 +4259,13 @@ name = "find-msvc-tools"
 version = "0.1.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "aedcfb3409746eddb02b9e19ebda1c3394f759a152e48ee875a0844d1b955484"
+
+[[package]]
+name = "firmware-image"
+version = "0.0.0"
+dependencies = [
+ "sha2 0.11.1",
+]
 
 [[package]]
 name = "fixed"
@@ -9500,6 +9507,7 @@ dependencies = [
  "dfu-core",
  "dfu-nusb",
  "eros",
+ "firmware-image",
  "futures",
  "futures-concurrency",
  "heapless 0.9.3",
@@ -9525,7 +9533,6 @@ dependencies = [
  "parking_lot",
  "pin-project",
  "postcard",
- "release-signing",
  "reqwest",
  "semver",
  "serde",
@@ -11421,14 +11428,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 
 [[package]]
-name = "release-signing"
-version = "0.0.0"
-dependencies = [
- "salty",
- "sha2 0.11.1",
-]
-
-[[package]]
 name = "renderdoc-sys"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -11853,16 +11852,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "42c6efa15875e6ecb39ca61fb0b0c1a40b84fac5a5ffe71eef7d1000c8eb3f5f"
 dependencies = [
  "bytemuck",
-]
-
-[[package]]
-name = "salty"
-version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b947325a585e90733e0e9ec097228f40b637cc346f9bd68f84d5c6297d0fcfef"
-dependencies = [
- "subtle",
- "zeroize",
 ]
 
 [[package]]

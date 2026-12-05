@@ -279,11 +279,11 @@ cargo xtask firmware <board> gen-release <requires_bootloader> <requires_netcore
   bootloader release, so set this floor from explicit compatibility knowledge.
   `"0.0.0"` does not promise compatibility with every future bootloader version.
 
-  Newly generated modern Lite1 application entries require stage2 `2.0.0` or
-  later for secure boot. Historical entries retain their original floors.
-  Newly generated legacy ATS Lite entries retain the signed-DFU floor `1.0.0`.
-  The modern-layout cutover requires paired SWD provisioning; do not ship its
-  stage2 as a standalone upgrade to deployed units.
+  Newly generated modern Lite1 application entries require stage2 `3.0.0` or
+  later. Newly generated legacy ATS Lite entries require bootloader `2.0.0` or
+  later and marker entries require `1.0.0` or later. Earlier signed-generation
+  devices require physical SWD reprovisioning; do not offer unsigned releases
+  to them.
 - `requires_netcore`: the net-core release the unit must already be **running**,
   as it reports, before this entry may be installed. `0` for none. The host
   checks it against the net core the unit runs now and never against the one
@@ -348,10 +348,10 @@ publishing. The final release tag must point to the merged `master` SHA, never
 to a pre-squash branch SHA.
 
 *Marker Control Board Release* builds application and factory images, then
-publishes immutable GitHub assets. It never writes an unsigned manifest entry.
-Run `cargo xtask release publish marker-control-board` with `ODYSSEY_SIGNER`
-set to a production-key signer. The command waits for those assets, hashes the
-published `app.bin`, and signs its nightly entry with bootloader floor `1.0.0`.
+publishes immutable GitHub assets. Run
+`cargo xtask release publish marker-control-board` after those assets exist.
+The command hashes the published `app.bin` and writes its nightly entry with
+bootloader floor `1.0.0`.
 The Desktop floor comes from the tagged package's `min-desktop` metadata.
 Review and commit the resulting manifest through a separate PR before offering
 the update to units. Existing release assets are not overwritten.
@@ -377,233 +377,36 @@ carry net-core/bootloader files or a nonzero net-core requirement. Shared asset
 paths must agree on SHA-256 and size across selected entries.
 Checksums and relative paths are validated before packing.
 
-## Signed releases
+## Image integrity and compatibility
 
-Modern ATS Lite, legacy ATS Lite and marker applications require Ed25519 signatures
-before activating OTA updates. The message format, trusted keys and
-verifier live in `firmware/release-signing`, shared by firmware and `xtask`.
+Firmware image metadata records the role, payload size and SHA-256.
+SHA-256 detects corruption; it does not authenticate the publisher. Existing
+signature-enforcing bootloaders cannot install unsigned images. Those units
+require physical SWD reprovisioning before this format can boot.
 
-**Message.** 67 bytes, little-endian integers:
+Unsigned image containers require stage2 `3.0.0` for modern Lite1 and `2.0.0`
+for legacy ATS Lite. Marker boards use bootloader `1.0.0`. Provision marker
+applications and their matching bootloader together. The host uses the marker's
+factory bootloader floor; it does not measure its bootloader version over
+Bluetooth.
+Historical manifest entries and published assets remain unchanged. Product
+versions, minimum bootloader requirements and downgrade checks still apply.
 
-| Bytes | Content |
-|---|---|
-| 18 | `ODYSSEY-FW-SIG-V1\0` |
-| 1 | component id: 0 lite1 app, 1 lite1 net core, 2 legacy-atslite app, 3 legacy-atslite net core, 4 marker app, 5 dongle app, 6 lite1 stage2, 7 legacy-atslite stage2 |
-| 4 | image size in bytes (`u32`) |
-| 12 | version as three `u32`: the application `major, minor, patch`, or `release, 0, 0` for a net core |
-| 32 | SHA-256 of the image |
+Release payload assets remain raw binaries. `gen-release` records their SHA-256
+and size. Modern physical provisioning adds role-specific 56-byte image headers
+and erased padding through offset 512. Assembly checks the network-core
+bootloader hash, image bounds and slot layout.
 
-The signature is the 64-byte pure Ed25519 signature of that message. The
-component id keeps a signed image from being moved to another product or role,
-and the version keeps an old signed image from passing as a new one. An
-application's version is the manifest entry's `version` without pre-release
-and build parts. Stage2 uses its own SemVer triple and separate component id.
-The dongle's `dfu-*` ZIPs use Nordic DFU signatures rather than this envelope.
+Radio OTA uses the unsigned v1 wire. The device computes SHA-256 over the
+received image and writes its own integrity header before activation. Hosts
+refuse devices that report any other OTA protocol version, including signed v2
+devices, before transferring an image.
 
-**Signing.** `cargo xtask firmware sign <component> <image> --version <v>
---signer <signer>` prints the signature as 128 hex characters. Components are
-`lite1-app`, `lite1-netcore`, `legacy-atslite-app`, `legacy-atslite-netcore`,
-`lite1-bootloader`, `legacy-atslite-bootloader`, `marker-app` and `dongle-app`;
-a net core's version is its release counter.
-`--signer dev` signs with the development seed. Anything else is a command,
-split on whitespace without quoting, that reads the message on stdin and writes
-the 64 raw signature bytes to stdout. `xtask` verifies each signature against
-the keys in `release-signing` before it prints or stores it, so a signer whose
-public key is not installed (below) is refused.
+Stock Fanstel/Laird dongle DFU packages retain the signatures required by their
+vendor bootloaders. They do not use Odyssey release keys.
 
-Set `ODYSSEY_SIGNER` to a production-key signer before `gen-release` (or
-`release publish`) for either ATS Lite or marker. Missing signers, untrusted
-signatures and development-key signatures fail before the manifest is written.
-Signed file entries are `app`, `app-a`, `app-b`, `net-core` and `stage2-bootloader`.
-
-**Modern Lite1 threshold policy.** Trust policy v2 has up to four active image
-keys and four root slots. Empty root slots use 64 zero hex characters. Create
-unsigned record, then pass it between root holders; each holder appends a
-signature over the same payload. No root private key needs to be present on
-the assembly machine:
-
-```
-cargo xtask firmware trust-list create --generation 1 \
-  --key <image-key-hex> \
-  --root <root-a-hex> --root <root-b-hex> --root <root-c-hex> \
-  --root 0000000000000000000000000000000000000000000000000000000000000000 \
-  --threshold 2 --output policy.payload
-```
-```
-cargo xtask firmware trust-list sign --input policy.payload --output policy.record \
-  --public-key <root-a-hex> --signer "python3 firmware/release-signing/openpgp-sign.py --device /dev/hidrawN"
-cargo xtask firmware trust-list sign --input policy.record --output policy.record \
-  --public-key <root-b-hex> --signer "<root-b signer command>"
-cargo xtask firmware trust-list wrap --input policy.record --output policy.dfu \
-  --public-key <root-a-hex> --signer "python3 firmware/release-signing/openpgp-sign.py --device /dev/hidrawN"
-python3 firmware/release-signing/openpgp-sign.py --self-test
-```
-
-`sign` appends signer entry and verifies explicit public key. Feed output to
-next signer; keep root private keys with their owners. `wrap` signs transport
-envelope with one current root.
-
-**OpenPGP signer.** `openpgp-sign.py` uses signature slot 1 on Ledger over
-Linux HID (`--device /dev/hidrawN`) or a PC/SC card such as Token2
-(`--reader INDEX`). Both need Python with `cryptography`; PC/SC additionally
-needs `pyscard` and a running PC/SC service. List reader indices with that
-interpreter:
-
-```
-python3 -c 'from smartcard.System import readers; print(*enumerate(readers()), sep="\n")'
-ODYSSEY_SIGNER="python3 firmware/release-signing/openpgp-sign.py --reader 0" \
-  cargo xtask firmware <board> gen-release ...
-```
-
-Reader indices can change when devices reconnect; check the list before signing.
-Ledger keeps PIN entry on-device. PC/SC asks for the OpenPGP user PIN on the
-terminal without echo and opens an exclusive, reset-on-disconnect session.
-Neither transport retries failed PIN or signing commands. Configure the card's
-touch policy during provisioning; the signer does not enable or enforce it.
-
-The PC/SC path assumes a provisioned Ed25519 OpenPGP signing key and standard
-OpenPGP APDUs; Token2 hardware has not been tested. Returned signatures must
-verify as plain Ed25519 over the original message before anything is written to
-stdout. `xtask` separately verifies authorization against trusted public keys.
-`--self-test` checks HID framing, TLV parsing, PIN lengths, APDU errors and
-signature verification without hardware.
-
-Factory generation 1 must preserve stage1 immutable root slots and threshold
-exactly. Production stage1 uses threshold 2. Assemble command accepts raw signed
-policy record; it checks root authorization and exact factory baseline before
-placing erased 132-byte transport prefix plus record in `trust_a`. Trust policy
-record authorizes policy independently of outer transport header. Release
-pipeline keeps `ODYSSEY_LITE1_TRUST_DFU` input path; point it at reviewed
-generation-1 signed record.
-
-```
-cargo xtask firmware assemble-lite1 \
-  --stage1 build/stage1-bootloader.hex \
-  --stage1-netboot-hash build/stage1-netcore-bootloader.sha256 \
-  --netboot build/netcore-bootloader.bin --trust policy.record \
-  --stage2 stage2.dfu --app-a app-a.dfu --app-b app-b.dfu --net-core net-core.dfu \
-  --output merged.hex --trace merged.trace
-```
-
-Ordinary policy updates require current root threshold signatures. Root
-rotation requires both current-root threshold and new-root threshold signatures.
-Stage1 anchors are immutable: changing initial baseline requires new factory
-stage1 firmware and newly manufactured/provisioned units. After the first boot
-stage1 keeps the accepted roots in locked flash, so root rotations are not limited.
-A revoked root counts for nothing in any later policy.
-
-`assemble-lite1` verifies production signatures, signed component identifiers,
-exact payload lengths and SHA-256 before writing. App, stage2 and net-core slots
-contain signed header, 380 erased bytes, then payload; net-core capacity excludes
-its final 4 KiB state page. Netboot padded region remains checked against stage1
-embedded hash. Trace records each component version and SHA-256.
-
-**YubiKey signer.** Generate an Ed25519 key in PIV slot 9c (needs YubiKey
-firmware 5.7 or newer; OpenPGP's `gpg --detach-sign` wraps the signature in a
-PGP packet and is not raw Ed25519, so it does not work here), then sign with
-`firmware/release-signing/piv-sign.py`. It needs Python with
-`yubikey-manager`, asks for the PIV PIN on the terminal and prints only the 64
-signature bytes:
-
-```
-ykman piv keys generate --algorithm ED25519 --pin-policy ALWAYS --touch-policy ALWAYS 9c pub.pem
-ODYSSEY_SIGNER="python3 firmware/release-signing/piv-sign.py" \
-  cargo xtask firmware <board> gen-release ...
-```
-
-The signer command is split on whitespace, so `python3` must be an interpreter
-that can import `yubikit`. Every signature needs the PIN and a touch.
-
-**Key slots.** `RELEASE_KEYS` in `firmware/release-signing/src/keys.rs` supplies
-the initial root slots: 0 `matthew@ampotato`, 1 `yubikey@kybrdgmr`, 2 the Ledger
-Flex key, and 3 empty (all zero), reserved for a second YubiKey. Stage1 embeds
-that initial set, not every future set. A dual-threshold root rotation can fill
-the empty slot or replace a root on already-provisioned units.
-
-Everyday firmware needs one signature from an active image key; trust-policy
-changes need the current root threshold. To obtain a raw YubiKey public key:
-
-```
-ykman piv keys export 9c - | python3 -c 'import sys,base64;print(base64.b64decode("".join(l for l in sys.stdin if "-----" not in l))[-32:].hex())'
-```
-
-The last 32 bytes of the DER encoding are the key. An all-zero slot never
-matches. Builds with the `dev-signing-key` feature also trust a development key
-whose seed is in `crates/xtask/src/firmware/signing.rs`; the seed is public, so
-such builds accept signatures anyone can make and must never be released.
-Optimized firmware builds with that feature require `ODYSSEY_DEV_SIGNING=1`;
-use it only for firmware you flash yourself. `--signer dev` is for the explicit
-development signing command, not release generation.
-
-**Custody plan.** Production starts with three independent roots and threshold
-2. Keep roots on separate devices and retain the Ledger seed backup offline.
-One lost root can be replaced using the other two; losing two roots blocks
-policy changes until destructive SWD recovery. Everyday image keys are managed
-separately: first add a replacement through a threshold-signed policy, install
-images signed by it, then remove the old image key through another policy.
-Root replacement additionally requires the proposed set's threshold signatures.
-
-**Enforcement.** Supported ATS Lite and marker applications and bootloaders
-enable verification through dependency features; `--no-default-features` cannot
-disable it. On nRF5340, the `oberon`
-feature uses CryptoCell CC312/PKA for Ed25519 and Oberon for its SHA-512.
-Image digests remain SHA-256 (Oberon on nRF5340, `sha2` on the marker); the
-67-byte signed message and signature format are unchanged. Marker and host
-Ed25519 verification still use `salty`.
-Legacy ATS Lite and pre-secure-boot Lite1 bootloader 1.0.0 require signed DFU
-envelopes for every exposed target. Modern Lite1 stage2 2.0.0 authenticates
-fixed signed slots and trust records; earlier bootloaders retain raw-image
-transfers.
-
-**USB DFU.** The 132-byte prefix is the 67-byte message above, its 64-byte
-signature and one zero byte. Original image bytes follow, with no transport
-padding. Header authentication precedes flash writes; exact image size and hash
-must match before activation. App vector commit is deferred until verification,
-so interrupted or rejected ATS downloads cannot become bootable fallback banks.
-
-Desktop wraps manifest signatures according to the running bootloader version.
-For standalone recovery, use the production signer:
-
-```sh
-cargo xtask firmware sign lite1-app app-a.bin --version 0.1.24 --output app-a.dfu
-dfu-util -d 1915:5221 -S <device-serial> -a 0 -D app-a.dfu
-```
-
-Select the image matching the bootloader's advertised APP_A/APP_B slot; slot
-IDs can change after an update. Bootloader and net-core signing names are
-`lite1-bootloader`, `legacy-atslite-bootloader`, `lite1-netcore` and
-`legacy-atslite-netcore`; marker uses `marker-app`. `--signer dev` is only for
-explicit development-key firmware and is never accepted by production builds.
-
-This is authenticated installation, not secure boot. Installed banks are not
-authenticated on every reset, SWD remains unrestricted, and general rollback
-protection is not implemented. Marker bootloader upgrades require SWD; preserve
-owner-bond pages and test signed recovery before locking debug access.
-
-Build nRF5340 firmware inside `nix develop .#firmware`; it pins matching public
-TF-PSA-Crypto headers and the ARM C compiler. The SDK's hash callbacks use a
-separate Oberon context and a bounded 4 KiB scratch arena, not an application heap.
-Only `Ok(true)` authenticates: this SDK also returns hardware error `-147` for
-invalid signatures. Valid empty-message signatures return that error too, so
-the bridge explicitly rejects empty messages; release messages are nonempty.
-
-`firmware/cc312-verifier/test_vectors.rs` retains the hardware self-check:
-include it in a target application and call `check()` before boot confirmation.
-It covers three nonempty RFC 8032 vectors, explicit empty-message
-rejection, malformed R, noncanonical S and changed messages, with a known-good
-verification after each rejection. This matrix passed on ATS `19e3543e7b6e`;
-that unit was restored to published application 0.1.23 afterward.
-
-Hardware DFU checks on ATS `63db8ec382ad` accepted a production-key application,
-rejected unsigned and tampered-signature images, and recovered after rejection.
-An application transfer interrupted after 49,152 bytes left the confirmed app
-bootable after reset; a matching signed image then installed successfully.
-A signed stage2 1.0.0 self-update rebooted into the app and exposed working DFU
-again. This was a same-version update, without a final flash read-back.
-Signed net-core installation reported release 4 on its first boot after the
-handoff fix; an unconfirmed application trial rolled back through the watchdog.
-Legacy ATS Lite handoff was compiled but not hardware-tested; marker hardware
-was not tested.
+Future authenticated batches need a different stage1 installed through physical
+provisioning. Unsigned batches cannot gain a trusted verifier through OTA.
 
 ## Schema rules
 

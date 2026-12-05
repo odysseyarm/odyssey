@@ -34,10 +34,8 @@ fn main() {
     let bank_b = &regions["flash"]["app_bank_b"];
     let dfu = &regions["flash"]["dfu"];
     let settings = &regions["flash"]["settings"];
-    // SPU flash regions are 16 KiB; stage2 opens only these to the network core.
-    // Staging uses the network image size, not all of DFU, so the boot-state
-    // pages after DFU stay secure. DFU's unaligned start also exposes trust page B,
-    // which only the update-time network bootloader can then reach.
+    // SPU flash regions are 16 KiB; stage2 opens only the bounded network
+    // staging range to the network core, leaving state and settings protected.
     let netcore_primary = &regions["netcore_flash"]["netcore_primary"];
     let staging_end = dfu.origin() + netcore_primary.length() - 0x1000;
     assert!(staging_end <= dfu.origin() + dfu.length());
@@ -97,12 +95,8 @@ __stage2_bootloader_start = {:#010x};
 __stage2_bootloader_end = {:#010x};
 __netcore_primary_start = {netcore_start:#010x};
 __netcore_primary_end = {netcore_end:#010x};
-__trust_a_start = {trust_a_start:#010x};
-__trust_a_end = {trust_a_end:#010x};
-
 __locked_ram_start = {:#010x};
 __locked_ram_end = {:#010x};
-__policy_handoff_start = {:#010x};
 __icmsg_tx_start = ORIGIN(ICMSG_TX);
 __icmsg_tx_end = ORIGIN(ICMSG_TX) + LENGTH(ICMSG_TX);
 __icmsg_rx_start = ORIGIN(ICMSG_RX);
@@ -139,12 +133,9 @@ ERROR(bootloader): the ACTIVE and DFU regions are overlapping\");
         bootloader.origin() + bootloader.length(),
         locked_ram.origin(),
         locked_ram.origin() + locked_ram.length(),
-        regions["ram"]["shared_verifier"]["policy_handoff"].origin(),
         netcore_start = regions["netcore_flash"]["netcore_primary"].origin(),
         netcore_end = regions["netcore_flash"]["netcore_primary"].origin()
             + regions["netcore_flash"]["netcore_primary"].length(),
-        trust_a_start = regions["flash"]["trust_a"].origin(),
-        trust_a_end = regions["flash"]["trust_a"].origin() + regions["flash"]["trust_a"].length(),
     );
 
     let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());

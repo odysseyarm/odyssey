@@ -57,10 +57,10 @@ unused_workspace_dependencies = "deny"
 [dependencies]
 odyssey-version = { path = "../../crates/odyssey-version" }
 bootloader-info = { path = "../bootloader-info" }
-better-dfu = { path = "../better-dfu", features = ["dfu", "cortex-m", "signed-dfu"] }
+better-dfu = { path = "../better-dfu", features = ["dfu", "integrity", "cortex-m"] }
 embassy-boot = "0.7.0"
-release-signing = { path = "../release-signing" }
 embassy-nrf = { version = "0.11.0", features = ["nrf52833", "time-driver-rtc1", "time", "nfc-pins-as-gpio", "unstable-pac"] }
+firmware-image = { path = "../firmware-image" }
 embassy-time = "0.5.1"
 embassy-usb = { version = "0.6.0", default-features = false, features = ["device"] }
 embassy-sync = "0.8.0"

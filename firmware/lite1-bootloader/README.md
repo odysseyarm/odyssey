@@ -15,6 +15,10 @@ This bootloader is stage 2 of a two-stage system. Flash is divided like this:
 
 The system uses DirectXIP (eXecute-In-Place). Images run directly from their flash slot, with no swap or copy operations between slots, which is where it departs from a traditional bootloader. The first-stage bootloader handles boot selection. This stage mostly manages DFU download and validation.
 
+Firmware image headers carry SHA-256 integrity metadata only. Hash checks detect corruption; they do not authenticate firmware or its publisher. A signed stage1 requires physical provisioning of a different immutable stage1. Existing signature-enforcing stage1 batches cannot boot unsigned images.
+
+Stage 2.0.x images use signed metadata and cannot run under unsigned stage1. Stage 3.0.0 uses integrity-only headers and is minimum version accepted by the application. Hash validation detects corruption, not publisher identity.
+
 ## Usage
 
 ### Building

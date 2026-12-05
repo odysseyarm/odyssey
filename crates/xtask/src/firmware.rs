@@ -3,7 +3,6 @@ mod manifest;
 mod modern;
 mod provision;
 mod release;
-mod signing;
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -26,22 +25,19 @@ const OUTPUT_DIR: &str = "build";
 /// `stage1_state` and `stage2_state` in `memory-atslite.kdl`. Erased so both bootloaders
 /// start from `0xFFFFFFFF`.
 const BOOT_STATE_PAGES: [&str; 2] = ["0xF9000", "0xFA000"];
-/// The same pages in `memory-lite1.kdl`. The trust-state pages are not among them: erasing
-/// those would reset the unit's trust policy to its factory roots.
+/// The same state pages in `memory-lite1.kdl`; reserved policy storage is not erased.
 const LITE1_BOOT_STATE_PAGES: [&str; 2] = ["0xC8000", "0xF5000"];
 /// Guard pages between boot state and settings in `memory-*.kdl`, erased after a
 /// chip erase or recover, which have already cleared the boot state pages.
 const GUARD_PAGES: [&str; 2] = ["0xFC000", "0xFD000"];
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(120);
 
-/// First stage2 release requiring authenticated USB DFU images.
-const ATS_OTA_MIN_BOOTLOADER: semver::Version = semver::Version::new(1, 0, 0);
-/// First modern Lite1 stage2 release providing secure boot.
-const LITE1_SECURE_BOOT_MIN_BOOTLOADER: semver::Version = semver::Version::new(2, 0, 0);
+/// First legacy ATS Lite unsigned-integrity bootloader generation.
+const ATS_OTA_MIN_BOOTLOADER: semver::Version = semver::Version::new(2, 0, 0);
+/// First Lite1 unsigned-integrity stage2 generation.
+const LITE1_INTEGRITY_MIN_BOOTLOADER: semver::Version = semver::Version::new(3, 0, 0);
 
-/// Raises ATS Lite OTA compatibility floor to the first signed-DFU bootloader.
-///
-/// A prerelease of 1.0.0 is below it by semantic-version precedence and is raised.
+/// Raises legacy ATS Lite release floors to unsigned bootloader generation 2.
 pub(crate) fn with_ats_ota_bootloader_floor(
     is_ats_lite: bool,
     requested: semver::Version,
@@ -53,13 +49,13 @@ pub(crate) fn with_ats_ota_bootloader_floor(
     }
 }
 
-/// Raises modern Lite1 application floor to first secure-boot stage2 release.
-pub(super) fn with_lite1_secure_boot_floor(requested: semver::Version) -> semver::Version {
+/// Raises modern Lite1 application floor to unsigned-integrity stage2 generation 3.
+pub(super) fn with_lite1_integrity_floor(requested: semver::Version) -> semver::Version {
     if requested
-        .cmp_precedence(&LITE1_SECURE_BOOT_MIN_BOOTLOADER)
+        .cmp_precedence(&LITE1_INTEGRITY_MIN_BOOTLOADER)
         .is_lt()
     {
-        LITE1_SECURE_BOOT_MIN_BOOTLOADER
+        LITE1_INTEGRITY_MIN_BOOTLOADER
     } else {
         requested
     }
@@ -86,9 +82,6 @@ pub(crate) enum Cmd {
         /// The main.rs to read.
         source: PathBuf,
     },
-    /// Create and sign threshold-authorized trust policies.
-    #[command(subcommand)]
-    TrustList(modern::TrustListArgs),
     AssembleLite1(modern::AssembleLite1Args),
     /// Back up, erase and program a modern ATS Lite over SWD with an assembled
     /// image. Needs `nrfjprog` and exactly one connected J-Link. Does not lock
@@ -115,15 +108,6 @@ pub(crate) enum Cmd {
     /// crates/odyssey-hub-server/src/firmware/pack.rs), and this runs the same
     /// completeness check before it finishes.
     BuildPack(manifest::PackArgs),
-    /// Print the hex Ed25519 release signature of one image.
-    ///
-    /// `--signer dev` uses the public development seed, which only
-    /// `dev-signing-key` builds trust. Any other `--signer` is a command (split
-    /// on whitespace, no quoting) that reads the 67-byte message on stdin and
-    /// writes the 64 raw signature bytes to stdout. `gen-release` signs its
-    /// files the same way when `ODYSSEY_SIGNER` is set. See "Signed releases"
-    /// in `firmware/manifests/README.md`.
-    Sign(signing::SignArgs),
     /// Copy one release entry from the nightly manifest to the stable one.
     ///
     /// Stable only ever contains entries someone promoted here, so this is the one
@@ -237,12 +221,10 @@ pub(crate) fn run(command: Cmd) -> eros::Result<()> {
             }
             Ok(())
         }
-        Cmd::TrustList(args) => modern::trust_list(&args),
         Cmd::AssembleLite1(args) => modern::assemble_lite1(&args),
         Cmd::ProvisionLite1(args) => provision::provision_lite1(&args),
         Cmd::LockDebugLite1(args) => provision::lock_debug_lite1(&args),
         Cmd::BuildPack(args) => manifest::build_pack(&args),
-        Cmd::Sign(args) => signing::sign(&args),
         Cmd::Promote { device, version } => manifest::promote(&device, &version),
     }
 }
@@ -1040,7 +1022,7 @@ mod tests {
     }
 
     #[test]
-    fn ats_ota_release_floor_requires_signed_dfu_and_preserves_higher_floors() {
+    fn legacy_atslite_floor_requires_unsigned_bootloader_generation() {
         let minimum = ATS_OTA_MIN_BOOTLOADER;
         assert_eq!(
             with_ats_ota_bootloader_floor(true, semver::Version::new(0, 0, 0)),
@@ -1054,8 +1036,8 @@ mod tests {
             minimum
         );
         assert_eq!(
-            with_ats_ota_bootloader_floor(true, semver::Version::new(1, 1, 0)),
-            semver::Version::new(1, 1, 0)
+            with_ats_ota_bootloader_floor(true, semver::Version::new(2, 1, 0)),
+            semver::Version::new(2, 1, 0)
         );
         assert_eq!(
             with_ats_ota_bootloader_floor(false, semver::Version::new(0, 0, 0)),

@@ -364,10 +364,14 @@ mod tests {
         );
     }
     #[tokio::test]
-    async fn chained_signed_header_and_image_reach_dfu_as_complete_payload() {
-        let header: [u8; release_signing::DFU_HEADER_LEN] =
-            core::array::from_fn(|index| index as u8);
+    async fn chained_unsigned_header_and_image_reach_dfu_as_complete_payload() {
         let image = b"image bytes cross several DFU blocks";
+        let digest: [u8; 32] = <sha2::Sha256 as sha2::Digest>::digest(image).into();
+        let header = firmware_image::dfu_header(
+            firmware_image::Component::Lite1App,
+            image.len() as u32,
+            &digest,
+        );
         let expected = header
             .iter()
             .copied()
@@ -378,7 +382,7 @@ mod tests {
 
         download(&device, reader, expected.len() as u32)
             .await
-            .expect("signed DFU payload transfer");
+            .expect("unsigned DFU payload transfer");
 
         assert_eq!(
             *device.payload_offset.lock().expect("test device lock"),

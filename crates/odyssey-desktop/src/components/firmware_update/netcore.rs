@@ -109,11 +109,7 @@ impl DfuSession<'_> {
             "NET",
             alt,
             &image.data,
-            firmware::DfuSigning {
-                component: image.component,
-                version: [u32::from(image.release), 0, 0],
-                signature: image.signature.as_deref(),
-            },
+            &image.metadata,
             "Net core flash",
             |progress, total| FirmwareUpdateState::FlashingNetCore { progress, total },
         )

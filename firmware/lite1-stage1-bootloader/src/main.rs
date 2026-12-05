@@ -14,11 +14,11 @@ use embassy_boot_nrf::*;
 use embassy_nrf::nvmc::Nvmc;
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::blocking_mutex::raw::NoopRawMutex;
+use firmware_image::Component;
 #[cfg(not(feature = "defmt"))]
 use panic_halt as _;
 #[cfg(feature = "defmt")]
 use panic_probe as _;
-use release_signing::Component;
 
 mod netcore_hash {
     include!(concat!(env!("OUT_DIR"), "/netcore_bootloader_hash.rs"));
@@ -30,32 +30,6 @@ mod netcore_hash {
 #[unsafe(link_section = ".netcore_bootloader_hash")]
 static NETCORE_BOOTLOADER_HASH_RECORD: [u8; 32] = netcore_hash::NETCORE_BOOTLOADER_SHA256;
 
-#[used]
-#[unsafe(link_section = ".recovery_anchors")]
-static RECOVERY_ANCHORS: [release_signing::PublicKey; release_signing::KEY_SLOTS] = [
-    release_signing::RELEASE_KEYS[0],
-    release_signing::RELEASE_KEYS[1],
-    release_signing::RELEASE_KEYS[2],
-    {
-        #[cfg(feature = "dev-signing-key")]
-        {
-            release_signing::DEV_KEY
-        }
-        #[cfg(not(feature = "dev-signing-key"))]
-        {
-            release_signing::RELEASE_KEYS[3]
-        }
-    },
-];
-
-#[used]
-#[unsafe(link_section = ".recovery_threshold")]
-static RECOVERY_THRESHOLD: u32 = if cfg!(feature = "dev-signing-key") {
-    1
-} else {
-    2
-};
-
 #[entry]
 fn main() -> ! {
     use embassy_nrf::pac::reset::vals::Forceoff;
@@ -64,11 +38,8 @@ fn main() -> ! {
         .network()
         .forceoff()
         .write(|w| w.set_forceoff(Forceoff::HOLD));
-    cc312_verifier::initialize_shared_verifier();
     let p = embassy_nrf::init(Default::default());
-    lite1_secure_boot::self_test().unwrap_or_else(|_| panic!("crypto self-test failed"));
-    let policy = lite1_secure_boot::hardware::boot_policy()
-        .unwrap_or_else(|_| panic!("boot trust policy rejected"));
+    lite1_boot::self_test().unwrap_or_else(|_| panic!("SHA-256 self-test failed"));
 
     let flash = Nvmc::new(p.NVMC);
     let flash = Mutex::<NoopRawMutex, _>::new(RefCell::new(flash));
@@ -77,16 +48,8 @@ fn main() -> ! {
     let bl: BootLoader = BootLoader::prepare(config);
 
     let slot = unsafe { core::slice::from_raw_parts(active_offset as *const u8, 28 * 1024) };
-    lite1_secure_boot::verify_slot(
-        slot,
-        active_offset,
-        Component::Lite1SecureBootloader,
-        policy.keys(),
-    )
-    .unwrap_or_else(|_| panic!("active stage2 verification failed"));
-    let staging_address = lite1_secure_boot::hardware::staging_address()
-        .unwrap_or_else(|_| panic!("policy storage unavailable"));
-    lite1_secure_boot::handoff::publish(&policy, staging_address);
+    lite1_boot::verify_slot(slot, active_offset, Component::Lite1SecureBootloader)
+        .unwrap_or_else(|_| panic!("active stage2 integrity check failed"));
     unsafe {
         let spu = embassy_nrf::pac::SPU_S;
         for region in 0..2 {
@@ -98,16 +61,6 @@ fn main() -> ! {
                 w.set_lock(true);
             });
         }
-        // The accepted trust policy lives in this unit; nothing after stage1 may write it.
-        spu.flashregion(lite1_secure_boot::hardware::state_spu_region())
-            .perm()
-            .write(|w| {
-                w.set_read(true);
-                w.set_write(false);
-                w.set_execute(false);
-                w.set_secattr(true);
-                w.set_lock(true);
-            });
         spu.ramregion(0).perm().write(|w| {
             w.set_read(true);
             w.set_write(true);
@@ -120,7 +73,7 @@ fn main() -> ! {
         attempts.write_volatile([ATTEMPTS_MAGIC, 0]);
         cortex_m::asm::dsb();
         cortex_m::asm::isb();
-        bl.load(active_offset + lite1_secure_boot::SLOT_HEADER_LEN as u32)
+        bl.load(active_offset + lite1_boot::SLOT_HEADER_LEN as u32)
     }
 }
 

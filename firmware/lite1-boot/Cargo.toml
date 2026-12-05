@@ -1,0 +1,11 @@
+[workspace]
+
+[package]
+name = "lite1-boot"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+firmware-image = { path = "../firmware-image", default-features = false }
+

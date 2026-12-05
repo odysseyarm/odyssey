@@ -221,8 +221,8 @@ def build_rules(
             + [
                 "firmware/better-ota",
                 "firmware/ota-channel",
-                "firmware/release-signing",
-                "firmware/lite1-secure-boot",
+                "firmware/firmware-image",
+                "firmware/lite1-boot",
                 "Cargo.toml",
                 "Cargo.lock",
                 "clippy.toml",

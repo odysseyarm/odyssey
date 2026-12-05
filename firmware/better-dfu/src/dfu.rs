@@ -7,8 +7,8 @@ use embassy_usb::driver::Driver;
 use embassy_usb::types::{InterfaceNumber, StringIndex};
 use embassy_usb::{Builder, FunctionBuilder, Handler};
 use embedded_storage::nor_flash::{NorFlash, NorFlashErrorKind};
-#[cfg(feature = "signed-dfu")]
-use release_signing::{Component, DFU_HEADER_LEN, DfuVerifier};
+#[cfg(feature = "integrity")]
+use firmware_image::{Component, DFU_HEADER_LEN, DfuVerifier};
 
 use crate::Reset;
 use crate::consts::{
@@ -38,9 +38,6 @@ pub enum DfuTarget {
     ///
     /// Since: Odyssey Desktop 0.6.0.
     Bootloader,
-    /// Signed trust policy record; enabled only when explicitly configured.
-    #[cfg(feature = "trust-list")]
-    TrustList,
 }
 
 /// Writes downloaded firmware to its selected target.
@@ -61,20 +58,16 @@ pub trait FirmwareWriter {
         data: &[u8],
     ) -> Result<(), Self::Error>;
 
-    /// Starts signed transfer, allowing modern writers to authenticate against current policy.
-    #[cfg(feature = "signed-dfu")]
-    fn start_signed_download(
-        &mut self,
-        _target: DfuTarget,
-        component: Component,
-        header: &[u8],
-    ) -> Result<DfuVerifier, Status> {
-        DfuVerifier::new(component, header).map_err(|_| Status::ErrVerify)
-    }
+    /// Image role the integrity header of a download for `target` must carry.
+    ///
+    /// `None` accepts a raw image: no header is expected, nothing is verified and
+    /// [`Self::write_integrity_header`] is not called.
+    #[cfg(feature = "integrity")]
+    fn component_for_target(&self, target: DfuTarget) -> Option<Component>;
 
-    /// Commits preserved envelope after payload verification.
-    #[cfg(feature = "signed-dfu")]
-    fn commit_signed_header(
+    /// Writes integrity metadata used by image verifiers.
+    #[cfg(feature = "integrity")]
+    fn write_integrity_header(
         &mut self,
         _target: DfuTarget,
         _header: &[u8; DFU_HEADER_LEN],
@@ -100,6 +93,11 @@ impl<DFU: NorFlash, STATE: NorFlash> FirmwareWriter for BlockingFirmwareUpdater<
         data: &[u8],
     ) -> Result<(), Self::Error> {
         self.write_firmware(offset, data)
+    }
+
+    #[cfg(feature = "integrity")]
+    fn component_for_target(&self, _target: DfuTarget) -> Option<Component> {
+        None
     }
 
     fn mark_updated_for_target(&mut self, _target: DfuTarget) -> Result<(), Self::Error> {
@@ -143,30 +141,21 @@ pub struct Control<'d, WRITER: FirmwareWriter, RST: Reset, const BLOCK_SIZE: usi
     firmware_version_string: Option<(StringIndex, &'static str)>,
     download_started_flag: Option<&'d Cell<bool>>,
     interface: Option<InterfaceNumber>,
-    #[cfg(feature = "signed-dfu")]
-    components: [Component; 3],
-    #[cfg(feature = "signed-dfu")]
-    signed_header: [u8; DFU_HEADER_LEN],
-    #[cfg(feature = "trust-list")]
-    trust_component: Option<Component>,
-    #[cfg(feature = "signed-dfu")]
+    #[cfg(feature = "integrity")]
     verifier: Option<DfuVerifier>,
+    #[cfg(feature = "integrity")]
+    header: [u8; DFU_HEADER_LEN],
+    #[cfg(feature = "integrity")]
+    component_override: Option<Component>,
 }
 
 impl<'d, WRITER: FirmwareWriter, RST: Reset, const BLOCK_SIZE: usize>
     Control<'d, WRITER, RST, BLOCK_SIZE>
 {
     /// The default download target is the app bank that is not running, per `active_bank_is_a`.
-    /// With `signed-dfu`, `components` maps APP, NET and BOOTLOADER targets in that order.
     ///
     /// Since: Odyssey Desktop 0.6.0.
-    pub fn new(
-        writer: WRITER,
-        attrs: DfuAttributes,
-        reset: RST,
-        active_bank_is_a: bool,
-        #[cfg(feature = "signed-dfu")] components: [Component; 3],
-    ) -> Self {
+    pub fn new(writer: WRITER, attrs: DfuAttributes, reset: RST, active_bank_is_a: bool) -> Self {
         Self {
             writer,
             attrs,
@@ -196,14 +185,12 @@ impl<'d, WRITER: FirmwareWriter, RST: Reset, const BLOCK_SIZE: usize>
             state_flagger: None,
             download_started_flag: None,
             interface: None,
-            #[cfg(feature = "signed-dfu")]
-            components,
-            #[cfg(feature = "signed-dfu")]
-            signed_header: [0; DFU_HEADER_LEN],
-            #[cfg(feature = "trust-list")]
-            trust_component: None,
-            #[cfg(feature = "signed-dfu")]
+            #[cfg(feature = "integrity")]
             verifier: None,
+            #[cfg(feature = "integrity")]
+            header: [0; DFU_HEADER_LEN],
+            #[cfg(feature = "integrity")]
+            component_override: None,
         }
     }
 
@@ -261,12 +248,6 @@ impl<'d, WRITER: FirmwareWriter, RST: Reset, const BLOCK_SIZE: usize>
         self.download_started_flag = Some(flag);
     }
 
-    /// Enables trust-list alternate setting 3 for modern secure boot.
-    #[cfg(feature = "trust-list")]
-    pub fn set_trust_component(&mut self, component: Component) {
-        self.trust_component = Some(component);
-    }
-
     fn reset_boot_state(&mut self) {
         self.state = State::DfuIdle;
         self.status = Status::Ok;
@@ -287,14 +268,11 @@ impl<'d, WRITER: FirmwareWriter, RST: Reset, const BLOCK_SIZE: usize>
         self.reset_boot_state();
     }
 
-    #[cfg_attr(
-        not(feature = "signed-dfu"),
-        expect(clippy::unused_self, reason = "only signed DFU keeps a verifier")
-    )]
     fn verifier_reset(&mut self) {
-        #[cfg(feature = "signed-dfu")]
+        #[cfg(feature = "integrity")]
         {
             self.verifier = None;
+            self.header = [0; DFU_HEADER_LEN];
         }
     }
 
@@ -361,12 +339,20 @@ impl<'d, WRITER: FirmwareWriter, RST: Reset, const BLOCK_SIZE: usize>
         Ok(())
     }
 
+    #[cfg(feature = "integrity")]
+    fn expected_component(&self) -> Option<Component> {
+        self.component_override
+            .or_else(|| self.writer.component_for_target(self.target))
+    }
+
     fn finish_download(&mut self) -> Result<(), Status> {
         if self.offset == 0 {
             return Err(Status::ErrNotDone);
         }
-        #[cfg(feature = "signed-dfu")]
-        {
+        #[cfg(feature = "integrity")]
+        let raw = self.expected_component().is_none();
+        #[cfg(feature = "integrity")]
+        if !raw {
             self.verifier
                 .take()
                 .ok_or(Status::ErrVerify)?
@@ -374,10 +360,12 @@ impl<'d, WRITER: FirmwareWriter, RST: Reset, const BLOCK_SIZE: usize>
                 .map_err(|_| Status::ErrVerify)?;
         }
         self.flush_pending()?;
-        #[cfg(feature = "signed-dfu")]
-        self.writer
-            .commit_signed_header(self.target, &self.signed_header)
-            .map_err(Into::into)?;
+        #[cfg(feature = "integrity")]
+        if !raw {
+            self.writer
+                .write_integrity_header(self.target, &self.header)
+                .map_err(Into::into)?;
+        }
         self.writer
             .mark_updated_for_target(self.target)
             .map_err(Into::into)
@@ -398,7 +386,6 @@ impl<'d, DFU: NorFlash, STATE: NorFlash, RST: Reset, const BLOCK_SIZE: usize>
     ///
     /// `active_capacity` excludes the DFU partition's scratch page. Only APP
     /// alternate setting 0 is exposed; the bootloader cannot replace itself.
-    /// With `signed-dfu`, `app_component` is the signing role for this image.
     ///
     /// # Panics
     ///
@@ -411,18 +398,15 @@ impl<'d, DFU: NorFlash, STATE: NorFlash, RST: Reset, const BLOCK_SIZE: usize>
         attrs: DfuAttributes,
         reset: RST,
         active_capacity: usize,
-        #[cfg(feature = "signed-dfu")] app_component: Component,
+        #[cfg(feature = "integrity")] component: Component,
     ) -> Self {
         assert!(BLOCK_SIZE != 0 && BLOCK_SIZE.is_multiple_of(DFU::WRITE_SIZE));
-        let mut control = Self::new(
-            updater,
-            attrs,
-            reset,
-            false,
-            #[cfg(feature = "signed-dfu")]
-            [app_component; 3],
-        );
+        let mut control = Self::new(updater, attrs, reset, false);
         control.single_bank_capacity = Some(active_capacity);
+        #[cfg(feature = "integrity")]
+        {
+            control.component_override = Some(component);
+        }
         control
     }
 }
@@ -435,8 +419,8 @@ impl From<FirmwareUpdaterError> for Status {
                 NorFlashErrorKind::OutOfBounds => Status::ErrAddress,
                 _ => Status::ErrUnknown,
             },
-            FirmwareUpdaterError::Signature(_) => Status::ErrVerify,
             FirmwareUpdaterError::BadState => Status::ErrUnknown,
+            _ => Status::ErrVerify,
         }
     }
 }
@@ -473,10 +457,6 @@ impl<WRITER: FirmwareWriter, RST: Reset, const BLOCK_SIZE: usize> Handler
             2 => {
                 info!("Alt setting 2 selected: Bootloader");
                 self.target = DfuTarget::Bootloader;
-            }
-            #[cfg(feature = "trust-list")]
-            3 if self.trust_component.is_some() => {
-                self.target = DfuTarget::TrustList;
             }
             _ => {
                 warn!("Unknown alt setting {}", alternate);
@@ -567,28 +547,18 @@ impl<WRITER: FirmwareWriter, RST: Reset, const BLOCK_SIZE: usize> Handler
                         }
                     }
                 } else {
-                    #[cfg(feature = "signed-dfu")]
-                    let payload = if self.verifier.is_none() {
+                    #[cfg(feature = "integrity")]
+                    let component = self.expected_component();
+                    #[cfg(feature = "integrity")]
+                    let payload = if let (Some(component), true) = (component, self.wire_block == 0)
+                    {
                         if data.len() < DFU_HEADER_LEN {
                             self.status = Status::ErrVerify;
                             self.state = State::Error;
                             return Some(OutResponse::Rejected);
                         }
-                        let component = match self.target {
-                            DfuTarget::AppBankA | DfuTarget::AppBankB => self.components[0],
-                            DfuTarget::NetCore => self.components[1],
-                            DfuTarget::Bootloader => self.components[2],
-                            #[cfg(feature = "trust-list")]
-                            DfuTarget::TrustList => {
-                                self.trust_component.unwrap_or(self.components[2])
-                            }
-                        };
-                        self.signed_header.copy_from_slice(&data[..DFU_HEADER_LEN]);
-                        match self.writer.start_signed_download(
-                            self.target,
-                            component,
-                            &self.signed_header,
-                        ) {
+                        self.header.copy_from_slice(&data[..DFU_HEADER_LEN]);
+                        match DfuVerifier::new(component, &self.header) {
                             Ok(verifier)
                                 if self.single_bank_capacity.is_none_or(|capacity| {
                                     usize::try_from(verifier.image_size())
@@ -602,8 +572,8 @@ impl<WRITER: FirmwareWriter, RST: Reset, const BLOCK_SIZE: usize> Handler
                                 self.state = State::Error;
                                 return Some(OutResponse::Rejected);
                             }
-                            Err(status) => {
-                                self.status = status;
+                            Err(_) => {
+                                self.status = Status::ErrVerify;
                                 self.state = State::Error;
                                 return Some(OutResponse::Rejected);
                             }
@@ -612,7 +582,7 @@ impl<WRITER: FirmwareWriter, RST: Reset, const BLOCK_SIZE: usize> Handler
                     } else {
                         data
                     };
-                    #[cfg(not(feature = "signed-dfu"))]
+                    #[cfg(not(feature = "integrity"))]
                     let payload = data;
                     let Some(next_offset) = self.offset.checked_add(payload.len()) else {
                         self.verifier_reset();
@@ -629,8 +599,13 @@ impl<WRITER: FirmwareWriter, RST: Reset, const BLOCK_SIZE: usize> Handler
                         self.state = State::Error;
                         return Some(OutResponse::Rejected);
                     }
-                    #[cfg(feature = "signed-dfu")]
-                    if let Some(verifier) = self.verifier.as_mut() {
+                    #[cfg(feature = "integrity")]
+                    if component.is_some() {
+                        let Some(verifier) = self.verifier.as_mut() else {
+                            self.status = Status::ErrVerify;
+                            self.state = State::Error;
+                            return Some(OutResponse::Rejected);
+                        };
                         let expected = usize::try_from(verifier.image_size()).unwrap_or(usize::MAX);
                         if next_offset > expected || verifier.update(payload).is_err() {
                             self.verifier_reset();
@@ -762,8 +737,6 @@ pub fn usb_dfu<'d, D: Driver<'d>, WRITER: FirmwareWriter, RST: Reset, const BLOC
     } else {
         Some((builder.string(), builder.string()))
     };
-    #[cfg(feature = "trust-list")]
-    let trust_string = handler.trust_component.map(|_| builder.string());
 
     let mut func = builder.function(
         USB_CLASS_APPN_SPEC,
@@ -856,27 +829,6 @@ pub fn usb_dfu<'d, D: Driver<'d>, WRITER: FirmwareWriter, RST: Reset, const BLOC
                 0x01, // DFU 1.1
             ],
         );
-        #[cfg(feature = "trust-list")]
-        if let Some(trust_string) = trust_string {
-            let mut alt = iface.alt_setting(
-                USB_CLASS_APPN_SPEC,
-                APPN_SPEC_SUBCLASS_DFU,
-                DFU_PROTOCOL_DFU,
-                Some(trust_string),
-            );
-            alt.descriptor(
-                DESC_DFU_FUNCTIONAL,
-                &[
-                    handler.attrs.bits(),
-                    0xc4,
-                    0x09,
-                    (BLOCK_SIZE & 0xff) as u8,
-                    ((BLOCK_SIZE & 0xff00) >> 8) as u8,
-                    0x10,
-                    0x01,
-                ],
-            );
-        }
     }
 
     // The descriptor builders borrow `builder`; dropping them ends those borrows.
@@ -898,10 +850,6 @@ fn firmware_version_string(
 
 #[cfg(test)]
 mod tests {
-    #[cfg(not(feature = "signed-dfu"))]
-    use release_signing as _;
-    #[cfg(not(feature = "signed-dfu"))]
-    use salty as _;
 
     use super::*;
 
@@ -917,6 +865,11 @@ mod tests {
 
         fn mark_updated_for_target(&mut self, _: DfuTarget) -> Result<(), ()> {
             Ok(())
+        }
+
+        #[cfg(feature = "integrity")]
+        fn component_for_target(&self, _: DfuTarget) -> Option<Component> {
+            None
         }
     }
 
@@ -937,14 +890,8 @@ mod tests {
             (0, 0, &[][..]),
         ] {
             let flag = Cell::new(false);
-            let mut control = Control::<_, _, 4>::new(
-                Sink,
-                DfuAttributes::CAN_DOWNLOAD,
-                NoReset,
-                true,
-                #[cfg(feature = "signed-dfu")]
-                [Component::Lite1App; 3],
-            );
+            let mut control =
+                Control::<_, _, 4>::new(Sink, DfuAttributes::CAN_DOWNLOAD, NoReset, true);
             control.interface = Some(InterfaceNumber(0));
             control.set_download_started_flag(&flag);
             let mut req = embassy_usb::control::Request::parse(&[
@@ -997,10 +944,6 @@ mod tests {
     }
 }
 
-#[cfg(all(test, not(feature = "signed-dfu")))]
+#[cfg(test)]
 #[path = "dfu/single_bank_tests.rs"]
 mod single_bank_tests;
-
-#[cfg(all(test, feature = "signed-dfu"))]
-#[path = "dfu/signed_tests.rs"]
-mod signed_tests;

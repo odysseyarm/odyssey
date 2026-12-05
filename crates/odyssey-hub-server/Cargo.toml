@@ -38,7 +38,7 @@ minicbor-serde = { git = "https://github.com/Abrahamh08/minicbor", features = ["
 nusb = { workspace = true }
 odyssey-protocol = { path = "../odyssey-protocol", default-features = false, features = ["std"] }
 odyssey-version = { path = "../odyssey-version" }
-release-signing = { path = "../../firmware/release-signing" }
+firmware-image = { path = "../../firmware/firmware-image" }
 odyssey-firmware-manifest = { workspace = true }
 nalgebra = "0.35"
 cam-geom = { workspace = true }
