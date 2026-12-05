@@ -70,8 +70,6 @@ impl SensorValues {
 pub(super) struct SettingsForm {
     pub(super) impact_threshold: String,
     pub(super) suppress_ms: String,
-    /// Stored on the PC, not on the device.
-    pub(super) shot_delay: String,
     pub(super) paj_near_field: PajState,
     pub(super) paj_wide_field: PajState,
     pub(super) pag: PagState,
@@ -104,7 +102,6 @@ fn write_failure(log_context: &str, action: &str, error: &dyn Display) -> OpStat
 struct GeneralFields {
     impact_threshold: String,
     suppress_ms: String,
-    shot_delay: String,
 }
 
 enum SensorFields {
@@ -143,7 +140,7 @@ pub(super) struct WriteJob {
 impl SettingsForm {
     /// The issues in the general fields, empty when they are all valid.
     pub(super) fn general_issues(&self) -> Vec<FieldIssue> {
-        general_validate(&self.impact_threshold, &self.suppress_ms, &self.shot_delay)
+        general_validate(&self.impact_threshold, &self.suppress_ms)
             .err()
             .unwrap_or_default()
     }
@@ -184,7 +181,8 @@ impl SettingsForm {
         }
         self.hydrated = true;
         self.status = OpStatus::Done(
-            "Defaults filled in. Nothing is written until you apply or save.".into(),
+            "Defaults filled in. Press Try without saving or Save tracker settings to use them."
+                .into(),
         );
     }
 
@@ -196,7 +194,7 @@ impl SettingsForm {
         sensors_only: bool,
     ) -> LoadJob {
         self.loading = true;
-        self.status = OpStatus::Busy("Reading from device...".into());
+        self.status = OpStatus::Busy("Reading current settings…".into());
         LoadJob {
             client,
             device: target.device.clone(),
@@ -210,7 +208,6 @@ impl SettingsForm {
         if let Some(general) = outcome.general {
             self.impact_threshold = general.impact_threshold;
             self.suppress_ms = general.suppress_ms;
-            self.shot_delay = general.shot_delay;
         }
         match outcome.sensors {
             Some(Ok(SensorFields::Paj {
@@ -236,7 +233,7 @@ impl SettingsForm {
         self.hydrated = true;
         self.status = outcome
             .failure
-            .unwrap_or(OpStatus::Done("Loaded from device".into()));
+            .unwrap_or(OpStatus::Done("Current settings loaded".into()));
         self.loading = false;
     }
 
@@ -253,24 +250,22 @@ impl SettingsForm {
         self.loading = true;
         self.status = OpStatus::Busy(
             if persist {
-                "Saving to device..."
+                "Saving tracker settings…"
             } else {
-                "Applying..."
+                "Trying new settings…"
             }
             .into(),
         );
         let snapshot =
-            general_validate(&self.impact_threshold, &self.suppress_ms, &self.shot_delay).and_then(
-                |general| {
-                    SensorValues::validate(
-                        target.tunable_sensors(),
-                        &self.paj_near_field,
-                        &self.paj_wide_field,
-                        &self.pag,
-                    )
-                    .map(|sensors| (general, sensors))
-                },
-            );
+            general_validate(&self.impact_threshold, &self.suppress_ms).and_then(|general| {
+                SensorValues::validate(
+                    target.tunable_sensors(),
+                    &self.paj_near_field,
+                    &self.paj_wide_field,
+                    &self.pag,
+                )
+                .map(|sensors| (general, sensors))
+            });
         match snapshot {
             Ok((general, sensors)) => Some(WriteJob {
                 client,
@@ -310,7 +305,7 @@ pub(super) async fn read_from_device(job: LoadJob) -> LoadOutcome {
                 record_failure(
                     &mut failure,
                     "reading sensor settings",
-                    "read the sensor settings",
+                    "read the camera settings",
                     &error,
                 );
                 Err(())
@@ -332,7 +327,6 @@ async fn read_general(
     let mut fields = GeneralFields {
         impact_threshold: String::new(),
         suppress_ms: String::new(),
-        shot_delay: String::new(),
     };
     let Some(client) = client else {
         record_failure(
@@ -357,13 +351,9 @@ async fn read_general(
         Err(error) => record_failure(
             failure,
             "reading suppress time",
-            "read the suppress time",
+            "read the minimum impact gap",
             &error,
         ),
-    }
-    match client.get_shot_delay().await {
-        Ok(value) => fields.shot_delay = value.to_string(),
-        Err(error) => record_failure(failure, "reading shot delay", "read the shot delay", &error),
     }
     fields
 }
@@ -400,14 +390,14 @@ async fn try_write(job: WriteJob) -> Result<OpStatus, OpStatus> {
         |log_context, action| write_failure(log_context, action, &"not connected to the hub");
     let client = job
         .client
-        .ok_or_else(|| not_connected("writing general config", "write the general settings"))?
+        .ok_or_else(|| not_connected("writing general config", "change the general settings"))?
         .device(job.device);
     write_general_config(&client, job.general)
         .await
         .map_err(|error| {
             write_failure(
                 "writing general config",
-                "write the general settings",
+                "change the general settings",
                 &error,
             )
         })?;
@@ -418,17 +408,14 @@ async fn try_write(job: WriteJob) -> Result<OpStatus, OpStatus> {
     // must only run once every write above has succeeded.
     if !job.persist {
         return Ok(OpStatus::Done(
-            "Applied for this session. Power cycling restores the saved values.".into(),
+            "Trying new settings. Switch the tracker off and back on to get its saved settings back.".into(),
         ));
     }
-    client.flash_settings().await.map_err(|error| {
-        write_failure(
-            "flashing settings",
-            "save the settings to the device",
-            &error,
-        )
-    })?;
-    Ok(OpStatus::Done("Saved to the device".into()))
+    client
+        .flash_settings()
+        .await
+        .map_err(|error| write_failure("flashing settings", "save the tracker settings", &error))?;
+    Ok(OpStatus::Done("Tracker settings saved".into()))
 }
 
 async fn write_sensors(
@@ -438,7 +425,7 @@ async fn write_sensors(
     let sensor_failure = |error: eros::ErrorUnion| {
         write_failure(
             "writing sensor settings",
-            "write the sensor settings",
+            "change the camera settings",
             &error,
         )
     };

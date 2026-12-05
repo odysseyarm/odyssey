@@ -131,7 +131,7 @@ pub(super) async fn pag_apply_to_device(
 /// The exposure in microseconds as milliseconds, for display next to the field.
 pub(super) fn exposure_hint(raw: &str) -> String {
     let exposure_us: f64 = raw.parse().unwrap_or(0.0);
-    format!("{:.1} ms", exposure_us / 1000.0)
+    format!("{:.1} milliseconds", exposure_us / 1000.0)
 }
 
 pub(super) fn pag_load_defaults() -> PagState {
@@ -178,6 +178,6 @@ mod tests {
 
     #[test]
     fn exposure_hint_shows_milliseconds() {
-        assert_eq!(exposure_hint("2000"), "2.0 ms");
+        assert_eq!(exposure_hint("2000"), "2.0 milliseconds");
     }
 }

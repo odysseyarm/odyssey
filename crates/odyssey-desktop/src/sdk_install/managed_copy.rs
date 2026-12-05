@@ -142,7 +142,7 @@ pub(super) fn swap_in(staging: &Path, dest: &Path, rename: Rename<'_>) -> io::Re
             && let Err(rollback) = rename(old, dest)
         {
             return Err(io::Error::other(format!(
-                "could not install the SDK: {e}; could not restore the previous copy from {}: {rollback}",
+                "Could not install the camera software: {e}. Could not restore the previous copy from {}: {rollback}",
                 old.display()
             )));
         }

@@ -5,7 +5,7 @@ use gpui::{
     Context, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
-use odyssey_hub_common::device::{Device, DeviceCapabilities, EventsTransport};
+use odyssey_hub_common::device::{Device, EventsTransport};
 
 use super::op_status::{OpStatus, rpc_failure, status_line};
 use super::product_ids::supports_transport_switching;
@@ -14,9 +14,8 @@ use crate::runtime;
 use crate::theme::{RADIUS_SM, palette};
 
 /// Shows a transport mode selector (BLE / USB) for ATS Lite / Lite1 devices.
-/// Requires only CONTROL capability, so it is visible even when the device is
-/// in BLE mode and the EVENTS bulk endpoint is not available. Firmware with
-/// `AUTO_TRANSPORT` picks its link itself and gets no selector.
+/// The selector only needs a control link, so it is available without USB events.
+/// Firmware that picks its link automatically does not get a selector.
 pub(crate) struct TransportModePanel {
     device: Device,
     /// Distinguishes this panel's element ids from other rows'.
@@ -52,7 +51,7 @@ impl TransportModePanel {
         if self.user_pending_usb == Some(device_is_usb) {
             self.user_pending_usb = None;
             let mode = if device_is_usb { "USB" } else { "Bluetooth" };
-            self.status = OpStatus::Done(format!("Connected using {mode}."));
+            self.status = OpStatus::Done(format!("Connected by {mode}"));
         }
         cx.notify();
     }
@@ -69,12 +68,15 @@ impl TransportModePanel {
             return;
         }
         self.switching = true;
-        self.status = OpStatus::Busy("Switching...".into());
+        self.status = OpStatus::Busy("Changing tracker connection…".into());
         cx.notify();
         let Some(client) = cx.global::<HubHandle>().0.read(cx).client() else {
             tracing::warn!("set_transport_mode failed: not connected to the hub");
             self.user_pending_usb = None;
-            self.status = rpc_failure("switch the transport mode", &"not connected to the hub");
+            self.status = rpc_failure(
+                "change how the tracker connects",
+                &"not connected to the hub",
+            );
             self.switching = false;
             return;
         };
@@ -91,23 +93,23 @@ impl TransportModePanel {
                         let mode = if confirmed_usb { "USB" } else { "Bluetooth" };
                         if this.device_is_usb() == confirmed_usb {
                             this.user_pending_usb = None;
-                            this.status = OpStatus::Done(format!("Connected using {mode}."));
+                            this.status = OpStatus::Done(format!("Connected by {mode}"));
                         } else {
                             this.user_pending_usb = Some(confirmed_usb);
                             this.status = OpStatus::Busy(format!(
-                                "Switching to {mode}. The device restarts and reconnects on its own."
+                                "Switching to {mode}. Wait for the tracker to restart and reconnect."
                             ));
                         }
                     }
                     Ok(Err(error)) => {
                         tracing::error!("set_transport_mode failed: {error:#}");
                         this.user_pending_usb = None;
-                        this.status = rpc_failure("switch the transport mode", &error);
+                        this.status = rpc_failure("change how the tracker connects", &error);
                     }
                     Err(error) => {
                         tracing::error!("set_transport_mode task failed: {error}");
                         this.user_pending_usb = None;
-                        this.status = rpc_failure("switch the transport mode", &error);
+                        this.status = rpc_failure("change how the tracker connects", &error);
                     }
                 }
                 this.switching = false;
@@ -120,10 +122,9 @@ impl TransportModePanel {
 
 impl Render for TransportModePanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let capabilities = self.device.capabilities;
         let should_render = supports_transport_switching(self.device.product_id)
-            && capabilities.contains(DeviceCapabilities::CONTROL)
-            && !capabilities.contains(DeviceCapabilities::AUTO_TRANSPORT);
+            && self.device.control
+            && !self.device.auto_transport;
         if !should_render {
             return div();
         }
@@ -159,9 +160,9 @@ impl Render for TransportModePanel {
                     .cursor_pointer()
                     .hover(|style| style.text_color(palette.accent_ink))
                     .child(if self.is_open {
-                        "▾ Connection"
+                        "▾ Hide connection settings"
                     } else {
-                        "▸ Connection"
+                        "▸ Connection settings"
                     })
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.is_open = !this.is_open;
@@ -188,20 +189,20 @@ impl Render for TransportModePanel {
                                     .text_sm()
                                     .whitespace_nowrap()
                                     .text_color(palette.fg_muted)
-                                    .child("Transport mode"),
+                                    .child("How the tracker connects"),
                             )
                             .child(
                                 div()
                                     .flex()
                                     .gap_3()
-                                    .child(mode_button("bluetooth", "Bluetooth", false))
-                                    .child(mode_button("usb", "USB", true)),
+                                    .child(mode_button("bluetooth", "Use Bluetooth", false))
+                                    .child(mode_button("usb", "Use USB", true)),
                             ),
                     )
                     .child(div().text_xs().text_color(palette.fg_muted).child(if pending_usb {
-                        "USB carries sensor data and tuning over the wired connection."
+                        "The tracker will restart if you press Use Bluetooth. Make sure it is paired with the Odyssey dongle first."
                     } else {
-                        "Bluetooth carries sensor data and tuning through a paired Odyssey dongle."
+                        "The tracker will restart if you press Use USB. Plug it directly into this computer first."
                     }))
             )
             })

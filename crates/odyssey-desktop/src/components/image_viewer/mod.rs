@@ -82,7 +82,11 @@ impl ImageViewer {
         let options = WindowOptions {
             titlebar: Some(TitlebarOptions {
                 title: Some(
-                    format!("Image / IR — {}", crate::views::device_label(&self.device)).into(),
+                    format!(
+                        "Camera preview: {}",
+                        crate::views::device_label(&self.device)
+                    )
+                    .into(),
                 ),
                 ..Default::default()
             }),
@@ -119,7 +123,7 @@ impl Render for ImageViewer {
             .gap_2()
             .child(
                 Button::new(SharedString::from(format!("image-ir-{}", self.key)))
-                    .label("Image / IR")
+                    .label("Open camera preview")
                     .small()
                     .outline()
                     .on_click(cx.listener(|this, _, _, cx| this.open(cx))),
@@ -129,7 +133,7 @@ impl Render for ImageViewer {
                     div()
                         .text_sm()
                         .text_color(palette.warning_ink)
-                        .child("Legacy image mode: reboot/reconnect required"),
+                        .child("Restart the tracker to track again."),
                 )
             })
     }

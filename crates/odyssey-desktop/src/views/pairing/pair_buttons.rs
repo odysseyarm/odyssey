@@ -182,7 +182,9 @@ impl PairingControls {
             let _ = this.update(cx, |this, cx| {
                 match outcome {
                     Ok(()) => this.state.cancelled(),
-                    Err(error) => this.state.error(error),
+                    Err(error) => this.state.error(format_args!(
+                        "Couldn't cancel pairing. Press Cancel pairing again. ({error})"
+                    )),
                 }
                 this.release(cx);
             });
@@ -194,7 +196,7 @@ impl PairingControls {
         if !self.reserve(cx) {
             return;
         }
-        self.state.status = "Clearing bonds…".into();
+        self.state.status = "Forgetting pairings…".into();
         let client = self.hub.read(cx).client();
         let was_pairing = self.state.pairing;
         let target = self.target.clone();
@@ -214,7 +216,9 @@ impl PairingControls {
                 if let Err(error) = call(Op::Cancel, target.clone(), client.clone()).await {
                     tracing::error!("Failed to cancel {noun} before clearing {bonds}: {error}");
                     let _ = this.update(cx, |this, cx| {
-                        this.state.error(error);
+                        this.state.error(format_args!(
+                            "Couldn't stop pairing. Press Cancel pairing before trying again. ({error})"
+                        ));
                         this.release(cx);
                     });
                     return;
@@ -234,7 +238,9 @@ impl PairingControls {
                         this.state.bonds_cleared(message);
                         cx.emit(BondsChanged);
                     }
-                    Err(error) => this.state.error(error),
+                    Err(error) => this.state.error(format_args!(
+                        "Couldn't forget the pairings. Try again. ({error})"
+                    )),
                 }
                 this.release(cx);
             });
@@ -269,25 +275,35 @@ impl Render for PairingControls {
                         })),
                 )
                 .child(
-                    button(("keep-bond", id), "Keep", ButtonKind::Secondary, p)
-                        .small()
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.confirming_clear = false;
-                            cx.notify();
-                        })),
+                    button(
+                        ("keep-bond", id),
+                        "Keep all pairings",
+                        ButtonKind::Secondary,
+                        p,
+                    )
+                    .small()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.confirming_clear = false;
+                        cx.notify();
+                    })),
                 );
         }
 
         let pair = if self.state.pairing {
-            button(("cancel-pairing", id), "Cancel", ButtonKind::Secondary, p)
-                .small()
-                .disabled(pending)
-                .on_click(cx.listener(|this, _, _, cx| this.cancel(cx)))
+            button(
+                ("cancel-pairing", id),
+                "Cancel pairing",
+                ButtonKind::Secondary,
+                p,
+            )
+            .small()
+            .disabled(pending)
+            .on_click(cx.listener(|this, _, _, cx| this.cancel(cx)))
         } else {
             button(
                 ("start-pairing", id),
                 if self.state.status.is_empty() {
-                    "Pair"
+                    "Start pairing"
                 } else {
                     "Pair again"
                 },
@@ -302,9 +318,9 @@ impl Render for PairingControls {
             button(
                 ("pairing-advanced", id),
                 if self.advanced_open {
-                    "Hide Advanced"
+                    "Hide advanced settings"
                 } else {
-                    "Advanced"
+                    "Advanced settings"
                 },
                 ButtonKind::Secondary,
                 p,

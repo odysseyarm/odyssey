@@ -20,7 +20,7 @@ enum Fetch {
 }
 
 /// The firmware manifest for the selected channel, shared across all device
-/// firmware update rows, and why there is none, for the offline notice.
+/// firmware update rows, and why there is none, for the Devices page.
 ///
 /// Without the manifest no update is ever offered, so a failed fetch is
 /// retried for the whole session, backing off so an offline machine does not
@@ -76,7 +76,9 @@ impl FirmwareManifestModel {
                 .retry(backoff)
                 .notify(|e, _| {
                     tracing::warn!("Failed to fetch firmware manifest, retrying: {}", e);
-                    let _ = sender.send(Fetch::Failed(e.to_string()));
+                    let _ = sender.send(Fetch::Failed(format!(
+                        "Couldn't check for updates. Check your internet connection. Odyssey tries again on its own. ({e})"
+                    )));
                 })
                 .await;
             if let Ok(fetched) = fetched {

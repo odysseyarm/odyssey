@@ -44,7 +44,7 @@ pub(crate) fn disagreement_message(check: &SizeCheck, origin: Option<SizeOrigin>
             "The camera measured the screen {how_much} {direction} than the size you entered. The size may be wrong, or the TV may be cropping the picture."
         ),
         Some(SizeOrigin::Reference) => format!(
-            "The camera measured the screen {how_much} {direction} than your tape or card measurement. The camera's depth reading can be a little off at a distance; if you measured carefully, yours is the better figure. If you're unsure, measure again."
+            "The camera measured the screen {how_much} {direction} than your tape or card measurement. Your measurement is usually more accurate, especially when the camera is far away. If you're unsure, measure again."
         ),
         _ => format!(
             "The camera measured the screen {how_much} {direction} than the TV says. The TV may be cropping the picture, or the size is wrong."
@@ -185,7 +185,7 @@ impl Quality {
                     "Usable. For a sharper result, redo it with the camera a little closer and away from reflections."
                 }
                 SIZE_LABEL => {
-                    "The camera and the declared size don't agree. See below before saving."
+                    "The screen sizes don't match. Check the difference below before saving."
                 }
                 "Dots recognised" => {
                     "Usable. For a sharper result, redo it with the whole screen in view and less glare."

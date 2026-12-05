@@ -9,16 +9,14 @@ pub(super) enum Operation {
     Apply,
     Save,
     Reset,
-    Clear,
 }
 
 impl Operation {
     pub(super) fn label(self) -> &'static str {
         match self {
-            Self::Apply => "Applying zero…",
+            Self::Apply => "Zeroing…",
             Self::Save => "Saving zero…",
-            Self::Reset => "Resetting zero…",
-            Self::Clear => "Clearing zero…",
+            Self::Reset => "Removing zero…",
         }
     }
 }
@@ -93,16 +91,16 @@ impl DeviceState {
                 self.alignment = match operation {
                     Operation::Apply => Alignment::Applied,
                     Operation::Save => Alignment::Saved,
-                    Operation::Reset | Operation::Clear => Alignment::NotVerified,
+                    Operation::Reset => Alignment::NotVerified,
                 };
                 self.unsaved = operation != Operation::Save;
                 self.notice = Some(match operation {
                     Operation::Apply => {
-                        "Applied, not saved. Aim at the center again and check the live crosshair before saving."
+                        "Zero set. Aim at the center again. If the red crosshair sits on it, press Save zero."
                     }
-                    Operation::Save => "Saved in Odyssey for this tracker.",
-                    Operation::Reset | Operation::Clear => {
-                        "Active zero removed. Save zero to persist this removal; capture again to realign."
+                    Operation::Save => "Zero saved.",
+                    Operation::Reset => {
+                        "Zero removed. Press Save zero to keep it removed, or zero again."
                     }
                 });
             }
@@ -213,8 +211,8 @@ mod tests {
     #[test]
     fn reset_removal_needs_save_even_without_verified_alignment() {
         let mut state = DeviceState::new(Alignment::Saved);
-        state.begin(Operation::Clear);
-        state.finish(Operation::Clear, Ok(()));
+        state.begin(Operation::Reset);
+        state.finish(Operation::Reset, Ok(()));
         assert_eq!(state.alignment, Alignment::NotVerified);
         assert!(state.needs_exit_warning());
         state.begin(Operation::Save);

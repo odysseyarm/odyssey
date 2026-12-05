@@ -70,10 +70,10 @@ fn source_words(source: &LookupSource) -> String {
                 .parent()
                 .and_then(|p| p.file_name())
                 .map_or_else(String::new, |n| format!(" ({})", n.to_string_lossy()));
-            format!("The display's own EDID, read from the system's display list{connector}")
+            format!("Display information from the computer's display list{connector}")
         }
         LookupSource::WindowsRegistry(_) => {
-            "The display's own EDID, read from the Windows display registry".into()
+            "Display information from the Windows display registry".into()
         }
         LookupSource::Unavailable => "No display information was available".into(),
     }
@@ -137,16 +137,16 @@ impl Finding {
                     f64::from(p.height_mm) / 10.0
                 );
                 if self.demo {
-                    format!("Demo: pretending the TV reports {size}")
+                    format!("Demo screen size: {size}")
                 } else {
-                    format!("We read the screen size from the TV itself: {size}")
+                    format!("The TV reports a screen size of {size}")
                 }
             }
             FindingKind::Doubtful { .. } => {
                 "This display reports a size, but it doesn't look right".into()
             }
             FindingKind::NoSize => "This display doesn't report its size".into(),
-            FindingKind::Missing(_) => "We couldn't read this display's size".into(),
+            FindingKind::Missing(_) => "Couldn't read the display size".into(),
         }
     }
 
@@ -155,8 +155,7 @@ impl Finding {
         match self.kind {
             FindingKind::Found(_) => None,
             _ => Some(
-                "If you can, enter the size printed on the box or the sticker. It's optional but recommended: \
-                 without it the camera measures the size itself, which is slightly less accurate.",
+                "Enter the size printed on the box or the sticker for a more accurate result. Leave it blank to use the camera's measurement.",
             ),
         }
     }
@@ -216,7 +215,7 @@ fn suspect_words(reason: SuspectReason) -> String {
         SuspectReason::TooSmall => "the size is smaller than any real screen.".into(),
         SuspectReason::TooLarge => "the size is larger than any real screen.".into(),
         SuspectReason::AspectPlaceholder => {
-            "the numbers look like an aspect ratio (such as 16 by 9), not a size.".into()
+            "the numbers look like a picture shape (such as 16 by 9).".into()
         }
         SuspectReason::AspectMismatch {
             size_aspect,
@@ -233,15 +232,15 @@ fn note_words(note: &LookupNote) -> String {
     match note {
         LookupNote::UnsupportedPlatform => "this system can't look up display information.".into(),
         LookupNote::NoMonitorName => "the display has no name to look it up by.".into(),
-        LookupNote::NotFound => "no display information matches this monitor.".into(),
+        LookupNote::NotFound => "there's no information for the chosen display.".into(),
         LookupNote::Ambiguous { candidates } => {
-            format!("{candidates} displays match this monitor, so none could be picked safely.")
+            format!("{candidates} displays match, so Odyssey couldn't tell which one to use.")
         }
         LookupNote::NoNativeResolution => {
             "the display's information has no resolution to check it against.".into()
         }
         LookupNote::ResolutionMismatch { native, screen } => format!(
-            "its resolution ({} × {}) doesn't fit this monitor ({} × {}).",
+            "the reported resolution ({} × {}) doesn't match the chosen display ({} × {}).",
             native.0, native.1, screen.0, screen.1
         ),
         LookupNote::Unreadable(kind) => {

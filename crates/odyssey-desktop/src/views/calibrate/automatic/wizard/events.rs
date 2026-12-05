@@ -16,7 +16,7 @@ impl Wizard {
         let Err(error) = self.worker.send(command) else {
             return;
         };
-        let details = "the camera thread is no longer running".to_string();
+        let details = "Camera controls stopped working. Restart Odyssey and try again.".to_string();
         match error.0 {
             Command::Close => {}
             Command::ListCameras => {
@@ -146,7 +146,7 @@ impl Wizard {
             self.auto_start = false;
             let name = self.camera_choice.take().unwrap_or_default();
             self.note(
-                format!("Camera '{name}' isn't connected, so pick one below."),
+                format!("Camera '{name}' wasn't found. Pick a camera below."),
                 cx,
             );
         }

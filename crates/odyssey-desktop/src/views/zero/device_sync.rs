@@ -1,5 +1,4 @@
 use gpui::{App, AppContext as _, Context, Window};
-use odyssey_hub_common::device::DeviceCapabilities;
 
 use super::device_controls::DeviceControls;
 use super::{TRACKING_MAX_AGE, ZeroView};
@@ -14,10 +13,7 @@ impl ZeroView {
                 .cloned();
             controls.update(cx, |controls, cx| controls.sync_connection(device, cx));
         }
-        for device in devices
-            .iter()
-            .filter(|device| device.capabilities.contains(DeviceCapabilities::EVENTS))
-        {
+        for device in devices.iter().filter(|device| device.events_connected) {
             if self.controls.contains_key(&device.uuid) {
                 continue;
             }
@@ -56,7 +52,7 @@ impl ZeroView {
                 controls.update(cx, |controls, cx| {
                     controls
                         .state
-                        .cancel("Tracker selection changed. Waiting for shot cancelled.");
+                        .cancel("You switched trackers. Stopped waiting for a shot.");
                     cx.notify();
                 });
             }
@@ -90,10 +86,6 @@ impl ZeroView {
             let controls_state = controls.read(cx);
             let ready = self.selected_device == Some(uuid)
                 && controls_state.connected
-                && controls_state
-                    .device
-                    .capabilities
-                    .contains(DeviceCapabilities::EVENTS)
                 && controls_state.device.events_connected
                 && controls_state.delay_loaded
                 && !controls_state.pending
@@ -109,7 +101,7 @@ impl ZeroView {
                     controls.ready = ready;
                     if !ready {
                         controls.state.cancel(
-                            "Tracking unavailable or tracker changed. Waiting for shot cancelled.",
+                            "The tracker lost sight of the screen. Stopped waiting for a shot.",
                         );
                     }
                     cx.notify();
@@ -121,57 +113,50 @@ impl ZeroView {
 
     pub(super) fn readiness_message(&self, cx: &App) -> &'static str {
         let Some(uuid) = self.selected_device else {
-            return if self
-                .devices
-                .iter()
-                .any(|device| device.capabilities.contains(DeviceCapabilities::EVENTS))
-            {
-                "Select one tracker above. Capture only affects the selected tracker."
+            return if self.devices.iter().any(|device| device.events_connected) {
+                "Choose a tracker above."
             } else {
-                "Connect a tracker to begin. The center target stays ready while you connect."
+                "Plug in or switch on a tracker to begin."
             };
         };
         let Some(device) = self.devices.iter().find(|device| device.uuid == uuid) else {
-            return "Selected tracker disconnected. Reconnect it, or explicitly select another tracker. Waiting for shot is cancelled.";
+            return "The tracker is offline. Plug it in or switch it on, or choose another tracker above.";
         };
-        if !device.capabilities.contains(DeviceCapabilities::EVENTS) {
-            return "Selected device cannot stream tracking. Choose a tracker, not a control board or bootloader.";
-        }
         if !device.events_connected {
-            return "Tracker connected, event stream unavailable. Restore tracking connection before capturing.";
+            return "This device isn't sending its aim. Check it is a tracker and switched on, or choose another above.";
         }
         let workspace = self.workspace.read(cx);
         if workspace.calibration_loading {
-            return "Loading screen calibration…";
+            return "Checking the screen calibration…";
         }
         let Some(screen) = workspace.calibrations.get(&self.monitor) else {
             return if workspace.saved_calibration_ids.is_empty() {
-                "No saved screen calibration. Return to workspace and finish screen calibration before aligning."
+                "This screen isn't calibrated yet. Go back to Setup and press Calibrate screen."
             } else {
-                "Saved calibrations exist, but none is assigned to this display. Return to workspace and check the selected display."
+                "This display has no calibration. Go back to Setup, then calibrate it or choose the display you calibrated."
             };
         };
         if let Some(controls) = self.controls.get(&uuid) {
             let controls = controls.read(cx);
             if controls.pending {
-                return "Loading or updating shot delay…";
+                return "Getting ready…";
             }
             if !controls.delay_loaded {
-                return "Shot delay unavailable. Reload it below before capturing.";
+                return "Couldn't read the shot delay. Press Reload shot delay below.";
             }
             if controls.state.pending.is_some() {
-                return "Command in flight. Wait for its acknowledgement before capturing again.";
+                return "Working. Wait a moment.";
             }
             if controls.ready {
-                return "Tracking ready. Aim at the center, then press Z once. Click the target to restore keyboard focus after editing delay.";
+                return "Ready. Aim at the center of the target and press the Z key. If nothing happens, click the target once and try again.";
             }
         }
         if self.tracking.get(&uuid).is_some_and(|(event, received)| {
             received.elapsed() <= TRACKING_MAX_AGE && event.screen_id != u32::from(*screen)
         }) {
-            "Tracking another screen. Aim at this screen's markers before capturing."
+            "The tracker is looking at a different screen. Point it at this one."
         } else {
-            "Waiting for fresh tracking on this screen. Keep screen markers visible and aim toward the center."
+            "The tracker can't see this screen's markers yet. Check the markers are on, then point the tracker at the center."
         }
     }
 }

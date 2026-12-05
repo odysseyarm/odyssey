@@ -77,7 +77,7 @@ pub(crate) fn screen_hint(hint: Hint) -> Message {
         Hint::DepthPoor => message(
             Attention,
             Icon::Cube,
-            "The depth sensor can't read the screen well",
+            "The camera can't read the screen well",
             "Keep the camera still and away from direct sunlight and shiny reflections, then try nudging it a little.",
         ),
         Hint::CameraTiltedTooMuch => message(
@@ -159,12 +159,12 @@ pub(crate) fn failure_message(kind: FailureKind, size_origin: Option<SizeOrigin>
         ),
         FailureKind::ScreenDots => (
             Icon::Viewfinder,
-            "I couldn't see the dot pattern",
+            "The camera couldn't see the dot pattern",
             "Keep the camera still with the whole screen in view, then try again.".into(),
         ),
         FailureKind::ScreenDepth => (
             Icon::Cube,
-            "The depth sensor couldn't read the screen",
+            "The camera couldn't read the screen",
             "Keep the camera steady and away from direct sunlight and reflections on the screen, then try again.".into(),
         ),
         FailureKind::ScreenGeometry => (
@@ -181,7 +181,7 @@ pub(crate) fn failure_message(kind: FailureKind, size_origin: Option<SizeOrigin>
             Icon::Crop,
             "The TV is cutting off the picture",
             format!(
-                "The {} of the picture can't be seen, so the TV's size doesn't match what the camera sees. Turn off overscan in the TV's picture settings ('Just Scan', 'Screen Fit' or 'PC mode'), then try again. If you can't, go back and clear any size you typed so the camera measures it. If the TV reported a size, also tick \"Measure the size with the camera\" there; that works with the picture cut off.",
+                "The TV is cutting off the {}. In the TV's picture settings, look for 'Just Scan', 'Screen Fit' or 'PC mode'. Turn it on and try again. If you can't show the whole picture, go back and clear any size you entered. If the TV gave Odyssey a size, tick \"Measure the size with the camera\".",
                 sides_words(sides)
             ),
         ),
@@ -294,7 +294,7 @@ pub(crate) const MARKER_RULES: [(&str, &str); 6] = [
     ),
     (
         "A straight row of three",
-        "Three of the six must lie in a nearly straight row, with one clearly between the other two, and no other marker near that line. At least one more marker must be lower than the row's left end. The tracker finds the markers by that row; the numbers on the picture follow from it.",
+        "Put 3 markers in a nearly straight row, with one clearly between the other two. Keep the other markers away from that line. Put at least one more marker below the left end of the row.",
     ),
     (
         "Not too close together",

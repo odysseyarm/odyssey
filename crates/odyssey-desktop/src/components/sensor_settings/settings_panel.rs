@@ -10,10 +10,10 @@ use gpui::{
     WeakEntity, Window, div, px,
 };
 use odyssey_hub_client::client::Client;
-use odyssey_hub_common::device::{Device, DeviceCapabilities};
+use odyssey_hub_common::device::Device;
 
 use super::field_issue::{FieldIssue, visible_issue};
-use super::general_config::{IMPACT_THRESHOLD_FIELD, SHOT_DELAY_FIELD, SUPPRESS_FIELD};
+use super::general_config::{IMPACT_THRESHOLD_FIELD, SUPPRESS_FIELD};
 use super::number_field::{bind_text, number_row, push_text};
 use super::op_status::{rpc_failure, status_line};
 use super::pag_sensor_panel::PagPanel;
@@ -45,7 +45,6 @@ pub(crate) struct SensorSettings {
     queue: UnboundedSender<SettingsOperation>,
     impact_threshold: Entity<InputState>,
     suppress_ms: Entity<InputState>,
-    shot_delay: Entity<InputState>,
     paj_near_field: PajPanel,
     paj_wide_field: PajPanel,
     pag: PagPanel,
@@ -56,8 +55,7 @@ pub(crate) struct SensorSettings {
 fn target_for(device: Device) -> LoadTarget {
     // General settings can use the control plane. Register access needs a live
     // events connection, whether it arrives over USB or Bluetooth.
-    let can_tune_sensors =
-        device.capabilities.contains(DeviceCapabilities::EVENTS) && device.events_connected;
+    let can_tune_sensors = device.events_connected;
     LoadTarget {
         device,
         can_tune_sensors,
@@ -86,16 +84,15 @@ impl SensorSettings {
                 &mut f.impact_threshold
             }),
             suppress_ms: bind_text(window, cx, &mut subscriptions, |f| &mut f.suppress_ms),
-            shot_delay: bind_text(window, cx, &mut subscriptions, |f| &mut f.shot_delay),
             paj_near_field: PajPanel::new(
-                "Near Field",
+                "Near-field camera",
                 |f| &mut f.paj_near_field,
                 window,
                 cx,
                 &mut subscriptions,
             ),
             paj_wide_field: PajPanel::new(
-                "Wide Field",
+                "Wide-field camera",
                 |f| &mut f.paj_wide_field,
                 window,
                 cx,
@@ -146,7 +143,6 @@ impl SensorSettings {
             cx,
         );
         push_text(&self.suppress_ms, &self.form.suppress_ms, window, cx);
-        push_text(&self.shot_delay, &self.form.shot_delay, window, cx);
         self.paj_near_field
             .push(&self.form.paj_near_field, window, cx);
         self.paj_wide_field
@@ -179,8 +175,8 @@ impl SensorSettings {
             .child(
                 button(
                     "save",
-                    "Save to device",
-                    "Write these values and keep them across power cycles",
+                    "Save tracker settings",
+                    "Keep the tracker settings when you switch it off.",
                 )
                 .primary()
                 .disabled(busy || has_invalid)
@@ -192,7 +188,7 @@ impl SensorSettings {
                 button(
                     "try",
                     "Try without saving",
-                    "Write these values for this session only",
+                    "The tracker uses these settings until you switch it off.",
                 )
                 .outline()
                 .disabled(busy || has_invalid)
@@ -201,16 +197,20 @@ impl SensorSettings {
                 })),
             )
             .child(
-                button("reload", "Reload", "Discard edits and re-read the device")
-                    .outline()
-                    .disabled(busy)
-                    .on_click(cx.listener(|this, _, _, _| this.send(SettingsOperation::Load))),
+                button(
+                    "reload",
+                    "Reload settings",
+                    "Throw away your edits and show the current settings.",
+                )
+                .outline()
+                .disabled(busy)
+                .on_click(cx.listener(|this, _, _, _| this.send(SettingsOperation::Load))),
             )
             .child(
                 button(
                     "restore",
-                    "Restore defaults",
-                    "Fill the form with factory values; nothing is written yet",
+                    "Fill in defaults",
+                    "Replace your edits with the original settings. Press Try without saving or Save tracker settings to use them.",
                 )
                 .outline()
                 .disabled(busy)
@@ -227,52 +227,28 @@ impl SensorSettings {
         palette: &Palette,
     ) -> impl IntoElement {
         let issue = |field: &str| visible_issue(issues, field, show_issues);
-        div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(section(
-                "Impact detection",
-                palette,
-                [
-                    number_row(
-                        IMPACT_THRESHOLD_FIELD,
-                        &self.impact_threshold,
-                        None,
-                        issue(IMPACT_THRESHOLD_FIELD),
-                        palette,
-                    )
-                    .into_any_element(),
-                    number_row(
-                        SUPPRESS_FIELD,
-                        &self.suppress_ms,
-                        Some("ms".into()),
-                        issue(SUPPRESS_FIELD),
-                        palette,
-                    )
-                    .into_any_element(),
-                ],
-            ))
-            // Shot delay lives on this computer, not on the device.
-            .child(section(
-                "This computer",
-                palette,
-                [
-                    number_row(
-                        SHOT_DELAY_FIELD,
-                        &self.shot_delay,
-                        Some("ms".into()),
-                        issue(SHOT_DELAY_FIELD),
-                        palette,
-                    )
-                    .into_any_element(),
-                    div()
-                        .text_xs()
-                        .text_color(palette.fg_muted)
-                        .child("Stored on this computer, not on the device.")
-                        .into_any_element(),
-                ],
-            ))
+        div().flex().flex_col().gap_3().child(section(
+            "Impact detection",
+            palette,
+            [
+                number_row(
+                    IMPACT_THRESHOLD_FIELD,
+                    &self.impact_threshold,
+                    None,
+                    issue(IMPACT_THRESHOLD_FIELD),
+                    palette,
+                )
+                .into_any_element(),
+                number_row(
+                    SUPPRESS_FIELD,
+                    &self.suppress_ms,
+                    Some("milliseconds".into()),
+                    issue(SUPPRESS_FIELD),
+                    palette,
+                )
+                .into_any_element(),
+            ],
+        ))
     }
 
     /// The per-sensor panels, or a pointer to USB when register access is down.
@@ -307,10 +283,10 @@ impl SensorSettings {
                 .border_t_1()
                 .border_color(palette.line)
                 .pt_2()
-                .child(heading("Sensor tuning", palette))
+                .child(heading("Camera settings", palette))
                 .child(div().text_xs().text_color(palette.fg_muted).child(
-                    "Sensor tuning needs an active sensor data connection. Connect \
-                             over USB or Bluetooth, then reload the settings.",
+                    "Connect the tracker by USB or Bluetooth to change camera settings. \
+                     Then press Reload settings.",
                 ))
                 .into_any_element(),
         }
@@ -341,8 +317,8 @@ fn section(
 impl Render for SensorSettings {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let device = &self.target.device;
-        let has_control = device.capabilities.contains(DeviceCapabilities::CONTROL);
-        let has_events = device.capabilities.contains(DeviceCapabilities::EVENTS);
+        let has_control = device.control;
+        let has_events = device.events_connected;
         let family = SensorFamily::for_product(device.product_id);
         if family.is_none() || !(has_control || has_events) {
             return div();
@@ -367,9 +343,9 @@ impl Render for SensorSettings {
             .cursor_pointer()
             .hover(|style| style.text_color(palette.accent_ink))
             .child(if self.is_open {
-                "▾ Device Settings"
+                "▾ Hide tracker settings"
             } else {
-                "▸ Device Settings"
+                "▸ Tracker settings"
             })
             .on_click(cx.listener(|this, _, _, cx| {
                 this.is_open = !this.is_open;
@@ -469,7 +445,7 @@ async fn run_operation(
                 .await
                 .unwrap_or_else(|error| {
                     tracing::error!("writing settings task failed: {error}");
-                    rpc_failure("write the settings", &error)
+                    rpc_failure("change the settings", &error)
                 });
             this.update_in(cx, |this, _, cx| {
                 this.form.finish_write(status);

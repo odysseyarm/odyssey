@@ -177,11 +177,11 @@ impl Shell {
         div().absolute().size_full().flex().items_center().justify_center().bg(gpui::black().opacity(0.55))
             .child(ui::card(p).w_full().max_w(px(480.0)).m_6().gap_4()
                 .child(ui::card_title(p, if saving { "Saving calibration" } else { "Leave calibration?" }))
-                .child(div().text_sm().child(if saving { "Wait for the save to finish before leaving. Your accepted result is being written." } else { "This stops the camera and discards the unfinished measurement. Saved calibrations stay unchanged." }))
+                .child(div().text_sm().child(if saving { "Wait a moment. Your calibration is being saved." } else { "This stops the camera and throws away the unfinished calibration. Calibrations you already saved are kept." }))
                 .child(div().flex().flex_wrap().gap_3()
-                    .child(button("keep-calibrating", "Stay here", ButtonKind::Primary, p)
+                    .child(button("keep-calibrating", "Stay", ButtonKind::Primary, p)
                         .on_click(cx.listener(|this, _, _, cx| { this.pending_page = None; cx.notify(); })))
-                    .child(button("leave-calibration", "Discard and leave", ButtonKind::Danger, p).disabled(saving)
+                    .child(button("leave-calibration", "Leave without saving", ButtonKind::Danger, p).disabled(saving)
                         .on_click(cx.listener(|this, _, window, cx| {
                             let page = this.pending_page.take();
                             this.finish_calibration(cx);
@@ -258,10 +258,7 @@ impl Render for Shell {
                 hub.devices
                     .iter()
                     .find(|device| device.uuid == uuid)
-                    .map_or_else(
-                        || "Selected tracker disconnected".to_owned(),
-                        views::device_label,
-                    )
+                    .map_or_else(|| "Tracker offline".to_owned(), views::device_label)
             },
         );
         let context_bar = div()
@@ -286,7 +283,7 @@ impl Render for Shell {
             .child(
                 button(
                     "change-context",
-                    "Change selection",
+                    "Change display or tracker",
                     ButtonKind::Ghost,
                     palette,
                 )
@@ -391,6 +388,7 @@ pub(crate) fn finish_calibration(cx: &mut App) {
 /// Opens the main window and starts the services behind it.
 pub(crate) fn launch(cx: &mut App) {
     gpui::init(cx);
+    theme::load_ui_font(cx);
     cx.set_global(ActivePalette(Palette::for_appearance(
         cx.window_appearance(),
     )));

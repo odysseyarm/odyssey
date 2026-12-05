@@ -9,7 +9,7 @@ use gpui::{
     KeyDownEvent, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
     Styled as _, Subscription, Task, Window, div, px,
 };
-use odyssey_hub_common::device::{Device, DeviceCapabilities, EventsTransport};
+use odyssey_hub_common::device::{Device, DfuMode, EventsTransport};
 use odyssey_protocol::Port;
 
 use super::frame::{PresentedFrame, frame_view};
@@ -19,24 +19,20 @@ use crate::runtime;
 use crate::theme::palette;
 
 const MAX_FPS: u8 = 15;
-const CAMERA_OPTIONS: [&str; 2] = ["NF — near field", "WF — wide field"];
+const CAMERA_OPTIONS: [&str; 2] = ["Near-field camera", "Wide-field camera"];
 
 fn unavailable(device: &Device, is_updating: bool) -> Option<&'static str> {
     if is_updating {
-        Some("Image capture is unavailable during a firmware update.")
-    } else if device.capabilities.contains(DeviceCapabilities::DFU)
-        && !device.capabilities.contains(DeviceCapabilities::CONTROL)
-    {
-        Some("Image capture requires normal application firmware, not bootloader mode.")
-    } else if !device.capabilities.contains(DeviceCapabilities::CONTROL)
-        || !device.capabilities.contains(DeviceCapabilities::EVENTS)
+        Some("Wait for the firmware update to finish before starting the preview.")
+    } else if device.dfu != DfuMode::None && !device.control {
+        Some("The tracker is in update mode. Finish the update before starting the preview.")
+    } else if !device.control
+        || !device.events_connected
         || device.events_transport != EventsTransport::Wired
     {
         Some(
-            "USB only: connect this device directly by USB and select USB sensor events. BLE and dongle links cannot carry images.",
+            "Plug the tracker directly into this computer by USB. If you see Connection settings, open it and press Use USB.",
         )
-    } else if !device.events_connected {
-        Some("The USB sensor connection is not available. Capture has stopped.")
     } else {
         None
     }
@@ -153,7 +149,7 @@ impl ImageDialog {
             camera: Port::Nf,
             fps,
             running: false,
-            status: "Stopped.".to_owned(),
+            status: "Preview is off".to_owned(),
             error: None,
             latest: None,
             rebooting: false,
@@ -188,9 +184,9 @@ impl ImageDialog {
             self.running = false;
             self.session = None;
             if is_legacy(&self.device) {
-                "USB unavailable. Legacy image mode still requires reboot/power-cycle and reconnect."
+                "USB preview unavailable. If you started the preview, restart the tracker to track again."
             } else {
-                "Stopped: the USB image connection is unavailable."
+                "USB preview unavailable"
             }
             .clone_into(&mut self.status);
         }
@@ -213,18 +209,20 @@ impl ImageDialog {
         match event {
             SessionEvent::Started => {
                 if legacy {
-                    "Capturing legacy USB images. Tracking is stopped until reboot/reconnect."
+                    "Preview is on. Restart the tracker when you're ready to track again."
                 } else {
-                    "Capturing USB images. Tracking paused until Stop or close."
+                    "Preview is on. Press Stop preview or Close to track again."
                 }
                 .clone_into(&mut self.status);
             }
             SessionEvent::StartFailed(cause) => {
-                self.error = Some(format!("Could not start USB image capture: {cause}"));
+                self.error = Some(format!(
+                    "Couldn't start the camera preview. Check the USB cable, then try again. ({cause})"
+                ));
                 if legacy {
-                    "No preview active. Legacy startup may have changed sensor mode: reboot/power-cycle and reconnect before tracking."
+                    "Tracking may have stopped. Restart the tracker before trying again."
                 } else {
-                    "Stopped; no image session is active."
+                    "Preview is off"
                 }
                 .clone_into(&mut self.status);
                 self.running = false;
@@ -234,9 +232,9 @@ impl ImageDialog {
             SessionEvent::Ended(failure) => {
                 self.error = Some(failure);
                 if legacy {
-                    "Pixels stopped. Legacy tracking is NOT restored; reboot/power-cycle and reconnect."
+                    "Preview stopped. Restart the tracker to track again."
                 } else {
-                    "Stopped. Any displayed image is the last received frame."
+                    "Preview stopped"
                 }
                 .clone_into(&mut self.status);
                 self.running = false;
@@ -249,7 +247,7 @@ impl ImageDialog {
     fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.set_latest(None, window);
         self.error = None;
-        "Starting USB image session…".clone_into(&mut self.status);
+        "Starting camera preview…".clone_into(&mut self.status);
         let legacy = is_legacy(&self.device);
         if legacy {
             self.needs_reboot.update(cx, |needs_reboot, cx| {
@@ -274,9 +272,9 @@ impl ImageDialog {
         self.running = false;
         self.session = None;
         if is_legacy(&self.device) {
-            "Pixels stopped. Legacy tracking is NOT restored: reboot/power-cycle and reconnect."
+            "Preview stopped. Restart the tracker to track again."
         } else {
-            "Stopped. Last received frame is frozen; normal tracking is being restored."
+            "Preview stopped. Tracking is starting again."
         }
         .clone_into(&mut self.status);
         cx.notify();
@@ -286,8 +284,7 @@ impl ImageDialog {
         self.running = false;
         self.session = None;
         self.rebooting = true;
-        "Stopping pixels and requesting legacy reboot; waiting for reconnect is required."
-            .clone_into(&mut self.status);
+        "Asking tracker to restart…".clone_into(&mut self.status);
         cx.notify();
         let device = self.device.clone();
         let client = cx.global::<HubHandle>().0.read(cx).client();
@@ -299,15 +296,15 @@ impl ImageDialog {
                         .reboot_device()
                         .await
                         .map_err(|cause| cause.to_string()),
-                    None => Err("not connected to the hub".to_owned()),
+                    None => Err("Odyssey isn't ready yet".to_owned()),
                 }
             })
             .await
             .unwrap_or_else(|cause| Err(cause.to_string()));
             let _ = this.update(cx, |this, cx| {
                 match result {
-                    Ok(()) => "Reboot acknowledged. Wait for the device to reconnect; acknowledgement alone does not confirm tracking recovery.".clone_into(&mut this.status),
-                    Err(cause) => this.error = Some(format!("Reboot failed: {cause}. Fully power-cycle the unit and reconnect.")),
+                    Ok(()) => "Wait for the tracker to reconnect by USB before checking whether tracking works again.".clone_into(&mut this.status),
+                    Err(cause) => this.error = Some(format!("Couldn't restart the tracker. Switch it off and back on. Then plug it in by USB. ({cause})")),
                 }
                 this.rebooting = false;
                 cx.notify();
@@ -336,16 +333,16 @@ impl Render for ImageDialog {
 
         let toggle = if self.running {
             Button::new("image-stop")
-                .label("Stop")
+                .label("Stop preview")
                 .small()
                 .outline()
                 .on_click(cx.listener(|this, _, _, cx| this.stop(cx)))
         } else {
             Button::new("image-start")
                 .label(if legacy {
-                    "Enter legacy images (reboot required)"
+                    "Start preview (restart to track again)"
                 } else {
-                    "Start"
+                    "Start preview"
                 })
                 .small()
                 .outline()
@@ -379,7 +376,7 @@ impl Render for ImageDialog {
                         div()
                             .text_xl()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(format!("Image / IR — {}", crate::views::device_label(&self.device))),
+                            .child(format!("Camera preview: {}", crate::views::device_label(&self.device))),
                     )
                     .child(
                         Button::new("image-close")
@@ -390,9 +387,9 @@ impl Render for ImageDialog {
                     ),
             )
             .child(help(if legacy {
-                "Legacy PAJ7025: native 98×98 NF/WF images. Entering image mode stops tracking and IMU reports. Stop, close, error or disconnect stops pixels ONLY; reboot/power-cycle and reconnect are REQUIRED to restore tracking or switch camera. Saved settings are unchanged; unsaved sensor edits must be reapplied after reboot."
+                "The PAJ7025 shows pictures 98 pixels wide and 98 pixels tall. Starting the preview stops tracking and motion readings. Restart the tracker and wait for it to reconnect by USB before tracking again or switching cameras. Saved settings stay the same. You'll lose any unsaved camera settings when you restart."
             } else {
-                "Image-only capture. Tracking pauses until Stop or close; IMU/control remain available."
+                "The preview pauses tracking. The tracker still reports motion and responds to settings changes. Press Stop preview or Close to track again."
             }.into()))
             .children(reason.map(|reason| {
                 div().text_sm().text_color(palette.danger_ink).child(reason)
@@ -412,7 +409,7 @@ impl Render for ImageDialog {
                             .into_any_element(),
                     ))
                     .child(labelled(
-                        "Requested FPS",
+                        "Frames per second",
                         Select::new(&self.fps_select)
                             .small()
                             .w(px(80.0))
@@ -426,18 +423,15 @@ impl Render for ImageDialog {
                     div()
                         .text_sm()
                         .text_color(palette.warning_ink)
-                        .child("Tracking has not been restored. Reboot then wait for a new USB connection before using tracking/settings. If reboot is unavailable or recovery fails, fully power-cycle the device (disconnecting USB alone may leave a battery-powered unit on)."),
+                        .child("Press Restart tracker to stop the preview and restart the tracker. Wait for it to reconnect by USB before tracking or changing settings. If Restart tracker is unavailable or doesn't work, switch the tracker off and back on. Unplugging the USB cable can leave it running on battery power.")
                 )
                 .child(
                     div().child(
                         Button::new("image-reboot")
-                            .label("Stop images & reboot legacy device")
+                            .label("Restart tracker")
                             .small()
                             .outline()
-                            .disabled(
-                                self.rebooting
-                                    || !self.device.capabilities.contains(DeviceCapabilities::CONTROL),
-                            )
+                            .disabled(self.rebooting || !self.device.control)
                             .on_click(cx.listener(|this, _, _, cx| this.reboot(cx))),
                     ),
                 )
@@ -454,7 +448,7 @@ impl Render for ImageDialog {
                     palette,
                 )
                 .into_any_element(),
-                None => help("No image received.".into()).into_any_element(),
+                None => help("No picture yet".into()).into_any_element(),
             })
     }
 }

@@ -64,8 +64,8 @@ impl DeviceControls {
         let disconnected = self.disconnected.clone();
         let done = runtime::spawn(async move {
             tokio::select! {
-                () = disconnected.cancelled() => Err("Tracker disconnected. Reload shot delay after reconnecting.".to_owned()),
-                result = tokio::time::timeout(Duration::from_secs(10), command) => result.unwrap_or_else(|_| Err("Shot delay command timed out. Reload before capturing.".to_owned())),
+                () = disconnected.cancelled() => Err("The tracker went offline. Reconnect it, then press Reload shot delay.".to_owned()),
+                result = tokio::time::timeout(Duration::from_secs(10), command) => result.unwrap_or_else(|_| Err("Odyssey didn't answer in time. Press Reload shot delay.".to_owned())),
             }
         });
         let controls = cx.entity();
@@ -102,7 +102,9 @@ impl DeviceControls {
                     .device(device)
                     .get_shot_delay()
                     .await
-                    .map_err(|error| format!("Could not load shot delay: {error}"))
+                    .map_err(|error| {
+                        format!("Couldn't read the shot delay. Press Reload shot delay. ({error})")
+                    })
             },
             move |controls, delay_ms, _| {
                 controls.delay_loaded = true;
@@ -129,12 +131,12 @@ impl DeviceControls {
                     .device(device)
                     .set_shot_delay(delay_ms)
                     .await
-                    .map_err(|error| format!("Shot delay not set: {error}. Retry Set."))
+                    .map_err(|error| format!("Couldn't change the shot delay. Press Reload shot delay, then try again. ({error})"))
             },
             |controls, (), _| {
                 controls.delay_loaded = true;
                 controls.delay_notice =
-                    Some("Shot delay set for this session. Save delay to persist it.");
+                    Some("Shot delay changed until you close Odyssey. Press Save delay to keep it.");
             },
             cx,
         );
@@ -155,11 +157,11 @@ impl DeviceControls {
                     .device(device)
                     .reset_shot_delay()
                     .await
-                    .map_err(|error| format!("Shot delay not reset: {error}. Retry Reset."))
+                    .map_err(|error| format!("Couldn't restore the default shot delay. Press Reload shot delay, then try again. ({error})"))
             },
             move |controls, delay_ms, _| {
                 controls.delay_loaded = true;
-                controls.delay_notice = Some("Default shot delay restored; not saved.");
+                controls.delay_notice = Some("Default shot delay restored. Press Save delay to keep it.");
                 if controls.state.shot_delay_revision() == revision {
                     controls.state.set_shot_delay_ms(delay_ms);
                 }
@@ -181,10 +183,10 @@ impl DeviceControls {
             async move {
                 let client = client.device(device);
                 client.set_shot_delay(delay_ms).await.map_err(|error| {
-                    format!("Shot delay not set or saved: {error}. Retry Save delay.")
+                    format!("Couldn't save the shot delay. Press Reload shot delay, then try again. ({error})")
                 })?;
                 client.save_shot_delay().await.map_err(|error| {
-                    format!("Shot delay set but not saved: {error}. Retry Save delay.")
+                    format!("Shot delay changed, but it couldn't be saved. Press Reload shot delay, then press Save delay again. ({error})")
                 })
             },
             |controls, (), _| {
@@ -210,7 +212,7 @@ impl DeviceControls {
                 div()
                     .text_sm()
                     .text_color(p.fg_strong)
-                    .child("Shot delay (ms)"),
+                    .child("Shot delay (milliseconds)"),
             )
             .child(
                 div()
@@ -245,7 +247,7 @@ impl DeviceControls {
                     .flex_wrap()
                     .gap_2()
                     .child(
-                        button("zero-delay-set", "Set delay", ButtonKind::Secondary, p)
+                        button("zero-delay-set", "Try this delay", ButtonKind::Secondary, p)
                             .small()
                             .disabled(busy)
                             .on_click(
@@ -253,12 +255,15 @@ impl DeviceControls {
                             ),
                     )
                     .child(
-                        button("zero-delay-reset", "Reset delay", ButtonKind::Secondary, p)
-                            .small()
-                            .disabled(busy)
-                            .on_click(
-                                cx.listener(|controls, _, _, cx| controls.reset_shot_delay(cx)),
-                            ),
+                        button(
+                            "zero-delay-reset",
+                            "Restore default",
+                            ButtonKind::Secondary,
+                            p,
+                        )
+                        .small()
+                        .disabled(busy)
+                        .on_click(cx.listener(|controls, _, _, cx| controls.reset_shot_delay(cx))),
                     )
                     .child(
                         button("zero-delay-save", "Save delay", ButtonKind::Secondary, p)

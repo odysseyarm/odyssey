@@ -50,13 +50,15 @@ pub(crate) async fn install(mut progress: impl FnMut(Phase)) -> Result<Installed
     )
     .await?;
     progress(Phase::Verifying);
-    verify(&archive, &pin.windows_x64.sha256).context("the Orbbec SDK download is corrupt")?;
+    verify(&archive, &pin.windows_x64.sha256)
+        .context("the Orbbec camera software download is corrupt")?;
 
     let eula = fetch(&pin.eula.url, 0, MAX_EULA_BYTES, &mut |_| {}).await?;
     verify(&eula, &pin.eula.sha256).context("the Orbbec licence download is corrupt")?;
 
     progress(Phase::Installing);
-    let staging = prepare_staging(&dest).context("could not prepare the SDK download folder")?;
+    let staging =
+        prepare_staging(&dest).context("could not prepare the camera software download folder")?;
     let unpacked = extract(&archive, &pin.windows_x64.files, &staging)
         .and_then(|()| std::fs::write(staging.join("EULA.txt"), &eula).map_err(Into::into))
         .and_then(|()| std::fs::write(staging.join(STAGED_OK), b"").map_err(Into::into));
@@ -149,7 +151,7 @@ fn extract(archive: &[u8], files: &[String], dest: &Path) -> Result<()> {
         .collect();
     if !missing.is_empty() {
         bail!(
-            "the archive does not contain {}; this app expects Orbbec SDK {}",
+            "the download is missing {}. Odyssey needs Orbbec camera software version {}",
             missing.join(", "),
             pin().version
         );
@@ -164,7 +166,7 @@ fn extract(archive: &[u8], files: &[String], dest: &Path) -> Result<()> {
                 .split('/')
                 .any(|part| part.is_empty() || part == "." || part == "..")
         {
-            bail!("unsafe SDK installation path: {file}");
+            bail!("unsafe camera software installation path: {file}");
         }
     }
 

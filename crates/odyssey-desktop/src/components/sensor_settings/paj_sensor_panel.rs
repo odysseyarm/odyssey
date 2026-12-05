@@ -165,14 +165,14 @@ impl PajPanel {
                     .child(number_row(
                         PAJ_AREA_MIN,
                         &self.area_min,
-                        Some("px".into()),
+                        Some("pixels".into()),
                         issue(PAJ_AREA_MIN),
                         palette,
                     ))
                     .child(number_row(
                         PAJ_AREA_MAX,
                         &self.area_max,
-                        Some("px".into()),
+                        Some("pixels".into()),
                         issue(PAJ_AREA_MAX),
                         palette,
                     ))

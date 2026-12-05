@@ -11,7 +11,7 @@ use crate::views::device_label::format_address;
 pub(super) const PAIRING_TIMEOUT_MS: u32 = 120_000;
 
 /// The UI-facing reason a call could not be made without a hub connection.
-pub(super) const NOT_CONNECTED: &str = "not connected to the hub";
+pub(super) const NOT_CONNECTED: &str = "Odyssey isn't ready yet. Wait a moment and try again.";
 
 #[derive(Default)]
 pub(super) struct PairingState {
@@ -29,7 +29,7 @@ pub(super) fn result_status(
 ) -> String {
     if !success {
         return format!(
-            "Pairing failed: {error}. Check both devices are nearby and in pairing mode, then choose Pair again."
+            "Pairing didn't finish. Keep the tracker near the dongle, then press Pair again. ({error})"
         );
     }
     let label = if paired_name.is_empty() {
@@ -37,22 +37,24 @@ pub(super) fn result_status(
     } else {
         format!("{paired_name} ({})", format_address(paired_address))
     };
-    format!("Paired with {label}. Please unplug and replug the dongle.")
+    format!("Paired with {label}. Unplug the dongle and plug it back in.")
 }
 
 impl PairingState {
     pub(super) fn started(&mut self) {
         self.pairing = true;
-        self.status = "Pairing… keep both devices nearby (up to two minutes).".into();
+        self.status = "Pairing tracker and dongle… Keep them nearby. Wait up to 2 minutes.".into();
     }
 
     pub(super) fn start_failed(&mut self, error: impl std::fmt::Display) {
-        self.error(error);
+        self.error(format_args!(
+            "Couldn't start pairing. Check the tracker is switched on and the dongle is plugged in, then press Pair again. ({error})"
+        ));
         self.pairing = false;
     }
 
     pub(super) fn cancelled(&mut self) {
-        self.status = "Cancelled".into();
+        self.status = "Pairing cancelled".into();
         self.pairing = false;
     }
 
@@ -62,7 +64,7 @@ impl PairingState {
     }
 
     pub(super) fn error(&mut self, error: impl std::fmt::Display) {
-        self.status = format!("Error: {error}");
+        self.status = error.to_string();
     }
 
     pub(super) fn bonds_cleared(&mut self, message: &str) {
@@ -101,23 +103,27 @@ impl PairTarget {
 
     pub(super) fn clear_label(&self) -> &'static str {
         match self {
-            Self::Dongle(_) => "Clear Bonds",
-            Self::Device(_) => "Clear Bond",
+            Self::Dongle(_) => "Forget all trackers",
+            Self::Device(_) => "Forget all pairings",
         }
     }
 
     /// The question the clear button asks before it acts.
     pub(super) fn clear_prompt(&self) -> &'static str {
         match self {
-            Self::Dongle(_) => "Forget every device this dongle is bonded to?",
-            Self::Device(_) => "Forget this device's bond?",
+            Self::Dongle(_) => {
+                "Forget every tracker paired with this dongle? You'll need to pair them again."
+            }
+            Self::Device(_) => {
+                "Forget every computer and dongle paired with this tracker? You'll need to pair them again."
+            }
         }
     }
 
     pub(super) fn cleared_message(&self) -> &'static str {
         match self {
-            Self::Dongle(_) => "Bonds cleared",
-            Self::Device(_) => "Bond cleared",
+            Self::Dongle(_) => "All trackers forgotten",
+            Self::Device(_) => "All pairings forgotten",
         }
     }
 

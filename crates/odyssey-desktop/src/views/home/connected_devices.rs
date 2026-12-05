@@ -2,7 +2,7 @@
 
 use gpui::{
     AnyElement, Context, InteractiveElement as _, IntoElement as _, ParentElement as _,
-    StatefulInteractiveElement as _, Styled as _, div,
+    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div,
 };
 
 use super::{HomeEvent, HomeView};
@@ -13,7 +13,20 @@ use crate::theme::Palette;
 impl HomeView {
     pub(super) fn dongle_updates(&self, p: &Palette, cx: &Context<'_, Self>) -> Vec<AnyElement> {
         let manifest = self.manifest.read(cx).manifest.clone();
-        dongle_update_cards(&self.manager, manifest.as_ref(), p)
+        let mut cards = dongle_update_cards(&self.manager, manifest.as_ref(), p);
+        if let Some(error) = &self.manifest.read(cx).error {
+            cards.insert(
+                0,
+                ui::card(p)
+                    .id("firmware-status")
+                    .test_support()
+                    .gap_1()
+                    .child(ui::card_title(p, "Firmware updates unavailable"))
+                    .child(div().text_sm().text_color(p.fg_muted).child(error.clone()))
+                    .into_any_element(),
+            );
+        }
+        cards
     }
 
     pub(super) fn connected_devices(&self, p: &Palette, cx: &mut Context<'_, Self>) -> AnyElement {
@@ -64,7 +77,7 @@ impl HomeView {
             list = list.child(updating_device_row(*uuid, &self.manager, p));
         }
         ui::card(p)
-            .child(div().mb_3().child(ui::card_title(p, "Device details")))
+            .child(div().mb_3().child(ui::card_title(p, "Connected devices")))
             .child(list)
             .into_any_element()
     }

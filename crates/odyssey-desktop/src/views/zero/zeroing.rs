@@ -36,13 +36,12 @@ pub(super) async fn run_operation(
             Operation::Apply => tracker.zero(ZERO_TRANSLATION_M.into(), ZERO_TARGET.into(), sample).await,
             Operation::Save => tracker.save_zero().await,
             Operation::Reset => tracker.reset_zero().await,
-            Operation::Clear => tracker.clear_zero().await,
         }.map_err(|error| error.to_string())?;
         loop {
             tokio::select! {
-                () = disconnected.cancelled() => return Err("Tracker disconnected. Result unknown; reconnect and retry before trusting alignment.".to_owned()),
+                () = disconnected.cancelled() => return Err("The tracker went offline before it answered, so the zero may be wrong. Reconnect it and zero again.".to_owned()),
                 event = events.next() => {
-                    let event = event.ok_or("Hub result stream closed. Result unknown; retry.".to_owned())?
+                    let event = event.ok_or("Odyssey lost touch with the tracker, so the zero may be wrong. Zero again.".to_owned())?
                         .map_err(|error| error.to_string())?;
                     if let Event::DeviceEvent(DeviceEvent(source, kind)) = event
                         && source.uuid == device.uuid
@@ -58,15 +57,15 @@ pub(super) async fn run_operation(
         Ok(Ok(true)) => Ok(()),
         Ok(Ok(false)) => Err(Failure {
             message: match operation {
-                Operation::Apply => "Zero was not applied. Check tracking and screen calibration, then capture again.",
-                Operation::Save => "Zero was not saved. Keep this task open and retry Save zero.",
-                Operation::Reset | Operation::Clear => "Zero was not removed. Retry when the tracker is connected.",
+                Operation::Apply => "Couldn't zero. Check the tracker can see the screen's markers, then zero again.",
+                Operation::Save => "Couldn't save the zero. Stay on this screen and press Try again.",
+                Operation::Reset => "Couldn't remove the zero. Check the tracker is connected, then press Try again.",
             }.to_owned(),
             unknown: false,
         }),
         Ok(Err(message)) => Err(Failure { message, unknown: dispatched }),
         Err(_) => Err(Failure {
-            message: "No acknowledgement within 10 seconds. Result unknown; reconnect and retry before trusting alignment.".to_owned(),
+            message: "The tracker didn't answer within 10 seconds, so the zero may be wrong. Check it is switched on and nearby, then zero again.".to_owned(),
             unknown: dispatched,
         }),
     }
@@ -75,9 +74,7 @@ pub(super) async fn run_operation(
 fn acknowledged_result(operation: Operation, event: &DeviceEventKind) -> Option<bool> {
     match (operation, event) {
         (Operation::Apply | Operation::Reset, DeviceEventKind::ZeroResult(success))
-        | (Operation::Save | Operation::Clear, DeviceEventKind::SaveZeroResult(success)) => {
-            Some(*success)
-        }
+        | (Operation::Save, DeviceEventKind::SaveZeroResult(success)) => Some(*success),
         _ => None,
     }
 }

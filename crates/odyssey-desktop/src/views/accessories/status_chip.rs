@@ -19,12 +19,12 @@ pub(super) fn status_chip(
 ) -> impl IntoElement {
     let connected = *state == AccessoryConnectionState::Connected;
     let (label, bg, ink) = match state {
-        AccessoryConnectionState::Idle => ("Idle", p.surface_alt, p.fg_muted),
-        AccessoryConnectionState::Connecting => ("Connecting", p.info_soft, p.info_ink),
+        AccessoryConnectionState::Idle => ("Not connected", p.surface_alt, p.fg_muted),
+        AccessoryConnectionState::Connecting => ("Connecting…", p.info_soft, p.info_ink),
         AccessoryConnectionState::Connected => ("Connected", p.success_soft, p.success_ink),
-        AccessoryConnectionState::Failed => ("Connection failed", p.danger_soft, p.danger),
+        AccessoryConnectionState::Failed => ("Couldn't connect", p.danger_soft, p.danger),
         AccessoryConnectionState::RadioUnavailable => {
-            ("Radio unavailable", p.warning_soft, p.warning_ink)
+            ("Bluetooth unavailable", p.warning_soft, p.warning_ink)
         }
     };
     let dot = div()

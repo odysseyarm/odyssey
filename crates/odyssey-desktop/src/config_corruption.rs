@@ -91,9 +91,9 @@ impl Render for ConfigCorruptionModal {
         let palette = &theme::palette(cx);
         let count = self.corruptions.len();
         let intro = if count == 1 {
-            "The following configuration file was corrupted and could not be loaded. Default values are being used instead:"
+            "Odyssey couldn't read this settings file, so it is using the standard settings instead."
         } else {
-            "The following configuration files were corrupted and could not be loaded. Default values are being used instead:"
+            "Odyssey couldn't read these settings files, so it is using the standard settings instead."
         };
         let deleting = self.deleting;
 
@@ -145,7 +145,7 @@ impl Render for ConfigCorruptionModal {
                         .text_xl()
                         .font_weight(gpui::FontWeight::BOLD)
                         .text_color(palette.on_warning)
-                        .child("⚠️ Configuration File Warning"),
+                        .child("A settings file is damaged"),
                 ),
             )
             .child(
@@ -166,10 +166,8 @@ impl Render for ConfigCorruptionModal {
                             .flex_col()
                             .gap_1()
                             .text_sm()
-                            .child("You can continue using the application with default settings. To fix this issue, you can either:")
-                            .child("• Delete the corrupted file(s) to reset to defaults")
-                            .child("• Manually fix the JSON syntax errors in the file(s)")
-                            .child("• Restore from a backup if available"),
+                            .child("You can keep using Odyssey with the standard settings.")
+                            .child("To stop seeing this message, press Delete files. Odyssey then starts fresh. This can't be undone."),
                     )),
             );
         if self.delete_failed {
@@ -179,7 +177,7 @@ impl Render for ConfigCorruptionModal {
                     .py_3()
                     .text_sm()
                     .text_color(palette.danger_ink)
-                    .child("Some files could not be deleted. Check their permissions and try again, or continue with defaults."),
+                    .child("Some files couldn't be deleted. Try again, or press Continue with standard settings."),
             );
         }
         let card = card.child(
@@ -196,7 +194,7 @@ impl Render for ConfigCorruptionModal {
                         if deleting {
                             "Deleting…"
                         } else {
-                            "Delete Files"
+                            "Delete files"
                         },
                         ui::ButtonKind::Danger,
                         palette,
@@ -207,7 +205,7 @@ impl Render for ConfigCorruptionModal {
                 .child(
                     ui::button(
                         "continue-defaults",
-                        "Continue with Defaults",
+                        "Continue with standard settings",
                         ui::ButtonKind::Primary,
                         palette,
                     )

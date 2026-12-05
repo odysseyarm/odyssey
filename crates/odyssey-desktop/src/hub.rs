@@ -66,13 +66,7 @@ impl fmt::Display for StreamKind {
 }
 
 /// One message from the merged subscription stream, tagged with its origin.
-// `Event` carries a whole device event by value: it is moved once from the stream
-// into the loop, and boxing would add an allocation to every tracking event.
 #[derive(Debug)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "boxing would allocate once per tracking event, the hot path"
-)]
 enum HubUpdate {
     Devices(Result<Vec<Device>, RpcError>),
     Dongles(Result<Vec<DongleInfo>, RpcError>),
@@ -366,7 +360,7 @@ impl Hub {
                 self.client = None;
                 self.accessory_radios.clear();
                 self.accessory_radio_error =
-                    Some("Hub disconnected; radio status is unavailable.".into());
+                    Some("Odyssey isn't ready yet. Wait a moment and try again.".into());
             }
             Change::Devices(list) => self.devices = list,
             Change::Dongles(list) => self.dongles = list,

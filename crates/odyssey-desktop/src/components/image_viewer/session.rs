@@ -80,7 +80,7 @@ async fn stream_images(
             .stream_images(ImageStreamConfig { camera, fps })
             .await
             .map_err(|cause| cause.to_string()),
-        None => Err("not connected to the hub".to_owned()),
+        None => Err("Odyssey isn't ready yet".to_owned()),
     };
     let mut stream = match started {
         Ok(stream) => stream,
@@ -117,12 +117,18 @@ async fn stream_images(
                             return;
                         }
                     }
-                    Err(cause) => break format!("Could not display image: {cause}"),
+                    Err(cause) => {
+                        break format!(
+                            "Couldn't show the picture. Ask support if this keeps happening. ({cause})"
+                        );
+                    }
                 }
             }
-            Some(Err(cause)) => break format!("USB image stream failed: {cause}"),
+            Some(Err(cause)) => {
+                break format!("The camera preview stopped. Check the USB cable. ({cause})");
+            }
             None => {
-                break "USB image stream ended. The device may have disconnected.".to_owned();
+                break "The camera preview stopped. Check the USB cable and make sure the tracker is switched on.".to_owned();
             }
         }
     };

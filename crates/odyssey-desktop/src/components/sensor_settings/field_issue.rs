@@ -14,18 +14,18 @@ pub(super) fn parse_bounded(field: &'static str, raw: &str, max: u32) -> Result<
     if raw.is_empty() {
         return Err(FieldIssue {
             field,
-            message: "Required".into(),
+            message: "Enter a value.".into(),
         });
     }
     match raw.parse::<u32>() {
         Ok(v) if v <= max => Ok(v),
         Ok(_) => Err(FieldIssue {
             field,
-            message: format!("Must be 0-{max}"),
+            message: format!("Enter a number from 0 to {max}."),
         }),
         Err(_) => Err(FieldIssue {
             field,
-            message: format!("Whole number 0-{max}"),
+            message: format!("Enter a whole number from 0 to {max}."),
         }),
     }
 }

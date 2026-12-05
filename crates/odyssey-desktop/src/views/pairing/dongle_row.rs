@@ -10,11 +10,9 @@ use super::pair_buttons::PairingControls;
 use super::pairing_state::PairTarget;
 use crate::hub::Hub;
 use crate::theme::{RADIUS, palette};
-use crate::views::device_label;
 use crate::views::device_label::format_address;
+use crate::views::{device_label, dongle_message};
 
-/// The dongle control protocol that can list its bonds.
-const BONDS_PROTOCOL_VERSION: [u16; 3] = [0, 1, 1];
 /// The firmware version shown for a dongle until it reports its own.
 const UNKNOWN_FIRMWARE_VERSION: [u32; 3] = [0, 0, 0];
 
@@ -48,7 +46,10 @@ impl Render for DongleRow {
         let firmware_suffix = if *firmware == UNKNOWN_FIRMWARE_VERSION {
             String::new()
         } else {
-            format!(" (fw {}.{}.{})", firmware[0], firmware[1], firmware[2])
+            format!(
+                " (firmware {}.{}.{})",
+                firmware[0], firmware[1], firmware[2]
+            )
         };
 
         let mut heading = div()
@@ -81,6 +82,17 @@ impl Render for DongleRow {
             );
         }
 
+        let message = dongle_message(dongle.state);
+        let mut header = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(heading);
+        if message.is_none() {
+            header = header.child(self.controls.clone());
+        }
         let mut row = div()
             .flex()
             .flex_col()
@@ -88,34 +100,20 @@ impl Render for DongleRow {
             .p_3()
             .rounded(px(RADIUS))
             .bg(p.surface_alt)
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .child(heading)
-                    .child(self.controls.clone()),
-            );
+            .child(header);
+        if let Some(message) = message {
+            return row.child(div().text_xs().text_color(p.warning_ink).child(message));
+        }
 
-        // Dongles that can list their bonds show those. Older ones only show who
-        // is connected right now.
-        let lists_bonds = dongle.control_protocol_version >= BONDS_PROTOCOL_VERSION;
-        let (listed_addresses, list_label) = if lists_bonds {
-            (&dongle.bonded_devices, "Bonds")
-        } else {
-            (&dongle.connected_devices, "Connected")
-        };
-        if !listed_addresses.is_empty() {
+        if !dongle.bonded_devices.is_empty() {
             let mut list = div().ml_4().flex().flex_col().gap_1().child(
                 div()
                     .text_xs()
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(p.fg_muted)
-                    .child(list_label.to_uppercase()),
+                    .child("Paired trackers"),
             );
-            for address in listed_addresses {
+            for address in &dongle.bonded_devices {
                 let connected = dongle.connected_devices.contains(address);
                 let label = hub
                     .devices
@@ -146,9 +144,9 @@ impl Render for DongleRow {
                                 .child(label),
                         )
                         .child(div().text_xs().text_color(p.fg_muted).child(if connected {
-                            "connected"
+                            "Connected to dongle"
                         } else {
-                            "not in range"
+                            "Not connected"
                         })),
                 );
             }

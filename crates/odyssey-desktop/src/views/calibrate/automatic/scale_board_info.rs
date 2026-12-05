@@ -57,7 +57,9 @@ impl ScaleBoardInfo {
         cx.spawn(async move |this, cx| {
             let result = match saving.await {
                 Ok(result) => result,
-                Err(error) => Err(format!("Couldn't save the file: {error}.")),
+                Err(error) => Err(format!(
+                    "Couldn't save the print file. Try Save a copy again. ({error})"
+                )),
             };
             let _ = this.update(cx, |this, cx| {
                 match result {
@@ -117,7 +119,7 @@ impl Render for ScaleBoardInfo {
         let status = match &self.status {
             Some(Ok(Done::Opened(path))) => {
                 Some(div().text_sm().text_color(p.fg_muted).child(format!(
-                    "Opened {}. Print or save it from your PDF viewer.",
+                    "Opened {}. Use the print button in the window that opened.",
                     path.display()
                 )))
             }
@@ -215,15 +217,15 @@ impl Render for ScaleBoardInfo {
                     .flex()
                     .flex_col()
                     .gap_2()
-                    .child(body(p, "A printed sheet of black dots, designed to a known size (you check your print against its scale bar, below). It is meant to give the wizard an independent scale for sizing the screen, one that does not depend on the depth sensor or the display's reported size. That step is not built yet."))
-                    .child(body(p, "What works today is a check of the camera's depth scale: stood next to the screen where the camera can see it, the camera can tell how far away the sheet is from how big it looks, and compare that with what its depth sensor says. Odyssey support does this with a separate test tool. The board is optional and does not change your calibration.")),
+                    .child(body(p, "The scale board is a printed sheet of black dots. It's optional and doesn't change your calibration."))
+                    .child(body(p, "Odyssey support uses it to check how well the camera judges distance."))
             )
             .child(
                 div()
                     .flex()
                     .flex_col()
                     .gap_3()
-                    .child(heading(p, "1. Pick a board and open its PDF"))
+                    .child(heading(p, "1. Choose a board"))
                     .child(body(p, "Start with US Letter or A4: print it on paper and glue it flat on foam board. For the best result, have a print shop print the 12 \u{d7} 8.5 in file onto rigid board. The 24 \u{d7} 17 in one is only for when the test tool says the dots look too small at your distance."))
                     .child(boards)
                     .children(status),
@@ -240,7 +242,7 @@ impl Render for ScaleBoardInfo {
                             .flex_col()
                             .gap_1()
                             .child(bullet(p, "Set the scale to Actual size or 100%. Never Fit, Shrink to printable area or Fit to page: that changes the size of everything."))
-                            .child(bullet(p, "Landscape, on the paper size the file is for. Black and white is fine; use the best quality."))
+                            .child(bullet(p, "Print in landscape on the paper size you chose above. Black and white is fine. Use the best print quality."))
                             .child(bullet(p, "Plain white matte paper. No gloss and no lamination: glare washes the dots out."))
                             .child(bullet(p, "At a print shop, ask for one copy at 100%, no scaling, and ask whether they mount prints on foam board."))
                             .child(bullet(p, "Glue it flat on 3/16 in foam board with spray adhesive or full-sheet double-sided tape, working from the middle out. Leave it flat under a weight for an hour. A wavy sheet spoils the measurement.")),
@@ -253,7 +255,7 @@ impl Render for ScaleBoardInfo {
                     .flex_col()
                     .gap_2()
                     .child(heading(p, "3. Check the scale of your print"))
-                    .child(body(p, "With a ruler or tape, measure the printed bar from the middle of its left end tick to the middle of its right end tick. It should be 200 mm (7.87 in); on the 24 \u{d7} 17 in board, 400 mm. If it isn't, don't fix the printer: the test tool takes the distance between dots, not the bar length, so work it out:"))
+                    .child(body(p, "Use a ruler or tape to measure the bar from the middle of one end mark to the middle of the other. It should be 200 mm (7.87 in), or 400 mm on the 24 \u{d7} 17 in board. If the length differs, use the formula below to find the distance between dots for the test tool."))
                     .child(
                         div()
                             .font_family("monospace")

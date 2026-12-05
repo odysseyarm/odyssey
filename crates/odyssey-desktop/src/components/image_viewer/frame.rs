@@ -34,7 +34,7 @@ impl PresentedFrame {
         let buffer = RgbaImage::from_raw(u32::from(frame.width), u32::from(frame.height), bgra)
             .ok_or_else(|| {
                 format!(
-                    "{} gray pixels do not fill a {} × {} image",
+                    "The camera sent {} gray pixels for a {} by {} pixel picture",
                     frame.pixels.len(),
                     frame.width,
                     frame.height
@@ -59,8 +59,8 @@ pub(super) fn frame_view(
 ) -> impl IntoElement {
     let age_ms = now.saturating_duration_since(frame.received_at).as_millis();
     let observed = frame.observed_fps.map_or_else(
-        || "waiting for second frame".to_owned(),
-        |fps| format!("{fps:.1} FPS"),
+        || "Waiting for another picture".to_owned(),
+        |fps| format!("{fps:.1} frames per second"),
     );
     let note = |text: &'static str| div().text_sm().text_color(palette.fg_muted).child(text);
 
@@ -69,18 +69,14 @@ pub(super) fn frame_view(
         .flex_col()
         .gap_3()
         .child(div().text_sm().text_color(palette.fg_muted).child(format!(
-            "Observed: {observed}. {} × {}; image clock {} µs. Received {age_ms} ms ago.",
+            "{observed}. {} by {} pixels. Camera time: {} microseconds. Received {age_ms} milliseconds ago.",
             frame.width, frame.height, frame.timestamp_us
         )))
         .when(!live, |this| {
-            this.child(note(
-                "Stopped / frozen image — this is not a live tracking view.",
-            ))
+            this.child(note("Showing the last picture"))
         })
         .when(live && age_ms > 2000, |this| {
-            this.child(note(
-                "Waiting for a new complete frame; displayed image is stale.",
-            ))
+            this.child(note("Showing the last picture. Waiting for a new one."))
         })
         // Native-resolution pixels, scaled only for display.
         .child(
