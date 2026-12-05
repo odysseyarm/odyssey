@@ -94,3 +94,6 @@ sha1 = "0.11"
 sha2 = "0.11"
 ureq = "3"
 zip = { version = "8", default-features = false, features = ["deflate"] }
+
+[dev-dependencies]
+expect-test = "1.5"
