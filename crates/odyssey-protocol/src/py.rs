@@ -5,7 +5,7 @@
 use pyo3::types::{PyAnyMethods as _, PyList, PyString, PyStringMethods as _};
 use pyo3::{Borrowed, Bound, FromPyObject, IntoPyObject, PyAny, PyErr, PyResult, Python};
 
-use crate::{DeviceName, GeneralConfig, List};
+use crate::{DeviceName, FirmwareVersionString, GeneralConfig, List};
 
 impl<'py> IntoPyObject<'py> for DeviceName {
     type Target = PyString;
@@ -29,6 +29,30 @@ impl<'a, 'py> FromPyObject<'a, 'py> for DeviceName {
             ));
         }
         Ok(Self::from_str_lossy(&s))
+    }
+}
+
+impl<'py> IntoPyObject<'py> for FirmwareVersionString {
+    type Target = PyString;
+    type Output = Bound<'py, PyString>;
+    type Error = core::convert::Infallible;
+
+    fn into_pyobject(self, py: Python<'py>) -> Result<Self::Output, Self::Error> {
+        Ok(PyString::new(py, self.as_str()))
+    }
+}
+
+impl<'a, 'py> FromPyObject<'a, 'py> for FirmwareVersionString {
+    type Error = PyErr;
+
+    fn extract(obj: Borrowed<'a, 'py, PyAny>) -> PyResult<Self> {
+        let value = obj.cast::<PyString>()?;
+        let text = value.to_cow()?;
+        Self::try_from(text.as_ref()).map_err(|_| {
+            pyo3::exceptions::PyValueError::new_err(
+                "firmware version must be at most 80 UTF-8 bytes",
+            )
+        })
     }
 }
 

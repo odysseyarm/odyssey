@@ -1,3 +1,6 @@
+#[path = "../../crates/odyssey-version/src/build_stamp.rs"]
+pub mod build_stamp;
+
 use std::path::PathBuf;
 use std::str::FromStr;
 use std::{env, fs};
@@ -5,6 +8,12 @@ use std::{env, fs};
 use memory_spec::MemorySpec;
 
 fn main() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    build_stamp::track_build_inputs(root);
+    println!(
+        "cargo:rustc-env=ODYSSEY_BUILD_VERSION={}",
+        build_stamp::version_for(env!("CARGO_PKG_VERSION"), root)
+    );
     // BOARD comes from .cargo/config.toml or .cargo/config-dk.toml and picks
     // memory-<board>.kdl.
     let board = env::var("BOARD").unwrap_or_else(|_| "dongle".to_string());

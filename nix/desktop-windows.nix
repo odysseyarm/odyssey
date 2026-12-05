@@ -305,11 +305,7 @@ let
   desktopManifest = builtins.fromTOML (
     builtins.readFile (common.source + "/crates/odyssey-desktop/Cargo.toml")
   );
-  desktopVersion =
-    let
-      buildVersion = builtins.getEnv "ODYSSEY_BUILD_VERSION";
-    in
-    if buildVersion == "" then desktopManifest.package.version else buildVersion;
+  desktopVersion = common.buildVersionFor desktopManifest.package.version;
   msiVersionParts = builtins.match "([0-9]+\\.[0-9]+\\.[0-9]+)(-.*|\\+.*)?" desktopVersion;
   msiCore =
     if msiVersionParts == null then

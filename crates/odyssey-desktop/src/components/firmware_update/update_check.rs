@@ -136,7 +136,11 @@ pub(super) fn check_for_update_with_bootloader(
                     fw.version
                         .parse::<FirmwareVersion>()
                         .is_ok_and(|available| {
-                            available > installed
+                            // Manifest selection enforces bootloader, netcore, and desktop floors;
+                            // local Dev identity cannot suppress selected published firmware by version.
+                            installed.channel
+                                == odyssey_hub_common::firmware_version::FirmwareChannel::Dev
+                                || available > installed
                                 || available == installed
                                     && fw
                                         .files
@@ -344,6 +348,16 @@ mod tests {
         device.firmware_identity = identity(newer);
         let state = check_for_update(
             &make_manifest(&["0.1.1", newer, older]),
+            &device,
+            &FirmwareUpdateState::Idle,
+        );
+        assert!(
+            matches!(state, FirmwareUpdateState::Available { available, .. } if available == "0.1.1")
+        );
+
+        device.firmware_identity = identity("9.9.9-dev+gabcdef012345.dirty");
+        let state = check_for_update(
+            &make_manifest(&["0.1.1"]),
             &device,
             &FirmwareUpdateState::Idle,
         );

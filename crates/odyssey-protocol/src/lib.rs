@@ -24,6 +24,7 @@ mod cbor;
 mod config;
 mod device_name;
 mod error;
+mod firmware_version_string;
 mod list;
 /// Since: Unreleased.
 pub mod ota;
@@ -72,6 +73,7 @@ pub mod wire;
 pub use config::{AccelConfig, ConfigKind, GeneralConfig, GyroConfig};
 pub use device_name::{DeviceName, SetDeviceNameError, SetDeviceNameResult};
 pub use error::Error;
+pub use firmware_version_string::{FirmwareVersionString, FirmwareVersionStringError};
 pub use list::List;
 pub use packet::{Packet, PacketData, PacketType, VendorData};
 pub use product_id::ProductId;

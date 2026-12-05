@@ -82,6 +82,8 @@ pub struct ObjectModeContext<'a, 'd, P: Platform> {
     ///
     /// Since: Odyssey Desktop 0.7.0.
     pub version: [u32; 3],
+    /// Complete SemVer build identity.
+    pub firmware_version_string: &'static str,
     /// Battery state-of-charge percentage (0–100), updated by power_state_task.
     ///
     /// Since: Odyssey Desktop 0.7.0.
@@ -128,6 +130,7 @@ pub async fn object_mode<P: Platform>(
         &ctx.l2cap_channels,
         P::device_id(),
         ctx.version,
+        ctx.firmware_version_string,
         P::netcore_release,
         P::bootloader_version,
         &impact_settings,
@@ -203,6 +206,7 @@ async fn usb_rcv_loop<'d, P: Platform>(
     l2cap_channels: &P::L2capChannels,
     device_id: [u8; 8],
     version: [u32; 3],
+    firmware_version_string: &'static str,
     netcore_release: fn() -> u16,
     bootloader_version: fn() -> [u32; 3],
     impact_settings: &ImpactSettings,
@@ -375,6 +379,12 @@ async fn usb_rcv_loop<'d, P: Platform>(
                         PropKind::Version => {
                             Props::Version(odyssey_protocol::Version::new(version))
                         }
+                        PropKind::FirmwareVersion => Props::FirmwareVersion(
+                            odyssey_protocol::FirmwareVersionString::try_from(
+                                firmware_version_string,
+                            )
+                            .expect("validated firmware version fits protocol identity"),
+                        ),
                         PropKind::NetCoreRelease => Props::NetCoreRelease(netcore_release()),
                         PropKind::BootloaderVersion => {
                             Props::BootloaderVersion(bootloader_version())

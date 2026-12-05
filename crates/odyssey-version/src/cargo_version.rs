@@ -44,9 +44,12 @@ pub const fn parse_cargo_version(version: &str) -> [u32; 3] {
 
 /// Full `SemVer` assigned to calling firmware build.
 ///
-/// Release builds can set `ODYSSEY_BUILD_VERSION` to a validated Nightly
-/// version. Ordinary builds use the package's clean Cargo `SemVer`.
-///
+/// `ODYSSEY_BUILD_VERSION` supplies explicit stable or Nightly release versions.
+/// Otherwise the package build script stamps local builds as
+/// `X.Y.Z-dev+g<12 lowercase commit hex>[.dirty]`, where `X.Y.Z` is the package
+/// version with its patch incremented, so the stamp sorts after the last release
+/// and before the next one, as Nightly stamps do. Builds without VCS provenance
+/// use `X.Y.Z-dev`, which identifies development code without claiming a commit.
 /// Since: Odyssey Desktop (unreleased).
 #[macro_export]
 macro_rules! cargo_semver {

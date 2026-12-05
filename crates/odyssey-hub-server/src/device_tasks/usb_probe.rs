@@ -1,6 +1,8 @@
+use std::str::FromStr;
 use std::time::Duration;
 
 use backon::{ConstantBuilder, Retryable as _};
+use odyssey_hub_common::firmware_version::FirmwareVersion;
 use odyssey_protocol::control::device::TransportMode;
 use odyssey_usb::device::VmDevice;
 use odyssey_usb::packets::vm::PacketData;
@@ -109,6 +111,29 @@ pub(super) async fn read_firmware_version(
         }
         Err(e) => {
             warn!("Failed to read version from device {uuid:02x?}: {e}");
+            None
+        }
+    }
+}
+/// Reads full firmware identity only when peer protocol supports appended property.
+pub(super) async fn read_firmware_identity(
+    vm_device: &VmDevice,
+    uuid: [u8; 6],
+    protocol_version: [u16; 3],
+) -> Option<FirmwareVersion> {
+    if !crate::device_tasks::semver::semver_at_least(protocol_version, [0, 4, 1]) {
+        return None;
+    }
+    match vm_device.read_firmware_version().await {
+        Ok(version) => match FirmwareVersion::from_str(version.as_str()) {
+            Ok(version) => Some(version),
+            Err(e) => {
+                warn!("Device {uuid:02x?} reported malformed firmware identity: {e}");
+                None
+            }
+        },
+        Err(e) => {
+            warn!("Failed to read firmware identity from device {uuid:02x?}: {e}");
             None
         }
     }

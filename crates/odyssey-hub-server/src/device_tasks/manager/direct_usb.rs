@@ -16,7 +16,8 @@ use crate::device_tasks::messages::{DeviceChannels, DeviceTaskMessage, Message};
 use crate::device_tasks::netcore_probe::{ProbeLink, spawn_bootloader_probe, spawn_netcore_probe};
 use crate::device_tasks::transport_selection::TransportSelection;
 use crate::device_tasks::usb_probe::{
-    read_events_protocol_version, read_firmware_version, read_transport_mode, read_uuid_with_retry,
+    read_events_protocol_version, read_firmware_identity, read_firmware_version,
+    read_transport_mode, read_uuid_with_retry,
 };
 use crate::firmware::DFU_CLASS;
 
@@ -213,6 +214,13 @@ impl UsbDeviceManager {
         // Control plane for AtsLite/AtsPro (control endpoint), packet protocol for AtsVm.
         let uuid = read_uuid_with_retry(&vm_device, product_id).await?;
         let firmware = read_firmware_version(&vm_device, uuid).await;
+        let firmware_identity = read_firmware_identity(
+            &vm_device,
+            uuid,
+            firmware.map_or([0, 0, 0], |version| version.protocol_semver),
+        )
+        .await
+        .or(firmware_identity);
         let transport_selection = firmware
             .as_ref()
             .map_or(TransportSelection::Manual, |version| {

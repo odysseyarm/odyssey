@@ -40,6 +40,7 @@ const DEVICE_INTERFACE_GUID: &str = "{A4769731-EC56-49FF-9924-613E5B3D4D6C}";
 const DFU_INTERFACE_GUID: &str = "{72DC6483-1013-4BC3-B1CF-6A02DDAEFCE5}";
 
 const FIRMWARE_VERSION: [u32; 3] = odyssey_version::cargo_version!();
+const FIRMWARE_VERSION_STRING: &str = odyssey_version::cargo_semver!();
 
 unsafe extern "C" {
     static __bootloader_state_start: u32;
@@ -480,6 +481,7 @@ async fn main(spawner: Spawner) {
     spawner.spawn(
         legacy_atslite::device_control_task::device_control_task(
             FIRMWARE_VERSION,
+            FIRMWARE_VERSION_STRING,
             0x5210,
             active_transport,
         )
@@ -541,6 +543,7 @@ async fn main(spawner: Spawner) {
         l2cap_channels,
         data_mode: active_transport,
         version: FIRMWARE_VERSION,
+        firmware_version_string: FIRMWARE_VERSION_STRING,
         battery_soc: &power_state::SOC_PERCENT,
         battery_charging: &power_state::VBUS_PRESENT,
     };

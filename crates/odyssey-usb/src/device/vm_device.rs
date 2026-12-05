@@ -496,6 +496,18 @@ impl VmDevice {
         info!("prop: {:?}", r);
         Ok(r)
     }
+    /// Reads the complete firmware identity property.
+    ///
+    /// Callers must gate this request on device protocol 0.4.1 or newer.
+    /// # Errors
+    /// Returns transport, timeout, request-slot, or unexpected-reply errors.
+    /// Since: Unreleased.
+    pub async fn read_firmware_version(&self) -> Result<odyssey_protocol::FirmwareVersionString> {
+        match self.read_prop(PropKind::FirmwareVersion).await? {
+            Props::FirmwareVersion(version) => Ok(version),
+            other => Err(Error::unexpected(&other)),
+        }
+    }
 
     /// Reads each general configuration section.
     ///

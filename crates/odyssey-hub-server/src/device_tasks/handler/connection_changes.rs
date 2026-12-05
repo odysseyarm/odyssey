@@ -22,6 +22,7 @@ use crate::device_tasks::netcore_probe::spawn_packet_probes;
 use crate::device_tasks::sensor_streams::SensorStreams;
 use crate::device_tasks::tracking::CameraModels;
 use crate::device_tasks::transport_selection::TransportSelection;
+use crate::device_tasks::usb_probe::read_firmware_identity;
 
 impl DeviceHandler {
     pub(super) async fn on_add_events_device(
@@ -286,6 +287,11 @@ impl DeviceHandler {
                     );
                 }
                 self.device.firmware_version = new_firmware;
+                if let Some(identity) =
+                    read_firmware_identity(control_device, uuid, version.protocol_semver).await
+                {
+                    self.device.firmware_identity = identity;
+                }
             }
             Ok(Err(e)) => {
                 warn!("Failed to read firmware version from USB control for {uuid:02x?}: {e}");

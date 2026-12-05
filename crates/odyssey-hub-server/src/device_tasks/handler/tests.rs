@@ -11,6 +11,8 @@ use nalgebra::{Isometry3, Point2, Translation3};
 use odyssey_hub_common::device::{Device, DeviceCapabilities, EventsTransport, Transport};
 use odyssey_hub_common::events::{DeviceEvent, DeviceEventKind, Event};
 use odyssey_hub_common::firmware_version::FirmwareVersion;
+use odyssey_protocol::control::device::DeviceMsg;
+use odyssey_protocol::{FirmwareVersionString, PropKind, Props, Version};
 use odyssey_usb::device::{PacketTransport, VmDevice};
 use odyssey_usb::packets::vm::{ImpactReport, Packet, PacketData, StreamUpdateAction};
 use tokio::sync::{Mutex, RwLock, broadcast, mpsc, oneshot};
@@ -66,6 +68,81 @@ struct FakeLink {
 impl FakeLink {
     fn new() -> Self {
         Self::with_images(false)
+    }
+
+    fn with_firmware_protocol(
+        images: bool,
+        protocol: Option<[u16; 3]>,
+        expose_identity: bool,
+    ) -> Self {
+        let (writer, mut written) = mpsc::channel::<Packet>(64);
+        let (to_host, incoming) = mpsc::channel::<Packet>(64);
+        let (control_outgoing, mut control_requests) = mpsc::channel(8);
+        let (control_replies, control_incoming) = mpsc::channel(8);
+        let (log, sent) = mpsc::unbounded_channel();
+        let acks = to_host.clone();
+        let replies = control_replies.clone();
+        tokio::spawn(async move {
+            while let Some(DeviceMsg::ReadProp(PropKind::Version)) = control_requests.recv().await {
+                if let Some(protocol_semver) = protocol {
+                    let _ = replies
+                        .send(DeviceMsg::ReadPropResponse(Props::Version(Version {
+                            protocol_semver,
+                            firmware_semver: [1, 2, 3],
+                        })))
+                        .await;
+                }
+            }
+        });
+        tokio::spawn(async move {
+            while let Some(packet) = written.recv().await {
+                if packet.id != NO_REPLY_ID {
+                    let data = match &packet.data {
+                        PacketData::ReadProp(PropKind::FirmwareVersion) if expose_identity => {
+                            PacketData::ReadPropResponse(Props::FirmwareVersion(
+                                FirmwareVersionString::try_from("1.2.3-dev+g0123456789ab.dirty")
+                                    .unwrap(),
+                            ))
+                        }
+                        PacketData::ImageCommand(command) if images => {
+                            use odyssey_protocol::image::{
+                                ImageCommand, ImageStatus, ImageStatusCode,
+                            };
+                            let (generation, status) = match command {
+                                ImageCommand::Start { generation, .. } => {
+                                    (*generation, ImageStatusCode::Started)
+                                }
+                                ImageCommand::Stop { generation } => {
+                                    (*generation, ImageStatusCode::Stopped)
+                                }
+                                ImageCommand::Renew { .. } => {
+                                    unreachable!("request_images never renews")
+                                }
+                            };
+                            PacketData::ImageStatus(ImageStatus { generation, status })
+                        }
+                        _ => PacketData::Ack(),
+                    };
+                    let _ = acks
+                        .send(Packet {
+                            id: packet.id,
+                            data,
+                        })
+                        .await;
+                }
+                let _ = log.send(packet);
+            }
+        });
+        Self {
+            device: VmDevice::from_simulated_channels(
+                writer,
+                incoming,
+                control_outgoing,
+                control_incoming,
+            ),
+            sent,
+            to_host,
+        }
     }
 
     fn with_images(images: bool) -> Self {
@@ -634,6 +711,84 @@ async fn reports_from_both_links_are_forwarded_while_usb_carries_the_events() {
         !ble.stream_actions().into_iter().any(stops_a_stream),
         "the standby link's subscriptions are the unit's, and must stay"
     );
+}
+
+#[tokio::test]
+async fn firmware_identity_property_updates_device_on_usb_reconnect() {
+    let mut usb = FakeLink::with_firmware_protocol(false, Some([0, 4, 1]), true);
+    let mut harness = start_handler_with_links(
+        device(DeviceCapabilities::EVENTS),
+        None,
+        None,
+        Some(FakeLink::new().device),
+    );
+    harness
+        .send(DeviceTaskMessage::AddControlDevice {
+            device: usb.device.clone(),
+            dfu: false,
+            events_protocol_version: AUTO_PROTOCOL,
+            transport_selection: TransportSelection::Automatic,
+        })
+        .await;
+
+    let updated = harness.next_update().await;
+    assert_eq!(
+        updated.firmware_identity,
+        "1.2.3-dev+g0123456789ab.dirty".parse().unwrap()
+    );
+    let requests: Vec<_> = std::iter::from_fn(|| usb.sent.try_recv().ok()).collect();
+    assert!(
+        requests
+            .iter()
+            .any(|packet| matches!(packet.data, PacketData::ReadProp(PropKind::FirmwareVersion)))
+    );
+}
+
+#[tokio::test]
+async fn old_protocol_skips_identity_property_and_keeps_known_identity() {
+    let mut connected = device(DeviceCapabilities::EVENTS);
+    connected.firmware_identity = "1.2.3-dev+g0123456789ab.dirty".parse().unwrap();
+    let mut usb = FakeLink::with_firmware_protocol(false, Some([0, 4, 0]), false);
+    let mut harness =
+        start_handler_with_links(connected.clone(), None, None, Some(FakeLink::new().device));
+    harness
+        .send(DeviceTaskMessage::AddControlDevice {
+            device: usb.device.clone(),
+            dfu: false,
+            events_protocol_version: AUTO_PROTOCOL,
+            transport_selection: TransportSelection::Automatic,
+        })
+        .await;
+
+    let updated = harness.next_update().await;
+    assert_eq!(updated.firmware_version, [1, 2, 3]);
+    assert_eq!(updated.firmware_identity, connected.firmware_identity);
+    let requests: Vec<_> = std::iter::from_fn(|| usb.sent.try_recv().ok()).collect();
+    assert!(
+        !requests
+            .iter()
+            .any(|packet| matches!(packet.data, PacketData::ReadProp(PropKind::FirmwareVersion)))
+    );
+}
+
+#[tokio::test]
+async fn failed_identity_property_keeps_known_identity() {
+    let mut connected = device(DeviceCapabilities::EVENTS);
+    connected.firmware_identity = "1.2.3-dev+g0123456789ab.dirty".parse().unwrap();
+    let usb = FakeLink::with_firmware_protocol(false, Some([0, 4, 1]), false);
+    let mut harness =
+        start_handler_with_links(connected.clone(), None, None, Some(FakeLink::new().device));
+    harness
+        .send(DeviceTaskMessage::AddControlDevice {
+            device: usb.device.clone(),
+            dfu: false,
+            events_protocol_version: AUTO_PROTOCOL,
+            transport_selection: TransportSelection::Automatic,
+        })
+        .await;
+
+    let updated = harness.next_update().await;
+    assert_eq!(updated.firmware_identity, connected.firmware_identity);
 }
 
 #[tokio::test]

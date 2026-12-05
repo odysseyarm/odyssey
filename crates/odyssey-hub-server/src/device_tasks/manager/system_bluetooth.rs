@@ -11,7 +11,6 @@ use std::time::Duration;
 
 use eros::Context as _;
 use odyssey_hub_common::device::{Device, DeviceCapabilities, EventsTransport, Transport};
-use odyssey_hub_common::firmware_version::FirmwareVersion;
 use odyssey_protocol::{PropKind, Props, Version};
 use odyssey_usb::device::VmDevice;
 use odyssey_usb::packets::vm::PacketData;
@@ -28,6 +27,7 @@ use crate::device_tasks::native_ble::BondedUnits;
 use crate::device_tasks::netcore_probe::spawn_packet_probes;
 use crate::device_tasks::semver::semver_at_least;
 use crate::device_tasks::transport_selection::TransportSelection;
+use crate::device_tasks::usb_probe::read_firmware_identity;
 
 /// Capacity of a handler's control channel.
 const HANDLER_CHANNEL_CAPACITY: usize = 32;
@@ -185,7 +185,9 @@ async fn register(
         uuid,
         transport: Transport::UsbMux,
         capabilities,
-        firmware_identity: FirmwareVersion::default(),
+        firmware_identity: read_firmware_identity(&vm_device, uuid, version.protocol_semver)
+            .await
+            .unwrap_or_default(),
         firmware_version: version.firmware_semver,
         events_transport: EventsTransport::Bluetooth,
         events_connected: true,

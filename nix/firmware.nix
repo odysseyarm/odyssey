@@ -14,10 +14,6 @@ let
     nrf52 = "thumbv7em-none-eabihf";
   };
   hostTriple = pkgs.stdenv.hostPlatform.rust.rustcTarget;
-  buildVersion = builtins.getEnv "ODYSSEY_BUILD_VERSION";
-  buildVersionEnv = lib.optionalAttrs (buildVersion != "") {
-    ODYSSEY_BUILD_VERSION = buildVersion;
-  };
 
   arm = pkgs.gcc-arm-embedded;
   # The DFU package is signed by nrfutil's nrf5sdk-tools extension. 1.1.0 is the
@@ -187,6 +183,9 @@ let
     }:
     let
       name = lib.removePrefix "firmware/" dir;
+      buildVersionEnv = {
+        ODYSSEY_BUILD_VERSION = common.buildVersionFor (tomlOf dir).package.version;
+      };
       configPath = readable + "/${dir}/.cargo/config.toml";
       configuredFlags = lib.concatMap (table: table.rustflags or [ ]) (
         lib.attrValues ((builtins.fromTOML (builtins.readFile configPath)).target or { })
@@ -227,7 +226,10 @@ let
           RUSTFLAGS = rustFlags;
         };
       args = shared // {
-        src = sourceFor { inherit dir files; };
+        src = sourceFor {
+          inherit dir;
+          files = files ++ [ "crates/odyssey-version/src/build_stamp.rs" ];
+        };
         cargoDeps = vendorOf dir;
         nativeBuildInputs = shared.nativeBuildInputs ++ [ arm ];
         CARGO_BUILD_WARNINGS = "deny";
@@ -286,6 +288,11 @@ let
       tools ? [ ],
       pre ? "",
     }:
+    let
+      buildVersionEnv = {
+        ODYSSEY_BUILD_VERSION = common.buildVersionFor (tomlOf boardDir).package.version;
+      };
+    in
     pkgs.runCommand name
       (
         {

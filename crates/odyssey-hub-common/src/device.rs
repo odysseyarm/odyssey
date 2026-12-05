@@ -83,10 +83,9 @@ pub struct Device {
     pub transport: Transport,
     /// Since: Odyssey Desktop 0.5.0 (earliest tagged release).
     pub capabilities: DeviceCapabilities,
-    /// The version the device's USB descriptor reports, channel `Unknown` if it reported none.
-    ///
-    /// Its numeric core can differ from `firmware_version`: a runtime-only DFU
-    /// application reports only its major there.
+    /// The full application version reported by the device, or from its USB descriptor
+    /// when the protocol does not expose it. The numeric core may differ from
+    /// `firmware_version`: a runtime-only DFU application reports only its major there.
     ///
     /// Since: Odyssey Desktop (unreleased).
     pub firmware_identity: FirmwareVersion,

@@ -47,6 +47,13 @@ pub enum PropKind {
     /// Wire baseline: device protocol 0.2.1.
     #[cfg_attr(feature = "minicbor", n(5))]
     BootloaderVersion = 5,
+    /// Complete firmware identity, including build channel and dirty state.
+    ///
+    /// Since: Unreleased.
+    ///
+    /// Wire baseline: device protocol 0.4.1.
+    #[cfg_attr(feature = "minicbor", n(6))]
+    FirmwareVersion = 6,
 }
 
 /// Since: Odyssey Desktop 0.6.0.
@@ -89,4 +96,9 @@ pub enum Props {
     /// Wire baseline: device protocol 0.2.1.
     #[cfg_attr(feature = "minicbor", n(5))]
     BootloaderVersion(#[cfg_attr(feature = "minicbor", n(0))] [u32; 3]),
+    /// Since: Unreleased.
+    ///
+    /// Wire baseline: device protocol 0.4.1.
+    #[cfg_attr(feature = "minicbor", n(6))]
+    FirmwareVersion(#[cfg_attr(feature = "minicbor", n(0))] crate::FirmwareVersionString),
 }

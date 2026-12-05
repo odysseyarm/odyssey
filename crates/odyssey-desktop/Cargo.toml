@@ -70,6 +70,7 @@ required-features = ["ui-automation", "sim"]
 # Unconditional: a build script's `cfg(windows)` is the host, and Linux cross-builds the exe.
 [build-dependencies]
 embed-resource = "3"
+odyssey-version = { path = "../odyssey-version", features = ["std"] }
 
 [[bin]]
 name = "odyssey-sim-control"

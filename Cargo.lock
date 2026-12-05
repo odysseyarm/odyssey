@@ -9424,6 +9424,7 @@ dependencies = [
  "odyssey-protocol",
  "odyssey-sim",
  "odyssey-usb",
+ "odyssey-version",
  "parking_lot",
  "rand 0.9.5",
  "reqwest",

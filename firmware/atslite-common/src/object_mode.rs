@@ -362,6 +362,8 @@ where
     ///
     /// Since: Odyssey Desktop 0.7.0.
     pub firmware_version: [u32; 3],
+    /// Complete SemVer build identity.
+    pub firmware_version_string: &'static str,
     /// USB bulk IN: reports and responses to the host.
     ///
     /// Since: Odyssey Desktop 0.7.0.
@@ -417,6 +419,7 @@ where
         ctx.device_id,
         ctx.product_id,
         ctx.firmware_version,
+        ctx.firmware_version_string,
         ctx.ota,
         usb_requests.receiver(),
         usb_replies.sender(),
@@ -528,6 +531,7 @@ async fn recv_loop<P: PagSensor, const Q: usize, const R: usize>(
     device_id: [u8; 6],
     product_id: u16,
     firmware_version: [u32; 3],
+    firmware_version_string: &'static str,
     ota: ota_channel::OtaHandle,
     usb_requests: Receiver<'_, UsbPacket, Q>,
     usb_replies: Sender<'_, UsbPacket, R>,
@@ -646,6 +650,10 @@ async fn recv_loop<P: PagSensor, const Q: usize, const R: usize>(
                     PropKind::Version => {
                         Props::Version(odyssey_protocol::Version::new(firmware_version))
                     }
+                    PropKind::FirmwareVersion => Props::FirmwareVersion(
+                        odyssey_protocol::FirmwareVersionString::try_from(firmware_version_string)
+                            .expect("validated firmware version fits protocol identity"),
+                    ),
                     PropKind::NetCoreRelease => {
                         Props::NetCoreRelease(crate::ble::netcore::netcore_release())
                     }

@@ -449,11 +449,7 @@ pub(crate) fn gen_asset_release(
 }
 
 fn build_version(dir: impl AsRef<Path>) -> eros::Result<String> {
-    let version = match std::env::var("ODYSSEY_BUILD_VERSION") {
-        Ok(version) => version,
-        Err(std::env::VarError::NotPresent) => cmd::package_version(dir)?,
-        Err(error) => return Err(error.into()),
-    };
+    let version = odyssey_version::version_for(&cmd::package_version(dir)?, &cmd::root());
     validate_build_version(&version)?;
     Ok(version)
 }

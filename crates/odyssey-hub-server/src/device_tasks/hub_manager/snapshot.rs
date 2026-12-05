@@ -33,6 +33,7 @@ struct BleDeviceIdentity {
     events_protocol_version: [u16; 3],
     product_id: u16,
     name: [u8; 33],
+    firmware_identity: FirmwareVersion,
 }
 
 impl HubManager {
@@ -123,7 +124,7 @@ impl HubManager {
             // AddEventsDevice sets EVENTS and events_connected once the streams are
             // established.
             capabilities,
-            firmware_identity: FirmwareVersion::default(),
+            firmware_identity: identity.firmware_identity,
             firmware_version: identity.firmware_version,
             events_transport: EventsTransport::Bluetooth,
             events_connected: false,
@@ -232,6 +233,13 @@ impl HubManager {
             firmware_version: version.firmware_semver,
             events_protocol_version: version.protocol_semver,
             product_id,
+            firmware_identity: crate::device_tasks::usb_probe::read_firmware_identity(
+                vm_device,
+                uuid,
+                version.protocol_semver,
+            )
+            .await
+            .unwrap_or_default(),
             name: self.device_name(vm_device, address).await,
         }
     }

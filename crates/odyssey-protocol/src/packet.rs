@@ -329,10 +329,10 @@ pub struct VendorData {
     #[cfg(feature = "serde")]
     #[serde(with = "serde_bytes")]
     #[cfg_attr(feature = "minicbor", n(1))]
-    pub data: [u8; Self::CAPACITY],
+    pub data: [u8; VendorData::CAPACITY],
     /// Since: Odyssey Desktop 0.6.0.
     #[cfg(not(feature = "serde"))]
-    pub data: [u8; Self::CAPACITY],
+    pub data: [u8; VendorData::CAPACITY],
 }
 
 impl VendorData {

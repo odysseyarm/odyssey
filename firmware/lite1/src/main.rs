@@ -43,6 +43,7 @@ const DEVICE_INTERFACE_GUID: &str = "{A4769731-EC56-49FF-9924-613E5B3D4D6C}";
 const DFU_INTERFACE_GUID: &str = "{72DC6483-1013-4BC3-B1CF-6A02DDAEFCE5}";
 
 const FIRMWARE_VERSION: [u32; 3] = odyssey_version::cargo_version!();
+const FIRMWARE_VERSION_STRING: &str = odyssey_version::cargo_semver!();
 
 struct AppDfuMarker<'a> {
     flash: &'a Mutex<NoopRawMutex, RefCell<Nvmc<'static>>>,
@@ -447,6 +448,7 @@ async fn main(spawner: Spawner) {
     spawner.spawn(
         lite1::device_control_task::device_control_task(
             FIRMWARE_VERSION,
+            FIRMWARE_VERSION_STRING,
             lite1::usb::PID,
             active_transport,
         )
@@ -495,6 +497,7 @@ async fn main(spawner: Spawner) {
         device_id,
         product_id: 0x5211,
         firmware_version: FIRMWARE_VERSION,
+        firmware_version_string: FIRMWARE_VERSION_STRING,
         usb_snd,
         usb_rcv,
         usb_configured: usb_cfg,

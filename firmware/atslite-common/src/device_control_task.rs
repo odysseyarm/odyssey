@@ -21,6 +21,7 @@ use crate::settings;
 #[embassy_executor::task]
 pub async fn device_control_task(
     firmware_version: [u32; 3],
+    firmware_version_string: &'static str,
     product_id: u16,
     active_transport: fn() -> TransportMode,
 ) {
@@ -48,6 +49,7 @@ pub async fn device_control_task(
                     origin,
                     &mut pairing,
                     firmware_version,
+                    firmware_version_string,
                     product_id,
                     active_transport,
                 )
@@ -103,6 +105,7 @@ async fn handle_cmd(
     origin: Origin,
     pairing: &mut Option<Pairing>,
     firmware_version: [u32; 3],
+    firmware_version_string: &'static str,
     product_id: u16,
     active_transport: fn() -> TransportMode,
 ) {
@@ -112,6 +115,10 @@ async fn handle_cmd(
                 PropKind::Version => {
                     Props::Version(odyssey_protocol::Version::new(firmware_version))
                 }
+                PropKind::FirmwareVersion => Props::FirmwareVersion(
+                    odyssey_protocol::FirmwareVersionString::try_from(firmware_version_string)
+                        .expect("validated firmware version fits protocol identity"),
+                ),
                 PropKind::Uuid => {
                     let uuid: [u8; 6] = crate::utils::device_id()[..6].try_into().unwrap();
                     Props::Uuid(uuid)

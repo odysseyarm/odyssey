@@ -12,11 +12,7 @@ let
   manifest = builtins.fromTOML (
     builtins.readFile (common.source + "/crates/odyssey-desktop/Cargo.toml")
   );
-  version =
-    let
-      buildVersion = builtins.getEnv "ODYSSEY_BUILD_VERSION";
-    in
-    if buildVersion == "" then manifest.package.version else buildVersion;
+  version = common.buildVersionFor manifest.package.version;
   packager = manifest.package.metadata.packager;
   mainBinary =
     (lib.findFirst (
