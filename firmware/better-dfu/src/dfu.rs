@@ -114,7 +114,7 @@ impl From<()> for Status {
 /// DFU-mode state machine and USB control handler; [`usb_dfu`] registers it.
 #[expect(
     missing_debug_implementations,
-    reason = "holds a dyn FnMut state flagger"
+    reason = "contains a generic firmware writer and reset implementation"
 )]
 pub struct Control<'d, WRITER: FirmwareWriter, RST: Reset, const BLOCK_SIZE: usize> {
     writer: WRITER,
@@ -136,7 +136,6 @@ pub struct Control<'d, WRITER: FirmwareWriter, RST: Reset, const BLOCK_SIZE: usi
     bootloader_string: Option<StringIndex>,
     app_label: &'static str,
     bootloader_label: &'static str,
-    state_flagger: Option<&'d mut dyn FnMut()>,
     firmware_version: Option<&'static str>,
     firmware_version_string: Option<(StringIndex, &'static str)>,
     download_started_flag: Option<&'d Cell<bool>>,
@@ -153,7 +152,6 @@ impl<'d, WRITER: FirmwareWriter, RST: Reset, const BLOCK_SIZE: usize>
     Control<'d, WRITER, RST, BLOCK_SIZE>
 {
     /// The default download target is the app bank that is not running, per `active_bank_is_a`.
-    ///
     /// Since: Odyssey Desktop 0.6.0.
     pub fn new(writer: WRITER, attrs: DfuAttributes, reset: RST, active_bank_is_a: bool) -> Self {
         Self {
@@ -182,7 +180,6 @@ impl<'d, WRITER: FirmwareWriter, RST: Reset, const BLOCK_SIZE: usize>
             bootloader_label: "BOOTLOADER",
             firmware_version: None,
             firmware_version_string: None,
-            state_flagger: None,
             download_started_flag: None,
             interface: None,
             #[cfg(feature = "integrity")]
@@ -229,13 +226,6 @@ impl<'d, WRITER: FirmwareWriter, RST: Reset, const BLOCK_SIZE: usize>
     /// Since: Odyssey Desktop (unreleased).
     pub fn set_firmware_version(&mut self, version: &'static str) {
         self.firmware_version = Some(version);
-    }
-
-    /// Callback run on `DFU_DETACH` before the reset, e.g. to write `SWAP_MAGIC`.
-    ///
-    /// Since: Odyssey Desktop 0.6.0.
-    pub fn set_state_flagger(&mut self, f: &'d mut dyn FnMut()) {
-        self.state_flagger = Some(f);
     }
 
     /// Sets a sticky flag on any addressed DNLOAD request when `CAN_DOWNLOAD` is enabled,
@@ -636,15 +626,11 @@ impl<WRITER: FirmwareWriter, RST: Reset, const BLOCK_SIZE: usize> Handler
                 }
                 Some(OutResponse::Accepted)
             }
+            Ok(Request::Detach) if self.state == State::ManifestWaitReset => None,
             Ok(Request::Detach) => {
-                if let Some(f) = self.state_flagger.as_mut() {
-                    f();
-                }
-                // Already in DFU mode, so DETACH only runs the state flagger and resets. ResetImmediate does
-                // not return, so the Accepted status stage is never sent.
-                let resp = Some(OutResponse::Accepted);
-                self.reset.sys_reset();
-                resp
+                self.state = State::Error;
+                self.status = Status::ErrStalledPkt;
+                Some(OutResponse::Rejected)
             }
             Ok(Request::ClrStatus) => {
                 info!("Clear status requested");
@@ -669,22 +655,25 @@ impl<WRITER: FirmwareWriter, RST: Reset, const BLOCK_SIZE: usize> Handler
                 let Some(buf) = buf.get_mut(..6) else {
                     return Some(InResponse::Rejected);
                 };
-                match self.state {
-                    State::DlSync => self.state = State::Download,
+                // DFU 1.1 table A.2.7: GETSTATUS in dfuMANIFEST-SYNC reports dfuMANIFEST;
+                // the device then waits for reset because it is not manifestation tolerant.
+                let reported = match self.state {
+                    State::DlSync => {
+                        self.state = State::Download;
+                        State::Download
+                    }
                     State::ManifestSync => {
                         self.state = State::ManifestWaitReset;
-
-                        // If WILL_DETACH is set, perform the detach/reset immediately.
-                        // The host may see a transient error because the device disappears.
                         if self.attrs.contains(DfuAttributes::WILL_DETACH) {
                             self.reset.sys_reset();
                         }
+                        State::Manifest
                     }
-                    _ => {}
-                }
+                    state => state,
+                };
 
                 // bStatus, bwPollTimeout = 0x000032 (50 ms, fixed), bState, iString = 0 (no vendor error string).
-                buf.copy_from_slice(&[self.status as u8, 0x32, 0x00, 0x00, self.state as u8, 0x00]);
+                buf.copy_from_slice(&[self.status as u8, 0x32, 0x00, 0x00, reported as u8, 0x00]);
                 Some(InResponse::Accepted(buf))
             }
             Ok(Request::GetState) => {
@@ -711,12 +700,7 @@ impl<WRITER: FirmwareWriter, RST: Reset, const BLOCK_SIZE: usize> Handler
     }
 }
 
-/// Adds the USB DFU 1.1 DFU-mode interface to `builder` and registers `handler` for its control requests.
-///
-/// Dual-bank handlers expose inactive `APP_A/APP_B`, NET and BOOTLOADER alternatives.
-/// [`Control::new_single_bank`] exposes only APP and stages it for scratch swap.
-/// Downloaded blocks go to the configured writer; the final manifestation status
-/// resets the device when `WILL_DETACH` is set, otherwise the next USB reset does.
+/// Manifestation reports `Manifest`; `WILL_DETACH` requests the reset while returning that response.
 ///
 /// `func_modifier` can add function-level descriptors such as MSOS headers, for when DFU is part of a
 /// composite USB device.
@@ -879,6 +863,87 @@ mod tests {
         fn sys_reset(&self) {
             panic!("Unexpected system reset");
         }
+    }
+
+    struct ResetCounter<'a>(&'a Cell<usize>);
+
+    impl Reset for ResetCounter<'_> {
+        fn sys_reset(&self) {
+            self.0.set(self.0.get() + 1);
+        }
+    }
+
+    #[test]
+    fn detach_stalls_without_reset_from_each_dfu_phase() {
+        for state in [
+            State::DfuIdle,
+            State::Download,
+            State::ManifestSync,
+            State::Error,
+        ] {
+            let resets = Cell::new(0);
+            let mut control = Control::<_, _, 4>::new(
+                Sink,
+                DfuAttributes::CAN_DOWNLOAD | DfuAttributes::WILL_DETACH,
+                ResetCounter(&resets),
+                true,
+            );
+            control.interface = Some(InterfaceNumber(0));
+            control.state = state;
+            let req = embassy_usb::control::Request::parse(&[
+                0x21,
+                Request::Detach as u8,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+            ]);
+
+            assert!(matches!(
+                control.control_out(req, &[]),
+                Some(OutResponse::Rejected)
+            ));
+            assert!(control.state == State::Error);
+            assert_eq!(control.status, Status::ErrStalledPkt);
+            assert_eq!(resets.get(), 0);
+        }
+    }
+
+    #[test]
+    fn manifestation_status_returns_while_deferred_reset_is_requested() {
+        let resets = Cell::new(0);
+        let mut control = Control::<_, _, 4>::new(
+            Sink,
+            DfuAttributes::CAN_DOWNLOAD | DfuAttributes::WILL_DETACH,
+            ResetCounter(&resets),
+            true,
+        );
+        control.interface = Some(InterfaceNumber(0));
+        control.state = State::ManifestSync;
+        let req = embassy_usb::control::Request::parse(&[
+            0xa1,
+            Request::GetStatus as u8,
+            0,
+            0,
+            0,
+            0,
+            6,
+            0,
+        ]);
+        let mut buf = [0; 6];
+
+        let Some(InResponse::Accepted(response)) = control.control_in(req, &mut buf) else {
+            panic!("GETSTATUS was not accepted");
+        };
+        assert_eq!(response[4], State::Manifest as u8);
+        assert_eq!(resets.get(), 1);
+        let detach =
+            embassy_usb::control::Request::parse(&[0x21, Request::Detach as u8, 0, 0, 0, 0, 0, 0]);
+        assert!(control.control_out(detach, &[]).is_none());
+        assert!(control.state == State::ManifestWaitReset);
+        assert_eq!(resets.get(), 1);
     }
 
     #[test]

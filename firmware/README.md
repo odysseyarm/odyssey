@@ -21,16 +21,40 @@ panic site's PC rather than the `Panic` kind. Debug formatting remains disabled.
 
 ## Board flashing
 
-`cargo xtask firmware <board> flash` runs `probe-rs download` with read-back
-verification and a reset. Probe-rs picks the flash algorithm for each nRF5340
-core from the addresses in the merged HEX. A normal flash erases the sectors it
-touches, and on dual-core boards it also clears the boot-state pages.
+For legacy boards and the marker control board, `cargo xtask firmware <board> flash`
+runs `probe-rs download` with read-back verification and a reset. Probe-rs picks
+the flash algorithm for each nRF5340 core from the addresses in the merged HEX.
+A normal flash erases the sectors it touches, and on dual-core boards it also
+clears the boot-state pages.
 
 The other commands go further or do less. `flash-chiperase` erases the whole
 chip. `flash-recover` explicitly permits erasing protected memory, which
 includes settings and security keys. `flash-app` writes only the application,
 and `reset` goes through probe-rs. Nordic `mergehex` is still used at build time
 to package images. It flashes nothing.
+
+Modern Lite1 factory images use `assemble-lite1`. The `provision-lite1` command
+backs up both cores before erasing and accepts `--keep-settings` to carry
+calibration and bonds into the image.
+
+Lite1 stage1 links its fixed flash hash record after the runtime section
+definitions. Link-time assertions check that the BSS and heap bounds match
+their RAM sections.
+
+## USB DFU reset protocol
+
+Lite1, legacy ATS Lite, and marker applications advertise `bitWillDetach`.
+They schedule a reset into their bootloader when accepting runtime DETACH.
+USB continues running during an assumed 100 ms reset grace period, twice the
+50 ms that USB 2.0 section 9.2.6.4 gives a device to complete a request
+without a data stage.
+Nordic USBD exposes no status-stage completion event, so this delay does not
+prove host acknowledgement. The hardware test checks the response seen by
+the host. Device-driven reset avoids a host USB reset, which `nusb` cannot
+issue on Windows. Every `better-dfu` bootloader rejects DETACH in `dfuIDLE`
+with a STALL and `dfuERROR`; DETACH is not a command to return to the application.
+After a download, the bootloader returns its final manifestation status
+while scheduling the same deferred reset.
 
 ## Test rig power control
 
@@ -66,6 +90,68 @@ probe-path power-off was confirmed there. The charging-wait path of `off-lite1`
 is untested: in the last five power-ons without an nRESET pulse, the unit booted
 straight onto USB, and what decides between that and the charging wait has not
 been established.
+
+### Hardware power-cycle test
+
+The Linux hardware test checks USB enumeration and probe voltage across ship
+mode, wake, and repeated power-off. It uses an inline `expect-test` transcript
+and runs only when explicitly selected. Assign the probe, YKUSH3 port, and USB
+sysfs path to the same unit before running it:
+
+```sh
+export ODYSSEY_RIG_PROBE=<VID:PID:SERIAL>
+export ODYSSEY_RIG_YKUSH=<serial>
+export ODYSSEY_RIG_PORT=<1-3>
+export ODYSSEY_RIG_USB_PATH=/sys/bus/usb/devices/<bus-port.path>
+cargo test --manifest-path crates/xtask/Cargo.toml --release \
+  firmware::rig::tests::power_cycle_preserves_usb_boot_and_ship_mode \
+  -- --ignored --exact --nocapture --test-threads=1
+```
+
+The unit must start awake with USB identity `1915:5211`. The test does not flash
+firmware or erase storage. It attempts to leave the unit awake even if a test
+step fails. The rig commands need `odyssey-cli` and `probe-rs` on `PATH`.
+Only one process may use the assigned rig while the test runs.
+
+The test requires a voltage-sensing probe. Its assumed off threshold is
+0.1 V, stricter than the command's 1.7 V threshold. A low VTref reading does
+not measure leakage current or prove that the battery and PMIC are unpowered.
+
+### USB DFU hardware test
+
+The USB hardware test requires a successful runtime DETACH acknowledgement
+and waits for device-driven bootloader entry without a host USB reset. In
+the bootloader it checks that DETACH stalls with `errSTALLEDPKT` and
+`dfuERROR`. It then updates the inactive
+Lite1 application bank and checks that the bootloader exposes the other bank
+after the application boots. It installs the original bank to leave the unit
+in application mode. Both banks are written during this test.
+
+The unit must run an unsigned-format bootloader. The image directory must
+contain raw `app-a.bin` and `app-b.bin` files matching the firmware version
+already running on the unit. The UUID is the device's USB serial as hex.
+Close other software that opens the unit before running the test:
+
+```sh
+export ODYSSEY_HIL_UUID=<12-hex-digit-USB-serial>
+export ODYSSEY_HIL_IMAGES=<firmware-image-directory>
+cargo test --release -p odyssey-hub-server --lib \
+  firmware::hardware_tests::usb_dfu_activates_the_inactive_bank \
+  -- --ignored --exact --nocapture --test-threads=1
+```
+
+The fielded legacy test uses the published nightly `0.1.24` application and
+net-core release 3. It verifies every payload against the checked-in release
+manifest before writing. It leaves stage1 and stage2 unchanged and requires
+the installed bootloader to accept the release format.
+
+```sh
+export ODYSSEY_LEGACY_HIL_UUID=<12-hex-digit-USB-serial>
+export ODYSSEY_LEGACY_HIL_IMAGES=<directory-with-app-a.bin-app-b.bin-and-net-core.bin>
+cargo test --release -p odyssey-hub-server --lib \
+  firmware::legacy_hardware_tests::fielded_legacy_usb_update_preserves_stage1_and_boots_published_release \
+  -- --ignored --exact --nocapture --test-threads=1
+```
 
 ## Marker control board
 

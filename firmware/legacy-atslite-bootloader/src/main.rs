@@ -8,9 +8,9 @@
 use core::cell::RefCell;
 use core::sync::atomic::Ordering;
 
-use better_boot::{BootState, BootStateManager, STATE_MAGIC};
+use better_boot::{BootState, BootStateManager};
 use better_dfu::consts::DfuAttributes;
-use better_dfu::{Control, DfuTarget, FirmwareWriter, ResetImmediate, usb_dfu};
+use better_dfu::{Control, DfuTarget, FirmwareWriter, ResetDeferred, usb_dfu};
 use cortex_m_rt::exception;
 #[cfg(feature = "defmt")]
 use defmt_rtt as _;
@@ -319,7 +319,7 @@ impl<'d> FirmwareWriter for DualBankFlashWriter<'d> {
                     padded
                 );
 
-                // Also write to flash so it survives hard reset (USB DFU uses WILL_DETACH)
+                // Preserve metadata across host-issued USB reset.
                 if let Err(_) =
                     persist_netcore_dfu_info(self.flash, dfu_addr, self.netcore_dfu_size as u32)
                 {
@@ -635,77 +635,6 @@ fn persist_netcore_copy_attempt(
         Some((dfu_addr, dfu_size)),
         attempts,
     )
-}
-
-// Write DFU requested (SWAP_MAGIC) to the state word.
-fn flag_dfu_requested(
-    flash: &Mutex<embassy_sync::blocking_mutex::raw::NoopRawMutex, RefCell<Nvmc<'_>>>,
-    preserved_state: BootState,
-) {
-    // Set a RAM flag so the next boot will enter DFU even if flash writes fail.
-    let app_dfu_flag = get_app_dfu_flag();
-    app_dfu_flag.magic = APP_DFU_FLAG_MAGIC;
-    app_dfu_flag.dfu_requested = 1;
-
-    unsafe extern "C" {
-        static __bootloader_state_start: u32;
-    }
-    // SAFETY: linker symbol points to reserved boot-state flash page.
-    let state_addr = unsafe { &__bootloader_state_start as *const u32 as usize };
-
-    flash.lock(|flash_cell| {
-        let mut flash = flash_cell.borrow_mut();
-        // Preserve existing boot state while flipping the DFU flag word.
-        // Prefer the state we already selected for boot, fall back to reading from flash.
-        let state_ptr = state_addr + size_of::<u32>();
-        let mut current_state = preserved_state;
-        // SAFETY: state bytes occupy reserved readable flash after marker word.
-        let flash_state = unsafe { core::ptr::read_volatile(state_ptr as *const BootState) };
-        if flash_state.magic == STATE_MAGIC {
-            current_state = flash_state;
-        }
-        if current_state.magic != STATE_MAGIC {
-            defmt::warn!(
-                "State magic invalid when flagging DFU; RAM flag set, skipping flash update"
-            );
-            return;
-        }
-
-        let page_start = state_addr & !(PAGE_SIZE - 1);
-        let page_end = page_start + PAGE_SIZE;
-
-        // Erase the containing page so we can program the DFU flag word.
-        if let Err(_) = flash.erase(page_start as u32, page_end as u32) {
-            defmt::warn!("Failed to erase state page at {:#x}", page_start);
-            return;
-        }
-
-        if let Err(_) = flash.write(state_addr as u32, &better_boot::SWAP_MAGIC.to_le_bytes()) {
-            defmt::warn!("Failed to write SWAP_MAGIC at {:#x}", state_addr);
-            return;
-        }
-
-        let state_bytes = current_state.as_bytes();
-        if let Err(_) = flash.write((state_addr + 4) as u32, state_bytes) {
-            defmt::warn!("Failed to rewrite boot state at {:#x}", state_addr + 4);
-            return;
-        }
-
-        let verify_flag = unsafe { core::ptr::read_volatile(state_addr as *const u32) };
-
-        defmt::info!(
-            "Flagged DFU requested (SWAP_MAGIC) at {:#x} (read-back={:#010x}); preserved state active={}, pending={}, attempts={}",
-            state_addr,
-            verify_flag,
-            current_state.active_slot,
-            current_state.pending_slot,
-            current_state.boot_counter
-        );
-
-        // Flash writes must complete before the reset.
-        cortex_m::asm::dsb();
-        cortex_m::asm::isb();
-    });
 }
 
 /// Background task to feed the watchdog
@@ -1074,7 +1003,7 @@ async fn main(spawner: Spawner) -> ! {
         netcore_dfu_pending
     );
 
-    let (boot_offset, boot_bank_name, boot_state) = select_boot_bank(&flash);
+    let (boot_offset, boot_bank_name, _) = select_boot_bank(&flash);
     if boot_offset.is_none() {
         should_enter_dfu = true;
     }
@@ -1171,22 +1100,13 @@ async fn main(spawner: Spawner) -> ! {
 
         let dual_bank_writer = DualBankFlashWriter::new(&flash);
 
-        // Flagger to mark DFU requested on detach/reset
-        let mut dfu_flagger = {
-            let boot_state = boot_state;
-            let flash_ref = &flash;
-            move || flag_dfu_requested(flash_ref, boot_state)
-        };
-
         let mut state = Control::new(
             dual_bank_writer,
-            // Request self-detach so the device resets itself after manifest.
             DfuAttributes::CAN_DOWNLOAD | DfuAttributes::WILL_DETACH,
-            ResetImmediate,
+            ResetDeferred,
             active_bank_is_a,
         );
         state.set_firmware_version(env!("CARGO_PKG_VERSION"));
-        state.set_state_flagger(&mut dfu_flagger);
         state.set_bootloader_label(concat!("BOOTLOADER ", env!("CARGO_PKG_VERSION")));
 
         let mut builder = Builder::new(
@@ -1220,7 +1140,7 @@ async fn main(spawner: Spawner) -> ! {
         let mut dev = builder.build();
 
         defmt::info!("USB device built, starting run loop");
-        dev.run().await;
+        embassy_futures::join::join(dev.run(), better_dfu::run_reset()).await;
     }
     let Some(boot_offset) = boot_offset else {
         loop {
