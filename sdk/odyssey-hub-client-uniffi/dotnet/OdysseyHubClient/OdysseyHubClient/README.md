@@ -8,6 +8,9 @@ records and accessory identities, so a bad record is an error you can catch
 with no panic and no truncation. Regenerate the bindings after updating the
 native library.
 
+Device records expose `DfuMode` and `DeviceGate` as public enums. The C# binding
+generator applies their visibility alongside the transport enums.
+
 Build all target frameworks with the .NET 10 SDK (`dotnet build`). The runtime
 targets are still .NET Standard 2.0/2.1 and .NET 8. The newer SDK is needed
 because the .NET 8 SDK's compiler rejects the embedded attributes PolySharp 1.16
