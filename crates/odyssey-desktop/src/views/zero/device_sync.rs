@@ -3,6 +3,10 @@ use gpui::{App, AppContext as _, Context, Window};
 use super::device_controls::DeviceControls;
 use super::{TRACKING_MAX_AGE, ZeroView};
 
+const DIFFERENT_SCREEN: &str =
+    "The tracker is looking at a different screen. Point it at this one.";
+const NO_MARKERS: &str = "The tracker can't see this screen's markers yet. Check the markers are on, then point the tracker at the center.";
+
 impl ZeroView {
     pub(super) fn sync_devices(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let devices = self.hub.read(cx).devices.clone();
@@ -111,6 +115,11 @@ impl ZeroView {
         }
     }
 
+    /// Readiness messages where a stale zero is a plausible cause.
+    pub(super) fn zero_may_be_the_cause(message: &str) -> bool {
+        message == DIFFERENT_SCREEN || message == NO_MARKERS
+    }
+
     pub(super) fn readiness_message(&self, cx: &App) -> &'static str {
         let Some(uuid) = self.selected_device else {
             return if self.devices.iter().any(|device| device.events_connected) {
@@ -154,9 +163,9 @@ impl ZeroView {
         if self.tracking.get(&uuid).is_some_and(|(event, received)| {
             received.elapsed() <= TRACKING_MAX_AGE && event.screen_id != u32::from(*screen)
         }) {
-            "The tracker is looking at a different screen. Point it at this one."
+            DIFFERENT_SCREEN
         } else {
-            "The tracker can't see this screen's markers yet. Check the markers are on, then point the tracker at the center."
+            NO_MARKERS
         }
     }
 }

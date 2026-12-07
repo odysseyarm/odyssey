@@ -36,6 +36,7 @@ pub(super) async fn run_operation(
             Operation::Apply => tracker.zero(ZERO_TRANSLATION_M.into(), ZERO_TARGET.into(), sample).await,
             Operation::Save => tracker.save_zero().await,
             Operation::Reset => tracker.reset_zero().await,
+            Operation::Clear => tracker.clear_zero().await,
         }.map_err(|error| error.to_string())?;
         loop {
             tokio::select! {
@@ -59,7 +60,8 @@ pub(super) async fn run_operation(
             message: match operation {
                 Operation::Apply => "Couldn't zero. Check the tracker can see the screen's markers, then zero again.",
                 Operation::Save => "Couldn't save the zero. Stay on this screen and press Try again.",
-                Operation::Reset => "Couldn't remove the zero. Check the tracker is connected, then press Try again.",
+                Operation::Reset => "Couldn't undo the changes. Check the tracker is connected, then press Try again.",
+                Operation::Clear => "Couldn't remove the zero. Check the tracker is connected, then press Try again.",
             }.to_owned(),
             unknown: false,
         }),
@@ -73,7 +75,10 @@ pub(super) async fn run_operation(
 
 fn acknowledged_result(operation: Operation, event: &DeviceEventKind) -> Option<bool> {
     match (operation, event) {
-        (Operation::Apply | Operation::Reset, DeviceEventKind::ZeroResult(success))
+        (
+            Operation::Apply | Operation::Reset | Operation::Clear,
+            DeviceEventKind::ZeroResult(success),
+        )
         | (Operation::Save, DeviceEventKind::SaveZeroResult(success)) => Some(*success),
         _ => None,
     }
@@ -149,6 +154,16 @@ mod tests {
             acknowledged_result(Operation::Save, &DeviceEventKind::ZeroResult(true)),
             None
         );
+        for operation in [Operation::Reset, Operation::Clear] {
+            assert_eq!(
+                acknowledged_result(operation, &DeviceEventKind::ZeroResult(true)),
+                Some(true)
+            );
+            assert_eq!(
+                acknowledged_result(operation, &DeviceEventKind::SaveZeroResult(true)),
+                None
+            );
+        }
         assert_eq!(
             acknowledged_result(Operation::Apply, &DeviceEventKind::ZeroResult(false)),
             Some(false)

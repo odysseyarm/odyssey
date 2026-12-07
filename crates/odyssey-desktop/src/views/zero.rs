@@ -324,6 +324,7 @@ impl Render for ZeroView {
                 );
             }
         }
+        let message = self.readiness_message(cx);
         sidebar = sidebar.child(alert(
             if ready {
                 AlertKind::Success
@@ -331,8 +332,19 @@ impl Render for ZeroView {
                 AlertKind::Info
             },
             p,
-            div().child(self.readiness_message(cx)),
+            div().child(message),
         ));
+        if let Some(controls) = selected
+            .as_ref()
+            .filter(|_| Self::zero_may_be_the_cause(message))
+        {
+            let controls = controls.clone();
+            sidebar = sidebar
+                .child(div().text_sm().text_color(p.fg_muted).child("If the tracker's aim is far off, its zero may be the cause. Remove the zero, then zero again."))
+                .child(button("zero-remove-hint", "Remove zero…", ButtonKind::Secondary, p).small()
+                    .disabled(busy)
+                    .on_click(move |_, _, cx| controls.update(cx, DeviceControls::ask_to_remove)));
+        }
         if let Some(controls) = selected {
             sidebar = sidebar
                 .child(

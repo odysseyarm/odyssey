@@ -186,6 +186,11 @@ impl DeviceControls {
         .detach();
     }
 
+    pub(super) fn ask_to_remove(&mut self, cx: &mut Context<Self>) {
+        self.confirmation = Some(Operation::Clear);
+        cx.notify();
+    }
+
     fn retry(&mut self, cx: &mut Context<Self>) {
         match self.state.retry {
             Some(Operation::Apply) => {
@@ -194,7 +199,7 @@ impl DeviceControls {
                 self.state.notice =
                     Some("Aim at the center of the target and press the Z key again.");
             }
-            Some(operation @ Operation::Reset) => {
+            Some(operation @ (Operation::Reset | Operation::Clear)) => {
                 self.confirmation = Some(operation);
             }
             Some(Operation::Save) => self.start_operation(Operation::Save, None, cx),
@@ -295,22 +300,59 @@ impl Render for DeviceControls {
                     })))
                 .child(div().text_sm().text_color(p.fg_muted).child("Odyssey reads your aim this many milliseconds before each shot."))
                 .child(self.shot_delay_row(p, cx))
-                .child(div().flex().flex_wrap().gap_2()
-                    .child(button("zero-reset", "Remove zero…", ButtonKind::Secondary, p).small()
+                .child({
+                    let mut actions = div().flex().flex_wrap().gap_2();
+                    if self.state.unsaved {
+                        actions = actions.child(button("zero-reset", "Undo unsaved changes…", ButtonKind::Secondary, p).small()
+                            .disabled(busy || !self.connected || self.state.armed)
+                            .on_click(cx.listener(|controls, _, _, cx| { controls.confirmation = Some(Operation::Reset); cx.notify(); })));
+                    }
+                    actions.child(button("zero-clear", "Remove zero…", ButtonKind::Secondary, p).small()
                         .disabled(busy || !self.connected || self.state.armed)
-                        .on_click(cx.listener(|controls, _, _, cx| { controls.confirmation = Some(Operation::Reset); cx.notify(); }))));
+                        .on_click(cx.listener(|controls, _, _, cx| controls.ask_to_remove(cx))))
+                });
             if let Some(notice) = self.delay_notice {
                 body = body.child(div().text_sm().text_color(p.fg_muted).child(notice));
             }
-            if let Some(operation) = self.confirmation {
-                body = body.child(alert(AlertKind::Warning, p, div().flex().flex_col().gap_2()
-                    .child("Remove this tracker's zero? Press Save zero afterwards to keep it removed.")
-                    .child(button("zero-confirm-remove", "Remove zero", ButtonKind::Danger, p).small()
-                        .disabled(busy || !self.connected)
-                        .on_click(cx.listener(move |controls, _, _, cx| controls.start_operation(operation, None, cx))))
-                    .child(button("zero-cancel-remove", "Keep zero", ButtonKind::Secondary, p).small()
-                        .on_click(cx.listener(|controls, _, _, cx| { controls.confirmation = None; cx.notify(); })))));
-            }
+        }
+        if let Some(operation) = self.confirmation {
+            let (question, confirm, keep) = match operation {
+                Operation::Reset => (
+                    "Go back to the zero you last saved?",
+                    "Undo changes",
+                    "Keep changes",
+                ),
+                _ => (
+                    "Remove this tracker's zero? Press Save zero afterwards to keep it removed.",
+                    "Remove zero",
+                    "Keep zero",
+                ),
+            };
+            body = body.child(alert(
+                AlertKind::Warning,
+                p,
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(question)
+                    .child(
+                        button("zero-confirm", confirm, ButtonKind::Danger, p)
+                            .small()
+                            .disabled(busy || !self.connected)
+                            .on_click(cx.listener(move |controls, _, _, cx| {
+                                controls.start_operation(operation, None, cx);
+                            })),
+                    )
+                    .child(
+                        button("zero-cancel-confirm", keep, ButtonKind::Secondary, p)
+                            .small()
+                            .on_click(cx.listener(|controls, _, _, cx| {
+                                controls.confirmation = None;
+                                cx.notify();
+                            })),
+                    ),
+            ));
         }
         body
     }

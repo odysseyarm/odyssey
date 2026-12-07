@@ -647,25 +647,85 @@ async fn zeroing_without_a_pose_reports_failure() {
     assert!(harness.context.device_offsets.lock().await.is_empty());
 }
 
+const CONFIG_ROOT_ENV: &str = "ODYSSEY_ZERO_TEST_CONFIG_ROOT";
+
+/// Zero results depend on the saved offsets file, so the scenarios run in a child process
+/// whose config directory is a scratch one: the simulated config root is process-global.
+#[test]
+fn reset_and_clear_zero_follow_the_saved_offset() {
+    if std::env::var_os(CONFIG_ROOT_ENV).is_some() {
+        return;
+    }
+    let root = std::env::temp_dir().join(format!("odyssey-zero-test-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "device_tasks::handler::tests::zero_scenarios",
+            "--include-ignored",
+        ])
+        .env(CONFIG_ROOT_ENV, &root)
+        .status()
+        .unwrap();
+    std::fs::remove_dir_all(&root).expect("scratch config removable");
+    assert!(status.success());
+}
+
 #[tokio::test]
-async fn resetting_zero_forgets_the_stored_offset() {
+#[ignore = "runs inside reset_and_clear_zero_follow_the_saved_offset"]
+async fn zero_scenarios() {
+    let root = std::env::var_os(CONFIG_ROOT_ENV).expect("started by the parent test");
+    odyssey_hub_common::config::set_simulation_config_root(root.into()).unwrap();
+    let saved = Isometry3::translation(0.0, 0.1, 0.0);
+    let unsaved = Isometry3::translation(0.0, 0.0, 0.2);
     let mut harness = start_handler(device(false));
+    let offset = |harness: &Harness| {
+        let offsets = Arc::clone(&harness.context.device_offsets);
+        async move { offsets.lock().await.get(&UUID).copied() }
+    };
+
+    // Nothing saved: reset drops the unsaved zero.
     harness
         .context
         .device_offsets
         .lock()
         .await
-        .insert(UUID, Isometry3::identity());
-    harness
-        .commands
-        .send(DeviceTaskMessage::ResetZero)
-        .await
-        .unwrap();
+        .insert(UUID, unsaved);
+    harness.send(DeviceTaskMessage::ResetZero).await;
     assert!(matches!(
         harness.next_device_event().await,
         DeviceEventKind::ZeroResult(true)
     ));
-    assert!(harness.context.device_offsets.lock().await.is_empty());
+    assert_eq!(offset(&harness).await, None);
+
+    // Saved: reset restores it after an unsaved zero.
+    odyssey_hub_common::config::device_offsets_save_async(&HashMap::from([(UUID, saved)]))
+        .await
+        .unwrap();
+    harness
+        .context
+        .device_offsets
+        .lock()
+        .await
+        .insert(UUID, unsaved);
+    harness.send(DeviceTaskMessage::ResetZero).await;
+    assert!(matches!(
+        harness.next_device_event().await,
+        DeviceEventKind::ZeroResult(true)
+    ));
+    assert_eq!(offset(&harness).await, Some(saved));
+
+    // Clear removes the offset in memory and keeps the file, with a result that is not a save.
+    harness.send(DeviceTaskMessage::ClearZero).await;
+    assert!(matches!(
+        harness.next_device_event().await,
+        DeviceEventKind::ZeroResult(true)
+    ));
+    assert_eq!(offset(&harness).await, None);
+    let on_disk = odyssey_hub_common::config::device_offsets_async()
+        .await
+        .into_value();
+    assert_eq!(on_disk.get(&UUID), Some(&saved));
 }
 
 fn stops_a_stream(action: StreamAction) -> bool {
