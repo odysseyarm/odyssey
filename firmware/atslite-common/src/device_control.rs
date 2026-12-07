@@ -43,6 +43,45 @@ pub(crate) fn requests(transfer: &[u8]) -> impl Iterator<Item = Result<HostMsg, 
     })
 }
 
+#[derive(Clone, Copy, Default)]
+struct NegotiatedLinks {
+    usb: Option<(u32, bool)>,
+    ble: Option<(u32, bool)>,
+}
+
+static NEGOTIATED: Mutex<CriticalSectionRawMutex, Cell<NegotiatedLinks>> =
+    Mutex::new(Cell::new(NegotiatedLinks {
+        usb: None,
+        ble: None,
+    }));
+
+pub(crate) fn is_negotiated(origin: Origin) -> bool {
+    NEGOTIATED.lock(|state| {
+        let state = state.get();
+        match origin {
+            Origin::UsbBulk { generation } => state.usb == Some((generation, true)),
+            Origin::Ble {
+                session: Some(session),
+            } => state.ble == Some((session, true)),
+            Origin::Ble { session: None } => false,
+        }
+    })
+}
+
+pub(crate) fn set_negotiated(origin: Origin, selected: bool) {
+    NEGOTIATED.lock(|state| {
+        let mut links = state.get();
+        match origin {
+            Origin::UsbBulk { generation } => links.usb = Some((generation, selected)),
+            Origin::Ble {
+                session: Some(session),
+            } => links.ble = Some((session, selected)),
+            Origin::Ble { session: None } => {}
+        }
+        state.set(links);
+    });
+}
+
 /// Where responses and events for USB bulk IN go. The board that owns the bulk IN endpoint
 /// registers it, since this crate's own object mode is not the only one.
 static USB_SINK: Mutex<CriticalSectionRawMutex, Cell<Option<fn(UnitMsg, u32)>>> =

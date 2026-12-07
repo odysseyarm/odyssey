@@ -592,161 +592,167 @@ async fn recv_loop<P: PagSensor, const Q: usize, const R: usize>(
             TransportMode::Ble => l2cap_bridge::session_generation(),
         };
         let HostMsg::Request { id, body } = msg;
+        let origin = match request_transport {
+            TransportMode::Usb => Origin::UsbBulk {
+                generation: usb_generation,
+            },
+            TransportMode::Ble => Origin::Ble {
+                session: Some(ble_session),
+            },
+        };
 
         let mut reset_after_reply = false;
         // A status that follows the response, for commands whose outcome is an event.
         let mut event = None;
         // `None` when another task answers.
-        let result: Option<Result<Response, Error>> = match body {
-            Request::WriteRegister(_) if !image_state.ownership.settings_writable() => {
-                Some(Err(Error::Busy))
-            }
-            Request::WriteRegister(register) if register.port != Port::Nf => {
-                Some(Err(Error::InvalidArgument))
-            }
-            Request::WriteRegister(register) => {
-                let mut pag = pag.lock().await;
-                // The ownership state may have changed while this request waited on the
-                // sensor mutex. Never ACK a write that cleanup would subsequently overwrite.
-                if !image_state.ownership.settings_writable() {
+        let result: Option<Result<Response, Error>> = if !matches!(&body, Request::Hello(_))
+            && !device_control::is_negotiated(origin)
+        {
+            Some(Err(Error::Unsupported))
+        } else {
+            match body {
+                Request::WriteRegister(_) if !image_state.ownership.settings_writable() => {
                     Some(Err(Error::Busy))
-                } else {
-                    match pag
-                        .write_register(register.bank, register.address, register.data)
-                        .await
-                    {
-                        Ok(()) => {
-                            if register.bank == 0 && register.address == EXPOSURE_REGISTER {
-                                USER_EXPOSURE.store(register.data, Ordering::Relaxed);
+                }
+                Request::WriteRegister(register) if register.port != Port::Nf => {
+                    Some(Err(Error::InvalidArgument))
+                }
+                Request::WriteRegister(register) => {
+                    let mut pag = pag.lock().await;
+                    // The ownership state may have changed while this request waited on the
+                    // sensor mutex. Never ACK a write that cleanup would subsequently overwrite.
+                    if !image_state.ownership.settings_writable() {
+                        Some(Err(Error::Busy))
+                    } else {
+                        match pag
+                            .write_register(register.bank, register.address, register.data)
+                            .await
+                        {
+                            Ok(()) => {
+                                if register.bank == 0 && register.address == EXPOSURE_REGISTER {
+                                    USER_EXPOSURE.store(register.data, Ordering::Relaxed);
+                                }
+                                Some(Ok(Response::Ok))
                             }
-                            Some(Ok(Response::Ok))
+                            Err(e) => {
+                                defmt::error!("[object_mode] WriteRegister failed: {:?}", e);
+                                Some(Err(Error::Failed))
+                            }
                         }
+                    }
+                }
+
+                Request::ReadRegister(register) if register.port != Port::Nf => {
+                    Some(Err(Error::InvalidArgument))
+                }
+                Request::ReadRegister(register) => {
+                    let mut pag = pag.lock().await;
+                    match pag.read_register(register.bank, register.address).await {
+                        Ok(data) => Some(Ok(Response::Register(ReadRegisterResponse {
+                            bank: register.bank,
+                            address: register.address,
+                            data,
+                        }))),
                         Err(e) => {
-                            defmt::error!("[object_mode] WriteRegister failed: {:?}", e);
+                            defmt::error!("[object_mode] ReadRegister failed: {:?}", e);
                             Some(Err(Error::Failed))
                         }
                     }
                 }
-            }
 
-            Request::ReadRegister(register) if register.port != Port::Nf => {
-                Some(Err(Error::InvalidArgument))
-            }
-            Request::ReadRegister(register) => {
-                let mut pag = pag.lock().await;
-                match pag.read_register(register.bank, register.address).await {
-                    Ok(data) => Some(Ok(Response::Register(ReadRegisterResponse {
-                        bank: register.bank,
-                        address: register.address,
-                        data,
-                    }))),
-                    Err(e) => {
-                        defmt::error!("[object_mode] ReadRegister failed: {:?}", e);
-                        Some(Err(Error::Failed))
-                    }
+                Request::StreamUpdate(update) => {
+                    Some(stream_infos.update(update).map(|()| Response::Ok))
                 }
-            }
 
-            Request::StreamUpdate(update) => {
-                Some(stream_infos.update(update).map(|()| Response::Ok))
-            }
-
-            Request::ImageCommand(command) => {
-                let generation = match command {
-                    ImageCommand::Start { generation, .. }
-                    | ImageCommand::Stop { generation }
-                    | ImageCommand::Renew { generation } => generation,
-                };
-                let usb = request_transport == TransportMode::Usb;
-                event = match command {
-                    ImageCommand::Renew { .. } => {
-                        if usb {
-                            let _ = image_requests.try_send(ImageRequest {
+                Request::ImageCommand(command) => {
+                    let generation = match command {
+                        ImageCommand::Start { generation, .. }
+                        | ImageCommand::Stop { generation }
+                        | ImageCommand::Renew { generation } => generation,
+                    };
+                    let usb = request_transport == TransportMode::Usb;
+                    event = match command {
+                        ImageCommand::Renew { .. } => {
+                            if usb {
+                                let _ = image_requests.try_send(ImageRequest {
+                                    command,
+                                    usb_generation,
+                                });
+                            }
+                            None
+                        }
+                        _ if !usb => Some(image_status(generation, ImageStatusCode::UsbRequired)),
+                        ImageCommand::Start { config, .. } if config.camera != Port::Nf => {
+                            Some(image_status(generation, ImageStatusCode::UnsupportedCamera))
+                        }
+                        ImageCommand::Start { config, .. } if !(1..=15).contains(&config.fps) => {
+                            Some(image_status(generation, ImageStatusCode::CaptureError))
+                        }
+                        _ => image_requests
+                            .try_send(ImageRequest {
                                 command,
                                 usb_generation,
-                            });
-                        }
-                        None
-                    }
-                    _ if !usb => Some(image_status(generation, ImageStatusCode::UsbRequired)),
-                    ImageCommand::Start { config, .. } if config.camera != Port::Nf => {
-                        Some(image_status(generation, ImageStatusCode::UnsupportedCamera))
-                    }
-                    ImageCommand::Start { config, .. } if !(1..=15).contains(&config.fps) => {
-                        Some(image_status(generation, ImageStatusCode::CaptureError))
-                    }
-                    _ => image_requests
-                        .try_send(ImageRequest {
-                            command,
-                            usb_generation,
-                        })
-                        .err()
-                        // The sensor owner reports once it has actually changed/restored mode.
-                        .map(|_| image_status(generation, ImageStatusCode::Busy)),
-                };
-                Some(Ok(Response::Ok))
-            }
-
-            Request::MarkerHint(hint) => {
-                match hint.validate() {
-                    Ok(()) => MARKER_HINT.signal((hint, now_ms())),
-                    Err(_) => defmt::warn!("[object_mode] Rejected invalid marker hint"),
+                            })
+                            .err()
+                            // The sensor owner reports once it has actually changed/restored mode.
+                            .map(|_| image_status(generation, ImageStatusCode::Busy)),
+                    };
+                    Some(Ok(Response::Ok))
                 }
-                Some(Ok(Response::Ok))
-            }
 
-            // OTA needs the image-state abort and the reset after the reply, so object mode
-            // serves it.
-            Request::Ota(step) => Some(if request_transport == TransportMode::Ble {
-                ota.step(&step).await.map(|(status, reset)| {
-                    reset_after_reply = reset;
-                    if reset {
-                        image_state.abort.signal(());
+                Request::MarkerHint(hint) => {
+                    match hint.validate() {
+                        Ok(()) => MARKER_HINT.signal((hint, now_ms())),
+                        Err(_) => defmt::warn!("[object_mode] Rejected invalid marker hint"),
                     }
-                    Response::Ota(status)
-                })
-            } else {
-                Err(Error::Unsupported)
-            }),
+                    Some(Ok(Response::Ok))
+                }
 
-            // FlashSettings needs the PAG registers, so object mode serves it; device control
-            // serves every other request.
-            Request::FlashSettings => {
-                defmt::info!("[object_mode] FlashSettings received");
+                // OTA needs the image-state abort and the reset after the reply, so object mode
+                // serves it.
+                Request::Ota(step) => Some(if request_transport == TransportMode::Ble {
+                    ota.step(&step).await.map(|(status, reset)| {
+                        reset_after_reply = reset;
+                        if reset {
+                            image_state.abort.signal(());
+                        }
+                        Response::Ota(status)
+                    })
+                } else {
+                    Err(Error::Unsupported)
+                }),
 
-                // Snapshot the PAG registers (NF sensor only) so they persist too.
-                let pag_settings = {
-                    let mut pag = pag.lock().await;
-                    read_pag_settings(&mut *pag).await
-                };
+                // FlashSettings needs the PAG registers, so object mode serves it; device control
+                // serves every other request.
+                Request::FlashSettings => {
+                    defmt::info!("[object_mode] FlashSettings received");
 
-                crate::settings::with_settings(|settings| {
-                    if let Ok(mut pag_settings) = pag_settings {
-                        pag_settings.exposure = USER_EXPOSURE.load(Ordering::Relaxed);
-                        settings.pag = pag_settings;
-                        settings.pag_write();
-                    } else {
-                        defmt::error!(
-                            "[object_mode] Failed to read PAG settings, saving general only"
-                        );
-                    }
-                    settings.general_write();
-                });
-                defmt::info!("[object_mode] Settings queued for flash");
-                Some(Ok(Response::Ok))
-            }
+                    // Snapshot the PAG registers (NF sensor only) so they persist too.
+                    let pag_settings = {
+                        let mut pag = pag.lock().await;
+                        read_pag_settings(&mut *pag).await
+                    };
 
-            request => {
-                let origin = match request_transport {
-                    TransportMode::Usb => Origin::UsbBulk {
-                        generation: usb_generation,
-                    },
-                    TransportMode::Ble => Origin::Ble {
-                        session: Some(ble_session),
-                    },
-                };
-                device_control::try_send_forwarded(id, request, origin);
-                None
+                    crate::settings::with_settings(|settings| {
+                        if let Ok(mut pag_settings) = pag_settings {
+                            pag_settings.exposure = USER_EXPOSURE.load(Ordering::Relaxed);
+                            settings.pag = pag_settings;
+                            settings.pag_write();
+                        } else {
+                            defmt::error!(
+                                "[object_mode] Failed to read PAG settings, saving general only"
+                            );
+                        }
+                        settings.general_write();
+                    });
+                    defmt::info!("[object_mode] Settings queued for flash");
+                    Some(Ok(Response::Ok))
+                }
+
+                request => {
+                    device_control::try_send_forwarded(id, request, origin);
+                    None
+                }
             }
         };
 
@@ -828,7 +834,7 @@ async fn stream_loop<const N: usize, const R: usize>(
                 None => reports.receive().await,
             }
         };
-        let (pkt, transport, usb_generation) =
+        let (pkt, transport, usb_generation, report) =
             match select3(usb_replies.receive(), next_report, image_data.receive()).await {
                 Either3::First(reply) => {
                     if reply.generation != usb_configured.generation() {
@@ -841,12 +847,14 @@ async fn stream_loop<const N: usize, const R: usize>(
                             usb_device::is_active(),
                         ),
                         reply.generation,
+                        false,
                     )
                 }
                 Either3::Second(pkt) => (
                     pkt,
                     Some(atslite_transport::report_transport(usb_device::is_active())),
                     usb_configured.generation(),
+                    true,
                 ),
                 Either3::Third(pkt) => {
                     let UnitMsg::ImageChunk(chunk) = &pkt else {
@@ -866,6 +874,7 @@ async fn stream_loop<const N: usize, const R: usize>(
                             usb_device::is_active(),
                         ),
                         image_state.ownership.usb_generation(),
+                        true,
                     )
                 }
             };
@@ -874,6 +883,20 @@ async fn stream_loop<const N: usize, const R: usize>(
             defmt::debug!("[stream_loop] Processed {} packets", pkt_count);
         }
 
+        if report {
+            let origin = match transport {
+                Some(TransportMode::Usb) => Some(Origin::UsbBulk {
+                    generation: usb_generation,
+                }),
+                Some(TransportMode::Ble) => Some(Origin::Ble {
+                    session: Some(l2cap_bridge::session_generation()),
+                }),
+                None => None,
+            };
+            if !origin.is_some_and(device_control::is_negotiated) {
+                continue;
+            }
+        }
         match transport {
             Some(TransportMode::Usb) => {
                 // Reports queued for BLE before USB came up would still go out over BLE next to

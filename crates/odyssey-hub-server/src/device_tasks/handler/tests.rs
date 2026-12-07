@@ -74,6 +74,9 @@ fn hello(capabilities: Capabilities, identity: &str) -> Hello {
         capabilities,
         512,
     )
+    .negotiate(odyssey_protocol::v1::HostHello {
+        protocol: odyssey_protocol::PROTOCOL_RANGE,
+    })
 }
 
 /// Bonds a fake unit reports.

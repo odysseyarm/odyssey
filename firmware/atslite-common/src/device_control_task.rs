@@ -158,13 +158,15 @@ async fn handle_request(
     active_transport: fn() -> TransportMode,
 ) {
     match request {
-        Request::Hello(_) => {
+        Request::Hello(host) => {
             let hello = hello(
                 origin,
                 product_id,
                 firmware_version,
                 firmware_version_string,
-            );
+            )
+            .negotiate(host);
+            device_control::set_negotiated(origin, hello.selected_protocol.is_some());
             respond(origin, id, Ok(Response::Hello(hello)), false).await;
         }
 

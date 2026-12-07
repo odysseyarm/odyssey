@@ -16,9 +16,16 @@ use embassy_time::{Duration, Instant, with_timeout};
 use odyssey_protocol::accessory::{
     self as wire, ACCESSORY_CAPACITY, Command, Completion, Error, Event, Profile, Reply, Request,
 };
-use odyssey_protocol::marker_control;
-use odyssey_protocol::v1::DongleToHost;
-use trouble_host::prelude::*;
+use odyssey_protocol::v1::frame::{Item, Reader, Writer};
+use odyssey_protocol::v1::{
+    DeviceKind, DongleToHost, HostHello, HostMsg, MAX_HELLO_TRANSFER, Request as TrackerRequest,
+    Response, UnitMsg,
+};
+use odyssey_protocol::{DATA_SCHEMA_HASH, DEVICE_PROTOCOL, PROTOCOL_RANGE, marker_control};
+use trouble_host::prelude::{
+    Address, BdAddr, BleHostError, Characteristic, ConnectConfig, Connection, ConnectionEvent,
+    GattClient, RequestedConnParams, ScanConfig, SecurityLevel, ServiceHandle, Stack, Uuid,
+};
 
 static SCANNING: AtomicBool = AtomicBool::new(false);
 pub(crate) static EPOCH: AtomicU32 = AtomicU32::new(0);
@@ -466,6 +473,56 @@ async fn find_ota_characteristic(
         Err(_) => Err(Error::Gatt),
     }
 }
+async fn negotiate_marker(
+    client: &GattClient<'_, crate::Controller, crate::Pool, 4>,
+    service: &ServiceHandle,
+) -> Result<(), Error> {
+    let characteristic: Characteristic<u8> = client
+        .characteristic_by_uuid(
+            service,
+            &Uuid::from(u128::from_be_bytes(marker_control::HELLO_UUID)),
+        )
+        .await
+        .map_err(|_| Error::Gatt)?;
+    let mut request = [0; MAX_HELLO_TRANSFER];
+    let mut writer = Writer::new(&mut request, MAX_HELLO_TRANSFER);
+    writer
+        .push(&HostMsg::Request {
+            id: 1,
+            body: TrackerRequest::Hello(HostHello {
+                protocol: PROTOCOL_RANGE,
+            }),
+        })
+        .map_err(|_| Error::Gatt)?;
+    client
+        .write_characteristic(&characteristic, writer.finish())
+        .await
+        .map_err(|_| Error::Gatt)?;
+
+    let mut response = [0; MAX_HELLO_TRANSFER];
+    let len = client
+        .read_characteristic(&characteristic, &mut response)
+        .await
+        .map_err(|_| Error::Gatt)?;
+    let mut messages = Reader::<UnitMsg>::new(&response[..len]);
+    let Item::Message(UnitMsg::Response {
+        id: 1,
+        result: Ok(Response::Hello(hello)),
+    }) = messages.next().ok_or(Error::Gatt)?
+    else {
+        return Err(Error::Gatt);
+    };
+    if messages.next().is_some()
+        || hello.kind != DeviceKind::MarkerBoard
+        || hello.protocol.min > hello.protocol.max
+        || hello.selected_protocol != Some(DEVICE_PROTOCOL)
+        || !hello.protocol.contains(DEVICE_PROTOCOL)
+        || hello.data_schema_hash != DATA_SCHEMA_HASH
+    {
+        return Err(Error::Gatt);
+    }
+    Ok(())
+}
 
 #[embassy_executor::task(pool_size = ACCESSORY_CAPACITY)]
 async fn accessory_session(
@@ -552,6 +609,9 @@ async fn accessory_session(
                 .await
                 .map_err(|_| Error::Timeout)??;
             let mut listener = if peer.profile == Profile::MarkerControlBoard {
+                with_timeout(Duration::from_secs(5), negotiate_marker(&client, &service))
+                    .await
+                    .map_err(|_| Error::Timeout)??;
                 // A successful OFF write means the board accepted the persisted owner.
                 // SMP encryption alone does not show that.
                 with_timeout(

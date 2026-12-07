@@ -30,6 +30,7 @@ async fn main() -> eros::Result<()> {
     assert_eq!(hello.kind, DeviceKind::Tracker);
     assert_eq!(hello.serial, UNIT_UUID);
     assert_eq!(hello.protocol, PROTOCOL_RANGE);
+    assert_eq!(hello.selected_protocol, Some([0, 6, 0]));
     assert!(!hello.capabilities.contains(Capabilities::OTA));
     let dongle = sim.connect_dongle(DONGLE_UUID).await?.into_device()?;
     assert_eq!(usb.read_uuid().await?, UNIT_UUID);

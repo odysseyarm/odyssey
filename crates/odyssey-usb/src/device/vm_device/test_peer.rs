@@ -20,6 +20,9 @@ pub(super) fn hello(max_message: u16) -> Hello {
         Capabilities::default(),
         max_message,
     )
+    .negotiate(odyssey_protocol::v1::HostHello {
+        protocol: odyssey_protocol::PROTOCOL_RANGE,
+    })
 }
 
 pub(super) struct Peer {

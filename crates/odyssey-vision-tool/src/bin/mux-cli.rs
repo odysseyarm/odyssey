@@ -169,6 +169,9 @@ fn cmd_version(device: &MuxDevice) {
         "Protocol versions: {}.{}.{} to {}.{}.{}",
         min[0], min[1], min[2], max[0], max[1], max[2]
     );
+    if let Some([major, minor, patch]) = hello.selected_protocol {
+        println!("Selected protocol: {major}.{minor}.{patch}");
+    }
 }
 
 async fn cmd_pair(device: &MuxDevice, timeout: u32) -> Result<()> {

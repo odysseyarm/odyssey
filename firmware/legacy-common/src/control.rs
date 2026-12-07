@@ -59,6 +59,8 @@ pub struct Control {
     pub(crate) forward: fn(u16, Request, Link) -> bool,
     pub(crate) set_pending_ship_flag: fn() -> bool,
     pub(crate) ota: Option<ota_channel::OtaHandle>,
+    pub(crate) usb_negotiated: Option<(u32, bool)>,
+    pub(crate) ble_negotiated: Option<(u32, bool)>,
 }
 
 /// How a request was answered.
@@ -87,8 +89,15 @@ impl Control {
         request: Request,
         link: Link,
     ) -> Result<Handled, Request> {
+        if !matches!(&request, Request::Hello(_)) && !self.negotiated(link) {
+            return Ok(Handled::answer(Err(Error::Unsupported)));
+        }
         Ok(match request {
-            Request::Hello(_) => Handled::answer(Ok(Response::Hello(self.hello(link)))),
+            Request::Hello(host) => {
+                let hello = self.hello(link).negotiate(host);
+                self.set_negotiated(link, hello.selected_protocol.is_some());
+                Handled::answer(Ok(Response::Hello(hello)))
+            }
             Request::ReadProp(prop) => Handled::answer(self.read_prop(prop).map(Response::Prop)),
             Request::ReadConfig(config) => {
                 Handled::answer(self.read_config(config).map(Response::Config))
@@ -173,6 +182,19 @@ impl Control {
             self.capabilities,
             u16::try_from(max_message).expect("transfer limits fit u16"),
         )
+    }
+    pub(crate) fn negotiated(&self, link: Link) -> bool {
+        match link {
+            Link::Usb { generation } => self.usb_negotiated == Some((generation, true)),
+            Link::Ble { session } => self.ble_negotiated == Some((session, true)),
+        }
+    }
+
+    fn set_negotiated(&mut self, link: Link, selected: bool) {
+        match link {
+            Link::Usb { generation } => self.usb_negotiated = Some((generation, selected)),
+            Link::Ble { session } => self.ble_negotiated = Some((session, selected)),
+        }
     }
 
     fn read_prop(&self, prop: PropId) -> Result<Prop, Error> {

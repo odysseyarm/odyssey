@@ -25,7 +25,8 @@ pub(crate) struct Dongle {
     pub(crate) pairing_deadline: Option<u64>,
     /// Units connected over BLE, by address.
     pub(crate) connected: Vec<Uuid>,
-    list_subscribed: bool,
+    pub(crate) list_subscribed: bool,
+    pub(crate) negotiated: bool,
 }
 
 impl Dongle {
@@ -41,6 +42,7 @@ impl Dongle {
             pairing_deadline: None,
             connected: Vec::new(),
             list_subscribed: false,
+            negotiated: false,
         }
     }
 
@@ -61,6 +63,7 @@ impl Dongle {
     pub(crate) fn set_plugged(&mut self, plugged: bool) {
         if self.plugged != plugged {
             self.usb_generation = self.usb_generation.wrapping_add(1);
+            self.negotiated = false;
         }
         self.plugged = plugged;
         if !plugged {
@@ -74,6 +77,7 @@ impl Dongle {
         if self.interface_protocol != protocol {
             self.interface_protocol = protocol;
             self.usb_generation = self.usb_generation.wrapping_add(1);
+            self.negotiated = false;
             self.disconnect_mux();
         }
     }
@@ -151,9 +155,23 @@ impl Dongle {
         now_ms: u64,
         errors: &mut Errors,
     ) {
+        if !matches!(&request, DongleRequest::Hello(_)) && !self.negotiated {
+            self.emit(
+                &DongleToHost::Response {
+                    id,
+                    result: Err(Error::Unsupported),
+                },
+                errors,
+            );
+            return;
+        }
         let mut follow_up = None;
         let result = match request {
-            DongleRequest::Hello(_) => Ok(DongleResponse::Hello(self.hello())),
+            DongleRequest::Hello(host) => {
+                let hello = self.hello().negotiate(host);
+                self.negotiated = hello.selected_protocol.is_some();
+                Ok(DongleResponse::Hello(hello))
+            }
             DongleRequest::ListDevices => Ok(DongleResponse::Devices(self.devices())),
             DongleRequest::SubscribeDevices => {
                 self.list_subscribed = true;

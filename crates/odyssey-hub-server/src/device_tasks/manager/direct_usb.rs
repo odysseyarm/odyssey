@@ -679,7 +679,10 @@ mod hello_listing_tests {
             firmware.parse().expect("short enough"),
             Capabilities::default(),
             512,
-        );
+        )
+        .negotiate(odyssey_protocol::v1::HostHello {
+            protocol: odyssey_protocol::PROTOCOL_RANGE,
+        });
         hello.data_schema_hash = schema_hash;
         hello
     }

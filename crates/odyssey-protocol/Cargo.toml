@@ -23,7 +23,7 @@ postcard-schema-ng = { version = "0.4.1", optional = true, default-features = fa
 [features]
 default = ["std"]
 std = ["nalgebra/std", "odyssey-common/std", "serde?/std"]
-# Firmware never receives unit or dongle messages, so no_std builds omit those decoders.
+# Server-only firmware omits reply decoders; the dongle's marker client needs them.
 device = []
 pyo3 = ["dep:pyo3", "std"]
 schema = ["serde", "dep:postcard-schema-ng"]

@@ -171,7 +171,10 @@ mod tests {
             firmware_version,
             Capabilities::default(),
             512,
-        );
+        )
+        .negotiate(odyssey_protocol::v1::HostHello {
+            protocol: odyssey_protocol::PROTOCOL_RANGE,
+        });
         hello.data_schema_hash = hash;
         hello
     }

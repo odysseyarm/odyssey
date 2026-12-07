@@ -76,25 +76,33 @@ all supported connections and competing traffic present.
 
 ## Handshake and compatibility
 
-`Hello` is the first exchange on each link. It advertises identity, an inclusive
-protocol range, capabilities, a data-schema hash, and a message limit.
-USB interface format generation is checked before the host sends protocol bytes.
+`Hello` is the first exchange on each link. The host advertises its inclusive
+protocol range. The device reports its own range and selects an implemented
+version shared by both peers. Current firmware selects protocol 0.6.0 only.
+Both ranges remain in the reply for no-overlap diagnosis.
+
+`v1` names the negotiated wire family. It does not mean protocol SemVer 1.0.0
+or implementation maturity. USB interface format generation is checked before
+the host sends protocol bytes.
 
 | Check | Required behavior |
 |---|---|
 | USB format generation | Reject unsupported formats before decoding or sending protocol traffic. Firmware with format byte zero requires a USB update. |
-| Protocol range | Require overlapping numeric major/minor/patch ranges. A shared pre-1.0 major version alone does not establish compatibility. |
+| Protocol selection | Require valid advertised ranges and a selection supported by both peers. Missing or invalid selection fails closed without entering `Ready`. |
+| No common version | Preserve `UpdateRequired` for older devices and `DesktopUpdateRequired` for newer devices. A shared pre-1.0 major version alone does not establish compatibility. |
 | Missing relayed or BLE `Hello` | Require direct USB for an update rather than guessing the protocol. |
 | Capability bits | Gate optional features even when protocol ranges overlap. |
-| Exact-version data-schema mismatch | Refuse report streams on released builds while keeping control available. Development builds warn and continue. |
+| Selected-version data-schema mismatch | Refuse report streams on released builds while keeping control available. Development builds warn and continue. |
 | Peer message limit | Never send a transfer larger than the peer advertises. |
 
 [Protocol constants](../../crates/odyssey-protocol/src/version.rs) define the
 numeric wire version independently from firmware identity. Firmware identities
-may include development suffixes; wire versions do not. Before 1.0, a minor
-version change can break compatibility. For 0.0.x, a patch change can also break it.
-An incompatible change to the `Hello` bootstrap requires a USB format-generation
-change so incompatible USB devices can be rejected before decoding.
+may include development suffixes; wire versions do not. Before protocol 1.0, a
+minor version change can break compatibility. For 0.0.x, a patch change can
+also break it. `selected_protocol` is an optional tail field in `Hello`, so
+older readers can skip it. An incompatible change to the `Hello` bootstrap
+requires a USB format-generation change so incompatible USB devices can be
+rejected before decoding.
 
 The hub exposes compatibility outcomes through `Device.gate` and the
 `control`, `dfu`, and `events_connected` fields. SDK clients must preserve those

@@ -61,18 +61,33 @@ pub(super) fn interface_generation(interface_protocol: u8) -> InterfaceGeneratio
     }
 }
 
-/// The session for a peer that answered `Hello`: ready only when supported ranges overlap.
-pub(super) fn judge<D>(device: D, hello: Hello) -> Session<D> {
+/// The session for a peer that answered `Hello`: ready only after validating negotiated selection.
+pub(super) fn judge<D>(device: D, hello: Hello) -> Result<Session<D>> {
+    if hello.protocol.min > hello.protocol.max {
+        return Err(Error::unexpected(&hello));
+    }
     if hello.protocol.min > PROTOCOL_RANGE.max {
-        return Session::DesktopUpdateRequired;
+        return match hello.selected_protocol {
+            None => Ok(Session::DesktopUpdateRequired),
+            Some(_) => Err(Error::unexpected(&hello)),
+        };
     }
     if hello.protocol.max < PROTOCOL_RANGE.min {
-        return Session::UpdateRequired;
+        return match hello.selected_protocol {
+            None => Ok(Session::UpdateRequired),
+            Some(_) => Err(Error::unexpected(&hello)),
+        };
     }
-    Session::Ready {
+    if hello.selected_protocol != Some(DEVICE_PROTOCOL)
+        || !PROTOCOL_RANGE.contains(DEVICE_PROTOCOL)
+        || !hello.protocol.contains(DEVICE_PROTOCOL)
+    {
+        return Err(Error::unexpected(&hello));
+    }
+    Ok(Session::Ready {
         device,
         hello: Box::new(hello),
-    }
+    })
 }
 
 /// A unit and this build disagree about the data-channel schema.
@@ -88,15 +103,14 @@ pub struct SchemaMismatch {
 
 /// Compares the unit's data-schema hash with this build's.
 ///
-/// Only a unit whose latest supported protocol matches this build's is compared: the schema
-/// of another version is expected to differ. The caller decides what a mismatch means, for
-/// example to warn on a development build and refuse streams otherwise.
+/// Only a unit that selected this build's protocol is compared: the schema of another version is
+/// expected to differ. The caller decides what a mismatch means, for example to warn on a
+/// development build and refuse streams otherwise.
 ///
 /// Since: Unreleased.
 #[must_use]
 pub fn schema_mismatch(hello: &Hello) -> Option<SchemaMismatch> {
-    let same_protocol =
-        hello.protocol.max == DEVICE_PROTOCOL && hello.protocol.min <= DEVICE_PROTOCOL;
+    let same_protocol = hello.selected_protocol == Some(DEVICE_PROTOCOL);
     (same_protocol && hello.data_schema_hash != DATA_SCHEMA_HASH).then_some(SchemaMismatch {
         unit: hello.data_schema_hash,
         host: DATA_SCHEMA_HASH,
@@ -118,6 +132,7 @@ mod tests {
             firmware_semver: [1, 0, 0],
             firmware_version: FirmwareVersionString::default(),
             protocol,
+            selected_protocol: Some(DEVICE_PROTOCOL),
             data_schema_hash: hash,
             capabilities: Capabilities::default(),
             max_message: 512,
@@ -141,7 +156,15 @@ mod tests {
     }
 
     #[test]
-    fn disjoint_pre_one_protocol_ranges_are_gated() {
+    fn negotiation_selects_common_implemented_protocol() {
+        assert!(matches!(
+            judge((), hello(PROTOCOL_RANGE, DATA_SCHEMA_HASH)).expect("valid selection"),
+            Session::Ready { .. }
+        ));
+    }
+
+    #[test]
+    fn disjoint_ranges_keep_update_diagnosis() {
         for newer in [
             ProtocolRange {
                 min: [0, 7, 0],
@@ -153,8 +176,14 @@ mod tests {
             },
         ] {
             assert!(matches!(
-                judge((), hello(newer, DATA_SCHEMA_HASH)),
-                Session::DesktopUpdateRequired
+                judge(
+                    (),
+                    Hello {
+                        selected_protocol: None,
+                        ..hello(newer, DATA_SCHEMA_HASH)
+                    }
+                ),
+                Ok(Session::DesktopUpdateRequired)
             ));
         }
         let older = ProtocolRange {
@@ -162,29 +191,59 @@ mod tests {
             max: [0, 5, 9],
         };
         assert!(matches!(
-            judge((), hello(older, DATA_SCHEMA_HASH)),
-            Session::UpdateRequired
+            judge(
+                (),
+                Hello {
+                    selected_protocol: None,
+                    ..hello(older, DATA_SCHEMA_HASH)
+                }
+            ),
+            Ok(Session::UpdateRequired)
         ));
-        for supported in [
-            PROTOCOL_RANGE,
-            ProtocolRange {
-                min: [0, 6, 0],
-                max: [0, 6, 1],
-            },
-            ProtocolRange {
-                min: [0, 5, 0],
-                max: [0, 7, 0],
-            },
+    }
+
+    #[test]
+    fn malformed_or_invalid_negotiation_never_reaches_ready() {
+        let malformed = ProtocolRange {
+            min: [0, 7, 0],
+            max: [0, 6, 0],
+        };
+        let unsupported_selection = Hello {
+            selected_protocol: Some([0, 6, 1]),
+            ..hello(
+                ProtocolRange {
+                    min: [0, 6, 0],
+                    max: [0, 6, 1],
+                },
+                DATA_SCHEMA_HASH,
+            )
+        };
+        let missing_selection = Hello {
+            selected_protocol: None,
+            ..hello(PROTOCOL_RANGE, DATA_SCHEMA_HASH)
+        };
+        let selection_outside_peer_range = Hello {
+            selected_protocol: Some(DEVICE_PROTOCOL),
+            ..hello(
+                ProtocolRange {
+                    min: [0, 7, 0],
+                    max: [0, 7, 1],
+                },
+                DATA_SCHEMA_HASH,
+            )
+        };
+        for invalid in [
+            hello(malformed, DATA_SCHEMA_HASH),
+            unsupported_selection,
+            missing_selection,
+            selection_outside_peer_range,
         ] {
-            assert!(matches!(
-                judge((), hello(supported, DATA_SCHEMA_HASH)),
-                Session::Ready { .. }
-            ));
+            assert!(matches!(judge((), invalid), Err(Error::UnexpectedReply(_))));
         }
     }
 
     #[test]
-    fn only_units_with_this_latest_protocol_compare_schema_hashes() {
+    fn schema_comparison_uses_selected_protocol() {
         let other_hash = [0xAA; 8];
         assert_eq!(
             schema_mismatch(&hello(PROTOCOL_RANGE, other_hash)),
@@ -197,15 +256,15 @@ mod tests {
             schema_mismatch(&hello(PROTOCOL_RANGE, DATA_SCHEMA_HASH)),
             None
         );
-        let wider = ProtocolRange {
-            min: [0, 6, 0],
-            max: [0, 7, 0],
+        let advertised_current_but_unselected = Hello {
+            selected_protocol: None,
+            ..hello(PROTOCOL_RANGE, other_hash)
         };
-        assert_eq!(schema_mismatch(&hello(wider, other_hash)), None);
-        let same_latest = ProtocolRange {
-            min: [0, 5, 0],
-            max: DEVICE_PROTOCOL,
+        assert_eq!(schema_mismatch(&advertised_current_but_unselected), None);
+        let selected_other = Hello {
+            selected_protocol: Some([0, 5, 0]),
+            ..hello(PROTOCOL_RANGE, other_hash)
         };
-        assert!(schema_mismatch(&hello(same_latest, other_hash)).is_some());
+        assert_eq!(schema_mismatch(&selected_other), None);
     }
 }

@@ -659,11 +659,15 @@ async fn usb_rx_task(
             cfg.changed_and(|&v| v).await;
         }
 
+        let mut negotiated = false;
         let mut read_buf = [0u8; DONGLE_RX];
 
         loop {
             match EndpointOut::read_transfer(&mut ep_out, &mut read_buf).await {
-                Ok(n) => host.handle_transfer(host::Link::Bulk, &read_buf[..n]).await,
+                Ok(n) => {
+                    host.handle_transfer(host::Link::Bulk, &read_buf[..n], &mut negotiated)
+                        .await;
+                }
                 Err(EndpointError::Disabled) => {
                     info!("USB RX: disabled, waiting for reconnection");
                     break;

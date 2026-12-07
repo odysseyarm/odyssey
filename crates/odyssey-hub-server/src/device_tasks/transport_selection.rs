@@ -40,6 +40,9 @@ mod tests {
             capabilities,
             512,
         )
+        .negotiate(odyssey_protocol::v1::HostHello {
+            protocol: odyssey_protocol::PROTOCOL_RANGE,
+        })
     }
 
     #[test]

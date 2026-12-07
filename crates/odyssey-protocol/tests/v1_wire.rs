@@ -1,4 +1,4 @@
-//! Byte-exact pins of postcard encodings for wire-format generation 1. Every expected array is
+//! Byte-exact pins of postcard encodings for negotiated wire family `v1`, currently protocol 0.6.0. Every expected array is
 //! derived by hand from postcard's rules: enum variant indices and integers are varints (7 bits
 //! per byte, low group first, high bit set on all but the last), structs and tuples have no framing, `Option`
 //! is `0x00` or `0x01` plus the value, and strings and `serde_bytes` arrays carry a varint length.
@@ -16,20 +16,23 @@ use odyssey_protocol::{AccelReport, BatteryReport, ImpactReport, List, MarkersRe
 use serde::{Deserialize, Serialize};
 
 fn hello() -> Hello {
-    Hello {
-        kind: DeviceKind::Tracker,
-        product_id: 0x5210,
-        serial: [1, 2, 3, 4, 5, 6],
-        firmware_semver: [1, 2, 3],
-        firmware_version: "1.2.3".parse().expect("fits"),
+    let mut hello = Hello::new(
+        DeviceKind::Tracker,
+        0x5210,
+        [1, 2, 3, 4, 5, 6],
+        [1, 2, 3],
+        "1.2.3".parse().expect("fits"),
+        Capabilities(0x3ff),
+        512,
+    )
+    .negotiate(odyssey_protocol::v1::HostHello {
         protocol: ProtocolRange {
             min: [0, 6, 0],
             max: [0, 6, 0],
         },
-        data_schema_hash: [0xde, 0xad, 0xbe, 0xef, 1, 2, 3, 4],
-        capabilities: Capabilities(0x3ff),
-        max_message: 512,
-    }
+    });
+    hello.data_schema_hash = [0xde, 0xad, 0xbe, 0xef, 1, 2, 3, 4];
+    hello
 }
 
 #[test]
@@ -44,6 +47,7 @@ fn widest_hello_fits_max_hello_transfer() {
             min: [u16::MAX; 3],
             max: [u16::MAX; 3],
         },
+        selected_protocol: Some([u16::MAX; 3]),
         data_schema_hash: [u8::MAX; 8],
         capabilities: Capabilities(u32::MAX),
         max_message: u16::MAX,
@@ -68,6 +72,7 @@ fn hello_encoding_is_pinned() {
         0x08, 0xde, 0xad, 0xbe, 0xef, 1, 2, 3, 4, // data_schema_hash: serde_bytes, length 8
         0xff, 0x07,                   // capabilities 0x3ff = 127 + 7 * 128
         0x80, 0x04,                   // max_message 512 = 0 + 4 * 128
+        1, 0, 6, 0,                   // selected protocol 0.6.0
     ];
     let bytes = postcard::to_stdvec(&hello()).expect("hello encodes");
     assert_eq!(bytes, expected);

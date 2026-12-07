@@ -10,9 +10,11 @@ pub const DEMAND_UUID: [u8; 16] = 0x9b7a0002_4f4e_4f44_5953_53455941524du128.to_
 pub const MODE_UUID: [u8; 16] = 0x9b7a0003_4f4e_4f44_5953_53455941524du128.to_be_bytes();
 /// Since: Unreleased.
 pub const OTA_UUID: [u8; 16] = 0x9b7a0004_4f4e_4f44_5953_53455941524du128.to_be_bytes();
-/// Read-only characteristic holding one length-prefixed protocol-1 [`Hello`](crate::v1::Hello),
-/// as `v1::frame::Writer` frames it. It reports the board's full firmware version. The
-/// demand, mode and OTA characteristics stay raw.
+/// Read/write characteristic for the negotiated `v1` `Hello` exchange.
+///
+/// The host writes a framed `HostMsg::Request` with request id 1 and `Request::Hello`; the board
+/// returns a framed `UnitMsg::Response` with the same id and `Response::Hello`.
+/// Demand, mode and OTA characteristics stay raw.
 ///
 /// Since: Unreleased.
 pub const HELLO_UUID: [u8; 16] = 0x9b7a0005_4f4e_4f44_5953_53455941524du128.to_be_bytes();

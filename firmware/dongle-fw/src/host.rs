@@ -28,7 +28,7 @@ const _: () = assert!(
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Link {
     Bulk,
-    Ep0,
+    Ep0 { generation: u32 },
 }
 
 impl Link {
@@ -40,14 +40,14 @@ impl Link {
                     warn!("HOST_RESPONSES full, dropped response {}", id);
                 }
             }
-            Self::Ep0 => control::send_response(response),
+            Self::Ep0 { generation } => control::send_response(response, generation),
         }
     }
 
     const fn max_message(self) -> usize {
         match self {
             Self::Bulk => DONGLE_RX,
-            Self::Ep0 => EP0_TRANSFER,
+            Self::Ep0 { .. } => EP0_TRANSFER,
         }
     }
 }
@@ -60,20 +60,28 @@ pub(crate) struct Host {
 }
 
 impl Host {
-    pub(crate) async fn handle_transfer(self, link: Link, transfer: &[u8]) {
+    pub(crate) async fn handle_transfer(self, link: Link, transfer: &[u8], negotiated: &mut bool) {
         for item in Reader::<HostToDongle>::new(transfer) {
+            if let Link::Ep0 { generation } = link
+                && generation != usb::generation()
+            {
+                return;
+            }
             match item {
                 Item::Message(HostToDongle::Request { id: 0, .. }) => {
                     warn!("Host request with id 0 ignored");
                 }
                 Item::Message(HostToDongle::Request { id, body }) => {
-                    self.request(link, id, body).await;
+                    self.request(link, id, body, negotiated).await;
                 }
                 Item::Message(HostToDongle::Relay {
                     unit,
                     channel,
                     bytes,
-                }) => self.relay(unit, channel, bytes).await,
+                }) if *negotiated => self.relay(unit, channel, bytes).await,
+                Item::Message(HostToDongle::Relay { .. }) => {
+                    warn!("Host relay before Hello negotiation ignored");
+                }
                 Item::Undecodable(id) => link.reply(id, Err(Error::Unsupported)),
                 Item::Unknown(tag) => warn!("Unknown host message tag {}", tag),
                 Item::Malformed(kind) => {
@@ -83,9 +91,17 @@ impl Host {
         }
     }
 
-    async fn request(self, link: Link, id: u16, body: DongleRequest) {
+    async fn request(self, link: Link, id: u16, body: DongleRequest, negotiated: &mut bool) {
+        if !matches!(&body, DongleRequest::Hello(_)) && !*negotiated {
+            link.reply(id, Err(Error::Unsupported));
+            return;
+        }
         let result = match body {
-            DongleRequest::Hello(_) => Ok(DongleResponse::Hello(hello(link))),
+            DongleRequest::Hello(host) => {
+                let hello = hello(link).negotiate(host);
+                *negotiated = hello.selected_protocol.is_some();
+                Ok(DongleResponse::Hello(hello))
+            }
             DongleRequest::ListDevices => Ok(DongleResponse::Devices(
                 self.active_connections.get_all().await.into(),
             )),
@@ -236,8 +252,18 @@ fn start_pairing(start: PairingStart) -> DongleResponse {
 
 #[embassy_executor::task]
 pub(crate) async fn ep0_task(host: Host) -> ! {
+    let mut generation = usb::generation();
+    let mut negotiated = false;
     loop {
-        let transfer = control::COMMANDS.receive().await;
-        host.handle_transfer(Link::Ep0, &transfer).await;
+        let command = control::COMMANDS.receive().await;
+        if command.generation != usb::generation() {
+            continue;
+        }
+        if generation != command.generation {
+            generation = command.generation;
+            negotiated = false;
+        }
+        host.handle_transfer(Link::Ep0 { generation }, &command.bytes, &mut negotiated)
+            .await;
     }
 }

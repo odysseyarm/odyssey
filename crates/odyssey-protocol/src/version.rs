@@ -32,13 +32,13 @@ const fn compatible_protocol_range(version: [u16; 3]) -> ProtocolRange {
 /// [`v1::UnitMsg`](crate::v1::UnitMsg), the root every data-channel decoder starts from:
 /// keys sorted, no whitespace.
 ///
-/// A host compares it with the unit's value in `Hello` when the unit's latest supported
-/// protocol equals [`DEVICE_PROTOCOL`]. `tests/schema_evolution.rs` recomputes it, and
+/// A host compares it with the unit's value in `Hello` when the selected protocol equals
+/// [`DEVICE_PROTOCOL`]. `tests/schema_evolution.rs` recomputes it, and
 /// `tests/fixtures/data-schema-hashes.json` maps each released protocol version to its hash.
 /// Firmware embeds the constant and links no schema code.
 ///
 /// Since: Unreleased.
-pub const DATA_SCHEMA_HASH: [u8; 8] = [0xe7, 0xdc, 0x26, 0x1b, 0x7d, 0x96, 0xab, 0x76];
+pub const DATA_SCHEMA_HASH: [u8; 8] = [0xb5, 0x5c, 0xd3, 0x76, 0x0b, 0xce, 0x0c, 0x01];
 
 /// `bInterfaceProtocol` of the vendor interface. This byte is independent of the numeric
 /// protocol version and remains 1 so hosts can reject deployed byte-0 devices before sending

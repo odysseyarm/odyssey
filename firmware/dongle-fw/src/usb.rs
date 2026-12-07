@@ -1,4 +1,5 @@
 use core::cell::Cell;
+use core::sync::atomic::{AtomicU32, Ordering};
 
 use better_boot::single_slot::DFU_REQUEST;
 use better_dfu::ResetDeferred;
@@ -26,6 +27,12 @@ pub(crate) type UsbDriver = NrfUsbDriver<'static, HardwareVbusDetect>;
 
 pub(crate) const VID: u16 = 0x1915;
 pub(crate) const PID: u16 = 0x5212;
+
+static GENERATION: AtomicU32 = AtomicU32::new(0);
+
+pub(crate) fn generation() -> u32 {
+    GENERATION.load(Ordering::Relaxed)
+}
 
 const DEVICE_INTERFACE_GUIDS: &[&str] = &["{B0714FF4-0D68-4222-A73A-7CE3B8B9A601}"];
 
@@ -191,6 +198,7 @@ impl embassy_usb::Handler for MyHandler {
 
     fn enabled(&mut self, enabled: bool) {
         if !enabled {
+            GENERATION.fetch_add(1, Ordering::Relaxed);
             USB_CONFIG_WATCH.sender().send(false);
             crate::ble::accessories::usb_lost();
         }
@@ -198,6 +206,7 @@ impl embassy_usb::Handler for MyHandler {
 
     fn reset(&mut self) {
         defmt::warn!("USB bus reset");
+        GENERATION.fetch_add(1, Ordering::Relaxed);
         // Report deconfigured on bus reset so the tasks re-arm and re-enumeration
         // starts clean when the dongle is plugged in before the PC boots or after a
         // failed enumeration.
@@ -213,6 +222,7 @@ impl embassy_usb::Handler for MyHandler {
         defmt::info!("USB configured: {}", configured);
         USB_CONFIG_WATCH.sender().send(configured);
         if !configured {
+            GENERATION.fetch_add(1, Ordering::Relaxed);
             crate::ble::accessories::usb_lost();
         }
     }
@@ -234,8 +244,12 @@ impl embassy_usb::Handler for MyHandler {
             && req.request == 0x30
             && req.index == 0
         {
-            let Ok(command) = crate::control::Command::from_slice(data) else {
+            let Ok(bytes) = heapless::Vec::from_slice(data) else {
                 return Some(OutResponse::Rejected);
+            };
+            let command = crate::control::Command {
+                generation: generation(),
+                bytes,
             };
             match crate::control::COMMANDS.try_send(command) {
                 Ok(()) => Some(OutResponse::Accepted),

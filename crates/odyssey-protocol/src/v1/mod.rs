@@ -1,12 +1,13 @@
-//! Postcard wire-format generation 1, currently protocol version 0.6.0.
-//! This generation label identifies the wire format; it is independent of protocol semver.
+//! Protocol wire family `v1`, currently selecting protocol version 0.6.0.
+//! `v1` names the negotiated family; it does not mean protocol SemVer 1.0.0 or implementation maturity.
 //!
 //! Postcard is the only wire codec. A transfer holds length-prefixed messages (see [`frame`]).
 //! There is one flat enum per direction and device class: [`HostMsg`] and [`UnitMsg`] for
 //! trackers, [`HostToDongle`] and [`DongleToHost`] for the dongle. A request carries a
 //! non-zero `u16` id inside the request, and its response echoes it. The first request on every
-//! link is a `Hello`, which answers with the sender's identity, protocol range, schema hash,
-//! capabilities and size limit.
+//! link is `Hello`: the host advertises its protocol range, and the response reports the device
+//! range plus the selected implemented version, or `None` when no common version exists. Hosts
+//! validate that selection against both ranges before entering the ready session.
 //!
 //! Protocol versions use numeric major, minor and patch components without development
 //! suffixes. Before protocol 1.0, a minor bump may break compatibility. From protocol 1.0

@@ -100,7 +100,7 @@ impl HubManager {
         tracing::info!(
             "BLE device {address:02x?} has UUID {uuid:02x?}, firmware version: {:?}, protocol: {:?}",
             hello.firmware_semver,
-            hello.protocol,
+            hello.selected_protocol,
         );
         let device = Device {
             uuid,

@@ -132,6 +132,8 @@ pub async fn object_mode<'a, P: Platform>(
         forward: P::forward_control,
         set_pending_ship_flag: P::set_pending_ship_flag,
         ota: P::OTA,
+        usb_negotiated: None,
+        ble_negotiated: None,
     };
 
     let a = usb_rcv_loop::<P>(

@@ -148,7 +148,9 @@ pub(crate) struct Unit {
     pub(crate) uuid: Uuid,
     pub(crate) name: String,
     pub(crate) plugged: bool,
+    pub(crate) usb: Option<mpsc::Sender<Vec<u8>>>,
     pub(crate) usb_generation: u64,
+    usb_negotiated: bool,
     /// The `bInterfaceProtocol` of the vendor interface descriptor. 0 is fielded firmware, which
     /// reads no protocol-1 transfer and sends none.
     pub(crate) interface_protocol: u8,
@@ -156,7 +158,7 @@ pub(crate) struct Unit {
     pub(crate) bonded: bool,
     /// The dongle this unit is connected to over BLE.
     pub(crate) link: Option<Uuid>,
-    pub(crate) usb: Option<mpsc::Sender<Vec<u8>>>,
+    pub(crate) ble_negotiated: bool,
     /// The bond the simulated dongle link uses.
     pub(crate) bond: Option<BondEntry>,
     /// Bonds of other hosts, such as the desktop's own adapter. Together with `bond`
@@ -223,10 +225,12 @@ impl Unit {
             name: "Odyssey Simulator".to_owned(),
             plugged: false,
             usb_generation: 0,
+            usb_negotiated: false,
             interface_protocol: USB_INTERFACE_PROTOCOL,
             in_range: true,
             bonded: false,
             link: None,
+            ble_negotiated: false,
             usb: None,
             bond: None,
             host_bonds: Vec::new(),
@@ -297,6 +301,7 @@ impl Unit {
     pub(crate) fn set_plugged(&mut self, plugged: bool) {
         if self.plugged != plugged {
             self.usb_generation = self.usb_generation.wrapping_add(1);
+            self.usb_negotiated = false;
         }
         self.plugged = plugged;
         if !plugged {
@@ -309,6 +314,7 @@ impl Unit {
         if self.interface_protocol != protocol {
             self.interface_protocol = protocol;
             self.usb_generation = self.usb_generation.wrapping_add(1);
+            self.usb_negotiated = false;
             self.disconnect_usb();
         }
     }
@@ -587,6 +593,12 @@ impl Unit {
             max_message as u16,
         )
     }
+    fn negotiated(&self, link: Link) -> bool {
+        match link {
+            Link::Usb => self.usb_negotiated,
+            Link::Ble => self.ble_negotiated,
+        }
+    }
 
     fn prop(&self, id: PropId) -> Result<Prop, Error> {
         Ok(match id {
@@ -632,7 +644,11 @@ impl Unit {
             return;
         }
         let mut follow_up = None;
-        let result = self.handle_request(body, link, io.now_ms, &mut follow_up, io.errors);
+        let result = if matches!(&body, Request::Hello(_)) || self.negotiated(link) {
+            self.handle_request(body, link, io.now_ms, &mut follow_up, io.errors)
+        } else {
+            Err(Error::Unsupported)
+        };
         self.answer(id, result, link, io);
         if let Some(message) = follow_up {
             self.deliver(&message, link, io.ble, io.errors);
@@ -648,7 +664,14 @@ impl Unit {
         errors: &mut Errors,
     ) -> Result<Response, Error> {
         Ok(match request {
-            Request::Hello(_) => Response::Hello(self.hello(link)),
+            Request::Hello(host) => {
+                let hello = self.hello(link).negotiate(host);
+                match link {
+                    Link::Usb => self.usb_negotiated = hello.selected_protocol.is_some(),
+                    Link::Ble => self.ble_negotiated = hello.selected_protocol.is_some(),
+                }
+                Response::Hello(hello)
+            }
             Request::ReadProp(id) => Response::Prop(self.prop(id)?),
             Request::GetTransportMode | Request::SetTransportMode(_) => {
                 Response::TransportMode(TransportMode::Usb)
@@ -939,11 +962,6 @@ impl Unit {
     /// Sends a stream report to whichever host holds the unit: USB when plugged, else its
     /// dongle. `stream` is the enable the report waits for; battery reports wait for none.
     fn report(&self, message: &UnitMsg, stream: Option<Stream>, io: &mut Io<'_>) {
-        if let Some(stream) = stream
-            && !stream_index(stream).is_some_and(|index| self.streams[index])
-        {
-            return;
-        }
         let link = if self.plugged {
             Link::Usb
         } else if self.link.is_some() {
@@ -951,6 +969,13 @@ impl Unit {
         } else {
             return;
         };
+        if !self.negotiated(link)
+            || stream.is_some_and(|stream| {
+                !stream_index(stream).is_some_and(|index| self.streams[index])
+            })
+        {
+            return;
+        }
         self.deliver(message, link, io.ble, io.errors);
     }
 
@@ -1082,7 +1107,17 @@ mod tests {
                 px: [590.0, 40.0],
                 intensity: 1.0,
             });
-        model.unit_transfer(UNIT_UUID, &encode_request(1, enable(Stream::Markers)));
+        model.unit_transfer(
+            UNIT_UUID,
+            &encode_request(
+                1,
+                Request::Hello(odyssey_protocol::v1::HostHello {
+                    protocol: PROTOCOL_RANGE,
+                }),
+            ),
+        );
+        while transfers.try_recv().is_ok() {}
+        model.unit_transfer(UNIT_UUID, &encode_request(2, enable(Stream::Markers)));
         let mut markers = Vec::new();
         for time in (10..=duration_ms).step_by(10) {
             model.tick(time);
@@ -1161,6 +1196,18 @@ mod tests {
         transfers: &mut mpsc::Receiver<Vec<u8>>,
         request: Request,
     ) -> Vec<UnitMsg> {
+        if !model.units[&UNIT_UUID].usb_negotiated && !matches!(&request, Request::Hello(_)) {
+            model.unit_transfer(
+                UNIT_UUID,
+                &encode_request(
+                    1,
+                    Request::Hello(odyssey_protocol::v1::HostHello {
+                        protocol: PROTOCOL_RANGE,
+                    }),
+                ),
+            );
+            while transfers.try_recv().is_ok() {}
+        }
         model.unit_transfer(UNIT_UUID, &encode_request(1, request));
         let mut messages = Vec::new();
         while let Ok(transfer) = transfers.try_recv() {
@@ -1194,10 +1241,72 @@ mod tests {
         assert_eq!(hello.kind, DeviceKind::Tracker);
         assert_eq!(hello.serial, UNIT_UUID);
         assert_eq!(hello.protocol, PROTOCOL_RANGE);
+        assert_eq!(hello.selected_protocol, Some([0, 6, 0]));
         assert_eq!(hello.data_schema_hash, DATA_SCHEMA_HASH);
         assert_eq!(usize::from(hello.max_message), USB_TRANSFER);
         assert!(hello.capabilities.contains(Capabilities::BOND_MANAGEMENT));
         assert!(!hello.capabilities.contains(Capabilities::OTA));
+    }
+
+    #[test]
+    fn incompatible_hello_blocks_control_until_compatible_hello() {
+        let (mut model, mut transfers) = unit_on_usb();
+        let messages = ask(
+            &mut model,
+            &mut transfers,
+            Request::Hello(odyssey_protocol::v1::HostHello {
+                protocol: odyssey_protocol::v1::ProtocolRange {
+                    min: [1, 0, 0],
+                    max: [1, 0, 0],
+                },
+            }),
+        );
+        let Ok(Response::Hello(hello)) = answered(&messages) else {
+            panic!("Hello is answered: {messages:?}");
+        };
+        assert_eq!(hello.protocol, PROTOCOL_RANGE);
+        assert_eq!(hello.selected_protocol, None);
+
+        model.unit_transfer(UNIT_UUID, &encode_request(1, Request::GetTransportMode));
+        let transfer = transfers
+            .try_recv()
+            .expect("unnegotiated request is refused");
+        let messages = read_all::<UnitMsg>(&transfer);
+        assert!(matches!(answered(&messages), Err(Error::Unsupported)));
+
+        model.unit_transfer(
+            UNIT_UUID,
+            &encode_request(
+                1,
+                Request::StreamUpdate(StreamUpdate {
+                    stream: Stream::Accel,
+                    action: StreamAction::Enable,
+                }),
+            ),
+        );
+        let transfer = transfers
+            .try_recv()
+            .expect("unnegotiated stream is refused");
+        let messages = read_all::<UnitMsg>(&transfer);
+        assert!(matches!(answered(&messages), Err(Error::Unsupported)));
+        assert!(!model.units[&UNIT_UUID].streams[1]);
+
+        let messages = ask(
+            &mut model,
+            &mut transfers,
+            Request::Hello(odyssey_protocol::v1::HostHello {
+                protocol: PROTOCOL_RANGE,
+            }),
+        );
+        let Ok(Response::Hello(hello)) = answered(&messages) else {
+            panic!("Hello is answered: {messages:?}");
+        };
+        assert_eq!(hello.selected_protocol, Some([0, 6, 0]));
+        let messages = ask(&mut model, &mut transfers, Request::GetTransportMode);
+        assert!(matches!(
+            answered(&messages),
+            Ok(Response::TransportMode(_))
+        ));
     }
 
     #[test]

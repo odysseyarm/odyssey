@@ -120,6 +120,18 @@
                                             {
                                               "name": "max_message",
                                               "ty": "U16"
+                                            },
+                                            {
+                                              "name": "selected_protocol",
+                                              "ty": {
+                                                "Option": {
+                                                  "Tuple": [
+                                                    "U16",
+                                                    "U16",
+                                                    "U16"
+                                                  ]
+                                                }
+                                              }
                                             }
                                           ]
                                         },
@@ -2713,6 +2725,18 @@
                                             {
                                               "name": "max_message",
                                               "ty": "U16"
+                                            },
+                                            {
+                                              "name": "selected_protocol",
+                                              "ty": {
+                                                "Option": {
+                                                  "Tuple": [
+                                                    "U16",
+                                                    "U16",
+                                                    "U16"
+                                                  ]
+                                                }
+                                              }
                                             }
                                           ]
                                         },

@@ -8,20 +8,31 @@ use heapless::Vec;
 use odyssey_protocol::v1::{DongleToHost, EP0_TRANSFER};
 
 /// One EP0 payload, decoded later by the task that runs it. `control_out` cannot await.
-pub(crate) type Command = Vec<u8, EP0_TRANSFER>;
+pub(crate) struct Command {
+    pub(crate) generation: u32,
+    pub(crate) bytes: Vec<u8, EP0_TRANSFER>,
+}
 
 pub(crate) static COMMANDS: Channel<ThreadModeRawMutex, Command, 4> = Channel::new();
-static RESPONSES: Channel<ThreadModeRawMutex, DongleToHost, 4> = Channel::new();
+static RESPONSES: Channel<ThreadModeRawMutex, (u32, DongleToHost), 4> = Channel::new();
 
 /// Queues the response to an EP0 request for the host's next 0x31 read. Drops it when the queue
 /// is full.
-pub(crate) fn send_response(response: DongleToHost) {
-    if RESPONSES.try_send(response).is_err() {
+pub(crate) fn send_response(response: DongleToHost, generation: u32) {
+    if generation != crate::usb::generation() {
+        return;
+    }
+    if RESPONSES.try_send((generation, response)).is_err() {
         defmt::warn!("EP0 response queue full, response dropped");
     }
 }
 
 /// Takes the next pending response without blocking, for `control_in`.
 pub(crate) fn try_recv_response() -> Option<DongleToHost> {
-    RESPONSES.try_receive().ok()
+    while let Ok((generation, response)) = RESPONSES.try_receive() {
+        if generation == crate::usb::generation() {
+            return Some(response);
+        }
+    }
+    None
 }

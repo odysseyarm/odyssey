@@ -424,6 +424,7 @@ async fn serve<P: Platform>(
     let mut reset = false;
     let mut event = None;
     let result = match body {
+        Request::Ota(_) if !control.negotiated(link) => Some(Err(Error::Unsupported)),
         // Image mode owns the OTA receiver's attention: the status reads busy and nothing
         // advances.
         Request::Ota(_) => Some(match (link, control.ota) {

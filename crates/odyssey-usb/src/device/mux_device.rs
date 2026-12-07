@@ -181,7 +181,7 @@ impl MuxDevice {
         };
         // Once only: `open` is the sole writer, before any clone exists.
         let _ = device.core.hello.set(hello.clone());
-        Ok(judge(device, hello))
+        judge(device, hello)
     }
 
     /// What the dongle reported in its `Hello`.
@@ -550,6 +550,9 @@ pub(super) mod test_dongle {
             Capabilities::default(),
             512,
         )
+        .negotiate(HostHello {
+            protocol: PROTOCOL_RANGE,
+        })
     }
 
     /// A connected dongle and the hand that plays it.
@@ -663,6 +666,7 @@ mod tests {
             min: [0, 7, 0],
             max: [0, 7, 0],
         };
+        newer.selected_protocol = None;
         dongle.answer(id, Ok(DongleResponse::Hello(newer))).await;
         assert!(matches!(
             connecting.await.unwrap(),

@@ -222,7 +222,7 @@ impl VmDevice {
         };
         // Once only: `open` is the sole writer, before any clone exists.
         let _ = device.core.hello.set(hello.clone());
-        Ok(judge(device, hello))
+        judge(device, hello)
     }
 
     /// Opens a simulated unit over in-process channels of whole transfers, with the descriptor

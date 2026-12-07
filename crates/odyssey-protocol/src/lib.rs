@@ -1,9 +1,10 @@
-//! Postcard wire-format generation 1 for trackers, the dongle and the marker board, and the
+//! Negotiated postcard wire family `v1` for trackers, the dongle and the marker board, and the
 //! accessory, OTA and marker payloads they carry. This crate currently advertises protocol
-//! version 0.6.0, encoded as three numeric components without a development suffix. Before
-//! protocol 1.0, a minor bump may break compatibility.
+//! version 0.6.0, encoded as three numeric components without a development suffix. `v1` does
+//! not mean protocol `SemVer` 1.0.0 or implementation maturity. Before protocol 1.0, a minor bump
+//! may break compatibility.
 //!
-//! [`v1`] defines the first postcard wire format and [`v1::frame`] the framing.
+//! [`v1`] defines this negotiated postcard family and [`v1::frame`] the framing.
 //! [`DEVICE_PROTOCOL`] versions the whole protocol; its evolution rules are in the [`v1`] module
 //! documentation and are enforced by `tests/schema_evolution.rs`. Firmware flash storage keeps
 //! its own types ([`control`], [`wire`], [`legacy`], [`AccelConfig`], [`GyroConfig`]), converted by

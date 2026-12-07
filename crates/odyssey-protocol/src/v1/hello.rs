@@ -24,10 +24,8 @@ impl ProtocolRange {
     }
 }
 
-/// Body of the first request on every link: the host's side of the handshake.
-///
-/// Firmware ignores it in protocol 0.6. It is the hook for firmware that serves two protocol
-/// versions.
+/// The host advertises its supported range; the responder selects an implemented version shared
+/// by both peers.
 #[protocol_type(no_cbor)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HostHello {
@@ -61,10 +59,14 @@ pub struct Hello {
     pub capabilities: Capabilities,
     /// Largest transfer in bytes the sender accepts on this link. A host never sends more.
     pub max_message: u16,
+    /// Protocol version selected for this link, or `None` when peers have no common implementation.
+    ///
+    /// Since: Unreleased.
+    pub selected_protocol: Option<[u16; 3]>,
 }
 
 impl Hello {
-    /// A hello for this build: [`crate::PROTOCOL_RANGE`] and [`crate::DATA_SCHEMA_HASH`] filled in.
+    /// A hello for this build with `selected_protocol` unset until [`Hello::negotiate`] runs.
     #[must_use]
     pub fn new(
         kind: DeviceKind,
@@ -85,6 +87,81 @@ impl Hello {
             data_schema_hash: crate::DATA_SCHEMA_HASH,
             capabilities,
             max_message,
+            selected_protocol: None,
         }
+    }
+
+    /// Selects the implemented protocol version shared with `host`.
+    ///
+    /// Invalid or disjoint ranges leave `selected_protocol` unset while preserving the advertised
+    /// device range for compatibility diagnosis.
+    #[must_use]
+    pub fn negotiate(mut self, host: HostHello) -> Self {
+        let implemented = crate::DEVICE_PROTOCOL;
+        let valid =
+            self.protocol.min <= self.protocol.max && host.protocol.min <= host.protocol.max;
+        self.selected_protocol =
+            (valid && self.protocol.contains(implemented) && host.protocol.contains(implemented))
+                .then_some(implemented);
+        self
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::{Capabilities, DeviceKind, Hello, HostHello, ProtocolRange};
+    use crate::FirmwareVersionString;
+
+    fn hello(protocol: ProtocolRange) -> Hello {
+        let mut hello = Hello::new(
+            DeviceKind::Tracker,
+            0x5210,
+            [0; 6],
+            [1, 0, 0],
+            FirmwareVersionString::default(),
+            Capabilities::default(),
+            512,
+        );
+        hello.protocol = protocol;
+        hello
+    }
+
+    fn host(protocol: ProtocolRange) -> HostHello {
+        HostHello { protocol }
+    }
+
+    #[test]
+    fn negotiation_selects_only_common_implemented_version() {
+        let unnegotiated = hello(crate::PROTOCOL_RANGE);
+        assert_eq!(unnegotiated.selected_protocol, None);
+        let selected = unnegotiated.negotiate(host(crate::PROTOCOL_RANGE));
+        assert_eq!(selected.selected_protocol, Some(crate::DEVICE_PROTOCOL));
+    }
+
+    #[test]
+    fn disjoint_or_malformed_ranges_do_not_select() {
+        for protocol in [
+            ProtocolRange {
+                min: [0, 5, 0],
+                max: [0, 5, 9],
+            },
+            ProtocolRange {
+                min: [0, 7, 0],
+                max: [0, 6, 0],
+            },
+        ] {
+            let response = hello(protocol).negotiate(host(crate::PROTOCOL_RANGE));
+            assert_eq!(response.selected_protocol, None);
+            assert_eq!(response.protocol, protocol);
+        }
+        let invalid_host = host(ProtocolRange {
+            min: [0, 7, 0],
+            max: [0, 6, 0],
+        });
+        assert_eq!(
+            hello(crate::PROTOCOL_RANGE)
+                .negotiate(invalid_host)
+                .selected_protocol,
+            None
+        );
     }
 }

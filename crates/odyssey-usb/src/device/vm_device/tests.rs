@@ -69,6 +69,7 @@ async fn a_hello_that_only_speaks_a_newer_minor_needs_a_desktop_update() {
         min: [0, 7, 0],
         max: [0, 7, 0],
     };
+    newer.selected_protocol = None;
     peer.answer(id, Ok(Response::Hello(newer))).await;
     assert!(matches!(
         connecting.await.unwrap(),

@@ -21,13 +21,16 @@ impl DongleIdentity {
     /// The identity from the dongle's `Hello`, which every connected dongle has answered.
     pub(super) fn from_hello(hub: &MuxDevice, serial: &str) -> Self {
         let hello = hub.hello();
+        let selected_protocol = hello
+            .selected_protocol
+            .expect("a ready MuxDevice has a selected protocol");
         info!(
             "Dongle protocol {:?} firmware {:?}",
-            hello.protocol.max, hello.firmware_semver
+            selected_protocol, hello.firmware_semver
         );
         Self {
             id: serial.to_owned(),
-            protocol_version: hello.protocol.max,
+            protocol_version: selected_protocol,
             firmware_version: hello.firmware_semver,
         }
     }
