@@ -20,7 +20,7 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
     odyssey-cv = {
-      url = "git+ssh://git@github.com/odysseyarm/odyssey-cv.git?rev=de8b5e859e25cab580a2af80d5e69c1bc1194669";
+      url = "git+ssh://git@github.com/odysseyarm/odyssey-cv.git?ref=fix/screen-handoff&rev=ec9878430ce97784da9281d625f68c260eb16110";
       flake = false;
     };
   };
