@@ -4,18 +4,12 @@ use std::task::{Context, Poll};
 use odyssey_hub_common as common;
 use odyssey_hub_server_interface::service_server::Service;
 use odyssey_hub_server_interface::{
-    AccessoryInfoMap, AccessoryMapReply, AccessoryMapRequest, Bond, CancelDonglePairingRequest,
-    CancelPairingRequest, ClearBondRequest, ClearDongleBondsRequest, Device, DeviceListReply,
-    DeviceListRequest, DongleListReply, EmptyReply, EmptyRequest, Event, ExchangeOtaReply,
-    ExchangeOtaRequest, FlashSettingsRequest, GetShotDelayReply, ListBondsReply, ListBondsRequest,
-    MarkerOtaReply, MarkerOtaRequest, PairSystemBluetoothReply, PairSystemBluetoothRequest,
-    ReadConfigReply, ReadConfigRequest, ReadRegisterReply, ReadRegisterRequest, RemoveBondRequest,
-    ResetShotDelayReply, ScreenBounds, ScreenInfoByIdRequest, ScreenInfoReply,
-    SetDeviceNameRequest, SetShotDelayRequest, SetTransportModeRequest, StartDonglePairingRequest,
-    StartPairingRequest, SubscribeAccessoryMapRequest, SubscribeDeviceListRequest,
-    SubscribeDongleListRequest, SubscribeEventsRequest, SubscribeShotDelayRequest,
-    SystemPairingResult, TransportModeReply, Vector2, WriteConfigRequest, WriteRegisterRequest,
-    WriteVendorRequest, ZeroRequest, device_event,
+    AccessoryInfoMap, AccessoryMapReply, AccessoryMapRequest, Device, DeviceListReply,
+    DeviceListRequest, EmptyReply, Event, FlashSettingsRequest, GetShotDelayReply,
+    ReadRegisterReply, ReadRegisterRequest, ResetShotDelayReply, ScreenBounds,
+    ScreenInfoByIdRequest, ScreenInfoReply, SetShotDelayRequest, SubscribeAccessoryMapRequest,
+    SubscribeDeviceListRequest, SubscribeEventsRequest, SubscribeShotDelayRequest, Vector2,
+    WriteRegisterRequest, WriteVendorRequest, ZeroRequest, device_event,
 };
 use tokio::sync::{broadcast, mpsc};
 use tokio_stream::StreamExt as _;
@@ -27,8 +21,7 @@ use super::HubServer;
 use super::device_uuid::{requested_uuid, uuid_from_bytes};
 use super::hub_server::SUBSCRIPTION_BUFFER;
 use super::rpc_error::RpcError;
-use crate::accessories::ResetMarkerModeError;
-use crate::device_tasks::{DeviceTaskMessage, DongleTaskMessage, SystemPairingOutcome};
+use crate::device_tasks::DeviceTaskMessage;
 
 /// Capacity of the event stream. Tracking events arrive fast, so it is deeper
 /// than the other subscriptions.
@@ -50,13 +43,13 @@ impl futures::Stream for EventSubscription {
 /// Shot delay a device falls back to when reset.
 const DEFAULT_SHOT_DELAY_MS: u16 = 0;
 
-fn ok_empty() -> Response<EmptyReply> {
+pub(super) fn ok_empty() -> Response<EmptyReply> {
     Response::new(EmptyReply {})
 }
 
 /// Validate before narrowing. Truncation could enqueue a command for a different
 /// sensor/register/config than the caller asked for.
-fn request_byte(value: u32, maximum: u8, field: &'static str) -> Result<u8, RpcError> {
+pub(super) fn request_byte(value: u32, maximum: u8, field: &'static str) -> Result<u8, RpcError> {
     u8::try_from(value)
         .ok()
         .filter(|value| *value <= maximum)
@@ -95,12 +88,8 @@ impl Service for HubServer {
     // Concrete tokio_stream wrappers, so the crate needs no futures_core.
     type SubscribeDeviceListStream = ReceiverStream<Result<DeviceListReply, Status>>;
     type SubscribeAccessoryMapStream = ReceiverStream<Result<AccessoryMapReply, Status>>;
-    type SubscribeAccessoryRadiosStream =
-        ReceiverStream<Result<odyssey_hub_server_interface::AccessoryRadiosReply, Status>>;
     type SubscribeEventsStream = EventSubscription;
     type SubscribeShotDelayStream = ReceiverStream<Result<GetShotDelayReply, Status>>;
-    type SubscribeDongleListStream = ReceiverStream<Result<DongleListReply, Status>>;
-    type StreamImagesStream = crate::device_tasks::image_stream::ImageResponseStream;
     async fn get_device_list(
         &self,
         request: tonic::Request<DeviceListRequest>,
@@ -164,113 +153,6 @@ impl Service for HubServer {
         });
 
         Ok(Response::new(ReceiverStream::new(rx)))
-    }
-
-    async fn get_accessory_radios(
-        &self,
-        request: tonic::Request<EmptyRequest>,
-    ) -> Result<Response<odyssey_hub_server_interface::AccessoryRadiosReply>, Status> {
-        let _ = request;
-        Ok(Response::new(
-            self.accessory_radios.snapshots.borrow().clone().into(),
-        ))
-    }
-
-    async fn subscribe_accessory_radios(
-        &self,
-        request: tonic::Request<EmptyRequest>,
-    ) -> Result<Response<Self::SubscribeAccessoryRadiosStream>, Status> {
-        let _ = request;
-        let mut snapshots = self.accessory_radios.snapshots.subscribe();
-        let (tx, rx) = mpsc::channel(SUBSCRIPTION_BUFFER);
-        let initial = snapshots.borrow_and_update().clone();
-        let _ = tx.try_send(Ok(initial.into()));
-        tokio::spawn(async move {
-            loop {
-                tokio::select! {
-                    () = tx.closed() => break,
-                    changed = snapshots.changed() => if changed.is_err() { break; },
-                }
-                let snapshot = snapshots.borrow_and_update().clone();
-                if tx.send(Ok(snapshot.into())).await.is_err() {
-                    break;
-                }
-            }
-        });
-        Ok(Response::new(ReceiverStream::new(rx)))
-    }
-
-    async fn enroll_accessory(
-        &self,
-        request: tonic::Request<odyssey_hub_server_interface::EnrollAccessoryRequest>,
-    ) -> Result<Response<EmptyReply>, Status> {
-        let (address, mut info): ([u8; 6], common::accessory::AccessoryInfo) = request
-            .into_inner()
-            .try_into()
-            .map_err(Status::invalid_argument)?;
-        info.radio = self
-            .accessory_radios
-            .enroll(address, info.clone())
-            .await
-            .map_err(Status::failed_precondition)?;
-        let _guard = self.accessory_config_lock.lock().await;
-        let mut incoming = self.accessory_info_sender.borrow().clone();
-        incoming.insert(address, info);
-        common::config::accessory_map_save_async(&incoming)
-            .await
-            .map_err(|error| {
-                Status::internal(format!("failed to save accessory info map: {error}"))
-            })?;
-        self.merge_accessory_info(incoming.clone());
-        self.accessory_info_sender.send_replace(incoming);
-        let _ = self
-            .accessory_map_sender
-            .send(self.accessory_map_snapshot());
-        Ok(ok_empty())
-    }
-
-    async fn reset_marker_mode(
-        &self,
-        request: tonic::Request<odyssey_hub_server_interface::ResetMarkerModeRequest>,
-    ) -> Result<Response<EmptyReply>, Status> {
-        let address: [u8; 6] = request
-            .into_inner()
-            .try_into()
-            .map_err(Status::invalid_argument)?;
-        let configured = self.accessory_info_sender.borrow().clone();
-        self.accessory_radios
-            .reset_marker_mode(address, &configured)
-            .await
-            .map_err(|error| match error {
-                ResetMarkerModeError::NotConfigured => Status::not_found(error.to_string()),
-                ResetMarkerModeError::NotMarker | ResetMarkerModeError::Failed(_) => {
-                    Status::failed_precondition(error.to_string())
-                }
-            })?;
-        Ok(ok_empty())
-    }
-    async fn update_marker_ota(
-        &self,
-        request: tonic::Request<MarkerOtaRequest>,
-    ) -> Result<Response<MarkerOtaReply>, Status> {
-        let request = request.into_inner();
-        let address_bytes = request.address.to_le_bytes();
-        if address_bytes[6..] != [0; 2] {
-            return Err(Status::invalid_argument("marker address exceeds 48 bits"));
-        }
-        let address = uuid_from_bytes(&address_bytes[..6])
-            .map_err(|error| Status::invalid_argument(error.to_string()))?;
-        let desktop_version =
-            semver::Version::parse(&request.desktop_version).map_err(|error| {
-                Status::invalid_argument(format!("invalid desktop version: {error}"))
-            })?;
-        let configured = self.accessory_info_sender.borrow().clone();
-        let version = self
-            .accessory_radios
-            .update_marker_ota(address, &configured, desktop_version)
-            .await
-            .map_err(Status::failed_precondition)?;
-        Ok(Response::new(MarkerOtaReply { version }))
     }
 
     async fn update_accessory_info_map(
@@ -346,18 +228,6 @@ impl Service for HubServer {
         });
 
         Ok(Response::new(ReceiverStream::new(out)))
-    }
-
-    async fn bring_to_front(
-        &self,
-        request: tonic::Request<EmptyRequest>,
-    ) -> Result<Response<EmptyReply>, Status> {
-        let _ = request;
-        if let Err(e) = self.app_message_sender.send(crate::Message::BringToFront) {
-            tracing::error!("Failed to send BringToFront message: {}", e);
-            return Err(Status::internal("Failed to bring window to front"));
-        }
-        Ok(ok_empty())
     }
 
     async fn set_shot_delay(
@@ -476,52 +346,6 @@ impl Service for HubServer {
         }))
     }
 
-    async fn stream_images(
-        &self,
-        request: tonic::Request<
-            tonic::Streaming<odyssey_hub_server_interface::StreamImagesRequest>,
-        >,
-    ) -> Result<Response<Self::StreamImagesStream>, Status> {
-        let mut requests = request.into_inner();
-        let request = requests
-            .message()
-            .await?
-            .ok_or_else(|| Status::invalid_argument("missing image stream request"))?;
-        let camera = match request.camera {
-            0 => odyssey_protocol::Port::Nf,
-            1 => odyssey_protocol::Port::Wf,
-            _ => return Err(Status::invalid_argument("invalid image camera")),
-        };
-        let fps = request_byte(request.fps, 15, "image FPS (expected 1..=15)")?;
-        if fps == 0 {
-            return Err(Status::invalid_argument(
-                "image FPS must be between 1 and 15",
-            ));
-        }
-        let task = self.device_task("stream_images", requested_uuid(request.device)?)?;
-        let stream = task
-            .request(|reply| DeviceTaskMessage::StartImages {
-                config: odyssey_protocol::image::ImageStreamConfig { camera, fps },
-                renewals: crate::device_tasks::ImageRenewals(Box::pin(
-                    requests.map_while(|renewal| renewal.ok().map(drop)),
-                )),
-                reply,
-            })
-            .await??;
-        Ok(Response::new(stream))
-    }
-
-    async fn reboot_device(
-        &self,
-        request: tonic::Request<Device>,
-    ) -> Result<Response<EmptyReply>, Status> {
-        let task =
-            self.device_task("reboot_device", requested_uuid(Some(request.into_inner()))?)?;
-        task.request(|reply| DeviceTaskMessage::Reboot { reply })
-            .await?;
-        Ok(ok_empty())
-    }
-
     async fn write_vendor(
         &self,
         request: tonic::Request<WriteVendorRequest>,
@@ -540,22 +364,6 @@ impl Service for HubServer {
         let task = self.device_task("write_vendor", requested_uuid(device)?)?;
         task.send_now(DeviceTaskMessage::WriteVendor(tag, data))?;
         Ok(ok_empty())
-    }
-
-    async fn exchange_ota(
-        &self,
-        request: tonic::Request<ExchangeOtaRequest>,
-    ) -> Result<Response<ExchangeOtaReply>, Status> {
-        let ExchangeOtaRequest { device, data } = request.into_inner();
-        odyssey_protocol::ota::Request::decode(&data)
-            .map_err(|_decode_error| Status::invalid_argument("malformed OTA frame"))?;
-        let task = self.device_task("exchange_ota", requested_uuid(device)?)?;
-        let status = task
-            .request(|reply| DeviceTaskMessage::OtaExchange { frame: data, reply })
-            .await?;
-        Ok(Response::new(ExchangeOtaReply {
-            data: status.to_vec(),
-        }))
     }
 
     async fn read_register(
@@ -601,34 +409,6 @@ impl Service for HubServer {
         Ok(ok_empty())
     }
 
-    async fn read_config(
-        &self,
-        request: tonic::Request<ReadConfigRequest>,
-    ) -> Result<Response<ReadConfigReply>, Status> {
-        let inner = request.into_inner();
-        let kind = request_byte(inner.kind, 1, "config kind")?;
-        let task = self.device_task("read_config", requested_uuid(inner.device)?)?;
-        let value = task
-            .request(|reply| DeviceTaskMessage::ReadConfig { kind, reply })
-            .await?;
-        Ok(Response::new(ReadConfigReply {
-            value: u32::from(value),
-        }))
-    }
-
-    async fn write_config(
-        &self,
-        request: tonic::Request<WriteConfigRequest>,
-    ) -> Result<Response<EmptyReply>, Status> {
-        let inner = request.into_inner();
-        let kind = request_byte(inner.kind, 1, "config kind")?;
-        let value = request_byte(inner.value, u8::MAX, "config value")?;
-        let task = self.device_task("write_config", requested_uuid(inner.device)?)?;
-        task.request(|reply| DeviceTaskMessage::WriteConfig { kind, value, reply })
-            .await?;
-        Ok(ok_empty())
-    }
-
     async fn flash_settings(
         &self,
         request: tonic::Request<FlashSettingsRequest>,
@@ -639,192 +419,6 @@ impl Service for HubServer {
         )?;
         task.request(|reply| DeviceTaskMessage::FlashSettings { reply })
             .await?;
-        Ok(ok_empty())
-    }
-
-    async fn start_pairing(
-        &self,
-        request: tonic::Request<StartPairingRequest>,
-    ) -> Result<Response<EmptyReply>, Status> {
-        let inner = request.into_inner();
-        let uuid = requested_uuid(inner.device)?;
-        tracing::info!("start_pairing RPC for device {uuid:02x?}");
-        let task = self.device_task("start_pairing", uuid)?;
-        task.request(|reply| DeviceTaskMessage::StartPairing {
-            timeout_ms: inner.timeout_ms,
-            reply,
-        })
-        .await?;
-        Ok(ok_empty())
-    }
-
-    async fn cancel_pairing(
-        &self,
-        request: tonic::Request<CancelPairingRequest>,
-    ) -> Result<Response<EmptyReply>, Status> {
-        let uuid = requested_uuid(request.into_inner().device)?;
-        tracing::info!("cancel_pairing RPC for device {uuid:02x?}");
-        let task = self.device_task("cancel_pairing", uuid)?;
-        task.request(|reply| DeviceTaskMessage::CancelPairing { reply })
-            .await?;
-        Ok(ok_empty())
-    }
-
-    async fn clear_bond(
-        &self,
-        request: tonic::Request<ClearBondRequest>,
-    ) -> Result<Response<EmptyReply>, Status> {
-        let uuid = requested_uuid(request.into_inner().device)?;
-        tracing::info!("clear_bond RPC for device {uuid:02x?}");
-        let task = self.device_task("clear_bond", uuid)?;
-        task.request(|reply| DeviceTaskMessage::ClearBond { reply })
-            .await?;
-        Ok(ok_empty())
-    }
-
-    async fn list_bonds(
-        &self,
-        request: tonic::Request<ListBondsRequest>,
-    ) -> Result<Response<ListBondsReply>, Status> {
-        let uuid = requested_uuid(request.into_inner().device)?;
-        let task = self.device_task("list_bonds", uuid)?;
-        let bonds = task
-            .request(|reply| DeviceTaskMessage::ListBonds { reply })
-            .await?;
-        Ok(Response::new(ListBondsReply {
-            bonds: bonds
-                .into_iter()
-                .map(|bond| Bond {
-                    bd_addr: bond.bd_addr.to_vec(),
-                    connected: bond.connected,
-                    this_computer: bond.this_computer,
-                })
-                .collect(),
-        }))
-    }
-
-    async fn remove_bond(
-        &self,
-        request: tonic::Request<RemoveBondRequest>,
-    ) -> Result<Response<EmptyReply>, Status> {
-        let RemoveBondRequest { device, bd_addr } = request.into_inner();
-        let uuid = requested_uuid(device)?;
-        let bd_addr = bd_addr
-            .try_into()
-            .map_err(|_wrong_length| RpcError::InvalidField("bd_addr length (expected 6 bytes)"))?;
-        tracing::info!("remove_bond RPC for device {uuid:02x?}: {bd_addr:02x?}");
-        let task = self.device_task("remove_bond", uuid)?;
-        task.request(|reply| DeviceTaskMessage::RemoveBond { bd_addr, reply })
-            .await?;
-        Ok(ok_empty())
-    }
-
-    async fn pair_system_bluetooth(
-        &self,
-        request: tonic::Request<PairSystemBluetoothRequest>,
-    ) -> Result<Response<PairSystemBluetoothReply>, Status> {
-        let PairSystemBluetoothRequest { device, timeout_ms } = request.into_inner();
-        let uuid = requested_uuid(device)?;
-        tracing::info!("pair_system_bluetooth RPC for device {uuid:02x?}");
-        let task = self.device_task("pair_system_bluetooth", uuid)?;
-        let outcome = task
-            .request(|reply| DeviceTaskMessage::PairSystemBluetooth { timeout_ms, reply })
-            .await?;
-        let result = match outcome {
-            SystemPairingOutcome::Paired => SystemPairingResult::Paired,
-            SystemPairingOutcome::BondsFull => SystemPairingResult::BondsFull,
-            SystemPairingOutcome::Timeout => SystemPairingResult::Timeout,
-            SystemPairingOutcome::Cancelled => SystemPairingResult::Cancelled,
-            SystemPairingOutcome::NotBleMode => SystemPairingResult::NotBleMode,
-        };
-        Ok(Response::new(PairSystemBluetoothReply {
-            result: result.into(),
-        }))
-    }
-
-    async fn set_transport_mode(
-        &self,
-        request: tonic::Request<SetTransportModeRequest>,
-    ) -> Result<Response<TransportModeReply>, Status> {
-        let inner = request.into_inner();
-        let uuid = requested_uuid(inner.device)?;
-        tracing::info!(
-            "set_transport_mode RPC for device {uuid:02x?}, usb_mode={}",
-            inner.usb_mode
-        );
-        let task = self.device_task("set_transport_mode", uuid)?;
-        let usb_mode = task
-            .request(|reply| DeviceTaskMessage::SetTransportMode {
-                usb_mode: inner.usb_mode,
-                reply,
-            })
-            .await
-            .inspect_err(|error| tracing::warn!("set_transport_mode: {error}"))?;
-        tracing::info!("set_transport_mode: reply ok usb_mode={usb_mode}");
-        Ok(Response::new(TransportModeReply { usb_mode }))
-    }
-
-    async fn subscribe_dongle_list(
-        &self,
-        request: tonic::Request<SubscribeDongleListRequest>,
-    ) -> Result<Response<Self::SubscribeDongleListStream>, Status> {
-        let _ = request;
-        Ok(Response::new(self.dongle_list_updates()))
-    }
-
-    async fn start_dongle_pairing(
-        &self,
-        request: tonic::Request<StartDonglePairingRequest>,
-    ) -> Result<Response<EmptyReply>, Status> {
-        let inner = request.into_inner();
-        let task = self.dongle_task(&inner.dongle_id)?;
-        task.request(|reply| DongleTaskMessage::StartPairing {
-            timeout_ms: inner.timeout_ms,
-            reply,
-        })
-        .await?;
-        Ok(ok_empty())
-    }
-
-    async fn cancel_dongle_pairing(
-        &self,
-        request: tonic::Request<CancelDonglePairingRequest>,
-    ) -> Result<Response<EmptyReply>, Status> {
-        let task = self.dongle_task(&request.into_inner().dongle_id)?;
-        task.request(|reply| DongleTaskMessage::CancelPairing { reply })
-            .await?;
-        Ok(ok_empty())
-    }
-
-    async fn clear_dongle_bonds(
-        &self,
-        request: tonic::Request<ClearDongleBondsRequest>,
-    ) -> Result<Response<EmptyReply>, Status> {
-        let task = self.dongle_task(&request.into_inner().dongle_id)?;
-        task.request(|reply| DongleTaskMessage::ClearBonds { reply })
-            .await?;
-        Ok(ok_empty())
-    }
-
-    async fn set_device_name(
-        &self,
-        request: tonic::Request<SetDeviceNameRequest>,
-    ) -> Result<Response<EmptyReply>, Status> {
-        let SetDeviceNameRequest { device, name } = request.into_inner();
-        let uuid = requested_uuid(device)?;
-
-        // The firmware stores the name in flash and updates its BLE advertising.
-        let task = self.device_task("set_device_name", uuid)?;
-        task.request(|reply| DeviceTaskMessage::SetDeviceName {
-            name: name.clone(),
-            reply,
-        })
-        .await
-        .inspect_err(|error| tracing::warn!("set_device_name: {error}"))?;
-
-        self.device_list.rename(uuid, &name);
-        let _ = self.device_list_change_sender.send(());
-
         Ok(ok_empty())
     }
 

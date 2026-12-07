@@ -97,7 +97,7 @@ struct Subscriptions<Updates> {
 
 /// What the tokio side tells the model.
 enum Change {
-    Connected(Client),
+    Connected(Box<Client>),
     Disconnected,
     Devices(Vec<Device>),
     Dongles(Vec<DongleInfo>),
@@ -236,7 +236,7 @@ impl Follower {
         let (client, subscriptions) = connect().await.map_err(LinkDown::Connect)?;
         // Publish only once connected, so readers never see a half-dialled
         // client.
-        let _ = self.changes.send(Change::Connected(client));
+        let _ = self.changes.send(Change::Connected(Box::new(client)));
         let end = self.run_session(subscriptions).await;
         let _ = self.changes.send(Change::Disconnected);
         Err(LinkDown::Session(end))
@@ -355,7 +355,7 @@ impl Hub {
 
     fn apply(&mut self, change: Change, cx: &mut Context<Self>) {
         match change {
-            Change::Connected(client) => self.client = Some(client),
+            Change::Connected(client) => self.client = Some(*client),
             Change::Disconnected => {
                 self.client = None;
                 self.accessory_radios.clear();

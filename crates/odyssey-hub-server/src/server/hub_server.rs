@@ -294,7 +294,8 @@ mod tests {
         use common::accessory::{
             AccessoryConnectionInfo, AccessoryConnectionState, AccessoryRadio, AccessoryRadioInfo,
         };
-        use odyssey_hub_server_interface::service_client::ServiceClient;
+        use odyssey_hub_server_interface::internal_client::InternalClient;
+        use odyssey_hub_server_interface::internal_server::InternalServer;
         use odyssey_hub_server_interface::service_server::ServiceServer;
         use odyssey_hub_server_interface::{EmptyRequest, EnrollAccessoryRequest};
         use tokio_stream::wrappers::TcpListenerStream;
@@ -326,7 +327,8 @@ mod tests {
         let shutdown = cancel.clone();
         let task = tokio::spawn(async move {
             tonic::transport::Server::builder()
-                .add_service(ServiceServer::new(server))
+                .add_service(ServiceServer::new(server.clone()))
+                .add_service(InternalServer::new(server))
                 .serve_with_incoming_shutdown(
                     TcpListenerStream::new(listener),
                     shutdown.cancelled(),
@@ -334,7 +336,7 @@ mod tests {
                 .await
                 .unwrap();
         });
-        let original = ServiceClient::connect(format!("http://{address}"))
+        let original = InternalClient::connect(format!("http://{address}"))
             .await
             .unwrap();
         let mut client = original.clone();
@@ -396,6 +398,7 @@ mod tests {
 
     #[tokio::test]
     async fn rpc_arguments_are_rejected_before_narrowing_or_mutating_state() {
+        use odyssey_hub_server_interface::internal_server::Internal as _;
         use odyssey_hub_server_interface::service_server::Service as _;
         use odyssey_hub_server_interface::{
             Device, ReadConfigRequest, ReadRegisterRequest, ScreenInfoByIdRequest,
