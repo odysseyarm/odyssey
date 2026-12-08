@@ -200,7 +200,7 @@ Markers use standard SMP and six separate persistent accessory bond slots, one p
 
 Only host MarkerDemand commands renew the board lease. Queued demand older than two seconds is rejected. No dongle renewal timer exists. The board's six-second lease limits stale ON demand after a host failure. Just Works enrollment gives no MITM resistance inside the physical pairing window.
 
-`MarkerMode { address, mode }` writes the board's Mode characteristic (`Auto = 0`, `Off = 1`, `On = 2`) on an existing marker session and completes only after the GATT write acknowledgement. It was appended after `MarkerDemand`, so existing command indices are unchanged. The characteristic is discovered when the command arrives, which leaves connecting to boards without it unaffected. The host uses the command to reset a board that a short button press left in On/Off back to Auto. Then it disconnects.
+`MarkerMode { address, mode }` writes the board's Mode characteristic (`Auto = 0`, `Off = 1`, `On = 2`) on an existing marker session and completes only after the GATT write acknowledgement. The characteristic is discovered when the command arrives, which leaves connecting to boards without it unaffected. The host uses the command to reset a board that a short button press left in On/Off back to Auto. Then it disconnects.
 
 
 ## BLE Implementation

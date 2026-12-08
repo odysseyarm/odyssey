@@ -221,12 +221,12 @@ Every link uses the shared [frame reader and writer](../../crates/odyssey-protoc
 | `product_id`, `serial` | USB product ID and hardware UUID. |
 | `firmware_semver`, `firmware_version` | Firmware version and complete firmware identity. |
 | `protocol` | Inclusive range of protocol versions that the device speaks. |
-| `selected_protocol` | The version selected for this link, or none when the ranges share no implemented version. |
+| `selected_protocol` | The newest version in both ranges, or none when the ranges share no version. |
 | `data_schema_hash` | `DATA_SCHEMA_HASH` of the device build. |
 | `capabilities` | One bit per optional feature. |
 | `max_message` | Largest transfer in bytes that the device accepts on this link. |
 
-The firmware selects protocol 0.6.0 only if both peers support it. The `Hello`
+The device selects the newest version that both ranges contain. The `Hello`
 reply carries only the device's range. If the device selects no version, the
 host compares that range with the range it sent to diagnose the mismatch.
 
@@ -249,9 +249,25 @@ payloads in wire-tag order. It guards the reports, which carry no key of their o
 
 [Protocol constants](../../crates/odyssey-protocol/src/version.rs) define the
 numeric wire version independently from firmware identity. Firmware identities
-may include development suffixes. Wire versions do not. Before protocol 1.0, a
-minor version change can break compatibility. For 0.0.x, a patch change can
-also break it.
+may include development suffixes. Wire versions do not.
+
+### Version pairs
+
+A build speaks every version from the compatible floor of its protocol version
+through that version. Before protocol 1.0, the floor is patch 0 of the same minor
+version, so a minor version change can break compatibility. For 0.0.x, a patch
+change can also break it. Every build advertises 0.6.0 only at present.
+
+| Desktop and firmware | Result |
+|---|---|
+| Same version | `Ready`. Every command works. |
+| Same minor version, different patch | `Ready` at the older version. A command that only the newer build defines is refused with `Error::Unsupported`, and a capability bit keeps the host from sending it. |
+| Desktop has the newer minor version | `UpdateRequired`. Desktop sends no control traffic and updates the unit over USB DFU. |
+| Firmware has the newer minor version | `DesktopUpdateRequired`. Desktop sends no control traffic. |
+
+Desktop decodes one protocol range. It holds no table from keys to older types.
+Firmware of another minor version is updated, not spoken to, so neither side
+carries a second codec.
 
 The hub exposes compatibility outcomes through `Device.gate` and the
 `control`, `dfu`, and `events_connected` fields. SDK clients must preserve those
@@ -297,12 +313,17 @@ an insertion or a removal in either enum, but not every reorder.
 |---|---|---|
 | Add a command | Append a `Request` variant and list it in the [RPC module](../../crates/odyssey-protocol/src/v1/rpc.rs). The build fails until it is listed. | The device answers `Error::Unsupported` for that command. Every other command works. |
 | Return a different result | Append a `Response` variant together with the request that it answers. | The peer never sends that request, so it never waits for that reply. |
+| Add a property or a configuration value | Append a request variant and a response variant for it. Do not add a variant to `Prop` or `ConfigValue`: they are data enums inside `Response::Prop`, `Response::Config`, and `Request::WriteConfig`, so their growth changes those keys. | Same as an added command. Every existing property and configuration value works. |
 | Change the payload of a command | Append a second variant and keep the existing one in place. | Same as an added command. |
 | Retire a command | Keep the variant in place and answer it with `Error::Unsupported`. | The peer receives a refusal. The tags of later variants stay unchanged. |
-| Add a value to a code enum such as `Error` or `PropId` | Add the code. | The peer decodes it as `Unknown`. No key changes. |
+| Add a value to a code enum such as `Error` or `OtaCode` | Add the code. | The peer decodes it as `Unknown`. No key changes. |
+| Add an event | Append a variant after the last variant of `UnitMsg` or `DongleToHost`. Events carry no key, so a released event payload is never edited. | The peer skips the unknown tag. |
 | Add an optional feature | Add a capability bit and gate the feature on it. | The host leaves the feature off. |
-| Change a report | Raise the protocol version past the advertised range, which is a minor version before 1.0. Report tags and schemas must remain compatible within an advertised range. | The ranges share no version, so the host reports `UpdateRequired` or `DesktopUpdateRequired`. A build that skips the version change still differs in `DATA_SCHEMA_HASH`, and a released host refuses its report streams while control keeps working. |
+| Change a report, or edit a released command or event | Raise the minor version, which leaves the advertised range before 1.0. Report tags and schemas are identical across an advertised range. | The ranges share no version, so the host reports `UpdateRequired` or `DesktopUpdateRequired`. A build that skips the version change still differs in `DATA_SCHEMA_HASH`, and a released host refuses its report streams while control keeps working. |
 | Change the bootstrap incompatibly | Change the USB format generation. | The host rejects the device before decoding. |
+
+Every row above the last two is additive. An additive change raises the patch
+version and leaves every released key, tag, and report schema unchanged.
 
 Editing a variant in place changes its key. The two sides of a link then fail in
 different ways.
@@ -313,11 +334,11 @@ different ways.
 | Renamed variant | Same as a changed payload. | Same as a changed payload. |
 | Inserted, reordered, or removed variant | Answers `Error::Unsupported` for every variant whose position moved. | Skips every reply whose position moved. Those requests run into their timeouts. |
 
-Three payloads form the update path of released units: `Hello`, `Ota`, and
-`Error`. A host updates released firmware through them, so a changed key leaves
-those units without an update path. Keep the released variant and add another.
-The [wire test](../../crates/odyssey-protocol/tests/v1_wire.rs) pins those keys.
-The `Hello` schema must remain stable across protocol families.
+`Hello` and `Error` keep their keys across every protocol version. A host of any
+version reads them to choose between `Ready`, `UpdateRequired`, and
+`DesktopUpdateRequired`. `Ota` keeps its key across an advertised range, because
+units update through it on the control channel. The
+[wire test](../../crates/odyssey-protocol/tests/v1_wire.rs) pins those keys.
 
 Run the wire and schema checks with their required features:
 
