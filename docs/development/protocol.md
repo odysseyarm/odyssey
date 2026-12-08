@@ -210,9 +210,9 @@ Every link uses the shared [frame reader and writer](../../crates/odyssey-protoc
 | `capabilities` | One bit per optional feature. |
 | `max_message` | Largest transfer in bytes that the device accepts on this link. |
 
-The device selects an implemented version shared by both peers. Current firmware
-selects protocol 0.6.0 only. Both ranges remain in the reply for no-overlap
-diagnosis.
+The firmware selects protocol 0.6.0 only if both peers support it. The `Hello`
+reply carries only the device's range. If the device selects no version, the
+host compares that range with the range it sent to diagnose the mismatch.
 
 `v1` names the negotiated wire family. It does not mean protocol SemVer 1.0.0
 or implementation maturity.
