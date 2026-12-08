@@ -1,5 +1,5 @@
 <!-- order: 3 -->
-<!-- description: Odyssey's right-handed, Y-up 3D frame and its 2D aimpoint, compared with Unity, Unreal, Godot, Bevy and Blender, with conversions. -->
+<!-- description: Odyssey's right-handed, Y-up 3D frame and its 2D aimpoint, compared with Unity, Unreal, Godot, Bevy, and Blender, with conversions. -->
 
 # Coordinate system
 
@@ -74,7 +74,7 @@ Like UI and image coordinates in most engines, the aimpoint has its origin at
 the **top-left** and its y axis pointing **down**. It is a fraction of the
 screen, so it does not depend on resolution.
 
-![The aimpoint is a fraction of the screen. (0, 0) is the top-left corner, (1, 1) the bottom-right corner and (0.5, 0.5) the center. x grows to the right and y grows downward. Values outside 0 to 1 mean the device is aimed past an edge.](./images/aimpoint.svg)
+![The aimpoint is a fraction of the screen. (0, 0) is the top-left corner, (1, 1) the bottom-right corner, and (0.5, 0.5) the center. x grows to the right and y grows downward. Values outside 0 to 1 mean the device is aimed past an edge.](./images/aimpoint.svg)
 
 To get a pixel, multiply by the size of what is being shot at. Where the
 pixel origin is the top-left, as in Unreal Engine, Godot, Bevy, and most 2D and

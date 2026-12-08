@@ -159,14 +159,14 @@ Configured for nRF52840 with nrf-sdc (SoftDevice Controller):
 
 ## Host protocol
 
-The dongle speaks numeric wire protocol `0.6.0`. The vendor interface has class 0xFF, subclass 0 and `bInterfaceProtocol` = `odyssey_protocol::USB_INTERFACE_PROTOCOL`, the postcard format-generation byte `1`. This byte remains independent of wire semver. Every transfer holds length-prefixed postcard messages (`odyssey_protocol::v1::frame`); `v1` names the postcard format generation.
+The dongle speaks numeric wire protocol `0.6.0`. The vendor interface has class 0xFF, subclass 0, and `bInterfaceProtocol` = `odyssey_protocol::USB_INTERFACE_PROTOCOL`, the postcard format-generation byte `1`. This byte remains independent of wire semver. Every transfer holds length-prefixed postcard messages (`odyssey_protocol::v1::frame`); `v1` names the postcard format generation.
 
 Two links carry `HostToDongle`:
 
 - Bulk OUT (up to 512 bytes per transfer). Responses and events come back on bulk IN, at most 256 bytes per transfer.
 - EP0 vendor requests on interface 0: SEND = bmRequestType Vendor|Interface|OUT, bRequest 0x30, wIndex 0, payload up to 256 bytes. RECV = Vendor|Interface|IN, bRequest 0x31, wIndex 0, one `Response` per read, zero length while the response is not ready.
 
-A `Response` goes back on the link its request arrived on. Everything the dongle sends unprompted (`DevicesChanged`, `PairingResult`, `AccessoryCompletion`, `AccessoryEvent` and `Relay`) is bulk IN only, so a host reads bulk IN before it starts pairing and never polls EP0 for events. A host enters Odyssey DFU with a standard USB DFU `DETACH` on the DFU runtime interface.
+A `Response` goes back on the link its request arrived on. Everything the dongle sends unprompted (`DevicesChanged`, `PairingResult`, `AccessoryCompletion`, `AccessoryEvent`, and `Relay`) is bulk IN only, so a host reads bulk IN before it starts pairing and never polls EP0 for events. A host enters Odyssey DFU with a standard USB DFU `DETACH` on the DFU runtime interface.
 
 ### Requests (`HostToDongle::Request { id, body }`)
 - `Hello`: identity, firmware version, protocol range, schema hash, limits. First request on every link.

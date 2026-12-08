@@ -14,7 +14,7 @@ The dongle has its own `cargo xtask dongle` commands. Use `nix develop .#firmwar
 for the pinned firmware toolchain and hardware tools.
 
 Hardware tests are opt-in and may write device state. Check each test's listed
-device, image and probe requirements before running it; reserve the connected
+device, image, and probe requirements before running it; reserve the connected
 hardware for one process.
 
 ### Test an update through Odyssey Desktop
@@ -99,8 +99,8 @@ libraries. Each board resolves its own Cargo graph, so nRF52840 and nRF5340 HAL 
 unify across applications.
 
 - `atslite-common` is an nRF5340 application-core library: network core, power management,
-  settings and dual-core OTA flash backend. nRF52840 boards must not depend on it.
-- `legacy-common` shares PAJ tracking, image mode and USB handling between legacy ATS Lite
+  settings, and dual-core OTA flash backend. nRF52840 boards must not depend on it.
+- `legacy-common` shares PAJ tracking, image mode, and USB handling between legacy ATS Lite
   and VM. Its `Platform` trait delegates board-specific behavior, including settings flush
   before reset.
 - `ota-channel` owns the HAL-independent OTA request/reply service. Chip libraries supply
@@ -249,7 +249,7 @@ bootloader. The source is ported from
 [marker-control-board](https://github.com/odysseyarm/marker-control-board/tree/9c0779478329d84e9bfaafd6b11119c7a6ee3dea),
 and the GPIO mapping and PCAL6408A current selection match that revision.
 
-Cold start, reset, DFU entry and the fault handlers all force the four IR
+Cold start, reset, DFU entry, and the fault handlers all force the four IR
 outputs low. Cold start selects **Auto** with outputs off. A complete debounced
 click of the power button cycles **Auto → On → Off → Auto**, and a button that
 is already held at boot is ignored until it is released. Manual On overrides
@@ -265,7 +265,7 @@ defines service UUIDs, raw control values, and lease/enrollment timing. Its
 read-only Hello characteristic reports firmware identity and wire compatibility.
 
 In Auto, active demand enables the outputs for **6 seconds**. The hub renews
-every **2 seconds**, and a disconnect, an explicit clear or lease expiry
+every **2 seconds**, and a disconnect, an explicit clear, or lease expiry
 switches the outputs off. The hub sends demand only for registered boards whose
 assigned screen has an active event subscriber. Unassigned boards stay off.
 Several boards may share one of the six screen IDs.
@@ -344,10 +344,10 @@ Interrupted swaps resume. A trial image is confirmed only after the outputs and
 the current driver initialize successfully, and an unconfirmed image reverts on
 reset. Vector checks validate address ranges and Thumb entry; they do not prove
 authenticity. Bootloader 1.0.0 additionally requires a matching image header
-(role, size and SHA-256) before activating a USB DFU download. The hash detects
+(role, size, and SHA-256) before activating a USB DFU download. The hash detects
 corruption only.
 
-Release tags, compatibility floors, channel promotion and immutable published
+Release tags, compatibility floors, channel promotion, and immutable published
 hashes follow [firmware manifest instructions](manifests/README.md#marker-control-board).
 
 ## Bluetooth OTA
@@ -370,7 +370,7 @@ table must agree; update recovery must preserve settings and bond keys.
 Modern ATS Lite, legacy ATS Lite, and marker applications receive OTA requests
 through the shared protocol. Transfers include CRC-32 and SHA-256 readback checks.
 The device builds its image integrity header from the
-image role, the size in `Begin` and the SHA-256 of the staged readback, and writes it
+image role, the size in `Begin`, and the SHA-256 of the staged readback, and writes it
 before activation. These checks detect corruption, not publisher identity; see
 [image integrity](manifests/README.md#image-integrity-and-ota-compatibility).
 
@@ -383,7 +383,7 @@ The direct-XIP journal cutover below still requires a paired SWD installation;
 do not offer it as a standalone bootloader update to released units.
 If a BLE update reports failure or the device enters
 recovery, connect that same unit over USB and use Desktop's firmware update
-flow; it verifies bootloader, application and net-core versions after updates.
+flow; it verifies bootloader, application, and net-core versions after updates.
 
 After a net-core copy, the network bootloader finishes its state-page write
 before reporting success, then waits for stage2 to stop it. The application
@@ -424,7 +424,7 @@ stage2 of the integrity-header image format and the first with the current Lite1
 flash layout (stage1 32 KiB, stage2 64 KiB at `0x8000`, banks moved), and it does
 not authenticate publishers. A unit running stage2 `0.0.5` or older cannot cross
 that boundary over USB or OTA: migrate it only by physical SWD provisioning of
-matching stage1, stage2 and application. The manifest records the boundary as
+matching stage1, stage2, and application. The manifest records the boundary as
 `factory_update_at: ["0.0.6"]` on `atslite1`
 ([rule](manifests/README.md#schema-rules)). Legacy ATS Lite's layout did not
 change, so it has no boundary and its units update over USB.
@@ -455,7 +455,7 @@ cargo xtask firmware provision-lite1 --image merged.hex --backup-dir <new-dir> [
 Boot and verify update recovery before locking debug. `cargo xtask firmware
 lock-debug-lite1 --yes` locks both access ports; SWD cannot then read or write
 either core. `nrfjprog --recover` unlocks by erasing the device, including
-settings, bonds and stage1.
+settings, bonds, and stage1.
 Do not lock development units. Debug locking does not authenticate unsigned
 updates. Keep ERASEPROTECT disabled so destructive CTRL-AP recovery remains
 available.

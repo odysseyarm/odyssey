@@ -157,7 +157,7 @@ See the Zephyr MCUboot documentation for reference on network core IPC update me
 
 ## Size Constraints
 
-The first-stage bootloader must fit in 8KB (0x2000 bytes). It gets there today with LTO enabled (`lto = 'fat'`), size optimization (`opt-level = 'z'`) and minimal dependencies. No USB. No DFU protocol.
+The first-stage bootloader must fit in 8KB (0x2000 bytes). It gets there today with LTO enabled (`lto = 'fat'`), size optimization (`opt-level = 'z'`), and minimal dependencies. No USB. No DFU protocol.
 
 ## See Also
 

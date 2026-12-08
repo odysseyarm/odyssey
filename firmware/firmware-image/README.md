@@ -2,7 +2,7 @@
 
 `firmware-image` defines the integrity header that bootloaders and host tools
 share, and the streaming check that verifies a payload against it. The header
-detects damaged, truncated and wrong-role images. It does not authenticate the
+detects damaged, truncated, and wrong-role images. It does not authenticate the
 publisher: these images carry no signature.
 
 ## Header
@@ -51,8 +51,8 @@ These choices remain open:
   verifiers require the bytes after the header to be erased, so a reserved
   prefix needs that check relaxed first. Either keeps one binary per release
   for units with and without a verifier.
-- **The signature algorithm.** ML-DSA signatures are 2,420, 3,309 and 4,627
-  bytes for parameter sets 44, 65 and 87 (FIPS 204), and the signed digest must
+- **The signature algorithm.** ML-DSA signatures are 2,420, 3,309, and 4,627
+  bytes for parameter sets 44, 65, and 87 (FIPS 204), and the signed digest must
   be at least as strong as the signature. A second, classical signature is
   optional.
 - **The policy representation.** Root public keys in stage1 authorize delegation
@@ -60,7 +60,7 @@ These choices remain open:
   remain available for subsequent policy changes. Firmware-signing keys have
   no implicit management authority. The policy can list signing keys in full,
   or list their hashes with each image carrying its key. Its persistent format,
-  thresholds, rollback protection and power-safe update protocol remain to be
+  thresholds, rollback protection, and power-safe update protocol remain to be
   designed.
 
 The room left in each slot has not been measured against these sizes. Legacy

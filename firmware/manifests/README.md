@@ -37,7 +37,7 @@ against a manifest entry only when the entry's version parses the same way.
 
 ## Releasing everything that changed
 
-Three commands cover Desktop, the SDKs, the dongle, the marker board and both
+Three commands cover Desktop, the SDKs, the dongle, the marker board, and both
 ATS Lites with their net cores and bootloaders. The sections below describe the
 steps they run.
 
@@ -48,7 +48,7 @@ cargo xtask release publish   # tag merged master commits and publish
 ```
 
 **Changed** means a file differs between the component's newest tag and HEAD in
-its crate, a path dependency it builds with, its lock file or its memory map.
+its crate, a path dependency it builds with, its lock file, or its memory map.
 That errs toward bumping. A comment in a shared crate counts.
 
 `bump` uses `cargo-release` to patch-bump apps and bootloaders, and net-core

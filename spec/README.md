@@ -6,7 +6,7 @@ The layout is inspired by [Dassie's `spec/`](https://github.com/justmoon/dassie/
 
 ## Where to start
 
-1. [Engineering](engineering.md): the rules the build, the binary caches and CI follow.
+1. [Engineering](engineering.md): the rules the build, the binary caches, and CI follow.
 2. A [decision](decisions/README.md), when a rule links to it and you need to know why the rule is what it is.
 3. The [roadmap](roadmap.md), for what the spec describes that is not built yet.
 
@@ -21,7 +21,7 @@ The layout is inspired by [Dassie's `spec/`](https://github.com/justmoon/dassie/
 ## What belongs here
 
 - **What the code cannot state:** purpose, how parts fit across modules, invariants, contracts between components and versions, and the reasons for choices a competent engineer would not guess. A number belongs here only when the argument is about it, and then the spec names the setting that holds it.
-- **Never a copy of the code.** Values, limits, timeouts, layouts, flags and environment variables live only in the code, where they cannot drift. Point to the file instead.
+- **Never a copy of the code.** Values, limits, timeouts, layouts, flags, and environment variables live only in the code, where they cannot drift. Point to the file instead.
 - **Nothing a competent engineer already knows,** or that a linked standard defines. State only Odyssey's choices and deviations.
 - **No history.** No dates, milestones, pull request numbers or "used to": version control has the timeline. Past experience belongs here only as an argument, such as a measured build time.
 

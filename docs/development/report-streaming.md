@@ -6,8 +6,8 @@ compact reports before dispatch, so tracking and SDK subscribers receive
 individual measurements.
 
 The [device protocol](protocol.md) describes message layout, links, session
-start and the rules for changing the wire contract. This guide describes relay
-sizing, report packing, measurement time and encoded sizes.
+start, and the rules for changing the wire contract. This guide describes relay
+sizing, report packing, measurement time, and encoded sizes.
 
 ## Relay sizing
 

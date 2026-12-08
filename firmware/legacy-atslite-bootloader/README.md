@@ -44,7 +44,7 @@ The first-stage bootloader has to be flashed as well, at 0x00000000.
 
 The bootloader enters DFU mode when the application calls `embassy_boot::FirmwareUpdater::mark_dfu()` and resets. It also ends up there when no valid application image exists to boot.
 
-Once in DFU mode it exposes a USB DFU interface, downloads new firmware to the DFU slot and marks the image for boot. Then it resets, and stage 1 boots the new firmware.
+Once in DFU mode it exposes a USB DFU interface, downloads new firmware to the DFU slot, and marks the image for boot. Then it resets, and stage 1 boots the new firmware.
 
 ## Network Core Updates
 

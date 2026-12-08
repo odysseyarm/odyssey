@@ -26,7 +26,7 @@ simulator" and each becomes a simulated tracker or dongle of that hub.
 The stage does the setup for you. It adds the devices, plugs the dongles in, and
 pairs every tracker with the dongle that hears it best, or plugs the tracker in
 over USB when no dongle is bound. From then on it sends each tracker's position
-and direction, trigger pulls and radio range. The hub handles them through the
+and direction, trigger pulls, and radio range. The hub handles them through the
 same path as hardware, and the page shows the aim the hub's tracker reports next
 to the staged truth.
 

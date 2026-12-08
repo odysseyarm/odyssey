@@ -14,7 +14,7 @@ cargo run -p odyssey-hub-server --features tracking-regression --bin tracking-re
 
 Use the project's development shell. `suite` exits nonzero on regression; JSON
 reports retain metrics and observations. CI runs the same suite and contract tests
-on PRs, main/master pushes, manual dispatch and nightly, and uploads its report.
+on PRs, main/master pushes, manual dispatch, and nightly, and uploads its report.
 CI needs the existing `ODYSSEY_CV_TOKEN` secret for the private solver dependency.
 `Cargo.lock` pins the solver Git commit; builds do not require a sibling checkout
 or a manifest `rev`. The solver's lockfile also pins its shared calibration
@@ -46,7 +46,7 @@ the resulting capture; external backends can write the same versioned contract.
 control a motorized bench or connect to a reference tracker.
 
 Traces and captures are CBOR only; generated fixtures use `.cbor`. Reports,
-scenes, noise models and recording templates are JSON only. File extensions never
+scenes, noise models, and recording templates are JSON only. File extensions never
 select an output encoding. Both readers reject unknown and duplicate fields and
 bound input to 64 MiB. CBOR preserves f32 values exactly. `dump` reads CBOR traces
 or captures and prints JSON for inspection, not reimport. A capture binds to SHA256
@@ -58,8 +58,8 @@ changes how existing data must be read, add a `requires` list that readers check
 
 Existing `odyssey-vision-tool` `record` binary records physical USB sensor packets.
 `import-recording` reuses `odyssey-playback` to read that format. Its separate JSON
-template contains `name`, `source` (`id` and six-byte `device_uuid`), `screens` and
-`thresholds`. It contains no device settings, samples, scene or truth; settings
+template contains `name`, `source` (`id` and six-byte `device_uuid`), `screens`, and
+`thresholds`. It contains no device settings, samples, scene, or truth; settings
 come from the recording. Import preserves thresholds: importing with accuracy
 limits must not silently waive accuracy requirements. Add independently
 measured truth, or explicitly select structural-only thresholds (zero
@@ -69,7 +69,7 @@ equal timestamps retain order, backward clocks and overflow are rejected.
 
 ## Shared software / hardware boundary
 
-A trace contains calibration, source identity and clock provenance, ordered raw
+A trace contains calibration, source identity, and clock provenance, ordered raw
 sensor observations, and optional independent truth. Arrival `elapsed_us` is not
 the IMU's wrapping device timestamp. Preserve both. Replay has no wall-clock
 sleeps: timing comes from recorded sensor data, not machine speed.
@@ -103,7 +103,7 @@ For mixed HIL/simulation, retain distinct source IDs and clock descriptions for
 physical and synthetic inputs. Merge inputs on an explicitly established arrival
 timebase, keep device timestamps unchanged, and record which channels were
 replaced. Each replayed device must use its matching calibration. Source metadata
-is not clock synchronization and does not emulate USB, BLE or sensor electrical
+is not clock synchronization and does not emulate USB, BLE, or sensor electrical
 behavior.
 
 For physical IMU plus simulated optical observations on one logical unit, give
@@ -130,7 +130,7 @@ associate images with pose and aim labels. Projection geometry and reference tru
 must not be derived from the tracking solver's output.
 
 Each scene screen stores its actual `ScreenCalibration`: rotation, homography,
-six ordered marker positions and an optional measured `surface`. Marker IDs refer
+six ordered marker positions, and an optional measured `surface`. Marker IDs refer
 to the marker order; there is no separate guessed screen size or duplicate marker
 geometry. Without a surface, the display is the `z = 0` plane bounded by the
 inverse homography. A surface is a row-major grid of physical positions
@@ -139,7 +139,7 @@ splits along its top-left to bottom-right diagonal. Nonuniform spacing represent
 nonlinear projector mapping; depth variation represents waviness. Coordinates are
 physical screen meters; calibration rotation maps world vectors into that frame.
 
-The surface lives in `odyssey-common`, so the tracker, the simulator and the
+The surface lives in `odyssey-common`, so the tracker, the simulator, and the
 tools share one implementation. The tracker (`odyssey-cv`) maps aim by
 intersecting the aim ray with the surface when present, and zeroing targets
 through it. If the ray misses the surface it falls back to the plane, which keeps
@@ -162,7 +162,7 @@ General scene assets use glTF 2.0 GLB, not an Odyssey-specific environment schem
 Blender's native exporter preserves mesh topology, UVs, materials, transforms and
 custom identity/calibration extras; Rust's `gltf` crate reads the same asset.
 The domain-specific JSON retains exact camera intrinsics/distortion, sensor clocks,
-calibration mapping and reference labels. GLB and `.blend` files do not replace
+calibration mapping, and reference labels. GLB and `.blend` files do not replace
 trace/capture identity or the evaluator.
 
 The image manifest binds the GLB by SHA256 and records its transform back into
@@ -177,13 +177,13 @@ reference is not evidence that the classical tracker processed that image.
 
 Training and held-out evaluation must split by scene/session/device, not adjacent
 frames, to avoid leaking near-identical images between sets. Preserve units,
-coordinate transforms, exposure intervals and label uncertainty. Real sensor noise,
-saturation, blur, rolling shutter and missed detections need measured models before
+coordinate transforms, exposure intervals, and label uncertainty. Real sensor noise,
+saturation, blur, rolling shutter, and missed detections need measured models before
 synthetic performance can support hardware accuracy claims.
 
 ### Blender authoring and rendering
 
-The isolated tool shell pins Blender, the Rerun SDK and native viewer without
+The isolated tool shell pins Blender, the Rerun SDK, and native viewer without
 adding them to production Rust dependencies:
 
 ```sh
@@ -200,11 +200,11 @@ blender -b --python-exit-code 1 --python tools/tracking_scene/blender_scene.py -
 ```
 
 Output files and render directories must be new. Edit calibrated screen vertices and marker
-positions in Blender; preserve their IDs, UVs and grid topology. General static
+positions in Blender; preserve their IDs, UVs, and grid topology. General static
 environment meshes travel through native GLB rather than custom primitive types.
 Author camera trajectories and intrinsics in scene JSON; unsupported camera edits
 are rejected rather than silently discarded. `odyssey-stage` (see its README) authors
-such scenes from displays, trackers and aim patterns without writing the trajectory by
+such scenes from displays, trackers, and aim patterns without writing the trajectory by
 hand, replays them through the production tracker, and takes a Blender-edited display back.
 
 Cameras follow OpenCV intrinsics, including skew and Brown-Conrady distortion
@@ -222,7 +222,7 @@ UV approximation; the Rust geometric oracle retains the exact homography.
 
 ### Sensor models
 
-The camera module reports marker centroids, so blur, saturation and thresholding
+The camera module reports marker centroids, so blur, saturation, and thresholding
 reach the tracker as centroid jitter and missed detections.
 `measure-marker-noise` estimates both from any trace, including an imported
 physical recording: per-axis centroid sigma from second differences across
@@ -243,7 +243,7 @@ sRGB. Noise is seeded per frame, so renders repeat. The selfcheck compares the
 stored image with the model and checks the normalized noise has unit spread.
 Model parameters must come from measurements of the real sensor; with guessed
 values the images are still not evidence of hardware behaviour. Rolling shutter,
-dark current, fixed-pattern noise and per-pixel gain are not modeled.
+dark current, fixed-pattern noise, and per-pixel gain are not modeled.
 
 ### Rerun inspection
 
@@ -256,9 +256,9 @@ rerun OUTPUT.rrd
 ```
 
 The exporter displays calibrated surfaces and marker identities, camera geometry,
-reference/estimated tracking, error/validity and optional rendered images/GLB.
+reference/estimated tracking, error/validity, and optional rendered images/GLB.
 It validates capture identity through the Rust evaluator. Sensor timestamps,
-arrival time and scene exposure time remain distinct; visual alignment does not
+arrival time, and scene exposure time remain distinct; visual alignment does not
 establish clock synchronization. Rerun is not the pass/fail oracle or canonical
 recording format. No viewer dependency is required for headless regression or
 bench scoring.

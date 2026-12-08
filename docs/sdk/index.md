@@ -12,7 +12,7 @@ the screen, and when it fires.
 
 Your app never talks to a device directly. **Odyssey Desktop** runs the
 **hub**: it talks to the devices, holds the screen calibration, does the
-tracking and applies each device's zero. Your app connects to the hub on the
+tracking, and applies each device's zero. Your app connects to the hub on the
 same computer and subscribes to its events.
 
 > [!IMPORTANT]

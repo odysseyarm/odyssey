@@ -65,7 +65,7 @@ Link to other pages with relative paths and the `.md` extension, as in
 `[Zeroing](./zeroing.md)`. The site rewrites them. Anything outside `sdk/` gets
 a full GitHub URL.
 
-Keep raw HTML, curly braces and `<` out of prose, because the site compiles
+Keep raw HTML, curly braces, and `<` out of prose, because the site compiles
 pages as MDX. Put them in backticks.
 
 API details belong in doc comments, where they are defined, which leaves these

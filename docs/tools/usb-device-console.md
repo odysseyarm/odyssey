@@ -9,7 +9,7 @@ cargo run --release --offline --locked -p odyssey-cli -- devices
 
 The console shows the physical ports of one selected hub. Details for the
 selected port include colored Unicode illustrations for supported Odyssey
-products, bootloaders and Nordic DKs/J-Link probes. Inventory refreshes every
+products, bootloaders, and Nordic DKs/J-Link probes. Inventory refreshes every
 two seconds. USB descriptors that only say `J-Link` cannot identify the attached
 board; those stay generic rather than guessing a DK model. Enumeration does
 not attach a debugger. Reading Yepkit YKUSH3 power status briefly claims its
@@ -31,7 +31,7 @@ sockets in reverse order: physical sockets 1, 2 and 3 enumerate as hub ports
 powering off a socket.
 
 Use Up/Down to select a physical port. Use `[` or Left for the previous hub,
-and `]`, Right or Tab for the next hub. Hub selection wraps between individual
+and `]`, Right, or Tab for the next hub. Hub selection wraps between individual
 hubs; there is no aggregate view or shared port numbering. Press `r` to refresh
 or `q` to quit. If the selected hub disconnects, selection does not silently
 move to another hub. Choose another hub explicitly before controlling it.
@@ -41,7 +41,7 @@ location. The selected board's label is bold and underlined. The diagrams
 follow the [vendor's top view](https://www.yepkit.com/uploads/images/cce26_YKUSH3_top.png):
 the host connector is at the lower left, and the sockets on the right are numbered
 3, 2 and 1 from top to bottom. The selected socket has a `>` marker and reversed
-styling. Socket labels show `ON`, `OFF` or `?` for an unknown state. Stale
+styling. Socket labels show `ON`, `OFF`, or `?` for an unknown state. Stale
 inventories are marked and show unknown states. Compact diagrams accommodate
 short terminals; a resize notice appears if all boards cannot fit.
 

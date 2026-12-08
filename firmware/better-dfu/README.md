@@ -15,7 +15,7 @@ The default `embassy-boot` feature supplies adapters for `BlockingFirmwareUpdate
 ## Integrity
 
 DFU downloads begin with a 56-byte `firmware-image` header containing image
-role, payload size and SHA-256. Receiver verifies header and exact
+role, payload size, and SHA-256. Receiver verifies header and exact
 payload bytes before activation. Header detects truncation and corruption; it
 does not authenticate firmware or protect against an attacker replacing both
 header and payload.

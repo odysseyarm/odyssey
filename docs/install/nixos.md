@@ -23,7 +23,7 @@ services.odyssey = {
 ```
 
 The module writes `/etc/odyssey/policy.json` and installs scoped udev rules for
-Odyssey trackers, marker boards, dongles and their USB update modes. Access is
+Odyssey trackers, marker boards, dongles, and their USB update modes. Access is
 granted to the active local session through `uaccess`. Headless services need
 separate device permissions. Rebuild the system and reconnect connected devices
 to apply the rules.

@@ -104,5 +104,5 @@ cargo xtask firmware build-pack D:\odyssey-firmware-pack --channel stable --late
 ```
 
 It downloads the newest releases of each device, checks every file's size and hash, and writes
-`releases.<channel>.json`, `SHA256SUMS` and a short README. Use `--device` to limit it, and
+`releases.<channel>.json`, `SHA256SUMS`, and a short README. Use `--device` to limit it, and
 `--channel stable --channel nightly` for both channels.

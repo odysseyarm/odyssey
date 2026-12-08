@@ -1,25 +1,21 @@
 # Device protocol
 
-A host exchanges two kinds of traffic with a tracker, a dongle or a marker board.
-Control traffic is a request from the host and one reply from the device.
-Report traffic is a one-way stream of sensor measurements from a tracker.
+The device protocol connects a host to trackers, dongles, and marker boards.
+The host sends a control request, and the addressed device replies. Trackers
+stream sensor reports without a separate request for each report.
 
 ## Protocol at a glance
 
-| Topic | Rule |
+| Protocol detail | Rule |
 |---|---|
-| Encoding | [Postcard](https://postcard.jamesmunns.com/wire-format) encodes every value. |
-| Transfer | One USB transfer, one BLE SDU or one relayed buffer holds one or more messages. |
-| Message | A length, a one-byte tag, and the content that the tag names. |
-| Control message | The content starts with a postcard-rpc header: an 8-byte key and a 2-byte request ID. |
-| Report | The content is the measurement alone. A report has no header and no request ID. |
-| Key | A hash of the command name and the layout of its payload. Each command has its own key. |
-| Session start | `Hello` is the first request on every link. It selects a protocol version and compares the report layout once. |
-| Mismatch | A device answers a command that it does not share with `Error::Unsupported`. Every other command works. |
-| Version | Protocol 0.6.0, in wire family `v1`. |
+| Session start | The host sends [`Hello`](#session-start) first. The device selects a protocol version both peers support, and the host checks the report layout. |
+| Control requests and replies | Each carries a postcard-rpc header with a schema key and a request ID. A device answers an unsupported request with `Error::Unsupported` if it can read the request ID. |
+| Sensor reports | Trackers stream measurements with a one-byte tag and no RPC header. |
+| Transfer | One USB transfer, one BLE SDU, or one relayed buffer holds one or more length-prefixed messages. |
+| Encoding | [Postcard](https://postcard.jamesmunns.com/wire-format) encodes message bodies. |
+| Version | Protocol 0.6.0 uses the `v1` wire family. |
 
-Each later section expands one topic of this table. The
-[protocol module](../../crates/odyssey-protocol/src/v1/mod.rs) defines the types.
+The [protocol module](../../crates/odyssey-protocol/src/v1/mod.rs) defines the types.
 
 ## Message layout
 
@@ -47,7 +43,7 @@ The tag selects a variant of the message enum for that direction.
 | Dongle to host | `DongleToHost` | 0 `Response`, 1 `DevicesChanged`, 2 `PairingResult`, 3 `AccessoryCompletion`, 4 `AccessoryEvent`, 5 `Relay` |
 
 The seven report tags are `MarkersReport`, `SparseMarkersReport`, `AccelReport`,
-`AccelBatch`, `ImpactReport`, `BatteryReport` and `LegacyCombinedMarkersReport`,
+`AccelBatch`, `ImpactReport`, `BatteryReport`, and `LegacyCombinedMarkersReport`,
 in that order. Reports hold the lowest tags so that each tag stays one byte.
 
 Only `Request` and `Response` carry the postcard-rpc header. Events such as
@@ -158,12 +154,16 @@ ID is chosen by the host and is never 0.
 | Encoding of values | postcard |
 | Schema of a payload type | postcard-schema |
 | Control header layout and key hash | [postcard-rpc](https://docs.rs/postcard-rpc/0.12.1/postcard_rpc/header/index.html) |
-| Lengths, tags and several messages in one transfer | Odyssey [frame reader and writer](../../crates/odyssey-protocol/src/v1/frame.rs) |
+| Lengths, tags, and several messages in one transfer | Odyssey [frame reader and writer](../../crates/odyssey-protocol/src/v1/frame.rs) |
 | Report tags and the report schema hash | Odyssey |
-| Dispatch, links and the dongle relay | Odyssey |
+| Dispatch, links, and the dongle relay | Odyssey |
 
 Odyssey does not use the server or client runtime of postcard-rpc. Its transports
 carry several messages in one transfer and route trackers through a dongle.
+
+A postcard-rpc topic carries a one-way message with no RPC reply. Odyssey sends
+sensor reports in its own compact format instead of using postcard-rpc topics.
+`Hello` is a control request with a reply.
 
 Reports stay outside postcard-rpc because of their size. A report tag is 1 byte.
 The control header that Odyssey writes is 11 bytes, and the smallest header that
@@ -201,7 +201,7 @@ Every link uses the shared [frame reader and writer](../../crates/odyssey-protoc
 
 | `Hello` reply field | Content |
 |---|---|
-| `kind` | Tracker, dongle or marker board. |
+| `kind` | Tracker, dongle, or marker board. |
 | `product_id`, `serial` | USB product ID and hardware UUID. |
 | `firmware_semver`, `firmware_version` | Firmware version and complete firmware identity. |
 | `protocol` | Inclusive range of protocol versions that the device speaks. |
@@ -250,7 +250,7 @@ bytes and trailing bytes instead of supplying absent fields.
 
 | Input | Result |
 |---|---|
-| Length that is zero, broken or longer than the rest of the transfer | The reader stops. The next message boundary cannot be established, so the rest of the transfer is lost. |
+| Length that is zero, broken, or longer than the rest of the transfer | The reader stops. The next message boundary cannot be established, so the rest of the transfer is lost. |
 | Message longer than `MAX_MESSAGE` | The message is skipped. |
 | Tag that the receiver does not define | The message is skipped. |
 | Known tag with a payload that does not decode, or with leftover bytes | The message is skipped. |
@@ -265,16 +265,16 @@ broken length loses the rest of the transfer.
 ## Change the protocol
 
 Pick the row that matches the goal. Every added `Request`, `Response`,
-`DongleRequest` or `DongleResponse` variant goes after the last existing variant.
+`DongleRequest`, or `DongleResponse` variant goes after the last existing variant.
 
 The body after the header starts with the postcard variant tag, which is the
 position of the variant in its enum. A receiver decodes that tag first and checks
-the key second. Inserting, reordering or removing a variant shifts the tags of the
+the key second. Inserting, reordering, or removing a variant shifts the tags of the
 variants after it. A peer built without the change then decodes those tags as
 different commands, the keys disagree, and it refuses every shifted command. The
 keys of the shifted variants do not change. The
 [wire test](../../crates/odyssey-protocol/tests/v1_wire.rs) therefore also pins the
-tags of `Hello`, `Ota` and the last `Request` and `Response` variants. That catches
+tags of `Hello`, `Ota`, and the last `Request` and `Response` variants. That catches
 an insertion or a removal in either enum, but not every reorder.
 
 | Goal | Change | Effect on a peer built without it |
@@ -295,9 +295,9 @@ different ways.
 |---|---|---|
 | Changed payload of a variant | Answers `Error::Unsupported` for that command only. | Skips that reply as malformed. The request runs into its timeout. |
 | Renamed variant | Same as a changed payload. | Same as a changed payload. |
-| Inserted, reordered or removed variant | Answers `Error::Unsupported` for every variant whose position moved. | Skips every reply whose position moved. Those requests run into their timeouts. |
+| Inserted, reordered, or removed variant | Answers `Error::Unsupported` for every variant whose position moved. | Skips every reply whose position moved. Those requests run into their timeouts. |
 
-Three payloads form the update path of released units: `Hello`, `Ota` and
+Three payloads form the update path of released units: `Hello`, `Ota`, and
 `Error`. A host updates released firmware through them, so a changed key leaves
 those units without an update path. Keep the released variant and add another.
 The [wire test](../../crates/odyssey-protocol/tests/v1_wire.rs) pins those keys.
@@ -340,7 +340,7 @@ fits one relayed transfer.
 |---|---|
 | Message enums and commands | [`v1/tracker.rs`](../../crates/odyssey-protocol/src/v1/tracker.rs), [`v1/dongle.rs`](../../crates/odyssey-protocol/src/v1/dongle.rs) |
 | Keys and control headers | [`v1/rpc.rs`](../../crates/odyssey-protocol/src/v1/rpc.rs) |
-| Lengths, tags, reader and writer | [`v1/frame.rs`](../../crates/odyssey-protocol/src/v1/frame.rs) |
+| Lengths, tags, and frame I/O | [`v1/frame.rs`](../../crates/odyssey-protocol/src/v1/frame.rs) |
 | `Hello` and version selection | [`v1/hello.rs`](../../crates/odyssey-protocol/src/v1/hello.rs), [`version.rs`](../../crates/odyssey-protocol/src/version.rs) |
 | Capability bits | [`v1/capabilities.rs`](../../crates/odyssey-protocol/src/v1/capabilities.rs) |
 | Report payloads | [`reports.rs`](../../crates/odyssey-protocol/src/reports.rs) |
