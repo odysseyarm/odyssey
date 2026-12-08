@@ -1,29 +1,26 @@
 //! Protocol wire family `v1`, currently selecting protocol version 0.6.0.
 //! `v1` names the negotiated family; it does not mean protocol SemVer 1.0.0 or implementation maturity.
 //!
-//! Postcard is the only wire codec. A transfer holds length-prefixed messages (see [`frame`]).
-//! There is one flat enum per direction and device class: [`HostMsg`] and [`UnitMsg`] for
-//! trackers, [`HostToDongle`] and [`DongleToHost`] for the dongle. A request carries a
-//! non-zero `u16` id inside the request, and its response echoes it. The first request on every
-//! link is `Hello`: the host advertises its protocol range, and the response reports the device
-//! range plus the selected implemented version, or `None` when no common version exists. Hosts
-//! validate that selection against both ranges before entering the ready session.
+//! Transfers hold length-prefixed messages (see [`frame`]). [`rpc`] defines separate tracker and
+//! dongle control endpoints, with stable `Hello` endpoints for session initialization. Control
+//! headers carry an eight-byte schema-derived key and a two-byte sequence number. Application
+//! handlers use [`HostMsg`], [`UnitMsg`], [`HostToDongle`] and [`DongleToHost`].
 //!
-//! Protocol versions use numeric major, minor and patch components without development
-//! suffixes. Before protocol 1.0, a minor bump may break compatibility. From protocol 1.0
-//! onward, minor bumps append compatible message variants or tail `Option` fields, and patch
-//! bumps change no encoding.
+//! Compact sensor reports and relay envelopes retain their one-byte tags. Their
+//! [`DATA_SCHEMA_HASH`](crate::DATA_SCHEMA_HASH) is calculated at compile time from the report
+//! payload schemas and exchanged once in `Hello`.
+//!
+//! The first request on every link is `Hello`. The host advertises its protocol range and the
+//! responder selects an implemented common version. Hosts validate the selection before entering
+//! the ready session. Control schemas are checked by the RPC key before decoding.
+//!
 //! # Evolution
 //!
-//! `tests/schema_evolution.rs` enforces these rules against `tests/fixtures/v1-schema.json`:
-//!
-//! - Variants are append-only. They are never reordered or removed.
-//! - Struct fields are frozen, except for a struct that is the direct, last payload of a message
-//!   variant: it may gain fields at its end, and every appended field is an `Option`. Nested
-//!   structs, list elements and anything not in tail position are frozen, because readers parse
-//!   messages back to back and an older reader must stay aligned.
-//! - A change that alters [`DATA_SCHEMA_HASH`](crate::DATA_SCHEMA_HASH) needs a new
-//!   [`DEVICE_PROTOCOL`](crate::DEVICE_PROTOCOL) entry in `tests/fixtures/data-schema-hashes.json`.
+//! Protocol versions have numeric major, minor and patch components. Before protocol 1.0, a minor
+//! bump may break compatibility, as may a patch bump for 0.0.x. A changed RPC schema has a different
+//! key and requires an explicit implementation if both forms must be supported. Decoders reject
+//! truncated and trailing payload bytes. Adding optional fields does not supply implicit defaults.
+//! Compact report tags and schemas must remain compatible within the advertised protocol range.
 //!
 //! Code enums (`DeviceKind`, `PropId`, `Error`, ...) encode as a varint `u16` and decode an
 //! unlisted code to `Unknown`.
@@ -44,6 +41,9 @@ mod vendor;
 
 #[cfg(feature = "serde")]
 pub mod frame;
+
+#[cfg(feature = "serde")]
+pub mod rpc;
 
 pub use bonds::{BondRecord, BondRef, BondSlot, BondedDevice, PairingResult, PairingStart};
 pub use capabilities::Capabilities;

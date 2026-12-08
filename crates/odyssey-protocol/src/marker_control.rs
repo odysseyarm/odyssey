@@ -41,8 +41,7 @@ pub fn parse_pairing_state(data: &[u8]) -> Option<u8> {
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all))]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "schema", derive(odyssey_protocol_macros::PostcardSchema))]
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(odyssey_protocol_macros::PostcardSchema, Clone, Copy, Debug, Default, Eq, PartialEq)]
 #[repr(u8)]
 pub enum Mode {
     /// Since: Odyssey Desktop 0.7.4.

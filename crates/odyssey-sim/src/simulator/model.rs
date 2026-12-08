@@ -616,8 +616,9 @@ mod tests {
     fn an_undecodable_dongle_request_is_answered_unsupported() {
         let mut model = model();
         let mut transfers = plugged_dongle(&mut model);
-        // HostToDongle::Request, id 1, then a DongleRequest variant that does not exist.
-        model.mux_transfer(DONGLE_UUID, &[4, 0, 1, 0xc8, 0x01]);
+        let mut request = dongle_request(1, DongleRequest::CancelPairing);
+        *request.last_mut().expect("request has a command tag") = 0x7f;
+        model.mux_transfer(DONGLE_UUID, &request);
         let messages = from_dongle(&mut transfers);
         assert!(
             matches!(

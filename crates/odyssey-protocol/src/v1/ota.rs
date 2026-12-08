@@ -7,11 +7,11 @@ use crate::ota::{self, Code, Image};
 /// Largest OTA data chunk an [`OtaData`] carries.
 ///
 /// A data request has to fit one relayed transfer ([`MAX_RELAYED_TRANSFER`](super::MAX_RELAYED_TRANSFER))
-/// with its worst-case framing: 16 bytes of length prefix, ids, tags and offset.
-/// 224 stays a multiple of the 4-byte flash write alignment.
+/// with its worst-case framing: 23 bytes for the length, route, RPC header, command tags,
+/// offset and data length. A 220-byte chunk preserves the 4-byte flash write alignment.
 ///
 /// Since: Unreleased.
-pub const MAX_OTA_DATA: usize = 224;
+pub const MAX_OTA_DATA: usize = 220;
 
 /// Arguments of [`OtaRequest::Begin`].
 ///

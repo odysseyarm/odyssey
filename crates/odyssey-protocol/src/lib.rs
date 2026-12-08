@@ -5,8 +5,8 @@
 //! may break compatibility.
 //!
 //! [`v1`] defines this negotiated postcard family and [`v1::frame`] the framing.
-//! [`DEVICE_PROTOCOL`] versions the whole protocol; its evolution rules are in the [`v1`] module
-//! documentation and are enforced by `tests/schema_evolution.rs`. Firmware flash storage keeps
+//! [`DEVICE_PROTOCOL`] versions the whole protocol. [`v1::rpc`] identifies control schemas and
+//! `tests/schema_evolution.rs` checks schema mismatch rejection. Firmware flash storage keeps
 //! its own types ([`control`], [`wire`], [`legacy`], [`AccelConfig`], [`GyroConfig`]), converted by
 //! [`v1`]'s `From` impls, so a change to a wire type cannot corrupt stored settings.
 //!
@@ -33,7 +33,6 @@ mod proofs;
 mod py;
 mod register;
 mod reports;
-#[cfg(feature = "schema")]
 mod schema;
 mod version;
 

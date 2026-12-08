@@ -102,11 +102,11 @@ pub(super) struct TransferTx {
 }
 
 impl TransferTx {
-    pub(super) fn encode<M: Serialize>(&self, message: &M) -> Result<Vec<u8>> {
+    pub(super) fn encode<M: Message + Serialize>(&self, message: &M) -> Result<Vec<u8>> {
         encode(message, self.limit)
     }
 
-    pub(super) async fn send<M: Serialize>(&self, message: &M) -> Result<()> {
+    pub(super) async fn send<M: Message + Serialize>(&self, message: &M) -> Result<()> {
         let transfer = self.encode(message)?;
         self.writer
             .send(transfer)
@@ -123,7 +123,7 @@ impl TransferTx {
 }
 
 /// One message as a transfer of at most `limit` bytes.
-pub(super) fn encode<M: Serialize>(message: &M, limit: usize) -> Result<Vec<u8>> {
+pub(super) fn encode<M: Message + Serialize>(message: &M, limit: usize) -> Result<Vec<u8>> {
     let mut buffer = vec![0; limit];
     let mut writer = Writer::new(&mut buffer, limit);
     writer.push(message).map_err(Error::MessageTooLarge)?;

@@ -27,8 +27,7 @@ pub const MANTIS_SHOT_MARKER: u8 = 1;
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all))]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "schema", derive(odyssey_protocol_macros::PostcardSchema))]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(odyssey_protocol_macros::PostcardSchema, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Profile {
     /// Since: Odyssey Desktop 0.7.4.
     ///
@@ -67,8 +66,7 @@ impl Profile {
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all))]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "schema", derive(odyssey_protocol_macros::PostcardSchema))]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(odyssey_protocol_macros::PostcardSchema, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Capabilities {
     /// Since: Odyssey Desktop 0.7.4.
     pub total_capacity: u8,
@@ -88,8 +86,7 @@ pub struct Capabilities {
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all))]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "schema", derive(odyssey_protocol_macros::PostcardSchema))]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(odyssey_protocol_macros::PostcardSchema, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
     /// Since: Odyssey Desktop 0.7.4.
     ///
@@ -166,8 +163,7 @@ pub enum Command {
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all))]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "schema", derive(odyssey_protocol_macros::PostcardSchema))]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(odyssey_protocol_macros::PostcardSchema, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reply {
     /// Since: Odyssey Desktop 0.7.4.
     ///
@@ -189,8 +185,7 @@ pub enum Reply {
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all))]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "schema", derive(odyssey_protocol_macros::PostcardSchema))]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(odyssey_protocol_macros::PostcardSchema, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
     /// Since: Odyssey Desktop 0.7.4.
     ///
@@ -265,8 +260,7 @@ impl core::fmt::Display for Error {
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all))]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "schema", derive(odyssey_protocol_macros::PostcardSchema))]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(odyssey_protocol_macros::PostcardSchema, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Request {
     /// Since: Odyssey Desktop 0.7.4.
     pub id: u32,
@@ -277,8 +271,7 @@ pub struct Request {
 /// Since: Odyssey Desktop 0.7.4.
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "schema", derive(odyssey_protocol_macros::PostcardSchema))]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(odyssey_protocol_macros::PostcardSchema, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Completion {
     /// Since: Odyssey Desktop 0.7.4.
     pub id: u32,
@@ -290,8 +283,7 @@ pub struct Completion {
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all))]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "schema", derive(odyssey_protocol_macros::PostcardSchema))]
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(odyssey_protocol_macros::PostcardSchema, Clone, Debug, PartialEq, Eq)]
 pub enum Event {
     /// Since: Odyssey Desktop 0.7.4.
     ///

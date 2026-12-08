@@ -155,8 +155,7 @@ pub enum Response {
     all(feature = "serde", any(feature = "std", not(feature = "device"))),
     derive(serde::Deserialize)
 )]
-#[cfg_attr(feature = "schema", derive(odyssey_protocol_macros::PostcardSchema))]
-#[derive(Clone, Debug)]
+#[derive(odyssey_protocol_macros::PostcardSchema, Clone, Debug)]
 pub enum UnitMsg {
     /// Marker positions, one slot per marker.
     MarkersReport(MarkersReport),
@@ -250,8 +249,3 @@ impl UnitMsg {
         }))
     }
 }
-
-#[cfg(feature = "serde")]
-message!(HostMsg, 1, requests = 0);
-#[cfg(feature = "serde")]
-message!(UnitMsg, 13);

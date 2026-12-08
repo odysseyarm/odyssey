@@ -13,7 +13,7 @@ use crate::v1::{AccelConfig, GyroConfig};
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MarkersReport {
     /// Since: Odyssey Desktop 0.7.5.
-    #[cfg_attr(feature = "schema", postcard_type = "[[u16; 2]; 16]")]
+    #[postcard_type = "[[u16; 2]; 16]"]
     pub points: [Point2<u16>; 16],
 }
 
@@ -41,7 +41,7 @@ pub struct SparseMarkersReport {
     /// Occupied marker slots, indexed from zero.
     pub mask: u16,
     /// Occupied points ordered by their original slot indices.
-    #[cfg_attr(feature = "schema", postcard_type = "crate::List<[u16; 2], 16>")]
+    #[postcard_type = "crate::List<[u16; 2], 16>"]
     pub points: crate::List<Point2<u16>, 16>,
 }
 
@@ -121,9 +121,9 @@ pub struct AccelBatch {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct AccelReport {
     pub timestamp: u32,
-    #[cfg_attr(feature = "schema", postcard_type = "[f32; 3]")]
+    #[postcard_type = "[f32; 3]"]
     pub accel: Vector3<f32>,
-    #[cfg_attr(feature = "schema", postcard_type = "[f32; 3]")]
+    #[postcard_type = "[f32; 3]"]
     pub gyro: Vector3<f32>,
     pub duration_us: u32,
 }

@@ -5421,7 +5421,7 @@ dependencies = [
  "gpui-pre-shared-string",
  "gpui-pre-sum-tree",
  "gpui-pre-util",
- "heapless 0.9.3",
+ "heapless 0.9.4",
  "icu_segmenter",
  "image",
  "inventory",
@@ -5784,7 +5784,7 @@ dependencies = [
  "gpui-pre-shared-string",
  "gpui-pre-sum-tree",
  "gpui-pre-util",
- "heapless 0.9.3",
+ "heapless 0.9.4",
  "icu_segmenter",
  "image",
  "inventory",
@@ -6152,7 +6152,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6085e61458366decd21491396b0b90b3adf928f2ec27e170c4d3c9fba455d536"
 dependencies = [
  "gpui-pre-ztracing",
- "heapless 0.9.3",
+ "heapless 0.9.4",
  "rayon",
  "tracing",
 ]
@@ -6518,9 +6518,9 @@ dependencies = [
 
 [[package]]
 name = "heapless"
-version = "0.9.3"
+version = "0.9.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "25ba4bd83f9415b58b4ed8dc5714c76e626a105be4646c02630ad730ad3b5aa4"
+checksum = "411fdef4df93751117bd9ef8caa0e7f99c65dafec5bd84313eb8e2fdd75e32f2"
 dependencies = [
  "defmt",
  "hash32 0.3.1",
@@ -9526,7 +9526,7 @@ dependencies = [
  "firmware-image",
  "futures",
  "futures-concurrency",
- "heapless 0.9.3",
+ "heapless 0.9.4",
  "hex",
  "interprocess",
  "json5",
@@ -9598,19 +9598,19 @@ name = "odyssey-protocol"
 version = "0.0.0"
 dependencies = [
  "defmt",
- "heapless 0.9.3",
+ "heapless 0.9.4",
  "minicbor",
  "nalgebra 0.35.0",
  "odyssey-common",
  "odyssey-protocol-macros",
  "opencv-ros-camera",
  "postcard",
- "postcard-schema-ng",
+ "postcard-rpc",
+ "postcard-schema",
  "pyo3",
  "serde",
  "serde_bytes",
  "serde_json",
- "sha2 0.10.9",
 ]
 
 [[package]]
@@ -9680,7 +9680,7 @@ name = "odyssey-usb"
 version = "0.0.0"
 dependencies = [
  "backon",
- "heapless 0.9.3",
+ "heapless 0.9.4",
  "libc",
  "nalgebra 0.35.0",
  "num-traits",
@@ -10502,16 +10502,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "postcard-core"
-version = "0.1.0"
+name = "postcard-derive"
+version = "0.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bf7737a8bb36950c96cf9ab4b3a1580d348cfc832f923f3d4b294b7427ea28e3"
-
-[[package]]
-name = "postcard-derive-ng"
-version = "0.3.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d1a994c510de8fb63c74f8985fab1d670637904f84469f9780dea879111f9dff"
+checksum = "81eb7aa11a5014b132321e6abc20e2e39fb32ee149890042019f08ecfb0e17ef"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -10519,14 +10513,27 @@ dependencies = [
 ]
 
 [[package]]
-name = "postcard-schema-ng"
-version = "0.4.1"
+name = "postcard-rpc"
+version = "0.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "984ce98c9990724b6ff8280271f7f9a222277140ffe869f94d30f60584ed45fd"
+checksum = "d1b0f9cc8bd8f38f5893fb7f07626b1c8722b3166ead66cfb14b5c5d5352822c"
 dependencies = [
- "heapless 0.9.3",
- "postcard-core",
- "postcard-derive-ng",
+ "heapless 0.9.4",
+ "portable-atomic",
+ "postcard",
+ "postcard-schema",
+ "serde",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "postcard-schema"
+version = "0.2.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2408087cb64d6c79af5674063d6ab4308cf11ca26d5c151ea3602cb36beec5a2"
+dependencies = [
+ "heapless 0.9.4",
+ "postcard-derive",
  "serde",
 ]
 

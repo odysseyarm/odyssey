@@ -1,5 +1,5 @@
 use odyssey_protocol::List;
-use odyssey_protocol::v1::frame::Writer;
+use odyssey_protocol::v1::frame::{Message, Writer};
 use odyssey_protocol::v1::{
     Channel, DONGLE_TX, DongleToHost, MAX_RELAYED_TRANSFER, UNIT_USB_RX, UnitMsg,
 };
@@ -13,7 +13,10 @@ use super::{SimError, Uuid};
 pub(crate) const USB_TRANSFER: usize = UNIT_USB_RX;
 
 /// One message as a transfer of at most `limit` bytes.
-pub(crate) fn encode<M: Serialize>(message: &M, limit: usize) -> Result<Vec<u8>, SimError> {
+pub(crate) fn encode<M: Message + Serialize>(
+    message: &M,
+    limit: usize,
+) -> Result<Vec<u8>, SimError> {
     let mut buffer = [0; USB_TRANSFER];
     let mut writer = Writer::new(&mut buffer, limit);
     writer
@@ -62,7 +65,7 @@ pub(crate) fn encode_request(id: u16, body: odyssey_protocol::v1::Request) -> Ve
 #[cfg(test)]
 pub(crate) fn read_all<M>(transfer: &[u8]) -> Vec<M>
 where
-    M: odyssey_protocol::v1::frame::Message + serde::de::DeserializeOwned + std::fmt::Debug,
+    M: Message + serde::de::DeserializeOwned + std::fmt::Debug,
 {
     use odyssey_protocol::v1::frame::{Item, Reader};
 

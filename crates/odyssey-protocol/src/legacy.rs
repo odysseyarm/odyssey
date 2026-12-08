@@ -29,10 +29,10 @@ pub enum Mode {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CombinedMarkersReport {
     /// Since: Odyssey Desktop 0.6.0.
-    #[cfg_attr(feature = "schema", postcard_type = "[[u16; 2]; 16]")]
+    #[postcard_type = "[[u16; 2]; 16]"]
     pub nf_points: [Point2<u16>; 16],
     /// Since: Odyssey Desktop 0.6.0.
-    #[cfg_attr(feature = "schema", postcard_type = "[[u16; 2]; 16]")]
+    #[postcard_type = "[[u16; 2]; 16]"]
     pub wf_points: [Point2<u16>; 16],
 }
 

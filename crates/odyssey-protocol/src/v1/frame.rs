@@ -1,14 +1,8 @@
-//! Framing shared by every protocol-1 link.
+//! Transfers retain length-prefixed messages for USB, BLE and relays. Control requests and replies
+//! carry postcard-rpc headers; compact reports keep their one-byte tags.
 //!
-//! A transfer is one USB bulk transfer, one BLE SDU, one EP0 vendor-request payload or one relayed
-//! buffer. It holds one or more messages back to back, each a postcard `u16` varint length
-//! followed by the postcard encoding of one message of that length. A message carries no id of
-//! its own; request ids live inside requests.
-//!
-//! The [`Reader`] copies each message into a zeroed buffer of [`MAX_MESSAGE`] bytes before it
-//! decodes, so trailing bytes of a newer message are ignored and the missing tail of an older
-//! message reads as zeros. A field appended after release is an `Option`, whose `None` is the
-//! byte `0x00`.
+//! Each message is decoded within its declared length. Truncated or trailing payload bytes are
+//! rejected instead of supplying missing fields.
 
 use core::marker::PhantomData;
 
@@ -25,13 +19,24 @@ pub trait Message {
     /// an [`Item::Unknown`].
     const VARIANTS: u16;
 
-    /// The request id of a message that carries one, read from its raw bytes.
+    /// Encodes a control envelope or a compact report without its transfer length prefix.
     ///
-    /// The reader uses it to tell the receiver which request to refuse when the request's body
-    /// does not decode. Messages without request ids keep the default.
-    #[must_use]
-    fn request_id(_message: &[u8]) -> Option<u16> {
-        None
+    /// # Errors
+    ///
+    /// Returns postcard serialization errors, including insufficient buffer capacity.
+    fn encode(&self, buffer: &mut [u8]) -> Result<usize, postcard::Error>
+    where
+        Self: Serialize + Sized,
+    {
+        postcard::to_slice(self, buffer).map(|bytes| bytes.len())
+    }
+
+    /// Rejects payloads outside the message's schema.
+    fn decode(message: &[u8]) -> Item<Self>
+    where
+        Self: DeserializeOwned,
+    {
+        decode_message(message)
     }
 }
 
@@ -106,18 +111,26 @@ impl<M: Message + DeserializeOwned> Iterator for Reader<'_, M> {
         if message.len() > MAX_MESSAGE {
             return Some(Item::Malformed(Malformed::TooLong));
         }
-        let mut padded = [0; MAX_MESSAGE];
-        padded[..message.len()].copy_from_slice(message);
-        if let Ok((message, _)) = postcard::take_from_bytes::<M>(&padded) {
-            return Some(Item::Message(message));
-        }
-        if let Ok((tag, _)) = postcard::take_from_bytes::<u32>(&padded)
-            && tag >= u32::from(M::VARIANTS)
-        {
-            return Some(Item::Unknown(u16::try_from(tag).unwrap_or(u16::MAX)));
-        }
-        Some(M::request_id(&padded).map_or(Item::Malformed(Malformed::Message), Item::Undecodable))
+        Some(M::decode(message))
     }
+}
+
+pub(crate) fn decode_message<M: Message + DeserializeOwned>(message: &[u8]) -> Item<M> {
+    // Noncanonical RPC tags must not enter the schema-free compact decoder.
+    if message.first().is_some_and(|byte| byte & 0x80 != 0)
+        && postcard::take_from_bytes::<u32>(message).is_ok_and(|(tag, _)| tag < 0x80)
+    {
+        return Item::Malformed(Malformed::Message);
+    }
+    if let Ok(message) = postcard::from_bytes(message) {
+        return Item::Message(message);
+    }
+    if let Ok((tag, _)) = postcard::take_from_bytes::<u32>(message)
+        && tag >= u32::from(M::VARIANTS)
+    {
+        return Item::Unknown(u16::try_from(tag).unwrap_or(u16::MAX));
+    }
+    Item::Malformed(Malformed::Message)
 }
 
 /// Why a message was not written.
@@ -186,15 +199,15 @@ impl<'a> Writer<'a> {
     ///
     /// [`WriteError::DoesNotFit`] when it does not fit the limit, [`WriteError::TooLong`] when
     /// it exceeds [`MAX_MESSAGE`]. The transfer is unchanged in both cases.
-    pub fn push<M: Serialize>(&mut self, message: &M) -> Result<(), WriteError> {
+    pub fn push<M: Message + Serialize>(&mut self, message: &M) -> Result<(), WriteError> {
         let start = self.used;
         let body = start + 1;
         if body > self.buf.len() {
             return Err(WriteError::DoesNotFit);
         }
-        let length = postcard::to_slice(message, &mut self.buf[body..])
-            .map_err(|_end_of_buffer| WriteError::DoesNotFit)?
-            .len();
+        let length = message
+            .encode(&mut self.buf[body..])
+            .map_err(|_end_of_buffer| WriteError::DoesNotFit)?;
         if length > MAX_MESSAGE {
             return Err(WriteError::TooLong);
         }
@@ -253,7 +266,7 @@ impl Batch for UnitMsg {
 /// been taken in that case.
 ///
 /// Since: Unreleased.
-pub fn pack_queued<M: Serialize + Batch>(
+pub fn pack_queued<M: Message + Serialize + Batch>(
     first: M,
     mut queued: impl FnMut() -> Option<M>,
     buf: &mut [u8],

@@ -5,15 +5,17 @@
 #![cfg(feature = "serde")]
 
 use odyssey_protocol::v1::frame::{
-    Batch as _, Item, Malformed, Message, Reader, WriteError, Writer, pack_queued,
+    Batch as _, Item, Malformed, Reader, WriteError, Writer, pack_queued,
 };
+use odyssey_protocol::v1::rpc::TrackerControl;
 use odyssey_protocol::v1::{
     BLE_SDU, Capabilities, Channel, DONGLE_TX, DeviceKind, DongleToHost, Hello, HostMsg,
     HostToDongle, MAX_HELLO_TRANSFER, MAX_MESSAGE, MAX_OTA_DATA, MAX_RELAYED_TRANSFER, OtaData,
     OtaRequest, PropId, ProtocolRange, Request, UnitMsg,
 };
 use odyssey_protocol::{AccelReport, BatteryReport, ImpactReport, List, MarkersReport};
-use serde::{Deserialize, Serialize};
+use postcard_rpc::Endpoint as _;
+use postcard_rpc::header::{VarHeader, VarKey, VarSeq};
 
 fn hello() -> Hello {
     let mut hello = Hello::new(
@@ -55,7 +57,10 @@ fn widest_hello_fits_max_hello_transfer() {
     let mut buf = [0; MAX_HELLO_TRANSFER];
     let mut writer = Writer::new(&mut buf, MAX_HELLO_TRANSFER);
     writer
-        .push(&hello)
+        .push(&UnitMsg::Response {
+            id: u16::MAX,
+            result: Ok(odyssey_protocol::v1::Response::Hello(hello)),
+        })
         .expect("the widest Hello fits MAX_HELLO_TRANSFER");
 }
 
@@ -90,34 +95,20 @@ fn read_prop_request() -> HostMsg {
 }
 
 #[test]
-fn request_encoding_is_pinned() {
-    #[rustfmt::skip]
-    let expected = [
-        0x00,       // HostMsg::Request
-        0xac, 0x02, // id 300 = 44 + 2 * 128
-        0x01,       // Request::ReadProp
-        0x02,       // PropId::Name
-    ];
-    assert_eq!(
-        postcard::to_stdvec(&read_prop_request()).expect("request encodes"),
-        expected
-    );
-    let mut buffer = [0; 16];
-    let mut writer = Writer::new(&mut buffer, 16);
+fn request_uses_rpc_endpoint_key_and_sequence() {
+    let mut buffer = [0; 32];
+    let mut writer = Writer::new(&mut buffer, 32);
     writer.push(&read_prop_request()).expect("fits");
-    assert_eq!(writer.finish(), [5, 0x00, 0xac, 0x02, 0x01, 0x02]);
-}
-
-#[test]
-fn power_off_request_is_appended_after_existing_request_tags() {
-    let request = HostMsg::Request {
-        id: 1,
-        body: Request::PowerOff,
-    };
-    assert_eq!(
-        postcard::to_stdvec(&request).expect("request encodes"),
-        [0x00, 0x01, 0x16]
-    );
+    let (length, message) = postcard::take_from_bytes::<u16>(writer.finish()).expect("length");
+    assert_eq!(usize::from(length), message.len());
+    assert_eq!(message[0], 0);
+    let (header, body) = VarHeader::take_from_slice(&message[1..]).expect("RPC header");
+    assert_eq!(header.key, VarKey::Key8(TrackerControl::REQ_KEY));
+    assert_eq!(header.seq_no, VarSeq::Seq2(300));
+    assert!(matches!(
+        postcard::from_bytes::<Request>(body),
+        Ok(Request::ReadProp(PropId::Name))
+    ));
 }
 
 #[cfg(any(feature = "std", not(feature = "device")))]
@@ -129,21 +120,15 @@ fn response_encoding_is_pinned_and_echoes_the_request_id() {
             odyssey_protocol::v1::Prop::Name(odyssey_protocol::DeviceName::from_str_lossy("ody")),
         )),
     };
-    #[rustfmt::skip]
-    let expected = [
-        0x07,       // UnitMsg::Response, after six stream reports and the legacy markers
-        0xac, 0x02, // id 300
-        0x00,       // Result::Ok
-        0x02,       // Response::Prop
-        0x02,       // Prop::Name
-        0x03, b'o', b'd', b'y',
-    ];
-    let bytes = postcard::to_stdvec(&response).expect("response encodes");
-    assert_eq!(bytes, expected);
-
-    let mut transfer = vec![bytes.len() as u8];
-    transfer.extend_from_slice(&bytes);
-    let items: Vec<_> = Reader::<UnitMsg>::new(&transfer).collect();
+    let mut buffer = [0; 64];
+    let mut writer = Writer::new(&mut buffer, 64);
+    writer.push(&response).expect("fits");
+    let transfer = writer.finish();
+    let (_, message) = postcard::take_from_bytes::<u16>(transfer).expect("length");
+    let (header, _) = VarHeader::take_from_slice(&message[1..]).expect("RPC header");
+    assert_eq!(header.key, VarKey::Key8(TrackerControl::RESP_KEY));
+    assert_eq!(header.seq_no, VarSeq::Seq2(300));
+    let items: Vec<_> = Reader::<UnitMsg>::new(transfer).collect();
     let [
         Item::Message(UnitMsg::Response {
             id: 300,
@@ -201,8 +186,8 @@ fn an_unknown_tag_is_skipped_and_the_next_message_reads() {
 
 #[test]
 fn a_request_with_an_unknown_body_is_refused_under_its_id() {
-    // Request tag 127 does not exist, and the id (5) sits before it. Request tag 11 is CancelPairing.
-    let transfer = [0x03, 0x00, 0x05, 0x7f, 0x03, 0x00, 0x05, 0x0b];
+    let mut transfer = rpc_request(TrackerControl::REQ_KEY, 5, &[0x7f]);
+    transfer.extend(rpc_request(TrackerControl::REQ_KEY, 5, &[0x0b]));
     let items: Vec<_> = Reader::<HostMsg>::new(&transfer).collect();
     let [
         Item::Undecodable(5),
@@ -244,8 +229,8 @@ fn broken_lengths_stop_the_reader() {
 
 #[test]
 fn a_bad_payload_of_a_known_request_is_refused_under_its_id() {
-    // SetName (tag 5) with a one-byte name that is not UTF-8, then CancelPairing.
-    let transfer = [0x05, 0x00, 0x05, 0x05, 0x01, 0xff, 0x03, 0x00, 0x06, 0x0b];
+    let mut transfer = rpc_request(TrackerControl::REQ_KEY, 5, &[0x05, 0x01, 0xff]);
+    transfer.extend(rpc_request(TrackerControl::REQ_KEY, 6, &[0x0b]));
     let items: Vec<_> = Reader::<HostMsg>::new(&transfer).collect();
     let [
         Item::Undecodable(5),
@@ -281,68 +266,35 @@ fn an_unreadable_message_skips_only_itself() {
     ));
 }
 
-#[derive(Serialize, Deserialize, Debug, PartialEq)]
-enum OldMessage {
-    Ping(OldPing),
-}
-
-#[derive(Serialize, Deserialize, Debug, PartialEq)]
-struct OldPing {
-    count: u8,
-}
-
-#[derive(Serialize, Deserialize, Debug, PartialEq)]
-enum NewMessage {
-    Ping(NewPing),
-}
-
-#[derive(Serialize, Deserialize, Debug, PartialEq)]
-struct NewPing {
-    count: u8,
-    appended: Option<u8>,
-}
-
-impl Message for OldMessage {
-    const VARIANTS: u16 = 1;
-}
-
-impl Message for NewMessage {
-    const VARIANTS: u16 = 1;
+fn rpc_request(key: postcard_rpc::Key, id: u16, payload: &[u8]) -> Vec<u8> {
+    let mut buffer = [0; 256];
+    let (header, rest) = VarHeader {
+        key: VarKey::Key8(key),
+        seq_no: VarSeq::Seq2(id),
+    }
+    .write_to_slice(&mut buffer[1..])
+    .expect("header fits");
+    let length = 1 + header.len() + payload.len();
+    rest[..payload.len()].copy_from_slice(payload);
+    let mut transfer = postcard::to_stdvec(&(length as u16)).expect("length");
+    transfer.extend_from_slice(&buffer[..length]);
+    transfer
 }
 
 #[test]
-fn an_appended_option_tail_reads_both_ways() {
-    let newer = postcard::to_stdvec(&NewMessage::Ping(NewPing {
-        count: 7,
-        appended: Some(9),
-    }))
-    .expect("encodes");
-    assert_eq!(newer, [0x00, 0x07, 0x01, 0x09]);
-    let mut transfer = vec![newer.len() as u8];
-    transfer.extend_from_slice(&newer);
-    // A second message after it proves the older reader stays aligned.
-    transfer.extend_from_slice(&[0x02, 0x00, 0x05]);
-    let older: Vec<_> = Reader::<OldMessage>::new(&transfer).collect();
-    assert_eq!(
-        older,
-        [
-            Item::Message(OldMessage::Ping(OldPing { count: 7 })),
-            Item::Message(OldMessage::Ping(OldPing { count: 5 })),
-        ]
-    );
-
-    let older = postcard::to_stdvec(&OldMessage::Ping(OldPing { count: 7 })).expect("encodes");
-    assert_eq!(older, [0x00, 0x07]);
-    let mut transfer = vec![older.len() as u8];
-    transfer.extend_from_slice(&older);
-    let newer: Vec<_> = Reader::<NewMessage>::new(&transfer).collect();
-    assert_eq!(
-        newer,
-        [Item::Message(NewMessage::Ping(NewPing {
-            count: 7,
-            appended: None,
-        }))]
-    );
+fn unknown_rpc_schema_is_refused_without_losing_the_next_request() {
+    let unknown = postcard_rpc::Key::for_path::<()>("unknown/control");
+    let mut transfer = rpc_request(unknown, 41, &[0x0b]);
+    transfer.extend(rpc_request(TrackerControl::REQ_KEY, 42, &[0x0b]));
+    let items: Vec<_> = Reader::<HostMsg>::new(&transfer).collect();
+    assert!(matches!(items[0], Item::Undecodable(41)));
+    assert!(matches!(
+        items[1],
+        Item::Message(HostMsg::Request {
+            id: 42,
+            body: Request::CancelPairing
+        })
+    ));
 }
 
 #[test]
@@ -389,19 +341,20 @@ fn the_largest_relay_fills_the_dongle_transmit_buffer_exactly() {
 
 #[test]
 fn a_message_that_does_not_fit_leaves_the_transfer_untouched() {
-    let mut buffer = [0; 8];
-    let mut writer = Writer::new(&mut buffer, 8);
+    let mut buffer = [0; 24];
+    let mut writer = Writer::new(&mut buffer, 24);
     writer.push(&read_prop_request()).expect("fits");
+    let first_length = writer.len();
     assert_eq!(
         writer.push(&read_prop_request()),
         Err(WriteError::DoesNotFit)
     );
-    assert_eq!(writer.len(), 6);
+    assert_eq!(writer.len(), first_length);
     let wide = UnitMsg::MarkersReport(MarkersReport {
         points: [nalgebra::Point2::new(1, 1); 16],
     });
     assert_eq!(writer.push(&wide), Err(WriteError::DoesNotFit));
-    assert_eq!(writer.len(), 6);
+    assert_eq!(writer.len(), first_length);
 }
 
 /// A timestamp above 2^28 takes the longest varint, which makes a report 31 payload bytes.

@@ -126,8 +126,7 @@ pub enum HostToDongle {
     all(feature = "serde", any(feature = "std", not(feature = "device"))),
     derive(serde::Deserialize)
 )]
-#[cfg_attr(feature = "schema", derive(odyssey_protocol_macros::PostcardSchema))]
-#[derive(Clone, Debug)]
+#[derive(odyssey_protocol_macros::PostcardSchema, Clone, Debug)]
 pub enum DongleToHost {
     /// Answer to the request with the same `id`.
     Response {
@@ -155,8 +154,3 @@ pub enum DongleToHost {
         bytes: List<u8, MAX_RELAYED_TRANSFER>,
     },
 }
-
-#[cfg(feature = "serde")]
-message!(HostToDongle, 2, requests = 0);
-#[cfg(feature = "serde")]
-message!(DongleToHost, 6);

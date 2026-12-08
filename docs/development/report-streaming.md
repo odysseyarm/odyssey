@@ -11,16 +11,14 @@ compatibility requirements for changes to that contract.
 
 ## Framing
 
-Postcard is the wire codec. A transfer contains consecutive messages, each
-prefixed by its encoded length. Requests carry a nonzero ID that the response
-echoes. Reports carry no request ID.
+Postcard encodes message payloads. A transfer contains consecutive messages, each
+prefixed by its encoded length. Control requests and replies carry a postcard-rpc
+header with a schema key and a nonzero sequence number. Reports carry no request ID
+or RPC header.
 
 Every link uses the shared [frame reader and writer](../../crates/odyssey-protocol/src/v1/frame.rs).
-The reader decodes each message inside a bounded, zero-filled buffer. It ignores
-trailing bytes and permits missing optional tail fields, which supports the
-compatible extensions described in [evolution rules](#evolution-rules).
-Nested fields cannot use that extension rule because their position determines
-where subsequent values begin.
+The reader validates the RPC key before decoding control payloads. It decodes
+each message within its declared length and rejects truncated or trailing bytes.
 
 An unknown message can be skipped when its length is valid. An undecodable
 request receives `Error::Unsupported` under its request ID when recoverable.
@@ -99,10 +97,10 @@ the host sends protocol bytes.
 numeric wire version independently from firmware identity. Firmware identities
 may include development suffixes; wire versions do not. Before protocol 1.0, a
 minor version change can break compatibility. For 0.0.x, a patch change can
-also break it. `selected_protocol` is an optional tail field in `Hello`, so
-older readers can skip it. An incompatible change to the `Hello` bootstrap
-requires a USB format-generation change so incompatible USB devices can be
-rejected before decoding.
+also break it. `Hello` uses a dedicated postcard-rpc endpoint so changes to control
+commands do not change its request key. Its schema must remain stable across protocol
+families. An incompatible bootstrap change requires a USB format-generation change
+so incompatible USB devices can be rejected before decoding.
 
 The hub exposes compatibility outcomes through `Device.gate` and the
 `control`, `dfu`, and `events_connected` fields. SDK clients must preserve those
@@ -112,17 +110,20 @@ are separate [update checks](../../firmware/manifests/README.md).
 
 ## Evolution rules
 
-Within a compatible protocol range:
+Control requests and replies use postcard-rpc endpoint keys derived from their paths
+and schemas. Tracker control, dongle control and their `Hello` exchanges have separate
+endpoints. A receiver rejects an unknown key before decoding its payload. Each control
+header uses eight key bytes and a two-byte sequence number.
 
-- Message variants are append-only. Do not reorder or remove existing variants.
-- Struct fields remain frozen except optional fields appended to a struct that
-  is the direct, final payload of a message variant. Nested structs and list
-  elements remain frozen.
-- A changed data-schema hash requires a protocol-version entry in
-  [the hash fixture](../../crates/odyssey-protocol/tests/fixtures/data-schema-hashes.json).
-  Do not overwrite an existing entry.
-- Optional features require a capability gate. Rust API availability metadata
-  does not replace peer negotiation.
+Accelerometer and marker reports do not carry RPC headers. Their one-byte message
+tags and transfer framing stay compact, including inside dongle relay envelopes.
+`DATA_SCHEMA_HASH` is a compile-time postcard-schema key over the compact report
+payloads in wire-tag order. `Hello` carries this key once per session.
+
+A changed RPC schema requires an explicit matching implementation on both peers.
+Decoders reject truncated and trailing bytes rather than supplying absent fields.
+Compact report tags and schemas must remain compatible within the advertised protocol
+range. Optional features require a capability gate.
 
 Run the wire and schema checks with their required features:
 
@@ -132,10 +133,28 @@ cargo test --locked --offline -p odyssey-protocol --features schema --test schem
 ```
 
 The [schema evolution test](../../crates/odyssey-protocol/tests/schema_evolution.rs)
-checks the wire contract against `v1-schema.json`. Host tests cover decoding,
+checks that a changed control schema cannot dispatch as an existing command. Host tests cover decoding,
 encoding, reconstruction, ordering, and packing bounds. They do not exercise
 firmware loops or establish radio latency, USB throughput, or update recovery.
 
 Tracking recordings bind their header to the protocol version and data-schema
 hash. A reader rejects a missing or mismatched header; protocol changes must
 account for that recording boundary as well.
+
+## Encoded byte budgets
+
+The software fixtures in [compact report tests](../../crates/odyssey-protocol/tests/compact_reports.rs)
+check these encoded sizes. The IMU fixture uses a timestamp of 1,000,000 µs and a duration of
+10,000 µs. Marker coordinates and occupied slots are fixed in the tests. The unit column
+includes transfer framing. The relay column also includes the dongle envelope.
+
+| Fixture | Unit transfer (bytes) | Relayed transfer (bytes) |
+|---|---|---|
+| One IMU report | 31 | 42 |
+| Eight IMU reports in one batch | 236 | 249 |
+| Dense markers | 50 | 61 |
+| Four occupied sparse markers | 21 | 32 |
+
+These sizes exclude USB and BLE link-layer overhead. Sensor transfers carry no RPC header.
+The 11-byte RPC header applies to control traffic only. OTA chunks carry at most 220 data
+bytes so a worst-case control request fits the 243-byte relay payload budget.

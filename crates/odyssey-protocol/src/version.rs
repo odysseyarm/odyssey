@@ -2,11 +2,9 @@ use crate::v1::ProtocolRange;
 
 /// Wire protocol version as three numeric components: `[major, minor, patch]`.
 ///
-/// Versions have no development suffix. Before protocol 1.0, a minor bump may break
-/// compatibility, and a patch bump may break compatibility for 0.0.x. From 1.0 onward,
-/// minor bumps append compatible message variants or tail `Option` fields, and patch bumps
-/// change no encoding. The evolution rules are in [`crate::v1`], and
-/// `tests/schema_evolution.rs` enforces them.
+/// Versions have no development suffix. Before protocol 1.0, a minor bump may break compatibility,
+/// as may a patch bump for 0.0.x. Within an advertised compatible range, messages must keep their
+/// wire contract. The rules are in [`crate::v1`].
 ///
 /// Since: Unreleased.
 pub const DEVICE_PROTOCOL: [u16; 3] = [0, 6, 0];
@@ -28,17 +26,15 @@ const fn compatible_protocol_range(version: [u16; 3]) -> ProtocolRange {
     }
 }
 
-/// First eight bytes of the SHA-256 of the canonical JSON of the postcard schema of
-/// [`v1::UnitMsg`](crate::v1::UnitMsg), the root every data-channel decoder starts from:
-/// keys sorted, no whitespace.
+/// Schema-derived key for the compact report payloads, in their wire-tag order.
 ///
-/// A host compares it with the unit's value in `Hello` when the selected protocol equals
-/// [`DEVICE_PROTOCOL`]. `tests/schema_evolution.rs` recomputes it, and
-/// `tests/fixtures/data-schema-hashes.json` maps each released protocol version to its hash.
-/// Firmware embeds the constant and links no schema code.
+/// Control requests and replies carry their own postcard-rpc keys. This key guards the compact
+/// data channel during `Hello` without adding a header to each sensor report.
 ///
 /// Since: Unreleased.
-pub const DATA_SCHEMA_HASH: [u8; 8] = [0xb5, 0x5c, 0xd3, 0x76, 0x0b, 0xce, 0x0c, 0x01];
+pub const DATA_SCHEMA_HASH: [u8; 8] =
+    postcard_schema::key::Key::for_path::<crate::schema::CompactReports>("odyssey/compact-reports")
+        .to_bytes();
 
 /// `bInterfaceProtocol` of the vendor interface. This byte is independent of the numeric
 /// protocol version and remains 1 so hosts can reject deployed byte-0 devices before sending

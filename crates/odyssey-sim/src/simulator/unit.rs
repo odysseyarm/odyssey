@@ -1312,8 +1312,9 @@ mod tests {
     #[test]
     fn a_request_the_unit_cannot_decode_is_answered_unsupported() {
         let (mut model, mut transfers) = unit_on_usb();
-        // HostMsg::Request, id 1, then a Request variant that does not exist.
-        model.unit_transfer(UNIT_UUID, &[4, 0, 1, 0xc8, 0x01]);
+        let mut request = encode_request(1, Request::CancelPairing);
+        *request.last_mut().expect("request has a command tag") = 0x7f;
+        model.unit_transfer(UNIT_UUID, &request);
         let transfer = transfers.try_recv().expect("the request is refused");
         let messages = read_all::<UnitMsg>(&transfer);
         assert!(

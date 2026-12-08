@@ -3,7 +3,7 @@
 /// Since: Odyssey Desktop 0.6.0.
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "schema", derive(odyssey_protocol_macros::PostcardSchema))]
+#[derive(odyssey_protocol_macros::PostcardSchema)]
 #[cfg_attr(feature = "serde", serde(transparent))]
 #[cfg_attr(
     feature = "serde",
