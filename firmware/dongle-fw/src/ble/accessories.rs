@@ -21,7 +21,7 @@ use odyssey_protocol::v1::{
     DeviceKind, DongleToHost, HostHello, HostMsg, MAX_HELLO_TRANSFER, Request as TrackerRequest,
     Response, UnitMsg,
 };
-use odyssey_protocol::{DATA_SCHEMA_HASH, DEVICE_PROTOCOL, PROTOCOL_RANGE, marker_control};
+use odyssey_protocol::{DATA_SCHEMA_HASH, PROTOCOL_RANGE, marker_control};
 use trouble_host::prelude::{
     Address, BdAddr, BleHostError, Characteristic, ConnectConfig, Connection, ConnectionEvent,
     GattClient, RequestedConnParams, ScanConfig, SecurityLevel, ServiceHandle, Stack, Uuid,
@@ -514,9 +514,8 @@ async fn negotiate_marker(
     };
     if messages.next().is_some()
         || hello.kind != DeviceKind::MarkerBoard
-        || hello.protocol.min > hello.protocol.max
-        || hello.selected_protocol != Some(DEVICE_PROTOCOL)
-        || !hello.protocol.contains(DEVICE_PROTOCOL)
+        || hello.selected_protocol.is_none()
+        || hello.selected_protocol != PROTOCOL_RANGE.common(&hello.protocol)
         || hello.data_schema_hash != DATA_SCHEMA_HASH
     {
         return Err(Error::Gatt);

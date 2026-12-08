@@ -22,6 +22,17 @@ impl ProtocolRange {
     pub fn contains(&self, version: [u16; 3]) -> bool {
         self.min <= version && version <= self.max
     }
+
+    /// Newest version in both ranges, or `None` when a range is inverted or they do not overlap.
+    ///
+    /// A build speaks every version of its range, so two builds whose ranges overlap use the
+    /// newest version they share.
+    #[must_use]
+    pub fn common(&self, other: &Self) -> Option<[u16; 3]> {
+        let newest = self.max.min(other.max);
+        (self.min <= self.max && other.min <= other.max && self.min.max(other.min) <= newest)
+            .then_some(newest)
+    }
 }
 
 /// The host advertises its supported range; the responder selects an implemented version shared
@@ -92,18 +103,13 @@ impl Hello {
         }
     }
 
-    /// Selects the implemented protocol version shared with `host`.
+    /// Selects the newest protocol version shared with `host`.
     ///
     /// Invalid or disjoint ranges leave `selected_protocol` unset while preserving the advertised
     /// device range for compatibility diagnosis.
     #[must_use]
     pub fn negotiate(mut self, host: HostHello) -> Self {
-        let implemented = crate::DEVICE_PROTOCOL;
-        let valid =
-            self.protocol.min <= self.protocol.max && host.protocol.min <= host.protocol.max;
-        self.selected_protocol =
-            (valid && self.protocol.contains(implemented) && host.protocol.contains(implemented))
-                .then_some(implemented);
+        self.selected_protocol = self.protocol.common(&host.protocol);
         self
     }
 }
@@ -128,6 +134,28 @@ mod tests {
 
     fn host(protocol: ProtocolRange) -> HostHello {
         HostHello { protocol }
+    }
+
+    #[test]
+    fn peers_one_patch_apart_select_the_older_version() {
+        let older = ProtocolRange {
+            min: [0, 6, 0],
+            max: [0, 6, 0],
+        };
+        let newer = ProtocolRange {
+            min: [0, 6, 0],
+            max: [0, 6, 1],
+        };
+        assert_eq!(older.common(&newer), Some([0, 6, 0]));
+        assert_eq!(newer.common(&older), Some([0, 6, 0]));
+        assert_eq!(
+            hello(newer).negotiate(host(older)).selected_protocol,
+            Some([0, 6, 0])
+        );
+        assert_eq!(
+            hello(older).negotiate(host(newer)).selected_protocol,
+            Some([0, 6, 0])
+        );
     }
 
     #[test]

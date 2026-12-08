@@ -1,7 +1,7 @@
 //! What a connection attempt found out before and while it said hello.
 
 use odyssey_protocol::v1::Hello;
-use odyssey_protocol::{DATA_SCHEMA_HASH, DEVICE_PROTOCOL, PROTOCOL_RANGE, USB_INTERFACE_PROTOCOL};
+use odyssey_protocol::{DATA_SCHEMA_HASH, PROTOCOL_RANGE, USB_INTERFACE_PROTOCOL};
 
 use super::VmDevice;
 use crate::{Error, Result};
@@ -78,9 +78,9 @@ pub(super) fn judge<D>(device: D, hello: Hello) -> Result<Session<D>> {
             Some(_) => Err(Error::unexpected(&hello)),
         };
     }
-    if hello.selected_protocol != Some(DEVICE_PROTOCOL)
-        || !PROTOCOL_RANGE.contains(DEVICE_PROTOCOL)
-        || !hello.protocol.contains(DEVICE_PROTOCOL)
+    // Both peers derive the selection from the two ranges, so any other answer is a protocol error.
+    if hello.selected_protocol.is_none()
+        || hello.selected_protocol != PROTOCOL_RANGE.common(&hello.protocol)
     {
         return Err(Error::unexpected(&hello));
     }
@@ -103,15 +103,17 @@ pub struct SchemaMismatch {
 
 /// Compares the unit's data-schema hash with this build's.
 ///
-/// Only a unit that selected this build's protocol is compared: the schema of another version is
-/// expected to differ. The caller decides what a mismatch means, for example to warn on a
-/// development build and refuse streams otherwise.
+/// Only a unit that selected a version of this build's range is compared: report schemas are
+/// identical across one range and expected to differ outside it. The caller decides what a
+/// mismatch means, for example to warn on a development build and refuse streams otherwise.
 ///
 /// Since: Unreleased.
 #[must_use]
 pub fn schema_mismatch(hello: &Hello) -> Option<SchemaMismatch> {
-    let same_protocol = hello.selected_protocol == Some(DEVICE_PROTOCOL);
-    (same_protocol && hello.data_schema_hash != DATA_SCHEMA_HASH).then_some(SchemaMismatch {
+    let same_range = hello
+        .selected_protocol
+        .is_some_and(|version| PROTOCOL_RANGE.contains(version));
+    (same_range && hello.data_schema_hash != DATA_SCHEMA_HASH).then_some(SchemaMismatch {
         unit: hello.data_schema_hash,
         host: DATA_SCHEMA_HASH,
     })
@@ -119,8 +121,8 @@ pub fn schema_mismatch(hello: &Hello) -> Option<SchemaMismatch> {
 
 #[cfg(test)]
 mod tests {
-    use odyssey_protocol::FirmwareVersionString;
     use odyssey_protocol::v1::{Capabilities, DeviceKind, ProtocolRange};
+    use odyssey_protocol::{DEVICE_PROTOCOL, FirmwareVersionString};
 
     use super::*;
 

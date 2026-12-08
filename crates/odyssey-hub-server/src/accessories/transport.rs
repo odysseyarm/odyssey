@@ -29,7 +29,7 @@ use odyssey_protocol::v1::frame::{Item, Reader, Writer};
 use odyssey_protocol::v1::{
     DeviceKind, HostHello, HostMsg, MAX_HELLO_TRANSFER, Request, Response, UnitMsg, VendorData,
 };
-use odyssey_protocol::{DATA_SCHEMA_HASH, DEVICE_PROTOCOL, PROTOCOL_RANGE, ota};
+use odyssey_protocol::{DATA_SCHEMA_HASH, PROTOCOL_RANGE, ota};
 use tokio::sync::{broadcast, mpsc, watch};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -489,10 +489,8 @@ fn check_marker_hello(response: &[u8]) -> Result<(), String> {
         _ => return Err("Marker returned an invalid Hello response".into()),
     };
     if hello.kind != DeviceKind::MarkerBoard
-        || hello.protocol.min > hello.protocol.max
-        || hello.selected_protocol != Some(DEVICE_PROTOCOL)
-        || !PROTOCOL_RANGE.contains(DEVICE_PROTOCOL)
-        || !hello.protocol.contains(DEVICE_PROTOCOL)
+        || hello.selected_protocol.is_none()
+        || hello.selected_protocol != PROTOCOL_RANGE.common(&hello.protocol)
     {
         return Err("Marker returned an invalid protocol selection".into());
     }
