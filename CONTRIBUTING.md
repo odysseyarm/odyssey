@@ -29,7 +29,7 @@ nix fmt
 cargo --offline lint
 ```
 
-The SDK and firmware have separate workspaces and checks. Use the [build guide](docs/development/builds.md) and the [firmware guide](firmware/README.md) for those targets. Protocol changes must follow the [wire evolution rules](docs/development/report-streaming.md#evolution-rules); do not refresh a schema fixture to conceal a breaking change. Public API documentation follows the [Rust API conventions](docs/development/rust-api.md).
+The SDK and firmware have separate workspaces and checks. Use the [build guide](docs/development/builds.md) and the [firmware guide](firmware/README.md) for those targets. Protocol changes must follow the [device protocol change rules](docs/development/protocol.md#change-the-protocol); do not update a pinned key to conceal a breaking change. Public API documentation follows the [Rust API conventions](docs/development/rust-api.md).
 
 For a bug fix, add a regression test when the existing tests do not cover the failure. Simulator results do not establish physical USB, Bluetooth, update recovery, or tracking accuracy. State which hardware and scenarios you checked and which remain unverified.
 

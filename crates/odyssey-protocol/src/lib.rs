@@ -12,8 +12,10 @@
 //!
 //! `Since` dates Rust API availability by tagged Desktop release.
 //!
+//! The [device protocol guide](https://github.com/odysseyarm/odyssey/blob/master/docs/development/protocol.md)
+//! describes message layout, command keys, session start and change rules with byte-level examples.
 //! The [report streaming design](https://github.com/odysseyarm/odyssey/blob/master/docs/development/report-streaming.md)
-//! describes compact reports, USB and BLE packing, measurement timing and release compatibility.
+//! describes compact reports, USB and BLE packing and measurement timing.
 // Assumes a little-endian target.
 #![no_std]
 

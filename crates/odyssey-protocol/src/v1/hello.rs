@@ -35,7 +35,8 @@ pub struct HostHello {
 
 /// Identity and limits of a unit, dongle or marker board, answering [`HostHello`].
 ///
-/// Every field is required in protocol 0.6. Fields added later are appended `Option`s.
+/// Every field is required in protocol 0.6. Hosts update released units through this exchange,
+/// so its schema stays fixed and a test pins its key.
 #[protocol_type(no_cbor)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Hello {

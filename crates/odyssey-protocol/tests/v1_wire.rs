@@ -369,6 +369,71 @@ fn the_update_path_keys_are_pinned() {
             [253, 165, 250, 175, 97, 100, 81, 212],
         ]
     );
+
+    // The body starts with the variant tag. An inserted or reordered variant moves these tags
+    // without changing any key. The last variant of each enum catches an insertion anywhere.
+    let tag = |body: Vec<u8>| body[0];
+    assert_eq!(
+        [
+            tag(postcard::to_stdvec(&Request::Hello(host_hello)).expect("encodes")),
+            tag(postcard::to_stdvec(&Request::Ota(OtaRequest::Query)).expect("encodes")),
+            tag(postcard::to_stdvec(&Request::PowerOff).expect("encodes")),
+            tag(
+                postcard::to_stdvec(&odyssey_protocol::v1::Response::Hello(hello()))
+                    .expect("encodes")
+            ),
+            tag(
+                postcard::to_stdvec(&odyssey_protocol::v1::Response::Ota(status)).expect("encodes")
+            ),
+        ],
+        [0, 21, 22, 1, 7]
+    );
+}
+
+/// The byte listings of `docs/development/protocol.md#worked-examples`.
+#[test]
+fn documented_examples_match_the_encoder() {
+    fn transfer<M: odyssey_protocol::v1::frame::Message + serde::Serialize>(
+        message: &M,
+    ) -> Vec<u8> {
+        let mut buffer = [0; 64];
+        let mut writer = Writer::new(&mut buffer, 64);
+        writer.push(message).expect("fits");
+        writer.finish().to_vec()
+    }
+    #[rustfmt::skip]
+    assert_eq!(
+        transfer(&read_prop_request()),
+        [0x0e, 0x00, 0xd0, 0x82, 0xc6, 0xcd, 0x56, 0xe2, 0xf5, 0xef, 0x76, 0x2c, 0x01, 0x01, 0x02]
+    );
+    let name =
+        odyssey_protocol::v1::Prop::Name(odyssey_protocol::DeviceName::from_str_lossy("ody"));
+    #[rustfmt::skip]
+    assert_eq!(
+        transfer(&UnitMsg::Response { id: 300, result: Ok(odyssey_protocol::v1::Response::Prop(name)) }),
+        [
+            0x13, 0x07, 0xd0, 0x20, 0x14, 0x71, 0xd0, 0xc6, 0xd2, 0x4b, 0x77, 0x2c, 0x01,
+            0x00, 0x02, 0x02, 0x03, b'o', b'd', b'y',
+        ]
+    );
+    #[rustfmt::skip]
+    assert_eq!(
+        transfer(&UnitMsg::Response { id: 300, result: Err(odyssey_protocol::v1::Error::Unsupported) }),
+        [0x0e, 0x07, 0xd0, 0xfd, 0xa5, 0xfa, 0xaf, 0x61, 0x64, 0x51, 0xd4, 0x2c, 0x01, 0x01, 0x00]
+    );
+    let report = transfer(&UnitMsg::ImpactReport(ImpactReport { timestamp: 300 }));
+    assert_eq!(report, [0x03, 0x04, 0xac, 0x02]);
+    let relay = DongleToHost::Relay {
+        unit: [1, 2, 3, 4, 5, 6],
+        channel: Channel::Data,
+        bytes: List(heapless::Vec::from_slice(&report).expect("fits")),
+    };
+    assert_eq!(
+        transfer(&relay),
+        [
+            0x0e, 0x05, 6, 1, 2, 3, 4, 5, 6, 0x01, 0x04, 0x03, 0x04, 0xac, 0x02
+        ]
+    );
 }
 
 #[test]

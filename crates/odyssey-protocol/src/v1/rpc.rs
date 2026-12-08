@@ -22,12 +22,13 @@ pub const ERROR_KEY: Key = Key::for_path::<Error>("odyssey/Error");
 
 /// A set of requests or replies whose variants each have their own postcard-rpc key.
 ///
-/// The key hashes `odyssey/<enum>/<variant>` with the payload schema. Adding a variant leaves
+/// The key hashes `odyssey/<enum>/<variant>` with the payload schema. Appending a variant leaves
 /// the other keys unchanged; renaming a variant or changing its payload changes its key.
 ///
 /// The body after the header is the postcard encoding of the whole enum, variant tag included.
 /// A receiver decodes it with the one enum decoder and then requires the key of the decoded
-/// variant, which costs firmware one key table instead of one decoder per key.
+/// variant, which costs firmware one key table instead of one decoder per key. Variants are
+/// therefore append-only: an inserted, reordered or removed variant shifts the tags after it.
 ///
 /// Since: Unreleased.
 pub trait Keyed {

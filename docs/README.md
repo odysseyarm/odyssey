@@ -8,7 +8,8 @@ Odyssey keeps contributor instructions, development references, SDK guides, and 
 |---|---|
 | Report a problem or submit a change | [Contributing](../CONTRIBUTING.md) |
 | Build the host, SDK, or firmware; use the binary caches | [Builds and caches](development/builds.md) |
-| Change wire messages, transport packing, or compatibility gates | [Report streaming](development/report-streaming.md) |
+| Understand or change wire messages, session start, or compatibility gates | [Device protocol](development/protocol.md) |
+| Change report packing, relay sizing, or encoded sizes | [Report streaming](development/report-streaming.md) |
 | Test Desktop workflows and simulator behavior | [Desktop development](development/desktop.md) |
 | Document Rust API availability | [Rust API conventions](development/rust-api.md) |
 | Edit or publish documentation | [Documentation maintenance](development/documentation.md) |

@@ -12,14 +12,18 @@
 //!
 //! The first request on every link is `Hello`. The host advertises its protocol range and the
 //! responder selects an implemented common version. Hosts validate the selection before entering
-//! the ready session. A receiver matches the RPC key before decoding a control payload.
+//! the ready session. A receiver accepts a control message only when its RPC key equals the key
+//! of the decoded command.
 //!
 //! # Evolution
 //!
 //! Protocol versions have numeric major, minor and patch components. Before protocol 1.0, a minor
-//! bump may break compatibility, as may a patch bump for 0.0.x. Adding a request or reply variant
-//! leaves the other keys unchanged. A receiver answers a request whose key it does not define, or
-//! whose payload does not decode, with `Error::Unsupported`. A requester cannot read such a reply:
+//! bump may break compatibility, as may a patch bump for 0.0.x. A request or reply variant is
+//! appended after the last variant. The body keeps its postcard variant tag, so inserting,
+//! reordering or removing a variant shifts later tags and a peer built without the change refuses
+//! every shifted command. Appending leaves the other keys and tags unchanged. A receiver answers
+//! a request whose key it does not define, or whose payload does not decode, with
+//! `Error::Unsupported`. A requester cannot read such a reply:
 //! it is [`Malformed`](frame::Malformed), the host skips it, and the request runs into its timeout.
 //! A reply variant is therefore added only for a request the older peer does not send. Renaming a
 //! variant or changing its payload changes that key only; supporting both forms requires both
