@@ -337,6 +337,8 @@ fn a_reply_with_an_unknown_key_is_malformed_and_the_next_reply_reads() {
 
 #[test]
 fn the_update_path_keys_are_pinned() {
+    use odyssey_protocol::v1::{DongleRequest, DongleResponse};
+
     let mut status = [0; odyssey_protocol::ota::STATUS_LEN];
     status[0] = odyssey_protocol::OTA_PROTOCOL_REVISION;
     let query = || {
@@ -392,7 +394,6 @@ fn the_update_path_keys_are_pinned() {
     assert_eq!(postcard::to_stdvec(&query()).expect("encodes"), [21, 1, 0]);
     let reply = postcard::to_stdvec(&odyssey_protocol::v1::Response::Ota(status)).expect("encodes");
     assert_eq!(&reply[1..], &status);
-    use odyssey_protocol::v1::{DongleRequest, DongleResponse};
     assert_eq!(
         [
             tag(postcard::to_stdvec(&DongleRequest::Hello(host_hello)).expect("encodes")),
