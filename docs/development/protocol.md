@@ -1,18 +1,18 @@
 # Device protocol
 
-The device protocol connects a host to trackers, dongles, and marker boards.
-The host sends a control request, and the addressed device replies. Trackers
-stream sensor reports without a separate request for each report.
+A host exchanges two kinds of traffic with a tracker, a dongle, or a marker board.
+Control traffic is a request from the host and one reply from the device.
+Report traffic is a one-way stream of sensor measurements from a tracker.
 
 ## Protocol at a glance
 
 | Protocol detail | Rule |
 |---|---|
 | Session start | The host sends [`Hello`](#session-start) first. The device selects a protocol version both peers support, and the host checks the report layout. |
-| Control requests and replies | Each carries a postcard-rpc header with a schema key and a request ID. A device answers an unsupported request with `Error::Unsupported` if it can read the request ID. |
-| Sensor reports | Trackers stream measurements with a one-byte tag and no RPC header. |
+| Control traffic | Each request and reply carries a postcard-rpc header with a schema key and a request ID. A device answers an unsupported request with `Error::Unsupported` if it can read the request ID. |
+| Report traffic | Trackers stream measurements with a one-byte tag and no RPC header. |
 | Transfer | One USB transfer, one BLE SDU, or one relayed buffer holds one or more length-prefixed messages. |
-| Encoding | [Postcard](https://postcard.jamesmunns.com/wire-format) encodes message bodies. |
+| Encoding | [Postcard](https://postcard.jamesmunns.com/wire-format) encodes lengths, tags, and message bodies. The postcard-rpc header has its own fixed layout. |
 | Version | Protocol 0.6.0 uses the `v1` wire family. |
 
 The [protocol module](../../crates/odyssey-protocol/src/v1/mod.rs) defines the types.
@@ -146,6 +146,22 @@ version and the capability bits cover that case.
 The [RPC module](../../crates/odyssey-protocol/src/v1/rpc.rs) lists every keyed
 variant. Senders always write an 8-byte key and a 2-byte request ID. The request
 ID is chosen by the host and is never 0.
+
+### Code enums
+
+`PropId`, `ConfigId`, `Error`, `DeviceKind`, and the other code enums are numeric
+codes without payloads. The [`code_enum` macro](../../crates/odyssey-protocol/src/v1/macros.rs)
+encodes each as a postcard `u16` and decodes an unlisted code as `Unknown`. This
+is an Odyssey design choice. Protocol Buffers open enums and FIDL flexible enums
+work the same way.
+
+The schema of a code enum is the schema of `u16`, so a new code leaves every key
+unchanged. The key therefore cannot show whether a peer knows a given code. A
+handler that receives `Unknown` must refuse the request with an error.
+
+A code enum cannot carry data. An enum whose variants hold data, such as
+`ConfigValue` inside `WriteConfig`, is part of the schema of the command that
+contains it. Adding a variant to such an enum changes the key of that command.
 
 ## Division between postcard-rpc and Odyssey
 
