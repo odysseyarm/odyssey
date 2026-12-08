@@ -433,7 +433,7 @@ async fn serve<P: Platform>(
                             status.error = odyssey_protocol::ota::Code::Busy;
                             Response::Ota(status.encode())
                         })
-                        .map_err(|_| Error::Failed),
+                        .map_err(|_code| Error::Failed),
                     None => Err(Error::Failed),
                 }
             }
