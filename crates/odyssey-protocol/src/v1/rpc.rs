@@ -1,27 +1,95 @@
-//! Control endpoints use postcard-rpc headers and schema-derived keys. Compact reports and relay
-//! envelopes retain their one-byte message tags.
+//! Control messages use postcard-rpc headers with one key per request and reply variant.
+//!
+//! A key derives from the variant name and payload schema, so a peer refuses exactly the commands
+//! whose schema it does not share. Compact reports and relay envelopes retain their one-byte tags.
 
+use postcard_rpc::Key;
 use postcard_rpc::header::{VarHeader, VarKey, VarSeq};
-use postcard_rpc::{Endpoint as _, Key};
+use postcard_schema::Schema;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use super::frame::{Item, Malformed, Message};
+use super::frame::{Item, Malformed, Message, exact};
 use super::{
-    DongleRequest, DongleResponse, DongleToHost, Error, Hello, HostHello, HostMsg, HostToDongle,
-    Request, Response, UnitMsg,
+    DongleRequest, DongleResponse, DongleToHost, Error, HostMsg, HostToDongle, Request, Response,
+    UnitMsg,
 };
 
-postcard_rpc::endpoint!(TrackerControl, Request, Result<Response, Error>, "odyssey/tracker/control");
-postcard_rpc::endpoint!(TrackerHello, HostHello, Result<Hello, Error>, "odyssey/tracker/hello");
-postcard_rpc::endpoint!(DongleControl, DongleRequest, Result<DongleResponse, Error>, "odyssey/dongle/control");
-postcard_rpc::endpoint!(DongleHello, HostHello, Result<Hello, Error>, "odyssey/dongle/hello");
+/// Key of a refused request. [`Error`] encodes as a `u16` code, so added codes keep this key.
+///
+/// Since: Unreleased.
+pub const ERROR_KEY: Key = Key::for_path::<Error>("odyssey/Error");
 
-fn encode_rpc(
+/// A set of requests or replies whose variants each have their own postcard-rpc key.
+///
+/// The key hashes `odyssey/<enum>/<variant>` with the payload schema. Adding a variant leaves
+/// the other keys unchanged; renaming a variant or changing its payload changes its key.
+///
+/// The body after the header is the postcard encoding of the whole enum, variant tag included.
+/// A receiver decodes it with the one enum decoder and then requires the key of the decoded
+/// variant, which costs firmware one key table instead of one decoder per key.
+///
+/// Since: Unreleased.
+pub trait Keyed {
+    /// Key of this variant.
+    fn key(&self) -> Key;
+}
+
+// The variant constructor names the payload type, so the tables below list variants only.
+const fn payload_key<T: Schema, R>(_variant: fn(T) -> R, path: &str) -> Key {
+    Key::for_path::<T>(path)
+}
+
+/// Implements [`Keyed`] for an enum from its unit variants and its one-payload variants.
+macro_rules! keyed {
+    ($name:ident { $($unit:ident),+ } { $($data:ident),+ }) => {
+        impl Keyed for $name {
+            fn key(&self) -> Key {
+                match self {
+                    $(Self::$unit => const {
+                        Key::for_path::<()>(concat!(
+                            "odyssey/",
+                            stringify!($name),
+                            "/",
+                            stringify!($unit)
+                        ))
+                    },)+
+                    $(Self::$data(_) => const {
+                        payload_key(
+                            $name::$data,
+                            concat!("odyssey/", stringify!($name), "/", stringify!($data)),
+                        )
+                    },)+
+                }
+            }
+        }
+    };
+}
+
+keyed!(Request {
+    FlashSettings, ListBonds, ClearBonds, CancelPairing, GetTransportMode, Reboot, PowerOff
+} {
+    Hello, ReadProp, ReadConfig, WriteConfig, SetName, AddBond, RemoveBond, StartPairing,
+    SetTransportMode, StreamUpdate, ReadRegister, WriteRegister, MarkerHint, Vendor, ImageCommand,
+    Ota
+});
+keyed!(Response { Ok } { Hello, Prop, Config, Bonds, TransportMode, Register, Ota });
+keyed!(DongleRequest {
+    ListDevices, SubscribeDevices, UnsubscribeDevices, ListBonds, ClearBonds, CancelPairing
+} {
+    Hello, AddBond, UpdateBondName, StartPairing, Accessory
+});
+keyed!(DongleResponse { Ok } { Hello, Devices, Bonds });
+
+fn reply_key(result: &Result<impl Keyed, Error>) -> Key {
+    result.as_ref().map_or(ERROR_KEY, Keyed::key)
+}
+
+fn encode(
     tag: u8,
     key: Key,
     id: u16,
-    value: &impl Serialize,
+    body: &impl Serialize,
     buffer: &mut [u8],
 ) -> Result<usize, postcard::Error> {
     let (kind, buffer) = buffer
@@ -35,13 +103,13 @@ fn encode_rpc(
     let (header, buffer) = header
         .write_to_slice(buffer)
         .ok_or(postcard::Error::SerializeBufferFull)?;
-    let length = postcard::to_slice(value, buffer)?.len();
+    let length = postcard::to_slice(body, buffer)?.len();
     Ok(1 + header.len() + length)
 }
 
-fn rpc_header(message: &[u8]) -> Option<(Key, u16, &[u8])> {
+fn decode_header(message: &[u8]) -> Option<(Key, u16, &[u8])> {
     let (_, bytes) = message.split_first()?;
-    let (header, bytes) = VarHeader::take_from_slice(bytes)?;
+    let (header, body) = VarHeader::take_from_slice(bytes)?;
     let VarKey::Key8(key) = header.key else {
         return None;
     };
@@ -50,44 +118,32 @@ fn rpc_header(message: &[u8]) -> Option<(Key, u16, &[u8])> {
         VarSeq::Seq2(id) => id,
         VarSeq::Seq4(id) => u16::try_from(id).ok()?,
     };
-    (id != 0).then_some((key, id, bytes))
+    (id != 0).then_some((key, id, body))
 }
 
-fn decode_request<R: DeserializeOwned>(
+fn decode_request<R: Keyed + DeserializeOwned, M>(
     message: &[u8],
-    control_key: Key,
-    hello_key: Key,
-    hello: impl FnOnce(HostHello) -> R,
-) -> Option<(u16, Result<R, postcard::Error>)> {
-    let (key, id, bytes) = rpc_header(message)?;
-    let body = if key == hello_key {
-        postcard::from_bytes(bytes).map(hello)
-    } else if key == control_key {
-        postcard::from_bytes(bytes)
-    } else {
-        Err(postcard::Error::DeserializeBadEncoding)
+    request: impl FnOnce(u16, R) -> M,
+) -> Item<M> {
+    let Some((key, id, body)) = decode_header(message) else {
+        return Item::Malformed(Malformed::Message);
     };
-    Some((id, body))
+    match exact::<R>(body) {
+        Ok(body) if body.key() == key => Item::Message(request(id, body)),
+        _ => Item::Undecodable(id),
+    }
 }
 
 #[cfg(any(feature = "std", not(feature = "device")))]
-fn decode_response<R: DeserializeOwned>(
+fn decode_reply<R: Keyed + DeserializeOwned, M>(
     message: &[u8],
-    control_key: Key,
-    hello_key: Key,
-    hello: impl FnOnce(Hello) -> R,
-) -> Option<(u16, Result<R, Error>)> {
-    let (key, id, bytes) = rpc_header(message)?;
-    let body = if key == hello_key {
-        postcard::from_bytes::<Result<Hello, Error>>(bytes)
-            .ok()?
-            .map(hello)
-    } else if key == control_key {
-        postcard::from_bytes(bytes).ok()?
-    } else {
-        return None;
-    };
-    Some((id, body))
+    reply: impl FnOnce(u16, Result<R, Error>) -> M,
+) -> Item<M> {
+    let decoded = decode_header(message).and_then(|(key, id, body)| {
+        let result = exact::<Result<R, Error>>(body).ok()?;
+        (reply_key(&result) == key).then(|| reply(id, result))
+    });
+    decoded.map_or(Item::Malformed(Malformed::Message), Item::Message)
 }
 
 impl Message for HostMsg {
@@ -95,26 +151,14 @@ impl Message for HostMsg {
 
     fn encode(&self, buffer: &mut [u8]) -> Result<usize, postcard::Error> {
         let Self::Request { id, body } = self;
-        match body {
-            Request::Hello(hello) => encode_rpc(0, TrackerHello::REQ_KEY, *id, hello, buffer),
-            body => encode_rpc(0, TrackerControl::REQ_KEY, *id, body, buffer),
-        }
+        encode(0, body.key(), *id, body, buffer)
     }
 
     fn decode(message: &[u8]) -> Item<Self> {
         if message.first() != Some(&0) {
             return super::frame::decode_message(message);
         }
-        match decode_request(
-            message,
-            TrackerControl::REQ_KEY,
-            TrackerHello::REQ_KEY,
-            Request::Hello,
-        ) {
-            Some((id, Ok(body))) => Item::Message(Self::Request { id, body }),
-            Some((id, Err(_))) => Item::Undecodable(id),
-            None => Item::Malformed(Malformed::Message),
-        }
+        decode_request(message, |id, body| Self::Request { id, body })
     }
 }
 
@@ -123,19 +167,7 @@ impl Message for UnitMsg {
 
     fn encode(&self, buffer: &mut [u8]) -> Result<usize, postcard::Error> {
         match self {
-            Self::Response {
-                id,
-                result: Ok(Response::Hello(hello)),
-            } => encode_rpc(
-                7,
-                TrackerHello::RESP_KEY,
-                *id,
-                &Ok::<_, Error>(hello),
-                buffer,
-            ),
-            Self::Response { id, result } => {
-                encode_rpc(7, TrackerControl::RESP_KEY, *id, result, buffer)
-            }
+            Self::Response { id, result } => encode(7, reply_key(result), *id, result, buffer),
             message => postcard::to_slice(message, buffer).map(|bytes| bytes.len()),
         }
     }
@@ -145,15 +177,7 @@ impl Message for UnitMsg {
         if message.first() != Some(&7) {
             return super::frame::decode_message(message);
         }
-        match decode_response(
-            message,
-            TrackerControl::RESP_KEY,
-            TrackerHello::RESP_KEY,
-            Response::Hello,
-        ) {
-            Some((id, result)) => Item::Message(Self::Response { id, result }),
-            None => Item::Malformed(Malformed::Message),
-        }
+        decode_reply(message, |id, result| Self::Response { id, result })
     }
 }
 
@@ -162,11 +186,7 @@ impl Message for HostToDongle {
 
     fn encode(&self, buffer: &mut [u8]) -> Result<usize, postcard::Error> {
         match self {
-            Self::Request {
-                id,
-                body: DongleRequest::Hello(hello),
-            } => encode_rpc(0, DongleHello::REQ_KEY, *id, hello, buffer),
-            Self::Request { id, body } => encode_rpc(0, DongleControl::REQ_KEY, *id, body, buffer),
+            Self::Request { id, body } => encode(0, body.key(), *id, body, buffer),
             message @ Self::Relay { .. } => {
                 postcard::to_slice(message, buffer).map(|bytes| bytes.len())
             }
@@ -177,16 +197,7 @@ impl Message for HostToDongle {
         if message.first() != Some(&0) {
             return super::frame::decode_message(message);
         }
-        match decode_request(
-            message,
-            DongleControl::REQ_KEY,
-            DongleHello::REQ_KEY,
-            DongleRequest::Hello,
-        ) {
-            Some((id, Ok(body))) => Item::Message(Self::Request { id, body }),
-            Some((id, Err(_))) => Item::Undecodable(id),
-            None => Item::Malformed(Malformed::Message),
-        }
+        decode_request(message, |id, body| Self::Request { id, body })
     }
 }
 
@@ -195,19 +206,7 @@ impl Message for DongleToHost {
 
     fn encode(&self, buffer: &mut [u8]) -> Result<usize, postcard::Error> {
         match self {
-            Self::Response {
-                id,
-                result: Ok(DongleResponse::Hello(hello)),
-            } => encode_rpc(
-                0,
-                DongleHello::RESP_KEY,
-                *id,
-                &Ok::<_, Error>(hello),
-                buffer,
-            ),
-            Self::Response { id, result } => {
-                encode_rpc(0, DongleControl::RESP_KEY, *id, result, buffer)
-            }
+            Self::Response { id, result } => encode(0, reply_key(result), *id, result, buffer),
             message => postcard::to_slice(message, buffer).map(|bytes| bytes.len()),
         }
     }
@@ -217,14 +216,6 @@ impl Message for DongleToHost {
         if message.first() != Some(&0) {
             return super::frame::decode_message(message);
         }
-        match decode_response(
-            message,
-            DongleControl::RESP_KEY,
-            DongleHello::RESP_KEY,
-            DongleResponse::Hello,
-        ) {
-            Some((id, result)) => Item::Message(Self::Response { id, result }),
-            None => Item::Malformed(Malformed::Message),
-        }
+        decode_reply(message, |id, result| Self::Response { id, result })
     }
 }

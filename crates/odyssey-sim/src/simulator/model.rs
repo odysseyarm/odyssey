@@ -617,7 +617,8 @@ mod tests {
         let mut model = model();
         let mut transfers = plugged_dongle(&mut model);
         let mut request = dongle_request(1, DongleRequest::CancelPairing);
-        *request.last_mut().expect("request has a command tag") = 0x7f;
+        // Byte 3 starts the command key, after the length, the message tag and the header byte.
+        request[3] ^= 0xff;
         model.mux_transfer(DONGLE_UUID, &request);
         let messages = from_dongle(&mut transfers);
         assert!(

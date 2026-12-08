@@ -122,7 +122,7 @@ pub(crate) fn decode_message<M: Message + DeserializeOwned>(message: &[u8]) -> I
     {
         return Item::Malformed(Malformed::Message);
     }
-    if let Ok(message) = postcard::from_bytes(message) {
+    if let Ok(message) = exact(message) {
         return Item::Message(message);
     }
     if let Ok((tag, _)) = postcard::take_from_bytes::<u32>(message)
@@ -131,6 +131,14 @@ pub(crate) fn decode_message<M: Message + DeserializeOwned>(message: &[u8]) -> I
         return Item::Unknown(u16::try_from(tag).unwrap_or(u16::MAX));
     }
     Item::Malformed(Malformed::Message)
+}
+
+/// Decodes `bytes` as one `T` that fills them; `postcard::from_bytes` ignores leftover bytes.
+pub(crate) fn exact<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, postcard::Error> {
+    match postcard::take_from_bytes(bytes)? {
+        (value, []) => Ok(value),
+        _ => Err(postcard::Error::DeserializeBadEncoding),
+    }
 }
 
 /// Why a message was not written.

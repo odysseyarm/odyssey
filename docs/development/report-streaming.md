@@ -13,15 +13,15 @@ compatibility requirements for changes to that contract.
 
 Postcard encodes message payloads. A transfer contains consecutive messages, each
 prefixed by its encoded length. Control requests and replies carry a postcard-rpc
-header with a schema key and a nonzero sequence number. Reports carry no request ID
-or RPC header.
+header with the key of their command and a nonzero sequence number, followed by the
+postcard-encoded request or result. Reports carry no request ID or RPC header.
 
 Every link uses the shared [frame reader and writer](../../crates/odyssey-protocol/src/v1/frame.rs).
-The reader validates the RPC key before decoding control payloads. It decodes
+The reader matches the RPC key before decoding a control payload. It decodes
 each message within its declared length and rejects truncated or trailing bytes.
 
-An unknown message can be skipped when its length is valid. An undecodable
-request receives `Error::Unsupported` under its request ID when recoverable.
+An unknown message can be skipped when its length is valid. A request with an
+unknown key or an undecodable payload receives `Error::Unsupported` under its request ID.
 A broken length stops parsing that transfer because the next message boundary
 cannot be established. Code enums decode unrecognized numeric codes to `Unknown`.
 
@@ -97,8 +97,8 @@ the host sends protocol bytes.
 numeric wire version independently from firmware identity. Firmware identities
 may include development suffixes; wire versions do not. Before protocol 1.0, a
 minor version change can break compatibility. For 0.0.x, a patch change can
-also break it. `Hello` uses a dedicated postcard-rpc endpoint so changes to control
-commands do not change its request key. Its schema must remain stable across protocol
+also break it. `Hello` has its own postcard-rpc key, so changes to other control
+commands do not change it. Its schema must remain stable across protocol
 families. An incompatible bootstrap change requires a USB format-generation change
 so incompatible USB devices can be rejected before decoding.
 
@@ -110,17 +110,35 @@ are separate [update checks](../../firmware/manifests/README.md).
 
 ## Evolution rules
 
-Control requests and replies use postcard-rpc endpoint keys derived from their paths
-and schemas. Tracker control, dongle control and their `Hello` exchanges have separate
-endpoints. A receiver rejects an unknown key before decoding its payload. Each control
-header uses eight key bytes and a two-byte sequence number.
+Every request and reply variant has its own postcard-rpc key, derived from the path
+`odyssey/<enum>/<variant>` and the schema of the variant payload. A refusal uses the
+key of `Error`. The body keeps its variant tag: a receiver decodes it with the enum
+decoder and then requires the key of the decoded variant. Firmware stores one key
+table for that check instead of one decoder per key. Each control header uses eight
+key bytes and a two-byte sequence number.
+
+A receiver of requests and a receiver of replies treat a key they do not define differently.
+
+| Change | Peer built without it receives a request | Peer built without it receives a reply |
+|---|---|---|
+| Added variant | Answers `Error::Unsupported`. Every other command works. | Skips the reply as malformed. The request runs into its timeout. |
+| Changed payload of a variant | Answers `Error::Unsupported` for that command only. | Skips that reply as malformed. The request runs into its timeout. |
+| Renamed variant | Same as a changed payload. | Same as a changed payload. |
+| Added code in a code enum | Decodes the code as `Unknown`. No key changes. | Decodes the code as `Unknown`. No key changes. |
+
+Add a reply variant only together with the request that it answers, so a peer built
+without it never waits for it. Changing the payload of `Hello`, `Ota` or `Error`
+leaves released units without an update path. Keep the released variant and add another.
+
+The [wire test](../../crates/odyssey-protocol/tests/v1_wire.rs) pins the keys of the
+`Hello` and `Ota` exchanges and of `Error`, because a host updates released firmware
+through them.
 
 Accelerometer and marker reports do not carry RPC headers. Their one-byte message
 tags and transfer framing stay compact, including inside dongle relay envelopes.
 `DATA_SCHEMA_HASH` is a compile-time postcard-schema key over the compact report
 payloads in wire-tag order. `Hello` carries this key once per session.
 
-A changed RPC schema requires an explicit matching implementation on both peers.
 Decoders reject truncated and trailing bytes rather than supplying absent fields.
 Compact report tags and schemas must remain compatible within the advertised protocol
 range. Optional features require a capability gate.

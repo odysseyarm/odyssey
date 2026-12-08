@@ -1313,7 +1313,8 @@ mod tests {
     fn a_request_the_unit_cannot_decode_is_answered_unsupported() {
         let (mut model, mut transfers) = unit_on_usb();
         let mut request = encode_request(1, Request::CancelPairing);
-        *request.last_mut().expect("request has a command tag") = 0x7f;
+        // Byte 3 starts the command key, after the length, the message tag and the header byte.
+        request[3] ^= 0xff;
         model.unit_transfer(UNIT_UUID, &request);
         let transfer = transfers.try_recv().expect("the request is refused");
         let messages = read_all::<UnitMsg>(&transfer);

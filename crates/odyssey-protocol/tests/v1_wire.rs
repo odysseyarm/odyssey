@@ -7,14 +7,13 @@
 use odyssey_protocol::v1::frame::{
     Batch as _, Item, Malformed, Reader, WriteError, Writer, pack_queued,
 };
-use odyssey_protocol::v1::rpc::TrackerControl;
+use odyssey_protocol::v1::rpc::Keyed as _;
 use odyssey_protocol::v1::{
     BLE_SDU, Capabilities, Channel, DONGLE_TX, DeviceKind, DongleToHost, Hello, HostMsg,
     HostToDongle, MAX_HELLO_TRANSFER, MAX_MESSAGE, MAX_OTA_DATA, MAX_RELAYED_TRANSFER, OtaData,
     OtaRequest, PropId, ProtocolRange, Request, UnitMsg,
 };
 use odyssey_protocol::{AccelReport, BatteryReport, ImpactReport, List, MarkersReport};
-use postcard_rpc::Endpoint as _;
 use postcard_rpc::header::{VarHeader, VarKey, VarSeq};
 
 fn hello() -> Hello {
@@ -95,7 +94,7 @@ fn read_prop_request() -> HostMsg {
 }
 
 #[test]
-fn request_uses_rpc_endpoint_key_and_sequence() {
+fn request_carries_the_key_of_its_command_and_its_sequence() {
     let mut buffer = [0; 32];
     let mut writer = Writer::new(&mut buffer, 32);
     writer.push(&read_prop_request()).expect("fits");
@@ -103,22 +102,24 @@ fn request_uses_rpc_endpoint_key_and_sequence() {
     assert_eq!(usize::from(length), message.len());
     assert_eq!(message[0], 0);
     let (header, body) = VarHeader::take_from_slice(&message[1..]).expect("RPC header");
-    assert_eq!(header.key, VarKey::Key8(TrackerControl::REQ_KEY));
+    assert_eq!(
+        header.key,
+        VarKey::Key8(Request::ReadProp(PropId::Name).key())
+    );
     assert_eq!(header.seq_no, VarSeq::Seq2(300));
-    assert!(matches!(
-        postcard::from_bytes::<Request>(body),
-        Ok(Request::ReadProp(PropId::Name))
-    ));
+    assert_eq!(body, [0x01, 0x02], "Request::ReadProp, PropId::Name");
 }
 
 #[cfg(any(feature = "std", not(feature = "device")))]
 #[test]
 fn response_encoding_is_pinned_and_echoes_the_request_id() {
+    let prop = odyssey_protocol::v1::Response::Prop(odyssey_protocol::v1::Prop::Name(
+        odyssey_protocol::DeviceName::from_str_lossy("ody"),
+    ));
+    let key = prop.key();
     let response = UnitMsg::Response {
         id: 300,
-        result: Ok(odyssey_protocol::v1::Response::Prop(
-            odyssey_protocol::v1::Prop::Name(odyssey_protocol::DeviceName::from_str_lossy("ody")),
-        )),
+        result: Ok(prop),
     };
     let mut buffer = [0; 64];
     let mut writer = Writer::new(&mut buffer, 64);
@@ -126,7 +127,7 @@ fn response_encoding_is_pinned_and_echoes_the_request_id() {
     let transfer = writer.finish();
     let (_, message) = postcard::take_from_bytes::<u16>(transfer).expect("length");
     let (header, _) = VarHeader::take_from_slice(&message[1..]).expect("RPC header");
-    assert_eq!(header.key, VarKey::Key8(TrackerControl::RESP_KEY));
+    assert_eq!(header.key, VarKey::Key8(key));
     assert_eq!(header.seq_no, VarSeq::Seq2(300));
     let items: Vec<_> = Reader::<UnitMsg>::new(transfer).collect();
     let [
@@ -185,20 +186,6 @@ fn an_unknown_tag_is_skipped_and_the_next_message_reads() {
 }
 
 #[test]
-fn a_request_with_an_unknown_body_is_refused_under_its_id() {
-    let mut transfer = rpc_request(TrackerControl::REQ_KEY, 5, &[0x7f]);
-    transfer.extend(rpc_request(TrackerControl::REQ_KEY, 5, &[0x0b]));
-    let items: Vec<_> = Reader::<HostMsg>::new(&transfer).collect();
-    let [
-        Item::Undecodable(5),
-        Item::Message(HostMsg::Request { id: 5, .. }),
-    ] = items.as_slice()
-    else {
-        panic!("{items:?}");
-    };
-}
-
-#[test]
 fn an_unknown_host_message_tag_is_skipped() {
     let items: Vec<_> = Reader::<HostMsg>::new(&[0x02, 0x09, 0x00]).collect();
     assert_eq!(items.len(), 1);
@@ -229,12 +216,20 @@ fn broken_lengths_stop_the_reader() {
 
 #[test]
 fn a_bad_payload_of_a_known_request_is_refused_under_its_id() {
-    let mut transfer = rpc_request(TrackerControl::REQ_KEY, 5, &[0x05, 0x01, 0xff]);
-    transfer.extend(rpc_request(TrackerControl::REQ_KEY, 6, &[0x0b]));
+    let set_name = Request::SetName(odyssey_protocol::DeviceName::from_str_lossy("o")).key();
+    // SetName with a one-byte name that is not UTF-8, then ReadProp followed by a stray byte.
+    let mut transfer = rpc_request(set_name, 5, &[0x05, 0x01, 0xff]);
+    transfer.extend(rpc_request(
+        Request::ReadProp(PropId::Name).key(),
+        6,
+        &[0x01, 0x02, 0x00],
+    ));
+    transfer.extend(rpc_request(Request::CancelPairing.key(), 7, &[0x0b]));
     let items: Vec<_> = Reader::<HostMsg>::new(&transfer).collect();
     let [
         Item::Undecodable(5),
-        Item::Message(HostMsg::Request { id: 6, .. }),
+        Item::Undecodable(6),
+        Item::Message(HostMsg::Request { id: 7, .. }),
     ] = items.as_slice()
     else {
         panic!("{items:?}");
@@ -253,6 +248,13 @@ fn an_unreadable_message_skips_only_itself() {
         Item::Message(UnitMsg::ImpactReport(ImpactReport { timestamp: 300 }))
     ));
     assert_eq!(items.len(), 2);
+
+    // An ImpactReport followed by a stray byte inside its declared length.
+    let items: Vec<_> = Reader::<UnitMsg>::new(&[0x04, 0x04, 0xac, 0x02, 0x00]).collect();
+    assert!(matches!(
+        items.as_slice(),
+        [Item::Malformed(Malformed::Message)]
+    ));
 
     // 257 bytes, one more than MAX_MESSAGE, as the varint 1 + 2 * 128.
     let mut long = vec![0x81, 0x02];
@@ -282,19 +284,91 @@ fn rpc_request(key: postcard_rpc::Key, id: u16, payload: &[u8]) -> Vec<u8> {
 }
 
 #[test]
-fn unknown_rpc_schema_is_refused_without_losing_the_next_request() {
-    let unknown = postcard_rpc::Key::for_path::<()>("unknown/control");
-    let mut transfer = rpc_request(unknown, 41, &[0x0b]);
-    transfer.extend(rpc_request(TrackerControl::REQ_KEY, 42, &[0x0b]));
+fn a_key_other_than_the_one_of_the_decoded_command_is_refused() {
+    let unknown = postcard_rpc::Key::for_path::<()>("odyssey/Request/FromANewerHost");
+    // Request tag 11 is CancelPairing, sent under an unknown key and under the key of Reboot.
+    let mut transfer = rpc_request(unknown, 40, &[0x0b]);
+    transfer.extend(rpc_request(Request::Reboot.key(), 41, &[0x0b]));
+    transfer.extend(rpc_request(Request::CancelPairing.key(), 42, &[0x0b]));
     let items: Vec<_> = Reader::<HostMsg>::new(&transfer).collect();
-    assert!(matches!(items[0], Item::Undecodable(41)));
+    assert!(matches!(items[0], Item::Undecodable(40)));
+    assert!(matches!(items[1], Item::Undecodable(41)));
     assert!(matches!(
-        items[1],
+        items[2],
         Item::Message(HostMsg::Request {
             id: 42,
             body: Request::CancelPairing
         })
     ));
+}
+
+#[cfg(any(feature = "std", not(feature = "device")))]
+#[test]
+fn a_reply_with_an_unknown_key_is_malformed_and_the_next_reply_reads() {
+    let mut buffer = [0; 64];
+    let mut writer = Writer::new(&mut buffer, 64);
+    for id in [41, 42] {
+        writer
+            .push(&UnitMsg::Response {
+                id,
+                result: Ok(odyssey_protocol::v1::Response::Ok),
+            })
+            .expect("fits");
+    }
+    let mut transfer = writer.finish().to_vec();
+    // Byte 3 starts the first reply's key, after the length, the message tag and the header byte.
+    transfer[3] ^= 0xff;
+    let items: Vec<_> = Reader::<UnitMsg>::new(&transfer).collect();
+    assert!(matches!(
+        items.as_slice(),
+        [
+            Item::Malformed(Malformed::Message),
+            Item::Message(UnitMsg::Response {
+                id: 42,
+                result: Ok(odyssey_protocol::v1::Response::Ok)
+            }),
+        ]
+    ));
+}
+
+#[test]
+fn the_update_path_keys_are_pinned() {
+    let status = odyssey_protocol::v1::OtaStatus {
+        error: odyssey_protocol::v1::OtaCode::from_code(0),
+        app_slot: 0,
+        supported: 0,
+        staged: 0,
+        receiving: None,
+        offset: 0,
+        firmware_semver: [0; 3],
+        netcore_release: 0,
+    };
+    let host_hello = odyssey_protocol::v1::HostHello {
+        protocol: ProtocolRange {
+            min: [0, 6, 0],
+            max: [0, 6, 0],
+        },
+    };
+    let keys = [
+        Request::Hello(host_hello).key(),
+        odyssey_protocol::v1::Response::Hello(hello()).key(),
+        Request::Ota(OtaRequest::Query).key(),
+        odyssey_protocol::v1::Response::Ota(status).key(),
+        odyssey_protocol::v1::rpc::ERROR_KEY,
+    ]
+    .map(|key| key.to_bytes());
+    // A host updates a released unit through exactly these messages. A changed key strands
+    // that unit, so the released schema must stay decodable beside any replacement.
+    assert_eq!(
+        keys,
+        [
+            [44, 96, 156, 36, 104, 120, 244, 203],
+            [251, 2, 141, 237, 3, 112, 83, 126],
+            [156, 206, 138, 71, 36, 227, 36, 52],
+            [80, 15, 47, 95, 81, 198, 53, 10],
+            [253, 165, 250, 175, 97, 100, 81, 212],
+        ]
+    );
 }
 
 #[test]

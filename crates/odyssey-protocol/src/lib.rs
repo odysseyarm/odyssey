@@ -5,8 +5,8 @@
 //! may break compatibility.
 //!
 //! [`v1`] defines this negotiated postcard family and [`v1::frame`] the framing.
-//! [`DEVICE_PROTOCOL`] versions the whole protocol. [`v1::rpc`] identifies control schemas and
-//! `tests/schema_evolution.rs` checks schema mismatch rejection. Firmware flash storage keeps
+//! [`DEVICE_PROTOCOL`] versions the whole protocol. [`v1::rpc`] keys each control command by its
+//! schema and `tests/schema_evolution.rs` checks schema mismatch rejection. Firmware flash storage keeps
 //! its own types ([`control`], [`wire`], [`legacy`], [`AccelConfig`], [`GyroConfig`]), converted by
 //! [`v1`]'s `From` impls, so a change to a wire type cannot corrupt stored settings.
 //!
