@@ -1,5 +1,13 @@
 //! Opt-in host model of the Odyssey device protocols. It does not run firmware.
 //!
+//! Simulated units and dongles speak wire protocol 0.6.0 as firmware does: every `Vec<u8>` on
+//! an endpoint is one transfer of length-prefixed postcard messages, `Hello` is the first
+//! message on every link, and a unit reached through a dongle is addressed with `Relay`
+//! messages the dongle never decodes. Each simulated USB device carries the
+//! `bInterfaceProtocol` its descriptor reports, which [`Command::UnitInterfaceProtocol`] and
+//! [`Command::DongleInterfaceProtocol`] set. At 0 the device models fielded firmware: it reads
+//! and sends nothing, and the host sees `Session::UpdateRequired` without a byte exchanged.
+//!
 //! Build the hub and desktop with `--features sim`, then launch with `--sim`
 //! or `ODYSSEY_SIM=1`. Simulated units and dongles appear next to physical ones
 //! and use the hub's own screen calibrations as their world. `--no-discovery`
@@ -22,13 +30,14 @@
 //!
 //! `cargo run -p odyssey-sim --example smoke` exercises real USB/mux clients.
 //! Image capture renders a synthetic 8×6-inner-corner checkerboard through the
-//! real bounded packet client, honoring 1–15 requested FPS subject to backpressure.
+//! real bounded transfer client, honoring 1–15 requested FPS subject to backpressure.
 //! Both profiles produce pixels without object samples. Modern capture is 320×240
 //! NF: tracking pauses during capture and resumes on Stop without reboot. Legacy
 //! capture is 98×98 NF/WF. Stop leaves tracking blocked until reboot creates a new
 //! USB endpoint. Board pose changes across frames for calibration.
 //! This covers host capture and recovery only, with no physical sensor behavior.
-//! Firmware flashing stays unsupported and gets no fabricated ACK.
+//! Firmware flashing and OTA stay unsupported: the unit claims no OTA capability and answers
+//! `Error::Unsupported` instead of a fabricated acknowledgement.
 
 /// Since: Odyssey Desktop 0.7.0.
 pub mod dataset;

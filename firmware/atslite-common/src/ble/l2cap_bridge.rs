@@ -2,28 +2,30 @@ use core::sync::atomic::{AtomicU32, Ordering};
 
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::channel::{Channel, TrySendError};
-use odyssey_protocol::Packet;
+use odyssey_protocol::v1::{Error, HostMsg, UnitMsg};
 
-/// Control packets received over L2CAP. 16 deep to match the initial L2CAP credits.
+/// Host messages received on the control L2CAP channel. 16 deep to match the initial L2CAP
+/// credits.
 ///
 /// Since: Odyssey Desktop 0.7.0.
-pub type L2capControlRxChannel = Channel<CriticalSectionRawMutex, Packet, 16>;
+pub type L2capControlRxChannel = Channel<CriticalSectionRawMutex, HostMsg, 16>;
 
-/// Streaming packets received over L2CAP.
+/// Host messages received on the data L2CAP channel.
 ///
 /// Since: Odyssey Desktop 0.7.0.
-pub type L2capDataRxChannel = Channel<CriticalSectionRawMutex, Packet, 16>;
+pub type L2capDataRxChannel = Channel<CriticalSectionRawMutex, HostMsg, 16>;
 
-/// Control packets to send on the control L2CAP channel. 16 deep absorbs a burst of queries.
+/// Responses and events to send on the control L2CAP channel. 16 deep absorbs a burst of
+/// queries.
 ///
 /// Since: Odyssey Desktop 0.7.0.
-pub type L2capControlTxChannel = Channel<CriticalSectionRawMutex, Packet, 16>;
+pub type L2capControlTxChannel = Channel<CriticalSectionRawMutex, UnitMsg, 16>;
 
-/// Streaming packets to send on the data L2CAP channel. Kept at 8 to save RAM. The sender
-/// drains it quickly.
+/// Reports to send on the data L2CAP channel. Kept at 8 to save RAM. The sender drains it
+/// quickly.
 ///
 /// Since: Odyssey Desktop 0.7.0.
-pub type L2capDataTxChannel = Channel<CriticalSectionRawMutex, Packet, 8>;
+pub type L2capDataTxChannel = Channel<CriticalSectionRawMutex, UnitMsg, 8>;
 
 static L2CAP_CONTROL_RX: L2capControlRxChannel = Channel::new();
 static L2CAP_DATA_RX: L2capDataRxChannel = Channel::new();
@@ -43,20 +45,31 @@ pub fn session_generation() -> u32 {
     SESSION_GENERATION.load(Ordering::Relaxed)
 }
 
-/// Called by the control writer after a packet went out on L2CAP.
+/// Refuses request `id`, which the reader could not decode, on the control channel.
+pub(crate) fn refuse(id: u16) {
+    let refusal = UnitMsg::Response {
+        id,
+        result: Err(Error::Unsupported),
+    };
+    if L2CAP_CONTROL_TX.try_send(refusal).is_err() {
+        defmt::warn!("BLE control queue full, dropping a refusal");
+    }
+}
+
+/// Called by the control writer after a message went out on L2CAP.
 pub(crate) fn control_sent(queue_empty: bool) {
     if queue_empty {
         CONTROL_TX_DRAINED.signal(());
     }
 }
 
-/// Queues `pkt` on the control channel and waits until it has been written to L2CAP, so the
+/// Queues `msg` on the control channel and waits until it has been written to L2CAP, so the
 /// caller may drop the link next. Gives up after the writer's own send timeout.
 ///
 /// Since: Unreleased.
-pub async fn send_control_flushed(pkt: Packet) {
+pub async fn send_control_flushed(msg: UnitMsg) {
     CONTROL_TX_DRAINED.reset();
-    L2CAP_CONTROL_TX.send(pkt).await;
+    L2CAP_CONTROL_TX.send(msg).await;
     if !super::peripheral::is_connected() {
         return;
     }
@@ -80,24 +93,25 @@ pub struct L2capChannels {
 }
 
 impl L2capChannels {
-    /// Queues `pkt` for the central on the control or the data channel, by packet kind.
+    /// Queues `msg` for the central on the data channel when it is a report and on the control
+    /// channel otherwise.
     ///
     /// # Errors
     ///
-    /// Returns the packet when that queue is full.
+    /// Returns the message when that queue is full.
     ///
     /// # Since
     /// Odyssey Desktop 0.7.0.
-    pub fn try_send(&self, pkt: Packet) -> Result<(), TrySendError<Packet>> {
-        if pkt.is_control() {
-            self.control_tx.try_send(pkt)
+    pub fn try_send(&self, msg: UnitMsg) -> Result<(), TrySendError<UnitMsg>> {
+        if msg.is_report() {
+            self.data_tx.try_send(msg)
         } else {
-            self.data_tx.try_send(pkt)
+            self.control_tx.try_send(msg)
         }
     }
 
     /// Invalidates in-flight replies and empties all four queues at each BLE session boundary,
-    /// so a central never receives packets queued or still being handled for an earlier session.
+    /// so a central never receives messages queued or still being handled for an earlier session.
     ///
     /// Since: Odyssey Desktop 0.7.0.
     pub fn drain(&self) {

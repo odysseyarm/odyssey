@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use dfu_core::asynchronous::DfuAsyncIo as _;
 use eros::Context as _;
 use expect_test::expect;
+use odyssey_protocol::v1::BondRecord;
 use odyssey_usb::device::VmDevice;
 
 use super::*;
@@ -66,6 +67,97 @@ async fn usb_dfu_activates_the_inactive_bank() -> eros::Result<()> {
     Ok(())
 }
 
+#[tokio::test]
+#[ignore = "adds and removes one temporary bond across repeated reboots; requires ODYSSEY_HIL_UUID and a free Lite1 bond slot"]
+async fn removed_bond_stays_removed_after_reboot() -> eros::Result<()> {
+    use std::io::Read as _;
+
+    let mut uuid = [0; 6];
+    hex::decode_to_slice(env::var("ODYSSEY_HIL_UUID")?, &mut uuid)?;
+    let mut device = VmDevice::connect_usb_any_mode(find_device_by_uuid(&uuid, VID, PID)?)
+        .await?
+        .into_device()?;
+    let mut before: Vec<_> = device
+        .list_bonds()
+        .await?
+        .into_iter()
+        .map(|b| b.addr)
+        .collect();
+    before.sort_unstable();
+    let address = [0x7e, 0x2a, 0x55, 0x90, 0xe1, 0xf2];
+    eros::ensure!(
+        before.len() < odyssey_protocol::control::MAX_BONDS && !before.contains(&address),
+        "test requires a free slot and no bond at its temporary address"
+    );
+    let mut ltk = [0; 16];
+    std::fs::File::open("/dev/urandom")?.read_exact(&mut ltk)?;
+    let bond = BondRecord {
+        addr: address,
+        ltk,
+        security_level: 2,
+        bonded: true,
+        irk: None,
+    };
+    for cycle in 0..32 {
+        device
+            .add_bond(bond)
+            .await
+            .context("adding temporary bond")?;
+        device
+            .reboot()
+            .await
+            .context("rebooting after bond addition")?;
+        tokio::time::timeout(Duration::from_secs(10), device.closed()).await?;
+        wait_for_reboot_disconnect(&uuid).await?;
+        wait_for_application(&uuid).await?;
+        device = VmDevice::connect_usb_any_mode(find_device_by_uuid(&uuid, VID, PID)?)
+            .await?
+            .into_device()?;
+        eros::ensure!(
+            device.list_bonds().await?.iter().any(|b| b.addr == address),
+            "added bond missing after reboot in cycle {cycle}"
+        );
+        device
+            .remove_bond(address)
+            .await
+            .context("removing temporary bond")?;
+        device
+            .reboot()
+            .await
+            .context("rebooting after bond removal")?;
+        tokio::time::timeout(Duration::from_secs(10), device.closed()).await?;
+        wait_for_reboot_disconnect(&uuid).await?;
+        wait_for_application(&uuid).await?;
+        device = VmDevice::connect_usb_any_mode(find_device_by_uuid(&uuid, VID, PID)?)
+            .await?
+            .into_device()?;
+        let mut after: Vec<_> = device
+            .list_bonds()
+            .await?
+            .into_iter()
+            .map(|b| b.addr)
+            .collect();
+        after.sort_unstable();
+        eros::ensure!(
+            after == before,
+            "removed bond returned or unrelated bonds changed in cycle {cycle}"
+        );
+    }
+    Ok(())
+}
+
+async fn wait_for_reboot_disconnect(uuid: &[u8; 6]) -> eros::Result<()> {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while is_device_in_app_mode(uuid, VID, PID) {
+        eros::ensure!(
+            tokio::time::Instant::now() < deadline,
+            "unit did not disconnect for reboot"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    Ok(())
+}
+
 async fn enter_dfu_after_ack(uuid: &[u8; 6], report: &mut String) -> eros::Result<()> {
     let device = find_device_by_uuid(uuid, VID, PID)?.open().wait()?;
     let interface_num = find_dfu_interface(&device)?;
@@ -115,8 +207,8 @@ async fn reject_bootloader_detach(uuid: &[u8; 6]) -> eros::Result<u8> {
 
 async fn application_version(uuid: &[u8; 6]) -> eros::Result<[u32; 3]> {
     let info = find_device_by_uuid(uuid, VID, PID)?;
-    let device = VmDevice::connect_usb_any_mode(info).await?;
-    Ok(device.read_version().await?.firmware_semver)
+    let device = VmDevice::connect_usb_any_mode(info).await?.into_device()?;
+    Ok(device.hello().firmware_semver)
 }
 
 async fn wait_for_application(uuid: &[u8; 6]) -> eros::Result<()> {
@@ -140,14 +232,14 @@ async fn install_inactive(
 ) -> eros::Result<&'static str> {
     let release = read_bootloader_release_for_device(uuid, VID, PID)
         .await?
-        .ok_or_else(|| eros::error!("bootloader must report its unsigned-format release"))?;
+        .ok_or_else(|| eros::error!("bootloader must report its integrity-header release"))?;
     let metadata = DfuMetadata {
         component: DfuComponent::Lite1SecureApp,
-        requires_bootloader: semver::Version::new(3, 0, 0),
+        requires_bootloader: semver::Version::new(0, 0, 6),
     };
     eros::ensure!(
-        format_generation(metadata.component, &release) == 2,
-        "this hardware test requires an unsigned bootloader, found {release}"
+        uses_header(metadata.component, &release),
+        "this hardware test requires a bootloader of 0.0.6 or newer, found {release}"
     );
     let (slot, _, alt) = determine_target_slot_for_device(uuid, VID, PID)?;
     let payload = match slot {

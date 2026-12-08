@@ -6,6 +6,30 @@
 }:
 let
   inherit (pkgs) lib;
+  validVersion =
+    version:
+    builtins.match "(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-nightly\\.[0-9]{8}\\.t[0-9]{6}\\.g[0-9a-f]{12}|-dev(\\+g[0-9a-f]{12}(\\.dirty)?)?)?" version
+    != null;
+  buildVersionFor =
+    packageVersion:
+    let
+      explicit = builtins.getEnv "ODYSSEY_BUILD_VERSION";
+      dirtyRevision = if src ? dirtyRev && src.dirtyRev != null then src.dirtyRev else "";
+      sourceRevision = if (src.rev or null) != null then src.rev else dirtyRevision;
+      revision = lib.toLower (lib.removeSuffix "-dirty" sourceRevision);
+      hasRevision = builtins.match "[0-9a-f]{12,}" revision != null;
+      provenance = if hasRevision then "+g${builtins.substring 0 12 revision}" else "";
+      dirty = dirtyRevision != "";
+      parts = lib.splitString "." packageVersion;
+      nextPatch = toString (lib.toInt (builtins.elemAt parts 2) + 1);
+      developmentCore = "${builtins.elemAt parts 0}.${builtins.elemAt parts 1}.${nextPatch}";
+    in
+    if explicit != "" then
+      if validVersion explicit then explicit else throw "invalid ODYSSEY_BUILD_VERSION: ${explicit}"
+    else
+      # A development build precedes the next release, as nightly stamps do.
+      "${developmentCore}-dev${provenance}${lib.optionalString (hasRevision && dirty) ".dirty"}";
+
   source = lib.cleanSourceWith {
     src = src;
     filter =
@@ -127,6 +151,7 @@ let
 in
 {
   inherit
+    buildVersionFor
     source
     vendor
     cargoArgs
@@ -136,4 +161,9 @@ in
     sourceHash
     gitHashes
     ;
+  desktopNotices = pkgs.writeText "THIRD_PARTY_NOTICES.txt" (
+    builtins.readFile ../THIRD_PARTY_NOTICES.txt
+    + "\n\nInter 4.1 — https://github.com/rsms/inter/releases/tag/v4.1\n\n"
+    + builtins.readFile ../crates/odyssey-desktop/fonts/LICENSE.txt
+  );
 }

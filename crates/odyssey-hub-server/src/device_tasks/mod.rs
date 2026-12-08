@@ -1,3 +1,4 @@
+mod connection;
 mod context;
 mod handler;
 mod hub_manager;
@@ -7,7 +8,6 @@ mod marker_hint_sender;
 mod messages;
 pub(crate) mod native_ble;
 mod netcore_probe;
-mod semver;
 mod sensor_streams;
 mod tracking;
 /// Since: Odyssey Desktop 0.7.0.
@@ -21,5 +21,6 @@ mod usb_probe;
 pub(crate) use manager::Simulation;
 pub(crate) use manager::device_tasks;
 pub(crate) use messages::{
-    DeviceTaskMessage, DongleInfo, DongleTaskMessage, ImageRenewals, Message, SystemPairingOutcome,
+    DeviceTaskMessage, DongleInfo, DongleState, DongleTaskMessage, ImageRenewals, Message,
+    SystemPairingOutcome,
 };

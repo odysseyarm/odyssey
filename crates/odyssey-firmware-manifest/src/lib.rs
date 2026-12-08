@@ -25,6 +25,10 @@ pub struct FirmwareManifest {
 #[derive(Debug, Clone, Deserialize)]
 pub struct DeviceManifest {
     pub firmwares: Vec<FirmwareEntry>,
+    /// Stage2 versions a unit cannot cross by an ordinary update: crossing one
+    /// needs a factory update over SWD. See [`installable_without_factory_update`].
+    #[serde(default)]
+    pub factory_update_at: Vec<semver::Version>,
 }
 
 /// One firmware release and what a unit needs before it can install it.
@@ -43,7 +47,7 @@ pub struct FirmwareEntry {
     /// Oldest Odyssey Desktop that may install this release.
     pub min_desktop: String,
     /// Assets by role: `app`, `app-a`/`app-b`, `net-core`, `stage2-bootloader`,
-    /// and the dongle's `dfu-*` packages.
+    /// or the vendor-specific `bridge-*` and `bootloader-*` ZIPs for dongles.
     pub files: HashMap<String, FileEntry>,
     /// Publication timestamp, when the entry has one. Hosts do not read it.
     #[serde(default)]
@@ -65,33 +69,27 @@ pub struct FileEntry {
     pub release: Option<u16>,
 }
 
-/// Whether an ATS Lite 1 release may install on reported bootloader generation.
+/// Whether `entry` may install on a unit reporting `actual_bootloader`, given
+/// the device type's factory-update boundaries.
 ///
-/// Raw images precede generation `2.0.0`, signed-format images occupy `2.x`, and
-/// unsigned metadata images begin at `3.0.0`. Generation boundaries require SWD
-/// reprovisioning; other device types retain their own compatibility rules.
-pub fn ats_lite_target_compatible(
-    device_type: &str,
+/// A boundary `b` blocks the install when
+/// `min(actual, req) < b <= max(actual, req)`, where `req` is the entry's
+/// `requires_bootloader` and an unknown `actual` counts as `0.0.0`. Crossing a
+/// boundary in either direction needs a factory update over SWD.
+pub fn installable_without_factory_update(
+    factory_update_at: &[semver::Version],
     entry: &FirmwareEntry,
     actual_bootloader: Option<&semver::Version>,
 ) -> bool {
-    if device_type != "atslite1" {
-        return true;
-    }
-    let signed_generation = semver::Version::new(2, 0, 0);
-    let unsigned_generation = semver::Version::new(3, 0, 0);
-    let target_generation = if entry.requires_bootloader >= unsigned_generation {
-        2
+    let zero = semver::Version::new(0, 0, 0);
+    let actual = actual_bootloader.unwrap_or(&zero);
+    let req = &entry.requires_bootloader;
+    let (low, high) = if actual <= req {
+        (actual, req)
     } else {
-        u8::from(entry.requires_bootloader >= signed_generation)
+        (req, actual)
     };
-    match (actual_bootloader, target_generation) {
-        (None, 0) => true,
-        (Some(actual), 0) => actual < &signed_generation,
-        (Some(actual), 1) => actual >= &signed_generation && actual < &unsigned_generation,
-        (Some(actual), 2) => actual >= &unsigned_generation,
-        _ => false,
-    }
+    !factory_update_at.iter().any(|b| low < b && b <= high)
 }
 
 impl FirmwareEntry {
@@ -126,17 +124,38 @@ impl FirmwareEntry {
         };
         Some(files.into_iter().flatten())
     }
+
+    /// Select the release containing a declared asset.
+    pub fn asset_source(&self, key: &str) -> Option<ReleaseSource<'_>> {
+        let file = self.files.get(key)?;
+        match key {
+            "net-core" => file
+                .release
+                .map(|release| ReleaseSource::NetCore { release }),
+            "stage2-bootloader" => file
+                .version
+                .as_ref()
+                .map(|version| ReleaseSource::Bootloader { version }),
+            key if key.starts_with("bridge-") || key.starts_with("bootloader-") => {
+                Some(ReleaseSource::Bootloader {
+                    version: &self.requires_bootloader,
+                })
+            }
+            _ => Some(ReleaseSource::Application {
+                version: &self.version,
+            }),
+        }
+    }
 }
 
-/// Release asset file name for `key`. Every asset is `<key>.bin` except the
-/// dongle's DFU packages, which carry the application version.
-pub fn asset_filename(device: &str, source: ReleaseSource<'_>, key: &str) -> String {
-    match (device, source, key) {
-        ("dongle", ReleaseSource::Application { version }, "dfu-fanstel" | "dfu-laird") => {
-            format!("dongle-fw-{version}-{key}.zip")
-        }
-        _ => format!("{key}.bin"),
-    }
+/// Release asset file name for a manifest key.
+pub fn asset_filename(key: &str) -> String {
+    let extension = if key.starts_with("bridge-") || key.starts_with("bootloader-") {
+        "zip"
+    } else {
+        "bin"
+    };
+    format!("{key}.{extension}")
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -151,6 +170,9 @@ impl ReleaseSource<'_> {
     pub fn tag(&self, device_type: &str) -> String {
         match self {
             Self::Application { version } => format!("{device_type}-v{version}"),
+            Self::Bootloader { version } if device_type == "dongle" => {
+                format!("{device_type}-bootloader-v{version}")
+            }
             Self::Bootloader { version } => {
                 let legacy = if version.pre.is_empty() && version.build.is_empty() {
                     match (
@@ -179,7 +201,8 @@ impl ReleaseSource<'_> {
 #[cfg(test)]
 mod tests {
     use super::{
-        FirmwareEntry, FirmwareManifest, ReleaseSource, asset_filename, ats_lite_target_compatible,
+        FirmwareEntry, FirmwareManifest, ReleaseSource, asset_filename,
+        installable_without_factory_update,
     };
 
     fn release(requires_bootloader: &str) -> FirmwareEntry {
@@ -194,42 +217,28 @@ mod tests {
     }
 
     #[test]
-    fn ats_lite_image_generations_do_not_cross_install() {
-        let raw = release("0.0.0");
-        let signed = release("2.0.0");
-        let unsigned = release("3.0.0");
-        let boot = |version| semver::Version::parse(version).expect("valid version");
-        assert!(ats_lite_target_compatible(
-            "atslite1",
-            &raw,
-            Some(&boot("1.9.0"))
-        ));
-        assert!(ats_lite_target_compatible(
-            "atslite1",
-            &signed,
-            Some(&boot("2.0.0"))
-        ));
-        assert!(!ats_lite_target_compatible(
-            "atslite1",
-            &unsigned,
-            Some(&boot("2.9.9"))
-        ));
-        assert!(ats_lite_target_compatible(
-            "atslite1",
-            &unsigned,
-            Some(&boot("3.0.0"))
-        ));
-        assert!(!ats_lite_target_compatible(
-            "atslite1",
-            &signed,
-            Some(&boot("3.0.0"))
-        ));
-        assert!(!ats_lite_target_compatible("atslite1", &unsigned, None));
-        assert!(ats_lite_target_compatible(
-            "legacy-atslite1",
-            &unsigned,
-            None
-        ));
+    fn factory_update_boundary_rule() {
+        let v = |s: &str| semver::Version::parse(s).expect("valid version");
+        let b = [v("0.0.6")];
+        // (boundaries, required, actual, installable)
+        let cases: [(&[semver::Version], &str, Option<&str>, bool); 8] = [
+            (&b, "0.0.5", Some("0.0.3"), true),  // both below
+            (&b, "0.0.6", Some("0.0.6"), true),  // at boundary, same side
+            (&b, "0.0.6", Some("0.0.7"), true),  // both at or above
+            (&b, "0.0.6", Some("0.0.5"), false), // upward across
+            (&b, "0.0.5", Some("0.0.6"), false), // downward across
+            (&b, "0.0.6", None, false),          // unknown actual is 0.0.0
+            (&b, "0.0.0", None, true),
+            (&[], "0.0.6", Some("0.0.1"), true), // no boundaries
+        ];
+        for (boundaries, req, actual, ok) in cases {
+            let actual = actual.map(v);
+            assert_eq!(
+                installable_without_factory_update(boundaries, &release(req), actual.as_ref()),
+                ok,
+                "req {req} actual {actual:?}"
+            );
+        }
     }
 
     #[test]
@@ -269,6 +278,10 @@ mod tests {
             ReleaseSource::Bootloader { version: &version }.tag("unit"),
             "unit-bootloader-v4"
         );
+        assert_eq!(
+            ReleaseSource::Bootloader { version: &version }.tag("dongle"),
+            "dongle-bootloader-v0.0.4"
+        );
         let version = semver::Version::parse("0.0.4-rc.1").expect("valid semver");
         assert_eq!(
             ReleaseSource::Bootloader { version: &version }.tag("unit"),
@@ -277,7 +290,7 @@ mod tests {
     }
 
     #[test]
-    fn moved_firmware_helpers_keep_version_layout_and_asset_rules() {
+    fn firmware_entry_reports_version_and_dual_bank_layout() {
         let entry: FirmwareEntry = serde_json::from_value(serde_json::json!({
             "version": "1.2.3",
             "requires_bootloader": "0.0.0",
@@ -296,13 +309,18 @@ mod tests {
             .map(|(key, _)| key)
             .collect();
         assert_eq!(files, ["app-a", "app-b"]);
-        assert_eq!(
-            asset_filename(
-                "dongle",
-                ReleaseSource::Application { version: "1.2.3" },
-                "dfu-laird"
-            ),
-            "dongle-fw-1.2.3-dfu-laird.zip"
-        );
+    }
+
+    #[test]
+    fn provisioning_assets_are_zip_and_other_assets_are_bin() {
+        for (key, expected) in [
+            ("app", "app.bin"),
+            ("dfu-fanstel", "dfu-fanstel.bin"),
+            ("bridge-fanstel", "bridge-fanstel.zip"),
+            ("bootloader-laird", "bootloader-laird.zip"),
+            ("bootloader", "bootloader.bin"),
+        ] {
+            assert_eq!(asset_filename(key), expected, "{key:?}");
+        }
     }
 }

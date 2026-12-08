@@ -8,11 +8,17 @@ use std::time::Duration;
 
 use arc_swap::ArcSwap;
 use nalgebra::{Isometry3, Point2, Translation3};
-use odyssey_hub_common::device::{Device, DeviceCapabilities, EventsTransport, Transport};
+use odyssey_hub_common::device::{Device, DeviceGate, DfuMode, EventsTransport, Transport};
 use odyssey_hub_common::events::{DeviceEvent, DeviceEventKind, Event};
 use odyssey_hub_common::firmware_version::FirmwareVersion;
-use odyssey_usb::device::{PacketTransport, VmDevice};
-use odyssey_usb::packets::vm::{ImpactReport, Packet, PacketData, StreamUpdateAction};
+use odyssey_protocol::ImpactReport;
+use odyssey_protocol::image::{ImageCommand, ImageStatus, ImageStatusCode};
+use odyssey_protocol::v1::frame::{Item, Reader, Writer};
+use odyssey_protocol::v1::{
+    Capabilities, DeviceKind, Error as WireError, Hello, HostMsg, OtaCode, OtaStatus, Request,
+    Response, StreamAction, TransportMode, UnitMsg,
+};
+use odyssey_usb::device::VmDevice;
 use tokio::sync::{Mutex, RwLock, broadcast, mpsc, oneshot};
 
 use super::{DeviceConnections, DeviceHandler, DeviceHandlerInit};
@@ -22,13 +28,10 @@ use crate::device_tasks::transport_selection::TransportSelection;
 
 const UUID: [u8; 6] = [1, 2, 3, 4, 5, 6];
 const WAIT: Duration = Duration::from_secs(5);
-/// A protocol that picks its own transport and carries OTA frames and marker hints as packets.
-const AUTO_PROTOCOL: [u16; 3] = [0, 3, 0];
-/// The unit stamps reports with whatever id the last Enable carried, which may have come
-/// over the other link, so reports here carry an id this link never issued.
-const FOREIGN_REPORT_ID: u8 = 254;
-/// Id of a host packet that wants no reply, such as a stream Disable.
-const NO_REPLY_ID: u8 = 255;
+/// Identity a fake unit reports in its `Hello`.
+const IDENTITY: &str = "1.2.3-dev+g0123456789ab.dirty";
+/// Transfer size of a fake unit's messages.
+const TRANSFER_LIMIT: usize = 512;
 
 struct Harness {
     commands: mpsc::Sender<DeviceTaskMessage>,
@@ -38,29 +41,135 @@ struct Harness {
     task: tokio::task::JoinHandle<()>,
 }
 
-fn device(capabilities: DeviceCapabilities) -> Device {
+fn device(control: bool) -> Device {
     Device {
         uuid: UUID,
         transport: Transport::UsbMux,
-        capabilities,
+        control,
+        dfu: DfuMode::None,
+        auto_transport: false,
         firmware_identity: FirmwareVersion::default(),
         firmware_version: [0, 0, 0],
         events_transport: EventsTransport::Bluetooth,
         events_connected: false,
         product_id: 0,
         name: Device::name_bytes(""),
+        netcore_known: false,
         netcore_release: 0,
         bootloader_version: [0, 0, 0],
+        gate: DeviceGate::None,
     }
 }
 
-/// One link to a simulated unit. The unit acknowledges every request, so config and
-/// version reads fail fast instead of timing out, and stream Enables need no answer.
+/// Every feature a fake unit lists in its `Hello` unless a test narrows it.
+const ALL_CAPABILITIES: Capabilities = Capabilities(u32::MAX);
+
+fn hello(capabilities: Capabilities, identity: &str) -> Hello {
+    Hello::new(
+        DeviceKind::Tracker,
+        0x5211,
+        UUID,
+        [1, 2, 3],
+        identity.parse().expect("short enough"),
+        capabilities,
+        512,
+    )
+    .negotiate(odyssey_protocol::v1::HostHello {
+        protocol: odyssey_protocol::PROTOCOL_RANGE,
+    })
+}
+
+/// Bonds a fake unit reports.
+fn fake_bonds() -> [odyssey_protocol::v1::BondSlot; 2] {
+    [
+        odyssey_protocol::v1::BondSlot {
+            addr: [1, 2, 3, 4, 5, 6],
+            connected: true,
+        },
+        odyssey_protocol::v1::BondSlot {
+            addr: [6, 5, 4, 3, 2, 1],
+            connected: false,
+        },
+    ]
+}
+
+fn encode(message: &UnitMsg) -> Vec<u8> {
+    let mut buffer = [0; TRANSFER_LIMIT];
+    let mut writer = Writer::new(&mut buffer, TRANSFER_LIMIT);
+    writer
+        .push(message)
+        .expect("a unit message fits one transfer");
+    writer.finish().to_vec()
+}
+
+/// What a fake unit answers a request: it takes writes, stream switches and OTA steps and
+/// refuses everything else at once, so reads fail fast instead of timing out.
+fn answer(request: &Request, usb_mode: bool) -> Result<Response, WireError> {
+    match request {
+        Request::Ota(_) => Ok(Response::Ota(OtaStatus {
+            error: OtaCode::Ok,
+            app_slot: 0,
+            supported: 1,
+            staged: 0,
+            receiving: None,
+            offset: 0,
+            firmware_semver: [1, 2, 3],
+            netcore_release: 0,
+        })),
+        Request::ListBonds => Ok(Response::Bonds(
+            heapless::Vec::from_slice(&fake_bonds())
+                .expect("two bonds fit")
+                .into(),
+        )),
+        Request::RemoveBond(_)
+        | Request::WriteConfig(_)
+        | Request::FlashSettings
+        | Request::Reboot
+        | Request::PowerOff
+        | Request::ClearBonds
+        | Request::CancelPairing
+        | Request::StreamUpdate(_) => Ok(Response::Ok),
+        Request::GetTransportMode if usb_mode => Ok(Response::TransportMode(TransportMode::Usb)),
+        _ => Err(WireError::Unsupported),
+    }
+}
+
+/// The messages a fake unit sends for `request`. A unit that does not support images refuses
+/// image commands.
+fn respond(id: u16, request: &Request, images: bool, usb_mode: bool) -> Vec<UnitMsg> {
+    let Request::ImageCommand(command) = request else {
+        return vec![UnitMsg::Response {
+            id,
+            result: answer(request, usb_mode),
+        }];
+    };
+    if !images {
+        return vec![UnitMsg::Response {
+            id,
+            result: Err(WireError::Unsupported),
+        }];
+    }
+    let (generation, status) = match command {
+        ImageCommand::Start { generation, .. } => (*generation, ImageStatusCode::Started),
+        ImageCommand::Stop { generation } => (*generation, ImageStatusCode::Stopped),
+        // A renewal is never answered.
+        ImageCommand::Renew { .. } => return Vec::new(),
+    };
+    vec![
+        UnitMsg::Response {
+            id,
+            result: Ok(Response::Ok),
+        },
+        UnitMsg::ImageStatus(ImageStatus { generation, status }),
+    ]
+}
+
+/// One link to a simulated unit that answers every request with [`respond`].
 struct FakeLink {
     device: VmDevice,
     /// Everything the host sent over this link, in order.
-    sent: mpsc::UnboundedReceiver<Packet>,
-    to_host: mpsc::Sender<Packet>,
+    sent: mpsc::UnboundedReceiver<Request>,
+    to_host: mpsc::Sender<Vec<u8>>,
 }
 
 impl FakeLink {
@@ -69,47 +178,43 @@ impl FakeLink {
     }
 
     fn with_images(images: bool) -> Self {
-        let (writer, mut written) = mpsc::channel::<Packet>(64);
-        let (to_host, incoming) = mpsc::channel::<Packet>(64);
+        Self::with_hello(images, hello(ALL_CAPABILITIES, IDENTITY))
+    }
+
+    /// A unit that lists only `capabilities`.
+    fn with_capabilities(images: bool, capabilities: Capabilities) -> Self {
+        Self::with_hello(images, hello(capabilities, IDENTITY))
+    }
+
+    fn with_hello(images: bool, hello: Hello) -> Self {
+        Self::spawn(images, false, hello)
+    }
+
+    /// A unit that reports its transport mode as USB, as manual-selection firmware does.
+    fn with_usb_mode(hello: Hello) -> Self {
+        Self::spawn(false, true, hello)
+    }
+
+    fn spawn(images: bool, usb_mode: bool, hello: Hello) -> Self {
+        let (writer, mut written) = mpsc::channel::<Vec<u8>>(64);
+        let (to_host, incoming) = mpsc::channel::<Vec<u8>>(64);
         let (log, sent) = mpsc::unbounded_channel();
-        let acks = to_host.clone();
+        let replies = to_host.clone();
         tokio::spawn(async move {
-            while let Some(packet) = written.recv().await {
-                if packet.id != NO_REPLY_ID {
-                    let _ = acks
-                        .send(Packet {
-                            id: packet.id,
-                            data: match &packet.data {
-                                PacketData::ImageCommand(command) if images => {
-                                    use odyssey_protocol::image::{
-                                        ImageCommand, ImageStatus, ImageStatusCode,
-                                    };
-                                    let (generation, status) = match command {
-                                        ImageCommand::Start { generation, .. } => {
-                                            (*generation, ImageStatusCode::Started)
-                                        }
-                                        ImageCommand::Stop { generation } => {
-                                            (*generation, ImageStatusCode::Stopped)
-                                        }
-                                        ImageCommand::Renew { .. } => {
-                                            unreachable!("request_images never renews")
-                                        }
-                                    };
-                                    PacketData::ImageStatus(ImageStatus { generation, status })
-                                }
-                                _ => PacketData::Ack(),
-                            },
-                        })
-                        .await;
+            while let Some(transfer) = written.recv().await {
+                for item in Reader::<HostMsg>::new(&transfer) {
+                    let Item::Message(HostMsg::Request { id, body }) = item else {
+                        continue;
+                    };
+                    for message in respond(id, &body, images, usb_mode) {
+                        let _ = replies.send(encode(&message)).await;
+                    }
+                    let _ = log.send(body);
                 }
-                let _ = log.send(packet);
             }
         });
         Self {
-            device: VmDevice::from_transport(
-                PacketTransport::from_channels(writer, incoming),
-                None,
-            ),
+            device: VmDevice::from_hello_channels(hello, writer, incoming),
             sent,
             to_host,
         }
@@ -117,16 +222,16 @@ impl FakeLink {
 
     /// A USB link whose cable was pulled after the probe: every send fails at once.
     fn unplugged() -> VmDevice {
-        let (writer, _) = mpsc::channel::<Packet>(1);
-        let (_, incoming) = mpsc::channel::<Packet>(1);
-        VmDevice::from_transport(PacketTransport::from_channels(writer, incoming), None)
+        let (writer, _) = mpsc::channel::<Vec<u8>>(1);
+        let (_, incoming) = mpsc::channel::<Vec<u8>>(1);
+        VmDevice::from_hello_channels(hello(ALL_CAPABILITIES, IDENTITY), writer, incoming)
     }
 
-    /// Wait for the host to send a packet that `matches` over this link.
-    async fn receives(&mut self, matches: impl Fn(&PacketData) -> bool) -> bool {
+    /// Wait for the host to send a request over this link that `matches`.
+    async fn receives(&mut self, matches: impl Fn(&Request) -> bool) -> bool {
         tokio::time::timeout(WAIT, async {
-            while let Some(packet) = self.sent.recv().await {
-                if matches(&packet.data) {
+            while let Some(request) = self.sent.recv().await {
+                if matches(&request) {
                     return true;
                 }
             }
@@ -136,30 +241,36 @@ impl FakeLink {
         .unwrap_or(false)
     }
 
+    /// The requests sent since the last call, in order.
+    fn requests(&mut self) -> Vec<Request> {
+        let mut requests = Vec::new();
+        while let Ok(request) = self.sent.try_recv() {
+            requests.push(request);
+        }
+        requests
+    }
+
     async fn report_impact(&self, timestamp: u32) {
         self.to_host
-            .send(Packet {
-                id: FOREIGN_REPORT_ID,
-                data: PacketData::ImpactReport(ImpactReport { timestamp }),
-            })
+            .send(encode(&UnitMsg::ImpactReport(ImpactReport { timestamp })))
             .await
             .expect("fake unit is running");
     }
 
     /// The stream updates sent since the last call, in order.
-    fn stream_actions(&mut self) -> Vec<StreamUpdateAction> {
-        let mut actions = Vec::new();
-        while let Ok(packet) = self.sent.try_recv() {
-            if let PacketData::StreamUpdate(update) = packet.data {
-                actions.push(update.action);
-            }
-        }
-        actions
+    fn stream_actions(&mut self) -> Vec<StreamAction> {
+        self.requests()
+            .into_iter()
+            .filter_map(|request| match request {
+                Request::StreamUpdate(update) => Some(update.action),
+                _ => None,
+            })
+            .collect()
     }
 }
 
-fn start_handler(capabilities: DeviceCapabilities) -> Harness {
-    start_handler_with_device(device(capabilities), None)
+fn start_handler(device: Device) -> Harness {
+    start_handler_with_device(device, None)
 }
 
 fn start_handler_with_device(device: Device, owner: Option<Arc<()>>) -> Harness {
@@ -171,16 +282,6 @@ fn start_handler_with_links(
     owner: Option<Arc<()>>,
     control_device: Option<VmDevice>,
     events_device: Option<VmDevice>,
-) -> Harness {
-    start_handler_with_protocol(device, owner, control_device, events_device, AUTO_PROTOCOL)
-}
-
-fn start_handler_with_protocol(
-    device: Device,
-    owner: Option<Arc<()>>,
-    control_device: Option<VmDevice>,
-    events_device: Option<VmDevice>,
-    protocol_version: [u16; 3],
 ) -> Harness {
     let (message_channel, messages) = mpsc::channel(16);
     let (event_sender, events) = broadcast::channel(64);
@@ -203,7 +304,6 @@ fn start_handler_with_protocol(
         device,
         control_rx,
         context: context.clone(),
-        protocol_version,
         hub_device: None,
         self_tx: commands.downgrade(),
     };
@@ -223,14 +323,18 @@ fn start_handler_with_protocol(
 
 /// A unit with automatic transport that is connected over BLE only, streaming.
 fn start_auto_unit_over_ble(ble: &FakeLink) -> Harness {
-    let mut connected = device(DeviceCapabilities::EVENTS | DeviceCapabilities::AUTO_TRANSPORT);
+    let mut connected = device(false);
+    connected.auto_transport = true;
     connected.events_connected = true;
     start_handler_with_links(connected, None, None, Some(ble.device.clone()))
 }
 
+fn is_ota(request: &Request) -> bool {
+    matches!(request, Request::Ota(_))
+}
+
 #[tokio::test]
 async fn radio_update_frames_stay_on_bluetooth_after_the_cable_goes_in() {
-    let is_ota = |data: &PacketData| matches!(data, PacketData::OtaRequest(_));
     let mut ble = FakeLink::new();
     let mut usb = FakeLink::new();
     let harness = start_auto_unit_over_ble(&ble);
@@ -249,18 +353,18 @@ async fn radio_update_frames_stay_on_bluetooth_after_the_cable_goes_in() {
         .expect("handler answers without waiting out a USB timeout");
 
     assert!(ble.receives(is_ota).await);
-    while let Ok(packet) = usb.sent.try_recv() {
-        assert!(!is_ota(&packet.data), "the frame went over USB");
+    for request in usb.requests() {
+        assert!(!is_ota(&request), "the frame went over USB");
     }
 }
 
 #[tokio::test]
-async fn radio_update_is_refused_before_any_traffic_on_a_pre_0_3_0_unit() {
-    let mut ble = FakeLink::new();
-    let mut connected = device(DeviceCapabilities::EVENTS | DeviceCapabilities::AUTO_TRANSPORT);
+async fn radio_update_is_refused_before_any_traffic_on_a_unit_without_the_ota_capability() {
+    let mut ble = FakeLink::with_capabilities(false, Capabilities::default());
+    let mut connected = device(false);
+    connected.auto_transport = true;
     connected.events_connected = true;
-    let harness =
-        start_handler_with_protocol(connected, None, None, Some(ble.device.clone()), [0, 2, 2]);
+    let harness = start_handler_with_links(connected, None, None, Some(ble.device.clone()));
 
     let (reply, answer) = oneshot::channel();
     harness
@@ -273,12 +377,9 @@ async fn radio_update_is_refused_before_any_traffic_on_a_pre_0_3_0_unit() {
         .await
         .expect("handler answers")
         .expect("handler replies")
-        .expect_err("the old protocol cannot take OTA packets");
+        .expect_err("the unit lists no OTA support");
 
-    assert!(
-        !ble.receives(|data| matches!(data, PacketData::OtaRequest(_)))
-            .await
-    );
+    assert!(!ble.receives(is_ota).await);
 }
 
 impl Harness {
@@ -308,7 +409,6 @@ impl Harness {
         self.send(DeviceTaskMessage::AddControlDevice {
             device: usb.device.clone(),
             dfu: false,
-            events_protocol_version: AUTO_PROTOCOL,
             transport_selection,
         })
         .await;
@@ -375,14 +475,14 @@ impl Harness {
 
 #[tokio::test]
 async fn closing_the_control_channel_ends_the_handler_with_a_disconnect() {
-    let harness = start_handler(DeviceCapabilities::CONTROL);
+    let harness = start_handler(device(true));
     let device = harness.finish().await;
     assert_eq!(device.uuid, UUID);
 }
 
 #[tokio::test]
 async fn a_shot_delay_is_stored_and_reaches_the_watcher() {
-    let harness = start_handler(DeviceCapabilities::empty());
+    let harness = start_handler(device(false));
     harness
         .commands
         .send(DeviceTaskMessage::SetShotDelay(120))
@@ -400,7 +500,7 @@ async fn a_shot_delay_is_stored_and_reaches_the_watcher() {
 
 #[tokio::test]
 async fn unknown_config_kind_is_refused() {
-    let harness = start_handler(DeviceCapabilities::empty());
+    let harness = start_handler(device(false));
     let (reply, answer) = oneshot::channel();
     harness
         .commands
@@ -415,7 +515,7 @@ async fn unknown_config_kind_is_refused() {
 
 #[tokio::test]
 async fn net_core_release_is_published_once_per_change() {
-    let mut harness = start_handler(DeviceCapabilities::empty());
+    let mut harness = start_handler(device(false));
     harness
         .commands
         .send(DeviceTaskMessage::SetNetCoreRelease(7))
@@ -425,11 +525,7 @@ async fn net_core_release_is_published_once_per_change() {
         panic!("expected UpdateDevice");
     };
     assert_eq!(updated.netcore_release, 7);
-    assert!(
-        updated
-            .capabilities
-            .contains(DeviceCapabilities::NETCORE_KNOWN)
-    );
+    assert!(updated.netcore_known);
 
     // Reporting the same release again is not news.
     harness
@@ -443,7 +539,7 @@ async fn net_core_release_is_published_once_per_change() {
 
 #[tokio::test]
 async fn bootloader_version_is_published_once_per_change() {
-    let mut harness = start_handler(DeviceCapabilities::empty());
+    let mut harness = start_handler(device(false));
     harness
         .commands
         .send(DeviceTaskMessage::SetBootloaderVersion([0, 2, 1]))
@@ -465,7 +561,10 @@ async fn bootloader_version_is_published_once_per_change() {
 
 #[tokio::test]
 async fn losing_the_events_device_of_a_unit_without_control_ends_the_handler() {
-    let harness = start_handler(DeviceCapabilities::EVENTS);
+    let harness = start_handler(Device {
+        events_connected: true,
+        ..device(false)
+    });
     harness
         .commands
         .send(DeviceTaskMessage::RemoveEventsDevice(Arc::new(())))
@@ -482,13 +581,12 @@ async fn losing_the_events_device_of_a_unit_without_control_ends_the_handler() {
     let Some(Message::Disconnect(device)) = messages.recv().await else {
         panic!("a handler that ends reports Disconnect");
     };
-    assert!(!device.capabilities.contains(DeviceCapabilities::EVENTS));
     assert!(!device.events_connected);
 }
 
 #[tokio::test]
 async fn losing_an_ignored_mux_does_not_disconnect_wired_events() {
-    let mut connected = device(DeviceCapabilities::CONTROL | DeviceCapabilities::EVENTS);
+    let mut connected = device(true);
     connected.events_transport = EventsTransport::Wired;
     connected.events_connected = true;
     let harness = start_handler_with_device(connected, None);
@@ -499,19 +597,19 @@ async fn losing_an_ignored_mux_does_not_disconnect_wired_events() {
         .unwrap();
     harness.barrier().await;
     let disconnected = harness.finish().await;
-    assert!(
-        disconnected
-            .capabilities
-            .contains(DeviceCapabilities::EVENTS)
-    );
     assert!(disconnected.events_connected);
 }
 
 #[tokio::test]
 async fn departing_old_dongle_cannot_remove_replacement_events() {
     let owner = Arc::new(());
-    let harness =
-        start_handler_with_device(device(DeviceCapabilities::EVENTS), Some(Arc::clone(&owner)));
+    let harness = start_handler_with_device(
+        Device {
+            events_connected: true,
+            ..device(false)
+        },
+        Some(Arc::clone(&owner)),
+    );
     harness
         .commands
         .send(DeviceTaskMessage::RemoveEventsDevice(Arc::new(())))
@@ -530,16 +628,12 @@ async fn departing_old_dongle_cannot_remove_replacement_events() {
     let Some(Message::Disconnect(disconnected)) = messages.recv().await else {
         panic!("current dongle departure must disconnect the unit");
     };
-    assert!(
-        !disconnected
-            .capabilities
-            .contains(DeviceCapabilities::EVENTS)
-    );
+    assert!(!disconnected.events_connected);
 }
 
 #[tokio::test]
 async fn zeroing_without_a_pose_reports_failure() {
-    let mut harness = start_handler(DeviceCapabilities::empty());
+    let mut harness = start_handler(device(false));
     harness
         .commands
         .send(DeviceTaskMessage::Zero(
@@ -556,32 +650,132 @@ async fn zeroing_without_a_pose_reports_failure() {
     assert!(harness.context.device_offsets.lock().await.is_empty());
 }
 
+const CONFIG_ROOT_ENV: &str = "ODYSSEY_ZERO_TEST_CONFIG_ROOT";
+
+/// Zero results depend on the saved offsets file, so the scenarios run in a child process
+/// whose config directory is a scratch one: the simulated config root is process-global.
+#[test]
+fn reset_and_clear_zero_follow_the_saved_offset() {
+    if std::env::var_os(CONFIG_ROOT_ENV).is_some() {
+        return;
+    }
+    let root = std::env::temp_dir().join(format!("odyssey-zero-test-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "device_tasks::handler::tests::zero_scenarios",
+            "--include-ignored",
+        ])
+        .env(CONFIG_ROOT_ENV, &root)
+        .status()
+        .unwrap();
+    std::fs::remove_dir_all(&root).expect("scratch config removable");
+    assert!(status.success());
+}
+
 #[tokio::test]
-async fn resetting_zero_forgets_the_stored_offset() {
-    let mut harness = start_handler(DeviceCapabilities::empty());
+#[ignore = "runs inside reset_and_clear_zero_follow_the_saved_offset"]
+async fn zero_scenarios() {
+    let root = std::env::var_os(CONFIG_ROOT_ENV).expect("started by the parent test");
+    odyssey_hub_common::config::set_simulation_config_root(root.into()).unwrap();
+    let saved = Isometry3::translation(0.0, 0.1, 0.0);
+    let unsaved = Isometry3::translation(0.0, 0.0, 0.2);
+    let mut harness = start_handler(device(false));
+    let offset = |harness: &Harness| {
+        let offsets = Arc::clone(&harness.context.device_offsets);
+        async move { offsets.lock().await.get(&UUID).copied() }
+    };
+
+    // Nothing saved: reset drops the unsaved zero.
     harness
         .context
         .device_offsets
         .lock()
         .await
-        .insert(UUID, Isometry3::identity());
-    harness
-        .commands
-        .send(DeviceTaskMessage::ResetZero)
-        .await
-        .unwrap();
+        .insert(UUID, unsaved);
+    harness.send(DeviceTaskMessage::ResetZero).await;
     assert!(matches!(
         harness.next_device_event().await,
         DeviceEventKind::ZeroResult(true)
     ));
-    assert!(harness.context.device_offsets.lock().await.is_empty());
+    assert_eq!(offset(&harness).await, None);
+
+    // Saved: reset restores it after an unsaved zero.
+    odyssey_hub_common::config::device_offsets_save_async(&HashMap::from([(UUID, saved)]))
+        .await
+        .unwrap();
+    harness
+        .context
+        .device_offsets
+        .lock()
+        .await
+        .insert(UUID, unsaved);
+    harness.send(DeviceTaskMessage::ResetZero).await;
+    assert!(matches!(
+        harness.next_device_event().await,
+        DeviceEventKind::ZeroResult(true)
+    ));
+    assert_eq!(offset(&harness).await, Some(saved));
+
+    // Clear removes the offset in memory and keeps the file, with a result that is not a save.
+    harness.send(DeviceTaskMessage::ClearZero).await;
+    assert!(matches!(
+        harness.next_device_event().await,
+        DeviceEventKind::ZeroResult(true)
+    ));
+    assert_eq!(offset(&harness).await, None);
+    let on_disk = odyssey_hub_common::config::device_offsets_async()
+        .await
+        .into_value();
+    assert_eq!(on_disk.get(&UUID), Some(&saved));
 }
 
-fn stops_a_stream(action: StreamUpdateAction) -> bool {
-    matches!(
-        action,
-        StreamUpdateAction::Disable | StreamUpdateAction::DisableAll
-    )
+fn stops_a_stream(action: StreamAction) -> bool {
+    matches!(action, StreamAction::Disable | StreamAction::DisableAll)
+}
+
+/// A unit of this protocol with another data schema, which a release Desktop refuses. Tests
+/// act as a release Desktop, so no compile-time flag decides this.
+fn mismatched_hello() -> Hello {
+    let mut mismatched = hello(ALL_CAPABILITIES, "1.2.3");
+    mismatched.data_schema_hash = [0xAA; 8];
+    mismatched
+}
+
+#[tokio::test]
+async fn a_schema_mismatch_never_marks_events_active_on_a_merged_unit() {
+    for (selection, mut usb) in [
+        (
+            TransportSelection::Automatic,
+            FakeLink::with_hello(false, mismatched_hello()),
+        ),
+        (
+            TransportSelection::Manual,
+            FakeLink::with_usb_mode(mismatched_hello()),
+        ),
+    ] {
+        let mut harness = start_handler(device(true));
+
+        harness.plug_usb(&usb, selection).await;
+        let plugged = harness.next_update().await;
+
+        assert_eq!(plugged.gate, DeviceGate::SchemaMismatch, "{selection:?}");
+        let event = tokio::time::timeout(WAIT, harness.events.recv())
+            .await
+            .expect("a state change event arrives")
+            .expect("channel open");
+        let Event::DeviceEvent(DeviceEvent(updated, DeviceEventKind::StateChanged)) = event else {
+            panic!("expected StateChanged");
+        };
+        assert_eq!(updated, plugged, "{selection:?}");
+        assert!(plugged.control, "{selection:?}");
+        assert!(!plugged.events_connected, "{selection:?}");
+        assert!(
+            !usb.stream_actions().contains(&StreamAction::Enable),
+            "{selection:?}: no stream may be subscribed"
+        );
+    }
 }
 
 #[tokio::test]
@@ -597,19 +791,16 @@ async fn plugging_usb_into_a_unit_on_ble_keeps_one_device_and_moves_events_to_us
     assert_eq!(plugged.transport, Transport::Usb);
     assert_eq!(plugged.events_transport, EventsTransport::Wired);
     assert!(plugged.events_connected);
-    assert!(plugged.capabilities.contains(
-        DeviceCapabilities::CONTROL
-            | DeviceCapabilities::EVENTS
-            | DeviceCapabilities::AUTO_TRANSPORT
-    ));
+    assert!(plugged.control);
+    assert!(plugged.auto_transport);
     assert!(
         harness.messages.try_recv().is_err(),
         "plugging in only updates the listed device"
     );
     assert!(
-        usb.receives(|data| matches!(
-            data,
-            PacketData::StreamUpdate(update) if update.action == StreamUpdateAction::Enable
+        usb.receives(|request| matches!(
+            request,
+            Request::StreamUpdate(update) if update.action == StreamAction::Enable
         ))
         .await,
         "streams are subscribed on the new link"
@@ -637,6 +828,44 @@ async fn reports_from_both_links_are_forwarded_while_usb_carries_the_events() {
 }
 
 #[tokio::test]
+async fn firmware_identity_from_hello_updates_device_on_usb_reconnect() {
+    let mut usb = FakeLink::with_hello(false, hello(ALL_CAPABILITIES, IDENTITY));
+    let mut harness = start_handler_with_links(
+        Device {
+            events_connected: true,
+            ..device(false)
+        },
+        None,
+        None,
+        Some(FakeLink::new().device),
+    );
+    harness.plug_usb(&usb, TransportSelection::Automatic).await;
+
+    let updated = harness.next_update().await;
+    assert_eq!(updated.firmware_identity, IDENTITY.parse().unwrap());
+    assert!(
+        !usb.requests()
+            .iter()
+            .any(|request| matches!(request, Request::ReadProp(_))),
+        "the Hello already carried the identity"
+    );
+}
+
+#[tokio::test]
+async fn a_hello_without_an_identity_keeps_the_known_identity() {
+    let mut connected = device(false);
+    connected.events_connected = true;
+    connected.firmware_identity = IDENTITY.parse().unwrap();
+    let usb = FakeLink::with_hello(false, hello(ALL_CAPABILITIES, ""));
+    let mut harness =
+        start_handler_with_links(connected.clone(), None, None, Some(FakeLink::new().device));
+    harness.plug_usb(&usb, TransportSelection::Automatic).await;
+
+    let updated = harness.next_update().await;
+    assert_eq!(updated.firmware_identity, connected.firmware_identity);
+}
+
+#[tokio::test]
 async fn pulling_usb_keeps_the_device_listed_with_events_over_ble() {
     let mut ble = FakeLink::new();
     let mut usb = FakeLink::new();
@@ -650,8 +879,7 @@ async fn pulling_usb_keeps_the_device_listed_with_events_over_ble() {
     assert_eq!(unplugged.transport, Transport::UsbMux);
     assert_eq!(unplugged.events_transport, EventsTransport::Bluetooth);
     assert!(unplugged.events_connected);
-    assert!(!unplugged.capabilities.contains(DeviceCapabilities::CONTROL));
-    assert!(unplugged.capabilities.contains(DeviceCapabilities::EVENTS));
+    assert!(!unplugged.control);
     ble.report_impact(3).await;
     harness.expect_impact(3).await;
     assert!(!ble.stream_actions().into_iter().any(stops_a_stream));
@@ -664,13 +892,14 @@ async fn pulling_usb_keeps_the_device_listed_with_events_over_ble() {
 
 #[tokio::test]
 async fn auto_transport_firmware_is_not_asked_to_switch_transport() {
-    let ble = FakeLink::new();
-    let usb = FakeLink::new();
+    let mut ble = FakeLink::new();
+    let mut usb = FakeLink::new();
     let mut harness = start_auto_unit_over_ble(&ble);
     harness.plug_usb(&usb, TransportSelection::Automatic).await;
     harness.next_update().await;
+    ble.requests();
+    usb.requests();
 
-    // The fake USB link has no control endpoint, so a request that reached it would fail.
     let (reply, answer) = oneshot::channel();
     harness
         .send(DeviceTaskMessage::SetTransportMode {
@@ -681,13 +910,19 @@ async fn auto_transport_firmware_is_not_asked_to_switch_transport() {
     assert_eq!(answer.await.unwrap(), Ok(true));
     harness.barrier().await;
     assert!(harness.messages.try_recv().is_err());
+    for request in ble.requests().into_iter().chain(usb.requests()) {
+        assert!(
+            !matches!(request, Request::SetTransportMode(_)),
+            "the unit picks its own transport"
+        );
+    }
 }
 
 #[tokio::test]
 async fn legacy_firmware_keeps_manual_transport_when_usb_is_plugged_in() {
     let ble = FakeLink::new();
     let usb = FakeLink::new();
-    let mut connected = device(DeviceCapabilities::EVENTS);
+    let mut connected = device(false);
     connected.events_connected = true;
     let mut harness = start_handler_with_links(connected, None, None, Some(ble.device.clone()));
 
@@ -697,11 +932,7 @@ async fn legacy_firmware_keeps_manual_transport_when_usb_is_plugged_in() {
     // The transport mode is unreadable on the fake link, so the events stay where they are.
     assert_eq!(plugged.transport, Transport::Usb);
     assert_eq!(plugged.events_transport, EventsTransport::Bluetooth);
-    assert!(
-        !plugged
-            .capabilities
-            .contains(DeviceCapabilities::AUTO_TRANSPORT)
-    );
+    assert!(!plugged.auto_transport);
     ble.report_impact(4).await;
     harness.expect_impact(4).await;
 
@@ -715,7 +946,7 @@ async fn legacy_firmware_keeps_manual_transport_when_usb_is_plugged_in() {
         .await;
     assert!(
         answer.await.unwrap().is_err(),
-        "the request goes to the unit's control endpoint"
+        "the fake unit refuses the transport switch"
     );
     let Harness {
         task, mut messages, ..
@@ -733,7 +964,7 @@ async fn legacy_firmware_keeps_manual_transport_when_usb_is_plugged_in() {
 #[tokio::test]
 async fn legacy_firmware_streaming_over_usb_leaves_the_list_when_unplugged() {
     let usb = FakeLink::new();
-    let mut wired = device(DeviceCapabilities::CONTROL | DeviceCapabilities::EVENTS);
+    let mut wired = device(true);
     wired.transport = Transport::Usb;
     wired.events_transport = EventsTransport::Wired;
     wired.events_connected = true;
@@ -766,7 +997,6 @@ async fn a_request_that_fails_over_a_pulled_cable_goes_over_ble() {
         .send(DeviceTaskMessage::AddControlDevice {
             device: FakeLink::unplugged(),
             dfu: false,
-            events_protocol_version: AUTO_PROTOCOL,
             transport_selection: TransportSelection::Automatic,
         })
         .await;
@@ -784,7 +1014,7 @@ async fn a_request_that_fails_over_a_pulled_cable_goes_over_ble() {
 
     assert_eq!(answer.await.unwrap(), Ok(()));
     assert!(
-        ble.receives(|data| matches!(data, PacketData::WriteConfig(_)))
+        ble.receives(|request| matches!(request, Request::WriteConfig(_)))
             .await
     );
 }
@@ -818,7 +1048,7 @@ async fn request_images(
 async fn image_capture_rejects_usb_control_with_bluetooth_events() {
     let usb = FakeLink::with_images(true);
     let ble = FakeLink::with_images(true);
-    let mut connected = device(DeviceCapabilities::CONTROL | DeviceCapabilities::EVENTS);
+    let mut connected = device(true);
     connected.events_connected = true;
     connected.transport = Transport::Usb;
     let harness = start_handler_with_links(
@@ -836,7 +1066,7 @@ async fn image_capture_rejects_usb_control_with_bluetooth_events() {
 #[tokio::test]
 async fn image_owner_keeps_independent_reports_and_restarts_after_drop() {
     let mut usb = FakeLink::with_images(true);
-    let mut connected = device(DeviceCapabilities::CONTROL | DeviceCapabilities::EVENTS);
+    let mut connected = device(true);
     connected.transport = Transport::Usb;
     connected.events_transport = EventsTransport::Wired;
     connected.events_connected = true;
@@ -858,11 +1088,8 @@ async fn image_owner_keeps_independent_reports_and_restarts_after_drop() {
         .await
         .expect("capture restarts immediately after cancellation");
     assert!(
-        usb.receives(|data| matches!(
-            data,
-            PacketData::ImageCommand(odyssey_protocol::image::ImageCommand::Stop { .. })
-        ))
-        .await,
+        usb.receives(|request| matches!(request, Request::ImageCommand(ImageCommand::Stop { .. })))
+            .await,
         "consumer drop stops image capture"
     );
     usb.report_impact(812).await;
@@ -872,8 +1099,9 @@ async fn image_owner_keeps_independent_reports_and_restarts_after_drop() {
 
 #[tokio::test]
 async fn rejected_image_start_restores_sensor_subscriptions() {
-    let usb = FakeLink::new(); // Old firmware ACKs unknown commands, never advertises support.
-    let mut connected = device(DeviceCapabilities::CONTROL | DeviceCapabilities::EVENTS);
+    // A unit without image support refuses the command.
+    let usb = FakeLink::new();
+    let mut connected = device(true);
     connected.transport = Transport::Usb;
     connected.events_transport = EventsTransport::Wired;
     connected.events_connected = true;
@@ -885,7 +1113,7 @@ async fn rejected_image_start_restores_sensor_subscriptions() {
     );
     let error = request_images(&harness)
         .await
-        .expect_err("generic ACK is not image support");
+        .expect_err("the unit refuses image capture");
     assert_eq!(error.code(), tonic::Code::Unimplemented);
     usb.report_impact(813).await;
     harness.expect_impact(813).await;
@@ -894,11 +1122,11 @@ async fn rejected_image_start_restores_sensor_subscriptions() {
 #[tokio::test]
 async fn image_frames_use_the_events_endpoint_and_end_when_usb_detaches() {
     use futures::StreamExt as _;
-    use odyssey_protocol::image::{IMAGE_CHUNK_CAPACITY, ImageChunk, ImageCommand};
+    use odyssey_protocol::image::{IMAGE_CHUNK_CAPACITY, ImageChunk};
 
     let control = FakeLink::new();
     let mut events = FakeLink::with_images(true);
-    let mut connected = device(DeviceCapabilities::CONTROL | DeviceCapabilities::EVENTS);
+    let mut connected = device(true);
     connected.transport = Transport::Usb;
     connected.events_transport = EventsTransport::Wired;
     connected.events_connected = true;
@@ -911,11 +1139,11 @@ async fn image_frames_use_the_events_endpoint_and_end_when_usb_detaches() {
     let mut images = request_images(&harness)
         .await
         .expect("wired events endpoint supports images");
-    let (id, generation) = tokio::time::timeout(WAIT, async {
+    let generation = tokio::time::timeout(WAIT, async {
         loop {
-            let packet = events.sent.recv().await.expect("events endpoint is open");
-            if let PacketData::ImageCommand(ImageCommand::Start { generation, .. }) = packet.data {
-                break (packet.id, generation);
+            let request = events.sent.recv().await.expect("events endpoint is open");
+            if let Request::ImageCommand(ImageCommand::Start { generation, .. }) = request {
+                break generation;
             }
         }
     })
@@ -925,22 +1153,19 @@ async fn image_frames_use_the_events_endpoint_and_end_when_usb_detaches() {
         let len = IMAGE_CHUNK_CAPACITY.min(98 * 98 - offset);
         events
             .to_host
-            .send(Packet {
-                id,
-                data: PacketData::ImageChunk(ImageChunk {
-                    generation,
-                    frame_id: 7,
-                    timestamp_us: 500,
-                    objects_timestamp_us: 490,
-                    camera: odyssey_protocol::Port::Nf,
-                    width: 98,
-                    height: 98,
-                    object_count: 0,
-                    offset: offset as u32,
-                    len: len as u16,
-                    data: [27; IMAGE_CHUNK_CAPACITY],
-                }),
-            })
+            .send(encode(&UnitMsg::ImageChunk(ImageChunk {
+                generation,
+                frame_id: 7,
+                timestamp_us: 500,
+                objects_timestamp_us: 490,
+                camera: odyssey_protocol::Port::Nf,
+                width: 98,
+                height: 98,
+                object_count: 0,
+                offset: offset as u32,
+                len: len as u16,
+                data: [27; IMAGE_CHUNK_CAPACITY],
+            })))
             .await
             .expect("events packet delivered");
     }
@@ -964,7 +1189,10 @@ async fn image_frames_use_the_events_endpoint_and_end_when_usb_detaches() {
 
 #[tokio::test]
 async fn bond_requests_without_a_control_link_are_refused() {
-    let harness = start_handler(DeviceCapabilities::EVENTS);
+    let harness = start_handler(Device {
+        events_connected: true,
+        ..device(false)
+    });
     let (reply, answer) = oneshot::channel();
     harness.send(DeviceTaskMessage::ListBonds { reply }).await;
     answer.await.unwrap().expect_err("no control link");
@@ -978,54 +1206,18 @@ async fn bond_requests_without_a_control_link_are_refused() {
     answer.await.unwrap().expect_err("no control link");
 }
 
-#[cfg(feature = "sim")]
 mod bonds {
-    use odyssey_protocol::control::device::{ClearBondResult, DeviceMsg};
-    use odyssey_protocol::control::{BondSlot, MAX_BONDS};
-    use odyssey_protocol::{List, Props, Version};
-
     use super::*;
     use crate::device_tasks::messages::BondInfo;
 
-    struct ControlLink {
-        device: VmDevice,
-        /// Control messages the host sent, in order.
-        requests: mpsc::Receiver<DeviceMsg>,
-        replies: mpsc::Sender<DeviceMsg>,
-    }
-
-    fn control_link() -> ControlLink {
-        let (outgoing, _packets) = mpsc::channel(1);
-        let (_incoming, incoming_rx) = mpsc::channel(1);
-        let (control_outgoing, requests) = mpsc::channel(8);
-        let (replies, control_incoming) = mpsc::channel(8);
-        ControlLink {
-            device: VmDevice::from_simulated_channels(
-                outgoing,
-                incoming_rx,
-                control_outgoing,
-                control_incoming,
-            ),
-            requests,
-            replies,
-        }
-    }
-
-    async fn report_protocol(link: &ControlLink, protocol_semver: [u16; 3]) {
-        link.replies
-            .send(DeviceMsg::ReadPropResponse(Props::Version(Version {
-                protocol_semver,
-                firmware_semver: [1, 0, 0],
-            })))
-            .await
-            .unwrap();
-    }
-
-    /// The events link keeps the handler's startup config read off the control link,
-    /// whose queued replies a test scripts.
-    fn handler_with(link: &ControlLink) -> Harness {
+    /// The events link keeps the handler's startup config read off the control link, which
+    /// lists only `capabilities`.
+    fn handler_with(link: &FakeLink) -> Harness {
         start_handler_with_links(
-            device(DeviceCapabilities::CONTROL | DeviceCapabilities::EVENTS),
+            Device {
+                events_connected: true,
+                ..device(true)
+            },
             None,
             Some(link.device.clone()),
             Some(FakeLink::new().device),
@@ -1041,107 +1233,64 @@ mod bonds {
             .expect("handler replies")
     }
 
-    #[tokio::test]
-    async fn list_bonds_on_old_firmware_sends_nothing_to_the_unit() {
-        let mut link = control_link();
-        report_protocol(&link, [0, 2, 1]).await;
-        let harness = handler_with(&link);
-        list(&harness).await.expect_err("firmware too old");
-        assert!(matches!(
-            link.requests.recv().await,
-            Some(DeviceMsg::ReadProp(_))
-        ));
-        assert!(link.requests.try_recv().is_err(), "ListBonds is not sent");
-    }
-
-    #[tokio::test]
-    async fn list_bonds_returns_the_units_slots() {
-        let mut link = control_link();
-        report_protocol(&link, [0, 2, 2]).await;
-        let slots = [
-            BondSlot {
-                bd_addr: [1, 2, 3, 4, 5, 6],
-                connected: true,
-            },
-            BondSlot {
-                bd_addr: [6, 5, 4, 3, 2, 1],
-                connected: false,
-            },
-        ];
-        assert!(slots.len() <= MAX_BONDS);
-        link.replies
-            .send(DeviceMsg::ListBondsResponse(List::from(
-                heapless::Vec::from_slice(&slots).unwrap(),
-            )))
-            .await
-            .unwrap();
-        let harness = handler_with(&link);
-        let bonds = list(&harness).await.expect("listed");
-        assert_eq!(
-            bonds
-                .iter()
-                .map(|b| (b.bd_addr, b.connected))
-                .collect::<Vec<_>>(),
-            slots.map(|slot| (slot.bd_addr, slot.connected))
-        );
-        assert!(matches!(
-            link.requests.recv().await,
-            Some(DeviceMsg::ReadProp(_))
-        ));
-        assert!(matches!(
-            link.requests.recv().await,
-            Some(DeviceMsg::ListBonds())
-        ));
-    }
-
-    #[tokio::test]
-    async fn remove_bond_sends_the_address_after_the_protocol_check() {
-        let mut link = control_link();
-        report_protocol(&link, [0, 2, 2]).await;
-        link.replies
-            .send(DeviceMsg::RemoveBondResponse(ClearBondResult::Ok()))
-            .await
-            .unwrap();
-        let harness = handler_with(&link);
+    async fn remove(harness: &Harness, bd_addr: [u8; 6]) -> Result<(), String> {
         let (reply, answer) = oneshot::channel();
         harness
-            .send(DeviceTaskMessage::RemoveBond {
-                bd_addr: [1, 2, 3, 4, 5, 6],
-                reply,
-            })
+            .send(DeviceTaskMessage::RemoveBond { bd_addr, reply })
             .await;
         tokio::time::timeout(WAIT, answer)
             .await
             .expect("handler answers")
             .expect("handler replies")
-            .expect("removed");
+    }
+
+    /// The requests the unit got that are not the handler's startup config reads.
+    fn bond_requests(link: &mut FakeLink) -> Vec<Request> {
+        link.requests()
+            .into_iter()
+            .filter(|request| !matches!(request, Request::ReadConfig(_)))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn bond_management_without_the_capability_sends_nothing_to_the_unit() {
+        let mut link = FakeLink::with_capabilities(false, Capabilities::default());
+        let harness = handler_with(&link);
+        list(&harness)
+            .await
+            .expect_err("bond management is not listed");
+        remove(&harness, [1; 6])
+            .await
+            .expect_err("bond management is not listed");
+        assert!(bond_requests(&mut link).is_empty());
+    }
+
+    #[tokio::test]
+    async fn list_bonds_returns_the_units_slots() {
+        let mut link = FakeLink::with_capabilities(false, Capabilities::BOND_MANAGEMENT);
+        let harness = handler_with(&link);
+        let bonds = list(&harness).await.expect("listed");
+        assert_eq!(
+            bonds
+                .iter()
+                .map(|bond| (bond.bd_addr, bond.connected))
+                .collect::<Vec<_>>(),
+            fake_bonds().map(|slot| (slot.addr, slot.connected))
+        );
         assert!(matches!(
-            link.requests.recv().await,
-            Some(DeviceMsg::ReadProp(_))
-        ));
-        assert!(matches!(
-            link.requests.recv().await,
-            Some(DeviceMsg::RemoveBond([1, 2, 3, 4, 5, 6]))
+            bond_requests(&mut link).as_slice(),
+            [Request::ListBonds]
         ));
     }
 
     #[tokio::test]
-    async fn remove_bond_on_old_firmware_is_refused() {
-        let mut link = control_link();
-        report_protocol(&link, [0, 1, 6]).await;
+    async fn remove_bond_sends_the_address() {
+        let mut link = FakeLink::with_capabilities(false, Capabilities::BOND_MANAGEMENT);
         let harness = handler_with(&link);
-        let (reply, answer) = oneshot::channel();
-        harness
-            .send(DeviceTaskMessage::RemoveBond {
-                bd_addr: [1; 6],
-                reply,
-            })
-            .await;
-        answer.await.unwrap().expect_err("firmware too old");
+        remove(&harness, [1, 2, 3, 4, 5, 6]).await.expect("removed");
         assert!(matches!(
-            link.requests.recv().await,
-            Some(DeviceMsg::ReadProp(_))
+            bond_requests(&mut link).as_slice(),
+            [Request::RemoveBond(bond)] if bond.addr == [1, 2, 3, 4, 5, 6]
         ));
-        link.requests.try_recv().unwrap_err();
     }
 }

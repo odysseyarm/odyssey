@@ -15,10 +15,10 @@ pub(super) enum Operation {
 impl Operation {
     pub(super) fn label(self) -> &'static str {
         match self {
-            Self::Apply => "Applying zero…",
+            Self::Apply => "Zeroing…",
             Self::Save => "Saving zero…",
-            Self::Reset => "Resetting zero…",
-            Self::Clear => "Clearing zero…",
+            Self::Reset => "Undoing changes…",
+            Self::Clear => "Removing zero…",
         }
     }
 }
@@ -95,14 +95,15 @@ impl DeviceState {
                     Operation::Save => Alignment::Saved,
                     Operation::Reset | Operation::Clear => Alignment::NotVerified,
                 };
-                self.unsaved = operation != Operation::Save;
+                self.unsaved = matches!(operation, Operation::Apply | Operation::Clear);
                 self.notice = Some(match operation {
                     Operation::Apply => {
-                        "Applied, not saved. Aim at the center again and check the live crosshair before saving."
+                        "Zero set. Aim at the center again. If the red crosshair sits on it, press Save zero."
                     }
-                    Operation::Save => "Saved in Odyssey for this tracker.",
-                    Operation::Reset | Operation::Clear => {
-                        "Active zero removed. Save zero to persist this removal; capture again to realign."
+                    Operation::Save => "Zero saved.",
+                    Operation::Reset => "Changes undone. The zero is the one you last saved.",
+                    Operation::Clear => {
+                        "Zero removed. Press Save zero to keep it removed, or zero again."
                     }
                 });
             }
@@ -197,9 +198,9 @@ mod tests {
     #[test]
     fn unknown_result_invalidates_saved_alignment_and_protects_exit() {
         let mut state = DeviceState::new(Alignment::Saved);
-        state.begin(Operation::Reset);
+        state.begin(Operation::Clear);
         state.finish(
-            Operation::Reset,
+            Operation::Clear,
             Err(Failure {
                 message: "Disconnected".into(),
                 unknown: true,
@@ -211,7 +212,7 @@ mod tests {
     }
 
     #[test]
-    fn reset_removal_needs_save_even_without_verified_alignment() {
+    fn clear_removal_needs_save_even_without_verified_alignment() {
         let mut state = DeviceState::new(Alignment::Saved);
         state.begin(Operation::Clear);
         state.finish(Operation::Clear, Ok(()));
@@ -219,6 +220,18 @@ mod tests {
         assert!(state.needs_exit_warning());
         state.begin(Operation::Save);
         state.finish(Operation::Save, Ok(()));
+        assert!(!state.needs_exit_warning());
+    }
+
+    #[test]
+    fn reset_returns_to_the_saved_zero_without_unsaved_changes() {
+        let mut state = DeviceState::new(Alignment::Saved);
+        state.begin(Operation::Apply);
+        state.finish(Operation::Apply, Ok(()));
+        assert!(state.unsaved);
+        state.begin(Operation::Reset);
+        state.finish(Operation::Reset, Ok(()));
+        assert!(!state.unsaved);
         assert!(!state.needs_exit_warning());
     }
 }

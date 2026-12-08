@@ -20,6 +20,7 @@ use std::io::{Cursor, Read as _};
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
+use camino::Utf8Path;
 use eros::Context as _;
 use serde::Deserialize;
 use sha1::Sha1;
@@ -337,6 +338,7 @@ fn parent_dir(path: &str) -> &str {
 }
 
 fn full_fragment(stage: &Path, installed: &[String]) -> eros::Result<String> {
+    let stage = Utf8Path::from_path(stage).context("the Orbbec staging directory is not UTF-8")?;
     let sdk = stage.join("orbbec-sdk");
     let mut ids = Vec::new();
     for prefix in ["C", "F"] {
@@ -401,7 +403,7 @@ fn full_fragment(stage: &Path, installed: &[String]) -> eros::Result<String> {
 
 /// `rel` is the directory's path from the stage, starting with `orbbec-sdk`.
 fn directory_xml(
-    sdk: &Path,
+    sdk: &Utf8Path,
     installed: &[String],
     name: &str,
     tree: &DirTree,
@@ -437,10 +439,13 @@ fn directory_xml(
     xml
 }
 
-fn component_xml(sdk: &Path, path: &str, indent: usize) -> String {
+fn component_xml(sdk: &Utf8Path, path: &str, indent: usize) -> String {
     let pad = "    ".repeat(indent);
     let file_name = path.rsplit('/').next().unwrap_or(path);
-    let source = native_path(sdk, path);
+    let mut source = sdk.to_path_buf();
+    for part in path.split('/') {
+        source.push(part);
+    }
     format!(
         "{pad}<Component Id={} Guid=\"{}\">\n\
          {pad}    <File Id={} Name={} Source={} KeyPath=\"yes\" />\n\
@@ -449,13 +454,23 @@ fn component_xml(sdk: &Path, path: &str, indent: usize) -> String {
         component_guid(path),
         quote_attr(&wix_id("F", path)),
         quote_attr(file_name),
-        quote_attr(&source.to_string_lossy()),
+        quote_attr(source.as_str()),
     )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn wix_rejects_non_utf8_stage_path() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt as _;
+
+        let stage = Path::new(OsStr::from_bytes(b"/stage-\xff"));
+        full_fragment(stage, &["sensor.dll".to_owned()]).expect_err("WiX paths must be UTF-8");
+    }
 
     fn strings(paths: &[&str]) -> Vec<String> {
         paths.iter().map(|path| (*path).to_owned()).collect()

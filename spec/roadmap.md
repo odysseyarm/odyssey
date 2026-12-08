@@ -15,7 +15,7 @@ The workstation registers two GitHub Actions runners that share its Nix store ([
 
 ### Cached tests under nextest
 
-The test, lint and doc-test checks each run one Cargo build over the workspace, so an edit recompiles every dependency for each of them. The intended shape builds each crate's test binaries in its own derivation and runs them with nextest from a list of prebuilt binaries, as [Dassie does](https://github.com/justmoon/dassie/blob/main/spec/decisions/crate-by-crate-builds.md).
+The test, lint, and doc-test checks each run one Cargo build over the workspace, so an edit recompiles every dependency for each of them. The intended shape builds each crate's test binaries in its own derivation and runs them with nextest from a list of prebuilt binaries, as [Dassie does](https://github.com/justmoon/dassie/blob/main/spec/decisions/crate-by-crate-builds.md).
 
 - **To preserve:** Cargo's workspace-wide feature unification, integration tests' `required-features` gates, and nextest's configuration. Clippy requires a separate compile. Executable documentation must remain covered by tests.
 - **Done when:** editing one crate rebuilds and reruns only the tests of that crate and of the crates built on it, with `.config/nextest.toml` still applied.

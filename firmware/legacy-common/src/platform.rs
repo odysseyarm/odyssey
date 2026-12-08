@@ -1,6 +1,6 @@
 //! Traits each board crate (legacy-vm, legacy-atslite) implements so the core
 //! logic here stays board-independent.
-use crate::odyssey_protocol::Packet;
+use crate::odyssey_protocol::v1::{Capabilities, HostMsg, Request, UnitMsg};
 
 /// One IMU sample.
 ///
@@ -69,15 +69,15 @@ pub trait L2capChannels: Sized {
 /// Since: Odyssey Desktop 0.7.0.
 pub trait L2capReceiver {
     /// Since: Odyssey Desktop 0.7.0.
-    fn receive(&self) -> impl Future<Output = Packet>;
+    fn receive(&self) -> impl Future<Output = HostMsg>;
 }
 
 /// Since: Odyssey Desktop 0.7.0.
 pub trait L2capSender {
     /// Since: Odyssey Desktop 0.7.0.
-    fn send(&self, pkt: Packet) -> impl Future<Output = ()>;
+    fn send(&self, msg: UnitMsg) -> impl Future<Output = ()>;
     /// Since: Odyssey Desktop 0.7.0.
-    fn try_send(&self, pkt: Packet) -> Result<(), ()>;
+    fn try_send(&self, msg: UnitMsg) -> Result<(), ()>;
 }
 
 /// Turns IMU samples into the reports a board sends.
@@ -116,6 +116,23 @@ impl ImuReporter for EverySample {
             gyro,
         })
     }
+}
+
+/// The link a request arrived on, and so where its answers go.
+///
+/// Since: Unreleased.
+#[derive(Clone, Copy, Debug)]
+pub enum Link {
+    /// USB bulk, in the connection numbered by `usb::generation`.
+    Usb {
+        /// Connection the request arrived in; an answer for an older one is dropped.
+        generation: u32,
+    },
+    /// BLE L2CAP, in the session numbered by `L2capChannels::session_generation`.
+    Ble {
+        /// Session the request arrived in.
+        session: u32,
+    },
 }
 
 /// Since: Odyssey Desktop 0.7.0.
@@ -169,6 +186,27 @@ pub trait Platform {
 
     /// Waits for this board's settings worker before resetting flash hardware.
     fn settings_wait_settled(timeout: embassy_time::Duration) -> impl Future<Output = ()>;
+
+    /// Features this board implements, reported in `Hello`.
+    ///
+    /// Since: Unreleased.
+    const CAPABILITIES: Capabilities = Capabilities::BATTERY_STREAM
+        .union(Capabilities::BOOTLOADER_VERSION)
+        .union(Capabilities::FIRMWARE_IDENTITY);
+
+    /// Hands a control request this crate does not serve (bonds, pairing) to the board's control
+    /// task, which answers `request_id` on `link` itself. Returns `false` when the board has
+    /// none, and the host is answered `Unsupported`.
+    ///
+    /// Since: Unreleased.
+    fn forward_control(_request_id: u16, _request: Request, _link: Link) -> bool {
+        false
+    }
+
+    /// Sets pending ship-mode state before legacy ATS resets for power-off.
+    fn set_pending_ship_flag() -> bool {
+        false
+    }
 
     /// Update the BLE advertising name. No-op on platforms without BLE.
     ///

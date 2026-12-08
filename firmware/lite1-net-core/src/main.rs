@@ -112,10 +112,10 @@ fn build_sdc<'d, const N: usize>(
     mem: &'d mut sdc::Mem<N>,
 ) -> Result<nrf_sdc::SoftdeviceController<'d>, nrf_sdc::Error> {
     sdc::Builder::new()?
-        .support_adv()?
-        .support_peripheral()?
-        .support_phy_update_peripheral()?
-        .support_le_2m_phy()?
+        .support_adv()
+        .support_peripheral()
+        .support_phy_update_peripheral()
+        .support_le_2m_phy()
         .peripheral_count(2)? // the old link may still be up while the next one connects
         .buffer_cfg(L2CAP_MTU as u16, L2CAP_MTU as u16, L2CAP_TXQ, L2CAP_RXQ)?
         .build(p, rng, mpsl, mem)
@@ -162,7 +162,6 @@ fn set_irq_prios(p: Priority) {
 async fn main(spawner: Spawner) {
     set_irq_prios(Priority::P2);
     let mut config = embassy_nrf::config::Config::default();
-    config.gpiote_interrupt_priority = Priority::P2;
     config.time_interrupt_priority = Priority::P2;
     let p = embassy_nrf::init(config);
 
@@ -217,7 +216,7 @@ async fn main(spawner: Spawner) {
     let mpsl = MPSL.init(unwrap!(MultiprotocolServiceLayer::new(
         mpsl_p, Irqs, lfclk_cfg
     )));
-    spawner.must_spawn(mpsl_task(&*mpsl));
+    spawner.spawn(unwrap!(mpsl_task(&*mpsl)));
 
     let sdc_p = sdc::Peripherals::new(
         p.PPI_CH3, p.PPI_CH4, p.PPI_CH5, p.PPI_CH6, p.PPI_CH7, p.PPI_CH8, p.PPI_CH9, p.PPI_CH10,
@@ -227,8 +226,8 @@ async fn main(spawner: Spawner) {
     static RNG_CELL: StaticCell<Rng<'_, Async>> = StaticCell::new();
     let rng = RNG_CELL.init(Rng::new(p.RNG, Irqs));
 
-    static SDC_MEM: StaticCell<sdc::Mem<11760>> = StaticCell::new();
-    let sdc_mem = SDC_MEM.init(sdc::Mem::<11760>::new());
+    static SDC_MEM: StaticCell<sdc::Mem<11864>> = StaticCell::new();
+    let sdc_mem = SDC_MEM.init(sdc::Mem::<11864>::new());
     static SDC_CELL: StaticCell<sdc::SoftdeviceController<'_>> = StaticCell::new();
     let sdc = SDC_CELL.init(unwrap!(build_sdc(sdc_p, rng, mpsl, sdc_mem)));
 
@@ -238,7 +237,7 @@ async fn main(spawner: Spawner) {
         Mutex<NoopRawMutex, RefCell<icmsg::Sender<IpcNotify<'static>, ALIGN>>>,
     > = StaticCell::new();
     let send = SEND.init(Mutex::new(RefCell::new(send)));
-    spawner.must_spawn(receive_task(send, recv, sdc));
+    spawner.spawn(unwrap!(receive_task(send, recv, sdc)));
 
     const OUT_MAX: usize = nrf_sdc::raw::HCI_MSG_BUFFER_MAX_SIZE as usize + 1;
     let mut buffer = [0u8; OUT_MAX];

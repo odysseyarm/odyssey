@@ -248,7 +248,7 @@ fn header(p: &Palette, wizard: &Entity<Wizard>, demo: bool) -> impl IntoElement 
         .gap_4()
         .child(title)
         .child(
-            button("exit", "Back to setup", ButtonKind::Ghost, p)
+            button("exit", "Leave calibration", ButtonKind::Ghost, p)
                 .small()
                 .on_click(super::ui::act(wizard, |_, cx| Wizard::exit(cx))),
         )

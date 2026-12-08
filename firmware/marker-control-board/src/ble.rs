@@ -9,9 +9,10 @@
 //! reset comes after the write response has been sent. `firmware/better-ota/src/lib.rs` describes
 //! the whole flow.
 //!
-//! Only the bonded owner may touch the OTA characteristic: reads and writes need an encrypted link
-//! and an owner check, like the demand and mode writes. While an update is staged or in flight
-//! [`crate::OTA_ACTIVE`] keeps the marker outputs off.
+//! Only the bonded owner may touch the OTA characteristic: reads and writes need an encrypted
+//! link and an owner check, like demand and mode writes. Any connection can write one framed
+//! protocol-1 Hello request and read the matching framed response before pairing for updates.
+//! While an update is staged or in flight [`crate::OTA_ACTIVE`] keeps marker outputs off.
 
 use core::cell::RefCell;
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -31,10 +32,14 @@ use marker_control_board::security::{BondStore, Enrollment, OwnerAddressKind, Ow
 use marker_control_board::{ButtonAction, Led, OutputState, PowerButton, valid_vectors};
 use nrf_sdc::mpsl;
 use odyssey_protocol::marker_control::{
-    DEMAND_UUID, MODE_UUID, Mode, OTA_UUID, PAIRING_STATE_VERSION, SERVICE_UUID, WriteError,
-    parse_demand,
+    DEMAND_UUID, HELLO_UUID, MODE_UUID, Mode, OTA_UUID, PAIRING_STATE_VERSION, SERVICE_UUID,
+    WriteError, parse_demand,
 };
 use odyssey_protocol::ota::{Code, Image, STATUS_LEN, Status};
+use odyssey_protocol::v1::frame::{Item, Reader, Writer};
+use odyssey_protocol::v1::{
+    Capabilities, DeviceKind, Hello, HostHello, HostMsg, MAX_MESSAGE, Request, UnitMsg,
+};
 use trouble_host::att::{AttClient, AttCmd, AttReq};
 use trouble_host::prelude::{
     AdStructure, AddrKind, Address, Advertisement, AttErrorCode, BR_EDR_NOT_SUPPORTED, BdAddr,
@@ -161,6 +166,13 @@ struct MarkerService {
     mode: u8,
     #[characteristic(uuid = u128::from_be_bytes(OTA_UUID), read, write, value = [0; STATUS_LEN])]
     ota: [u8; STATUS_LEN],
+    #[characteristic(
+        uuid = u128::from_be_bytes(HELLO_UUID),
+        read,
+        write,
+        value = heapless::Vec::new()
+    )]
+    hello: heapless::Vec<u8, { MAX_MESSAGE + 2 }>,
 }
 
 /// Start of the DFU partition, from `firmware/memory/memory-marker-control-board.kdl`.
@@ -173,6 +185,56 @@ const APP_CAPACITY: u32 = 220 * 1024;
 const ERASE_PAGE: u32 = 4096;
 /// Largest OTA frame in one GATT write: the 23-byte default ATT MTU minus the 3-byte header.
 const MAX_OTA_WRITE: usize = 20;
+/// The board is reached over BLE only and has no USB product id.
+const NO_PRODUCT_ID: u16 = 0;
+
+/// Hardware uuid from FICR DEVICEID, least significant byte first.
+fn device_serial() -> [u8; 6] {
+    let low = embassy_nrf::pac::FICR.deviceid(0).read().to_le_bytes();
+    let high = embassy_nrf::pac::FICR.deviceid(1).read().to_le_bytes();
+    [low[0], low[1], low[2], low[3], high[0], high[1]]
+}
+
+fn host_hello(transfer: &[u8]) -> Option<HostHello> {
+    let mut messages = Reader::<HostMsg>::new(transfer);
+    let Item::Message(HostMsg::Request {
+        id: 1,
+        body: Request::Hello(host),
+    }) = messages.next()?
+    else {
+        return None;
+    };
+    messages.next().is_none().then_some(host)
+}
+
+/// One framed protocol-1 response to a host's Hello request.
+fn hello_transfer(host: HostHello) -> (bool, heapless::Vec<u8, { MAX_MESSAGE + 2 }>) {
+    let hello = Hello::new(
+        DeviceKind::MarkerBoard,
+        NO_PRODUCT_ID,
+        device_serial(),
+        odyssey_version::cargo_version!(),
+        odyssey_version::cargo_semver!()
+            .parse()
+            .expect("build stamp fits the 80-byte firmware version string"),
+        Capabilities::default(),
+        MAX_OTA_WRITE as u16,
+    )
+    .negotiate(host);
+    let selected = hello.selected_protocol.is_some();
+    let mut buf = [0; MAX_MESSAGE + 2];
+    let mut writer = Writer::new(&mut buf, MAX_MESSAGE + 2);
+    writer
+        .push(&UnitMsg::Response {
+            id: 1,
+            result: Ok(odyssey_protocol::v1::Response::Hello(hello)),
+        })
+        .expect("marker Hello response fits MAX_MESSAGE");
+    (
+        selected,
+        heapless::Vec::from_slice(writer.finish()).expect("response fits MAX_MESSAGE + framing"),
+    )
+}
 
 /// Status reported to the hub. The board has one update slot (0), accepts only application
 /// images, and has no net core.
@@ -379,11 +441,8 @@ pub(crate) async fn run<C: Controller, F: NorFlash>(
     seed: [u8; 32],
 ) {
     ble_crypto::init(seed);
-    let low = embassy_nrf::pac::FICR.deviceid(0).read().to_le_bytes();
-    let high = embassy_nrf::pac::FICR.deviceid(1).read().to_le_bytes();
-    let address = Address::random(odyssey_protocol::control::ble_address([
-        low[0], low[1], low[2], low[3], high[0], high[1],
-    ]));
+    let serial = device_serial();
+    let address = Address::random(odyssey_protocol::control::ble_address(serial));
     let mut resources: HostResources<DefaultPacketPool, 1, 2> = HostResources::new();
     let stack = trouble_host::new(controller, &mut resources)
         .set_random_address(address)
@@ -566,6 +625,8 @@ async fn session<F: NorFlash>(
         erased_until: 0,
     };
     server.set(&server.markers.ota, &ota_status(&receiver).encode())?;
+    server.set(&server.markers.hello, &heapless::Vec::new())?;
+    let mut negotiated = false;
     loop {
         let event = match select(
             conn.next(),
@@ -631,24 +692,46 @@ async fn session<F: NorFlash>(
                 let mut ota_write = false;
                 let error = match &event {
                     GattEvent::Read(read) if read.handle() == server.markers.ota.handle => {
-                        let encrypted = conn.raw().security_level()?.encrypted();
-                        let current = current_bond();
-                        if !encrypted {
-                            Some(AttErrorCode::INSUFFICIENT_ENCRYPTION)
-                        } else if !bonds
-                            .owner()
-                            .is_some_and(|owner| owner.permits(encrypted, current.as_ref()))
-                        {
-                            Some(AttErrorCode::INSUFFICIENT_AUTHORISATION)
+                        if !negotiated {
+                            Some(AttErrorCode::VALUE_NOT_ALLOWED)
                         } else {
-                            server.set(&server.markers.ota, &ota_status(&receiver).encode())?;
+                            let encrypted = conn.raw().security_level()?.encrypted();
+                            let current = current_bond();
+                            if !encrypted {
+                                Some(AttErrorCode::INSUFFICIENT_ENCRYPTION)
+                            } else if !bonds
+                                .owner()
+                                .is_some_and(|owner| owner.permits(encrypted, current.as_ref()))
+                            {
+                                Some(AttErrorCode::INSUFFICIENT_AUTHORISATION)
+                            } else {
+                                server.set(&server.markers.ota, &ota_status(&receiver).encode())?;
+                                None
+                            }
+                        }
+                    }
+                    GattEvent::Write(write) if write.handle() == server.markers.hello.handle => {
+                        if !matches!(
+                            write.payload().incoming(),
+                            AttClient::Request(AttReq::Write { .. })
+                        ) {
+                            Some(AttErrorCode::WRITE_NOT_PERMITTED)
+                        } else if let Some((selected, response)) =
+                            write.with_data(|_, data| host_hello(data).map(hello_transfer))
+                        {
+                            negotiated = selected;
+                            server.set(&server.markers.hello, &response)?;
                             None
+                        } else {
+                            Some(AttErrorCode::VALUE_NOT_ALLOWED)
                         }
                     }
                     GattEvent::Write(write) => {
                         let encrypted = conn.raw().security_level()?.encrypted();
                         let current = current_bond();
-                        if !encrypted {
+                        if !negotiated {
+                            Some(AttErrorCode::VALUE_NOT_ALLOWED)
+                        } else if !encrypted {
                             Some(AttErrorCode::INSUFFICIENT_ENCRYPTION)
                         } else if !bonds
                             .owner()

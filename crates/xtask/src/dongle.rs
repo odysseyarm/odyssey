@@ -1,20 +1,18 @@
 use std::fs;
-#[cfg(unix)]
-use std::os::unix::fs::PermissionsExt as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use eros::Context as _;
-
-mod uf2;
 
 use crate::cmd;
 
 const DIR: &str = "firmware/dongle-fw";
+const BOOTLOADER_DIR: &str = "firmware/dongle-bootloader";
 const TARGET: &str = "thumbv7em-none-eabihf";
 const BIN: &str = "dongle-fw";
-/// `target/<triple>/release`, relative to the crate directory.
+const BOOTLOADER_BIN: &str = "dongle-bootloader";
 const BUILT: &str = "target/thumbv7em-none-eabihf/release";
 const CHIP: &str = "nRF52840_xxAA";
+const BRIDGE_SIZE: usize = 204_800;
 
 const HW_VERSION: &str = "52";
 /// nrf-sdc links no `SoftDevice`, so the DFU package requires none.
@@ -47,41 +45,16 @@ impl Vendor {
     }
 }
 
-/// Mass-storage bootloaders (the Adafruit nRF52 one and its relatives) check
-/// this nRF52840 family id before accepting a block.
-const UF2_FAMILY: u32 = 0xADA5_2840;
-
 #[derive(clap::Subcommand)]
 pub(crate) enum Cmd {
-    /// Build and convert the firmware to Intel HEX (the toolchain's llvm-objcopy).
-    Hex,
-    /// Build the signed DFU packages, one per vendor bootloader (nrfutil).
-    DfuPkg,
-    /// Build the UF2 that mass-storage bootloaders (the Adafruit nRF52 one and
-    /// its relatives) take dropped onto the drive they expose.
-    Uf2,
-    /// Everything a release ships, named for the version in Cargo.toml, in
-    /// firmware/dongle-fw/dist: .hex for programmers and bootloaders that take
-    /// Intel HEX (probes), .uf2 for mass-storage bootloaders, and a signed .zip
-    /// per vendor bootloader (Fanstel, Laird) for serial DFU, which is what the
-    /// app updates over.
+    /// Build app.bin and four vendor-signed provisioning ZIPs in firmware/dongle-fw/dist.
     Dist,
     /// Fail when tracked files differ from HEAD: the check `dist` runs before
     /// building. A build from a prebuilt tree (`ODYSSEY_PREBUILT`) cannot run it,
     /// because that tree is built from a source copy without git metadata, so the
     /// release workflow runs this on the real checkout first.
     CheckClean,
-    /// Build the DFU package and flash it over the bootloader's serial port.
-    /// The vendor must match the dongle's bootloader or it rejects the package.
-    Flash {
-        #[arg(long, value_enum)]
-        vendor: Vendor,
-        #[arg(long, default_value = "COM78")]
-        port: String,
-        #[arg(long, default_value = "115200")]
-        baud: String,
-    },
-    /// Print where the ELF, HEX and DFU packages are built.
+    /// Print build and distribution paths.
     Paths,
     /// Print the defmt log the firmware writes to its serial port.
     Attach {
@@ -90,8 +63,8 @@ pub(crate) enum Cmd {
     },
     /// Build and run on an nRF52840 DK with RTT logging (probe-rs).
     FlashDk,
-    /// Build and program the app over SWD (probe-rs), erasing only the sectors it
-    /// covers. Needs the stock bootloader already installed.
+    /// Build and program the app over SWD (probe-rs), erasing only its sectors.
+    /// Needs the Odyssey stage already installed.
     FlashSwd,
     /// Add the published release to the nightly manifest so desktops prompt for it.
     /// Run after the release workflow has published the assets.
@@ -101,73 +74,74 @@ pub(crate) enum Cmd {
     },
     /// Attach probe-rs to a running DK.
     AttachDk,
+    /// Write an offline firmware pack holding this checkout's app and stage
+    /// packages, to test setup and updates through Odyssey Desktop before
+    /// publishing. Point Desktop at OUT with `ODYSSEY_OFFLINE=1` and
+    /// `ODYSSEY_FIRMWARE_PACK_DIR`.
+    LocalPack {
+        /// The folder to write the pack into.
+        out: PathBuf,
+        /// Prebuilt `dist` output, such as a Nix `dongle-dist` output.
+        /// Without it, `dist` runs first; it needs a clean tree.
+        #[arg(long)]
+        images: Option<PathBuf>,
+    },
 }
 
 pub(crate) fn run(command: Cmd) -> eros::Result<()> {
     match command {
-        Cmd::Hex => hex(),
-        Cmd::DfuPkg => {
-            hex()?;
-            dfu_pkg(&Vendor::ALL)
-        }
-        Cmd::GenRelease { min_desktop } => {
-            let version = cmd::package_version(DIR)?;
-            let assets = Vendor::ALL.map(|vendor| {
-                let name = vendor.name();
-                (
-                    format!("dfu-{name}"),
-                    format!("{BIN}-{version}-dfu-{name}.zip"),
-                )
-            });
-            crate::firmware::gen_asset_release(
-                "dongle",
-                &format!("dongle-v{version}"),
-                &version,
-                &min_desktop,
-                &assets,
-            )
-        }
-        Cmd::Uf2 => {
-            hex()?;
-            uf2()
-        }
+        Cmd::GenRelease { min_desktop } => crate::firmware::gen_asset_release(
+            "dongle",
+            &cmd::package_version(DIR)?,
+            &semver::Version::parse(&cmd::package_version(BOOTLOADER_DIR)?)?,
+            &min_desktop,
+            &[
+                "app",
+                "bridge-fanstel",
+                "bridge-laird",
+                "bootloader-fanstel",
+                "bootloader-laird",
+            ],
+        ),
+        Cmd::LocalPack { out, images } => crate::firmware::write_local_pack(
+            &out,
+            &if let Some(images) = images {
+                images
+            } else {
+                dist()?;
+                cmd::root().join(DIR).join("dist")
+            },
+            "dongle",
+            serde_json::json!({
+                "version": odyssey_version::version_for(&cmd::package_version(DIR)?, &cmd::root()),
+                "requires_bootloader": cmd::package_version(BOOTLOADER_DIR)?,
+                "requires_netcore": 0,
+                "files": {
+                    "app": {},
+                    "bridge-fanstel": {},
+                    "bridge-laird": {},
+                    "bootloader-fanstel": {},
+                    "bootloader-laird": {},
+                },
+            }),
+        ),
         Cmd::FlashSwd => {
-            hex()?;
+            let source = build(DIR, BIN)?;
             cmd::run(
                 cmd::at(DIR, "probe-rs")
-                    .args([
-                        "download",
-                        "--chip",
-                        CHIP,
-                        "--binary-format",
-                        "hex",
-                        "--verify",
-                        "--reset",
-                    ])
-                    .arg(hex_file()),
+                    .args(["download", "--chip", CHIP, "--verify", "--reset"])
+                    .arg(source),
             )
         }
         Cmd::Dist => dist(),
-        Cmd::CheckClean => cmd::require_clean_tree(DIR),
-        Cmd::Flash { vendor, port, baud } => {
-            hex()?;
-            dfu_pkg(&[vendor])?;
-            println!("==> DFU over serial port {port} (baud {baud})");
-            cmd::run(
-                cmd::at(DIR, "nrfutil")
-                    .args(["nrf5sdk-tools", "dfu", "serial", "-pkg"])
-                    .arg(dfu_zip(vendor))
-                    .args(["-p", &port, "-b", &baud, "--flow-control", "true"]),
-            )?;
-            println!("Done.");
-            Ok(())
+        Cmd::CheckClean => {
+            cmd::require_clean_tree(DIR)?;
+            cmd::require_clean_tree(BOOTLOADER_DIR)
         }
         Cmd::Paths => {
-            println!("ELF: ./{BUILT}/{BIN}");
-            println!("HEX: {}", hex_file());
-            for vendor in Vendor::ALL {
-                println!("ZIP ({}): {}", vendor.name(), dfu_zip(vendor));
-            }
+            println!("App ELF: {DIR}/{BUILT}/{BIN}");
+            println!("Stage ELF: {BOOTLOADER_DIR}/{BUILT}/{BOOTLOADER_BIN}");
+            println!("Release assets: {DIR}/dist");
             Ok(())
         }
         Cmd::Attach { port } => cmd::run(
@@ -196,153 +170,140 @@ fn elf() -> String {
     format!("./{BUILT}/{BIN}")
 }
 
-fn hex_file() -> String {
-    format!("./{BUILT}/{BIN}.hex")
+fn package(kind: &str, vendor: Vendor) -> String {
+    format!("{kind}-{}.zip", vendor.name())
 }
 
-fn uf2_file() -> String {
-    format!("./{BUILT}/{BIN}.uf2")
-}
-
-fn dfu_zip(vendor: Vendor) -> String {
-    format!("./{BUILT}/{BIN}-dfu-{}.zip", vendor.name())
-}
-
-fn hex() -> eros::Result<()> {
-    println!("==> Building and converting to HEX (llvm-objcopy)");
-    match crate::firmware::prebuilt() {
-        // The ELF is already built. Put it where a cargo build would have.
-        Some(tree) => {
-            let to = cmd::root().join(DIR).join(BUILT).join(BIN);
-            let parent = to.parent().expect("the ELF path has a parent");
-            fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
-            copy(&tree.join(DIR).join(BUILT).join(BIN), &to)?;
-            // llvm-objcopy gives its outputs the input's mode, and the DFU binary is
-            // padded in place, so the read-only store mode cannot carry over.
-            let mut permissions = fs::metadata(&to)?.permissions();
-            #[cfg(unix)]
-            permissions.set_mode(permissions.mode() | 0o200);
-            #[cfg(windows)]
-            permissions.set_readonly(false);
-            fs::set_permissions(&to, permissions)
-                .with_context(|| format!("making {} writable", to.display()))?;
-        }
-        None => cmd::run(cmd::at(DIR, "cargo").args([
+fn build(dir: &str, bin: &str) -> eros::Result<PathBuf> {
+    let source = if let Some(tree) = crate::firmware::prebuilt() {
+        tree.join(dir).join(BUILT).join(bin)
+    } else {
+        cmd::run(cmd::at(dir, "cargo").args([
             "build",
             "--release",
             "--bin",
-            BIN,
+            bin,
             "--target",
             TARGET,
-        ]))?,
+        ]))?;
+        cmd::root().join(dir).join(BUILT).join(bin)
+    };
+    if !source.is_file() {
+        eros::bail!("missing ELF: {}", source.display());
     }
-    let hex = hex_file();
-    cmd::print_size(DIR, elf())?;
-    cmd::run(
-        cmd::at(DIR, cmd::llvm_objcopy()?)
-            .args(["-O", "ihex"])
-            .arg(elf())
-            .arg(&hex),
-    )?;
-    println!("HEX: {hex}");
-    // A peek at the first records only. Failing to read them is not an error.
-    if let Ok(text) = fs::read_to_string(cmd::root().join(DIR).join(&hex)) {
-        for line in text.lines().take(2) {
-            println!("{line}");
-        }
-    }
-    Ok(())
+    Ok(source)
 }
 
-fn dfu_pkg(vendors: &[Vendor]) -> eros::Result<()> {
-    println!("==> Creating DFU packages (nrfutil)");
-    let version = cmd::package_version(DIR)?;
-    let application_version = application_version(&version)?.to_string();
-    let memory = fs::read_to_string(cmd::root().join(DIR).join("memory-dongle.kdl"))?;
+fn objcopy(source: &Path, output: &Path) -> eros::Result<()> {
+    cmd::run(
+        cmd::at(DIR, cmd::llvm_objcopy()?)
+            .args(["-O", "binary"])
+            .arg(source)
+            .arg(output),
+    )
+}
+
+fn flash_size(region: &str) -> eros::Result<usize> {
+    let memory = fs::read_to_string(cmd::root().join("firmware/memory/memory-dongle.kdl"))?;
     let memory = match memory.parse::<memory_spec::MemorySpec>() {
         Ok(memory) => memory,
         Err(error) => eros::bail!("invalid dongle memory layout: {error}"),
     };
-    let regions = memory.regions();
-    let application = &regions["flash"]["app_flash"];
-    let maximum = usize::try_from(application.length())?;
-    let binary = format!("./{BUILT}/{BIN}.dfu.bin");
-    cmd::run(
-        cmd::at(DIR, cmd::llvm_objcopy()?)
-            .args(["-O", "binary"])
-            .arg(elf())
-            .arg(&binary),
-    )?;
-    let path = cmd::root().join(DIR).join(&binary);
-    let mut image = fs::read(&path)?;
-    if image.is_empty() || image.len() > maximum {
-        eros::bail!("dongle application exceeds memory-map bounds");
-    }
-    image.resize(maximum, 0xff);
-    fs::write(path, image)?;
-    for &vendor in vendors {
-        let pkg = dfu_zip(vendor);
-        cmd::run(
-            cmd::at(DIR, "nrfutil")
-                .args([
-                    "nrf5sdk-tools",
-                    "pkg",
-                    "generate",
-                    "--hw-version",
-                    HW_VERSION,
-                ])
-                .args(["--application-version", &application_version])
-                .args(["--sd-req", SD_REQ, "--application"])
-                .arg(&binary)
-                .args(["--key-file", vendor.key_file(), &pkg]),
-        )?;
-        println!("PKG ({}): {pkg}", vendor.name());
+    Ok(usize::try_from(memory.regions()["flash"][region].length())?)
+}
+
+fn app_image(built: &Path) -> eros::Result<()> {
+    let source = build(DIR, BIN)?;
+    cmd::print_size(DIR, &source)?;
+    let output = built.join("app.bin");
+    objcopy(&source, &output)?;
+    let len = fs::metadata(&output)?.len();
+    if len == 0 || len > flash_size("app_flash")? as u64 {
+        eros::bail!("dongle application exceeds active-slot bounds");
     }
     Ok(())
 }
 
-fn uf2() -> eros::Result<()> {
-    println!("==> Converting to UF2");
-    let dir = cmd::root().join(DIR);
-    let hex_path = dir.join(hex_file());
-    let hex = fs::read_to_string(&hex_path)
-        .with_context(|| format!("could not read {}", hex_path.display()))?;
-    let uf2 = uf2_file();
-    let uf2_path = dir.join(&uf2);
-    fs::write(&uf2_path, uf2::from_ihex(&hex, UF2_FAMILY)?)
-        .with_context(|| format!("could not write {}", uf2_path.display()))?;
-    println!("UF2: {uf2}");
+fn stage_packages() -> eros::Result<()> {
+    let version = application_version(&cmd::package_version(BOOTLOADER_DIR)?)?.to_string();
+    let source = build(BOOTLOADER_DIR, BOOTLOADER_BIN)?;
+    let built = cmd::root().join(DIR).join(BUILT);
+    fs::create_dir_all(&built)?;
+    let raw = built.join("bootloader.bin");
+    objcopy(&source, &raw)?;
+    let len = fs::metadata(&raw)?.len();
+    if len == 0 || len > flash_size("stage")? as u64 {
+        eros::bail!("dongle stage exceeds its flash region");
+    }
+    for kind in ["bootloader", "bridge"] {
+        let padded;
+        let binary = if kind == "bridge" {
+            let stage = bridge_payload();
+            padded = built.join("bridge.bin");
+            fs::write(&padded, stage)?;
+            &padded
+        } else {
+            &raw
+        };
+        for vendor in Vendor::ALL {
+            let pkg = built.join(package(kind, vendor));
+            cmd::run(
+                cmd::at(DIR, "nrfutil")
+                    .args([
+                        "nrf5sdk-tools",
+                        "pkg",
+                        "generate",
+                        "--hw-version",
+                        HW_VERSION,
+                        "--application-version",
+                        &version,
+                        "--sd-req",
+                        SD_REQ,
+                        "--application",
+                    ])
+                    .arg(binary)
+                    .args(["--key-file", vendor.key_file()])
+                    .arg(&pkg),
+            )?;
+            println!("PKG ({}): {}", vendor.name(), pkg.display());
+        }
+    }
     Ok(())
+}
+
+/// An inert image that only moves the factory bootloader's recorded application
+/// size. It must not be the stage: Odyssey DFU would then be offered inside a span
+/// the factory bootloader checksums. The reset handler parks until the next reset.
+fn bridge_payload() -> Vec<u8> {
+    let mut bridge = vec![0xff; BRIDGE_SIZE];
+    bridge[..4].copy_from_slice(&0x2000_1000_u32.to_le_bytes());
+    bridge[4..8].copy_from_slice(&0x0000_1009_u32.to_le_bytes());
+    // Thumb `b .` at 0x1008.
+    bridge[8..10].copy_from_slice(&[0xfe, 0xe7]);
+    bridge
 }
 
 fn dist() -> eros::Result<()> {
     if crate::firmware::prebuilt().is_none() {
         cmd::require_clean_tree(DIR)?;
+        cmd::require_clean_tree(BOOTLOADER_DIR)?;
     }
-    hex()?;
-    uf2()?;
-    dfu_pkg(&Vendor::ALL)?;
-    let version = cmd::package_version(DIR)?;
     let crate_dir = cmd::root().join(DIR);
+    let built = crate_dir.join(BUILT);
+    fs::create_dir_all(&built)?;
+    app_image(&built)?;
+    stage_packages()?;
     let out = crate_dir.join("dist");
     if out.exists() {
         fs::remove_dir_all(&out).with_context(|| format!("removing {}", out.display()))?;
     }
     fs::create_dir_all(&out).with_context(|| format!("creating {}", out.display()))?;
-    let built = crate_dir.join(BUILT);
-    let mut files = vec![
-        (format!("{BIN}.hex"), format!("{BIN}-{version}.hex")),
-        (format!("{BIN}.uf2"), format!("{BIN}-{version}.uf2")),
-    ];
+    copy(&built.join("app.bin"), &out.join("app.bin"))?;
     for vendor in Vendor::ALL {
-        let name = vendor.name();
-        files.push((
-            format!("{BIN}-dfu-{name}.zip"),
-            format!("{BIN}-{version}-dfu-{name}.zip"),
-        ));
-    }
-    for (from, to) in files {
-        copy(&built.join(from), &out.join(to))?;
+        for kind in ["bootloader", "bridge"] {
+            let name = package(kind, vendor);
+            copy(&built.join(&name), &out.join(&name))?;
+        }
     }
     Ok(())
 }
@@ -358,23 +319,33 @@ fn copy(from: &Path, to: &Path) -> eros::Result<()> {
 /// already flashed, so this has to rise with every release. major*10000 +
 /// minor*100 + patch keeps it monotonic and readable: 0.1.10 -> 110.
 fn application_version(version: &str) -> eros::Result<u32> {
-    let parts: Vec<&str> = version.split('.').collect();
-    let [major, minor, patch] = parts.as_slice() else {
-        eros::bail!("version {version} is not major.minor.patch");
-    };
-    let mut number = 0;
-    for (part, scale) in [(major, 10000), (minor, 100), (patch, 1)] {
-        let value = part
-            .parse::<u32>()
-            .with_context(|| format!("version {version}: {part} is not a number"))?;
-        number += value * scale;
+    let version = semver::Version::parse(version)?;
+    if !version.pre.is_empty()
+        || !version.build.is_empty()
+        || version.minor >= 100
+        || version.patch >= 100
+    {
+        eros::bail!("version {version} cannot be encoded as a Nordic application version");
     }
-    Ok(number)
+    let number = version
+        .major
+        .checked_mul(10000)
+        .and_then(|major| major.checked_add(version.minor * 100 + version.patch))
+        .context("Nordic application version overflows")?;
+    Ok(u32::try_from(number)?)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bridge_is_an_inert_image_of_the_bridge_size() {
+        let bridge = bridge_payload();
+        assert_eq!(bridge.len(), BRIDGE_SIZE);
+        assert_eq!(bridge[..10], [0, 0x10, 0, 0x20, 9, 0x10, 0, 0, 0xfe, 0xe7]);
+        assert!(bridge[10..].iter().all(|&byte| byte == 0xff));
+    }
 
     #[test]
     fn application_version_rises_with_every_component() {
@@ -389,5 +360,8 @@ mod tests {
         application_version("0.1").expect_err("missing patch is rejected");
         application_version("0.1.2.3").expect_err("fourth version component is rejected");
         application_version("0.1.10-rc1").expect_err("prerelease version is rejected");
+        application_version("0.100.0").expect_err("minor must fit two digits");
+        application_version("0.0.100").expect_err("patch must fit two digits");
+        application_version("429497.0.0").expect_err("version must fit a u32");
     }
 }

@@ -9,10 +9,12 @@ use backon::{ConstantBuilder, Retryable as _};
 use eframe::egui;
 use eros::{Context as _, Result};
 use nusb::{DeviceId, DeviceInfo};
-use odyssey_protocol::control::device::TransportMode;
-use odyssey_usb::device::{GeneralSettings, MuxDevice, ProductId, VmConnectionInfo, VmDevice};
-use odyssey_usb::packets::vm::{AccelConfig, GeneralConfig, GyroConfig, Port, PropKind, Props};
-use opencv_ros_camera::RosOpenCvIntrinsics;
+use odyssey_protocol::v1::{CameraConfig, ConfigValue, TransportMode};
+use odyssey_protocol::{AccelConfig, GyroConfig, Port};
+use odyssey_usb::device::{
+    GeneralSettings, MuxDevice, ProductId, Session, VmConnectionInfo, VmDevice,
+};
+use opencv_ros_camera::{RosOpenCvIntrinsics, RosOpenCvIntrinsicsPod};
 use pag_sensor_settings::{PagAction, PagSensorSettingsForm};
 use paj_sensor_settings::PajSensorSettingsForm;
 use parking_lot::Mutex;
@@ -198,14 +200,14 @@ impl ConfigWindow {
     }
 
     #[cfg(feature = "sim")]
-    pub(crate) fn connect_simulated(&mut self, device: VmDevice) {
+    pub(crate) fn connect_simulated(&mut self, simulator: Arc<odyssey_sim::Simulator>) {
         self.synthetic = true;
         self.begin_operation(Operation::Connect);
         let attempt = self.connection_attempt;
         let sender = Arc::clone(&self.sender);
         self.task = Some(self.runtime.spawn(async move {
-            let result = match load_settings(&device).await {
-                Ok(settings) => OperationResult::Connected {
+            let result = match connect_simulated(&simulator).await {
+                Ok((device, settings)) => OperationResult::Connected {
                     device,
                     settings: Box::new(settings),
                 },
@@ -1413,26 +1415,12 @@ impl GeneralSettingsForm {
             ));
         }
 
-        let uuid_prop = match retry(|| device.read_prop(PropKind::Uuid), timeout, 3).await {
-            Some(Ok(p)) => p,
+        let uuid = match retry(|| device.read_uuid(), timeout, 3).await {
+            Some(Ok(uuid)) => uuid,
             Some(Err(e)) => return Err(e.into()),
             None => return Err(eros::error!("Timeout reading UUID after 3 attempts")),
         };
-        let product_id_prop =
-            match retry(|| device.read_prop(PropKind::ProductId), timeout, 3).await {
-                Some(Ok(p)) => p,
-                Some(Err(e)) => return Err(e.into()),
-                None => {
-                    return Err(eros::error!("Timeout reading ProductId after 3 attempts"));
-                }
-            };
-
-        let Props::Uuid(uuid) = uuid_prop else {
-            return Err(eros::error!("Unexpected prop variant for Uuid"));
-        };
-        let Props::ProductId(product_id) = product_id_prop else {
-            return Err(eros::error!("Unexpected prop variant for ProductId"));
-        };
+        let product_id = device.hello().product_id;
         let form = Self {
             device_uuid: uuid,
             device_pid: product_id,
@@ -1477,31 +1465,30 @@ impl GeneralSettingsForm {
     async fn apply(&self, device: &VmDevice) -> Result<GeneralSettings> {
         let config = self.config()?;
 
-        // The protocol writes one `GeneralConfig` field per request.
+        let camera = |intrinsics: &RosOpenCvIntrinsics<f32>| {
+            CameraConfig::from(RosOpenCvIntrinsicsPod::from(intrinsics))
+        };
+        // The protocol writes one `ConfigValue` per request.
         device
-            .write_config(GeneralConfig::ImpactThreshold(config.impact_threshold))
+            .write_config(ConfigValue::ImpactThreshold(config.impact_threshold))
             .await?;
         device
-            .write_config(GeneralConfig::SuppressMs(config.suppress_ms))
+            .write_config(ConfigValue::SuppressMs(config.suppress_ms))
             .await?;
         device
-            .write_config(GeneralConfig::AccelConfig(config.accel_config))
+            .write_config(ConfigValue::Accel(config.accel_config.into()))
             .await?;
         device
-            .write_config(GeneralConfig::GyroConfig(config.gyro_config))
+            .write_config(ConfigValue::Gyro(config.gyro_config.into()))
             .await?;
         device
-            .write_config(GeneralConfig::CameraModelNf(
-                (&config.camera_model_nf).into(),
-            ))
+            .write_config(ConfigValue::CameraNf(camera(&config.camera_model_nf)))
             .await?;
         device
-            .write_config(GeneralConfig::CameraModelWf(
-                (&config.camera_model_wf).into(),
-            ))
+            .write_config(ConfigValue::CameraWf(camera(&config.camera_model_wf)))
             .await?;
         device
-            .write_config(GeneralConfig::StereoIso(config.stereo_iso))
+            .write_config(ConfigValue::StereoIso(config.stereo_iso.into()))
             .await?;
 
         Ok(config)
@@ -1575,9 +1562,20 @@ async fn connect(
     }
 
     tracing::debug!("Attempting to connect to device...");
-    let device = target.connect().await.inspect_err(|e| {
-        tracing::error!("Device connection failed: {e:?}");
-    })?;
+    let device = target
+        .connect()
+        .await
+        .and_then(Session::into_device)
+        .inspect_err(|e| {
+            tracing::error!("Device connection failed: {e:?}");
+        })?;
+    if let Some(mismatch) = device.schema_mismatch() {
+        tracing::warn!(
+            "device data schema {:02x?} differs from this build's {:02x?}; reports may not decode",
+            mismatch.unit,
+            mismatch.host
+        );
+    }
 
     tracing::debug!("Connection successful, disabling any active streams...");
     // Streams a previous session left enabled would flood the new connection.
@@ -1588,6 +1586,18 @@ async fn connect(
 
     let settings = load_settings(&device).await?;
     tracing::debug!("All settings loaded, setting device...");
+    Ok((device, settings))
+}
+
+#[cfg(feature = "sim")]
+async fn connect_simulated(
+    simulator: &odyssey_sim::Simulator,
+) -> Result<(VmDevice, LoadedSettings)> {
+    let device = simulator
+        .connect_unit_usb(odyssey_sim::UNIT_UUID)
+        .await?
+        .into_device()?;
+    let settings = load_settings(&device).await?;
     Ok((device, settings))
 }
 
@@ -1673,7 +1683,10 @@ async fn scan_devices(mut existing_muxes: Vec<ExistingMux>) -> Result<ScannedDev
             existing_muxes.swap_remove(index)
         } else {
             let id = hub_info.id();
-            let mux = match MuxDevice::connect_usb(hub_info).await {
+            let mux = match MuxDevice::connect_usb(hub_info)
+                .await
+                .and_then(Session::into_device)
+            {
                 Ok(mux) => mux,
                 Err(error) => {
                     tracing::warn!("Failed to connect to mux: {error:#}");

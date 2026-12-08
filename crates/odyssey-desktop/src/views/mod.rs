@@ -9,7 +9,7 @@ mod settings;
 pub(crate) mod zero;
 
 pub(crate) use accessories::AccessoriesView;
-pub(crate) use device_label::device_label;
+pub(crate) use device_label::{device_label, dongle_message};
 pub(crate) use home::{HomeEvent, HomeView};
 pub(crate) use pairing::PairingView;
 pub(crate) use settings::SettingsView;

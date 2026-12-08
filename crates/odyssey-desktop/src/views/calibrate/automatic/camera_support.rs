@@ -26,26 +26,23 @@ pub(super) fn notice(status: &RuntimeStatus) -> Option<Notice> {
     match status {
         RuntimeStatus::Available { .. } => None,
         RuntimeStatus::NotFound { tried } => {
-            let mut details = vec!["The camera library was looked for in this order:".to_string()];
-            details.extend(tried.iter().map(|line| format!("• {line}")));
+            let mut details = vec!["Odyssey looked for the camera software here:".to_string()];
+            details.extend(tried.iter().cloned());
             details.push(format!(
                 "To use an install in another location, set the environment variable {SDK_DIR_ENV} to the \
                  folder that contains {LIBRARY_NAME}, then restart the app."
             ));
             Some(Notice {
-                title: "Camera support isn't installed".to_string(),
-                detail: "Calibrating with a camera needs Orbbec's free camera software. Get it, install it, \
-                         and this page notices by itself."
-                    .to_string(),
+                title: "Camera software isn't installed".to_string(),
+                detail: "Install Orbbec's free camera software to use this camera.".to_string(),
                 details,
                 offer_download: true,
             })
         }
         RuntimeStatus::LoadFailed { library, error } => Some(Notice {
-            title: "Camera support couldn't start".to_string(),
+            title: "Camera software couldn't start".to_string(),
             detail:
-                "The camera library was found but could not be loaded. Restarting the app or the \
-                     computer sometimes clears this."
+                "Restart Odyssey. If the camera software still won't start, restart the computer."
                     .to_string(),
             details: vec![format!("Library: {library}"), format!("Error: {error}")],
             offer_download: false,
@@ -53,7 +50,7 @@ pub(super) fn notice(status: &RuntimeStatus) -> Option<Notice> {
         RuntimeStatus::UnsupportedVersion { found, supported } => Some(Notice {
             title: "The camera software is the wrong version".to_string(),
             detail: format!(
-                "Orbbec SDK {found} is installed. This app works with Orbbec SDK {supported}."
+                "Orbbec camera software {found} is installed. Install version {supported}."
             ),
             details: vec![
                 format!("Installed version: {found}"),

@@ -10,15 +10,17 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use eros::Context as _;
-use odyssey_hub_common::device::{Device, DeviceCapabilities, EventsTransport, Transport};
-use odyssey_hub_common::firmware_version::FirmwareVersion;
-use odyssey_protocol::{PropKind, Props, Version};
+use odyssey_hub_common::device::{Device, DeviceGate, DfuMode, EventsTransport, Transport};
+use odyssey_protocol::v1::{Capabilities, Prop, PropId};
 use odyssey_usb::device::VmDevice;
-use odyssey_usb::packets::vm::PacketData;
+use parking_lot::Mutex;
 use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
 
 use super::UsbDeviceManager;
+use crate::device_tasks::connection::{
+    Connection, Unserved, classify, firmware_identity, schema_gate, unserved_radio_device,
+};
 use crate::device_tasks::context::{
     DeviceAddress, DeviceHandles, DeviceTaskContext, RunningDevice,
 };
@@ -26,7 +28,6 @@ use crate::device_tasks::handler::{DeviceConnections, DeviceHandler, DeviceHandl
 use crate::device_tasks::messages::{DeviceChannels, DeviceTaskMessage, Message};
 use crate::device_tasks::native_ble::BondedUnits;
 use crate::device_tasks::netcore_probe::spawn_packet_probes;
-use crate::device_tasks::semver::semver_at_least;
 use crate::device_tasks::transport_selection::TransportSelection;
 
 /// Capacity of a handler's control channel.
@@ -36,13 +37,8 @@ const HANDLER_CHANNEL_CAPACITY: usize = 32;
 /// advertises but refuses the link is not retried on every scan.
 const RELINK_BACKOFF: Duration = Duration::from_secs(10);
 
-/// The first packet a fresh link carries is sometimes lost, so the version read is re-sent.
-const VERSION_READ_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(2);
-const VERSION_READ_ATTEMPTS: usize = 3;
-
-/// First device protocol that carries pairing, bond and mode control as `DeviceControl`
-/// packets, so the unit needs no USB cable for them.
-const DEVICE_CONTROL_PROTOCOL: [u16; 3] = [0, 3, 0];
+/// Units listed without a handler, by BLE address. Shared with the link tasks that list them.
+type UnservedUnits = Arc<Mutex<HashMap<DeviceAddress, Device>>>;
 
 /// What the manager remembers between scans.
 #[derive(Default)]
@@ -52,6 +48,9 @@ pub(super) struct SystemBluetoothUnits {
     /// One task per unit that has, or is opening, a link. A unit stays here through its
     /// back-off, which is what stops a second link to it from being opened.
     links: HashMap<DeviceAddress, tokio::task::JoinHandle<()>>,
+    /// Units in reach that answered but are not served. They are not linked again while in
+    /// reach, and leave the device list once they are out of it.
+    unserved: UnservedUnits,
 }
 
 impl UsbDeviceManager {
@@ -80,8 +79,24 @@ impl UsbDeviceManager {
                 return;
             }
         };
+        let departed: Vec<Device> = {
+            let mut unserved = state.unserved.lock();
+            let gone: Vec<DeviceAddress> = unserved
+                .keys()
+                .filter(|address| !in_reach.contains(address))
+                .copied()
+                .collect();
+            gone.iter()
+                .filter_map(|address| unserved.remove(address))
+                .collect()
+        };
+        for device in departed {
+            self.context.send_message(Message::Disconnect(device)).await;
+        }
         for address in in_reach {
+            let listed = state.unserved.lock().contains_key(&address);
             if state.links.contains_key(&address)
+                || listed
                 || handler_running(&self.device_handles, address).await
             {
                 continue;
@@ -93,6 +108,7 @@ impl UsbDeviceManager {
                     address,
                     self.context.clone(),
                     Arc::clone(&self.device_handles),
+                    Arc::clone(&state.unserved),
                 )),
             );
         }
@@ -113,10 +129,24 @@ struct Registered {
     commands: mpsc::Sender<DeviceTaskMessage>,
 }
 
+/// How opening a unit's link ended.
+enum Outcome {
+    Linked(Registered),
+    /// A handler already serves the unit.
+    ServedElsewhere,
+    /// The unit answered but is not served; it is in the device list as it is.
+    Listed,
+}
+
 /// Open, register and watch one unit's link, then wait out the back-off.
-async fn serve_unit(address: DeviceAddress, context: DeviceTaskContext, handles: DeviceHandles) {
-    match register(address, &context, &handles).await {
-        Ok(Some(Registered {
+async fn serve_unit(
+    address: DeviceAddress,
+    context: DeviceTaskContext,
+    handles: DeviceHandles,
+    unserved: UnservedUnits,
+) {
+    match register(address, &context, &handles, &unserved).await {
+        Ok(Outcome::Linked(Registered {
             vm_device,
             commands,
         })) => {
@@ -131,27 +161,34 @@ async fn serve_unit(address: DeviceAddress, context: DeviceTaskContext, handles:
                 () = commands.closed() => {}
             }
         }
-        Ok(None) => debug!("{address:02x?} is served by another link, leaving it"),
+        Ok(Outcome::ServedElsewhere) => {
+            debug!("{address:02x?} is served by another link, leaving it");
+        }
+        Ok(Outcome::Listed) => {}
         Err(e) => warn!("System Bluetooth link to {address:02x?} failed: {e}"),
     }
     tokio::time::sleep(RELINK_BACKOFF).await;
 }
 
-/// Connect to the unit and give it a handler whose events device is the new link. `None`
-/// when a handler already serves the unit (its uuid can differ from the address it
-/// advertises with), in which case the link is dropped again.
+/// Connect to the unit and give it a handler whose events device is the new link, or list it
+/// when its gate says it cannot be served. A handler that already serves the unit (its uuid
+/// can differ from the address it advertises with) is left alone and the link is dropped.
 async fn register(
     address: DeviceAddress,
     context: &DeviceTaskContext,
     handles: &DeviceHandles,
-) -> eros::Result<Option<Registered>> {
-    let vm_device = VmDevice::connect_via_l2cap(address)
-        .await
+    unserved: &UnservedUnits,
+) -> eros::Result<Outcome> {
+    let connected = classify(VmDevice::connect_via_l2cap(address).await)
         .context("Opening the L2CAP channels failed")?;
-    let version = read_version(&vm_device)
-        .await
-        .context("Reading the firmware version failed")?;
-    let selection = TransportSelection::for_protocol(version.protocol_semver);
+    let (vm_device, hello) = match connected {
+        Connection::Ready { device, hello } => (device, hello),
+        Connection::Unserved(kind) => {
+            list_unserved(address, kind, context, unserved).await;
+            return Ok(Outcome::Listed);
+        }
+    };
+    let selection = TransportSelection::for_hello(&hello);
     // Firmware that picks its own transport shares one set of streams between its links, so
     // only the older firmware has leftovers from a previous session to clear.
     if selection == TransportSelection::Manual {
@@ -161,36 +198,28 @@ async fn register(
             .context("Clearing the streams of a previous session failed")?;
     }
 
-    let uuid = match vm_device.read_prop(PropKind::Uuid).await {
-        Ok(Props::Uuid(uuid)) => uuid,
-        _ => address,
-    };
-    let product_id = match vm_device.read_prop(PropKind::ProductId).await {
-        Ok(Props::ProductId(id)) => id,
-        _ => 0,
-    };
+    let uuid = hello.serial;
     let name = device_name(&vm_device, address, context).await;
 
-    let mut capabilities = DeviceCapabilities::EVENTS;
-    if selection == TransportSelection::Automatic {
-        capabilities.insert(DeviceCapabilities::AUTO_TRANSPORT);
-    }
-    let packet_control = semver_at_least(version.protocol_semver, DEVICE_CONTROL_PROTOCOL);
-    if packet_control {
-        capabilities.insert(DeviceCapabilities::CONTROL);
-    }
+    let gate = schema_gate(uuid, &hello);
+    let streams = gate != DeviceGate::SchemaMismatch;
+    let packet_control = hello.capabilities.contains(Capabilities::DEVICE_CONTROL);
     // No `Transport` value names the system adapter: the units' OTA and device-list
     // handling for a Bluetooth-only unit keys on `UsbMux`.
     let device = Device {
         uuid,
         transport: Transport::UsbMux,
-        capabilities,
-        firmware_identity: FirmwareVersion::default(),
-        firmware_version: version.firmware_semver,
+        control: packet_control,
+        dfu: DfuMode::None,
+        auto_transport: selection == TransportSelection::Automatic,
+        gate,
+        firmware_identity: firmware_identity(uuid, &hello).unwrap_or_default(),
+        firmware_version: hello.firmware_semver,
         events_transport: EventsTransport::Bluetooth,
-        events_connected: true,
-        product_id,
+        events_connected: streams,
+        product_id: hello.product_id,
         name,
+        netcore_known: false,
         netcore_release: 0,
         bootloader_version: [0, 0, 0],
     };
@@ -201,18 +230,17 @@ async fn register(
         .get(&uuid)
         .is_some_and(|existing| !existing.task.is_finished())
     {
-        return Ok(None);
+        return Ok(Outcome::ServedElsewhere);
     }
     let task = DeviceHandler::spawn(DeviceHandlerInit {
         connections: DeviceConnections {
-            // The link is both: device control rides the packet link for units that carry it.
+            // The link is both: control frames ride the packet link for units that carry them.
             control_device: packet_control.then(|| vm_device.clone()),
             events_device: Some(vm_device.clone()),
         },
         device: device.clone(),
         control_rx,
         context: context.clone(),
-        protocol_version: version.protocol_semver,
         hub_device: None,
         self_tx: commands.downgrade(),
     });
@@ -234,25 +262,34 @@ async fn register(
         ))
         .await;
     // No cable, so the net core and the bootloader can only be read over this link.
-    spawn_packet_probes(&commands.downgrade(), &vm_device, version.protocol_semver);
-    Ok(Some(Registered {
+    spawn_packet_probes(&commands.downgrade(), &vm_device);
+    Ok(Outcome::Linked(Registered {
         vm_device,
         commands,
     }))
 }
 
-async fn read_version(vm_device: &VmDevice) -> odyssey_usb::Result<Version> {
-    match vm_device
-        .request_with_retry(
-            PacketData::ReadVersion(),
-            VERSION_READ_ATTEMPT_TIMEOUT,
-            VERSION_READ_ATTEMPTS,
-        )
-        .await?
-    {
-        PacketData::ReadVersionResponse(version) => Ok(version),
-        other => Err(odyssey_usb::Error::UnexpectedReply(format!("{other:?}"))),
-    }
+/// Lists a unit that answered but is not served. Without a `Hello` its BLE address is the only
+/// identity it offers.
+async fn list_unserved(
+    address: DeviceAddress,
+    kind: Unserved,
+    context: &DeviceTaskContext,
+    unserved: &UnservedUnits,
+) {
+    warn!("System Bluetooth unit {address:02x?} is {kind:?}; listing it without control");
+    let remembered = context
+        .bond_names
+        .lock()
+        .await
+        .get(&address)
+        .cloned()
+        .unwrap_or_default();
+    let device = unserved_radio_device(address, Device::name_bytes(&remembered), kind);
+    unserved.lock().insert(address, device.clone());
+    context
+        .send_message(Message::Connect(device, DeviceChannels { commands: None }))
+        .await;
 }
 
 /// The name the unit reports, else the one remembered for its address.
@@ -261,7 +298,7 @@ async fn device_name(
     address: DeviceAddress,
     context: &DeviceTaskContext,
 ) -> [u8; 33] {
-    if let Ok(Props::Name(name)) = vm_device.read_prop(PropKind::Name).await
+    if let Ok(Prop::Name(name)) = vm_device.read_prop(PropId::Name).await
         && !name.is_empty()
     {
         let name = name.to_string();

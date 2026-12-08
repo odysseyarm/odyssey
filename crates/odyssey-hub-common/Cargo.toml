@@ -11,9 +11,7 @@ workspace = true
 
 [dependencies]
 arrayvec = { workspace = true }
-bitflags = "2"
 odyssey-common = { path = "../odyssey-common" }
-odyssey-usb = { workspace = true }
 nalgebra = "0.35"
 app_dirs2 = { workspace = true }
 serde = "1.0.197"

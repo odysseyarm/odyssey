@@ -10,9 +10,11 @@ use std::time::Duration;
 use backon::{ConstantBuilder, Retryable as _};
 use futures::stream::{self, BoxStream, StreamExt as _};
 use futures_concurrency::stream::Merge as _;
+use odyssey_hub_common::device::Device;
 use odyssey_hub_common::events::Event;
+use odyssey_protocol::v1::PairingError;
 use odyssey_usb::Result;
-use odyssey_usb::device::{MuxDevice, PairingEvent};
+use odyssey_usb::device::{DeviceSnapshot, MuxDevice, PairingEvent};
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::{MissedTickBehavior, interval};
 use tokio_stream::wrappers::ReceiverStream;
@@ -21,7 +23,7 @@ use tracing::{debug, error, info, warn};
 use self::commands::ControlCommand;
 use self::dongle::DongleIdentity;
 use super::context::{DeviceAddress, DeviceHandles, DeviceTaskContext};
-use super::messages::{DeviceTaskMessage, DongleTaskMessage, Message};
+use super::messages::{DeviceTaskMessage, DongleInfo, DongleState, DongleTaskMessage, Message};
 
 /// Consecutive failed connect attempts to a dongle-reported device before the hub
 /// manager waits for a fresh snapshot instead of retrying on its own.
@@ -35,9 +37,6 @@ const INITIAL_DEVICE_REQUEST_RETRY_DELAY: Duration = Duration::from_millis(200);
 
 /// Capacity of the dongle's command channel.
 const DONGLE_COMMAND_CHANNEL_CAPACITY: usize = 32;
-
-/// The BLE addresses a dongle currently reports as connected.
-type DeviceSnapshot = heapless::Vec<DeviceAddress, { odyssey_protocol::mux::MAX_DEVICES }>;
 
 /// Everything a hub manager needs to start.
 pub(super) struct HubManagerInit {
@@ -76,6 +75,9 @@ pub(super) struct HubManager {
     /// snapshot diffs work even when a device's UUID differs from its BLE address. The
     /// value retains the original handler so cleanup cannot detach a newer connection.
     managed_devices: HashMap<DeviceAddress, ManagedDevice>,
+    /// Units the dongle reports that answered but are not served, listed as they are and
+    /// keyed by BLE address like `managed_devices`.
+    listed: HashMap<DeviceAddress, Device>,
     last_snapshot: DeviceSnapshot,
     /// BLE address -> consecutive failed connect attempts.
     failed_adds: HashMap<DeviceAddress, u8>,
@@ -107,7 +109,7 @@ impl HubManager {
             device_handles,
             shutdown,
         } = init;
-        let dongle = DongleIdentity::read(&hub, &serial).await;
+        let dongle = DongleIdentity::from_hello(&hub, &serial);
         let manager = Self {
             context,
             device_handles,
@@ -116,6 +118,7 @@ impl HubManager {
             dongle,
             events_owner: Arc::new(()),
             managed_devices: HashMap::new(),
+            listed: HashMap::new(),
             last_snapshot: DeviceSnapshot::new(),
             failed_adds: HashMap::new(),
         };
@@ -325,13 +328,10 @@ impl HubManager {
             let (success, paired_address, paired_name, error) = match hub.wait_pairing_event().await
             {
                 Ok(PairingEvent::Result(device)) => {
-                    (true, device.uuid, device.name.to_string(), String::new())
+                    (true, device.addr, device.name.to_string(), String::new())
                 }
-                Ok(PairingEvent::Timeout) => {
-                    (false, [0; 6], String::new(), "Pairing timed out".into())
-                }
-                Ok(PairingEvent::Cancelled) => {
-                    (false, [0; 6], String::new(), "Pairing cancelled".into())
+                Ok(PairingEvent::Failed(error)) => {
+                    (false, [0; 6], String::new(), pairing_failure(error))
                 }
                 Err(e) => (false, [0; 6], String::new(), e.to_string()),
             };
@@ -384,10 +384,104 @@ impl HubManager {
                 )))
                 .await;
         }
+        for device in self.listed.values() {
+            self.context
+                .send_message(Message::Disconnect(device.clone()))
+                .await;
+        }
         tracing::info!("Hub manager task ended for hub {}", self.serial);
     }
 
     fn connected_addresses(&self) -> Vec<DeviceAddress> {
-        self.managed_devices.keys().copied().collect()
+        self.managed_devices
+            .keys()
+            .chain(self.listed.keys())
+            .copied()
+            .collect()
+    }
+}
+
+/// Lists a dongle the hub does not talk to, as `state` says, until `shutdown` fires or its
+/// sender drops. The dongle list gets a closed channel, so every command to it fails at once.
+pub(super) fn spawn_unserved_dongle(
+    context: DeviceTaskContext,
+    id: String,
+    state: DongleState,
+    shutdown: oneshot::Receiver<()>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let (commands, _) = mpsc::channel(1);
+        let info = DongleInfo {
+            id: id.clone(),
+            protocol_version: [0, 0, 0],
+            firmware_version: [0, 0, 0],
+            connected_devices: Vec::new(),
+            bonded_devices: Vec::new(),
+            state,
+        };
+        context
+            .send_message(Message::DongleConnect(info, commands))
+            .await;
+        let _ = shutdown.await;
+        context.send_message(Message::DongleDisconnect(id)).await;
+    })
+}
+
+fn pairing_failure(error: PairingError) -> String {
+    match error {
+        PairingError::Timeout => "Pairing timed out".into(),
+        PairingError::Cancelled => "Pairing cancelled".into(),
+        other => format!("Pairing failed: {other:?}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use arc_swap::ArcSwap;
+    use tokio::sync::{Mutex, RwLock, broadcast};
+
+    use super::*;
+
+    const WAIT: Duration = Duration::from_secs(5);
+
+    #[tokio::test]
+    async fn an_unserved_dongle_is_listed_without_a_live_channel_until_it_is_unplugged() {
+        let (message_channel, mut messages) = mpsc::channel(8);
+        let context = DeviceTaskContext {
+            message_channel,
+            screen_calibrations: Arc::new(ArcSwap::from_pointee(arrayvec::ArrayVec::default())),
+            device_offsets: Arc::new(Mutex::new(HashMap::new())),
+            device_shot_delays: Arc::new(RwLock::new(HashMap::new())),
+            shot_delay_watch: Arc::new(RwLock::new(HashMap::new())),
+            event_sender: broadcast::channel(8).0,
+            direct_usb_handler_uuids: Arc::new(Mutex::new(HashSet::new())),
+            bond_names: Arc::new(Mutex::new(HashMap::new())),
+        };
+        let (shutdown, shutdown_rx) = oneshot::channel();
+        let task = spawn_unserved_dongle(
+            context,
+            "serial".to_owned(),
+            DongleState::UpdateRequired,
+            shutdown_rx,
+        );
+
+        let message = tokio::time::timeout(WAIT, messages.recv())
+            .await
+            .expect("the dongle is listed");
+        let Some(Message::DongleConnect(info, commands)) = message else {
+            panic!("expected DongleConnect");
+        };
+        assert_eq!(info.id, "serial");
+        assert_eq!(info.state, DongleState::UpdateRequired);
+        assert!(commands.is_closed(), "no command may reach the dongle");
+
+        shutdown.send(()).expect("the task is waiting");
+        let message = tokio::time::timeout(WAIT, messages.recv())
+            .await
+            .expect("the dongle is unlisted");
+        assert!(matches!(message, Some(Message::DongleDisconnect(id)) if id == "serial"));
+        task.await.expect("the task ends");
     }
 }

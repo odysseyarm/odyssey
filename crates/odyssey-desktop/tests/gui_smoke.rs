@@ -274,6 +274,25 @@ fn calibration_input_dialog_and_sidebar_use_real_widgets() {
             .wait_visible(&Selector::id(page), Duration::from_secs(5))
             .expect("destination page appears");
         pages.push(node.path.last().expect("page has native identity").clone());
+        if page == "settings" {
+            client
+                .wait_visible(&Selector::id("offline-status"), Duration::from_secs(5))
+                .expect("offline status is available in Settings");
+        } else if page == "devices" {
+            client
+                .wait_visible(&Selector::id("firmware-status"), Duration::from_secs(5))
+                .expect("missing firmware pack is explained on Devices");
+        } else {
+            let nodes = client.snapshot().expect("read setup status");
+            assert!(
+                nodes.iter().all(|node| {
+                    !Selector::id("offline-status").matches(node)
+                        && !Selector::id("firmware-status").matches(node)
+                        && !Selector::id("policy-warning").matches(node)
+                }),
+                "normal offline operation must not put status notices on Setup"
+            );
+        }
         client
             .screenshot(&desktop.artifacts.join(format!("{page}.png")))
             .expect("capture destination page");

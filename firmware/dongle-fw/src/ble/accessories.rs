@@ -16,9 +16,16 @@ use embassy_time::{Duration, Instant, with_timeout};
 use odyssey_protocol::accessory::{
     self as wire, ACCESSORY_CAPACITY, Command, Completion, Error, Event, Profile, Reply, Request,
 };
-use odyssey_protocol::marker_control;
-use odyssey_protocol::mux::MuxMsg;
-use trouble_host::prelude::*;
+use odyssey_protocol::v1::frame::{Item, Reader, Writer};
+use odyssey_protocol::v1::{
+    DeviceKind, DongleToHost, HostHello, HostMsg, MAX_HELLO_TRANSFER, Request as TrackerRequest,
+    Response, UnitMsg,
+};
+use odyssey_protocol::{DATA_SCHEMA_HASH, DEVICE_PROTOCOL, PROTOCOL_RANGE, marker_control};
+use trouble_host::prelude::{
+    Address, BdAddr, BleHostError, Characteristic, ConnectConfig, Connection, ConnectionEvent,
+    GattClient, RequestedConnParams, ScanConfig, SecurityLevel, ServiceHandle, Stack, Uuid,
+};
 
 static SCANNING: AtomicBool = AtomicBool::new(false);
 pub(crate) static EPOCH: AtomicU32 = AtomicU32::new(0);
@@ -188,7 +195,7 @@ pub(crate) fn advertisement(address: Address, data: &[u8]) {
 
 fn event(value: Event) {
     if crate::HOST_RESPONSES
-        .try_send(MuxMsg::AccessoryEvent(value))
+        .try_send(DongleToHost::AccessoryEvent(value))
         .is_err()
     {
         // Discovery may be dropped. Data loss is surfaced for notification sessions below.
@@ -197,13 +204,13 @@ fn event(value: Event) {
 
 async fn complete(id: u32, result: Result<Reply, Error>, epoch: u32) {
     send(
-        MuxMsg::AccessoryCompletion(Completion { id, result }),
+        DongleToHost::AccessoryCompletion(Completion { id, result }),
         epoch,
     )
     .await;
 }
 
-async fn send(mut message: MuxMsg, epoch: u32) {
+async fn send(mut message: DongleToHost, epoch: u32) {
     while EPOCH.load(Ordering::Acquire) == epoch {
         match crate::HOST_RESPONSES.try_send(message) {
             Ok(()) => return,
@@ -213,18 +220,19 @@ async fn send(mut message: MuxMsg, epoch: u32) {
     }
 }
 
-pub(crate) async fn submit(request: Request) {
-    let epoch = EPOCH.load(Ordering::Acquire);
-    if REQUESTS
+/// The request queue is full.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct QueueFull;
+
+/// Queues `request` for the dispatcher. Its result arrives later as an `AccessoryCompletion`.
+pub(crate) fn submit(request: Request) -> Result<(), QueueFull> {
+    REQUESTS
         .try_send(Queued {
             request,
             received: Instant::now(),
-            epoch,
+            epoch: EPOCH.load(Ordering::Acquire),
         })
-        .is_err()
-    {
-        complete(request.id, Err(Error::Busy), epoch).await;
-    }
+        .map_err(|_| QueueFull)
 }
 
 pub(crate) fn usb_lost() {
@@ -276,7 +284,7 @@ pub async fn dispatcher(
                 });
                 Ok(Reply::Capabilities(wire::Capabilities {
                     total_capacity: wire::TOTAL_CAPACITY as u8,
-                    tracker_capacity: odyssey_protocol::mux::MAX_DEVICES as u8,
+                    tracker_capacity: odyssey_protocol::v1::MAX_DEVICES as u8,
                     accessory_capacity: ACCESSORY_CAPACITY as u8,
                     connected_trackers: trackers.get_all().await.len() as u8,
                     connected_accessories: connected as u8,
@@ -465,6 +473,56 @@ async fn find_ota_characteristic(
         Err(_) => Err(Error::Gatt),
     }
 }
+async fn negotiate_marker(
+    client: &GattClient<'_, crate::Controller, crate::Pool, 4>,
+    service: &ServiceHandle,
+) -> Result<(), Error> {
+    let characteristic: Characteristic<u8> = client
+        .characteristic_by_uuid(
+            service,
+            &Uuid::from(u128::from_be_bytes(marker_control::HELLO_UUID)),
+        )
+        .await
+        .map_err(|_| Error::Gatt)?;
+    let mut request = [0; MAX_HELLO_TRANSFER];
+    let mut writer = Writer::new(&mut request, MAX_HELLO_TRANSFER);
+    writer
+        .push(&HostMsg::Request {
+            id: 1,
+            body: TrackerRequest::Hello(HostHello {
+                protocol: PROTOCOL_RANGE,
+            }),
+        })
+        .map_err(|_| Error::Gatt)?;
+    client
+        .write_characteristic(&characteristic, writer.finish())
+        .await
+        .map_err(|_| Error::Gatt)?;
+
+    let mut response = [0; MAX_HELLO_TRANSFER];
+    let len = client
+        .read_characteristic(&characteristic, &mut response)
+        .await
+        .map_err(|_| Error::Gatt)?;
+    let mut messages = Reader::<UnitMsg>::new(&response[..len]);
+    let Item::Message(UnitMsg::Response {
+        id: 1,
+        result: Ok(Response::Hello(hello)),
+    }) = messages.next().ok_or(Error::Gatt)?
+    else {
+        return Err(Error::Gatt);
+    };
+    if messages.next().is_some()
+        || hello.kind != DeviceKind::MarkerBoard
+        || hello.protocol.min > hello.protocol.max
+        || hello.selected_protocol != Some(DEVICE_PROTOCOL)
+        || !hello.protocol.contains(DEVICE_PROTOCOL)
+        || hello.data_schema_hash != DATA_SCHEMA_HASH
+    {
+        return Err(Error::Gatt);
+    }
+    Ok(())
+}
 
 #[embassy_executor::task(pool_size = ACCESSORY_CAPACITY)]
 async fn accessory_session(
@@ -483,15 +541,15 @@ async fn accessory_session(
     // Looked up on the first OTA command. `Some(None)`: the board has no OTA characteristic.
     let mut ota_characteristic: Option<Option<Characteristic<u8>>> = None;
     let run = async {
-        let mut central = stack.build().central;
+        let mut central = stack.central();
         let config = ConnectConfig {
-            connect_params: ConnectParams {
+            connect_params: RequestedConnParams {
                 min_connection_interval: Duration::from_millis(30),
                 max_connection_interval: Duration::from_millis(50),
                 ..Default::default()
             },
             scan_config: ScanConfig {
-                filter_accept_list: &[(peer.address.kind, &peer.address.addr)],
+                filter_accept_list: &[peer.address],
                 ..Default::default()
             },
         };
@@ -551,6 +609,9 @@ async fn accessory_session(
                 .await
                 .map_err(|_| Error::Timeout)??;
             let mut listener = if peer.profile == Profile::MarkerControlBoard {
+                with_timeout(Duration::from_secs(5), negotiate_marker(&client, &service))
+                    .await
+                    .map_err(|_| Error::Timeout)??;
                 // A successful OFF write means the board accepted the persisted owner.
                 // SMP encryption alone does not show that.
                 with_timeout(
@@ -580,7 +641,7 @@ async fn accessory_session(
             complete(connect_id, Ok(Reply::Done()), epoch).await;
             connected.set(true);
             send(
-                MuxMsg::AccessoryEvent(Event::Connected {
+                DongleToHost::AccessoryEvent(Event::Connected {
                     address: host_address(peer.address.addr),
                     profile: peer.profile,
                 }),
@@ -596,7 +657,7 @@ async fn accessory_session(
                     }
                     // Backpressure must not silently turn shot loss into a healthy session.
                     if crate::HOST_RESPONSES
-                        .try_send(MuxMsg::AccessoryEvent(Event::Notification {
+                        .try_send(DongleToHost::AccessoryEvent(Event::Notification {
                             address: host_address(peer.address.addr),
                             profile: peer.profile,
                             data: data.into(),
@@ -781,9 +842,14 @@ async fn accessory_session(
         let saved = settings
             .get_accessory_bond(peer.address.addr.into_inner())
             .await;
-        for bond in stack.get_bond_information() {
-            if bond.identity.bd_addr == peer.address.addr {
-                let _ = stack.remove_bond_information(bond.identity);
+        while let Some(identity) = stack.with_bond_information(|bonds| {
+            bonds
+                .iter()
+                .find(|bond| bond.identity.addr.addr == peer.address.addr)
+                .map(|bond| bond.identity)
+        }) {
+            if stack.remove_bond_information(identity).is_err() {
+                break;
             }
         }
         if let Some(bond) = saved {
@@ -807,7 +873,7 @@ async fn accessory_session(
     if EPOCH.load(Ordering::Acquire) == epoch {
         if let Err(error) = result {
             send(
-                MuxMsg::AccessoryEvent(Event::Error {
+                DongleToHost::AccessoryEvent(Event::Error {
                     address: host_address(peer.address.addr),
                     error,
                 }),
@@ -816,7 +882,7 @@ async fn accessory_session(
             .await;
         }
         send(
-            MuxMsg::AccessoryEvent(Event::Disconnected {
+            DongleToHost::AccessoryEvent(Event::Disconnected {
                 address: host_address(peer.address.addr),
             }),
             epoch,
@@ -854,7 +920,7 @@ mod tests {
         assert_eq!(reserve(&mut sessions, [99; 6], Profile::MantisX), Ok(1));
         assert_eq!(
             wire::TOTAL_CAPACITY - sessions.iter().flatten().count(),
-            odyssey_protocol::mux::MAX_DEVICES
+            odyssey_protocol::v1::MAX_DEVICES
         );
     }
 

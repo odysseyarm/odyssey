@@ -1,15 +1,15 @@
 use std::time::Duration;
 
 use futures::stream::{BoxStream, SelectAll, Stream, StreamExt as _};
+use odyssey_protocol::legacy::CombinedMarkersReport;
+use odyssey_protocol::v1::Capabilities;
+use odyssey_protocol::{AccelReport, BatteryReport, ImpactReport, MarkersReport};
 use odyssey_usb::Result;
-use odyssey_usb::device::VmDevice;
-use odyssey_usb::packets::vm::legacy::CombinedMarkersReport;
-use odyssey_usb::packets::vm::{AccelReport, BatteryReport, ImpactReport, MarkersReport};
+use odyssey_usb::device::{MarkerReport, VmDevice};
 use tokio::time::{Instant, Sleep, sleep};
 use tracing::{debug, info, warn};
 
-/// First events-protocol version that carries the battery stream.
-const BATTERY_STREAM_PROTOCOL: [u16; 3] = [0, 1, 1];
+use super::connection::streams_refused;
 
 /// A stream that has stopped is retried this often.
 pub(super) const STREAMS_RETRY_INTERVAL: Duration = Duration::from_secs(5);
@@ -58,57 +58,51 @@ impl SensorStreams {
 
     /// Start all sensor streams for a given events device. Streams that fail to start are
     /// logged and skipped, so the result can be empty (check [`Self::is_running`]).
-    pub(super) async fn start(
-        events_device: &VmDevice,
-        uuid: [u8; 6],
-        protocol_version: [u16; 3],
-    ) -> Self {
-        info!(
-            "start_sensor_streams for {uuid:02x?}: protocol_version={}.{}.{}",
-            protocol_version[0], protocol_version[1], protocol_version[2]
-        );
+    pub(super) async fn start(events_device: &VmDevice, uuid: [u8; 6]) -> Self {
+        if streams_refused(events_device.hello()) {
+            debug!("Not starting sensor streams for {uuid:02x?}: its data schema differs");
+            return Self::stopped();
+        }
+        info!("start_sensor_streams for {uuid:02x?}");
         let mut streams = SelectAll::new();
         push_stream(
             &mut streams,
             uuid,
-            "legacy combined markers",
-            events_device.clone().stream_legacy_combined_markers().await,
-            DeviceStreamEvent::LegacyCombinedMarkers,
-        );
-        push_stream(
-            &mut streams,
-            uuid,
             "markers",
-            events_device.clone().stream_markers().await,
-            DeviceStreamEvent::Markers,
+            events_device.stream_marker_reports().await,
+            |report| match report {
+                MarkerReport::Current(report) => DeviceStreamEvent::Markers(report),
+                MarkerReport::Legacy(report) => DeviceStreamEvent::LegacyCombinedMarkers(report),
+            },
         );
         push_stream(
             &mut streams,
             uuid,
             "accelerometer",
-            events_device.clone().stream_accel().await,
+            events_device.stream_accel().await,
             DeviceStreamEvent::Accel,
         );
         push_stream(
             &mut streams,
             uuid,
             "impact",
-            events_device.clone().stream_impact().await,
+            events_device.stream_impact().await,
             DeviceStreamEvent::Impact,
         );
-        if protocol_version >= BATTERY_STREAM_PROTOCOL {
+        if events_device
+            .hello()
+            .capabilities
+            .contains(Capabilities::BATTERY_STREAM)
+        {
             push_stream(
                 &mut streams,
                 uuid,
                 "battery",
-                events_device.clone().stream_battery().await,
+                events_device.stream_battery().await,
                 DeviceStreamEvent::Battery,
             );
         } else {
-            debug!(
-                "Skipping battery stream for {uuid:02x?}: protocol version {}.{}.{} < 0.1.1",
-                protocol_version[0], protocol_version[1], protocol_version[2]
-            );
+            debug!("Skipping battery stream for {uuid:02x?}: the unit does not list it");
         }
         Self {
             running: !streams.is_empty(),

@@ -38,9 +38,14 @@ pub(super) fn problem_step(
             save_attempt(p, wizard, state).into_any_element(),
         ],
         vec![
-            button("back-to-setup", "Back to setup", ButtonKind::Secondary, p)
-                .on_click(act(wizard, Wizard::back_to_setup))
-                .into_any_element(),
+            button(
+                "back-to-setup",
+                "Back to the Setup step",
+                ButtonKind::Secondary,
+                p,
+            )
+            .on_click(act(wizard, Wizard::back_to_setup))
+            .into_any_element(),
             button("retry", retry_label(failure.kind), ButtonKind::Primary, p)
                 .on_click(act(wizard, Wizard::retry))
                 .into_any_element(),

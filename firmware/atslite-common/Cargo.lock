@@ -176,7 +176,7 @@ dependencies = [
  "embedded-io-async 0.7.0",
  "embedded-storage",
  "firmware-image",
- "heapless 0.9.2",
+ "heapless 0.9.4",
  "icm426xx",
  "icmsg",
  "nalgebra",
@@ -187,7 +187,6 @@ dependencies = [
  "odyssey-protocol",
  "ota-channel",
  "pag7665qn",
- "postcard",
  "slot-table",
  "static_cell",
  "trouble-host",
@@ -346,6 +345,7 @@ dependencies = [
  "critical-section",
  "embassy-crypto",
  "embassy-crypto-rustcrypto",
+ "nrfxlib-sys",
  "rand_chacha",
  "rand_core 0.6.4",
 ]
@@ -400,7 +400,7 @@ dependencies = [
  "embedded-io 0.7.1",
  "embedded-io-async 0.7.0",
  "futures-intrusive",
- "heapless 0.9.2",
+ "heapless 0.8.0",
 ]
 
 [[package]]
@@ -494,8 +494,9 @@ checksum = "9330f8b2ff13f34540b44e946ef35111825727b38d33286ef986142615121801"
 
 [[package]]
 name = "cfg-noodle"
-version = "0.7.0"
-source = "git+https://github.com/tweedegolf/cfg-noodle?rev=05374a374479d13b1cafa45d633ab826f18a0ca3#05374a374479d13b1cafa45d633ab826f18a0ca3"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "635c911632a5986a41c5495c47966830fa18a3985ec410b1c5aebeb53c5f909d"
 dependencies = [
  "cordyceps",
  "crc",
@@ -964,15 +965,17 @@ dependencies = [
 name = "donger-common"
 version = "0.1.0"
 dependencies = [
+ "cfg-noodle",
  "cobs 0.4.0",
  "defmt 1.0.1",
  "embassy-executor",
+ "embassy-futures",
  "embassy-nrf",
  "embassy-sync 0.8.0",
+ "embassy-time",
  "embassy-usb",
  "odyssey-protocol",
  "odyssey-version",
- "postcard",
  "static_cell",
 ]
 
@@ -1207,7 +1210,7 @@ dependencies = [
  "embedded-io-async 0.7.0",
  "futures-core",
  "futures-sink",
- "heapless 0.9.2",
+ "heapless 0.9.4",
 ]
 
 [[package]]
@@ -1239,7 +1242,7 @@ version = "0.3.2"
 source = "git+https://github.com/Abrahamh08/embassy?rev=6956f911079b240f5928c7c367f2cb1bb2d6271f#6956f911079b240f5928c7c367f2cb1bb2d6271f"
 dependencies = [
  "embassy-executor-timer-queue",
- "heapless 0.9.2",
+ "heapless 0.9.4",
 ]
 
 [[package]]
@@ -1255,7 +1258,7 @@ dependencies = [
  "embassy-time",
  "embassy-usb-driver",
  "embedded-io-async 0.7.0",
- "heapless 0.9.2",
+ "heapless 0.9.4",
  "portable-atomic",
 ]
 
@@ -1371,17 +1374,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "75030f3c4f45dafd7586dd6780965a8c7e8e285a5ecb86713e63a79c5b2766f3"
 dependencies = [
  "cfg-if",
-]
-
-[[package]]
-name = "enumn"
-version = "0.1.14"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2f9ed6b3789237c8a0c1c505af1c7eb2c560df6186f01b098c3a1064ea532f38"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.117",
 ]
 
 [[package]]
@@ -1658,9 +1650,9 @@ dependencies = [
 
 [[package]]
 name = "heapless"
-version = "0.9.2"
+version = "0.9.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2af2455f757db2b292a9b1768c4b70186d443bcb3b316252d6b540aec1cd89ed"
+checksum = "411fdef4df93751117bd9ef8caa0e7f99c65dafec5bd84313eb8e2fdd75e32f2"
 dependencies = [
  "defmt 1.0.1",
  "hash32 0.3.1",
@@ -1935,15 +1927,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "minicbor-serde"
-version = "0.6.1"
-source = "git+https://github.com/Abrahamh08/minicbor#16b2a01f94d9bfdb60ba077a196eb18838a3fddb"
-dependencies = [
- "minicbor",
- "serde",
-]
-
-[[package]]
 name = "minimal-lexical"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2163,7 +2146,7 @@ dependencies = [
 [[package]]
 name = "odyssey-cv"
 version = "0.1.0"
-source = "git+ssh://git@github.com/odysseyarm/odyssey-cv.git#de8b5e859e25cab580a2af80d5e69c1bc1194669"
+source = "git+ssh://git@github.com/odysseyarm/odyssey-cv.git#ec9878430ce97784da9281d625f68c260eb16110"
 dependencies = [
  "arrayvec",
  "microfft",
@@ -2178,14 +2161,15 @@ name = "odyssey-protocol"
 version = "0.0.0"
 dependencies = [
  "defmt 1.0.1",
- "enumn",
- "heapless 0.9.2",
+ "heapless 0.9.4",
  "minicbor",
- "minicbor-serde",
  "nalgebra",
  "odyssey-common 0.0.0",
  "odyssey-protocol-macros",
  "opencv-ros-camera",
+ "postcard",
+ "postcard-rpc",
+ "postcard-schema",
  "serde",
  "serde_bytes",
 ]
@@ -2314,8 +2298,43 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6764c3b5dd454e283a30e6dfe78e9b31096d9e32036b5d1eaac7a6119ccb9a24"
 dependencies = [
  "cobs 0.3.0",
- "defmt 1.0.1",
  "heapless 0.7.17",
+ "serde",
+]
+
+[[package]]
+name = "postcard-derive"
+version = "0.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "81eb7aa11a5014b132321e6abc20e2e39fb32ee149890042019f08ecfb0e17ef"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.117",
+]
+
+[[package]]
+name = "postcard-rpc"
+version = "0.12.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d1b0f9cc8bd8f38f5893fb7f07626b1c8722b3166ead66cfb14b5c5d5352822c"
+dependencies = [
+ "heapless 0.9.4",
+ "portable-atomic",
+ "postcard",
+ "postcard-schema",
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "postcard-schema"
+version = "0.2.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2408087cb64d6c79af5674063d6ab4308cf11ca26d5c151ea3602cb36beec5a2"
+dependencies = [
+ "heapless 0.9.4",
+ "postcard-derive",
  "serde",
 ]
 
@@ -2538,7 +2557,7 @@ version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cfcb3a22ef46e85b45de6ee7e79d063319ebb6594faafcf1c225ea92ab6e9b92"
 dependencies = [
- "semver 1.0.27",
+ "semver 1.0.28",
 ]
 
 [[package]]
@@ -2597,9 +2616,9 @@ dependencies = [
 
 [[package]]
 name = "semver"
-version = "1.0.27"
+version = "1.0.28"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d767eb0aabc880b29956c35734170f26ed551a859dbd361d140cdbeca61ab1e2"
+checksum = "8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd"
 
 [[package]]
 name = "semver-parser"
@@ -2609,9 +2628,9 @@ checksum = "388a1df253eca08550bef6c72392cfe7c30914bf41df5269b68cbd6ff8f570a3"
 
 [[package]]
 name = "sequential-storage"
-version = "7.1.0"
+version = "8.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d4580ee0fa08cd41bee9f5b50ed309877e18735370fd4eef5766cc82863ef772"
+checksum = "1550e4d0c7a6a54e2d7884309dc6bfe206d2d8884cb5498177fd936cb233616d"
 dependencies = [
  "defmt 1.0.1",
  "embedded-storage-async",
@@ -2729,9 +2748,9 @@ checksum = "67b1b7a3b5fe4f1376887184045fcf45c69e92af734b7aaddc05fb777b6fbd03"
 
 [[package]]
 name = "spin"
-version = "0.9.8"
+version = "0.9.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6980e8d7511241f8acf4aebddbb1ff938df5eebe98691418c4468d0b72a96a67"
+checksum = "3763264f6b73151db08c50ff20d7d8a0b8796e021cdea7ceedad07b80155fa0e"
 dependencies = [
  "lock_api",
 ]
@@ -2901,7 +2920,7 @@ dependencies = [
  "embassy-time",
  "embedded-io 0.7.1",
  "futures",
- "heapless 0.9.2",
+ "heapless 0.9.4",
  "p256 0.13.2",
  "rand",
  "rand_chacha",
@@ -3152,3 +3171,8 @@ name = "zmij"
 version = "1.0.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b8848ee67ecc8aedbaf3e4122217aff892639231befc6a1b58d29fff4c2cabaa"
+
+[[patch.unused]]
+name = "minicbor-serde"
+version = "0.6.1"
+source = "git+https://github.com/Abrahamh08/minicbor#16b2a01f94d9bfdb60ba077a196eb18838a3fddb"

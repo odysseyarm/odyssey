@@ -29,15 +29,15 @@ pub(super) enum OpStatus {
 pub(super) fn rpc_failure(context: &str, err: &dyn std::fmt::Display) -> OpStatus {
     let raw = format!("{err:#}");
     let summary = if raw.contains("events transport not connected") {
-        "Sensor tuning needs an active sensor data connection. Connect over USB \
-         or Bluetooth, then try again."
+        "Odyssey isn't getting camera data from the tracker. Check the USB cable or Bluetooth \
+         connection, then try again."
             .to_string()
     } else if raw.contains("not connected to the hub") || raw.contains("transport error") {
-        "Lost the connection to the Odyssey service.".to_string()
+        "Odyssey isn't ready yet. Wait a moment and try again.".to_string()
     } else if raw.contains("device not found") {
-        "The device disconnected before the request finished.".to_string()
+        "Odyssey lost the tracker. Check it is switched on and try again.".to_string()
     } else {
-        format!("Could not {context}.")
+        format!("Couldn't {context}. Try again.")
     };
     OpStatus::Failed {
         summary,

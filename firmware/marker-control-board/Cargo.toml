@@ -65,12 +65,13 @@ bench = false
 
 
 [dependencies]
-odyssey-protocol = { path = "../../crates/odyssey-protocol", default-features = false }
+odyssey-protocol = { path = "../../crates/odyssey-protocol", default-features = false, features = ["serde-no-std", "device"] }
 odyssey-version = { path = "../../crates/odyssey-version" }
 embedded-storage-async = "0.4.1"
 
 [target.'cfg(all(target_arch = "arm", target_os = "none"))'.dependencies]
 better-dfu = { path = "../better-dfu", features = ["application", "cortex-m"] }
+heapless = "0.9"
 better-ota = { path = "../better-ota" }
 firmware-image = { path = "../firmware-image" }
 embassy-boot = "0.7.0"

@@ -33,9 +33,9 @@ use odyssey_hub_common::device::Device;
 use odyssey_hub_common::events::{
     AccelerometerEvent, BatteryEvent, DeviceEventKind, ImpactEvent, Pose, TrackingEvent,
 };
+use odyssey_protocol::legacy::CombinedMarkersReport;
+use odyssey_protocol::{AccelReport, MarkersReport};
 use odyssey_usb::device::GeneralSettings;
-use odyssey_usb::packets::vm::legacy::CombinedMarkersReport;
-use odyssey_usb::packets::vm::{AccelReport, MarkersReport};
 use opencv_ros_camera::RosOpenCvIntrinsics;
 use tokio::sync::mpsc;
 use tracing::{info, trace};

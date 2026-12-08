@@ -2,16 +2,16 @@
 
 use std::collections::HashSet;
 use std::sync::Arc;
-use std::time::Duration;
 
-use odyssey_hub_common::device::{Device, DeviceCapabilities, EventsTransport, Transport};
-use odyssey_hub_common::firmware_version::FirmwareVersion;
-use odyssey_protocol::{PropKind, Props, Version};
+use odyssey_hub_common::device::{Device, DfuMode, EventsTransport, Transport};
+use odyssey_protocol::v1::{Hello, Prop, PropId};
 use odyssey_usb::device::VmDevice;
-use odyssey_usb::packets::vm::PacketData;
 use tokio::sync::mpsc;
 
 use super::{DeviceSnapshot, HubManager, MAX_HUB_CONNECT_ATTEMPTS, ManagedDevice};
+use crate::device_tasks::connection::{
+    Connection, Unserved, classify, firmware_identity, schema_gate, unserved_radio_device,
+};
 use crate::device_tasks::context::{DeviceAddress, RunningDevice};
 use crate::device_tasks::handler::{DeviceConnections, DeviceHandler, DeviceHandlerInit};
 use crate::device_tasks::messages::{DeviceChannels, DeviceTaskMessage, Message};
@@ -19,21 +19,6 @@ use crate::device_tasks::transport_selection::TransportSelection;
 
 /// Capacity of a handler's control channel.
 const HANDLER_CHANNEL_CAPACITY: usize = 32;
-
-/// The version read is the first packet a fresh BLE link carries, and the first packet
-/// after a unit (re)boots is sometimes lost, so it is re-sent.
-const VERSION_READ_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(2);
-const VERSION_READ_ATTEMPTS: usize = 3;
-
-/// What a unit reached over Bluetooth says about itself.
-struct BleDeviceIdentity {
-    uuid: DeviceAddress,
-    firmware_version: [u32; 3],
-    /// Events protocol version, read via the packet interface (works over BLE).
-    events_protocol_version: [u16; 3],
-    product_id: u16,
-    name: [u8; 33],
-}
 
 impl HubManager {
     /// Bring the managed units in line with a snapshot. On a retry (`is_retry`) units that
@@ -57,7 +42,12 @@ impl HubManager {
         self.failed_adds
             .retain(|address, _| new_set.contains(address));
         // Managed devices are keyed by BLE address, device_handles by UUID.
-        let existing_set: HashSet<DeviceAddress> = self.managed_devices.keys().copied().collect();
+        let existing_set: HashSet<DeviceAddress> = self
+            .managed_devices
+            .keys()
+            .chain(self.listed.keys())
+            .copied()
+            .collect();
 
         let added: Vec<DeviceAddress> = new_set.difference(&existing_set).copied().collect();
         tracing::info!(
@@ -73,7 +63,6 @@ impl HubManager {
 
         // Bond names are refreshed first so new devices pick up the dongle's names.
         if !added.is_empty()
-            && self.dongle.supports_list_bonds()
             && let Ok(bonds) = self.hub.list_bonds().await
         {
             self.remember_missing_bond_names(&bonds).await;
@@ -104,31 +93,29 @@ impl HubManager {
     /// Connect to a newly reported unit and give it a handler, or attach the dongle's events
     /// to the handler a cable already created for it.
     async fn add_device(&mut self, address: DeviceAddress) {
-        let Some((vm_device, version)) = self.connect_to_device(address).await else {
+        let Some((vm_device, hello)) = self.connect_to_device(address).await else {
             return;
         };
-        let identity = self
-            .read_device_identity(&vm_device, address, version)
-            .await;
-        let uuid = identity.uuid;
-        let transport_selection =
-            TransportSelection::for_protocol(identity.events_protocol_version);
-        let mut capabilities = DeviceCapabilities::empty();
-        if transport_selection == TransportSelection::Automatic {
-            capabilities.insert(DeviceCapabilities::AUTO_TRANSPORT);
-        }
+        let uuid = hello.serial;
+        tracing::info!(
+            "BLE device {address:02x?} has UUID {uuid:02x?}, firmware version: {:?}, protocol: {:?}",
+            hello.firmware_semver,
+            hello.selected_protocol,
+        );
         let device = Device {
             uuid,
             transport: Transport::UsbMux,
-            // AddEventsDevice sets EVENTS and events_connected once the streams are
-            // established.
-            capabilities,
-            firmware_identity: FirmwareVersion::default(),
-            firmware_version: identity.firmware_version,
+            control: false,
+            dfu: DfuMode::None,
+            auto_transport: TransportSelection::for_hello(&hello) == TransportSelection::Automatic,
+            gate: schema_gate(uuid, &hello),
+            firmware_identity: firmware_identity(uuid, &hello).unwrap_or_default(),
+            firmware_version: hello.firmware_semver,
             events_transport: EventsTransport::Bluetooth,
             events_connected: false,
-            product_id: identity.product_id,
-            name: identity.name,
+            product_id: hello.product_id,
+            name: self.device_name(&vm_device, address).await,
+            netcore_known: false,
             netcore_release: 0,
             bootloader_version: [0, 0, 0],
         };
@@ -141,7 +128,6 @@ impl HubManager {
             let result = commands
                 .send(DeviceTaskMessage::AddEventsDevice {
                     device: vm_device,
-                    protocol_version: identity.events_protocol_version,
                     hub: self.hub.clone(),
                     address,
                     owner: Arc::clone(&self.events_owner),
@@ -156,37 +142,44 @@ impl HubManager {
             tracing::info!(
                 "Device {uuid:02x?} not found in device_handles, creating new BLE mux handler"
             );
-            self.spawn_ble_handler(device, vm_device, identity.events_protocol_version, address)
-                .await
+            self.spawn_ble_handler(device, vm_device, address).await
         };
         // Tracked by BLE address so it gets cleaned up when the hub disconnects.
         self.managed_devices
             .insert(address, ManagedDevice { uuid, commands });
     }
 
-    /// Open a link to the unit and read its version, which says whether its streams have
-    /// to be reset. A failure is counted so the retry tick gives up after
-    /// [`MAX_HUB_CONNECT_ATTEMPTS`].
+    /// Open a link to the unit and say hello, which says whether its streams have to be
+    /// reset. A failure is counted so the retry tick gives up after
+    /// [`MAX_HUB_CONNECT_ATTEMPTS`]. A unit that answers but is not served is listed.
     ///
     /// Old firmware keeps a separate set of streams per link, and the ones a previous
     /// session left on this link are stopped before anything else is read. Firmware that
     /// picks its own transport shares one set between USB and BLE, so a reset here would
     /// cut off the reports a plugged-in unit is sending over USB.
-    async fn connect_to_device(&mut self, address: DeviceAddress) -> Option<(VmDevice, Version)> {
-        let vm_device = VmDevice::open_via_mux(self.hub.clone(), address);
+    async fn connect_to_device(
+        &mut self,
+        address: DeviceAddress,
+    ) -> Option<(VmDevice, Box<Hello>)> {
+        let hub = self.hub.clone();
         let connected = async {
-            let version = read_version(&vm_device).await?;
-            if TransportSelection::for_protocol(version.protocol_semver)
-                == TransportSelection::Manual
+            let connection = classify(VmDevice::open_via_mux(hub, address).await)?;
+            if let Connection::Ready { device, hello } = &connection
+                && TransportSelection::for_hello(hello) == TransportSelection::Manual
             {
-                vm_device.clear_all_streams().await?;
+                device.clear_all_streams().await?;
             }
-            Ok::<_, odyssey_usb::Error>(version)
+            Ok::<_, odyssey_usb::Error>(connection)
         };
         match connected.await {
-            Ok(version) => {
+            Ok(Connection::Ready { device, hello }) => {
                 self.failed_adds.remove(&address);
-                Some((vm_device, version))
+                Some((device, hello))
+            }
+            Ok(Connection::Unserved(unserved)) => {
+                self.failed_adds.remove(&address);
+                self.list_unserved(address, unserved).await;
+                None
             }
             Err(e) => {
                 let attempts = self.failed_adds.entry(address).or_insert(0);
@@ -199,47 +192,29 @@ impl HubManager {
         }
     }
 
-    async fn read_device_identity(
-        &self,
-        vm_device: &VmDevice,
-        address: DeviceAddress,
-        version: Version,
-    ) -> BleDeviceIdentity {
-        let uuid = match vm_device.read_prop(PropKind::Uuid).await {
-            Ok(Props::Uuid(uuid_bytes)) => uuid_bytes,
-            Ok(other) => {
-                tracing::warn!("Expected Uuid prop, got {:?}", other);
-                address
-            }
-            Err(e) => {
-                tracing::warn!("Failed to read UUID from device: {}", e);
-                address
-            }
-        };
-        tracing::info!(
-            "BLE device {address:02x?} has UUID {uuid:02x?}, firmware version: {:?}, events protocol: {:?}",
-            version.firmware_semver,
-            version.protocol_semver,
-        );
-
-        let product_id = match vm_device.read_prop(PropKind::ProductId).await {
-            Ok(Props::ProductId(id)) => id,
-            _ => 0,
-        };
-
-        BleDeviceIdentity {
-            uuid,
-            firmware_version: version.firmware_semver,
-            events_protocol_version: version.protocol_semver,
-            product_id,
-            name: self.device_name(vm_device, address).await,
-        }
+    /// Lists a unit the dongle reports that answered but is not served. Without a `Hello` its
+    /// BLE address is the only identity it offers.
+    async fn list_unserved(&mut self, address: DeviceAddress, unserved: Unserved) {
+        tracing::warn!("Dongle unit {address:02x?} is {unserved:?}; listing it without control");
+        let remembered = self
+            .context
+            .bond_names
+            .lock()
+            .await
+            .get(&address)
+            .cloned()
+            .unwrap_or_default();
+        let device = unserved_radio_device(address, Device::name_bytes(&remembered), unserved);
+        self.listed.insert(address, device.clone());
+        self.context
+            .send_message(Message::Connect(device, DeviceChannels { commands: None }))
+            .await;
     }
 
     /// Read the name from the unit and push it to the dongle so its bond cache is always
     /// fresh. Fall back to the name remembered for the address.
     async fn device_name(&self, vm_device: &VmDevice, address: DeviceAddress) -> [u8; 33] {
-        if let Ok(Props::Name(name)) = vm_device.read_prop(PropKind::Name).await
+        if let Ok(Prop::Name(name)) = vm_device.read_prop(PropId::Name).await
             && !name.is_empty()
         {
             let name_text = name.to_string();
@@ -248,7 +223,7 @@ impl HubManager {
                 .lock()
                 .await
                 .insert(address, name_text.clone());
-            if let Err(e) = self.hub.update_bond_name(address, name.into()).await {
+            if let Err(e) = self.hub.update_bond_name(address, name).await {
                 tracing::warn!("Failed to push name to dongle: {e}");
             }
             return Device::name_bytes(&name_text);
@@ -298,7 +273,6 @@ impl HubManager {
         &self,
         device: Device,
         vm_device: VmDevice,
-        events_protocol_version: [u16; 3],
         address: DeviceAddress,
     ) -> mpsc::Sender<DeviceTaskMessage> {
         let uuid = device.uuid;
@@ -312,7 +286,6 @@ impl HubManager {
             let _ = commands
                 .send(DeviceTaskMessage::AddEventsDevice {
                     device: vm_device,
-                    protocol_version: events_protocol_version,
                     hub: self.hub.clone(),
                     address,
                     owner: Arc::clone(&self.events_owner),
@@ -334,7 +307,6 @@ impl HubManager {
             device: device.clone(),
             control_rx,
             context: self.context.clone(),
-            protocol_version: events_protocol_version,
             hub_device: Some((self.hub.clone(), address)),
             self_tx: commands.downgrade(),
         });
@@ -367,7 +339,6 @@ impl HubManager {
         let _ = commands
             .send(DeviceTaskMessage::AddEventsDevice {
                 device: vm_device,
-                protocol_version: events_protocol_version,
                 hub: self.hub.clone(),
                 address,
                 owner: Arc::clone(&self.events_owner),
@@ -405,19 +376,16 @@ impl HubManager {
                 )))
                 .await;
         }
-    }
-}
-
-async fn read_version(vm_device: &VmDevice) -> odyssey_usb::Result<Version> {
-    match vm_device
-        .request_with_retry(
-            PacketData::ReadVersion(),
-            VERSION_READ_ATTEMPT_TIMEOUT,
-            VERSION_READ_ATTEMPTS,
-        )
-        .await?
-    {
-        PacketData::ReadVersionResponse(version) => Ok(version),
-        other => Err(odyssey_usb::Error::UnexpectedReply(format!("{other:?}"))),
+        let departed_listed: Vec<DeviceAddress> = self
+            .listed
+            .keys()
+            .copied()
+            .filter(|address| !still_connected.contains(address))
+            .collect();
+        for address in departed_listed {
+            if let Some(device) = self.listed.remove(&address) {
+                self.context.send_message(Message::Disconnect(device)).await;
+            }
+        }
     }
 }

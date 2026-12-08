@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use futures::stream::{self, StreamExt as _};
 use futures_concurrency::stream::Merge as _;
+use odyssey_hub_server_interface::internal_server::InternalServer;
 use odyssey_hub_server_interface::service_server::ServiceServer;
 use tokio::sync::{RwLock, broadcast, mpsc, watch};
 use tokio_util::sync::CancellationToken;
@@ -210,7 +211,8 @@ pub async fn run_server(
     let tonic_cancel = cancel_token.clone();
     let tonic_stream = stream::once(async move {
         let result = tonic::transport::Server::builder()
-            .add_service(ServiceServer::new(server))
+            .add_service(ServiceServer::new(server.clone()))
+            .add_service(InternalServer::new(server))
             .serve_with_incoming_shutdown(connections, tonic_cancel.cancelled())
             .await;
         ServerEvent::TonicServer(result)

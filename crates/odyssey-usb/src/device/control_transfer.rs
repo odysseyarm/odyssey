@@ -1,122 +1,110 @@
-//! Vendor control transfers on EP0 (interface recipient), the side channel a
-//! device and the dongle expose next to their bulk endpoints.
+//! Vendor control transfers on EP0 (interface recipient), the dongle's request side channel
+//! next to its bulk endpoints.
 //!
-//! A message is postcard-encoded and pushed with a vendor `SEND` request.
-//! Replies and unsolicited events cannot be pushed to the host, so the host
-//! polls with a vendor `RECV` request that returns one encoded message, or
-//! nothing when none is queued.
+//! EP0 is request/reply only: a transfer is pushed with a vendor `SEND` request and its response
+//! is read with a vendor `RECV` request. Nothing unsolicited ever arrives here; events come on
+//! bulk IN. One task owns the endpoint: control transfers share one pipe, so a poll that is
+//! waiting would hold up a send. The task therefore polls only while [`Interest`] says a request
+//! awaits its response, in short slices, and sends between slices.
 
-use std::time::{Duration, Instant};
+use std::sync::Arc;
+use std::time::Duration;
 
 use nusb::Interface;
 use nusb::transfer::{ControlIn, ControlOut, ControlType, Recipient, TransferError};
-use serde::Serialize;
-use serde::de::DeserializeOwned;
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
+use tracing::{debug, error};
 
-use crate::{Error, Result};
+use super::transport::Interest;
 
-/// A physical control endpoint, or an opt-in typed simulator link.
-#[derive(Clone, Debug)]
-pub(super) enum ControlLink<M> {
-    Usb(Interface, std::marker::PhantomData<fn() -> M>),
-    #[cfg(feature = "sim")]
-    Sim(std::sync::Arc<SimControlLink<M>>),
-}
-
-#[cfg(feature = "sim")]
-#[derive(Debug)]
-pub(super) struct SimControlLink<M> {
-    outgoing: tokio::sync::mpsc::Sender<M>,
-    incoming: tokio::sync::Mutex<tokio::sync::mpsc::Receiver<M>>,
-}
-
-impl<M: Serialize + DeserializeOwned + Clone> ControlLink<M> {
-    pub(super) fn usb(iface: Interface) -> Self {
-        Self::Usb(iface, std::marker::PhantomData)
-    }
-
-    #[cfg(feature = "sim")]
-    pub(super) fn simulated(
-        outgoing: tokio::sync::mpsc::Sender<M>,
-        incoming: tokio::sync::mpsc::Receiver<M>,
-    ) -> Self {
-        Self::Sim(std::sync::Arc::new(SimControlLink {
-            outgoing,
-            incoming: tokio::sync::Mutex::new(incoming),
-        }))
-    }
-
-    pub(super) async fn send(&self, msg: &M) -> Result<()> {
-        match self {
-            Self::Usb(iface, _) => send(iface, msg).await,
-            #[cfg(feature = "sim")]
-            Self::Sim(link) => tokio::time::timeout(SEND_TIMEOUT, link.outgoing.send(msg.clone()))
-                .await
-                .map_err(|_elapsed| Error::Timeout(SEND_TIMEOUT))?
-                .map_err(|_closed| Error::Closed),
-        }
-    }
-
-    pub(super) async fn recv_matching(
-        &self,
-        timeout: Duration,
-        undecodable: UndecodableReply,
-        accept: impl FnMut(&M) -> bool,
-    ) -> Result<M> {
-        match self {
-            Self::Usb(iface, _) => recv_matching(iface, timeout, undecodable, accept).await,
-            #[cfg(feature = "sim")]
-            Self::Sim(link) => {
-                let mut accept = accept;
-                tokio::time::timeout(timeout, async {
-                    let mut incoming = link.incoming.lock().await;
-                    loop {
-                        let msg = tokio::select! {
-                            biased;
-                            () = link.outgoing.closed() => return Err(Error::Closed),
-                            msg = incoming.recv() => msg.ok_or(Error::Closed)?,
-                        };
-                        if accept(&msg) {
-                            return Ok(msg);
-                        }
-                    }
-                })
-                .await
-                .map_err(|_elapsed| Error::Timeout(timeout))?
-            }
-        }
-    }
-}
-
-/// Vendor request that delivers a control message to the device.
+/// Vendor request that delivers a transfer to the device.
 const REQUEST_SEND: u8 = 0x30;
-/// Vendor request that returns the next queued control message, if any.
+/// Vendor request that returns the next queued transfer, if any.
 const REQUEST_RECV: u8 = 0x31;
-/// A device that cannot take a control message within this has stalled.
+/// A device that cannot take a transfer within this has stalled.
 const SEND_TIMEOUT: Duration = Duration::from_millis(1000);
-/// Length of one poll. A poll that finds nothing is cancelled by the host
-/// after this, so a long wait is many short polls.
-const POLL_SLICE: Duration = Duration::from_millis(500);
-/// Largest control message the host asks for in one poll.
-const RECV_BUFFER_LENGTH: u16 = 256;
+/// Length of one poll. A send waits at most this long behind a poll that found nothing.
+const POLL_SLICE: Duration = Duration::from_millis(100);
+/// Pause after a poll answered with no data, so a device that answers an empty queue at once
+/// is not polled at bus speed.
+const EMPTY_POLL_BACKOFF: Duration = Duration::from_millis(2);
 
-/// How long to wait for the reply to an ordinary control request.
+/// Largest transfer the host asks for in one poll.
+pub(super) const RECV_BUFFER_LENGTH: u16 = odyssey_protocol::v1::EP0_TRANSFER as u16;
+
+/// How long to wait for the reply to an ordinary request.
 pub(super) const REPLY_TIMEOUT: Duration = Duration::from_secs(2);
 /// How long to wait for a reply that follows a flash write.
 pub(super) const FLASH_WRITE_REPLY_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// What to do with a reply that does not decode.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum UndecodableReply {
-    /// Keep polling: it may be an event from firmware newer than this host.
-    /// Fails only if the deadline has already passed.
-    Skip,
-    /// Fail at once.
-    Fail,
+/// Runs the EP0 task of one interface. Ends, and cancels `cancel`, when the endpoint fails, the
+/// receiver of `incoming` is gone or `cancel` fires.
+pub(super) fn spawn_ep0(
+    iface: Interface,
+    mut outgoing: mpsc::Receiver<Vec<u8>>,
+    incoming: mpsc::Sender<Vec<u8>>,
+    interest: Arc<Interest>,
+    cancel: CancellationToken,
+) {
+    tokio::spawn(async move {
+        let index = u16::from(iface.interface_number());
+        loop {
+            let result = tokio::select! {
+                biased;
+                () = cancel.cancelled() => break,
+                () = incoming.closed() => break,
+                result = step(&iface, index, &mut outgoing, &incoming, &interest) => result,
+            };
+            match result {
+                Ok(true) => {}
+                Ok(false) => break,
+                Err(e) => {
+                    error!("ep0 transfer failed: {e}");
+                    break;
+                }
+            }
+        }
+        cancel.cancel();
+        debug!("ep0 task exits");
+    });
 }
 
-pub(super) async fn send<M: Serialize>(iface: &Interface, msg: &M) -> Result<()> {
-    let data = postcard::to_allocvec(msg)?;
+/// Sends one queued transfer, or polls for a while if someone waits, or sleeps until either
+/// happens. Returns false when the writer side is gone.
+async fn step(
+    iface: &Interface,
+    index: u16,
+    outgoing: &mut mpsc::Receiver<Vec<u8>>,
+    incoming: &mpsc::Sender<Vec<u8>>,
+    interest: &Interest,
+) -> Result<bool, TransferError> {
+    match outgoing.try_recv() {
+        Ok(transfer) => {
+            send(iface, index, &transfer).await?;
+            return Ok(true);
+        }
+        Err(mpsc::error::TryRecvError::Disconnected) => return Ok(false),
+        Err(mpsc::error::TryRecvError::Empty) => {}
+    }
+    if interest.active() {
+        let Some(transfer) = poll(iface, index).await? else {
+            return Ok(true);
+        };
+        return Ok(incoming.send(transfer).await.is_ok());
+    }
+    tokio::select! {
+        biased;
+        transfer = outgoing.recv() => match transfer {
+            Some(transfer) => send(iface, index, &transfer).await?,
+            None => return Ok(false),
+        },
+        () = interest.changed() => {}
+    }
+    Ok(true)
+}
+
+async fn send(iface: &Interface, index: u16, transfer: &[u8]) -> Result<(), TransferError> {
     iface
         .control_out(
             ControlOut {
@@ -124,8 +112,8 @@ pub(super) async fn send<M: Serialize>(iface: &Interface, msg: &M) -> Result<()>
                 recipient: Recipient::Interface,
                 request: REQUEST_SEND,
                 value: 0,
-                index: u16::from(iface.interface_number()),
-                data: &data,
+                index,
+                data: transfer,
             },
             SEND_TIMEOUT,
         )
@@ -133,61 +121,30 @@ pub(super) async fn send<M: Serialize>(iface: &Interface, msg: &M) -> Result<()>
     Ok(())
 }
 
-/// Polls until a message satisfying `accept` arrives, discarding the others.
-///
-/// # Errors
-/// [`Error::Timeout`] when nothing acceptable arrives within `timeout`. Callers
-/// that tolerate older firmware's missing acknowledgements match on it.
-pub(super) async fn recv_matching<M: DeserializeOwned>(
-    iface: &Interface,
-    timeout: Duration,
-    undecodable: UndecodableReply,
-    mut accept: impl FnMut(&M) -> bool,
-) -> Result<M> {
-    let index = u16::from(iface.interface_number());
-    let start = Instant::now();
-    loop {
-        let elapsed = start.elapsed();
-        if elapsed >= timeout {
-            return Err(Error::Timeout(timeout));
-        }
-        let slice = timeout.saturating_sub(elapsed).min(POLL_SLICE);
-        let reply = match iface
-            .control_in(
-                ControlIn {
-                    control_type: ControlType::Vendor,
-                    recipient: Recipient::Interface,
-                    request: REQUEST_RECV,
-                    value: 0,
-                    index,
-                    length: RECV_BUFFER_LENGTH,
-                },
-                slice,
-            )
-            .await
-        {
-            Ok(data) => data,
-            // The poll slice ran out with nothing queued.
-            Err(TransferError::Cancelled) => continue,
-            Err(e) => return Err(e.into()),
-        };
-        if reply.is_empty() {
-            continue;
-        }
-
-        let msg = match postcard::from_bytes::<M>(&reply) {
-            Ok(msg) => msg,
-            Err(e) => {
-                if undecodable == UndecodableReply::Skip {
-                    // Report a deadline, not a decode error, when unknown
-                    // events exhaust the polling time.
-                    continue;
-                }
-                return Err(e.into());
-            }
-        };
-        if accept(&msg) {
-            return Ok(msg);
-        }
+/// One poll slice. `None` when nothing arrived.
+async fn poll(iface: &Interface, index: u16) -> Result<Option<Vec<u8>>, TransferError> {
+    let reply = match iface
+        .control_in(
+            ControlIn {
+                control_type: ControlType::Vendor,
+                recipient: Recipient::Interface,
+                request: REQUEST_RECV,
+                value: 0,
+                index,
+                length: RECV_BUFFER_LENGTH,
+            },
+            POLL_SLICE,
+        )
+        .await
+    {
+        Ok(data) => data,
+        // The slice ran out with nothing queued.
+        Err(TransferError::Cancelled) => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    if reply.is_empty() {
+        tokio::time::sleep(EMPTY_POLL_BACKOFF).await;
+        return Ok(None);
     }
+    Ok(Some(reply))
 }

@@ -105,9 +105,11 @@ async fn connect_to_device(device_index: Option<usize>) -> Result<MuxDevice> {
 
     let device_info = select_dongle(devices, device_index)?;
 
-    Ok(MuxDevice::connect_usb(device_info)
+    MuxDevice::connect_usb(device_info)
         .await
-        .context("Failed to connect to dongle")?)
+        .context("Failed to connect to dongle")?
+        .into_device()
+        .map_err(|error| eros::error!("{error}"))
 }
 
 fn format_device_addr(addr: [u8; 6]) -> String {
@@ -159,21 +161,17 @@ async fn cmd_list(device: &MuxDevice) -> Result<()> {
     Ok(())
 }
 
-async fn cmd_version(device: &MuxDevice) -> Result<()> {
-    let version = device
-        .read_version()
-        .await
-        .context("Failed to read version")?;
-
+fn cmd_version(device: &MuxDevice) {
+    let hello = device.hello();
+    println!("Firmware version: {}", hello.firmware_version.as_str());
+    let [min, max] = [hello.protocol.min, hello.protocol.max];
     println!(
-        "Firmware version: {}.{}.{}",
-        version.firmware_semver[0], version.firmware_semver[1], version.firmware_semver[2]
+        "Protocol versions: {}.{}.{} to {}.{}.{}",
+        min[0], min[1], min[2], max[0], max[1], max[2]
     );
-    println!(
-        "Protocol version: {}.{}.{}",
-        version.protocol_semver[0], version.protocol_semver[1], version.protocol_semver[2]
-    );
-    Ok(())
+    if let Some([major, minor, patch]) = hello.selected_protocol {
+        println!("Selected protocol: {major}.{minor}.{patch}");
+    }
 }
 
 async fn cmd_pair(device: &MuxDevice, timeout: u32) -> Result<()> {
@@ -191,12 +189,13 @@ async fn cmd_pair(device: &MuxDevice, timeout: u32) -> Result<()> {
         odyssey_usb::device::PairingEvent::Result(bond) => {
             println!(
                 "Paired with device {} ({})",
-                format_device_addr(bond.uuid),
+                format_device_addr(bond.addr),
                 bond.name.as_str()
             );
         }
-        odyssey_usb::device::PairingEvent::Timeout => eros::bail!("Pairing timed out"),
-        odyssey_usb::device::PairingEvent::Cancelled => eros::bail!("Pairing cancelled"),
+        odyssey_usb::device::PairingEvent::Failed(error) => {
+            eros::bail!("Pairing failed: {error:?}");
+        }
     }
     Ok(())
 }
@@ -254,7 +253,10 @@ async fn run(cli: Cli) -> Result<()> {
         Commands::Devices => cmd_devices(),
         Commands::UsbInfo => cmd_usb_info(cli.device).await,
         Commands::List => cmd_list(&connect_to_device(cli.device).await?).await,
-        Commands::Version => cmd_version(&connect_to_device(cli.device).await?).await,
+        Commands::Version => {
+            cmd_version(&connect_to_device(cli.device).await?);
+            Ok(())
+        }
         Commands::Pair { timeout } => {
             cmd_pair(&connect_to_device(cli.device).await?, timeout).await
         }

@@ -5,6 +5,7 @@ mod connected_devices;
 mod firmware_state;
 mod offline_notice;
 mod screen_actions;
+mod usb_diagnostics;
 
 use std::collections::HashMap;
 
@@ -38,16 +39,25 @@ pub(crate) struct HomeView {
     hub: Entity<Hub>,
     manager: FirmwareUpdateManager,
     manifest: Entity<FirmwareManifestModel>,
-    /// One row per connected device, kept across renders so each row's text
-    /// field and settings panels keep their state.
+    /// One row per connected device on the Devices page, kept across renders so
+    /// each row's text field and settings panels keep their state.
     rows: HashMap<[u8; 6], Entity<ConnectedDeviceRow>>,
     selection: Entity<MonitorSelection>,
     picker: Entity<ScreenPicker>,
+    usb_diagnostics: Option<Entity<usb_diagnostics::UsbDiagnostics>>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl HomeView {
     pub(crate) fn new(window: &mut Window, cx: &mut Context<'_, Self>) -> Self {
+        Self::with_mode(false, window, cx)
+    }
+
+    pub(crate) fn devices(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::with_mode(true, window, cx)
+    }
+
+    fn with_mode(devices_only: bool, window: &mut Window, cx: &mut Context<'_, Self>) -> Self {
         let hub = cx.global::<HubHandle>().0.clone();
         let (manager, ticker) = FirmwareUpdateManager::global(cx);
         let manifest = cx.new(FirmwareManifestModel::new);
@@ -65,7 +75,7 @@ impl HomeView {
             cx.observe(&workspace, |_, _, cx| cx.notify()),
         ];
         let mut this = Self {
-            devices_only: false,
+            devices_only,
             workspace,
             hub,
             manager,
@@ -73,21 +83,20 @@ impl HomeView {
             rows: HashMap::new(),
             selection,
             picker,
+            usb_diagnostics: None,
             _subscriptions: subscriptions,
         };
         this.sync_rows(window, cx);
         this
     }
 
-    pub(crate) fn devices(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let mut view = Self::new(window, cx);
-        view.devices_only = true;
-        view
-    }
-
-    /// Creates rows for new devices, drops rows of vanished ones and hands every
-    /// row its latest device.
+    /// On the Devices page, creates rows for new devices, drops rows of vanished
+    /// ones and hands every row its latest device. Setup shows no rows.
     fn sync_rows(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        cx.notify();
+        if !self.devices_only {
+            return;
+        }
         let devices = self.hub.read(cx).devices.clone();
         self.rows
             .retain(|uuid, _| devices.iter().any(|device| &device.uuid == uuid));
@@ -106,55 +115,46 @@ impl HomeView {
                 cx.new(|cx| ConnectedDeviceRow::new(device, hub, manifest, manager, window, cx));
             self.rows.insert(uuid, row);
         }
-        cx.notify();
     }
 }
 
 impl Render for HomeView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let p = &theme::palette(cx);
-        let error = self.manifest.read(cx).error.clone();
         let mut children = Vec::new();
-        children.extend(offline_notice(error.as_deref(), p));
+        children.extend(offline_notice(p));
         if self.devices_only {
             children.push(
                 crate::components::ui::button(
                     "back-setup",
-                    "Back to setup",
+                    "Back to Setup",
                     crate::components::ui::ButtonKind::Ghost,
                     p,
                 )
                 .on_click(cx.listener(|_, _, _, cx| cx.emit(HomeEvent::BackToSetup)))
                 .into_any_element(),
             );
+            children.push(self.usb_diagnostics_panel(cx));
             children.extend(self.dongle_updates(p, cx));
             children.push(self.connected_devices(p, cx));
             return page(
                 "devices",
                 p,
                 "Devices",
-                Some("Connection, firmware and advanced tools for each device.".into()),
+                Some(
+                    "Firmware updates and settings for each tracker, dongle and marker board."
+                        .into(),
+                ),
                 children,
             )
             .into_any_element();
         }
         children.push(self.screen_actions(p, cx));
-        if let Some(row) = self
-            .workspace
-            .read(cx)
-            .selected_device
-            .and_then(|uuid| self.rows.get(&uuid))
-        {
-            children.push(row.clone().into_any_element());
-        }
         page(
             "home",
             p,
             "Setup",
-            Some(
-                "Choose a display and tracker, then calibrate the screen and check your aim."
-                    .into(),
-            ),
+            Some("Do these three steps in order.".into()),
             children,
         )
         .into_any_element()

@@ -1,22 +1,22 @@
 //! Version of the application firmware a device reports.
 //!
-//! Firmware publishes its version as text in USB string descriptor 4. Release
-//! builds are either `X.Y.Z` (Stable) or `X.Y.Z-nightly.YYYYMMDD.tHHMMSS.g<12 hex>`
-//! (Nightly), the form the release workflow stamps. Parsing that text into
-//! numbers makes versions comparable by value and fixed-size, so a
-//! [`FirmwareVersion`] crosses the C ABI without a string buffer.
+//! Release stamps are `X.Y.Z` (Stable) or
+//! `X.Y.Z-nightly.YYYYMMDD.tHHMMSS.g<12 lowercase hex>` (Nightly).
+//! Development stamps are `X.Y.Z-dev+g<12 lowercase hex>[.dirty]`; when
+//! source revision is unavailable they are `X.Y.Z-dev`. Dev is never Stable.
+//! Display preserves source-unknown and dirty state. Parsing produces a fixed-
+//! size [`FirmwareVersion`] for device identity and its C ABI representation.
 
 use std::fmt;
 use std::str::FromStr;
 
 /// Release channel of installed application firmware.
 ///
-/// Variants are ordered by `SemVer` precedence: a Nightly precedes the Stable
-/// release that has the same numeric core.
-///
+/// Variants are ordered with local Dev versions before published Nightly and
+/// Stable versions of the same numeric core.
 /// Since: Odyssey Desktop (unreleased).
 #[repr(u8)]
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum FirmwareChannel {
     /// The device reported no readable version. Every field of its
     /// [`FirmwareVersion`] is zero.
@@ -32,13 +32,34 @@ pub enum FirmwareChannel {
     ///
     /// Since: Odyssey Desktop (unreleased).
     Stable = 2,
+    /// A local development build stamped with `-dev` and optional source commit.
+    ///
+    /// Since: Odyssey Desktop (unreleased).
+    Dev = 3,
+}
+
+impl PartialOrd for FirmwareChannel {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for FirmwareChannel {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        let rank = |channel| match channel {
+            Self::Unknown => 0,
+            Self::Dev => 1,
+            Self::Nightly => 2,
+            Self::Stable => 3,
+        };
+        rank(*self).cmp(&rank(*other))
+    }
 }
 
 /// A firmware version as the device reports it.
 ///
-/// Fields order as `SemVer` precedence does, so the derived ordering compares
-/// versions: numeric core first, then a Nightly before its Stable release, then
-/// the build time.
+/// Total ordering compares the numeric core, channel, and build metadata.
+/// Dev versions sort before Nightly and Stable at the same numeric core.
 ///
 /// Since: Odyssey Desktop (unreleased).
 #[repr(C)]
@@ -58,10 +79,18 @@ pub struct FirmwareVersion {
     ///
     /// Since: Odyssey Desktop (unreleased).
     pub time: u32,
-    /// First 12 hex digits of the source commit as raw bytes, zero unless Nightly.
+    /// First 12 hex digits of source commit as raw bytes.
     ///
     /// Since: Odyssey Desktop (unreleased).
     pub commit: [u8; 6],
+    /// False for a plain `-dev` stamp, which reports no source revision.
+    ///
+    /// Since: Odyssey Desktop (unreleased).
+    pub source_known: bool,
+    /// True when a Dev build's source tree had uncommitted changes.
+    ///
+    /// Since: Odyssey Desktop (unreleased).
+    pub dirty: bool,
 }
 
 impl FirmwareVersion {
@@ -74,7 +103,7 @@ impl FirmwareVersion {
     }
 }
 
-/// The text is neither a Stable nor a Nightly Odyssey firmware version.
+/// The text is neither a Stable, Nightly, nor Dev Odyssey firmware version.
 ///
 /// Since: Odyssey Desktop (unreleased).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -85,24 +114,25 @@ impl FromStr for FirmwareVersion {
     type Err = ParseFirmwareVersionError;
 
     fn from_str(text: &str) -> Result<Self, Self::Err> {
-        let (core, nightly) = match text.split_once('-') {
-            Some((core, nightly)) => (core, Some(nightly)),
+        let (core_text, stamp) = match text.split_once('-') {
+            Some((core, stamp)) => (core, Some(stamp)),
             None => (text, None),
         };
-        let mut parts = core.split('.');
+        let mut parts = core_text.split('.');
         let (Some(major), Some(minor), Some(patch), None) =
             (parts.next(), parts.next(), parts.next(), parts.next())
         else {
             return Err(ParseFirmwareVersionError);
         };
         let core = [number(major)?, number(minor)?, number(patch)?];
-        match nightly {
+        match stamp {
             None => Ok(Self {
                 core,
                 channel: FirmwareChannel::Stable,
                 ..Self::default()
             }),
-            Some(nightly) => nightly_stamp(core, nightly),
+            Some(stamp) if stamp.starts_with("dev") => dev_stamp(core, stamp),
+            Some(stamp) => nightly_stamp(core, stamp),
         }
     }
 }
@@ -111,11 +141,22 @@ impl fmt::Display for FirmwareVersion {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let [major, minor, patch] = self.core;
         write!(f, "{major}.{minor}.{patch}")?;
-        if self.channel == FirmwareChannel::Nightly {
-            write!(f, "-nightly.{:08}.t{:06}.g", self.date, self.time)?;
-            for byte in self.commit {
-                write!(f, "{byte:02x}")?;
+        match self.channel {
+            FirmwareChannel::Nightly => {
+                write!(f, "-nightly.{:08}.t{:06}.g", self.date, self.time)?;
+                write_commit(f, self.commit)?;
             }
+            FirmwareChannel::Dev => {
+                f.write_str("-dev")?;
+                if self.source_known {
+                    f.write_str("+g")?;
+                    write_commit(f, self.commit)?;
+                }
+                if self.dirty {
+                    f.write_str(".dirty")?;
+                }
+            }
+            _ => {}
         }
         Ok(())
     }
@@ -135,6 +176,38 @@ fn digits(text: &str, len: impl std::ops::RangeBounds<usize>) -> Option<u32> {
         return None;
     }
     text.parse().ok()
+}
+
+/// `dev` or `dev+g<12 lowercase hex>[.dirty]`, the part after `X.Y.Z-`.
+fn dev_stamp(core: [u32; 3], text: &str) -> Result<FirmwareVersion, ParseFirmwareVersionError> {
+    let stamp = text.strip_prefix("dev").ok_or(ParseFirmwareVersionError)?;
+    let (stamp, dirty) = stamp
+        .strip_suffix(".dirty")
+        .map_or((stamp, false), |stamp| (stamp, true));
+    if dirty && stamp.is_empty() {
+        return Err(ParseFirmwareVersionError);
+    }
+    let (commit, source_known) = if stamp.is_empty() {
+        ([0; 6], false)
+    } else {
+        let hex = stamp.strip_prefix("+g").ok_or(ParseFirmwareVersionError)?;
+        (commit_bytes(hex).ok_or(ParseFirmwareVersionError)?, true)
+    };
+    Ok(FirmwareVersion {
+        core,
+        channel: FirmwareChannel::Dev,
+        commit,
+        source_known,
+        dirty,
+        ..FirmwareVersion::default()
+    })
+}
+
+fn write_commit(f: &mut fmt::Formatter<'_>, commit: [u8; 6]) -> fmt::Result {
+    for byte in commit {
+        write!(f, "{byte:02x}")?;
+    }
+    Ok(())
 }
 
 /// `nightly.YYYYMMDD.tHHMMSS.g<12 lowercase hex>`, the part after `X.Y.Z-`.
@@ -161,6 +234,7 @@ fn nightly_stamp(core: [u32; 3], text: &str) -> Result<FirmwareVersion, ParseFir
         date,
         time,
         commit,
+        ..FirmwareVersion::default()
     })
 }
 
@@ -207,6 +281,22 @@ mod tests {
         assert_eq!(nightly.date, 20_261_111);
         assert_eq!(nightly.time, 201_500);
         assert_eq!(nightly.commit, [0xab, 0xcd, 0xef, 0x01, 0x23, 0x45]);
+    }
+
+    #[test]
+    fn dev_stamps_round_trip_and_keep_unknown_source_distinct() {
+        for text in [
+            "1.2.3-dev+gabcdef012345",
+            "1.2.3-dev+gabcdef012345.dirty",
+            "1.2.3-dev",
+        ] {
+            assert_eq!(version(text).to_string(), text);
+        }
+        let known = version("1.2.3-dev+gabcdef012345.dirty");
+        assert_eq!(known.channel, FirmwareChannel::Dev);
+        assert!(known.source_known && known.dirty);
+        assert!(!version("1.2.3-dev").source_known);
+        assert!(version("1.2.3-dev") < version("1.2.3"));
     }
 
     #[test]
@@ -263,7 +353,11 @@ mod tests {
             "1.2.3-nightly.20261111.t20150.gabcdef012345",
             "1.2.3-nightly.20261111.t201500.gabcdef01234",
             "1.2.3-nightly.20261111.t201500.gABCDEF012345",
-            "1.2.3-nightly.20261111.t201500.gabcdef012345.x",
+            "1.2.3-dev+gABCDEF012345",
+            "1.2.3-dev+gabcdef01234",
+            "1.2.3-dev+gabcdef012345.extra",
+            "1.2.3-dev+",
+            "1.2.3-dev.dirty",
         ] {
             assert!(text.parse::<FirmwareVersion>().is_err(), "{text:?}");
         }

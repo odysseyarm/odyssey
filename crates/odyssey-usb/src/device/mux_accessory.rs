@@ -5,10 +5,9 @@ use odyssey_protocol::accessory::{
     Command, Completion, Event, MAX_PENDING_REQUESTS, REQUEST_TIMEOUT_MILLIS, Reply, Request,
 };
 use parking_lot::Mutex;
-use tokio::sync::{broadcast, mpsc, oneshot};
+use tokio::sync::{broadcast, oneshot};
 use tokio_util::sync::CancellationToken;
 
-use crate::packets::mux::MuxMsg;
 use crate::{Error, Result};
 
 const EVENT_CAPACITY: usize = 128;
@@ -105,19 +104,22 @@ impl AccessoryDispatcher {
         ))
     }
 
-    pub(super) async fn request(
+    /// Queues `command` through `queue`, which sends the request to the dongle and returns once
+    /// the dongle accepted it, then waits for the completion carrying the request's id.
+    pub(super) async fn request<Queued>(
         self: &Arc<Self>,
-        writer: &mpsc::Sender<MuxMsg>,
         command: Command,
-    ) -> Result<Reply> {
+        queue: impl FnOnce(Request) -> Queued,
+    ) -> Result<Reply>
+    where
+        Queued: Future<Output = Result<()>>,
+    {
         let (reservation, reply) = self.reserve()?;
         let operation = async {
             tokio::select! {
                 biased;
                 () = self.cancel.cancelled() => return Err(Error::Closed),
-                result = writer.send(MuxMsg::AccessoryRequest(Request { id: reservation.id, command })) => {
-                    result.map_err(|_closed| Error::Closed)?;
-                }
+                result = queue(Request { id: reservation.id, command }) => result?,
             }
             tokio::select! {
                 biased;
@@ -149,7 +151,5 @@ impl Drop for Reservation {
     }
 }
 
-// Two attributes: clippy only treats a plain `cfg(test)` module as test code.
 #[cfg(test)]
-#[cfg(feature = "sim")]
 mod tests;

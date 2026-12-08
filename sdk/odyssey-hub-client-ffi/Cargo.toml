@@ -93,7 +93,6 @@ tokio = "1.37.0"
 tokio-util = "0.7.10"
 tonic = "0.11.0"
 nalgebra = "0.35"
-odyssey-usb = { path = "../../crates/odyssey-usb" }
 futures-util = "0.3.31"
 parking_lot = "0.12"
 

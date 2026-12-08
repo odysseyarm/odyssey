@@ -1,62 +1,68 @@
-use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 use backon::{ConstantBuilder, Retryable as _};
-use heapless::Vec as HVec;
-use nusb::{DeviceInfo, Interface};
-use odyssey_protocol::accessory::{
-    Command, Event, MARKER_MODE_MUX_PROTOCOL, MIN_MUX_PROTOCOL, Reply,
+use nusb::DeviceInfo;
+use odyssey_protocol::accessory::{Command, Event, Reply};
+use odyssey_protocol::v1::{
+    BondRecord, BondedDevice, Channel, DongleRequest, DongleResponse, DongleToHost, Hello,
+    HostHello, HostToDongle, MAX_DEVICES, MAX_RELAYED_TRANSFER, PairingError, PairingStart,
+    UpdateBondName,
 };
-use odyssey_protocol::control::usb_mux::{
-    ClearBondsError, ClearBondsResult, PairingError, PairingOutcome, StartPairing, UsbMuxCtrlMsg,
-};
-use odyssey_protocol::control::{AddBondResult, BondEntry, BondedDevice};
-use tokio::sync::{broadcast, mpsc, watch};
-use tokio_stream::StreamExt as _;
-use tokio_stream::wrappers::ReceiverStream;
-use tracing::{debug, warn};
+use odyssey_protocol::{DeviceName, List, PROTOCOL_RANGE};
+use tokio::sync::{broadcast, mpsc};
+use tokio_util::sync::{CancellationToken, DropGuard};
+use tracing::{debug, trace, warn};
 
-use super::control_transfer::{
-    ControlLink, FLASH_WRITE_REPLY_TIMEOUT, REPLY_TIMEOUT, UndecodableReply,
-};
+use super::control_transfer::{FLASH_WRITE_REPLY_TIMEOUT, REPLY_TIMEOUT};
 use super::mux_accessory::AccessoryDispatcher;
-use super::mux_transport::{
-    DevicePacketRoutes, DeviceSnapshot, MuxTransport, MuxTransportParts, lock_routes,
-};
-use super::usb_bulk_io::open_bulk_endpoints;
-use crate::packets::mux::{MAX_DEVICES, MuxMsg, SendTo};
-use crate::packets::vm::Packet;
+use super::mux_transport::{MuxTransport, UnitRoutes, lock_routes};
+use super::request_table::RequestTable;
+use super::session::{InterfaceGeneration, Session, interface_generation, judge};
+use super::transport::{Interest, TransferTx, encode, messages};
+use super::usb_bulk_io::find_vendor_interface;
 use crate::{Error, Result};
 
 /// How many times `request_devices` asks before giving up.
 const REQUEST_DEVICES_ATTEMPTS: usize = 3;
 /// Pause between `request_devices` attempts.
 const REQUEST_DEVICES_BACKOFF: Duration = Duration::from_millis(200);
-/// How long `request_devices` waits for one snapshot.
-const SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(1);
-/// A stale snapshot is only drained if it is already queued. This is the most
-/// time spent checking for one.
-const STALE_SNAPSHOT_POLL: Duration = Duration::from_millis(10);
+/// How long `request_devices` waits for one answer.
+const DEVICES_TIMEOUT: Duration = Duration::from_secs(1);
 /// Longest a pairing session can run before the dongle reports a timeout.
 const PAIRING_EVENT_TIMEOUT: Duration = Duration::from_secs(120);
-/// The dongle clears bonds synchronously and may drop the response when busy.
-/// After this long without one, the clear is assumed to have worked.
-const CLEAR_BONDS_PATIENCE: Duration = Duration::from_secs(10);
+/// Upper bound on one request/response round trip.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+/// Pairing results and device-list changes queued for their waiters.
+const EVENT_BUFFER: usize = 4;
+const CHANGES_BUFFER: usize = 16;
 
+/// Device addresses the dongle reports.
+///
+/// Since: Odyssey Desktop 0.6.0.
+pub type DeviceSnapshot = heapless::Vec<[u8; 6], MAX_DEVICES>;
+
+#[derive(Debug)]
+struct MuxCore {
+    requests: Arc<RequestTable<DongleResponse>>,
+    request_tx: TransferTx,
+    relay_tx: TransferTx,
+    interest: Option<Arc<Interest>>,
+    routes: Arc<UnitRoutes>,
+    accessories: Arc<AccessoryDispatcher>,
+    changes: tokio::sync::Mutex<mpsc::Receiver<DeviceSnapshot>>,
+    pairing: tokio::sync::Mutex<mpsc::Receiver<odyssey_protocol::v1::PairingResult>>,
+    hello: OnceLock<Hello>,
+    cancel: CancellationToken,
+}
+
+/// A dongle: its requests and events, and the relay that reaches the units behind it.
+///
 /// Since: Odyssey Desktop 0.6.0.
 #[derive(Clone, Debug)]
 pub struct MuxDevice {
-    writer: mpsc::Sender<MuxMsg>,
-    snapshots_rx: Arc<tokio::sync::Mutex<ReceiverStream<DeviceSnapshot>>>,
-    msg_rx: Arc<tokio::sync::Mutex<ReceiverStream<MuxMsg>>>,
-    accessories: Arc<AccessoryDispatcher>,
-    versions: watch::Receiver<Option<crate::packets::mux::Version>>,
-    version_read: Arc<tokio::sync::Mutex<()>>,
-    pub(super) device_packets_tx: Arc<DevicePacketRoutes>,
-    ctrl_if: ControlLink<UsbMuxCtrlMsg>,
-    _lifetime: Arc<tokio_util::sync::DropGuard>,
-    // Serialize control request/reply pairs and retain raced pairing events.
-    ctrl: Arc<tokio::sync::Mutex<Option<PairingOutcome>>>,
+    core: Arc<MuxCore>,
+    _lifetime: Arc<DropGuard>,
 }
 
 /// Since: Odyssey Desktop 0.6.0.
@@ -64,457 +70,728 @@ pub struct MuxDevice {
 pub enum PairingEvent {
     /// Since: Odyssey Desktop 0.6.0.
     Result(BondedDevice),
-    /// Since: Odyssey Desktop 0.6.0.
-    Timeout,
-    /// Since: Odyssey Desktop 0.6.0.
-    Cancelled,
+    /// Pairing ended without a bond.
+    ///
+    /// Since: Unreleased.
+    Failed(PairingError),
 }
 
 impl MuxDevice {
-    async fn ctrl_recv_filtered(
-        &self,
-        timeout: Duration,
-        pending_pairing: &mut Option<PairingOutcome>,
-        mut accept: impl FnMut(&UsbMuxCtrlMsg) -> bool,
-    ) -> Result<UsbMuxCtrlMsg> {
-        self.ctrl_if
-            .recv_matching(timeout, UndecodableReply::Skip, |msg| {
-                if accept(msg) {
-                    return true;
-                }
-                if let UsbMuxCtrlMsg::PairingResult(outcome) = msg {
-                    *pending_pairing = Some(outcome.clone());
-                }
-                false
-            })
-            .await
-    }
-
-    async fn ctrl_send(&self, msg: UsbMuxCtrlMsg) -> Result<()> {
-        self.ctrl_if.send(&msg).await
-    }
-
+    /// Opens the dongle's vendor interface, reads its descriptor's protocol byte and, for a
+    /// device of this generation, sends `Hello`.
+    ///
+    /// # Errors
+    /// Returns USB open or endpoint errors, or a request error from `Hello`.
+    ///
     /// Since: Odyssey Desktop 0.6.0.
-    pub fn from_transport(transport: MuxTransport, ctrl_if: Interface) -> Self {
-        Self::from_control_link(transport, ControlLink::usb(ctrl_if))
+    pub async fn connect_usb(info: DeviceInfo) -> Result<Session<Self>> {
+        let vendor = find_vendor_interface(&info)?;
+        match interface_generation(vendor.protocol) {
+            InterfaceGeneration::BelowFloor => return Ok(Session::UpdateRequired),
+            InterfaceGeneration::Newer => {
+                return Ok(Session::DesktopUpdateRequired);
+            }
+            InterfaceGeneration::Current => {}
+        }
+        let device = info.open().await?;
+        let iface = device.claim_interface(vendor.number).await?;
+        Self::open(MuxTransport::usb(iface)?).await
     }
 
-    fn from_control_link(transport: MuxTransport, ctrl_if: ControlLink<UsbMuxCtrlMsg>) -> Self {
-        let MuxTransportParts {
-            writer,
-            snapshots,
+    /// Opens a simulated dongle over in-process channels of whole transfers, with the
+    /// descriptor protocol byte the simulated device announces.
+    ///
+    /// # Errors
+    /// Returns a request error from `Hello`.
+    ///
+    /// Since: Unreleased.
+    #[cfg(any(test, feature = "sim"))]
+    pub async fn connect_simulated(
+        interface_protocol: u8,
+        outgoing: mpsc::Sender<Vec<u8>>,
+        incoming: mpsc::Receiver<Vec<u8>>,
+    ) -> Result<Session<Self>> {
+        match interface_generation(interface_protocol) {
+            InterfaceGeneration::BelowFloor => return Ok(Session::UpdateRequired),
+            InterfaceGeneration::Newer => {
+                return Ok(Session::DesktopUpdateRequired);
+            }
+            InterfaceGeneration::Current => {}
+        }
+        Self::open(MuxTransport::from_channels(outgoing, incoming)).await
+    }
+
+    async fn open(transport: MuxTransport) -> Result<Session<Self>> {
+        let MuxTransport {
             control,
-            device_packets_tx,
+            control_limit,
+            bulk,
+            bulk_limit,
+            incoming,
+            interest,
+            cancel,
+        } = transport;
+        let requests = Arc::new(RequestTable::new());
+        let routes = Arc::new(UnitRoutes::default());
+        let accessories = AccessoryDispatcher::new(cancel.clone());
+        let (changes_tx, changes) = mpsc::channel(CHANGES_BUFFER);
+        let (pairing_tx, pairing) = mpsc::channel(EVENT_BUFFER);
+        let core = Arc::new(MuxCore {
+            requests: Arc::clone(&requests),
+            request_tx: TransferTx {
+                writer: control,
+                limit: control_limit,
+            },
+            relay_tx: TransferTx {
+                writer: bulk,
+                limit: bulk_limit,
+            },
+            interest,
+            routes: Arc::clone(&routes),
+            accessories: Arc::clone(&accessories),
+            changes: tokio::sync::Mutex::new(changes),
+            pairing: tokio::sync::Mutex::new(pairing),
+            hello: OnceLock::new(),
+            cancel: cancel.clone(),
+        });
+        tokio::spawn(dispatch(
+            incoming,
+            requests,
+            routes,
             accessories,
-            versions,
-            lifetime,
-        } = transport.split();
+            changes_tx,
+            pairing_tx,
+            cancel.clone(),
+        ));
+        let device = Self {
+            core,
+            _lifetime: Arc::new(cancel.drop_guard()),
+        };
+        let hello = match device
+            .request_within(
+                DongleRequest::Hello(HostHello {
+                    protocol: PROTOCOL_RANGE,
+                }),
+                REPLY_TIMEOUT,
+            )
+            .await?
+        {
+            DongleResponse::Hello(hello) => hello,
+            other => return Err(Error::unexpected(&other)),
+        };
+        // Once only: `open` is the sole writer, before any clone exists.
+        let _ = device.core.hello.set(hello.clone());
+        judge(device, hello)
+    }
 
-        Self {
-            writer,
-            snapshots_rx: Arc::new(tokio::sync::Mutex::new(snapshots)),
-            msg_rx: Arc::new(tokio::sync::Mutex::new(control)),
-            device_packets_tx,
-            accessories,
-            versions,
-            version_read: Arc::new(tokio::sync::Mutex::new(())),
-            ctrl_if,
-            _lifetime: lifetime,
-            ctrl: Arc::new(tokio::sync::Mutex::new(None)),
+    /// What the dongle reported in its `Hello`.
+    ///
+    /// Since: Unreleased.
+    ///
+    /// # Panics
+    /// Never for a device obtained from a [`Session::Ready`].
+    #[must_use]
+    pub fn hello(&self) -> &Hello {
+        self.core
+            .hello
+            .get()
+            .expect("a MuxDevice is returned only after the dongle answered Hello")
+    }
+
+    fn peer_limit(&self) -> usize {
+        self.core
+            .hello
+            .get()
+            .map_or(usize::MAX, |hello| usize::from(hello.max_message))
+    }
+
+    /// Resolves once the link to the dongle has closed.
+    ///
+    /// Since: Unreleased.
+    pub async fn closed(&self) {
+        self.core.cancel.cancelled().await;
+    }
+
+    pub(super) fn routes(&self) -> &Arc<UnitRoutes> {
+        &self.core.routes
+    }
+
+    /// Sends `body` and waits for its response.
+    async fn request_within(
+        &self,
+        body: DongleRequest,
+        timeout: Duration,
+    ) -> Result<DongleResponse> {
+        let _poll = self.core.interest.as_ref().map(Interest::hold);
+        let (slot, answer) = self.core.requests.reserve()?;
+        let sender = self.core.request_tx.with_limit(self.peer_limit());
+        sender
+            .send(&HostToDongle::Request { id: slot.id, body })
+            .await?;
+        let answer = tokio::time::timeout(timeout, answer)
+            .await
+            .map_err(|_elapsed| Error::Timeout(timeout))?
+            .map_err(|_closed| Error::Closed)?;
+        answer.map_err(Error::Device)
+    }
+
+    async fn request_ok(&self, body: DongleRequest, timeout: Duration) -> Result<()> {
+        match self.request_within(body, timeout).await? {
+            DongleResponse::Ok => Ok(()),
+            other => Err(Error::unexpected(&other)),
         }
     }
 
-    /// Opens an opt-in simulator link using bounded mux and control channels.
-    ///
-    /// Since: Odyssey Desktop 0.7.0.
-    #[cfg(feature = "sim")]
-    pub fn from_simulated_channels(
-        outgoing: mpsc::Sender<MuxMsg>,
-        incoming: mpsc::Receiver<MuxMsg>,
-        control_outgoing: mpsc::Sender<UsbMuxCtrlMsg>,
-        control_incoming: mpsc::Receiver<UsbMuxCtrlMsg>,
-    ) -> Self {
-        Self::from_control_link(
-            MuxTransport::from_channels(outgoing, incoming),
-            ControlLink::simulated(control_outgoing, control_incoming),
-        )
-    }
-
-    /// Opens the mux USB interface and starts its packet transport.
-    ///
-    /// # Errors
-    /// Returns USB open errors or [`Error::NoMuxInterface`] when no interface exposes mux bulk endpoints.
-    ///
-    /// Since: Odyssey Desktop 0.6.0.
-    pub async fn connect_usb(info: DeviceInfo) -> Result<Self> {
-        let dev = info.open().await?;
-
-        // Probe every advertised interface, including non-contiguous or high
-        // interface numbers, for the one that carries the protocol's bulk endpoints.
-        for interface in info.interfaces() {
-            let idx = interface.interface_number();
-            let Ok(iface) = dev.claim_interface(idx).await else {
-                continue;
-            };
-            let Ok((in_ep, out_ep)) = open_bulk_endpoints(&iface) else {
-                continue;
-            };
-
-            let transport = MuxTransport::usb(in_ep, out_ep);
-            return Ok(Self::from_transport(transport, iface));
+    /// Queues a transfer for the unit `unit` behind the dongle, only while its route is still
+    /// owned by the caller's transport. Queueing and replacing a route use the same lock, so an
+    /// old transport's cleanup can never land behind a new transport's request.
+    pub(super) async fn send_relay(
+        &self,
+        unit: [u8; 6],
+        transfer: &[u8],
+        cancel: &CancellationToken,
+    ) -> Result<()> {
+        let bytes = heapless::Vec::<u8, MAX_RELAYED_TRANSFER>::from_slice(transfer).map_err(
+            |_overlong| Error::InvalidArgument("transfer longer than a relayed transfer"),
+        )?;
+        let message = encode(
+            &HostToDongle::Relay {
+                unit,
+                channel: Channel::Control,
+                bytes: List(bytes),
+            },
+            self.core.relay_tx.limit,
+        )?;
+        let permit = self
+            .core
+            .relay_tx
+            .writer
+            .reserve()
+            .await
+            .map_err(|_closed| Error::Closed)?;
+        let _routes = lock_routes(&self.core.routes);
+        if cancel.is_cancelled() {
+            return Err(Error::Closed);
         }
-        Err(Error::NoMuxInterface)
+        permit.send(message);
+        Ok(())
     }
 
-    async fn send_msg(&self, msg: MuxMsg) -> Result<()> {
-        self.writer.send(msg).await.map_err(|_closed| Error::Closed)
-    }
-
-    /// Receives the next control message.
+    /// Requests the connected units, retrying transient timeouts.
     ///
     /// # Errors
-    /// Returns [`Error::Closed`] when transport closes.
-    ///
-    /// Since: Odyssey Desktop 0.6.0.
-    pub async fn receive_msg(&self) -> Result<MuxMsg> {
-        let mut rx = self.msg_rx.lock().await;
-        let msg = rx.next().await.ok_or(Error::Closed)?;
-        debug!("MuxDevice::receive_msg got control message");
-        Ok(msg)
-    }
-
-    /// Receives the next device snapshot.
-    ///
-    /// # Errors
-    /// Returns [`Error::Closed`] when transport closes.
-    ///
-    /// Since: Odyssey Desktop 0.6.0.
-    pub async fn receive_snapshot(&self) -> Result<DeviceSnapshot> {
-        let mut rx = self.snapshots_rx.lock().await;
-        let devices = rx.next().await.ok_or(Error::Closed)?;
-        debug!("MuxDevice::receive_snapshot got device snapshot");
-        Ok(devices)
-    }
-
-    /// Drops snapshots that were queued before the caller asked, so the next
-    /// one received answers the new request.
-    async fn drain_stale_snapshots(&self) {
-        let mut rx = self.snapshots_rx.lock().await;
-        while let Ok(Some(_)) = tokio::time::timeout(STALE_SNAPSHOT_POLL, rx.next()).await {
-            debug!("Drained stale snapshot");
-        }
-    }
-
-    /// Requests current connected-device snapshot, retrying transient timeouts.
-    ///
-    /// # Errors
-    /// Returns transport errors or [`Error::Timeout`] after snapshot deadline.
+    /// Returns transport errors or [`Error::Timeout`] after the answer deadline.
     ///
     /// Since: Odyssey Desktop 0.6.0.
     pub async fn request_devices(&self) -> Result<DeviceSnapshot> {
-        (async || {
-            self.drain_stale_snapshots().await;
-            self.send_msg(MuxMsg::RequestDevices()).await?;
-            tokio::time::timeout(SNAPSHOT_TIMEOUT, self.receive_snapshot())
-                .await
-                .map_err(|_elapsed| Error::Timeout(SNAPSHOT_TIMEOUT))?
+        (async || match self
+            .request_within(DongleRequest::ListDevices, DEVICES_TIMEOUT)
+            .await?
+        {
+            DongleResponse::Devices(devices) => Ok(devices.0),
+            other => Err(Error::unexpected(&other)),
         })
         .retry(
             ConstantBuilder::default()
                 .with_delay(REQUEST_DEVICES_BACKOFF)
                 .with_max_times(REQUEST_DEVICES_ATTEMPTS - 1),
         )
+        .when(|error| matches!(error, Error::Timeout(_)))
         .await
     }
 
-    /// After this the dongle sends a `DevicesSnapshot` whenever a device
-    /// connects or disconnects. Read them with [`Self::receive_snapshot`].
+    /// After this the dongle reports every change of its connected units. Read the reports
+    /// with [`Self::receive_snapshot`].
     ///
     /// # Errors
-    /// Returns [`Error::Closed`] when mux transport no longer accepts messages.
+    /// Returns transport or request errors.
     ///
     /// Since: Odyssey Desktop 0.6.0.
     pub async fn subscribe_device_list(&self) -> Result<()> {
-        self.send_msg(MuxMsg::SubscribeDeviceList()).await
+        self.request_ok(DongleRequest::SubscribeDevices, REQUEST_TIMEOUT)
+            .await
     }
 
     /// Stops device-list notifications.
     ///
     /// # Errors
-    /// Returns [`Error::Closed`] when mux transport no longer accepts messages.
+    /// Returns transport or request errors.
     ///
     /// Since: Odyssey Desktop 0.6.0.
     pub async fn unsubscribe_device_list(&self) -> Result<()> {
-        self.send_msg(MuxMsg::UnsubscribeDeviceList()).await
-    }
-
-    /// Sends packet to selected device address.
-    ///
-    /// # Errors
-    /// Returns [`Error::Closed`] when mux transport no longer accepts messages.
-    ///
-    /// Since: Odyssey Desktop 0.6.0.
-    pub async fn send_to(&self, dev: [u8; 6], pkt: Packet) -> Result<()> {
-        let msg = MuxMsg::SendTo(SendTo { dev, pkt });
-        self.send_msg(msg).await
-    }
-
-    /// Queue a routed packet only while its transport still owns the route.
-    /// Enqueueing and replacing a route use the same lock, so an old Disable
-    /// can never land behind a new transport's Enable in the dongle queue.
-    pub(super) async fn send_to_transport(
-        &self,
-        dev: [u8; 6],
-        pkt: Packet,
-        cancel: &tokio_util::sync::CancellationToken,
-    ) -> Result<()> {
-        let permit = self
-            .writer
-            .reserve()
+        self.request_ok(DongleRequest::UnsubscribeDevices, REQUEST_TIMEOUT)
             .await
-            .map_err(|_closed| Error::Closed)?;
-        let _routes = lock_routes(&self.device_packets_tx);
-        if cancel.is_cancelled() {
-            return Err(Error::Closed);
-        }
-        permit.send(MuxMsg::SendTo(SendTo { dev, pkt }));
-        Ok(())
     }
 
-    /// Reads and caches mux versions across clones. Concurrent callers share one request.
+    /// Receives the next device-list change.
     ///
     /// # Errors
-    /// Returns [`Error::Closed`] if mux transport closes, or [`Error::Timeout`] if no version arrives.
+    /// Returns [`Error::Closed`] when the transport closes.
+    ///
     /// Since: Odyssey Desktop 0.6.0.
-    pub async fn read_version(&self) -> Result<crate::packets::mux::Version> {
-        let _read = self.version_read.lock().await;
-        if self.accessories.cancel.is_cancelled() {
-            return Err(Error::Closed);
-        }
-        let mut versions = self.versions.clone();
-        if let Some(version) = *versions.borrow_and_update() {
-            return Ok(version);
-        }
-        let operation = async {
-            self.send_msg(MuxMsg::ReadVersion()).await?;
-            loop {
-                versions.changed().await.map_err(|_closed| Error::Closed)?;
-                if let Some(version) = *versions.borrow_and_update() {
-                    return Ok(version);
-                }
-            }
-        };
-        tokio::time::timeout(REPLY_TIMEOUT, async {
-            tokio::select! {
-                biased;
-                () = self.accessories.cancel.cancelled() => Err(Error::Closed),
-                result = operation => result,
-            }
-        })
-        .await
-        .map_err(|_elapsed| Error::Timeout(REPLY_TIMEOUT))?
+    pub async fn receive_snapshot(&self) -> Result<DeviceSnapshot> {
+        self.core
+            .changes
+            .lock()
+            .await
+            .recv()
+            .await
+            .ok_or(Error::Closed)
     }
 
     /// Waits for actual BLE completion. At most eight requests may be in flight.
     ///
     /// # Errors
-    /// Returns unsupported-command errors for firmware below required protocol versions, plus transport or completion errors.
+    /// Returns [`Error::Accessory`] for a failed completion, plus transport and timeout errors.
+    ///
     /// Since: Odyssey Desktop 0.7.4.
     pub async fn accessory_request(&self, command: Command) -> Result<Reply> {
-        let version = self.read_version().await?.protocol_semver;
-        if version < MIN_MUX_PROTOCOL {
-            return Err(Error::AccessoryUnsupported);
-        }
-        // Older firmware cannot decode the command and would drop it without a completion.
-        if matches!(command, Command::MarkerMode { .. }) && version < MARKER_MODE_MUX_PROTOCOL {
-            return Err(Error::MarkerModeUnsupported);
-        }
-        self.accessories.request(&self.writer, command).await
+        self.core
+            .accessories
+            .request(command, |request| {
+                self.request_ok(DongleRequest::Accessory(request), REQUEST_TIMEOUT)
+            })
+            .await
     }
 
     /// Subscribes without blocking USB reads. Slow subscribers receive `RecvError::Lagged`.
     ///
     /// Since: Odyssey Desktop 0.7.4.
     pub fn subscribe_accessory_events(&self) -> broadcast::Receiver<Event> {
-        self.accessories.subscribe()
-    }
-
-    /// Reads dongle control-endpoint version.
-    ///
-    /// # Errors
-    /// Returns control-transfer, timeout, decode, or unexpected-reply errors.
-    /// Since: Odyssey Desktop 0.6.0.
-    pub async fn read_ctrl_version(&self) -> Result<odyssey_protocol::Version> {
-        let mut pending = self.ctrl.lock().await;
-        self.ctrl_send(UsbMuxCtrlMsg::ReadVersion()).await?;
-        match self
-            .ctrl_recv_filtered(REPLY_TIMEOUT, &mut pending, |msg| {
-                matches!(msg, UsbMuxCtrlMsg::ReadVersionResponse(_))
-            })
-            .await?
-        {
-            UsbMuxCtrlMsg::ReadVersionResponse(version) => Ok(version),
-            other => Err(Error::unexpected(&other)),
-        }
+        self.core.accessories.subscribe()
     }
 
     /// Starts pairing mode on the dongle for `timeout_ms` milliseconds.
     ///
     /// # Errors
-    /// Returns control-transfer, timeout, decode, or unexpected-reply errors.
+    /// Returns transport or request errors.
+    ///
     /// Since: Odyssey Desktop 0.6.0.
     pub async fn start_pairing(&self, timeout_ms: u32) -> Result<()> {
-        let mut pending = self.ctrl.lock().await;
-        *pending = None;
-        self.ctrl_send(UsbMuxCtrlMsg::StartPairing(StartPairing { timeout_ms }))
-            .await?;
-        match self
-            .ctrl_recv_filtered(REPLY_TIMEOUT, &mut pending, |msg| {
-                matches!(
-                    msg,
-                    UsbMuxCtrlMsg::StartPairingResponse() | UsbMuxCtrlMsg::PairingResult(_)
-                )
-            })
-            .await?
-        {
-            UsbMuxCtrlMsg::StartPairingResponse() => Ok(()),
-            // Preserve immediate completion for the caller's event waiter.
-            UsbMuxCtrlMsg::PairingResult(outcome @ PairingOutcome::Ok(_)) => {
-                *pending = Some(outcome);
-                Ok(())
-            }
-            other => Err(Error::unexpected(&other)),
-        }
-    }
-
-    /// Resets the dongle into its vendor bootloader and leaves the bus without replying.
-    /// Firmware without the command rejects it, which fails the control transfer.
-    ///
-    /// # Errors
-    /// Returns control-transfer errors when bootloader command fails.
-    /// Since: Odyssey Desktop 0.7.5.
-    pub async fn enter_bootloader(&self) -> Result<()> {
-        self.ctrl_send(UsbMuxCtrlMsg::EnterBootloader()).await
+        // Results of an earlier session are stale.
+        let mut pairing = self.core.pairing.lock().await;
+        while pairing.try_recv().is_ok() {}
+        drop(pairing);
+        self.request_ok(
+            DongleRequest::StartPairing(PairingStart { timeout_ms }),
+            REPLY_TIMEOUT,
+        )
+        .await
     }
 
     /// Cancels dongle pairing mode.
     ///
     /// # Errors
-    /// Returns control-transfer errors.
+    /// Returns transport or request errors.
+    ///
     /// Since: Odyssey Desktop 0.6.0.
     pub async fn cancel_pairing(&self) -> Result<()> {
-        self.ctrl_send(UsbMuxCtrlMsg::CancelPairing()).await
+        self.request_ok(DongleRequest::CancelPairing, REPLY_TIMEOUT)
+            .await
     }
 
-    /// Wait for a pairing event from the dongle.
+    /// Waits for a pairing event from the dongle.
     ///
     /// # Errors
-    /// Returns control-transfer, timeout, decode, or unexpected-reply errors.
+    /// Returns [`Error::Timeout`] after two minutes and [`Error::Closed`] when the link closes.
+    ///
     /// Since: Odyssey Desktop 0.6.0.
     pub async fn wait_pairing_event(&self) -> Result<PairingEvent> {
-        let mut pending = self.ctrl.lock().await;
-        let outcome = match pending.take() {
-            Some(outcome) => outcome,
-            None => match self
-                .ctrl_recv_filtered(PAIRING_EVENT_TIMEOUT, &mut pending, |msg| {
-                    matches!(msg, UsbMuxCtrlMsg::PairingResult(_))
-                })
-                .await?
-            {
-                UsbMuxCtrlMsg::PairingResult(outcome) => outcome,
-                other => return Err(Error::unexpected(&other)),
-            },
-        };
-        Ok(match outcome {
-            PairingOutcome::Ok(device) => PairingEvent::Result(device),
-            PairingOutcome::Err(PairingError::Timeout) => PairingEvent::Timeout,
-            PairingOutcome::Err(PairingError::Cancelled) => PairingEvent::Cancelled,
+        let mut pairing = self.core.pairing.lock().await;
+        let event = tokio::time::timeout(PAIRING_EVENT_TIMEOUT, pairing.recv())
+            .await
+            .map_err(|_elapsed| Error::Timeout(PAIRING_EVENT_TIMEOUT))?
+            .ok_or(Error::Closed)?;
+        Ok(match event.result {
+            Ok(device) => PairingEvent::Result(device),
+            Err(error) => PairingEvent::Failed(error),
         })
     }
 
-    /// Clears stored dongle bonds. Missing acknowledgments are tolerated for up to ten seconds.
+    /// Clears stored dongle bonds.
     ///
     /// # Errors
-    /// Returns control-transfer errors, refusal, or unexpected-reply errors.
+    /// Returns transport or request errors.
+    ///
     /// Since: Odyssey Desktop 0.6.0.
     pub async fn clear_bonds(&self) -> Result<()> {
-        let mut pending = self.ctrl.lock().await;
-        self.ctrl_send(UsbMuxCtrlMsg::ClearBonds()).await?;
-        let start = Instant::now();
-        loop {
-            match self
-                .ctrl_recv_filtered(REPLY_TIMEOUT, &mut pending, |msg| {
-                    matches!(msg, UsbMuxCtrlMsg::ClearBondsResponse(_))
-                })
-                .await
-            {
-                Ok(msg) => match msg {
-                    UsbMuxCtrlMsg::ClearBondsResponse(ClearBondsResult::Ok()) => return Ok(()),
-                    UsbMuxCtrlMsg::ClearBondsResponse(ClearBondsResult::Err(
-                        ClearBondsError::Failed,
-                    )) => return Err(Error::Refused("clearing the bonds")),
-                    other => return Err(Error::unexpected(&other)),
-                },
-                Err(Error::Timeout(_)) => {
-                    if start.elapsed() >= CLEAR_BONDS_PATIENCE {
-                        warn!("ClearBonds timeout waiting for ctrl event; assuming success");
-                        return Ok(());
-                    }
-                }
-                Err(e) => return Err(e),
-            }
-        }
+        self.request_ok(DongleRequest::ClearBonds, FLASH_WRITE_REPLY_TIMEOUT)
+            .await
     }
 
     /// Lists stored dongle bonds.
     ///
     /// # Errors
-    /// Returns control-transfer, timeout, decode, or unexpected-reply errors.
+    /// Returns transport or request errors.
+    ///
     /// Since: Odyssey Desktop 0.6.0.
-    pub async fn list_bonds(&self) -> Result<HVec<BondedDevice, MAX_DEVICES>> {
-        let mut pending = self.ctrl.lock().await;
-        self.ctrl_send(UsbMuxCtrlMsg::ListBonds()).await?;
+    pub async fn list_bonds(&self) -> Result<Vec<BondedDevice>> {
         match self
-            .ctrl_recv_filtered(REPLY_TIMEOUT, &mut pending, |msg| {
-                matches!(msg, UsbMuxCtrlMsg::ListBondsResponse(_))
-            })
+            .request_within(DongleRequest::ListBonds, REPLY_TIMEOUT)
             .await?
         {
-            UsbMuxCtrlMsg::ListBondsResponse(bonds) => Ok(bonds.0),
+            DongleResponse::Bonds(bonds) => Ok(bonds.0.into_iter().collect()),
             other => Err(Error::unexpected(&other)),
         }
     }
 
-    /// Updates name for bond identified by UUID.
+    /// Updates the name of the bond identified by `unit`.
     ///
     /// # Errors
-    /// Returns control-transfer errors.
+    /// Returns [`Error::Device`] with `InvalidArgument` for an unknown unit, plus transport errors.
+    ///
     /// Since: Odyssey Desktop 0.6.0.
-    pub async fn update_bond_name(&self, uuid: [u8; 6], name: heapless::String<32>) -> Result<()> {
-        self.ctrl_send(UsbMuxCtrlMsg::UpdateBondName {
-            uuid,
-            name: name.into(),
-        })
+    pub async fn update_bond_name(&self, unit: [u8; 6], name: DeviceName) -> Result<()> {
+        self.request_ok(
+            DongleRequest::UpdateBondName(UpdateBondName { unit, name }),
+            FLASH_WRITE_REPLY_TIMEOUT,
+        )
         .await
     }
 
-    /// Adds bond and waits for flash-write acknowledgment.
+    /// Adds a bond and waits for the flash write.
     ///
     /// # Errors
-    /// Returns control-transfer, timeout, decode, rejection, or unexpected-reply errors.
+    /// Returns [`Error::Device`] with `Failed` when the store is full, plus transport errors.
+    ///
     /// Since: Odyssey Desktop 0.6.0.
-    pub async fn add_bond(&self, entry: BondEntry) -> Result<()> {
-        let mut pending = self.ctrl.lock().await;
-        self.ctrl_send(UsbMuxCtrlMsg::AddBond(entry)).await?;
-        match self
-            .ctrl_recv_filtered(FLASH_WRITE_REPLY_TIMEOUT, &mut pending, |msg| {
-                matches!(msg, UsbMuxCtrlMsg::AddBondResponse(_))
-            })
-            .await?
-        {
-            UsbMuxCtrlMsg::AddBondResponse(AddBondResult::Ok()) => Ok(()),
-            UsbMuxCtrlMsg::AddBondResponse(AddBondResult::Err(e)) => Err(Error::BondRejected(e)),
-            other => Err(Error::unexpected(&other)),
+    pub async fn add_bond(&self, bond: BondRecord) -> Result<()> {
+        self.request_ok(DongleRequest::AddBond(bond), FLASH_WRITE_REPLY_TIMEOUT)
+            .await
+    }
+}
+
+/// Routes every message the dongle sends until the link closes.
+async fn dispatch(
+    mut incoming: mpsc::Receiver<Vec<u8>>,
+    requests: Arc<RequestTable<DongleResponse>>,
+    routes: Arc<UnitRoutes>,
+    accessories: Arc<AccessoryDispatcher>,
+    changes: mpsc::Sender<DeviceSnapshot>,
+    pairing: mpsc::Sender<odyssey_protocol::v1::PairingResult>,
+    cancel: CancellationToken,
+) {
+    'link: loop {
+        let transfer = tokio::select! {
+            () = cancel.cancelled() => break,
+            transfer = incoming.recv() => match transfer {
+                Some(transfer) => transfer,
+                None => break,
+            },
+        };
+        for message in messages::<DongleToHost>(&transfer, "mux") {
+            match message {
+                DongleToHost::Response { id, result } => {
+                    if !requests.deliver(id, result) {
+                        trace!("mux: answer for request {id} nobody waits on");
+                    }
+                }
+                DongleToHost::DevicesChanged(devices) => {
+                    tokio::select! {
+                        () = cancel.cancelled() => break 'link,
+                        _ = changes.send(devices.0) => {}
+                    }
+                }
+                DongleToHost::PairingResult(result) => {
+                    if pairing.try_send(result).is_err() {
+                        warn!("mux: pairing result dropped, nobody is waiting for it");
+                    }
+                }
+                DongleToHost::AccessoryCompletion(completion) => accessories.complete(completion),
+                DongleToHost::AccessoryEvent(event) => accessories.event(event),
+                DongleToHost::Relay { unit, bytes, .. } => {
+                    // A full replaced route must not pin the reader or keep the old
+                    // transport's incoming stream open.
+                    let route = lock_routes(&routes)
+                        .get(&unit)
+                        .map(|route| (route.sender.clone(), route.cancel.clone()));
+                    let Some((sender, route_cancel)) = route else {
+                        trace!("mux: no unit registered at {unit:02x?}");
+                        continue;
+                    };
+                    tokio::select! {
+                        biased;
+                        () = route_cancel.cancelled() => {}
+                        _ = sender.send(bytes.0.to_vec()) => {}
+                    }
+                }
+            }
         }
+    }
+    cancel.cancel();
+    requests.close();
+    accessories.close();
+    for (_, route) in lock_routes(&routes).drain() {
+        route.cancel.cancel();
+    }
+    debug!("mux dispatcher exits");
+}
+
+#[cfg(test)]
+pub(super) mod test_dongle {
+    use odyssey_protocol::FirmwareVersionString;
+    use odyssey_protocol::v1::frame::{Item, Reader};
+    use odyssey_protocol::v1::{Capabilities, DeviceKind, Error as WireError};
+
+    use super::*;
+
+    pub(in crate::device) struct Dongle {
+        pub(in crate::device) requests: mpsc::Receiver<Vec<u8>>,
+        pub(in crate::device) replies: mpsc::Sender<Vec<u8>>,
+    }
+
+    pub(in crate::device) fn dongle_hello() -> Hello {
+        Hello::new(
+            DeviceKind::Dongle,
+            0x5212,
+            [9; 6],
+            [1, 0, 0],
+            FirmwareVersionString::default(),
+            Capabilities::default(),
+            512,
+        )
+        .negotiate(HostHello {
+            protocol: PROTOCOL_RANGE,
+        })
+    }
+
+    /// A connected dongle and the hand that plays it.
+    pub(in crate::device) async fn dongle() -> (MuxDevice, Dongle) {
+        let (outgoing, requests) = mpsc::channel(64);
+        let (replies, incoming) = mpsc::channel(64);
+        let mut dongle = Dongle { requests, replies };
+        let connecting = tokio::spawn(MuxDevice::connect_simulated(
+            odyssey_protocol::USB_INTERFACE_PROTOCOL,
+            outgoing,
+            incoming,
+        ));
+        let (id, body) = dongle.request().await;
+        assert!(matches!(body, DongleRequest::Hello(_)));
+        dongle
+            .answer(id, Ok(DongleResponse::Hello(dongle_hello())))
+            .await;
+        let Ok(Session::Ready { device, .. }) = connecting.await.unwrap() else {
+            panic!("the dongle connects");
+        };
+        (device, dongle)
+    }
+
+    impl Dongle {
+        pub(in crate::device) async fn message(&mut self) -> HostToDongle {
+            let transfer = self.requests.recv().await.expect("the host sent a message");
+            let Some(Item::Message(message)) = Reader::<HostToDongle>::new(&transfer).next() else {
+                panic!("unreadable transfer {transfer:?}");
+            };
+            message
+        }
+
+        pub(in crate::device) async fn request(&mut self) -> (u16, DongleRequest) {
+            let HostToDongle::Request { id, body } = self.message().await else {
+                panic!("expected a request");
+            };
+            (id, body)
+        }
+
+        pub(in crate::device) fn try_request(&mut self) -> Option<(u16, DongleRequest)> {
+            let transfer = self.requests.try_recv().ok()?;
+            let Some(Item::Message(HostToDongle::Request { id, body })) =
+                Reader::<HostToDongle>::new(&transfer).next()
+            else {
+                panic!("expected a request");
+            };
+            Some((id, body))
+        }
+
+        pub(in crate::device) async fn send(&self, message: &DongleToHost) {
+            self.replies
+                .send(encode(message, 512).expect("fits"))
+                .await
+                .expect("the host listens");
+        }
+
+        pub(in crate::device) async fn answer(
+            &self,
+            id: u16,
+            result: Result<DongleResponse, WireError>,
+        ) {
+            self.send(&DongleToHost::Response { id, result }).await;
+        }
+
+        pub(in crate::device) async fn ok(&self, id: u16) {
+            self.answer(id, Ok(DongleResponse::Ok)).await;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use odyssey_protocol::v1::{PairingResult as WirePairingResult, ProtocolRange};
+
+    use super::test_dongle::{dongle, dongle_hello};
+    use super::*;
+    use crate::device::vm_device::VmDevice;
+
+    #[tokio::test]
+    async fn the_interface_protocol_decides_before_any_message_is_sent() {
+        for protocol in [0, odyssey_protocol::USB_INTERFACE_PROTOCOL + 1] {
+            let (outgoing, mut requests) = mpsc::channel(8);
+            let (_replies, incoming) = mpsc::channel(8);
+            let session = MuxDevice::connect_simulated(protocol, outgoing, incoming)
+                .await
+                .unwrap();
+            assert!(
+                matches!(
+                    (&session, protocol),
+                    (Session::UpdateRequired, 0) | (Session::DesktopUpdateRequired, 2)
+                ),
+                "{session:?}"
+            );
+            requests.try_recv().unwrap_err();
+        }
+    }
+
+    #[tokio::test]
+    async fn a_dongle_that_only_speaks_a_newer_minor_needs_a_desktop_update() {
+        let (outgoing, requests) = mpsc::channel(8);
+        let (replies, incoming) = mpsc::channel(8);
+        let mut dongle = test_dongle::Dongle { requests, replies };
+        let connecting = tokio::spawn(MuxDevice::connect_simulated(
+            odyssey_protocol::USB_INTERFACE_PROTOCOL,
+            outgoing,
+            incoming,
+        ));
+        let (id, _) = dongle.request().await;
+        let mut newer = dongle_hello();
+        newer.protocol = ProtocolRange {
+            min: [0, 7, 0],
+            max: [0, 7, 0],
+        };
+        newer.selected_protocol = None;
+        dongle.answer(id, Ok(DongleResponse::Hello(newer))).await;
+        assert!(matches!(
+            connecting.await.unwrap(),
+            Ok(Session::DesktopUpdateRequired)
+        ));
+    }
+
+    #[tokio::test]
+    async fn the_device_list_is_a_request_and_changes_arrive_as_events() {
+        let (device, mut dongle) = dongle().await;
+        let listing = tokio::spawn({
+            let device = device.clone();
+            async move { device.request_devices().await }
+        });
+        let (id, body) = dongle.request().await;
+        assert!(matches!(body, DongleRequest::ListDevices));
+        let mut units = List::default();
+        units.0.push([1; 6]).unwrap();
+        dongle.answer(id, Ok(DongleResponse::Devices(units))).await;
+        assert_eq!(listing.await.unwrap().unwrap().as_slice(), &[[1; 6]]);
+
+        let mut changed = List::default();
+        changed.0.push([2; 6]).unwrap();
+        dongle.send(&DongleToHost::DevicesChanged(changed)).await;
+        assert_eq!(
+            device.receive_snapshot().await.unwrap().as_slice(),
+            &[[2; 6]]
+        );
+    }
+
+    #[tokio::test]
+    async fn pairing_results_queue_until_read_and_name_the_failure() {
+        let (device, mut dongle) = dongle().await;
+        let starting = tokio::spawn({
+            let device = device.clone();
+            async move { device.start_pairing(500).await }
+        });
+        let (id, body) = dongle.request().await;
+        assert!(matches!(body, DongleRequest::StartPairing(start) if start.timeout_ms == 500));
+        dongle.ok(id).await;
+        starting.await.unwrap().unwrap();
+        let bonded = BondedDevice {
+            addr: [3; 6],
+            name: DeviceName::from_str_lossy("unit"),
+        };
+        dongle
+            .send(&DongleToHost::PairingResult(WirePairingResult {
+                result: Ok(bonded.clone()),
+            }))
+            .await;
+        assert!(
+            matches!(device.wait_pairing_event().await, Ok(PairingEvent::Result(found)) if found == bonded)
+        );
+        dongle
+            .send(&DongleToHost::PairingResult(WirePairingResult {
+                result: Err(PairingError::Timeout),
+            }))
+            .await;
+        assert!(matches!(
+            device.wait_pairing_event().await,
+            Ok(PairingEvent::Failed(PairingError::Timeout))
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_unit_behind_the_dongle_is_reached_through_relay_frames() {
+        let (device, mut dongle) = dongle().await;
+        let unit = [7; 6];
+        let opening = tokio::spawn({
+            let device = device.clone();
+            async move { VmDevice::open_via_mux(device, unit).await }
+        });
+        let HostToDongle::Relay {
+            unit: relayed,
+            channel,
+            bytes,
+        } = dongle.message().await
+        else {
+            panic!("expected a relayed transfer");
+        };
+        assert_eq!((relayed, channel), (unit, Channel::Control));
+        let mut unit_hello = dongle_hello();
+        unit_hello.kind = odyssey_protocol::v1::DeviceKind::Tracker;
+        unit_hello.max_message = 251;
+        // The relayed bytes are a transfer of the unit's own protocol.
+        let Some(odyssey_protocol::v1::frame::Item::Message(
+            odyssey_protocol::v1::HostMsg::Request {
+                id,
+                body: odyssey_protocol::v1::Request::Hello(_),
+            },
+        )) = odyssey_protocol::v1::frame::Reader::<odyssey_protocol::v1::HostMsg>::new(&bytes)
+            .next()
+        else {
+            panic!("the first relayed message is Hello");
+        };
+        let answer = encode(
+            &odyssey_protocol::v1::UnitMsg::Response {
+                id,
+                result: Ok(odyssey_protocol::v1::Response::Hello(unit_hello)),
+            },
+            251,
+        )
+        .unwrap();
+        dongle
+            .send(&DongleToHost::Relay {
+                unit,
+                channel: Channel::Control,
+                bytes: List(heapless::Vec::from_slice(&answer).unwrap()),
+            })
+            .await;
+        let Ok(Session::Ready {
+            device: unit_device,
+            ..
+        }) = opening.await.unwrap()
+        else {
+            panic!("the unit answers through the relay");
+        };
+        assert_eq!(unit_device.hello().max_message, 251);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_unit_that_never_answers_through_the_relay_must_update_over_usb() {
+        let (device, mut dongle) = dongle().await;
+        let opening = tokio::spawn(VmDevice::open_via_mux(device, [8; 6]));
+        dongle.message().await;
+        assert!(matches!(opening.await.unwrap(), Err(Error::ConnectOverUsb)));
     }
 }

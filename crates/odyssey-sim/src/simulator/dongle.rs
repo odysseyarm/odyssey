@@ -1,26 +1,32 @@
 use std::collections::BTreeMap;
 
-use odyssey_protocol::control::usb_mux::{self, UsbMuxCtrlMsg};
-use odyssey_protocol::control::{AddBondError, AddBondResult, BondEntry, BondedDevice};
-use odyssey_protocol::mux::{self, MuxMsg};
-use odyssey_protocol::{DeviceName, Version};
+use odyssey_protocol::control::BondEntry;
+use odyssey_protocol::v1::{
+    BondedDevice, Capabilities, DONGLE_RX, DONGLE_TX, DeviceKind, DongleRequest, DongleResponse,
+    DongleToHost, Error, Hello, MAX_DEVICES, PairingError, PairingResult,
+};
+use odyssey_protocol::{DeviceName, List, ProductId, USB_INTERFACE_PROTOCOL, accessory};
 use tokio::sync::mpsc;
 
 use super::model::{Errors, send};
-use super::{DongleState, Uuid};
+use super::transfer::encode;
+use super::{DongleState, Uuid, firmware_version};
 
 pub(crate) struct Dongle {
     pub(crate) uuid: Uuid,
     pub(crate) plugged: bool,
     pub(crate) usb_generation: u64,
-    pub(crate) mux: Option<mpsc::Sender<MuxMsg>>,
-    pub(crate) control: Option<mpsc::Sender<UsbMuxCtrlMsg>>,
+    /// The `bInterfaceProtocol` of the vendor interface descriptor. 0 is fielded firmware, which
+    /// reads no protocol-1 transfer.
+    pub(crate) interface_protocol: u8,
+    pub(crate) mux: Option<mpsc::Sender<Vec<u8>>>,
     pub(crate) bonds: BTreeMap<Uuid, BondEntry>,
     pub(crate) bond_names: BTreeMap<Uuid, DeviceName>,
     pub(crate) pairing_deadline: Option<u64>,
     /// Units connected over BLE, by address.
     pub(crate) connected: Vec<Uuid>,
-    list_subscribed: bool,
+    pub(crate) list_subscribed: bool,
+    pub(crate) negotiated: bool,
 }
 
 impl Dongle {
@@ -29,13 +35,14 @@ impl Dongle {
             uuid,
             plugged: false,
             usb_generation: 0,
+            interface_protocol: USB_INTERFACE_PROTOCOL,
             mux: None,
-            control: None,
             bonds: BTreeMap::new(),
             bond_names: BTreeMap::new(),
             pairing_deadline: None,
             connected: Vec::new(),
             list_subscribed: false,
+            negotiated: false,
         }
     }
 
@@ -43,19 +50,20 @@ impl Dongle {
         state.uuid = self.uuid;
         state.usb = self.plugged;
         state.usb_generation = self.usb_generation;
+        state.interface_protocol = self.interface_protocol;
         state.pairing = self.pairing_deadline.is_some();
         state.bonds = self.bonds.len();
     }
 
     pub(crate) fn disconnect_mux(&mut self) {
         self.mux = None;
-        self.control = None;
         self.list_subscribed = false;
     }
 
     pub(crate) fn set_plugged(&mut self, plugged: bool) {
         if self.plugged != plugged {
             self.usb_generation = self.usb_generation.wrapping_add(1);
+            self.negotiated = false;
         }
         self.plugged = plugged;
         if !plugged {
@@ -64,33 +72,51 @@ impl Dongle {
         }
     }
 
-    pub(crate) fn event(&mut self, event: UsbMuxCtrlMsg, errors: &mut Errors) {
-        if let Err(error) = send(self.control.as_ref(), event) {
+    /// A dongle with another descriptor is another firmware, so the host must reopen it.
+    pub(crate) fn set_interface_protocol(&mut self, protocol: u8) {
+        if self.interface_protocol != protocol {
+            self.interface_protocol = protocol;
+            self.usb_generation = self.usb_generation.wrapping_add(1);
+            self.negotiated = false;
+            self.disconnect_mux();
+        }
+    }
+
+    pub(crate) fn emit(&self, message: &DongleToHost, errors: &mut Errors) {
+        if self.interface_protocol == 0 {
+            return;
+        }
+        let sent =
+            encode(message, DONGLE_TX).and_then(|transfer| send(self.mux.as_ref(), transfer));
+        if let Err(error) = sent {
             errors.report(error);
         }
     }
 
-    pub(crate) fn cancel_pairing(&mut self, error: usb_mux::PairingError, errors: &mut Errors) {
-        if self.pairing_deadline.take().is_some() {
-            self.event(
-                UsbMuxCtrlMsg::PairingResult(usb_mux::PairingOutcome::Err(error)),
-                errors,
-            );
+    /// Ends the pairing window, if one is open, and builds the failure to report.
+    fn end_pairing(&mut self, error: PairingError) -> Option<DongleToHost> {
+        self.pairing_deadline
+            .take()
+            .map(|_deadline| DongleToHost::PairingResult(PairingResult { result: Err(error) }))
+    }
+
+    pub(crate) fn cancel_pairing(&mut self, error: PairingError, errors: &mut Errors) {
+        if let Some(result) = self.end_pairing(error) {
+            self.emit(&result, errors);
         }
     }
 
     pub(crate) fn has_room_for(&self, unit: Uuid) -> bool {
-        self.bonds.len() < mux::MAX_DEVICES || self.bonds.contains_key(&unit)
+        self.bonds.len() < MAX_DEVICES || self.bonds.contains_key(&unit)
     }
 
-    fn list(&self, errors: &mut Errors) {
-        let mut devices = odyssey_protocol::List::default();
+    fn devices(&self) -> List<[u8; 6], MAX_DEVICES> {
+        let mut devices = List::default();
         for unit in &self.connected {
+            // The dongle holds at most MAX_DEVICES links, so the push cannot overflow.
             let _ = devices.0.push(*unit);
         }
-        if let Err(error) = send(self.mux.as_ref(), MuxMsg::DevicesSnapshot(devices)) {
-            errors.report(error);
-        }
+        devices
     }
 
     /// Record which units are connected, telling a subscribed host of a change.
@@ -105,96 +131,110 @@ impl Dongle {
         self.connected.clear();
         self.connected.extend(units);
         if self.list_subscribed {
-            self.list(errors);
+            self.emit(&DongleToHost::DevicesChanged(self.devices()), errors);
         }
     }
 
-    /// Every mux request except `SendTo`, which the model routes to the unit.
-    pub(crate) fn mux_message(&mut self, message: MuxMsg, errors: &mut Errors) {
-        match message {
-            MuxMsg::RequestDevices() => self.list(errors),
-            MuxMsg::SubscribeDeviceList() => {
-                self.list_subscribed = true;
-                self.list(errors);
-            }
-            MuxMsg::UnsubscribeDeviceList() => self.list_subscribed = false,
-            MuxMsg::ReadVersion() => {
-                if let Err(error) = send(
-                    self.mux.as_ref(),
-                    MuxMsg::ReadVersionResponse(mux::Version::new([0, 0, 0])),
-                ) {
-                    errors.report(error);
-                }
-            }
-            MuxMsg::AccessoryRequest(request) => {
-                let completion = odyssey_protocol::accessory::Completion {
-                    id: request.id,
-                    result: Err(odyssey_protocol::accessory::Error::Unsupported),
-                };
-                if let Err(error) = send(self.mux.as_ref(), MuxMsg::AccessoryCompletion(completion))
-                {
-                    errors.report(error);
-                }
-            }
-            other => errors.unsupported(other),
-        }
+    fn hello(&self) -> Hello {
+        Hello::new(
+            DeviceKind::Dongle,
+            ProductId::Mux as u16,
+            self.uuid,
+            [0, 0, 0],
+            firmware_version(),
+            Capabilities::default(),
+            DONGLE_RX as u16,
+        )
     }
 
-    pub(crate) fn control_message(
+    /// One request addressed to the dongle itself. `Relay` is the model's to route.
+    pub(crate) fn request(
         &mut self,
-        message: UsbMuxCtrlMsg,
+        id: u16,
+        request: DongleRequest,
         now_ms: u64,
         errors: &mut Errors,
     ) {
-        match message {
-            UsbMuxCtrlMsg::ReadVersion() => {
-                self.event(
-                    UsbMuxCtrlMsg::ReadVersionResponse(Version::new([0, 0, 0])),
-                    errors,
-                );
+        if !matches!(&request, DongleRequest::Hello(_)) && !self.negotiated {
+            self.emit(
+                &DongleToHost::Response {
+                    id,
+                    result: Err(Error::Unsupported),
+                },
+                errors,
+            );
+            return;
+        }
+        let mut follow_up = None;
+        let result = match request {
+            DongleRequest::Hello(host) => {
+                let hello = self.hello().negotiate(host);
+                self.negotiated = hello.selected_protocol.is_some();
+                Ok(DongleResponse::Hello(hello))
             }
-            UsbMuxCtrlMsg::ListBonds() => {
-                let mut bonds = odyssey_protocol::List::default();
+            DongleRequest::ListDevices => Ok(DongleResponse::Devices(self.devices())),
+            DongleRequest::SubscribeDevices => {
+                self.list_subscribed = true;
+                follow_up = Some(DongleToHost::DevicesChanged(self.devices()));
+                Ok(DongleResponse::Ok)
+            }
+            DongleRequest::UnsubscribeDevices => {
+                self.list_subscribed = false;
+                Ok(DongleResponse::Ok)
+            }
+            DongleRequest::ListBonds => {
+                let mut bonds = List::default();
                 for uuid in self.bonds.keys() {
+                    // has_room_for keeps the store within MAX_DEVICES, so the push cannot overflow.
                     let _ = bonds.0.push(BondedDevice {
-                        uuid: *uuid,
+                        addr: *uuid,
                         name: self.bond_names.get(uuid).cloned().unwrap_or_default(),
                     });
                 }
-                self.event(UsbMuxCtrlMsg::ListBondsResponse(bonds), errors);
+                Ok(DongleResponse::Bonds(bonds))
             }
-            UsbMuxCtrlMsg::ClearBonds() => {
+            DongleRequest::ClearBonds => {
                 self.pairing_deadline = None;
                 self.bonds.clear();
                 self.bond_names.clear();
-                self.event(
-                    UsbMuxCtrlMsg::ClearBondsResponse(usb_mux::ClearBondsResult::Ok()),
-                    errors,
-                );
+                Ok(DongleResponse::Ok)
             }
-            UsbMuxCtrlMsg::StartPairing(parameters) => {
-                self.pairing_deadline =
-                    Some(now_ms.saturating_add(u64::from(parameters.timeout_ms)));
-                self.event(UsbMuxCtrlMsg::StartPairingResponse(), errors);
-            }
-            UsbMuxCtrlMsg::CancelPairing() => {
-                self.cancel_pairing(usb_mux::PairingError::Cancelled, errors);
-            }
-            UsbMuxCtrlMsg::AddBond(entry) => {
-                let result = if self.has_room_for(entry.bd_addr) {
+            DongleRequest::AddBond(record) => {
+                let entry = BondEntry::from(record);
+                if self.has_room_for(entry.bd_addr) {
                     self.bonds.insert(entry.bd_addr, entry);
-                    AddBondResult::Ok()
+                    Ok(DongleResponse::Ok)
                 } else {
-                    AddBondResult::Err(AddBondError::Full)
-                };
-                self.event(UsbMuxCtrlMsg::AddBondResponse(result), errors);
-            }
-            UsbMuxCtrlMsg::UpdateBondName { uuid, name } => {
-                if self.bonds.contains_key(&uuid) {
-                    self.bond_names.insert(uuid, name);
+                    Err(Error::Failed)
                 }
             }
-            other => errors.unsupported(other),
+            DongleRequest::UpdateBondName(update) => {
+                if self.bonds.contains_key(&update.unit) {
+                    self.bond_names.insert(update.unit, update.name);
+                    Ok(DongleResponse::Ok)
+                } else {
+                    Err(Error::InvalidArgument)
+                }
+            }
+            DongleRequest::StartPairing(start) => {
+                self.pairing_deadline = Some(now_ms.saturating_add(u64::from(start.timeout_ms)));
+                Ok(DongleResponse::Ok)
+            }
+            DongleRequest::CancelPairing => {
+                follow_up = self.end_pairing(PairingError::Cancelled);
+                Ok(DongleResponse::Ok)
+            }
+            DongleRequest::Accessory(request) => {
+                follow_up = Some(DongleToHost::AccessoryCompletion(accessory::Completion {
+                    id: request.id,
+                    result: Err(accessory::Error::Unsupported),
+                }));
+                Ok(DongleResponse::Ok)
+            }
+        };
+        self.emit(&DongleToHost::Response { id, result }, errors);
+        if let Some(message) = follow_up {
+            self.emit(&message, errors);
         }
     }
 }

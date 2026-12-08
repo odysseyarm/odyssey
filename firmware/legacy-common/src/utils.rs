@@ -6,18 +6,6 @@ use embassy_nrf::spim::{self, Spim};
 use embassy_time::Delay;
 use embedded_hal_bus::spi::ExclusiveDevice;
 
-macro_rules! impl_from {
-    ($enum:ident :: $variant:ident ( $ty:ty )) => {
-        impl From<$ty> for $enum {
-            fn from(t: $ty) -> Self {
-                Self::$variant(t)
-            }
-        }
-    };
-}
-
-pub(crate) use impl_from;
-
 macro_rules! static_byte_buffer {
     ($size:expr) => {{
         static BUFFER: static_cell::ConstStaticCell<[u8; $size]> =

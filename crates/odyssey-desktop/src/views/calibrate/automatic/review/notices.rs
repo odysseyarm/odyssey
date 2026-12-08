@@ -77,7 +77,7 @@ pub(super) fn disagreement_notice(
                 "review-difference",
                 p,
                 "What's the difference?",
-                vec![div().child("A size from the TV or the box is exact if the TV shows its whole picture. The camera's own measurement is usually within about half a percent of the distance, so a few millimeters per meter, which makes it a good second opinion but slightly less exact. If the TV crops its picture, the camera's measurement is the one that matches what you see.").into_any_element()],
+                vec![div().child("Use the size from the TV or the box if the whole picture is visible. If the TV cuts off the edges, use the camera's measurement.").into_any_element()],
                 difference_open,
                 cx,
             ));
@@ -96,14 +96,16 @@ pub(super) fn disagreement_notice(
                         "Settle it with a tape measure or credit card"
                     },
                     ButtonKind::Secondary,
-                p,
+                    p,
                 )
                 .disabled(saving)
                 .on_click(act(wizard, Wizard::check_by_hand)),
             )
-            .child(div().text_sm().child(
-                "Goes back to Setup with a tape measure line on the screen. About a minute, then measure again.",
-            )),
+            .child(
+                div()
+                    .text_sm()
+                    .child("This takes you back to Setup and takes about 1 minute."),
+            ),
     );
     alert(AlertKind::Warning, p, body).into_any_element()
 }
@@ -129,11 +131,11 @@ pub(super) fn using_measured_notice(p: &Palette, wizard: &Entity<Wizard>, cx: &A
             .justify_between()
             .gap_3()
             .text_base()
-            .child("Using the camera's own measurement instead of the declared size.")
+            .child("Using the camera's measurement.")
             .child(
                 button(
                     "use-declared",
-                    "Go back to the declared size",
+                    "Use the original size",
                     ButtonKind::Secondary,
                     p,
                 )
@@ -199,8 +201,8 @@ pub(super) fn save_error(p: &Palette, error: &str) -> Div {
     div().child(alert(
         AlertKind::Danger,
         p,
-        div()
-            .text_base()
-            .child(format!("Couldn't save the calibration: {error}")),
+        div().text_base().child(format!(
+            "Couldn't save the calibration. Try saving it again. ({error})"
+        )),
     ))
 }

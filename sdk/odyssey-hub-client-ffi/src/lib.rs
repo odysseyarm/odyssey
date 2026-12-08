@@ -32,8 +32,6 @@ pub mod event;
 /// Since: FFI SDK 0.1.0 (earliest tagged release).
 pub mod funny;
 /// Since: FFI SDK 0.1.0 (earliest tagged release).
-pub mod packet;
-/// Since: FFI SDK 0.1.0 (earliest tagged release).
 pub mod tracking_history;
 
 /// Since: FFI SDK 0.1.0 (earliest tagged release).

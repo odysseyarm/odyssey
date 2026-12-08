@@ -1,17 +1,11 @@
-//! Supported accessory profiles over the vendor USB mux bulk endpoints.
+//! Supported accessory profiles, relayed over the dongle's vendor USB bulk endpoints.
 //! Addresses use canonical MSB-first octets (as displayed), unlike raw HCI address bytes.
 use crate::List;
 
 /// Since: Odyssey Desktop 0.7.4.
-pub const MIN_MUX_PROTOCOL: [u16; 3] = [0, 3, 0];
-/// Older dongles cannot decode `Command::MarkerMode`, so the host must not send it to them.
-///
-/// Since: Odyssey Desktop 0.7.4.
-pub const MARKER_MODE_MUX_PROTOCOL: [u16; 3] = [0, 4, 0];
-/// Since: Odyssey Desktop 0.7.4.
 pub const ACCESSORY_CAPACITY: usize = 3;
 /// Since: Odyssey Desktop 0.7.4.
-pub const TOTAL_CAPACITY: usize = crate::mux::MAX_DEVICES + ACCESSORY_CAPACITY;
+pub const TOTAL_CAPACITY: usize = crate::v1::MAX_DEVICES + ACCESSORY_CAPACITY;
 /// Since: Odyssey Desktop 0.7.4.
 pub const MAX_NOTIFICATION: usize = 64;
 /// Since: Odyssey Desktop 0.7.4.
@@ -30,10 +24,10 @@ pub const MANTIS_SHOT_UUID: [u8; 16] = 0x6e40000e_204d_616e_7469_732054656368u12
 pub const MANTIS_SHOT_MARKER: u8 = 1;
 
 /// Since: Odyssey Desktop 0.7.4.
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all))]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "schema", derive(odyssey_protocol_macros::PostcardSchema))]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(odyssey_protocol_macros::PostcardSchema, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Profile {
     /// Since: Odyssey Desktop 0.7.4.
     ///
@@ -69,10 +63,10 @@ impl Profile {
 }
 
 /// Since: Odyssey Desktop 0.7.4.
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all))]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "schema", derive(odyssey_protocol_macros::PostcardSchema))]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(odyssey_protocol_macros::PostcardSchema, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Capabilities {
     /// Since: Odyssey Desktop 0.7.4.
     pub total_capacity: u8,
@@ -89,10 +83,10 @@ pub struct Capabilities {
 }
 
 /// Since: Odyssey Desktop 0.7.4.
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all))]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "schema", derive(odyssey_protocol_macros::PostcardSchema))]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(odyssey_protocol_macros::PostcardSchema, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
     /// Since: Odyssey Desktop 0.7.4.
     ///
@@ -152,7 +146,7 @@ pub enum Command {
         /// Since: Unreleased.
         address: [u8; 6],
         /// Since: Unreleased.
-        frame: crate::VendorData,
+        frame: crate::v1::VendorData,
     },
     /// Reads the marker board's OTA status.
     ///
@@ -166,10 +160,10 @@ pub enum Command {
 }
 
 /// Since: Odyssey Desktop 0.7.4.
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all))]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "schema", derive(odyssey_protocol_macros::PostcardSchema))]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(odyssey_protocol_macros::PostcardSchema, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reply {
     /// Since: Odyssey Desktop 0.7.4.
     ///
@@ -188,10 +182,10 @@ pub enum Reply {
 }
 
 /// Since: Odyssey Desktop 0.7.4.
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all))]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "schema", derive(odyssey_protocol_macros::PostcardSchema))]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(odyssey_protocol_macros::PostcardSchema, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
     /// Since: Odyssey Desktop 0.7.4.
     ///
@@ -263,10 +257,10 @@ impl core::fmt::Display for Error {
 }
 
 /// Since: Odyssey Desktop 0.7.4.
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all))]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "schema", derive(odyssey_protocol_macros::PostcardSchema))]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(odyssey_protocol_macros::PostcardSchema, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Request {
     /// Since: Odyssey Desktop 0.7.4.
     pub id: u32,
@@ -275,9 +269,9 @@ pub struct Request {
 }
 
 /// Since: Odyssey Desktop 0.7.4.
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "schema", derive(odyssey_protocol_macros::PostcardSchema))]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(odyssey_protocol_macros::PostcardSchema, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Completion {
     /// Since: Odyssey Desktop 0.7.4.
     pub id: u32,
@@ -286,10 +280,10 @@ pub struct Completion {
 }
 
 /// Since: Odyssey Desktop 0.7.4.
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all))]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "schema", derive(odyssey_protocol_macros::PostcardSchema))]
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(odyssey_protocol_macros::PostcardSchema, Clone, Debug, PartialEq, Eq)]
 pub enum Event {
     /// Since: Odyssey Desktop 0.7.4.
     ///

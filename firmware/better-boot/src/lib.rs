@@ -1,16 +1,24 @@
-//! Embassy direct-XIP boot journal and separate DFU/network-core command page.
+//! Boot state for single-slot applications and Embassy direct-XIP images.
 
 #![no_std]
-#![expect(
-    unsafe_code,
-    reason = "Boot state lives in memory-mapped flash, which requires volatile pointer access."
+#![cfg_attr(
+    feature = "direct-xip",
+    expect(
+        unsafe_code,
+        reason = "Boot state lives in memory-mapped flash, which requires volatile pointer access."
+    )
 )]
 
+#[cfg(feature = "direct-xip")]
 use core::ptr;
 
+#[cfg(any(feature = "direct-xip", test))]
 use embedded_storage::nor_flash::NorFlash;
 
+#[cfg(feature = "direct-xip")]
 mod journal;
+
+pub mod single_slot;
 
 /// Value of [`BootState::magic`] once the state has been written. Specific to
 /// this crate, since embassy-boot has no equivalent.
@@ -27,6 +35,7 @@ pub const BOOT_MAGIC: u32 = 0xD0D0_D0D0;
 /// Since: Odyssey Desktop 0.6.0.
 pub const SWAP_MAGIC: u32 = 0xF0F0_F0F0;
 
+#[cfg(any(feature = "direct-xip", test))]
 #[repr(align(4))]
 struct AlignedMagic([u8; 4]);
 
@@ -110,6 +119,7 @@ pub fn valid_vectors(bank: core::ops::Range<usize>, sp: u32, reset: u32) -> bool
         && bank.contains(&((reset & !1) as usize))
 }
 
+#[cfg(feature = "direct-xip")]
 /// Reads and writes the boot state partition at `state_addr`: a 4-byte magic
 /// word ([`BOOT_MAGIC`] or [`SWAP_MAGIC`]) followed by a [`BootState`].
 ///
@@ -120,6 +130,7 @@ pub struct BootStateManager {
     journal_addr: u32,
 }
 
+#[cfg(feature = "direct-xip")]
 impl BootStateManager {
     /// `state_addr` must be aligned and identify the start of readable,
     /// memory-mapped flash containing the magic word and [`BootState`].
@@ -244,6 +255,7 @@ impl BootStateManager {
 ///
 /// Returns the flash driver's error if the erase or a write fails. The page is then
 /// left partially written.
+#[cfg(feature = "direct-xip")]
 pub fn write_ota_state<F: NorFlash>(
     state_addr: u32,
     journal_addr: u32,
@@ -261,6 +273,7 @@ pub fn write_ota_state<F: NorFlash>(
     Ok(())
 }
 
+#[cfg(any(feature = "direct-xip", test))]
 fn write_ota_state_page<F: NorFlash>(
     state_addr: u32,
     flash: &mut F,

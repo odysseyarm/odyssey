@@ -1,5 +1,5 @@
 //! USB identifiers for lite1. The USB stack is the shared common::usb, which
-//! uses vendor-specific bulk endpoints and vendor control requests 0x30/0x31.
+//! uses vendor-specific bulk endpoints.
 
 /// Since: Odyssey Desktop 0.6.0.
 pub const PID: u16 = 0x5211;

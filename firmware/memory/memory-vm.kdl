@@ -8,11 +8,11 @@ vars {
 
 regions {
     flash origin=0x0000_0000 length="1M" {
-        bootloader       origin=0x0000_0000 length="24K"
-        bootloader_state origin=0x0000_6000 length="page_size" align="page_size"
-        app_flash        origin=0x0000_7000 length="app_flash_size" align="page_size"
-        dfu              origin=0x0005_E000 length="app_dfu_flash_size" align="page_size"
-        settings         origin=0x000B_6000 length="24K" align="page_size"
+        bootloader       origin=0x0000_0000 length="32K"
+        bootloader_state origin=0x0000_8000 length="page_size" align="page_size"
+        app_flash        origin=0x0000_9000 length="app_flash_size" align="page_size"
+        dfu              origin=0x0006_0000 length="app_dfu_flash_size" align="page_size"
+        settings         origin=0x000B_8000 length="24K" align="page_size"
     }
 
     ram origin=0x2000_0000 length="256K"

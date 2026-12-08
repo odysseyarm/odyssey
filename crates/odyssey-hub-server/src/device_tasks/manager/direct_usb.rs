@@ -1,23 +1,24 @@
 //! Units plugged in over USB (as opposed to reached through a dongle): probe, connect,
 //! hand to a [`DeviceHandler`], and tell it when the cable goes away.
 
-use odyssey_hub_common::device::{Device, DeviceCapabilities, EventsTransport, Transport};
+use odyssey_hub_common::device::{Device, DeviceGate, DfuMode, EventsTransport, Transport};
 use odyssey_hub_common::firmware_version::FirmwareVersion;
 use odyssey_protocol::ProductId;
-use odyssey_protocol::control::device::TransportMode;
+use odyssey_protocol::v1::{Hello, TransportMode};
 use odyssey_usb::device::VmDevice;
 use tokio::sync::mpsc;
-use tracing::{debug, info};
+use tracing::{debug, info, warn};
 
 use super::{PresentUsbDevices, UsbDeviceManager};
+use crate::device_tasks::connection::{
+    Connection, Unserved, classify, firmware_identity, schema_gate,
+};
 use crate::device_tasks::context::{DeviceAddress, RunningDevice};
 use crate::device_tasks::handler::{DeviceConnections, DeviceHandler, DeviceHandlerInit};
 use crate::device_tasks::messages::{DeviceChannels, DeviceTaskMessage, Message};
 use crate::device_tasks::netcore_probe::{ProbeLink, spawn_bootloader_probe, spawn_netcore_probe};
 use crate::device_tasks::transport_selection::TransportSelection;
-use crate::device_tasks::usb_probe::{
-    read_events_protocol_version, read_firmware_version, read_transport_mode, read_uuid_with_retry,
-};
+use crate::device_tasks::usb_probe::read_transport_mode;
 use crate::firmware::DFU_CLASS;
 
 /// Capacity of a handler's control channel.
@@ -42,12 +43,11 @@ impl<'a> DirectUsbMetadata<'a> {
     }
 }
 
-/// A unit that answered on its USB control or packet endpoint, with what it reported.
+/// A unit that answered `Hello` on its USB interface, with what it reported.
 struct ProbedUsbDevice {
     uuid: DeviceAddress,
-    firmware: Option<odyssey_protocol::Version>,
+    hello: Hello,
     firmware_identity: Option<FirmwareVersion>,
-    events_protocol_version: [u16; 3],
     transport_mode: TransportMode,
     transport_selection: TransportSelection,
     dfu: bool,
@@ -55,13 +55,6 @@ struct ProbedUsbDevice {
 }
 
 impl ProbedUsbDevice {
-    /// Control protocol version, which says whether the unit can report its net core release.
-    fn control_protocol_version(&self) -> Option<[u16; 3]> {
-        self.firmware
-            .as_ref()
-            .map(|version| version.protocol_semver)
-    }
-
     /// Firmware that picks its own transport streams over USB whenever a host has the
     /// cable configured, which the probe itself proves.
     fn streams_over_usb(&self) -> bool {
@@ -93,8 +86,14 @@ impl UsbDeviceManager {
             return;
         }
 
+        if self.dfu_devices.contains_key(&direct_usb_id) {
+            // Listed for update already; the probe would only reopen the unit.
+            present.dfu_ids.insert(direct_usb_id);
+            return;
+        }
+
         let Some(probed) = self
-            .probe_direct_usb_device(dev_info, product_id, &direct_usb_id, present)
+            .probe_direct_usb_device(dev_info, &direct_usb_id, present)
             .await
         else {
             return;
@@ -126,28 +125,36 @@ impl UsbDeviceManager {
     }
 
     #[cfg(feature = "sim")]
-    pub(super) async fn on_simulated_unit(&mut self, connection: VmDevice, id: String) {
-        let Ok(odyssey_protocol::Props::ProductId(product_id)) = connection
-            .read_prop(odyssey_protocol::PropKind::ProductId)
-            .await
-        else {
+    pub(super) async fn on_simulated_unit(
+        &mut self,
+        session: odyssey_usb::Result<odyssey_usb::device::Session>,
+        id: String,
+    ) {
+        let (connection, hello) = match classify(session) {
+            Ok(Connection::Ready { device, hello }) => (device, hello),
+            Ok(Connection::Unserved(unserved)) => {
+                warn!("Simulated unit {id} is {unserved:?}; not listing it");
+                return;
+            }
+            Err(error) => {
+                warn!("Could not connect simulated unit {id}: {error}");
+                return;
+            }
+        };
+        let Some(product_id) = ProductId::from_u16(hello.product_id) else {
             return;
         };
-        let Some(product_id) = ProductId::from_u16(product_id) else {
-            return;
-        };
-        if let Some(probed) = Self::probe_connection(connection, product_id, false, None).await {
-            self.register_direct_usb(
-                id,
-                DirectUsbMetadata {
-                    product_id: product_id as u16,
-                    product_name: "Odyssey Simulator",
-                    dfu: false,
-                },
-                probed,
-            )
-            .await;
-        }
+        let probed = Self::probe_connection(connection, *hello, false, None).await;
+        self.register_direct_usb(
+            id,
+            DirectUsbMetadata {
+                product_id: product_id as u16,
+                product_name: "Odyssey Simulator",
+                dfu: false,
+            },
+            probed,
+        )
+        .await;
     }
 
     async fn register_direct_usb(
@@ -176,67 +183,92 @@ impl UsbDeviceManager {
         self.spawn_direct_usb_handler(&metadata, probed).await;
     }
 
-    /// Connect and read UUID/version/transport mode. The connection is kept if the unit
-    /// turns out to need a handler.
+    /// Connect and read the transport mode. The connection is kept if the unit turns out to
+    /// need a handler. A unit that answers but is not served is listed here.
     async fn probe_direct_usb_device(
         &mut self,
         dev_info: &nusb::DeviceInfo,
-        product_id: ProductId,
         direct_usb_id: &str,
         present: &mut PresentUsbDevices,
     ) -> Option<ProbedUsbDevice> {
-        let firmware_identity = super::read_firmware_identity(dev_info);
-        let vm_device = match VmDevice::connect_usb_any_mode(dev_info.clone()).await {
-            Ok(vm_device) => vm_device,
-            Err(e) => {
-                self.on_unconnectable_usb_device(dev_info, direct_usb_id, &e, present)
+        let descriptor_identity = super::read_firmware_identity(dev_info);
+        let metadata = DirectUsbMetadata::from_usb(dev_info);
+        let (vm_device, hello) =
+            match classify(VmDevice::connect_usb_any_mode(dev_info.clone()).await) {
+                Ok(Connection::Ready { device, hello }) => (device, hello),
+                Ok(Connection::Unserved(unserved)) => {
+                    // No Hello was exchanged, so the USB serial is the only identity there is.
+                    let Some(uuid) = self.bootloader_uuid(dev_info) else {
+                        warn!(
+                            "USB device {direct_usb_id} is {unserved:?} but has no usable serial"
+                        );
+                        return None;
+                    };
+                    self.register_unserved(
+                        direct_usb_id.to_owned(),
+                        &metadata,
+                        uuid,
+                        descriptor_identity,
+                        unserved,
+                        present,
+                    )
                     .await;
-                return None;
-            }
-        };
-
-        Self::probe_connection(
-            vm_device,
-            product_id,
-            DirectUsbMetadata::from_usb(dev_info).dfu,
-            firmware_identity,
-        )
-        .await
+                    return None;
+                }
+                Err(e) => {
+                    self.on_unconnectable_usb_device(dev_info, direct_usb_id, &e, present)
+                        .await;
+                    return None;
+                }
+            };
+        Some(Self::probe_connection(vm_device, *hello, metadata.dfu, descriptor_identity).await)
     }
 
     async fn probe_connection(
         vm_device: VmDevice,
-        product_id: ProductId,
+        hello: Hello,
         dfu: bool,
-        firmware_identity: Option<FirmwareVersion>,
-    ) -> Option<ProbedUsbDevice> {
-        // Control plane for AtsLite/AtsPro (control endpoint), packet protocol for AtsVm.
-        let uuid = read_uuid_with_retry(&vm_device, product_id).await?;
-        let firmware = read_firmware_version(&vm_device, uuid).await;
-        let transport_selection = firmware
-            .as_ref()
-            .map_or(TransportSelection::Manual, |version| {
-                TransportSelection::for_protocol(version.protocol_semver)
-            });
+        descriptor_identity: Option<FirmwareVersion>,
+    ) -> ProbedUsbDevice {
+        // The Hello carries the serial, which is the unit's uuid.
+        let uuid = hello.serial;
+        info!(
+            "Device {uuid:02x?} firmware version: {:?}",
+            hello.firmware_semver
+        );
+        let firmware_identity = firmware_identity(uuid, &hello).or(descriptor_identity);
+        let transport_selection = TransportSelection::for_hello(&hello);
         let transport_mode = read_transport_mode(&vm_device, uuid).await;
-        // Only available when the unit is in USB transport mode (direct events).
-        let events_protocol_version = if transport_selection == TransportSelection::Automatic
-            || transport_mode == TransportMode::Usb
-        {
-            read_events_protocol_version(&vm_device, uuid).await
-        } else {
-            [0, 0, 0]
-        };
-        Some(ProbedUsbDevice {
+        ProbedUsbDevice {
             uuid,
-            firmware,
+            hello,
             firmware_identity,
-            events_protocol_version,
             transport_mode,
             transport_selection,
             dfu,
             vm_device,
-        })
+        }
+    }
+
+    /// Lists a unit the hub does not serve, for the update its gate calls for: no handler, no
+    /// control, no streams, and nothing is sent to it.
+    async fn register_unserved(
+        &mut self,
+        direct_usb_id: String,
+        metadata: &DirectUsbMetadata<'_>,
+        uuid: DeviceAddress,
+        firmware_identity: Option<FirmwareVersion>,
+        unserved: Unserved,
+        present: &mut PresentUsbDevices,
+    ) {
+        present.dfu_ids.insert(direct_usb_id.clone());
+        self.last_uuid_by_pid.insert(metadata.product_id, uuid);
+        let entry = unserved_usb_device(metadata, uuid, firmware_identity, unserved);
+        warn!("Device {uuid:02x?} is {unserved:?}; listing it without control");
+        self.dfu_devices.insert(direct_usb_id, entry.clone());
+        self.context
+            .send_message(Message::Connect(entry, DeviceChannels { commands: None }))
+            .await;
     }
 
     /// Hand the USB control device to a handler that already exists for the unit, if it can
@@ -270,7 +302,6 @@ impl UsbDeviceManager {
                     .send(DeviceTaskMessage::AddControlDevice {
                         device: probed.vm_device.clone(),
                         dfu: probed.dfu,
-                        events_protocol_version: probed.events_protocol_version,
                         transport_selection: probed.transport_selection,
                     })
                     .await;
@@ -283,14 +314,9 @@ impl UsbDeviceManager {
                 }
                 spawn_netcore_probe(
                     ProbeLink::Control(probed.vm_device.clone()),
-                    probed.control_protocol_version(),
                     commands.clone(),
                 );
-                spawn_bootloader_probe(
-                    ProbeLink::Control(probed.vm_device.clone()),
-                    probed.control_protocol_version(),
-                    commands,
-                );
+                spawn_bootloader_probe(ProbeLink::Control(probed.vm_device.clone()), commands);
                 info!("AddControlDevice message sent for {uuid:02x?}, result: {result:?}");
                 true
             }
@@ -358,7 +384,6 @@ impl UsbDeviceManager {
         let device = direct_usb_device(metadata, &probed);
         let (commands, control_rx) = mpsc::channel(HANDLER_CHANNEL_CAPACITY);
         let netcore_probe_link = ProbeLink::Control(probed.vm_device.clone());
-        let control_protocol_version = probed.control_protocol_version();
 
         // A unit in USB transport mode streams events over the same connection it is
         // controlled over. In BLE mode only control comes over USB.
@@ -378,7 +403,6 @@ impl UsbDeviceManager {
             device: device.clone(),
             control_rx,
             context: self.context.clone(),
-            protocol_version: probed.events_protocol_version,
             hub_device: None,
             self_tx: commands.downgrade(),
         });
@@ -407,16 +431,8 @@ impl UsbDeviceManager {
             .send_message(Message::Connect(device, channels))
             .await;
 
-        spawn_netcore_probe(
-            netcore_probe_link.clone(),
-            control_protocol_version,
-            netcore_probe_commands.clone(),
-        );
-        spawn_bootloader_probe(
-            netcore_probe_link,
-            control_protocol_version,
-            netcore_probe_commands,
-        );
+        spawn_netcore_probe(netcore_probe_link.clone(), netcore_probe_commands.clone());
+        spawn_bootloader_probe(netcore_probe_link, netcore_probe_commands);
     }
 
     /// Reconcile direct USB disconnects by opaque `id()`, so a scan does not depend on
@@ -477,38 +493,66 @@ impl UsbDeviceManager {
 
 /// The device-list entry for a unit that is plugged in over USB.
 fn direct_usb_device(metadata: &DirectUsbMetadata<'_>, probed: &ProbedUsbDevice) -> Device {
+    let hello = &probed.hello;
     let in_usb_mode = probed.streams_over_usb();
-
-    // CONTROL always, EVENTS only in USB transport mode, DFU whenever the device exposes
-    // a DFU interface (class 0xFE).
-    let mut capabilities = DeviceCapabilities::CONTROL;
-    if in_usb_mode {
-        capabilities.insert(DeviceCapabilities::EVENTS);
-    }
-    if probed.transport_selection == TransportSelection::Automatic {
-        capabilities.insert(DeviceCapabilities::AUTO_TRANSPORT);
-    }
-    if metadata.dfu {
-        capabilities.insert(DeviceCapabilities::DFU);
-    }
-
+    let gate = schema_gate(probed.uuid, hello);
+    let events = in_usb_mode && gate != DeviceGate::SchemaMismatch;
     Device {
         uuid: probed.uuid,
         transport: Transport::Usb,
-        capabilities,
-        firmware_version: probed
-            .firmware
-            .as_ref()
-            .map_or([0, 0, 0], |version| version.firmware_semver),
+        control: true,
+        dfu: if metadata.dfu {
+            DfuMode::Application
+        } else {
+            DfuMode::None
+        },
+        auto_transport: probed.transport_selection == TransportSelection::Automatic,
+        gate,
+        firmware_version: hello.firmware_semver,
         firmware_identity: probed.firmware_identity.unwrap_or_default(),
         events_transport: if in_usb_mode {
             EventsTransport::Wired
         } else {
             EventsTransport::Bluetooth
         },
-        events_connected: in_usb_mode,
+        events_connected: events,
+        product_id: hello.product_id,
+        name: Device::name_bytes(metadata.product_name),
+        netcore_known: false,
+        netcore_release: 0,
+        bootloader_version: [0, 0, 0],
+    }
+}
+
+/// The device-list entry for a unit on a USB cable that the hub does not serve. Only a unit
+/// below the floor can be updated, over the DFU runtime interface its application exposes: it
+/// takes the detach that starts the update, which is all the host does with it.
+fn unserved_usb_device(
+    metadata: &DirectUsbMetadata<'_>,
+    uuid: DeviceAddress,
+    firmware_identity: Option<FirmwareVersion>,
+    unserved: Unserved,
+) -> Device {
+    Device {
+        uuid,
+        transport: Transport::Usb,
+        control: false,
+        dfu: if unserved == Unserved::UpdateRequired && metadata.dfu {
+            DfuMode::Application
+        } else {
+            DfuMode::None
+        },
+        auto_transport: false,
+        gate: unserved.gate(),
+        firmware_version: firmware_identity
+            .and_then(FirmwareVersion::known)
+            .map_or([0, 0, 0], |version| version.core),
+        firmware_identity: firmware_identity.unwrap_or_default(),
+        events_transport: EventsTransport::Bluetooth,
+        events_connected: false,
         product_id: metadata.product_id,
         name: Device::name_bytes(metadata.product_name),
+        netcore_known: false,
         netcore_release: 0,
         bootloader_version: [0, 0, 0],
     }
@@ -555,7 +599,7 @@ mod tests {
             tokio::time::timeout(
                 Duration::from_secs(5),
                 manager.on_simulated_unit(
-                    simulator.connect_unit_usb(odyssey_sim::UNIT_UUID),
+                    simulator.connect_unit_usb(odyssey_sim::UNIT_UUID).await,
                     "sim:test".to_owned(),
                 ),
             )
@@ -572,5 +616,118 @@ mod tests {
             drop(manager);
             simulator.shutdown().await.unwrap();
         }
+    }
+}
+
+#[cfg(test)]
+mod listing_tests {
+    use super::*;
+
+    const APP_PID: u16 = 0x5211;
+
+    fn metadata() -> DirectUsbMetadata<'static> {
+        DirectUsbMetadata {
+            product_id: APP_PID,
+            product_name: "Odyssey",
+            dfu: true,
+        }
+    }
+
+    #[test]
+    fn unit_below_the_floor_is_listed_for_usb_dfu_only() {
+        let device = unserved_usb_device(
+            &metadata(),
+            [1, 2, 3, 4, 5, 6],
+            None,
+            Unserved::UpdateRequired,
+        );
+        assert_eq!(device.gate, DeviceGate::UpdateRequired);
+        assert_eq!(device.dfu, DfuMode::Application);
+        assert!(!device.control);
+        assert!(!device.events_connected);
+    }
+
+    #[test]
+    fn unit_needing_a_newer_desktop_is_listed_without_an_update_action() {
+        let device = unserved_usb_device(
+            &metadata(),
+            [1, 2, 3, 4, 5, 6],
+            None,
+            Unserved::DesktopUpdateRequired,
+        );
+        assert_eq!(device.gate, DeviceGate::DesktopUpdateRequired);
+        assert_eq!(device.dfu, DfuMode::None);
+        assert!(!device.control);
+        assert!(!device.events_connected);
+        assert!(!device.auto_transport);
+        assert!(!device.netcore_known);
+    }
+}
+
+#[cfg(all(test, feature = "sim"))]
+mod hello_listing_tests {
+    use odyssey_protocol::v1::{Capabilities, DeviceKind};
+
+    use super::*;
+
+    fn hello(firmware: &str, schema_hash: [u8; 8]) -> Hello {
+        let mut hello = Hello::new(
+            DeviceKind::Tracker,
+            0x5212,
+            [1, 2, 3, 4, 5, 6],
+            [2, 0, 1],
+            firmware.parse().expect("short enough"),
+            Capabilities::default(),
+            512,
+        )
+        .negotiate(odyssey_protocol::v1::HostHello {
+            protocol: odyssey_protocol::PROTOCOL_RANGE,
+        });
+        hello.data_schema_hash = schema_hash;
+        hello
+    }
+
+    fn probed(hello: Hello) -> ProbedUsbDevice {
+        let (writer, _sent) = mpsc::channel(1);
+        let (_incoming_tx, incoming) = mpsc::channel(1);
+        ProbedUsbDevice {
+            uuid: hello.serial,
+            vm_device: VmDevice::from_hello_channels(hello.clone(), writer, incoming),
+            hello,
+            firmware_identity: None,
+            transport_mode: TransportMode::Usb,
+            transport_selection: TransportSelection::Manual,
+            dfu: true,
+        }
+    }
+
+    fn metadata() -> DirectUsbMetadata<'static> {
+        DirectUsbMetadata {
+            product_id: 0x5211,
+            product_name: "Odyssey",
+            dfu: true,
+        }
+    }
+
+    #[tokio::test]
+    async fn hello_fills_in_product_id_firmware_and_control() {
+        let device = direct_usb_device(
+            &metadata(),
+            &probed(hello("2.0.1", odyssey_protocol::DATA_SCHEMA_HASH)),
+        );
+        assert!(device.control);
+        assert!(device.events_connected);
+        assert_eq!(device.dfu, DfuMode::Application);
+        assert_eq!(device.gate, DeviceGate::None);
+        assert_eq!(device.product_id, 0x5212);
+        assert_eq!(device.firmware_version, [2, 0, 1]);
+    }
+
+    #[tokio::test]
+    async fn schema_mismatch_between_release_builds_keeps_control_and_drops_events() {
+        let device = direct_usb_device(&metadata(), &probed(hello("2.0.1", [0xAA; 8])));
+        assert_eq!(device.gate, DeviceGate::SchemaMismatch);
+        assert!(device.control);
+        assert!(!device.events_connected);
     }
 }

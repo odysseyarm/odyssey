@@ -105,7 +105,7 @@ impl Wizard {
         };
         self.close_pattern(cx);
         if !covers && !self.open_pattern(helper.mode(&key), cx) {
-            self.helper_problem = Some("The screen you chose is no longer available.".into());
+            self.helper_problem = Some("Couldn't show the picture on that display. Check your choice in step 2 and try again.".into());
             cx.notify();
             return;
         }
@@ -123,7 +123,7 @@ impl Wizard {
         };
         self.helper_problem = None;
         if !self.open_pattern(helper.mode(&key), cx) {
-            self.helper_problem = Some("The screen you chose is no longer available.".into());
+            self.helper_problem = Some("Couldn't show the picture on that display. Check your choice in step 2 and try again.".into());
         }
         cx.notify();
     }

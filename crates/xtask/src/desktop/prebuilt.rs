@@ -21,6 +21,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use camino::Utf8Path;
 use eros::Context as _;
 use serde::Deserialize;
 
@@ -44,7 +45,7 @@ pub(super) fn packager(variant: Variant, dir: &Path, out_dir: &str) -> eros::Res
     let manifest_path = dir.join("prebuilt.json");
     let manifest: Manifest = serde_json::from_slice(&orbbec::read(&manifest_path)?)
         .with_context(|| format!("parsing {}", manifest_path.display()))?;
-    let app_version = std::env::var("ODYSSEY_BUILD_VERSION").unwrap_or(cmd::package_version(DIR)?);
+    let app_version = odyssey_version::version_for(&cmd::package_version(DIR)?, &cmd::root());
     let pinned = pinned_packager(&root_manifest()?)?;
     let config = verify(variant, &dir, &manifest, &app_version, &pinned)?;
 
@@ -69,17 +70,16 @@ fn verify(
     app_version: &str,
     pinned_packager: &str,
 ) -> eros::Result<serde_json::Value> {
+    let dir = Utf8Path::from_path(dir).context("the prebuilt directory is not UTF-8")?;
     if manifest.version != app_version {
         eros::bail!(
-            "{} holds odyssey-desktop {}, but this checkout is {app_version}",
-            dir.display(),
+            "{dir} holds odyssey-desktop {}, but this checkout is {app_version}",
             manifest.version
         );
     }
     if manifest.cargo_packager != pinned_packager {
         eros::bail!(
-            "{} holds cargo-packager {}, but Cargo.toml pins {pinned_packager}",
-            dir.display(),
+            "{dir} holds cargo-packager {}, but Cargo.toml pins {pinned_packager}",
             manifest.cargo_packager
         );
     }
@@ -90,12 +90,9 @@ fn verify(
     let mut config_json = Vec::new();
     for relative in [app.as_str(), PACKAGER, config, "THIRD_PARTY_NOTICES.txt"] {
         let Some(expected) = manifest.sha256.get(relative) else {
-            eros::bail!(
-                "{} does not list {relative}",
-                dir.join("prebuilt.json").display()
-            );
+            eros::bail!("{} does not list {relative}", dir.join("prebuilt.json"));
         };
-        let bytes = orbbec::read(&dir.join(relative))?;
+        let bytes = orbbec::read(dir.join(relative).as_std_path())?;
         orbbec::verify(&bytes, expected, relative)?;
         if relative == config {
             config_json = bytes;
@@ -104,12 +101,9 @@ fn verify(
 
     let mut config: serde_json::Value =
         serde_json::from_slice(&config_json).context("parsing packager.json")?;
-    let binaries = binaries
-        .to_str()
-        .context("the prebuilt directory is not UTF-8")?;
-    config["binariesDir"] = binaries.into();
+    config["binariesDir"] = binaries.as_str().into();
     config["resources"] = serde_json::json!([{
-        "src": dir.join("THIRD_PARTY_NOTICES.txt").to_string_lossy(),
+        "src": dir.join("THIRD_PARTY_NOTICES.txt").as_str(),
         "target": "THIRD_PARTY_NOTICES.txt"
     }]);
     Ok(config)

@@ -10,7 +10,7 @@ use crate::theme::Palette;
 
 /// A size for people: "46.3 MB".
 fn megabytes(bytes: u64) -> String {
-    format!("{:.1} MB", bytes as f64 / 1_000_000.0)
+    format!("{:.1} megabytes", bytes as f64 / 1_000_000.0)
 }
 
 pub(super) fn save_attempt(p: &Palette, wizard: &Entity<Wizard>, state: &Wizard) -> Div {
@@ -30,7 +30,7 @@ pub(super) fn save_attempt(p: &Palette, wizard: &Entity<Wizard>, state: &Wizard)
             div()
                 .text_sm()
                 .text_color(p.danger_ink)
-                .child(format!("Couldn't save the details: {error}")),
+                .child(format!("Couldn't save the details. Press Save details for support and choose another folder. ({error})")),
         ),
         None => None,
     };
@@ -47,7 +47,7 @@ pub(super) fn save_attempt(p: &Palette, wizard: &Entity<Wizard>, state: &Wizard)
         )
         .child(
             div().text_sm().text_color(p.fg_muted).child(
-                "A zip of what this attempt used: the frames of the screen measurement (color, depth and infrared) and the infrared frames of the marker measurement. They show the room. It also holds the calibration lines of the app's log, the camera's serial number and the settings, and is tens of megabytes. Nothing is sent anywhere; send it yourself if you want help.",
+                "The file includes camera pictures that show the room, the camera's serial number, and calibration settings and logs. It takes up tens of megabytes. Odyssey doesn't send it. Send it to support if you want help.",
             ),
         )
         .children(status)
@@ -59,7 +59,7 @@ mod tests {
 
     #[test]
     fn sizes_are_in_megabytes() {
-        assert_eq!(megabytes(46_300_000), "46.3 MB");
-        assert_eq!(megabytes(0), "0.0 MB");
+        assert_eq!(megabytes(46_300_000), "46.3 megabytes");
+        assert_eq!(megabytes(0), "0.0 megabytes");
     }
 }

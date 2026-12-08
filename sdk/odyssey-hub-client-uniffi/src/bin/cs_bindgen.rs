@@ -135,6 +135,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         File::open(&common_file)?.read_to_string(&mut contents)?;
         let patched = contents
             .replace("internal enum Transport", "public enum Transport")
+            .replace("internal enum DfuMode", "public enum DfuMode")
+            .replace("internal enum DeviceGate", "public enum DeviceGate")
             .replace(
                 "internal enum EventsTransport",
                 "public enum EventsTransport",

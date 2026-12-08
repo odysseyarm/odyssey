@@ -1,3 +1,6 @@
+#[path = "../../crates/odyssey-version/src/build_stamp.rs"]
+pub mod build_stamp;
+
 use std::path::PathBuf;
 use std::str::FromStr;
 use std::{env, fs};
@@ -5,12 +8,19 @@ use std::{env, fs};
 use memory_spec::MemorySpec;
 
 fn main() {
-    // BOARD comes from .cargo/config.toml or .cargo/config-dk.toml and picks
-    // memory-<board>.kdl.
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    build_stamp::track_build_inputs(root);
+    println!(
+        "cargo:rustc-env=ODYSSEY_BUILD_VERSION={}",
+        build_stamp::version_for(env!("CARGO_PKG_VERSION"), root)
+    );
     let board = env::var("BOARD").unwrap_or_else(|_| "dongle".to_string());
-    let memory_file = format!("memory-{}.kdl", board);
-
-    println!("cargo:rerun-if-changed={}", memory_file);
+    let memory_path = if board == "dk" {
+        PathBuf::from(format!("memory-{board}.kdl"))
+    } else {
+        PathBuf::from(format!("../memory/memory-{board}.kdl"))
+    };
+    println!("cargo:rerun-if-changed={}", memory_path.display());
     println!("cargo:rerun-if-env-changed=BOARD");
     // Reruns on source or HEAD changes only. A dirty edit elsewhere can leave a stale string.
     println!("cargo:rerun-if-changed=src");
@@ -31,10 +41,9 @@ fn main() {
                 .map_or_else(|| "unknown".to_owned(), |s| s.trim().to_owned())
         });
     println!("cargo:rustc-env=GIT_DESCRIBE={describe}");
-
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
-    let memory_kdl_path = manifest_dir.join(&memory_file);
-
+    let memory_kdl_path = manifest_dir.join(&memory_path);
+    let memory_file = memory_path.display().to_string();
     let content = fs::read_to_string(&memory_kdl_path).unwrap_or_else(|e| {
         panic!(
             "Failed to read {}: {}. Set CARGO_CFG_BOARD=dk or CARGO_CFG_BOARD=dongle",
@@ -51,10 +60,14 @@ fn main() {
     };
 
     let regions = memoryspec.regions();
-    let _symbols = memoryspec.render_symbols();
+    let symbols = memoryspec.render_symbols();
+
+    println!("cargo:rustc-check-cfg=cfg(dongle_stage)");
+    if regions["flash"].get("stage_state").is_some() {
+        println!("cargo:rustc-cfg=dongle_stage");
+    }
 
     let app_flash = &regions["flash"]["app_flash"];
-    let settings = &regions["flash"]["settings"];
     let app_ram = &regions["ram"]["app_ram"];
 
     let memory_x = format!(
@@ -65,15 +78,11 @@ MEMORY
   RAM   : ORIGIN = {:#010x}, LENGTH = {:#08x}
 }}
 
-__settings_start = {:#010x};
-__settings_end = {:#010x};
-",
+{symbols}",
         app_flash.origin(),
         app_flash.length(),
         app_ram.origin(),
         app_ram.length(),
-        settings.origin(),
-        settings.end(),
     );
 
     let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());

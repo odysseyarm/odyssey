@@ -458,16 +458,19 @@ impl AccessoryManager {
                         Vec::new()
                     }
                 };
-                descriptors.extend(self.dongle_list.snapshot().into_iter().map(|dongle| {
-                    RadioDescriptor {
-                        radio: AccessoryRadio::Dongle {
-                            id: dongle.id.clone(),
-                        },
-                        name: format!("Odyssey dongle {}", dongle.id),
-                        is_default: false,
-                        available: true,
-                        backend: RadioBackend::Dongle(self.dongle_list.clone(), dongle.id),
-                    }
+                let ready_dongles = self
+                    .dongle_list
+                    .snapshot()
+                    .into_iter()
+                    .filter(|dongle| dongle.state == crate::device_tasks::DongleState::Ready);
+                descriptors.extend(ready_dongles.map(|dongle| RadioDescriptor {
+                    radio: AccessoryRadio::Dongle {
+                        id: dongle.id.clone(),
+                    },
+                    name: format!("Odyssey dongle {}", dongle.id),
+                    is_default: false,
+                    available: true,
+                    backend: RadioBackend::Dongle(self.dongle_list.clone(), dongle.id),
                 }));
                 let removed: Vec<_> = self
                     .radios
@@ -1163,7 +1166,7 @@ impl ShotForwarder {
 
 #[cfg(test)]
 mod tests {
-    use odyssey_hub_common::device::{Device, DeviceCapabilities, EventsTransport, Transport};
+    use odyssey_hub_common::device::{Device, DeviceGate, DfuMode, EventsTransport, Transport};
     use odyssey_hub_common::firmware_version::FirmwareVersion;
 
     use super::*;
@@ -1374,7 +1377,7 @@ mod tests {
 
     #[tokio::test]
     async fn marker_idle_uses_no_radio_and_demand_wakes_then_acknowledges_off_before_disconnect() {
-        use crate::device_tasks::{DongleInfo, DongleTaskMessage};
+        use crate::device_tasks::{DongleInfo, DongleState, DongleTaskMessage};
         let mut info = AccessoryInfo::with_defaults("markers", AccessoryType::MarkerControlBoard);
         info.radio = AccessoryRadio::Dongle { id: "test".into() };
         info.screen_id = Some(odyssey_common::MAX_SCREEN_ID);
@@ -1386,10 +1389,10 @@ mod tests {
             DongleInfo {
                 id: "test".into(),
                 protocol_version: [0; 3],
-                control_protocol_version: [0; 3],
                 firmware_version: [0; 3],
                 connected_devices: Vec::new(),
                 bonded_devices: Vec::new(),
+                state: DongleState::Ready,
             },
             commands,
         );
@@ -1484,7 +1487,7 @@ mod tests {
 
     #[tokio::test]
     async fn reset_marker_mode_connects_writes_auto_acknowledged_then_disconnects() {
-        use crate::device_tasks::{DongleInfo, DongleTaskMessage};
+        use crate::device_tasks::{DongleInfo, DongleState, DongleTaskMessage};
         let mut info = AccessoryInfo::with_defaults("markers", AccessoryType::MarkerControlBoard);
         info.radio = AccessoryRadio::Dongle { id: "test".into() };
         let list = DongleList::default();
@@ -1493,10 +1496,10 @@ mod tests {
             DongleInfo {
                 id: "test".into(),
                 protocol_version: [0; 3],
-                control_protocol_version: [0; 3],
                 firmware_version: [0; 3],
                 connected_devices: Vec::new(),
                 bonded_devices: Vec::new(),
+                state: DongleState::Ready,
             },
             commands,
         );
@@ -1653,15 +1656,19 @@ mod tests {
         let device = Device {
             uuid: [1, 2, 3, 4, 5, 6],
             transport: Transport::Usb,
-            capabilities: DeviceCapabilities::empty(),
+            control: false,
+            dfu: DfuMode::None,
+            auto_transport: false,
             firmware_identity: FirmwareVersion::default(),
             firmware_version: [0; 3],
             events_transport: EventsTransport::Wired,
             events_connected: false,
             product_id: 0,
             name: Device::name_bytes(""),
+            netcore_known: false,
             netcore_release: 0,
             bootloader_version: [0, 0, 0],
+            gate: DeviceGate::None,
         };
         let device_list = DeviceList::default();
         device_list.upsert(device, None);

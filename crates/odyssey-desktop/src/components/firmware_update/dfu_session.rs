@@ -120,7 +120,9 @@ impl DfuSession<'_> {
         flash_result.with_context(|| format!("{what} failed"))?;
 
         if final_progress < total_size {
-            eros::bail!("{what} incomplete: {final_progress}/{total_size} bytes written");
+            eros::bail!(
+                "{what} stopped early. Leave it plugged in and try again. ({final_progress} of {total_size} bytes)"
+            );
         }
         Ok(())
     }

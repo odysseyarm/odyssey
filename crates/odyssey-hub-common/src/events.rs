@@ -1,8 +1,4 @@
 /// Since: Odyssey Desktop 0.5.0 (earliest tagged release).
-#[expect(
-    clippy::large_enum_variant,
-    reason = "wraps DeviceEvent, whose kind enum is large; boxing would change every constructor and pattern of this public enum in the hub server and the desktop app"
-)]
 #[repr(C)]
 #[derive(Clone, Debug)]
 pub enum Event {
@@ -29,10 +25,6 @@ pub enum Event {
 pub struct DeviceEvent(pub crate::device::Device, pub DeviceEventKind);
 
 /// Since: Odyssey Desktop 0.5.0 (earliest tagged release).
-#[expect(
-    clippy::large_enum_variant,
-    reason = "the packet variant is the large one; boxing it would change every constructor and pattern of this public enum in the hub server and the desktop app"
-)]
 #[repr(C)]
 #[derive(Clone, Debug)]
 pub enum DeviceEventKind {
@@ -46,10 +38,10 @@ pub enum DeviceEventKind {
     ZeroResult(bool),
     /// Since: Odyssey Desktop 0.5.0 (earliest tagged release).
     SaveZeroResult(bool),
-    /// Since: Odyssey Desktop 0.5.0 (earliest tagged release).
-    PacketEvent(odyssey_usb::packets::vm::Packet),
-    /// Since: Odyssey Desktop 0.5.0 (earliest tagged release).
-    CapabilitiesChanged,
+    /// The event's device carries its updated state.
+    ///
+    /// Since: Unreleased.
+    StateChanged,
     /// Since: Odyssey Desktop 0.5.0 (earliest tagged release).
     PairingResult {
         /// Since: Odyssey Desktop 0.5.0 (earliest tagged release).

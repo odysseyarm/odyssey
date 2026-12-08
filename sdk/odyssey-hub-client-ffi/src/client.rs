@@ -749,7 +749,9 @@ mod tests {
         let device = common::device::Device {
             uuid: [1, 2, 3, 4, 5, 6],
             transport: common::device::Transport::Usb,
-            capabilities: common::device::DeviceCapabilities::empty(),
+            control: false,
+            dfu: common::device::DfuMode::None,
+            auto_transport: false,
             firmware_identity: common::firmware_version::FirmwareVersion::default(),
             firmware_version: [0; 3],
             events_transport: common::device::EventsTransport::Wired,
@@ -757,7 +759,9 @@ mod tests {
             product_id: 0,
             name: [0; 33],
             netcore_release: 0,
+            netcore_known: false,
             bootloader_version: [0, 0, 0],
+            gate: common::device::DeviceGate::None,
         };
 
         // The current-thread runtime has not polled the queued request yet.

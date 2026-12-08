@@ -21,16 +21,18 @@ pub(super) fn held_back_note(held_back: &HeldBack, p: &Palette) -> AnyElement {
     let offline = odyssey_hub_server::policy::offline();
     let mut note = div()
         .flex()
+        .flex_wrap()
+        .min_w_0()
         .gap_1()
         .text_xs()
         .italic()
         .text_color(p.fg_muted)
         .child(format!(
-            "v{} needs Odyssey Desktop {} or newer.",
+            "Firmware {} needs the Odyssey app {} or newer.",
             held_back.version, held_back.min_desktop
         ));
     note = if offline {
-        note.child("Ask your Odyssey provider for it.")
+        note.child("Ask your Odyssey provider for a newer version of the Odyssey app.")
     } else {
         note.child(
             div()
@@ -40,7 +42,7 @@ pub(super) fn held_back_note(held_back: &HeldBack, p: &Palette) -> AnyElement {
                 .underline()
                 .text_color(p.accent_ink)
                 .on_click(|_, _, cx| cx.open_url(DESKTOP_RELEASES_URL))
-                .child("Get the latest"),
+                .child("Get the Odyssey app"),
         )
     };
     note.into_any_element()
@@ -61,11 +63,11 @@ pub(super) fn net_core_blocked_note(
 ) -> AnyElement {
     let text = match bridge {
         Some(bridge) => format!(
-            "v{} needs a newer net core; update to v{bridge} first.",
+            "Version {} needs an earlier update. Install version {bridge} first.",
             blocked.version
         ),
         None => format!(
-            "No update path from this unit's net core (v{} needs a newer one).",
+            "Version {} needs newer Bluetooth firmware. Contact Odyssey support.",
             blocked.version
         ),
     };

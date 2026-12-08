@@ -4,7 +4,30 @@
 //! must change with it. The palette follows the system appearance, like the
 //! stylesheet's `prefers-color-scheme` rule.
 
+use std::borrow::Cow;
+
 use gpui::{App, Global, Rgba, WindowAppearance};
+
+pub(crate) fn load_ui_font(cx: &mut App) {
+    // Static faces let GPUI select each weight without variable-axis support.
+    // Inter 4.1: https://github.com/rsms/inter/releases/tag/v4.1
+    let faces: [&[u8]; 5] = [
+        include_bytes!("../fonts/Inter-Regular.ttf"),
+        include_bytes!("../fonts/Inter-Medium.ttf"),
+        include_bytes!("../fonts/Inter-SemiBold.ttf"),
+        include_bytes!("../fonts/Inter-Bold.ttf"),
+        include_bytes!("../fonts/Inter-Italic.ttf"),
+    ];
+    match cx
+        .text_system()
+        .add_fonts(faces.into_iter().map(Cow::Borrowed).collect())
+    {
+        Ok(()) => gpui::component::Theme::update(cx, |theme| {
+            theme.font_family = "Inter".into();
+        }),
+        Err(error) => tracing::warn!("Could not load bundled Inter fonts: {error:#}"),
+    }
+}
 
 /// `gpui::rgb` is not `const`, and the palettes below are.
 const fn rgb(hex: u32) -> Rgba {

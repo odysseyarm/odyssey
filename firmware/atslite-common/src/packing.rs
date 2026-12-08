@@ -1,21 +1,19 @@
 //! Packs queued reports into one BLE SDU or USB transfer.
 
-use odyssey_protocol::Packet;
+use odyssey_protocol::v1::frame::{self, WriteError};
+use odyssey_protocol::v1::{MAX_RELAYED_TRANSFER, UnitMsg};
 
-/// Bytes of packets one transfer aims for: one PDU of the BLE data channel less the two-byte
-/// SDU length that precedes the payload in an SDU's first PDU. Direct USB transfers use the
+/// Bytes one transfer aims for. A unit behind a dongle has its transfers relayed in one message
+/// of the dongle's TX buffer, which bounds them below the BLE SDU. Direct USB transfers use the
 /// same target.
-const PACKING_TARGET: usize = crate::ble::peripheral::DATA_MPS as usize - 2;
+pub(crate) const PACKING_TARGET: usize = MAX_RELAYED_TRANSFER;
 
-/// Serializes `first` and the packets `queued` yields into `buf` as one transfer. Returns the
-/// bytes used and the packet that did not fit, which starts the next transfer.
+/// Encodes `first` and the messages `queued` yields into `buf` as one transfer. Returns the bytes
+/// used and the message that did not fit, which starts the next transfer.
 pub(crate) fn pack_queued(
-    first: Packet,
-    queued: &mut dyn FnMut() -> Option<Packet>,
-    buf: &mut [u8],
-) -> Result<(usize, Option<Packet>), postcard::Error> {
-    let encode = |packet: &Packet, out: &mut [u8]| {
-        postcard::to_slice(packet, out).map(|encoded| encoded.len())
-    };
-    odyssey_protocol::pack_queued(first, queued, encode, buf, PACKING_TARGET)
+    first: UnitMsg,
+    queued: impl FnMut() -> Option<UnitMsg>,
+    buf: &mut [u8; PACKING_TARGET],
+) -> Result<(usize, Option<UnitMsg>), WriteError> {
+    frame::pack_queued(first, queued, buf, PACKING_TARGET)
 }

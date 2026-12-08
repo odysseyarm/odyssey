@@ -220,11 +220,11 @@ pub(in crate::views::calibrate::automatic) fn review_step(
         .collect();
     facts.push(fact(
         p,
-        "Aligned to gravity",
+        "Used gravity to set the screen upright",
         if outcome.gravity_aligned {
             "yes"
         } else {
-            "no (camera has no motion sensor data)"
+            "no (camera couldn't tell which way was up)"
         },
     ));
     if let Some(circle) = outcome.seed_circle {

@@ -48,7 +48,7 @@ pub(super) fn flat_size(
         col = col.child(div().child(link_button(
             "manual-size",
             p,
-            "Not right? Enter the size yourself",
+            "Enter the size yourself",
             act(wizard, |w, cx| {
                 w.manual_size = true;
                 cx.notify();
@@ -163,12 +163,12 @@ fn prefer_camera_toggle(p: &Palette, wizard: &Entity<Wizard>, cx: &App) -> Div {
                 .flex_col()
                 .text_base()
                 .text_color(p.fg_strong)
-                .child("Measure the size with the camera instead of using the TV's own")
+                .child("Measure the size with the camera")
                 .child(
                     div()
                         .text_sm()
                         .text_color(p.fg_muted)
-                        .child("Remembered for every screen. A size you type still wins."),
+                        .child("This setting is saved for all screens. If you enter a size, Odyssey uses that size."),
                 ),
         )
 }

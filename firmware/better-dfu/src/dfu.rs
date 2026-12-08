@@ -1,11 +1,13 @@
 //! DFU-mode side of the protocol, run by the bootloader.
 use core::cell::Cell;
 
-use embassy_boot::{AlignedBuffer, BlockingFirmwareUpdater, FirmwareUpdaterError};
+#[cfg(feature = "embassy-boot")]
+use embassy_boot::{BlockingFirmwareUpdater, FirmwareUpdaterError};
 use embassy_usb::control::{InResponse, OutResponse, Recipient, RequestType};
 use embassy_usb::driver::Driver;
 use embassy_usb::types::{InterfaceNumber, StringIndex};
 use embassy_usb::{Builder, FunctionBuilder, Handler};
+#[cfg(feature = "embassy-boot")]
 use embedded_storage::nor_flash::{NorFlash, NorFlashErrorKind};
 #[cfg(feature = "integrity")]
 use firmware_image::{Component, DFU_HEADER_LEN, DfuVerifier};
@@ -82,6 +84,7 @@ pub trait FirmwareWriter {
     fn mark_updated_for_target(&mut self, target: DfuTarget) -> Result<(), Self::Error>;
 }
 
+#[cfg(feature = "embassy-boot")]
 impl<DFU: NorFlash, STATE: NorFlash> FirmwareWriter for BlockingFirmwareUpdater<'_, DFU, STATE> {
     const WRITE_SIZE: usize = DFU::WRITE_SIZE;
     type Error = FirmwareUpdaterError;
@@ -110,6 +113,9 @@ impl From<()> for Status {
         Status::ErrWrite
     }
 }
+
+#[repr(align(32))]
+struct AlignedBuffer<const N: usize>([u8; N]);
 
 /// DFU-mode state machine and USB control handler; [`usb_dfu`] registers it.
 #[expect(
@@ -189,6 +195,33 @@ impl<'d, WRITER: FirmwareWriter, RST: Reset, const BLOCK_SIZE: usize>
             #[cfg(feature = "integrity")]
             component_override: None,
         }
+    }
+
+    /// Exposes one writable application at alternate setting 0.
+    ///
+    /// The capacity excludes any metadata and is enforced against the padded writes.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the USB block size is zero or not flash-write aligned.
+    ///
+    /// # Since
+    /// Odyssey Desktop 0.7.4.
+    pub fn new_single_bank(
+        writer: WRITER,
+        attrs: DfuAttributes,
+        reset: RST,
+        capacity: usize,
+        #[cfg(feature = "integrity")] component: Component,
+    ) -> Self {
+        assert!(BLOCK_SIZE != 0 && BLOCK_SIZE.is_multiple_of(WRITER::WRITE_SIZE));
+        let mut control = Self::new(writer, attrs, reset, false);
+        control.single_bank_capacity = Some(capacity);
+        #[cfg(feature = "integrity")]
+        {
+            control.component_override = Some(component);
+        }
+        control
     }
 
     /// Sets the string descriptors for alt settings 0 (labelled `app_label`), 1 (NET) and 2 (bootloader).
@@ -278,7 +311,7 @@ impl<'d, WRITER: FirmwareWriter, RST: Reset, const BLOCK_SIZE: usize>
             return Err(Status::ErrAddress);
         }
         self.writer
-            .write_for_target(self.target, self.written_offset, &self.buf.as_ref()[..len])
+            .write_for_target(self.target, self.written_offset, &self.buf.0[..len])
             .map_err(Into::into)?;
         self.written_offset = end;
         Ok(())
@@ -294,7 +327,7 @@ impl<'d, WRITER: FirmwareWriter, RST: Reset, const BLOCK_SIZE: usize>
             if take == 0 {
                 return Err(Status::ErrAddress);
             }
-            self.buf.as_mut()[self.pending..self.pending + take].copy_from_slice(&data[..take]);
+            self.buf.0[self.pending..self.pending + take].copy_from_slice(&data[..take]);
             self.pending += take;
             data = &data[take..];
             let writable = self.pending.min(chunk_capacity);
@@ -302,9 +335,7 @@ impl<'d, WRITER: FirmwareWriter, RST: Reset, const BLOCK_SIZE: usize>
             if writable != 0 {
                 self.write_aligned(writable)?;
                 self.pending -= writable;
-                self.buf
-                    .as_mut()
-                    .copy_within(writable..writable + self.pending, 0);
+                self.buf.0.copy_within(writable..writable + self.pending, 0);
             }
         }
         Ok(())
@@ -323,7 +354,7 @@ impl<'d, WRITER: FirmwareWriter, RST: Reset, const BLOCK_SIZE: usize>
         if padded > BLOCK_SIZE {
             return Err(Status::ErrAddress);
         }
-        self.buf.as_mut()[self.pending..padded].fill(0xff);
+        self.buf.0[self.pending..padded].fill(0xff);
         self.write_aligned(padded)?;
         self.pending = 0;
         Ok(())
@@ -369,38 +400,7 @@ impl<'d, WRITER: FirmwareWriter, RST: Reset, const BLOCK_SIZE: usize>
     }
 }
 
-impl<'d, DFU: NorFlash, STATE: NorFlash, RST: Reset, const BLOCK_SIZE: usize>
-    Control<'d, BlockingFirmwareUpdater<'d, DFU, STATE>, RST, BLOCK_SIZE>
-{
-    /// Writes one application through embassy-boot's scratch-swap updater.
-    ///
-    /// `active_capacity` excludes the DFU partition's scratch page. Only APP
-    /// alternate setting 0 is exposed; the bootloader cannot replace itself.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the USB block size is zero or not flash-write aligned.
-    ///
-    /// # Since
-    /// Odyssey Desktop 0.7.4.
-    pub fn new_single_bank(
-        updater: BlockingFirmwareUpdater<'d, DFU, STATE>,
-        attrs: DfuAttributes,
-        reset: RST,
-        active_capacity: usize,
-        #[cfg(feature = "integrity")] component: Component,
-    ) -> Self {
-        assert!(BLOCK_SIZE != 0 && BLOCK_SIZE.is_multiple_of(DFU::WRITE_SIZE));
-        let mut control = Self::new(updater, attrs, reset, false);
-        control.single_bank_capacity = Some(active_capacity);
-        #[cfg(feature = "integrity")]
-        {
-            control.component_override = Some(component);
-        }
-        control
-    }
-}
-
+#[cfg(feature = "embassy-boot")]
 impl From<FirmwareUpdaterError> for Status {
     fn from(e: FirmwareUpdaterError) -> Self {
         match e {
@@ -1009,6 +1009,6 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "embassy-boot"))]
 #[path = "dfu/single_bank_tests.rs"]
 mod single_bank_tests;

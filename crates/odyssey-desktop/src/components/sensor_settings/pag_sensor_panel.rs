@@ -67,7 +67,7 @@ impl PagPanel {
                     .text_sm()
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(palette.fg_strong)
-                    .child("Sensor"),
+                    .child("Camera settings"),
             )
             .child(
                 div()
@@ -77,14 +77,14 @@ impl PagPanel {
                     .child(number_row(
                         PAG_FPS,
                         &self.fps,
-                        Some("fps".into()),
+                        Some("frames per second".into()),
                         issue(PAG_FPS),
                         palette,
                     ))
                     .child(number_row(
                         PAG_EXPOSURE,
                         &self.exposure,
-                        Some(format!("µs · {exposure_hint}")),
+                        Some(format!("microseconds ({exposure_hint})")),
                         issue(PAG_EXPOSURE),
                         palette,
                     ))
@@ -105,14 +105,14 @@ impl PagPanel {
                     .child(number_row(
                         PAG_AREA_MIN,
                         &self.area_min,
-                        Some("px".into()),
+                        Some("pixels".into()),
                         issue(PAG_AREA_MIN),
                         palette,
                     ))
                     .child(number_row(
                         PAG_AREA_MAX,
                         &self.area_max,
-                        Some("px".into()),
+                        Some("pixels".into()),
                         issue(PAG_AREA_MAX),
                         palette,
                     )),

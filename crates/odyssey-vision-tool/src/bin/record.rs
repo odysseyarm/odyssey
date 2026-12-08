@@ -1,5 +1,5 @@
-//! Records the device's raw packet streams to a file that `odyssey-playback`
-//! can read (see `odyssey_vision_tool::recording` for the layout).
+//! Records the device's report streams to a file that `odyssey-playback`
+//! can read (see `odyssey_playback` for the layout).
 
 #![expect(
     clippy::print_stderr,
@@ -13,10 +13,9 @@ use std::time::UNIX_EPOCH;
 use clap::Parser;
 use eros::{Context as _, Result};
 use nusb::DeviceInfo;
-use odyssey_protocol::control::device::TransportMode;
-use odyssey_usb::device::VmDevice;
-use odyssey_usb::packets::vm::{PacketData, PacketType};
-use odyssey_vision_tool::recording::encode_recording;
+use odyssey_playback::encode_recording;
+use odyssey_protocol::v1::{TransportMode, UnitMsg};
+use odyssey_usb::device::{MarkerReport, VmDevice};
 use tokio::sync::mpsc::{self, Sender};
 use tokio_stream::StreamExt as _;
 
@@ -29,7 +28,7 @@ const RECORDABLE_PRODUCT_IDS: [u16; 3] = [0x520F, 0x5210, 0x5211];
 const STDIN_EVENT_CAPACITY: usize = 50;
 
 #[derive(Parser)]
-#[command(about = "Record a USB device's raw packets for odyssey-playback")]
+#[command(about = "Record a USB device's reports for odyssey-playback")]
 struct Args {
     /// Output recording file.
     output: PathBuf,
@@ -81,53 +80,47 @@ fn stdin_thread(sender: &Sender<()>) {
     }
 }
 
-/// Records packets, each stamped with the wall-clock time it arrived, until
+/// Records reports, each stamped with the wall-clock time it arrived, until
 /// Enter is pressed again.
-async fn record_packets(
+async fn record_reports(
     device: &VmDevice,
     stdin_line: &mut mpsc::Receiver<()>,
-) -> Result<Vec<(u128, PacketData)>> {
+) -> Result<Vec<(u128, UnitMsg)>> {
     let accel_stream = device
-        .stream(PacketType::AccelReport())
+        .stream_accel()
         .await
-        .context("failed to start accel stream")?;
-    let mot_stream = device
-        .stream(PacketType::LegacyObjectReport())
-        .await
-        .context("failed to start legacy object report stream")?;
-    let comb_stream = device
-        .stream(PacketType::LegacyCombinedMarkersReport())
-        .await
-        .context("failed to start legacy combined markers stream")?;
+        .context("failed to start accel stream")?
+        .map(UnitMsg::AccelReport);
     let markers_stream = device
-        .stream(PacketType::MarkersReport())
+        .stream_marker_reports()
         .await
-        .context("failed to start markers stream")?;
+        .context("failed to start markers stream")?
+        .map(|report| match report {
+            MarkerReport::Current(report) => UnitMsg::MarkersReport(report),
+            MarkerReport::Legacy(report) => UnitMsg::LegacyCombinedMarkersReport(report),
+        });
     let impact_stream = device
-        .stream(PacketType::ImpactReport())
+        .stream_impact()
         .await
-        .context("failed to start impact stream")?;
-    let mut merged_stream = accel_stream
-        .merge(mot_stream)
-        .merge(comb_stream)
-        .merge(markers_stream)
-        .merge(impact_stream);
+        .context("failed to start impact stream")?
+        .map(UnitMsg::ImpactReport);
+    let mut merged_stream = accel_stream.merge(markers_stream).merge(impact_stream);
 
-    let mut packets = vec![];
+    let mut reports = vec![];
     loop {
         tokio::select! {
             _ = stdin_line.recv() => break,
-            packet = merged_stream.next() => {
-                let packet = packet.context("device packet streams ended while recording")?;
+            report = merged_stream.next() => {
+                let report = report.context("device report streams ended while recording")?;
                 let timestamp = std::time::SystemTime::now()
                     .duration_since(UNIX_EPOCH)
-                    .context("cannot record packets before the Unix epoch")?
+                    .context("cannot record reports before the Unix epoch")?
                     .as_millis();
-                packets.push((timestamp, packet));
+                reports.push((timestamp, report));
             }
         }
     }
-    Ok(packets)
+    Ok(reports)
 }
 
 async fn run(output_path: &std::path::Path) -> Result<()> {
@@ -143,8 +136,19 @@ async fn run(output_path: &std::path::Path) -> Result<()> {
     eprintln!("Connecting to device");
     let device = VmDevice::connect_usb(device_info)
         .await
-        .context("failed to connect to device")?;
+        .context("failed to connect to device")?
+        .into_device()
+        .map_err(|error| eros::error!("{error}"))?;
     eprintln!("Connected");
+
+    // The recording header states this build's schema, so the unit must speak it.
+    if let Some(mismatch) = device.schema_mismatch() {
+        eros::bail!(
+            "device data schema {:02x?} differs from this build's {:02x?}; update the device or this tool",
+            mismatch.unit,
+            mismatch.host
+        );
+    }
 
     let general_config = device
         .read_all_config()
@@ -162,9 +166,9 @@ async fn run(output_path: &std::path::Path) -> Result<()> {
         .context("stdin closed before recording started")?;
     eprintln!("Press enter to stop recording");
 
-    let packets = record_packets(&device, &mut stdin_line).await?;
+    let reports = record_reports(&device, &mut stdin_line).await?;
     let bytes =
-        encode_recording(&general_config, &packets).context("failed to encode recording")?;
+        encode_recording(&general_config, &reports).context("failed to encode recording")?;
 
     eprintln!("Saving to {}", output_path.display());
     std::fs::write(output_path, &bytes)

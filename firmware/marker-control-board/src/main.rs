@@ -18,7 +18,7 @@ mod ble;
 mod hardware;
 
 use core::cell::RefCell;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use better_dfu::consts::DfuAttributes;
 use better_dfu::{Reset, application};
@@ -38,14 +38,46 @@ use embassy_sync::blocking_mutex::raw::{CriticalSectionRawMutex, NoopRawMutex};
 use embassy_sync::mutex::Mutex as AsyncMutex;
 use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Timer};
+use embassy_usb::types::StringIndex;
 use embassy_usb::{Builder, msos};
 use hardware::{DEVICE_INTERFACE_GUIDS, Irqs, Markers, force_markers_off, reset_safe};
 use nrf_sdc::{self as sdc, mpsl};
+use odyssey_protocol::usb_diagnostics::{STARTUP_INDEX, STARTUP_PREFIX, VERSION_INDEX};
 use static_cell::StaticCell;
 
 const FIRMWARE_VERSION: [u32; 3] = odyssey_version::cargo_version!();
 include!(concat!(env!("OUT_DIR"), "/owner_bonds.rs"));
 const FIRMWARE_BCD_DEVICE: u16 = odyssey_version::firmware_bcd_device(FIRMWARE_VERSION[0]);
+
+static STARTUP: AtomicU8 = AtomicU8::new(0);
+
+struct Diagnostics {
+    version: StringIndex,
+    startup: StringIndex,
+    text: heapless::String<80>,
+}
+
+impl embassy_usb::Handler for Diagnostics {
+    fn get_string(&mut self, index: StringIndex, _: u16) -> Option<&str> {
+        if index == self.version {
+            return Some(odyssey_version::cargo_semver!());
+        }
+        if index != self.startup {
+            return None;
+        }
+        self.text.clear();
+        self.text.push_str(STARTUP_PREFIX).ok()?;
+        self.text
+            .push_str(match STARTUP.load(Ordering::Relaxed) {
+                1 => "Marker output initialization failed",
+                2 => "Initializing Bluetooth controller",
+                3 => "Starting Bluetooth and output services",
+                _ => "Initializing radio scheduler",
+            })
+            .ok()?;
+        Some(self.text.as_str())
+    }
+}
 
 struct SafeDfuMarker;
 struct DeferredDfuReset;
@@ -127,6 +159,9 @@ async fn main(spawner: Spawner) {
     // A single NAK here would leave the image unconfirmed and the radio parked,
     // so the bus gets a few attempts before the board gives up on it.
     let hardware_ready = (0..3).any(|_| markers.configure_off().is_ok());
+    if !hardware_ready {
+        STARTUP.store(1, Ordering::Relaxed);
+    }
 
     {
         let flash = Mutex::new(RefCell::new(Nvmc::new(nvmc.reborrow())));
@@ -153,9 +188,10 @@ async fn main(spawner: Spawner) {
     let mut config_descriptor = [0; 256];
     let mut bos_descriptor = [0; 256];
     let mut msos_descriptor = [0; 512];
-    let mut control_buf = [0; 64];
+    let mut control_buf = [0; 256];
     let mut state =
         application::Control::new(SafeDfuMarker, DfuAttributes::WILL_DETACH, DeferredDfuReset);
+    let mut diagnostics;
     let mut builder = Builder::new(
         driver,
         config,
@@ -164,6 +200,18 @@ async fn main(spawner: Spawner) {
         &mut msos_descriptor,
         &mut control_buf,
     );
+    let version = builder.string();
+    let startup = builder.string();
+    assert_eq!(
+        (u8::from(version), u8::from(startup)),
+        (VERSION_INDEX, STARTUP_INDEX)
+    );
+    diagnostics = Diagnostics {
+        version,
+        startup,
+        text: heapless::String::new(),
+    };
+    builder.handler(&mut diagnostics);
     builder.msos_descriptor(msos::windows_version::WIN8_1, 2);
     builder.msos_feature(msos::CompatibleIdFeatureDescriptor::new("WINUSB", ""));
     builder.msos_feature(msos::RegistryPropertyFeatureDescriptor::new(
@@ -219,6 +267,7 @@ async fn main(spawner: Spawner) {
             if !hardware_ready {
                 core::future::pending::<()>().await;
             }
+            STARTUP.store(2, Ordering::Relaxed);
             let sdc_p = sdc::Peripherals::new(
                 p.PPI_CH17, p.PPI_CH18, p.PPI_CH20, p.PPI_CH21, p.PPI_CH22, p.PPI_CH23, p.PPI_CH24,
                 p.PPI_CH25, p.PPI_CH26, p.PPI_CH27, p.PPI_CH28, p.PPI_CH29,
@@ -241,6 +290,7 @@ async fn main(spawner: Spawner) {
             let Ok(controller) = builder.build(sdc_p, &mut rng, mpsl, &mut mem) else {
                 reset_safe();
             };
+            STARTUP.store(3, Ordering::Relaxed);
             embassy_futures::join::join3(
                 ble::run(
                     controller,

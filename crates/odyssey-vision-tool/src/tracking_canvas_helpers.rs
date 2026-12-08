@@ -16,19 +16,6 @@ use crate::mot_runner::MotRunner;
 const BACKGROUND: Color32 = Color32::from_gray(20);
 /// Neutral line colour for outlines, light enough to read on [`BACKGROUND`].
 const OUTLINE: Color32 = Color32::from_gray(200);
-/// Half-transparent red fill (premultiplied) for near field boxes.
-const NF_FILL: Color32 = Color32::from_rgba_premultiplied(128, 0, 0, 128);
-/// Half-transparent blue fill (premultiplied) for wide field boxes.
-const WF_FILL: Color32 = Color32::from_rgba_premultiplied(0, 0, 128, 128);
-
-/// Which marker source the canvas visualises.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Source {
-    /// Unprocessed sensor blobs with their bounding boxes.
-    Raw,
-    /// Calibrated markers and reprojections.
-    Processed,
-}
 
 /// Copies only display data under the acquisition lock. Text layout and paint
 /// generation must not hold up device packets at the display's refresh rate.
@@ -36,8 +23,6 @@ struct CanvasState {
     gravity_angle: f64,
     screen_id: u8,
     legacy_markers: bool,
-    nf_data: Option<ArrayVec<odyssey_usb::packets::vm::legacy::MotData, 16>>,
-    wf_data: Option<ArrayVec<odyssey_usb::packets::vm::legacy::MotData, 16>>,
     nf_markers2: ArrayVec<Marker, 16>,
     wf_markers2: ArrayVec<Marker, 16>,
     wf_reproj: ArrayVec<Point2<f32>, 16>,
@@ -47,32 +32,16 @@ struct CanvasState {
 }
 
 impl CanvasState {
-    fn snapshot(runner: &MotRunner, source: Source) -> Self {
+    fn snapshot(runner: &MotRunner) -> Self {
         let state = &runner.state;
         let gravity = state.orientation.inverse_transform_vector(&Vector3::z());
-        let raw = source == Source::Raw;
-        let processed = source == Source::Processed;
         Self {
             gravity_angle: f64::atan2(f64::from(-gravity.z), f64::from(-gravity.x)) + PI / 2.,
             screen_id: state.fv_state.screen_id,
             legacy_markers: state.legacy_markers,
-            nf_data: if raw { state.nf_data.clone() } else { None },
-            wf_data: if raw { state.wf_data.clone() } else { None },
-            nf_markers2: if processed {
-                state.nf_markers2.clone()
-            } else {
-                ArrayVec::new()
-            },
-            wf_markers2: if processed {
-                state.wf_markers2.clone()
-            } else {
-                ArrayVec::new()
-            },
-            wf_reproj: if processed {
-                state.wf_reproj.clone()
-            } else {
-                ArrayVec::new()
-            },
+            nf_markers2: state.nf_markers2.clone(),
+            wf_markers2: state.wf_markers2.clone(),
+            wf_reproj: state.wf_reproj.clone(),
             focal: Vector2::new(
                 runner.general_config.camera_model_nf.p.m11,
                 runner.general_config.camera_model_nf.p.m22,
@@ -81,28 +50,24 @@ impl CanvasState {
                 state.fv_state.filter.position.into(),
                 state.fv_state.filter.orientation,
             ),
-            screen: if processed {
-                runner
-                    .screen_calibrations
-                    .iter()
-                    .find(|(id, _)| *id == state.fv_state.screen_id)
-                    .map(|(_, calibration)| calibration.clone())
-            } else {
-                None
-            },
+            screen: runner
+                .screen_calibrations
+                .iter()
+                .find(|(id, _)| *id == state.fv_state.screen_id)
+                .map(|(_, calibration)| calibration.clone()),
         }
     }
 }
 
 /// Fills the available space of `ui` with the tracking visualisation.
-pub(crate) fn show(ui: &mut egui::Ui, runner: &Arc<Mutex<MotRunner>>, source: Source) {
+pub(crate) fn show(ui: &mut egui::Ui, runner: &Arc<Mutex<MotRunner>>) {
     let size = ui.available_size();
     let (response, painter) = ui.allocate_painter(size, egui::Sense::hover());
     painter.rect_filled(response.rect, 0.0, BACKGROUND);
-    draw(&painter, response.rect, runner, source);
+    draw(&painter, response.rect, runner);
 }
 
-fn draw(painter: &Painter, rect: Rect, runner: &Arc<Mutex<MotRunner>>, source: Source) {
+fn draw(painter: &Painter, rect: Rect, runner: &Arc<Mutex<MotRunner>>) {
     let awidth = f64::from(rect.width());
     let aheight = f64::from(rect.height());
     let center = rect.center();
@@ -111,7 +76,7 @@ fn draw(painter: &Painter, rect: Rect, runner: &Arc<Mutex<MotRunner>>, source: S
     let stroke2 = Stroke::new(2., OUTLINE);
     let painter = &painter.with_clip_rect(rect);
 
-    let state = CanvasState::snapshot(&runner.lock(), source);
+    let state = CanvasState::snapshot(&runner.lock());
     let gravity_angle = state.gravity_angle;
 
     let center_tf = Translation2::new(f64::from(center.x), f64::from(center.y)).to_homogeneous();
@@ -157,90 +122,9 @@ fn draw(painter: &Painter, rect: Rect, runner: &Arc<Mutex<MotRunner>>, source: S
         &format!("gravity_angle = {:.3}", gravity_angle.to_degrees()),
     );
 
-    match source {
-        Source::Raw => draw_raw(painter, &state, draw_tf, gravity_rot, stroke2),
-        Source::Processed => draw_not_raw(painter, &state, draw_tf, gravity_rot),
-    }
+    draw_markers(painter, &state, draw_tf, gravity_rot);
 
     draw_diamond(painter, center, 8.0, 8.0, stroke2);
-}
-
-fn draw_raw(
-    painter: &Painter,
-    state: &CanvasState,
-    draw_tf: Transform2<f64>,
-    gravity_rot: Rotation2<f64>,
-    marker_stroke: Stroke,
-) {
-    if let Some(nf_data) = state.nf_data.as_ref() {
-        for (i, mot_data) in nf_data.iter().enumerate() {
-            if mot_data.area == 0 {
-                continue;
-            }
-            // TODO: assumes a 4095x4095 sensor; take the resolution from the device.
-            let p = Point2::new(mot_data.cx, mot_data.cy).cast::<f64>() / 4095.
-                - Vector2::new(0.5, 0.5);
-            let p = gravity_rot * p;
-            let p = draw_tf * p;
-
-            custom_shapes::fill_rectangle(
-                painter,
-                &boundary_bounds(mot_data),
-                &gravity_rot,
-                &draw_tf,
-                NF_FILL,
-            );
-            custom_shapes::draw_marker(
-                painter,
-                to_pos(p),
-                &format!(
-                    "({:.3}, {:.3}) id={} area={}",
-                    mot_data.cx, mot_data.cy, i, mot_data.area
-                ),
-                marker_stroke,
-            );
-        }
-    }
-
-    if let Some(wf_data) = state.wf_data.as_ref() {
-        for (i, mot_data) in wf_data.iter().enumerate() {
-            if mot_data.area == 0 {
-                continue;
-            }
-
-            let p = Point2::new(mot_data.cx, mot_data.cy).cast::<f64>() / 4095.
-                - Vector2::new(0.5, 0.5);
-            let p = gravity_rot * p;
-            let p = draw_tf * p;
-
-            custom_shapes::fill_rectangle(
-                painter,
-                &boundary_bounds(mot_data),
-                &gravity_rot,
-                &draw_tf,
-                WF_FILL,
-            );
-            custom_shapes::draw_marker(
-                painter,
-                to_pos(p),
-                &format!(
-                    "({:.3}, {:.3}) id={} area={}",
-                    mot_data.cx, mot_data.cy, i, mot_data.area
-                ),
-                marker_stroke,
-            );
-        }
-    }
-}
-
-/// Bounding box of a blob as `[left, down, right, up]` in unit sensor coordinates.
-fn boundary_bounds(mot_data: &odyssey_usb::packets::vm::legacy::MotData) -> [f64; 4] {
-    [
-        f64::from(mot_data.boundary_left) / 98.,
-        f64::from(mot_data.boundary_down) / 98.,
-        f64::from(mot_data.boundary_right) / 98.,
-        f64::from(mot_data.boundary_up) / 98.,
-    ]
 }
 
 /// Colour for a marker by its pattern id. Ids below `known` cycle red/green/blue,
@@ -257,7 +141,7 @@ fn pattern_color(pattern_id: Option<u8>, known: u8, unmatched: Color32) -> Color
     }
 }
 
-fn draw_not_raw(
+fn draw_markers(
     painter: &Painter,
     state: &CanvasState,
     draw_tf: Transform2<f64>,

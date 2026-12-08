@@ -35,10 +35,17 @@ pub(in crate::views::calibrate::automatic) fn saved_step(
                     .py_8()
                     .text_center()
                     .child(icon(Icon::Check, 64.0, p.success_ink))
-                    .child(div().text_2xl().font_weight(FontWeight::SEMIBOLD).child("All done"))
-                    .child(div().text_base().child(
-                        "The new calibration is active as soon as the hub picks it up, which takes a second or two.",
-                    )),
+                    .child(
+                        div()
+                            .text_2xl()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("All done"),
+                    )
+                    .child(
+                        div()
+                            .text_base()
+                            .child("Odyssey starts using the new calibration in up to 2 seconds."),
+                    ),
             )
             .into_any_element(),
             card(p)
@@ -61,7 +68,7 @@ pub(in crate::views::calibrate::automatic) fn saved_step(
                                 .text_color(p.fg_strong)
                                 .child("Recommended:"),
                         )
-                        .child("re-zero your devices so aiming matches the new calibration."),
+                        .child("Zero your tracker again after calibrating a screen."),
                 )
                 .child(
                     button("go-to-zero", "Zero tracker", ButtonKind::Secondary, p)
@@ -79,9 +86,14 @@ pub(in crate::views::calibrate::automatic) fn saved_step(
             .into_any_element(),
         ],
         vec![
-            button("another", "Calibrate another screen", ButtonKind::Secondary, p)
-                .on_click(act(wizard, Wizard::calibrate_another))
-                .into_any_element(),
+            button(
+                "another",
+                "Calibrate another screen",
+                ButtonKind::Secondary,
+                p,
+            )
+            .on_click(act(wizard, Wizard::calibrate_another))
+            .into_any_element(),
             button("done", "Done", ButtonKind::Primary, p)
                 .on_click(act(wizard, |_, cx| Wizard::exit(cx)))
                 .into_any_element(),

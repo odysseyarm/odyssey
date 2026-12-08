@@ -14,12 +14,12 @@ const CHANNELS: [(FirmwareChannel, &str, &str); 2] = [
     (
         FirmwareChannel::Stable,
         "Stable",
-        "Firmware that has been tested and promoted. Recommended.",
+        "Tested firmware. Recommended.",
     ),
     (
         FirmwareChannel::Nightly,
         "Nightly",
-        "Every firmware release as soon as it is published. May contain unfinished changes.",
+        "The newest firmware as soon as it is published. It may have unfinished changes.",
     ),
 ];
 
@@ -90,16 +90,29 @@ impl Render for SettingsView {
         }
         if let Some(error) = &self.save_error {
             updates = updates.child(div().text_sm().text_color(p.danger_ink).child(format!(
-                "Applied for now, but could not be saved, so it resets when the app restarts: {error}"
+                "This choice is in use now, but it couldn't be saved. It goes back when you restart Odyssey. ({error})"
             )));
         }
 
-        let about = card(p).gap_1().child(card_title(p, "About")).child(
-            div().text_sm().text_color(p.fg_muted).child(format!(
-                "Odyssey Desktop v{}",
-                env!("ODYSSEY_BUILD_VERSION")
-            )),
+        let mut about = card(p).gap_1().child(card_title(p, "About")).child(
+            div()
+                .text_sm()
+                .text_color(p.fg_muted)
+                .child(format!("Odyssey app v{}", env!("ODYSSEY_BUILD_VERSION"))),
         );
+        if odyssey_hub_server::policy::offline() {
+            about = about.child(
+                div()
+                    .id("offline-status")
+                    .test_support()
+                    .text_sm()
+                    .text_color(p.fg_muted)
+                    .child(format!(
+                        "Offline · Firmware pack: {}",
+                        odyssey_hub_server::policy::firmware_pack_dir().display()
+                    )),
+            );
+        }
 
         page(
             p,

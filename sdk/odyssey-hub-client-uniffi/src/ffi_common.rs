@@ -1,5 +1,4 @@
 use odyssey_hub_common as common;
-use odyssey_usb::packets::vm::VendorData;
 
 /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
 #[macro_export]
@@ -24,8 +23,18 @@ pub struct Device {
     pub uuid: Vec<u8>,
     /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
     pub transport: common::device::Transport,
-    /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
-    pub capabilities: u8,
+    /// Whether the hub holds a control link.
+    ///
+    /// Since: Unreleased.
+    pub control: bool,
+    /// Whether the unit is in its bootloader or the application accepts a USB DFU detach.
+    ///
+    /// Since: Unreleased.
+    pub dfu: common::device::DfuMode,
+    /// Whether the device picks its event transport without host configuration.
+    ///
+    /// Since: Unreleased.
+    pub auto_transport: bool,
     /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
     pub firmware_version: Option<Vec<u32>>,
     /// Since: UniFFI SDK (unreleased).
@@ -38,6 +47,19 @@ pub struct Device {
     pub product_id: Option<u16>,
     /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
     pub name: String,
+    /// The release counter of the radio controller firmware. A zero is meaningful only when
+    /// `netcore_known` is true.
+    ///
+    /// Since: Unreleased.
+    pub netcore_release: u16,
+    /// Whether the hub has a settled reading for `netcore_release`.
+    ///
+    /// Since: Unreleased.
+    pub netcore_known: bool,
+    /// Why the hub limits service for this device.
+    ///
+    /// Since: Unreleased.
+    pub gate: common::device::DeviceGate,
 }
 
 /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
@@ -86,10 +108,10 @@ pub enum DeviceEventKind {
     ZeroResult(bool),
     /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
     SaveZeroResult(bool),
-    /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
-    PacketEvent(PacketEvent),
-    /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
-    CapabilitiesChanged,
+    /// The device snapshot reflects a change in its state.
+    ///
+    /// Since: Unreleased.
+    StateChanged,
     /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
     PairingResult(PairingResult),
     /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
@@ -171,33 +193,6 @@ pub struct TrackingEvent {
 pub struct ImpactEvent {
     /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
     pub timestamp: u32,
-}
-
-/// Since: UniFFI SDK 0.2.1 (earliest tagged release).
-#[derive(uniffi::Record, Clone, Debug)]
-pub struct PacketEvent {
-    /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
-    pub ty: u8,
-    /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
-    pub data: PacketData,
-}
-
-/// Since: UniFFI SDK 0.2.1 (earliest tagged release).
-#[derive(uniffi::Enum, Clone, Debug)]
-pub enum PacketData {
-    /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
-    Unsupported,
-    /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
-    VendorEvent(VendorEventPacketData),
-}
-
-/// Since: UniFFI SDK 0.2.1 (earliest tagged release).
-#[derive(uniffi::Record, Clone, Debug)]
-pub struct VendorEventPacketData {
-    /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
-    pub len: u8,
-    /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
-    pub data: Vec<u8>,
 }
 
 /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
@@ -423,7 +418,9 @@ impl From<common::device::Device> for Device {
         Self {
             uuid: device.uuid.into(),
             transport: device.transport,
-            capabilities: device.capabilities.bits(),
+            control: device.control,
+            dfu: device.dfu,
+            auto_transport: device.auto_transport,
             firmware_version: if device.firmware_version == [0, 0, 0] {
                 None
             } else {
@@ -441,6 +438,9 @@ impl From<common::device::Device> for Device {
                 Some(device.product_id)
             },
             name: device.name().to_string(),
+            netcore_release: device.netcore_release,
+            netcore_known: device.netcore_known,
+            gate: device.gate,
         }
     }
 }
@@ -469,7 +469,9 @@ impl TryFrom<Device> for common::device::Device {
         Ok(Self {
             uuid,
             transport: device.transport,
-            capabilities: common::device::DeviceCapabilities::from_bits_retain(device.capabilities),
+            control: device.control,
+            dfu: device.dfu,
+            auto_transport: device.auto_transport,
             firmware_version,
             firmware_identity: device
                 .firmware_version_string
@@ -484,22 +486,11 @@ impl TryFrom<Device> for common::device::Device {
             events_connected: device.events_connected,
             product_id: device.product_id.unwrap_or(0),
             name: Self::name_bytes(&device.name),
-            netcore_release: 0,
+            netcore_release: device.netcore_release,
+            netcore_known: device.netcore_known,
             bootloader_version: [0, 0, 0],
+            gate: device.gate,
         })
-    }
-}
-impl From<odyssey_usb::packets::vm::PacketData> for PacketData {
-    fn from(packet_data: odyssey_usb::packets::vm::PacketData) -> Self {
-        match packet_data {
-            odyssey_usb::packets::vm::PacketData::Vendor(_, VendorData { len, data }) => {
-                Self::VendorEvent(VendorEventPacketData {
-                    len,
-                    data: data.to_vec(),
-                })
-            }
-            _ => Self::Unsupported,
-        }
     }
 }
 
@@ -531,14 +522,8 @@ impl From<common::events::Event> for Event {
                         common::events::DeviceEventKind::SaveZeroResult(b) => {
                             DeviceEventKind::SaveZeroResult(b)
                         }
-                        common::events::DeviceEventKind::PacketEvent(p) => {
-                            DeviceEventKind::PacketEvent(PacketEvent {
-                                ty: p.ty().into(),
-                                data: p.data.into(),
-                            })
-                        }
-                        common::events::DeviceEventKind::CapabilitiesChanged => {
-                            DeviceEventKind::CapabilitiesChanged
+                        common::events::DeviceEventKind::StateChanged => {
+                            DeviceEventKind::StateChanged
                         }
                         common::events::DeviceEventKind::PairingResult {
                             success,
@@ -586,14 +571,40 @@ mod tests {
         Device {
             uuid: vec![1, 2, 3, 4, 5, 6],
             transport: common::device::Transport::Usb,
-            capabilities: 0,
+            control: false,
+            dfu: common::device::DfuMode::None,
+            auto_transport: false,
             firmware_version: Some(vec![1, 2, 3]),
             firmware_version_string: None,
             events_transport: common::device::EventsTransport::Wired,
             events_connected: false,
             product_id: None,
             name: String::new(),
+            netcore_release: 0,
+            netcore_known: false,
+            gate: common::device::DeviceGate::None,
         }
+    }
+
+    #[test]
+    fn preserves_device_state_in_both_directions() {
+        let mut sdk_device = device();
+        sdk_device.gate = common::device::DeviceGate::Unknown;
+        sdk_device.control = true;
+        sdk_device.dfu = common::device::DfuMode::Application;
+        sdk_device.auto_transport = true;
+        sdk_device.netcore_release = 7;
+        sdk_device.netcore_known = true;
+        let common_device =
+            common::device::Device::try_from(sdk_device.clone()).expect("valid device");
+        assert_eq!(common_device.gate, sdk_device.gate);
+        let round_trip = Device::from(common_device);
+        assert_eq!(round_trip.gate, sdk_device.gate);
+        assert_eq!(round_trip.control, sdk_device.control);
+        assert_eq!(round_trip.dfu, sdk_device.dfu);
+        assert_eq!(round_trip.auto_transport, sdk_device.auto_transport);
+        assert_eq!(round_trip.netcore_release, sdk_device.netcore_release);
+        assert_eq!(round_trip.netcore_known, sdk_device.netcore_known);
     }
 
     #[test]

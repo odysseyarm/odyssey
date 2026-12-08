@@ -90,7 +90,7 @@ impl Workspace {
             let state = config::ui_state_async().await;
             let error = state.corruption_info().map(|(path, error)| {
                 format!(
-                    "Couldn't read display assignments at {}: {error}",
+                    "Couldn't read which display each calibration belongs to. Calibrate the screen again. ({}: {error})",
                     path.display()
                 )
             });
@@ -100,7 +100,7 @@ impl Workspace {
             let saved_calibration_ids: Vec<_> =
                 saved.calibrations.iter().map(|(id, _)| *id).collect();
             let calibrations = calibration_assignments(state, &saved_calibration_ids);
-            (calibrations, saved_calibration_ids, error.or_else(|| corrupt.then(|| "A saved screen calibration couldn't be read. Calibrate it again or repair it in Settings.".to_owned())))
+            (calibrations, saved_calibration_ids, error.or_else(|| corrupt.then(|| "A saved screen calibration couldn't be read. Calibrate the screen again.".to_owned())))
         });
         self.calibration_task = Some(cx.spawn(async move |this, cx| {
             let result = load.await;
@@ -112,8 +112,9 @@ impl Workspace {
                         this.calibration_error = error;
                     }
                     Err(error) => {
-                        this.calibration_error =
-                            Some(format!("Couldn't read screen calibrations: {error}"));
+                        this.calibration_error = Some(format!(
+                            "Couldn't read the saved calibrations. Press Check again. ({error})"
+                        ));
                     }
                 }
                 this.calibration_loading = false;

@@ -14,7 +14,6 @@ backon = { workspace = true }
 futures = { version = "0.3.30", default-features = false, features = ["std", "async-await"] }
 futures-concurrency = { workspace = true }
 tokio = { workspace = true, features = ["macros", "net", "rt", "rt-multi-thread", "sync", "time"] }
-odyssey-usb = { workspace = true }
 odyssey-protocol = { workspace = true }
 tracing-subscriber = { workspace = true, features = ["env-filter"] }
 tracing = { workspace = true }
@@ -70,6 +69,7 @@ required-features = ["ui-automation", "sim"]
 # Unconditional: a build script's `cfg(windows)` is the host, and Linux cross-builds the exe.
 [build-dependencies]
 embed-resource = "3"
+odyssey-version = { path = "../odyssey-version", features = ["std"] }
 
 [[bin]]
 name = "odyssey-sim-control"
@@ -86,7 +86,10 @@ description = "Odyssey PC application"
 icons = ["icons/icon.ico", "icons/icon.png"]
 # Not the sim-control helper bin.
 binaries = [{ path = "odyssey-desktop", main = true }]
-resources = [{ src = "../../THIRD_PARTY_NOTICES.txt", target = "THIRD_PARTY_NOTICES.txt" }]
+resources = [
+    { src = "../../THIRD_PARTY_NOTICES.txt", target = "THIRD_PARTY_NOTICES.txt" },
+    { src = "fonts/LICENSE.txt", target = "Inter-OFL.txt" },
+]
 
 # The installer is built in two variants from one tree (see wix/main.wxs and
 # crates/xtask/src/desktop/orbbec.rs): online carries no camera SDK and the app

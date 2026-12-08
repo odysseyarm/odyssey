@@ -234,7 +234,7 @@ pub(crate) async fn calculate_and_save_gyro_bias(
 /// Require every requested sample: dividing a short stream by the requested
 /// count would underestimate the bias.
 async fn collect_gyro_bias(
-    samples: &mut (impl futures::Stream<Item = odyssey_usb::packets::vm::AccelReport> + Unpin),
+    samples: &mut (impl futures::Stream<Item = odyssey_usb::vm::AccelReport> + Unpin),
     num_samples: usize,
 ) -> eros::Result<Vector3<f64>> {
     validate_sample_count(num_samples)?;
@@ -254,7 +254,7 @@ async fn collect_gyro_bias(
 
 #[cfg(test)]
 mod tests {
-    use odyssey_usb::packets::vm::AccelReport;
+    use odyssey_usb::vm::AccelReport;
 
     use super::*;
 

@@ -72,7 +72,7 @@ pub(crate) fn expand(mut input: DeriveInput) -> syn::Result<TokenStream> {
     for param in generics.type_params_mut() {
         param
             .bounds
-            .push(syn::parse_quote!(::postcard_schema_ng::Schema));
+            .push(syn::parse_quote!(::postcard_schema::Schema));
     }
     let (impl_generics, ty_generics, where_clause) = generics.split_for_impl();
     let mut from = None;
@@ -106,7 +106,7 @@ pub(crate) fn expand(mut input: DeriveInput) -> syn::Result<TokenStream> {
             ));
         }
         let ty = from.parse::<Type>()?;
-        quote!(<#ty as ::postcard_schema_ng::Schema>::SCHEMA)
+        quote!(<#ty as ::postcard_schema::Schema>::SCHEMA)
     } else {
         let mut needs_alias = false;
         match &mut input.data {
@@ -150,7 +150,7 @@ pub(crate) fn expand(mut input: DeriveInput) -> syn::Result<TokenStream> {
                 ));
             }
             let ty = &data.fields.iter().next().expect("one field").ty;
-            quote!(<#ty as ::postcard_schema_ng::Schema>::SCHEMA)
+            quote!(<#ty as ::postcard_schema::Schema>::SCHEMA)
         } else {
             input.attrs.clear();
             input.vis = syn::Visibility::Inherited;
@@ -169,15 +169,15 @@ pub(crate) fn expand(mut input: DeriveInput) -> syn::Result<TokenStream> {
                     clippy::struct_field_names,
                     reason = "unconstructed schema mirrors must preserve the public wire shape"
                 )]
-                #[derive(::postcard_schema_ng::Schema)]
+                #[derive(::postcard_schema::Schema)]
                 #input
-                <#name #ty_generics as ::postcard_schema_ng::Schema>::SCHEMA
+                <#name #ty_generics as ::postcard_schema::Schema>::SCHEMA
             })
         }
     };
     Ok(quote! {
-        impl #impl_generics ::postcard_schema_ng::Schema for #name #ty_generics #where_clause {
-            const SCHEMA: &'static ::postcard_schema_ng::schema::DataModelType = #schema;
+        impl #impl_generics ::postcard_schema::Schema for #name #ty_generics #where_clause {
+            const SCHEMA: &'static ::postcard_schema::schema::NamedType = #schema;
         }
     })
 }

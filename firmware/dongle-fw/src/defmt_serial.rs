@@ -13,7 +13,7 @@ use embassy_executor::{Spawner, task};
 use embassy_nrf::usb::vbus_detect::HardwareVbusDetect;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::pipe::Pipe;
-use embassy_usb::class::cdc_acm::{CdcAcmClass, State};
+use embassy_usb::class::cdc_acm::device::{CdcAcmClass, Config as CdcAcmConfig, State};
 use embassy_usb::{Builder, UsbDevice};
 use static_cell::StaticCell;
 use timer::Timer;
@@ -27,7 +27,7 @@ pub(crate) fn init(spawner: &mut Spawner, mut builder: Builder<'static, Driver>)
     static STATE: StaticCell<State<'_>> = StaticCell::new();
     let state = STATE.init_with(State::new);
 
-    let class = CdcAcmClass::new(&mut builder, state, 64);
+    let class = CdcAcmClass::new(&mut builder, state, CdcAcmConfig::new());
     let usb = builder.build();
 
     static USB_DEVICE: StaticCell<UsbDevice<'static, Driver>> = StaticCell::new();
@@ -73,13 +73,13 @@ async fn log_loop(mut class: CdcAcmClass<'static, Driver>) -> ! {
 }
 
 #[task]
-fn log_task() -> impl Future<Output = embassy_executor::_export::Never> {
+fn log_task() -> impl Future<Output = !> {
     // SAFETY: executor task owns LOG_FUT polling after init.
     unsafe { LOG_FUT.get().unwrap() }
 }
 
 #[task]
-fn usb_task() -> impl Future<Output = embassy_executor::_export::Never> {
+fn usb_task() -> impl Future<Output = !> {
     // SAFETY: executor task owns USB_FUT polling after init.
     unsafe { USB_FUT.get().unwrap() }
 }
@@ -165,10 +165,10 @@ fn panic(info: &PanicInfo<'_>) -> ! {
 
         defmt::error!("{}", defmt::Display2Format(info));
 
-        // Keep polling the USB and log futures by hand so the panic message
-        // still reaches the host.
+        // Poll the USB and log futures by hand for about a second so the panic message
+        // can reach the host, then fault into the reset handler as the trackers do.
         let mut cx = Context::from_waker(NOOP_WAKER);
-        loop {
+        for _ in 0..2000 {
             // SAFETY: panic handler is single-threaded with interrupts disabled; initialized futures remain pinned.
             unsafe {
                 match LOG_FUT.get() {
@@ -181,8 +181,8 @@ fn panic(info: &PanicInfo<'_>) -> ! {
                 }
                 crate::USBD();
             }
+            cortex_m::asm::delay(32_000);
         }
-    } else {
-        cortex_m::asm::udf();
     }
+    cortex_m::asm::udf()
 }

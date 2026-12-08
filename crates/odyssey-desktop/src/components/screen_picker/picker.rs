@@ -79,7 +79,7 @@ impl Render for ScreenPicker {
                     .text_base()
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(p.fg_muted)
-                    .child("Choose a display:"),
+                    .child("Choose a display"),
             )
             .child(
                 button("identify-monitors", "Identify", ButtonKind::Secondary, p)
@@ -133,13 +133,17 @@ impl Render for ScreenPicker {
                         })
                         .and_then(|i| monitors.get(i).map(|m| (i, m)))
                         .map(|(i, monitor)| {
-                            let primary = if monitor.primary { " — Primary" } else { "" };
+                            let primary = if monitor.primary {
+                                " (main display)"
+                            } else {
+                                ""
+                            };
                             div()
                                 .text_sm()
                                 .text_color(p.fg_muted)
                                 .text_center()
                                 .child(format!(
-                                    "{}. {} — {}{primary}",
+                                    "{}. {}, {}{primary}",
                                     i + 1,
                                     monitor.display_name(),
                                     monitor.resolution()
@@ -154,7 +158,7 @@ impl Render for ScreenPicker {
                                 .text_xs()
                                 .text_color(p.fg_muted)
                                 .text_center()
-                                .child("★ primary display")
+                                .child("★ main display")
                         });
                     div()
                         .flex()

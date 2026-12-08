@@ -8,7 +8,8 @@
 
 use nalgebra::{Matrix3, Point2, Point3, UnitQuaternion, Vector3};
 use odyssey_common::ScreenCalibration;
-use odyssey_protocol::{GeneralConfig, MarkersReport};
+use odyssey_protocol::MarkersReport;
+use odyssey_protocol::v1::CameraConfig;
 
 use super::SimError;
 use crate::dataset::{ScenePose, SceneScreen, project_world};
@@ -102,15 +103,11 @@ impl World {
     pub(crate) fn targets(
         &self,
         pose: &ScenePose,
-        config: &GeneralConfig,
+        camera: &CameraConfig,
         grid: [u32; 2],
     ) -> Vec<Marker> {
-        let GeneralConfig::CameraModelNf(camera) = config else {
-            return Vec::new();
-        };
-        // The stored matrix is column-major.
-        let k = camera.k.map(f64::from);
-        let intrinsics = [[k[0], k[3], k[6]], [0.0, k[4], k[7]], [0.0, 0.0, 1.0]];
+        let k = camera.matrix.map(f64::from);
+        let intrinsics = [[k[0], k[1], k[2]], [0.0, k[4], k[5]], [0.0, 0.0, 1.0]];
         let distortion = camera.distortion.map(f64::from);
         self.markers
             .iter()
@@ -131,11 +128,11 @@ impl World {
     pub(crate) fn markers(
         &self,
         pose: &ScenePose,
-        config: &GeneralConfig,
+        camera: &CameraConfig,
         grid: [u32; 2],
     ) -> MarkersReport {
         let mut points = [Point2::origin(); 16];
-        for (slot, marker) in points.iter_mut().zip(self.targets(pose, config, grid)) {
+        for (slot, marker) in points.iter_mut().zip(self.targets(pose, camera, grid)) {
             *slot = Point2::new(marker.px[0].round() as u16, marker.px[1].round() as u16);
         }
         MarkersReport { points }
@@ -144,20 +141,15 @@ impl World {
 
 #[cfg(test)]
 mod tests {
-    use odyssey_protocol::wire::CameraCalibrationParams;
-
     use super::*;
 
     const GRID: [u32; 2] = [640, 480];
 
-    fn camera() -> GeneralConfig {
-        GeneralConfig::CameraModelNf(
-            CameraCalibrationParams {
-                camera_matrix: [500.0, 0.0, 320.0, 0.0, 500.0, 240.0, 0.0, 0.0, 1.0],
-                dist_coeffs: [0.0; 5],
-            }
-            .into(),
-        )
+    fn camera() -> CameraConfig {
+        CameraConfig {
+            matrix: [500.0, 0.0, 320.0, 0.0, 500.0, 240.0, 0.0, 0.0, 1.0],
+            distortion: [0.0; 5],
+        }
     }
 
     #[test]

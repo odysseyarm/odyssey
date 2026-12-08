@@ -77,7 +77,7 @@ impl Wizard {
             self.problem(
                 Failure {
                     kind: FailureKind::Internal,
-                    details: "the selected monitor is no longer available".into(),
+                    details: "Couldn't open the pattern on the chosen display. Go back to Setup and check which display is selected.".into(),
                     camera_open: false,
                     size_origin: None,
                 },

@@ -2,6 +2,7 @@
 
 use embassy_sync::blocking_mutex::raw::ThreadModeRawMutex;
 use embassy_sync::channel::Channel;
+use odyssey_protocol::v1::{Channel as UnitChannel, DongleToHost, MAX_RELAYED_TRANSFER};
 
 pub(crate) mod accessories;
 pub(crate) mod central;
@@ -12,8 +13,25 @@ pub(crate) mod task_slots;
 
 pub(crate) use central::{ACTIVE_CONNECTIONS, ActiveConnections, BleManager};
 
-/// Packets from BLE devices on their way to USB. Depth 32 rather than 64 to
-/// save RAM.
-pub(crate) type DevicePacketChannel =
-    Channel<ThreadModeRawMutex, odyssey_protocol::mux::DevicePacket, 32>;
+/// One opaque transfer between the host and a unit's L2CAP channel. The dongle never decodes it.
+#[derive(Debug)]
+pub(crate) struct Transfer {
+    pub(crate) unit: [u8; 6],
+    pub(crate) channel: UnitChannel,
+    pub(crate) bytes: heapless::Vec<u8, MAX_RELAYED_TRANSFER>,
+}
+
+impl From<Transfer> for DongleToHost {
+    fn from(transfer: Transfer) -> Self {
+        Self::Relay {
+            unit: transfer.unit,
+            channel: transfer.channel,
+            bytes: transfer.bytes.into(),
+        }
+    }
+}
+
+/// Transfers from BLE units on their way to USB. Depth 16 because each entry holds a full
+/// transfer.
+pub(crate) type DevicePacketChannel = Channel<ThreadModeRawMutex, Transfer, 16>;
 // Per-device queues and connection tracking live in `ble::central`.

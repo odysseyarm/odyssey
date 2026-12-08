@@ -1,8 +1,8 @@
 //! Fixed exposure against the adaptive loop, with and without the hub's hint, over
 //! scripted scenes. Everything is seeded, so the numbers are the same on every run.
 
-use odyssey_protocol::wire::CameraCalibrationParams;
-use odyssey_protocol::{GeneralConfig, MarkersReport};
+use odyssey_protocol::MarkersReport;
+use odyssey_protocol::v1::CameraConfig;
 
 use super::super::unit::reset_registers;
 use super::super::world::World;
@@ -85,14 +85,11 @@ struct Run {
     saw_window: bool,
 }
 
-fn camera() -> GeneralConfig {
-    GeneralConfig::CameraModelNf(
-        CameraCalibrationParams {
-            camera_matrix: SensorModel::Pag7665qn.camera_matrix(),
-            dist_coeffs: [0.0; 5],
-        }
-        .into(),
-    )
+fn camera() -> CameraConfig {
+    CameraConfig {
+        matrix: SensorModel::Pag7665qn.camera_matrix(),
+        distortion: [0.0; 5],
+    }
 }
 
 fn simulate(mode: Mode, distractors: &[Distractor], phases: &[Phase]) -> Run {

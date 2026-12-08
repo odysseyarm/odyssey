@@ -21,15 +21,15 @@ use core::sync::atomic::{AtomicPtr, AtomicU16, Ordering};
 use cfg_noodle::flash::Flash;
 use cfg_noodle::minicbor::{CborLen, Decode, Encode};
 use cfg_noodle::mutex::raw_impls::cs::CriticalSectionRawMutex as NoodleRawMutex;
-use cfg_noodle::sequential_storage::cache::NoCache;
+use cfg_noodle::sequential_storage::cache::Cache;
 use cfg_noodle::{StorageList, StorageListNode};
 use defmt::Format;
 use embassy_executor::Spawner;
-use embassy_futures::select::{Either, select};
+use embassy_futures::join::{join, join4};
 use embassy_nrf::nvmc::{Nvmc, PAGE_SIZE};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::signal::Signal;
-use embassy_time::{Duration, Instant, Timer, WithTimeout as _};
+use embassy_time::Duration;
 use embedded_hal_bus::spi::DeviceError;
 use odyssey_protocol::wire::{CameraCalibrationParams, StereoCalibrationParams};
 use paj7025::Paj7025Error;
@@ -104,76 +104,18 @@ async fn settings_worker(
     region: core::ops::Range<u32>,
     auto_interval: Duration,
 ) {
-    let mut flash = Flash::new(flash_dev, region, NoCache::new());
-
+    let mut flash = Flash::new(flash_dev, region, Cache::new_uncached());
     let mut buffer = [0u8; 4080];
-
-    loop {
-        let read_fut = async {
-            LIST.needs_read().await;
-            loop {
-                if LIST
-                    .needs_read()
-                    .with_timeout(Duration::from_millis(100))
-                    .await
-                    .is_err()
-                {
-                    break;
-                }
-            }
-        };
-
-        let write_fut = async {
-            let wait_write = async {
-                LIST.needs_write().await;
-                loop {
-                    if LIST
-                        .needs_write()
-                        .with_timeout(Duration::from_millis(1000))
-                        .await
-                        .is_err()
-                    {
-                        break;
-                    }
-                }
-            };
-            // Wake on a queued write or an explicit flush.
-            match select(wait_write, SETTINGS_FLUSH.wait()).await {
-                Either::First(_) => {}
-                Either::Second(_) => {}
-            }
-        };
-
-        // A periodic tick flushes data even without a signal.
-        let tick_fut = Timer::after(auto_interval);
-
-        match select(read_fut, select(write_fut, tick_fut)).await {
-            Either::First(_) => {
-                let start = Instant::now();
-                match LIST.process_reads(&mut flash, &mut buffer).await {
-                    Ok(rpt) => defmt::debug!("process_reads ok: {:?}", rpt),
-                    Err(e) => defmt::error!("process_reads err: {:?}", e),
-                }
-                defmt::trace!("reads in {:?}", start.elapsed());
-            }
-            Either::Second(Either::First(_)) | Either::Second(Either::Second(_)) => {
-                let start = Instant::now();
-                match LIST.process_writes(&mut flash, &mut buffer).await {
-                    Ok(rpt) => defmt::debug!("process_writes ok: {:?}", rpt),
-                    Err(e) => defmt::debug!("process_writes err: {:?}", e),
-                }
-                defmt::trace!("writes in {:?}", start.elapsed());
-
-                let start = Instant::now();
-                match LIST.process_garbage(&mut flash, &mut buffer).await {
-                    Ok(rpt) => defmt::trace!("process_garbage ok: {:?}", rpt),
-                    Err(e) => defmt::error!("process_garbage err: {:?}", e),
-                }
-                defmt::trace!("gc in {:?}", start.elapsed());
-                SETTINGS_SETTLED.signal(());
-            }
-        }
-    }
+    donger_common::settings_worker::run(
+        &LIST,
+        &mut flash,
+        &mut buffer,
+        &SETTINGS_FLUSH,
+        &SETTINGS_SETTLED,
+        auto_interval,
+        |_| {},
+    )
+    .await
 }
 
 /// Since: Odyssey Desktop 0.7.0.
@@ -223,24 +165,19 @@ pub async fn init_settings(
 
     set_active(&LIST, settings_flush_now);
 
-    // Nodes start from defaults. The worker hydrates them.
-    let h_pajs = NODE_PAJS
-        .attach_with_default(&LIST, PajsSettings::default)
-        .await
-        .unwrap();
-    let h_general = NODE_GENERAL
-        .attach_with_default(&LIST, GeneralSettings::default)
-        .await
-        .unwrap();
-    let h_transient = NODE_TRANSIENT
-        .attach_with_default(&LIST, TransientSettings::default)
-        .await
-        .unwrap();
-
-    let h_ble_bond = NODE_BLE_BOND
-        .attach_with_default(&LIST, BleBondSettings::default)
-        .await
-        .unwrap();
+    let (h_pajs, h_general, h_transient, h_ble_bond) = join4(
+        NODE_PAJS.attach_with_default(&LIST, PajsSettings::default),
+        NODE_GENERAL.attach_with_default(&LIST, GeneralSettings::default),
+        NODE_TRANSIENT.attach_with_default(&LIST, TransientSettings::default),
+        NODE_BLE_BOND.attach_with_default(&LIST, BleBondSettings::default),
+    )
+    .await;
+    let (h_pajs, h_general, h_transient, h_ble_bond) = (
+        h_pajs.unwrap(),
+        h_general.unwrap(),
+        h_transient.unwrap(),
+        h_ble_bond.unwrap(),
+    );
 
     let pajs = h_pajs.load();
     let general = {
@@ -263,29 +200,26 @@ pub async fn init_settings(
 }
 
 /// Attaches the legacy settings nodes to an external StorageList (e.g. from
-/// atslite-common). The caller must already run the worker on that list. No
-/// worker is spawned and the BLE bond is left to the external crate.
+/// atslite-common). The caller must already run the worker on that list and apply
+/// the returned sensor settings. Await it together with the external crate's node
+/// loading so one flash read serves both. No worker is spawned and the BLE bond is
+/// left to the external crate.
 ///
 /// Since: Odyssey Desktop 0.7.0.
 pub async fn init_legacy_settings(
     list: &'static StorageList<NoodleRawMutex>,
     flush_fn: fn(),
-    pajr2: &mut Paj<'_>,
-    pajr3: &mut Paj<'_>,
-) -> Result<&'static mut Settings, Paj7025Error<DeviceError<embassy_nrf::spim::Error, Infallible>>>
-{
+) -> &'static mut Settings {
     set_active(list, flush_fn);
 
-    let h_pajs = NODE_PAJS
-        .attach_with_default(list, PajsSettings::default)
-        .await
-        .unwrap();
     // NODE_GENERAL belongs to atslite-common ("settings/general"). The caller
-    // fills general settings from it after init_board_nodes.
-    let h_transient = NODE_TRANSIENT
-        .attach_with_default(list, TransientSettings::default)
-        .await
-        .unwrap();
+    // fills general settings from it after loading that crate's nodes.
+    let (h_pajs, h_transient) = join(
+        NODE_PAJS.attach_with_default(list, PajsSettings::default),
+        NODE_TRANSIENT.attach_with_default(list, TransientSettings::default),
+    )
+    .await;
+    let (h_pajs, h_transient) = (h_pajs.unwrap(), h_transient.unwrap());
 
     let pajs = h_pajs.load();
     let general = GeneralSettings::default(); // caller fills this from atslite-common
@@ -299,8 +233,7 @@ pub async fn init_legacy_settings(
         ble_bond: BleBondSettings::default(),
     };
 
-    s.apply(pajr2, pajr3).await?;
-    Ok(SETTINGS_CELL.init(s))
+    SETTINGS_CELL.init(s)
 }
 
 /// Since: Odyssey Desktop 0.7.0.
@@ -803,19 +736,19 @@ impl Default for GeneralSettings {
 
 impl GeneralSettings {
     /// Since: Odyssey Desktop 0.7.0.
-    pub fn set_general_config(&mut self, config: &odyssey_protocol::wire::GeneralConfig) {
-        use odyssey_protocol::wire::GeneralConfig as GC;
-        match config {
-            GC::ImpactThreshold(v) => self.impact_threshold = *v,
-            GC::SuppressMs(v) => self.suppress_ms = *v,
-            GC::AccelConfig(v) => {
-                self.accel_config = v.clone().into();
-                ACCEL_ODR.store(v.accel_odr, Ordering::Relaxed);
+    pub fn set_general_config(&mut self, config: &odyssey_protocol::v1::ConfigValue) {
+        use odyssey_protocol::v1::ConfigValue as CV;
+        match *config {
+            CV::ImpactThreshold(v) => self.impact_threshold = v,
+            CV::SuppressMs(v) => self.suppress_ms = v,
+            CV::Accel(v) => {
+                self.accel_config = v.into();
+                ACCEL_ODR.store(v.odr, Ordering::Relaxed);
             }
-            GC::GyroConfig(v) => self.gyro_config = v.clone(),
-            GC::CameraModelNf(v) => self.camera_model_nf = v.clone(),
-            GC::CameraModelWf(v) => self.camera_model_wf = v.clone(),
-            GC::StereoIso(v) => self.stereo_iso = v.clone(),
+            CV::Gyro(v) => self.gyro_config = v.into(),
+            CV::CameraNf(v) => self.camera_model_nf = v.into(),
+            CV::CameraWf(v) => self.camera_model_wf = v.into(),
+            CV::StereoIso(v) => self.stereo_iso = v.into(),
         }
     }
 }

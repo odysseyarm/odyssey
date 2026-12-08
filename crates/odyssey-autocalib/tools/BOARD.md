@@ -63,7 +63,7 @@ thicknesses and says it resists denting and bending.
 1. foamcoreprint.com, **Gator Board Printing**, **Upload Your Artwork**.
 2. Upload `scale-board-rigid.pdf` (or `-large.pdf`).
 3. Custom size **12 × 8.5 in** (large: **24 × 17 in**), thickness **3/16 in**, one side,
-   no holes, grommets or cut-outs.
+   no holes, grommets, or cut-outs.
 4. At the proof, check that the size reads exactly as above, the dots are black on
    white and none is cropped, and nothing was added or scaled. The file fills the board
    white on purpose, because their page lists a black panel colour.
@@ -76,7 +76,7 @@ foam core: it dents and bows.
 
 A tablet or monitor can show the board instead of a print, and is rigid and flat for
 free. Make a page the size of its screen, render it at the screen's exact resolution, and
-show it at 1:1 with no zoom, fit or stretch. The physical size of such a page comes from
+show it at 1:1 with no zoom, fit, or stretch. The physical size of such a page comes from
 the screen's nominal diagonal, so it is only as accurate as that is: always do the scale
 check below. A reflective or no-backlight screen (e-ink) needs room light on it. This is
 not one of the official files; keep any particular screen's settings in a local script.

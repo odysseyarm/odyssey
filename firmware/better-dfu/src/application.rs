@@ -1,10 +1,12 @@
 //! DFU runtime interface exposed by the application firmware.
+#[cfg(feature = "embassy-boot")]
 use embassy_boot::BlockingFirmwareState;
 use embassy_time::{Duration, Instant};
 use embassy_usb::control::{InResponse, OutResponse, Recipient, RequestType};
 use embassy_usb::driver::Driver;
 use embassy_usb::types::InterfaceNumber;
 use embassy_usb::{Builder, FunctionBuilder, Handler};
+#[cfg(feature = "embassy-boot")]
 use embedded_storage::nor_flash::NorFlash;
 
 use crate::Reset;
@@ -15,8 +17,7 @@ use crate::consts::{
 
 /// Tells the bootloader to enter USB DFU mode on the next boot.
 ///
-/// Implemented for `BlockingFirmwareState<'d, STATE>`. Implement it directly when the DFU `Control` cannot own a
-/// `BlockingFirmwareState`, for example when other code also needs it.
+/// With the `embassy-boot` feature, `BlockingFirmwareState` implements this trait.
 ///
 /// Since: Odyssey Desktop 0.6.0.
 pub trait DfuMarker {
@@ -26,6 +27,7 @@ pub trait DfuMarker {
     fn mark_dfu(&mut self);
 }
 
+#[cfg(feature = "embassy-boot")]
 impl<STATE: NorFlash> DfuMarker for BlockingFirmwareState<'_, STATE> {
     fn mark_dfu(&mut self) {
         self.mark_dfu()

@@ -27,7 +27,27 @@ impl PowerAction {
 pub(super) fn execute(action: PowerAction) -> String {
     match action {
         PowerAction::Single(request) => {
-            match backend::set_power(&request.controller, &request.hub, request.port, request.on) {
+            let result = (|| {
+                if !request.on {
+                    let inventory = backend::scan()?;
+                    eros::ensure!(
+                        inventory.ports.iter().any(|port| {
+                            port.controller == request.controller
+                                && port.hub == request.hub
+                                && port.number == request.port
+                                && port.reported_power.is_some()
+                        }),
+                        "Power target is missing, stale, or has unknown state"
+                    );
+                    backend::prepare_power_off(
+                        &request.controller,
+                        &request.hub,
+                        Some(request.port),
+                    )?;
+                }
+                backend::set_power(&request.controller, &request.hub, request.port, request.on)
+            })();
+            match result {
                 Ok(()) => format!(
                     "{} {} (USB hub {}) port {}: switch state reported {}. Refreshing...",
                     backend::controller_label(&request.controller),
@@ -46,6 +66,9 @@ pub(super) fn execute(action: PowerAction) -> String {
             }
         }
         PowerAction::All(requests) => execute_all(&requests, backend::scan, |request| {
+            if !request.on {
+                backend::prepare_power_off(&request.controller, &request.hub, None)?;
+            }
             backend::set_all_power(&request.controller, &request.hub, request.on)
         }),
     }

@@ -18,8 +18,10 @@ use arrayvec::ArrayVec;
 use eframe::egui;
 use eros::{Context as _, Result};
 use odyssey_common::ScreenCalibration;
+use odyssey_playback::encode_recording;
+use odyssey_protocol::AccelConfig;
+use odyssey_protocol::v1::UnitMsg;
 use odyssey_usb::device::GeneralSettings;
-use odyssey_usb::packets::vm::{AccelConfig, PacketData};
 use parking_lot::Mutex;
 use tokio::runtime::Handle;
 use tokio::task::JoinHandle;
@@ -30,9 +32,8 @@ use crate::consts::APP_INFO;
 use crate::imaging::ImageWindow;
 use crate::mot_runner::{self, MotRunner};
 use crate::plots_window::PlotsWindow;
-use crate::recording::encode_recording;
 use crate::test_canvas::Outcome;
-use crate::{MotState, TestFrame, run_canvas, run_raw_canvas, test_canvas, theme};
+use crate::{MotState, TestFrame, run_canvas, test_canvas, theme};
 
 /// Every screen id up to and including `MAX_SCREEN_ID` can have a saved calibration.
 const SCREEN_SLOTS: usize = (odyssey_common::MAX_SCREEN_ID + 1) as usize;
@@ -82,12 +83,6 @@ pub fn run(simulate: bool, legacy_sim: bool) -> Result<()> {
     } else {
         None
     };
-    #[cfg(feature = "sim")]
-    let simulated_device = simulator
-        .as_ref()
-        .map(|simulator| simulator.connect_unit_usb(odyssey_sim::UNIT_UUID));
-    #[cfg(not(feature = "sim"))]
-    let simulated_device: Option<odyssey_usb::device::VmDevice> = None;
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -104,7 +99,6 @@ pub fn run(simulate: bool, legacy_sim: bool) -> Result<()> {
             Ok(Box::new(VisionTool::new(
                 &creation.egui_ctx,
                 runtime.handle().clone(),
-                simulated_device.as_ref(),
                 #[cfg(feature = "sim")]
                 simulator.clone(),
             )))
@@ -113,11 +107,10 @@ pub fn run(simulate: bool, legacy_sim: bool) -> Result<()> {
     .map_err(|e| eros::error!("the window system failed: {e}"))
 }
 
-/// What the user has switched on. Tracking, raw tracking and the aimpoint test
-/// are independent, and each shows its own view.
+/// What the user has switched on. Tracking and the aimpoint test are
+/// independent, and each shows its own view.
 #[derive(Debug, Default)]
 struct Modes {
-    tracking_raw: bool,
     tracking: bool,
     testing: bool,
     recording: bool,
@@ -126,7 +119,7 @@ struct Modes {
 impl Modes {
     /// The stream task feeds every live view.
     const fn needs_stream(&self) -> bool {
-        self.tracking_raw || self.tracking || self.testing || self.recording
+        self.tracking || self.testing || self.recording
     }
 }
 
@@ -141,7 +134,6 @@ struct OpenWindows {
 #[derive(Debug, Default)]
 struct Tasks {
     stream: LiveTask,
-    raw_frames: LiveTask,
     save: Option<JoinHandle<Result<()>>>,
 }
 
@@ -216,7 +208,7 @@ struct RecordedSettings {
 struct VisionTool {
     runner: Arc<Mutex<MotRunner>>,
     datapoints: Arc<Mutex<Vec<TestFrame>>>,
-    packets: Arc<Mutex<Vec<(u128, PacketData)>>>,
+    packets: Arc<Mutex<Vec<(u128, UnitMsg)>>>,
     recorded_settings: Option<RecordedSettings>,
     config: ConfigWindow,
     imaging: ImageWindow,
@@ -245,7 +237,6 @@ impl VisionTool {
     fn new(
         ctx: &egui::Context,
         runtime: Handle,
-        simulated_device: Option<&odyssey_usb::device::VmDevice>,
         #[cfg(feature = "sim")] simulator: Option<Arc<odyssey_sim::Simulator>>,
     ) -> Self {
         let datapoints = Arc::new(Mutex::new(Vec::new()));
@@ -262,19 +253,21 @@ impl VisionTool {
             screen_calibrations: load_screen_calibrations(),
         }));
         let imaging = ImageWindow::new(runtime.clone(), ctx.clone());
+        #[cfg(feature = "sim")]
+        let discover_hardware = simulator.is_none();
+        #[cfg(not(feature = "sim"))]
+        let discover_hardware = true;
         let mut config = ConfigWindow::new(
             Arc::clone(&runner),
             runtime.clone(),
             ctx.clone(),
-            simulated_device.is_none(),
+            discover_hardware,
         );
         config.set_image_control(imaging.control());
         #[cfg(feature = "sim")]
-        if let Some(device) = simulated_device {
-            config.connect_simulated(device.clone());
+        if let Some(simulator) = &simulator {
+            config.connect_simulated(Arc::clone(simulator));
         }
-        #[cfg(not(feature = "sim"))]
-        let _ = simulated_device;
         Self {
             #[cfg(feature = "bevy")]
             bevy: crate::bevy_viewer::BevyViewer::new(Arc::clone(&runner)),
@@ -321,7 +314,6 @@ impl VisionTool {
                 }
             );
             self.tasks.stream.stop();
-            self.tasks.raw_frames.stop();
             if device.is_none() {
                 self.modes = Modes::default();
                 self.runner.lock().record_packets = false;
@@ -355,16 +347,6 @@ impl VisionTool {
             self.modes = Modes::default();
             self.runner.lock().record_packets = false;
         }
-        if let Err(error) = self
-            .tasks
-            .raw_frames
-            .sync(self.modes.tracking_raw && connected, || {
-                runtime.spawn(mot_runner::frame_loop(Arc::clone(runner)))
-            })
-        {
-            self.notice = Some(format!("Raw tracking stopped: {error:#?}"));
-            self.modes.tracking_raw = false;
-        }
         if let Some(handle) = &mut self.tasks.save {
             let mut context = TaskContext::from_waker(Waker::noop());
             if let Poll::Ready(result) = Pin::new(handle).poll(&mut context) {
@@ -382,18 +364,12 @@ impl VisionTool {
     }
 
     fn has_live_view(&self) -> bool {
-        self.imaging.open
-            || self.modes.tracking_raw
-            || self.modes.tracking
-            || self.modes.testing
-            || self.windows.plots
+        self.imaging.open || self.modes.tracking || self.modes.testing || self.windows.plots
     }
 
     fn has_background_work(&self) -> bool {
-        let running = self.tasks.stream.handle.is_some()
-            || self.tasks.raw_frames.handle.is_some()
-            || self.tasks.save.is_some()
-            || self.imaging.busy();
+        let running =
+            self.tasks.stream.handle.is_some() || self.tasks.save.is_some() || self.imaging.busy();
         #[cfg(feature = "bevy")]
         let running = running || self.bevy.is_running();
         running
@@ -521,12 +497,6 @@ impl VisionTool {
             ui.add_enabled_ui(connected, |ui| {
                 toggle(
                     ui,
-                    &mut self.modes.tracking_raw,
-                    "Start Raw Tracking",
-                    "Stop Raw Tracking",
-                );
-                toggle(
-                    ui,
                     &mut self.modes.tracking,
                     "Start Tracking",
                     "Stop Tracking",
@@ -609,7 +579,7 @@ impl VisionTool {
 
     /// The live tracking views, each taking an equal share of the space left.
     fn show_views(&self, ui: &mut egui::Ui) {
-        let views = usize::from(self.modes.tracking_raw) + usize::from(self.modes.tracking);
+        let views = usize::from(self.modes.tracking);
         if views == 0 {
             ui.centered_and_justified(|ui| {
                 ui.weak("Connect a device in Config, then start tracking.");
@@ -619,9 +589,6 @@ impl VisionTool {
         let share = (ui.available_height() - ui.spacing().item_spacing.y * (views - 1) as f32)
             / views as f32;
         let size = egui::vec2(ui.available_width(), share);
-        if self.modes.tracking_raw {
-            ui.allocate_ui(size, |ui| run_raw_canvas::show(ui, &self.runner));
-        }
         if self.modes.tracking {
             ui.allocate_ui(size, |ui| run_canvas::show(ui, &self.runner));
         }
@@ -701,8 +668,7 @@ impl eframe::App for VisionTool {
                 && !self.config.busy()
             {
                 self.simulator_generation = unit.usb_generation;
-                self.config
-                    .connect_simulated(simulator.connect_unit_usb(odyssey_sim::UNIT_UUID));
+                self.config.connect_simulated(Arc::clone(simulator));
             }
             ctx.request_repaint_after(BACKGROUND_POLL_INTERVAL);
         }
@@ -818,7 +784,7 @@ async fn write_datapoints(frames: Vec<TestFrame>) -> Result<()> {
     .context("datapoint writer failed")?
 }
 
-async fn write_recording(config: GeneralSettings, packets: Vec<(u128, PacketData)>) -> Result<()> {
+async fn write_recording(config: GeneralSettings, packets: Vec<(u128, UnitMsg)>) -> Result<()> {
     let Some(file) = rfd::AsyncFileDialog::new()
         .add_filter("bin", &["bin"])
         .save_file()

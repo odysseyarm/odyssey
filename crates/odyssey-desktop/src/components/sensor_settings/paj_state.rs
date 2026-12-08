@@ -248,7 +248,7 @@ const FRAME_PERIOD_TICKS_PER_SECOND: f64 = 1e7;
 /// The raw exposure ticks as milliseconds, for display next to the field.
 pub(super) fn exposure_hint(raw: &str) -> String {
     let ticks: f64 = raw.parse().unwrap_or(0.0);
-    format!("{:.2} ms", ticks * EXPOSURE_TICK_NS / NS_PER_MS)
+    format!("{:.2} milliseconds", ticks * EXPOSURE_TICK_NS / NS_PER_MS)
 }
 
 /// The raw frame period as milliseconds and frames per second.
@@ -256,7 +256,7 @@ pub(super) fn frame_period_hint(raw: &str) -> String {
     let ticks: f64 = raw.parse().unwrap_or(0.0);
     if ticks > 0.0 {
         format!(
-            "{:.2} ms ({:.1} fps)",
+            "{:.2} milliseconds ({:.1} frames per second)",
             ticks / FRAME_PERIOD_TICKS_PER_MS,
             FRAME_PERIOD_TICKS_PER_SECOND / ticks
         )
@@ -336,8 +336,11 @@ mod tests {
 
     #[test]
     fn hints_convert_ticks_to_engineering_units() {
-        assert_eq!(exposure_hint("8192"), "1.64 ms");
-        assert_eq!(frame_period_hint("49780"), "4.98 ms (200.9 fps)");
+        assert_eq!(exposure_hint("8192"), "1.64 milliseconds");
+        assert_eq!(
+            frame_period_hint("49780"),
+            "4.98 milliseconds (200.9 frames per second)"
+        );
         assert_eq!(frame_period_hint("0"), "---");
         assert_eq!(frame_period_hint("oops"), "---");
     }

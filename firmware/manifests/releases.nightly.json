@@ -493,6 +493,7 @@
       ]
     },
     "atslite1": {
+      "factory_update_at": ["0.0.6"],
       "firmwares": [
         {
           "version": "0.1.23",

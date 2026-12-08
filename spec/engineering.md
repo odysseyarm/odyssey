@@ -1,14 +1,14 @@
 # Engineering
 
-The rules Odyssey's build, binary caches and CI follow, and why. The commands that carry them out are in [`docs/contributing`](../docs/contributing/index.md).
+Odyssey's build, binary caches, and CI follow the rules in this specification. The [build guide](../docs/development/builds.md) documents the commands that carry them out.
 
 ## Builds
 
 A Nix flake builds everything CI checks and every release artifact. Evaluation never imports from a derivation, and no generated build expression is checked in.
 
-- **The host applications, the tracking regression runner and xtask build one crate per derivation** ([crate-by-crate-builds](decisions/crate-by-crate-builds.md)). An edit rebuilds the crate edited and the crates built on it. The crate graph is generated at build time from `Cargo.lock`, in `nix/drowse.nix`.
-- **The SDK and the desktop packages build with Cargo** under the standard Nix Rust hooks. Zig, xwin and maturin drive Cargo there, and they set the glibc floors, the wheel tags and the MSVC binaries that are published.
-- **Firmware builds with Cargo against a prebuilt sysroot** (`nix/sysroot.nix`), so `core`, `compiler_builtins` and `alloc` compile once per target and flag set.
+- **The host applications, the tracking regression runner, and xtask build one crate per derivation** ([crate-by-crate-builds](decisions/crate-by-crate-builds.md)). An edit rebuilds the crate edited and the crates built on it. The crate graph is generated at build time from `Cargo.lock`, in `nix/drowse.nix`.
+- **The SDK and the desktop packages build with Cargo** under the standard Nix Rust hooks. Zig, xwin, and maturin drive Cargo there, and they set the glibc floors, the wheel tags, and the MSVC binaries that are published.
+- **Firmware builds with Cargo against a prebuilt sysroot** (`nix/sysroot.nix`), so `core`, `compiler_builtins`, and `alloc` compile once per target and flag set.
 - **Each Cargo source is vendored into a directory of its own** (`nix/vendor.nix`), because two sources can ship the same crate name and version.
 
 ## Binary caches
@@ -33,7 +33,7 @@ Two caches hold build outputs: a public one and a private one that needs credent
 The flake's checks are kept by their inputs, so a check reruns only when something it reads changed, and a pull request waits only for what it touched.
 
 - **A derivation reads only what it needs.** Its source is the files it builds from, not the repository; a file only one check reads joins that check's source alone.
-- **Heavy work sits in the derivation with the fewest inputs.** A step that gathers pieces (a check, a bundle, a package) builds often, since it reads everything it gathers, so it only puts together what derivations upstream built; compiling, installing packages and building the apps happen upstream, in a derivation of their own if need be, which changes only when its own inputs do.
+- **Heavy work sits in the derivation with the fewest inputs.** A step that gathers pieces (a check, a bundle, a package) builds often, since it reads everything it gathers, so it only puts together what derivations upstream built; compiling, installing packages, and building the apps happen upstream, in a derivation of their own if need be, which changes only when its own inputs do.
 - **The host workspace builds crate by crate,** so an edit compiles the crate edited and those built on it ([crate-by-crate-builds](decisions/crate-by-crate-builds.md)). Running only their tests is an open area of the [roadmap](roadmap.md#cached-tests-under-nextest).
 
 ## Proofs

@@ -1,7 +1,6 @@
 //! USB device setup for the nRF5340: a vendor-specific interface with bulk
 //! endpoints, Microsoft OS 2.0 descriptors so Windows installs WinUSB without
-//! an INF, and vendor control requests 0x30 (send) and 0x31 (receive) that
-//! carry postcard-encoded `DeviceMsg`s.
+//! an INF. Protocol-1 transfers travel on the bulk endpoints only.
 
 mod connection_state;
 
@@ -123,23 +122,12 @@ pub async fn run_usb(mut dev: StaticUsbDevice) -> ! {
 
 static USB_ACTIVE: UsbActiveWatch = Watch::new_with(ConnectionState::INITIAL);
 
-/// Called with each `DeviceMsg` the host sends with vendor request 0x30.
-///
-/// Since: Odyssey Desktop 0.7.0.
-pub type DeviceControlSender = fn(odyssey_protocol::control::device::DeviceMsg);
-/// Polled on vendor request 0x31. `None` answers with a zero-length response.
-///
-/// Since: Odyssey Desktop 0.7.0.
-pub type DeviceControlReceiver = fn() -> Option<odyssey_protocol::control::device::DeviceMsg>;
-
 /// Builds the composite USB device and returns it with the vendor interface's
 /// bulk IN and OUT endpoints and a handle that tracks whether a host is using it.
 ///
 /// The device uses IADs and Microsoft OS 2.0 descriptors so Windows installs
-/// WinUSB automatically. Vendor control requests 0x30 and 0x31 go to
-/// `device_control_send` and `device_control_recv`. `builder_callback` runs
-/// before the vendor function is added and can add more interfaces, such as
-/// DFU.
+/// WinUSB automatically. `builder_callback` runs before the vendor function is
+/// added and can add more interfaces, such as DFU.
 ///
 /// # Panics
 ///
@@ -157,8 +145,6 @@ pub fn usb_device<Irqs>(
     usbd: Peri<'static, USBD>,
     irqs: Irqs,
     vbus: HardwareVbusDetect,
-    device_control_send: DeviceControlSender,
-    device_control_recv: DeviceControlReceiver,
     builder_callback: impl FnOnce(&mut embassy_usb::Builder<'static, UsbDriver>),
 ) -> (
     StaticUsbDevice,
@@ -228,8 +214,6 @@ where
         active: &USB_ACTIVE,
         configured: false,
         suspended: false,
-        device_control_send,
-        device_control_recv,
         firmware_version_index,
         firmware_version_string,
     });
@@ -248,7 +232,8 @@ where
         msos::PropertyData::RegMultiSz(&[guid]),
     ));
     let mut interface = function.interface();
-    let mut alt = interface.alt_setting(0xFF, 0, 0, None);
+    // A host reads the protocol generation from here before it sends a byte.
+    let mut alt = interface.alt_setting(0xFF, 0, odyssey_protocol::USB_INTERFACE_PROTOCOL, None);
     let ep_out = alt.endpoint_bulk_out(None, endpoint_options());
     let ep_in = alt.endpoint_bulk_in(None, endpoint_options());
     drop(function);
@@ -262,8 +247,6 @@ struct MyHandler {
     active: &'static UsbActiveWatch,
     configured: bool,
     suspended: bool,
-    device_control_send: DeviceControlSender,
-    device_control_recv: DeviceControlReceiver,
     firmware_version_index: StringIndex,
     firmware_version_string: &'static str,
 }
@@ -314,57 +297,6 @@ impl embassy_usb::Handler for MyHandler {
 
     fn get_string(&mut self, index: StringIndex, _lang_id: u16) -> Option<&str> {
         (index == self.firmware_version_index).then_some(self.firmware_version_string)
-    }
-
-    fn control_out(
-        &mut self,
-        req: embassy_usb::control::Request,
-        data: &[u8],
-    ) -> Option<embassy_usb::control::OutResponse> {
-        use embassy_usb::control::{OutResponse, Recipient, RequestType};
-        use odyssey_protocol::control::device::DeviceMsg;
-
-        // Vendor|Interface, request SEND=0x30
-        if req.request_type == RequestType::Vendor
-            && req.recipient == Recipient::Interface
-            && req.request == 0x30
-        {
-            match postcard::from_bytes::<DeviceMsg>(data) {
-                Ok(msg) => {
-                    (self.device_control_send)(msg);
-                    Some(OutResponse::Accepted)
-                }
-                Err(_) => Some(OutResponse::Rejected),
-            }
-        } else {
-            None
-        }
-    }
-
-    fn control_in<'a>(
-        &'a mut self,
-        req: embassy_usb::control::Request,
-        buf: &'a mut [u8],
-    ) -> Option<embassy_usb::control::InResponse<'a>> {
-        use embassy_usb::control::{InResponse, Recipient, RequestType};
-
-        // Vendor|Interface, request RECV=0x31
-        if req.request_type == RequestType::Vendor
-            && req.recipient == Recipient::Interface
-            && req.request == 0x31
-        {
-            if let Some(msg) = (self.device_control_recv)() {
-                match postcard::to_slice(&msg, buf) {
-                    Ok(out) => Some(InResponse::Accepted(out)),
-                    Err(_) => Some(InResponse::Rejected),
-                }
-            } else {
-                // No event pending: return zero-length success
-                Some(InResponse::Accepted(&[]))
-            }
-        } else {
-            None
-        }
     }
 }
 

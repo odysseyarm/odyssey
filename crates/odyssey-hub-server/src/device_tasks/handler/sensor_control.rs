@@ -75,12 +75,12 @@ impl DeviceHandler {
         if !self.sensors.is_running()
             && let Some(events_device) = self.connections.events_device.as_ref()
         {
-            self.sensors = SensorStreams::start(events_device, uuid, self.protocol_version).await;
+            self.sensors = SensorStreams::start(events_device, uuid).await;
         }
         if let Some(link) = &mut self.standby
             && !link.sensors.is_running()
         {
-            link.sensors = SensorStreams::start(&link.device, uuid, self.protocol_version).await;
+            link.sensors = SensorStreams::start(&link.device, uuid).await;
         }
     }
 

@@ -8,11 +8,12 @@ use odyssey_hub_common as common;
 use odyssey_hub_server_interface as proto;
 /// Re-exported by this client since: Unreleased.
 pub use odyssey_hub_server_interface::SystemPairingResult;
+use odyssey_hub_server_interface::internal_client::InternalClient;
 use odyssey_hub_server_interface::service_client::ServiceClient;
 use tonic::transport::{Channel, Endpoint, Uri};
 use tower::service_fn;
 
-pub use crate::dongle::DongleInfo;
+pub use crate::dongle::{DongleInfo, DongleState};
 pub use crate::error::{ClientError, RpcError};
 
 /// Connection to the hub's local gRPC socket.
@@ -24,6 +25,7 @@ pub use crate::error::{ClientError, RpcError};
 #[derive(Clone, Debug)]
 pub struct Client {
     rpc: ServiceClient<Channel>,
+    internal: InternalClient<Channel>,
 }
 
 /// Calls addressed to one device, holding that device's wire form.
@@ -34,6 +36,7 @@ pub struct Client {
 #[derive(Clone, Debug)]
 pub struct DeviceClient {
     rpc: ServiceClient<Channel>,
+    internal: InternalClient<Channel>,
     device: proto::Device,
 }
 
@@ -150,7 +153,8 @@ impl Client {
             .await?;
 
         Ok(Self {
-            rpc: ServiceClient::new(channel),
+            rpc: ServiceClient::new(channel.clone()),
+            internal: InternalClient::new(channel),
         })
     }
 
@@ -158,6 +162,7 @@ impl Client {
     pub fn device(&self, device: common::device::Device) -> DeviceClient {
         DeviceClient {
             rpc: self.rpc.clone(),
+            internal: self.internal.clone(),
             device: device.into(),
         }
     }
@@ -179,7 +184,7 @@ impl Client {
     /// Returns an error if the hub RPC fails.
     /// Since: Odyssey Desktop 0.5.0 (earliest tagged release).
     pub async fn bring_to_front(&self) -> Result<(), ClientError> {
-        self.rpc
+        self.internal
             .clone()
             .bring_to_front(proto::EmptyRequest {})
             .await?;
@@ -247,7 +252,7 @@ impl Client {
         &self,
     ) -> Result<Vec<common::accessory::AccessoryRadioInfo>, ClientError> {
         let reply = self
-            .rpc
+            .internal
             .clone()
             .get_accessory_radios(proto::EmptyRequest {})
             .await?
@@ -266,7 +271,7 @@ impl Client {
         ClientError,
     > {
         let stream = self
-            .rpc
+            .internal
             .clone()
             .subscribe_accessory_radios(proto::EmptyRequest {})
             .await?
@@ -289,7 +294,7 @@ impl Client {
     ) -> Result<(), ClientError> {
         let mut bytes = [0; 8];
         bytes[..6].copy_from_slice(&address);
-        self.rpc
+        self.internal
             .clone()
             .enroll_accessory(proto::EnrollAccessoryRequest {
                 address: u64::from_le_bytes(bytes),
@@ -307,7 +312,7 @@ impl Client {
     pub async fn reset_marker_mode(&self, address: [u8; 6]) -> Result<(), ClientError> {
         let mut bytes = [0; 8];
         bytes[..6].copy_from_slice(&address);
-        self.rpc
+        self.internal
             .clone()
             .reset_marker_mode(proto::ResetMarkerModeRequest {
                 address: u64::from_le_bytes(bytes),
@@ -327,7 +332,7 @@ impl Client {
         let mut bytes = [0; 8];
         bytes[..6].copy_from_slice(&address);
         let reply = self
-            .rpc
+            .internal
             .clone()
             .update_marker_ota(proto::MarkerOtaRequest {
                 address: u64::from_le_bytes(bytes),
@@ -441,7 +446,7 @@ impl Client {
     ) -> Result<impl futures::Stream<Item = Result<Vec<DongleInfo>, RpcError>> + use<>, ClientError>
     {
         let stream = self
-            .rpc
+            .internal
             .clone()
             .subscribe_dongle_list(proto::SubscribeDongleListRequest {})
             .await?
@@ -467,7 +472,7 @@ impl Client {
         dongle_id: String,
         timeout_ms: u32,
     ) -> Result<(), ClientError> {
-        self.rpc
+        self.internal
             .clone()
             .start_dongle_pairing(proto::StartDonglePairingRequest {
                 dongle_id,
@@ -481,7 +486,7 @@ impl Client {
     /// Returns an error if the hub RPC fails.
     /// Since: Odyssey Desktop 0.5.0 (earliest tagged release).
     pub async fn cancel_dongle_pairing(&self, dongle_id: String) -> Result<(), ClientError> {
-        self.rpc
+        self.internal
             .clone()
             .cancel_dongle_pairing(proto::CancelDonglePairingRequest { dongle_id })
             .await?;
@@ -492,7 +497,7 @@ impl Client {
     /// Returns an error if the hub RPC fails.
     /// Since: Odyssey Desktop 0.5.0 (earliest tagged release).
     pub async fn clear_dongle_bonds(&self, dongle_id: String) -> Result<(), ClientError> {
-        self.rpc
+        self.internal
             .clone()
             .clear_dongle_bonds(proto::ClearDongleBondsRequest { dongle_id })
             .await?;
@@ -539,7 +544,12 @@ impl DeviceClient {
                 fps: config.fps.into(),
             })
             .expect("a new channel has room for its first message");
-        let stream = self.rpc.clone().stream_images(requests).await?.into_inner();
+        let stream = self
+            .internal
+            .clone()
+            .stream_images(requests)
+            .await?
+            .into_inner();
         let mut interval = tokio::time::interval(std::time::Duration::from_millis(
             odyssey_protocol::image::IMAGE_LEASE_RENEW_INTERVAL_MS,
         ));
@@ -561,7 +571,10 @@ impl DeviceClient {
     /// Returns an error if the hub RPC fails.
     /// Since: Odyssey Desktop 0.7.0.
     pub async fn reboot_device(&self) -> Result<(), ClientError> {
-        self.rpc.clone().reboot_device(self.device.clone()).await?;
+        self.internal
+            .clone()
+            .reboot_device(self.device.clone())
+            .await?;
         Ok(())
     }
 
@@ -593,7 +606,7 @@ impl DeviceClient {
         frame: Vec<u8>,
     ) -> Result<[u8; odyssey_protocol::ota::STATUS_LEN], ClientError> {
         let reply = self
-            .rpc
+            .internal
             .clone()
             .exchange_ota(proto::ExchangeOtaRequest {
                 device: Some(self.device.clone()),
@@ -654,7 +667,7 @@ impl DeviceClient {
     /// Since: Odyssey Desktop 0.7.0.
     pub async fn read_config(&self, kind: u8) -> Result<u8, ClientError> {
         let reply = self
-            .rpc
+            .internal
             .clone()
             .read_config(proto::ReadConfigRequest {
                 device: Some(self.device.clone()),
@@ -670,7 +683,7 @@ impl DeviceClient {
     /// Returns an error if the hub RPC fails.
     /// Since: Odyssey Desktop 0.7.0.
     pub async fn write_config(&self, kind: u8, value: u8) -> Result<(), ClientError> {
-        self.rpc
+        self.internal
             .clone()
             .write_config(proto::WriteConfigRequest {
                 device: Some(self.device.clone()),
@@ -685,7 +698,7 @@ impl DeviceClient {
     /// Returns an error if the hub RPC fails.
     /// Since: Odyssey Desktop 0.7.0.
     pub async fn start_pairing(&self, timeout_ms: u32) -> Result<(), ClientError> {
-        self.rpc
+        self.internal
             .clone()
             .start_pairing(proto::StartPairingRequest {
                 device: Some(self.device.clone()),
@@ -699,7 +712,7 @@ impl DeviceClient {
     /// Returns an error if the hub RPC fails.
     /// Since: Odyssey Desktop 0.7.0.
     pub async fn cancel_pairing(&self) -> Result<(), ClientError> {
-        self.rpc
+        self.internal
             .clone()
             .cancel_pairing(proto::CancelPairingRequest {
                 device: Some(self.device.clone()),
@@ -712,7 +725,7 @@ impl DeviceClient {
     /// Returns an error if the hub RPC fails.
     /// Since: Odyssey Desktop 0.7.0.
     pub async fn clear_bond(&self) -> Result<(), ClientError> {
-        self.rpc
+        self.internal
             .clone()
             .clear_bond(proto::ClearBondRequest {
                 device: Some(self.device.clone()),
@@ -721,15 +734,15 @@ impl DeviceClient {
         Ok(())
     }
 
-    /// Lists the unit's stored BLE bonds. Needs a USB control link and device
-    /// protocol 0.2.2 or newer.
+    /// Lists the unit's stored BLE bonds. Needs a USB control link and a unit that
+    /// supports bond management.
     ///
     /// # Errors
-    /// Returns an error if the hub RPC fails, including firmware that is too old.
+    /// Returns an error if the hub RPC fails, including a unit without bond management.
     /// Since: Unreleased.
     pub async fn list_bonds(&self) -> Result<Vec<Bond>, ClientError> {
         let reply = self
-            .rpc
+            .internal
             .clone()
             .list_bonds(proto::ListBondsRequest {
                 device: Some(self.device.clone()),
@@ -756,10 +769,10 @@ impl DeviceClient {
     ///
     /// # Errors
     /// Returns an error if the hub RPC fails, the unit has no such bond, or the
-    /// firmware is too old.
+    /// unit does not support bond management.
     /// Since: Unreleased.
     pub async fn remove_bond(&self, bd_addr: [u8; 6]) -> Result<(), ClientError> {
-        self.rpc
+        self.internal
             .clone()
             .remove_bond(proto::RemoveBondRequest {
                 device: Some(self.device.clone()),
@@ -781,7 +794,7 @@ impl DeviceClient {
         timeout_ms: u32,
     ) -> Result<SystemPairingResult, ClientError> {
         let reply = self
-            .rpc
+            .internal
             .clone()
             .pair_system_bluetooth(proto::PairSystemBluetoothRequest {
                 device: Some(self.device.clone()),
@@ -793,19 +806,16 @@ impl DeviceClient {
             .map_err(|_unknown| invalid_reply("unknown system pairing result"))?)
     }
 
-    /// Ask a device without [`DeviceCapabilities::AUTO_TRANSPORT`] to stream over USB
-    /// (`usb_mode`) or Bluetooth. It stores the choice and reboots. The reply is the mode
-    /// it confirmed. A device with `AUTO_TRANSPORT` picks its link itself, so the request
-    /// is ignored and the reply says whether USB carries its events now.
-    ///
-    /// [`DeviceCapabilities::AUTO_TRANSPORT`]: common::device::DeviceCapabilities::AUTO_TRANSPORT
+    /// Asks a device to stream over USB (`usb_mode`) or Bluetooth. The device stores the choice
+    /// and reboots. The reply is the mode it confirmed. A device with `auto_transport` ignores
+    /// the request and replies with whether it currently streams over USB.
     ///
     /// # Errors
     /// Returns an error if the hub RPC fails.
     /// Since: Odyssey Desktop 0.7.0.
     pub async fn set_transport_mode(&self, usb_mode: bool) -> Result<bool, ClientError> {
         let reply = self
-            .rpc
+            .internal
             .clone()
             .set_transport_mode(proto::SetTransportModeRequest {
                 device: Some(self.device.clone()),
@@ -953,7 +963,7 @@ impl DeviceClient {
     /// Returns an error if the hub RPC fails.
     /// Since: Odyssey Desktop 0.7.0.
     pub async fn set_device_name(&self, name: String) -> Result<(), ClientError> {
-        self.rpc
+        self.internal
             .clone()
             .set_device_name(proto::SetDeviceNameRequest {
                 device: Some(self.device.clone()),

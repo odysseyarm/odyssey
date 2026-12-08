@@ -1,29 +1,30 @@
-use odyssey_protocol::Packet;
 use odyssey_protocol::control::device::TransportMode;
+use odyssey_protocol::v1::UnitMsg;
 
 pub(super) fn queued_transport(
-    packet: &Packet,
+    msg: &UnitMsg,
     report_transport: TransportMode,
     usb_active: bool,
 ) -> Option<TransportMode> {
-    if packet.is_control() {
-        usb_active.then_some(TransportMode::Usb)
-    } else {
+    if msg.is_report() {
         Some(report_transport)
+    } else {
+        usb_active.then_some(TransportMode::Usb)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use odyssey_protocol::{BatteryReport, PacketData};
+    use odyssey_protocol::BatteryReport;
+    use odyssey_protocol::v1::Response;
 
     use super::*;
 
     #[test]
-    fn usb_ack_follows_request_transport_not_report_transport() {
-        let reply = Packet {
+    fn usb_response_follows_request_transport_not_report_transport() {
+        let reply = UnitMsg::Response {
             id: 1,
-            data: PacketData::Ack(),
+            result: Ok(Response::Ok),
         };
         assert_eq!(
             queued_transport(&reply, TransportMode::Ble, true),
@@ -34,13 +35,10 @@ mod tests {
 
     #[test]
     fn reports_still_follow_automatic_transport_changes() {
-        let report = Packet {
-            id: 1,
-            data: PacketData::BatteryReport(BatteryReport {
-                percent: 50,
-                charging: false,
-            }),
-        };
+        let report = UnitMsg::BatteryReport(BatteryReport {
+            percent: 50,
+            charging: false,
+        });
         assert_eq!(
             queued_transport(&report, TransportMode::Ble, false),
             Some(TransportMode::Ble)

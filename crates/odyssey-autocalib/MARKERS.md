@@ -24,7 +24,7 @@ point pose solve, and finds the matching image points by testing every triple:
   degrees). No other marker may count as between.
 - `[0]` lies below `[1]` along gravity, and the cross product of `[0] - [1]` and `[2] - [1]` is
   not positive in the image (y down): the row's right end is `[2]`.
-- `[3]`, `[4]` and `[5]` take no part in the seed. The tracker matches them by reprojection, so
+- `[3]`, `[4]`, and `[5]` take no part in the seed. The tracker matches them by reprojection, so
   any order of them works.
 - Every candidate is then checked against all six, and by a pose solve over all six.
 

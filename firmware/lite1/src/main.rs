@@ -10,6 +10,7 @@
 )]
 use core::cell::RefCell;
 
+use atslite_common::startup_diagnostics::{self, Phase};
 use better_dfu::application::DfuMarker;
 use better_dfu::consts::DfuAttributes;
 use better_dfu::{Control, ResetDeferred, usb_dfu};
@@ -43,6 +44,7 @@ const DEVICE_INTERFACE_GUID: &str = "{A4769731-EC56-49FF-9924-613E5B3D4D6C}";
 const DFU_INTERFACE_GUID: &str = "{72DC6483-1013-4BC3-B1CF-6A02DDAEFCE5}";
 
 const FIRMWARE_VERSION: [u32; 3] = odyssey_version::cargo_version!();
+const FIRMWARE_VERSION_STRING: &str = odyssey_version::cargo_semver!();
 
 struct AppDfuMarker<'a> {
     flash: &'a Mutex<NoopRawMutex, RefCell<Nvmc<'static>>>,
@@ -267,6 +269,7 @@ async fn main(spawner: Spawner) {
         .unwrap(),
     );
 
+    Phase::Settings.publish();
     // Settings come up before the PAG so its saved configuration can be applied.
     defmt::info!("Initializing settings...");
     // SAFETY: both handles run on the application executor. BlockingAsync delegates directly
@@ -274,10 +277,10 @@ async fn main(spawner: Spawner) {
     // SAFETY: `peripherals::NVMC` was moved into the static flash handle above; no other NVMC instance exists.
     let nvmc_async = BlockingAsync::new(unsafe { Nvmc::new(peripherals::NVMC::steal()) });
     lite1::settings::init_core(&spawner, nvmc_async).await;
-    let mut settings = lite1::settings::init_nodes().await;
-    lite1::settings::init_board_nodes(&mut settings).await;
+    let settings = lite1::settings::init_nodes().await;
     defmt::info!("Settings initialized");
 
+    Phase::Sensors.publish();
     defmt::info!("Resetting PAG7665QN...");
     let mut vis_resetn = Output::new(board.pag7665qn.reset, Level::Low, OutputDrive::Standard);
     Timer::after_micros(500).await;
@@ -373,6 +376,7 @@ async fn main(spawner: Spawner) {
     {
         Ok(imu) => imu,
         Err(error) => {
+            Phase::ImuError.publish();
             defmt::error!("IMU initialization failed: {:?}", error);
             return;
         }
@@ -407,12 +411,6 @@ async fn main(spawner: Spawner) {
     // Publish only after board initialization; application tasks borrow settings synchronously.
     lite1::settings::publish(settings);
 
-    // The channels have to exist before USB comes up: the host sends control
-    // requests as soon as enumeration finishes, and try_send_cmd drops anything
-    // that arrives while the pointers are still null.
-    let (ctrl_evt_ch, ctrl_cmd_ch) = lite1::device_control::init();
-    lite1::device_control::register(ctrl_evt_ch, ctrl_cmd_ch);
-
     defmt::info!("Initializing USB...");
     let vbus = embassy_nrf::usb::vbus_detect::HardwareVbusDetect::new(Irqs);
     let (usb_dev, usb_snd, usb_rcv, usb_cfg) = usb::usb_device(
@@ -424,9 +422,8 @@ async fn main(spawner: Spawner) {
         p.USBD,
         Irqs,
         vbus,
-        lite1::device_control::try_send_cmd,
-        lite1::device_control::try_recv_event,
         |builder| {
+            startup_diagnostics::register(builder);
             usb_dfu(
                 builder,
                 dfu_state,
@@ -447,6 +444,7 @@ async fn main(spawner: Spawner) {
     spawner.spawn(
         lite1::device_control_task::device_control_task(
             FIRMWARE_VERSION,
+            FIRMWARE_VERSION_STRING,
             lite1::usb::PID,
             active_transport,
         )
@@ -485,22 +483,18 @@ async fn main(spawner: Spawner) {
     pmic_leds.set_state(LedState::BattHigh).await;
     defmt::info!("Initialization complete, starting object mode");
 
-    let device_id: [u8; 6] = utils::device_id()[..6].try_into().unwrap();
-
     let ctx = object_mode::ObjectModeContext {
         pag: pag_mutex,
         pag_int,
         imu: imu_sensor,
         imu_int,
-        device_id,
-        product_id: 0x5211,
-        firmware_version: FIRMWARE_VERSION,
         usb_snd,
         usb_rcv,
         usb_configured: usb_cfg,
         ota: ota_channel::OtaHandle,
     };
 
+    Phase::Tracking.publish();
     object_mode::run(ctx).await;
 }
 

@@ -10,13 +10,14 @@
 use std::ops::ControlFlow;
 use std::sync::Arc;
 
-use odyssey_hub_common::device::{DeviceCapabilities, EventsTransport, Transport};
+use odyssey_hub_common::device::{DeviceGate, DfuMode, EventsTransport, Transport};
 use odyssey_hub_common::events::DeviceEventKind;
-use odyssey_protocol::control::device::TransportMode;
+use odyssey_protocol::v1::TransportMode;
 use odyssey_usb::device::{MuxDevice, VmDevice};
 use tracing::{info, warn};
 
 use super::{CALL_TIMEOUT, DeviceHandler, SLOW_CALL_TIMEOUT, StandbyLink};
+use crate::device_tasks::connection::{firmware_identity, streams_refused};
 use crate::device_tasks::messages::Message;
 use crate::device_tasks::netcore_probe::spawn_packet_probes;
 use crate::device_tasks::sensor_streams::SensorStreams;
@@ -27,16 +28,20 @@ impl DeviceHandler {
     pub(super) async fn on_add_events_device(
         &mut self,
         events_device: VmDevice,
-        events_protocol_version: [u16; 3],
         hub: MuxDevice,
         address: [u8; 6],
         owner: Arc<()>,
     ) {
         let uuid = self.device.uuid;
         self.hub_device = Some((hub, address));
-        if TransportSelection::for_protocol(events_protocol_version)
-            == TransportSelection::Automatic
-        {
+        let previous_gate = self.device.gate;
+        self.device.gate = if streams_refused(events_device.hello()) {
+            DeviceGate::SchemaMismatch
+        } else {
+            DeviceGate::None
+        };
+        let gate_changed = self.device.gate != previous_gate;
+        if TransportSelection::for_hello(events_device.hello()) == TransportSelection::Automatic {
             self.set_transport_selection(TransportSelection::Automatic);
         }
         if self.transport_selection() == TransportSelection::Automatic
@@ -44,11 +49,19 @@ impl DeviceHandler {
             && self.device.events_transport == EventsTransport::Wired
         {
             self.attach_standby(events_device, owner).await;
+            if gate_changed {
+                self.send_device_update().await;
+                self.emit_state_changed();
+            }
             return;
         }
         if self.image_session.is_some() && self.device.events_transport == EventsTransport::Wired {
             // An image session owns the wired events endpoint even though its
             // normal object subscriptions are deliberately stopped.
+            if gate_changed {
+                self.send_device_update().await;
+                self.emit_state_changed();
+            }
             return;
         }
         // Repeated snapshots must not restart active streams, but a different
@@ -63,19 +76,22 @@ impl DeviceHandler {
             info!(
                 "AddEventsDevice for {uuid:02x?}: already streaming, ignoring redundant snapshot"
             );
+            if gate_changed {
+                self.send_device_update().await;
+                self.emit_state_changed();
+            }
             return;
         }
 
         info!("AddEventsDevice - adding BLE mux events device for {uuid:02x?}");
         self.connections.events_device = Some(events_device.clone());
         self.events_owner = Some(owner);
-        self.protocol_version = events_protocol_version;
         self.stream_timers.paused = false;
         self.stream_timers.resume_armed = false;
         self.sensors = if self.image_reboot_required {
             SensorStreams::stopped()
         } else {
-            SensorStreams::start(&events_device, uuid, self.protocol_version).await
+            SensorStreams::start(&events_device, uuid).await
         };
 
         // A unit that started in BLE mode has no config yet, so this is where it gets one.
@@ -93,10 +109,9 @@ impl DeviceHandler {
         }
 
         self.device.events_transport = EventsTransport::Bluetooth;
-        self.device.capabilities.insert(DeviceCapabilities::EVENTS);
         self.device.events_connected = true;
 
-        self.emit_capabilities_changed();
+        self.emit_state_changed();
         self.send_device_update().await;
 
         // A unit with no cable has no USB control to read the net core
@@ -104,7 +119,7 @@ impl DeviceHandler {
         if self.connections.control_device.is_none()
             && (self.device.netcore_release == 0 || self.device.bootloader_version == [0, 0, 0])
         {
-            spawn_packet_probes(&self.self_tx, &events_device, self.protocol_version);
+            spawn_packet_probes(&self.self_tx, &events_device);
         }
 
         info!(
@@ -133,7 +148,7 @@ impl DeviceHandler {
         let sensors = if self.image_session.is_some() || self.image_reboot_required {
             SensorStreams::stopped()
         } else {
-            SensorStreams::start(&link, uuid, self.protocol_version).await
+            SensorStreams::start(&link, uuid).await
         };
         self.standby = Some(StandbyLink {
             device: link,
@@ -145,7 +160,6 @@ impl DeviceHandler {
         &mut self,
         control_device: VmDevice,
         dfu: bool,
-        events_protocol_version: [u16; 3],
         transport_selection: TransportSelection,
     ) {
         let uuid = self.device.uuid;
@@ -153,18 +167,15 @@ impl DeviceHandler {
             "AddControlDevice - adding USB control device for {uuid:02x?} ({transport_selection:?} transport)"
         );
 
-        // The USB probe obtained this version from the new packet endpoint,
-        // after board sensor initialization. Image-only recovery answers with
-        // RebootRequired instead, so a mere cable reconnect cannot clear it.
-        if self.image_reboot_required && events_protocol_version != [0, 0, 0] {
-            self.image_reboot_required = false;
-        }
-        self.refresh_firmware_version(&control_device).await;
+        // A unit that answered `Hello` on the cable is not stuck in image-only recovery,
+        // which answers with RebootRequired instead, so a mere cable reconnect cannot clear
+        // the flag but this can.
+        self.image_reboot_required = false;
+        self.adopt_hello(&control_device);
         self.set_transport_selection(transport_selection);
         match transport_selection {
             TransportSelection::Automatic => {
-                self.take_usb_events(&control_device, events_protocol_version)
-                    .await;
+                self.take_usb_events(&control_device).await;
             }
             TransportSelection::Manual => {
                 if let Some(mode) = read_control_transport_mode(&control_device, uuid).await {
@@ -174,41 +185,37 @@ impl DeviceHandler {
                         // handler may have started over BLE. The USB link probed last is
                         // current.
                         self.sensors.stop();
-                        self.protocol_version = events_protocol_version;
                         self.connections.events_device = Some(control_device.clone());
                         self.sensors = if self.image_reboot_required {
                             SensorStreams::stopped()
                         } else {
-                            SensorStreams::start(&control_device, uuid, self.protocol_version).await
+                            SensorStreams::start(&control_device, uuid).await
                         };
                     }
                 }
             }
         }
         self.connections.control_device = Some(control_device);
-        self.device.capabilities.insert(DeviceCapabilities::CONTROL);
-        if dfu {
-            self.device.capabilities.insert(DeviceCapabilities::DFU);
+        self.device.control = true;
+        self.device.dfu = if dfu {
+            DfuMode::Application
         } else {
-            self.device.capabilities.remove(DeviceCapabilities::DFU);
-        }
+            DfuMode::None
+        };
         // With USB control attached, USB is the unit's primary transport.
         self.device.transport = Transport::Usb;
 
         self.send_device_update().await;
-        self.emit_capabilities_changed();
+        self.emit_state_changed();
 
-        info!(
-            "USB control device added successfully for {uuid:02x?}, capabilities: {:?}",
-            self.device.capabilities
-        );
+        info!("USB control device added successfully for {uuid:02x?}");
     }
 
     /// Make USB the events device of a unit that picks its own transport. A BLE events
     /// device becomes the standby link with its streams left running, because the
     /// firmware may already be sending over USB or may still send a last few reports
     /// over BLE.
-    async fn take_usb_events(&mut self, usb: &VmDevice, events_protocol_version: [u16; 3]) {
+    async fn take_usb_events(&mut self, usb: &VmDevice) {
         let uuid = self.device.uuid;
         let previous = self.connections.events_device.take();
         let previous_sensors = std::mem::replace(&mut self.sensors, SensorStreams::stopped());
@@ -230,18 +237,14 @@ impl DeviceHandler {
             }
             None => {}
         }
-        if events_protocol_version != [0, 0, 0] {
-            self.protocol_version = events_protocol_version;
-        }
         self.connections.events_device = Some(usb.clone());
         self.sensors = if self.image_reboot_required {
             SensorStreams::stopped()
         } else {
-            SensorStreams::start(usb, uuid, self.protocol_version).await
+            SensorStreams::start(usb, uuid).await
         };
         self.device.events_transport = EventsTransport::Wired;
         self.device.events_connected = true;
-        self.device.capabilities.insert(DeviceCapabilities::EVENTS);
     }
 
     /// The cable came out: the standby BLE link, if any, becomes the events device. Its
@@ -261,37 +264,33 @@ impl DeviceHandler {
         self.sensors = standby.sensors;
         self.device.events_transport = EventsTransport::Bluetooth;
         self.device.events_connected = true;
-        self.device.capabilities.insert(DeviceCapabilities::EVENTS);
     }
 
-    /// Re-read the firmware version over USB control whenever it is (re)attached: after
-    /// DFU the handler still holds the version from before the update.
-    ///
-    /// `protocol_version` is deliberately left alone: it gates events-protocol features (like
-    /// the battery stream) and is set from the events protocol's `ReadVersionResponse` at spawn
-    /// time. The control channel's `protocol_semver` is unrelated.
-    async fn refresh_firmware_version(&mut self, control_device: &VmDevice) {
+    /// Take the firmware version and schema state from the `Hello` of a freshly attached USB
+    /// control device: after DFU the handler still holds the version from before the update.
+    fn adopt_hello(&mut self, control_device: &VmDevice) {
         let uuid = self.device.uuid;
-        match tokio::time::timeout(CALL_TIMEOUT, control_device.read_version()).await {
-            Ok(Ok(version)) => {
-                let new_firmware = version.firmware_semver;
-                if self.device.firmware_version == new_firmware {
-                    info!(
-                        "Read firmware version from USB control for {uuid:02x?}: {new_firmware:?}"
-                    );
-                } else {
-                    info!(
-                        "Updating firmware version for {uuid:02x?}: {:?} -> {new_firmware:?}",
-                        self.device.firmware_version
-                    );
-                }
-                self.device.firmware_version = new_firmware;
-            }
-            Ok(Err(e)) => {
-                warn!("Failed to read firmware version from USB control for {uuid:02x?}: {e}");
-            }
-            Err(_) => warn!("read_version timed out for USB control {uuid:02x?}"),
+        let hello = control_device.hello();
+        if self.device.firmware_version == hello.firmware_semver {
+            info!(
+                "Firmware version of {uuid:02x?} from USB control: {:?}",
+                hello.firmware_semver
+            );
+        } else {
+            info!(
+                "Updating firmware version for {uuid:02x?}: {:?} -> {:?}",
+                self.device.firmware_version, hello.firmware_semver
+            );
         }
+        self.device.firmware_version = hello.firmware_semver;
+        if let Some(identity) = firmware_identity(uuid, hello) {
+            self.device.firmware_identity = identity;
+        }
+        self.device.gate = if streams_refused(hello) {
+            DeviceGate::SchemaMismatch
+        } else {
+            DeviceGate::None
+        };
     }
 
     /// Make `events_transport` / `events_connected` reflect the firmware's current mode.
@@ -305,21 +304,13 @@ impl DeviceHandler {
         if is_usb {
             // USB transport mode: events come over USB, BLE is not needed.
             self.device.events_connected = true;
-            self.device.capabilities.insert(DeviceCapabilities::EVENTS);
         } else if self.connections.events_device.is_none() {
-            // BLE transport mode, no BLE events yet. (If BLE events are already streaming,
-            // EVENTS and events_connected are correct as they are.)
             self.device.events_connected = false;
-            self.device.capabilities.remove(DeviceCapabilities::EVENTS);
         }
     }
 
     pub(super) async fn on_net_core_release(&mut self, release: u16) {
-        let was_known = self
-            .device
-            .capabilities
-            .contains(DeviceCapabilities::NETCORE_KNOWN);
-        if self.device.netcore_release == release && was_known {
+        if self.device.netcore_release == release && self.device.netcore_known {
             return;
         }
         info!(
@@ -327,9 +318,7 @@ impl DeviceHandler {
             self.device.uuid
         );
         self.device.netcore_release = release;
-        self.device
-            .capabilities
-            .insert(DeviceCapabilities::NETCORE_KNOWN);
+        self.device.netcore_known = true;
         self.send_device_update().await;
     }
 
@@ -351,9 +340,9 @@ impl DeviceHandler {
         info!("RemoveControlDevice - removing USB control for {uuid:02x?}");
 
         self.connections.control_device = None;
-        self.device.capabilities.remove(DeviceCapabilities::CONTROL);
+        self.device.control = false;
         // The DFU interface is only reachable over USB.
-        self.device.capabilities.remove(DeviceCapabilities::DFU);
+        self.device.dfu = DfuMode::None;
         self.promote_standby();
 
         // Events over an active BLE connection survive the cable going away. A purely
@@ -373,14 +362,12 @@ impl DeviceHandler {
         // The net core can only be read over USB control, and it may be
         // replaced while the cable is out, so the old reading is stale.
         self.device.netcore_release = 0;
-        self.device
-            .capabilities
-            .remove(DeviceCapabilities::NETCORE_KNOWN);
+        self.device.netcore_known = false;
         // The bootloader is replaced by a USB DFU, so a reading from before the
         // cable left is stale too.
         self.device.bootloader_version = [0, 0, 0];
         if let Some(events) = &self.connections.events_device {
-            spawn_packet_probes(&self.self_tx, events, self.protocol_version);
+            spawn_packet_probes(&self.self_tx, events);
         }
         // USB control is gone, so this is not a direct-USB handler any more. The next
         // USB re-plug must send AddControlDevice.
@@ -390,7 +377,7 @@ impl DeviceHandler {
             .await
             .remove(&uuid);
         self.send_device_update().await;
-        self.emit_capabilities_changed();
+        self.emit_state_changed();
         info!("Device {uuid:02x?} continuing with BLE events only after USB disconnect");
         ControlFlow::Continue(())
     }
@@ -426,13 +413,12 @@ impl DeviceHandler {
 
         self.connections.events_device = None;
         self.sensors.stop();
-        self.device.capabilities.remove(DeviceCapabilities::EVENTS);
         self.device.events_connected = false;
 
         if self.control_over_radio() {
             // The control device was the BLE link that just went away.
             self.connections.control_device = None;
-            self.device.capabilities.remove(DeviceCapabilities::CONTROL);
+            self.device.control = false;
         }
         if self.connections.control_device.is_none() {
             info!("Device {uuid:02x?} has no control device, exiting");
@@ -445,18 +431,26 @@ impl DeviceHandler {
             self.device.transport = Transport::Usb;
         }
         self.send_device_update().await;
-        self.emit_capabilities_changed();
+        self.emit_state_changed();
         ControlFlow::Continue(())
     }
 
-    /// Tell clients (event stream) that the unit's capabilities changed.
-    fn emit_capabilities_changed(&self) {
+    /// Published state must not advertise streams the schema gate refuses.
+    fn settle_schema_state(&mut self) {
+        if self.device.gate == DeviceGate::SchemaMismatch {
+            self.device.events_connected = false;
+        }
+    }
+
+    fn emit_state_changed(&mut self) {
+        self.settle_schema_state();
         self.context
-            .emit_device_event(&self.device, DeviceEventKind::CapabilitiesChanged);
+            .emit_device_event(&self.device, DeviceEventKind::StateChanged);
     }
 
     /// Tell the server's device list about the unit's new metadata.
     async fn send_device_update(&mut self) {
+        self.settle_schema_state();
         self.context
             .send_message(Message::UpdateDevice(self.device.clone()))
             .await;

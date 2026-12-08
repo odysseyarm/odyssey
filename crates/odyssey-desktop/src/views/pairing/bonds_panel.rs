@@ -9,7 +9,7 @@ use odyssey_hub_client::client::{Bond, ClientError, SystemPairingResult};
 use odyssey_hub_common::device::Device;
 
 use super::MONO_FONT;
-use super::pairing_state::{NOT_CONNECTED, PAIRING_TIMEOUT_MS, result_status};
+use super::pairing_state::{NOT_CONNECTED, PAIRING_TIMEOUT_MS};
 use crate::components::ui::{AlertKind, ButtonKind, alert, button};
 use crate::hub::Hub;
 use crate::runtime;
@@ -39,18 +39,20 @@ enum Notice {
 
 fn pairing_notice(outcome: Result<SystemPairingResult, String>) -> Notice {
     match outcome {
-        Ok(SystemPairingResult::Paired) => Notice::Text("Paired this computer.".into()),
+        Ok(SystemPairingResult::Paired) => Notice::Text("Paired with this computer".into()),
         Ok(SystemPairingResult::BondsFull) => Notice::Full,
-        Ok(SystemPairingResult::Timeout) => {
-            Notice::Text(result_status(false, [0; 6], "", "timed out"))
-        }
-        Ok(SystemPairingResult::Cancelled) => {
-            Notice::Text(result_status(false, [0; 6], "", "cancelled"))
-        }
-        Ok(SystemPairingResult::NotBleMode) => {
-            Notice::Text("Error: the tracker is not in Bluetooth mode".into())
-        }
-        Err(error) => Notice::Text(format!("Error: {error}")),
+        Ok(SystemPairingResult::Timeout) => Notice::Text(
+            "The tracker didn't answer. Check it is switched on and nearby, then press Pair this computer again."
+                .into(),
+        ),
+        Ok(SystemPairingResult::Cancelled) => Notice::Text("Pairing cancelled".into()),
+        Ok(SystemPairingResult::NotBleMode) => Notice::Text(
+            "The tracker isn't set to use Bluetooth. In Devices, open Advanced settings, then Connection settings. Press Use Bluetooth, then try pairing again."
+                .into(),
+        ),
+        Err(error) => Notice::Text(format!(
+            "Couldn't pair with this computer. Check this computer's Bluetooth is on, then press Pair this computer again. ({error})"
+        )),
     }
 }
 
@@ -112,7 +114,13 @@ impl BondsPanel {
         };
         let device = self.device.clone();
         cx.spawn(async move |this, cx| {
-            let bonds = on_runtime(async move { client.device(device).list_bonds().await }).await;
+            let bonds = on_runtime(async move { client.device(device).list_bonds().await })
+                .await
+                .map_err(|error| {
+                    format!(
+                        "Couldn't load paired computers and dongles. Check the tracker is switched on, then open Pair tracker again. ({error})"
+                    )
+                });
             let _ = this.update(cx, |this, cx| {
                 if this.refresh_seq == seq {
                     this.bonds = Some(bonds);
@@ -133,13 +141,13 @@ impl BondsPanel {
             return;
         }
         let Some(client) = self.hub.read(cx).client() else {
-            self.notice = Notice::Text(format!("Error: {NOT_CONNECTED}"));
+            self.notice = Notice::Text(NOT_CONNECTED.into());
             cx.notify();
             return;
         };
         self.busy = true;
         self.notice = Notice::Text(
-            "Pairing this computer… keep the tracker nearby (up to two minutes).".into(),
+            "Pairing with this computer… Keep the tracker nearby. Wait up to 2 minutes.".into(),
         );
         cx.notify();
         let device = self.device.clone();
@@ -168,12 +176,12 @@ impl BondsPanel {
             return;
         }
         let Some(client) = self.hub.read(cx).client() else {
-            self.notice = Notice::Text(format!("Error: {NOT_CONNECTED}"));
+            self.notice = Notice::Text(NOT_CONNECTED.into());
             cx.notify();
             return;
         };
         self.busy = true;
-        self.notice = Notice::Text("Removing host…".into());
+        self.notice = Notice::Text("Forgetting this pairing…".into());
         cx.notify();
         let device = self.device.clone();
         cx.spawn(async move |this, cx| {
@@ -185,8 +193,10 @@ impl BondsPanel {
             let _ = this.update(cx, |this, cx| {
                 this.busy = false;
                 this.notice = match outcome {
-                    Ok(()) => Notice::Text("Host removed".into()),
-                    Err(error) => Notice::Text(format!("Error: {error}")),
+                    Ok(()) => Notice::Text("Pairing forgotten".into()),
+                    Err(error) => Notice::Text(format!(
+                        "Couldn't forget this pairing. Press Forget pairing to try again. ({error})"
+                    )),
                 };
                 this.refresh(cx);
             });
@@ -203,17 +213,15 @@ impl Render for BondsPanel {
         let muted = |text: String| div().text_xs().italic().text_color(p.fg_muted).child(text);
 
         let bonds = match &self.bonds {
-            None => return section.child(muted("Loading paired hosts…".into())),
+            None => return section.child(muted("Loading paired computers and dongles…".into())),
             Some(Err(message)) => return section.child(muted(message.clone())),
             Some(Ok(bonds)) => bonds,
         };
 
-        let mut section = section.child(
-            div()
-                .text_sm()
-                .text_color(p.fg)
-                .child(format!("Paired hosts · {} of {MAX_BONDS}", bonds.len())),
-        );
+        let mut section = section.child(div().text_sm().text_color(p.fg).child(format!(
+            "Paired computers and dongles · {} of {MAX_BONDS}",
+            bonds.len()
+        )));
         for (slot, bond) in bonds.iter().enumerate() {
             let bd_addr = bond.bd_addr;
             let mut name = div().flex().items_center().gap_2().min_w_0().child(
@@ -224,20 +232,25 @@ impl Render for BondsPanel {
                     .child(bond_label(*bond)),
             );
             if bond.connected {
-                name = name.child(div().text_xs().text_color(p.success_ink).child("Connected"));
+                name = name.child(
+                    div()
+                        .text_xs()
+                        .text_color(p.success_ink)
+                        .child("Connected to tracker"),
+                );
             }
             let mut actions = div().flex().flex_shrink_0().items_center().gap_1();
             if self.confirming_remove == Some(bd_addr) {
                 actions = actions
                     .child(div().text_xs().text_color(p.fg).child(if bond.connected {
-                        "Remove this host? The tracker drops its link to it."
+                        "Forget this pairing? The tracker will lose its Bluetooth connection."
                     } else {
-                        "Remove this host's bond?"
+                        "Forget this pairing?"
                     }))
                     .child(
                         button(
                             ("confirm-remove-host", slot),
-                            "Remove",
+                            "Forget pairing",
                             ButtonKind::Danger,
                             p,
                         )
@@ -249,22 +262,32 @@ impl Render for BondsPanel {
                         })),
                     )
                     .child(
-                        button(("keep-host", slot), "Keep", ButtonKind::Secondary, p)
-                            .small()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.confirming_remove = None;
-                                cx.notify();
-                            })),
+                        button(
+                            ("keep-host", slot),
+                            "Keep this pairing",
+                            ButtonKind::Secondary,
+                            p,
+                        )
+                        .small()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.confirming_remove = None;
+                            cx.notify();
+                        })),
                     );
             } else {
                 actions = actions.child(
-                    button(("remove-host", slot), "Remove", ButtonKind::Secondary, p)
-                        .small()
-                        .disabled(self.busy)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.confirming_remove = Some(bd_addr);
-                            cx.notify();
-                        })),
+                    button(
+                        ("remove-host", slot),
+                        "Forget pairing",
+                        ButtonKind::Secondary,
+                        p,
+                    )
+                    .small()
+                    .disabled(self.busy)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.confirming_remove = Some(bd_addr);
+                        cx.notify();
+                    })),
                 );
             }
             section = section.child(
@@ -297,7 +320,7 @@ impl Render for BondsPanel {
             Notice::Full => section.child(alert(
                 AlertKind::Warning,
                 p,
-                "All bond slots are in use. Remove one first.",
+                "This tracker can't pair with another computer or dongle yet. Press Forget pairing next to one you no longer use.",
             )),
             Notice::Text(text) => section.child(muted(text.clone())),
         }

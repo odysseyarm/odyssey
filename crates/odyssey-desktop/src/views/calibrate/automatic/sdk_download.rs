@@ -21,8 +21,7 @@ mod online {
     use gpui::component::Disableable as _;
     use gpui::component::checkbox::Checkbox;
     use gpui::{
-        Context, Entity, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
-        Window, div, px,
+        Context, Entity, IntoElement, ParentElement as _, Render, Styled as _, Window, div, px,
     };
 
     use super::super::ui::{link_button, working_row};
@@ -94,7 +93,7 @@ mod online {
                 }
                 let result = job
                     .await
-                    .unwrap_or_else(|error| Err(format!("the download task stopped: {error}")));
+                    .unwrap_or_else(|error| Err(format!("The download stopped: {error}")));
                 let _ = this.update(cx, |this, cx| {
                     this.state = match result {
                         Ok(Installed::Ready) => {
@@ -132,7 +131,7 @@ mod online {
                     div()
                         .text_sm()
                         .text_color(p.danger_ink)
-                        .child(format!("The download didn't work: {error}"))
+                        .child(format!("Couldn't install the camera software. Try Download camera software again. ({error})"))
                         .into_any_element(),
                 ),
                 State::Ready => None,
@@ -146,8 +145,8 @@ mod online {
                 .pt_2()
                 .max_w(px(576.0))
                 .child(div().text_sm().text_color(p.fg_muted).child(format!(
-                    "Odyssey can download Orbbec SDK {} for you (about {megabytes} MB). \
-                     Orbbec licenses it for use with Orbbec cameras under their End User License Agreement.",
+                    "Orbbec camera software version {} (about {megabytes} megabytes). \
+                     Read and accept Orbbec's licence to download it.",
                     pin.version
                 )))
                 .child(link_button(
@@ -170,7 +169,7 @@ mod online {
                 .child(
                     button(
                         "sdk-download",
-                        SharedString::from(format!("Download Orbbec SDK {}", pin.version)),
+                        "Download camera software",
                         ButtonKind::Primary,
                         p,
                     )
@@ -242,31 +241,30 @@ impl Render for SdkVersionNote {
                 pinned,
                 replaceable,
             } => {
-                let extra = if replaceable && sdk_install::delivery() == Delivery::Download {
-                    Some(div().child(self.download.clone()))
-                } else if !replaceable {
-                    Some(
-                        div()
-                            .text_sm()
-                            .child("Odyssey didn't install it, so update it where you got it."),
-                    )
-                } else {
-                    None
-                };
+                let extra =
+                    if replaceable && sdk_install::delivery() == Delivery::Download {
+                        Some(div().child(self.download.clone()))
+                    } else if !replaceable {
+                        Some(div().text_sm().child(
+                            "Get the update from the same place you got the camera software.",
+                        ))
+                    } else {
+                        None
+                    };
                 (
-                    "The camera software is older than this app is tested with",
+                    "Older camera software",
                     format!(
-                        "Orbbec SDK {found} is in use and Odyssey is tested with {pinned}. \
-                         The camera should still work, but update it if you run into problems."
+                        "You're using Orbbec camera software {found}. Odyssey was tested with {pinned}. \
+                         If the camera doesn't work, update the camera software."
                     ),
                     extra,
                 )
             }
             Advisory::Newer { found, pinned } => (
-                "The camera software is newer than this app is tested with",
+                "Newer camera software",
                 format!(
-                    "Orbbec SDK {found} is in use and Odyssey is tested with {pinned}. \
-                     It will probably work, but if the camera misbehaves, install {pinned}."
+                    "You're using Orbbec camera software {found}. Odyssey was tested with {pinned}. \
+                     If the camera doesn't work, install version {pinned}."
                 ),
                 None,
             ),
@@ -306,7 +304,9 @@ impl DownloadedSdkRow {
         self.error = match sdk_install::remove_managed_copy() {
             // Either way the row redraws: gone, or marked as pending.
             Ok(Removal::Removed | Removal::AfterRestart) => None,
-            Err(e) => Some(format!("Couldn't remove it: {e}")),
+            Err(e) => Some(format!(
+                "Couldn't remove the camera software. Restart Odyssey and try Remove camera software again. ({e})"
+            )),
         };
         self.wizard.update(cx, Wizard::request_camera_list);
         cx.notify();
@@ -336,7 +336,7 @@ impl Render for DownloadedSdkRow {
                     "Camera software downloaded by Odyssey."
                 })
                 .child(
-                    button("sdk-remove", "Remove", ButtonKind::Secondary, p)
+                    button("sdk-remove", "Remove camera software", ButtonKind::Secondary, p)
                         .on_click(cx.listener(|this, _, _, cx| this.remove(cx))),
                 );
         }

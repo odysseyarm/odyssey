@@ -43,11 +43,14 @@ pub(super) fn projector_size(
                 .text_lg()
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(p.fg_strong)
-                .child("We'll measure the picture with the camera."),
+                .child("The camera will measure the picture."),
         )
-        .child(div().text_base().text_color(p.fg_muted).child(
-            "If you happen to know how big the picture is, type it in for a slightly more exact result. Otherwise leave it empty.",
-        ))
+        .child(
+            div()
+                .text_base()
+                .text_color(p.fg_muted)
+                .child("If you know the picture's size, enter it for a more accurate result."),
+        )
         .child(segmented(p, "projector-field", options, 16.0))
         .child(size_box.clone())
 }

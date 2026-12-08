@@ -10,34 +10,36 @@ workspace = true
 pyo3 = { version = "0.27.1", optional = true }
 odyssey-common = { path = "../odyssey-common", default-features = false }
 odyssey-protocol-macros = { path = "../odyssey-protocol-macros" }
-enumn = { workspace = true }
 nalgebra = { version = "0.35", default-features = false }
 serde = { version = "1.0.219", default-features = false, optional = true }
 opencv-ros-camera = { git = "https://github.com/Abrahamh08/opencv-ros-camera", branch = "pod-minicbor-repro", default-features = false }
 defmt = { version = "1.0.1", optional = true }
 serde_bytes = { version = "0.11.19", optional = true, default-features = false }
+postcard = { version = "1.1.3", default-features = false, optional = true }
 heapless = { workspace = true }
 minicbor = { workspace = true, features = ["derive"], optional = true }
-minicbor-serde = { git = "https://github.com/Abrahamh08/minicbor", optional = true }
-postcard-schema-ng = { version = "0.4.1", optional = true, default-features = false, features = ["derive", "heapless-v0_9"] }
+postcard-schema = { version = "0.2.6", default-features = false, features = ["derive", "heapless-v0_9"] }
+postcard-rpc = { version = "0.12.1", default-features = false, optional = true }
 
 [features]
 default = ["std"]
 std = ["nalgebra/std", "odyssey-common/std", "serde?/std"]
-# Firmware never receives responses, reports or image data, so no_std builds omit those decoders.
+# Server-only firmware omits reply decoders; the dongle's marker client needs them.
 device = []
 pyo3 = ["dep:pyo3", "std"]
-schema = ["serde", "dep:postcard-schema-ng"]
+schema = ["serde"]
 serde = [
     "dep:serde",
     "dep:serde_bytes",
+    "dep:postcard",
+    "dep:postcard-rpc",
     "heapless/serde",
     "nalgebra/serde-serialize-no-std",
     "opencv-ros-camera/serde-pod",
 ]
 serde-no-std = ["serde"]
 serde-std = ["serde", "nalgebra/serde-serialize"]
-minicbor = ["dep:minicbor", "dep:minicbor-serde", "serde"]
+minicbor = ["dep:minicbor"]
 defmt = ["dep:defmt", "nalgebra/defmt", "heapless/defmt"]
 
 [dev-dependencies]
@@ -45,5 +47,5 @@ postcard = { workspace = true, features = ["use-std"] }
 serde_json = { workspace = true }
 
 [[test]]
-name = "postcard_compatibility"
+name = "schema_evolution"
 required-features = ["schema"]

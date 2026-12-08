@@ -1,6 +1,6 @@
 extern crate std;
 
-use embassy_boot::FirmwareUpdaterConfig;
+use embassy_boot::{AlignedBuffer, FirmwareUpdaterConfig};
 use embedded_storage::nor_flash::{ErrorType, ReadNorFlash};
 
 use self::std::cell::RefCell;

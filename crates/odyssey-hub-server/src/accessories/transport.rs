@@ -9,8 +9,7 @@
 //!
 //! For marker OTA, [`Link::marker_ota_exchange`] writes the frame to the OTA
 //! GATT characteristic on the native radio, or sends `MarkerOta` and
-//! `MarkerOtaStatus` commands to a dongle that speaks mux
-//! [`odyssey_protocol::ota::MARKER_OTA_MUX_PROTOCOL`] or newer. ATS Lite OTA does
+//! `MarkerOtaStatus` commands to a dongle. ATS Lite OTA does
 //! not use this module; its frames go through the hub's vendor-packet RPC
 //! (see `firmware/ota.rs`).
 
@@ -26,7 +25,11 @@ use odyssey_hub_common::accessory::{
 };
 use odyssey_protocol::accessory::{Capabilities, Command, Event, Profile, Reply};
 use odyssey_protocol::marker_control::{self, Mode};
-use odyssey_protocol::{VendorData, ota};
+use odyssey_protocol::v1::frame::{Item, Reader, Writer};
+use odyssey_protocol::v1::{
+    DeviceKind, HostHello, HostMsg, MAX_HELLO_TRANSFER, Request, Response, UnitMsg, VendorData,
+};
+use odyssey_protocol::{DATA_SCHEMA_HASH, DEVICE_PROTOCOL, PROTOCOL_RANGE, ota};
 use tokio::sync::{broadcast, mpsc, watch};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -168,6 +171,30 @@ impl Link {
                     } else {
                         Duration::from_secs(1)
                     };
+                    let hello_uuid = Uuid::from_bytes(marker_control::HELLO_UUID);
+                    let hello_characteristic = peripheral
+                        .characteristics()
+                        .into_iter()
+                        .find(|c| {
+                            c.uuid == hello_uuid
+                                && c.service_uuid == Uuid::from_bytes(marker_control::SERVICE_UUID)
+                        })
+                        .ok_or_else(|| {
+                            format!("Marker Hello characteristic {hello_uuid} unavailable")
+                        })?;
+                    if !hello_characteristic
+                        .properties
+                        .contains(btleplug::api::CharPropFlags::WRITE)
+                        || !hello_characteristic
+                            .properties
+                            .contains(btleplug::api::CharPropFlags::READ)
+                    {
+                        return Err(
+                            "Marker Hello characteristic must support read and acknowledged write"
+                                .into(),
+                        );
+                    }
+                    negotiate_marker(peripheral, &hello_characteristic, timeout).await?;
                     let accepted = tokio::time::timeout(
                         timeout,
                         peripheral.write(&found, &[0], WriteType::WithResponse),
@@ -216,8 +243,7 @@ impl Link {
 
     /// Sends one OTA request frame and returns the marker's status reply.
     ///
-    /// Both radios take the frame and the status read as separate steps, and a
-    /// dongle too old for marker OTA is refused before anything is sent.
+    /// Both radios take the frame and the status read as separate steps.
     pub(super) async fn marker_ota_exchange(
         &mut self,
         frame: &[u8],
@@ -261,14 +287,6 @@ impl Link {
             Self::Dongle {
                 list, id, address, ..
             } => {
-                if !list.snapshot().iter().any(|dongle| {
-                    dongle.id == *id && dongle.protocol_version >= ota::MARKER_OTA_MUX_PROTOCOL
-                }) {
-                    return Err(
-                        "Marker OTA requires an Odyssey dongle with mux 0.6.0+; update dongle over USB"
-                            .into(),
-                    );
-                }
                 let mut data = [0; MARKER_OTA_FRAME_CAPACITY];
                 data[..frame.len()].copy_from_slice(frame);
                 let frame = VendorData {
@@ -432,6 +450,58 @@ impl Link {
     }
 }
 
+async fn negotiate_marker(
+    peripheral: &Peripheral,
+    characteristic: &Characteristic,
+    timeout: Duration,
+) -> Result<(), String> {
+    let mut request = [0; MAX_HELLO_TRANSFER];
+    let mut writer = Writer::new(&mut request, MAX_HELLO_TRANSFER);
+    writer
+        .push(&HostMsg::Request {
+            id: 1,
+            body: Request::Hello(HostHello {
+                protocol: PROTOCOL_RANGE,
+            }),
+        })
+        .map_err(|error| error.to_string())?;
+    tokio::time::timeout(
+        timeout,
+        peripheral.write(characteristic, writer.finish(), WriteType::WithResponse),
+    )
+    .await
+    .map_err(|_elapsed| "Marker Hello write timed out".to_string())?
+    .map_err(|error| error.to_string())?;
+    let response = tokio::time::timeout(timeout, peripheral.read(characteristic))
+        .await
+        .map_err(|_elapsed| "Marker Hello read timed out".to_string())?
+        .map_err(|error| error.to_string())?;
+    check_marker_hello(&response)
+}
+
+fn check_marker_hello(response: &[u8]) -> Result<(), String> {
+    let mut reader = Reader::<UnitMsg>::new(response);
+    let hello = match reader.next() {
+        Some(Item::Message(UnitMsg::Response {
+            id: 1,
+            result: Ok(Response::Hello(hello)),
+        })) if reader.next().is_none() => hello,
+        _ => return Err("Marker returned an invalid Hello response".into()),
+    };
+    if hello.kind != DeviceKind::MarkerBoard
+        || hello.protocol.min > hello.protocol.max
+        || hello.selected_protocol != Some(DEVICE_PROTOCOL)
+        || !PROTOCOL_RANGE.contains(DEVICE_PROTOCOL)
+        || !hello.protocol.contains(DEVICE_PROTOCOL)
+    {
+        return Err("Marker returned an invalid protocol selection".into());
+    }
+    if hello.data_schema_hash != DATA_SCHEMA_HASH {
+        return Err("Marker returned an incompatible data schema".into());
+    }
+    Ok(())
+}
+
 async fn done(list: &DongleList, id: &str, command: Command) -> Result<(), String> {
     match list.accessory_request(id, command).await? {
         Reply::Done() => Ok(()),
@@ -587,6 +657,76 @@ async fn publish_capabilities(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn marker_agreement_rejects_invalid_selection_schema_and_framing() {
+        use odyssey_protocol::FirmwareVersionString;
+        use odyssey_protocol::v1::{Capabilities, Hello, ProtocolRange};
+
+        let hello = Hello::new(
+            DeviceKind::MarkerBoard,
+            0,
+            [0; 6],
+            [0; 3],
+            FirmwareVersionString::default(),
+            Capabilities::default(),
+            MAX_HELLO_TRANSFER as u16,
+        )
+        .negotiate(HostHello {
+            protocol: PROTOCOL_RANGE,
+        });
+        let encode = |hello| {
+            let mut buffer = [0; MAX_HELLO_TRANSFER];
+            let mut writer = Writer::new(&mut buffer, MAX_HELLO_TRANSFER);
+            writer
+                .push(&UnitMsg::Response {
+                    id: 1,
+                    result: Ok(Response::Hello(hello)),
+                })
+                .unwrap();
+            writer.finish().to_vec()
+        };
+        let response = encode(hello.clone());
+        assert_eq!(check_marker_hello(&response), Ok(()));
+        for invalid in [
+            Hello {
+                selected_protocol: None,
+                ..hello.clone()
+            },
+            Hello {
+                selected_protocol: Some([0, 5, 0]),
+                ..hello.clone()
+            },
+            Hello {
+                protocol: ProtocolRange {
+                    min: [0, 5, 0],
+                    max: [0, 5, 9],
+                },
+                ..hello.clone()
+            },
+            Hello {
+                protocol: ProtocolRange {
+                    min: [0, 9, 0],
+                    max: [0, 1, 0],
+                },
+                ..hello.clone()
+            },
+            Hello {
+                data_schema_hash: [0; 8],
+                ..hello.clone()
+            },
+            Hello {
+                kind: DeviceKind::Tracker,
+                ..hello
+            },
+        ] {
+            assert!(check_marker_hello(&encode(invalid)).is_err());
+        }
+        assert!(check_marker_hello(&response[..response.len() - 1]).is_err());
+        let mut duplicate = response.clone();
+        duplicate.extend_from_slice(&response);
+        assert!(check_marker_hello(&duplicate).is_err());
+    }
 
     #[test]
     fn discovery_names_merge_per_address_and_radio() {

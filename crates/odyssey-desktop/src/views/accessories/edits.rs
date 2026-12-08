@@ -39,13 +39,13 @@ impl AccessoriesView {
             ) != PairingWindow::Open
         {
             self.edit_error = Some(
-                "Marker board is not reporting an open pairing window. Hold its power button for 3 seconds, then wait for Pairing window open.".into(),
+                "The marker board isn't ready to pair. Hold its power button for 3 seconds and wait for 'Ready to pair'. Then try again.".into(),
             );
             cx.notify();
             return;
         }
         let Some(client) = self.hub.read(cx).client() else {
-            self.edit_error = Some("Cannot enroll accessory: hub is disconnected.".into());
+            self.edit_error = Some("Couldn't pair the accessory. Odyssey isn't ready yet. Wait a moment and try again.".into());
             cx.notify();
             return;
         };
@@ -69,12 +69,12 @@ impl AccessoriesView {
                     }
                     Err(error) => {
                         let hint = if info.ty == AccessoryType::MarkerControlBoard {
-                            " If the physical pairing window closed, hold the board’s power button for 3 seconds and wait for Pairing window open before retrying."
+                            " Hold the marker board's power button for 3 seconds. Wait for 'Ready to pair' and try again."
                         } else {
-                            ""
+                            " Check that the accessory is on and nearby, then try again."
                         };
                         this.edit_error = Some(format!(
-                            "Enrollment failed: {error}. Previous radio assignment is unchanged.{hint}"
+                            "Couldn't pair the accessory. Its saved Bluetooth connection hasn't changed.{hint} ({error})"
                         ));
                         this.radio_drafts.remove(&id);
                         this.forget_shown_assignments();
@@ -93,7 +93,7 @@ impl AccessoriesView {
             return;
         }
         let Some(client) = self.hub.read(cx).client() else {
-            self.edit_error = Some("Cannot reset marker mode: hub is disconnected.".into());
+            self.edit_error = Some("Couldn't reset automatic mode. Odyssey isn't ready yet. Wait a moment and try again.".into());
             cx.notify();
             return;
         };
@@ -113,7 +113,9 @@ impl AccessoriesView {
             .and_then(std::convert::identity);
             let _ = this.update(cx, |this, cx| {
                 if let Err(error) = outcome {
-                    this.edit_error = Some(format!("Reset to Auto failed: {error}"));
+                    this.edit_error = Some(format!(
+                        "Couldn't reset automatic mode. Check that the marker board is on and nearby. Then press Reset automatic mode again. ({error})"
+                    ));
                 }
                 this.edit_pending = false;
                 this.resetting = None;
@@ -128,7 +130,7 @@ impl AccessoriesView {
             return;
         }
         let Some(client) = self.hub.read(cx).client() else {
-            self.marker_ota_result = Some((id, Err("Hub is disconnected.".into())));
+            self.marker_ota_result = Some((id, Err("Odyssey isn't ready yet.".into())));
             cx.notify();
             return;
         };
@@ -204,7 +206,7 @@ impl AccessoriesView {
         let Some(client) = self.hub.read(cx).client() else {
             tracing::warn!("Failed to {action} accessory: not connected to the hub");
             self.edit_pending = false;
-            self.edit_error = Some(format!("Cannot {action} accessory: hub is disconnected."));
+            self.edit_error = Some("Couldn't save the accessory change. Odyssey isn't ready yet. Wait a moment and try again.".into());
             self.forget_shown_assignments();
             cx.notify();
             return;
@@ -226,7 +228,9 @@ impl AccessoriesView {
             let _ = this.update(cx, |this, cx| {
                 if let Err(error) = outcome {
                     tracing::error!("Failed to {action} accessory: {error}");
-                    this.edit_error = Some(format!("Failed to {action} accessory: {error}"));
+                    this.edit_error = Some(format!(
+                        "Couldn't save the accessory change. Try again. ({error})"
+                    ));
                     this.forget_shown_assignments();
                 }
                 this.edit_pending = false;

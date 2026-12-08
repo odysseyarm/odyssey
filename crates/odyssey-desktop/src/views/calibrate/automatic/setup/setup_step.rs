@@ -104,7 +104,7 @@ impl Render for SetupStep {
                 .into_any_element(),
         );
         content.push(
-            Self::section(p, "2. Which screen?", true)
+            Self::section(p, "2. Which display?", true)
                 .child(self.screen_picker.clone())
                 .child(screen_number_picker(p, &wizard, cx))
                 .into_any_element(),
@@ -124,15 +124,21 @@ impl Render for SetupStep {
         );
         content.push(
             Self::section(p, size_title, false)
-                .child(size_section(p, &wizard, &self.size_box, &self.opens.size, cx))
+                .child(size_section(
+                    p,
+                    &wizard,
+                    &self.size_box,
+                    &self.opens.size,
+                    cx,
+                ))
                 .child(self.helper.clone())
                 .child(plain_details(
                     "scale-board",
                     p,
-                    "Scale board (optional, prototype)",
+                    "Scale board (optional)",
                     vec![
                         div()
-                            .child("Print files for the scale board. It does not change your calibration yet.")
+                            .child("The scale board doesn't change your calibration.")
                             .into_any_element(),
                         self.scale_board.clone().into_any_element(),
                     ],
@@ -144,8 +150,8 @@ impl Render for SetupStep {
 
         step_page(
             p,
-            "Let's calibrate a screen",
-            Some("A few quick questions, then we'll point the camera at the screen.".into()),
+            "Calibrate a screen",
+            Some("Choose a display and camera, then press Continue.".into()),
             content,
             vec![
                 div().into_any_element(),

@@ -11,7 +11,13 @@ use crate::device_tasks::tracking::calculate_zero_offset_from_tracking_event;
 impl DeviceHandler {
     pub(super) async fn on_reset_zero(&mut self) {
         debug!("ResetZero requested for {:02x?}", self.device.uuid);
-        self.forget_stored_offset().await;
+        let saved = Self::saved_offset(self.device.uuid).await;
+        let mut offsets = self.context.device_offsets.lock().await;
+        match saved {
+            Some(offset) => offsets.insert(self.device.uuid, offset),
+            None => offsets.remove(&self.device.uuid),
+        };
+        drop(offsets);
         self.context
             .emit_device_event(&self.device, DeviceEventKind::ZeroResult(true));
     }
@@ -21,9 +27,13 @@ impl DeviceHandler {
             "ClearZero - removing stored device offset for {:02x?}",
             self.device.uuid
         );
-        self.forget_stored_offset().await;
         self.context
-            .emit_device_event(&self.device, DeviceEventKind::SaveZeroResult(true));
+            .device_offsets
+            .lock()
+            .await
+            .remove(&self.device.uuid);
+        self.context
+            .emit_device_event(&self.device, DeviceEventKind::ZeroResult(true));
     }
 
     pub(super) async fn on_save_zero(&mut self) {
@@ -99,12 +109,17 @@ impl DeviceHandler {
         }
     }
 
-    async fn forget_stored_offset(&mut self) {
-        self.context
-            .device_offsets
-            .lock()
+    /// The offset last written to the configuration for this unit.
+    async fn saved_offset(uuid: [u8; 6]) -> Option<Isometry3<f32>> {
+        #[cfg(feature = "sim")]
+        if !crate::sim::persists(uuid) {
+            return None;
+        }
+        odyssey_hub_common::config::device_offsets_async()
             .await
-            .remove(&self.device.uuid);
+            .into_value()
+            .get(&uuid)
+            .copied()
     }
 }
 

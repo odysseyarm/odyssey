@@ -16,8 +16,6 @@ odyssey-hub-common = { workspace = true }
 odyssey-protocol = { path = "../odyssey-protocol", default-features = false, features = ["std"] }
 prost = "0.12.4"
 tonic = { workspace = true, features = ["prost"] }
-odyssey-usb = { workspace = true }
-postcard = { workspace = true }
 
 [build-dependencies]
 tonic-build = "0.11.0"

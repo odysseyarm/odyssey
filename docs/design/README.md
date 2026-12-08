@@ -1,7 +1,7 @@
 # Odyssey Arm style guide
 
 One look for everything with the Odyssey Arm name on it: the website, Odyssey
-Desktop, the SDK docs, firmware-facing tools and the games. The values live in
+Desktop, the SDK docs, firmware-facing tools, and the games. The values live in
 [`tokens.css`](./tokens.css). This page says what they are for.
 
 | Surface | Where the tokens come in |
@@ -40,7 +40,7 @@ the website repository, `src/assets/images/`:
 | `logo-dark.png` | Emblem and dark wordmark, on light backgrounds |
 
 - Keep clear space of at least half the emblem's width on every side.
-- Never recolour, outline, rotate, stretch or put a shadow behind it.
+- Never recolour, outline, rotate, stretch, or put a shadow behind it.
 - Never put the emblem on orange, because the ochre ring disappears.
 - Below 24 px, use the emblem alone, without the wordmark.
 - In running text and UI chrome, the product is "Odyssey" and the company is
@@ -89,7 +89,7 @@ where `#111111` reaches 9.6:1.
 Each status has a fill, an `-ink` for text on neutral or soft backgrounds, and
 a `-soft` tint. Status colours mean something, so never use them for
 decoration. Only the warning and danger fills carry text (with the colour
-given). Success and info fills are for dots, shapes and overlays.
+given). Success and info fills are for dots, shapes, and overlays.
 
 | Status | Fill | Ink (light / dark) | Soft (light / dark) | Means |
 |---|---|---|---|---|
@@ -112,16 +112,16 @@ dark outline or backdrop. The soft and ink values are for UI surfaces.
 ### Contrast
 
 Every text role above meets WCAG AA (4.5:1) on `canvas`, `surface`,
-`surface-alt` and `surface-hover` in both themes. The one exception is
+`surface-alt`, and `surface-hover` in both themes. The one exception is
 `fg-faint`, which is for non-text use and placeholders. Check a new pair before
 shipping it.
 
 ## Type
 
-- **Inter** (variable, weights 100–900), with the system UI font as fallback.
-  The website ships it. The desktop app does not bundle a font and uses the
-  system UI font, because GPUI has no font loader wired up yet. Monospace is
-  the platform's UI monospace.
+- **Inter** is the interface font. The website uses the variable font. Desktop
+  bundles Inter 4.1 as static faces and loads them privately, so users do not
+  need to install a font. The platform supplies fallback glyphs for characters
+  Inter does not cover. Fixed-width text uses the platform monospace font.
 - Headings: bold, tracking `-0.03em`, balanced wrapping, `fg-strong`.
 - Body: 15–17 px, line height 1.5–1.6. Desktop UI text is 14 px with 12 px for
   captions and badges.
@@ -151,7 +151,7 @@ shipping it.
 - Ease `--oa-ease-out` (`cubic-bezier(0.22, 1, 0.36, 1)`), 150 ms for colour
   and hover, 200–300 ms for movement, up to 1 s for reveal-on-scroll.
 - Buttons with a fill lift by 1 px on hover.
-- Honour reduced motion: no lifts, reveals or looping animations when the
+- Honour reduced motion: no lifts, reveals, or looping animations when the
   system asks for less motion. Status pulses are the exception only when they
   are the sole sign that something is live.
 - Live detection messages must not move sliders or action buttons. Changes in
@@ -193,6 +193,15 @@ A few things are left unbranded on purpose. The calibration patterns the camera
 photographs are pure black and white with exact geometry. Crosshair images and
 the zero target are unbranded too.
 
+### Firmware updates
+
+An installable firmware update appears in one panel inside the device card.
+Its heading carries the update status, with version details and a short instruction
+below it. The Update button stays inside the panel while long versions wrap.
+Required updates use `warning-ink` for the heading and ordinary text colours for
+the details. The device heading does not repeat the warning, and an unknown
+installed version is not presented as `v0.0.0`.
+
 ## Writing
 
 - Say what happened and what to do next: "The dongle did not answer. Unplug it
@@ -228,7 +237,7 @@ variables from every stylesheet:
   light or high-contrast option for accessibility is welcome.
 - HUD text over the scene always sits on a dark backing (`canvas` at 70–80%
   opacity) or carries a dark outline, so it reads over any background.
-- Orange is for the player's own reticle, score and the next action. Status
+- Orange is for the player's own reticle, score, and the next action. Status
   colours keep their meaning (hit: success, miss: danger).
 - Menus follow the desktop components: pill buttons, one primary per screen,
   14 px card corners.

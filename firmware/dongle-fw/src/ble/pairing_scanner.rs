@@ -17,9 +17,8 @@ pub async fn background_scanner_task(
 ) -> ! {
     info!("Background scanner task started");
 
-    let host = stack.build();
-    let central = host.central;
-    let mut scanner = Scanner::new(central);
+    let mut central = stack.central();
+    let mut scanner = Scanner::new(&mut central);
 
     let config = ScanConfig {
         active: true,

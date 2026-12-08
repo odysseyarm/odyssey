@@ -4,7 +4,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_time::{Duration, Instant, Timer};
-use odyssey_protocol::control::usb_mux::{PairingError, PairingOutcome, UsbMuxCtrlMsg};
+use odyssey_protocol::v1::{BondedDevice, DongleToHost, PairingError, PairingResult};
 
 static PAIRING: AtomicBool = AtomicBool::new(false);
 static DEADLINE: Mutex<CriticalSectionRawMutex, RefCell<Option<Instant>>> =
@@ -33,10 +33,17 @@ pub(crate) fn enter_with_timeout(timeout: Duration) {
     DEADLINE.lock(|deadline| *deadline.borrow_mut() = Some(Instant::now() + timeout));
 }
 
+/// Sends a pairing outcome on bulk IN with the other unsolicited messages. EP0 carries only
+/// responses, so the host never polls it for events.
+pub(crate) fn report(result: Result<BondedDevice, PairingError>) {
+    let message = DongleToHost::PairingResult(PairingResult { result });
+    if crate::HOST_RESPONSES.try_send(message).is_err() {
+        defmt::warn!("HOST_RESPONSES full, dropped the pairing result");
+    }
+}
+
 /// Blinks the pairing LED while pairing is active and ends pairing at its
-/// deadline. The timeout goes straight into the EP0 control event queue, so
-/// the host reads it on its next control poll whether or not the bulk
-/// endpoints are configured.
+/// deadline.
 #[embassy_executor::task]
 pub async fn pairing_led_task(mut blue: embassy_nrf::gpio::Output<'static>) -> ! {
     loop {
@@ -50,9 +57,7 @@ pub async fn pairing_led_task(mut blue: embassy_nrf::gpio::Output<'static>) -> !
                 DEADLINE.lock(|deadline| deadline.borrow().is_some_and(|dl| Instant::now() >= dl));
             if is_active() && expired {
                 cancel();
-                crate::control::try_send_event(UsbMuxCtrlMsg::PairingResult(PairingOutcome::Err(
-                    PairingError::Timeout,
-                )));
+                report(Err(PairingError::Timeout));
             }
         } else {
             blue.set_high();

@@ -1,16 +1,15 @@
 //! The device's configuration as one value.
 //!
-//! The wire protocol reads a setting at a time ([`ConfigKind`]). [`GeneralSettings`]
-//! collects all of them, and `read_with` is the one reader behind both
-//! `VmDevice::read_all_config` (`vm_device.rs`) and `read_all_config_ctrl`
-//! (`vm_device/control_endpoint.rs`). Each passes its own single-setting read
-//! (`read_config`, `read_config_ctrl`).
+//! The wire protocol reads a setting at a time ([`ConfigId`]). [`GeneralSettings`]
+//! collects all of them, and `read_with` is the reader behind `VmDevice::read_all_config`
+//! (`vm_device.rs`), which passes its single-setting `read_config`.
 
 use nalgebra::Isometry3;
 use odyssey_common::ocv_types::{MinimalCameraCalibrationParams, OpenCVMatrix3, OpenCVMatrix5x1};
+use odyssey_protocol::v1::{ConfigId, ConfigValue};
+use odyssey_protocol::{AccelConfig, GyroConfig};
 use opencv_ros_camera::RosOpenCvIntrinsics;
 
-use crate::packets::vm::{AccelConfig, ConfigKind, GeneralConfig, GyroConfig};
 use crate::{Error, Result};
 
 /// Default impact threshold of a device that has none stored.
@@ -37,7 +36,8 @@ fn default_camera_intrinsics() -> RosOpenCvIntrinsics<f32> {
 }
 
 /// Every configuration value of a device in one struct. The device protocol
-/// hands them out one [`ConfigKind`] at a time.
+/// hands them out one [`ConfigId`] at a time. Calibrations are the types firmware and the hub
+/// store; the wire types convert to them.
 ///
 /// Since: Odyssey Desktop 0.6.0.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -74,53 +74,53 @@ impl Default for GeneralSettings {
 
 impl GeneralSettings {
     /// Reads every setting with `read_config`, which asks the device for one
-    /// [`ConfigKind`] over whichever channel the caller has. Reads run in
-    /// sequence; a reply of the wrong [`GeneralConfig`] variant is an error, and a
+    /// [`ConfigId`] over whichever channel the caller has. Reads run in
+    /// sequence; a reply of the wrong [`ConfigValue`] variant is an error, and a
     /// camera model that does not convert fails with `InvalidCameraModel`.
     pub(super) async fn read_with<Read>(
-        mut read_config: impl FnMut(ConfigKind) -> Read,
+        mut read_config: impl FnMut(ConfigId) -> Read,
     ) -> Result<Self>
     where
-        Read: Future<Output = Result<GeneralConfig>>,
+        Read: Future<Output = Result<ConfigValue>>,
     {
-        let impact_threshold = read_config(ConfigKind::ImpactThreshold).await?;
-        let suppress_ms = read_config(ConfigKind::SuppressMs).await?;
-        let accel_config = read_config(ConfigKind::AccelConfig).await?;
-        let gyro_config = read_config(ConfigKind::GyroConfig).await?;
-        let camera_model_nf = read_config(ConfigKind::CameraModelNf).await?;
-        let camera_model_wf = read_config(ConfigKind::CameraModelWf).await?;
-        let stereo_iso = read_config(ConfigKind::StereoIso).await?;
+        let impact_threshold = read_config(ConfigId::ImpactThreshold).await?;
+        let suppress_ms = read_config(ConfigId::SuppressMs).await?;
+        let accel_config = read_config(ConfigId::Accel).await?;
+        let gyro_config = read_config(ConfigId::Gyro).await?;
+        let camera_model_nf = read_config(ConfigId::CameraNf).await?;
+        let camera_model_wf = read_config(ConfigId::CameraWf).await?;
+        let stereo_iso = read_config(ConfigId::StereoIso).await?;
 
-        let GeneralConfig::ImpactThreshold(impact_threshold) = impact_threshold else {
+        let ConfigValue::ImpactThreshold(impact_threshold) = impact_threshold else {
             return Err(Error::unexpected(&impact_threshold));
         };
-        let GeneralConfig::SuppressMs(suppress_ms) = suppress_ms else {
+        let ConfigValue::SuppressMs(suppress_ms) = suppress_ms else {
             return Err(Error::unexpected(&suppress_ms));
         };
-        let GeneralConfig::AccelConfig(accel_config) = accel_config else {
+        let ConfigValue::Accel(accel_config) = accel_config else {
             return Err(Error::unexpected(&accel_config));
         };
-        let GeneralConfig::GyroConfig(gyro_config) = gyro_config else {
+        let ConfigValue::Gyro(gyro_config) = gyro_config else {
             return Err(Error::unexpected(&gyro_config));
         };
-        let GeneralConfig::CameraModelNf(camera_model_nf) = camera_model_nf else {
+        let ConfigValue::CameraNf(camera_model_nf) = camera_model_nf else {
             return Err(Error::unexpected(&camera_model_nf));
         };
-        let GeneralConfig::CameraModelWf(camera_model_wf) = camera_model_wf else {
+        let ConfigValue::CameraWf(camera_model_wf) = camera_model_wf else {
             return Err(Error::unexpected(&camera_model_wf));
         };
-        let GeneralConfig::StereoIso(stereo_iso) = stereo_iso else {
+        let ConfigValue::StereoIso(stereo_iso) = stereo_iso else {
             return Err(Error::unexpected(&stereo_iso));
         };
 
         Ok(Self {
             impact_threshold,
             suppress_ms,
-            accel_config,
-            gyro_config,
-            camera_model_nf: camera_intrinsics_from_wire(camera_model_nf)?,
-            camera_model_wf: camera_intrinsics_from_wire(camera_model_wf)?,
-            stereo_iso,
+            accel_config: accel_config.into(),
+            gyro_config: gyro_config.into(),
+            camera_model_nf: camera_intrinsics_from_wire(camera_model_nf.into())?,
+            camera_model_wf: camera_intrinsics_from_wire(camera_model_wf.into())?,
+            stereo_iso: stereo_iso.into(),
         })
     }
 }

@@ -1,7 +1,4 @@
-use super::semver::semver_at_least;
-
-/// First device protocol whose firmware picks its data link itself.
-const AUTO_TRANSPORT_PROTOCOL: [u16; 3] = [0, 1, 6];
+use odyssey_protocol::v1::{Capabilities, Hello};
 
 /// Who decides which link a unit streams its reports over.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -16,10 +13,10 @@ pub(crate) enum TransportSelection {
 }
 
 impl TransportSelection {
-    /// `protocol` is the device protocol version the unit reports, on either the control
-    /// endpoint or the packet interface. Both carry the same value.
-    pub(super) fn for_protocol(protocol: [u16; 3]) -> Self {
-        if semver_at_least(protocol, AUTO_TRANSPORT_PROTOCOL) {
+    /// A unit that lists `AUTO_TRANSPORT` in its `Hello` picks its own link; any other
+    /// unit leaves the choice to the user.
+    pub(super) fn for_hello(hello: &Hello) -> Self {
+        if hello.capabilities.contains(Capabilities::AUTO_TRANSPORT) {
             Self::Automatic
         } else {
             Self::Manual
@@ -29,25 +26,34 @@ impl TransportSelection {
 
 #[cfg(test)]
 mod tests {
+    use odyssey_protocol::v1::DeviceKind;
+
     use super::*;
 
+    fn hello(capabilities: Capabilities) -> Hello {
+        Hello::new(
+            DeviceKind::Tracker,
+            0x5211,
+            [0; 6],
+            [1, 0, 0],
+            "1.0.0".parse().expect("short enough"),
+            capabilities,
+            512,
+        )
+        .negotiate(odyssey_protocol::v1::HostHello {
+            protocol: odyssey_protocol::PROTOCOL_RANGE,
+        })
+    }
+
     #[test]
-    fn firmware_from_protocol_0_1_6_picks_its_own_transport() {
+    fn only_a_hello_listing_auto_transport_selects_automatically() {
         assert_eq!(
-            TransportSelection::for_protocol([0, 1, 5]),
-            TransportSelection::Manual
-        );
-        assert_eq!(
-            TransportSelection::for_protocol([0, 0, 0]),
-            TransportSelection::Manual
-        );
-        assert_eq!(
-            TransportSelection::for_protocol([0, 1, 6]),
+            TransportSelection::for_hello(&hello(Capabilities::AUTO_TRANSPORT)),
             TransportSelection::Automatic
         );
         assert_eq!(
-            TransportSelection::for_protocol([0, 2, 0]),
-            TransportSelection::Automatic
+            TransportSelection::for_hello(&hello(Capabilities::default())),
+            TransportSelection::Manual
         );
     }
 }

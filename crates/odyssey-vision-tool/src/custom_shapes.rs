@@ -1,5 +1,5 @@
-use eframe::egui::{self, Align2, Color32, FontId, Painter, Pos2, Shape, Stroke, Vec2};
-use nalgebra::{Matrix3, Point2, Rotation2, Transform2, Vector2};
+use eframe::egui::{self, Align2, Color32, FontId, Painter, Pos2, Stroke, Vec2};
+use nalgebra::{Matrix3, Point2, Transform2};
 
 /// Colour of on-canvas labels, readable on the dark canvas background.
 pub(crate) const TEXT_COLOR: Color32 = Color32::from_gray(220);
@@ -125,33 +125,6 @@ pub(crate) fn draw_marker(painter: &Painter, position: Pos2, label: &str, stroke
 pub(crate) fn draw_marker_rotated(painter: &Painter, position: Pos2, label: &str, stroke: Stroke) {
     draw_crosshair_rotated(painter, position, 50.0, stroke);
     draw_text(painter, position + egui::vec2(20.0, 50.0), label);
-}
-
-/// Fills a rectangle defined by boundaries (`[left, down, right, up]`) and transforms.
-pub(crate) fn fill_rectangle(
-    painter: &Painter,
-    bounds: &[f64; 4],
-    gravity_rot: &Rotation2<f64>,
-    draw_tf: &Transform2<f64>,
-    fill: Color32,
-) {
-    let corner = Point2::new(bounds[0] - 0.5, bounds[3] - 0.5);
-    let width = bounds[2] - bounds[0];
-    let height = bounds[1] - bounds[3];
-    let a = gravity_rot * corner;
-    let horiz = gravity_rot * Vector2::x() * width;
-    let vert = gravity_rot * Vector2::y() * height;
-    let points = [
-        draw_tf * a,
-        draw_tf * (a + horiz),
-        draw_tf * (a + horiz + vert),
-        draw_tf * (a + vert),
-    ];
-    painter.add(Shape::convex_polygon(
-        points.iter().map(|p| to_pos(*p)).collect(),
-        fill,
-        Stroke::NONE,
-    ));
 }
 
 /// Draws monospace text with its top-left corner at `pos`.

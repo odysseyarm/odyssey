@@ -13,11 +13,7 @@ let
   manifest = builtins.fromTOML (
     builtins.readFile (common.source + "/crates/odyssey-desktop/Cargo.toml")
   );
-  version =
-    let
-      buildVersion = builtins.getEnv "ODYSSEY_BUILD_VERSION";
-    in
-    if buildVersion == "" then manifest.package.version else buildVersion;
+  version = common.buildVersionFor manifest.package.version;
   packager = manifest.package.metadata.packager;
   mainBinary =
     (lib.findFirst (
@@ -27,7 +23,7 @@ let
     lib.findFirst (lib.hasSuffix ".png") (throw "odyssey-desktop packager metadata has no png icon")
       packager.icons;
   icon = common.source + "/crates/odyssey-desktop/${iconPath}";
-  notices = ../THIRD_PARTY_NOTICES.txt;
+  notices = common.desktopNotices;
   imageName = "Odyssey-${version}-x86_64.AppImage";
 
   # The desktop app only: no opencv (nothing in its dependency graph links it),

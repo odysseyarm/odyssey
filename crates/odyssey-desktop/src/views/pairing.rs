@@ -70,13 +70,8 @@ impl Render for PairingView {
         sections.push(
             div()
                 .child(
-                    button(
-                        "pairing-done",
-                        "Back to setup / Done",
-                        ButtonKind::Secondary,
-                        p,
-                    )
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(PairingEvent::Done))),
+                    button("pairing-done", "Back to Setup", ButtonKind::Secondary, p)
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(PairingEvent::Done))),
                 )
                 .into_any_element(),
         );
@@ -85,9 +80,12 @@ impl Render for PairingView {
             sections.push(
                 card(p)
                     .child(card_title(p, "Nothing to pair yet").mb_1())
-                    .child(div().text_sm().text_color(p.fg_muted).child(
-                        "Plug a dongle or a device into this computer. They appear here as soon as the hub finds them.",
-                    ))
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(p.fg_muted)
+                            .child("Plug a dongle or tracker into this computer."),
+                    )
                     .into_any_element(),
             );
         }
@@ -130,7 +128,14 @@ impl Render for PairingView {
         page(
             p,
             "Pair tracker",
-            Some("Connect the dongle and tracker. Start Pair on the dongle, then start pairing on the tracker using its button or the controls below. Keep both nearby until a result appears. Pairing can take up to two minutes; retry Pair after a failure. Return to setup when finished.".into()),
+            Some(
+                "1. Plug the dongle and tracker into this computer.\n\
+                 2. Press Start pairing next to the dongle.\n\
+                 3. Press the button on the tracker or press Start pairing next to the tracker.\n\
+                 4. Keep the tracker near the dongle. Wait up to 2 minutes.\n\
+                 5. If pairing fails, press Pair again. When finished, press Back to Setup."
+                    .into(),
+            ),
             sections,
         )
     }

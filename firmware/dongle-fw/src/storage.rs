@@ -18,19 +18,22 @@ use bt_hci::param::BdAddr;
 use cfg_noodle::flash::Flash;
 use cfg_noodle::minicbor::{CborLen, Decode, Encode};
 use cfg_noodle::mutex::raw_impls::cs::CriticalSectionRawMutex as NoodleRawMutex;
-use cfg_noodle::sequential_storage::cache::NoCache;
+use cfg_noodle::sequential_storage::cache::{Cache, Uncached};
 use cfg_noodle::{NdlDataStorage, StorageList, StorageListNode};
 use defmt::{info, unwrap};
 use embassy_executor::Spawner;
+use embassy_futures::join::join3;
 use embassy_futures::select::{Either, select};
 use embassy_nrf::nvmc::PAGE_SIZE;
 use embassy_sync::blocking_mutex::raw::{CriticalSectionRawMutex, ThreadModeRawMutex};
 use embassy_sync::mutex::Mutex as AsyncMutex;
 use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Timer, WithTimeout};
-use odyssey_protocol::mux::MAX_DEVICES;
+use odyssey_protocol::v1::MAX_DEVICES;
 pub(crate) use settings_region::get_settings_region;
 use static_cell::StaticCell;
+
+use crate::nvmc_flash::SharedFlash;
 
 pub(crate) static LIST: StorageList<NoodleRawMutex> = StorageList::new();
 
@@ -39,6 +42,7 @@ static NODE_ACCESSORY_BONDS: StorageListNode<AccessoryBondsSettings> =
     StorageListNode::new("settings/accessory_bonds");
 static COMMIT_PENDING: AtomicBool = AtomicBool::new(false);
 static COMMIT_RESULT: Signal<ThreadModeRawMutex, Result<(), ()>> = Signal::new();
+static COMMIT_LOCK: AsyncMutex<ThreadModeRawMutex, ()> = AsyncMutex::new(());
 static ACCESSORY_STORES: embassy_sync::channel::Channel<
     ThreadModeRawMutex,
     (BondData, usize, u64),
@@ -102,11 +106,12 @@ static SETTINGS_FLUSH: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 
 pub(crate) static SETTINGS_CELL: StaticCell<Settings> = StaticCell::new();
 
+type NoCache = Cache<Uncached, Uncached, Uncached>;
+
 // cfg-noodle's scratch buffer is static. On the task stack it would overflow.
-const STORAGE_BUF_SIZE: usize =
-    <Flash<nrf_mpsl::Flash<'static>, NoCache> as NdlDataStorage>::MAX_ELEM_SIZE;
+const STORAGE_BUF_SIZE: usize = <Flash<SharedFlash, NoCache> as NdlDataStorage>::MAX_ELEM_SIZE;
 static STORAGE_BUF: StaticCell<[u8; STORAGE_BUF_SIZE]> = StaticCell::new();
-static STORAGE_FLASH: StaticCell<Flash<nrf_mpsl::Flash<'static>, NoCache>> = StaticCell::new();
+static STORAGE_FLASH: StaticCell<Flash<SharedFlash, NoCache>> = StaticCell::new();
 
 /// One device's bond: address, LTK, IRK and security level.
 pub(crate) type BondData = odyssey_protocol::control::BondEntry;
@@ -191,31 +196,17 @@ impl Default for DeviceNamesSettings {
 
 #[embassy_executor::task]
 async fn settings_worker(
-    flash_dev: nrf_mpsl::Flash<'static>,
+    flash_dev: SharedFlash,
     region: core::ops::Range<u32>,
     auto_interval: Duration,
 ) {
-    let flash = STORAGE_FLASH.init(Flash::new(flash_dev, region, NoCache::new()));
+    let flash = STORAGE_FLASH.init(Flash::new(flash_dev, region, Cache::new_uncached()));
 
     // Static rather than on the task stack, which it would overflow.
     let buffer = STORAGE_BUF.init([0u8; STORAGE_BUF_SIZE]);
 
     // The worker starts at once. There is no SoftDevice readiness to wait for.
     loop {
-        let read_fut = async {
-            LIST.needs_read().await;
-            loop {
-                if LIST
-                    .needs_read()
-                    .with_timeout(Duration::from_millis(100))
-                    .await
-                    .is_err()
-                {
-                    break;
-                }
-            }
-        };
-
         let write_fut = async {
             let wait_write = async {
                 LIST.needs_write().await;
@@ -240,8 +231,8 @@ async fn settings_worker(
         // Flushes eventually even if nothing signals.
         let tick_fut = Timer::after(auto_interval);
 
-        match select(read_fut, select(write_fut, tick_fut)).await {
-            Either::First(_) => {
+        match select(LIST.needs_read(), select(write_fut, tick_fut)).await {
+            Either::First(()) => {
                 defmt::debug!("Storage: starting process_reads");
                 match LIST.process_reads(&mut *flash, &mut buffer[..]).await {
                     Ok(rpt) => defmt::debug!("process_reads ok: {:?}", rpt),
@@ -286,6 +277,14 @@ pub(crate) fn settings_flush_now() {
     SETTINGS_FLUSH.signal(());
 }
 
+pub(crate) async fn commit_settings() -> Result<(), ()> {
+    let _commit = COMMIT_LOCK.lock().await;
+    COMMIT_RESULT.reset();
+    COMMIT_PENDING.store(true, Ordering::Release);
+    settings_flush_now();
+    COMMIT_RESULT.wait().await
+}
+
 pub(crate) struct Settings {
     #[allow(dead_code)]
     bonds: AsyncMutex<ThreadModeRawMutex, BondsSettings>,
@@ -322,15 +321,11 @@ impl Settings {
         next.slots[slot] = Some(bond);
         let mut node = NODE_ACCESSORY_BONDS.attach(&LIST).await.map_err(|_| ())?;
         node.write(&next).await.map_err(|_| ())?;
-        COMMIT_RESULT.reset();
-        COMMIT_PENDING.store(true, Ordering::Release);
-        settings_flush_now();
-        let result = COMMIT_RESULT.wait().await;
+        let result = commit_settings().await;
         if result.is_ok() {
             *saved = next;
             Ok(())
         } else {
-            COMMIT_PENDING.store(false, Ordering::Release);
             node.write(&*saved).await.map_err(|_| ())?;
             settings_flush_now();
             Err(())
@@ -575,7 +570,7 @@ impl Settings {
 /// pages, or if called twice.
 pub(crate) async fn init_settings(
     spawner: &Spawner,
-    flash_dev: nrf_mpsl::Flash<'static>,
+    flash_dev: SharedFlash,
 ) -> &'static mut Settings {
     let region = get_settings_region();
     assert!((region.end - region.start) as usize >= 2 * PAGE_SIZE);
@@ -597,19 +592,18 @@ pub(crate) async fn init_settings(
         Duration::from_secs(10),
     )));
 
-    // The worker fills these in from flash as they attach.
-    let h_bonds = NODE_BONDS
-        .attach_with_default(&LIST, BondsSettings::default)
-        .await
-        .unwrap();
-    let h_device_names = NODE_DEVICE_NAMES
-        .attach_with_default(&LIST, DeviceNamesSettings::default)
-        .await
-        .unwrap();
-    let h_accessory_bonds = NODE_ACCESSORY_BONDS
-        .attach_with_default(&LIST, AccessoryBondsSettings::default)
-        .await
-        .unwrap();
+    // Attached together so one flash read serves all three.
+    let (h_bonds, h_device_names, h_accessory_bonds) = join3(
+        NODE_BONDS.attach_with_default(&LIST, BondsSettings::default),
+        NODE_DEVICE_NAMES.attach_with_default(&LIST, DeviceNamesSettings::default),
+        NODE_ACCESSORY_BONDS.attach_with_default(&LIST, AccessoryBondsSettings::default),
+    )
+    .await;
+    let (h_bonds, h_device_names, h_accessory_bonds) = (
+        h_bonds.unwrap(),
+        h_device_names.unwrap(),
+        h_accessory_bonds.unwrap(),
+    );
 
     let bonds_data = h_bonds.load();
     let bond_count = bonds_data.slots.iter().filter(|b| b.is_some()).count();

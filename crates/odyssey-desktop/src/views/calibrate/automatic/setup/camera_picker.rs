@@ -29,7 +29,7 @@ pub(super) fn camera_picker(
         CameraList::Failed(error) => no_camera(
             p,
             "Couldn't look for cameras".into(),
-            "Unplug the camera and plug it back in. If this keeps happening, restart the app."
+            "Unplug the camera and plug it back in. If this keeps happening, restart Odyssey."
                 .into(),
             vec![error.clone()],
             None,
@@ -43,7 +43,7 @@ pub(super) fn camera_picker(
         CameraList::Found(list) if list.is_empty() => no_camera(
             p,
             "No camera found".into(),
-            "Plug in the Orbbec camera with its USB cable. This page notices by itself.".into(),
+            "Plug in the Orbbec camera with its USB cable.".into(),
             Vec::new(),
             None,
             details_open,
@@ -183,18 +183,18 @@ fn camera_support_notice(
     if notice.offer_download {
         actions = match sdk_install::delivery() {
             Delivery::Link => actions.child(
-                button("get-sdk", "Get the Orbbec SDK", ButtonKind::Primary, p)
+                button("get-sdk", "Get camera software", ButtonKind::Primary, p)
                     .on_click(|_, _, cx| cx.open_url(SDK_DOWNLOAD_URL)),
             ),
             Delivery::Download => actions.child(download.clone()),
             Delivery::Installer => actions.child(
                 div().max_w(px(576.0)).text_sm().text_color(p.fg_muted).child(
-                    "This copy of Odyssey doesn't download the camera software. To add Orbbec camera support, run the Odyssey installer again, choose Change, and tick \"Orbbec camera support\".",
+                    "Run the Odyssey installer again. Choose Change and tick \"Orbbec camera support\".",
                 ),
             ),
             Delivery::Offline => actions.child(
                 div().max_w(px(576.0)).text_sm().text_color(p.fg_muted).child(
-                    "Offline mode is on, so Odyssey won't download the camera software. Install it from the full Odyssey installer (the \"Orbbec camera support\" option), or ask your administrator.",
+                    "Offline mode is on. Run the full Odyssey installer and choose \"Orbbec camera support\", or ask your administrator.",
                 ),
             ),
         };

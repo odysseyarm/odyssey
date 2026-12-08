@@ -1,6 +1,6 @@
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::channel::Channel;
-use odyssey_protocol::mux::MAX_DEVICES;
+use odyssey_protocol::v1::MAX_DEVICES;
 
 use crate::storage::BondData;
 
@@ -21,7 +21,7 @@ pub(crate) static BOND_COMMANDS: Channel<CriticalSectionRawMutex, BondCommand, M
 /// Converts a trouble-host bond into the form persisted in flash.
 pub(crate) fn bonddata_from_info(info: &trouble_host::prelude::BondInformation) -> BondData {
     let mut bd_addr = [0u8; 6];
-    bd_addr.copy_from_slice(info.identity.bd_addr.raw());
+    bd_addr.copy_from_slice(info.identity.addr.addr.raw());
 
     let security_level = match info.security_level {
         trouble_host::prelude::SecurityLevel::NoEncryption => 0,
@@ -51,11 +51,16 @@ pub(crate) fn info_from_bonddata(bd: &BondData) -> trouble_host::prelude::BondIn
     };
     let irk = bd
         .irk
-        .map(|irk| trouble_host::prelude::IdentityResolvingKey::from_le_bytes(irk));
+        .and_then(trouble_host::prelude::IdentityResolvingKey::from_le_bytes);
 
     trouble_host::prelude::BondInformation {
         identity: trouble_host::prelude::Identity {
-            bd_addr: trouble_host::prelude::BdAddr::new(bd.bd_addr),
+            // Persisted bonds keep no address kind. Every Odyssey unit advertises a
+            // random static address.
+            addr: trouble_host::Address::new(
+                trouble_host::prelude::AddrKind::RANDOM,
+                trouble_host::prelude::BdAddr::new(bd.bd_addr),
+            ),
             irk,
         },
         security_level,

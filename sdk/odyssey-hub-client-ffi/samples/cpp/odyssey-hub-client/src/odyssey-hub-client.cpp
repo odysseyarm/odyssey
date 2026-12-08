@@ -100,8 +100,8 @@ void handleDeviceEvent(const ohc::DeviceEvent &event) {
     case ohc::DeviceEventKind::Tag::ZERO_RESULT:
         std::cout << " Zero result: " << (event.kind.ZERO_RESULT._0 ? "success" : "failure");
         break;
-    case ohc::DeviceEventKind::Tag::CAPABILITIES_CHANGED:
-        std::cout << " Capabilities changed";
+    case ohc::DeviceEventKind::Tag::STATE_CHANGED:
+        std::cout << " Device state changed";
         break;
     default:
         break;

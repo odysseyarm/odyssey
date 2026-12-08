@@ -86,12 +86,7 @@ impl DeviceList {
             );
             return;
         };
-        tracing::info!(
-            "Updating device {:02x?} capabilities from {:?} to {:?}",
-            updated.uuid,
-            listed.capabilities,
-            updated.capabilities
-        );
+        tracing::info!("Updating device {:02x?} state", updated.uuid);
         *listed = updated;
     }
 
@@ -105,7 +100,7 @@ impl DeviceList {
 
 #[cfg(test)]
 mod tests {
-    use odyssey_hub_common::device::{DeviceCapabilities, EventsTransport, Transport};
+    use odyssey_hub_common::device::{DeviceGate, DfuMode, EventsTransport, Transport};
     use odyssey_hub_common::firmware_version::FirmwareVersion;
 
     use super::*;
@@ -114,15 +109,19 @@ mod tests {
         Device {
             uuid: [0, 0, 0, 0, 0, uuid_tail],
             transport: Transport::Usb,
-            capabilities: DeviceCapabilities::empty(),
+            control: false,
+            dfu: DfuMode::None,
+            auto_transport: false,
             firmware_identity: FirmwareVersion::default(),
             firmware_version: [0; 3],
             events_transport: EventsTransport::Wired,
             events_connected: false,
             product_id: 0,
             name: Device::name_bytes(""),
+            netcore_known: false,
             netcore_release: 0,
             bootloader_version: [0, 0, 0],
+            gate: DeviceGate::None,
         }
     }
 

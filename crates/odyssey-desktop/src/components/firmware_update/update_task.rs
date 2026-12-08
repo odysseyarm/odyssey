@@ -24,7 +24,7 @@ use backon::Retryable as _;
 use eros::Context as _;
 use futures::FutureExt as _;
 use odyssey_hub_client::client::{Client, DeviceClient};
-use odyssey_hub_common::device::{Device, DeviceCapabilities, Transport};
+use odyssey_hub_common::device::{Device, DeviceGate, DfuMode, Transport};
 use odyssey_hub_common::firmware_version::FirmwareVersion;
 use odyssey_hub_server::firmware::ota::{
     self as host_ota, Images, LinkMtu, OtaTransport, VerifiedImage,
@@ -37,7 +37,7 @@ use super::netcore::wait_for_netcore_release;
 use super::poll_window::{poll_window, ready};
 use super::update_check::{desktop_version, format_version, is_in_bootloader};
 use super::update_manager::{FirmwareUpdateManager, radio_ota_bootloader_version};
-use super::update_state::FirmwareUpdateState;
+use super::update_state::{FACTORY_UPDATE_BODY, FirmwareUpdateState};
 use crate::runtime;
 
 const REBOOT_SETTLE_DELAY: Duration = Duration::from_millis(500);
@@ -86,17 +86,16 @@ pub(super) fn start_firmware_update(
         ))
         .catch_unwind()
         .await
-        .unwrap_or_else(|_| {
-            Err(eros::error!(
-                "The firmware update task stopped unexpectedly"
-            ))
-        });
+        .unwrap_or_else(|_| Err(eros::error!("The update stopped unexpectedly. Try again.")));
 
         if let Err(e) = result {
             tracing::error!("Firmware update failed: {e:?}");
             manager.set_state(
                 device_uuid,
-                FirmwareUpdateState::Failed(crate::error_message(&e)),
+                FirmwareUpdateState::Failed(format!(
+                    "Couldn't finish the firmware update. Follow the steps below. ({})",
+                    crate::error_message(&e)
+                )),
             );
         }
     });
@@ -118,27 +117,32 @@ async fn run_firmware_update(
         pid,
     };
 
-    let manifest = manifest.ok_or_else(|| eros::error!("No manifest available"))?;
-    // A device sitting in the bootloader has no CONTROL capability and reports
-    // no version, so it takes whatever the manifest offers. Everything else
-    // must have reported a version for the button to have been shown.
+    let manifest = manifest.ok_or_else(|| {
+        eros::error!("The list of updates isn't ready. Wait a moment and check for updates again.")
+    })?;
+    // Bootloaders and applications below the protocol floor cannot report a firmware version.
     if !is_in_bootloader(&device)
+        && device.gate != DeviceGate::UpdateRequired
         && device.firmware_version == [0, 0, 0]
         && device.firmware_identity.known().is_none()
     {
-        eros::bail!("No firmware version");
+        eros::bail!(
+            "Couldn't read the installed firmware version. Check the USB cable is pushed in firmly, then try again."
+        );
     }
     let reported_bootloader = if is_in_bootloader(&device) {
         firmware::read_bootloader_release_for_device(&device.uuid, vid, pid)
             .await
-            .map_err(|error| eros::error!("Could not read DFU bootloader version: {error}"))?
+            .map_err(|error| eros::error!("Couldn't read the version of update mode. Check the USB cable is pushed in firmly, then try again. ({error})"))?
     } else {
         let [major, minor, patch] = device.bootloader_version;
         (device.bootloader_version != [0, 0, 0])
             .then(|| semver::Version::new(u64::from(major), u64::from(minor), u64::from(patch)))
     };
     if is_in_bootloader(&device) && device_type == "atslite1" && reported_bootloader.is_none() {
-        eros::bail!("Could not verify ATS Lite bootloader version; firmware unchanged.");
+        eros::bail!(
+            "Couldn't check update mode on this ATS Lite. Its firmware hasn't changed. Contact Odyssey support."
+        );
     }
     let offer = firmware::select_firmware_with_bootloader(
         &manifest,
@@ -149,16 +153,16 @@ async fn run_firmware_update(
     );
     let Some(firmware_entry) = offer.offered else {
         if offer.format_blocked.is_some() {
-            eros::bail!(
-                "This firmware requires a different ATS Lite bootloader format. Firmware unchanged; SWD reprovisioning required."
-            );
+            eros::bail!("{FACTORY_UPDATE_BODY}");
         }
         eros::bail!(
-            "No firmware for this device type is installable by this unit and this version of Odyssey Desktop"
+            "Couldn't find firmware that both this device and the Odyssey app can use. Check for a newer version of the Odyssey app."
         );
     };
     let expected: FirmwareVersion = firmware_entry.version.parse().map_err(|error| {
-        eros::error!("Firmware release has an unreadable application version: {error}")
+        eros::error!(
+            "Couldn't read the version of this firmware update. Contact Odyssey support. ({error})"
+        )
     })?;
 
     // The net core is released separately from the application, so the entry
@@ -187,7 +191,8 @@ async fn run_firmware_update(
     session.set_state(FirmwareUpdateState::Downloading);
     let mut downloads = Downloads::fetch(&device_type, firmware_entry, &steps, over_radio).await?;
     if over_radio {
-        let client = client.ok_or_else(|| eros::error!("Hub client is disconnected"))?;
+        let client = client
+            .ok_or_else(|| eros::error!("Odyssey isn't ready yet. Wait a moment and try again."))?;
         return run_radio_ota(
             manager,
             client,
@@ -210,13 +215,13 @@ async fn run_firmware_update(
         match step {
             firmware::UpdateStep::FlashNetCore => {
                 let image = downloads.netcore.as_ref().ok_or_else(|| {
-                    eros::error!("The update plan flashes the net core but no image was downloaded")
+                    eros::error!("The update is missing the Bluetooth firmware file. Contact Odyssey support.")
                 })?;
                 session.flash_netcore(image).await?;
             }
             firmware::UpdateStep::VerifyNetCore => {
                 let image = downloads.netcore.as_ref().ok_or_else(|| {
-                    eros::error!("The update plan verifies the net core but none was written")
+                    eros::error!("The Bluetooth firmware wasn't installed. Leave it plugged in and try again.")
                 })?;
                 session.set_state(FirmwareUpdateState::VerifyingNetCore);
                 wait_for_netcore_release(manager, session.uuid, image.release).await?;
@@ -254,11 +259,12 @@ async fn run_radio_ota(
 ) -> eros::Result<()> {
     let known_bootloader_floor = radio_ota_bootloader_version(&device).ok_or_else(|| {
         eros::error!(
-            "The unit does not report a bootloader new enough for Bluetooth updates; connect USB first"
+            "This tracker needs a USB update before it can update over Bluetooth. Plug in the USB cable and try again."
         )
     })?;
-    let app_version = firmware::parse_version(&entry.version)
-        .ok_or_else(|| eros::error!("Firmware application version is invalid"))?;
+    let app_version = firmware::parse_version(&entry.version).ok_or_else(|| {
+        eros::error!("Couldn't read the version of this firmware update. Contact Odyssey support.")
+    })?;
     let application = |name: &'static str| {
         downloads
             .applications
@@ -368,10 +374,9 @@ impl DfuSession<'_> {
             slot_file
         );
 
-        let firmware_data = downloads
-            .applications
-            .remove(slot_file)
-            .ok_or_else(|| eros::error!("Firmware file {slot_file} not found in manifest"))?;
+        let firmware_data = downloads.applications.remove(slot_file).ok_or_else(|| {
+            eros::error!("A firmware file is missing. Contact Odyssey support. ({slot_file})")
+        })?;
 
         tracing::info!("Flashing firmware to {}", slot_name);
         self.flash_with_progress(
@@ -379,7 +384,7 @@ impl DfuSession<'_> {
             alt,
             &firmware_data.data,
             &firmware_data.metadata,
-            "Flash",
+            "Firmware installation",
             |progress, total| FirmwareUpdateState::Flashing { progress, total },
         )
         .await?;
@@ -411,8 +416,7 @@ impl DfuSession<'_> {
                 return Ok(());
             }
             Err(eros::error!(
-                "Device returned but did not report firmware {expected} (last reading: {}). \
-                 Leave it connected and try again.",
+                "It restarted, but isn't reporting firmware {expected}. Leave it plugged in and try again. (Last version reported: {})",
                 last_version.as_ref().map_or_else(
                     || "unknown".to_string(),
                     |(core, identity)| identity
@@ -424,8 +428,8 @@ impl DfuSession<'_> {
             // writer, so a device that never comes back is the one signal left
             // that the new image is not running.
             Err(eros::error!(
-                "Device did not reappear within {}s after flashing. It may still be \
-                 in the bootloader — leave it connected and try again.",
+                "It didn't come back after {} seconds. It may still be in update mode. \
+                 Leave it plugged in and try again.",
                 APP_MODE_TIMEOUT.as_secs()
             ))
         }
@@ -440,11 +444,7 @@ fn reported_application_version(
     devices
         .iter()
         .find(|device| {
-            device.uuid == uuid
-                && (device.capabilities.contains(DeviceCapabilities::CONTROL)
-                    || device
-                        .capabilities
-                        .contains(DeviceCapabilities::DFU_RUNTIME_ONLY))
+            device.uuid == uuid && (device.control || device.dfu == DfuMode::Application)
         })
         .map(|device| (device.firmware_version, device.firmware_identity.known()))
 }

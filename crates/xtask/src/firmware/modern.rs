@@ -139,8 +139,8 @@ pub(super) fn assemble_release_lite1(
         .context("missing stage2 version")?
         .parse::<semver::Version>()
         .context("invalid stage2 version")?;
-    if stage2_version < semver::Version::new(3, 0, 0) {
-        eros::bail!("unsigned Lite1 images require stage2 3.0.0 or newer");
+    if stage2_version < semver::Version::new(0, 0, 6) {
+        eros::bail!("integrity-header Lite1 images require stage2 0.0.6 or newer");
     }
     for (key, image, component) in [
         (
@@ -186,13 +186,75 @@ pub(super) fn assemble_release_lite1(
     })
 }
 
+/// Writes `build/merged.hex` for legacy ATS Lite from the published stage2 and net core.
+///
+/// Stage1 and the net-core bootloader come from the local build. Every other image is
+/// placed raw at its region origin, as the legacy bootloader keeps payloads without the
+/// DFU header; each is checked against the manifest entry's SHA-256 and size first.
+pub(super) fn assemble_release_legacy(
+    entry: &serde_json::Value,
+    build_dir: &Path,
+    stage2: &[u8],
+    net_core: &[u8],
+) -> eros::Result<()> {
+    let memory_path = crate::cmd::root().join("firmware/memory/memory-atslite.kdl");
+    let memory_text = fs::read_to_string(&memory_path)
+        .with_context(|| format!("could not read {}", memory_path.display()))?;
+    let spec = memory_text
+        .parse::<memory_spec::MemorySpec>()
+        .map_err(|error| eros::error!("invalid legacy memory layout: {error}"))?;
+    let regions = spec.regions();
+    let flash = regions
+        .get("flash")
+        .context("memory map lacks flash regions")?;
+    let net_flash = regions
+        .get("netcore_flash")
+        .context("memory map lacks netcore_flash regions")?;
+    let app_a = fs::read(build_dir.join("app-a.bin")).context("missing build/app-a.bin")?;
+    let app_b = fs::read(build_dir.join("app-b.bin")).context("missing build/app-b.bin")?;
+    let mut bytes = BTreeMap::new();
+    for (name, slot) in [
+        ("stage1-bootloader.hex", region(flash, "stage1_bootloader")?),
+        (
+            "netcore-bootloader.hex",
+            region(net_flash, "netcore_bootloader")?,
+        ),
+    ] {
+        let hex = fs::read_to_string(build_dir.join(name))
+            .with_context(|| format!("missing build/{name}"))?;
+        insert_hex(&mut bytes, slot, &hex)?;
+    }
+    for (key, image, slot) in [
+        (
+            "stage2-bootloader",
+            stage2,
+            region(flash, "stage2_bootloader")?,
+        ),
+        ("app-a", &app_a, region(flash, "app_bank_a")?),
+        ("app-b", &app_b, region(flash, "app_bank_b")?),
+        ("net-core", net_core, region(net_flash, "netcore_primary")?),
+    ] {
+        let digest = super::FileDigest::of(image);
+        let file = &entry["files"][key];
+        if file["sha256"].as_str() != Some(digest.sha256.as_str())
+            || file["size"].as_u64() != Some(digest.size)
+        {
+            eros::bail!("{key} bytes differ from manifest SHA-256 or size");
+        }
+        insert_raw(&mut bytes, slot, image)?;
+    }
+    fs::write(build_dir.join("merged.hex"), write_hex(&bytes))
+        .context("could not write build/merged.hex")?;
+    Ok(())
+}
+
 pub(super) fn region<'a>(
     regions: &'a memory_spec::Regions,
     name: &str,
 ) -> eros::Result<&'a memory_spec::Regions> {
     Ok(regions
         .get(name)
-        .with_context(|| format!("lite1 memory map lacks region {name}"))?)
+        .with_context(|| format!("memory map lacks region {name}"))?)
 }
 
 pub(super) fn address(region: &memory_spec::Regions) -> eros::Result<u32> {
@@ -208,7 +270,7 @@ fn insert_hex(
     let end = region.end();
     for (address, byte) in hex_bytes(hex)? {
         if u64::from(address) < start || u64::from(address) >= end {
-            eros::bail!("stage1 HEX contains byte outside stage1 region at {address:#010x}");
+            eros::bail!("HEX contains byte outside its region at {address:#010x}");
         }
         if bytes.insert(address, byte).is_some() {
             eros::bail!("overlapping firmware bytes at {address:#010x}");

@@ -1,8 +1,8 @@
-//! Hub-to-device marker hint, carried in [`crate::PacketData::MarkerHint`].
+//! Hub-to-device marker hint, carried in [`crate::v1::Request::MarkerHint`].
 //!
 //! The hub builds a hint from the spots it matched to the marker pattern
 //! (`crates/odyssey-hub-server/src/device_tasks/marker_hint_sender.rs`) and sends it as a one-way
-//! packet. The tracker firmware checks it with [`MarkerHint::validate`] in
+//! request. The tracker firmware checks it with [`MarkerHint::validate`] in
 //! `firmware/atslite-common/src/object_mode.rs` and uses it to restrict its exposure controller to
 //! real markers, so a malformed hint is dropped and never half-applied.
 
@@ -14,17 +14,15 @@ pub const MAX_POINTS: usize = 6;
 /// Sensor-report positions (1/64 native px) of the spots the hub matched to the marker pattern.
 ///
 /// Since: Unreleased.
-#[protocol_type]
+#[protocol_type(no_cbor)]
 #[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct MarkerHint {
     /// Entries past `len` are zero.
     ///
     /// Since: Unreleased.
-    #[cfg_attr(feature = "minicbor", n(0))]
     pub points: [[u16; 2]; MAX_POINTS],
     /// Since: Unreleased.
-    #[cfg_attr(feature = "minicbor", n(1))]
     pub len: u8,
 }
 

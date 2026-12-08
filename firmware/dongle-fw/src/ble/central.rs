@@ -8,11 +8,12 @@ use embassy_sync::channel::Channel;
 use embassy_sync::mutex::Mutex as AsyncMutex;
 use embassy_sync::signal::Signal;
 use embassy_time::Duration;
-use odyssey_protocol::mux::{DevicePacket, MAX_DEVICES};
+use odyssey_protocol::v1::{DongleToHost, MAX_DEVICES};
 use static_cell::StaticCell;
 use trouble_host::Stack;
 
 use crate::DEVICE_LIST_SUBSCRIBED;
+use crate::ble::Transfer;
 use crate::ble::task_slots::{self, ClaimError};
 use crate::storage::Settings;
 
@@ -196,7 +197,7 @@ pub(crate) fn adv_matches(data: &[u8]) -> bool {
     false
 }
 
-pub(crate) type DeviceQueue = Channel<ThreadModeRawMutex, DevicePacket, 32>;
+pub(crate) type DeviceQueue = Channel<ThreadModeRawMutex, Transfer, 8>;
 
 pub(crate) struct DeviceQueues {
     queues: AsyncMutex<
@@ -281,9 +282,9 @@ impl ActiveConnections {
 
         if result && DEVICE_LIST_SUBSCRIBED.load(Ordering::Relaxed) {
             let devices = self.get_all().await;
-            let response = odyssey_protocol::mux::MuxMsg::DevicesSnapshot(devices.into());
+            let response = DongleToHost::DevicesChanged(devices.into());
             if crate::HOST_RESPONSES.try_send(response).is_err() {
-                defmt::warn!("HOST_RESPONSES full, dropped DevicesSnapshot (add)");
+                defmt::warn!("HOST_RESPONSES full, dropped DevicesChanged (add)");
             }
         }
 
@@ -297,9 +298,9 @@ impl ActiveConnections {
 
         if removed && DEVICE_LIST_SUBSCRIBED.load(Ordering::Relaxed) {
             let devices = self.get_all().await;
-            let response = odyssey_protocol::mux::MuxMsg::DevicesSnapshot(devices.into());
+            let response = DongleToHost::DevicesChanged(devices.into());
             if crate::HOST_RESPONSES.try_send(response).is_err() {
-                defmt::warn!("HOST_RESPONSES full, dropped DevicesSnapshot (remove)");
+                defmt::warn!("HOST_RESPONSES full, dropped DevicesChanged (remove)");
             }
         }
     }
@@ -356,6 +357,7 @@ impl BleManager {
     /// the task of every address that left them, and spawns a task for each
     /// target whose previous task, if any, has exited.
     pub(crate) async fn run(&mut self) -> ! {
+        let mut ready = false;
         info!("Starting BLE central manager");
 
         loop {
@@ -390,6 +392,11 @@ impl BleManager {
                         error!("Failed to spawn device task for {:02x} (pool full)", *addr);
                     }
                 }
+            }
+            if !ready {
+                crate::usb::publish_startup("Bluetooth manager started");
+                crate::BLE_STARTED.signal(());
+                ready = true;
             }
 
             let _ =

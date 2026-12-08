@@ -2,6 +2,7 @@ use nusb::DeviceInfo;
 
 use super::hex_address::HexAddress;
 use super::mux_device::MuxDevice;
+use super::session::Session;
 use super::vm_device::VmDevice;
 use crate::Result;
 
@@ -25,9 +26,9 @@ impl VmConnectionInfo {
     /// Connects using this USB or mux route.
     ///
     /// # Errors
-    /// Returns the underlying USB, mux, or packet-transport error.
+    /// Returns the underlying USB, mux, or transport error.
     /// Since: Odyssey Desktop 0.6.0.
-    pub async fn connect(self) -> Result<VmDevice> {
+    pub async fn connect(self) -> Result<Session> {
         match self {
             Self::DirectUsb(info) => VmDevice::connect_usb(info).await,
             Self::ViaMux { mux, device_addr } => VmDevice::connect_via_mux(mux, device_addr).await,

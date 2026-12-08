@@ -72,10 +72,12 @@ pub(crate) fn save(board: Board, dir: &Path) -> io::Result<PathBuf> {
 /// On failure to open, the error says where the file is so it can be opened by
 /// hand.
 pub(crate) fn save_and_open(board: Board) -> Result<PathBuf, String> {
-    let path = save(board, &print_dir()).map_err(|e| format!("Couldn't save the file: {e}."))?;
+    let path = save(board, &print_dir()).map_err(|e| {
+        format!("Couldn't save the print file. Try Save a copy and choose a folder. ({e})")
+    })?;
     open(&path).map_err(|e| {
         format!(
-            "Couldn't open a PDF viewer ({e}). The file is saved at {}.",
+            "Couldn't open the print file. Open it yourself from {}. ({e})",
             path.display()
         )
     })?;
@@ -93,10 +95,9 @@ pub(crate) async fn save_copy(board: Board) -> Result<Option<PathBuf>, String> {
     else {
         return Ok(None);
     };
-    target
-        .write(board.bytes())
-        .await
-        .map_err(|e| format!("Couldn't save the file: {e}."))?;
+    target.write(board.bytes()).await.map_err(|e| {
+        format!("Couldn't save the print file. Try Save a copy and choose another folder. ({e})")
+    })?;
     Ok(Some(target.path().to_path_buf()))
 }
 

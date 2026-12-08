@@ -2,7 +2,7 @@
 
 use clap::Subcommand;
 use eros::Context as _;
-use odyssey_protocol::control::device::TransportMode;
+use odyssey_protocol::v1::{Capabilities, TransportMode};
 use odyssey_usb::device::VmDevice;
 
 use crate::usb_discovery::{
@@ -24,9 +24,9 @@ pub(crate) enum DeviceCommands {
     PairCancel,
     /// Clear every stored bond
     ClearBond,
-    /// List the bonds stored on the unit (firmware with device protocol 0.2.2 or newer)
+    /// List the bonds stored on the unit
     ListBonds,
-    /// Remove one bond (firmware with device protocol 0.2.2 or newer)
+    /// Remove one bond
     RemoveBond {
         /// Address of the bonded host as `list-bonds` prints it: six colon-separated hex
         /// bytes, most significant first, the order Bluetooth tools display
@@ -109,9 +109,11 @@ async fn connect_to_device(device_index: Option<usize>) -> eros::Result<VmDevice
         devices[0].clone()
     };
 
-    Ok(VmDevice::connect_usb_any_mode(device_info)
+    VmDevice::connect_usb_any_mode(device_info)
         .await
-        .context("Failed to connect to device")?)
+        .context("Failed to connect to device")?
+        .into_device()
+        .map_err(|error| eros::error!("{error}"))
 }
 
 async fn cmd_list_devices() -> eros::Result<()> {
@@ -171,21 +173,17 @@ async fn cmd_list_devices() -> eros::Result<()> {
     Ok(())
 }
 
-async fn cmd_version(device: &VmDevice) -> eros::Result<()> {
-    let version = device
-        .read_version()
-        .await
-        .context("Failed to read version")?;
-
+fn cmd_version(device: &VmDevice) {
+    let hello = device.hello();
+    println!("Firmware version: {}", hello.firmware_version.as_str());
+    let [min, max] = [hello.protocol.min, hello.protocol.max];
     println!(
-        "Firmware version: {}.{}.{}",
-        version.firmware_semver[0], version.firmware_semver[1], version.firmware_semver[2]
+        "Protocol versions: {}.{}.{} to {}.{}.{}",
+        min[0], min[1], min[2], max[0], max[1], max[2]
     );
-    println!(
-        "Protocol version: {}.{}.{}",
-        version.protocol_semver[0], version.protocol_semver[1], version.protocol_semver[2]
-    );
-    Ok(())
+    if let Some([major, minor, patch]) = hello.selected_protocol {
+        println!("Selected protocol: {major}.{minor}.{patch}");
+    }
 }
 
 async fn cmd_pair(device: &VmDevice, timeout: u32) -> eros::Result<()> {
@@ -203,7 +201,7 @@ async fn cmd_pair(device: &VmDevice, timeout: u32) -> eros::Result<()> {
         .context("Pairing failed")?;
     println!(
         "Successfully paired with device: {}",
-        format_bd_addr(bond.uuid)
+        format_bd_addr(bond.addr)
     );
     Ok(())
 }
@@ -244,7 +242,19 @@ fn parse_bond_addr(text: &str) -> eros::Result<[u8; 6]> {
     Ok(addr)
 }
 
+fn require_bond_management(device: &VmDevice) -> eros::Result<()> {
+    if !device
+        .hello()
+        .capabilities
+        .contains(Capabilities::BOND_MANAGEMENT)
+    {
+        eros::bail!("this unit's firmware cannot list or remove single bonds");
+    }
+    Ok(())
+}
+
 async fn cmd_list_bonds(device: &VmDevice) -> eros::Result<()> {
+    require_bond_management(device)?;
     let bonds = device.list_bonds().await.context("Failed to list bonds")?;
     if bonds.is_empty() {
         println!("No bonds");
@@ -252,7 +262,7 @@ async fn cmd_list_bonds(device: &VmDevice) -> eros::Result<()> {
     for bond in bonds {
         println!(
             "{}{}",
-            display_bond_addr(bond.bd_addr),
+            display_bond_addr(bond.addr),
             if bond.connected { " (connected)" } else { "" }
         );
     }
@@ -260,6 +270,7 @@ async fn cmd_list_bonds(device: &VmDevice) -> eros::Result<()> {
 }
 
 async fn cmd_remove_bond(device: &VmDevice, addr: [u8; 6]) -> eros::Result<()> {
+    require_bond_management(device)?;
     device
         .remove_bond(addr)
         .await
@@ -275,8 +286,8 @@ pub(crate) async fn handle_command(
     match command {
         DeviceCommands::ListDevices => cmd_list_devices().await,
         DeviceCommands::Version => {
-            let device = connect_to_device(device_index).await?;
-            cmd_version(&device).await
+            cmd_version(&connect_to_device(device_index).await?);
+            Ok(())
         }
         DeviceCommands::Pair { timeout } => {
             let device = connect_to_device(device_index).await?;

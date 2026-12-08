@@ -3,12 +3,6 @@ name: Dongle Release
 # Build and publish the dongle firmware when a dongle-vX.Y.Z tag is pushed. The
 # tag version must match firmware/dongle-fw/Cargo.toml.
 #
-# Three artifacts, because the dongles in the field carry three different
-# bootloaders:
-#   .hex  Intel HEX for programmers and the bootloaders that take it
-#   .uf2  for mass-storage bootloaders, which appear as a drive to copy onto
-#   .zip  signed package for serial DFU, which is also what the app updates over
-#
 # The build runs `cargo xtask dongle dist` so a release and a local build cannot drift.
 #
 # Run it by hand from the Actions tab (or `gh workflow run`) to test the build
@@ -69,13 +63,11 @@ jobs:
           set -eu
           out=$(nix build -L --no-link --print-out-paths .#dongle-dist)
           mkdir dist
-          cp -rL "$out"/. dist/
-      - name: Check the artifacts carry the tag version
+          cp -L "$out/app.bin" dist/
+      - name: Check the release assets
         run: |
           set -eu
-          for ext in .hex .uf2 -dfu-fanstel.zip -dfu-laird.zip; do
-            test -s "dist/dongle-fw-$VERSION$ext"
-          done
+          test -s dist/app.bin
           ls -l dist
       - uses: ./.github/actions/push-cache
         if: github.event_name != 'pull_request'
@@ -102,22 +94,17 @@ jobs:
       - uses: actions/download-artifact@v6
         with:
           name: dongle-fw
-      # Re-running a tag replaces the artifacts. The release exists by then, so create
-      # it only when it is missing.
       - name: Publish release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -eu
-          if ! gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release create "$GITHUB_REF_NAME" \
-              --repo "$GITHUB_REPOSITORY" \
-              --title "Dongle firmware v$VERSION" \
-              --notes "Dongle firmware $VERSION. Update from Devices in Odyssey Desktop 0.7.5 or newer; press the reset/DFU button when prompted. Desktop selects the signed vendor package automatically and checks flash placement before erase. The hex and uf2 are for manual flashing."
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release $GITHUB_REF_NAME already exists; leaving it alone."
+            exit 0
           fi
-          gh release upload "$GITHUB_REF_NAME" \
-            --repo "$GITHUB_REPOSITORY" --clobber \
-            "dongle-fw-$VERSION.hex" \
-            "dongle-fw-$VERSION.uf2" \
-            "dongle-fw-$VERSION-dfu-fanstel.zip" \
-            "dongle-fw-$VERSION-dfu-laird.zip"
+          gh release create "$GITHUB_REF_NAME" \
+            --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "Dongle firmware v$VERSION" \
+            --notes "Dongle application $VERSION. Factory provisioning packages are published with the Odyssey dongle bootloader release." \
+            app.bin

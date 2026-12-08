@@ -90,7 +90,7 @@ impl DeviceControls {
         self.input_events = events;
         self.shown_revision = self.state.shot_delay_revision();
         self.ready = false;
-        self.state.cancel("Waiting for shot cancelled.");
+        self.state.cancel("Stopped waiting for a shot.");
         self.confirmation = None;
         if self.connected {
             self.load_shot_delay(cx);
@@ -106,15 +106,17 @@ impl DeviceControls {
             self.connected = connected;
             self.ready = false;
             self.state
-                .cancel("Tracker disconnected. Waiting for shot cancelled.");
+                .cancel("The tracker went offline. Stopped waiting for a shot.");
             if connected {
                 self.disconnected = CancellationToken::new();
                 self.load_shot_delay(cx);
             } else {
                 self.disconnected.cancel();
                 self.delay_loaded = false;
-                self.delay_error =
-                    Some("Tracker disconnected. Reload shot delay after reconnecting.".to_owned());
+                self.delay_error = Some(
+                    "The tracker went offline. Reconnect it, then press Reload shot delay."
+                        .to_owned(),
+                );
             }
             cx.notify();
         }
@@ -123,7 +125,9 @@ impl DeviceControls {
     pub(super) fn client(&mut self, cx: &mut Context<Self>) -> Option<Client> {
         let client = self.hub.read(cx).client().filter(|_| self.connected);
         if client.is_none() {
-            self.state.error = Some("Tracker or hub disconnected. Reconnect and retry.".to_owned());
+            self.state.error = Some(
+                "The tracker is offline. Plug it in or switch it on, then try again.".to_owned(),
+            );
             cx.notify();
         }
         client
@@ -161,7 +165,9 @@ impl DeviceControls {
         cx.spawn(async move |_, cx| {
             let result = reply.await.unwrap_or_else(|error| {
                 Err(Failure {
-                    message: format!("Operation stopped: {error}. Result unknown; retry."),
+                    message: format!(
+                        "Something went wrong, so the zero may be wrong. Zero again. ({error})"
+                    ),
                     unknown: true,
                 })
             });
@@ -180,12 +186,18 @@ impl DeviceControls {
         .detach();
     }
 
+    pub(super) fn ask_to_remove(&mut self, cx: &mut Context<Self>) {
+        self.confirmation = Some(Operation::Clear);
+        cx.notify();
+    }
+
     fn retry(&mut self, cx: &mut Context<Self>) {
         match self.state.retry {
             Some(Operation::Apply) => {
                 self.state.error = None;
                 self.state.retry = None;
-                self.state.notice = Some("Aim at the center, then press Z to capture again.");
+                self.state.notice =
+                    Some("Aim at the center of the target and press the Z key again.");
             }
             Some(operation @ (Operation::Reset | Operation::Clear)) => {
                 self.confirmation = Some(operation);
@@ -208,9 +220,9 @@ impl Render for DeviceControls {
         }
         if self.state.unsaved {
             body = body.child(alert(AlertKind::Warning, p, div().child(if self.state.unknown {
-                "Alignment result unknown. Do not trust the previous saved state. Capture again before saving."
+                "The tracker didn't answer, so the zero may be wrong. Zero again before you save."
             } else {
-                "Active alignment changed, not saved. Leaving will not persist this change."
+                "The zero has changed and isn't saved yet. Press Save zero to keep it."
             })));
             body = body.child(
                 button("zero-save", "Save zero", ButtonKind::Primary, p)
@@ -224,10 +236,10 @@ impl Render for DeviceControls {
             body = body.child(div().text_sm().text_color(p.fg_muted).child(notice));
         }
         if self.state.armed {
-            body = body.child(alert(AlertKind::Info, p, div().child("Waiting for this tracker's next shot. Z captures now; Escape cancels waiting.")))
-                .child(button("zero-cancel-shot", "Cancel waiting", ButtonKind::Secondary, p)
+            body = body.child(alert(AlertKind::Info, p, div().child("Waiting for your next shot. Press the Z key to zero now, or Escape to stop waiting.")))
+                .child(button("zero-cancel-shot", "Stop waiting", ButtonKind::Secondary, p)
                     .on_click(cx.listener(|controls, _, _, cx| {
-                        controls.state.cancel("Waiting for shot cancelled. No zero captured.");
+                        controls.state.cancel("Stopped waiting for a shot. The zero is unchanged.");
                         cx.notify();
                     })));
         }
@@ -235,7 +247,7 @@ impl Render for DeviceControls {
             let mut content = div().flex().flex_col().gap_2().child(error.clone());
             if self.state.retry.is_some() {
                 content = content.child(
-                    button("zero-retry", "Retry", ButtonKind::Secondary, p)
+                    button("zero-retry", "Try again", ButtonKind::Secondary, p)
                         .small()
                         .disabled(busy || !self.connected)
                         .on_click(cx.listener(|controls, _, _, cx| controls.retry(cx))),
@@ -264,9 +276,9 @@ impl Render for DeviceControls {
             button(
                 "zero-advanced",
                 if self.advanced {
-                    "Hide Advanced"
+                    "Hide advanced settings"
                 } else {
-                    "Advanced"
+                    "Advanced settings"
                 },
                 ButtonKind::Ghost,
                 p,
@@ -279,35 +291,68 @@ impl Render for DeviceControls {
             })),
         );
         if self.advanced {
-            body = body.child(div().text_sm().text_color(p.fg_muted).child("Optional shot capture: arm only this tracker, then aim and fire. Never captures automatically from a steady pose."))
+            body = body.child(div().text_sm().text_color(p.fg_muted).child("To zero with a shot, press Zero on next shot. Then aim at the center of the target and fire."))
                 .child(button("zero-arm-shot", "Zero on next shot", ButtonKind::Secondary, p)
                     .disabled(busy || !self.ready || self.state.armed)
                     .on_click(cx.listener(|controls, _, _, cx| {
                         controls.state.arm(controls.ready);
                         cx.notify();
                     })))
-                .child(div().text_sm().text_color(p.fg_muted).child("Shot delay shifts capture backward from the shot timestamp (or newest sample for Z). Set changes active delay; Save sets then persists it; Reset restores the service default without saving."))
+                .child(div().text_sm().text_color(p.fg_muted).child("Odyssey reads your aim this many milliseconds before each shot."))
                 .child(self.shot_delay_row(p, cx))
-                .child(div().text_sm().text_color(p.fg_muted).child("Reset zero and Clear zero both remove this tracker's active offset in Odyssey. Neither persists removal until Save zero. Stored tracker firmware settings are unchanged."))
-                .child(div().flex().flex_wrap().gap_2()
-                    .child(button("zero-reset", "Reset zero…", ButtonKind::Secondary, p).small()
+                .child({
+                    let mut actions = div().flex().flex_wrap().gap_2();
+                    if self.state.unsaved {
+                        actions = actions.child(button("zero-reset", "Undo unsaved changes…", ButtonKind::Secondary, p).small()
+                            .disabled(busy || !self.connected || self.state.armed)
+                            .on_click(cx.listener(|controls, _, _, cx| { controls.confirmation = Some(Operation::Reset); cx.notify(); })));
+                    }
+                    actions.child(button("zero-clear", "Remove zero…", ButtonKind::Secondary, p).small()
                         .disabled(busy || !self.connected || self.state.armed)
-                        .on_click(cx.listener(|controls, _, _, cx| { controls.confirmation = Some(Operation::Reset); cx.notify(); })))
-                    .child(button("zero-clear", "Clear zero…", ButtonKind::Secondary, p).small()
-                        .disabled(busy || !self.connected || self.state.armed)
-                        .on_click(cx.listener(|controls, _, _, cx| { controls.confirmation = Some(Operation::Clear); cx.notify(); }))));
+                        .on_click(cx.listener(|controls, _, _, cx| controls.ask_to_remove(cx))))
+                });
             if let Some(notice) = self.delay_notice {
                 body = body.child(div().text_sm().text_color(p.fg_muted).child(notice));
             }
-            if let Some(operation) = self.confirmation {
-                body = body.child(alert(AlertKind::Warning, p, div().flex().flex_col().gap_2()
-                    .child("Remove active zero for this tracker? Check alignment again after removal. Existing saved zero remains until you save removal.")
-                    .child(button("zero-confirm-remove", "Remove active zero", ButtonKind::Danger, p).small()
-                        .disabled(busy || !self.connected)
-                        .on_click(cx.listener(move |controls, _, _, cx| controls.start_operation(operation, None, cx))))
-                    .child(button("zero-cancel-remove", "Keep zero", ButtonKind::Secondary, p).small()
-                        .on_click(cx.listener(|controls, _, _, cx| { controls.confirmation = None; cx.notify(); })))));
-            }
+        }
+        if let Some(operation) = self.confirmation {
+            let (question, confirm, keep) = match operation {
+                Operation::Reset => (
+                    "Go back to the zero you last saved?",
+                    "Undo changes",
+                    "Keep changes",
+                ),
+                _ => (
+                    "Remove this tracker's zero? Press Save zero afterwards to keep it removed.",
+                    "Remove zero",
+                    "Keep zero",
+                ),
+            };
+            body = body.child(alert(
+                AlertKind::Warning,
+                p,
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(question)
+                    .child(
+                        button("zero-confirm", confirm, ButtonKind::Danger, p)
+                            .small()
+                            .disabled(busy || !self.connected)
+                            .on_click(cx.listener(move |controls, _, _, cx| {
+                                controls.start_operation(operation, None, cx);
+                            })),
+                    )
+                    .child(
+                        button("zero-cancel-confirm", keep, ButtonKind::Secondary, p)
+                            .small()
+                            .on_click(cx.listener(|controls, _, _, cx| {
+                                controls.confirmation = None;
+                                cx.notify();
+                            })),
+                    ),
+            ));
         }
         body
     }

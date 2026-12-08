@@ -2,7 +2,7 @@
 name = "better-boot"
 version = "0.1.0"
 edition = "2024"
-description = "Dual-bank boot state and direct-XIP trial-boot journal for Odyssey bootloaders"
+description = "Boot state for Odyssey single-slot and direct-XIP bootloaders"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/odysseyarm/odyssey"
 keywords = ["bootloader", "dfu", "embedded", "no-std"]
@@ -69,10 +69,11 @@ unused_workspace_dependencies = "deny"
 bytemuck = { version = "1.24.0", features = ["derive"] }
 embedded-storage = "0.3"
 defmt = { version = "0.3", optional = true }
-embassy-boot = "0.7.0"
+embassy-boot = { version = "0.7.0", optional = true }
 
 [features]
-default = []
+default = ["direct-xip"]
+direct-xip = ["dep:embassy-boot"]
 defmt = ["dep:defmt"]
 
 [patch.crates-io]

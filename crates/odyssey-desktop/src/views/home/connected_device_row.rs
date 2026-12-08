@@ -11,7 +11,7 @@ use gpui::{
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled, Subscription, Window, div, pulsating_between, px,
 };
-use odyssey_hub_common::device::{Device, DeviceCapabilities, EventsTransport, Transport};
+use odyssey_hub_common::device::{Device, DeviceGate, DfuMode, EventsTransport, Transport};
 
 use super::firmware_state::FirmwareManifestModel;
 use crate::components::firmware_update::{
@@ -23,35 +23,27 @@ use crate::components::ui::{ButtonKind, button};
 use crate::hub::Hub;
 use crate::runtime;
 use crate::theme::{self, Palette, RADIUS};
+use crate::views::device_label::{device_type, format_address, gate_message};
 
 /// The firmware version shown for a device until it reports its own.
 const UNKNOWN_FIRMWARE_VERSION: [u32; 3] = [0, 0, 0];
 
-fn transport_name(transport: Transport) -> &'static str {
+pub(super) fn transport_name(transport: Transport) -> &'static str {
     match transport {
         Transport::Usb => "USB",
-        Transport::UsbMux => "BLE",
-        Transport::UdpMux => "UDP",
+        Transport::UsbMux => "Bluetooth",
+        Transport::UdpMux => "Network",
     }
 }
 
 /// What to add after the transport name when the device is reached some other
 /// way than the name says.
 fn transport_suffix(device: &Device) -> &'static str {
-    let has_control = device.capabilities.contains(DeviceCapabilities::CONTROL);
     match (device.transport, device.events_transport) {
-        (Transport::Usb, EventsTransport::Bluetooth) => " (BLE events)",
-        (Transport::UsbMux, _) if has_control => " (USB control)",
+        (Transport::Usb, EventsTransport::Bluetooth) => " (aim data over Bluetooth)",
+        (Transport::UsbMux, _) if device.control => " (also plugged in by USB)",
         _ => "",
     }
-}
-
-fn is_dfu(device: &Device) -> bool {
-    device.capabilities.contains(DeviceCapabilities::DFU)
-        && !device.capabilities.contains(DeviceCapabilities::CONTROL)
-        && !device
-            .capabilities
-            .contains(DeviceCapabilities::DFU_RUNTIME_ONLY)
 }
 
 pub(super) struct ConnectedDeviceRow {
@@ -168,7 +160,7 @@ impl ConnectedDeviceRow {
         let rename = runtime::spawn(async move {
             let Some(client) = client else {
                 tracing::warn!("Failed to rename device: not connected to the hub");
-                return Err("not connected to the hub".to_owned());
+                return Err("Odyssey isn't ready yet. Wait a moment and try again.".to_owned());
             };
             client
                 .device(device)
@@ -182,7 +174,7 @@ impl ConnectedDeviceRow {
         cx.spawn(async move |this, cx| {
             let outcome = rename
                 .await
-                .unwrap_or_else(|e| Err(format!("The rename task stopped unexpectedly: {e}")));
+                .unwrap_or_else(|e| Err(format!("Couldn't rename it. Try again. ({e})")));
             let _ = this.update(cx, |this, cx| {
                 match outcome {
                     Ok(()) => this.renamed = true,
@@ -210,7 +202,7 @@ impl ConnectedDeviceRow {
         };
         if self.is_updating {
             pulse(p.accent).into_any_element()
-        } else if is_dfu(&self.device) {
+        } else if self.device.dfu == DfuMode::Bootloader || self.device.gate != DeviceGate::None {
             pulse(p.warning).into_any_element()
         } else {
             dot().bg(p.success).into_any_element()
@@ -219,7 +211,7 @@ impl ConnectedDeviceRow {
 
     /// The device's label, which turns into a text field to rename it.
     fn device_name(&self, p: &Palette, cx: &mut Context<'_, Self>) -> AnyElement {
-        if self.editing {
+        if self.editing && self.device.gate != DeviceGate::Unknown {
             return div()
                 .flex()
                 .items_center()
@@ -247,18 +239,21 @@ impl ConnectedDeviceRow {
                 .into_any_element();
         }
 
-        let mut name = div().flex().items_center().gap_3().child(
-            div()
-                .text_sm()
-                .font_family("monospace")
-                .text_color(p.fg)
-                .child(crate::views::device_label(&self.device)),
-        );
-        if self
-            .device
-            .capabilities
-            .contains(DeviceCapabilities::CONTROL)
-        {
+        let label = if self.device.gate == DeviceGate::UpdateRequired {
+            format!(
+                "{} ({})",
+                device_type(&self.device),
+                format_address(self.device.uuid)
+            )
+        } else {
+            crate::views::device_label(&self.device)
+        };
+        let mut name = div()
+            .flex()
+            .items_center()
+            .gap_3()
+            .child(div().text_sm().text_color(p.fg).child(label));
+        if self.device.gate != DeviceGate::Unknown && self.device.control {
             let pending = self.rename_pending;
             let mut pencil = div()
                 .id("rename")
@@ -281,7 +276,7 @@ impl ConnectedDeviceRow {
                     .text_xs()
                     .italic()
                     .text_color(p.warning_ink)
-                    .child("USB name reflects last boot"),
+                    .child("The new name shows after the device restarts"),
             );
         }
         if let Some(error) = &self.rename_error {
@@ -310,18 +305,12 @@ impl Render for ConnectedDeviceRow {
             .text_xs()
             .child(div().text_color(p.fg_muted).child("Firmware:"))
             .child(if let Some(version) = device.firmware_identity.known() {
-                div()
-                    .font_family("monospace")
-                    .text_color(p.fg)
-                    .child(version.to_string())
+                div().text_color(p.fg).child(version.to_string())
             } else if firmware_version != UNKNOWN_FIRMWARE_VERSION {
-                div()
-                    .font_family("monospace")
-                    .text_color(p.fg)
-                    .child(format!(
-                        "{}.{}.{}",
-                        firmware_version[0], firmware_version[1], firmware_version[2]
-                    ))
+                div().text_color(p.fg).child(format!(
+                    "{}.{}.{}",
+                    firmware_version[0], firmware_version[1], firmware_version[2]
+                ))
             } else {
                 div().italic().text_color(p.fg_muted).child("Not available")
             });
@@ -364,6 +353,11 @@ impl Render for ConnectedDeviceRow {
                     ))),
             )
             .child(firmware_row);
+        if let Some(message) =
+            gate_message(device.gate).filter(|_| device.gate != DeviceGate::UpdateRequired)
+        {
+            row = row.child(div().text_xs().text_color(p.warning_ink).child(message));
+        }
         if let Some((percent, charging)) = battery {
             row = row.child(
                 div()
@@ -372,26 +366,25 @@ impl Render for ConnectedDeviceRow {
                     .gap_2()
                     .text_xs()
                     .child(div().text_color(p.fg_muted).child("Battery:"))
-                    .child(
-                        div()
-                            .font_family("monospace")
-                            .text_color(p.fg)
-                            .child(format!("{percent}%")),
-                    )
+                    .child(div().text_color(p.fg).child(format!("{percent}%")))
                     .child(
                         div()
                             .text_color(if charging { p.success_ink } else { p.fg_muted })
-                            .child(if charging { "Charging" } else { "Discharging" }),
+                            .child(if charging { "Charging" } else { "Not charging" }),
                     ),
             );
         }
-        row = row.child(update).child(
+        row = row.child(update);
+        if device.gate != DeviceGate::None {
+            return row;
+        }
+        row = row.child(
             button(
                 ("device-details", cx.entity_id()),
                 if self.details_open {
-                    "Hide Advanced"
+                    "Hide advanced settings"
                 } else {
-                    "Advanced device details"
+                    "Advanced settings"
                 },
                 ButtonKind::Secondary,
                 p,
@@ -403,18 +396,13 @@ impl Render for ConnectedDeviceRow {
             })),
         );
         if self.details_open {
-            let mut details = div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(div().text_sm().text_color(p.fg).child("Advanced"))
-                .child(div().text_xs().text_color(p.fg_muted).child(
-                    "Connection, image diagnostics and sensor tuning. Transport changes restart the tracker; save settings only when ready.",
-                ));
-            if !device
-                .capabilities
-                .contains(DeviceCapabilities::DFU_RUNTIME_ONLY)
-            {
+            let mut details = div().flex().flex_col().gap_2().child(
+                div()
+                    .text_xs()
+                    .text_color(p.fg_muted)
+                    .child("For troubleshooting. Changing how the tracker connects restarts it."),
+            );
+            if device.dfu != DfuMode::Application || device.control {
                 details = details.child(self.image_viewer.clone());
             }
             row = row.child(

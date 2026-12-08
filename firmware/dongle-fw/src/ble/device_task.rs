@@ -7,19 +7,19 @@ use embassy_futures::select::select;
 use embassy_sync::blocking_mutex::raw::ThreadModeRawMutex;
 use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Instant};
-use odyssey_protocol::mux::DevicePacket;
+use odyssey_protocol::v1::{Channel as UnitChannel, MAX_RELAYED_TRANSFER};
 use trouble_host::Stack;
 use trouble_host::prelude::{
-    AddrKind, BdAddr, Central, ConnectConfig, ConnectParams, Connection, CreditFlowPolicy,
-    L2capChannel, L2capChannelConfig, PhySet, ScanConfig,
+    AddrKind, Address, BdAddr, Central, ConnectConfig, Connection, CreditFlowPolicy, L2capChannel,
+    L2capChannelConfig, PhySet, RequestedConnParams, ScanConfig,
 };
 
-use super::DevicePacketChannel;
 use super::central::{
     ActiveConnections, DISCONNECT_COUNT, DROPPED_DATA_TO_HOST, DeviceQueue, DeviceQueues,
     L2CAP_PSM_CONTROL, L2CAP_PSM_DATA,
 };
 use super::task_slots::{self, TaskSlot};
+use super::{DevicePacketChannel, Transfer};
 
 /// Wait between the end of one connection attempt or session and the next
 /// connect, whatever ended it. A device that keeps failing pairing or
@@ -33,7 +33,7 @@ const RETRY_BACKOFF: core::time::Duration = core::time::Duration::from_secs(5);
 /// Runs until [`task_slots::stop_requested`] fires for `slot`. A stop drops
 /// whatever step is in progress, disconnects, removes the device from
 /// `active_connections` and `device_queues`, and only then releases `slot`.
-#[embassy_executor::task(pool_size = odyssey_protocol::mux::MAX_DEVICES)]
+#[embassy_executor::task(pool_size = odyssey_protocol::v1::MAX_DEVICES)]
 pub async fn device_connection_task(
     stack: &'static Stack<'static, crate::Controller, crate::Pool>,
     device_packets: &'static DevicePacketChannel,
@@ -45,8 +45,7 @@ pub async fn device_connection_task(
 ) {
     info!("Device task started for {:02x}", target);
 
-    let host = stack.build();
-    let central = host.central;
+    let central = stack.central();
     let device = Device {
         stack,
         device_packets,
@@ -74,8 +73,8 @@ pub async fn device_connection_task(
                     .with_delay(RETRY_BACKOFF)
                     .without_max_times(),
             )
-            .context(central)
             .sleep(EmbassySleeper)
+            .context(central)
             .await;
     };
     select(task_slots::stop_requested(slot), supervise).await;
@@ -138,7 +137,7 @@ impl Device {
         } = self;
 
         let config = ConnectConfig {
-            connect_params: ConnectParams {
+            connect_params: RequestedConnParams {
                 min_connection_interval: Duration::from_micros(7500),
                 max_connection_interval: Duration::from_micros(7500),
                 max_latency: 0,
@@ -147,7 +146,7 @@ impl Device {
                 supervision_timeout: Duration::from_secs(2),
             },
             scan_config: ScanConfig {
-                filter_accept_list: &[(AddrKind::RANDOM, &target)],
+                filter_accept_list: &[Address::new(AddrKind::RANDOM, target)],
                 phys: PhySet::M1,
                 ..Default::default()
             },
@@ -292,18 +291,20 @@ impl Device {
             },
         }
 
-        const PAYLOAD_LEN: u16 = 2510;
+        // The largest SDU the relay forwards, so a unit's stack refuses a longer one instead of
+        // the dongle dropping it.
+        const L2CAP_SDU: u16 = MAX_RELAYED_TRANSFER as u16;
         const L2CAP_MTU: u16 = 251;
 
         let l2cap_control_config = L2capChannelConfig {
-            mtu: Some(PAYLOAD_LEN - 6),
+            mtu: Some(L2CAP_SDU),
             mps: Some(L2CAP_MTU - 4),
             flow_policy: CreditFlowPolicy::Every(4),
             initial_credits: Some(16),
         };
 
         let l2cap_data_config = L2capChannelConfig {
-            mtu: Some(PAYLOAD_LEN - 6),
+            mtu: Some(L2CAP_SDU),
             mps: Some(L2CAP_MTU - 4),
             flow_policy: CreditFlowPolicy::Every(4),
             initial_credits: Some(16),
@@ -397,7 +398,6 @@ async fn run_connection(
     let Device {
         stack,
         device_packets,
-        settings,
         target,
         ..
     } = device;
@@ -407,80 +407,48 @@ async fn run_connection(
     let shutdown = Signal::<ThreadModeRawMutex, ()>::new();
 
     let tx_fut = async {
-        let mut tx_buf = [0u8; 1024];
         loop {
-            let device_pkt = match select(device_queue.receive(), shutdown.wait()).await {
-                embassy_futures::select::Either::First(pkt) => pkt,
+            let transfer = match select(device_queue.receive(), shutdown.wait()).await {
+                embassy_futures::select::Either::First(transfer) => transfer,
                 embassy_futures::select::Either::Second(()) => return,
             };
-            let is_control = device_pkt.pkt.is_control();
-
-            // Mirror SetDeviceName into the dongle's stored name and name cache.
-            if let odyssey_protocol::PacketData::SetDeviceName(name) = &device_pkt.pkt.data {
-                settings.set_device_name(target.into_inner(), &name.0).await;
-                crate::ble::central::update_device_name(target.into_inner(), name.0.clone());
+            let (ch, writer) = match transfer.channel {
+                UnitChannel::Control => ("ctrl", &mut control_writer),
+                UnitChannel::Data => ("data", &mut data_writer),
+            };
+            let start = Instant::now();
+            match embassy_time::with_timeout(
+                Duration::from_secs(10),
+                writer.send(stack, &transfer.bytes),
+            )
+            .await
+            {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => {
+                    error!("L2CAP send failed [{}]: {:?}", ch, defmt::Debug2Format(&e));
+                    shutdown.signal(());
+                    return;
+                }
+                Err(_) => warn!("L2CAP send timeout [{}]; transfer dropped", ch),
             }
-
-            if let Ok(data) = postcard::to_slice(&device_pkt.pkt, &mut tx_buf) {
-                let ch = if is_control { "ctrl" } else { "data" };
-                if matches!(
-                    device_pkt.pkt.data,
-                    odyssey_protocol::PacketData::WriteConfig(_)
-                        | odyssey_protocol::PacketData::FlashSettings()
-                ) {
-                    info!(
-                        "BLE TX [{}]: id={} {:?}",
-                        ch,
-                        device_pkt.pkt.id,
-                        defmt::Debug2Format(&device_pkt.pkt.data)
-                    );
-                }
-                let writer = if is_control {
-                    &mut control_writer
-                } else {
-                    &mut data_writer
-                };
-                let start = Instant::now();
-                match embassy_time::with_timeout(Duration::from_secs(10), writer.send(stack, data))
-                    .await
-                {
-                    Ok(Ok(())) => {}
-                    Ok(Err(e)) => {
-                        error!("L2CAP send failed [{}]: {:?}", ch, defmt::Debug2Format(&e));
-                        shutdown.signal(());
-                        return;
-                    }
-                    Err(_) => {
-                        warn!(
-                            "L2CAP send timeout [{}]; packet dropped id={}",
-                            ch, device_pkt.pkt.id
-                        );
-                    }
-                }
-                let elapsed = Instant::now() - start;
-                if elapsed >= Duration::from_millis(100) {
-                    warn!("L2CAP send [{}] took {} ms", ch, elapsed.as_millis());
-                }
-            } else {
-                error!("Failed to serialize packet");
+            let elapsed = Instant::now() - start;
+            if elapsed >= Duration::from_millis(100) {
+                warn!("L2CAP send [{}] took {} ms", ch, elapsed.as_millis());
             }
         }
     };
 
     let ctrl_rx_fut = async {
-        let mut rx_buf = [0u8; 1024];
+        let mut rx_buf = [0u8; MAX_RELAYED_TRANSFER];
         loop {
             match control_reader.receive(stack, &mut rx_buf).await {
-                Ok(len) => match postcard::from_bytes::<odyssey_protocol::Packet>(&rx_buf[..len]) {
-                    Ok(pkt) => {
-                        let device_packet = DevicePacket {
-                            dev: target.into_inner(),
-                            pkt,
-                        };
-                        device_packets.send(device_packet).await;
+                Ok(len) => {
+                    if let Some(transfer) =
+                        unit_transfer(target.into_inner(), UnitChannel::Control, &rx_buf[..len])
+                    {
+                        device_packets.send(transfer).await;
                     }
-                    Err(_) => error!("Failed to deserialize L2CAP control packet"),
-                },
+                }
                 Err(e) => {
                     error!("L2CAP control receive error: {:?}", defmt::Debug2Format(&e));
                     shutdown.signal(());
@@ -491,33 +459,19 @@ async fn run_connection(
     };
 
     let data_rx_fut = async {
-        let mut rx_buf = [0u8; 1024];
-        let forward = |pkt| {
-            let device_packet = DevicePacket {
-                dev: target.into_inner(),
-                pkt,
-            };
-            if device_packets.try_send(device_packet).is_err() {
-                let c = DROPPED_DATA_TO_HOST.fetch_add(1, Ordering::AcqRel) + 1;
-                if c % 64 == 0 {
-                    warn!("Dropped {} data packets to host (channel full)", c);
-                }
-            }
-        };
+        let mut rx_buf = [0u8; MAX_RELAYED_TRANSFER];
         loop {
             match data_reader.receive(stack, &mut rx_buf).await {
                 Ok(len) => {
-                    let mut remaining = &rx_buf[..len];
-                    while !remaining.is_empty() {
-                        match postcard::take_from_bytes::<odyssey_protocol::Packet>(remaining) {
-                            Ok((pkt, rest)) => {
-                                remaining = rest;
-                                forward(pkt);
-                            }
-                            Err(_) => {
-                                error!("Failed to deserialize L2CAP data packet");
-                                break;
-                            }
+                    let Some(transfer) =
+                        unit_transfer(target.into_inner(), UnitChannel::Data, &rx_buf[..len])
+                    else {
+                        continue;
+                    };
+                    if device_packets.try_send(transfer).is_err() {
+                        let c = DROPPED_DATA_TO_HOST.fetch_add(1, Ordering::AcqRel) + 1;
+                        if c % 64 == 0 {
+                            warn!("Dropped {} data transfers to host (channel full)", c);
                         }
                     }
                 }
@@ -566,4 +520,25 @@ async fn run_connection(
     // Usually conn_fut finishes first, on disconnect.
     use embassy_futures::select::select4;
     let _ = select4(tx_fut, ctrl_rx_fut, data_rx_fut, conn_fut).await;
+}
+
+/// Wraps one SDU for the host. The dongle checks the length against the relay limit and nothing
+/// else.
+fn unit_transfer(unit: [u8; 6], channel: UnitChannel, sdu: &[u8]) -> Option<Transfer> {
+    if sdu.is_empty() {
+        return None;
+    }
+    let Ok(bytes) = heapless::Vec::from_slice(sdu) else {
+        error!(
+            "L2CAP SDU of {} bytes exceeds the {} byte relay limit",
+            sdu.len(),
+            MAX_RELAYED_TRANSFER
+        );
+        return None;
+    };
+    Some(Transfer {
+        unit,
+        channel,
+        bytes,
+    })
 }

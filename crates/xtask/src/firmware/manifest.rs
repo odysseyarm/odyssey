@@ -18,6 +18,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use eros::Context as _;
+use odyssey_firmware_manifest::{FileEntry, FirmwareManifest, asset_filename};
 use serde_json::Value;
 
 use super::{FileDigest, create_dir, download};
@@ -45,7 +46,7 @@ pub(super) fn read(path: &Path) -> eros::Result<Value> {
 }
 
 fn validate(manifest: &Value) -> eros::Result<()> {
-    let manifest: odyssey_firmware_manifest::FirmwareManifest =
+    let manifest: FirmwareManifest =
         serde_json::from_value(manifest.clone()).context("manifest fields do not match schema")?;
     if manifest.version != 2 {
         eros::bail!("firmware manifest must use schema 2");
@@ -275,16 +276,15 @@ pub(super) fn build_pack(args: &PackArgs) -> eros::Result<()> {
     for channel in channels {
         let mut source = read(&manifests.join(format!("releases.{}.json", channel.name())))?;
         select(&mut source, channel.name(), &args.devices, args.latest)?;
-        for (device, entry, key, file) in files(&source) {
-            let Some(tag) = tag_for(device, entry, key, file) else {
-                continue;
-            };
-            let relative = format!("{tag}/{}", asset_filename(device, entry, key));
-            if let Some((existing_sha, existing_size)) = have.get(&relative) {
+        let typed: FirmwareManifest = serde_json::from_value(source.clone())
+            .context("manifest fields do not match schema")?;
+        let assets = pack_assets(&typed)?;
+        for (relative, file) in &assets {
+            if let Some((existing_sha, existing_size)) = have.get(relative) {
                 check_shared_asset_digest(
-                    &relative,
-                    file["sha256"].as_str(),
-                    file["size"].as_u64(),
+                    relative,
+                    Some(&file.sha256),
+                    Some(file.size),
                     existing_sha,
                     *existing_size,
                 )?;
@@ -295,23 +295,23 @@ pub(super) fn build_pack(args: &PackArgs) -> eros::Result<()> {
                 args.repo
             ))?;
             let digest = FileDigest::of(&data);
-            let expected_sha = file["sha256"].as_str().unwrap_or_default();
-            if digest.sha256 != expected_sha || Some(digest.size) != file["size"].as_u64() {
+            let expected_sha = &file.sha256;
+            if &digest.sha256 != expected_sha || digest.size != file.size {
                 eros::bail!(
                     "{relative}: expected {} bytes / {expected_sha}, got {} bytes / {}",
-                    file["size"],
+                    file.size,
                     digest.size,
                     digest.sha256
                 );
             }
-            let target = out.join(&relative);
+            let target = out.join(relative);
             if let Some(parent) = target.parent() {
                 create_dir(parent)?;
             }
             fs::write(&target, &data)
                 .with_context(|| format!("could not write {}", target.display()))?;
             println!("{relative}  ({} bytes)", digest.size);
-            have.insert(relative, (digest.sha256, digest.size));
+            have.insert(relative.clone(), (digest.sha256, digest.size));
         }
         write(
             &out.join(format!("releases.{}.json", channel.name())),
@@ -319,16 +319,13 @@ pub(super) fn build_pack(args: &PackArgs) -> eros::Result<()> {
         )?;
 
         // The same check Odyssey does when it loads the pack.
-        for (device, entry, key, file) in files(&source) {
-            let Some(tag) = tag_for(device, entry, key, file) else {
-                continue;
-            };
-            let path = out.join(&tag).join(asset_filename(device, entry, key));
+        for (relative, file) in &assets {
+            let path = out.join(relative);
             let size = fs::metadata(&path)
                 .ok()
                 .filter(fs::Metadata::is_file)
                 .map(|meta| meta.len());
-            if size.is_none() || size != file["size"].as_u64() {
+            if size != Some(file.size) {
                 eros::bail!(
                     "incomplete pack: {} is missing or the wrong size",
                     path.display()
@@ -336,12 +333,19 @@ pub(super) fn build_pack(args: &PackArgs) -> eros::Result<()> {
             }
         }
     }
-    super::copy(
-        &cmd::root().join("THIRD_PARTY_NOTICES.txt"),
-        &out.join("THIRD_PARTY_NOTICES.txt"),
-    )?;
+    finish_pack(out, &have)
+}
+
+/// Notices, `SHA256SUMS` and README for the firmware files in `have`.
+fn finish_pack(out: &Path, have: &BTreeMap<String, (String, u64)>) -> eros::Result<()> {
+    // Written, not copied: a read-only source would block the next pack run.
+    let notices = cmd::root().join("THIRD_PARTY_NOTICES.txt");
+    let text =
+        fs::read(&notices).with_context(|| format!("could not read {}", notices.display()))?;
+    fs::write(out.join("THIRD_PARTY_NOTICES.txt"), text)
+        .with_context(|| format!("could not write notices into {}", out.display()))?;
     let mut sums = String::new();
-    for (relative, (digest, _)) in &have {
+    for (relative, (digest, _)) in have {
         writeln!(sums, "{digest}  {relative}").expect("writing to String cannot fail");
     }
     let sums_path = out.join("SHA256SUMS");
@@ -356,6 +360,88 @@ pub(super) fn build_pack(args: &PackArgs) -> eros::Result<()> {
         have.len()
     );
     Ok(())
+}
+
+/// Adds one release of `device`, built from the images in `images`, to the
+/// pack in `out`, replacing that device's earlier release and keeping other
+/// devices. Both channels list it so the host's channel setting does not
+/// matter. `entry` names each file with its component fields; this adds the
+/// hashes and sizes. The application must carry `entry`'s version string,
+/// which is what the host compares after the update.
+pub(crate) fn write_local_pack(
+    out: &Path,
+    images: &Path,
+    device: &str,
+    mut entry: Value,
+) -> eros::Result<()> {
+    let version = entry["version"].as_str().unwrap_or_default().to_owned();
+    let Some(files) = entry["files"].as_object_mut() else {
+        eros::bail!("local release entry lists no files");
+    };
+    for (key, file) in files.iter_mut() {
+        let path = images.join(asset_filename(key));
+        let data = fs::read(&path).with_context(|| format!("could not read {}", path.display()))?;
+        let stamp = match key.as_str() {
+            "stage2-bootloader" => Some(format!(
+                "BOOTLOADER {}",
+                file["version"].as_str().unwrap_or_default()
+            )),
+            key if key.starts_with("app") => Some(version.clone()),
+            _ => None,
+        };
+        if let Some(stamp) = stamp
+            && !data.windows(stamp.len()).any(|w| w == stamp.as_bytes())
+        {
+            eros::bail!(
+                "{} does not carry {stamp:?}: rebuild it from this checkout",
+                path.display()
+            );
+        }
+        let digest = FileDigest::of(&data);
+        file["sha256"] = digest.sha256.into();
+        file["size"] = digest.size.into();
+    }
+    entry["min_desktop"] = cmd::package_version("crates/odyssey-desktop")?.into();
+    let single = serde_json::json!({
+        "version": 2,
+        "devices": { device: { "firmwares": [entry] } },
+    });
+    validate(&single)?;
+    let typed: FirmwareManifest =
+        serde_json::from_value(single.clone()).context("manifest fields do not match schema")?;
+    create_dir(out)?;
+    for (relative, file) in pack_assets(&typed)? {
+        let name = Path::new(&relative)
+            .file_name()
+            .context("pack asset has no file name")?;
+        let target = out.join(&relative);
+        if let Some(parent) = target.parent() {
+            create_dir(parent)?;
+        }
+        // Written, not copied, so files from a read-only store stay replaceable.
+        let data = fs::read(images.join(name))
+            .with_context(|| format!("could not read {}", images.join(name).display()))?;
+        fs::write(&target, &data)
+            .with_context(|| format!("could not write {}", target.display()))?;
+        println!("{relative}  ({} bytes)", file.size);
+    }
+    let stable = out.join("releases.stable.json");
+    let mut manifest = if stable.is_file() {
+        read(&stable)?
+    } else {
+        serde_json::json!({ "version": 2, "devices": {} })
+    };
+    manifest["devices"][device] = single["devices"][device].clone();
+    for channel in ["stable", "nightly"] {
+        write(&out.join(format!("releases.{channel}.json")), &manifest)?;
+    }
+    let typed: FirmwareManifest =
+        serde_json::from_value(manifest).context("manifest fields do not match schema")?;
+    let have = pack_assets(&typed)?
+        .into_iter()
+        .map(|(relative, file)| (relative, (file.sha256.clone(), file.size)))
+        .collect();
+    finish_pack(out, &have)
 }
 
 /// Keep the listed devices (all when none is listed) and their newest `latest`
@@ -381,21 +467,16 @@ fn select(
         };
         firmwares.truncate(latest);
         for entry in firmwares.iter() {
-            if device == "dongle" {
-                if !["dfu-fanstel", "dfu-laird"]
-                    .iter()
-                    .all(|key| entry["files"].get(*key).is_some())
-                {
-                    eros::bail!(
-                        "dongle {} is missing a signed vendor package",
-                        entry["version"]
-                    );
-                }
-            } else {
-                validate_layout(entry).with_context(|| {
+            validate_layout(entry)
+                .and_then(|()| {
+                    if device == "dongle" {
+                        validate_dongle_packages(&entry["files"])?;
+                    }
+                    Ok(())
+                })
+                .with_context(|| {
                     format!("{device} {}", entry["version"].as_str().unwrap_or_default())
                 })?;
-            }
         }
     }
     Ok(())
@@ -423,16 +504,6 @@ fn validate_layout(entry: &Value) -> eros::Result<()> {
     Ok(())
 }
 
-fn asset_filename(device: &str, entry: &Value, key: &str) -> String {
-    odyssey_firmware_manifest::asset_filename(
-        device,
-        odyssey_firmware_manifest::ReleaseSource::Application {
-            version: entry["version"].as_str().unwrap_or_default(),
-        },
-        key,
-    )
-}
-
 fn check_shared_asset_digest(
     relative: &str,
     expected_sha: Option<&str>,
@@ -445,53 +516,44 @@ fn check_shared_asset_digest(
     }
     Ok(())
 }
-/// Every (device, entry, file key, file) in the manifest, files in key order.
-fn files(source: &Value) -> Vec<(&str, &Value, &str, &Value)> {
-    let mut listed = Vec::new();
-    let Some(devices) = source["devices"].as_object() else {
-        return listed;
-    };
-    for (device, info) in devices {
-        for entry in entries_of(info) {
-            let Some(files) = entry["files"].as_object() else {
-                continue;
-            };
-            let mut sorted: Vec<(&String, &Value)> = files.iter().collect();
-            sorted.sort_by_key(|(key, _)| *key);
-            for (key, file) in sorted {
-                listed.push((device.as_str(), entry, key.as_str(), file));
+
+fn validate_dongle_packages(files: &Value) -> eros::Result<()> {
+    let packages = [
+        "bridge-fanstel",
+        "bridge-laird",
+        "bootloader-fanstel",
+        "bootloader-laird",
+    ];
+    if packages.into_iter().any(|key| files.get(key).is_some())
+        && let Some(missing) = packages.into_iter().find(|&key| files.get(key).is_none())
+    {
+        eros::bail!("missing dongle provisioning asset {missing}");
+    }
+    Ok(())
+}
+
+fn pack_assets(source: &FirmwareManifest) -> eros::Result<Vec<(String, &FileEntry)>> {
+    let mut assets = Vec::new();
+    for (device, info) in &source.devices {
+        for entry in &info.firmwares {
+            for (key, file) in &entry.files {
+                let tag = entry
+                    .asset_source(key)
+                    .with_context(|| {
+                        format!("{device} {}: no release source for {key}", entry.version)
+                    })?
+                    .tag(device);
+                assets.push((format!("{tag}/{}", asset_filename(key)), file));
             }
         }
     }
-    listed
+    assets.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
+    Ok(assets)
 }
 
 /// A device's entries, newest first. Empty when it lists no firmwares.
 fn entries_of(info: &Value) -> &[Value] {
     info["firmwares"].as_array().map_or(&[][..], Vec::as_slice)
-}
-
-fn tag_for(device: &str, entry: &Value, key: &str, file: &Value) -> Option<String> {
-    use odyssey_firmware_manifest::ReleaseSource;
-
-    match key {
-        "net-core" => Some(
-            ReleaseSource::NetCore {
-                release: u16::try_from(file.get("release")?.as_u64()?).ok()?,
-            }
-            .tag(device),
-        ),
-        "stage2-bootloader" => {
-            let version = semver::Version::parse(file.get("version")?.as_str()?).ok()?;
-            Some(ReleaseSource::Bootloader { version: &version }.tag(device))
-        }
-        _ => Some(
-            ReleaseSource::Application {
-                version: entry["version"].as_str()?,
-            }
-            .tag(device),
-        ),
-    }
 }
 
 #[cfg(test)]
@@ -500,6 +562,12 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn partial_dongle_provisioning_assets_are_rejected() {
+        let files = json!({"app": {}, "bridge-fanstel": {}, "bootloader-fanstel": {}});
+        validate_dongle_packages(&files).expect_err("each vendor needs both packages");
+    }
 
     #[test]
     fn writer_rejects_invalid_schema_and_preserves_unknown_metadata() {
@@ -646,53 +714,6 @@ mod tests {
         assert_eq!(version_cmp("01.0", "1.0"), Ordering::Equal);
     }
 
-    #[test]
-    fn tags_follow_release_source() {
-        let entry = json!({ "version": "0.1.22" });
-        assert_eq!(
-            tag_for("atslite1", &entry, "app-a", &json!({})).as_deref(),
-            Some("atslite1-v0.1.22")
-        );
-        assert_eq!(
-            tag_for("atslite1", &entry, "net-core", &json!({ "release": 2 })).as_deref(),
-            Some("atslite1-netcore-v2")
-        );
-        assert_eq!(
-            tag_for(
-                "legacy-atslite1",
-                &entry,
-                "stage2-bootloader",
-                &json!({ "version": "0.0.4" })
-            )
-            .as_deref(),
-            Some("legacy-atslite1-bootloader-v4")
-        );
-        assert_eq!(
-            tag_for(
-                "atslite1",
-                &entry,
-                "stage2-bootloader",
-                &json!({ "version": "0.0.4-rc.1" })
-            )
-            .as_deref(),
-            Some("atslite1-bootloader-v0.0.4-rc.1")
-        );
-        assert_eq!(
-            tag_for(
-                "atslite1",
-                &entry,
-                "stage2-bootloader",
-                &json!({ "version": "0.2.1" })
-            )
-            .as_deref(),
-            Some("atslite1-bootloader-v0.2.1")
-        );
-        assert_eq!(
-            tag_for("atslite1", &entry, "stage2-bootloader", &json!({})),
-            None
-        );
-    }
-
     fn pack_source() -> Value {
         let full =
             |version: &str| json!({ "version": version, "files": { "app-a": {}, "app-b": {} } });
@@ -759,16 +780,52 @@ mod tests {
     }
 
     #[test]
-    fn dongle_pack_requires_both_signed_packages() {
+    fn dongle_pack_requires_its_application() {
         let mut source = json!({"version": 2, "devices": {"dongle": {"firmwares": [{
-            "version": "0.1.13", "files": {"dfu-fanstel": {}, "dfu-laird": {}}
+            "version": "0.1.16", "requires_netcore": 0, "files": {"app": {}}
         }]}}});
         select(&mut source, "nightly", &[], 1).unwrap();
         source["devices"]["dongle"]["firmwares"][0]["files"]
             .as_object_mut()
             .unwrap()
-            .remove("dfu-laird");
-        select(&mut source, "nightly", &[], 1).expect_err("missing DFU package is rejected");
+            .remove("app");
+        select(&mut source, "nightly", &[], 1).expect_err("missing application is rejected");
+    }
+
+    #[test]
+    fn dongle_pack_uses_pinned_bootloader_release() {
+        let file = json!({"sha256": "digest", "size": 1});
+        let manifest = serde_json::from_value(json!({
+            "version": 2,
+            "devices": {"dongle": {"firmwares": [{
+                "version": "0.1.16",
+                "requires_bootloader": "1.0.0",
+                "requires_netcore": 0,
+                "min_desktop": "0.7.5",
+                "files": {
+                    "app": file,
+                    "bridge-fanstel": file,
+                    "bridge-laird": file,
+                    "bootloader-fanstel": file,
+                    "bootloader-laird": file,
+                },
+            }]}},
+        }))
+        .unwrap();
+        let assets = pack_assets(&manifest).unwrap();
+        assert_eq!(
+            assets
+                .iter()
+                .map(|(path, _)| path.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "dongle-bootloader-v1.0.0/bootloader-fanstel.zip",
+                "dongle-bootloader-v1.0.0/bootloader-laird.zip",
+                "dongle-bootloader-v1.0.0/bridge-fanstel.zip",
+                "dongle-bootloader-v1.0.0/bridge-laird.zip",
+                "dongle-v0.1.16/app.bin",
+            ]
+        );
     }
 
     #[test]

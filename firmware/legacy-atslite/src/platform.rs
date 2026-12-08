@@ -1,4 +1,8 @@
-﻿use crate::imu::{AtsliteImu, AtsliteImuInterrupt};
+use atslite_common::device_control::Origin;
+use legacy_common::odyssey_protocol::v1::{Capabilities, Request};
+use legacy_common::platform::Link;
+
+use crate::imu::{AtsliteImu, AtsliteImuInterrupt};
 use crate::l2cap::AtsliteL2capChannels;
 
 /// Since: Odyssey Desktop 0.7.0.
@@ -13,6 +17,15 @@ impl legacy_common::platform::Platform for AtslitePlatform {
     type Timer = embassy_nrf::peripherals::TIMER0;
 
     const NAME: &'static str = "ATSlite (nRF5340)";
+    const CAPABILITIES: Capabilities = Capabilities::BATTERY_STREAM
+        .union(Capabilities::NETCORE_RELEASE)
+        .union(Capabilities::AUTO_TRANSPORT)
+        .union(Capabilities::BOOTLOADER_VERSION)
+        .union(Capabilities::BOND_MANAGEMENT)
+        .union(Capabilities::DERIVED_BLE_ADDRESS)
+        .union(Capabilities::OTA)
+        .union(Capabilities::DEVICE_CONTROL)
+        .union(Capabilities::FIRMWARE_IDENTITY);
     const OTA: Option<ota_channel::OtaHandle> = Some(ota_channel::OtaHandle);
 
     // Scale carried over from the earlier firmware. It does not match the
@@ -47,6 +60,21 @@ impl legacy_common::platform::Platform for AtslitePlatform {
 
     fn netcore_release() -> u16 {
         crate::ble::netcore::netcore_release()
+    }
+
+    fn forward_control(request_id: u16, request: Request, link: Link) -> bool {
+        let origin = match link {
+            Link::Usb { generation } => Origin::UsbBulk { generation },
+            Link::Ble { session } => Origin::Ble {
+                session: Some(session),
+            },
+        };
+        atslite_common::device_control::try_send_forwarded(request_id, request, origin)
+    }
+
+    fn set_pending_ship_flag() -> bool {
+        atslite_common::power::set_pending_ship_flag();
+        true
     }
 
     fn bootloader_version() -> [u32; 3] {

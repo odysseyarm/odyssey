@@ -34,25 +34,33 @@ pub(super) fn find_radio<'a>(
     })
 }
 
+fn connection_name(radio: &AccessoryRadio) -> String {
+    match radio {
+        AccessoryRadio::System => "This computer's Bluetooth".into(),
+        AccessoryRadio::Native { id } => format!("This computer's Bluetooth ({id})"),
+        AccessoryRadio::Dongle { id } => format!("Odyssey Dongle ({id})"),
+    }
+}
+
 fn radio_label(radios: &[AccessoryRadioInfo], selected: &AccessoryRadio) -> String {
     match find_radio(radios, selected) {
         Some(info) => format!(
             "{}{}",
-            info.name,
+            connection_name(&info.radio),
             if !info.available {
                 " (unavailable)"
             } else if !info.accessory_supported {
-                " (firmware update required)"
+                " (needs a firmware update)"
             } else {
                 ""
             }
         ),
-        None => format!("{} (unavailable)", radio_value(selected)),
+        None => format!("{} (unavailable)", connection_name(selected)),
     }
 }
 
 const BLUETOOTH_OFF_SUMMARY: &str =
-    "Bluetooth is off or unavailable. Turn it on in system settings.";
+    "Can't use this computer's Bluetooth. Check that it's turned on in your computer's settings.";
 
 /// Platform Bluetooth errors name the OS API, not what the user should do.
 pub(super) fn radio_error_summary(error: &str) -> std::borrow::Cow<'_, str> {
@@ -70,8 +78,15 @@ pub(super) fn radio_error_summary(error: &str) -> std::borrow::Cow<'_, str> {
     }
     let first = error.lines().next().unwrap_or_default();
     match first.char_indices().nth(120) {
-        Some((end, _)) => format!("{}…", &first[..end]).into(),
-        None => first.into(),
+        Some((end, _)) => format!(
+            "Bluetooth didn't work. Check that Bluetooth is on or that the Odyssey dongle is plugged in. ({}…)",
+            &first[..end],
+        )
+        .into(),
+        None => format!(
+            "Bluetooth didn't work. Check that Bluetooth is on or that the Odyssey dongle is plugged in. ({first})"
+        )
+        .into(),
     }
 }
 
@@ -138,11 +153,7 @@ impl AccessoriesView {
                 choices.push(Choice {
                     value: wanted_value.clone(),
                     label: if discovered.is_some() {
-                        format!(
-                            "{} (not discovering this accessory)",
-                            radio_label(radios, wanted)
-                        )
-                        .into()
+                        format!("{} (can't see this accessory)", radio_label(radios, wanted)).into()
                     } else {
                         radio_label(radios, wanted).into()
                     },
@@ -204,11 +215,12 @@ impl AccessoriesView {
         let expires = pairing_expiry(radios, draft, id);
         let can_enroll = info.ty != AccessoryType::MarkerControlBoard
             || pairing_window(expires, unix_time_ms()) == PairingWindow::Open;
-        let mut controls = div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(div().text_xs().text_color(p.fg_muted).child("Radio"));
+        let mut controls = div().flex().flex_col().gap_2().child(
+            div()
+                .text_xs()
+                .text_color(p.fg_muted)
+                .child("Bluetooth connection"),
+        );
         if let Some(select) = self.radio_selects.get(&id) {
             controls = controls.child(
                 Select::new(&select.state)
@@ -216,7 +228,7 @@ impl AccessoriesView {
                     .w(px(240.0))
                     .menu_width(px(320.0))
                     .disabled(self.edit_pending)
-                    .accessibility_label(format!("Radio for {}", info.name)),
+                    .accessibility_label(format!("Bluetooth connection for {}", info.name)),
             );
         }
         if info.ty == AccessoryType::MarkerControlBoard {
@@ -230,9 +242,11 @@ impl AccessoriesView {
                     button(
                         (ElementId::from(format_address(id)), "enroll-radio"),
                         if self.enrolling == Some(id) {
-                            "Enrolling…"
+                            "Pairing…"
+                        } else if *draft == info.radio {
+                            "Pair again"
                         } else {
-                            "Pair / enroll selected radio"
+                            "Move to this connection"
                         },
                         ButtonKind::Secondary,
                         p,
@@ -245,7 +259,7 @@ impl AccessoriesView {
                 ),
             )
             .child(div().text_xs().text_color(p.fg_muted).child(format!(
-                "Saved radio: {}. Selection takes effect only after enrollment succeeds.",
+                "Saved Bluetooth connection: {}",
                 radio_label(radios, &info.radio),
             )))
             .into_any_element()
@@ -257,10 +271,10 @@ impl AccessoriesView {
         p: &Palette,
         cx: &mut Context<'_, Self>,
     ) -> AnyElement {
-        let mut panel = card(p).child(card_title(p, "Radios"));
+        let mut panel = card(p).child(card_title(p, "Bluetooth connections"));
         if radios.is_empty() {
             panel = panel.child(div().mt_3().text_sm().text_color(p.fg_muted).child(
-                "No radio snapshot available. Connect the hub and enable Bluetooth or attach an Odyssey dongle.",
+                "No Bluetooth connections listed. Turn on this computer's Bluetooth or plug in an Odyssey dongle.",
             ));
         }
         let mut cards = div().mt_3().flex().flex_wrap().items_start().gap_3();
@@ -269,12 +283,14 @@ impl AccessoriesView {
             let expanded = self.expanded_radios.contains(&radio.radio);
             let stable_id = radio_value(&radio.radio);
             let selected_radio = radio.radio.clone();
-            let capacity = if is_dongle {
-                radio
-                    .capacity
-                    .map_or_else(|| "unknown".into(), |capacity| capacity.to_string())
-            } else {
-                "unknown".into()
+            let connected = radio.connected_trackers + radio.connected_accessories;
+            let usage = match radio.capacity.filter(|_| is_dongle) {
+                Some(capacity) => format!("{connected} of {capacity} connected"),
+                None => format!("{connected} connected"),
+            };
+            let connecting = match radio.connecting_accessories {
+                0 => String::new(),
+                count => format!(" · {count} connecting"),
             };
             let mut row = card(p)
                 .w(px(280.0))
@@ -284,7 +300,7 @@ impl AccessoriesView {
                     div()
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(p.fg_strong)
-                        .child(radio.name.clone()),
+                        .child(connection_name(&radio.radio)),
                 )
                 .child(div().mt_1().text_xs().text_color(p.fg_muted).child(format!(
                     "{} · {}{}",
@@ -294,27 +310,33 @@ impl AccessoriesView {
                         "Unavailable"
                     },
                     if radio.accessory_supported {
-                        "Accessories supported"
+                        "Can connect accessories"
                     } else {
-                        "Accessories unsupported"
+                        "Can't connect accessories"
                     },
-                    if radio.is_default { " · default" } else { "" },
+                    if radio.is_default {
+                        " · default choice"
+                    } else {
+                        ""
+                    },
                 )))
-                .child(div().mt_2().text_sm().text_color(p.fg_muted).child(format!(
-                    "Odyssey live links: {} / {} · {} pending",
-                    radio.connected_trackers + radio.connected_accessories,
-                    capacity,
-                    radio.connecting_accessories,
-                )));
+                .child(
+                    div()
+                        .mt_2()
+                        .text_sm()
+                        .text_color(p.fg_muted)
+                        .child(format!("{usage}{connecting}")),
+                );
             if !radio.available {
                 row = row.child(div().mt_1().text_sm().text_color(p.warning_ink).child(
-                    "Fixed assignments stay on this radio while unavailable; no automatic migration.",
+                    "Accessories already paired here keep this connection. Choose another Bluetooth connection and press Move to this connection.",
                 ));
             }
             if radio.available && is_dongle && !radio.accessory_supported {
-                row = row.child(div().mt_1().text_sm().text_color(p.warning_ink).child(
-                    "Update this Odyssey dongle’s firmware to enable accessory routing. Tracker operation is unchanged.",
-                ));
+                row =
+                    row.child(div().mt_1().text_sm().text_color(p.warning_ink).child(
+                        "Update this dongle's firmware before pairing accessories with it.",
+                    ));
             }
             if let Some(error) = &radio.error {
                 row = row.child(
@@ -329,7 +351,11 @@ impl AccessoriesView {
                 div().mt_2().flex().child(
                     button(
                         (ElementId::from(stable_id.clone()), "radio-details"),
-                        if expanded { "Hide details" } else { "Details" },
+                        if expanded {
+                            "Hide advanced settings"
+                        } else {
+                            "Advanced settings"
+                        },
                         ButtonKind::Secondary,
                         p,
                     )
@@ -359,7 +385,7 @@ impl AccessoriesView {
                                 .child(stable_id),
                         )
                         .child(div().mt_2().text_sm().text_color(p.fg_muted).child(format!(
-                            "{} trackers + {} accessories; {} pending accessory attempts.",
+                            "{} trackers and {} accessories connected. {} accessories connecting.",
                             radio.connected_trackers,
                             radio.connected_accessories,
                             radio.connecting_accessories,
@@ -370,25 +396,28 @@ impl AccessoriesView {
                         .child(div().mt_2().text_sm().text_color(p.fg_muted).child(
                             if is_dongle {
                                 format!(
-                                    "Reported total link budget: {}; accessory budget: {}.",
-                                    capacity,
+                                    "Total connection limit: {}. Accessory limit: {}.",
+                                    radio.capacity.map_or_else(
+                                        || "unknown".into(),
+                                        |capacity| capacity.to_string(),
+                                    ),
                                     radio.accessory_capacity.map_or_else(
                                         || "unknown".into(),
                                         |capacity| capacity.to_string(),
                                     ),
                                 )
                             } else {
-                                "Native global usage and capacity are unknown; limits depend on the controller and other applications.".into()
+                                "This computer's Bluetooth limit depends on its hardware and what other apps are using.".into()
                             },
                         ))
                         .child(div().mt_2().text_sm().text_color(p.fg_muted).child(
-                            "Counts show Odyssey-owned physical links only, not all Bluetooth use on this computer. Pending attempts are separate from live links. Fixed assignments stay on their radio while unavailable; no automatic migration.",
+                            "These counts are for Odyssey's Bluetooth connections.",
                         ))
                         .child(div().mt_2().text_sm().text_color(p.fg_muted).child(
                             if cfg!(target_os = "linux") {
-                                "Need more Bluetooth capacity? Assign accessories to an additional native Bluetooth adapter or Odyssey USB dongle. Native limits depend on the controller and other applications."
+                                "To connect more accessories, pair them with another Bluetooth connection on this computer or plug in another Odyssey dongle."
                             } else {
-                                "Need more Bluetooth capacity? Assign accessories to an additional Odyssey USB dongle. This OS exposes one system Bluetooth radio; native limits depend on the controller and other applications."
+                                "Plug in another Odyssey dongle and pair accessories with it to connect more."
                             },
                         )),
                 );
@@ -429,9 +458,12 @@ mod tests {
         );
         let long = format!("{}\nsecond line", "x".repeat(200));
         let summary = radio_error_summary(&long);
-        assert_eq!(summary.chars().count(), 121);
-        assert!(summary.ends_with('…') && !summary.contains("second"));
-        assert_eq!(radio_error_summary("scan timed out"), "scan timed out");
+        assert!(summary.ends_with(&format!("({}…)", "x".repeat(120))));
+        assert!(!summary.contains("second"));
+        assert_eq!(
+            radio_error_summary("scan timed out"),
+            "Bluetooth didn't work. Check that Bluetooth is on or that the Odyssey dongle is plugged in. (scan timed out)",
+        );
     }
 
     #[test]

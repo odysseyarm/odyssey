@@ -1,10 +1,11 @@
 //! A unit reached over the host's own Bluetooth adapter, through `BlueZ` kernel sockets.
 //!
 //! The unit is the peripheral. It accepts two LE credit-based L2CAP channels, the
-//! control PSM first and the data PSM second. Each SDU carries one or more
-//! postcard-encoded [`Packet`]s back to back (`firmware/atslite-common/src/ble/peripheral.rs`,
-//! `custom_task`). It closes the link unless the central is a stored bond and the
-//! link is encrypted, so both sockets ask the kernel for medium security before connecting.
+//! control PSM first and the data PSM second. Each SDU is one transfer of framed protocol-1
+//! messages. The host sends on the control channel only; the unit sends responses and events on
+//! it and reports on the data channel. The unit closes the link unless the central is a stored
+//! bond and the link is encrypted, so both sockets ask the kernel for medium security before
+//! connecting.
 
 use std::io;
 use std::sync::Arc;
@@ -16,7 +17,6 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, error, info, warn};
 
-use crate::packets::vm::Packet;
 use crate::{Error, Result};
 
 /// PSM of the control channel: commands and their responses
@@ -25,8 +25,8 @@ const PSM_CONTROL: u16 = 0x0080;
 /// PSM of the data channel: streamed reports.
 const PSM_DATA: u16 = 0x0081;
 
-/// Larger than the biggest SDU the unit sends (data channel MTU 2504), so `recv`
-/// never truncates a packet.
+/// Larger than the biggest SDU the unit sends (`BLE_SDU`), so `recv` never truncates a
+/// transfer.
 const RECV_BUFFER_SIZE: usize = 4096;
 
 /// Per channel. The unit gives up on an unanswered accept after 10 s, and the
@@ -89,14 +89,6 @@ enum Channel {
 }
 
 impl Channel {
-    fn for_packet(packet: &Packet) -> Self {
-        if packet.is_control() {
-            Self::Control
-        } else {
-            Self::Data
-        }
-    }
-
     fn psm(self) -> u16 {
         match self {
             Self::Control => PSM_CONTROL,
@@ -290,30 +282,29 @@ pub(super) async fn connect(address: [u8; 6]) -> Result<L2capLink> {
 /// cancel `cancel` themselves.
 pub(super) fn spawn(
     link: L2capLink,
-    writer_rx: mpsc::Receiver<Packet>,
-    incoming_tx: mpsc::Sender<Packet>,
+    writer_rx: mpsc::Receiver<Vec<u8>>,
+    incoming_tx: mpsc::Sender<Vec<u8>>,
     cancel: &CancellationToken,
 ) {
     let L2capLink { control, data } = link;
     let (control, data) = (Arc::new(control), Arc::new(data));
-    tokio::spawn(write_packets(
+    tokio::spawn(write_transfers(
         Arc::clone(&control),
-        Arc::clone(&data),
         writer_rx,
         cancel.clone(),
     ));
-    tokio::spawn(read_packets(control, data, incoming_tx, cancel.clone()));
+    tokio::spawn(read_transfers(control, data, incoming_tx, cancel.clone()));
 }
 
-async fn read_packets(
+async fn read_transfers(
     control: Arc<Socket>,
     data: Arc<Socket>,
-    incoming_tx: mpsc::Sender<Packet>,
+    incoming_tx: mpsc::Sender<Vec<u8>>,
     cancel: CancellationToken,
 ) {
     let mut control_buffer = vec![0; RECV_BUFFER_SIZE];
     let mut data_buffer = vec![0; RECV_BUFFER_SIZE];
-    'read: loop {
+    loop {
         let (channel, received) = tokio::select! {
             biased;
             () = cancel.cancelled() => break,
@@ -337,75 +328,45 @@ async fn read_packets(
             Channel::Control => &control_buffer[..length],
             Channel::Data => &data_buffer[..length],
         };
-        let mut remaining = sdu;
-        while !remaining.is_empty() {
-            let (packet, rest) = match take_packet(remaining) {
-                Ok(decoded) => decoded,
-                Err(error) => {
-                    warn!(
-                        "l2cap {channel:?} SDU of {length} bytes has malformed packet data: {error}"
-                    );
-                    break;
-                }
-            };
-            remaining = rest;
-            tokio::select! {
-                () = cancel.cancelled() => break 'read,
-                result = incoming_tx.send(packet) => if result.is_err() { break 'read; },
-            }
+        tokio::select! {
+            () = cancel.cancelled() => break,
+            result = incoming_tx.send(sdu.to_vec()) => if result.is_err() { break; },
         }
     }
     cancel.cancel();
     info!("l2cap reader exits");
 }
 
-fn take_packet(sdu: &[u8]) -> std::result::Result<(Packet, &[u8]), postcard::Error> {
-    postcard::take_from_bytes(sdu)
-}
-
-async fn write_packets(
+async fn write_transfers(
     control: Arc<Socket>,
-    data: Arc<Socket>,
-    mut writer_rx: mpsc::Receiver<Packet>,
+    mut writer_rx: mpsc::Receiver<Vec<u8>>,
     cancel: CancellationToken,
 ) {
     loop {
-        let packet = tokio::select! {
+        let sdu = tokio::select! {
             biased;
             () = cancel.cancelled() => break,
-            packet = writer_rx.recv() => match packet {
-                Some(packet) => packet,
+            sdu = writer_rx.recv() => match sdu {
+                Some(sdu) => sdu,
                 None => break,
             },
-        };
-        let channel = Channel::for_packet(&packet);
-        let sdu = match postcard::to_stdvec(&packet) {
-            Ok(sdu) => sdu,
-            Err(e) => {
-                error!("l2cap packet serialize failed: {e}");
-                continue;
-            }
-        };
-        let socket = match channel {
-            Channel::Control => &control,
-            Channel::Data => &data,
         };
         let result = tokio::select! {
             biased;
             () = cancel.cancelled() => break,
-            result = socket.send(&sdu) => result,
+            result = control.send(&sdu) => result,
         };
         match result {
             Ok(_) => {}
-            // Larger than the unit's MTU: this packet can never be sent, the link is fine.
+            // Larger than the unit's MTU: this transfer can never be sent, the link is fine.
             Err(e) if e.raw_os_error() == Some(libc::EMSGSIZE) => {
                 warn!(
-                    "l2cap {channel:?} packet of {} bytes exceeds the MTU",
+                    "l2cap control transfer of {} bytes exceeds the MTU",
                     sdu.len()
                 );
             }
             Err(e) => {
-                error!("l2cap {channel:?} send failed: {e}");
+                error!("l2cap control send failed: {e}");
                 break;
             }
         }
@@ -419,9 +380,6 @@ mod tests {
     use std::mem::offset_of;
 
     use super::*;
-    use crate::packets::vm::{
-        ImpactReport, PacketData, PacketType, StreamUpdate, StreamUpdateAction,
-    };
 
     #[test]
     fn sockaddr_l2_matches_the_kernel_layout() {
@@ -445,72 +403,8 @@ mod tests {
     }
 
     #[test]
-    fn commands_take_the_control_channel_and_reports_the_data_channel() {
-        let command = Packet {
-            id: 1,
-            data: PacketData::StreamUpdate(StreamUpdate {
-                packet_id: PacketType::End(),
-                action: StreamUpdateAction::DisableAll,
-            }),
-        };
-        let report = Packet {
-            id: 0,
-            data: PacketData::ImpactReport(ImpactReport { timestamp: 0 }),
-        };
-        assert_eq!(Channel::for_packet(&command), Channel::Control);
-        assert_eq!(Channel::for_packet(&report), Channel::Data);
+    fn channels_map_to_their_psms() {
         assert_eq!(Channel::Control.psm(), 0x0080);
         assert_eq!(Channel::Data.psm(), 0x0081);
-    }
-
-    #[test]
-    fn one_sdu_is_one_bare_postcard_packet() {
-        let packet = Packet {
-            id: 7,
-            data: PacketData::ReadVersion(),
-        };
-        let sdu = postcard::to_stdvec(&packet).expect("a version request encodes");
-        let decoded: Packet = postcard::from_bytes(&sdu).expect("the SDU decodes");
-        assert_eq!(decoded.id, 7);
-        assert!(matches!(decoded.data, PacketData::ReadVersion()));
-    }
-
-    #[test]
-    fn one_sdu_carries_multiple_packets_and_rejects_truncated_trailing_data() {
-        let packets = [
-            Packet {
-                id: 6,
-                data: PacketData::Ack(),
-            },
-            Packet {
-                id: 7,
-                data: PacketData::ReadVersion(),
-            },
-        ];
-        let mut sdu: Vec<u8> = packets
-            .iter()
-            .flat_map(|packet| postcard::to_stdvec(packet).unwrap())
-            .collect();
-        sdu.push(0x80);
-        for expected in packets {
-            let (actual, rest) = take_packet(&sdu).unwrap();
-            assert_eq!(actual.id, expected.id);
-            assert!(matches!(
-                (actual.data, expected.data),
-                (PacketData::Ack(), PacketData::Ack())
-                    | (PacketData::ReadVersion(), PacketData::ReadVersion())
-            ));
-            sdu = rest.to_vec();
-        }
-        take_packet(&sdu).expect_err("truncated trailing variant");
-
-        let next_sdu = postcard::to_stdvec(&Packet {
-            id: 8,
-            data: PacketData::Ack(),
-        })
-        .unwrap();
-        let (next_packet, rest) = take_packet(&next_sdu).unwrap();
-        assert_eq!(next_packet.id, 8);
-        assert_eq!(rest, b"");
     }
 }

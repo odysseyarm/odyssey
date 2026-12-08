@@ -176,6 +176,7 @@ pub async fn run(spawner: Spawner) -> ! {
         l2cap_channels: VmL2capChannels::new(),
         data_mode: || legacy_common::odyssey_protocol::control::device::TransportMode::Usb,
         version: utils::FIRMWARE_VERSION,
+        firmware_version_string: utils::FIRMWARE_VERSION_STRING,
         battery_soc: &BATTERY_SOC,
         battery_charging: &BATTERY_CHARGING,
     };
@@ -194,7 +195,7 @@ pub async fn run(spawner: Spawner) -> ! {
     // Register drivers must release their borrows before SPIS takes the same pins.
     drop(paj_r2_mutex);
     drop(paj_r3_mutex);
-    legacy_common::image_mode::run(handoff, move |camera| {
+    legacy_common::image_mode::run::<VmPlatform>(handoff, move |camera| {
         let mut config = embassy_nrf::spis::Config::default();
         config.mode = embassy_nrf::spis::MODE_3;
         if camera == legacy_common::odyssey_protocol::Port::Nf {

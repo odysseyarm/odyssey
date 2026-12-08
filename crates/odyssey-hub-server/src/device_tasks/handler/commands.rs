@@ -7,31 +7,20 @@ use std::time::Duration;
 
 use odyssey_hub_common::device::{Device, EventsTransport};
 use odyssey_hub_common::events::DeviceEventKind;
-use odyssey_protocol::control::device::{PairingError, TransportMode};
 use odyssey_protocol::marker_hint::MarkerHint;
 use odyssey_protocol::ota;
+use odyssey_protocol::v1::{Capabilities, ConfigId, ConfigValue, PairingError, TransportMode};
 use odyssey_usb::Error as UsbError;
 use odyssey_usb::device::VmDevice;
-use odyssey_usb::packets::vm::{ConfigKind, GeneralConfig, PacketData};
 use tracing::{debug, info, warn};
 
 use super::{CALL_TIMEOUT, DeviceHandler, SLOW_CALL_TIMEOUT, call_over_links, call_with_timeout};
 use crate::device_tasks::messages::{BondInfo, Message, Reply, SystemPairingOutcome};
 use crate::device_tasks::native_ble;
-use crate::device_tasks::semver::semver_at_least;
 use crate::device_tasks::transport_selection::TransportSelection;
 
 /// Reboot is fire-and-forget: the unit disappears before it could acknowledge.
 const REBOOT_REQUEST_TIMEOUT: Duration = Duration::from_millis(500);
-
-/// First device protocol that carries marker hints as `MarkerHint` packets.
-const MARKER_HINT_PROTOCOL: [u16; 3] = [0, 3, 0];
-
-/// First device protocol that carries OTA frames as `OtaRequest` packets.
-const OTA_PACKET_PROTOCOL: [u16; 3] = [0, 3, 0];
-
-/// First device protocol whose firmware lists and removes single bonds.
-const BOND_MANAGEMENT_PROTOCOL: [u16; 3] = [0, 2, 2];
 
 /// RPCs address sensors by index: 0 is the near-field camera, anything else the wide-field one.
 fn sensor_port(port: u8) -> odyssey_protocol::Port {
@@ -43,17 +32,17 @@ fn sensor_port(port: u8) -> odyssey_protocol::Port {
 }
 
 /// RPC config kinds: 0 is the impact threshold, 1 the suppression window.
-fn config_kind_from_rpc(kind: u8) -> Option<ConfigKind> {
+fn config_id_from_rpc(kind: u8) -> Option<ConfigId> {
     match kind {
-        0 => Some(ConfigKind::ImpactThreshold),
-        1 => Some(ConfigKind::SuppressMs),
+        0 => Some(ConfigId::ImpactThreshold),
+        1 => Some(ConfigId::SuppressMs),
         _ => None,
     }
 }
 
-fn config_value(config: &GeneralConfig) -> u8 {
+fn config_value(config: &ConfigValue) -> u8 {
     match config {
-        GeneralConfig::ImpactThreshold(value) | GeneralConfig::SuppressMs(value) => *value,
+        ConfigValue::ImpactThreshold(value) | ConfigValue::SuppressMs(value) => *value,
         _ => 0,
     }
 }
@@ -84,13 +73,17 @@ impl DeviceHandler {
     }
 
     pub(super) async fn on_marker_hint(&mut self, hint: MarkerHint) {
-        // Older firmware cannot decode the packet.
-        if !semver_at_least(self.protocol_version, MARKER_HINT_PROTOCOL) {
-            return;
-        }
         let Some(events) = self.connections.events_device.clone() else {
             return;
         };
+        // Older firmware cannot decode the packet.
+        if !events
+            .hello()
+            .capabilities
+            .contains(Capabilities::MARKER_HINT)
+        {
+            return;
+        }
         if let Err(e) =
             call_with_timeout(CALL_TIMEOUT, "marker_hint", events.send_marker_hint(hint)).await
         {
@@ -102,40 +95,29 @@ impl DeviceHandler {
         &mut self,
         frame: &[u8],
     ) -> Result<[u8; ota::STATUS_LEN], String> {
-        if !semver_at_least(self.protocol_version, OTA_PACKET_PROTOCOL) {
-            return Err(format!(
-                "Unit speaks device protocol {}.{}.{}; radio update needs {}.{}.{} or newer. Update it over USB",
-                self.protocol_version[0],
-                self.protocol_version[1],
-                self.protocol_version[2],
-                OTA_PACKET_PROTOCOL[0],
-                OTA_PACKET_PROTOCOL[1],
-                OTA_PACKET_PROTOCOL[2],
-            ));
-        }
-        let frame = heapless::Vec::from_slice(frame)
-            .map_err(|_overlong| "OTA request exceeds the OTA frame limit".to_owned())?;
-        let request = PacketData::OtaRequest(ota::Frame::from(frame));
         let links = self.radio_links();
         if links.is_empty() {
             return Err(
                 "No Bluetooth link to the unit for a radio update; update it over USB".into(),
             );
         }
-        let response = call_over_links(
+        if !links
+            .iter()
+            .any(|link| link.hello().capabilities.contains(Capabilities::OTA))
+        {
+            return Err("The unit does not take radio updates; update it over USB".into());
+        }
+        let frame = frame.to_vec();
+        call_over_links(
             &links,
             SLOW_CALL_TIMEOUT,
             "ota_exchange",
             |device: VmDevice| {
-                let request = request.clone();
-                async move { device.request(request).await }
+                let frame = frame.clone();
+                async move { device.ota_exchange(&frame).await }
             },
         )
-        .await?;
-        let PacketData::OtaStatus(status) = response else {
-            return Err("Device returned an unexpected OTA response".into());
-        };
-        Ok(status)
+        .await
     }
 
     /// The links register access can go over. Register access is a packet-protocol
@@ -211,7 +193,7 @@ impl DeviceHandler {
     }
 
     pub(super) async fn on_read_config(&mut self, kind: u8, reply: Reply<u8>) {
-        let Some(config_kind) = config_kind_from_rpc(kind) else {
+        let Some(config_id) = config_id_from_rpc(kind) else {
             let _ = reply.send(Err(format!("unknown config kind: {kind}")));
             return;
         };
@@ -224,20 +206,17 @@ impl DeviceHandler {
                 &links,
                 CALL_TIMEOUT,
                 "read_config",
-                |device: VmDevice| async move { device.read_config(config_kind).await },
+                |device: VmDevice| async move { device.read_config(config_id).await },
             )
             .await
             .map(|config| config_value(&config));
             let _ = reply.send(result);
             self.stream_timers.arm_resume();
         } else if let Some(device) = self.connections.control_device.as_ref() {
-            let result = call_with_timeout(
-                CALL_TIMEOUT,
-                "read_config_ctrl",
-                device.read_config_ctrl(config_kind),
-            )
-            .await
-            .map(|config| config_value(&config));
+            let result =
+                call_with_timeout(CALL_TIMEOUT, "read_config", device.read_config(config_id))
+                    .await
+                    .map(|config| config_value(&config));
             let _ = reply.send(result);
         } else {
             let _ = reply.send(Err("no device available for read_config".into()));
@@ -246,8 +225,8 @@ impl DeviceHandler {
 
     pub(super) async fn on_write_config(&mut self, kind: u8, value: u8, reply: Reply<()>) {
         let config = match kind {
-            0 => GeneralConfig::ImpactThreshold(value),
-            1 => GeneralConfig::SuppressMs(value),
+            0 => ConfigValue::ImpactThreshold(value),
+            1 => ConfigValue::SuppressMs(value),
             _ => {
                 let _ = reply.send(Err(format!("unknown config kind: {kind}")));
                 return;
@@ -257,21 +236,18 @@ impl DeviceHandler {
         let links = self.packet_links();
         if !links.is_empty() {
             self.pause_sensor_streams(&links, "WriteConfig").await;
-            let result =
-                call_over_links(&links, CALL_TIMEOUT, "write_config", |device: VmDevice| {
-                    let config = config.clone();
-                    async move { device.write_config(config).await }
-                })
-                .await;
+            let result = call_over_links(
+                &links,
+                CALL_TIMEOUT,
+                "write_config",
+                |device: VmDevice| async move { device.write_config(config).await },
+            )
+            .await;
             let _ = reply.send(result);
             self.stream_timers.arm_resume();
         } else if let Some(device) = self.connections.control_device.as_ref() {
-            let result = call_with_timeout(
-                CALL_TIMEOUT,
-                "write_config_ctrl",
-                device.write_config_ctrl(config),
-            )
-            .await;
+            let result =
+                call_with_timeout(CALL_TIMEOUT, "write_config", device.write_config(config)).await;
             let _ = reply.send(result);
         } else {
             let _ = reply.send(Err("no device available for write_config".into()));
@@ -290,12 +266,7 @@ impl DeviceHandler {
             )
             .await
         } else if let Some(device) = self.connections.control_device.as_ref() {
-            call_with_timeout(
-                SLOW_CALL_TIMEOUT,
-                "flash_settings_ctrl",
-                device.flash_settings_ctrl(),
-            )
-            .await
+            call_with_timeout(SLOW_CALL_TIMEOUT, "flash_settings", device.flash_settings()).await
         } else {
             Err("no device available for flash_settings".into())
         };
@@ -331,7 +302,7 @@ impl DeviceHandler {
         tokio::spawn(async move {
             let (success, paired_address, paired_name, error) =
                 match device.wait_pairing_event().await {
-                    Ok(bonded) => (true, bonded.uuid, bonded.name.to_string(), String::new()),
+                    Ok(bonded) => (true, bonded.addr, bonded.name.to_string(), String::new()),
                     Err(e) => (false, [0; 6], String::new(), e.to_string()),
                 };
             context.emit_device_event(
@@ -360,17 +331,18 @@ impl DeviceHandler {
         let _ = reply.send(result);
     }
 
-    /// The control link, once the unit's protocol is known to carry `ListBonds` and
-    /// `RemoveBond`. Older firmware cannot decode them and would answer nothing.
-    async fn bond_management_link(&mut self) -> Result<VmDevice, String> {
+    /// The control link, once the unit lists `ListBonds` and `RemoveBond` support.
+    fn bond_management_link(&mut self) -> Result<VmDevice, String> {
         let device = self
             .connections
             .control_device
             .clone()
             .ok_or("no control device available")?;
-        let version =
-            call_with_timeout(CALL_TIMEOUT, "read_version", device.read_version()).await?;
-        if !semver_at_least(version.protocol_semver, BOND_MANAGEMENT_PROTOCOL) {
+        if !device
+            .hello()
+            .capabilities
+            .contains(Capabilities::BOND_MANAGEMENT)
+        {
             return Err("firmware too old to manage individual bonds; update the unit".into());
         }
         Ok(device)
@@ -378,16 +350,16 @@ impl DeviceHandler {
 
     pub(super) async fn on_list_bonds(&mut self, reply: Reply<Vec<BondInfo>>) {
         let result = async {
-            let device = self.bond_management_link().await?;
+            let device = self.bond_management_link()?;
             let slots = call_with_timeout(CALL_TIMEOUT, "list_bonds", device.list_bonds()).await?;
             let adapter = native_ble::adapter_address().await;
             Ok::<_, String>(
                 slots
                     .into_iter()
                     .map(|slot| BondInfo {
-                        bd_addr: slot.bd_addr,
+                        bd_addr: slot.addr,
                         connected: slot.connected,
-                        this_computer: adapter == Some(slot.bd_addr),
+                        this_computer: adapter == Some(slot.addr),
                     })
                     .collect(),
             )
@@ -398,7 +370,7 @@ impl DeviceHandler {
 
     pub(super) async fn on_remove_bond(&mut self, bd_addr: [u8; 6], reply: Reply<()>) {
         let result = async {
-            let device = self.bond_management_link().await?;
+            let device = self.bond_management_link()?;
             call_with_timeout(
                 SLOW_CALL_TIMEOUT,
                 "remove_bond",
@@ -520,7 +492,7 @@ impl DeviceHandler {
                 .insert(bond_address, name.clone());
             if let Some((hub, address)) = &self.hub_device {
                 let bond_name = odyssey_protocol::DeviceName::from_str_lossy(&name);
-                if let Err(e) = hub.update_bond_name(*address, bond_name.into()).await {
+                if let Err(e) = hub.update_bond_name(*address, bond_name).await {
                     warn!("update_bond_name failed for {uuid:02x?}: {e}");
                 }
             }
@@ -533,7 +505,7 @@ impl DeviceHandler {
 
     async fn write_device_name(&mut self, name: &str) -> Result<(), String> {
         if let Some(device) = self.connections.control_device.as_ref() {
-            // USB EP0 path
+            // USB path
             let result =
                 call_with_timeout(SLOW_CALL_TIMEOUT, "set_device_name", device.set_name(name))
                     .await;
@@ -546,24 +518,13 @@ impl DeviceHandler {
             warn!("SetDeviceName: no device for {:02x?}", self.device.uuid);
             return Err("no device available".into());
         }
-        // BLE mux path
-        let packet_name = odyssey_protocol::DeviceName::from_str_lossy(name);
-        let response = call_over_links(
+        call_over_links(
             &links,
             SLOW_CALL_TIMEOUT,
             "set_device_name",
-            |device: VmDevice| {
-                let packet_name = packet_name.clone();
-                async move { device.request(PacketData::SetDeviceName(packet_name)).await }
-            },
+            |device: VmDevice| async move { device.set_name(name).await },
         )
-        .await?;
-        match response {
-            PacketData::SetDeviceNameResponse(odyssey_protocol::SetDeviceNameResult::Ok()) => {
-                Ok(())
-            }
-            _ => Err("unexpected response to SetDeviceName".into()),
-        }
+        .await
     }
 }
 

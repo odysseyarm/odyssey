@@ -30,6 +30,8 @@ pub(super) enum FirmwareUpdateState {
     /// The DFU detach request is being sent.
     Detaching,
     WaitingForDfu,
+    WaitingForDongleButton,
+    InstallingDongleBootloader,
     /// Writing the application image.
     Flashing {
         progress: usize,
@@ -52,9 +54,13 @@ pub(super) enum FirmwareUpdateState {
     /// The device came back running the expected version.
     Complete,
     Failed(String),
+    DongleSetupRequired,
 }
 
 pub(super) const BYTES_PER_KB: usize = 1024;
+
+/// Explains [`FirmwareUpdateState::IncompatibleBootloader`], shown under its title.
+pub(super) const FACTORY_UPDATE_BODY: &str = "Newer firmware for this tracker can't be installed from the Odyssey app. The tracker keeps working with the firmware it has. Contact Odyssey support to get the factory update.";
 
 /// Whole percent of `total` that `progress` covers. An empty image counts as 0.
 pub(super) fn percent_complete(progress: usize, total: usize) -> usize {
@@ -91,26 +97,33 @@ impl FirmwareUpdateState {
     /// States that carry data show it next to this text.
     pub(super) fn status_text(&self) -> &'static str {
         match self {
-            Self::Idle => "Idle",
-            Self::NeedsUsbConnection { .. } => "Plug in USB to update",
-            Self::NeedsNewerDesktop(_) => "Needs a newer Odyssey Desktop",
-            Self::NetCoreBlockedNoPath(_) => "No update path from this net core",
-            Self::BootloaderUnknown => "Checking device bootloader; firmware unchanged",
-            Self::IncompatibleBootloader => {
-                "Incompatible ATS Lite bootloader; SWD reprovisioning required"
-            }
+            Self::Idle => "No update shown",
+            Self::NeedsUsbConnection { .. } => "Plug in the USB cable to update",
+            Self::NeedsNewerDesktop(_) => "Update the Odyssey app",
+            Self::NetCoreBlockedNoPath(_) => "No update fits. Contact Odyssey support.",
+            Self::BootloaderUnknown => "Checking update mode…",
+            Self::IncompatibleBootloader => "Needs a factory update",
             Self::Available { .. } => "Update available",
-            Self::Downloading => "Downloading...",
-            Self::Detaching => "Preparing device...",
-            Self::WaitingForDfu => "Waiting for DFU mode...",
-            Self::Flashing { .. } => "Flashing...",
-            Self::FlashingNetCore { .. } => "Updating radio firmware...",
-            Self::VerifyingNetCore => "Checking radio firmware...",
-            Self::InstallingNetCore => "Installing radio firmware...",
-            Self::Rebooting => "Rebooting device...",
-            Self::Verifying => "Verifying update...",
-            Self::Complete => "Update complete!",
+            Self::Downloading => "Getting the update… Leave the USB cable or dongle plugged in.",
+            Self::Detaching => "Preparing to update… Leave it plugged in.",
+            Self::WaitingForDfu => "Starting update mode… Leave it plugged in.",
+            Self::WaitingForDongleButton => {
+                "For Laird, leave the dongle plugged in and press and release its pinhole button. For Fanstel, hold the update button while plugging the dongle back into the same USB port. Then leave it plugged in."
+            }
+            Self::InstallingDongleBootloader => {
+                "Setting up update mode… Leave the dongle plugged in."
+            }
+            Self::Flashing { .. } => "Installing firmware…",
+            Self::FlashingNetCore { .. } => "Sending Bluetooth firmware…",
+            Self::VerifyingNetCore => "Checking Bluetooth firmware… Leave it plugged in.",
+            Self::InstallingNetCore => "Installing Bluetooth firmware… Leave it plugged in.",
+            Self::Rebooting => "Waiting for restart… Leave it plugged in.",
+            Self::Verifying => "Checking the update… Leave it plugged in.",
+            Self::Complete => "Update complete",
             Self::Failed(_) => "Update failed",
+            Self::DongleSetupRequired => {
+                "For Laird, leave the dongle plugged in and press and release its pinhole button. For Fanstel, hold the update button while plugging the dongle back into the same USB port. Leave it plugged in and choose Set up dongle."
+            }
         }
     }
 }

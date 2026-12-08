@@ -20,7 +20,7 @@ use gpui::{
 };
 use history::HistoryByDevice;
 use odyssey_hub_common::config::MonitorKey;
-use odyssey_hub_common::device::{Device, DeviceCapabilities};
+use odyssey_hub_common::device::Device;
 use odyssey_hub_common::events::TrackingEvent;
 
 use crate::components::screen_picker::{display_for_key, fullscreen_options};
@@ -172,7 +172,7 @@ impl ZeroView {
     fn request_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         for controls in self.controls.values() {
             controls.update(cx, |controls, cx| {
-                controls.state.cancel("Waiting for shot cancelled.");
+                controls.state.cancel("Stopped waiting for a shot.");
                 cx.notify();
             });
         }
@@ -224,7 +224,7 @@ impl ZeroView {
                 controls.update(cx, |controls, cx| {
                     controls
                         .state
-                        .cancel("Waiting for shot cancelled. No zero captured.");
+                        .cancel("Stopped waiting for a shot. The zero is unchanged.");
                     cx.notify();
                 });
             } else {
@@ -257,15 +257,11 @@ impl Render for ZeroView {
         let mut sidebar = div().id("zero-sidebar").absolute().top_0().left_0().h_full()
             .w(px(320.)).overflow_y_scroll().p_4().flex().flex_col().gap_3()
             .bg(p.surface).text_color(p.fg)
-            .child(card_title(p, "Align tracker"))
-            .child(div().text_sm().text_color(p.fg_muted).child("Aim at the center, press Z once, verify, then save. This target is fullscreen, not a desktop overlay."))
-            .child(button("zero-return", "Return to workspace", ButtonKind::Ghost, p).small()
+            .child(card_title(p, "Zero tracker"))
+            .child(div().text_sm().text_color(p.fg_muted).child("Aim at the center of the target and press the Z key. Check that the red crosshair follows your aim, then press Save zero."))
+            .child(button("zero-return", "Back to Setup", ButtonKind::Ghost, p).small()
                 .on_click(cx.listener(|zero, _, window, cx| zero.request_close(window, cx))));
-        for device in self
-            .devices
-            .iter()
-            .filter(|device| device.capabilities.contains(DeviceCapabilities::EVENTS))
-        {
+        for device in self.devices.iter().filter(|device| device.events_connected) {
             let uuid = device.uuid;
             sidebar = sidebar.child(
                 button(
@@ -278,9 +274,9 @@ impl Render for ZeroView {
                     format!(
                         "{}{}",
                         if self.selected_device == Some(uuid) {
-                            "Selected · "
+                            "Zeroing: "
                         } else {
-                            "Use · "
+                            "Switch to "
                         },
                         crate::views::device_label(device)
                     ),
@@ -312,7 +308,7 @@ impl Render for ZeroView {
                             ]),
                         ),
                         format!(
-                            "Unsaved / pending · {}",
+                            "Not saved yet: {}",
                             crate::views::device_label(&controls.read(cx).device)
                         ),
                         ButtonKind::Secondary,
@@ -328,6 +324,7 @@ impl Render for ZeroView {
                 );
             }
         }
+        let message = self.readiness_message(cx);
         sidebar = sidebar.child(alert(
             if ready {
                 AlertKind::Success
@@ -335,17 +332,28 @@ impl Render for ZeroView {
                 AlertKind::Info
             },
             p,
-            div().child(self.readiness_message(cx)),
+            div().child(message),
         ));
+        if let Some(controls) = selected
+            .as_ref()
+            .filter(|_| Self::zero_may_be_the_cause(message))
+        {
+            let controls = controls.clone();
+            sidebar = sidebar
+                .child(div().text_sm().text_color(p.fg_muted).child("If the tracker's aim is far off, its zero may be the cause. Remove the zero, then zero again."))
+                .child(button("zero-remove-hint", "Remove zero…", ButtonKind::Secondary, p).small()
+                    .disabled(busy)
+                    .on_click(move |_, _, cx| controls.update(cx, DeviceControls::ask_to_remove)));
+        }
         if let Some(controls) = selected {
             sidebar = sidebar
                 .child(
                     button(
                         "zero-capture",
                         if changed {
-                            "Capture again [Z]"
+                            "Zero again (Z key)"
                         } else {
-                            "Capture now [Z]"
+                            "Zero now (Z key)"
                         },
                         if changed {
                             ButtonKind::Secondary
@@ -423,9 +431,9 @@ impl Render for ZeroView {
             surface = surface.child(div().absolute().size_full().flex().items_center().justify_center()
                 .bg(gpui::black().opacity(0.75))
                 .child(div().w(px(480.)).p_5().rounded_xl().bg(p.surface).text_color(p.fg).flex().flex_col().gap_3()
-                    .child(card_title(p, "Leave alignment task?"))
-                    .child("Changes are unsaved, result is unknown, or a command is still running. Leaving does not cancel an already queued command. Stay to verify and save; reconnect first if needed.")
-                    .child(button("zero-stay", "Stay and finish", ButtonKind::Primary, p)
+                    .child(card_title(p, "Leave before saving?"))
+                    .child("The zero isn't saved yet, or Odyssey is still working on it. An unsaved zero is lost when you close Odyssey.")
+                    .child(button("zero-stay", "Stay", ButtonKind::Primary, p)
                         .on_click(cx.listener(|zero, _, window, cx| { zero.exit_confirmation = false; zero.focus.focus(window, cx); cx.notify(); })))
                     .child(button("zero-leave", "Leave without saving", ButtonKind::Danger, p)
                         .on_click(cx.listener(|zero, _, window, cx| zero.leave(window, cx))))));

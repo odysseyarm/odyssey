@@ -103,7 +103,7 @@ impl Render for PositionStep {
             .show(state.preview.as_ref().map(|f| &f.image), window);
 
         let subtitle = if same_monitor {
-            "Aim the camera at the screen, then press Start. The screen counts down and then shows the pattern, over this window, while it is measured."
+            "Aim the camera at the screen, then press Start. After the countdown, the dot pattern covers this window."
         } else {
             "Hold the camera in front of the screen so the whole dot pattern is in view."
         };
@@ -125,7 +125,7 @@ impl Render for PositionStep {
         ];
 
         let value_text = if restarting {
-            "Applying…".to_string()
+            "Changing brightness…".to_string()
         } else {
             format!("{}%", exposure_percent(exposure))
         };
@@ -139,7 +139,7 @@ impl Render for PositionStep {
                     &self.exposure,
                     "Brightness",
                     value_text,
-                    Some("If the dots look washed out or too faint, adjust this until they are crisp white dots on black."),
+                    Some("Adjust Brightness until the dots are clear and white on black."),
                 ))
                 .into_any_element(),
             position_details(p, state, camera, exposure, &details_open, cx),
@@ -160,14 +160,22 @@ fn banner(p: &Palette, wizard: &Wizard) -> AnyElement {
     if wizard.same_monitor {
         return status_banner(
             p,
-            if preview.is_some() { Tone::Good } else { Tone::Attention },
-            if preview.is_some() { Icon::Camera } else { Icon::Viewfinder },
+            if preview.is_some() {
+                Tone::Good
+            } else {
+                Tone::Attention
+            },
+            if preview.is_some() {
+                Icon::Camera
+            } else {
+                Icon::Viewfinder
+            },
             if preview.is_some() {
                 "Aim the camera at the screen"
             } else {
                 "Starting the camera…"
             },
-            "The dot pattern appears after a short countdown, so there is nothing to line up yet. Make sure the whole screen is in the picture.",
+            "Keep the whole screen in the picture. The dots appear after the countdown.",
         )
         .into_any_element();
     }
@@ -188,7 +196,7 @@ fn banner(p: &Palette, wizard: &Wizard) -> AnyElement {
         // measurement started on a passing glimpse.
         let mut hold = screen_hint(Hint::ScreenNotFound);
         hold.icon = Icon::Camera;
-        hold.title = "Almost there — hold it steady".into();
+        hold.title = "Almost there".into();
         hold.detail = "Keep the camera still for a moment.".into();
         hold
     } else {
@@ -250,10 +258,12 @@ fn live_preview(p: &Palette, wizard: &Wizard) -> AnyElement {
 
 fn depth_text(frame: &PreviewFrame) -> (String, String) {
     (
-        frame.distance_m.map_or("—".into(), |d| format!("{d:.2} m")),
+        frame
+            .distance_m
+            .map_or("Unavailable".into(), |d| format!("{d:.2} m")),
         frame
             .depth_coverage
-            .map_or("—".into(), |c| format!("{:.0} %", c * 100.0)),
+            .map_or("Unavailable".into(), |c| format!("{:.0} %", c * 100.0)),
     )
 }
 
@@ -279,9 +289,11 @@ fn position_details(
         body.push(fact(
             p,
             "Camera tilt",
-            frame.tilt_deg.map_or("—".into(), |(pitch, roll)| {
-                format!("pitch {pitch:.1}°, roll {roll:.1}°")
-            }),
+            frame
+                .tilt_deg
+                .map_or("Unavailable".into(), |(pitch, roll)| {
+                    format!("pitch {pitch:.1}°, roll {roll:.1}°")
+                }),
         ));
         body.push(fact(
             p,

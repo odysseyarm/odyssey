@@ -66,13 +66,7 @@ impl fmt::Display for StreamKind {
 }
 
 /// One message from the merged subscription stream, tagged with its origin.
-// `Event` carries a whole device event by value: it is moved once from the stream
-// into the loop, and boxing would add an allocation to every tracking event.
 #[derive(Debug)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "boxing would allocate once per tracking event, the hot path"
-)]
 enum HubUpdate {
     Devices(Result<Vec<Device>, RpcError>),
     Dongles(Result<Vec<DongleInfo>, RpcError>),
@@ -103,7 +97,7 @@ struct Subscriptions<Updates> {
 
 /// What the tokio side tells the model.
 enum Change {
-    Connected(Client),
+    Connected(Box<Client>),
     Disconnected,
     Devices(Vec<Device>),
     Dongles(Vec<DongleInfo>),
@@ -242,7 +236,7 @@ impl Follower {
         let (client, subscriptions) = connect().await.map_err(LinkDown::Connect)?;
         // Publish only once connected, so readers never see a half-dialled
         // client.
-        let _ = self.changes.send(Change::Connected(client));
+        let _ = self.changes.send(Change::Connected(Box::new(client)));
         let end = self.run_session(subscriptions).await;
         let _ = self.changes.send(Change::Disconnected);
         Err(LinkDown::Session(end))
@@ -361,12 +355,12 @@ impl Hub {
 
     fn apply(&mut self, change: Change, cx: &mut Context<Self>) {
         match change {
-            Change::Connected(client) => self.client = Some(client),
+            Change::Connected(client) => self.client = Some(*client),
             Change::Disconnected => {
                 self.client = None;
                 self.accessory_radios.clear();
                 self.accessory_radio_error =
-                    Some("Hub disconnected; radio status is unavailable.".into());
+                    Some("Odyssey isn't ready yet. Wait a moment and try again.".into());
             }
             Change::Devices(list) => self.devices = list,
             Change::Dongles(list) => self.dongles = list,

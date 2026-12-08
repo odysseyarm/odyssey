@@ -1,14 +1,14 @@
 // lite1 nRF5340 memory map. The app core updates by switching between two
-// directly executed banks; the network core updates by swapping through the DFU area.
+// directly executed banks; stage2 and network-core updates share the DFU area.
 
 vars {
     page_size "4K"
     stage1_bootloader_size "32K"
-    stage2_bootloader_size "28K"
+    stage2_bootloader_size "64K"
     stage1_state_size "page_size" // stage1's record of a pending stage2 swap; stage2 writes it to request one, so it stays unlocked
     stage2_state_size "page_size" // stage2's record of the active app bank
-    app_bank_size "368K"
-    dfu_size "176K"               // shared staging; holds the ~167 KB net core plus a 4K scratch page
+    app_bank_size "352K"
+    dfu_size "176K"
     settings_size "8K"            // the settings module needs at least 8 KB
 }
 
@@ -16,18 +16,19 @@ regions {
     flash origin=0x0000_0000 length="1M" {
         stage1_bootloader origin=0x0000_0000 length="stage1_bootloader_size"
         stage2_bootloader origin=0x0000_8000 length="stage2_bootloader_size"
-        app_bank_a        origin=0x0000_F000 length="app_bank_size" align="page_size"
-        app_bank_b        origin=0x0006_B000 length="app_bank_size" align="page_size"
+        app_bank_a        origin=0x0001_8000 length="app_bank_size" align="page_size"
+        app_bank_b        origin=0x0007_0000 length="app_bank_size" align="page_size"
         // Future signed-policy staging; unsigned firmware reserves this page without using it.
-        reserved_policy_staging origin=0x000C_7000 length="page_size"
-        stage1_state      origin=0x000C_8000 length="stage1_state_size" align="page_size"
-        dfu               origin=0x000C_9000 length="dfu_size" align="page_size"
-        stage2_state      origin=0x000F_5000 length="stage2_state_size" align="page_size"
-        boot_journal      origin=0x000F_6000 length="8K" align="page_size"
+        reserved_policy_staging origin=0x000C_8000 length="page_size"
+        stage1_state      origin=0x000C_9000 length="stage1_state_size" align="page_size"
+        dfu               origin=0x000C_A000 length="dfu_size" align="page_size"
+        stage2_state      origin=0x000F_6000 length="stage2_state_size" align="page_size"
+        boot_journal      origin=0x000F_7000 length="8K" align="page_size"
         // Future signed-policy copies; unsigned firmware reserves these pages without using them.
         // PQ policy capacity is unproven; size the records before provisioning a signed stage1.
-        reserved_policy_a origin=0x000F_8000 length="page_size" align="page_size"
-        reserved_policy_b origin=0x000F_9000 length="page_size"
+        reserved_policy_a origin=0x000F_9000 length="page_size" align="page_size"
+        reserved_policy_b origin=0x000F_A000 length="page_size"
+        reserved_future_storage origin=0x000F_B000 length="12K" align="page_size"
         settings          origin=0x000F_E000 length="settings_size" align="page_size"
     }
 

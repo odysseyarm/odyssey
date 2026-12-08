@@ -2,7 +2,7 @@ mod commands;
 mod connection_changes;
 mod images;
 mod sensor_control;
-#[cfg(test)]
+#[cfg(all(test, feature = "sim"))]
 mod tests;
 mod zero_offset;
 
@@ -11,12 +11,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures::stream::{Fuse, StreamExt as _};
-use odyssey_hub_common::device::{Device, DeviceCapabilities, EventsTransport, Transport};
+use odyssey_hub_common::device::{Device, EventsTransport, Transport};
 use odyssey_usb::device::{GeneralSettings, MuxDevice, VmDevice};
 use tokio::sync::{mpsc, watch};
 use tokio_stream::wrappers::{ReceiverStream, WatchStream};
 use tracing::{debug, info, warn};
 
+use super::connection::streams_refused;
 use super::context::DeviceTaskContext;
 use super::messages::{DeviceTaskMessage, Message};
 use super::sensor_streams::{DeviceStreamEvent, SensorStreams, StreamRestartTimers};
@@ -54,8 +55,6 @@ pub(super) struct DeviceHandlerInit {
     pub(super) device: Device,
     pub(super) control_rx: mpsc::Receiver<DeviceTaskMessage>,
     pub(super) context: DeviceTaskContext,
-    /// Events protocol version, which gates features such as the battery stream.
-    pub(super) protocol_version: [u16; 3],
     /// The dongle the unit is reached through, if any, so renames can reach its bond cache.
     pub(super) hub_device: Option<(MuxDevice, [u8; 6])>,
     /// Lets the handler start work that reports back to itself without keeping its own
@@ -74,7 +73,6 @@ pub(super) struct DeviceHandler {
     connections: DeviceConnections,
     /// Only for automatic transport selection, and only while USB is the events device.
     standby: Option<StandbyLink>,
-    protocol_version: [u16; 3],
     hub_device: Option<(MuxDevice, [u8; 6])>,
     events_owner: Option<Arc<()>>,
     self_tx: mpsc::WeakSender<DeviceTaskMessage>,
@@ -102,7 +100,6 @@ impl DeviceHandler {
             device,
             control_rx,
             context,
-            protocol_version,
             hub_device,
             self_tx,
         } = init;
@@ -130,7 +127,7 @@ impl DeviceHandler {
 
         info!("Starting sensor streams for device {uuid:02x?}");
         let sensors = if let Some(events_device) = connections.events_device.as_ref() {
-            SensorStreams::start(events_device, uuid, protocol_version).await
+            SensorStreams::start(events_device, uuid).await
         } else {
             info!("Skipping sensor streams for device {uuid:02x?} (no events device)");
             SensorStreams::stopped()
@@ -147,7 +144,6 @@ impl DeviceHandler {
             device,
             connections,
             standby: None,
-            protocol_version,
             hub_device,
             events_owner: None,
             self_tx,
@@ -357,27 +353,19 @@ impl DeviceHandler {
             }
             DeviceTaskMessage::AddEventsDevice {
                 device,
-                protocol_version,
                 hub,
                 address,
                 owner,
             } => {
-                self.on_add_events_device(device, protocol_version, hub, address, owner)
-                    .await;
+                self.on_add_events_device(device, hub, address, owner).await;
             }
             DeviceTaskMessage::AddControlDevice {
                 device,
                 dfu,
-                events_protocol_version,
                 transport_selection,
             } => {
-                self.on_add_control_device(
-                    device,
-                    dfu,
-                    events_protocol_version,
-                    transport_selection,
-                )
-                .await;
+                self.on_add_control_device(device, dfu, transport_selection)
+                    .await;
             }
             DeviceTaskMessage::SetNetCoreRelease(release) => {
                 self.on_net_core_release(release).await;
@@ -419,14 +407,9 @@ impl DeviceHandler {
         }
     }
 
-    /// The device entry's `AUTO_TRANSPORT` capability is the handler's record of it, so
-    /// clients and the handler cannot disagree.
+    /// Use the published device state so clients and the handler cannot disagree.
     fn transport_selection(&self) -> TransportSelection {
-        if self
-            .device
-            .capabilities
-            .contains(DeviceCapabilities::AUTO_TRANSPORT)
-        {
+        if self.device.auto_transport {
             TransportSelection::Automatic
         } else {
             TransportSelection::Manual
@@ -434,16 +417,7 @@ impl DeviceHandler {
     }
 
     fn set_transport_selection(&mut self, selection: TransportSelection) {
-        match selection {
-            TransportSelection::Automatic => self
-                .device
-                .capabilities
-                .insert(DeviceCapabilities::AUTO_TRANSPORT),
-            TransportSelection::Manual => self
-                .device
-                .capabilities
-                .remove(DeviceCapabilities::AUTO_TRANSPORT),
-        }
+        self.device.auto_transport = selection == TransportSelection::Automatic;
     }
 
     /// The control device is the unit's Bluetooth packet link, not a USB cable. USB control
@@ -452,16 +426,22 @@ impl DeviceHandler {
         self.connections.control_device.is_some() && self.device.transport == Transport::UsbMux
     }
 
-    /// A link is attached whose sensor streams are not running.
+    /// A link is attached whose sensor streams are not running and could be started.
     fn has_stopped_streams(&self) -> bool {
         if self.image_reboot_required {
             return false;
         }
-        let events_stopped = self.connections.events_device.is_some() && !self.sensors.is_running();
+        let startable = |link: &VmDevice| !streams_refused(link.hello());
+        let events_stopped = self
+            .connections
+            .events_device
+            .as_ref()
+            .is_some_and(startable)
+            && !self.sensors.is_running();
         let standby_stopped = self
             .standby
             .as_ref()
-            .is_some_and(|link| !link.sensors.is_running());
+            .is_some_and(|link| startable(&link.device) && !link.sensors.is_running());
         events_stopped || standby_stopped
     }
 
@@ -531,10 +511,10 @@ async fn read_initial_settings(
         info!("Reading config for device {uuid:02x?} via control plane (no events device)");
         let read = tokio::time::timeout(
             CONTROL_CONFIG_READ_TIMEOUT,
-            control_device.read_all_config_ctrl(),
+            control_device.read_all_config(),
         )
         .await;
-        return log_config_read(read, uuid, " via control plane", "read_all_config_ctrl");
+        return log_config_read(read, uuid, " via control plane", "read_all_config");
     }
     info!("Skipping config for device {uuid:02x?} (no events or control device)");
     None

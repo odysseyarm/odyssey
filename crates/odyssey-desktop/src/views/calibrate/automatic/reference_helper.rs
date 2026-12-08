@@ -177,13 +177,13 @@ fn agreement_note(panel_size_m: Option<[f64; 2]>, size_m: [f64; 2]) -> Option<(S
         ),
         Agreement::Differs => (
             format!(
-                "{percent:.1}% from what the TV reports. That's expected if the TV crops its picture, since you measured the whole picture, and displays are often a little off too."
+                "{percent:.1}% from what the TV reports. A small difference is normal, especially if the TV cuts off the edges."
             ),
             false,
         ),
         Agreement::FarOff => (
             format!(
-                "{percent:.0}% from what the TV reports. A TV that crops a lot of its picture can do that. If it doesn't, check the unit and where you measured from."
+                "{percent:.0}% from what the TV reports. If the TV shows the whole picture, check whether you chose inches, centimeters or millimeters. Check where you measured from."
             ),
             true,
         ),
@@ -231,17 +231,17 @@ fn prompt(p: &Palette, wizard: &Entity<Wizard>, projected: bool, found: bool) ->
     let (title, detail) = if projected {
         (
             "Know the picture's size exactly?",
-            "The camera measures a projected picture. A tape measure or a credit card takes about a minute and gives it an exact size.",
+            "Use a tape measure or credit card for a more exact size. It takes about 1 minute.",
         )
     } else if silent {
         (
             "Measure the size by hand for the best result",
-            "The TV didn't report a usable size, so the camera would measure it. A tape measure or a credit card takes about a minute and is usually more exact.",
+            "The TV didn't give a size Odyssey could use. Measure the screen with a tape measure or credit card for a more exact size. It takes about 1 minute.",
         )
     } else {
         (
             "Want to be sure of the size?",
-            "The TV reports its size, but displays are sometimes a little off. A tape measure or a credit card takes about a minute and checks it.",
+            "Check the TV's size with a tape measure or credit card. It takes about 1 minute.",
         )
     };
     let (border, bg) = if silent {
@@ -305,7 +305,7 @@ fn prompt(p: &Palette, wizard: &Entity<Wizard>, projected: bool, found: bool) ->
             div()
                 .text_sm()
                 .text_color(p.fg_muted)
-                .child("The tape is the most exact; the card is quicker."),
+                .child("The tape measure is more accurate. The card is quicker."),
         )
         .into_any_element()
 }
@@ -493,8 +493,8 @@ impl ReferenceHelper {
         let unit = helper.tape_unit;
         let list = if helper.covers {
             vec![
-                "Press \u{201c}Show the line\u{201d}. The screen shows a line with a tick at each end, over this window.",
-                "Lay the tape along the line and read the length from the middle of one tick to the middle of the other. Then press Escape to come back.",
+                "Press Show the line. A line with a mark at each end covers this window.",
+                "Lay the tape along the line. Read from the middle of one mark to the middle of the other. Press Escape to come back.",
                 "Type what you read.",
             ]
         } else {
@@ -559,8 +559,8 @@ impl ReferenceHelper {
         let list = if helper.covers {
             vec![
                 "Take any bank card, driver's licence or ID card.",
-                "Press \u{201c}Show the frame\u{201d}. The screen shows a white frame, over this window.",
-                "Hold the card flat against the glass inside the frame and look straight at it. Press the arrow keys until the frame hugs the card, with no dark gap and none of the frame covered (Page Up and Page Down move it faster), then press Enter to come back.",
+                "Press Show the frame. A white frame covers this window.",
+                "Hold the card flat against the glass and look straight at it. Use the arrow keys to fit the frame around the card. Page Up and Page Down move it faster. Press Enter to come back.",
             ]
         } else {
             vec![

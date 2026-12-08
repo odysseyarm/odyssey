@@ -6,11 +6,6 @@ name: Bootloader Release
 # Releases made with `cargo xtask firmware <board> release-bootloader` already exist by
 # the time the tag does, so this workflow stands down instead of overwriting assets the
 # manifest may already hash.
-#
-# The build runs `cargo xtask firmware <board> dist-bootloader`, the command a local
-# release runs, so the two cannot drift.
-
-#
 # Run it by hand from the Actions tab (or `gh workflow run`) to test the build as if
 # that tag had been pushed. A run from a branch builds and uploads the artifacts but
 # publishes nothing.
@@ -70,6 +65,7 @@ jobs:
             atslite1) board=lite1 ;;
             legacy-atslite1) board=legacy-atslite ;;
             marker-control-board) board=marker-control-board ;;
+            dongle) board=dongle ;;
             *) echo "Unknown device '$device' in tag $RELEASE_TAG" >&2; exit 1 ;;
           esac
           crate_dir="firmware/$board-bootloader"
@@ -78,9 +74,11 @@ jobs:
             echo "Tag version ($release) does not match $crate_dir Cargo.toml ($source_version)" >&2
             exit 1
           fi
-          case "$release" in
-            0.0.[1-5]) echo "Version $release is reserved for a historical counter release" >&2; exit 1 ;;
-          esac
+          if [ "$device" != dongle ]; then
+            case "$release" in
+              0.0.[1-5]) echo "Version $release is reserved for a historical counter release" >&2; exit 1 ;;
+            esac
+          fi
           {
             echo "device=$device"
             echo "release=$release"
@@ -99,21 +97,33 @@ jobs:
       - uses: ./.github/actions/setup-nix
         with:
           signing-key: ${{ secrets.NIX_SIGNING_KEY }}
-      # The package runs `cargo xtask firmware <board> dist-bootloader` on the ELF
-      # Nix built, so it is the command a local release runs.
       - name: Build the release artifacts
+        id: artifacts
         env:
           BOARD: ${{ needs.resolve.outputs.board }}
         run: |
           set -eu
-          out=$(nix build -L --no-link --print-out-paths ".#bootloader-dist-$BOARD")
+          if [ "$BOARD" = dongle ]; then
+            package=dongle-dist
+          else
+            package="bootloader-dist-$BOARD"
+          fi
+          echo "package=$package" >> "$GITHUB_OUTPUT"
+          out=$(nix build -L --no-link --print-out-paths ".#$package")
           mkdir dist-bootloader
-          cp -rL "$out"/. dist-bootloader/
+          if [ "$BOARD" = dongle ]; then
+            for asset in bootloader-fanstel.zip bootloader-laird.zip bridge-fanstel.zip bridge-laird.zip; do
+              test -s "$out/$asset"
+              cp -L "$out/$asset" dist-bootloader/
+            done
+          else
+            cp -rL "$out"/. dist-bootloader/
+          fi
           ls -l dist-bootloader
       - uses: ./.github/actions/push-cache
         if: github.event_name != 'pull_request'
         with:
-          public-builds: '.#bootloader-dist-${{ needs.resolve.outputs.board }}'
+          public-builds: '.#${{ steps.artifacts.outputs.package }}'
           signing-key: ${{ secrets.NIX_SIGNING_KEY }}
           access-key-id: ${{ secrets.R2_ACCESS_KEY_ID }}
           secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
@@ -147,14 +157,20 @@ jobs:
           fi
           stem=stage2-bootloader
           notes="Stage2 bootloader release $RELEASE. Installed by desktop updater when firmware release names this release. Do not delete."
+          set -- "dist/$stem.bin" "dist/$stem.hex" "dist/$stem.elf"
           case "$GITHUB_REF_NAME" in
             marker-control-board-bootloader-v*)
               stem=bootloader
               notes="Factory USB DFU bootloader release $RELEASE. SWD installation only; application DFU cannot update bootloader."
+              set -- "dist/$stem.bin" "dist/$stem.hex" "dist/$stem.elf"
+              ;;
+            dongle-bootloader-v*)
+              notes="Odyssey dongle stage $RELEASE. The vendor-signed Nordic application packages install the stage through the factory bootloader. Do not delete."
+              set -- dist/bootloader-fanstel.zip dist/bootloader-laird.zip dist/bridge-fanstel.zip dist/bridge-laird.zip
               ;;
           esac
           gh release create "$GITHUB_REF_NAME" \
             --repo "$GITHUB_REPOSITORY" --verify-tag \
             --title "Bootloader release $RELEASE" \
             --notes "$notes" \
-            "dist/$stem.bin" "dist/$stem.hex" "dist/$stem.elf"
+            "$@"

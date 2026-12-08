@@ -1,8 +1,9 @@
 use std::time::Duration;
 
-use odyssey_protocol::PacketType;
-use odyssey_protocol::control::AddBondError;
-use odyssey_protocol::control::device::{PairingError, TransportMode};
+use odyssey_protocol::v1::frame::WriteError;
+use odyssey_protocol::v1::{PairingError, TransportMode};
+
+use crate::device::StreamKind;
 
 /// Everything that can go wrong talking to a vision module or a dongle.
 ///
@@ -30,27 +31,11 @@ pub enum Error {
         #[source]
         source: nusb::Error,
     },
-    /// No interface of the dongle has the mux protocol's endpoints.
-    ///
-    /// Since: Odyssey Desktop 0.7.0.
-    #[error("the dongle has no interface with the mux endpoints")]
-    NoMuxInterface,
-    /// The device was opened without its control interface, so control
-    /// requests (pairing, transport mode, bonds) are impossible.
-    ///
-    /// Since: Odyssey Desktop 0.7.0.
-    #[error("no control interface; the device is reached through a dongle")]
-    NoControlInterface,
     /// A control transfer failed on the bus.
     ///
     /// Since: Odyssey Desktop 0.7.0.
     #[error("USB control transfer failed")]
     Transfer(#[from] nusb::transfer::TransferError),
-    /// A message could not be encoded for, or decoded from, the device.
-    ///
-    /// Since: Odyssey Desktop 0.7.0.
-    #[error("control message encoding failed")]
-    Codec(#[from] postcard::Error),
     /// The link to the device is gone: the device was unplugged, the dongle
     /// lost it, or the transport was shut down. Retrying will not help.
     ///
@@ -62,12 +47,13 @@ pub enum Error {
     /// Since: Odyssey Desktop 0.7.0.
     #[error("too many requests in flight")]
     Busy,
-    /// Since: Odyssey Desktop 0.7.4.
-    #[error("dongle firmware does not support accessories; update required")]
-    AccessoryUnsupported,
-    /// Since: Odyssey Desktop 0.7.4.
-    #[error("dongle firmware does not support resetting marker mode; update required")]
-    MarkerModeUnsupported,
+    /// A message does not fit one transfer of this link.
+    ///
+    /// Since: Unreleased.
+    #[error("message does not fit the link: {0}")]
+    MessageTooLarge(WriteError),
+    /// The dongle completed an accessory request with a failure.
+    ///
     /// Since: Odyssey Desktop 0.7.4.
     #[error("dongle accessory operation failed: {0}")]
     Accessory(odyssey_protocol::accessory::Error),
@@ -102,31 +88,21 @@ pub enum Error {
         /// Since: Odyssey Desktop 0.7.0.
         actual: TransportMode,
     },
-    /// A stream of this type is already open on the device.
+    /// A stream of this kind is already open on the device.
     ///
     /// Since: Odyssey Desktop 0.7.0.
     #[error("a {0:?} stream is already open")]
-    StreamOpen(PacketType),
+    StreamOpen(StreamKind),
     /// An argument is outside what the protocol can carry.
     ///
     /// Since: Odyssey Desktop 0.7.0.
     #[error("invalid argument: {0}")]
     InvalidArgument(&'static str),
-    /// The device carried out the request and reported that it failed.
-    ///
-    /// Since: Odyssey Desktop 0.7.0.
-    #[error("the device refused: {0}")]
-    Refused(&'static str),
     /// A pairing attempt ended without a bond.
     ///
     /// Since: Odyssey Desktop 0.7.0.
     #[error("pairing failed: {0:?}")]
     Pairing(PairingError),
-    /// The device or dongle would not store the bond.
-    ///
-    /// Since: Odyssey Desktop 0.7.0.
-    #[error("the bond was not stored: {0:?}")]
-    BondRejected(AddBondError),
     /// The device holds no bond with the address a removal named.
     ///
     /// Since: Unreleased.
@@ -145,7 +121,7 @@ pub enum Error {
     /// Since: Odyssey Desktop 0.7.0.
     #[error("live images require a direct USB connection")]
     ImageUsbRequired,
-    /// Firmware explicitly refuses capture, or has no image command protocol.
+    /// Firmware explicitly refuses capture.
     ///
     /// Since: Odyssey Desktop 0.7.0.
     #[error("this firmware does not support live image capture")]
@@ -160,12 +136,42 @@ pub enum Error {
     /// Since: Odyssey Desktop 0.7.0.
     #[error("invalid image frame: {0}")]
     InvalidImage(&'static str),
+    /// The peer answered a request with an error code. [`odyssey_protocol::v1::Error::Unsupported`]
+    /// means it does not implement the request.
+    ///
+    /// Since: Unreleased.
+    #[error("the device refused the request: {0:?}")]
+    Device(odyssey_protocol::v1::Error),
+    /// The peer only speaks older wire protocols: update it through USB DFU.
+    ///
+    /// Since: Unreleased.
+    #[error("firmware uses an unsupported older wire protocol; update it over USB")]
+    UpdateRequired,
+    /// The peer's minimum wire-protocol version exceeds the maximum supported by this build.
+    ///
+    /// Since: Unreleased.
+    #[error("firmware requires a newer Odyssey Desktop")]
+    DesktopUpdateRequired,
+    /// The unit reached over Bluetooth or a dongle does not answer the wire-protocol `Hello`.
+    /// It can only be updated over USB.
+    ///
+    /// Since: Unreleased.
+    #[error("the unit does not answer the wire-protocol Hello; connect it over USB to update")]
+    ConnectOverUsb,
 }
 
 impl Error {
     /// An unexpected reply, recorded by its `Debug` form.
     pub(crate) fn unexpected(reply: &impl std::fmt::Debug) -> Self {
         Self::UnexpectedReply(format!("{reply:?}"))
+    }
+
+    /// Whether the peer answered that it does not implement the request.
+    ///
+    /// Since: Unreleased.
+    #[must_use]
+    pub fn is_unsupported(&self) -> bool {
+        matches!(self, Self::Device(odyssey_protocol::v1::Error::Unsupported))
     }
 }
 
