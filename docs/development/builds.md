@@ -31,12 +31,14 @@ Nix builds host tests and tracking tests as prebuilt binaries. They can then run
 
 Host and repository-tool build graphs use drowse to cache crate derivations independently. Crate source, resolved features, dependencies, toolchain, and target determine whether a crate output can be reused. A workspace change may regenerate the graph while leaving unaffected crate outputs reusable. Cargo-native SDK builds and checks use filtered source trees and cache complete results rather than sharing compiled Cargo artifacts. Dependency lockfiles, manifests, toolchains, features, and build flags affect those results. Firmware images embed the Git revision, so an image matches CI only when built from a clean committed tree.
 
+Host Clippy uses [`host-lint-deps`](../../nix/host.nix) to cache compiled dependency artifacts separately from the lint result. Edits outside the patched `odyssey-common` crate can reuse those artifacts when the Cargo manifests, lockfile, and build settings stay the same.
+
 CI uploads cache data by category:
 
 | Category | Contents | Destination |
 |---|---|---|
 | Public build closures | Approved firmware, SDK, and `xtask` builds, including build-time dependencies | Public cache |
-| Private build closures | Host and tracking graphs that include private source or compiled code | Private cache only |
+| Private build closures | Host and tracking graphs and host Clippy dependencies | Private cache only |
 | Finished outputs | Approved runtime outputs such as `desktop-nixos`, plus proof results | Public cache when approved |
 
 The public-cache selection rejects closures containing the locked private source or a dependency on a private build. Microsoft Windows SDK, CRT, and `fxc` inputs are also withheld from public uploads. The finished-output list is an explicit allowlist; an output is not safe to publish solely because its store path is public. File contents are not scanned for private source copied without a store reference, so review new output families for embedded source or compiled private code. See [`nix/default.nix`](../../nix/default.nix) and the [cache selection safeguards](../../.github/actions/push-cache/paths.sh).
