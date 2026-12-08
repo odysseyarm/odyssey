@@ -579,7 +579,6 @@ async fn dispatch(
 #[cfg(test)]
 pub(super) mod test_dongle {
     use odyssey_protocol::FirmwareVersionString;
-    use odyssey_protocol::v1::frame::{Item, Reader};
     use odyssey_protocol::v1::{Capabilities, DeviceKind, Error as WireError};
 
     use super::*;
@@ -882,13 +881,10 @@ mod tests {
         unit_hello.kind = odyssey_protocol::v1::DeviceKind::Tracker;
         unit_hello.max_message = 251;
         // The relayed bytes are a transfer of the unit's own protocol.
-        let Some(odyssey_protocol::v1::frame::Item::Message(
-            odyssey_protocol::v1::HostMsg::Request {
-                id,
-                body: odyssey_protocol::v1::Request::Hello(_),
-            },
-        )) = odyssey_protocol::v1::frame::Reader::<odyssey_protocol::v1::HostMsg>::new(&bytes)
-            .next()
+        let Some(Item::Message(HostMsg::Request {
+            id,
+            body: odyssey_protocol::v1::Request::Hello(_),
+        })) = Reader::<HostMsg>::new(&bytes).next()
         else {
             panic!("the first relayed message is Hello");
         };

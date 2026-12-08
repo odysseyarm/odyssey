@@ -110,7 +110,7 @@ async fn update_only_link_sends_ota_frames_but_no_regular_requests() {
     };
     let exchange = tokio::spawn(async move { device.ota_exchange(&QUERY_FRAME).await });
     let (id, body) = peer.request().await;
-    assert!(matches!(body, Request::Ota(frame) if &*frame == QUERY_FRAME));
+    assert!(matches!(body, Request::Ota(frame) if *frame == QUERY_FRAME));
     peer.answer(id, Ok(Response::Ota(status.encode()))).await;
     assert_eq!(
         Status::decode(&exchange.await.unwrap().unwrap()),
