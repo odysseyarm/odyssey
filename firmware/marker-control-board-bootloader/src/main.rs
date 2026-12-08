@@ -13,7 +13,7 @@ mod valid_vectors;
 use core::cell::RefCell;
 
 use better_dfu::consts::DfuAttributes;
-use better_dfu::{Control, ResetImmediate, usb_dfu};
+use better_dfu::{Control, ResetDeferred, usb_dfu};
 use cortex_m_rt::entry;
 use embassy_boot::{
     AlignedBuffer, BlockingFirmwareUpdater, BootLoader, BootLoaderConfig, FirmwareUpdaterConfig,
@@ -113,7 +113,7 @@ fn main() -> ! {
     let mut state = Control::<_, _, 4096>::new_single_bank(
         updater,
         DfuAttributes::CAN_DOWNLOAD | DfuAttributes::WILL_DETACH,
-        ResetImmediate,
+        ResetDeferred,
         (ACTIVE_END - ACTIVE_START) as usize,
         firmware_image::Component::MarkerApp,
     );
@@ -140,7 +140,11 @@ fn main() -> ! {
         ));
     });
     let mut usb = builder.build();
-    embassy_futures::block_on(usb.run());
+    embassy_futures::block_on(embassy_futures::join::join(
+        usb.run(),
+        better_dfu::run_reset(),
+    ))
+    .1
 }
 
 unsafe fn jump_to_app() -> ! {

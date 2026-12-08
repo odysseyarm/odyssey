@@ -102,20 +102,6 @@ where
         Err(error) => return Err(error),
     }
     tracing::info!("DFU transfer finished; awaiting device verification");
-    // Reboot into the new firmware. The device may already have reset itself after the
-    // download, so errors here are expected.
-    if let Err(e) = dfu.detach().await {
-        tracing::debug!(
-            "Post-flash detach error (expected if device auto-reset): {}",
-            e
-        );
-    }
-    if let Err(e) = dfu.usb_reset().await {
-        tracing::debug!(
-            "Post-flash USB reset error (expected if device auto-reset): {}",
-            e
-        );
-    }
     Ok(())
 }
 
@@ -148,6 +134,7 @@ mod tests {
         expected_payload: Option<Vec<u8>>,
         payload_offset: Mutex<usize>,
         manifest_started: Mutex<bool>,
+        reset_seen: AtomicBool,
     }
 
     impl Device {
@@ -169,6 +156,7 @@ mod tests {
                 expected_payload: None,
                 payload_offset: Mutex::new(0),
                 manifest_started: Mutex::new(false),
+                reset_seen: AtomicBool::new(false),
             }
         }
 
@@ -237,9 +225,7 @@ mod tests {
             value: u16,
             buffer: &[u8],
         ) -> Result<usize, Self::Error> {
-            if request == 0 {
-                return Err(dfu_nusb::Error::Transfer(TransferError::Disconnected));
-            }
+            assert_ne!(request, 0, "DETACH is invalid in DFU mode");
             assert_eq!((request_type, request), (CLASS_INTERFACE_OUT, DFU_DNLOAD));
             if let Some(expected) = &self.expected_payload {
                 let mut offset = self.payload_offset.lock().expect("test device lock");
@@ -283,7 +269,16 @@ mod tests {
         }
 
         async fn usb_reset(&self) -> Result<(), Self::Error> {
-            Err(dfu_nusb::Error::Transfer(TransferError::Disconnected))
+            assert!(
+                !self.descriptor.will_detach,
+                "self-detaching device must not receive USB reset"
+            );
+            assert!(
+                *self.manifest_started.lock().expect("test device lock")
+                    || *self.last_block.lock().expect("test device lock") == Some(2)
+            );
+            self.reset_seen.store(true, Ordering::Relaxed);
+            Ok(())
         }
 
         async fn sleep(&self, _: Duration) {}
@@ -362,6 +357,16 @@ mod tests {
             *device.last_block.lock().expect("test device lock"),
             Some(2)
         );
+    }
+
+    #[tokio::test]
+    async fn host_reset_follows_complete_manifestation_without_detach() {
+        let mut device = Device::new(FailurePoint::None, TransferError::Fault);
+        device.descriptor.will_detach = false;
+        download(&device, Cursor::new([1, 2, 3, 4, 5, 6, 7]), 7)
+            .await
+            .expect("host-reset DFU download");
+        assert!(device.reset_seen.load(Ordering::Relaxed));
     }
     #[tokio::test]
     async fn chained_unsigned_header_and_image_reach_dfu_as_complete_payload() {
