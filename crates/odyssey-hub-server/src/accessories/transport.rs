@@ -128,6 +128,19 @@ impl Link {
         info: &AccessoryInfo,
         enroll: bool,
     ) -> Result<(), String> {
+        self.connect_inner(info, enroll, false).await
+    }
+
+    pub(super) async fn connect_for_update(&mut self, info: &AccessoryInfo) -> Result<(), String> {
+        self.connect_inner(info, false, true).await
+    }
+
+    async fn connect_inner(
+        &mut self,
+        info: &AccessoryInfo,
+        enroll: bool,
+        update_only: bool,
+    ) -> Result<(), String> {
         match self {
             Self::Native {
                 peripheral,
@@ -194,7 +207,11 @@ impl Link {
                                 .into(),
                         );
                     }
-                    negotiate_marker(peripheral, &hello_characteristic, timeout).await?;
+                    negotiate_marker(peripheral, &hello_characteristic, timeout, update_only)
+                        .await?;
+                    if update_only {
+                        return Ok(());
+                    }
                     let accepted = tokio::time::timeout(
                         timeout,
                         peripheral.write(&found, &[0], WriteType::WithResponse),
@@ -225,7 +242,7 @@ impl Link {
                     },
                 )
                 .await?;
-                if info.ty == AccessoryType::MarkerControlBoard {
+                if info.ty == AccessoryType::MarkerControlBoard && !update_only {
                     done(
                         list,
                         id,
@@ -454,6 +471,7 @@ async fn negotiate_marker(
     peripheral: &Peripheral,
     characteristic: &Characteristic,
     timeout: Duration,
+    update_only: bool,
 ) -> Result<(), String> {
     let mut request = [0; MAX_HELLO_TRANSFER];
     let mut writer = Writer::new(&mut request, MAX_HELLO_TRANSFER);
@@ -476,10 +494,10 @@ async fn negotiate_marker(
         .await
         .map_err(|_elapsed| "Marker Hello read timed out".to_string())?
         .map_err(|error| error.to_string())?;
-    check_marker_hello(&response)
+    check_marker_hello(&response, update_only)
 }
 
-fn check_marker_hello(response: &[u8]) -> Result<(), String> {
+fn check_marker_hello(response: &[u8], update_only: bool) -> Result<(), String> {
     let mut reader = Reader::<UnitMsg>::new(response);
     let hello = match reader.next() {
         Some(Item::Message(UnitMsg::Response {
@@ -489,12 +507,16 @@ fn check_marker_hello(response: &[u8]) -> Result<(), String> {
         _ => return Err("Marker returned an invalid Hello response".into()),
     };
     if hello.kind != DeviceKind::MarkerBoard
-        || hello.selected_protocol.is_none()
+        || hello.protocol.min > hello.protocol.max
         || hello.selected_protocol != PROTOCOL_RANGE.common(&hello.protocol)
     {
         return Err("Marker returned an invalid protocol selection".into());
     }
-    if hello.data_schema_hash != DATA_SCHEMA_HASH {
+    if update_only {
+        if hello.ota_revision != odyssey_protocol::OTA_PROTOCOL_REVISION {
+            return Err("Marker firmware has no supported OTA revision".into());
+        }
+    } else if hello.selected_protocol.is_none() || hello.data_schema_hash != DATA_SCHEMA_HASH {
         return Err("Marker returned an incompatible data schema".into());
     }
     Ok(())
@@ -685,7 +707,7 @@ mod tests {
             writer.finish().to_vec()
         };
         let response = encode(hello.clone());
-        assert_eq!(check_marker_hello(&response), Ok(()));
+        assert_eq!(check_marker_hello(&response, false), Ok(()));
         for invalid in [
             Hello {
                 selected_protocol: None,
@@ -715,15 +737,26 @@ mod tests {
             },
             Hello {
                 kind: DeviceKind::Tracker,
-                ..hello
+                ..hello.clone()
             },
         ] {
-            assert!(check_marker_hello(&encode(invalid)).is_err());
+            assert!(check_marker_hello(&encode(invalid), false).is_err());
         }
-        assert!(check_marker_hello(&response[..response.len() - 1]).is_err());
+        assert!(check_marker_hello(&response[..response.len() - 1], false).is_err());
         let mut duplicate = response.clone();
         duplicate.extend_from_slice(&response);
-        assert!(check_marker_hello(&duplicate).is_err());
+        assert!(check_marker_hello(&duplicate, false).is_err());
+        let mut older = hello;
+        older.protocol = ProtocolRange {
+            min: [0, 5, 0],
+            max: [0, 5, 9],
+        };
+        older.selected_protocol = None;
+        assert!(check_marker_hello(&encode(older.clone()), true).is_err());
+        older.ota_revision = odyssey_protocol::OTA_PROTOCOL_REVISION;
+        let response = encode(older);
+        assert_eq!(check_marker_hello(&response, true), Ok(()));
+        assert!(check_marker_hello(&response, false).is_err());
     }
 
     #[test]

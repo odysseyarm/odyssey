@@ -15,8 +15,8 @@ use odyssey_protocol::ImpactReport;
 use odyssey_protocol::image::{ImageCommand, ImageStatus, ImageStatusCode};
 use odyssey_protocol::v1::frame::{Item, Reader, Writer};
 use odyssey_protocol::v1::{
-    Capabilities, DeviceKind, Error as WireError, Hello, HostMsg, OtaCode, OtaStatus, Request,
-    Response, StreamAction, TransportMode, UnitMsg,
+    Capabilities, DeviceKind, Error as WireError, Hello, HostMsg, Request, Response, StreamAction,
+    TransportMode, UnitMsg,
 };
 use odyssey_usb::device::VmDevice;
 use tokio::sync::{Mutex, RwLock, broadcast, mpsc, oneshot};
@@ -106,16 +106,19 @@ fn encode(message: &UnitMsg) -> Vec<u8> {
 /// refuses everything else at once, so reads fail fast instead of timing out.
 fn answer(request: &Request, usb_mode: bool) -> Result<Response, WireError> {
     match request {
-        Request::Ota(_) => Ok(Response::Ota(OtaStatus {
-            error: OtaCode::Ok,
-            app_slot: 0,
-            supported: 1,
-            staged: 0,
-            receiving: None,
-            offset: 0,
-            firmware_semver: [1, 2, 3],
-            netcore_release: 0,
-        })),
+        Request::Ota(_) => Ok(Response::Ota(
+            odyssey_protocol::ota::Status {
+                error: odyssey_protocol::ota::Code::Ok,
+                app_slot: 0,
+                supported: 1,
+                staged: 0,
+                receiving: None,
+                offset: 0,
+                firmware_version: [1, 2, 3],
+                netcore_release: 0,
+            }
+            .encode(),
+        )),
         Request::ListBonds => Ok(Response::Bonds(
             heapless::Vec::from_slice(&fake_bonds())
                 .expect("two bonds fit")

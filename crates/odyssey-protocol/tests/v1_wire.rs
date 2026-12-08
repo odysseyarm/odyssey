@@ -10,8 +10,8 @@ use odyssey_protocol::v1::frame::{
 use odyssey_protocol::v1::rpc::Keyed as _;
 use odyssey_protocol::v1::{
     BLE_SDU, Capabilities, Channel, DONGLE_TX, DeviceKind, DongleToHost, Hello, HostMsg,
-    HostToDongle, MAX_HELLO_TRANSFER, MAX_MESSAGE, MAX_OTA_DATA, MAX_RELAYED_TRANSFER, OtaData,
-    OtaRequest, PropId, ProtocolRange, Request, UnitMsg,
+    HostToDongle, MAX_HELLO_TRANSFER, MAX_MESSAGE, MAX_OTA_DATA, MAX_RELAYED_TRANSFER, PropId,
+    ProtocolRange, Request, UnitMsg,
 };
 use odyssey_protocol::{AccelReport, BatteryReport, ImpactReport, List, MarkersReport};
 use postcard_rpc::header::{VarHeader, VarKey, VarSeq};
@@ -51,6 +51,9 @@ fn widest_hello_fits_max_hello_transfer() {
         selected_protocol: Some([u16::MAX; 3]),
         data_schema_hash: [u8::MAX; 8],
         capabilities: Capabilities(u32::MAX),
+        ota_revision: u8::MAX,
+        ota_bootloader: [u32::MAX; 3],
+        ota_netcore: u16::MAX,
         max_message: u16::MAX,
     };
     let mut buf = [0; MAX_HELLO_TRANSFER];
@@ -75,6 +78,7 @@ fn hello_encoding_is_pinned() {
         0, 6, 0, 0, 6, 0,             // protocol: min then max
         0x08, 0xde, 0xad, 0xbe, 0xef, 1, 2, 3, 4, // data_schema_hash: serde_bytes, length 8
         0xff, 0x07,                   // capabilities 0x3ff = 127 + 7 * 128
+        1, 0, 0, 0, 0,                // OTA revision and installed component versions
         0x80, 0x04,                   // max_message 512 = 0 + 4 * 128
         1, 0, 6, 0,                   // selected protocol 0.6.0
     ];
@@ -333,15 +337,12 @@ fn a_reply_with_an_unknown_key_is_malformed_and_the_next_reply_reads() {
 
 #[test]
 fn the_update_path_keys_are_pinned() {
-    let status = odyssey_protocol::v1::OtaStatus {
-        error: odyssey_protocol::v1::OtaCode::from_code(0),
-        app_slot: 0,
-        supported: 0,
-        staged: 0,
-        receiving: None,
-        offset: 0,
-        firmware_semver: [0; 3],
-        netcore_release: 0,
+    let mut status = [0; odyssey_protocol::ota::STATUS_LEN];
+    status[0] = odyssey_protocol::OTA_PROTOCOL_REVISION;
+    let query = || {
+        Request::Ota(List(
+            heapless::Vec::from_slice(&odyssey_protocol::ota::QUERY_FRAME).expect("fits"),
+        ))
     };
     let host_hello = odyssey_protocol::v1::HostHello {
         protocol: ProtocolRange {
@@ -352,7 +353,7 @@ fn the_update_path_keys_are_pinned() {
     let keys = [
         Request::Hello(host_hello).key(),
         odyssey_protocol::v1::Response::Hello(hello()).key(),
-        Request::Ota(OtaRequest::Query).key(),
+        query().key(),
         odyssey_protocol::v1::Response::Ota(status).key(),
         odyssey_protocol::v1::rpc::ERROR_KEY,
     ]
@@ -363,9 +364,9 @@ fn the_update_path_keys_are_pinned() {
         keys,
         [
             [44, 96, 156, 36, 104, 120, 244, 203],
-            [251, 2, 141, 237, 3, 112, 83, 126],
-            [156, 206, 138, 71, 36, 227, 36, 52],
-            [80, 15, 47, 95, 81, 198, 53, 10],
+            [170, 233, 244, 214, 4, 17, 235, 89],
+            [246, 224, 34, 77, 209, 170, 46, 245],
+            [79, 40, 170, 153, 232, 255, 81, 255],
             [253, 165, 250, 175, 97, 100, 81, 212],
         ]
     );
@@ -376,7 +377,7 @@ fn the_update_path_keys_are_pinned() {
     assert_eq!(
         [
             tag(postcard::to_stdvec(&Request::Hello(host_hello)).expect("encodes")),
-            tag(postcard::to_stdvec(&Request::Ota(OtaRequest::Query)).expect("encodes")),
+            tag(postcard::to_stdvec(&query()).expect("encodes")),
             tag(postcard::to_stdvec(&Request::PowerOff).expect("encodes")),
             tag(
                 postcard::to_stdvec(&odyssey_protocol::v1::Response::Hello(hello()))
@@ -387,6 +388,26 @@ fn the_update_path_keys_are_pinned() {
             ),
         ],
         [0, 21, 22, 1, 7]
+    );
+    assert_eq!(postcard::to_stdvec(&query()).expect("encodes"), [21, 1, 0]);
+    let reply = postcard::to_stdvec(&odyssey_protocol::v1::Response::Ota(status)).expect("encodes");
+    assert_eq!(&reply[1..], &status);
+    use odyssey_protocol::v1::{DongleRequest, DongleResponse};
+    assert_eq!(
+        [
+            tag(postcard::to_stdvec(&DongleRequest::Hello(host_hello)).expect("encodes")),
+            tag(postcard::to_stdvec(&DongleRequest::ListDevices).expect("encodes")),
+            tag(postcard::to_stdvec(&DongleRequest::SubscribeDevices).expect("encodes")),
+            tag(postcard::to_stdvec(&DongleRequest::UnsubscribeDevices).expect("encodes")),
+            tag(postcard::to_stdvec(&DongleResponse::Ok).expect("encodes")),
+            tag(postcard::to_stdvec(&DongleResponse::Hello(hello())).expect("encodes")),
+            tag(postcard::to_stdvec(&DongleResponse::Devices(List::default())).expect("encodes")),
+            tag(
+                postcard::to_stdvec(&DongleToHost::DevicesChanged(List::default()))
+                    .expect("encodes")
+            ),
+        ],
+        [0, 1, 2, 3, 0, 1, 2, 1]
     );
 }
 
@@ -440,10 +461,18 @@ fn documented_examples_match_the_encoder() {
 fn the_widest_ota_request_fits_a_relayed_transfer() {
     let request = HostMsg::Request {
         id: u16::MAX,
-        body: Request::Ota(OtaRequest::Data(OtaData {
-            offset: u32::MAX,
-            data: List(heapless::Vec::from_slice(&[0xab; MAX_OTA_DATA]).expect("fits")),
-        })),
+        body: {
+            let mut frame = [0; odyssey_protocol::v1::MAX_OTA_FRAME];
+            let len = odyssey_protocol::ota::Request::Data {
+                offset: u32::MAX,
+                data: &[0xab; MAX_OTA_DATA],
+            }
+            .encode(&mut frame)
+            .expect("fits");
+            Request::Ota(List(
+                heapless::Vec::from_slice(&frame[..len]).expect("fits"),
+            ))
+        },
     };
     let mut buffer = [0; 512];
     let mut writer = Writer::new(&mut buffer, MAX_RELAYED_TRANSFER);

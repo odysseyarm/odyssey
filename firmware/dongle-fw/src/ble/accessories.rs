@@ -476,7 +476,7 @@ async fn find_ota_characteristic(
 async fn negotiate_marker(
     client: &GattClient<'_, crate::Controller, crate::Pool, 4>,
     service: &ServiceHandle,
-) -> Result<(), Error> {
+) -> Result<bool, Error> {
     let characteristic: Characteristic<u8> = client
         .characteristic_by_uuid(
             service,
@@ -514,13 +514,22 @@ async fn negotiate_marker(
     };
     if messages.next().is_some()
         || hello.kind != DeviceKind::MarkerBoard
-        || hello.selected_protocol.is_none()
-        || hello.selected_protocol != PROTOCOL_RANGE.common(&hello.protocol)
-        || hello.data_schema_hash != DATA_SCHEMA_HASH
+        || hello.protocol.min > hello.protocol.max
     {
         return Err(Error::Gatt);
     }
-    Ok(())
+    if let Some(selected) = PROTOCOL_RANGE.common(&hello.protocol) {
+        if hello.selected_protocol != Some(selected) || hello.data_schema_hash != DATA_SCHEMA_HASH {
+            return Err(Error::Gatt);
+        }
+        return Ok(false);
+    }
+    if hello.selected_protocol.is_some()
+        || hello.ota_revision != odyssey_protocol::OTA_PROTOCOL_REVISION
+    {
+        return Err(Error::Gatt);
+    }
+    Ok(true)
 }
 
 #[embassy_executor::task(pool_size = ACCESSORY_CAPACITY)]
@@ -586,6 +595,7 @@ async fn accessory_session(
         .await
         .map_err(|_| Error::Timeout)?
         .map_err(|_| Error::Gatt)?;
+        let mut marker_update_only = false;
         let operations = async {
             let setup = async {
                 let services = client
@@ -608,18 +618,19 @@ async fn accessory_session(
                 .await
                 .map_err(|_| Error::Timeout)??;
             let mut listener = if peer.profile == Profile::MarkerControlBoard {
-                with_timeout(Duration::from_secs(5), negotiate_marker(&client, &service))
+                marker_update_only =
+                    with_timeout(Duration::from_secs(5), negotiate_marker(&client, &service))
+                        .await
+                        .map_err(|_| Error::Timeout)??;
+                if !marker_update_only {
+                    with_timeout(
+                        Duration::from_secs(5),
+                        client.write_characteristic(&characteristic, &[0]),
+                    )
                     .await
-                    .map_err(|_| Error::Timeout)??;
-                // A successful OFF write means the board accepted the persisted owner.
-                // SMP encryption alone does not show that.
-                with_timeout(
-                    Duration::from_secs(5),
-                    client.write_characteristic(&characteristic, &[0]),
-                )
-                .await
-                .map_err(|_| Error::Timeout)?
-                .map_err(|_| Error::Security)?;
+                    .map_err(|_| Error::Timeout)?
+                    .map_err(|_| Error::Security)?;
+                }
                 None
             } else {
                 Some(
@@ -671,87 +682,65 @@ async fn accessory_session(
                 let queued = COMMANDS[slot].receive().await;
                 let request = queued.request;
                 pending.set(Some(request.id));
-                let result = match request.command {
-                    Command::MarkerDemand { active, .. } => {
-                        if queued.received.elapsed()
-                            > Duration::from_millis(marker_control::RENEW_MILLIS)
-                        {
-                            Err(Error::Timeout)
-                        } else {
-                            with_timeout(
-                                Duration::from_secs(3),
-                                client.write_characteristic(&characteristic, &[u8::from(active)]),
-                            )
-                            .await
-                            .map_err(|_| Error::Timeout)
-                            .and_then(|result| {
-                                result.map(|()| Reply::Done()).map_err(|_| Error::Gatt)
-                            })
-                        }
-                    }
-                    Command::MarkerMode { mode, .. } => {
-                        let write = async {
-                            let mode_characteristic: Characteristic<u8> = client
-                                .characteristic_by_uuid(
-                                    &service,
-                                    &Uuid::from(u128::from_be_bytes(marker_control::MODE_UUID)),
+                let result = if marker_update_only
+                    && !matches!(
+                        request.command,
+                        Command::MarkerOta { .. } | Command::MarkerOtaStatus { .. }
+                    ) {
+                    Err(Error::Unsupported)
+                } else {
+                    match request.command {
+                        Command::MarkerDemand { active, .. } => {
+                            if queued.received.elapsed()
+                                > Duration::from_millis(marker_control::RENEW_MILLIS)
+                            {
+                                Err(Error::Timeout)
+                            } else {
+                                with_timeout(
+                                    Duration::from_secs(3),
+                                    client
+                                        .write_characteristic(&characteristic, &[u8::from(active)]),
                                 )
                                 .await
-                                .map_err(|_| Error::Gatt)?;
-                            client
-                                .write_characteristic(&mode_characteristic, &[mode as u8])
+                                .map_err(|_| Error::Timeout)
+                                .and_then(|result| {
+                                    result.map(|()| Reply::Done()).map_err(|_| Error::Gatt)
+                                })
+                            }
+                        }
+                        Command::MarkerMode { mode, .. } => {
+                            let write = async {
+                                let mode_characteristic: Characteristic<u8> = client
+                                    .characteristic_by_uuid(
+                                        &service,
+                                        &Uuid::from(u128::from_be_bytes(marker_control::MODE_UUID)),
+                                    )
+                                    .await
+                                    .map_err(|_| Error::Gatt)?;
+                                client
+                                    .write_characteristic(&mode_characteristic, &[mode as u8])
+                                    .await
+                                    .map(|()| Reply::Done())
+                                    .map_err(|_| Error::Gatt)
+                            };
+                            with_timeout(Duration::from_secs(5), write)
                                 .await
-                                .map(|()| Reply::Done())
-                                .map_err(|_| Error::Gatt)
-                        };
-                        with_timeout(Duration::from_secs(5), write)
-                            .await
-                            .map_err(|_| Error::Timeout)
-                            .and_then(|result| result)
-                    }
-                    // The hub sends each OTA request frame with MarkerOta and reads the reply with
-                    // MarkerOtaStatus. Both go to the board's OTA characteristic; the board's own
-                    // `Receiver` (marker-control-board/src/ble.rs) interprets the frame.
-                    Command::MarkerOta { frame, .. } => {
-                        let frame_len = usize::from(frame.len);
-                        if frame_len == 0
-                            || frame_len > odyssey_protocol::ota::MAX_FRAME
-                            || frame_len > frame.data.len()
-                        {
-                            complete(request.id, Err(Error::Gatt), epoch).await;
-                            pending.set(None);
-                            continue;
+                                .map_err(|_| Error::Timeout)
+                                .and_then(|result| result)
                         }
-                        if ota_characteristic.is_none() {
-                            ota_characteristic =
-                                Some(find_ota_characteristic(&client, &service).await?);
-                        }
-                        let Some(characteristic) =
-                            ota_characteristic.as_ref().and_then(Option::as_ref)
-                        else {
-                            complete(request.id, Err(Error::Unsupported), epoch).await;
-                            pending.set(None);
-                            continue;
-                        };
-                        match with_timeout(
-                            Duration::from_secs(5),
-                            client.write_characteristic(characteristic, &frame.data[..frame_len]),
-                        )
-                        .await
-                        {
-                            Err(_) => Err(Error::Timeout),
-                            // An ATT rejection fails this request only; the link is still good.
-                            Ok(Err(BleHostError::BleHost(trouble_host::Error::Att(_)))) => {
+                        // The hub sends each OTA request frame with MarkerOta and reads the reply with
+                        // MarkerOtaStatus. Both go to the board's OTA characteristic; the board's own
+                        // `Receiver` (marker-control-board/src/ble.rs) interprets the frame.
+                        Command::MarkerOta { frame, .. } => {
+                            let frame_len = usize::from(frame.len);
+                            if frame_len == 0
+                                || frame_len > odyssey_protocol::ota::MAX_FRAME
+                                || frame_len > frame.data.len()
+                            {
                                 complete(request.id, Err(Error::Gatt), epoch).await;
                                 pending.set(None);
                                 continue;
                             }
-                            Ok(Err(_)) => Err(Error::Gatt),
-                            Ok(Ok(())) => Ok(Reply::Done()),
-                        }
-                    }
-                    Command::MarkerOtaStatus { .. } => {
-                        let read = async {
                             if ota_characteristic.is_none() {
                                 ota_characteristic =
                                     Some(find_ota_characteristic(&client, &service).await?);
@@ -759,24 +748,56 @@ async fn accessory_session(
                             let Some(characteristic) =
                                 ota_characteristic.as_ref().and_then(Option::as_ref)
                             else {
-                                return Err(Error::Unsupported);
+                                complete(request.id, Err(Error::Unsupported), epoch).await;
+                                pending.set(None);
+                                continue;
                             };
-                            let mut status = [0; odyssey_protocol::ota::STATUS_LEN];
-                            let len = client
-                                .read_characteristic(characteristic, &mut status)
-                                .await
-                                .map_err(|_| Error::Gatt)?;
-                            if len != status.len() {
-                                return Err(Error::Gatt);
-                            }
-                            Ok(Reply::MarkerOtaStatus(status))
-                        };
-                        with_timeout(Duration::from_secs(5), read)
+                            match with_timeout(
+                                Duration::from_secs(5),
+                                client
+                                    .write_characteristic(characteristic, &frame.data[..frame_len]),
+                            )
                             .await
-                            .map_err(|_| Error::Timeout)
-                            .and_then(|result| result)
+                            {
+                                Err(_) => Err(Error::Timeout),
+                                // An ATT rejection fails this request only; the link is still good.
+                                Ok(Err(BleHostError::BleHost(trouble_host::Error::Att(_)))) => {
+                                    complete(request.id, Err(Error::Gatt), epoch).await;
+                                    pending.set(None);
+                                    continue;
+                                }
+                                Ok(Err(_)) => Err(Error::Gatt),
+                                Ok(Ok(())) => Ok(Reply::Done()),
+                            }
+                        }
+                        Command::MarkerOtaStatus { .. } => {
+                            let read = async {
+                                if ota_characteristic.is_none() {
+                                    ota_characteristic =
+                                        Some(find_ota_characteristic(&client, &service).await?);
+                                }
+                                let Some(characteristic) =
+                                    ota_characteristic.as_ref().and_then(Option::as_ref)
+                                else {
+                                    return Err(Error::Unsupported);
+                                };
+                                let mut status = [0; odyssey_protocol::ota::STATUS_LEN];
+                                let len = client
+                                    .read_characteristic(characteristic, &mut status)
+                                    .await
+                                    .map_err(|_| Error::Gatt)?;
+                                if len != status.len() {
+                                    return Err(Error::Gatt);
+                                }
+                                Ok(Reply::MarkerOtaStatus(status))
+                            };
+                            with_timeout(Duration::from_secs(5), read)
+                                .await
+                                .map_err(|_| Error::Timeout)
+                                .and_then(|result| result)
+                        }
+                        _ => Err(Error::Unsupported),
                     }
-                    _ => Err(Error::Unsupported),
                 };
                 if matches!(result, Err(Error::Unsupported)) {
                     complete(request.id, result, epoch).await;
@@ -968,7 +989,7 @@ mod tests {
         let mut uuid = marker_control::SERVICE_UUID;
         uuid.reverse();
         data[2..18].copy_from_slice(&uuid);
-        data[18] = marker_control::PAIRING_STATE_VERSION;
+        data[18] = odyssey_protocol::MARKER_PAIRING_STATE_REVISION;
         data[19] = marker_control::ENROLLMENT_SECONDS;
         assert_eq!(advertised_pairing_window(&data), Some(30));
         assert_eq!(advertised_profile(&data), Some(Profile::MarkerControlBoard));
@@ -979,7 +1000,7 @@ mod tests {
         data[19] = 1;
         data[18] += 1;
         assert_eq!(advertised_pairing_window(&data), None);
-        data[18] = marker_control::PAIRING_STATE_VERSION;
+        data[18] = odyssey_protocol::MARKER_PAIRING_STATE_REVISION;
         for end in 0..20 {
             assert_eq!(advertised_pairing_window(&data[..end]), None);
         }

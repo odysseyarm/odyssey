@@ -20,9 +20,7 @@ use crate::odyssey_protocol::Port;
 use crate::odyssey_protocol::image::{
     IMAGE_CHUNK_CAPACITY, ImageChunk, ImageCommand, ImageStatus, ImageStatusCode, ImageStreamConfig,
 };
-use crate::odyssey_protocol::v1::{
-    Error, HostMsg, OtaCode, OtaRequest, Request, Response, UnitMsg,
-};
+use crate::odyssey_protocol::v1::{Error, HostMsg, Request, Response, UnitMsg};
 use crate::platform::{L2capChannels, L2capReceiver, L2capSender, Link, Platform};
 use crate::usb::{self, UsbConfigHandle};
 
@@ -424,15 +422,20 @@ async fn serve<P: Platform>(
     let mut reset = false;
     let mut event = None;
     let result = match body {
-        Request::Ota(_) if !control.negotiated(link) => Some(Err(Error::Unsupported)),
+        Request::Ota(_) if !control.ota_ready(link) => Some(Err(Error::Unsupported)),
         // Image mode owns the OTA receiver's attention: the status reads busy and nothing
         // advances.
         Request::Ota(_) => Some(match (link, control.ota) {
             (Link::Ble { .. }, Some(ota)) => {
-                ota.step(&OtaRequest::Query).await.map(|(mut status, _)| {
-                    status.error = OtaCode::Busy;
-                    Response::Ota(status)
-                })
+                match ota.request(&odyssey_protocol::ota::QUERY_FRAME).await {
+                    Some(reply) => odyssey_protocol::ota::Status::decode(&reply.status)
+                        .map(|mut status| {
+                            status.error = odyssey_protocol::ota::Code::Busy;
+                            Response::Ota(status.encode())
+                        })
+                        .map_err(|_| Error::Failed),
+                    None => Err(Error::Failed),
+                }
             }
             _ => Err(Error::Unsupported),
         }),

@@ -191,7 +191,8 @@ async fn register(
     let selection = TransportSelection::for_hello(&hello);
     // Firmware that picks its own transport shares one set of streams between its links, so
     // only the older firmware has leftovers from a previous session to clear.
-    if selection == TransportSelection::Manual {
+    let update_only = hello.selected_protocol.is_none();
+    if !update_only && selection == TransportSelection::Manual {
         vm_device
             .clear_all_streams()
             .await
@@ -201,9 +202,13 @@ async fn register(
     let uuid = hello.serial;
     let name = device_name(&vm_device, address, context).await;
 
-    let gate = schema_gate(uuid, &hello);
-    let streams = gate != DeviceGate::SchemaMismatch;
-    let packet_control = hello.capabilities.contains(Capabilities::DEVICE_CONTROL);
+    let gate = if update_only {
+        DeviceGate::UpdateRequired
+    } else {
+        schema_gate(uuid, &hello)
+    };
+    let streams = !update_only && gate != DeviceGate::SchemaMismatch;
+    let packet_control = !update_only && hello.capabilities.contains(Capabilities::DEVICE_CONTROL);
     // No `Transport` value names the system adapter: the units' OTA and device-list
     // handling for a Bluetooth-only unit keys on `UsbMux`.
     let device = Device {
@@ -219,9 +224,9 @@ async fn register(
         events_connected: streams,
         product_id: hello.product_id,
         name,
-        netcore_known: false,
-        netcore_release: 0,
-        bootloader_version: [0, 0, 0],
+        netcore_known: hello.ota_netcore != 0,
+        netcore_release: hello.ota_netcore,
+        bootloader_version: hello.ota_bootloader,
     };
 
     let (commands, control_rx) = mpsc::channel(HANDLER_CHANNEL_CAPACITY);
@@ -262,7 +267,9 @@ async fn register(
         ))
         .await;
     // No cable, so the net core and the bootloader can only be read over this link.
-    spawn_packet_probes(&commands.downgrade(), &vm_device);
+    if !update_only {
+        spawn_packet_probes(&commands.downgrade(), &vm_device);
+    }
     Ok(Outcome::Linked(Registered {
         vm_device,
         commands,

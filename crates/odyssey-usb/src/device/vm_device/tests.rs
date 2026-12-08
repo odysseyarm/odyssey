@@ -78,6 +78,47 @@ async fn a_hello_that_only_speaks_a_newer_minor_needs_a_desktop_update() {
 }
 
 #[tokio::test]
+async fn update_only_link_sends_ota_frames_but_no_regular_requests() {
+    use odyssey_protocol::ota::{Code, QUERY_FRAME, Status};
+
+    let (outgoing, requests) = mpsc::channel(64);
+    let (replies, incoming) = mpsc::channel(64);
+    let mut peer = Peer { requests, replies };
+    let mut older = hello(512);
+    older.protocol = ProtocolRange {
+        min: [0, 5, 0],
+        max: [0, 5, 0],
+    };
+    older.selected_protocol = None;
+    older.ota_revision = odyssey_protocol::OTA_PROTOCOL_REVISION;
+    let device = VmDevice::from_hello_channels(older, outgoing, incoming);
+    assert!(matches!(
+        device.read_uuid().await,
+        Err(Error::UpdateRequired)
+    ));
+    assert!(peer.try_request().is_none());
+
+    let status = Status {
+        error: Code::Ok,
+        app_slot: 1,
+        supported: 1,
+        staged: 0,
+        receiving: None,
+        offset: 0,
+        firmware_version: [1, 0, 0],
+        netcore_release: 3,
+    };
+    let exchange = tokio::spawn(async move { device.ota_exchange(&QUERY_FRAME).await });
+    let (id, body) = peer.request().await;
+    assert!(matches!(body, Request::Ota(frame) if &*frame == QUERY_FRAME));
+    peer.answer(id, Ok(Response::Ota(status.encode()))).await;
+    assert_eq!(
+        Status::decode(&exchange.await.unwrap().unwrap()),
+        Ok(status)
+    );
+}
+
+#[tokio::test]
 async fn responses_reach_the_request_with_their_id_in_any_order() {
     let (device, mut peer) = link();
     let uuid = tokio::spawn({
@@ -341,7 +382,7 @@ async fn a_radio_unit_without_a_hello_answer_must_update_over_usb() {
     let mut transport = Transport::from_channels(outgoing, incoming);
     transport.kind = LinkKind::Relayed;
     assert!(matches!(
-        VmDevice::open(transport).await,
+        VmDevice::open(transport, false).await,
         Err(Error::ConnectOverUsb)
     ));
 }

@@ -58,8 +58,7 @@ pub mod rpc;
 pub use bonds::{BondRecord, BondRef, BondSlot, BondedDevice, PairingResult, PairingStart};
 pub use capabilities::Capabilities;
 pub use codes::{
-    ConfigId, DeviceKind, Error, OtaCode, OtaImage, PairingError, PropId, Stream, StreamAction,
-    TransportMode,
+    ConfigId, DeviceKind, Error, PairingError, PropId, Stream, StreamAction, TransportMode,
 };
 pub use config::{AccelConfig, CameraConfig, ConfigValue, GyroConfig, StereoConfig};
 pub use dongle::{
@@ -70,6 +69,6 @@ pub use limits::{
     BLE_SDU, DONGLE_RX, DONGLE_TX, EP0_TRANSFER, MAX_HELLO_TRANSFER, MAX_MESSAGE,
     MAX_RELAYED_TRANSFER, UNIT_USB_RX,
 };
-pub use ota::{MAX_OTA_DATA, OtaBegin, OtaData, OtaRequest, OtaStatus};
+pub use ota::{MAX_OTA_DATA, MAX_OTA_FRAME, OtaRequest, OtaStatus};
 pub use tracker::{HostMsg, Prop, Request, Response, StreamUpdate, UnitMsg};
 pub use vendor::{Vendor, VendorData};

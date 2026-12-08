@@ -32,8 +32,7 @@ use marker_control_board::security::{BondStore, Enrollment, OwnerAddressKind, Ow
 use marker_control_board::{ButtonAction, Led, OutputState, PowerButton, valid_vectors};
 use nrf_sdc::mpsl;
 use odyssey_protocol::marker_control::{
-    DEMAND_UUID, HELLO_UUID, MODE_UUID, Mode, OTA_UUID, PAIRING_STATE_VERSION, SERVICE_UUID,
-    WriteError, parse_demand,
+    DEMAND_UUID, HELLO_UUID, MODE_UUID, Mode, OTA_UUID, SERVICE_UUID, WriteError, parse_demand,
 };
 use odyssey_protocol::ota::{Code, Image, STATUS_LEN, Status};
 use odyssey_protocol::v1::frame::{Item, Reader, Writer};
@@ -204,7 +203,7 @@ fn host_hello(transfer: &[u8]) -> Option<HostHello> {
     else {
         return None;
     };
-    messages.next().is_none().then_some(host)
+    (messages.next().is_none() && host.protocol.min <= host.protocol.max).then_some(host)
 }
 
 /// One framed protocol-1 response to a host's Hello request.
@@ -217,7 +216,7 @@ fn hello_transfer(host: HostHello) -> (bool, heapless::Vec<u8, { MAX_MESSAGE + 2
         odyssey_version::cargo_semver!()
             .parse()
             .expect("build stamp fits the 80-byte firmware version string"),
-        Capabilities::default(),
+        Capabilities::OTA,
         MAX_OTA_WRITE as u16,
     )
     .negotiate(host);
@@ -551,7 +550,7 @@ async fn advertise<'values, 'server, C: Controller>(
     let mut service_data = [0; 18];
     service_data[..16].copy_from_slice(&SERVICE_UUID);
     service_data[..16].reverse();
-    service_data[16] = PAIRING_STATE_VERSION;
+    service_data[16] = odyssey_protocol::MARKER_PAIRING_STATE_REVISION;
     let mut scan_data = [0; 31];
     let scan_len = AdStructure::encode_slice(
         &[AdStructure::CompleteLocalName(b"Odyssey Markers")],
@@ -627,6 +626,7 @@ async fn session<F: NorFlash>(
     server.set(&server.markers.ota, &ota_status(&receiver).encode())?;
     server.set(&server.markers.hello, &heapless::Vec::new())?;
     let mut negotiated = false;
+    let mut ota_negotiated = false;
     loop {
         let event = match select(
             conn.next(),
@@ -692,7 +692,7 @@ async fn session<F: NorFlash>(
                 let mut ota_write = false;
                 let error = match &event {
                     GattEvent::Read(read) if read.handle() == server.markers.ota.handle => {
-                        if !negotiated {
+                        if !ota_negotiated {
                             Some(AttErrorCode::VALUE_NOT_ALLOWED)
                         } else {
                             let encrypted = conn.raw().security_level()?.encrypted();
@@ -720,16 +720,20 @@ async fn session<F: NorFlash>(
                             write.with_data(|_, data| host_hello(data).map(hello_transfer))
                         {
                             negotiated = selected;
+                            ota_negotiated = true;
                             server.set(&server.markers.hello, &response)?;
                             None
                         } else {
+                            negotiated = false;
+                            ota_negotiated = false;
                             Some(AttErrorCode::VALUE_NOT_ALLOWED)
                         }
                     }
                     GattEvent::Write(write) => {
                         let encrypted = conn.raw().security_level()?.encrypted();
                         let current = current_bond();
-                        if !negotiated {
+                        let is_ota = write.handle() == server.markers.ota.handle;
+                        if !(if is_ota { ota_negotiated } else { negotiated }) {
                             Some(AttErrorCode::VALUE_NOT_ALLOWED)
                         } else if !encrypted {
                             Some(AttErrorCode::INSUFFICIENT_ENCRYPTION)

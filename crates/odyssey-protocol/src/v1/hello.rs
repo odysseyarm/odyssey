@@ -69,6 +69,12 @@ pub struct Hello {
     pub data_schema_hash: [u8; 8],
     /// Features the sender implements.
     pub capabilities: Capabilities,
+    /// OTA revision available on this link, or zero when the link does not support OTA.
+    pub ota_revision: u8,
+    /// Installed bootloader version for radio update eligibility, or zero if unavailable.
+    pub ota_bootloader: [u32; 3],
+    /// Installed network-core release, or zero if unavailable.
+    pub ota_netcore: u16,
     /// Largest transfer in bytes the sender accepts on this link. A host never sends more.
     pub max_message: u16,
     /// Protocol version selected for this link, or `None` when peers have no common implementation.
@@ -98,6 +104,13 @@ impl Hello {
             protocol: crate::PROTOCOL_RANGE,
             data_schema_hash: crate::DATA_SCHEMA_HASH,
             capabilities,
+            ota_revision: if capabilities.contains(Capabilities::OTA) {
+                crate::OTA_PROTOCOL_REVISION
+            } else {
+                0
+            },
+            ota_bootloader: [0; 3],
+            ota_netcore: 0,
             max_message,
             selected_protocol: None,
         }

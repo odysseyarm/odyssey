@@ -95,16 +95,14 @@ impl DeviceHandler {
         &mut self,
         frame: &[u8],
     ) -> Result<[u8; ota::STATUS_LEN], String> {
-        let links = self.radio_links();
+        let mut links = self.radio_links();
         if links.is_empty() {
             return Err(
                 "No Bluetooth link to the unit for a radio update; update it over USB".into(),
             );
         }
-        if !links
-            .iter()
-            .any(|link| link.hello().capabilities.contains(Capabilities::OTA))
-        {
+        links.retain(|link| link.hello().ota_revision == odyssey_protocol::OTA_PROTOCOL_REVISION);
+        if links.is_empty() {
             return Err("The unit does not take radio updates; update it over USB".into());
         }
         let frame = frame.to_vec();

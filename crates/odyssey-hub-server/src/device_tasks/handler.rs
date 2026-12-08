@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures::stream::{Fuse, StreamExt as _};
-use odyssey_hub_common::device::{Device, EventsTransport, Transport};
+use odyssey_hub_common::device::{Device, DeviceGate, EventsTransport, Transport};
 use odyssey_usb::device::{GeneralSettings, MuxDevice, VmDevice};
 use tokio::sync::{mpsc, watch};
 use tokio_stream::wrappers::{ReceiverStream, WatchStream};
@@ -115,7 +115,11 @@ impl DeviceHandler {
         // All config (camera models, impact threshold, etc.) is readable over both
         // USB and BLE via packet protocol. Prefer the events device and fall back to
         // the control device only when no events device is present.
-        let general_settings = read_initial_settings(&connections, uuid).await;
+        let general_settings = if device.gate == DeviceGate::UpdateRequired {
+            None
+        } else {
+            read_initial_settings(&connections, uuid).await
+        };
 
         info!("Setting up camera models for device {uuid:02x?}");
         if general_settings.is_none() {
@@ -126,7 +130,9 @@ impl DeviceHandler {
         tracker.set_hint_sink(self_tx.clone());
 
         info!("Starting sensor streams for device {uuid:02x?}");
-        let sensors = if let Some(events_device) = connections.events_device.as_ref() {
+        let sensors = if let Some(events_device) = connections.events_device.as_ref()
+            && device.gate != DeviceGate::UpdateRequired
+        {
             SensorStreams::start(events_device, uuid).await
         } else {
             info!("Skipping sensor streams for device {uuid:02x?} (no events device)");
@@ -431,7 +437,7 @@ impl DeviceHandler {
         if self.image_reboot_required {
             return false;
         }
-        let startable = |link: &VmDevice| !streams_refused(link.hello());
+        let startable = |link: &VmDevice| link.control_ready() && !streams_refused(link.hello());
         let events_stopped = self
             .connections
             .events_device

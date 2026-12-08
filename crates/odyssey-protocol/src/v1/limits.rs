@@ -31,7 +31,7 @@ pub const MAX_MESSAGE: usize = 256;
 /// that store a ready-made Hello, such as the marker board's Hello characteristic.
 ///
 /// Since: Unreleased.
-pub const MAX_HELLO_TRANSFER: usize = 176;
+pub const MAX_HELLO_TRANSFER: usize = 196;
 
 /// Bytes of a `Relay` transfer besides its payload: the transfer's length prefix (2), the
 /// message tag (1), the unit address with its length byte (7), the channel (1) and the payload

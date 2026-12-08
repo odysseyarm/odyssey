@@ -89,13 +89,20 @@ impl Control {
         request: Request,
         link: Link,
     ) -> Result<Handled, Request> {
-        if !matches!(&request, Request::Hello(_)) && !self.negotiated(link) {
+        if !matches!(&request, Request::Hello(_))
+            && !self.negotiated(link)
+            && !(matches!(&request, Request::Ota(_)) && self.ota_ready(link))
+        {
             return Ok(Handled::answer(Err(Error::Unsupported)));
         }
         Ok(match request {
             Request::Hello(host) => {
                 let hello = self.hello(link).negotiate(host);
-                self.set_negotiated(link, hello.selected_protocol.is_some());
+                self.set_negotiated(
+                    link,
+                    host.protocol.min <= host.protocol.max,
+                    hello.selected_protocol.is_some(),
+                );
                 Handled::answer(Ok(Response::Hello(hello)))
             }
             Request::ReadProp(prop) => Handled::answer(self.read_prop(prop).map(Response::Prop)),
@@ -169,7 +176,7 @@ impl Control {
             Link::Usb { .. } => UNIT_USB_RX,
             Link::Ble { .. } => BLE_SDU,
         };
-        Hello::new(
+        let mut hello = Hello::new(
             DeviceKind::Tracker,
             self.pid,
             self.device_id[..6]
@@ -181,7 +188,14 @@ impl Control {
                 .expect("validated firmware version fits protocol identity"),
             self.capabilities,
             u16::try_from(max_message).expect("transfer limits fit u16"),
-        )
+        );
+        if matches!(link, Link::Ble { .. }) && self.ota.is_some() {
+            hello.ota_bootloader = (self.bootloader_version)();
+            hello.ota_netcore = (self.netcore_release)();
+        } else {
+            hello.ota_revision = 0;
+        }
+        hello
     }
     pub(crate) fn negotiated(&self, link: Link) -> bool {
         match link {
@@ -190,10 +204,17 @@ impl Control {
         }
     }
 
-    fn set_negotiated(&mut self, link: Link, selected: bool) {
+    pub(crate) fn ota_ready(&self, link: Link) -> bool {
+        matches!(link, Link::Ble { session } if self.ble_negotiated.is_some_and(|(id, _)| id == session))
+            && self.ota.is_some()
+    }
+
+    fn set_negotiated(&mut self, link: Link, valid: bool, selected: bool) {
         match link {
-            Link::Usb { generation } => self.usb_negotiated = Some((generation, selected)),
-            Link::Ble { session } => self.ble_negotiated = Some((session, selected)),
+            Link::Usb { generation } => {
+                self.usb_negotiated = valid.then_some((generation, selected))
+            }
+            Link::Ble { session } => self.ble_negotiated = valid.then_some((session, selected)),
         }
     }
 

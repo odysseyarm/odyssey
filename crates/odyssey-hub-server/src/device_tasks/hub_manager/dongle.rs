@@ -15,15 +15,14 @@ pub(super) struct DongleIdentity {
     /// Newest protocol version the dongle speaks
     protocol_version: [u16; 3],
     firmware_version: [u32; 3],
+    state: DongleState,
 }
 
 impl DongleIdentity {
     /// The identity from the dongle's `Hello`, which every connected dongle has answered.
     pub(super) fn from_hello(hub: &MuxDevice, serial: &str) -> Self {
         let hello = hub.hello();
-        let selected_protocol = hello
-            .selected_protocol
-            .expect("a ready MuxDevice has a selected protocol");
+        let selected_protocol = hello.selected_protocol.unwrap_or(hello.protocol.max);
         info!(
             "Dongle protocol {:?} firmware {:?}",
             selected_protocol, hello.firmware_semver
@@ -32,6 +31,11 @@ impl DongleIdentity {
             id: serial.to_owned(),
             protocol_version: selected_protocol,
             firmware_version: hello.firmware_semver,
+            state: if hello.selected_protocol.is_some() {
+                DongleState::Ready
+            } else {
+                DongleState::UpdateRequired
+            },
         }
     }
 
@@ -46,7 +50,7 @@ impl DongleIdentity {
             firmware_version: self.firmware_version,
             connected_devices,
             bonded_devices,
-            state: DongleState::Ready,
+            state: self.state,
         }
     }
 }

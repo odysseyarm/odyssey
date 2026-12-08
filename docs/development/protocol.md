@@ -1,8 +1,8 @@
 # Device protocol
 
-A host exchanges two kinds of traffic with a tracker, a dongle, or a marker board.
-Control traffic is a request from the host and one reply from the device.
-Report traffic is a one-way stream of sensor measurements from a tracker.
+A host sends control requests to a tracker, dongle, or marker board. Each
+request gets one reply. Trackers also stream sensor reports. Firmware updates
+use a shared OTA protocol that can run without a compatible control version.
 
 ## Protocol at a glance
 
@@ -11,6 +11,7 @@ Report traffic is a one-way stream of sensor measurements from a tracker.
 | Session start | The host sends [`Hello`](#session-start) first. The device selects a protocol version both peers support, and the host checks the report layout. |
 | Control traffic | Each request and reply carries a postcard-rpc header with a schema key and a request ID. A device answers an unsupported request with `Error::Unsupported` if it can read the request ID. |
 | Report traffic | Trackers stream measurements with a one-byte tag and no RPC header. |
+| Wireless update | `Hello` advertises the OTA revision. An authorized link can carry OTA even when normal control versions do not overlap. |
 | Transfer | One USB transfer, one BLE SDU, or one relayed buffer holds one or more length-prefixed messages. |
 | Encoding | [Postcard](https://postcard.jamesmunns.com/wire-format) encodes lengths, tags, and message bodies. The postcard-rpc header has its own fixed layout. |
 | Version | Protocol 0.6.0 uses the `v1` wire family. |
@@ -213,7 +214,8 @@ Every link uses the shared [frame reader and writer](../../crates/odyssey-protoc
 2. The host sends `Request::Hello` with the inclusive range of protocol versions
    that it speaks.
 3. The device replies with `Response::Hello`.
-4. The host validates the reply and enters `Ready`, or it reports a gate.
+4. The host validates the reply and enters `Ready`, keeps an update-only link,
+   or reports why the link cannot be used.
 
 | `Hello` reply field | Content |
 |---|---|
@@ -224,6 +226,8 @@ Every link uses the shared [frame reader and writer](../../crates/odyssey-protoc
 | `selected_protocol` | The newest version in both ranges, or none when the ranges share no version. |
 | `data_schema_hash` | `DATA_SCHEMA_HASH` of the device build. |
 | `capabilities` | One bit per optional feature. |
+| `ota_revision` | OTA wire revision available on the link, or zero when unavailable. A dongle advertises its relay revision support. |
+| `ota_bootloader`, `ota_netcore` | Installed tracker bootloader version and network-core release for wireless update selection. Zero means unavailable. |
 | `max_message` | Largest transfer in bytes that the device accepts on this link. |
 
 The device selects the newest version that both ranges contain. The `Hello`
@@ -237,7 +241,7 @@ or implementation maturity.
 |---|---|
 | USB format generation | Reject unsupported formats before decoding or sending protocol traffic. Firmware with format byte zero requires a USB update. |
 | Protocol selection | Require valid advertised ranges and a selection supported by both peers. Missing or invalid selection fails closed without entering `Ready`. |
-| No common version | Preserve `UpdateRequired` for older devices and `DesktopUpdateRequired` for newer devices. A shared pre-1.0 major version alone does not establish compatibility. |
+| No common version | An older device can enter `UpdateOnly` when the link offers a supported OTA revision. Otherwise the host reports `UpdateRequired`. Newer tracker firmware reports `DesktopUpdateRequired`. |
 | Missing relayed or BLE `Hello` | Require direct USB for an update rather than guessing the protocol. |
 | Capability bits | Gate optional features even when protocol ranges overlap. |
 | Selected-version data-schema mismatch | Refuse report streams on released builds while keeping control available. Development builds warn and continue. |
@@ -261,19 +265,31 @@ change can also break it. Every build advertises 0.6.0 only at present.
 | Desktop and firmware | Result |
 |---|---|
 | Same version | `Ready`. Every command works. |
-| Same minor version, different patch | `Ready` at the older version. A command that only the newer build defines is refused with `Error::Unsupported`, and a capability bit keeps the host from sending it. |
-| Desktop has the newer minor version | `UpdateRequired`. Desktop sends no control traffic and updates the unit over USB DFU. |
-| Firmware has the newer minor version | `DesktopUpdateRequired`. Desktop sends no control traffic. |
-
-Desktop decodes one protocol range. It holds no table from keys to older types.
-Firmware of another minor version is updated, not spoken to, so neither side
-carries a second codec.
+| Compatible versions | `Ready` at the newest shared version. This includes `0.6.0` with `0.6.1`, and `1.2.0` with `1.3.0`. Capability bits gate optional commands. |
+| Older device, disjoint ranges, supported OTA | `UpdateOnly`. Normal commands and sensor streams are unavailable until the firmware update succeeds. |
+| Older device, disjoint ranges, no supported OTA | `UpdateRequired`. Use USB to update. |
+| Newer tracker firmware, disjoint ranges | `DesktopUpdateRequired`. Update Desktop first. |
 
 The hub exposes compatibility outcomes through `Device.gate` and the
 `control`, `dfu`, and `events_connected` fields. SDK clients must preserve those
 gates and treat unrecognized gate values as requiring a client update.
 Firmware release dependencies such as `min_desktop` and bootloader requirements
 are separate [update checks](../../firmware/manifests/README.md).
+
+## Wireless updates
+
+The [OTA codec](../../crates/odyssey-protocol/src/ota.rs) defines the request and
+status bytes for trackers and marker boards. Trackers carry those bytes in
+`Request::Ota` and `Response::Ota` over their control link. Marker boards carry
+them over their OTA GATT characteristic, directly or through a dongle. The
+transport determines the chunk limit. Existing link authorization and image
+checks apply in update-only sessions.
+
+The OTA revision is independent of the control version. Keep the baseline OTA
+requests, replies, and discovery exchange readable across control breaks.
+Desktop can then update older firmware without decoding its settings or sensor
+reports. USB remains the recovery path and is required for dongle firmware and
+tracker bootloader updates.
 
 ## Receiver behavior
 
@@ -313,17 +329,18 @@ an insertion or a removal in either enum, but not every reorder.
 |---|---|---|
 | Add a command | Append a `Request` variant and list it in the [RPC module](../../crates/odyssey-protocol/src/v1/rpc.rs). The build fails until it is listed. | The device answers `Error::Unsupported` for that command. Every other command works. |
 | Return a different result | Append a `Response` variant together with the request that it answers. | The peer never sends that request, so it never waits for that reply. |
-| Add a property or a configuration value | Append a request variant and a response variant for it. Do not add a variant to `Prop` or `ConfigValue`: they are data enums inside `Response::Prop`, `Response::Config`, and `Request::WriteConfig`, so their growth changes those keys. | Same as an added command. Every existing property and configuration value works. |
+| Add a dataful variant inside an existing command | If existing peers still need the command, leave its enum unchanged and append a command for the new operation. If rejecting the existing command is acceptable, change it under a breaking control version instead. | Changing the nested enum changes the enclosing key, so even requests using an unchanged variant are refused. |
 | Change the payload of a command | Append a second variant and keep the existing one in place. | Same as an added command. |
 | Retire a command | Keep the variant in place and answer it with `Error::Unsupported`. | The peer receives a refusal. The tags of later variants stay unchanged. |
-| Add a value to a code enum such as `Error` or `OtaCode` | Add the code. | The peer decodes it as `Unknown`. No key changes. |
+| Add a value to a code enum such as `Error` or `PropId` | Add the code. | The peer decodes it as `Unknown`. No key changes. |
 | Add an event | Append a variant after the last variant of `UnitMsg` or `DongleToHost`. Events carry no key, so a released event payload is never edited. | The peer skips the unknown tag. |
 | Add an optional feature | Add a capability bit and gate the feature on it. | The host leaves the feature off. |
-| Change a report, or edit a released command or event | Raise the minor version, which leaves the advertised range before 1.0. Report tags and schemas are identical across an advertised range. | The ranges share no version, so the host reports `UpdateRequired` or `DesktopUpdateRequired`. A build that skips the version change still differs in `DATA_SCHEMA_HASH`, and a released host refuses its report streams while control keeps working. |
+| Change a report, or edit a released command or event | Raise the version to start a new compatible range. Report tags and schemas are identical across an advertised range. | Normal traffic stops when the ranges share no version. A build that skips the version change still differs in `DATA_SCHEMA_HASH`, so a released host refuses its report streams. |
 | Change the bootstrap incompatibly | Change the USB format generation. | The host rejects the device before decoding. |
 
-Every row above the last two is additive. An additive change raises the patch
-version and leaves every released key, tag, and report schema unchanged.
+Additive changes keep the released keys, tags, and report schema readable. A
+pre-1.0 patch bump (outside `0.0.x`) and a stable-major minor bump keep the
+previous compatible range.
 
 Editing a variant in place changes its key. The two sides of a link then fail in
 different ways.
@@ -334,11 +351,10 @@ different ways.
 | Renamed variant | Same as a changed payload. | Same as a changed payload. |
 | Inserted, reordered, or removed variant | Answers `Error::Unsupported` for every variant whose position moved. | Skips every reply whose position moved. Those requests run into their timeouts. |
 
-`Hello` and `Error` keep their keys across every protocol version. A host of any
-version reads them to choose between `Ready`, `UpdateRequired`, and
-`DesktopUpdateRequired`. `Ota` keeps its key across an advertised range, because
-units update through it on the control channel. The
-[wire test](../../crates/odyssey-protocol/tests/v1_wire.rs) pins those keys.
+Keep the `Hello`, `Error`, and baseline OTA keys and tags stable across control
+breaks. The dongle relay envelope must still carry the update exchange. The
+[wire tests](../../crates/odyssey-protocol/tests/v1_wire.rs) pin these parts of
+the bootstrap.
 
 Run the wire and schema checks with their required features:
 

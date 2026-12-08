@@ -31,8 +31,7 @@ use sha2::Digest as _;
 const PACKET_DATA_CHUNK: usize = odyssey_protocol::v1::MAX_OTA_DATA;
 const MARKER_DATA_CHUNK: usize = 12;
 
-/// Data bytes per [`Request::Data`] frame. A unit link carries the frame as an `OtaRequest::Data`,
-/// whose chunk is limited to `v1::MAX_OTA_DATA`.
+/// Data bytes per [`Request::Data`] frame on a tracker control link.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LinkMtu {
     /// `OtaRequest` messages over the unit's link.
@@ -468,7 +467,7 @@ mod tests {
                 target_netcore: 2,
                 corrupt_next_data,
                 reset: false,
-                protocol_version: ota::PROTOCOL_VERSION,
+                protocol_version: odyssey_protocol::OTA_PROTOCOL_REVISION,
                 refuse_commit: None,
             }
         }
