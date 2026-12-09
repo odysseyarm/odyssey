@@ -37,7 +37,7 @@ def check() -> None:
         log = root / "calls"
         nix = bindir / "nix"
         nix.write_text(
-            '#!/bin/sh\npayload=$(cat); printf "%s|%s|%s\\n" "$*" "${AWS_ACCESS_KEY_ID:-}" "$payload" >>"$CALL_LOG"\n'
+            '#!/bin/sh\npayload=$(cat); printf "%s|%s|%s|%s\\n" "$*" "${AWS_ACCESS_KEY_ID:-}" "${AWS_PROFILE:-}" "$payload" >>"$CALL_LOG"\n'
         )
         nix.chmod(0o755)
         base = {"PATH": f"{bindir}:{os.environ['PATH']}", "CALL_LOG": str(log)}
@@ -51,7 +51,7 @@ def check() -> None:
         success = run(script, base | private)
         assert success.returncode == 0, success.stderr
         calls = log.read_text()
-        assert "store sign -r" in calls and "s3://odyssey-cache-private?" in calls
+        assert "store sign -k" in calls and "s3://odyssey-cache-private?" in calls
         assert "s3://odyssey-cache?" not in calls
         assert "|private-id|" in calls
         assert "copy --no-recursive" in calls and ".#tracking" in calls
@@ -89,19 +89,36 @@ def check() -> None:
         assert "s3://odyssey-cache?" in calls
         assert "copy --no-recursive" in calls and ".#host" in calls
         log.unlink()
-        withheld = run(
+        key_file = root / "private.key"
+        key_file.write_text("private-key")
+        profiled = run(
             script,
             base
             | {
                 "TEST_PUBLIC": "1",
                 "TEST_PRIVATE": "1",
                 "NIX_SIGNING_KEY": "public-key",
+                "AWS_PROFILE": "public-profile",
+                "AWS_ACCESS_KEY_ID": "public-id",
+                "AWS_SECRET_ACCESS_KEY": "public-secret",
+                "AWS_SESSION_TOKEN": "public-session",
+                "PRIVATE_BUILDS": ".#tracking",
+                "PRIVATE_SIGNING_KEY_FILE": str(key_file),
+                "PRIVATE_CACHE_AWS_PROFILE": "private-profile",
             },
         )
-        assert withheld.returncode == 0, withheld.stderr
+        assert profiled.returncode == 0, profiled.stderr
         calls = log.read_text()
-        assert "s3://odyssey-cache?" in calls and ".#host" in calls
-        assert "s3://odyssey-cache-private?" not in calls and ".#tracking" not in calls
+        assert f"store sign -k {key_file}" in calls
+        private_copies = [
+            line for line in calls.splitlines() if "s3://odyssey-cache-private?" in line
+        ]
+        assert len(private_copies) == 2, calls
+        assert all("||private-profile|" in line for line in private_copies), calls
+        assert any(
+            "s3://odyssey-cache?" in line and "|public-id|public-profile|" in line
+            for line in calls.splitlines()
+        ), calls
 
 
 if __name__ == "__main__":

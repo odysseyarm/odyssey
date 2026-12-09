@@ -257,7 +257,10 @@ def main() -> None:
                     env=os.environ | env,
                     check=True,
                 ),
-                upload_private=bool(os.environ.get("PRIVATE_SIGNING_KEY")),
+                upload_private=bool(
+                    os.environ.get("PRIVATE_SIGNING_KEY_FILE")
+                    or os.environ.get("PRIVATE_SIGNING_KEY")
+                ),
             )
 
 

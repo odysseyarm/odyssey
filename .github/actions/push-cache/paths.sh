@@ -5,8 +5,6 @@ set -f
 
 cache_action_path=$(dirname "$(realpath "$0")")
 
-public_installables=
-private_installables=
 resolve_outputs() {
   local installable
   for installable in $1; do
@@ -35,17 +33,6 @@ if [ -n "${PRIVATE_BUILDS:-}" ]; then
   private_paths="$private_paths
 $private_outputs"
   private_closure=$(nix path-info -r --stdin <<<"$private_paths")
-  for installable in $PRIVATE_BUILDS; do
-    outputs=$(resolve_outputs "$installable")
-    if grep -vxF -f <(printf '%s\n' "$private_closure") <<<"$outputs"; then
-      echo "Private installable output missing from private closure: $installable" >&2
-      exit 1
-    fi
-    copy_installable=$installable
-    case "$copy_installable" in *.drv) copy_installable="${copy_installable}^*" ;; esac
-    private_installables="$private_installables
-$copy_installable"
-  done
 fi
 paths=${PATHS:-}
 public_derivations=
@@ -83,28 +70,24 @@ if grep -xF -f <(printf '%s\n' $private_sources) <<<"$closure" >&2; then
   echo 'Private source in public closure; refusing cache upload' >&2
   exit 1
 fi
-# Microsoft inputs and their runtime dependents cannot enter the public cache.
 # shortcut: matched by store name, extend when a new Microsoft input is added.
-excluded=$(grep -E -- '-(xwin-msvc-sysroot-[^/]*|microsoft-fxc-[^/]*|VisualStudio\.[^/]*\.chman|[0-9a-f]{32}\.cab)$' <<<"$closure" || true)
+excluded=$(awk '/-(xwin-msvc-sysroot-[^/]*|microsoft-fxc-[^/]*|(VisualStudio\.[^/]*\.chman|[0-9a-f]{32}\.cab)(\.drv)?)$/' <<<"$closure"$'\n'"$private_closure" | sort -u)
 if [ -n "$excluded" ]; then
   dependents=$(xargs nix-store --query --referrers-closure <<<"$excluded")
-  withheld=$(grep -xF -f <(printf '%s\n' "$dependents") <<<"$closure")
-  private_closure="$private_closure
-$(nix path-info -r --stdin <<<"$withheld")"
-  closure=$(grep -vxF -f <(printf '%s\n' "$dependents") <<<"$closure" || true)
+  closure=$(grep -vxF -f <(printf '%s\n' "$dependents") <<<"$closure" || :)
+  private_closure=$(grep -vxF -f <(printf '%s\n' "$dependents") <<<"$private_closure" || :)
 fi
-if [ -n "${PUBLIC_BUILDS:-}" ]; then
-  for installable in $PUBLIC_BUILDS; do
+selected_installables() {
+  local selected=$1 installable outputs
+  for installable in $2; do
     outputs=$(resolve_outputs "$installable")
-    if grep -vxF -f <(printf '%s\n' "$closure") <<<"$outputs"; then
+    if grep -qvxF -f <(printf '%s\n' "$selected") <<<"$outputs"; then
       continue
     fi
-    copy_installable=$installable
-    case "$copy_installable" in *.drv) copy_installable="${copy_installable}^*" ;; esac
-    public_installables="$public_installables
-$copy_installable"
+    case "$installable" in *.drv) installable="${installable}^*" ;; esac
+    printf '%s\n' "$installable"
   done
-fi
+}
 closure_installables() {
   local selected=$1 drv outputs output
   for drv in $selected; do
@@ -117,9 +100,11 @@ closure_installables() {
   done
 }
 if [ -n "${PUBLIC_SELECTION:-}" ]; then
+  public_installables=$(selected_installables "$closure" "${PUBLIC_BUILDS:-}")
   printf '%s\n' "$public_installables" "$(closure_installables "$closure")" | grep . | sort -u >"$PUBLIC_SELECTION" || :
 fi
 if [ -n "${PRIVATE_INSTALLABLE_SELECTION:-}" ]; then
+  private_installables=$(selected_installables "$private_closure" "${PRIVATE_BUILDS:-}")
   printf '%s\n' "$private_installables" "$(closure_installables "$private_closure")" | grep . | sort -u >"$PRIVATE_INSTALLABLE_SELECTION" || :
 fi
 if [ -n "${PRIVATE_SELECTION:-}" ]; then

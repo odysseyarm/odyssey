@@ -10,7 +10,7 @@ inputs:
     required: false
     default: ''
   private-builds:
-    description: Installables whose full build closures may enter only the private cache
+    description: Approved private build installables; excludes Microsoft inputs and paths that reference them
     required: false
     default: ''
   signing-key:

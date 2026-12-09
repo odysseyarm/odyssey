@@ -41,7 +41,7 @@ CI uploads cache data by category:
 | Private build closures | Host and tracking graphs and host Clippy dependencies | Private cache only |
 | Finished outputs | Approved runtime outputs such as `desktop-nixos`, plus proof results | Public cache when approved |
 
-The public-cache selection rejects closures containing the locked private source or a dependency on a private build. Microsoft Windows SDK, CRT, and `fxc` inputs are also withheld from public uploads. The finished-output list is an explicit allowlist; an output is not safe to publish solely because its store path is public. File contents are not scanned for private source copied without a store reference, so review new output families for embedded source or compiled private code. See [`nix/default.nix`](../../nix/default.nix) and the [cache selection safeguards](../../.github/actions/push-cache/paths.sh).
+The public-cache selection rejects closures containing the locked private source or a dependency on a private build. Both caches exclude Microsoft Windows SDK, CRT, and `fxc` inputs and paths that reference them. The finished-output list is an explicit allowlist; an output is not safe to publish solely because its store path is public. File contents are not scanned for private source copied without a store reference, so review new output families for embedded source or compiled private code. See [`nix/default.nix`](../../nix/default.nix) and the [cache selection safeguards](../../.github/actions/push-cache/paths.sh).
 
 Public build uploads run on trusted pushes or manual runs on `main` or `master`. Same-repository pull requests, except Dependabot, may upload host and tracking build graphs only to the private cache. Fork pull requests receive no upload credentials. Do not place private sources or compiled artifacts in GitHub Actions cache: fork pull requests can restore base-branch caches. A Nix signing key can attest any store output, so protect it as a trusted-builder credential.
 
@@ -50,3 +50,8 @@ The CI and workstation configurations use Nix 2.35.3. Matching versions matter b
 Local `jj push` runs the build and lint gates, then registers approved outputs
 in a durable queue. A separate cache worker resolves and uploads those outputs.
 An active upload does not hold up build checks or block a push.
+
+Trusted cache workers can set `PRIVATE_CACHE_AWS_PROFILE` to a credentials
+profile with read and write access scoped to the private R2 bucket, and
+`PRIVATE_SIGNING_KEY_FILE` to a signing key file trusted by CI. Keep the
+credentials and key outside the repository and the Nix store.

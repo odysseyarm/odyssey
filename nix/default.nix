@@ -279,8 +279,7 @@ in
         inherit (host.packages) xtask;
       };
     private-closures = {
-      host = host.packages.host;
-      tracking = host.packages.tracking;
+      inherit (host.packages) host tracking host-lint-deps;
     };
     outputs =
       desktopNixos.packages

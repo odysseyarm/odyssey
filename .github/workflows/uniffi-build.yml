@@ -168,9 +168,6 @@ jobs:
           signing-key: ${{ secrets.NIX_SIGNING_KEY }}
           access-key-id: ${{ secrets.R2_ACCESS_KEY_ID }}
           secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
-          private-signing-key: ${{ secrets.PRIVATE_CACHE_SIGNING_KEY }}
-          private-access-key-id: ${{ secrets.PRIVATE_CACHE_ACCESS_KEY_ID }}
-          private-secret-access-key: ${{ secrets.PRIVATE_CACHE_SECRET_ACCESS_KEY }}
       - name: Upload wheels
         uses: actions/upload-artifact@v6
         with:
@@ -249,9 +246,6 @@ jobs:
           signing-key: ${{ secrets.NIX_SIGNING_KEY }}
           access-key-id: ${{ secrets.R2_ACCESS_KEY_ID }}
           secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
-          private-signing-key: ${{ secrets.PRIVATE_CACHE_SIGNING_KEY }}
-          private-access-key-id: ${{ secrets.PRIVATE_CACHE_ACCESS_KEY_ID }}
-          private-secret-access-key: ${{ secrets.PRIVATE_CACHE_SECRET_ACCESS_KEY }}
       - uses: actions/upload-artifact@v6
         with:
           name: dotnet-native-x86_64-unknown-linux-gnu

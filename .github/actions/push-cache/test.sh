@@ -189,13 +189,27 @@ grep -qxF "$public" isolated-paths
 wrapper_drv=$(nix-instantiate fixture.nix --argstr shell "$shell" --argstr private "$private" -A wrapper)
 wrapper=$(nix-store --realise "$wrapper_drv")
 microsoft=$(nix-store --query --references "$wrapper")
-PRIVATE_SELECTION=private-paths PATHS="$wrapper" PUBLIC_BUILDS='' bash "$selector" >wrapper-paths
-grep -qxF "$wrapper" private-paths
-grep -qxF "$microsoft" private-paths
-if grep -qxF -e "$wrapper" -e "$microsoft" wrapper-paths; then
-  echo 'Microsoft path or its dependent selected for upload' >&2
+PUBLIC_SELECTION=public-installables PRIVATE_SELECTION=private-paths \
+  PRIVATE_INSTALLABLE_SELECTION=private-installables PATHS="$public" \
+  PUBLIC_BUILDS="$wrapper_drv" bash "$selector" >wrapper-paths
+grep -qxF "$public" wrapper-paths
+test ! -s private-paths
+test ! -s private-installables
+if grep -qxF -e "$wrapper" -e "$microsoft" wrapper-paths || grep -qxF "$wrapper_drv^*" public-installables; then
+  echo 'Microsoft path or its dependent selected for public upload' >&2
+  exit 1
+fi
+PUBLIC_SELECTION=public-installables PRIVATE_SELECTION=private-paths \
+  PRIVATE_INSTALLABLE_SELECTION=private-installables PATHS='' PUBLIC_BUILDS='' \
+  PRIVATE_BUILDS="$wrapper_drv $ca_private_drv" bash "$selector" >wrapper-paths
+test ! -s wrapper-paths
+test ! -s public-installables
+grep -qxF "$ca_private" private-paths
+grep -qxF "$ca_private_drv^*" private-installables
+if grep -qxF -e "$wrapper" -e "$microsoft" private-paths || grep -qxF "$wrapper_drv^*" private-installables; then
+  echo 'Microsoft path or its dependent selected for private upload' >&2
   exit 1
 fi
 python3 "$repo/.github/actions/push-cache/upload_test.py"
 python3 "$repo/.github/actions/push-cache/revision_gate_test.py" "$shell" "$private"
-printf 'Cache self-check passed: build closures copied without recursive leakage; content-addressed installable realisations copied to public/private caches only; private runtime closure and empty selection rejected; private source and excluded Microsoft references withheld; local selection keeps output-only and unbuilt derivations out.\n'
+printf 'Cache self-check passed: approved closures and realisations stay in their intended caches; private-source leaks are rejected; both caches exclude Microsoft paths and their dependents.\n'
