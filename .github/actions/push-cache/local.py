@@ -15,6 +15,8 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from closure import build_closure
+
 SCRIPTS = Path(__file__).resolve().parent
 STORE_PATH = re.compile(r"/nix/store/[0-9abcdfghijklmnpqrsvwxyz]{32}-[^/\s]+\Z")
 
@@ -72,20 +74,19 @@ def register(db: sqlite3.Connection, plan: str) -> None:
 def record_completed(db: sqlite3.Connection, events: Path) -> None:
     if not events.exists():
         return
+    rows = []
+    for event in events.iterdir():
+        if event.name.startswith("."):
+            continue
+        fields = event.read_text().split()
+        if len(fields) < 2:
+            raise ValueError(f"Incomplete build event: {event}")
+        drv, *outputs = map(store_path, fields)
+        if not drv.endswith(".drv") or event.name != Path(drv).name:
+            raise ValueError(f"Invalid build event: {event}")
+        rows.append((drv, json.dumps(sorted(set(outputs)))))
     with db:
-        for event in events.iterdir():
-            if event.name.startswith("."):
-                continue
-            fields = event.read_text().split()
-            if len(fields) < 2:
-                raise ValueError(f"Incomplete build event: {event}")
-            drv, *outputs = map(store_path, fields)
-            if not drv.endswith(".drv") or event.name != Path(drv).name:
-                raise ValueError(f"Invalid build event: {event}")
-            db.execute(
-                "INSERT OR REPLACE INTO completed VALUES (?,?)",
-                (drv, json.dumps(sorted(set(outputs)))),
-            )
+        db.executemany("INSERT OR REPLACE INTO completed VALUES (?,?)", rows)
 
 
 def discover(db: sqlite3.Connection, state: Path) -> None:
@@ -113,38 +114,11 @@ def discover(db: sqlite3.Connection, state: Path) -> None:
                     f"Completed approved output was collected before upload; rebuild {drv}"
                 )
             continue
-        references = outputs
+        references = set(outputs)
         if policy in ("closures", "private-closures"):
-            # --include-outputs misses outputs resolved through dynamic derivations; the
-            # approved outputs are already resolved, so root them explicitly. Dynamic
-            # producers (`*.drv.drv`) also need their generated derivation's closure.
-            references = (
-                outputs
-                + subprocess.check_output(
-                    ["nix-store", "--query", "--requisites", "--include-outputs", drv],
-                    text=True,
-                ).split()
-            )
-            for producer in [path for path in references if path.endswith(".drv.drv")]:
-                generated = subprocess.run(
-                    ["nix", "path-info", f"{producer}^out"],
-                    capture_output=True,
-                    text=True,
-                    check=False,
-                ).stdout.strip()
-                if generated:
-                    references += subprocess.check_output(
-                        [
-                            "nix-store",
-                            "--query",
-                            "--requisites",
-                            "--include-outputs",
-                            generated,
-                        ],
-                        text=True,
-                    ).split()
+            references.update(build_closure([drv]))
         with tempfile.NamedTemporaryFile(mode="w", dir=state) as reference_file:
-            json.dump(references, reference_file)
+            json.dump(sorted(references), reference_file)
             reference_file.flush()
             expression = (
                 'builtins.toFile "odyssey-cache-pending" (builtins.concatStringsSep "\\n" (map builtins.storePath (builtins.fromJSON (builtins.readFile '
@@ -240,19 +214,21 @@ def main() -> None:
         )
     ).absolute()
     state.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if not args.flush:
+        plan = os.environ.get("PUBLIC_CACHE_PLAN")
+        if plan is None:
+            plan = subprocess.check_output(
+                ["bash", str(SCRIPTS / "register.sh"), args.register or "."],
+                text=True,
+            )
+        with open_queue(state) as db:
+            register(db, plan)
+    if args.register:
+        (state / "wake").touch()
+        return
     with (state / "lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         with open_queue(state) as db:
-            if not args.flush:
-                plan = os.environ.get("PUBLIC_CACHE_PLAN")
-                if plan is None:
-                    plan = subprocess.check_output(
-                        ["bash", str(SCRIPTS / "register.sh"), args.register or "."],
-                        text=True,
-                    )
-                register(db, plan)
-            if args.register:
-                return
             record_completed(
                 db,
                 Path(

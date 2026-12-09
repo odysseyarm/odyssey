@@ -46,3 +46,7 @@ The public-cache selection rejects closures containing the locked private source
 Public build uploads run on trusted pushes or manual runs on `main` or `master`. Same-repository pull requests, except Dependabot, may upload host and tracking build graphs only to the private cache. Fork pull requests receive no upload credentials. Do not place private sources or compiled artifacts in GitHub Actions cache: fork pull requests can restore base-branch caches. A Nix signing key can attest any store output, so protect it as a trusted-builder credential.
 
 The CI and workstation configurations use Nix 2.35.3. Matching versions matter because Nix 2.35 changed the content-addressed cache format. Content-addressed builds also need signed realisation records; uploading only resolved store paths does not publish those records. See [`setup-nix/action.yml`](../../.github/actions/setup-nix/action.yml) and [`upload.sh`](../../.github/actions/push-cache/upload.sh) for current cache mechanics.
+
+Local `jj push` runs the build and lint gates, then registers approved outputs
+in a durable queue. A separate cache worker resolves and uploads those outputs.
+An active upload does not hold up build checks or block a push.

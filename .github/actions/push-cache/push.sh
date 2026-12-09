@@ -74,6 +74,4 @@ if [ "$confirmed" != "$push_plan" ]; then
   echo 'Push targets changed during checks; retry push.' >&2
   exit 1
 fi
-jj git push "$@"
-# The cache is an optimisation: a failed upload stays queued and never fails the push.
-bash "$cache_action_path/local.sh" --flush || echo 'Cache upload failed; outputs stay queued for the next flush.' >&2
+exec jj git push "$@"

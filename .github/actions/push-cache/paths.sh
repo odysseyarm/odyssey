@@ -3,6 +3,8 @@
 set -euo pipefail
 set -f
 
+cache_action_path=$(dirname "$(realpath "$0")")
+
 public_installables=
 private_installables=
 resolve_outputs() {
@@ -23,25 +25,13 @@ resolve_derivations() {
     fi
   done
 }
-# --include-outputs stops at dynamic producers (`*.drv.drv`): add each generated
-# derivation's own build closure.
-build_closure() {
-  local paths producer generated
-  paths=$(xargs nix-store --query --requisites --include-outputs <<<"$1")
-  for producer in $(grep -E '\.drv\.drv$' <<<"$paths" || true); do
-    generated=$(nix path-info "$producer^out" 2>/dev/null) || continue
-    paths="$paths
-$(nix-store --query --requisites --include-outputs "$generated")"
-  done
-  printf '%s\n' "$paths"
-}
 private_closure=
 private_derivations=
 private_outputs=
 if [ -n "${PRIVATE_BUILDS:-}" ]; then
   private_derivations=$(resolve_derivations "$PRIVATE_BUILDS")
   private_outputs=$(resolve_outputs "$PRIVATE_BUILDS")
-  private_paths=$(build_closure "$private_derivations")
+  private_paths=$(python3 "$cache_action_path/closure.py" <<<"$private_derivations")
   private_paths="$private_paths
 $private_outputs"
   private_closure=$(nix path-info -r --stdin <<<"$private_paths")
@@ -64,7 +54,7 @@ if [ -n "${PUBLIC_BUILDS:-}" ]; then
   # Only public workspaces: private builds must use approved output paths instead.
   public_derivations=$(resolve_derivations "$PUBLIC_BUILDS")
   public_outputs=$(resolve_outputs "$PUBLIC_BUILDS")
-  public_paths=$(build_closure "$public_derivations")
+  public_paths=$(python3 "$cache_action_path/closure.py" <<<"$public_derivations")
   public_paths="$public_paths
 $public_outputs"
   paths="$paths $public_paths"

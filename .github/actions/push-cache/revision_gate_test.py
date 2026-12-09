@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Check multi-revision uploads and push blocking against a real local jj remote."""
 
+import fcntl
 import json
 import os
 import subprocess
@@ -45,6 +46,7 @@ def check(shell: str, private: str) -> None:
                 text=True,
                 capture_output=True,
                 check=False,
+                timeout=60,
             )
             if check and result.returncode:
                 raise RuntimeError(f"{args}: {result.stdout}\n{result.stderr}")
@@ -134,18 +136,22 @@ def check(shell: str, private: str) -> None:
 
         dry = run("jj", "push", "--bookmark", "cache-test", "--dry-run")
         assert not (state / "queue.sqlite").exists(), dry.stdout + dry.stderr
-        pushed = run("jj", "push", "--bookmark", "cache-test")
+        state.mkdir()
+        with (state / "lock").open("a") as worker_lock:
+            fcntl.flock(worker_lock, fcntl.LOCK_EX)
+            pushed = run("jj", "push", "--bookmark", "cache-test")
         assert (
             run(
                 "jj", "log", "--no-graph", "-r", "remote_bookmarks()", "-T", "commit_id"
             ).stdout
             == second
         ), pushed.stdout + pushed.stderr
-        failed = pushed
-        assert "Cache upload failed" in failed.stdout + failed.stderr
+        assert (state / "wake").exists()
         db = local.open_queue(state)
+        assert not local.pending_selection(db)[0]
+        local.discover(db, state)
         rows, _selection = local.pending_selection(db)
-        assert len(rows) == 3, failed.stdout + failed.stderr
+        assert len(rows) == 3, pushed.stdout + pushed.stderr
         dependencies = run(
             "nix",
             "eval",
@@ -172,9 +178,12 @@ def check(shell: str, private: str) -> None:
         run("jj", "push", "--bookmark", "cache-test")
         run("jj", "bookmark", "create", "cache-ancestor", "-r", first)
         env["ODYSSEY_CACHE_STATE"] = str(root / "ancestor-queue")
-        failed = run("jj", "push", "--bookmark", "cache-ancestor")
+        ancestor = run("jj", "push", "--bookmark", "cache-ancestor")
         db = local.open_queue(root / "ancestor-queue")
-        assert len(local.pending_selection(db)[0]) == 2, failed.stdout + failed.stderr
+        local.discover(db, root / "ancestor-queue")
+        assert len(local.pending_selection(db)[0]) == 2, (
+            ancestor.stdout + ancestor.stderr
+        )
         db.close()
         env["ODYSSEY_CACHE_STATE"] = str(state)
         db = local.open_queue(state)
@@ -238,6 +247,7 @@ def check(shell: str, private: str) -> None:
             "nix", "path-info", "--derivation", dependencies
         ).stdout.strip()
         db = local.open_queue(state)
+        local.discover(db, state)
         assert dependencies in local.pending_selection(db)[1]["PUBLIC_BUILDS"].split()
         local.flush(db, state, copy)
         db.close()
@@ -258,7 +268,7 @@ def check(shell: str, private: str) -> None:
             == default_revision
         )
     print(
-        "Revision gate self-check passed: configured jj push alias, linked-workspace selection and shared Git store, exact-revision dependencies, build and lint failures, legacy and current revisions, dry run, failed upload keeps the push and the queue, no-op and deletion"
+        "Revision gate self-check passed: configured jj push alias, linked-workspace selection and shared Git store, exact-revision dependencies, build and lint failures, legacy and current revisions, dry run, queue registration while upload is locked, no-op and deletion"
     )
 
 

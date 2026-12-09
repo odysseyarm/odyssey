@@ -72,6 +72,16 @@ dynamic_wrapper=$(nix-store --realise "$dynamic_wrapper_drv")
 dynamic_public=$dynamic_wrapper
 dynamic_stage=$(nix path-info "${dynamic_producer_drv}^out")
 ca_private=$(nix-store --realise "$ca_private_drv")
+PYTHONPATH="$(dirname "$selector")" python3 - "$dynamic_producer_drv" "$dynamic_stage" <<'PY'
+from pathlib import Path
+import sys
+
+from closure import generated_outputs
+
+producer, expected = sys.argv[1:]
+missing = str(Path(producer).with_name("0" * 32 + "-missing.drv.drv"))
+assert set(generated_outputs((missing, producer))) == {expected}
+PY
 if nix-store --query --outputs "$dynamic_wrapper_drv" >/dev/null 2>&1; then
   echo 'Dynamic fixture unexpectedly exposes floating output through nix-store query' >&2
   exit 1
