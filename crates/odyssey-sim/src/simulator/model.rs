@@ -152,7 +152,7 @@ impl Model {
 
     /// A transfer the host sent to the dongle. `Relay` messages go on to the unit they name.
     pub(crate) fn mux_transfer(&mut self, uuid: Uuid, bytes: &[u8]) {
-        for item in Reader::<HostToDongle>::new(bytes) {
+        for item in Reader::<HostToDongle>::new(Channel::Control, bytes) {
             let Some(dongle) = self.dongles.get_mut(&uuid) else {
                 return;
             };
@@ -179,6 +179,7 @@ impl Model {
                 Item::Undecodable(id) => dongle.emit(
                     &DongleToHost::Response {
                         id,
+                        key: odyssey_protocol::v1::rpc::ERROR_KEY.to_bytes(),
                         result: Err(Error::Unsupported),
                     },
                     &mut self.errors,
@@ -436,9 +437,9 @@ mod tests {
         BLE_SDU, Capabilities, DONGLE_RX, DeviceKind, DongleRequest, DongleResponse, HostHello,
         Request, Response, Stream, StreamAction, StreamUpdate, UnitMsg,
     };
-    use odyssey_protocol::{List, PROTOCOL_RANGE, Port};
+    use odyssey_protocol::{List, Port};
 
-    use super::super::transfer::{encode, encode_request, read_all};
+    use super::super::transfer::{ToHost, encode, encode_request, read_all};
     use super::super::{dongle_uuid, unit_uuid};
     use super::*;
 
@@ -459,7 +460,7 @@ mod tests {
     }
 
     /// A plugged dongle whose host endpoint is the returned receiver.
-    fn plugged_dongle(model: &mut Model) -> mpsc::Receiver<Vec<u8>> {
+    fn plugged_dongle(model: &mut Model) -> mpsc::Receiver<ToHost> {
         run(
             model,
             Target::default(),
@@ -470,7 +471,7 @@ mod tests {
         transfers
     }
 
-    fn from_dongle(transfers: &mut mpsc::Receiver<Vec<u8>>) -> Vec<DongleToHost> {
+    fn from_dongle(transfers: &mut mpsc::Receiver<ToHost>) -> Vec<DongleToHost> {
         let mut messages = Vec::new();
         while let Ok(transfer) = transfers.try_recv() {
             messages.extend(read_all::<DongleToHost>(&transfer));
@@ -479,9 +480,7 @@ mod tests {
     }
 
     fn host_hello() -> HostHello {
-        HostHello {
-            protocol: PROTOCOL_RANGE,
-        }
+        HostHello::CURRENT
     }
 
     #[test]
@@ -494,51 +493,46 @@ mod tests {
         let [
             DongleToHost::Response {
                 id: 1,
+                key,
                 result: Ok(DongleResponse::Hello(hello)),
             },
         ] = messages.as_slice()
         else {
             panic!("Hello is answered: {messages:?}");
         };
+        assert_eq!(*key, odyssey_protocol::v1::rpc::DONGLE_HELLO_KEY);
         assert_eq!(hello.kind, DeviceKind::Dongle);
         assert_eq!(hello.serial, DONGLE_UUID);
-        assert_eq!(hello.protocol, PROTOCOL_RANGE);
+        assert_eq!(hello.protocol, odyssey_protocol::DEVICE_PROTOCOL);
         assert_eq!(usize::from(hello.max_message), DONGLE_RX);
-        assert_eq!(hello.selected_protocol, Some([0, 6, 0]));
     }
 
     #[test]
-    fn dongle_preserves_hello_diagnostics_for_incompatible_offer() {
+    fn dongle_advertises_its_family_but_refuses_control_until_compatible() {
         let mut model = model();
         let mut transfers = plugged_dongle(&mut model);
-        let request = DongleRequest::Hello(HostHello {
-            protocol: odyssey_protocol::v1::ProtocolRange {
-                min: [1, 0, 0],
-                max: [1, 0, 0],
-            },
-        });
-        model.mux_transfer(DONGLE_UUID, &dongle_request(1, request));
-        let messages = from_dongle(&mut transfers);
-        let [
-            DongleToHost::Response {
-                id: 1,
-                result: Ok(DongleResponse::Hello(hello)),
-            },
-        ] = messages.as_slice()
-        else {
-            panic!("Hello is answered with diagnostics");
-        };
-        assert_eq!(hello.protocol, PROTOCOL_RANGE);
-        assert_eq!(hello.selected_protocol, None);
-        model.mux_transfer(DONGLE_UUID, &dongle_request(2, DongleRequest::ListDevices));
-        let messages = from_dongle(&mut transfers);
-        assert!(matches!(
-            messages.as_slice(),
-            [DongleToHost::Response {
-                id: 2,
-                result: Err(Error::Unsupported),
-            }]
-        ));
+        for protocol in [[0, 6, 9], [0, 8, 0]] {
+            let request = DongleRequest::Hello(HostHello { protocol });
+            model.mux_transfer(DONGLE_UUID, &dongle_request(1, request));
+            assert!(matches!(
+                from_dongle(&mut transfers).as_slice(),
+                [DongleToHost::Response {
+                    key: odyssey_protocol::v1::rpc::DONGLE_HELLO_KEY,
+                    result: Ok(DongleResponse::Hello(hello)),
+                    ..
+                }] if hello.protocol == odyssey_protocol::DEVICE_PROTOCOL
+            ));
+            assert!(!model.dongles[&DONGLE_UUID].negotiated);
+
+            model.mux_transfer(DONGLE_UUID, &dongle_request(2, DongleRequest::ListDevices));
+            assert!(matches!(
+                from_dongle(&mut transfers).as_slice(),
+                [DongleToHost::Response {
+                    result: Err(Error::Unsupported),
+                    ..
+                }]
+            ));
+        }
 
         model.mux_transfer(
             DONGLE_UUID,
@@ -547,16 +541,17 @@ mod tests {
         assert!(matches!(
             from_dongle(&mut transfers).as_slice(),
             [DongleToHost::Response {
-                id: 3,
-                result: Ok(DongleResponse::Hello(hello)),
-            }] if hello.selected_protocol == Some([0, 6, 0])
+                key,
+                result: Ok(DongleResponse::Hello(_)),
+                ..
+            }] if *key == odyssey_protocol::v1::rpc::DONGLE_HELLO_KEY
         ));
         model.mux_transfer(DONGLE_UUID, &dongle_request(4, DongleRequest::ListDevices));
         assert!(matches!(
             from_dongle(&mut transfers).as_slice(),
             [DongleToHost::Response {
-                id: 4,
                 result: Ok(DongleResponse::Devices(_)),
+                ..
             }]
         ));
     }
@@ -626,8 +621,9 @@ mod tests {
                 messages.as_slice(),
                 [DongleToHost::Response {
                     id: 1,
+                    key,
                     result: Err(Error::Unsupported)
-                }]
+                }] if *key == odyssey_protocol::v1::rpc::ERROR_KEY.to_bytes()
             ),
             "{messages:?}"
         );
@@ -672,6 +668,7 @@ mod tests {
                 DongleToHost::Response {
                     id: answered,
                     result: Ok(DongleResponse::Ok),
+                    ..
                 },
                 DongleToHost::AccessoryCompletion(completion),
             ] = messages.as_slice()
@@ -689,7 +686,7 @@ mod tests {
     }
 
     /// What a host reads from the dongle's endpoint: each relayed unit message with its channel.
-    fn relayed(transfers: &mut mpsc::Receiver<Vec<u8>>) -> Vec<(Channel, UnitMsg)> {
+    fn relayed(transfers: &mut mpsc::Receiver<ToHost>) -> Vec<(Channel, UnitMsg)> {
         let mut messages = Vec::new();
         for message in from_dongle(transfers) {
             let DongleToHost::Relay {
@@ -702,7 +699,7 @@ mod tests {
             };
             assert_eq!(unit, UNIT_UUID);
             messages.extend(
-                read_all::<UnitMsg>(&bytes)
+                read_all::<UnitMsg>(&(channel, bytes.0.to_vec()))
                     .into_iter()
                     .map(|message| (channel, message)),
             );
@@ -753,6 +750,7 @@ mod tests {
                 Channel::Control,
                 UnitMsg::Response {
                     id: 1,
+                    key: odyssey_protocol::v1::rpc::HELLO_KEY,
                     result: Ok(Response::Hello(hello)),
                 },
             ),
@@ -780,6 +778,7 @@ mod tests {
                 UnitMsg::Response {
                     id: 2,
                     result: Ok(Response::Ok),
+                    ..
                 },
             ),
             (Channel::Control, UnitMsg::ImageStatus(status)),

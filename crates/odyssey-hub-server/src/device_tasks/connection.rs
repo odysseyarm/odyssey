@@ -169,14 +169,10 @@ mod tests {
             DeviceKind::Tracker,
             0x5211,
             [1; 6],
-            [1, 0, 0],
             firmware_version,
             Capabilities::default(),
             512,
-        )
-        .negotiate(odyssey_protocol::v1::HostHello {
-            protocol: odyssey_protocol::PROTOCOL_RANGE,
-        });
+        );
         hello.data_schema_hash = hash;
         hello
     }

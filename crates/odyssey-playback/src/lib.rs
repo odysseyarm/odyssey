@@ -11,7 +11,7 @@ use std::path::Path;
 use std::{fs, io};
 
 use odyssey_protocol::v1::frame::{Item, Reader, WriteError, Writer};
-use odyssey_protocol::v1::{MAX_MESSAGE, UnitMsg};
+use odyssey_protocol::v1::{Channel, MAX_MESSAGE, UnitMsg};
 use odyssey_protocol::{DATA_SCHEMA_HASH, DEVICE_PROTOCOL};
 use odyssey_usb::device::GeneralSettings;
 use postcard::take_from_bytes;
@@ -141,7 +141,7 @@ pub fn decode_recording(data: &[u8]) -> Result<Recording, Error> {
             take_from_bytes::<u16>(after_timestamp).map_err(|_unreadable| Error::Truncated)?;
         let frame_len = after_timestamp.len() - after_length.len() + usize::from(length);
         let frame = after_timestamp.get(..frame_len).ok_or(Error::Truncated)?;
-        let mut items = Reader::<UnitMsg>::new(frame);
+        let mut items = Reader::<UnitMsg>::new(Channel::Data, frame);
         let (Some(Item::Message(report)), None) = (items.next(), items.next()) else {
             return Err(Error::Malformed);
         };

@@ -4,6 +4,7 @@ use nalgebra::{Quaternion, UnitQuaternion, Vector3};
 use odyssey_protocol::control::{BondEntry, MAX_BONDS};
 use odyssey_protocol::image::{IMAGE_LEASE_TIMEOUT_MS, ImageCommand, ImageStatus, ImageStatusCode};
 use odyssey_protocol::v1::frame::{Item, Reader};
+use odyssey_protocol::v1::rpc::ERROR_KEY;
 use odyssey_protocol::v1::{
     BLE_SDU, BondSlot, BondedDevice, CameraConfig, Capabilities, ConfigValue, DeviceKind, Error,
     GyroConfig, Hello, HostMsg, PairingError, PairingResult, Prop, PropId, Request, Response,
@@ -18,7 +19,7 @@ use tokio::sync::mpsc;
 use super::image_stream::ImageSession;
 use super::model::{Errors, send};
 use super::plant::Sensor;
-use super::transfer::{USB_TRANSFER, encode, relay};
+use super::transfer::{ToHost, USB_TRANSFER, encode, relay, unit_channel};
 use super::world::World;
 use super::{SensorModel, SimError, Transport, UnitState, Uuid, firmware_version};
 use crate::dataset::ScenePose;
@@ -139,7 +140,7 @@ pub(crate) enum Link {
 pub(crate) struct Io<'a> {
     pub(crate) now_ms: u64,
     /// Endpoint of the dongle the unit is connected to over BLE.
-    pub(crate) ble: Option<&'a mpsc::Sender<Vec<u8>>>,
+    pub(crate) ble: Option<&'a mpsc::Sender<ToHost>>,
     pub(crate) world: &'a World,
     pub(crate) errors: &'a mut Errors,
 }
@@ -148,11 +149,11 @@ pub(crate) struct Unit {
     pub(crate) uuid: Uuid,
     pub(crate) name: String,
     pub(crate) plugged: bool,
-    pub(crate) usb: Option<mpsc::Sender<Vec<u8>>>,
+    pub(crate) usb: Option<mpsc::Sender<ToHost>>,
     pub(crate) usb_generation: u64,
     usb_negotiated: bool,
     /// The `bInterfaceProtocol` of the vendor interface descriptor. 0 is fielded firmware, which
-    /// reads no protocol-1 transfer and sends none.
+    /// reads no `v1` transfer and sends none.
     pub(crate) interface_protocol: u8,
     pub(crate) in_range: bool,
     pub(crate) bonded: bool,
@@ -324,16 +325,15 @@ impl Unit {
         &self,
         message: &UnitMsg,
         link: Link,
-        ble: Option<&mpsc::Sender<Vec<u8>>>,
+        ble: Option<&mpsc::Sender<ToHost>>,
         errors: &mut Errors,
     ) {
         if self.interface_protocol == 0 {
             return;
         }
         let sent = match link {
-            Link::Usb => {
-                encode(message, USB_TRANSFER).and_then(|transfer| send(self.usb.as_ref(), transfer))
-            }
+            Link::Usb => encode(message, USB_TRANSFER)
+                .and_then(|transfer| send(self.usb.as_ref(), (unit_channel(message), transfer))),
             Link::Ble => relay(self.uuid, message, ble),
         };
         if let Err(error) = sent {
@@ -587,7 +587,6 @@ impl Unit {
             DeviceKind::Tracker,
             self.product_id() as u16,
             self.uuid,
-            [0, 0, 0],
             firmware_version(),
             Self::CAPABILITIES,
             max_message as u16,
@@ -621,10 +620,12 @@ impl Unit {
         if self.interface_protocol == 0 || !reachable {
             return;
         }
-        for item in Reader::<HostMsg>::new(bytes) {
+        for item in Reader::<HostMsg>::new(odyssey_protocol::v1::Channel::Control, bytes) {
             match item {
                 Item::Message(HostMsg::Request { id, body }) => self.request(id, body, link, io),
-                Item::Undecodable(id) => self.answer(id, Err(Error::Unsupported), link, io),
+                Item::Undecodable(id) => {
+                    self.answer(id, ERROR_KEY.to_bytes(), Err(Error::Unsupported), link, io);
+                }
                 Item::Unknown(tag) => io.errors.unsupported(("unknown host message", tag)),
                 Item::Malformed(_) => io
                     .errors
@@ -633,8 +634,15 @@ impl Unit {
         }
     }
 
-    fn answer(&self, id: u16, result: Result<Response, Error>, link: Link, io: &mut Io<'_>) {
-        let message = UnitMsg::Response { id, result };
+    fn answer(
+        &self,
+        id: u16,
+        key: [u8; 8],
+        result: Result<Response, Error>,
+        link: Link,
+        io: &mut Io<'_>,
+    ) {
+        let message = UnitMsg::Response { id, key, result };
         self.deliver(&message, link, io.ble, io.errors);
     }
 
@@ -643,13 +651,14 @@ impl Unit {
             io.errors.report(SimError::InvalidInput("request id 0"));
             return;
         }
+        let key = body.key();
         let mut follow_up = None;
         let result = if matches!(&body, Request::Hello(_)) || self.negotiated(link) {
             self.handle_request(body, link, io.now_ms, &mut follow_up, io.errors)
         } else {
             Err(Error::Unsupported)
         };
-        self.answer(id, result, link, io);
+        self.answer(id, key, result, link, io);
         if let Some(message) = follow_up {
             self.deliver(&message, link, io.ble, io.errors);
         }
@@ -665,12 +674,12 @@ impl Unit {
     ) -> Result<Response, Error> {
         Ok(match request {
             Request::Hello(host) => {
-                let hello = self.hello(link).negotiate(host);
+                let compatible = host.is_compatible();
                 match link {
-                    Link::Usb => self.usb_negotiated = hello.selected_protocol.is_some(),
-                    Link::Ble => self.ble_negotiated = hello.selected_protocol.is_some(),
+                    Link::Usb => self.usb_negotiated = compatible,
+                    Link::Ble => self.ble_negotiated = compatible,
                 }
-                Response::Hello(hello)
+                Response::Hello(self.hello(link))
             }
             Request::ReadProp(id) => Response::Prop(self.prop(id)?),
             Request::GetTransportMode | Request::SetTransportMode(_) => {
@@ -1059,7 +1068,7 @@ fn timestamp(now_ms: u64) -> u32 {
 mod tests {
     use odyssey_protocol::marker_hint::MarkerHint;
     use odyssey_protocol::v1::{BondRecord, BondRef, StreamUpdate};
-    use odyssey_protocol::{DATA_SCHEMA_HASH, MarkersReport, PROTOCOL_RANGE};
+    use odyssey_protocol::{DATA_SCHEMA_HASH, DEVICE_PROTOCOL, MarkersReport};
     use tokio::sync::broadcast;
 
     use super::super::model::Model;
@@ -1109,12 +1118,7 @@ mod tests {
             });
         model.unit_transfer(
             UNIT_UUID,
-            &encode_request(
-                1,
-                Request::Hello(odyssey_protocol::v1::HostHello {
-                    protocol: PROTOCOL_RANGE,
-                }),
-            ),
+            &encode_request(1, Request::Hello(odyssey_protocol::v1::HostHello::CURRENT)),
         );
         while transfers.try_recv().is_ok() {}
         model.unit_transfer(UNIT_UUID, &encode_request(2, enable(Stream::Markers)));
@@ -1180,7 +1184,7 @@ mod tests {
         }
     }
 
-    fn unit_on_usb() -> (Model, mpsc::Receiver<Vec<u8>>) {
+    fn unit_on_usb() -> (Model, mpsc::Receiver<ToHost>) {
         let mut model = Model::new(broadcast::channel(16).0, SensorModel::Pag7665qn);
         let (sender, transfers) = mpsc::channel(16);
         let unit = model.units.get_mut(&UNIT_UUID).unwrap();
@@ -1193,18 +1197,13 @@ mod tests {
     /// Sends `request` as request 1 and returns what the unit sent back.
     fn ask(
         model: &mut Model,
-        transfers: &mut mpsc::Receiver<Vec<u8>>,
+        transfers: &mut mpsc::Receiver<ToHost>,
         request: Request,
     ) -> Vec<UnitMsg> {
         if !model.units[&UNIT_UUID].usb_negotiated && !matches!(&request, Request::Hello(_)) {
             model.unit_transfer(
                 UNIT_UUID,
-                &encode_request(
-                    1,
-                    Request::Hello(odyssey_protocol::v1::HostHello {
-                        protocol: PROTOCOL_RANGE,
-                    }),
-                ),
+                &encode_request(1, Request::Hello(odyssey_protocol::v1::HostHello::CURRENT)),
             );
             while transfers.try_recv().is_ok() {}
         }
@@ -1217,7 +1216,7 @@ mod tests {
     }
 
     fn answered(messages: &[UnitMsg]) -> &Result<Response, Error> {
-        let Some(UnitMsg::Response { id, result }) = messages.first() else {
+        let Some(UnitMsg::Response { id, result, .. }) = messages.first() else {
             panic!("the unit sent no response: {messages:?}");
         };
         assert_eq!(*id, 1, "a response echoes the request id");
@@ -1231,17 +1230,14 @@ mod tests {
     #[test]
     fn hello_names_the_protocol_and_claims_no_ota() {
         let (mut model, mut transfers) = unit_on_usb();
-        let request = Request::Hello(odyssey_protocol::v1::HostHello {
-            protocol: PROTOCOL_RANGE,
-        });
+        let request = Request::Hello(odyssey_protocol::v1::HostHello::CURRENT);
         let messages = ask(&mut model, &mut transfers, request);
         let Ok(Response::Hello(hello)) = answered(&messages) else {
             panic!("Hello is answered: {messages:?}");
         };
         assert_eq!(hello.kind, DeviceKind::Tracker);
         assert_eq!(hello.serial, UNIT_UUID);
-        assert_eq!(hello.protocol, PROTOCOL_RANGE);
-        assert_eq!(hello.selected_protocol, Some([0, 6, 0]));
+        assert_eq!(hello.protocol, DEVICE_PROTOCOL);
         assert_eq!(hello.data_schema_hash, DATA_SCHEMA_HASH);
         assert_eq!(usize::from(hello.max_message), USB_TRANSFER);
         assert!(hello.capabilities.contains(Capabilities::BOND_MANAGEMENT));
@@ -1255,17 +1251,13 @@ mod tests {
             &mut model,
             &mut transfers,
             Request::Hello(odyssey_protocol::v1::HostHello {
-                protocol: odyssey_protocol::v1::ProtocolRange {
-                    min: [1, 0, 0],
-                    max: [1, 0, 0],
-                },
+                protocol: [1, 0, 0],
             }),
         );
         let Ok(Response::Hello(hello)) = answered(&messages) else {
             panic!("Hello is answered: {messages:?}");
         };
-        assert_eq!(hello.protocol, PROTOCOL_RANGE);
-        assert_eq!(hello.selected_protocol, None);
+        assert_eq!(hello.protocol, DEVICE_PROTOCOL);
 
         model.unit_transfer(UNIT_UUID, &encode_request(1, Request::GetTransportMode));
         let transfer = transfers
@@ -1294,14 +1286,12 @@ mod tests {
         let messages = ask(
             &mut model,
             &mut transfers,
-            Request::Hello(odyssey_protocol::v1::HostHello {
-                protocol: PROTOCOL_RANGE,
-            }),
+            Request::Hello(odyssey_protocol::v1::HostHello::CURRENT),
         );
         let Ok(Response::Hello(hello)) = answered(&messages) else {
             panic!("Hello is answered: {messages:?}");
         };
-        assert_eq!(hello.selected_protocol, Some([0, 6, 0]));
+        assert_eq!(hello.protocol, DEVICE_PROTOCOL);
         let messages = ask(&mut model, &mut transfers, Request::GetTransportMode);
         assert!(matches!(
             answered(&messages),
@@ -1338,12 +1328,7 @@ mod tests {
         model.units.get_mut(&UNIT_UUID).unwrap().usb = Some(sender);
         model.unit_transfer(
             UNIT_UUID,
-            &encode_request(
-                1,
-                Request::Hello(odyssey_protocol::v1::HostHello {
-                    protocol: PROTOCOL_RANGE,
-                }),
-            ),
+            &encode_request(1, Request::Hello(odyssey_protocol::v1::HostHello::CURRENT)),
         );
         model.tick(2000);
         silent.try_recv().unwrap_err();
@@ -1352,7 +1337,7 @@ mod tests {
     #[test]
     fn streams_report_only_while_enabled() {
         let (mut model, mut transfers) = unit_on_usb();
-        let reports = |model: &mut Model, transfers: &mut mpsc::Receiver<Vec<u8>>, to: u64| {
+        let reports = |model: &mut Model, transfers: &mut mpsc::Receiver<ToHost>, to: u64| {
             model.tick(to);
             let mut accel = 0;
             while let Ok(transfer) = transfers.try_recv() {

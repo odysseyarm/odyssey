@@ -234,7 +234,7 @@ impl UsbDeviceManager {
         let uuid = hello.serial;
         info!(
             "Device {uuid:02x?} firmware version: {:?}",
-            hello.firmware_semver
+            hello.firmware_version.as_str()
         );
         let firmware_identity = firmware_identity(uuid, &hello).or(descriptor_identity);
         let transport_selection = TransportSelection::for_hello(&hello);
@@ -508,7 +508,7 @@ fn direct_usb_device(metadata: &DirectUsbMetadata<'_>, probed: &ProbedUsbDevice)
         },
         auto_transport: probed.transport_selection == TransportSelection::Automatic,
         gate,
-        firmware_version: hello.firmware_semver,
+        firmware_version: hello.firmware_core(),
         firmware_identity: probed.firmware_identity.unwrap_or_default(),
         events_transport: if in_usb_mode {
             EventsTransport::Wired
@@ -675,14 +675,10 @@ mod hello_listing_tests {
             DeviceKind::Tracker,
             0x5212,
             [1, 2, 3, 4, 5, 6],
-            [2, 0, 1],
             firmware.parse().expect("short enough"),
             Capabilities::default(),
             512,
-        )
-        .negotiate(odyssey_protocol::v1::HostHello {
-            protocol: odyssey_protocol::PROTOCOL_RANGE,
-        });
+        );
         hello.data_schema_hash = schema_hash;
         hello
     }

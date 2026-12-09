@@ -1,4 +1,6 @@
-use odyssey_protocol::v1::{Error as WireError, Prop, PropId, ProtocolRange, Stream};
+use std::collections::HashMap;
+
+use odyssey_protocol::v1::{Channel, Error as WireError, Prop, PropId, Stream};
 use odyssey_protocol::{Port, ReadRegisterResponse};
 
 use super::test_peer::{Peer, hello, link};
@@ -9,7 +11,11 @@ use crate::device::transport::encode;
 async fn open(interface_protocol: u8) -> (Result<Session>, Peer) {
     let (outgoing, requests) = mpsc::channel(64);
     let (replies, incoming) = mpsc::channel(64);
-    let mut peer = Peer { requests, replies };
+    let mut peer = Peer {
+        requests,
+        keys: HashMap::new(),
+        replies,
+    };
     let connecting = tokio::spawn(VmDevice::connect_simulated(
         interface_protocol,
         outgoing,
@@ -18,7 +24,7 @@ async fn open(interface_protocol: u8) -> (Result<Session>, Peer) {
     if interface_protocol == odyssey_protocol::USB_INTERFACE_PROTOCOL {
         let (id, body) = peer.request().await;
         assert!(
-            matches!(body, Request::Hello(host) if host.protocol == PROTOCOL_RANGE),
+            matches!(body, Request::Hello(host) if host == HostHello::CURRENT),
             "the first message is Hello"
         );
         assert_ne!(id, 0);
@@ -29,12 +35,14 @@ async fn open(interface_protocol: u8) -> (Result<Session>, Peer) {
 
 #[tokio::test]
 async fn the_interface_protocol_decides_before_any_message_is_sent() {
-    let (below, mut peer) = open(0).await;
-    assert!(matches!(below, Ok(Session::UpdateRequired)));
-    assert!(
-        peer.try_request().is_none(),
-        "nothing is sent below the floor"
-    );
+    for protocol in [0, 1] {
+        let (below, mut peer) = open(protocol).await;
+        assert!(matches!(below, Ok(Session::UpdateRequired)));
+        assert!(
+            peer.try_request().is_none(),
+            "USB format {protocol} is below the floor"
+        );
+    }
 
     let newer = odyssey_protocol::USB_INTERFACE_PROTOCOL + 1;
     let (ahead, mut peer) = open(newer).await;
@@ -57,7 +65,11 @@ async fn the_interface_protocol_decides_before_any_message_is_sent() {
 async fn a_hello_that_only_speaks_a_newer_minor_needs_a_desktop_update() {
     let (outgoing, requests) = mpsc::channel(64);
     let (replies, incoming) = mpsc::channel(64);
-    let mut peer = Peer { requests, replies };
+    let mut peer = Peer {
+        requests,
+        keys: HashMap::new(),
+        replies,
+    };
     let connecting = tokio::spawn(VmDevice::connect_simulated(
         odyssey_protocol::USB_INTERFACE_PROTOCOL,
         outgoing,
@@ -65,11 +77,7 @@ async fn a_hello_that_only_speaks_a_newer_minor_needs_a_desktop_update() {
     ));
     let (id, _) = peer.request().await;
     let mut newer = hello(512);
-    newer.protocol = ProtocolRange {
-        min: [0, 7, 0],
-        max: [0, 7, 0],
-    };
-    newer.selected_protocol = None;
+    newer.protocol = [0, 8, 0];
     peer.answer(id, Ok(Response::Hello(newer))).await;
     assert!(matches!(
         connecting.await.unwrap(),
@@ -83,13 +91,13 @@ async fn update_only_link_sends_ota_frames_but_no_regular_requests() {
 
     let (outgoing, requests) = mpsc::channel(64);
     let (replies, incoming) = mpsc::channel(64);
-    let mut peer = Peer { requests, replies };
-    let mut older = hello(512);
-    older.protocol = ProtocolRange {
-        min: [0, 5, 0],
-        max: [0, 5, 0],
+    let mut peer = Peer {
+        requests,
+        keys: HashMap::new(),
+        replies,
     };
-    older.selected_protocol = None;
+    let mut older = hello(512);
+    older.protocol = [0, 5, 0];
     older.ota_revision = odyssey_protocol::OTA_PROTOCOL_REVISION;
     let device = VmDevice::from_hello_channels(older, outgoing, incoming);
     assert!(matches!(
@@ -105,7 +113,6 @@ async fn update_only_link_sends_ota_frames_but_no_regular_requests() {
         staged: 0,
         receiving: None,
         offset: 0,
-        firmware_version: [1, 0, 0],
         netcore_release: 3,
     };
     let exchange = tokio::spawn(async move { device.ota_exchange(&QUERY_FRAME).await });
@@ -193,6 +200,29 @@ async fn a_message_beyond_the_peers_limit_is_never_sent() {
 }
 
 #[tokio::test]
+async fn a_reply_under_a_different_or_unknown_endpoint_key_fails_its_request() {
+    let (device, mut peer) = link();
+    for key in [Request::SetTransportMode(TransportMode::Usb).key(), [0; 8]] {
+        let reading = tokio::spawn({
+            let device = device.clone();
+            async move { device.get_transport_mode().await }
+        });
+        let (id, request) = peer.request().await;
+        assert!(matches!(request, Request::GetTransportMode));
+        peer.send(&UnitMsg::Response {
+            id,
+            key,
+            result: Ok(Response::TransportMode(TransportMode::Usb)),
+        })
+        .await;
+        assert!(matches!(
+            reading.await.unwrap(),
+            Err(Error::UnexpectedReply(_))
+        ));
+    }
+}
+
+#[tokio::test]
 async fn an_unknown_message_is_skipped_and_the_next_one_still_arrives() {
     let (device, mut peer) = link();
     let reading = tokio::spawn({
@@ -200,19 +230,20 @@ async fn an_unknown_message_is_skipped_and_the_next_one_still_arrives() {
         async move { device.read_uuid().await }
     });
     let (id, _) = peer.request().await;
-    // A one-byte message with a tag no variant has, then the answer, in one transfer.
-    let mut transfer = vec![1, 0x7f];
+    // An event under a topic key no build defines, then the answer, in one transfer.
+    let mut transfer = vec![10, 0xc0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0];
     transfer.extend(
         encode(
             &UnitMsg::Response {
                 id,
+                key: Request::ReadProp(PropId::Uuid).key(),
                 result: Ok(Response::Prop(Prop::Uuid([4; 6]))),
             },
             512,
         )
         .unwrap(),
     );
-    peer.send_transfer(transfer).await;
+    peer.send_transfer(Channel::Control, transfer).await;
     assert_eq!(reading.await.unwrap().unwrap(), [4; 6]);
 }
 
@@ -278,7 +309,7 @@ async fn reports_reach_their_subscriber_with_compact_forms_expanded() {
         .expect("two reports join");
     let mut transfer = encode(&UnitMsg::AccelReport(report(0)), 512).unwrap();
     transfer.extend(encode(&batch, 512).unwrap());
-    peer.send_transfer(transfer).await;
+    peer.send_transfer(Channel::Data, transfer).await;
     for expected in 0..3 {
         assert_eq!(accel.next().await.unwrap().timestamp, expected);
     }

@@ -22,9 +22,8 @@
 //!      with a write-with-response, then reads it for the status
 //!      (`crates/odyssey-hub-server/src/accessories/transport.rs`). The characteristic is served
 //!      by `session` in `firmware/marker-control-board/src/ble.rs`.
-//!    - Marker board through a dongle: the hub sends the mux commands `MarkerOta` and
-//!      `MarkerOtaStatus`; `firmware/dongle-fw/src/ble/accessories.rs` relays them as the same
-//!      GATT write and read.
+//!    - Marker board through a dongle: a keyed `MarkerOta` request performs the GATT write
+//!      and read and returns the status in the reply (`firmware/dongle-fw/src/ble/accessories.rs`).
 //! 4. **[`Receiver`].** `firmware/better-ota/src/receiver.rs` decodes the frame, enforces order
 //!    (`Begin`, contiguous `Data`, then `Commit`), checks CRC-32 against flash readback while it
 //!    hashes the same readback with SHA-256, and asks [`Slots`] to validate target-specific image

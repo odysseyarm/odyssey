@@ -1,43 +1,34 @@
-//! Transfers retain length-prefixed messages for USB, BLE and relays. Control requests and replies
-//! carry postcard-rpc headers; compact reports keep their one-byte tags.
+//! Transfers retain length-prefixed messages for USB, BLE and relays. Control messages start
+//! with a postcard-rpc header; data messages are compact reports with one-byte tags.
 //!
-//! Each message is decoded within its declared length. Truncated or trailing payload bytes are
-//! rejected instead of supplying missing fields.
+//! The channel a transfer arrives on selects the decoder, so no byte of a message says which
+//! kind it is. Each message is decoded within its declared length. Truncated or trailing
+//! payload bytes are rejected instead of supplying missing fields.
 
 use core::marker::PhantomData;
 
-use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use super::{MAX_MESSAGE, UnitMsg};
+use super::{Channel, MAX_MESSAGE, UnitMsg};
 
-/// A message enum a [`Reader`] decodes.
+/// A message a [`Writer`] encodes.
 ///
 /// Since: Unreleased.
 pub trait Message {
-    /// Number of variants this definition knows. A decode failure on a tag at or above it is
-    /// an [`Item::Unknown`].
-    const VARIANTS: u16;
-
-    /// Encodes a control envelope or a compact report without its transfer length prefix.
+    /// Encodes a control message or a compact report without its transfer length prefix.
     ///
     /// # Errors
     ///
     /// Returns postcard serialization errors, including insufficient buffer capacity.
-    fn encode(&self, buffer: &mut [u8]) -> Result<usize, postcard::Error>
-    where
-        Self: Serialize + Sized,
-    {
-        postcard::to_slice(self, buffer).map(|bytes| bytes.len())
-    }
+    fn encode(&self, buffer: &mut [u8]) -> Result<usize, postcard::Error>;
+}
 
-    /// Rejects payloads outside the message's schema.
-    fn decode(message: &[u8]) -> Item<Self>
-    where
-        Self: DeserializeOwned,
-    {
-        decode_message(message)
-    }
+/// A message a [`Reader`] decodes.
+///
+/// Since: Unreleased.
+pub trait Decode: Sized {
+    /// Decodes one message received on `channel`, rejecting payloads outside its schema.
+    fn decode(channel: Channel, message: &[u8]) -> Item<Self>;
 }
 
 /// Why a message could not be read.
@@ -61,10 +52,10 @@ pub enum Malformed {
 pub enum Item<M> {
     /// A decoded message.
     Message(M),
-    /// A variant a newer peer defines.
+    /// A report variant or a topic a newer peer defines.
     Unknown(u16),
-    /// A request whose body does not decode, usually a variant a newer host defines. The
-    /// receiver answers [`Error::Unsupported`](super::Error::Unsupported) under this id.
+    /// A control message with a readable request ID but an unknown key or invalid payload.
+    /// A device answers an undecodable request with [`Error::Unsupported`](super::Error::Unsupported).
     Undecodable(u16),
     /// A message that is not readable.
     Malformed(Malformed),
@@ -78,24 +69,27 @@ pub enum Item<M> {
 #[derive(Debug)]
 pub struct Reader<'a, M> {
     rest: &'a [u8],
+    channel: Channel,
     message: PhantomData<fn() -> M>,
 }
 
 impl<'a, M> Reader<'a, M> {
-    /// Reads `transfer`.
+    /// Reads `transfer`, which arrived on `channel`.
     #[must_use]
-    pub const fn new(transfer: &'a [u8]) -> Self {
+    pub const fn new(channel: Channel, transfer: &'a [u8]) -> Self {
         Self {
             rest: transfer,
+            channel,
             message: PhantomData,
         }
     }
-}
 
-impl<M: Message + DeserializeOwned> Iterator for Reader<'_, M> {
-    type Item = Item<M>;
+    pub(crate) fn single_message(mut self) -> Option<&'a [u8]> {
+        let message = self.take_message()?.ok()?;
+        self.rest.is_empty().then_some(message)
+    }
 
-    fn next(&mut self) -> Option<Item<M>> {
+    pub(crate) fn take_message(&mut self) -> Option<Result<&'a [u8], Malformed>> {
         if self.rest.is_empty() {
             return None;
         }
@@ -104,33 +98,44 @@ impl<M: Message + DeserializeOwned> Iterator for Reader<'_, M> {
             .filter(|(length, rest)| *length != 0 && usize::from(*length) <= rest.len());
         let Some((length, rest)) = parsed else {
             self.rest = &[];
-            return Some(Item::Malformed(Malformed::Length));
+            return Some(Err(Malformed::Length));
         };
         let (message, rest) = rest.split_at(usize::from(length));
         self.rest = rest;
-        if message.len() > MAX_MESSAGE {
-            return Some(Item::Malformed(Malformed::TooLong));
-        }
-        Some(M::decode(message))
+        Some(if message.len() > MAX_MESSAGE {
+            Err(Malformed::TooLong)
+        } else {
+            Ok(message)
+        })
     }
 }
 
-pub(crate) fn decode_message<M: Message + DeserializeOwned>(message: &[u8]) -> Item<M> {
-    // Noncanonical RPC tags must not enter the schema-free compact decoder.
-    if message.first().is_some_and(|byte| byte & 0x80 != 0)
-        && postcard::take_from_bytes::<u32>(message).is_ok_and(|(tag, _)| tag < 0x80)
-    {
+impl<M: Decode> Iterator for Reader<'_, M> {
+    type Item = Item<M>;
+
+    fn next(&mut self) -> Option<Item<M>> {
+        let channel = self.channel;
+        self.take_message().map(|message| {
+            message.map_or_else(Item::Malformed, |message| M::decode(channel, message))
+        })
+    }
+}
+
+/// Decodes a compact report whose enum knows `variants` report tags. A tag at or above it is
+/// an [`Item::Unknown`].
+#[cfg(any(feature = "std", not(feature = "device")))]
+pub(crate) fn decode_compact<M: DeserializeOwned>(message: &[u8], variants: u16) -> Item<M> {
+    let Ok((tag, _)) = postcard::take_from_bytes::<u32>(message) else {
+        return Item::Malformed(Malformed::Message);
+    };
+    // A tag below 0x80 fits one byte; a longer encoding of it is not canonical.
+    if tag < 0x80 && message.first().is_some_and(|byte| byte & 0x80 != 0) {
         return Item::Malformed(Malformed::Message);
     }
-    if let Ok(message) = exact(message) {
-        return Item::Message(message);
-    }
-    if let Ok((tag, _)) = postcard::take_from_bytes::<u32>(message)
-        && tag >= u32::from(M::VARIANTS)
-    {
+    if tag >= u32::from(variants) {
         return Item::Unknown(u16::try_from(tag).unwrap_or(u16::MAX));
     }
-    Item::Malformed(Malformed::Message)
+    exact(message).map_or(Item::Malformed(Malformed::Message), Item::Message)
 }
 
 /// Decodes `bytes` as one `T` that fills them; `postcard::from_bytes` ignores leftover bytes.
@@ -207,7 +212,7 @@ impl<'a> Writer<'a> {
     ///
     /// [`WriteError::DoesNotFit`] when it does not fit the limit, [`WriteError::TooLong`] when
     /// it exceeds [`MAX_MESSAGE`]. The transfer is unchanged in both cases.
-    pub fn push<M: Message + Serialize>(&mut self, message: &M) -> Result<(), WriteError> {
+    pub fn push<M: Message>(&mut self, message: &M) -> Result<(), WriteError> {
         let start = self.used;
         let body = start + 1;
         if body > self.buf.len() {
@@ -258,15 +263,10 @@ impl Batch for UnitMsg {
     }
 }
 
-/// Encodes `first` into `buf`, then the messages `queued` yields for as long as the transfer
-/// stays within `limit` bytes.
+/// Encodes one message per transfer, merging adjacent reports that [`Batch::join`] accepts.
 ///
-/// Messages that [`Batch::join`] merges, such as consecutive IMU reports, share one message. No
-/// message moves past another, so a receiver that reads the transfer front to back sees the
-/// queue order.
-///
-/// Returns the bytes used and the message that did not fit. That message starts the next
-/// transfer.
+/// Returns the bytes used and the first item that does not join or fit. That item starts the
+/// next transfer so queue order is preserved.
 ///
 /// # Errors
 ///
@@ -274,7 +274,7 @@ impl Batch for UnitMsg {
 /// been taken in that case.
 ///
 /// Since: Unreleased.
-pub fn pack_queued<M: Message + Serialize + Batch>(
+pub fn pack_queued<M: Message + Batch>(
     first: M,
     mut queued: impl FnMut() -> Option<M>,
     buf: &mut [u8],
@@ -282,26 +282,18 @@ pub fn pack_queued<M: Message + Serialize + Batch>(
 ) -> Result<(usize, Option<M>), WriteError> {
     let mut writer = Writer::new(buf, limit);
     writer.push(&first)?;
-    let mut last = first;
-    let mut last_start = 0;
+    let mut message = first;
     while writer.len() < limit {
         let Some(next) = queued() else { break };
-        if let Some(joined) = last.join(&next) {
-            writer.truncate(last_start);
-            if writer.push(&joined).is_ok() {
-                last = joined;
-                continue;
-            }
-            // The joined message overflowed; put `last` back and hold `next` for the next transfer.
-            writer.push(&last)?;
+        let Some(joined) = message.join(&next) else {
+            return Ok((writer.len(), Some(next)));
+        };
+        writer.truncate(0);
+        if writer.push(&joined).is_err() {
+            writer.push(&message)?;
             return Ok((writer.len(), Some(next)));
         }
-        let start = writer.len();
-        if writer.push(&next).is_err() {
-            return Ok((writer.len(), Some(next)));
-        }
-        last_start = start;
-        last = next;
+        message = joined;
     }
     Ok((writer.len(), None))
 }

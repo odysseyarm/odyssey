@@ -24,29 +24,50 @@
 //! run is refused up front and has to be installed over USB.
 
 use odyssey_firmware_manifest::{FileEntry, FirmwareEntry};
+use odyssey_hub_common::firmware_version::FirmwareVersion;
 use odyssey_protocol::ota::{self, Code, Image, Request, Status};
 use sha2::Digest as _;
 
 /// A relayed transfer carries at most this many OTA data bytes; the message framing takes the rest.
 const PACKET_DATA_CHUNK: usize = odyssey_protocol::v1::MAX_OTA_DATA;
+/// Data bytes a marker link carries at the default 23-byte ATT MTU.
 const MARKER_DATA_CHUNK: usize = 12;
+const DATA_HEADER: usize = odyssey_protocol::v1::MAX_OTA_FRAME - odyssey_protocol::v1::MAX_OTA_DATA;
 
 /// Data bytes per [`Request::Data`] frame on a tracker control link.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LinkMtu {
     /// `OtaRequest` messages over the unit's link.
     Packet,
+    /// One GATT write per frame, sized by [`OtaTransport::max_frame`].
     Marker,
 }
 
 impl LinkMtu {
-    const fn data_chunk(self) -> usize {
+    const fn data_chunk(self, max_frame: usize) -> usize {
         match self {
             Self::Packet => PACKET_DATA_CHUNK,
-            Self::Marker => MARKER_DATA_CHUNK,
+            Self::Marker => {
+                // Rounded down to 4 bytes, which keeps the 12-byte chunk of a 20-byte frame.
+                let chunk = max_frame.saturating_sub(DATA_HEADER) & !3;
+                if chunk < MARKER_DATA_CHUNK {
+                    MARKER_DATA_CHUNK
+                } else if chunk > PACKET_DATA_CHUNK {
+                    PACKET_DATA_CHUNK
+                } else {
+                    chunk
+                }
+            }
         }
     }
 }
+
+const _: () = {
+    assert!(LinkMtu::Marker.data_chunk(20) == MARKER_DATA_CHUNK);
+    assert!(LinkMtu::Marker.data_chunk(0) == MARKER_DATA_CHUNK);
+    assert!(LinkMtu::Marker.data_chunk(100) == 92);
+    assert!(LinkMtu::Marker.data_chunk(ota::MAX_FRAME) == PACKET_DATA_CHUNK);
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum OtaError {
@@ -86,9 +107,14 @@ pub trait OtaTransport {
     ) -> impl Future<Output = Result<[u8; ota::STATUS_LEN], String>>;
     fn verify_reconnected(
         &mut self,
-        app_version: [u32; 3],
+        app_version: &FirmwareVersion,
         netcore_release: u16,
     ) -> impl Future<Output = Result<bool, String>>;
+    /// Largest request frame in bytes the link carries now. A marker link learns it during
+    /// the first exchange, so [`send`] reads it after the `Begin` request.
+    fn max_frame(&self) -> usize {
+        ota::MAX_FRAME
+    }
 }
 
 /// An image that [`send`] re-checks against its manifest size and SHA-256
@@ -110,7 +136,8 @@ pub struct Images<'a> {
     pub app_a: Option<VerifiedImage<'a>>,
     pub app_b: Option<VerifiedImage<'a>>,
     pub netcore: Option<VerifiedImage<'a>>,
-    pub app_version: [u32; 3],
+    /// Full identity the unit must report after it reboots into the new application.
+    pub app_version: FirmwareVersion,
     /// Bootloader version the unit is known to run. A release whose
     /// `requires_bootloader` is above it is refused before any radio traffic.
     /// ATS Lite reports it over the control channel (`Device::bootloader_version`); see
@@ -171,7 +198,7 @@ async fn transfer<T: OtaTransport>(
         });
     }
 
-    let chunk_size = link.data_chunk();
+    let chunk_size = link.data_chunk(transport.max_frame());
     for (index, chunk) in bytes.chunks(chunk_size).enumerate() {
         let offset = index * chunk_size;
         let offset =
@@ -326,7 +353,7 @@ pub async fn send<T: OtaTransport>(
         return Err(error);
     }
     let verified = transport
-        .verify_reconnected(images.app_version, expected_netcore)
+        .verify_reconnected(&images.app_version, expected_netcore)
         .await
         .map_err(OtaError::Transport)?;
     if !verified {
@@ -346,7 +373,10 @@ mod tests {
     use odyssey_protocol::ota::{self, Code, Image, Request};
     use sha2::Digest as _;
 
-    use super::{Images, LinkMtu, OtaError, OtaTransport, VerifiedImage, exchange, send, transfer};
+    use super::{
+        FirmwareVersion, Images, LinkMtu, OtaError, OtaTransport, VerifiedImage, exchange, send,
+        transfer,
+    };
 
     struct Flash {
         app: Vec<u8>,
@@ -448,7 +478,7 @@ mod tests {
         flash: Flash,
         slot: u8,
         current_netcore: u16,
-        app_version: [u32; 3],
+        app_version: FirmwareVersion,
         target_netcore: u16,
         corrupt_next_data: bool,
         reset: bool,
@@ -463,7 +493,7 @@ mod tests {
                 flash: Flash::new(),
                 slot: 2,
                 current_netcore: 1,
-                app_version: [1, 2, 3],
+                app_version: version(),
                 target_netcore: 2,
                 corrupt_next_data,
                 reset: false,
@@ -485,7 +515,6 @@ mod tests {
                 let mut status = self.receiver.status(
                     self.slot,
                     Image::Application.bit() | Image::NetCore.bit(),
-                    self.app_version,
                     self.current_netcore,
                 );
                 status.error = code;
@@ -498,7 +527,6 @@ mod tests {
             let status = self.receiver.status(
                 self.slot,
                 Image::Application.bit() | Image::NetCore.bit(),
-                self.app_version,
                 self.current_netcore,
             );
             let mut bytes = status.encode();
@@ -508,13 +536,19 @@ mod tests {
 
         fn verify_reconnected(
             &mut self,
-            app_version: [u32; 3],
+            app_version: &FirmwareVersion,
             netcore_release: u16,
         ) -> impl Future<Output = Result<bool, String>> {
             std::future::ready(Ok(self.reset
-                && app_version == self.app_version
+                && *app_version == self.app_version
                 && netcore_release == self.target_netcore))
         }
+    }
+
+    fn version() -> FirmwareVersion {
+        "1.2.3-nightly.20261210.t103752.gf6829a8826cc"
+            .parse()
+            .expect("valid identity")
     }
 
     fn file(bytes: &[u8], release: Option<u16>) -> FileEntry {
@@ -541,7 +575,8 @@ mod tests {
     async fn status_with_another_protocol_version_is_refused_before_any_image_write() {
         let app = b"unsigned application";
         let app_file = file(app, None);
-        for version in [0, 2, 3] {
+        let current = odyssey_protocol::OTA_PROTOCOL_REVISION;
+        for version in [0, current - 1, current + 1] {
             let mut device = Device::new(false);
             device.protocol_version = version;
             let result = update(&mut device, LinkMtu::Packet, (app, &app_file), None).await;
@@ -583,7 +618,7 @@ mod tests {
                     bytes: netcore,
                     manifest: &netcore_file,
                 }),
-                app_version: [1, 2, 3],
+                app_version: version(),
                 known_bootloader_floor: &semver::Version::new(0, 0, 0),
             },
         )
@@ -615,7 +650,7 @@ mod tests {
                     manifest: &app_file,
                 }),
                 netcore: None,
-                app_version: [1, 2, 3],
+                app_version: version(),
                 known_bootloader_floor: &semver::Version::new(0, 0, 0),
             },
         )
@@ -632,7 +667,6 @@ mod tests {
         let status = device.receiver.status(
             device.slot,
             Image::Application.bit() | Image::NetCore.bit(),
-            device.app_version,
             device.current_netcore,
         );
         assert_eq!(status.receiving, None);
@@ -653,7 +687,7 @@ mod tests {
         };
         exchange(&mut device, begin).await.expect("stale begin");
         assert_eq!(
-            device.receiver.status(2, 0, [0; 3], 0).receiving,
+            device.receiver.status(2, 0, 0).receiving,
             Some(Image::Application)
         );
 
@@ -675,7 +709,7 @@ mod tests {
         transfer(&mut device, Image::Application, stale, LinkMtu::Packet)
             .await
             .expect("stage stale image");
-        assert_ne!(device.receiver.status(2, 0, [0; 3], 0).staged, 0);
+        assert_ne!(device.receiver.status(2, 0, 0).staged, 0);
 
         update(&mut device, LinkMtu::Packet, (app, &app_file), None)
             .await
@@ -708,7 +742,7 @@ mod tests {
                     manifest: app.1,
                 }),
                 netcore: netcore.map(|(bytes, manifest)| VerifiedImage { bytes, manifest }),
-                app_version: [1, 2, 3],
+                app_version: version(),
                 known_bootloader_floor: &bootloader,
             },
         )
@@ -771,7 +805,7 @@ mod tests {
                     manifest: &app_file,
                 }),
                 netcore: None,
-                app_version: [1, 2, 3],
+                app_version: version(),
                 known_bootloader_floor: &semver::Version::new(0, 0, 6),
             },
         )

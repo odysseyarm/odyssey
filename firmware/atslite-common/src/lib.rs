@@ -1,6 +1,6 @@
 //! Code shared by the ATSlite boards (legacy and lite1): NPM1300 power management, power
 //! button, PMIC-driven status LEDs, the BLE stack (host, peripheral, L2CAP bridge), the device
-//! control interface, nRF5340 bring-up, and object mode (protocol-1 request handling over
+//! control interface, nRF5340 bring-up, and object mode (`v1` request handling over
 //! USB and BLE).
 
 #![no_std]

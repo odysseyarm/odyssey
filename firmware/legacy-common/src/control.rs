@@ -5,8 +5,8 @@ use odyssey_protocol::FirmwareVersionString;
 use odyssey_protocol::control::device::TransportMode;
 use odyssey_protocol::v1::frame::{Item, Reader};
 use odyssey_protocol::v1::{
-    BLE_SDU, Capabilities, ConfigId, ConfigValue, DeviceKind, Error, Hello, HostMsg, Prop, PropId,
-    Request, Response, TransportMode as WireTransportMode, UNIT_USB_RX,
+    BLE_SDU, Capabilities, Channel, ConfigId, ConfigValue, DeviceKind, Error, Hello, HostMsg, Prop,
+    PropId, Request, Response, TransportMode as WireTransportMode, UNIT_USB_RX,
 };
 
 use crate::platform::Link;
@@ -16,7 +16,7 @@ use crate::settings::Settings;
 /// id, for the caller to answer `Error::Unsupported`. Request id 0 and anything else unreadable
 /// is dropped.
 pub(crate) fn requests(transfer: &[u8]) -> impl Iterator<Item = Result<HostMsg, u16>> + '_ {
-    Reader::<HostMsg>::new(transfer).filter_map(|item| match item {
+    Reader::<HostMsg>::new(Channel::Control, transfer).filter_map(|item| match item {
         Item::Message(HostMsg::Request { id: 0, .. }) => {
             defmt::warn!("Dropping a request with id 0");
             None
@@ -48,7 +48,6 @@ pub(crate) fn requests(transfer: &[u8]) -> impl Iterator<Item = Result<HostMsg, 
 pub struct Control {
     pub(crate) pid: u16,
     pub(crate) device_id: [u8; 8],
-    pub(crate) version: [u32; 3],
     pub(crate) firmware_version_string: &'static str,
     pub(crate) capabilities: Capabilities,
     pub(crate) settings: &'static mut Settings,
@@ -97,12 +96,8 @@ impl Control {
         }
         Ok(match request {
             Request::Hello(host) => {
-                let hello = self.hello(link).negotiate(host);
-                self.set_negotiated(
-                    link,
-                    host.protocol.min <= host.protocol.max,
-                    hello.selected_protocol.is_some(),
-                );
+                let hello = self.hello(link);
+                self.set_negotiated(link, true, host.is_compatible());
                 Handled::answer(Ok(Response::Hello(hello)))
             }
             Request::ReadProp(prop) => Handled::answer(self.read_prop(prop).map(Response::Prop)),
@@ -182,7 +177,6 @@ impl Control {
             self.device_id[..6]
                 .try_into()
                 .expect("device id is 8 bytes"),
-            self.version,
             self.firmware_version_string
                 .parse::<FirmwareVersionString>()
                 .expect("validated firmware version fits protocol identity"),

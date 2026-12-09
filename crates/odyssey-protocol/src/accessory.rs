@@ -137,26 +137,6 @@ pub enum Command {
         /// Since: Odyssey Desktop 0.7.4.
         mode: crate::marker_control::Mode,
     },
-    /// Acknowledged write carrying one raw OTA request frame.
-    ///
-    /// Since: Unreleased.
-    ///
-    /// Wire baseline: mux protocol 0.6.0.
-    MarkerOta {
-        /// Since: Unreleased.
-        address: [u8; 6],
-        /// Since: Unreleased.
-        frame: crate::v1::VendorData,
-    },
-    /// Reads the marker board's OTA status.
-    ///
-    /// Since: Unreleased.
-    ///
-    /// Wire baseline: mux protocol 0.6.0.
-    MarkerOtaStatus {
-        /// Since: Unreleased.
-        address: [u8; 6],
-    },
 }
 
 /// Since: Odyssey Desktop 0.7.4.
@@ -173,12 +153,6 @@ pub enum Reply {
     ///
     /// Wire baseline: mux protocol 0.4.0.
     Capabilities(Capabilities),
-    /// Raw 22-byte marker OTA status.
-    ///
-    /// Since: Unreleased.
-    ///
-    /// Wire baseline: mux protocol 0.6.0.
-    MarkerOtaStatus([u8; 22]),
 }
 
 /// Since: Odyssey Desktop 0.7.4.

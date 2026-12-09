@@ -1,20 +1,24 @@
-//! The bulk endpoint pair both the vision module and the dongle expose, and
-//! the reader and writer loops that run over it.
+//! The bulk endpoints both the vision module and the dongle expose, and the reader and writer
+//! loops that run over them.
 
 use std::io::ErrorKind;
 
 use nusb::io::{EndpointRead, EndpointWrite};
 use nusb::transfer::{Bulk, In, Out};
 use nusb::{DeviceInfo, Interface};
+use odyssey_protocol::v1::Channel;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use tracing::{error, info, warn};
 
+use super::transport::Incoming;
 use crate::{Error, Result};
 
-/// Bulk IN endpoint address (direction bit set).
-const BULK_IN_ENDPOINT: u8 = 0x81;
+/// Bulk IN endpoint of the control channel: replies and events.
+const CONTROL_IN_ENDPOINT: u8 = 0x81;
+/// Bulk IN endpoint of the data channel: reports, and relayed reports on a dongle.
+const DATA_IN_ENDPOINT: u8 = 0x82;
 /// Bulk OUT endpoint address.
 const BULK_OUT_ENDPOINT: u8 = 0x01;
 /// Buffering of each endpoint adapter, several full-speed packets deep so a
@@ -25,8 +29,8 @@ const ENDPOINT_BUFFER_SIZE: usize = 4096;
 const VENDOR_SPECIFIC_CLASS: u8 = 0xFF;
 /// Initial capacity of the receive buffer for one transfer.
 const READ_SCRATCH_CAPACITY: usize = 256;
-/// Peers send transfers of at most 512 bytes. Refuse an unterminated transfer before it can
-/// grow the host's receive buffer without bound.
+/// Peers send transfers of at most `DONGLE_TX` (265) bytes. Refuse an unterminated transfer
+/// before it can grow the host's receive buffer without bound.
 const MAX_TRANSFER_SIZE: usize = 4096;
 /// Unclassified read errors tolerated in a row before the reader gives up.
 const MAX_CONSECUTIVE_READ_ERRORS: u8 = 3;
@@ -49,30 +53,63 @@ pub(super) struct VendorInterface {
     pub(super) protocol: u8,
 }
 
-/// Opens the bulk IN endpoint of a claimed interface.
-pub(super) fn open_bulk_in(iface: &Interface) -> Result<EndpointRead<Bulk>> {
+/// The bulk endpoints of a claimed interface.
+pub(super) struct BulkEndpoints {
+    pub(super) control_in: EndpointRead<Bulk>,
+    pub(super) data_in: EndpointRead<Bulk>,
+    pub(super) out: EndpointWrite<Bulk>,
+}
+
+fn open_bulk_in(iface: &Interface, address: u8) -> Result<EndpointRead<Bulk>> {
     Ok(iface
-        .endpoint::<Bulk, In>(BULK_IN_ENDPOINT)
-        .map_err(|source| Error::Endpoint {
-            address: BULK_IN_ENDPOINT,
-            source,
-        })?
+        .endpoint::<Bulk, In>(address)
+        .map_err(|source| Error::Endpoint { address, source })?
         .reader(ENDPOINT_BUFFER_SIZE))
 }
 
-/// Opens the bulk IN and OUT endpoints of a claimed interface.
-pub(super) fn open_bulk_endpoints(
-    iface: &Interface,
-) -> Result<(EndpointRead<Bulk>, EndpointWrite<Bulk>)> {
-    let in_ep = open_bulk_in(iface)?;
-    let out_ep = iface
-        .endpoint::<Bulk, Out>(BULK_OUT_ENDPOINT)
-        .map_err(|source| Error::Endpoint {
-            address: BULK_OUT_ENDPOINT,
-            source,
-        })?
-        .writer(ENDPOINT_BUFFER_SIZE);
-    Ok((in_ep, out_ep))
+/// Opens the two bulk IN endpoints and the bulk OUT endpoint of a claimed interface.
+pub(super) fn open_bulk_endpoints(iface: &Interface) -> Result<BulkEndpoints> {
+    Ok(BulkEndpoints {
+        control_in: open_bulk_in(iface, CONTROL_IN_ENDPOINT)?,
+        data_in: open_bulk_in(iface, DATA_IN_ENDPOINT)?,
+        out: iface
+            .endpoint::<Bulk, Out>(BULK_OUT_ENDPOINT)
+            .map_err(|source| Error::Endpoint {
+                address: BULK_OUT_ENDPOINT,
+                source,
+            })?
+            .writer(ENDPOINT_BUFFER_SIZE),
+    })
+}
+
+/// Forwards each transfer of one bulk IN endpoint with its `channel`. Ends, and cancels
+/// `cancel`, when the endpoint fails, the receiver of `incoming` is gone or `cancel` fires.
+pub(super) fn spawn_reader(
+    in_ep: EndpointRead<Bulk>,
+    channel: Channel,
+    incoming: mpsc::Sender<Incoming>,
+    label: &'static str,
+    cancel: CancellationToken,
+) {
+    let mut reader = TransferReader::new(in_ep, label);
+    tokio::spawn(async move {
+        loop {
+            let transfer = tokio::select! {
+                () = cancel.cancelled() => break,
+                () = incoming.closed() => break,
+                transfer = reader.next_transfer() => match transfer {
+                    Some(transfer) => transfer,
+                    None => break,
+                },
+            };
+            tokio::select! {
+                () = cancel.cancelled() => break,
+                result = incoming.send((channel, transfer)) => if result.is_err() { break; },
+            }
+        }
+        cancel.cancel();
+        info!("{label} {channel:?} reader exits");
+    });
 }
 
 /// Writes each transfer from `outgoing`, ending it with a USB short packet or ZLP.

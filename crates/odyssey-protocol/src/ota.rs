@@ -27,7 +27,7 @@ pub const MAX_FRAME: usize = 245;
 /// Length of an encoded [`Status`].
 ///
 /// Since: Unreleased.
-pub const STATUS_LEN: usize = 22;
+pub const STATUS_LEN: usize = 10;
 
 /// Image a transfer targets.
 ///
@@ -207,8 +207,6 @@ pub struct Status {
     pub receiving: Option<Image>,
     /// Bytes of the transfer in progress already written. The next `Data` offset.
     pub offset: u32,
-    /// Running application version as major, minor, patch.
-    pub firmware_version: [u32; 3],
     /// Release number of the running network core firmware. 0 on devices that report none (the
     /// marker board).
     pub netcore_release: u16,
@@ -216,7 +214,8 @@ pub struct Status {
 
 impl Status {
     /// Encodes the protocol version, result, application slot and state flags,
-    /// followed by byte offset, firmware version and network-core release.
+    /// followed by byte offset and network-core release. The running firmware
+    /// identifies itself in `Hello`, which every reconnect reads.
     ///
     /// Since: Unreleased.
     pub fn encode(self) -> [u8; STATUS_LEN] {
@@ -231,11 +230,7 @@ impl Status {
         output[2] = self.app_slot;
         output[3] = (self.supported & 3) | ((self.staged & 3) << 2) | (receiving << 4);
         output[4..8].copy_from_slice(&self.offset.to_le_bytes());
-        for (index, version) in self.firmware_version.into_iter().enumerate() {
-            let start = 8 + index * 4;
-            output[start..start + 4].copy_from_slice(&version.to_le_bytes());
-        }
-        output[20..22].copy_from_slice(&self.netcore_release.to_le_bytes());
+        output[8..10].copy_from_slice(&self.netcore_release.to_le_bytes());
         output
     }
 
@@ -269,12 +264,7 @@ impl Status {
             staged: (flags >> 2) & 3,
             receiving,
             offset: le_u32(&input[4..8])?,
-            firmware_version: [
-                le_u32(&input[8..12])?,
-                le_u32(&input[12..16])?,
-                le_u32(&input[16..20])?,
-            ],
-            netcore_release: le_u16(&input[20..22])?,
+            netcore_release: le_u16(&input[8..10])?,
         })
     }
 }
@@ -431,17 +421,10 @@ mod tests {
             staged: 1,
             receiving: Some(Image::NetCore),
             offset: 0x1234_5678,
-            firmware_version: [0x1234_5678, 0x89ab_cdef, 0x0001_0000],
             netcore_release: 0xabcd,
         };
         let bytes = status.encode();
-        assert_eq!(
-            bytes,
-            [
-                1, 8, 2, 0x27, 0x78, 0x56, 0x34, 0x12, 0x78, 0x56, 0x34, 0x12, 0xef, 0xcd, 0xab,
-                0x89, 0, 0, 1, 0, 0xcd, 0xab,
-            ]
-        );
+        assert_eq!(bytes, [2, 8, 2, 0x27, 0x78, 0x56, 0x34, 0x12, 0xcd, 0xab,]);
         assert_eq!(Status::decode(&bytes), Ok(status));
         for (index, value) in [(1, 12), (2, 3), (3, 0x30 | 0x27), (3, 0x67), (3, 0xa7)] {
             let mut invalid = bytes;
@@ -452,7 +435,7 @@ mod tests {
                 "{index} {value}"
             );
         }
-        for version in [0, 2, 3] {
+        for version in [0, 1, 3] {
             let mut other = bytes;
             other[0] = version;
             assert_eq!(
@@ -461,6 +444,6 @@ mod tests {
                 "version {version}"
             );
         }
-        assert_eq!(Status::decode(&bytes[..21]), Err(Code::InvalidFrame));
+        assert_eq!(Status::decode(&bytes[..9]), Err(Code::InvalidFrame));
     }
 }

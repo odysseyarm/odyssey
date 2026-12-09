@@ -28,10 +28,10 @@ An IMU batch retains each report's timestamp, duration, and float values.
 The [report types](../../crates/odyssey-protocol/src/reports.rs) define expansion
 and the batch bound.
 
-A sender takes the first queued message and packs only messages already waiting.
-It does not wait to fill a batch. It joins only adjacent IMU reports and never
-moves a report past another message. A message that does not fit starts the next
-transfer. Joining and transfer packing are separate operations.
+A sender takes the first queued message and sends it without waiting to fill a
+batch. It joins adjacent IMU reports up to the batch count and byte limits. The
+first report that cannot join starts the next transfer. Marker, impact, and
+battery reports each use their own transfer.
 
 The host expands compact forms before
 [stream dispatch](../../crates/odyssey-usb/src/device/vm_device/streams.rs).
@@ -53,10 +53,10 @@ includes transfer framing. The relay column also includes the dongle envelope.
 
 | Fixture | Unit transfer (bytes) | Relayed transfer (bytes) |
 |---|---|---|
-| One IMU report | 31 | 42 |
-| Eight IMU reports in one batch | 236 | 249 |
-| Dense markers | 50 | 61 |
-| Four occupied sparse markers | 21 | 32 |
+| One IMU report | 31 | 41 |
+| Eight IMU reports in one batch | 236 | 248 |
+| Dense markers | 50 | 60 |
+| Four occupied sparse markers | 21 | 31 |
 
 These sizes exclude USB and BLE link-layer overhead. Sensor transfers carry no RPC header.
 The 11-byte RPC header applies to control traffic only. OTA chunks carry at most 220 data

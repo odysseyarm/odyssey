@@ -2,14 +2,14 @@ use std::collections::BTreeMap;
 
 use odyssey_protocol::control::BondEntry;
 use odyssey_protocol::v1::{
-    BondedDevice, Capabilities, DONGLE_RX, DONGLE_TX, DeviceKind, DongleRequest, DongleResponse,
-    DongleToHost, Error, Hello, MAX_DEVICES, PairingError, PairingResult,
+    BondedDevice, Capabilities, Channel, DONGLE_RX, DONGLE_TX, DeviceKind, DongleRequest,
+    DongleResponse, DongleToHost, Error, Hello, MAX_DEVICES, PairingError, PairingResult,
 };
 use odyssey_protocol::{DeviceName, List, ProductId, USB_INTERFACE_PROTOCOL, accessory};
 use tokio::sync::mpsc;
 
 use super::model::{Errors, send};
-use super::transfer::encode;
+use super::transfer::{ToHost, encode};
 use super::{DongleState, Uuid, firmware_version};
 
 pub(crate) struct Dongle {
@@ -17,9 +17,9 @@ pub(crate) struct Dongle {
     pub(crate) plugged: bool,
     pub(crate) usb_generation: u64,
     /// The `bInterfaceProtocol` of the vendor interface descriptor. 0 is fielded firmware, which
-    /// reads no protocol-1 transfer.
+    /// reads no `v1` transfer.
     pub(crate) interface_protocol: u8,
-    pub(crate) mux: Option<mpsc::Sender<Vec<u8>>>,
+    pub(crate) mux: Option<mpsc::Sender<ToHost>>,
     pub(crate) bonds: BTreeMap<Uuid, BondEntry>,
     pub(crate) bond_names: BTreeMap<Uuid, DeviceName>,
     pub(crate) pairing_deadline: Option<u64>,
@@ -86,8 +86,12 @@ impl Dongle {
         if self.interface_protocol == 0 {
             return;
         }
-        let sent =
-            encode(message, DONGLE_TX).and_then(|transfer| send(self.mux.as_ref(), transfer));
+        let channel = match message {
+            DongleToHost::Relay { channel, .. } => *channel,
+            _ => Channel::Control,
+        };
+        let sent = encode(message, DONGLE_TX)
+            .and_then(|transfer| send(self.mux.as_ref(), (channel, transfer)));
         if let Err(error) = sent {
             errors.report(error);
         }
@@ -140,7 +144,6 @@ impl Dongle {
             DeviceKind::Dongle,
             ProductId::Mux as u16,
             self.uuid,
-            [0, 0, 0],
             firmware_version(),
             Capabilities::default(),
             DONGLE_RX as u16,
@@ -155,10 +158,12 @@ impl Dongle {
         now_ms: u64,
         errors: &mut Errors,
     ) {
+        let key = request.key();
         if !matches!(&request, DongleRequest::Hello(_)) && !self.negotiated {
             self.emit(
                 &DongleToHost::Response {
                     id,
+                    key,
                     result: Err(Error::Unsupported),
                 },
                 errors,
@@ -168,9 +173,8 @@ impl Dongle {
         let mut follow_up = None;
         let result = match request {
             DongleRequest::Hello(host) => {
-                let hello = self.hello().negotiate(host);
-                self.negotiated = hello.selected_protocol.is_some();
-                Ok(DongleResponse::Hello(hello))
+                self.negotiated = host.is_compatible();
+                Ok(DongleResponse::Hello(self.hello()))
             }
             DongleRequest::ListDevices => Ok(DongleResponse::Devices(self.devices())),
             DongleRequest::SubscribeDevices => {
@@ -231,8 +235,9 @@ impl Dongle {
                 }));
                 Ok(DongleResponse::Ok)
             }
+            DongleRequest::MarkerOta(_) => Err(Error::Unsupported),
         };
-        self.emit(&DongleToHost::Response { id, result }, errors);
+        self.emit(&DongleToHost::Response { id, key, result }, errors);
         if let Some(message) = follow_up {
             self.emit(&message, errors);
         }

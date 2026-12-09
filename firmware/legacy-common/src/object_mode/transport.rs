@@ -16,7 +16,7 @@ pub(super) fn queued_transport(
 #[cfg(test)]
 mod tests {
     use odyssey_protocol::BatteryReport;
-    use odyssey_protocol::v1::Response;
+    use odyssey_protocol::v1::{Request, Response};
 
     use super::*;
 
@@ -24,6 +24,7 @@ mod tests {
     fn usb_response_follows_request_transport_not_report_transport() {
         let reply = UnitMsg::Response {
             id: 1,
+            key: Request::CancelPairing.key(),
             result: Ok(Response::Ok),
         };
         assert_eq!(

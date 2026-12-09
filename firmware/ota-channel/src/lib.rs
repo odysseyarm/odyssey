@@ -52,7 +52,7 @@ impl OtaHandle {
         Some(REPLIES.receive().await)
     }
 
-    /// Runs one protocol-1 OTA step. Returns the status to answer with and whether the caller
+    /// Runs one `v1` OTA step. Returns the status to answer with and whether the caller
     /// resets once that answer has gone out.
     ///
     /// # Errors
@@ -71,7 +71,6 @@ pub async fn run(
     mut slots: impl Slots,
     app_slot: u8,
     supported: u8,
-    firmware_version: [u32; 3],
     netcore_release: fn() -> u16,
 ) -> ! {
     let mut receiver = Receiver::new();
@@ -79,7 +78,7 @@ pub async fn run(
         let frame = REQUESTS.receive().await;
         let input = &frame.bytes[..usize::from(frame.len)];
         let action = receiver.handle(&mut slots, input).await;
-        let status = receiver.status(app_slot, supported, firmware_version, netcore_release());
+        let status = receiver.status(app_slot, supported, netcore_release());
         REPLIES
             .send(Reply {
                 status: status.encode(),

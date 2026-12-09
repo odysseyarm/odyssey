@@ -17,14 +17,14 @@ pub const UNIT_USB_RX: usize = 512;
 ///
 /// Since: Unreleased.
 pub const DONGLE_RX: usize = 512;
-/// Largest transfer the dongle sends to the host.
+/// Largest transfer the dongle sends to the host: one relayed control transfer.
 ///
 /// Since: Unreleased.
-pub const DONGLE_TX: usize = 256;
+pub const DONGLE_TX: usize = MAX_RELAYED_TRANSFER + RELAY_OVERHEAD;
 /// Largest single encoded message.
 ///
 /// Since: Unreleased.
-pub const MAX_MESSAGE: usize = 256;
+pub const MAX_MESSAGE: usize = 264;
 /// Largest framed transfer holding one [`super::Hello`].
 ///
 /// Every field is at its widest and the firmware version string is 80 bytes. Sized for buffers
@@ -33,10 +33,10 @@ pub const MAX_MESSAGE: usize = 256;
 /// Since: Unreleased.
 pub const MAX_HELLO_TRANSFER: usize = 196;
 
-/// Bytes of a `Relay` transfer besides its payload: the transfer's length prefix (2), the
-/// message tag (1), the unit address with its length byte (7), the channel (1) and the payload
-/// length (2).
-const RELAY_OVERHEAD: usize = 13;
+/// Bytes of a control `Relay` transfer besides its payload: the transfer's length prefix (2),
+/// the postcard-rpc header (10), the unit address with its length byte (7), the channel (1)
+/// and the payload length (2). A data `Relay` has no header and is 10 bytes shorter.
+const RELAY_OVERHEAD: usize = 22;
 
 /// Largest unit transfer the dongle can relay to the host in one `Relay` message.
 ///
@@ -44,7 +44,7 @@ const RELAY_OVERHEAD: usize = 13;
 /// limit, not to the BLE SDU.
 ///
 /// Since: Unreleased.
-pub const MAX_RELAYED_TRANSFER: usize = DONGLE_TX - RELAY_OVERHEAD;
+pub const MAX_RELAYED_TRANSFER: usize = 243;
 
 const _: () = assert!(MAX_RELAYED_TRANSFER <= BLE_SDU);
-const _: () = assert!(MAX_RELAYED_TRANSFER + RELAY_OVERHEAD - 2 <= MAX_MESSAGE);
+const _: () = assert!(DONGLE_TX - 2 <= MAX_MESSAGE);

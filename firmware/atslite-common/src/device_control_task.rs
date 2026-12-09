@@ -1,4 +1,4 @@
-//! Serves the protocol-1 requests that object mode forwards from USB bulk and the BLE L2CAP
+//! Serves the `v1` requests that object mode forwards from USB bulk and the BLE L2CAP
 //! channels: identity, configuration, bonds, pairing, transport mode and reboot.
 
 use defmt::info;
@@ -34,7 +34,6 @@ const CAPABILITIES: Capabilities = Capabilities::BATTERY_STREAM
 /// Since: Odyssey Desktop 0.7.0.
 #[embassy_executor::task]
 pub async fn device_control_task(
-    firmware_version: [u32; 3],
     firmware_version_string: &'static str,
     product_id: u16,
     active_transport: fn() -> TransportMode,
@@ -65,7 +64,6 @@ pub async fn device_control_task(
                     request,
                     origin,
                     &mut pairing,
-                    firmware_version,
                     firmware_version_string,
                     product_id,
                     active_transport,
@@ -109,8 +107,14 @@ async fn deliver(origin: Origin, msg: UnitMsg, flushed: bool) {
 
 /// Answers request `id` with `result`. With `flushed`, a BLE answer has left before this
 /// returns.
-async fn respond(origin: Origin, id: u16, result: Result<Response, Error>, flushed: bool) {
-    deliver(origin, UnitMsg::Response { id, result }, flushed).await;
+async fn respond(
+    origin: Origin,
+    id: u16,
+    key: [u8; 8],
+    result: Result<Response, Error>,
+    flushed: bool,
+) {
+    deliver(origin, UnitMsg::Response { id, key, result }, flushed).await;
 }
 
 /// Closes the pairing window and reports `outcome` to the pairing host as an event. The report
@@ -125,12 +129,7 @@ async fn end_pairing(pairing: &mut Option<Pairing>, outcome: PairingResult, idle
     peripheral::cancel_pairing_mode();
 }
 
-fn hello(
-    origin: Origin,
-    product_id: u16,
-    firmware_version: [u32; 3],
-    firmware_version_string: &str,
-) -> Hello {
+fn hello(origin: Origin, product_id: u16, firmware_version_string: &str) -> Hello {
     let serial: [u8; 6] = crate::utils::device_id()[..6]
         .try_into()
         .expect("device id is 8 bytes");
@@ -138,7 +137,6 @@ fn hello(
         DeviceKind::Tracker,
         product_id,
         serial,
-        firmware_version,
         firmware_version_string
             .parse()
             .expect("validated firmware version fits protocol identity"),
@@ -159,26 +157,16 @@ async fn handle_request(
     request: Request,
     origin: Origin,
     pairing: &mut Option<Pairing>,
-    firmware_version: [u32; 3],
     firmware_version_string: &'static str,
     product_id: u16,
     active_transport: fn() -> TransportMode,
 ) {
+    let key = request.key();
     match request {
         Request::Hello(host) => {
-            let hello = hello(
-                origin,
-                product_id,
-                firmware_version,
-                firmware_version_string,
-            )
-            .negotiate(host);
-            device_control::set_negotiated(
-                origin,
-                host.protocol.min <= host.protocol.max,
-                hello.selected_protocol.is_some(),
-            );
-            respond(origin, id, Ok(Response::Hello(hello)), false).await;
+            let hello = hello(origin, product_id, firmware_version_string);
+            device_control::set_negotiated(origin, host.is_compatible());
+            respond(origin, id, key, Ok(Response::Hello(hello)), false).await;
         }
 
         Request::ReadProp(prop) => {
@@ -210,11 +198,11 @@ async fn handle_request(
                         .expect("validated firmware version fits protocol identity"),
                 ),
                 PropId::Unknown(_) => {
-                    respond(origin, id, Err(Error::Unsupported), false).await;
+                    respond(origin, id, key, Err(Error::Unsupported), false).await;
                     return;
                 }
             };
-            respond(origin, id, Ok(Response::Prop(prop)), false).await;
+            respond(origin, id, key, Ok(Response::Prop(prop)), false).await;
         }
 
         Request::ReadConfig(config) => {
@@ -240,12 +228,12 @@ async fn handle_request(
                 }
             });
             let response = value.map(Response::Config).ok_or(Error::Unsupported);
-            respond(origin, id, response, false).await;
+            respond(origin, id, key, response, false).await;
         }
 
         Request::WriteConfig(value) => {
             settings::with_settings(|s| s.general.set_general_config(&value));
-            respond(origin, id, Ok(Response::Ok), false).await;
+            respond(origin, id, key, Ok(Response::Ok), false).await;
         }
 
         Request::SetName(name) => {
@@ -258,7 +246,7 @@ async fn handle_request(
             }
             // No ADV_RESTART_SIGNAL: the dongle may be connected, and a restart would drop it.
             peripheral::set_device_name_initial(name.as_str());
-            respond(origin, id, Ok(Response::Ok), false).await;
+            respond(origin, id, key, Ok(Response::Ok), false).await;
         }
 
         Request::ClearBonds => {
@@ -273,7 +261,7 @@ async fn handle_request(
                 Err(Error::Failed)
             };
             // A BLE requester is dropped next, so its answer must leave first.
-            respond(origin, id, response, true).await;
+            respond(origin, id, key, response, true).await;
             if initialized {
                 // The next advertising cycle removes the old bonds from the BLE host too.
                 peripheral::request_disconnect();
@@ -284,6 +272,7 @@ async fn handle_request(
             respond(
                 origin,
                 id,
+                key,
                 Ok(Response::Bonds(peripheral::bond_slots())),
                 false,
             )
@@ -301,7 +290,7 @@ async fn handle_request(
                 (Err(Error::InvalidArgument), false)
             };
             let drops_link = removed && peripheral::is_connected_peer(bd_addr);
-            respond(origin, id, response, drops_link).await;
+            respond(origin, id, key, response, drops_link).await;
             if drops_link {
                 peripheral::request_disconnect();
             } else if removed {
@@ -322,7 +311,7 @@ async fn handle_request(
             } else {
                 Err(Error::Failed)
             };
-            respond(origin, id, response, false).await;
+            respond(origin, id, key, response, false).await;
         }
 
         Request::StartPairing(params) => {
@@ -334,11 +323,11 @@ async fn handle_request(
             };
             if pairing.replace(started).is_some() {
                 info!("Pairing timeout reset to {} ms", params.timeout_ms);
-                respond(origin, id, Ok(Response::Ok), false).await;
+                respond(origin, id, key, Ok(Response::Ok), false).await;
                 return;
             }
             if settings::is_initialized() && settings::with_settings(|s| s.bonds_full()) {
-                respond(origin, id, Ok(Response::Ok), true).await;
+                respond(origin, id, key, Ok(Response::Ok), true).await;
                 end_pairing(
                     pairing,
                     PairingResult {
@@ -354,7 +343,7 @@ async fn handle_request(
                 // Entering pairing mode drops a BLE requester's link, so its answer must leave
                 // first.
                 Origin::Ble { .. } => {
-                    respond(origin, id, Ok(Response::Ok), true).await;
+                    respond(origin, id, key, Ok(Response::Ok), true).await;
                     peripheral::enter_pairing_mode();
                 }
                 // A USB host pairs right after the answer, so answer once a new peer can connect.
@@ -365,13 +354,13 @@ async fn handle_request(
                         peripheral::wait_for_pairing_advertising(),
                     )
                     .await;
-                    respond(origin, id, Ok(Response::Ok), false).await;
+                    respond(origin, id, key, Ok(Response::Ok), false).await;
                 }
             }
         }
 
         Request::CancelPairing => {
-            respond(origin, id, Ok(Response::Ok), false).await;
+            respond(origin, id, key, Ok(Response::Ok), false).await;
             end_pairing(
                 pairing,
                 PairingResult {
@@ -389,12 +378,19 @@ async fn handle_request(
                 request,
                 Request::SetTransportMode(WireTransportMode::Unknown(_))
             ) {
-                respond(origin, id, Err(Error::Unsupported), false).await;
+                respond(origin, id, key, Err(Error::Unsupported), false).await;
                 return;
             }
             let mode = active_transport();
             info!("Reporting transport mode: {:?}", mode);
-            respond(origin, id, Ok(Response::TransportMode(mode.into())), false).await;
+            respond(
+                origin,
+                id,
+                key,
+                Ok(Response::TransportMode(mode.into())),
+                false,
+            )
+            .await;
         }
 
         Request::Reboot | Request::PowerOff => {
@@ -403,7 +399,7 @@ async fn handle_request(
                 power::set_pending_ship_flag();
             }
             info!("Power/reboot request, sending ack then resetting");
-            respond(origin, id, Ok(Response::Ok), false).await;
+            respond(origin, id, key, Ok(Response::Ok), false).await;
             // Give the host time to poll the answer.
             Timer::after_millis(50).await;
             // The host reboots straight after changing a setting, and the
@@ -424,7 +420,7 @@ async fn handle_request(
         | Request::MarkerHint(_)
         | Request::Vendor(_)
         | Request::ImageCommand(_) => {
-            respond(origin, id, Err(Error::Unsupported), false).await;
+            respond(origin, id, key, Err(Error::Unsupported), false).await;
         }
     }
 }

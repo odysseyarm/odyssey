@@ -1,36 +1,28 @@
-//! Protocol wire family `v1`, currently selecting protocol version 0.6.0.
-//! `v1` names the negotiated family; it does not mean protocol SemVer 1.0.0 or implementation maturity.
+//! Protocol wire family `v1`, used by protocol 0.7.0.
+//! `v1` names the format; it does not mean protocol SemVer 1.0.0.
 //!
-//! Transfers hold length-prefixed messages (see [`frame`]). [`rpc`] gives every request and
-//! reply variant its own postcard-rpc key. Control headers carry that eight-byte schema-derived
-//! key and a two-byte sequence number. Application handlers use [`HostMsg`], [`UnitMsg`],
-//! [`HostToDongle`] and [`DongleToHost`].
+//! Transfers hold length-prefixed messages (see [`frame`]). The channel a transfer arrives on
+//! selects its decoder. [`rpc`] assigns an eight-byte key to each control endpoint based on its
+//! path and both payload schemas, and to each event based on its topic path and payload schema.
+//! The key selects the payload decoder. Successful replies echo the request key and ID. The
+//! command, reply, and message enum tags are not transmitted.
 //!
-//! Compact sensor reports and relay envelopes retain their one-byte tags. Their
+//! Compact sensor reports travel on the data channel with one-byte tags and no header. Their
 //! [`DATA_SCHEMA_HASH`](crate::DATA_SCHEMA_HASH) is calculated at compile time from the report
 //! payload schemas and exchanged once in `Hello`.
 //!
-//! The first request on every link is `Hello`. The host advertises its protocol range and the
-//! responder selects an implemented common version. Hosts validate the selection before entering
-//! the ready session. A receiver accepts a control message only when its RPC key equals the key
-//! of the decoded command.
+//! The first request on every link is `Hello`. Each peer advertises its numeric protocol version.
+//! Peers in the same compatibility family can use normal control and check the report schema.
+//! The OTA revision is independent of that check.
 //!
 //! # Evolution
 //!
-//! Protocol versions have numeric major, minor and patch components. Before protocol 1.0, a minor
-//! bump may break compatibility, as may a patch bump for 0.0.x. A request or reply variant is
-//! appended after the last variant. The body keeps its postcard variant tag, so inserting,
-//! reordering or removing a variant shifts later tags and a peer built without the change refuses
-//! every shifted command. Appending leaves the other keys and tags unchanged. A receiver answers
-//! a request whose key it does not define, or whose payload does not decode, with
-//! `Error::Unsupported`. A requester cannot read such a reply:
-//! it is [`Malformed`](frame::Malformed), the host skips it, and the request runs into its timeout.
-//! A reply variant is therefore added only for a request the older peer does not send. Renaming a
-//! variant or changing its payload changes that key only; supporting both forms requires both
-//! variants. The `Hello` and `Ota` payloads are the update path of released units and must keep
-//! their keys. Decoders reject truncated and trailing payload bytes. Adding optional fields does
-//! not supply implicit defaults. Compact report tags and schemas must remain compatible within
-//! the advertised protocol range.
+//! A new endpoint or event does not affect other keys. A receiver answers an unknown request key
+//! or malformed payload with `Error::Unsupported` under the request ID, and skips an event whose
+//! key it does not define. Requests with an unreadable header are skipped. Changing either
+//! payload schema changes the key before the handler runs.
+//! Keep the `Hello`, `Error`, and baseline OTA schemas and paths stable across control breaks.
+//! Compact report tags and schemas stay compatible within a protocol family.
 //!
 //! Code enums (`DeviceKind`, `PropId`, `Error`, ...) encode as a varint `u16` and decode an
 //! unlisted code to `Unknown`.
@@ -62,9 +54,10 @@ pub use codes::{
 };
 pub use config::{AccelConfig, CameraConfig, ConfigValue, GyroConfig, StereoConfig};
 pub use dongle::{
-    Channel, DongleRequest, DongleResponse, DongleToHost, HostToDongle, MAX_DEVICES, UpdateBondName,
+    Channel, DongleRequest, DongleResponse, DongleToHost, HostToDongle, MAX_DEVICES,
+    MarkerOtaExchange, MarkerOtaReply, UpdateBondName,
 };
-pub use hello::{Hello, HostHello, ProtocolRange};
+pub use hello::{Hello, HostHello};
 pub use limits::{
     BLE_SDU, DONGLE_RX, DONGLE_TX, EP0_TRANSFER, MAX_HELLO_TRANSFER, MAX_MESSAGE,
     MAX_RELAYED_TRANSFER, UNIT_USB_RX,

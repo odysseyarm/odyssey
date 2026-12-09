@@ -5,7 +5,7 @@ Firmware for the nRF52840 USB dongle. It is a BLE-to-USB mux for three trackers 
 ## Features
 
 - **USB Communication**: VID 0x1915, PID 0x5212
-- **Host protocol (bulk + EP0)**: Numeric wire protocol `0.6.0`, postcard messages in `HostToDongle` / `DongleToHost`
+- **Host protocol (bulk + EP0)**: Numeric wire protocol `0.7.0`, postcard messages in `HostToDongle` / `DongleToHost`
 - **Relay**: Opaque per-unit transfers on the L2CAP control and data channels
 - **BLE Central**: Six connections using trouble-host with nrf-sdc, split into three tracker slots and three accessory slots
 - **Device Management**: Pairing mode, bond storage, and device connection management
@@ -15,7 +15,7 @@ Firmware for the nRF52840 USB dongle. It is a BLE-to-USB mux for three trackers 
 ## Architecture
 
 ```
-┌─────────┐   USB (postcard generation 1) ┌────────────┐    BLE      ┌──────────┐
+┌─────────┐   USB (postcard generation 2) ┌────────────┐    BLE      ┌──────────┐
 │   PC    │ ←─────────────────→ │  Dongle    │ ←─────────→ │  vm-fw   │
 │         │                     │  (nRF52840)│             │ device 1 │
 └─────────┘                     │            │ ←─────────→ │  vm-fw   │
@@ -32,6 +32,10 @@ After [setting up the dongle](#set-up-the-dongle), open **Devices** and select
 DFU, and checks the installed application version after reconnect. Keep the
 dongle in the same USB port until Desktop confirms completion. Trackers and
 accessories disconnect during the update.
+
+If the dongle has no DFU runtime interface, as with firmware `0.1.14`, Desktop
+cannot enter DFU from the application. Enter factory DFU with the dongle's
+physical controls and run [dongle setup](#set-up-the-dongle).
 
 The Odyssey update stage writes the application to a single flash slot. The
 application confirms its boot after its services initialize. If the transfer
@@ -160,32 +164,37 @@ Configured for nRF52840 with nrf-sdc (SoftDevice Controller):
 
 ## Host protocol
 
-The dongle speaks numeric wire protocol `0.6.0`. The vendor interface has class 0xFF, subclass 0, and `bInterfaceProtocol` = `odyssey_protocol::USB_INTERFACE_PROTOCOL`, the postcard format-generation byte `1`. This byte remains independent of wire semver. Every transfer holds length-prefixed postcard messages (`odyssey_protocol::v1::frame`); `v1` names the postcard format generation.
+The dongle speaks numeric wire protocol `0.7.0`. The vendor interface has class 0xFF, subclass 0, and `bInterfaceProtocol` = `odyssey_protocol::USB_INTERFACE_PROTOCOL`, the postcard format-generation byte `2`. This byte remains independent of wire semver. Each transfer carries one length-prefixed postcard message (`odyssey_protocol::v1::frame`). The `v1` module defines the postcard wire format.
 
 Two links carry `HostToDongle`:
 
-- Bulk OUT (up to 512 bytes per transfer). Responses and events come back on bulk IN, at most 256 bytes per transfer.
+- Bulk OUT (up to 512 bytes per transfer). Responses, events, and relayed control transfers come back on bulk IN endpoint `0x81`, at most 265 bytes per transfer. Relayed reports come back on bulk IN endpoint `0x82`.
 - EP0 vendor requests on interface 0: SEND = bmRequestType Vendor|Interface|OUT, bRequest 0x30, wIndex 0, payload up to 256 bytes. RECV = Vendor|Interface|IN, bRequest 0x31, wIndex 0, one `Response` per read, zero length while the response is not ready.
 
-A `Response` goes back on the link its request arrived on. Everything the dongle sends unprompted (`DevicesChanged`, `PairingResult`, `AccessoryCompletion`, `AccessoryEvent`, and `Relay`) is bulk IN only, so a host reads bulk IN before it starts pairing and never polls EP0 for events. A host enters Odyssey DFU with a standard USB DFU `DETACH` on the DFU runtime interface.
+A `Response` goes back on the link its request arrived on. Everything the dongle sends unprompted (`DevicesChanged`, `PairingResult`, `AccessoryCompletion`, `AccessoryEvent`, and `Relay`) uses the bulk IN endpoints only, so a host reads both before it starts pairing and never polls EP0 for events. A host enters Odyssey DFU with a standard USB DFU `DETACH` on the DFU runtime interface.
 
 ### Requests (`HostToDongle::Request { id, body }`)
-- `Hello`: identity, firmware version, control protocol range, OTA relay revision, schema hash, and limits. First request on every link.
+- `Hello`: identity, firmware version, control protocol version, OTA relay revision, schema hash, and limits. This is the first request on each link.
 - `ListDevices`, `SubscribeDevices`, `UnsubscribeDevices`: connected trackers (up to three). While subscribed, `DevicesChanged` follows every connect and disconnect.
 - `ListBonds`, `ClearBonds`, `AddBond`, `UpdateBondName`
 - `StartPairing`, `CancelPairing`
 - `Accessory(request)`: answered `Ok` once queued or `Busy` when the queue is full. The result follows as `AccessoryCompletion` carrying the request's own id.
+- `MarkerOta(request)`: writes one marker OTA frame over GATT. The keyed response holds the status read from the same characteristic and the largest frame in bytes the marker link carries. A frame above that limit is answered `InvalidArgument`.
 
 An undecodable request, such as one a newer host defines, is answered `Error::Unsupported`.
 
 ### Relay
 `HostToDongle::Relay { unit, channel, bytes }` writes `bytes` unchanged to the
 tracker's L2CAP channel (Control = PSM 0x80, Data = PSM 0x81).
-`DongleToHost::Relay` carries traffic in the opposite direction.
+`DongleToHost::Relay` carries traffic in the opposite direction. A relayed
+control transfer follows a postcard-rpc header on the control endpoint. A
+relayed report has no header and uses the data endpoint. The dongle reads the
+key of a relayed control message to gate it and decodes no payload.
 
-With no shared control version, the dongle keeps device discovery and the OTA
-relay available. It accepts tracker `Hello` and `Ota` on the control channel and
-permits the marker OTA commands. Normal tracker traffic and pairing stay gated.
+When compatibility families differ, the dongle keeps device discovery and the
+OTA relay available if it supports the baseline OTA revision. It accepts
+tracker `Hello` and `Ota` on the control channel and permits `MarkerOta` on a
+connected marker board. Normal tracker traffic and pairing stay gated.
 
 Accessory addresses use canonical most-significant-byte-first order, matching native host Bluetooth addresses. Tracker UUID byte order is unchanged.
 
@@ -232,7 +241,7 @@ The dongle runs Embassy's trouble-host BLE stack on Nordic's SoftDevice Controll
 ## Current Status
 
 ### Implemented
-- [x] USB device speaking wire protocol `0.6.0` (bulk and EP0)
+- [x] USB device speaking wire protocol `0.7.0` (bulk and EP0)
 - [x] BLE central role with trouble-host stack
 - [x] Independent tracker/accessory connection budgets (three each, six total)
 - [x] L2CAP credit-based flow control for data transfer
@@ -337,6 +346,6 @@ bonds remain. It does not clear bonds or replace tracker firmware.
 
 ## See Also
 
-- `crates/odyssey-protocol` - postcard format generation 1 definitions (`v1::HostToDongle`, `v1::DongleToHost`); wire protocol version is numeric `0.6.0`
+- `crates/odyssey-protocol` - postcard wire definitions (`v1::HostToDongle`, `v1::DongleToHost`); wire protocol version is numeric `0.7.0`
 - [trouble-host](https://github.com/embassy-rs/trouble) - Embassy BLE host stack
 - [nrf-sdc](https://github.com/alexmoon/nrf-sdc) - Nordic SoftDevice Controller bindings

@@ -10,11 +10,11 @@ use odyssey_protocol::accessory::{
     Request as AccessoryRequest,
 };
 use odyssey_protocol::v1::frame::{Item, Reader};
+use odyssey_protocol::v1::rpc::{ERROR_KEY, HELLO_KEY, OTA_KEY, control_headers};
 use odyssey_protocol::v1::{
     BondRecord, BondedDevice, Capabilities, Channel, DONGLE_RX, DeviceKind, DongleRequest,
-    DongleResponse, DongleToHost, EP0_TRANSFER, Error, Hello, HostMsg, HostToDongle, MAX_DEVICES,
-    MAX_RELAYED_TRANSFER, PairingError, PairingStart, Request as TrackerRequest,
-    Response as TrackerResponse, UnitMsg, UpdateBondName,
+    DongleResponse, DongleToHost, EP0_TRANSFER, Error, Hello, HostToDongle, MAX_DEVICES,
+    MAX_RELAYED_TRANSFER, PairingError, PairingStart, UpdateBondName,
 };
 use trouble_host::prelude::BdAddr;
 
@@ -44,14 +44,13 @@ pub(crate) fn update_only_response(response: &DongleToHost) -> bool {
     }
 }
 
+const ERROR: [u8; 8] = ERROR_KEY.to_bytes();
+
 fn tracker_ota_response(transfer: &[u8]) -> bool {
     let mut found = false;
-    for item in Reader::<UnitMsg>::new(transfer) {
-        match item {
-            Item::Message(UnitMsg::Response {
-                id,
-                result: Ok(TrackerResponse::Hello(_) | TrackerResponse::Ota(_)) | Err(_),
-            }) if id != 0 => found = true,
+    for header in control_headers(transfer) {
+        match header {
+            Some((HELLO_KEY | OTA_KEY | ERROR, id)) if id != 0 => found = true,
             _ => return false,
         }
     }
@@ -73,12 +72,9 @@ fn update_only_accessory_event(event: &AccessoryEvent) -> bool {
 
 fn tracker_ota_request(transfer: &[u8]) -> bool {
     let mut found = false;
-    for item in Reader::<HostMsg>::new(transfer) {
-        match item {
-            Item::Message(HostMsg::Request {
-                id,
-                body: TrackerRequest::Hello(_) | TrackerRequest::Ota(_),
-            }) if id != 0 => found = true,
+    for header in control_headers(transfer) {
+        match header {
+            Some((HELLO_KEY | OTA_KEY, id)) if id != 0 => found = true,
             _ => return false,
         }
     }
@@ -96,8 +92,6 @@ fn update_only_accessory_request(request: &AccessoryRequest) -> bool {
                 ..
             }
             | AccessoryCommand::Disconnect { .. }
-            | AccessoryCommand::MarkerOta { .. }
-            | AccessoryCommand::MarkerOtaStatus { .. }
     )
 }
 
@@ -115,8 +109,8 @@ pub(crate) enum Link {
 }
 
 impl Link {
-    fn reply(self, id: u16, result: Result<DongleResponse, Error>) {
-        let response = DongleToHost::Response { id, result };
+    pub(crate) fn reply(self, id: u16, key: [u8; 8], result: Result<DongleResponse, Error>) {
+        let response = DongleToHost::Response { id, key, result };
         match self {
             Self::Bulk => {
                 if crate::HOST_RESPONSES.try_send(response).is_err() {
@@ -144,7 +138,7 @@ pub(crate) struct Host {
 
 impl Host {
     pub(crate) async fn handle_transfer(self, link: Link, transfer: &[u8]) {
-        for item in Reader::<HostToDongle>::new(transfer) {
+        for item in Reader::<HostToDongle>::new(Channel::Control, transfer) {
             if let Link::Ep0 { generation } = link
                 && generation != usb::generation()
             {
@@ -170,7 +164,9 @@ impl Host {
                 Item::Message(HostToDongle::Relay { .. }) => {
                     warn!("Host relay before negotiation or outside OTA-only scope ignored");
                 }
-                Item::Undecodable(id) => link.reply(id, Err(Error::Unsupported)),
+                Item::Undecodable(id) => {
+                    link.reply(id, ERROR_KEY.to_bytes(), Err(Error::Unsupported))
+                }
                 Item::Unknown(tag) => warn!("Unknown host message tag {}", tag),
                 Item::Malformed(kind) => {
                     warn!("Malformed host message: {:?}", defmt::Debug2Format(&kind));
@@ -187,31 +183,27 @@ impl Host {
         negotiated: bool,
         update_only: bool,
     ) {
+        let key = body.key();
         if !matches!(&body, DongleRequest::Hello(_))
             && !negotiated
             && !(update_only
                 && match &body {
                     DongleRequest::ListDevices
                     | DongleRequest::SubscribeDevices
-                    | DongleRequest::UnsubscribeDevices => true,
+                    | DongleRequest::UnsubscribeDevices
+                    | DongleRequest::MarkerOta(_) => true,
                     DongleRequest::Accessory(request) => update_only_accessory_request(request),
                     _ => false,
                 })
         {
-            link.reply(id, Err(Error::Unsupported));
-            return;
-        }
-        if let DongleRequest::Hello(host) = &body
-            && host.protocol.min > host.protocol.max
-        {
-            link.reply(id, Err(Error::InvalidArgument));
+            link.reply(id, key, Err(Error::Unsupported));
             return;
         }
         let result = match body {
             DongleRequest::Hello(host) => {
-                let hello = hello(link).negotiate(host);
+                let hello = hello(link);
                 let generation = usb::generation();
-                if hello.selected_protocol.is_some() {
+                if host.is_compatible() {
                     NORMAL_GENERATION.store(generation, Ordering::Relaxed);
                     OTA_GENERATION.store(u32::MAX, Ordering::Relaxed);
                 } else if hello.ota_revision == odyssey_protocol::OTA_PROTOCOL_REVISION {
@@ -257,7 +249,7 @@ impl Host {
                 info!("CancelPairing");
                 let was_active = pairing::is_active();
                 pairing::cancel();
-                link.reply(id, Ok(DongleResponse::Ok));
+                link.reply(id, key, Ok(DongleResponse::Ok));
                 if was_active {
                     pairing::report(Err(PairingError::Cancelled));
                 }
@@ -266,8 +258,14 @@ impl Host {
             DongleRequest::Accessory(request) => accessories::submit(request)
                 .map(|()| DongleResponse::Ok)
                 .map_err(|accessories::QueueFull| Error::Busy),
+            DongleRequest::MarkerOta(request) => {
+                match accessories::submit_marker_ota(link, id, key, request) {
+                    Ok(()) => return,
+                    Err(error) => Err(error),
+                }
+            }
         };
-        link.reply(id, result);
+        link.reply(id, key, result);
     }
 
     async fn bonds(self) -> List<BondedDevice, MAX_DEVICES> {
@@ -354,7 +352,6 @@ fn hello(link: Link) -> Hello {
         DeviceKind::Dongle,
         usb::PID,
         usb::device_serial(),
-        crate::FIRMWARE_SEMVER,
         BUILD_VERSION
             .parse()
             .expect("BUILD_VERSION length is asserted at compile time"),
@@ -393,6 +390,7 @@ pub(crate) async fn ep0_task(host: Host) -> ! {
 #[cfg(test)]
 mod tests {
     use odyssey_protocol::v1::frame::Writer;
+    use odyssey_protocol::v1::{HostMsg, Request as TrackerRequest};
 
     use super::*;
 

@@ -14,6 +14,7 @@
 use std::time::Duration;
 
 use odyssey_hub_common::accessory::AccessoryInfo;
+use odyssey_hub_common::firmware_version::{FirmwareChannel, FirmwareVersion};
 use odyssey_protocol::ota::{self, Request, Status};
 
 use super::Link;
@@ -55,19 +56,20 @@ pub(super) async fn update(
     .offered
     .ok_or_else(|| "No marker firmware is installable; connect this marker by USB".to_string())?
     .clone();
-    match radio_plan(&entry, status.firmware_version) {
+    let installed = link
+        .marker_firmware_version()
+        .parse::<FirmwareVersion>()
+        .ok();
+    let bundled = entry
+        .version
+        .parse::<FirmwareVersion>()
+        .map_err(|_unreadable| format!("Marker firmware version {} is invalid", entry.version))?;
+    match radio_plan(installed, &bundled) {
         RadioPlan::Install => {}
-        RadioPlan::Current => {
-            let [major, minor, patch] = status.firmware_version;
-            return Ok(format!(
-                "Marker firmware is up to date ({major}.{minor}.{patch})"
-            ));
-        }
-        RadioPlan::Newer => {
-            let [major, minor, patch] = status.firmware_version;
+        RadioPlan::Current => return Ok(format!("Marker firmware is up to date ({bundled})")),
+        RadioPlan::Newer(installed) => {
             return Err(format!(
-                "This marker runs firmware {major}.{minor}.{patch}, newer than the {} this Odyssey app carries; update Odyssey instead",
-                entry.version
+                "This marker runs firmware {installed}, newer than the {bundled} this Odyssey app carries; update Odyssey instead"
             ));
         }
     }
@@ -113,8 +115,7 @@ pub(super) async fn update(
     } else {
         None
     };
-    let app_version = firmware::parse_version(&entry.version)
-        .ok_or_else(|| "Marker app version is invalid".to_string())?;
+    let app_version = bundled;
     let app_image = firmware::ota::VerifiedImage {
         bytes: &app,
         manifest: app_file,
@@ -156,9 +157,13 @@ impl OtaTransport for MarkerOtaTransport<'_> {
         self.link.marker_ota_exchange(frame)
     }
 
+    fn max_frame(&self) -> usize {
+        self.link.marker_ota_frame()
+    }
+
     async fn verify_reconnected(
         &mut self,
-        app_version: [u32; 3],
+        app_version: &FirmwareVersion,
         netcore_release: u16,
     ) -> Result<bool, String> {
         let deadline = tokio::time::Instant::now() + APP_VERSION_TIMEOUT;
@@ -167,7 +172,12 @@ impl OtaTransport for MarkerOtaTransport<'_> {
             tokio::time::sleep(RECONNECT_RETRY_DELAY).await;
             if self.link.connect_for_update(self.info).await.is_ok()
                 && let Ok(status) = read_status(self.link).await
-                && status.firmware_version == app_version
+                && self
+                    .link
+                    .marker_firmware_version()
+                    .parse::<FirmwareVersion>()
+                    .ok()
+                    == Some(*app_version)
                 && status.netcore_release == netcore_release
             {
                 return Ok(true);
@@ -191,24 +201,22 @@ async fn read_status(link: &mut Link) -> Result<Status, String> {
 #[derive(Debug, PartialEq, Eq)]
 enum RadioPlan {
     Install,
-    /// Same `major.minor.patch` as the bundle.
     Current,
-    /// Newer than the bundle.
-    Newer,
+    Newer(FirmwareVersion),
 }
 
-/// The marker reports only its numeric version over OTA, so a same-core build
-/// counts as current here. The USB update path compares full identities.
-fn radio_plan(entry: &firmware::FirmwareEntry, installed: [u32; 3]) -> RadioPlan {
-    let Some(bundled) = entry.version_parts() else {
-        return RadioPlan::Current;
-    };
-    if installed == [0; 3] || firmware::version_newer(installed, bundled) {
-        RadioPlan::Install
-    } else if installed == bundled {
-        RadioPlan::Current
-    } else {
-        RadioPlan::Newer
+/// What a radio update does with `bundled` on a marker reporting `installed`. A marker
+/// with no readable identity, or a local Dev build, takes the bundle.
+fn radio_plan(installed: Option<FirmwareVersion>, bundled: &FirmwareVersion) -> RadioPlan {
+    match installed {
+        Some(installed) if installed.channel != FirmwareChannel::Dev => {
+            match installed.cmp(bundled) {
+                std::cmp::Ordering::Equal => RadioPlan::Current,
+                std::cmp::Ordering::Greater => RadioPlan::Newer(installed),
+                std::cmp::Ordering::Less => RadioPlan::Install,
+            }
+        }
+        _ => RadioPlan::Install,
     }
 }
 
@@ -217,16 +225,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn radio_installs_only_a_newer_core_and_reports_an_equal_one_as_current() {
-        let entry: firmware::FirmwareEntry = serde_json::from_value(serde_json::json!({
-            "version": "0.1.4-nightly.20261210.t103752.gf6829a8826cc",
-            "requires_bootloader": "1.0.0", "requires_netcore": 0, "min_desktop": "0.7.7",
-            "files": { "app": { "sha256": "00", "size": 1 } }
-        }))
-        .unwrap();
-        assert_eq!(radio_plan(&entry, [0, 1, 5]), RadioPlan::Newer);
-        assert_eq!(radio_plan(&entry, [0, 1, 4]), RadioPlan::Current);
-        assert_eq!(radio_plan(&entry, [0, 1, 3]), RadioPlan::Install);
-        assert_eq!(radio_plan(&entry, [0, 0, 0]), RadioPlan::Install);
+    fn radio_compares_full_identities() {
+        let v = |text: &str| text.parse::<FirmwareVersion>().unwrap();
+        let bundled = v("0.1.4-nightly.20261210.t103752.gf6829a8826cc");
+        let older_nightly = v("0.1.4-nightly.20261209.t010000.g000000000001");
+        let newer_nightly = v("0.1.4-nightly.20261211.t010000.g000000000002");
+        assert_eq!(
+            radio_plan(Some(older_nightly), &bundled),
+            RadioPlan::Install
+        );
+        assert_eq!(radio_plan(Some(bundled), &bundled), RadioPlan::Current);
+        assert_eq!(
+            radio_plan(Some(newer_nightly), &bundled),
+            RadioPlan::Newer(newer_nightly)
+        );
+        assert_eq!(
+            radio_plan(Some(v("0.1.5")), &bundled),
+            RadioPlan::Newer(v("0.1.5"))
+        );
+        assert_eq!(
+            radio_plan(Some(v("9.9.9-dev")), &bundled),
+            RadioPlan::Install
+        );
+        assert_eq!(radio_plan(None, &bundled), RadioPlan::Install);
     }
 }

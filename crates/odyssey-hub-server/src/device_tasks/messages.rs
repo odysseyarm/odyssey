@@ -66,7 +66,7 @@ pub(crate) enum DeviceTaskMessage {
     /// Send one acknowledged OTA frame and return the device's raw OTA status.
     OtaExchange {
         frame: Vec<u8>,
-        reply: Reply<[u8; 22]>,
+        reply: Reply<odyssey_protocol::v1::OtaStatus>,
     },
     /// Shot delay in milliseconds, applied live to the running handler.
     SetShotDelay(u16),
@@ -194,6 +194,10 @@ pub(crate) enum DongleTaskMessage {
     Accessory {
         command: odyssey_protocol::accessory::Command,
         reply: Reply<odyssey_protocol::accessory::Reply>,
+    },
+    MarkerOta {
+        request: Box<odyssey_protocol::v1::MarkerOtaExchange>,
+        reply: Reply<odyssey_protocol::v1::MarkerOtaReply>,
     },
     SubscribeAccessoryEvents {
         reply: Reply<tokio::sync::broadcast::Receiver<odyssey_protocol::accessory::Event>>,

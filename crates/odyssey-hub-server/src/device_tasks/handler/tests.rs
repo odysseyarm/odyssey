@@ -15,8 +15,8 @@ use odyssey_protocol::ImpactReport;
 use odyssey_protocol::image::{ImageCommand, ImageStatus, ImageStatusCode};
 use odyssey_protocol::v1::frame::{Item, Reader, Writer};
 use odyssey_protocol::v1::{
-    Capabilities, DeviceKind, Error as WireError, Hello, HostMsg, Request, Response, StreamAction,
-    TransportMode, UnitMsg,
+    Capabilities, Channel, DeviceKind, Error as WireError, Hello, HostMsg, Request, Response,
+    StreamAction, TransportMode, UnitMsg,
 };
 use odyssey_usb::device::VmDevice;
 use tokio::sync::{Mutex, RwLock, broadcast, mpsc, oneshot};
@@ -69,14 +69,10 @@ fn hello(capabilities: Capabilities, identity: &str) -> Hello {
         DeviceKind::Tracker,
         0x5211,
         UUID,
-        [1, 2, 3],
         identity.parse().expect("short enough"),
         capabilities,
         512,
     )
-    .negotiate(odyssey_protocol::v1::HostHello {
-        protocol: odyssey_protocol::PROTOCOL_RANGE,
-    })
 }
 
 /// Bonds a fake unit reports.
@@ -93,13 +89,19 @@ fn fake_bonds() -> [odyssey_protocol::v1::BondSlot; 2] {
     ]
 }
 
-fn encode(message: &UnitMsg) -> Vec<u8> {
+/// One message as a transfer, with the channel a unit sends it on.
+fn encode(message: &UnitMsg) -> (Channel, Vec<u8>) {
     let mut buffer = [0; TRANSFER_LIMIT];
     let mut writer = Writer::new(&mut buffer, TRANSFER_LIMIT);
     writer
         .push(message)
         .expect("a unit message fits one transfer");
-    writer.finish().to_vec()
+    let channel = if message.is_report() {
+        Channel::Data
+    } else {
+        Channel::Control
+    };
+    (channel, writer.finish().to_vec())
 }
 
 /// What a fake unit answers a request: it takes writes, stream switches and OTA steps and
@@ -114,7 +116,6 @@ fn answer(request: &Request, usb_mode: bool) -> Result<Response, WireError> {
                 staged: 0,
                 receiving: None,
                 offset: 0,
-                firmware_version: [1, 2, 3],
                 netcore_release: 0,
             }
             .encode(),
@@ -140,15 +141,18 @@ fn answer(request: &Request, usb_mode: bool) -> Result<Response, WireError> {
 /// The messages a fake unit sends for `request`. A unit that does not support images refuses
 /// image commands.
 fn respond(id: u16, request: &Request, images: bool, usb_mode: bool) -> Vec<UnitMsg> {
+    let key = request.key();
     let Request::ImageCommand(command) = request else {
         return vec![UnitMsg::Response {
             id,
+            key,
             result: answer(request, usb_mode),
         }];
     };
     if !images {
         return vec![UnitMsg::Response {
             id,
+            key,
             result: Err(WireError::Unsupported),
         }];
     }
@@ -161,6 +165,7 @@ fn respond(id: u16, request: &Request, images: bool, usb_mode: bool) -> Vec<Unit
     vec![
         UnitMsg::Response {
             id,
+            key,
             result: Ok(Response::Ok),
         },
         UnitMsg::ImageStatus(ImageStatus { generation, status }),
@@ -172,7 +177,7 @@ struct FakeLink {
     device: VmDevice,
     /// Everything the host sent over this link, in order.
     sent: mpsc::UnboundedReceiver<Request>,
-    to_host: mpsc::Sender<Vec<u8>>,
+    to_host: mpsc::Sender<(Channel, Vec<u8>)>,
 }
 
 impl FakeLink {
@@ -200,12 +205,12 @@ impl FakeLink {
 
     fn spawn(images: bool, usb_mode: bool, hello: Hello) -> Self {
         let (writer, mut written) = mpsc::channel::<Vec<u8>>(64);
-        let (to_host, incoming) = mpsc::channel::<Vec<u8>>(64);
+        let (to_host, incoming) = mpsc::channel::<(Channel, Vec<u8>)>(64);
         let (log, sent) = mpsc::unbounded_channel();
         let replies = to_host.clone();
         tokio::spawn(async move {
             while let Some(transfer) = written.recv().await {
-                for item in Reader::<HostMsg>::new(&transfer) {
+                for item in Reader::<HostMsg>::new(Channel::Control, &transfer) {
                     let Item::Message(HostMsg::Request { id, body }) = item else {
                         continue;
                     };
@@ -226,7 +231,7 @@ impl FakeLink {
     /// A USB link whose cable was pulled after the probe: every send fails at once.
     fn unplugged() -> VmDevice {
         let (writer, _) = mpsc::channel::<Vec<u8>>(1);
-        let (_, incoming) = mpsc::channel::<Vec<u8>>(1);
+        let (_, incoming) = mpsc::channel::<(Channel, Vec<u8>)>(1);
         VmDevice::from_hello_channels(hello(ALL_CAPABILITIES, IDENTITY), writer, incoming)
     }
 

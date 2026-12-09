@@ -134,7 +134,7 @@ async fn fielded_legacy_usb_update_preserves_stage1_and_reaches_protocol_one() -
         .into_device()?;
     let hello = device.hello();
     eros::ensure!(
-        hello.protocol.contains(odyssey_protocol::DEVICE_PROTOCOL),
+        hello.protocol_compatibility().is_eq(),
         "the updated unit must speak this build's protocol, found {:?}",
         hello.protocol
     );

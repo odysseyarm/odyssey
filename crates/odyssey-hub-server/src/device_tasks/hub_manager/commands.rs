@@ -41,22 +41,17 @@ pub(super) fn dispatch(
                 },
             };
             let control = match command {
-                DongleTaskMessage::Accessory { command, mut reply } => {
-                    if reply.is_closed() {
-                        continue;
-                    }
-                    if requests.len() >= odyssey_protocol::accessory::MAX_PENDING_REQUESTS {
-                        let _ =
-                            reply.send(Err(odyssey_protocol::accessory::Error::Busy.to_string()));
-                        continue;
-                    }
+                DongleTaskMessage::Accessory { command, reply } => {
                     let hub = hub.clone();
-                    requests.spawn(async move {
-                        let result = tokio::select! {
-                            () = reply.closed() => return,
-                            result = hub.accessory_request(command) => result.map_err(|error| error.to_string()),
-                        };
-                        let _ = reply.send(result);
+                    dispatch_accessory(&mut requests, reply, async move {
+                        hub.accessory_request(command).await
+                    });
+                    continue;
+                }
+                DongleTaskMessage::MarkerOta { request, reply } => {
+                    let hub = hub.clone();
+                    dispatch_accessory(&mut requests, reply, async move {
+                        hub.marker_ota_exchange(*request).await
                     });
                     continue;
                 }
@@ -80,12 +75,34 @@ pub(super) fn dispatch(
     (control_rx, lifetime)
 }
 
+fn dispatch_accessory<T: Send + 'static>(
+    requests: &mut JoinSet<()>,
+    mut reply: Reply<T>,
+    operation: impl Future<Output = odyssey_usb::Result<T>> + Send + 'static,
+) {
+    if reply.is_closed() {
+        return;
+    }
+    if requests.len() >= odyssey_protocol::accessory::MAX_PENDING_REQUESTS {
+        let _ = reply.send(Err(odyssey_protocol::accessory::Error::Busy.to_string()));
+        return;
+    }
+    requests.spawn(async move {
+        let result = tokio::select! {
+            () = reply.closed() => return,
+            result = operation => result.map_err(|error| error.to_string()),
+        };
+        let _ = reply.send(result);
+    });
+}
+
 #[cfg(all(test, feature = "sim"))]
 mod tests {
     use odyssey_protocol::accessory::{Command, Completion, Error};
     use odyssey_protocol::v1::frame::{Item, Reader, Writer};
     use odyssey_protocol::v1::{
-        Capabilities, DeviceKind, DongleRequest, DongleResponse, DongleToHost, Hello, HostToDongle,
+        Capabilities, Channel, DeviceKind, DongleRequest, DongleResponse, DongleToHost, Hello,
+        HostToDongle,
     };
     use odyssey_protocol::{FirmwareVersionString, USB_INTERFACE_PROTOCOL};
     use odyssey_usb::device::Session;
@@ -95,19 +112,19 @@ mod tests {
 
     const TRANSFER_LIMIT: usize = 512;
 
-    fn transfer(message: &DongleToHost) -> Vec<u8> {
+    fn transfer(message: &DongleToHost) -> (Channel, Vec<u8>) {
         let mut buffer = [0; TRANSFER_LIMIT];
         let mut writer = Writer::new(&mut buffer, TRANSFER_LIMIT);
         writer
             .push(message)
             .expect("a dongle message fits one transfer");
-        writer.finish().to_vec()
+        (Channel::Control, writer.finish().to_vec())
     }
 
     async fn request(requests: &mut mpsc::Receiver<Vec<u8>>) -> (u16, DongleRequest) {
         let bytes = requests.recv().await.expect("the host sent a message");
         let Some(Item::Message(HostToDongle::Request { id, body })) =
-            Reader::<HostToDongle>::new(&bytes).next()
+            Reader::<HostToDongle>::new(Channel::Control, &bytes).next()
         else {
             panic!("expected a dongle request, got {bytes:?}");
         };
@@ -129,17 +146,14 @@ mod tests {
             DeviceKind::Dongle,
             0x5212,
             [9; 6],
-            [1, 0, 0],
             FirmwareVersionString::default(),
             Capabilities::default(),
             512,
-        )
-        .negotiate(odyssey_protocol::v1::HostHello {
-            protocol: odyssey_protocol::PROTOCOL_RANGE,
-        });
+        );
         replies
             .send(transfer(&DongleToHost::Response {
                 id,
+                key: body.key(),
                 result: Ok(DongleResponse::Hello(hello)),
             }))
             .await
@@ -184,6 +198,7 @@ mod tests {
             .unwrap();
         let proof = async {
             let (id, body) = request(&mut requests).await;
+            let key = body.key();
             let DongleRequest::Accessory(sent) = body else {
                 panic!("unexpected dongle request: {body:?}");
             };
@@ -197,6 +212,7 @@ mod tests {
             replies
                 .send(transfer(&DongleToHost::Response {
                     id,
+                    key,
                     result: Ok(DongleResponse::Ok),
                 }))
                 .await

@@ -10,6 +10,34 @@ pub const DEMAND_UUID: [u8; 16] = 0x9b7a0002_4f4e_4f44_5953_53455941524du128.to_
 pub const MODE_UUID: [u8; 16] = 0x9b7a0003_4f4e_4f44_5953_53455941524du128.to_be_bytes();
 /// Since: Unreleased.
 pub const OTA_UUID: [u8; 16] = 0x9b7a0004_4f4e_4f44_5953_53455941524du128.to_be_bytes();
+/// Largest OTA write at the default 23-byte ATT MTU, excluding the 3-byte header. A link with a
+/// larger negotiated MTU carries frames up to [`max_ota_frame`].
+pub const MAX_OTA_WRITE: usize = 20;
+
+/// Largest OTA frame in bytes one acknowledged write carries at `att_mtu`, bounded by
+/// [`crate::v1::MAX_OTA_FRAME`] and never below [`MAX_OTA_WRITE`].
+///
+/// Since: Unreleased.
+#[must_use]
+pub const fn max_ota_frame(att_mtu: u16) -> u16 {
+    let payload = att_mtu.saturating_sub(3) as usize;
+    let frame = if payload > crate::v1::MAX_OTA_FRAME {
+        crate::v1::MAX_OTA_FRAME
+    } else if payload < MAX_OTA_WRITE {
+        MAX_OTA_WRITE
+    } else {
+        payload
+    };
+    frame as u16
+}
+
+const _: () = {
+    assert!(max_ota_frame(0) == MAX_OTA_WRITE as u16);
+    assert!(max_ota_frame(23) == MAX_OTA_WRITE as u16);
+    assert!(max_ota_frame(100) == 97);
+    assert!(max_ota_frame(247) == crate::v1::MAX_OTA_FRAME as u16);
+};
+
 /// Read/write characteristic for the negotiated `v1` `Hello` exchange.
 ///
 /// The host writes a framed `HostMsg::Request` with request id 1 and `Request::Hello`; the board

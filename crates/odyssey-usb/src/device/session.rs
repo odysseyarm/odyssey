@@ -1,7 +1,7 @@
 //! What a connection attempt found out before and while it said hello.
 
 use odyssey_protocol::v1::Hello;
-use odyssey_protocol::{DATA_SCHEMA_HASH, PROTOCOL_RANGE, USB_INTERFACE_PROTOCOL};
+use odyssey_protocol::{DATA_SCHEMA_HASH, USB_INTERFACE_PROTOCOL};
 
 use super::VmDevice;
 use crate::{Error, Result};
@@ -31,7 +31,7 @@ pub enum Session<D = VmDevice> {
     },
     /// The peer only speaks older wire protocols. Only USB DFU reaches it.
     UpdateRequired,
-    /// The peer's minimum wire-protocol version exceeds the maximum supported by this build.
+    /// The peer belongs to a newer compatibility family.
     /// It gets no control or streams until Desktop updates.
     DesktopUpdateRequired,
 }
@@ -68,39 +68,24 @@ pub(super) fn interface_generation(interface_protocol: u8) -> InterfaceGeneratio
     }
 }
 
-/// The session for a peer that answered `Hello`: ready only after validating negotiated selection.
-pub(super) fn judge<D>(device: D, hello: Hello, allow_ota: bool) -> Result<Session<D>> {
-    if hello.protocol.min > hello.protocol.max {
-        return Err(Error::unexpected(&hello));
-    }
-    if hello.protocol.min > PROTOCOL_RANGE.max {
-        return match hello.selected_protocol {
-            None => Ok(Session::DesktopUpdateRequired),
-            Some(_) => Err(Error::unexpected(&hello)),
-        };
-    }
-    if hello.protocol.max < PROTOCOL_RANGE.min {
-        return match hello.selected_protocol {
-            None if allow_ota && hello.ota_revision == odyssey_protocol::OTA_PROTOCOL_REVISION => {
-                Ok(Session::UpdateOnly {
-                    device,
-                    hello: Box::new(hello),
-                })
+/// The session for a peer that answered `Hello`.
+pub(super) fn judge<D>(device: D, hello: Hello, allow_ota: bool) -> Session<D> {
+    match hello.protocol_compatibility() {
+        std::cmp::Ordering::Equal => Session::Ready {
+            device,
+            hello: Box::new(hello),
+        },
+        std::cmp::Ordering::Greater => Session::DesktopUpdateRequired,
+        std::cmp::Ordering::Less
+            if allow_ota && hello.ota_revision == odyssey_protocol::OTA_PROTOCOL_REVISION =>
+        {
+            Session::UpdateOnly {
+                device,
+                hello: Box::new(hello),
             }
-            None => Ok(Session::UpdateRequired),
-            Some(_) => Err(Error::unexpected(&hello)),
-        };
+        }
+        std::cmp::Ordering::Less => Session::UpdateRequired,
     }
-    // Both peers derive the selection from the two ranges, so any other answer is a protocol error.
-    if hello.selected_protocol.is_none()
-        || hello.selected_protocol != PROTOCOL_RANGE.common(&hello.protocol)
-    {
-        return Err(Error::unexpected(&hello));
-    }
-    Ok(Session::Ready {
-        device,
-        hello: Box::new(hello),
-    })
 }
 
 /// A unit and this build disagree about the data-channel schema.
@@ -116,38 +101,33 @@ pub struct SchemaMismatch {
 
 /// Compares the unit's data-schema hash with this build's.
 ///
-/// Only a unit that selected a version of this build's range is compared: report schemas are
-/// identical across one range and expected to differ outside it. The caller decides what a
-/// mismatch means, for example to warn on a development build and refuse streams otherwise.
+/// Only a peer in this build's protocol family is compared.
 ///
 /// Since: Unreleased.
 #[must_use]
 pub fn schema_mismatch(hello: &Hello) -> Option<SchemaMismatch> {
-    let same_range = hello
-        .selected_protocol
-        .is_some_and(|version| PROTOCOL_RANGE.contains(version));
-    (same_range && hello.data_schema_hash != DATA_SCHEMA_HASH).then_some(SchemaMismatch {
-        unit: hello.data_schema_hash,
-        host: DATA_SCHEMA_HASH,
-    })
+    (hello.protocol_compatibility() == std::cmp::Ordering::Equal
+        && hello.data_schema_hash != DATA_SCHEMA_HASH)
+        .then_some(SchemaMismatch {
+            unit: hello.data_schema_hash,
+            host: DATA_SCHEMA_HASH,
+        })
 }
 
 #[cfg(test)]
 mod tests {
-    use odyssey_protocol::v1::{Capabilities, DeviceKind, ProtocolRange};
+    use odyssey_protocol::v1::{Capabilities, DeviceKind};
     use odyssey_protocol::{DEVICE_PROTOCOL, FirmwareVersionString};
 
     use super::*;
 
-    fn hello(protocol: ProtocolRange, hash: [u8; 8]) -> Hello {
+    fn hello(protocol: [u16; 3], hash: [u8; 8]) -> Hello {
         Hello {
             kind: DeviceKind::Tracker,
             product_id: 0x5210,
             serial: [0; 6],
-            firmware_semver: [1, 0, 0],
             firmware_version: FirmwareVersionString::default(),
             protocol,
-            selected_protocol: Some(DEVICE_PROTOCOL),
             data_schema_hash: hash,
             capabilities: Capabilities::default(),
             ota_revision: 0,
@@ -174,143 +154,57 @@ mod tests {
     }
 
     #[test]
-    fn negotiation_selects_common_implemented_protocol() {
+    fn newer_patch_enters_ready_in_the_same_family() {
+        let mut patch = DEVICE_PROTOCOL;
+        patch[2] += 1;
         assert!(matches!(
-            judge((), hello(PROTOCOL_RANGE, DATA_SCHEMA_HASH), true).expect("valid selection"),
+            judge((), hello(patch, DATA_SCHEMA_HASH), true),
             Session::Ready { .. }
         ));
     }
 
     #[test]
-    fn disjoint_ranges_keep_update_diagnosis() {
-        for newer in [
-            ProtocolRange {
-                min: [0, 7, 0],
-                max: [0, 7, 1],
-            },
-            ProtocolRange {
-                min: [0, 6, 1],
-                max: [0, 6, 1],
-            },
-        ] {
-            assert!(matches!(
-                judge(
-                    (),
-                    Hello {
-                        selected_protocol: None,
-                        ..hello(newer, DATA_SCHEMA_HASH)
-                    },
-                    true,
-                ),
-                Ok(Session::DesktopUpdateRequired)
-            ));
-        }
-        let older = ProtocolRange {
-            min: [0, 5, 0],
-            max: [0, 5, 9],
-        };
+    fn disjoint_families_keep_update_diagnosis() {
         assert!(matches!(
-            judge(
-                (),
-                Hello {
-                    selected_protocol: None,
-                    ..hello(older, DATA_SCHEMA_HASH)
-                },
-                true,
-            ),
-            Ok(Session::UpdateRequired)
+            judge((), hello([1, 0, 0], DATA_SCHEMA_HASH), true),
+            Session::DesktopUpdateRequired
+        ));
+        assert!(matches!(
+            judge((), hello([0, 5, 9], DATA_SCHEMA_HASH), true),
+            Session::UpdateRequired
         ));
     }
 
     #[test]
     fn older_radio_peer_keeps_only_its_supported_updater() {
-        let mut peer = hello(
-            ProtocolRange {
-                min: [0, 5, 0],
-                max: [0, 5, 9],
-            },
-            DATA_SCHEMA_HASH,
-        );
-        peer.selected_protocol = None;
+        let mut peer = hello([0, 5, 9], DATA_SCHEMA_HASH);
         peer.ota_revision = odyssey_protocol::OTA_PROTOCOL_REVISION;
         assert!(matches!(
             judge((), peer.clone(), true),
-            Ok(Session::UpdateOnly { .. })
+            Session::UpdateOnly { .. }
         ));
         assert!(matches!(
             judge((), peer.clone(), false),
-            Ok(Session::UpdateRequired)
+            Session::UpdateRequired
         ));
         peer.ota_revision += 1;
-        assert!(matches!(judge((), peer, true), Ok(Session::UpdateRequired)));
+        assert!(matches!(judge((), peer, true), Session::UpdateRequired));
     }
 
     #[test]
-    fn malformed_or_invalid_negotiation_never_reaches_ready() {
-        let malformed = ProtocolRange {
-            min: [0, 7, 0],
-            max: [0, 6, 0],
-        };
-        let unsupported_selection = Hello {
-            selected_protocol: Some([0, 6, 1]),
-            ..hello(
-                ProtocolRange {
-                    min: [0, 6, 0],
-                    max: [0, 6, 1],
-                },
-                DATA_SCHEMA_HASH,
-            )
-        };
-        let missing_selection = Hello {
-            selected_protocol: None,
-            ..hello(PROTOCOL_RANGE, DATA_SCHEMA_HASH)
-        };
-        let selection_outside_peer_range = Hello {
-            selected_protocol: Some(DEVICE_PROTOCOL),
-            ..hello(
-                ProtocolRange {
-                    min: [0, 7, 0],
-                    max: [0, 7, 1],
-                },
-                DATA_SCHEMA_HASH,
-            )
-        };
-        for invalid in [
-            hello(malformed, DATA_SCHEMA_HASH),
-            unsupported_selection,
-            missing_selection,
-            selection_outside_peer_range,
-        ] {
-            assert!(matches!(
-                judge((), invalid, true),
-                Err(Error::UnexpectedReply(_))
-            ));
-        }
-    }
-
-    #[test]
-    fn schema_comparison_uses_selected_protocol() {
+    fn schema_comparison_applies_only_to_compatible_families() {
         let other_hash = [0xAA; 8];
         assert_eq!(
-            schema_mismatch(&hello(PROTOCOL_RANGE, other_hash)),
+            schema_mismatch(&hello(DEVICE_PROTOCOL, other_hash)),
             Some(SchemaMismatch {
                 unit: other_hash,
                 host: DATA_SCHEMA_HASH
             })
         );
         assert_eq!(
-            schema_mismatch(&hello(PROTOCOL_RANGE, DATA_SCHEMA_HASH)),
+            schema_mismatch(&hello(DEVICE_PROTOCOL, DATA_SCHEMA_HASH)),
             None
         );
-        let advertised_current_but_unselected = Hello {
-            selected_protocol: None,
-            ..hello(PROTOCOL_RANGE, other_hash)
-        };
-        assert_eq!(schema_mismatch(&advertised_current_but_unselected), None);
-        let selected_other = Hello {
-            selected_protocol: Some([0, 5, 0]),
-            ..hello(PROTOCOL_RANGE, other_hash)
-        };
-        assert_eq!(schema_mismatch(&selected_other), None);
+        assert_eq!(schema_mismatch(&hello([0, 5, 9], other_hash)), None);
     }
 }
