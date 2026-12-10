@@ -62,9 +62,6 @@
           format = treefmt.${system}.config.build.check self;
         }
       );
-      legacyPackages = forAllSystems (system: {
-        inherit (projects.${system}) publicCache;
-      });
       formatter = forAllSystems (system: treefmt.${system}.config.build.wrapper);
     };
 }

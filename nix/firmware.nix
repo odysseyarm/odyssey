@@ -751,22 +751,6 @@ let
     );
 in
 {
-  # Firmware packages that compile odyssey-cv. Their ELFs keep DWARF for
-  # probe-rs, so publicCache in default.nix excludes them.
-  privatePackages =
-    lib.concatMap
-      (board: [
-        "firmware-${board}-app-a"
-        "firmware-${board}-app-b"
-        "firmware-${board}-images"
-        "firmware-${board}-images-dual-bank"
-        "firmware-${board}-local-pack"
-      ])
-      [
-        "lite1"
-        "legacy-atslite"
-      ]
-    ++ [ "firmware-local-pack" ];
   packages =
     lib.mapAttrs' (name: drv: lib.nameValuePair "firmware-lite1-${name}" drv) lite1
     // lib.mapAttrs' (name: drv: lib.nameValuePair "firmware-legacy-atslite-${name}" drv) legacyAtslite

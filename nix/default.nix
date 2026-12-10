@@ -267,29 +267,6 @@ in
       wire-proofs = wireProofs;
       slot-table-proofs = slotTableProofs;
     };
-  # Trusted builders publish approved closures and finished runtime outputs.
-  # Dependencies compiled from odyssey-cv stay in the private cache.
-  publicCache = {
-    closures =
-      builtins.removeAttrs firmware.packages firmware.privatePackages
-      // firmware.checks
-      // sdk.packages
-      // sdk.checks
-      // {
-        inherit (host.packages) xtask;
-      };
-    private-closures = {
-      host = host.packages.host;
-      tracking = host.packages.tracking;
-    };
-    outputs =
-      desktopNixos.packages
-      // lib.optionalAttrs (system == "x86_64-linux") {
-        release-proofs = releaseProofs;
-        wire-proofs = wireProofs;
-        slot-table-proofs = slotTableProofs;
-      };
-  };
   devShells = {
     default = shell;
     sdk = sdk.devShell;

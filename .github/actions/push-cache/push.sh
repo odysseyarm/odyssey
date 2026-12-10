@@ -20,16 +20,12 @@ printf '%s\n' "$push_plan"
 if [[ $push_plan == *'Nothing changed.'* ]]; then
   exit 0
 fi
-if [[ $push_plan =~ Changes\ to\ push\ to\ ([^:]+): ]]; then
-  remote=${BASH_REMATCH[1]}
-else
-  echo 'Could not determine remote from jj push dry-run; refusing push' >&2
+if [[ $push_plan != *'Changes to push to '* ]]; then
   exit 1
 fi
 
 system=$(nix eval --impure --raw --expr builtins.currentSystem)
 declare -A checked=()
-declare -A registered=()
 saw_change=false
 while IFS= read -r line; do
   [[ $line == *bookmark:* ]] || continue
@@ -51,19 +47,20 @@ while IFS= read -r line; do
   fi
   if [[ ! ${checked[$commit]+present} ]]; then
     uri="git+file://${git_repo}?rev=${commit}"
-    bash "$cache_action_path/build.sh" "$uri"
-    nix build --no-link --max-jobs 2 --cores 3 "$uri#checks.$system.host-lint"
+    nix build -L --no-link "$uri#host" "$uri#tracking" "$uri#xtask"
+    lint="$uri#checks.$system.host-lint"
+    nix build --no-link --max-jobs 2 --cores 3 "$lint"
+    builds="$uri#host $uri#tracking $uri#xtask $lint"
+    for check in host-tests tracking-tests; do
+      test_build="$uri#checks.$system.$check"
+      if nix path-info --offline "$test_build" >/dev/null 2>&1; then
+        builds+=" $test_build"
+      fi
+    done
+    PATHS= PUBLIC_BUILDS= PRIVATE_BUILDS="$builds" bash "$cache_action_path/upload.sh" ||
+      echo "Private cache upload failed for $commit" >&2
     checked[$commit]=1
   fi
-  remote_literal=$(jq -cn --arg remote "$remote" '$remote')
-  outgoing=$(jj log --no-graph -r "(ancestors($commit) ~ ancestors(remote_bookmarks(remote=$remote_literal)) | $commit) ~ root()" -T 'commit_id ++ "\n"')
-  while IFS= read -r revision; do
-    [[ -n $revision ]] || continue
-    [[ ${registered[$revision]+present} ]] && continue
-    uri="git+file://${git_repo}?rev=${revision}"
-    bash "$cache_action_path/local.sh" --register "$uri"
-    registered[$revision]=1
-  done <<<"$outgoing"
 done <<<"$push_plan"
 if ! "$saw_change"; then
   echo 'Unrecognized jj push plan; refusing unchecked push.' >&2
@@ -74,6 +71,4 @@ if [ "$confirmed" != "$push_plan" ]; then
   echo 'Push targets changed during checks; retry push.' >&2
   exit 1
 fi
-jj git push "$@"
-# The cache is an optimisation: a failed upload stays queued and never fails the push.
-bash "$cache_action_path/local.sh" --flush || echo 'Cache upload failed; outputs stay queued for the next flush.' >&2
+exec jj git push "$@"

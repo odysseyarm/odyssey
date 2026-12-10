@@ -39,28 +39,8 @@ jobs:
         id: deps
         if: steps.impact.outputs.tracking == 'true'
         run: nix build -L --no-link .#tracking
-      - name: Cache tracking package graph privately
-        if: >-
-          steps.deps.outcome == 'success' &&
-          github.repository == 'odysseyarm/odyssey' &&
-          (
-            (
-              (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') &&
-              (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
-            ) ||
-            (
-              github.event_name == 'pull_request' &&
-              github.event.pull_request.head.repo.full_name == github.repository &&
-              github.actor != 'dependabot[bot]'
-            )
-          )
-        uses: ./.github/actions/push-cache
-        with:
-          private-builds: .#tracking
-          private-signing-key: ${{ secrets.PRIVATE_CACHE_SIGNING_KEY }}
-          private-access-key-id: ${{ secrets.PRIVATE_CACHE_ACCESS_KEY_ID }}
-          private-secret-access-key: ${{ secrets.PRIVATE_CACHE_SECRET_ACCESS_KEY }}
       - name: Test regression contracts
+        id: tracking_tests
         if: steps.impact.outputs.tracking == 'true'
         run: nix build -L --no-link .#checks.x86_64-linux.tracking-tests
       - name: Build tracking runner
@@ -99,3 +79,23 @@ jobs:
             surface-report.json
             scene-tool-evidence/
           if-no-files-found: warn
+      - name: Cache tracking package and test graphs privately
+        if: >-
+          !cancelled() &&
+          github.repository == 'odysseyarm/odyssey' &&
+          steps.deps.outcome == 'success' &&
+          (github.event_name == 'merge_group' ||
+           ((github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') &&
+            (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')) ||
+           (github.event_name == 'pull_request' &&
+            github.event.pull_request.head.repo.full_name == github.repository &&
+            github.actor != 'dependabot[bot]'))
+        continue-on-error: true
+        uses: ./.github/actions/push-cache
+        with:
+          private-builds: >-
+            .#tracking
+            ${{ steps.tracking_tests.outcome == 'success' && '.#checks.x86_64-linux.tracking-tests' || '' }}
+          private-signing-key: ${{ secrets.PRIVATE_CACHE_SIGNING_KEY }}
+          private-access-key-id: ${{ secrets.PRIVATE_CACHE_ACCESS_KEY_ID }}
+          private-secret-access-key: ${{ secrets.PRIVATE_CACHE_SECRET_ACCESS_KEY }}
