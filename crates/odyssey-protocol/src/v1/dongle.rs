@@ -103,8 +103,7 @@ pub enum HostToDongle {
         /// What to do.
         body: DongleRequest,
     },
-    /// One complete transfer for a tracker. The dongle does not decode it, so a tracker of any
-    /// protocol version relays; it checks the length against its buffers only.
+    /// One complete tracker transfer. An update-only dongle accepts only bootstrap and OTA traffic.
     Relay {
         /// Uuid of the tracker.
         #[cfg_attr(feature = "serde", serde(with = "serde_bytes"))]

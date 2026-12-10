@@ -79,35 +79,6 @@ code_enum! {
 }
 
 code_enum! {
-    /// Image an OTA transfer targets.
-    ///
-    /// Since: Unreleased.
-    OtaImage {
-        Application = 0,
-        NetCore = 1,
-    }
-}
-
-code_enum! {
-    /// Result of the last OTA request. Codes equal [`ota::Code`](crate::ota::Code).
-    ///
-    /// Since: Unreleased.
-    OtaCode {
-        Ok = 0,
-        InvalidFrame = 1,
-        Busy = 2,
-        Unsupported = 3,
-        Size = 4,
-        Offset = 5,
-        Alignment = 6,
-        Flash = 7,
-        Checksum = 8,
-        Image = 9,
-        State = 10,
-    }
-}
-
-code_enum! {
     /// Report stream a [`StreamUpdate`](super::StreamUpdate) switches.
     ///
     /// `Markers` covers every marker report form: dense, sparse and the legacy two-sensor one.

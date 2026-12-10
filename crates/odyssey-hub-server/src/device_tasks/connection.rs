@@ -69,7 +69,9 @@ pub(super) enum Connection {
 /// Sorts a connection attempt. Only errors that are not a gate outcome stay errors.
 pub(super) fn classify(attempt: Result<Session>) -> Result<Connection> {
     match attempt {
-        Ok(Session::Ready { device, hello }) => Ok(Connection::Ready { device, hello }),
+        Ok(Session::Ready { device, hello } | Session::UpdateOnly { device, hello }) => {
+            Ok(Connection::Ready { device, hello })
+        }
         Ok(Session::UpdateRequired) => Ok(Connection::Unserved(Unserved::UpdateRequired)),
         Ok(Session::DesktopUpdateRequired) => {
             info!("A unit requires a newer Odyssey Desktop");

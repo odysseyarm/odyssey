@@ -1,15 +1,20 @@
 //! Host requests. Bulk transfers and EP0 vendor requests carry the same `HostToDongle` messages.
-//! Relayed unit bytes are never decoded here.
+//! Unnegotiated relay traffic is limited to tracker Hello and OTA messages.
 
-use core::sync::atomic::Ordering;
+use core::sync::atomic::{AtomicU32, Ordering};
 
 use defmt::{info, warn};
 use odyssey_protocol::List;
+use odyssey_protocol::accessory::{
+    Command as AccessoryCommand, Event as AccessoryEvent, Profile as AccessoryProfile,
+    Request as AccessoryRequest,
+};
 use odyssey_protocol::v1::frame::{Item, Reader};
 use odyssey_protocol::v1::{
     BondRecord, BondedDevice, Capabilities, Channel, DONGLE_RX, DeviceKind, DongleRequest,
-    DongleResponse, DongleToHost, EP0_TRANSFER, Error, Hello, HostToDongle, MAX_DEVICES,
-    MAX_RELAYED_TRANSFER, PairingError, PairingStart, UpdateBondName,
+    DongleResponse, DongleToHost, EP0_TRANSFER, Error, Hello, HostMsg, HostToDongle, MAX_DEVICES,
+    MAX_RELAYED_TRANSFER, PairingError, PairingStart, Request as TrackerRequest,
+    Response as TrackerResponse, UnitMsg, UpdateBondName,
 };
 use trouble_host::prelude::BdAddr;
 
@@ -17,6 +22,84 @@ use crate::ble::central::{self, ActiveConnections, DeviceQueues};
 use crate::ble::{Transfer, accessories, security};
 use crate::storage::{BondData, Settings};
 use crate::{control, pairing, usb};
+
+static NORMAL_GENERATION: AtomicU32 = AtomicU32::new(u32::MAX);
+static OTA_GENERATION: AtomicU32 = AtomicU32::new(u32::MAX);
+
+pub(crate) fn update_only() -> bool {
+    OTA_GENERATION.load(Ordering::Relaxed) == usb::generation()
+}
+
+pub(crate) fn update_only_response(response: &DongleToHost) -> bool {
+    match response {
+        DongleToHost::Response { .. } | DongleToHost::DevicesChanged(_) => true,
+        DongleToHost::Relay {
+            channel: Channel::Control,
+            bytes,
+            ..
+        } => tracker_ota_response(&bytes.0),
+        DongleToHost::AccessoryCompletion(_) => true,
+        DongleToHost::AccessoryEvent(event) => update_only_accessory_event(event),
+        _ => false,
+    }
+}
+
+fn tracker_ota_response(transfer: &[u8]) -> bool {
+    let mut found = false;
+    for item in Reader::<UnitMsg>::new(transfer) {
+        match item {
+            Item::Message(UnitMsg::Response {
+                id,
+                result: Ok(TrackerResponse::Hello(_) | TrackerResponse::Ota(_)) | Err(_),
+            }) if id != 0 => found = true,
+            _ => return false,
+        }
+    }
+    found
+}
+
+fn update_only_accessory_event(event: &AccessoryEvent) -> bool {
+    match event {
+        AccessoryEvent::Discovered { profile, .. }
+        | AccessoryEvent::Connected { profile, .. }
+        | AccessoryEvent::Notification { profile, .. } => {
+            *profile == AccessoryProfile::MarkerControlBoard
+        }
+        AccessoryEvent::Disconnected { .. }
+        | AccessoryEvent::Error { .. }
+        | AccessoryEvent::PairingWindow { .. } => true,
+    }
+}
+
+fn tracker_ota_request(transfer: &[u8]) -> bool {
+    let mut found = false;
+    for item in Reader::<HostMsg>::new(transfer) {
+        match item {
+            Item::Message(HostMsg::Request {
+                id,
+                body: TrackerRequest::Hello(_) | TrackerRequest::Ota(_),
+            }) if id != 0 => found = true,
+            _ => return false,
+        }
+    }
+    found
+}
+
+fn update_only_accessory_request(request: &AccessoryRequest) -> bool {
+    matches!(
+        request.command,
+        AccessoryCommand::Capabilities()
+            | AccessoryCommand::Scan { .. }
+            | AccessoryCommand::Connect {
+                profile: AccessoryProfile::MarkerControlBoard,
+                enroll: false,
+                ..
+            }
+            | AccessoryCommand::Disconnect { .. }
+            | AccessoryCommand::MarkerOta { .. }
+            | AccessoryCommand::MarkerOtaStatus { .. }
+    )
+}
 
 const BUILD_VERSION: &str = env!("ODYSSEY_BUILD_VERSION");
 const _: () = assert!(
@@ -60,27 +143,32 @@ pub(crate) struct Host {
 }
 
 impl Host {
-    pub(crate) async fn handle_transfer(self, link: Link, transfer: &[u8], negotiated: &mut bool) {
+    pub(crate) async fn handle_transfer(self, link: Link, transfer: &[u8]) {
         for item in Reader::<HostToDongle>::new(transfer) {
             if let Link::Ep0 { generation } = link
                 && generation != usb::generation()
             {
                 return;
             }
+            let generation = usb::generation();
+            let negotiated = NORMAL_GENERATION.load(Ordering::Relaxed) == generation;
+            let update_only = OTA_GENERATION.load(Ordering::Relaxed) == generation;
             match item {
                 Item::Message(HostToDongle::Request { id: 0, .. }) => {
                     warn!("Host request with id 0 ignored");
                 }
                 Item::Message(HostToDongle::Request { id, body }) => {
-                    self.request(link, id, body, negotiated).await;
+                    self.request(link, id, body, negotiated, update_only).await;
                 }
                 Item::Message(HostToDongle::Relay {
                     unit,
-                    channel,
+                    channel: Channel::Control,
                     bytes,
-                }) if *negotiated => self.relay(unit, channel, bytes).await,
+                }) if negotiated || (update_only && tracker_ota_request(&bytes.0)) => {
+                    self.relay(unit, Channel::Control, bytes).await;
+                }
                 Item::Message(HostToDongle::Relay { .. }) => {
-                    warn!("Host relay before Hello negotiation ignored");
+                    warn!("Host relay before negotiation or outside OTA-only scope ignored");
                 }
                 Item::Undecodable(id) => link.reply(id, Err(Error::Unsupported)),
                 Item::Unknown(tag) => warn!("Unknown host message tag {}", tag),
@@ -91,15 +179,48 @@ impl Host {
         }
     }
 
-    async fn request(self, link: Link, id: u16, body: DongleRequest, negotiated: &mut bool) {
-        if !matches!(&body, DongleRequest::Hello(_)) && !*negotiated {
+    async fn request(
+        self,
+        link: Link,
+        id: u16,
+        body: DongleRequest,
+        negotiated: bool,
+        update_only: bool,
+    ) {
+        if !matches!(&body, DongleRequest::Hello(_))
+            && !negotiated
+            && !(update_only
+                && match &body {
+                    DongleRequest::ListDevices
+                    | DongleRequest::SubscribeDevices
+                    | DongleRequest::UnsubscribeDevices => true,
+                    DongleRequest::Accessory(request) => update_only_accessory_request(request),
+                    _ => false,
+                })
+        {
             link.reply(id, Err(Error::Unsupported));
+            return;
+        }
+        if let DongleRequest::Hello(host) = &body
+            && host.protocol.min > host.protocol.max
+        {
+            link.reply(id, Err(Error::InvalidArgument));
             return;
         }
         let result = match body {
             DongleRequest::Hello(host) => {
                 let hello = hello(link).negotiate(host);
-                *negotiated = hello.selected_protocol.is_some();
+                let generation = usb::generation();
+                if hello.selected_protocol.is_some() {
+                    NORMAL_GENERATION.store(generation, Ordering::Relaxed);
+                    OTA_GENERATION.store(u32::MAX, Ordering::Relaxed);
+                } else if hello.ota_revision == odyssey_protocol::OTA_PROTOCOL_REVISION {
+                    NORMAL_GENERATION.store(u32::MAX, Ordering::Relaxed);
+                    OTA_GENERATION.store(generation, Ordering::Relaxed);
+                } else {
+                    NORMAL_GENERATION.store(u32::MAX, Ordering::Relaxed);
+                    OTA_GENERATION.store(u32::MAX, Ordering::Relaxed);
+                }
                 Ok(DongleResponse::Hello(hello))
             }
             DongleRequest::ListDevices => Ok(DongleResponse::Devices(
@@ -229,7 +350,7 @@ impl Host {
 }
 
 fn hello(link: Link) -> Hello {
-    Hello::new(
+    let mut hello = Hello::new(
         DeviceKind::Dongle,
         usb::PID,
         usb::device_serial(),
@@ -239,7 +360,9 @@ fn hello(link: Link) -> Hello {
             .expect("BUILD_VERSION length is asserted at compile time"),
         Capabilities::BOND_MANAGEMENT | Capabilities::FIRMWARE_IDENTITY,
         link.max_message() as u16,
-    )
+    );
+    hello.ota_revision = odyssey_protocol::OTA_PROTOCOL_REVISION;
+    hello
 }
 
 fn start_pairing(start: PairingStart) -> DongleResponse {
@@ -252,18 +375,45 @@ fn start_pairing(start: PairingStart) -> DongleResponse {
 
 #[embassy_executor::task]
 pub(crate) async fn ep0_task(host: Host) -> ! {
-    let mut generation = usb::generation();
-    let mut negotiated = false;
     loop {
         let command = control::COMMANDS.receive().await;
         if command.generation != usb::generation() {
             continue;
         }
-        if generation != command.generation {
-            generation = command.generation;
-            negotiated = false;
+        host.handle_transfer(
+            Link::Ep0 {
+                generation: command.generation,
+            },
+            &command.bytes,
+        )
+        .await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use odyssey_protocol::v1::frame::Writer;
+
+    use super::*;
+
+    #[test]
+    fn update_only_relay_rejects_non_ota_tracker_commands() {
+        fn accepted(request: TrackerRequest) -> bool {
+            let mut bytes = [0; 256];
+            let len = {
+                let mut writer = Writer::new(&mut bytes, 256);
+                writer
+                    .push(&HostMsg::Request {
+                        id: 1,
+                        body: request,
+                    })
+                    .unwrap();
+                writer.finish().len()
+            };
+            tracker_ota_request(&bytes[..len])
         }
-        host.handle_transfer(Link::Ep0 { generation }, &command.bytes, &mut negotiated)
-            .await;
+
+        assert!(accepted(TrackerRequest::Ota(List::default())));
+        assert!(!accepted(TrackerRequest::PowerOff));
     }
 }

@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use odyssey_hub_common::device::{Device, DfuMode, EventsTransport, Transport};
+use odyssey_hub_common::device::{Device, DeviceGate, DfuMode, EventsTransport, Transport};
 use odyssey_protocol::v1::{Hello, Prop, PropId};
 use odyssey_usb::device::VmDevice;
 use tokio::sync::mpsc;
@@ -108,16 +108,22 @@ impl HubManager {
             control: false,
             dfu: DfuMode::None,
             auto_transport: TransportSelection::for_hello(&hello) == TransportSelection::Automatic,
-            gate: schema_gate(uuid, &hello),
+            gate: if hello.selected_protocol.is_none()
+                || self.hub.hello().selected_protocol.is_none()
+            {
+                DeviceGate::UpdateRequired
+            } else {
+                schema_gate(uuid, &hello)
+            },
             firmware_identity: firmware_identity(uuid, &hello).unwrap_or_default(),
             firmware_version: hello.firmware_semver,
             events_transport: EventsTransport::Bluetooth,
             events_connected: false,
             product_id: hello.product_id,
             name: self.device_name(&vm_device, address).await,
-            netcore_known: false,
-            netcore_release: 0,
-            bootloader_version: [0, 0, 0],
+            netcore_known: hello.ota_netcore != 0,
+            netcore_release: hello.ota_netcore,
+            bootloader_version: hello.ota_bootloader,
         };
 
         // A unit already connected over USB gets the BLE events merged into its handler.
@@ -165,6 +171,8 @@ impl HubManager {
         let connected = async {
             let connection = classify(VmDevice::open_via_mux(hub, address).await)?;
             if let Connection::Ready { device, hello } = &connection
+                && hello.selected_protocol.is_some()
+                && self.hub.hello().selected_protocol.is_some()
                 && TransportSelection::for_hello(hello) == TransportSelection::Manual
             {
                 device.clear_all_streams().await?;

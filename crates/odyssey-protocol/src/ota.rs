@@ -28,11 +28,6 @@ pub const MAX_FRAME: usize = 245;
 ///
 /// Since: Unreleased.
 pub const STATUS_LEN: usize = 22;
-/// First byte of every status. Hosts refuse a status with any other version before they send
-/// data, so a device speaking a different protocol generation is never written to.
-///
-/// Since: Unreleased.
-pub const PROTOCOL_VERSION: u8 = 1;
 
 /// Image a transfer targets.
 ///
@@ -94,12 +89,14 @@ impl core::fmt::Display for Code {
 impl core::error::Error for Code {}
 
 const OP_QUERY: u8 = 0;
+/// Encoded status query.
+pub const QUERY_FRAME: [u8; 1] = [OP_QUERY];
 const OP_BEGIN: u8 = 1;
 const OP_DATA: u8 = 2;
 const OP_COMMIT: u8 = 3;
 const OP_ABORT: u8 = 4;
 const BEGIN_LEN: usize = 10;
-const DATA_HEADER_LEN: usize = 5;
+pub(crate) const DATA_HEADER_LEN: usize = 5;
 
 /// One request from the host.
 ///
@@ -229,7 +226,7 @@ impl Status {
             Some(Image::NetCore) => 2,
         };
         let mut output = [0; STATUS_LEN];
-        output[0] = PROTOCOL_VERSION;
+        output[0] = crate::OTA_PROTOCOL_REVISION;
         output[1] = self.error as u8;
         output[2] = self.app_slot;
         output[3] = (self.supported & 3) | ((self.staged & 3) << 2) | (receiving << 4);
@@ -251,7 +248,7 @@ impl Status {
     ///
     /// Since: Unreleased.
     pub fn decode(input: &[u8]) -> Result<Self, Code> {
-        if input.len() != STATUS_LEN || input[0] != PROTOCOL_VERSION {
+        if input.len() != STATUS_LEN || input[0] != crate::OTA_PROTOCOL_REVISION {
             return Err(Code::InvalidFrame);
         }
         let error = code_from_byte(input[1]).ok_or(Code::InvalidFrame)?;

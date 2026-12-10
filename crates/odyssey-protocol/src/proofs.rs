@@ -72,7 +72,7 @@ fn ota_status_accepts_only_protocol_version() {
     let mut bytes = status.encode();
     assert_eq!(crate::ota::Status::decode(&bytes), Ok(status));
     let version: u8 = kani::any();
-    kani::assume(version != crate::ota::PROTOCOL_VERSION);
+    kani::assume(version != crate::OTA_PROTOCOL_REVISION);
     bytes[0] = version;
     assert_eq!(
         crate::ota::Status::decode(&bytes),
@@ -98,7 +98,7 @@ fn ota_status_keeps_frozen_flags_and_little_endian_fields() {
         netcore_release: 0xabcd,
     };
     let bytes = status.encode();
-    assert_eq!(bytes[0], crate::ota::PROTOCOL_VERSION);
+    assert_eq!(bytes[0], crate::OTA_PROTOCOL_REVISION);
     assert_eq!(bytes[1], 0);
     assert_eq!(bytes[2], 2);
     assert_eq!(bytes[3], 0b01_1011);

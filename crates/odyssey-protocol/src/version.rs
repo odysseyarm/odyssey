@@ -43,9 +43,25 @@ pub const DATA_SCHEMA_HASH: [u8; 8] =
 /// Since: Unreleased.
 pub const USB_INTERFACE_PROTOCOL: u8 = 1;
 
+/// Wire revision of the shared radio OTA codec. Zero denotes no updater in Hello.
+pub const OTA_PROTOCOL_REVISION: u8 = 1;
+
+/// Wire revision of the marker pairing-window advertisement.
+pub const MARKER_PAIRING_STATE_REVISION: u8 = 1;
+
 #[cfg(test)]
 mod tests {
     use super::compatible_protocol_range;
+
+    #[test]
+    fn compatible_bumps_share_the_older_version() {
+        for (older, newer) in [([0, 6, 0], [0, 6, 1]), ([1, 2, 0], [1, 3, 0])] {
+            let old = compatible_protocol_range(older);
+            let new = compatible_protocol_range(newer);
+            assert_eq!(old.common(&new), Some(older));
+            assert_eq!(new.common(&old), Some(older));
+        }
+    }
 
     #[test]
     fn supported_ranges_follow_semver_compatibility_boundaries() {

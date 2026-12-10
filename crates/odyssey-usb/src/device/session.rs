@@ -1,7 +1,7 @@
 //! What a connection attempt found out before and while it said hello.
 
 use odyssey_protocol::v1::Hello;
-use odyssey_protocol::{DATA_SCHEMA_HASH, DEVICE_PROTOCOL, PROTOCOL_RANGE, USB_INTERFACE_PROTOCOL};
+use odyssey_protocol::{DATA_SCHEMA_HASH, PROTOCOL_RANGE, USB_INTERFACE_PROTOCOL};
 
 use super::VmDevice;
 use crate::{Error, Result};
@@ -22,6 +22,13 @@ pub enum Session<D = VmDevice> {
         /// What the peer reported about itself.
         hello: Box<Hello>,
     },
+    /// The peer needs a firmware update and supports the baseline updater on this link.
+    UpdateOnly {
+        /// The open connection, restricted to OTA.
+        device: D,
+        /// What the peer reported about itself.
+        hello: Box<Hello>,
+    },
     /// The peer only speaks older wire protocols. Only USB DFU reaches it.
     UpdateRequired,
     /// The peer's minimum wire-protocol version exceeds the maximum supported by this build.
@@ -37,7 +44,7 @@ impl<D> Session<D> {
     pub fn into_device(self) -> Result<D> {
         match self {
             Self::Ready { device, .. } => Ok(device),
-            Self::UpdateRequired => Err(Error::UpdateRequired),
+            Self::UpdateRequired | Self::UpdateOnly { .. } => Err(Error::UpdateRequired),
             Self::DesktopUpdateRequired => Err(Error::DesktopUpdateRequired),
         }
     }
@@ -62,7 +69,7 @@ pub(super) fn interface_generation(interface_protocol: u8) -> InterfaceGeneratio
 }
 
 /// The session for a peer that answered `Hello`: ready only after validating negotiated selection.
-pub(super) fn judge<D>(device: D, hello: Hello) -> Result<Session<D>> {
+pub(super) fn judge<D>(device: D, hello: Hello, allow_ota: bool) -> Result<Session<D>> {
     if hello.protocol.min > hello.protocol.max {
         return Err(Error::unexpected(&hello));
     }
@@ -74,13 +81,19 @@ pub(super) fn judge<D>(device: D, hello: Hello) -> Result<Session<D>> {
     }
     if hello.protocol.max < PROTOCOL_RANGE.min {
         return match hello.selected_protocol {
+            None if allow_ota && hello.ota_revision == odyssey_protocol::OTA_PROTOCOL_REVISION => {
+                Ok(Session::UpdateOnly {
+                    device,
+                    hello: Box::new(hello),
+                })
+            }
             None => Ok(Session::UpdateRequired),
             Some(_) => Err(Error::unexpected(&hello)),
         };
     }
-    if hello.selected_protocol != Some(DEVICE_PROTOCOL)
-        || !PROTOCOL_RANGE.contains(DEVICE_PROTOCOL)
-        || !hello.protocol.contains(DEVICE_PROTOCOL)
+    // Both peers derive the selection from the two ranges, so any other answer is a protocol error.
+    if hello.selected_protocol.is_none()
+        || hello.selected_protocol != PROTOCOL_RANGE.common(&hello.protocol)
     {
         return Err(Error::unexpected(&hello));
     }
@@ -103,15 +116,17 @@ pub struct SchemaMismatch {
 
 /// Compares the unit's data-schema hash with this build's.
 ///
-/// Only a unit that selected this build's protocol is compared: the schema of another version is
-/// expected to differ. The caller decides what a mismatch means, for example to warn on a
-/// development build and refuse streams otherwise.
+/// Only a unit that selected a version of this build's range is compared: report schemas are
+/// identical across one range and expected to differ outside it. The caller decides what a
+/// mismatch means, for example to warn on a development build and refuse streams otherwise.
 ///
 /// Since: Unreleased.
 #[must_use]
 pub fn schema_mismatch(hello: &Hello) -> Option<SchemaMismatch> {
-    let same_protocol = hello.selected_protocol == Some(DEVICE_PROTOCOL);
-    (same_protocol && hello.data_schema_hash != DATA_SCHEMA_HASH).then_some(SchemaMismatch {
+    let same_range = hello
+        .selected_protocol
+        .is_some_and(|version| PROTOCOL_RANGE.contains(version));
+    (same_range && hello.data_schema_hash != DATA_SCHEMA_HASH).then_some(SchemaMismatch {
         unit: hello.data_schema_hash,
         host: DATA_SCHEMA_HASH,
     })
@@ -119,8 +134,8 @@ pub fn schema_mismatch(hello: &Hello) -> Option<SchemaMismatch> {
 
 #[cfg(test)]
 mod tests {
-    use odyssey_protocol::FirmwareVersionString;
     use odyssey_protocol::v1::{Capabilities, DeviceKind, ProtocolRange};
+    use odyssey_protocol::{DEVICE_PROTOCOL, FirmwareVersionString};
 
     use super::*;
 
@@ -135,6 +150,9 @@ mod tests {
             selected_protocol: Some(DEVICE_PROTOCOL),
             data_schema_hash: hash,
             capabilities: Capabilities::default(),
+            ota_revision: 0,
+            ota_bootloader: [0; 3],
+            ota_netcore: 0,
             max_message: 512,
         }
     }
@@ -158,7 +176,7 @@ mod tests {
     #[test]
     fn negotiation_selects_common_implemented_protocol() {
         assert!(matches!(
-            judge((), hello(PROTOCOL_RANGE, DATA_SCHEMA_HASH)).expect("valid selection"),
+            judge((), hello(PROTOCOL_RANGE, DATA_SCHEMA_HASH), true).expect("valid selection"),
             Session::Ready { .. }
         ));
     }
@@ -181,7 +199,8 @@ mod tests {
                     Hello {
                         selected_protocol: None,
                         ..hello(newer, DATA_SCHEMA_HASH)
-                    }
+                    },
+                    true,
                 ),
                 Ok(Session::DesktopUpdateRequired)
             ));
@@ -196,10 +215,34 @@ mod tests {
                 Hello {
                     selected_protocol: None,
                     ..hello(older, DATA_SCHEMA_HASH)
-                }
+                },
+                true,
             ),
             Ok(Session::UpdateRequired)
         ));
+    }
+
+    #[test]
+    fn older_radio_peer_keeps_only_its_supported_updater() {
+        let mut peer = hello(
+            ProtocolRange {
+                min: [0, 5, 0],
+                max: [0, 5, 9],
+            },
+            DATA_SCHEMA_HASH,
+        );
+        peer.selected_protocol = None;
+        peer.ota_revision = odyssey_protocol::OTA_PROTOCOL_REVISION;
+        assert!(matches!(
+            judge((), peer.clone(), true),
+            Ok(Session::UpdateOnly { .. })
+        ));
+        assert!(matches!(
+            judge((), peer.clone(), false),
+            Ok(Session::UpdateRequired)
+        ));
+        peer.ota_revision += 1;
+        assert!(matches!(judge((), peer, true), Ok(Session::UpdateRequired)));
     }
 
     #[test]
@@ -238,7 +281,10 @@ mod tests {
             missing_selection,
             selection_outside_peer_range,
         ] {
-            assert!(matches!(judge((), invalid), Err(Error::UnexpectedReply(_))));
+            assert!(matches!(
+                judge((), invalid, true),
+                Err(Error::UnexpectedReply(_))
+            ));
         }
     }
 

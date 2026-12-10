@@ -607,6 +607,7 @@ async fn recv_loop<P: PagSensor, const Q: usize, const R: usize>(
         // `None` when another task answers.
         let result: Option<Result<Response, Error>> = if !matches!(&body, Request::Hello(_))
             && !device_control::is_negotiated(origin)
+            && !(matches!(&body, Request::Ota(_)) && device_control::ota_ready(origin))
         {
             Some(Err(Error::Unsupported))
         } else {

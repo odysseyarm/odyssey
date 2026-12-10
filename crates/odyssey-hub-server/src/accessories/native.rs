@@ -206,8 +206,10 @@ mod tests {
     #[test]
     fn service_data_detects_nameless_marker_without_assuming_pairing_mode() {
         let marker = Uuid::from_bytes(marker_control::SERVICE_UUID);
-        let mut service_data =
-            HashMap::from([(marker, vec![marker_control::PAIRING_STATE_VERSION, 30])]);
+        let mut service_data = HashMap::from([(
+            marker,
+            vec![odyssey_protocol::MARKER_PAIRING_STATE_REVISION, 30],
+        )]);
         assert_eq!(
             detected_type("", &[], &service_data),
             Some(AccessoryType::MarkerControlBoard)
@@ -230,11 +232,14 @@ mod tests {
         );
         service_data.insert(
             Uuid::from_bytes(marker_control::DEMAND_UUID),
-            vec![marker_control::PAIRING_STATE_VERSION, 30],
+            vec![odyssey_protocol::MARKER_PAIRING_STATE_REVISION, 30],
         );
         assert_eq!(advertised_pairing_window(&service_data), None);
         assert_eq!(detected_type("", &[], &service_data), None);
-        service_data.insert(marker, vec![marker_control::PAIRING_STATE_VERSION, 0]);
+        service_data.insert(
+            marker,
+            vec![odyssey_protocol::MARKER_PAIRING_STATE_REVISION, 0],
+        );
         assert_eq!(advertised_pairing_window(&service_data), Some(0));
     }
 }

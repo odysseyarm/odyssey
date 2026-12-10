@@ -458,11 +458,11 @@ impl AccessoryManager {
                         Vec::new()
                     }
                 };
-                let ready_dongles = self
-                    .dongle_list
-                    .snapshot()
-                    .into_iter()
-                    .filter(|dongle| dongle.state == crate::device_tasks::DongleState::Ready);
+                let ready_dongles = self.dongle_list.snapshot().into_iter().filter(|dongle| {
+                    self.dongle_list
+                        .task_sender(&dongle.id)
+                        .is_some_and(|sender| !sender.is_closed())
+                });
                 descriptors.extend(ready_dongles.map(|dongle| RadioDescriptor {
                     radio: AccessoryRadio::Dongle {
                         id: dongle.id.clone(),
@@ -911,7 +911,7 @@ impl SessionContext {
         };
         self.state(AccessoryConnectionState::Connecting, None, true)
             .await;
-        if let Err(error) = link.connect(&self.info, false).await {
+        if let Err(error) = link.connect_for_update(&self.info).await {
             let _ = link.disconnect(false).await;
             return Err(format!(
                 "Could not connect to marker over selected Bluetooth radio: {error}"

@@ -134,7 +134,7 @@ fn hello(
     let serial: [u8; 6] = crate::utils::device_id()[..6]
         .try_into()
         .expect("device id is 8 bytes");
-    Hello::new(
+    let mut hello = Hello::new(
         DeviceKind::Tracker,
         product_id,
         serial,
@@ -144,7 +144,14 @@ fn hello(
             .expect("validated firmware version fits protocol identity"),
         CAPABILITIES,
         origin.max_message(),
-    )
+    );
+    if matches!(origin, Origin::Ble { .. }) {
+        hello.ota_bootloader = crate::bootloader_version::bootloader_version();
+        hello.ota_netcore = crate::ble::netcore::netcore_release();
+    } else {
+        hello.ota_revision = 0;
+    }
+    hello
 }
 
 async fn handle_request(
@@ -166,7 +173,11 @@ async fn handle_request(
                 firmware_version_string,
             )
             .negotiate(host);
-            device_control::set_negotiated(origin, hello.selected_protocol.is_some());
+            device_control::set_negotiated(
+                origin,
+                host.protocol.min <= host.protocol.max,
+                hello.selected_protocol.is_some(),
+            );
             respond(origin, id, Ok(Response::Hello(hello)), false).await;
         }
 

@@ -169,7 +169,7 @@ Two links carry `HostToDongle`:
 A `Response` goes back on the link its request arrived on. Everything the dongle sends unprompted (`DevicesChanged`, `PairingResult`, `AccessoryCompletion`, `AccessoryEvent`, and `Relay`) is bulk IN only, so a host reads bulk IN before it starts pairing and never polls EP0 for events. A host enters Odyssey DFU with a standard USB DFU `DETACH` on the DFU runtime interface.
 
 ### Requests (`HostToDongle::Request { id, body }`)
-- `Hello`: identity, firmware version, protocol range, schema hash, limits. First request on every link.
+- `Hello`: identity, firmware version, control protocol range, OTA relay revision, schema hash, and limits. First request on every link.
 - `ListDevices`, `SubscribeDevices`, `UnsubscribeDevices`: connected trackers (up to three). While subscribed, `DevicesChanged` follows every connect and disconnect.
 - `ListBonds`, `ClearBonds`, `AddBond`, `UpdateBondName`
 - `StartPairing`, `CancelPairing`
@@ -178,7 +178,13 @@ A `Response` goes back on the link its request arrived on. Everything the dongle
 An undecodable request, such as one a newer host defines, is answered `Error::Unsupported`.
 
 ### Relay
-`HostToDongle::Relay { unit, channel, bytes }` writes `bytes` to that unit's L2CAP channel (Control = PSM 0x80, Data = PSM 0x81) unchanged. Every SDU received from a unit becomes `DongleToHost::Relay` with its channel. The dongle never decodes unit bytes and checks lengths only (`MAX_RELAYED_TRANSFER`, one BLE SDU).
+`HostToDongle::Relay { unit, channel, bytes }` writes `bytes` unchanged to the
+tracker's L2CAP channel (Control = PSM 0x80, Data = PSM 0x81).
+`DongleToHost::Relay` carries traffic in the opposite direction.
+
+With no shared control version, the dongle keeps device discovery and the OTA
+relay available. It accepts tracker `Hello` and `Ota` on the control channel and
+permits the marker OTA commands. Normal tracker traffic and pairing stay gated.
 
 Accessory addresses use canonical most-significant-byte-first order, matching native host Bluetooth addresses. Tracker UUID byte order is unchanged.
 
@@ -200,7 +206,7 @@ Markers use standard SMP and six separate persistent accessory bond slots, one p
 
 Only host MarkerDemand commands renew the board lease. Queued demand older than two seconds is rejected. No dongle renewal timer exists. The board's six-second lease limits stale ON demand after a host failure. Just Works enrollment gives no MITM resistance inside the physical pairing window.
 
-`MarkerMode { address, mode }` writes the board's Mode characteristic (`Auto = 0`, `Off = 1`, `On = 2`) on an existing marker session and completes only after the GATT write acknowledgement. It was appended after `MarkerDemand`, so existing command indices are unchanged. The characteristic is discovered when the command arrives, which leaves connecting to boards without it unaffected. The host uses the command to reset a board that a short button press left in On/Off back to Auto. Then it disconnects.
+`MarkerMode { address, mode }` writes the board's Mode characteristic (`Auto = 0`, `Off = 1`, `On = 2`) on an existing marker session and completes only after the GATT write acknowledgement. The characteristic is discovered when the command arrives, which leaves connecting to boards without it unaffected. The host uses the command to reset a board that a short button press left in On/Off back to Auto. Then it disconnects.
 
 
 ## BLE Implementation

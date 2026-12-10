@@ -235,7 +235,7 @@ async fn non_usb_link_is_rejected_before_any_wire_request() {
     let (_replies, incoming) = mpsc::channel(8);
     let mut transport = Transport::from_channels(outgoing, incoming);
     transport.kind = LinkKind::Relayed;
-    let device = VmDevice::start(transport);
+    let device = VmDevice::start(transport, false);
     device.core.hello.set(hello(512)).unwrap();
     assert!(matches!(
         device.stream_images(config()).await,

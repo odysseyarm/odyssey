@@ -34,6 +34,24 @@ impl DeviceHandler {
     ) {
         let uuid = self.device.uuid;
         self.hub_device = Some((hub, address));
+        if !events_device.control_ready() {
+            if self.connections.control_device.is_none() {
+                self.device.bootloader_version = events_device.hello().ota_bootloader;
+                self.device.netcore_release = events_device.hello().ota_netcore;
+                self.device.netcore_known = self.device.netcore_release != 0;
+                self.connections.events_device = Some(events_device);
+                self.events_owner = Some(owner);
+                self.device.gate = DeviceGate::UpdateRequired;
+                self.device.events_connected = false;
+                self.device.events_transport = EventsTransport::Bluetooth;
+                self.sensors.stop();
+                self.send_device_update().await;
+                self.emit_state_changed();
+            } else {
+                self.attach_standby(events_device, owner).await;
+            }
+            return;
+        }
         let previous_gate = self.device.gate;
         self.device.gate = if streams_refused(events_device.hello()) {
             DeviceGate::SchemaMismatch
@@ -145,7 +163,10 @@ impl DeviceHandler {
         }
         info!("AddEventsDevice - keeping BLE link of {uuid:02x?} as standby next to USB");
         self.events_owner = Some(owner);
-        let sensors = if self.image_session.is_some() || self.image_reboot_required {
+        let sensors = if !link.control_ready()
+            || self.image_session.is_some()
+            || self.image_reboot_required
+        {
             SensorStreams::stopped()
         } else {
             SensorStreams::start(&link, uuid).await
@@ -260,10 +281,13 @@ impl DeviceHandler {
         if let Some(usb) = self.connections.events_device.take() {
             detach_streams(&usb, &mut self.sensors);
         }
+        self.device.events_connected = standby.device.control_ready();
+        if !self.device.events_connected {
+            self.device.gate = DeviceGate::UpdateRequired;
+        }
         self.connections.events_device = Some(standby.device);
         self.sensors = standby.sensors;
         self.device.events_transport = EventsTransport::Bluetooth;
-        self.device.events_connected = true;
     }
 
     /// Take the firmware version and schema state from the `Hello` of a freshly attached USB
@@ -349,7 +373,7 @@ impl DeviceHandler {
         // wired unit's events went with the control connection, so the handler ends.
         let has_independent_ble_events = self.connections.events_device.is_some()
             && self.device.events_transport == EventsTransport::Bluetooth
-            && self.device.events_connected;
+            && (self.device.events_connected || self.device.gate == DeviceGate::UpdateRequired);
         if !has_independent_ble_events {
             // The wired events device is stale, so ending makes the device leave the UI.
             self.connections.events_device = None;
@@ -359,15 +383,13 @@ impl DeviceHandler {
         }
 
         self.device.transport = Transport::UsbMux;
-        // The net core can only be read over USB control, and it may be
-        // replaced while the cable is out, so the old reading is stale.
-        self.device.netcore_release = 0;
-        self.device.netcore_known = false;
-        // The bootloader is replaced by a USB DFU, so a reading from before the
-        // cable left is stale too.
-        self.device.bootloader_version = [0, 0, 0];
         if let Some(events) = &self.connections.events_device {
-            spawn_packet_probes(&self.self_tx, events);
+            self.device.netcore_release = events.hello().ota_netcore;
+            self.device.netcore_known = self.device.netcore_release != 0;
+            self.device.bootloader_version = events.hello().ota_bootloader;
+            if events.control_ready() {
+                spawn_packet_probes(&self.self_tx, events);
+            }
         }
         // USB control is gone, so this is not a direct-USB handler any more. The next
         // USB re-plug must send AddControlDevice.

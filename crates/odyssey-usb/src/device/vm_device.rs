@@ -56,6 +56,7 @@ pub(super) struct Core {
     pub(super) requests: Arc<super::request_table::RequestTable<Response>>,
     pub(super) tx: TransferTx,
     pub(super) hello: OnceLock<Hello>,
+    relay_only: bool,
     streams: streams::Streams,
     /// Where the dispatcher sends image messages while a capture session runs.
     pub(super) images: Mutex<Option<mpsc::Sender<UnitMsg>>>,
@@ -78,6 +79,7 @@ impl Core {
         body: Request,
         timeout: Duration,
     ) -> Result<Response> {
+        self.check_request(&body)?;
         let (slot, answer) = self.requests.reserve()?;
         self.sender()
             .send(&HostMsg::Request { id: slot.id, body })
@@ -106,8 +108,19 @@ impl Core {
 
     /// Sends a request whose answer nobody awaits.
     pub(super) async fn send_detached(&self, body: Request) -> Result<()> {
+        self.check_request(&body)?;
         let id = self.requests.detached_id();
         self.sender().send(&HostMsg::Request { id, body }).await
+    }
+
+    fn check_request(&self, request: &Request) -> Result<()> {
+        if self.hello.get().is_some_and(|hello| {
+            (self.relay_only || hello.selected_protocol.is_none())
+                && !matches!(request, Request::Ota(_))
+        }) {
+            return Err(Error::UpdateRequired);
+        }
+        Ok(())
     }
 
     /// Asks the unit to stop every stream, re-sending until it acknowledges.
@@ -144,7 +157,7 @@ pub struct VmDevice {
 
 impl VmDevice {
     /// Starts the client tasks on `transport`. The peer has not said hello yet.
-    fn start(transport: Transport) -> Self {
+    fn start(transport: Transport, relay_only: bool) -> Self {
         let Transport {
             writer,
             incoming,
@@ -157,6 +170,7 @@ impl VmDevice {
             requests: Arc::new(super::request_table::RequestTable::new()),
             tx: TransferTx { writer, limit },
             hello: OnceLock::new(),
+            relay_only,
             streams: streams::Streams::default(),
             images: Mutex::new(None),
             pairing: tokio::sync::Mutex::new(pairing),
@@ -196,9 +210,9 @@ impl VmDevice {
     }
 
     /// Says hello on a fresh link and judges the answer.
-    async fn open(transport: Transport) -> Result<Session> {
+    async fn open(transport: Transport, relay_only: bool) -> Result<Session> {
         let radio = transport.kind.is_radio();
-        let device = Self::start(transport);
+        let device = Self::start(transport, relay_only);
         let answer = device
             .core
             .request_within(
@@ -222,7 +236,7 @@ impl VmDevice {
         };
         // Once only: `open` is the sole writer, before any clone exists.
         let _ = device.core.hello.set(hello.clone());
-        judge(device, hello)
+        judge(device, hello, radio)
     }
 
     /// Opens a simulated unit over in-process channels of whole transfers, with the descriptor
@@ -247,7 +261,7 @@ impl VmDevice {
             }
             InterfaceGeneration::Current => {}
         }
-        Self::open(Transport::from_channels(outgoing, incoming)).await
+        Self::open(Transport::from_channels(outgoing, incoming), false).await
     }
 
     /// A simulated link whose peer already said hello, for tests that play the unit by hand.
@@ -259,7 +273,7 @@ impl VmDevice {
         outgoing: mpsc::Sender<Vec<u8>>,
         incoming: mpsc::Receiver<Vec<u8>>,
     ) -> Self {
-        let device = Self::start(Transport::from_channels(outgoing, incoming));
+        let device = Self::start(Transport::from_channels(outgoing, incoming), false);
         let _ = device.core.hello.set(hello);
         device
     }
@@ -293,7 +307,7 @@ impl VmDevice {
         }
         let dev = info.open().await?;
         let iface = dev.claim_interface(vendor.number).await?;
-        let session = Self::open(Transport::usb(&iface)?).await?;
+        let session = Self::open(Transport::usb(&iface)?, false).await?;
         let Session::Ready { device, .. } = &session else {
             return Ok(session);
         };
@@ -342,7 +356,18 @@ impl VmDevice {
     /// Since: Odyssey Desktop 0.7.0.
     pub async fn open_via_mux(mux: MuxDevice, unit: [u8; 6]) -> Result<Session> {
         debug!("VmDevice::open_via_mux() for {}", HexAddress(unit));
-        Self::open(Transport::relay(mux, unit)).await
+        let restricted = mux.hello().selected_protocol.is_none();
+        let session = Self::open(Transport::relay(mux, unit), restricted).await?;
+        Ok(match session {
+            Session::Ready { device, hello } if restricted => {
+                if hello.ota_revision == odyssey_protocol::OTA_PROTOCOL_REVISION {
+                    Session::UpdateOnly { device, hello }
+                } else {
+                    Session::UpdateRequired
+                }
+            }
+            other => other,
+        })
     }
 
     /// Opens a link straight to the unit with BLE address `address` over the host's own
@@ -359,7 +384,7 @@ impl VmDevice {
     #[cfg(target_os = "linux")]
     pub async fn connect_via_l2cap(address: [u8; 6]) -> Result<Session> {
         debug!("VmDevice::connect_via_l2cap() to {}", HexAddress(address));
-        Self::open(Transport::l2cap(address).await?).await
+        Self::open(Transport::l2cap(address).await?, false).await
     }
 
     /// What the unit reported in its `Hello`.
@@ -374,6 +399,12 @@ impl VmDevice {
             .hello
             .get()
             .expect("a VmDevice is returned only after the unit answered Hello")
+    }
+
+    /// Whether the link can carry normal control and report traffic.
+    #[must_use]
+    pub fn control_ready(&self) -> bool {
+        !self.core.relay_only && self.hello().selected_protocol.is_some()
     }
 
     /// How the unit's data-schema hash compares with this build's. The caller decides what a

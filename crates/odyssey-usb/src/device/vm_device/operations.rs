@@ -5,8 +5,8 @@ use std::time::Duration;
 use nusb::DeviceInfo;
 use odyssey_protocol::marker_hint::MarkerHint;
 use odyssey_protocol::v1::{
-    BondRecord, BondRef, BondSlot, BondedDevice, ConfigId, ConfigValue, OtaData, OtaRequest,
-    PairingStart, Prop, PropId, Request, Response, TransportMode, Vendor, VendorData,
+    BondRecord, BondRef, BondSlot, BondedDevice, ConfigId, ConfigValue, PairingStart, Prop, PropId,
+    Request, Response, TransportMode, Vendor, VendorData,
 };
 use odyssey_protocol::{DeviceName, Port, Register, WriteRegister, ota};
 
@@ -385,26 +385,14 @@ impl VmDevice {
     ///
     /// Since: Unreleased.
     pub async fn ota_exchange(&self, frame: &[u8]) -> Result<[u8; ota::STATUS_LEN]> {
-        let request = match ota::Request::decode(frame)
-            .map_err(|_code| Error::InvalidArgument("malformed OTA frame"))?
-        {
-            ota::Request::Query => OtaRequest::Query,
-            ota::Request::Begin { image, size, crc32 } => {
-                OtaRequest::Begin(odyssey_protocol::v1::OtaBegin {
-                    image: image.into(),
-                    size,
-                    crc32,
-                })
-            }
-            ota::Request::Data { offset, data } => OtaRequest::Data(OtaData {
-                offset,
-                data: heapless::Vec::from_slice(data)
-                    .map_err(|_overlong| Error::InvalidArgument("OTA chunk too long"))?
-                    .into(),
-            }),
-            ota::Request::Commit => OtaRequest::Commit,
-            ota::Request::Abort => OtaRequest::Abort,
-        };
+        if self.hello().ota_revision != odyssey_protocol::OTA_PROTOCOL_REVISION {
+            return Err(Error::Device(odyssey_protocol::v1::Error::Unsupported));
+        }
+        ota::Request::decode(frame)
+            .map_err(|_code| Error::InvalidArgument("malformed OTA frame"))?;
+        let request = heapless::Vec::from_slice(frame)
+            .map_err(|_overlong| Error::InvalidArgument("OTA frame too long"))?
+            .into();
         let Response::Ota(status) = self
             .core
             .request_within(Request::Ota(request), FLASH_WRITE_REPLY_TIMEOUT)
@@ -412,7 +400,6 @@ impl VmDevice {
         else {
             return Err(Error::InvalidArgument("unexpected OTA response"));
         };
-        let decoded = ota::Status::try_from(status).map_err(|_code| Error::unexpected(&status))?;
-        Ok(decoded.encode())
+        Ok(status)
     }
 }

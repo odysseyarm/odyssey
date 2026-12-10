@@ -153,7 +153,7 @@ impl OtaTransport for MarkerOtaTransport<'_> {
         loop {
             let _ = self.link.disconnect(false).await;
             tokio::time::sleep(RECONNECT_RETRY_DELAY).await;
-            if self.link.connect(self.info, false).await.is_ok()
+            if self.link.connect_for_update(self.info).await.is_ok()
                 && let Ok(status) = read_status(self.link).await
                 && status.firmware_version == app_version
                 && status.netcore_release == netcore_release

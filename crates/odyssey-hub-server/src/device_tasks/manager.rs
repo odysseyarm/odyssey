@@ -399,7 +399,7 @@ impl UsbDeviceManager {
         info!("Attempting to connect to hub/dongle device");
         let serial = dev_info.serial_number().unwrap_or("unknown").to_owned();
         let hub = match odyssey_usb::device::MuxDevice::connect_usb(dev_info.clone()).await {
-            Ok(Session::Ready { device, .. }) => device,
+            Ok(Session::Ready { device, .. } | Session::UpdateOnly { device, .. }) => device,
             Ok(Session::UpdateRequired) => {
                 self.list_unserved_dongle(dev_info, serial, DongleState::UpdateRequired);
                 return;

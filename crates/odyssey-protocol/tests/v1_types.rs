@@ -2,7 +2,7 @@ use odyssey_protocol::control::BondEntry;
 use odyssey_protocol::control::device::TransportMode as StoredTransportMode;
 use odyssey_protocol::v1::{
     AccelConfig, BondRecord, CameraConfig, Capabilities, ConfigId, DeviceKind, Error, GyroConfig,
-    OtaCode, OtaImage, PropId, StereoConfig, TransportMode,
+    PropId, StereoConfig, TransportMode,
 };
 use odyssey_protocol::wire::{CameraCalibrationParams, StereoCalibrationParams};
 use opencv_ros_camera::{RosOpenCvIntrinsics, RosOpenCvIntrinsicsPod};
@@ -24,9 +24,6 @@ fn code_enums_round_trip_known_codes_and_keep_unknown_ones() {
     assert_eq!(PropId::from_code(5), PropId::FirmwareVersion);
     assert_eq!(ConfigId::from_code(6), ConfigId::StereoIso);
     assert_eq!(TransportMode::from_code(1), TransportMode::Ble);
-    for code in 0..=10 {
-        assert_eq!(OtaCode::from_code(code).code(), code);
-    }
 }
 
 #[cfg(feature = "serde")]
@@ -144,33 +141,6 @@ fn transport_mode_converts_and_refuses_unknown_codes() {
         StoredTransportMode::try_from(TransportMode::Unknown(9)),
         Err(Error::InvalidArgument)
     );
-}
-
-#[test]
-fn ota_codes_and_images_convert_to_the_byte_codec_types() {
-    use odyssey_protocol::ota::{Code, Image, Status};
-    use odyssey_protocol::v1::OtaStatus;
-
-    assert_eq!(OtaCode::from(Code::Checksum), OtaCode::Checksum);
-    assert_eq!(Code::try_from(OtaCode::Checksum), Ok(Code::Checksum));
-    assert_eq!(
-        Code::try_from(OtaCode::Unknown(99)),
-        Err(Code::InvalidFrame)
-    );
-    assert_eq!(Image::try_from(OtaImage::NetCore), Ok(Image::NetCore));
-    assert_eq!(Image::try_from(OtaImage::Unknown(5)), Err(Code::Image));
-
-    let status = Status {
-        error: Code::Offset,
-        app_slot: 2,
-        supported: 3,
-        staged: 1,
-        receiving: Some(Image::NetCore),
-        offset: 4096,
-        firmware_version: [1, 2, 3],
-        netcore_release: 7,
-    };
-    assert_eq!(Status::try_from(OtaStatus::from(status)), Ok(status));
 }
 
 const FX: f32 = 1234.5;

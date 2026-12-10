@@ -195,7 +195,7 @@ pub(super) fn check_for_update_with_bootloader(
     // updates it over that link.
     let radio_ota = is_ats_lite(device_type)
         && device.transport == Transport::UsbMux
-        && device.events_connected;
+        && (device.events_connected || update_required && radio_ota_bootloader.is_some());
     if device.dfu != DfuMode::None || device.control || radio_ota {
         if !matches!(current_state, FirmwareUpdateState::Available { .. }) {
             if is_dfu_device {

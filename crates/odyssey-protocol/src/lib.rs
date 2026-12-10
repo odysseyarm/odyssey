@@ -76,4 +76,7 @@ pub use reports::{
     AccelBatch, AccelReport, BatteryReport, ImpactReport, MarkersReport, SparseMarkersError,
     SparseMarkersReport,
 };
-pub use version::{DATA_SCHEMA_HASH, DEVICE_PROTOCOL, PROTOCOL_RANGE, USB_INTERFACE_PROTOCOL};
+pub use version::{
+    DATA_SCHEMA_HASH, DEVICE_PROTOCOL, MARKER_PAIRING_STATE_REVISION, OTA_PROTOCOL_REVISION,
+    PROTOCOL_RANGE, USB_INTERFACE_PROTOCOL,
+};

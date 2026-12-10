@@ -659,14 +659,12 @@ async fn usb_rx_task(
             cfg.changed_and(|&v| v).await;
         }
 
-        let mut negotiated = false;
         let mut read_buf = [0u8; DONGLE_RX];
 
         loop {
             match EndpointOut::read_transfer(&mut ep_out, &mut read_buf).await {
                 Ok(n) => {
-                    host.handle_transfer(host::Link::Bulk, &read_buf[..n], &mut negotiated)
-                        .await;
+                    host.handle_transfer(host::Link::Bulk, &read_buf[..n]).await;
                 }
                 Err(EndpointError::Disabled) => {
                     info!("USB RX: disabled, waiting for reconnection");
@@ -729,6 +727,9 @@ async fn host_responses_tx_task(
                     continue;
                 }
             };
+            if host::update_only() && !host::update_only_response(&response) {
+                continue;
+            }
             let mut writer = Writer::new(&mut write_buf, DONGLE_TX);
             if writer.push(&response).is_err() {
                 warn!("USB TX host: response exceeds transfer buffer");
@@ -801,7 +802,14 @@ async fn device_packets_tx_task(
                 )
                 .await
                 {
-                    Ok(transfer) => DongleToHost::from(transfer),
+                    Ok(transfer) => {
+                        if host::update_only()
+                            && transfer.channel != odyssey_protocol::v1::Channel::Control
+                        {
+                            continue;
+                        }
+                        DongleToHost::from(transfer)
+                    }
                     Err(_) => {
                         idle_count += 1;
                         // Log every 20 timeouts, about 5 s of idle.
@@ -816,13 +824,22 @@ async fn device_packets_tx_task(
                 },
             };
             idle_count = 0;
+            if host::update_only() && !host::update_only_response(&msg) {
+                continue;
+            }
             let mut writer = Writer::new(&mut write_buf, DONGLE_TX);
             if writer.push(&msg).is_err() {
                 warn!("USB TX data: relay exceeds transfer buffer");
                 continue;
             }
             while let Ok(next) = device_packets.try_receive() {
+                if host::update_only() && next.channel != odyssey_protocol::v1::Channel::Control {
+                    continue;
+                }
                 let next = DongleToHost::from(next);
+                if host::update_only() && !host::update_only_response(&next) {
+                    continue;
+                }
                 if writer.push(&next).is_err() {
                     held = Some(next);
                     break;
