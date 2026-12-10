@@ -268,13 +268,9 @@ impl Slots for FlashSlots {
 }
 
 #[embassy_executor::task]
-pub async fn task(
-    slots: FlashSlots,
-    firmware_version: [u32; 3],
-    netcore_release: fn() -> u16,
-) -> ! {
+pub async fn task(slots: FlashSlots, netcore_release: fn() -> u16) -> ! {
     let app_slot = slots.app_slot();
-    ota_channel::run(slots, app_slot, 3, firmware_version, netcore_release).await
+    ota_channel::run(slots, app_slot, 3, netcore_release).await
 }
 #[cfg(test)]
 mod tests {

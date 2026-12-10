@@ -1,28 +1,23 @@
-use crate::v1::ProtocolRange;
+use core::cmp::Ordering;
 
 /// Wire protocol version as three numeric components: `[major, minor, patch]`.
 ///
 /// Versions have no development suffix. Before protocol 1.0, a minor bump may break compatibility,
-/// as may a patch bump for 0.0.x. Within an advertised compatible range, messages must keep their
-/// wire contract. The rules are in [`crate::v1`].
+/// as may a patch bump for 0.0.x. Peers in the same compatibility family use the same session
+/// and report formats. Individual control endpoints carry their own schema keys.
 ///
 /// Since: Unreleased.
-pub const DEVICE_PROTOCOL: [u16; 3] = [0, 6, 0];
+pub const DEVICE_PROTOCOL: [u16; 3] = [0, 7, 0];
 
-/// Compatible protocol versions this build speaks, from the compatible `SemVer` floor through
-/// [`DEVICE_PROTOCOL`]. Firmware advertises the range in its `Hello`.
-///
-/// Since: Unreleased.
-pub const PROTOCOL_RANGE: ProtocolRange = compatible_protocol_range(DEVICE_PROTOCOL);
+pub(crate) fn protocol_compatibility(peer: [u16; 3]) -> Ordering {
+    protocol_family(peer).cmp(&protocol_family(DEVICE_PROTOCOL))
+}
 
-const fn compatible_protocol_range(version: [u16; 3]) -> ProtocolRange {
-    ProtocolRange {
-        min: match version {
-            [0, 0, _] => version,
-            [0, minor, _] => [0, minor, 0],
-            [major, ..] => [major, 0, 0],
-        },
-        max: version,
+const fn protocol_family(version: [u16; 3]) -> [u16; 3] {
+    match version {
+        [0, 0, _] => version,
+        [0, minor, _] => [0, minor, 0],
+        [major, ..] => [major, 0, 0],
     }
 }
 
@@ -36,39 +31,27 @@ pub const DATA_SCHEMA_HASH: [u8; 8] =
     postcard_schema::key::Key::for_path::<crate::schema::CompactReports>("odyssey/compact-reports")
         .to_bytes();
 
-/// `bInterfaceProtocol` of the vendor interface. This byte is independent of the numeric
-/// protocol version and remains 1 so hosts can reject deployed byte-0 devices before sending
-/// postcard data.
+/// `bInterfaceProtocol` of the vendor interface. The host checks this byte before sending
+/// control traffic. It advances only when the framing or bootstrap format changes.
 ///
 /// Since: Unreleased.
-pub const USB_INTERFACE_PROTOCOL: u8 = 1;
+pub const USB_INTERFACE_PROTOCOL: u8 = 2;
 
 /// Wire revision of the shared radio OTA codec. Zero denotes no updater in Hello.
-pub const OTA_PROTOCOL_REVISION: u8 = 1;
+pub const OTA_PROTOCOL_REVISION: u8 = 2;
 
 /// Wire revision of the marker pairing-window advertisement.
 pub const MARKER_PAIRING_STATE_REVISION: u8 = 1;
 
 #[cfg(test)]
 mod tests {
-    use super::compatible_protocol_range;
+    use super::protocol_family;
 
     #[test]
-    fn compatible_bumps_share_the_older_version() {
-        for (older, newer) in [([0, 6, 0], [0, 6, 1]), ([1, 2, 0], [1, 3, 0])] {
-            let old = compatible_protocol_range(older);
-            let new = compatible_protocol_range(newer);
-            assert_eq!(old.common(&new), Some(older));
-            assert_eq!(new.common(&old), Some(older));
-        }
-    }
-
-    #[test]
-    fn supported_ranges_follow_semver_compatibility_boundaries() {
-        for (version, candidate, compatible) in [
-            ([0, 6, 1], [0, 6, 0], true),
-            ([0, 6, 0], [0, 6, 1], false),
-            ([0, 6, 0], [0, 5, 9], false),
+    fn protocol_families_follow_semver_boundaries() {
+        for (a, b, compatible) in [
+            ([0, 7, 0], [0, 7, 1], true),
+            ([0, 7, 0], [0, 6, 9], false),
             ([0, 0, 2], [0, 0, 1], false),
             ([0, 0, 2], [0, 0, 2], true),
             ([1, 2, 3], [1, 0, 0], true),
@@ -76,9 +59,9 @@ mod tests {
             ([1, 2, 3], [2, 0, 0], false),
         ] {
             assert_eq!(
-                compatible_protocol_range(version).contains(candidate),
+                protocol_family(a) == protocol_family(b),
                 compatible,
-                "{version:?} supporting {candidate:?}"
+                "{a:?} vs {b:?}"
             );
         }
     }

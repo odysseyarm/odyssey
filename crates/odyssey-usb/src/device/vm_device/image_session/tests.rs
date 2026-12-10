@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use odyssey_protocol::Port;
 use odyssey_protocol::image::{IMAGE_CHUNK_CAPACITY, ImageChunk, ImageObject, ObjectFeature};
 use odyssey_protocol::v1::Error as WireError;
@@ -30,7 +32,7 @@ async fn command_of(peer: &mut Peer) -> (u16, ImageCommand) {
 }
 
 /// Answers an image command the way the firmware does: the response, then the status.
-async fn finish(peer: &Peer, id: u16, generation: u32, code: ImageStatusCode) {
+async fn finish(peer: &mut Peer, id: u16, generation: u32, code: ImageStatusCode) {
     peer.ok(id).await;
     status(peer, generation, code).await;
 }
@@ -81,7 +83,7 @@ async fn drop_then_immediate_restart_waits_for_stop_and_excludes_stale_pixels() 
         "replacement must await the old Stop acknowledgment"
     );
     assert!(peer.try_request().is_none());
-    finish(&peer, stop_id, old_generation, ImageStatusCode::Stopped).await;
+    finish(&mut peer, stop_id, old_generation, ImageStatusCode::Stopped).await;
     let (start_id, command) = command_of(&mut peer).await;
     let ImageCommand::Start {
         generation: new_generation,
@@ -113,7 +115,13 @@ async fn drop_then_immediate_restart_waits_for_stop_and_excludes_stale_pixels() 
         },
     }))
     .await;
-    finish(&peer, start_id, new_generation, ImageStatusCode::Started).await;
+    finish(
+        &mut peer,
+        start_id,
+        new_generation,
+        ImageStatusCode::Started,
+    )
+    .await;
     assert_ne!(old_generation, new_generation);
     let mut stream = replacement.await.unwrap().unwrap();
     // The owned stream keeps the link alive independently of this handle.
@@ -138,7 +146,7 @@ async fn drop_then_immediate_restart_waits_for_stop_and_excludes_stale_pixels() 
     let stopping = tokio::spawn(async move { stream.stop().await });
     let (stop_id, stop) = command_of(&mut peer).await;
     assert!(matches!(stop, ImageCommand::Stop { generation } if generation == new_generation));
-    finish(&peer, stop_id, new_generation, ImageStatusCode::Stopped).await;
+    finish(&mut peer, stop_id, new_generation, ImageStatusCode::Stopped).await;
     stopping.await.unwrap().unwrap();
 }
 
@@ -162,12 +170,18 @@ async fn cancelled_start_still_stops_before_a_successor_can_start() {
     let (stop_id, stop) = command_of(&mut peer).await;
     assert!(matches!(stop, ImageCommand::Stop { generation: old } if old == generation));
     assert!(peer.try_request().is_none());
-    finish(&peer, stop_id, generation, ImageStatusCode::Stopped).await;
+    finish(&mut peer, stop_id, generation, ImageStatusCode::Stopped).await;
     let next_generation = start(&mut peer).await;
     let mut stream = replacement.await.unwrap().unwrap();
     let closing = tokio::spawn(async move { stream.stop().await });
     let (stop_id, _) = command_of(&mut peer).await;
-    finish(&peer, stop_id, next_generation, ImageStatusCode::Stopped).await;
+    finish(
+        &mut peer,
+        stop_id,
+        next_generation,
+        ImageStatusCode::Stopped,
+    )
+    .await;
     closing.await.unwrap().unwrap();
 }
 
@@ -182,7 +196,13 @@ async fn legacy_stop_reports_reboot_and_releases_owner_without_claiming_tracking
     let mut stream = opening.await.unwrap().unwrap();
     let closing = tokio::spawn(async move { stream.stop().await });
     let (stop_id, _) = command_of(&mut peer).await;
-    finish(&peer, stop_id, generation, ImageStatusCode::RebootRequired).await;
+    finish(
+        &mut peer,
+        stop_id,
+        generation,
+        ImageStatusCode::RebootRequired,
+    )
+    .await;
     assert!(matches!(
         closing.await.unwrap(),
         Err(Error::ImageStatus(ImageStatusCode::RebootRequired))
@@ -202,7 +222,7 @@ async fn legacy_stop_reports_reboot_and_releases_owner_without_claiming_tracking
         panic!("expected fresh Start");
     };
     assert_ne!(next, generation);
-    finish(&peer, id, next, ImageStatusCode::RebootRequired).await;
+    finish(&mut peer, id, next, ImageStatusCode::RebootRequired).await;
     assert!(matches!(
         successor.await.unwrap(),
         Err(Error::ImageStatus(ImageStatusCode::RebootRequired))
@@ -268,7 +288,7 @@ async fn malformed_frame_is_terminal_even_when_valid_frames_follow_immediately()
     }
     let (stop_id, stop) = command_of(&mut peer).await;
     assert!(matches!(stop, ImageCommand::Stop { generation: stopping } if stopping == generation));
-    finish(&peer, stop_id, generation, ImageStatusCode::Stopped).await;
+    finish(&mut peer, stop_id, generation, ImageStatusCode::Stopped).await;
     assert!(matches!(
         stream.next().await,
         Some(Err(Error::InvalidImage(_)))
@@ -284,6 +304,7 @@ async fn backpressured_start_timeout_does_not_poison_future_sessions_as_unsuppor
     let device = VmDevice::from_hello_channels(hello(512), outgoing, incoming);
     let mut peer = Peer {
         requests: mpsc::channel(1).1,
+        keys: HashMap::new(),
         replies,
     };
     let opening = tokio::spawn({
@@ -303,6 +324,6 @@ async fn backpressured_start_timeout_does_not_poison_future_sessions_as_unsuppor
     let mut stream = retry.await.unwrap().unwrap();
     let closing = tokio::spawn(async move { stream.stop().await });
     let (stop_id, _) = command_of(&mut peer).await;
-    finish(&peer, stop_id, generation, ImageStatusCode::Stopped).await;
+    finish(&mut peer, stop_id, generation, ImageStatusCode::Stopped).await;
     closing.await.unwrap().unwrap();
 }

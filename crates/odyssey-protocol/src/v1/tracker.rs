@@ -175,6 +175,8 @@ pub enum UnitMsg {
     Response {
         /// Id of the request.
         id: u16,
+        /// Endpoint key echoed from the request, or the generic error key.
+        key: [u8; 8],
         /// The answer, or why the unit refused.
         result: Result<Response, Error>,
     },

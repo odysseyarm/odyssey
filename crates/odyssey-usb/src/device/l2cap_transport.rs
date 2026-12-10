@@ -1,7 +1,7 @@
 //! A unit reached over the host's own Bluetooth adapter, through `BlueZ` kernel sockets.
 //!
 //! The unit is the peripheral. It accepts two LE credit-based L2CAP channels, the
-//! control PSM first and the data PSM second. Each SDU is one transfer of framed protocol-1
+//! control PSM first and the data PSM second. Each SDU is one transfer of framed `v1`
 //! messages. The host sends on the control channel only; the unit sends responses and events on
 //! it and reports on the data channel. The unit closes the link unless the central is a stored
 //! bond and the link is encrypted, so both sockets ask the kernel for medium security before
@@ -11,6 +11,7 @@ use std::io;
 use std::sync::Arc;
 use std::time::Duration;
 
+use odyssey_protocol::v1::Channel;
 use tokio::io::Interest;
 use tokio::io::unix::AsyncFd;
 use tokio::sync::mpsc;
@@ -81,19 +82,10 @@ impl SockAddrL2 {
     }
 }
 
-/// The two L2CAP channels of a link.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Channel {
-    Control,
-    Data,
-}
-
-impl Channel {
-    fn psm(self) -> u16 {
-        match self {
-            Self::Control => PSM_CONTROL,
-            Self::Data => PSM_DATA,
-        }
+const fn psm(channel: Channel) -> u16 {
+    match channel {
+        Channel::Control => PSM_CONTROL,
+        Channel::Data => PSM_DATA,
     }
 }
 
@@ -226,7 +218,7 @@ impl Socket {
         sys::bind(&fd, &SockAddrL2::new(0, BDADDR_ANY, BDADDR_LE_PUBLIC))?;
         sys::require_medium_security(&fd)?;
         let socket = AsyncFd::with_interest(fd, Interest::READABLE | Interest::WRITABLE)?;
-        let peer = SockAddrL2::new(channel.psm(), address, BDADDR_LE_RANDOM);
+        let peer = SockAddrL2::new(psm(channel), address, BDADDR_LE_RANDOM);
         match sys::connect(socket.get_ref(), &peer) {
             Ok(()) => {}
             Err(e) if e.raw_os_error() == Some(libc::EINPROGRESS) => {
@@ -283,7 +275,7 @@ pub(super) async fn connect(address: [u8; 6]) -> Result<L2capLink> {
 pub(super) fn spawn(
     link: L2capLink,
     writer_rx: mpsc::Receiver<Vec<u8>>,
-    incoming_tx: mpsc::Sender<Vec<u8>>,
+    incoming_tx: mpsc::Sender<super::transport::Incoming>,
     cancel: &CancellationToken,
 ) {
     let L2capLink { control, data } = link;
@@ -299,7 +291,7 @@ pub(super) fn spawn(
 async fn read_transfers(
     control: Arc<Socket>,
     data: Arc<Socket>,
-    incoming_tx: mpsc::Sender<Vec<u8>>,
+    incoming_tx: mpsc::Sender<super::transport::Incoming>,
     cancel: CancellationToken,
 ) {
     let mut control_buffer = vec![0; RECV_BUFFER_SIZE];
@@ -330,7 +322,7 @@ async fn read_transfers(
         };
         tokio::select! {
             () = cancel.cancelled() => break,
-            result = incoming_tx.send(sdu.to_vec()) => if result.is_err() { break; },
+            result = incoming_tx.send((channel, sdu.to_vec())) => if result.is_err() { break; },
         }
     }
     cancel.cancel();
@@ -404,7 +396,7 @@ mod tests {
 
     #[test]
     fn channels_map_to_their_psms() {
-        assert_eq!(Channel::Control.psm(), 0x0080);
-        assert_eq!(Channel::Data.psm(), 0x0081);
+        assert_eq!(psm(Channel::Control), 0x0080);
+        assert_eq!(psm(Channel::Data), 0x0081);
     }
 }

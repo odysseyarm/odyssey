@@ -13,7 +13,7 @@ use crate::device_tasks::messages::{DongleInfo, DongleState};
 pub(super) struct DongleIdentity {
     /// USB serial number
     pub(super) id: String,
-    /// Newest protocol version the dongle speaks
+    /// Numeric wire protocol version advertised by the dongle.
     protocol_version: [u16; 3],
     firmware_version: [u32; 3],
     firmware_identity: FirmwareVersion,
@@ -24,17 +24,17 @@ impl DongleIdentity {
     /// The identity from the dongle's `Hello`, which every connected dongle has answered.
     pub(super) fn from_hello(hub: &MuxDevice, serial: &str) -> Self {
         let hello = hub.hello();
-        let selected_protocol = hello.selected_protocol.unwrap_or(hello.protocol.max);
         info!(
             "Dongle protocol {:?} firmware {:?}",
-            selected_protocol, hello.firmware_semver
+            hello.protocol,
+            hello.firmware_version.as_str()
         );
         Self {
             id: serial.to_owned(),
-            protocol_version: selected_protocol,
-            firmware_version: hello.firmware_semver,
+            protocol_version: hello.protocol,
+            firmware_version: hello.firmware_core(),
             firmware_identity: hello.firmware_version.parse().unwrap_or_default(),
-            state: if hello.selected_protocol.is_some() {
+            state: if hello.protocol_compatibility().is_eq() {
                 DongleState::Ready
             } else {
                 DongleState::UpdateRequired

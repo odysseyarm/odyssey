@@ -164,14 +164,8 @@ async fn cmd_list(device: &MuxDevice) -> Result<()> {
 fn cmd_version(device: &MuxDevice) {
     let hello = device.hello();
     println!("Firmware version: {}", hello.firmware_version.as_str());
-    let [min, max] = [hello.protocol.min, hello.protocol.max];
-    println!(
-        "Protocol versions: {}.{}.{} to {}.{}.{}",
-        min[0], min[1], min[2], max[0], max[1], max[2]
-    );
-    if let Some([major, minor, patch]) = hello.selected_protocol {
-        println!("Selected protocol: {major}.{minor}.{patch}");
-    }
+    let [major, minor, patch] = hello.protocol;
+    println!("Protocol version: {major}.{minor}.{patch}");
 }
 
 async fn cmd_pair(device: &MuxDevice, timeout: u32) -> Result<()> {

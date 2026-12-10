@@ -62,10 +62,12 @@ pub(crate) fn device_serial() -> [u8; 6] {
     [low[0], low[1], low[2], low[3], high[0], high[1]]
 }
 
+/// Returns the builder, the control IN endpoint, the data IN endpoint, and the OUT endpoint.
 pub(crate) fn usb_device(
     usbd: Peri<'static, USBD>,
 ) -> (
     Builder<'static, UsbDriver>,
+    Endpoint<'static, In>,
     Endpoint<'static, In>,
     Endpoint<'static, Out>,
 ) {
@@ -143,6 +145,7 @@ pub(crate) fn usb_device(
     let mut alt = interface.alt_setting(0xFF, 0, USB_INTERFACE_PROTOCOL, None);
     let ep_out = alt.endpoint_bulk_out(Some(1u8.into()), EndpointOptions::new());
     let ep_in = alt.endpoint_bulk_in(Some(1u8.into()), EndpointOptions::new());
+    let ep_data = alt.endpoint_bulk_in(Some(2u8.into()), EndpointOptions::new());
     drop(function);
     static DFU_CONTROL: StaticCell<DfuControl<AppDfuMarker, ResetDeferred>> = StaticCell::new();
     let dfu_control = DFU_CONTROL.init(DfuControl::new(
@@ -162,7 +165,7 @@ pub(crate) fn usb_device(
             ));
         },
     );
-    (builder, ep_in, ep_out)
+    (builder, ep_in, ep_data, ep_out)
 }
 
 struct AppDfuMarker;

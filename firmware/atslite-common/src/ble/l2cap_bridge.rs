@@ -2,6 +2,7 @@ use core::sync::atomic::{AtomicU32, Ordering};
 
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::channel::{Channel, TrySendError};
+use odyssey_protocol::v1::rpc::ERROR_KEY;
 use odyssey_protocol::v1::{Error, HostMsg, UnitMsg};
 
 /// Host messages received on the control L2CAP channel. 16 deep to match the initial L2CAP
@@ -49,6 +50,7 @@ pub fn session_generation() -> u32 {
 pub(crate) fn refuse(id: u16) {
     let refusal = UnitMsg::Response {
         id,
+        key: ERROR_KEY.to_bytes(),
         result: Err(Error::Unsupported),
     };
     if L2CAP_CONTROL_TX.try_send(refusal).is_err() {

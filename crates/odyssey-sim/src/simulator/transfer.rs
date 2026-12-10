@@ -3,7 +3,6 @@ use odyssey_protocol::v1::frame::{Message, Writer};
 use odyssey_protocol::v1::{
     Channel, DONGLE_TX, DongleToHost, MAX_RELAYED_TRANSFER, UNIT_USB_RX, UnitMsg,
 };
-use serde::Serialize;
 use tokio::sync::mpsc;
 
 use super::model::send;
@@ -12,11 +11,20 @@ use super::{SimError, Uuid};
 /// Bound for a simulated unit's USB transfers. Every message the simulator sends is far smaller.
 pub(crate) const USB_TRANSFER: usize = UNIT_USB_RX;
 
+/// One transfer for the host and the channel it travels on: the bulk IN endpoint on USB.
+pub(crate) type ToHost = (Channel, Vec<u8>);
+
+/// The channel a unit sends `message` on: reports on data, everything else on control.
+pub(crate) const fn unit_channel(message: &UnitMsg) -> Channel {
+    if message.is_report() {
+        Channel::Data
+    } else {
+        Channel::Control
+    }
+}
+
 /// One message as a transfer of at most `limit` bytes.
-pub(crate) fn encode<M: Message + Serialize>(
-    message: &M,
-    limit: usize,
-) -> Result<Vec<u8>, SimError> {
+pub(crate) fn encode<M: Message>(message: &M, limit: usize) -> Result<Vec<u8>, SimError> {
     let mut buffer = [0; USB_TRANSFER];
     let mut writer = Writer::new(&mut buffer, limit);
     writer
@@ -30,7 +38,7 @@ pub(crate) fn encode<M: Message + Serialize>(
 pub(crate) fn relay(
     unit: Uuid,
     message: &UnitMsg,
-    mux: Option<&mpsc::Sender<Vec<u8>>>,
+    mux: Option<&mpsc::Sender<ToHost>>,
 ) -> Result<(), SimError> {
     if mux.is_none() {
         return Ok(());
@@ -41,17 +49,13 @@ pub(crate) fn relay(
         .0
         .extend_from_slice(&transfer)
         .map_err(|_overflow| SimError::InvalidInput("relayed transfer exceeds the dongle limit"))?;
-    let channel = if message.is_report() {
-        Channel::Data
-    } else {
-        Channel::Control
-    };
+    let channel = unit_channel(message);
     let relayed = DongleToHost::Relay {
         unit,
         channel,
         bytes,
     };
-    send(mux, encode(&relayed, DONGLE_TX)?)
+    send(mux, (channel, encode(&relayed, DONGLE_TX)?))
 }
 
 /// A host request as one USB transfer.
@@ -63,13 +67,13 @@ pub(crate) fn encode_request(id: u16, body: odyssey_protocol::v1::Request) -> Ve
 
 /// Every message of `transfer`; a transfer with anything unreadable fails the test.
 #[cfg(test)]
-pub(crate) fn read_all<M>(transfer: &[u8]) -> Vec<M>
+pub(crate) fn read_all<M>((channel, transfer): &ToHost) -> Vec<M>
 where
-    M: Message + serde::de::DeserializeOwned + std::fmt::Debug,
+    M: odyssey_protocol::v1::frame::Decode + std::fmt::Debug,
 {
     use odyssey_protocol::v1::frame::{Item, Reader};
 
-    Reader::<M>::new(transfer)
+    Reader::<M>::new(*channel, transfer)
         .map(|item| match item {
             Item::Message(message) => message,
             other => panic!("unreadable message in a transfer: {other:?}"),

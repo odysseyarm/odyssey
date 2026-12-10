@@ -208,7 +208,7 @@ async fn reject_bootloader_detach(uuid: &[u8; 6]) -> eros::Result<u8> {
 async fn application_version(uuid: &[u8; 6]) -> eros::Result<[u32; 3]> {
     let info = find_device_by_uuid(uuid, VID, PID)?;
     let device = VmDevice::connect_usb_any_mode(info).await?.into_device()?;
-    Ok(device.hello().firmware_semver)
+    Ok(device.hello().firmware_core())
 }
 
 async fn wait_for_application(uuid: &[u8; 6]) -> eros::Result<()> {

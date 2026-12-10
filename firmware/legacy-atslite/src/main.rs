@@ -203,12 +203,7 @@ async fn main(spawner: Spawner) {
     BootConfirmation::cache_boot_state();
     log_boot_state("at startup");
     spawner.spawn(
-        atslite_common::ota::task(
-            ota_flash_slots(nvmc),
-            FIRMWARE_VERSION,
-            ble::netcore::netcore_release,
-        )
-        .unwrap(),
+        atslite_common::ota::task(ota_flash_slots(nvmc), ble::netcore::netcore_release).unwrap(),
     );
 
     defmt::info!("Splitting board peripherals...");
@@ -461,7 +456,6 @@ async fn main(spawner: Spawner) {
 
     spawner.spawn(
         legacy_atslite::device_control_task::device_control_task(
-            FIRMWARE_VERSION,
             FIRMWARE_VERSION_STRING,
             0x5210,
             active_transport,
@@ -523,7 +517,6 @@ async fn main(spawner: Spawner) {
         settings: settings_ref,
         l2cap_channels,
         data_mode: active_transport,
-        version: FIRMWARE_VERSION,
         firmware_version_string: FIRMWARE_VERSION_STRING,
         battery_soc: &power_state::SOC_PERCENT,
         battery_charging: &power_state::VBUS_PRESENT,

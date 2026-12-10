@@ -13,8 +13,9 @@ use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use donger_common::usb_device;
 /// Since: Odyssey Desktop 0.7.0.
 pub use donger_common::usb_device::UsbConfigHandle;
+use donger_common::usb_device::UsbTx;
 use embassy_futures::select::{Either, Either3, select, select3};
-use embassy_nrf::usb::{Endpoint, In, Out};
+use embassy_nrf::usb::{Endpoint, Out};
 use embassy_sync::blocking_mutex::raw::{NoopRawMutex, ThreadModeRawMutex};
 use embassy_sync::mutex::Mutex as AsyncMutex;
 use embassy_sync::signal::Signal;
@@ -28,6 +29,7 @@ use odyssey_protocol::image::{
     ImageStatusCode, ImageStreamConfig,
 };
 use odyssey_protocol::marker_hint::MarkerHint;
+use odyssey_protocol::v1::rpc::ERROR_KEY;
 use odyssey_protocol::v1::{
     Error, HostMsg, Request, Response, Stream, StreamAction, StreamUpdate, UNIT_USB_RX, UnitMsg,
 };
@@ -359,10 +361,10 @@ where
     pub imu: I,
     /// Since: Odyssey Desktop 0.7.0.
     pub imu_int: II,
-    /// USB bulk IN: reports and responses to the host.
+    /// USB bulk IN endpoints: responses and events on one, reports on the other.
     ///
     /// Since: Odyssey Desktop 0.7.0.
-    pub usb_snd: Endpoint<'static, In>,
+    pub usb_snd: UsbTx,
     /// USB bulk OUT: commands from the host.
     ///
     /// Since: Odyssey Desktop 0.7.0.
@@ -499,6 +501,7 @@ async fn usb_read_loop<const N: usize>(
                         Err(id) => try_send_usb_reply(
                             UnitMsg::Response {
                                 id,
+                                key: ERROR_KEY.to_bytes(),
                                 result: Err(Error::Unsupported),
                             },
                             generation,
@@ -592,6 +595,7 @@ async fn recv_loop<P: PagSensor, const Q: usize, const R: usize>(
             TransportMode::Ble => l2cap_bridge::session_generation(),
         };
         let HostMsg::Request { id, body } = msg;
+        let key = body.key();
         let origin = match request_transport {
             TransportMode::Usb => Origin::UsbBulk {
                 generation: usb_generation,
@@ -758,7 +762,7 @@ async fn recv_loop<P: PagSensor, const Q: usize, const R: usize>(
         };
 
         let responses = result
-            .map(|result| UnitMsg::Response { id, result })
+            .map(|result| UnitMsg::Response { id, key, result })
             .into_iter()
             .chain(event);
         let mut queued = true;
@@ -820,7 +824,7 @@ async fn stream_loop<const N: usize, const R: usize>(
     image_data: Receiver<'_, UnitMsg, IMAGE_QUEUE>,
     image_state: &ImageState,
     l2cap: &L2capChannels,
-    usb_snd: &mut Endpoint<'static, In>,
+    usb_snd: &mut UsbTx,
     usb_configured: UsbConfigHandle,
 ) {
     defmt::info!("[stream_loop] Started");
@@ -904,19 +908,27 @@ async fn stream_loop<const N: usize, const R: usize>(
                 // the newer ones on USB, so they are dropped. The data queue holds only reports;
                 // replies to BLE requests are on the control queue and still go out.
                 l2cap.data_tx.clear();
+                let merge = matches!(&pkt, UnitMsg::AccelReport(_) | UnitMsg::AccelBatch(_));
+                let endpoint = if pkt.is_report() {
+                    &mut usb_snd.data
+                } else {
+                    &mut usb_snd.control
+                };
                 let used = match crate::packing::pack_queued(
                     pkt,
-                    || reports.try_receive().ok(),
+                    || merge.then(|| reports.try_receive().ok()).flatten(),
                     &mut usb_snd_buf,
                 ) {
                     Ok((used, unsent)) => {
-                        held_report = unsent;
+                        if unsent.is_some() {
+                            held_report = unsent;
+                        }
                         used
                     }
-                    Err(e) => {
+                    Err(error) => {
                         defmt::error!(
                             "[stream_loop] USB serialization failed: {}",
-                            defmt::Debug2Format(&e)
+                            defmt::Debug2Format(&error)
                         );
                         continue;
                     }
@@ -924,7 +936,7 @@ async fn stream_loop<const N: usize, const R: usize>(
                 let payload = &usb_snd_buf[..used];
                 match select(
                     usb_configured.wait_until_generation_changes(usb_generation),
-                    usb_snd.write_transfer(payload, true),
+                    endpoint.write_transfer(payload, true),
                 )
                 .await
                 {

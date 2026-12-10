@@ -32,13 +32,32 @@ impl DongleList {
         id: &str,
         command: odyssey_protocol::accessory::Command,
     ) -> Result<odyssey_protocol::accessory::Reply, String> {
+        self.request(id, |reply| DongleTaskMessage::Accessory { command, reply })
+            .await
+    }
+
+    pub(crate) async fn marker_ota_exchange(
+        &self,
+        id: &str,
+        request: odyssey_protocol::v1::MarkerOtaExchange,
+    ) -> Result<odyssey_protocol::v1::MarkerOtaReply, String> {
+        let request = Box::new(request);
+        self.request(id, |reply| DongleTaskMessage::MarkerOta { request, reply })
+            .await
+    }
+
+    async fn request<T>(
+        &self,
+        id: &str,
+        command: impl FnOnce(tokio::sync::oneshot::Sender<Result<T, String>>) -> DongleTaskMessage,
+    ) -> Result<T, String> {
         let sender = self
             .task_sender(id)
             .ok_or_else(|| format!("Dongle '{id}' unavailable"))?;
         let (reply, response) = tokio::sync::oneshot::channel();
         let operation = async {
             sender
-                .send(DongleTaskMessage::Accessory { command, reply })
+                .send(command(reply))
                 .await
                 .map_err(|_closed| format!("Dongle '{id}' disconnected"))?;
             response

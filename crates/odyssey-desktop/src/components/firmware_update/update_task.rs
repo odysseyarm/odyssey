@@ -281,7 +281,7 @@ async fn run_radio_ota(
             "This tracker needs a USB update before it can update over Bluetooth. Plug in the USB cable and try again."
         )
     })?;
-    let app_version = firmware::parse_version(&entry.version).ok_or_else(|| {
+    let app_version: FirmwareVersion = entry.version.parse().map_err(|_unreadable| {
         eros::error!("Couldn't read the version of this firmware update. Contact Odyssey support.")
     })?;
     let application = |name: &'static str| {
@@ -347,7 +347,7 @@ impl OtaTransport for RadioOtaTransport {
 
     async fn verify_reconnected(
         &mut self,
-        app_version: [u32; 3],
+        app_version: &FirmwareVersion,
         netcore_release: u16,
     ) -> Result<bool, String> {
         let deadline = tokio::time::Instant::now() + RADIO_RECONNECT_TIMEOUT;
@@ -355,7 +355,7 @@ impl OtaTransport for RadioOtaTransport {
             if let Ok(devices) = self.client.get_device_list().await
                 && devices.iter().any(|device| {
                     device.uuid == self.uuid
-                        && device.firmware_version == app_version
+                        && device.firmware_identity == *app_version
                         && device.netcore_release == netcore_release
                 })
             {

@@ -35,14 +35,10 @@ mod tests {
             DeviceKind::Tracker,
             0x5211,
             [0; 6],
-            [1, 0, 0],
             "1.0.0".parse().expect("short enough"),
             capabilities,
             512,
         )
-        .negotiate(odyssey_protocol::v1::HostHello {
-            protocol: odyssey_protocol::PROTOCOL_RANGE,
-        })
     }
 
     #[test]

@@ -9,7 +9,7 @@ use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use embassy_futures::join::join3;
 use embassy_futures::select::{Either, Either3, select, select3};
 use embassy_nrf::spim::Error;
-use embassy_nrf::usb::{Endpoint, In, Out};
+use embassy_nrf::usb::{Endpoint, Out};
 use embassy_sync::blocking_mutex::raw::NoopRawMutex;
 use embassy_sync::mutex::Mutex as AsyncMutex;
 use embassy_usb::driver::EndpointError;
@@ -24,6 +24,7 @@ use crate::image_mode::{ImageHandoff, ImageStart};
 use crate::odyssey_protocol::control::device::TransportMode;
 use crate::odyssey_protocol::image::{ImageCommand, ImageStatus, ImageStatusCode};
 use crate::odyssey_protocol::v1::frame::{WriteError, Writer};
+use crate::odyssey_protocol::v1::rpc::ERROR_KEY;
 use crate::odyssey_protocol::v1::{
     ConfigValue, Error as ControlError, HostMsg, MAX_MESSAGE, Request, Response, Stream,
     StreamAction, StreamUpdate, UNIT_USB_RX, UnitMsg,
@@ -33,7 +34,7 @@ use crate::platform::{
     Imu, ImuInterrupt, ImuReporter, L2capChannels, L2capReceiver, L2capSender, Link, Platform,
 };
 use crate::settings::{PajsSettings, Settings};
-use crate::usb::{self, UsbConfigHandle};
+use crate::usb::{self, UsbConfigHandle, UsbTx};
 
 mod transport;
 
@@ -66,7 +67,7 @@ pub struct ObjectModeContext<'a, 'd, P: Platform> {
     /// Since: Odyssey Desktop 0.7.0.
     pub imu_int: P::ImuInterrupt,
     /// Since: Odyssey Desktop 0.7.0.
-    pub usb_snd: Endpoint<'static, In>,
+    pub usb_snd: UsbTx,
     /// Since: Odyssey Desktop 0.7.0.
     pub usb_rcv: Endpoint<'static, Out>,
     /// Since: Odyssey Desktop 0.7.0.
@@ -79,10 +80,6 @@ pub struct ObjectModeContext<'a, 'd, P: Platform> {
     ///
     /// Since: Odyssey Desktop 0.7.0.
     pub data_mode: fn() -> TransportMode,
-    /// Firmware version [major, minor, patch].
-    ///
-    /// Since: Odyssey Desktop 0.7.0.
-    pub version: [u32; 3],
     /// Complete SemVer build identity.
     pub firmware_version_string: &'static str,
     /// Battery state-of-charge percentage (0–100), updated by power_state_task.
@@ -121,7 +118,6 @@ pub async fn object_mode<'a, P: Platform>(
     let mut control = Control {
         pid,
         device_id: P::device_id(),
-        version: ctx.version,
         firmware_version_string: ctx.firmware_version_string,
         capabilities: P::CAPABILITIES,
         settings: ctx.settings,
@@ -258,16 +254,20 @@ async fn usb_rcv_loop<'d, P: Platform>(
             // A status that follows the response, for commands whose outcome is an event.
             let mut event = None;
             // `None` when another task answers.
-            let (id, result) = match request {
-                Err(id) => (id, Some(Err(ControlError::Unsupported))),
-                Ok(HostMsg::Request { id, body }) => match control.handle(id, body, link).await {
-                    Ok(handled) => {
-                        reset_after_reply = handled.reset;
-                        (id, handled.result)
-                    }
-                    Err(sensor) => (
-                        id,
-                        Some(match sensor {
+            let (id, key, result) = match request {
+                Err(id) => (
+                    id,
+                    ERROR_KEY.to_bytes(),
+                    Some(Err(ControlError::Unsupported)),
+                ),
+                Ok(HostMsg::Request { id, body }) => {
+                    let key = body.key();
+                    let result = match control.handle(id, body, link).await {
+                        Ok(handled) => {
+                            reset_after_reply = handled.reset;
+                            handled.result
+                        }
+                        Err(sensor) => Some(match sensor {
                             Request::WriteRegister(register) => {
                                 let paj = match register.port {
                                     odyssey_protocol::Port::Nf => paj7025r2,
@@ -330,6 +330,7 @@ async fn usb_rcv_loop<'d, P: Platform>(
                                     {
                                         return Ok(ImageStart {
                                             request_id: id,
+                                            request_key: key,
                                             generation,
                                             config,
                                         });
@@ -379,8 +380,9 @@ async fn usb_rcv_loop<'d, P: Platform>(
                             }
                             _ => unreachable!("Control::handle answers every other request"),
                         }),
-                    ),
-                },
+                    };
+                    (id, key, result)
+                }
             };
 
             // Sensor I/O can span a disconnect/reconnect. Never hand the new central a response
@@ -389,7 +391,7 @@ async fn usb_rcv_loop<'d, P: Platform>(
                 if session != l2cap_channels.session_generation());
             if !stale {
                 let responses = result
-                    .map(|result| UnitMsg::Response { id, result })
+                    .map(|result| UnitMsg::Response { id, key, result })
                     .into_iter()
                     .chain(event);
                 for msg in responses {
@@ -674,7 +676,7 @@ impl<'a> RequestReader<'a> {
     reason = "fields are embassy or driver types without Debug"
 )]
 pub struct TransferWriter<'a> {
-    pub(crate) snd: &'a mut Endpoint<'static, In>,
+    pub(crate) snd: &'a mut UsbTx,
 }
 
 impl TransferWriter<'_> {
@@ -692,7 +694,12 @@ impl TransferWriter<'_> {
         writer.push(msg)?;
         let payload = writer.finish();
         defmt::debug!("[USB] write_message: payload_len={}", payload.len());
-        usb::write_transfer(self.snd, payload, true).await?;
+        let endpoint = if msg.is_report() {
+            &mut self.snd.data
+        } else {
+            &mut self.snd.control
+        };
+        usb::write_transfer(endpoint, payload, true).await?;
         Ok(())
     }
 }

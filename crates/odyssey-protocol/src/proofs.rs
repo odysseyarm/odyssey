@@ -66,7 +66,6 @@ fn ota_status_accepts_only_protocol_version() {
         staged: 0,
         receiving: None,
         offset: 0,
-        firmware_version: [1, 2, 3],
         netcore_release: 0,
     };
     let mut bytes = status.encode();
@@ -86,7 +85,6 @@ fn ota_status_accepts_only_protocol_version() {
 #[kani::unwind(4)]
 fn ota_status_keeps_frozen_flags_and_little_endian_fields() {
     let offset: u32 = kani::any();
-    let version: [u32; 3] = kani::any();
     let status = crate::ota::Status {
         error: crate::ota::Code::Ok,
         app_slot: 2,
@@ -94,7 +92,6 @@ fn ota_status_keeps_frozen_flags_and_little_endian_fields() {
         staged: 2,
         receiving: Some(crate::ota::Image::Application),
         offset,
-        firmware_version: version,
         netcore_release: 0xabcd,
     };
     let bytes = status.encode();
@@ -106,15 +103,8 @@ fn ota_status_keeps_frozen_flags_and_little_endian_fields() {
     assert_eq!(bytes[5], (offset >> 8) as u8);
     assert_eq!(bytes[6], (offset >> 16) as u8);
     assert_eq!(bytes[7], (offset >> 24) as u8);
-    for index in 0..3 {
-        let start = 8 + index * 4;
-        assert_eq!(bytes[start], version[index] as u8);
-        assert_eq!(bytes[start + 1], (version[index] >> 8) as u8);
-        assert_eq!(bytes[start + 2], (version[index] >> 16) as u8);
-        assert_eq!(bytes[start + 3], (version[index] >> 24) as u8);
-    }
-    assert_eq!(bytes[20], 0xcd);
-    assert_eq!(bytes[21], 0xab);
+    assert_eq!(bytes[8], 0xcd);
+    assert_eq!(bytes[9], 0xab);
     let decoded = crate::ota::Status::decode(&bytes);
     assert!(decoded.is_ok());
     let decoded = decoded.unwrap_or(status);
@@ -124,9 +114,6 @@ fn ota_status_keeps_frozen_flags_and_little_endian_fields() {
     assert_eq!(decoded.staged, status.staged);
     assert_eq!(decoded.receiving, status.receiving);
     assert_eq!(decoded.offset, offset);
-    for index in 0..3 {
-        assert_eq!(decoded.firmware_version[index], version[index]);
-    }
     assert_eq!(decoded.netcore_release, status.netcore_release);
 }
 

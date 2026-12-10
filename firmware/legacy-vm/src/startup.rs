@@ -175,7 +175,6 @@ pub async fn run(spawner: Spawner) -> ! {
         settings: settings_ref,
         l2cap_channels: VmL2capChannels::new(),
         data_mode: || legacy_common::odyssey_protocol::control::device::TransportMode::Usb,
-        version: utils::FIRMWARE_VERSION,
         firmware_version_string: utils::FIRMWARE_VERSION_STRING,
         battery_soc: &BATTERY_SOC,
         battery_charging: &BATTERY_CHARGING,

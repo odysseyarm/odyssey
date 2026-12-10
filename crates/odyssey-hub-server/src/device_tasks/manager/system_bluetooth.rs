@@ -191,7 +191,7 @@ async fn register(
     let selection = TransportSelection::for_hello(&hello);
     // Firmware that picks its own transport shares one set of streams between its links, so
     // only the older firmware has leftovers from a previous session to clear.
-    let update_only = hello.selected_protocol.is_none();
+    let update_only = !hello.protocol_compatibility().is_eq();
     if !update_only && selection == TransportSelection::Manual {
         vm_device
             .clear_all_streams()
@@ -219,7 +219,7 @@ async fn register(
         auto_transport: selection == TransportSelection::Automatic,
         gate,
         firmware_identity: firmware_identity(uuid, &hello).unwrap_or_default(),
-        firmware_version: hello.firmware_semver,
+        firmware_version: hello.firmware_core(),
         events_transport: EventsTransport::Bluetooth,
         events_connected: streams,
         product_id: hello.product_id,

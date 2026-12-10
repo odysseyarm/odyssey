@@ -1,12 +1,12 @@
 use nalgebra::{Matrix3, Rotation3, Vector3};
 use odyssey_protocol::image::{IMAGE_CHUNK_CAPACITY, ImageChunk, ImageStreamConfig};
-use odyssey_protocol::v1::UnitMsg;
+use odyssey_protocol::v1::{Channel, UnitMsg};
 use tokio::sync::mpsc;
 
 use super::SensorModel;
-use super::transfer::{USB_TRANSFER, encode};
+use super::transfer::{ToHost, USB_TRANSFER, encode};
 
-// Leave room for command replies and IMU reports on the shared USB endpoint.
+// Leave room for command replies on the control endpoint, which image chunks share.
 const PACKETS_PER_TICK: usize = 32;
 const MODERN_BOARD_DISTANCE_M: f32 = 0.5;
 const LEGACY_BOARD_DISTANCE_M: f32 = 0.3;
@@ -57,7 +57,7 @@ impl ImageSession {
 
     /// Returns false when the endpoint has closed. A full endpoint retains the
     /// current cursor, so a partial frame never becomes a misleading full image.
-    pub(super) fn tick(&mut self, time_ms: u64, sender: &mpsc::Sender<Vec<u8>>) -> bool {
+    pub(super) fn tick(&mut self, time_ms: u64, sender: &mpsc::Sender<ToHost>) -> bool {
         if self.offset == self.pixels.len() {
             if time_ms < self.next_frame_ms {
                 return !sender.is_closed();
@@ -97,7 +97,7 @@ impl ImageSession {
             });
             let transfer =
                 encode(&chunk, USB_TRANSFER).expect("an image chunk fits a USB transfer");
-            match sender.try_send(transfer) {
+            match sender.try_send((Channel::Control, transfer)) {
                 Ok(()) => self.offset += len,
                 Err(mpsc::error::TrySendError::Full(_)) => break,
                 Err(mpsc::error::TrySendError::Closed(_)) => return false,

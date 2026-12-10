@@ -261,12 +261,7 @@ async fn main(spawner: Spawner) {
     let nvmc = NVMC.init_with(|| Mutex::new(RefCell::new(Nvmc::new(p.NVMC))));
     defmt::info!("NVMC initialized");
     spawner.spawn(
-        atslite_common::ota::task(
-            ota_flash_slots(nvmc),
-            FIRMWARE_VERSION,
-            ble::netcore::netcore_release,
-        )
-        .unwrap(),
+        atslite_common::ota::task(ota_flash_slots(nvmc), ble::netcore::netcore_release).unwrap(),
     );
 
     Phase::Settings.publish();
@@ -443,7 +438,6 @@ async fn main(spawner: Spawner) {
 
     spawner.spawn(
         lite1::device_control_task::device_control_task(
-            FIRMWARE_VERSION,
             FIRMWARE_VERSION_STRING,
             lite1::usb::PID,
             active_transport,

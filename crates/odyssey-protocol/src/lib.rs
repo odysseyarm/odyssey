@@ -1,12 +1,10 @@
-//! Negotiated postcard wire family `v1` for trackers, the dongle and the marker board, and the
-//! accessory, OTA and marker payloads they carry. This crate currently advertises protocol
-//! version 0.6.0, encoded as three numeric components without a development suffix. `v1` does
-//! not mean protocol `SemVer` 1.0.0 or implementation maturity. Before protocol 1.0, a minor bump
-//! may break compatibility.
+//! Postcard wire family `v1` for trackers, dongles, and marker boards. The crate advertises
+//! protocol 0.7.0 as three numeric components without a development suffix. `v1` does not mean
+//! protocol `SemVer` 1.0.0. Before protocol 1.0, a minor bump may break compatibility.
 //!
-//! [`v1`] defines this negotiated postcard family and [`v1::frame`] the framing.
-//! [`DEVICE_PROTOCOL`] versions the whole protocol. [`v1::rpc`] keys each control command by its
-//! schema and `tests/schema_evolution.rs` checks schema mismatch rejection. Firmware flash storage keeps
+//! [`v1`] defines the wire family and [`v1::frame`] defines the framing. [`DEVICE_PROTOCOL`]
+//! versions the session and report contract. [`v1::rpc`] keys each control endpoint by its path
+//! and both payload schemas. Firmware flash storage keeps
 //! its own types ([`control`], [`wire`], [`legacy`], [`AccelConfig`], [`GyroConfig`]), converted by
 //! [`v1`]'s `From` impls, so a change to a wire type cannot corrupt stored settings.
 //!
@@ -78,5 +76,5 @@ pub use reports::{
 };
 pub use version::{
     DATA_SCHEMA_HASH, DEVICE_PROTOCOL, MARKER_PAIRING_STATE_REVISION, OTA_PROTOCOL_REVISION,
-    PROTOCOL_RANGE, USB_INTERFACE_PROTOCOL,
+    USB_INTERFACE_PROTOCOL,
 };

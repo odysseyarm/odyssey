@@ -1,4 +1,4 @@
-//! Device control carried over USB bulk and the BLE L2CAP control channel: protocol-1 requests
+//! Device control carried over USB bulk and the BLE L2CAP control channel: `v1` requests
 //! in, responses and events out.
 
 use core::cell::Cell;
@@ -7,7 +7,9 @@ use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::channel::Channel;
 use odyssey_protocol::v1::frame::{Item, Reader};
-use odyssey_protocol::v1::{BLE_SDU, HostMsg, Request, UNIT_USB_RX, UnitMsg};
+use odyssey_protocol::v1::{
+    BLE_SDU, Channel as WireChannel, HostMsg, Request, UNIT_USB_RX, UnitMsg,
+};
 
 /// A decoded request from any transport.
 #[derive(Debug)]
@@ -22,7 +24,7 @@ static CMD_CH: Channel<CriticalSectionRawMutex, (Command, Origin), 8> = Channel:
 /// id, for the caller to answer `Error::Unsupported`. Request id 0 and anything else unreadable
 /// is dropped.
 pub(crate) fn requests(transfer: &[u8]) -> impl Iterator<Item = Result<HostMsg, u16>> + '_ {
-    Reader::<HostMsg>::new(transfer).filter_map(|item| match item {
+    Reader::<HostMsg>::new(WireChannel::Control, transfer).filter_map(|item| match item {
         Item::Message(HostMsg::Request { id: 0, .. }) => {
             defmt::warn!("Dropping a request with id 0");
             None
@@ -78,14 +80,14 @@ pub(crate) fn ota_ready(origin: Origin) -> bool {
     NEGOTIATED.lock(|state| state.get().ble.is_some_and(|(id, _)| id == session))
 }
 
-pub(crate) fn set_negotiated(origin: Origin, valid: bool, selected: bool) {
+pub(crate) fn set_negotiated(origin: Origin, compatible: bool) {
     NEGOTIATED.lock(|state| {
         let mut links = state.get();
         match origin {
-            Origin::UsbBulk { generation } => links.usb = valid.then_some((generation, selected)),
+            Origin::UsbBulk { generation } => links.usb = Some((generation, compatible)),
             Origin::Ble {
                 session: Some(session),
-            } => links.ble = valid.then_some((session, selected)),
+            } => links.ble = Some((session, compatible)),
             Origin::Ble { session: None } => {}
         }
         state.set(links);

@@ -136,8 +136,6 @@ bind_interrupts!(pub struct Irqs {
     USBD => nrf_usb::InterruptHandler<peripherals::USBD>;
 });
 
-const FIRMWARE_SEMVER: [u32; 3] = odyssey_version::cargo_version!();
-
 #[exception]
 unsafe fn HardFault(_ef: &ExceptionFrame) -> ! {
     // A panic ends up here too. The stage stays in DFU after `CRASH_LIMIT` crashes in a row.
@@ -173,11 +171,11 @@ async fn main(mut spawner: Spawner) {
     // Default interrupt priorities are fine.
 
     #[cfg(feature = "rtt")]
-    let (ep_in, ep_out) = {
+    let (ep_in, ep_data, ep_out) = {
         use static_cell::StaticCell;
 
         // With RTT the USB device carries no serial logger.
-        let (builder, ep_in, ep_out) = usb::usb_device(p.USBD);
+        let (builder, ep_in, ep_data, ep_out) = usb::usb_device(p.USBD);
         let usb_device = builder.build();
 
         static USB_DEVICE: StaticCell<embassy_usb::UsbDevice<'static, usb::UsbDriver>> =
@@ -187,16 +185,16 @@ async fn main(mut spawner: Spawner) {
         spawner.spawn(unwrap!(usb_device_task(usb)));
 
         defmt::info!("RTT logger ready");
-        (ep_in, ep_out)
+        (ep_in, ep_data, ep_out)
     };
 
     #[cfg(not(feature = "rtt"))]
-    let (ep_in, ep_out) = {
-        let (builder, ep_in, ep_out) = usb::usb_device(p.USBD);
+    let (ep_in, ep_data, ep_out) = {
+        let (builder, ep_in, ep_data, ep_out) = usb::usb_device(p.USBD);
         // Consumes the builder and spawns the USB device task.
         defmt_serial::init(&mut spawner, builder);
         defmt::info!("USB serial logger initialized");
-        (ep_in, ep_out)
+        (ep_in, ep_data, ep_out)
     };
     spawner.spawn(unwrap!(dfu_reset_task()));
 
@@ -339,10 +337,14 @@ async fn main(mut spawner: Spawner) {
         device_queues,
     };
     spawner.spawn(unwrap!(usb_rx_task(ep_out, host)));
-    // Both TX tasks share ep_in through EP_MUTEX.
+    // Both TX tasks share the control endpoint ep_in through EP_MUTEX.
     let ep_mutex = EP_MUTEX.init(embassy_sync::mutex::Mutex::new(Some(ep_in)));
     spawner.spawn(unwrap!(host_responses_tx_task(ep_mutex)));
-    spawner.spawn(unwrap!(device_packets_tx_task(ep_mutex, device_packets)));
+    spawner.spawn(unwrap!(device_packets_tx_task(
+        ep_mutex,
+        ep_data,
+        device_packets
+    )));
     spawner.spawn(unwrap!(host::ep0_task(host)));
     spawner.spawn(unwrap!(ble::accessories::dispatcher(
         stack,
@@ -769,18 +771,20 @@ async fn host_responses_tx_task(
         warn!("USB TX host task: deconfigured");
     }
 }
-// Forwards transfers from BLE units to the IN endpoint, packing as many as fit in one USB
-// transfer.
+// Forwards transfers from BLE units to the host: reports on the data IN endpoint, control
+// transfers on the control IN endpoint.
 #[embassy_executor::task]
 async fn device_packets_tx_task(
     ep_mutex: &'static embassy_sync::mutex::Mutex<
         ThreadModeRawMutex,
         Option<embassy_nrf::usb::Endpoint<'static, embassy_nrf::usb::In>>,
     >,
+    mut ep_data: embassy_nrf::usb::Endpoint<'static, embassy_nrf::usb::In>,
     device_packets: &'static DevicePacketChannel,
 ) {
+    use odyssey_protocol::v1::Channel;
+
     let mut write_buf = [0u8; DONGLE_TX];
-    let mut held: Option<DongleToHost> = None;
 
     loop {
         let mut cfg = usb::usb_config_receiver();
@@ -793,35 +797,30 @@ async fn device_packets_tx_task(
         let mut idle_count: u32 = 0;
         let mut tx_count: u32 = 0;
         loop {
-            let msg = match held.take() {
-                Some(msg) => msg,
-                // Bounded wait so a deconfigure is noticed while idle.
-                None => match embassy_time::with_timeout(
-                    embassy_time::Duration::from_millis(250),
-                    device_packets.receive(),
-                )
-                .await
-                {
-                    Ok(transfer) => {
-                        if host::update_only()
-                            && transfer.channel != odyssey_protocol::v1::Channel::Control
-                        {
-                            continue;
-                        }
-                        DongleToHost::from(transfer)
-                    }
-                    Err(_) => {
-                        idle_count += 1;
-                        // Log every 20 timeouts, about 5 s of idle.
-                        if idle_count % 20 == 0 {
-                            info!("USB TX data: idle {}s, sent {}", idle_count / 4, tx_count);
-                        }
-                        if let Some(false) = cfg.try_get() {
-                            break;
-                        }
+            // Bounded wait so a deconfigure is noticed while idle.
+            let (channel, msg) = match embassy_time::with_timeout(
+                embassy_time::Duration::from_millis(250),
+                device_packets.receive(),
+            )
+            .await
+            {
+                Ok(transfer) => {
+                    if host::update_only() && transfer.channel != Channel::Control {
                         continue;
                     }
-                },
+                    (transfer.channel, DongleToHost::from(transfer))
+                }
+                Err(_) => {
+                    idle_count += 1;
+                    // Log every 20 timeouts, about 5 s of idle.
+                    if idle_count % 20 == 0 {
+                        info!("USB TX data: idle {}s, sent {}", idle_count / 4, tx_count);
+                    }
+                    if let Some(false) = cfg.try_get() {
+                        break;
+                    }
+                    continue;
+                }
             };
             idle_count = 0;
             if host::update_only() && !host::update_only_response(&msg) {
@@ -832,37 +831,26 @@ async fn device_packets_tx_task(
                 warn!("USB TX data: relay exceeds transfer buffer");
                 continue;
             }
-            while let Ok(next) = device_packets.try_receive() {
-                if host::update_only() && next.channel != odyssey_protocol::v1::Channel::Control {
-                    continue;
-                }
-                let next = DongleToHost::from(next);
-                if host::update_only() && !host::update_only_response(&next) {
-                    continue;
-                }
-                if writer.push(&next).is_err() {
-                    held = Some(next);
-                    break;
-                }
-            }
             let data = writer.finish();
 
-            // Hold the lock across the write. The other task then waits for the
-            // endpoint instead of finding None and dropping its message.
-            let mut ep_guard = ep_mutex.lock().await;
-            if let Some(endpoint) = &mut *ep_guard {
-                let result = EndpointIn::write_transfer(endpoint, data, true).await;
-                drop(ep_guard);
-                if result.is_ok() {
-                    tx_count += 1;
-                } else {
-                    // A real driver error. The endpoint is likely disabled or stalled.
-                    warn!("USB TX data: write failed after {} sent", tx_count);
-                    break;
-                }
+            let result = if channel == Channel::Data {
+                EndpointIn::write_transfer(&mut ep_data, data, true).await
             } else {
-                drop(ep_guard);
-                warn!("USB TX data: endpoint not initialized");
+                // Hold the lock across the write. The other task then waits for the
+                // endpoint instead of finding None and dropping its message.
+                let mut ep_guard = ep_mutex.lock().await;
+                let Some(endpoint) = &mut *ep_guard else {
+                    warn!("USB TX data: endpoint not initialized");
+                    continue;
+                };
+                EndpointIn::write_transfer(endpoint, data, true).await
+            };
+            if result.is_ok() {
+                tx_count += 1;
+            } else {
+                // A real driver error. The endpoint is likely disabled or stalled.
+                warn!("USB TX data: write failed after {} sent", tx_count);
+                break;
             }
         }
         warn!("USB TX data task: deconfigured");

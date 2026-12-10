@@ -299,7 +299,7 @@ pub enum Command {
         plugged: bool,
     },
     /// The `bInterfaceProtocol` of the unit's USB descriptor. A unit at 0 is fielded firmware
-    /// and reads no protocol-1 transfer. Changing it re-enumerates the unit.
+    /// and reads no `v1` transfer. Changing it re-enumerates the unit.
     ///
     /// Since: Unreleased.
     UnitInterfaceProtocol {
@@ -535,11 +535,12 @@ pub enum SimError {
     },
 }
 
-/// The model's side of one host endpoint. Each `Vec<u8>` is one protocol-1 transfer.
+/// The model's side of one host endpoint. Each `Vec<u8>` is one `v1` transfer; the host
+/// receives each with the channel it travels on.
 #[derive(Debug)]
 struct Connection {
     transfers: mpsc::Receiver<Vec<u8>>,
-    replies: mpsc::Sender<Vec<u8>>,
+    replies: mpsc::Sender<transfer::ToHost>,
 }
 
 /// A host endpoint opened but not yet installed by the model task.

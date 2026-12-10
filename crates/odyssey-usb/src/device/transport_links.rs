@@ -1,54 +1,47 @@
 //! The ways to build a [`Transport`].
 
 use nusb::Interface;
-use odyssey_protocol::v1::{MAX_RELAYED_TRANSFER, UNIT_USB_RX};
+use odyssey_protocol::v1::{Channel, MAX_RELAYED_TRANSFER, UNIT_USB_RX};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
-use tracing::{debug, error, info, trace};
+use tracing::{debug, error, trace};
 
 use super::hex_address::HexAddress;
 use super::mux_device::MuxDevice;
 use super::mux_transport::{UnitRoute, register_route, unregister_route};
-use super::transport::{INCOMING_CAPACITY, LinkKind, OUTGOING_CAPACITY, Transport};
-use super::usb_bulk_io::{TransferReader, open_bulk_endpoints, spawn_writer};
+use super::transport::{INCOMING_CAPACITY, Incoming, LinkKind, OUTGOING_CAPACITY, Transport};
+use super::usb_bulk_io::{open_bulk_endpoints, spawn_reader, spawn_writer};
 use crate::Result;
 
 impl Transport {
-    /// A unit over USB. Every transfer goes out on the vendor interface's bulk OUT endpoint;
-    /// responses, events, reports and image data come in on bulk IN.
+    /// A unit over USB. Every transfer goes out on the vendor interface's bulk OUT endpoint.
+    /// Responses and events come in on the control bulk IN endpoint, reports on the data one.
     ///
     /// # Errors
-    /// Returns the endpoint error when the interface lacks either bulk endpoint.
+    /// Returns the endpoint error when the interface lacks one of the bulk endpoints.
     pub(super) fn usb(iface: &Interface) -> Result<Self> {
-        let (in_ep, out_ep) = open_bulk_endpoints(iface)?;
+        let endpoints = open_bulk_endpoints(iface)?;
         let (writer, writer_rx) = mpsc::channel(OUTGOING_CAPACITY);
         let (incoming_tx, incoming) = mpsc::channel(INCOMING_CAPACITY);
         let cancel = CancellationToken::new();
         // Each transfer ends with a short packet or a zero-length packet, so firmware that
         // reads by transfer sees its boundary.
-        spawn_writer(out_ep, writer_rx, "usb", cancel.clone());
-        // Ends when the endpoint fails or the client is gone. The dispatcher then sees the
-        // stream close and fails its requests.
-        let mut reader = TransferReader::new(in_ep, "usb");
-        let reader_cancel = cancel.clone();
-        tokio::spawn(async move {
-            loop {
-                let transfer = tokio::select! {
-                    () = reader_cancel.cancelled() => break,
-                    () = incoming_tx.closed() => break,
-                    transfer = reader.next_transfer() => match transfer {
-                        Some(transfer) => transfer,
-                        None => break,
-                    },
-                };
-                tokio::select! {
-                    () = reader_cancel.cancelled() => break,
-                    result = incoming_tx.send(transfer) => if result.is_err() { break; },
-                }
-            }
-            reader_cancel.cancel();
-            info!("usb reader exits");
-        });
+        spawn_writer(endpoints.out, writer_rx, "usb", cancel.clone());
+        // When either reader ends, the dispatcher sees the stream close and fails its requests.
+        spawn_reader(
+            endpoints.control_in,
+            Channel::Control,
+            incoming_tx.clone(),
+            "usb",
+            cancel.clone(),
+        );
+        spawn_reader(
+            endpoints.data_in,
+            Channel::Data,
+            incoming_tx,
+            "usb",
+            cancel.clone(),
+        );
         Ok(Self {
             writer,
             incoming,
@@ -64,7 +57,7 @@ impl Transport {
     #[cfg(any(test, feature = "sim"))]
     pub(super) fn from_channels(
         writer: mpsc::Sender<Vec<u8>>,
-        incoming: mpsc::Receiver<Vec<u8>>,
+        incoming: mpsc::Receiver<Incoming>,
     ) -> Self {
         Self {
             writer,
@@ -82,7 +75,7 @@ impl Transport {
         let address = HexAddress(unit);
         debug!("relay [ID:{transport_id}] opened for unit {address}");
         let (writer, mut writer_rx) = mpsc::channel::<Vec<u8>>(OUTGOING_CAPACITY);
-        let (incoming_tx, incoming) = mpsc::channel::<Vec<u8>>(INCOMING_CAPACITY);
+        let (incoming_tx, incoming) = mpsc::channel::<Incoming>(INCOMING_CAPACITY);
         let cancel = CancellationToken::new();
 
         let registered_route = incoming_tx.downgrade();

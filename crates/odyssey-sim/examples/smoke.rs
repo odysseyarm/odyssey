@@ -10,7 +10,7 @@ use odyssey_protocol::image::{IMAGE_LEASE_TIMEOUT_MS, ImageStatusCode, ImageStre
 use odyssey_protocol::v1::{
     BLE_SDU, Capabilities, ConfigId, ConfigValue, DeviceKind, Prop, PropId, TransportMode,
 };
-use odyssey_protocol::{PROTOCOL_RANGE, Port, USB_INTERFACE_PROTOCOL};
+use odyssey_protocol::{DEVICE_PROTOCOL, Port, USB_INTERFACE_PROTOCOL};
 use odyssey_sim::{
     Command, DONGLE_UUID, ScenarioStep, SensorModel, Simulator, Target, Transport, UNIT_UUID,
     unit_uuid,
@@ -25,12 +25,11 @@ async fn main() -> eros::Result<()> {
     handle.execute(Command::UnitUsb { plugged: true }).await?;
     handle.execute(Command::DongleUsb { plugged: true }).await?;
     let Session::Ready { device: usb, hello } = sim.connect_unit_usb(UNIT_UUID).await? else {
-        eros::bail!("a protocol-1 unit must answer Hello");
+        eros::bail!("a unit with the current USB format must answer Hello");
     };
     assert_eq!(hello.kind, DeviceKind::Tracker);
     assert_eq!(hello.serial, UNIT_UUID);
-    assert_eq!(hello.protocol, PROTOCOL_RANGE);
-    assert_eq!(hello.selected_protocol, Some([0, 6, 0]));
+    assert_eq!(hello.protocol, DEVICE_PROTOCOL);
     assert!(!hello.capabilities.contains(Capabilities::OTA));
     let dongle = sim.connect_dongle(DONGLE_UUID).await?.into_device()?;
     assert_eq!(usb.read_uuid().await?, UNIT_UUID);
@@ -431,8 +430,7 @@ async fn legacy_images() -> eros::Result<()> {
     Ok(())
 }
 
-/// A fielded unit (descriptor protocol 0) and a unit or dongle of a newer generation are never
-/// sent a byte; a current descriptor opens again.
+/// Older and newer USB formats are rejected before the host sends control traffic.
 async fn descriptor_gates(sim: &Simulator) -> eros::Result<()> {
     let handle = sim.handle();
     let fielded = unit_uuid(2);
@@ -441,13 +439,15 @@ async fn descriptor_gates(sim: &Simulator) -> eros::Result<()> {
     handle
         .execute_on(on_fielded, Command::UnitUsb { plugged: true })
         .await?;
-    handle
-        .execute_on(on_fielded, Command::UnitInterfaceProtocol { protocol: 0 })
-        .await?;
-    assert!(matches!(
-        sim.connect_unit_usb(fielded).await?,
-        Session::UpdateRequired
-    ));
+    for protocol in [0, 1] {
+        handle
+            .execute_on(on_fielded, Command::UnitInterfaceProtocol { protocol })
+            .await?;
+        assert!(matches!(
+            sim.connect_unit_usb(fielded).await?,
+            Session::UpdateRequired
+        ));
+    }
     handle
         .execute_on(
             on_fielded,

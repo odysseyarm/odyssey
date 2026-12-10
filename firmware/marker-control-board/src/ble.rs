@@ -11,7 +11,7 @@
 //!
 //! Only the bonded owner may touch the OTA characteristic: reads and writes need an encrypted
 //! link and an owner check, like demand and mode writes. Any connection can write one framed
-//! protocol-1 Hello request and read the matching framed response before pairing for updates.
+//! `v1` Hello request and read the matching framed response before pairing for updates.
 //! While an update is staged or in flight [`crate::OTA_ACTIVE`] keeps marker outputs off.
 
 use core::cell::RefCell;
@@ -32,12 +32,14 @@ use marker_control_board::security::{BondStore, Enrollment, OwnerAddressKind, Ow
 use marker_control_board::{ButtonAction, Led, OutputState, PowerButton, valid_vectors};
 use nrf_sdc::mpsl;
 use odyssey_protocol::marker_control::{
-    DEMAND_UUID, HELLO_UUID, MODE_UUID, Mode, OTA_UUID, SERVICE_UUID, WriteError, parse_demand,
+    DEMAND_UUID, HELLO_UUID, MODE_UUID, Mode, OTA_UUID, SERVICE_UUID, WriteError, max_ota_frame,
+    parse_demand,
 };
 use odyssey_protocol::ota::{Code, Image, STATUS_LEN, Status};
-use odyssey_protocol::v1::frame::{Item, Reader, Writer};
+use odyssey_protocol::v1::frame::Writer;
+use odyssey_protocol::v1::rpc::{HELLO_KEY, marker_host_hello as host_hello};
 use odyssey_protocol::v1::{
-    Capabilities, DeviceKind, Hello, HostHello, HostMsg, MAX_MESSAGE, Request, UnitMsg,
+    Capabilities, DeviceKind, Hello, HostHello, MAX_MESSAGE, MAX_OTA_FRAME, UnitMsg,
 };
 use trouble_host::att::{AttClient, AttCmd, AttReq};
 use trouble_host::prelude::{
@@ -182,8 +184,6 @@ const DFU_LEN: u32 = 224 * 1024;
 const APP_CAPACITY: u32 = 220 * 1024;
 /// nRF52 flash erase granule.
 const ERASE_PAGE: u32 = 4096;
-/// Largest OTA frame in one GATT write: the 23-byte default ATT MTU minus the 3-byte header.
-const MAX_OTA_WRITE: usize = 20;
 /// The board is reached over BLE only and has no USB product id.
 const NO_PRODUCT_ID: u16 = 0;
 
@@ -194,43 +194,34 @@ fn device_serial() -> [u8; 6] {
     [low[0], low[1], low[2], low[3], high[0], high[1]]
 }
 
-fn host_hello(transfer: &[u8]) -> Option<HostHello> {
-    let mut messages = Reader::<HostMsg>::new(transfer);
-    let Item::Message(HostMsg::Request {
-        id: 1,
-        body: Request::Hello(host),
-    }) = messages.next()?
-    else {
-        return None;
-    };
-    (messages.next().is_none() && host.protocol.min <= host.protocol.max).then_some(host)
-}
-
-/// One framed protocol-1 response to a host's Hello request.
-fn hello_transfer(host: HostHello) -> (bool, heapless::Vec<u8, { MAX_MESSAGE + 2 }>) {
+/// One framed response to a host's Hello request. `max_frame` is the largest OTA write this
+/// connection carries.
+fn hello_transfer(
+    host: HostHello,
+    max_frame: u16,
+) -> (bool, heapless::Vec<u8, { MAX_MESSAGE + 2 }>) {
     let hello = Hello::new(
         DeviceKind::MarkerBoard,
         NO_PRODUCT_ID,
         device_serial(),
-        odyssey_version::cargo_version!(),
         odyssey_version::cargo_semver!()
             .parse()
             .expect("build stamp fits the 80-byte firmware version string"),
         Capabilities::OTA,
-        MAX_OTA_WRITE as u16,
-    )
-    .negotiate(host);
-    let selected = hello.selected_protocol.is_some();
+        max_frame,
+    );
+    let compatible = host.is_compatible();
     let mut buf = [0; MAX_MESSAGE + 2];
     let mut writer = Writer::new(&mut buf, MAX_MESSAGE + 2);
     writer
         .push(&UnitMsg::Response {
             id: 1,
+            key: HELLO_KEY,
             result: Ok(odyssey_protocol::v1::Response::Hello(hello)),
         })
         .expect("marker Hello response fits MAX_MESSAGE");
     (
-        selected,
+        compatible,
         heapless::Vec::from_slice(writer.finish()).expect("response fits MAX_MESSAGE + framing"),
     )
 }
@@ -238,12 +229,7 @@ fn hello_transfer(host: HostHello) -> (bool, heapless::Vec<u8, { MAX_MESSAGE + 2
 /// Status reported to the hub. The board has one update slot (0), accepts only application
 /// images, and has no net core.
 fn ota_status(receiver: &Receiver) -> Status {
-    receiver.status(
-        0,
-        Image::Application.bit(),
-        odyssey_version::cargo_version!(),
-        0,
-    )
+    receiver.status(0, Image::Application.bit(), 0)
 }
 
 /// Application image staged in the DFU partition for embassy-boot to swap in.
@@ -716,9 +702,12 @@ async fn session<F: NorFlash>(
                             AttClient::Request(AttReq::Write { .. })
                         ) {
                             Some(AttErrorCode::WRITE_NOT_PERMITTED)
-                        } else if let Some((selected, response)) =
-                            write.with_data(|_, data| host_hello(data).map(hello_transfer))
-                        {
+                        } else if let Some((selected, response)) = {
+                            let max_frame = max_ota_frame(conn.raw().att_mtu());
+                            write.with_data(|_, data| {
+                                host_hello(data).map(|host| hello_transfer(host, max_frame))
+                            })
+                        } {
                             negotiated = selected;
                             ota_negotiated = true;
                             server.set(&server.markers.hello, &response)?;
@@ -748,7 +737,7 @@ async fn session<F: NorFlash>(
                         ) {
                             Some(AttErrorCode::WRITE_NOT_PERMITTED)
                         } else if write.handle() == server.markers.ota.handle {
-                            if write.with_data(|_, data| data.len()) > MAX_OTA_WRITE {
+                            if write.with_data(|_, data| data.len()) > MAX_OTA_FRAME {
                                 Some(AttErrorCode::INVALID_ATTRIBUTE_VALUE_LENGTH)
                             } else {
                                 ota_write = true;
@@ -803,8 +792,8 @@ async fn session<F: NorFlash>(
                 };
                 if error.is_none() && ota_write {
                     if let GattEvent::Write(write) = &event {
-                        // The length was checked against MAX_OTA_WRITE above.
-                        let mut data = [0; MAX_OTA_WRITE];
+                        // The length was checked against MAX_OTA_FRAME above.
+                        let mut data = [0; MAX_OTA_FRAME];
                         let len = write.with_data(|_, written| {
                             data[..written.len()].copy_from_slice(written);
                             written.len()
@@ -823,10 +812,11 @@ async fn session<F: NorFlash>(
                 let (mode, demand) = state(|s| (s.mode() as u8, u8::from(s.deadline().is_some())));
                 server.set(&server.markers.mode, &mode)?;
                 server.set(&server.markers.demand, &demand)?;
-                let reply = if let Some(error) = error {
-                    event.reject(error)?
-                } else {
-                    event.accept()?
+                let reply = match (error, event) {
+                    (Some(error), event) => event.reject(error)?,
+                    // The receiver consumed the frame; the attribute stores the status only.
+                    (None, GattEvent::Write(write)) if ota_write => write.accept_unprocessed()?,
+                    (None, event) => event.accept()?,
                 };
                 if let Some((mode, value)) = update {
                     state(|s| {

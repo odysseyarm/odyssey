@@ -1,28 +1,28 @@
 //! The link to a dongle, and the table that routes the transfers of the units behind it.
 //!
-//! USB carries two channels to the dongle. EP0 carries requests and their responses only. Bulk
-//! carries relayed unit transfers both ways and everything unsolicited: device-list changes,
-//! pairing results and accessory events. The bulk reader therefore runs before any request.
+//! USB carries three channels from the dongle. EP0 carries requests and their responses only.
+//! The control bulk IN endpoint carries relayed control transfers and everything unsolicited:
+//! device-list changes, pairing results and accessory events. The data bulk IN endpoint
+//! carries relayed reports. The bulk readers therefore run before any request.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use nusb::Interface;
-use odyssey_protocol::v1::{DONGLE_RX, EP0_TRANSFER};
+use odyssey_protocol::v1::{Channel, DONGLE_RX, EP0_TRANSFER};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
-use tracing::info;
 
 use super::control_transfer::spawn_ep0;
-use super::transport::{INCOMING_CAPACITY, Interest, OUTGOING_CAPACITY};
-use super::usb_bulk_io::{TransferReader, open_bulk_endpoints, spawn_writer};
+use super::transport::{INCOMING_CAPACITY, Incoming, Interest, OUTGOING_CAPACITY};
+use super::usb_bulk_io::{open_bulk_endpoints, spawn_reader, spawn_writer};
 use crate::Result;
 
 /// Both halves of a unit route have one owner. Replacing its incoming channel also cancels the
 /// old outgoing task, including any queued stream cleanup.
 #[derive(Debug)]
 pub(super) struct UnitRoute {
-    pub(super) sender: mpsc::Sender<Vec<u8>>,
+    pub(super) sender: mpsc::Sender<Incoming>,
     pub(super) cancel: CancellationToken,
 }
 
@@ -44,7 +44,7 @@ pub(super) fn register_route(routes: &UnitRoutes, address: [u8; 6], route: UnitR
 pub(super) fn unregister_route(
     routes: &UnitRoutes,
     address: [u8; 6],
-    registered: &mpsc::WeakSender<Vec<u8>>,
+    registered: &mpsc::WeakSender<Incoming>,
 ) {
     let mut routes = lock_routes(routes);
     if let Some(registered) = registered.upgrade()
@@ -65,19 +65,19 @@ pub(super) struct MuxTransport {
     /// Transfers that carry relayed unit transfers to the dongle.
     pub(super) bulk: mpsc::Sender<Vec<u8>>,
     pub(super) bulk_limit: usize,
-    /// Transfers from the dongle, from either channel.
-    pub(super) incoming: mpsc::Receiver<Vec<u8>>,
+    /// Transfers from the dongle's EP0 and its two bulk IN endpoints.
+    pub(super) incoming: mpsc::Receiver<Incoming>,
     pub(super) interest: Option<Arc<Interest>>,
     pub(super) cancel: CancellationToken,
 }
 
 impl MuxTransport {
-    /// Starts the EP0 task, the bulk writer and the bulk reader of a claimed dongle interface.
+    /// Starts the EP0 task, the bulk writer and the bulk readers of a claimed dongle interface.
     ///
     /// # Errors
     /// Returns the endpoint error when the interface lacks the bulk endpoints.
     pub(super) fn usb(iface: Interface) -> Result<Self> {
-        let (in_ep, out_ep) = open_bulk_endpoints(&iface)?;
+        let endpoints = open_bulk_endpoints(&iface)?;
         let (control, control_rx) = mpsc::channel(OUTGOING_CAPACITY);
         let (bulk, bulk_rx) = mpsc::channel(OUTGOING_CAPACITY);
         let (incoming_tx, incoming) = mpsc::channel(INCOMING_CAPACITY);
@@ -90,27 +90,21 @@ impl MuxTransport {
             Arc::clone(&interest),
             cancel.clone(),
         );
-        spawn_writer(out_ep, bulk_rx, "mux usb", cancel.clone());
-        let mut reader = TransferReader::new(in_ep, "mux usb");
-        let reader_cancel = cancel.clone();
-        tokio::spawn(async move {
-            loop {
-                let transfer = tokio::select! {
-                    () = reader_cancel.cancelled() => break,
-                    () = incoming_tx.closed() => break,
-                    transfer = reader.next_transfer() => match transfer {
-                        Some(transfer) => transfer,
-                        None => break,
-                    },
-                };
-                tokio::select! {
-                    () = reader_cancel.cancelled() => break,
-                    result = incoming_tx.send(transfer) => if result.is_err() { break; },
-                }
-            }
-            reader_cancel.cancel();
-            info!("mux usb reader exits");
-        });
+        spawn_writer(endpoints.out, bulk_rx, "mux usb", cancel.clone());
+        spawn_reader(
+            endpoints.control_in,
+            Channel::Control,
+            incoming_tx.clone(),
+            "mux usb",
+            cancel.clone(),
+        );
+        spawn_reader(
+            endpoints.data_in,
+            Channel::Data,
+            incoming_tx,
+            "mux usb",
+            cancel.clone(),
+        );
         Ok(Self {
             control,
             control_limit: EP0_TRANSFER,
@@ -127,7 +121,7 @@ impl MuxTransport {
     #[cfg(any(test, feature = "sim"))]
     pub(super) fn from_channels(
         outgoing: mpsc::Sender<Vec<u8>>,
-        incoming: mpsc::Receiver<Vec<u8>>,
+        incoming: mpsc::Receiver<Incoming>,
     ) -> Self {
         Self {
             control: outgoing.clone(),
@@ -177,9 +171,9 @@ mod tests {
             .get(&address)
             .unwrap()
             .sender
-            .try_send(vec![17])
+            .try_send((Channel::Data, vec![17]))
             .unwrap();
-        assert_eq!(new_receiver.recv().await, Some(vec![17]));
+        assert_eq!(new_receiver.recv().await, Some((Channel::Data, vec![17])));
         assert!(!new_cancel.is_cancelled());
     }
 }

@@ -40,6 +40,34 @@ pub struct UpdateBondName {
     pub name: DeviceName,
 }
 
+/// One acknowledged write followed by a status read on a connected marker board.
+///
+/// Since: Unreleased.
+#[protocol_type(no_cbor)]
+#[derive(Clone, Debug)]
+pub struct MarkerOtaExchange {
+    /// Marker board address in display order.
+    pub address: [u8; 6],
+    /// Raw frame for the marker board's OTA characteristic. The marker link accepts at most
+    /// [`MarkerOtaReply::max_frame`] bytes of it.
+    pub frame: super::OtaRequest,
+}
+
+/// Answer to a [`MarkerOtaExchange`].
+///
+/// Since: Unreleased.
+#[protocol_type(no_cbor)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MarkerOtaReply {
+    /// Raw status from the marker board's OTA characteristic.
+    pub status: super::OtaStatus,
+    /// Largest frame in bytes the marker link carries, from the negotiated ATT MTU. It is
+    /// [`crate::marker_control::MAX_OTA_WRITE`] at the default MTU.
+    pub max_frame: u16,
+    /// Firmware identity the marker reported in its `Hello` on this connection.
+    pub firmware_version: crate::FirmwareVersionString,
+}
+
 /// What a host asks a dongle.
 ///
 /// Since: Unreleased.
@@ -72,6 +100,8 @@ pub enum DongleRequest {
     /// [`Error::Busy`] when the queue is full; the result follows as
     /// [`DongleToHost::AccessoryCompletion`] carrying the request's own id.
     Accessory(accessory::Request),
+    /// Exchanges one OTA frame with a marker board.
+    MarkerOta(MarkerOtaExchange),
 }
 
 /// Successful answer to a [`DongleRequest`].
@@ -88,6 +118,8 @@ pub enum DongleResponse {
     Devices(List<[u8; 6], MAX_DEVICES>),
     /// Answers [`DongleRequest::ListBonds`].
     Bonds(List<BondedDevice, MAX_DEVICES>),
+    /// Answers [`DongleRequest::MarkerOta`].
+    MarkerOta(MarkerOtaReply),
 }
 
 /// Host to dongle.
@@ -131,6 +163,8 @@ pub enum DongleToHost {
     Response {
         /// Id of the request.
         id: u16,
+        /// Endpoint key echoed from the request, or the generic error key.
+        key: [u8; 8],
         /// The answer, or why the dongle refused.
         result: Result<DongleResponse, Error>,
     },

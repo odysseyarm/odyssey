@@ -94,18 +94,18 @@ fn sensor_frame_budget_keeps_one_full_batch_on_ble_and_relay_links() {
     let frame = writer.finish();
     assert_eq!(frame.len(), 236);
     assert!(frame.len() <= BLE_SDU);
-    assert_eq!(relay_size(frame), 249);
+    assert_eq!(relay_size(frame), 248);
 }
 #[test]
 fn individual_sensor_frame_and_relay_outer_envelope_have_separate_budgets() {
     let messages = [
-        (UnitMsg::AccelReport(report(1_000_000)), 31, 42),
+        (UnitMsg::AccelReport(report(1_000_000)), 31, 41),
         (
             UnitMsg::MarkersReport(MarkersReport {
                 points: std::array::from_fn(|i| Point2::new(100 + i as u16, 200 + i as u16)),
             }),
             50,
-            61,
+            60,
         ),
         (
             UnitMsg::SparseMarkersReport(SparseMarkersReport {
@@ -121,7 +121,7 @@ fn individual_sensor_frame_and_relay_outer_envelope_have_separate_budgets() {
                 ),
             }),
             21,
-            32,
+            31,
         ),
     ];
     for (message, inner, outer) in messages {

@@ -1,6 +1,6 @@
 //! Opt-in host model of the Odyssey device protocols. It does not run firmware.
 //!
-//! Simulated units and dongles speak wire protocol 0.6.0 as firmware does: every `Vec<u8>` on
+//! Simulated units and dongles speak wire protocol 0.7.0 as firmware does: every `Vec<u8>` on
 //! an endpoint is one transfer of length-prefixed postcard messages, `Hello` is the first
 //! message on every link, and a unit reached through a dongle is addressed with `Relay`
 //! messages the dongle never decodes. Each simulated USB device carries the

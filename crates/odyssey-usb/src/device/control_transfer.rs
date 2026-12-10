@@ -12,11 +12,12 @@ use std::time::Duration;
 
 use nusb::Interface;
 use nusb::transfer::{ControlIn, ControlOut, ControlType, Recipient, TransferError};
+use odyssey_protocol::v1::Channel;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, error};
 
-use super::transport::Interest;
+use super::transport::{Incoming, Interest};
 
 /// Vendor request that delivers a transfer to the device.
 const REQUEST_SEND: u8 = 0x30;
@@ -43,7 +44,7 @@ pub(super) const FLASH_WRITE_REPLY_TIMEOUT: Duration = Duration::from_secs(5);
 pub(super) fn spawn_ep0(
     iface: Interface,
     mut outgoing: mpsc::Receiver<Vec<u8>>,
-    incoming: mpsc::Sender<Vec<u8>>,
+    incoming: mpsc::Sender<Incoming>,
     interest: Arc<Interest>,
     cancel: CancellationToken,
 ) {
@@ -76,7 +77,7 @@ async fn step(
     iface: &Interface,
     index: u16,
     outgoing: &mut mpsc::Receiver<Vec<u8>>,
-    incoming: &mpsc::Sender<Vec<u8>>,
+    incoming: &mpsc::Sender<Incoming>,
     interest: &Interest,
 ) -> Result<bool, TransferError> {
     match outgoing.try_recv() {
@@ -91,7 +92,7 @@ async fn step(
         let Some(transfer) = poll(iface, index).await? else {
             return Ok(true);
         };
-        return Ok(incoming.send(transfer).await.is_ok());
+        return Ok(incoming.send((Channel::Control, transfer)).await.is_ok());
     }
     tokio::select! {
         biased;

@@ -170,13 +170,7 @@ impl Receiver {
     }
 
     /// Reports receiver and device state.
-    pub fn status(
-        &self,
-        app_slot: u8,
-        supported: u8,
-        firmware_version: [u32; 3],
-        netcore_release: u16,
-    ) -> Status {
+    pub fn status(&self, app_slot: u8, supported: u8, netcore_release: u16) -> Status {
         Status {
             error: self.error,
             app_slot,
@@ -185,7 +179,6 @@ impl Receiver {
                 | (u8::from(self.netcore_size.is_some()) << 1),
             receiving: self.transfer.map(|transfer| transfer.image),
             offset: self.transfer.map_or(0, |transfer| transfer.offset),
-            firmware_version,
             netcore_release,
         }
     }
@@ -505,7 +498,7 @@ mod tests {
             transfer(&mut receiver, &mut flash, Image::Application, &app),
             Ok(Action::Continue)
         );
-        assert_eq!(receiver.status(1, 3, [0; 3], 0).staged, 3);
+        assert_eq!(receiver.status(1, 3, 0).staged, 3);
         assert_eq!(
             request(&mut receiver, &mut flash, Request::Commit),
             Ok(Action::Reset)
@@ -540,7 +533,7 @@ mod tests {
             ),
             Err(Code::Checksum)
         );
-        assert_eq!(receiver.status(1, 3, [0; 3], 0).staged, 0);
+        assert_eq!(receiver.status(1, 3, 0).staged, 0);
         assert_eq!(
             request(&mut receiver, &mut flash, Request::Commit),
             Err(Code::State)
@@ -629,7 +622,7 @@ mod tests {
         )
         .unwrap();
         receiver.abort();
-        assert_eq!(receiver.status(0, 3, [0; 3], 0).receiving, None);
+        assert_eq!(receiver.status(0, 3, 0).receiving, None);
         assert_eq!(
             request(&mut receiver, &mut flash, Request::Commit),
             Err(Code::State)

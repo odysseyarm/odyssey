@@ -1,9 +1,7 @@
 //! Accessory links own separate slots. Tracker queues and reconnect policy stay independent.
 //!
-//! Marker OTA is a pure relay. The hub's `MarkerOta` command (one request frame) becomes an
-//! acknowledged GATT write to the marker board's OTA characteristic, and `MarkerOtaStatus` becomes
-//! a read of it. The dongle neither parses nor stores the frames; `firmware/better-ota/src/lib.rs`
-//! describes the whole OTA flow.
+//! Marker OTA relays each frame as an acknowledged GATT write followed by a status read. The
+//! dongle does not interpret the frame or status.
 use core::cell::{Cell, RefCell};
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
@@ -16,27 +14,30 @@ use embassy_time::{Duration, Instant, with_timeout};
 use odyssey_protocol::accessory::{
     self as wire, ACCESSORY_CAPACITY, Command, Completion, Error, Event, Profile, Reply, Request,
 };
-use odyssey_protocol::v1::frame::{Item, Reader, Writer};
+use odyssey_protocol::marker_control;
+use odyssey_protocol::v1::frame::Writer;
+use odyssey_protocol::v1::rpc::{single_reply, tracker_endpoints};
 use odyssey_protocol::v1::{
-    DeviceKind, DongleToHost, HostHello, HostMsg, MAX_HELLO_TRANSFER, Request as TrackerRequest,
-    Response, UnitMsg,
+    DeviceKind, DongleResponse, DongleToHost, Error as WireError, HostHello, HostMsg,
+    MAX_HELLO_TRANSFER, MAX_OTA_FRAME, MarkerOtaExchange, MarkerOtaReply,
+    Request as TrackerRequest,
 };
-use odyssey_protocol::{DATA_SCHEMA_HASH, PROTOCOL_RANGE, marker_control};
 use trouble_host::prelude::{
     Address, BdAddr, BleHostError, Characteristic, ConnectConfig, Connection, ConnectionEvent,
     GattClient, RequestedConnParams, ScanConfig, SecurityLevel, ServiceHandle, Stack, Uuid,
 };
 
+use crate::host::Link;
+
 static SCANNING: AtomicBool = AtomicBool::new(false);
 pub(crate) static EPOCH: AtomicU32 = AtomicU32::new(0);
 pub(crate) static TX_RESET: Signal<ThreadModeRawMutex, ()> = Signal::new();
-#[derive(Clone, Copy)]
-struct Queued {
-    request: Request,
+struct Queued<T> {
+    request: T,
     received: Instant,
     epoch: u32,
 }
-static REQUESTS: Channel<ThreadModeRawMutex, Queued, { wire::MAX_PENDING_REQUESTS }> =
+static REQUESTS: Channel<ThreadModeRawMutex, Queued<Request>, { wire::MAX_PENDING_REQUESTS }> =
     Channel::new();
 const DISCOVERY_CAPACITY: usize = 24;
 
@@ -60,8 +61,68 @@ static SESSIONS: Mutex<ThreadModeRawMutex, RefCell<[Option<Session>; ACCESSORY_C
     Mutex::new(RefCell::new([None; ACCESSORY_CAPACITY]));
 static STOP: [Signal<ThreadModeRawMutex, ()>; ACCESSORY_CAPACITY] =
     [const { Signal::new() }; ACCESSORY_CAPACITY];
-static COMMANDS: [Channel<ThreadModeRawMutex, Queued, 2>; ACCESSORY_CAPACITY] =
+static COMMANDS: [Channel<ThreadModeRawMutex, Queued<MarkerCommand>, 2>; ACCESSORY_CAPACITY] =
     [const { Channel::new() }; ACCESSORY_CAPACITY];
+
+#[expect(
+    clippy::large_enum_variant,
+    reason = "OTA frames stay inline for no-alloc firmware"
+)]
+enum MarkerCommand {
+    Control(Request),
+    Ota(OtaReply, MarkerOtaExchange),
+}
+
+#[derive(Clone, Copy)]
+struct OtaReply {
+    link: Link,
+    id: u16,
+    key: [u8; 8],
+}
+
+impl OtaReply {
+    async fn send(self, result: Result<MarkerOtaReply, WireError>, epoch: u32) {
+        let result = result.map(DongleResponse::MarkerOta);
+        match self.link {
+            Link::Bulk => {
+                send(
+                    DongleToHost::Response {
+                        id: self.id,
+                        key: self.key,
+                        result,
+                    },
+                    epoch,
+                )
+                .await;
+            }
+            Link::Ep0 { .. } => self.link.reply(self.id, self.key, result),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Pending {
+    Control(u32),
+    Ota(OtaReply),
+}
+
+impl Pending {
+    async fn disconnected(self, epoch: u32) {
+        match self {
+            Self::Control(id) => complete(id, Err(Error::Disconnected), epoch).await,
+            Self::Ota(reply) => reply.send(Err(WireError::Failed), epoch).await,
+        }
+    }
+}
+
+impl MarkerCommand {
+    fn pending(&self) -> Pending {
+        match self {
+            Self::Control(request) => Pending::Control(request.id),
+            Self::Ota(reply, _) => Pending::Ota(*reply),
+        }
+    }
+}
 
 fn host_address(address: BdAddr) -> [u8; 6] {
     let mut bytes = address.into_inner();
@@ -235,6 +296,55 @@ pub(crate) fn submit(request: Request) -> Result<(), QueueFull> {
         .map_err(|_| QueueFull)
 }
 
+pub(crate) fn submit_marker_ota(
+    link: Link,
+    id: u16,
+    key: [u8; 8],
+    request: MarkerOtaExchange,
+) -> Result<(), WireError> {
+    if request.frame.is_empty() {
+        return Err(WireError::InvalidArgument);
+    }
+    queue_marker_command(
+        request.address,
+        Queued {
+            request: MarkerCommand::Ota(OtaReply { link, id, key }, request),
+            received: Instant::now(),
+            epoch: EPOCH.load(Ordering::Acquire),
+        },
+    )
+    .map_err(|error| match error {
+        Error::Busy => WireError::Busy,
+        Error::InvalidProfile | Error::NotConnected => WireError::InvalidArgument,
+        _ => WireError::Failed,
+    })
+}
+
+fn queue_marker_command(address: [u8; 6], queued: Queued<MarkerCommand>) -> Result<(), Error> {
+    let slot = SESSIONS.lock(|sessions| {
+        sessions
+            .borrow()
+            .iter()
+            .enumerate()
+            .find_map(|(i, session)| {
+                session
+                    .filter(|session| session.address == address)
+                    .map(|session| (i, session))
+            })
+    });
+    match slot {
+        Some((_, session)) if session.profile != Profile::MarkerControlBoard => {
+            Err(Error::InvalidProfile)
+        }
+        Some((i, session))
+            if session.connected && !session.closing && session.disconnect.is_none() =>
+        {
+            COMMANDS[i].try_send(queued).map_err(|_| Error::Busy)
+        }
+        _ => Err(Error::NotConnected),
+    }
+}
+
 pub(crate) fn usb_lost() {
     EPOCH.fetch_add(1, Ordering::AcqRel);
     TX_RESET.signal(());
@@ -376,27 +486,17 @@ pub async fn dispatcher(
                     Err(e) => Err(e),
                 }
             }
-            Command::MarkerDemand { address, .. }
-            | Command::MarkerMode { address, .. }
-            | Command::MarkerOta { address, .. }
-            | Command::MarkerOtaStatus { address } => {
-                let slot = SESSIONS.lock(|s| {
-                    s.borrow()
-                        .iter()
-                        .enumerate()
-                        .find_map(|(i, s)| s.filter(|s| s.address == address).map(|s| (i, s)))
-                });
-                match slot {
-                    Some((_, s)) if s.profile != Profile::MarkerControlBoard => {
-                        Err(Error::InvalidProfile)
-                    }
-                    Some((i, s)) if s.connected && !s.closing && s.disconnect.is_none() => {
-                        if COMMANDS[i].try_send(queued).is_ok() {
-                            continue;
-                        }
-                        Err(Error::Busy)
-                    }
-                    _ => Err(Error::NotConnected),
+            Command::MarkerDemand { address, .. } | Command::MarkerMode { address, .. } => {
+                match queue_marker_command(
+                    address,
+                    Queued {
+                        request: MarkerCommand::Control(request),
+                        received: queued.received,
+                        epoch,
+                    },
+                ) {
+                    Ok(()) => continue,
+                    Err(error) => Err(error),
                 }
             }
         };
@@ -473,10 +573,13 @@ async fn find_ota_characteristic(
         Err(_) => Err(Error::Gatt),
     }
 }
+
+/// Returns whether the board is update-only, the largest OTA frame its link carries, and the
+/// firmware identity the board reported.
 async fn negotiate_marker(
     client: &GattClient<'_, crate::Controller, crate::Pool, 4>,
     service: &ServiceHandle,
-) -> Result<bool, Error> {
+) -> Result<(bool, u16, odyssey_protocol::FirmwareVersionString), Error> {
     let characteristic: Characteristic<u8> = client
         .characteristic_by_uuid(
             service,
@@ -489,9 +592,7 @@ async fn negotiate_marker(
     writer
         .push(&HostMsg::Request {
             id: 1,
-            body: TrackerRequest::Hello(HostHello {
-                protocol: PROTOCOL_RANGE,
-            }),
+            body: TrackerRequest::Hello(HostHello::CURRENT),
         })
         .map_err(|_| Error::Gatt)?;
     client
@@ -504,32 +605,22 @@ async fn negotiate_marker(
         .read_characteristic(&characteristic, &mut response)
         .await
         .map_err(|_| Error::Gatt)?;
-    let mut messages = Reader::<UnitMsg>::new(&response[..len]);
-    let Item::Message(UnitMsg::Response {
-        id: 1,
-        result: Ok(Response::Hello(hello)),
-    }) = messages.next().ok_or(Error::Gatt)?
-    else {
+    let Some(Ok(hello)) = single_reply::<tracker_endpoints::HelloEp>(&response[..len], 1) else {
         return Err(Error::Gatt);
     };
-    if messages.next().is_some()
-        || hello.kind != DeviceKind::MarkerBoard
-        || hello.protocol.min > hello.protocol.max
-    {
+    if hello.kind != DeviceKind::MarkerBoard {
         return Err(Error::Gatt);
     }
-    if let Some(selected) = PROTOCOL_RANGE.common(&hello.protocol) {
-        if hello.selected_protocol != Some(selected) || hello.data_schema_hash != DATA_SCHEMA_HASH {
-            return Err(Error::Gatt);
-        }
-        return Ok(false);
+    let max_frame = hello
+        .max_message
+        .clamp(marker_control::MAX_OTA_WRITE as u16, MAX_OTA_FRAME as u16);
+    if hello.protocol_compatibility().is_eq() {
+        return Ok((false, max_frame, hello.firmware_version));
     }
-    if hello.selected_protocol.is_some()
-        || hello.ota_revision != odyssey_protocol::OTA_PROTOCOL_REVISION
-    {
+    if hello.ota_revision != odyssey_protocol::OTA_PROTOCOL_REVISION {
         return Err(Error::Gatt);
     }
-    Ok(true)
+    Ok((true, max_frame, hello.firmware_version))
 }
 
 #[embassy_executor::task(pool_size = ACCESSORY_CAPACITY)]
@@ -545,7 +636,7 @@ async fn accessory_session(
 ) {
     let conn = RefCell::new(None::<Connection<'static, crate::Pool>>);
     let connected = Cell::new(false);
-    let pending = Cell::new(None::<u32>);
+    let pending = Cell::new(None::<Pending>);
     // Looked up on the first OTA command. `Some(None)`: the board has no OTA characteristic.
     let mut ota_characteristic: Option<Option<Characteristic<u8>>> = None;
     let run = async {
@@ -596,6 +687,8 @@ async fn accessory_session(
         .map_err(|_| Error::Timeout)?
         .map_err(|_| Error::Gatt)?;
         let mut marker_update_only = false;
+        let mut ota_frame = marker_control::MAX_OTA_WRITE as u16;
+        let mut marker_version = odyssey_protocol::FirmwareVersionString::default();
         let operations = async {
             let setup = async {
                 let services = client
@@ -618,7 +711,7 @@ async fn accessory_session(
                 .await
                 .map_err(|_| Error::Timeout)??;
             let mut listener = if peer.profile == Profile::MarkerControlBoard {
-                marker_update_only =
+                (marker_update_only, ota_frame, marker_version) =
                     with_timeout(Duration::from_secs(5), negotiate_marker(&client, &service))
                         .await
                         .map_err(|_| Error::Timeout)??;
@@ -680,13 +773,71 @@ async fn accessory_session(
             }
             loop {
                 let queued = COMMANDS[slot].receive().await;
-                let request = queued.request;
-                pending.set(Some(request.id));
-                let result = if marker_update_only
-                    && !matches!(
-                        request.command,
-                        Command::MarkerOta { .. } | Command::MarkerOtaStatus { .. }
-                    ) {
+                if queued.epoch != epoch {
+                    continue;
+                }
+                pending.set(Some(queued.request.pending()));
+                let request = match queued.request {
+                    MarkerCommand::Control(request) => request,
+                    MarkerCommand::Ota(reply, request) => {
+                        if ota_characteristic.is_none() {
+                            ota_characteristic =
+                                Some(find_ota_characteristic(&client, &service).await?);
+                        }
+                        let Some(characteristic) =
+                            ota_characteristic.as_ref().and_then(Option::as_ref)
+                        else {
+                            reply.send(Err(WireError::Unsupported), epoch).await;
+                            pending.set(None);
+                            continue;
+                        };
+                        if request.frame.len() > usize::from(ota_frame) {
+                            reply.send(Err(WireError::InvalidArgument), epoch).await;
+                            pending.set(None);
+                            continue;
+                        }
+                        let write = with_timeout(
+                            Duration::from_secs(5),
+                            client.write_characteristic(characteristic, &request.frame),
+                        )
+                        .await;
+                        let result = match write {
+                            Err(_) => Err(Error::Timeout),
+                            // An ATT refusal rejects the frame, not the link.
+                            Ok(Err(BleHostError::BleHost(trouble_host::Error::Att(_)))) => {
+                                reply.send(Err(WireError::Failed), epoch).await;
+                                pending.set(None);
+                                continue;
+                            }
+                            Ok(Err(_)) => Err(Error::Gatt),
+                            Ok(Ok(())) => {
+                                let mut status = [0; odyssey_protocol::ota::STATUS_LEN];
+                                match with_timeout(
+                                    Duration::from_secs(5),
+                                    client.read_characteristic(characteristic, &mut status),
+                                )
+                                .await
+                                {
+                                    Ok(Ok(len)) if len == status.len() => Ok(status),
+                                    Ok(_) => Err(Error::Gatt),
+                                    Err(_) => Err(Error::Timeout),
+                                }
+                            }
+                        };
+                        let answer = result.map(|status| MarkerOtaReply {
+                            status,
+                            max_frame: ota_frame,
+                            firmware_version: marker_version.clone(),
+                        });
+                        reply
+                            .send(answer.map_err(|_| WireError::Failed), epoch)
+                            .await;
+                        pending.set(None);
+                        result?;
+                        continue;
+                    }
+                };
+                let result = if marker_update_only {
                     Err(Error::Unsupported)
                 } else {
                     match request.command {
@@ -724,74 +875,6 @@ async fn accessory_session(
                                     .map_err(|_| Error::Gatt)
                             };
                             with_timeout(Duration::from_secs(5), write)
-                                .await
-                                .map_err(|_| Error::Timeout)
-                                .and_then(|result| result)
-                        }
-                        // The hub sends each OTA request frame with MarkerOta and reads the reply with
-                        // MarkerOtaStatus. Both go to the board's OTA characteristic; the board's own
-                        // `Receiver` (marker-control-board/src/ble.rs) interprets the frame.
-                        Command::MarkerOta { frame, .. } => {
-                            let frame_len = usize::from(frame.len);
-                            if frame_len == 0
-                                || frame_len > odyssey_protocol::ota::MAX_FRAME
-                                || frame_len > frame.data.len()
-                            {
-                                complete(request.id, Err(Error::Gatt), epoch).await;
-                                pending.set(None);
-                                continue;
-                            }
-                            if ota_characteristic.is_none() {
-                                ota_characteristic =
-                                    Some(find_ota_characteristic(&client, &service).await?);
-                            }
-                            let Some(characteristic) =
-                                ota_characteristic.as_ref().and_then(Option::as_ref)
-                            else {
-                                complete(request.id, Err(Error::Unsupported), epoch).await;
-                                pending.set(None);
-                                continue;
-                            };
-                            match with_timeout(
-                                Duration::from_secs(5),
-                                client
-                                    .write_characteristic(characteristic, &frame.data[..frame_len]),
-                            )
-                            .await
-                            {
-                                Err(_) => Err(Error::Timeout),
-                                // An ATT rejection fails this request only; the link is still good.
-                                Ok(Err(BleHostError::BleHost(trouble_host::Error::Att(_)))) => {
-                                    complete(request.id, Err(Error::Gatt), epoch).await;
-                                    pending.set(None);
-                                    continue;
-                                }
-                                Ok(Err(_)) => Err(Error::Gatt),
-                                Ok(Ok(())) => Ok(Reply::Done()),
-                            }
-                        }
-                        Command::MarkerOtaStatus { .. } => {
-                            let read = async {
-                                if ota_characteristic.is_none() {
-                                    ota_characteristic =
-                                        Some(find_ota_characteristic(&client, &service).await?);
-                                }
-                                let Some(characteristic) =
-                                    ota_characteristic.as_ref().and_then(Option::as_ref)
-                                else {
-                                    return Err(Error::Unsupported);
-                                };
-                                let mut status = [0; odyssey_protocol::ota::STATUS_LEN];
-                                let len = client
-                                    .read_characteristic(characteristic, &mut status)
-                                    .await
-                                    .map_err(|_| Error::Gatt)?;
-                                if len != status.len() {
-                                    return Err(Error::Gatt);
-                                }
-                                Ok(Reply::MarkerOtaStatus(status))
-                            };
-                            with_timeout(Duration::from_secs(5), read)
                                 .await
                                 .map_err(|_| Error::Timeout)
                                 .and_then(|result| result)
@@ -884,11 +967,11 @@ async fn accessory_session(
     if !connected.get() {
         complete(connect_id, result, epoch).await;
     }
-    if let Some(id) = pending.get() {
-        complete(id, Err(Error::Disconnected), epoch).await;
+    if let Some(request) = pending.get() {
+        request.disconnected(epoch).await;
     }
     while let Ok(queued) = COMMANDS[slot].try_receive() {
-        complete(queued.request.id, Err(Error::Disconnected), epoch).await;
+        queued.request.pending().disconnected(queued.epoch).await;
     }
     if EPOCH.load(Ordering::Acquire) == epoch {
         if let Err(error) = result {

@@ -295,18 +295,19 @@ impl DeviceHandler {
     fn adopt_hello(&mut self, control_device: &VmDevice) {
         let uuid = self.device.uuid;
         let hello = control_device.hello();
-        if self.device.firmware_version == hello.firmware_semver {
+        if self.device.firmware_version == hello.firmware_core() {
             info!(
                 "Firmware version of {uuid:02x?} from USB control: {:?}",
-                hello.firmware_semver
+                hello.firmware_version.as_str()
             );
         } else {
             info!(
                 "Updating firmware version for {uuid:02x?}: {:?} -> {:?}",
-                self.device.firmware_version, hello.firmware_semver
+                self.device.firmware_version,
+                hello.firmware_version.as_str()
             );
         }
-        self.device.firmware_version = hello.firmware_semver;
+        self.device.firmware_version = hello.firmware_core();
         if let Some(identity) = firmware_identity(uuid, hello) {
             self.device.firmware_identity = identity;
         }

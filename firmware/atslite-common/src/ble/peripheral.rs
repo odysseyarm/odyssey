@@ -610,26 +610,23 @@ async fn data_tx_task<'a, C: Controller, P: PacketPool>(
     defmt::info!("[data_tx_task] started");
     let mut tx_buf = [0u8; PACKING_TARGET];
     let mut held = None;
-
     loop {
         let first = match held.take() {
-            Some(msg) => msg,
+            Some(message) => message,
             None => tx_queue.receive().await,
         };
-        let used =
+        let (used, next) =
             match crate::packing::pack_queued(first, || tx_queue.try_receive().ok(), &mut tx_buf) {
-                Ok((used, unsent)) => {
-                    held = unsent;
-                    used
-                }
-                Err(e) => {
+                Ok(packed) => packed,
+                Err(error) => {
                     defmt::error!(
                         "[data_tx_task] Failed to serialize data message: {}",
-                        defmt::Debug2Format(&e)
+                        defmt::Debug2Format(&error)
                     );
                     continue;
                 }
             };
+        held = next;
 
         match embassy_time::with_timeout(
             Duration::from_secs(5),

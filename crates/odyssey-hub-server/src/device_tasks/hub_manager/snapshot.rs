@@ -99,8 +99,8 @@ impl HubManager {
         let uuid = hello.serial;
         tracing::info!(
             "BLE device {address:02x?} has UUID {uuid:02x?}, firmware version: {:?}, protocol: {:?}",
-            hello.firmware_semver,
-            hello.selected_protocol,
+            hello.firmware_version.as_str(),
+            hello.protocol,
         );
         let device = Device {
             uuid,
@@ -108,15 +108,15 @@ impl HubManager {
             control: false,
             dfu: DfuMode::None,
             auto_transport: TransportSelection::for_hello(&hello) == TransportSelection::Automatic,
-            gate: if hello.selected_protocol.is_none()
-                || self.hub.hello().selected_protocol.is_none()
+            gate: if !hello.protocol_compatibility().is_eq()
+                || !self.hub.hello().protocol_compatibility().is_eq()
             {
                 DeviceGate::UpdateRequired
             } else {
                 schema_gate(uuid, &hello)
             },
             firmware_identity: firmware_identity(uuid, &hello).unwrap_or_default(),
-            firmware_version: hello.firmware_semver,
+            firmware_version: hello.firmware_core(),
             events_transport: EventsTransport::Bluetooth,
             events_connected: false,
             product_id: hello.product_id,
@@ -171,8 +171,8 @@ impl HubManager {
         let connected = async {
             let connection = classify(VmDevice::open_via_mux(hub, address).await)?;
             if let Connection::Ready { device, hello } = &connection
-                && hello.selected_protocol.is_some()
-                && self.hub.hello().selected_protocol.is_some()
+                && hello.protocol_compatibility().is_eq()
+                && self.hub.hello().protocol_compatibility().is_eq()
                 && TransportSelection::for_hello(hello) == TransportSelection::Manual
             {
                 device.clear_all_streams().await?;

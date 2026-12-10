@@ -1,6 +1,6 @@
 //! USB device setup for the nRF5340: a vendor-specific interface with bulk
 //! endpoints, Microsoft OS 2.0 descriptors so Windows installs WinUSB without
-//! an INF. Protocol-1 transfers travel on the bulk endpoints only.
+//! an INF. `v1` transfers travel on the bulk endpoints only.
 
 mod connection_state;
 
@@ -42,6 +42,21 @@ pub struct UsbConfigHandle {
 /// Since: Odyssey Desktop 0.7.0.
 pub fn is_active() -> bool {
     USB_ACTIVE.try_get().is_some_and(|state| state.active)
+}
+
+/// The two bulk IN endpoints of the vendor interface. The endpoint a transfer arrives on tells
+/// the host which decoder applies: replies and events on `control`, reports on `data`.
+///
+/// Since: Unreleased.
+#[expect(
+    missing_debug_implementations,
+    reason = "embassy endpoints have no Debug"
+)]
+pub struct UsbTx {
+    /// Since: Unreleased.
+    pub control: Endpoint<'static, In>,
+    /// Since: Unreleased.
+    pub data: Endpoint<'static, In>,
 }
 
 impl UsbConfigHandle {
@@ -148,7 +163,7 @@ pub fn usb_device<Irqs>(
     builder_callback: impl FnOnce(&mut embassy_usb::Builder<'static, UsbDriver>),
 ) -> (
     StaticUsbDevice,
-    Endpoint<'static, In>,
+    UsbTx,
     Endpoint<'static, Out>,
     UsbConfigHandle,
 )
@@ -234,13 +249,14 @@ where
     let mut interface = function.interface();
     // A host reads the protocol generation from here before it sends a byte.
     let mut alt = interface.alt_setting(0xFF, 0, odyssey_protocol::USB_INTERFACE_PROTOCOL, None);
-    let ep_out = alt.endpoint_bulk_out(None, endpoint_options());
-    let ep_in = alt.endpoint_bulk_in(None, endpoint_options());
+    let ep_out = alt.endpoint_bulk_out(Some(1u8.into()), endpoint_options());
+    let control = alt.endpoint_bulk_in(Some(1u8.into()), endpoint_options());
+    let data = alt.endpoint_bulk_in(Some(2u8.into()), endpoint_options());
     drop(function);
 
     let usb = builder.build();
     let config_handle = UsbConfigHandle { watch: &USB_ACTIVE };
-    (usb, ep_in, ep_out, config_handle)
+    (usb, UsbTx { control, data }, ep_out, config_handle)
 }
 
 struct MyHandler {

@@ -8,7 +8,7 @@ use odyssey_protocol::v1::{
     Hello, HostHello, HostMsg, PairingResult, Request, Response, StreamAction, StreamUpdate,
     TransportMode, UnitMsg,
 };
-use odyssey_protocol::{AccelReport, BatteryReport, ImpactReport, MarkersReport, PROTOCOL_RANGE};
+use odyssey_protocol::{AccelReport, BatteryReport, ImpactReport, MarkersReport};
 use parking_lot::Mutex;
 use tokio::sync::mpsc;
 use tokio_stream::{Stream, StreamExt as _};
@@ -20,7 +20,7 @@ use super::hex_address::HexAddress;
 use super::mux_device::MuxDevice;
 use super::retry::{STREAM_CONTROL_ATTEMPT_TIMEOUT, STREAM_CONTROL_ATTEMPTS, resend_schedule};
 use super::session::{InterfaceGeneration, SchemaMismatch, Session, interface_generation, judge};
-use super::transport::{LinkKind, TransferTx, Transport, messages};
+use super::transport::{Incoming, LinkKind, TransferTx, Transport, messages};
 use super::usb_bulk_io::find_vendor_interface;
 use crate::{Error, Result};
 
@@ -80,17 +80,15 @@ impl Core {
         timeout: Duration,
     ) -> Result<Response> {
         self.check_request(&body)?;
-        let (slot, answer) = self.requests.reserve()?;
+        let (slot, answer) = self.requests.reserve(body.key())?;
         self.sender()
             .send(&HostMsg::Request { id: slot.id, body })
             .await?;
-        let answer = tokio::time::timeout(timeout, answer)
+        tokio::time::timeout(timeout, answer)
             .await
             .map_err(|_elapsed| Error::Timeout(timeout))?
-            .map_err(|_closed| Error::Closed)?;
-        answer.map_err(Error::Device)
+            .map_err(|_closed| Error::Closed)?
     }
-
     pub(super) async fn request(&self, body: Request) -> Result<Response> {
         self.request_within(body, REQUEST_TIMEOUT).await
     }
@@ -115,7 +113,7 @@ impl Core {
 
     fn check_request(&self, request: &Request) -> Result<()> {
         if self.hello.get().is_some_and(|hello| {
-            (self.relay_only || hello.selected_protocol.is_none())
+            (self.relay_only || !hello.protocol_compatibility().is_eq())
                 && !matches!(request, Request::Ota(_))
         }) {
             return Err(Error::UpdateRequired);
@@ -215,12 +213,7 @@ impl VmDevice {
         let device = Self::start(transport, relay_only);
         let answer = device
             .core
-            .request_within(
-                Request::Hello(HostHello {
-                    protocol: PROTOCOL_RANGE,
-                }),
-                REPLY_TIMEOUT,
-            )
+            .request_within(Request::Hello(HostHello::CURRENT), REPLY_TIMEOUT)
             .await;
         let hello = match answer {
             Ok(Response::Hello(hello)) => hello,
@@ -236,7 +229,7 @@ impl VmDevice {
         };
         // Once only: `open` is the sole writer, before any clone exists.
         let _ = device.core.hello.set(hello.clone());
-        judge(device, hello, radio)
+        Ok(judge(device, hello, radio))
     }
 
     /// Opens a simulated unit over in-process channels of whole transfers, with the descriptor
@@ -252,7 +245,7 @@ impl VmDevice {
     pub async fn connect_simulated(
         interface_protocol: u8,
         outgoing: mpsc::Sender<Vec<u8>>,
-        incoming: mpsc::Receiver<Vec<u8>>,
+        incoming: mpsc::Receiver<(odyssey_protocol::v1::Channel, Vec<u8>)>,
     ) -> Result<Session> {
         match interface_generation(interface_protocol) {
             InterfaceGeneration::BelowFloor => return Ok(Session::UpdateRequired),
@@ -271,7 +264,7 @@ impl VmDevice {
     pub fn from_hello_channels(
         hello: Hello,
         outgoing: mpsc::Sender<Vec<u8>>,
-        incoming: mpsc::Receiver<Vec<u8>>,
+        incoming: mpsc::Receiver<(odyssey_protocol::v1::Channel, Vec<u8>)>,
     ) -> Self {
         let device = Self::start(Transport::from_channels(outgoing, incoming), false);
         let _ = device.core.hello.set(hello);
@@ -356,7 +349,7 @@ impl VmDevice {
     /// Since: Odyssey Desktop 0.7.0.
     pub async fn open_via_mux(mux: MuxDevice, unit: [u8; 6]) -> Result<Session> {
         debug!("VmDevice::open_via_mux() for {}", HexAddress(unit));
-        let restricted = mux.hello().selected_protocol.is_none();
+        let restricted = !mux.hello().protocol_compatibility().is_eq();
         let session = Self::open(Transport::relay(mux, unit), restricted).await?;
         Ok(match session {
             Session::Ready { device, hello } if restricted => {
@@ -404,7 +397,7 @@ impl VmDevice {
     /// Whether the link can carry normal control and report traffic.
     #[must_use]
     pub fn control_ready(&self) -> bool {
-        !self.core.relay_only && self.hello().selected_protocol.is_some()
+        !self.core.relay_only && self.hello().protocol_compatibility().is_eq()
     }
 
     /// How the unit's data-schema hash compares with this build's. The caller decides what a
@@ -644,13 +637,13 @@ impl VmDevice {
 /// fail at once and no new request can reserve an id on the dead link.
 async fn run_dispatcher(
     core: Arc<Core>,
-    mut incoming: mpsc::Receiver<Vec<u8>>,
+    mut incoming: mpsc::Receiver<Incoming>,
     pairing: mpsc::Sender<PairingResult>,
     cancel: CancellationToken,
 ) {
     debug!("dispatcher task started");
     'link: loop {
-        let transfer = tokio::select! {
+        let (channel, transfer) = tokio::select! {
             () = cancel.cancelled() => break,
             transfer = incoming.recv() => match transfer {
                 Some(transfer) => transfer,
@@ -658,7 +651,14 @@ async fn run_dispatcher(
                 None => break,
             },
         };
-        for message in messages::<UnitMsg>(&transfer, "unit") {
+        for item in messages::<UnitMsg>(channel, &transfer, "unit") {
+            let message = match item {
+                Ok(message) => message,
+                Err(id) => {
+                    core.requests.reject_reply(id);
+                    continue;
+                }
+            };
             if !route(&core, &pairing, message, &cancel).await {
                 break 'link;
             }
@@ -676,8 +676,8 @@ async fn route(
     cancel: &CancellationToken,
 ) -> bool {
     match message {
-        UnitMsg::Response { id, result } => {
-            if !core.requests.deliver(id, result) {
+        UnitMsg::Response { id, key, result } => {
+            if !core.requests.deliver(id, key, result) {
                 trace!("answer for request {id} nobody waits on");
             }
         }

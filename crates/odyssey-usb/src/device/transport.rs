@@ -7,9 +7,8 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use odyssey_protocol::v1::frame::{Item, Message, Reader, Writer};
-use serde::Serialize;
-use serde::de::DeserializeOwned;
+use odyssey_protocol::v1::Channel;
+use odyssey_protocol::v1::frame::{Decode, Item, Message, Reader, Writer};
 use tokio::sync::{Notify, mpsc};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, warn};
@@ -81,13 +80,16 @@ impl Drop for InterestGuard {
     }
 }
 
+/// One transfer from the peer and the channel it arrived on, which selects its decoder.
+pub(super) type Incoming = (Channel, Vec<u8>);
+
 /// A link before a client takes it over.
 #[derive(Debug)]
 pub(super) struct Transport {
     /// Transfers for the peer's control channel.
     pub(super) writer: mpsc::Sender<Vec<u8>>,
-    /// Transfers from the peer, from either of its channels.
-    pub(super) incoming: mpsc::Receiver<Vec<u8>>,
+    /// Transfers from the peer's two channels.
+    pub(super) incoming: mpsc::Receiver<Incoming>,
     pub(super) cancel: CancellationToken,
     pub(super) kind: LinkKind,
     /// Largest transfer the link carries to the peer, before the peer's own `Hello` limit.
@@ -102,11 +104,11 @@ pub(super) struct TransferTx {
 }
 
 impl TransferTx {
-    pub(super) fn encode<M: Message + Serialize>(&self, message: &M) -> Result<Vec<u8>> {
+    pub(super) fn encode<M: Message>(&self, message: &M) -> Result<Vec<u8>> {
         encode(message, self.limit)
     }
 
-    pub(super) async fn send<M: Message + Serialize>(&self, message: &M) -> Result<()> {
+    pub(super) async fn send<M: Message>(&self, message: &M) -> Result<()> {
         let transfer = self.encode(message)?;
         self.writer
             .send(transfer)
@@ -123,29 +125,32 @@ impl TransferTx {
 }
 
 /// One message as a transfer of at most `limit` bytes.
-pub(super) fn encode<M: Message + Serialize>(message: &M, limit: usize) -> Result<Vec<u8>> {
+pub(super) fn encode<M: Message>(message: &M, limit: usize) -> Result<Vec<u8>> {
     let mut buffer = vec![0; limit];
     let mut writer = Writer::new(&mut buffer, limit);
     writer.push(message).map_err(Error::MessageTooLarge)?;
     Ok(writer.finish().to_vec())
 }
 
-/// The readable messages of `transfer`, in order. Variants a newer peer defines and unreadable
-/// messages are logged and skipped, so one bad message never hides the ones after it.
-pub(super) fn messages<M: Message + DeserializeOwned>(
+/// Reads the messages of a transfer from `channel` in order, preserving the ID of any reply
+/// with an invalid body.
+pub(super) fn messages<M: Decode>(
+    channel: Channel,
     transfer: &[u8],
     label: &'static str,
-) -> Vec<M> {
-    let mut readable = Vec::new();
-    for item in Reader::<M>::new(transfer) {
-        match item {
-            Item::Message(message) => readable.push(message),
-            Item::Unknown(tag) => debug!("{label}: skipping unknown message tag {tag}"),
-            Item::Undecodable(id) => debug!("{label}: skipping undecodable request {id}"),
-            Item::Malformed(why) => warn!("{label}: skipping malformed message: {why:?}"),
+) -> impl Iterator<Item = std::result::Result<M, u16>> {
+    Reader::<M>::new(channel, transfer).filter_map(move |item| match item {
+        Item::Message(message) => Some(Ok(message)),
+        Item::Undecodable(id) => Some(Err(id)),
+        Item::Unknown(tag) => {
+            debug!("{label}: skipping unknown message tag {tag}");
+            None
         }
-    }
-    readable
+        Item::Malformed(why) => {
+            warn!("{label}: skipping malformed message: {why:?}");
+            None
+        }
+    })
 }
 
 #[cfg(test)]

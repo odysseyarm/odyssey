@@ -125,6 +125,21 @@ pub(crate) fn replies() -> Receiver<'static, CriticalSectionRawMutex, (UnitMsg, 
     REPLIES.receiver()
 }
 
+/// The two bulk IN endpoints of the vendor interface. The endpoint a transfer arrives on tells
+/// the host which decoder applies: replies and events on `control`, reports on `data`.
+///
+/// Since: Unreleased.
+#[expect(
+    missing_debug_implementations,
+    reason = "embassy endpoints have no Debug"
+)]
+pub struct UsbTx {
+    /// Since: Unreleased.
+    pub control: Endpoint<'static, In>,
+    /// Since: Unreleased.
+    pub data: Endpoint<'static, In>,
+}
+
 /// Since: Odyssey Desktop 0.7.0.
 pub fn usb_device<Irqs>(
     pid: u16,
@@ -138,7 +153,7 @@ pub fn usb_device<Irqs>(
     builder_callback: impl FnOnce(&mut embassy_usb::Builder<'static, UsbDriver>),
 ) -> (
     StaticUsbDevice,
-    Endpoint<'static, In>,
+    UsbTx,
     Endpoint<'static, Out>,
     UsbConfigHandle,
 )
@@ -221,13 +236,14 @@ where
     let mut interface = function.interface();
     // A host reads the protocol generation from here before it sends a byte.
     let mut alt = interface.alt_setting(0xFF, 0, odyssey_protocol::USB_INTERFACE_PROTOCOL, None);
-    let ep_out = alt.endpoint_bulk_out(None, bulk_endpoint());
-    let ep_in = alt.endpoint_bulk_in(None, bulk_endpoint());
+    let ep_out = alt.endpoint_bulk_out(Some(1u8.into()), bulk_endpoint());
+    let control = alt.endpoint_bulk_in(Some(1u8.into()), bulk_endpoint());
+    let data = alt.endpoint_bulk_in(Some(2u8.into()), bulk_endpoint());
     drop(function);
 
     let usb = builder.build();
     let config_handle = UsbConfigHandle { watch: &USB_ACTIVE };
-    (usb, ep_in, ep_out, config_handle)
+    (usb, UsbTx { control, data }, ep_out, config_handle)
 }
 
 struct MyHandler {

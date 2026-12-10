@@ -5,7 +5,7 @@ use embassy_futures::select::{Either, Either3, select, select3};
 use embassy_nrf::mode::Async;
 use embassy_nrf::spim;
 use embassy_nrf::spis::Spis;
-use embassy_nrf::usb::{Endpoint, In, Out};
+use embassy_nrf::usb::{Endpoint, Out};
 use embassy_sync::blocking_mutex::raw::NoopRawMutex;
 use embassy_sync::channel::Channel;
 use embassy_time::{Duration, Instant, Timer, with_timeout};
@@ -20,9 +20,10 @@ use crate::odyssey_protocol::Port;
 use crate::odyssey_protocol::image::{
     IMAGE_CHUNK_CAPACITY, ImageChunk, ImageCommand, ImageStatus, ImageStatusCode, ImageStreamConfig,
 };
+use crate::odyssey_protocol::v1::rpc::ERROR_KEY;
 use crate::odyssey_protocol::v1::{Error, HostMsg, Request, Response, UnitMsg};
 use crate::platform::{L2capChannels, L2capReceiver, L2capSender, Link, Platform};
-use crate::usb::{self, UsbConfigHandle};
+use crate::usb::{self, UsbConfigHandle, UsbTx};
 
 /// Since: Odyssey Desktop 0.7.0.
 #[expect(
@@ -34,6 +35,8 @@ pub struct ImageStart {
     ///
     /// Since: Unreleased.
     pub request_id: u16,
+    /// Request key echoed by image-mode acknowledgement.
+    pub request_key: [u8; 8],
     /// Since: Odyssey Desktop 0.7.0.
     pub generation: u32,
     /// Since: Odyssey Desktop 0.7.0.
@@ -57,7 +60,7 @@ pub struct ImageHandoff<L> {
     /// Since: Unreleased.
     pub prepared: bool,
     /// Since: Unreleased.
-    pub usb_snd: Endpoint<'static, In>,
+    pub usb_snd: UsbTx,
     /// Since: Unreleased.
     pub usb_rcv: Endpoint<'static, Out>,
     /// Since: Unreleased.
@@ -214,7 +217,14 @@ pub async fn run<'r, P: Platform>(
         }
     };
     let handler = async {
-        respond(&mut writer, start.request_id, Ok(Response::Ok), usb).await;
+        respond(
+            &mut writer,
+            start.request_id,
+            start.request_key,
+            Ok(Response::Ok),
+            usb,
+        )
+        .await;
         if prepared {
             let mut spis = receiver(start.config.camera);
             status(&mut writer, start.generation, ImageStatusCode::Started, usb).await;
@@ -409,7 +419,14 @@ async fn serve<P: Platform>(
     let (HostMsg::Request { id, body }, link) = match inbound {
         Inbound::Request(message, link) => (message, link),
         Inbound::Undecodable(id) => {
-            respond(writer, id, Err(Error::Unsupported), usb).await;
+            respond(
+                writer,
+                id,
+                ERROR_KEY.to_bytes(),
+                Err(Error::Unsupported),
+                usb,
+            )
+            .await;
             return false;
         }
         Inbound::Reply(msg) => {
@@ -421,6 +438,7 @@ async fn serve<P: Platform>(
     let mut stop = false;
     let mut reset = false;
     let mut event = None;
+    let key = body.key();
     let result = match body {
         Request::Ota(_) if !control.ota_ready(link) => Some(Err(Error::Unsupported)),
         // Image mode owns the OTA receiver's attention: the status reads busy and nothing
@@ -477,7 +495,7 @@ async fn serve<P: Platform>(
         },
     };
     let messages = result
-        .map(|result| UnitMsg::Response { id, result })
+        .map(|result| UnitMsg::Response { id, key, result })
         .into_iter()
         .chain(event);
     for msg in messages {
@@ -505,10 +523,11 @@ async fn serve<P: Platform>(
 async fn respond(
     writer: &mut TransferWriter<'_>,
     id: u16,
+    key: [u8; 8],
     result: Result<Response, Error>,
     usb: UsbConfigHandle,
 ) {
-    send(writer, UnitMsg::Response { id, result }, usb).await;
+    send(writer, UnitMsg::Response { id, key, result }, usb).await;
 }
 
 async fn status(

@@ -8,9 +8,8 @@
 //! on it, so callers such as `accessories/ota.rs` never see which radio it is.
 //!
 //! For marker OTA, [`Link::marker_ota_exchange`] writes the frame to the OTA
-//! GATT characteristic on the native radio, or sends `MarkerOta` and
-//! `MarkerOtaStatus` commands to a dongle. ATS Lite OTA does
-//! not use this module; its frames go through the hub's vendor-packet RPC
+//! GATT characteristic on the native radio, or calls the dongle's `MarkerOta`
+//! endpoint. ATS Lite OTA frames go through the hub's vendor-packet RPC
 //! (see `firmware/ota.rs`).
 
 use std::collections::HashMap;
@@ -26,10 +25,12 @@ use odyssey_hub_common::accessory::{
 use odyssey_protocol::accessory::{Capabilities, Command, Event, Profile, Reply};
 use odyssey_protocol::marker_control::{self, Mode};
 use odyssey_protocol::v1::frame::{Item, Reader, Writer};
+use odyssey_protocol::v1::rpc::HELLO_KEY;
 use odyssey_protocol::v1::{
-    DeviceKind, HostHello, HostMsg, MAX_HELLO_TRANSFER, Request, Response, UnitMsg, VendorData,
+    Channel, DeviceKind, HostHello, HostMsg, MAX_HELLO_TRANSFER, MarkerOtaExchange, Request,
+    Response, UnitMsg,
 };
-use odyssey_protocol::{DATA_SCHEMA_HASH, PROTOCOL_RANGE, ota};
+use odyssey_protocol::{FirmwareVersionString, List, ota};
 use tokio::sync::{broadcast, mpsc, watch};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -42,10 +43,6 @@ const CONNECT_ATTEMPTS: usize = 4;
 const ENROLL_TIMEOUT: Duration = Duration::from_secs(28);
 /// One acknowledged OTA write, or one OTA status read.
 const OTA_IO_TIMEOUT: Duration = Duration::from_secs(5);
-/// Largest marker OTA frame the dongle's `MarkerOta` command carries: the payload of
-/// a `VendorData`. Marker frames hold 12 data bytes, so it is never reached.
-const MARKER_OTA_FRAME_CAPACITY: usize = 98;
-const _: () = assert!(MARKER_OTA_FRAME_CAPACITY == VendorData::CAPACITY);
 
 /// Which radio an accessory session talks through.
 #[derive(Clone)]
@@ -62,12 +59,20 @@ pub(super) enum Link {
         // Mutex only makes the Send-only btleplug stream Sync so `&Link` can cross an await.
         notifications:
             Option<std::sync::Mutex<Pin<Box<dyn Stream<Item = ValueNotification> + Send>>>>,
+        /// Largest OTA frame in bytes the board's Hello reported for this connection.
+        ota_frame: usize,
+        /// Firmware identity in the board's last Hello on this connection.
+        firmware_version: FirmwareVersionString,
     },
     Dongle {
         list: DongleList,
         id: String,
         address: [u8; 6],
         events: broadcast::Receiver<Event>,
+        /// Largest OTA frame in bytes the dongle reported for this board's link.
+        ota_frame: usize,
+        /// Firmware identity the dongle relayed with the last OTA reply.
+        firmware_version: FirmwareVersionString,
     },
 }
 
@@ -103,6 +108,8 @@ impl RadioBackend {
                                 peripheral,
                                 characteristic: None,
                                 notifications: None,
+                                ota_frame: marker_control::MAX_OTA_WRITE,
+                                firmware_version: FirmwareVersionString::default(),
                             });
                         }
                         nearby.changed().await.map_err(|e| e.to_string())?;
@@ -117,6 +124,8 @@ impl RadioBackend {
                 id: id.clone(),
                 address,
                 events: list.subscribe_accessory_events(id).await?,
+                ota_frame: marker_control::MAX_OTA_WRITE,
+                firmware_version: FirmwareVersionString::default(),
             }),
         }
     }
@@ -146,6 +155,8 @@ impl Link {
                 peripheral,
                 characteristic,
                 notifications,
+                ota_frame,
+                firmware_version,
             } => {
                 // Weak links miss a connection's first events (HCI 0x3E), and BlueZ gives up without retrying.
                 let mut connected = io(peripheral.connect()).await;
@@ -207,8 +218,9 @@ impl Link {
                                 .into(),
                         );
                     }
-                    negotiate_marker(peripheral, &hello_characteristic, timeout, update_only)
-                        .await?;
+                    (*ota_frame, *firmware_version) =
+                        negotiate_marker(peripheral, &hello_characteristic, timeout, update_only)
+                            .await?;
                     if update_only {
                         return Ok(());
                     }
@@ -260,13 +272,13 @@ impl Link {
 
     /// Sends one OTA request frame and returns the marker's status reply.
     ///
-    /// Both radios take the frame and the status read as separate steps.
+    /// Each radio performs an acknowledged write followed by a status read.
     pub(super) async fn marker_ota_exchange(
         &mut self,
         frame: &[u8],
     ) -> Result<[u8; ota::STATUS_LEN], String> {
-        if frame.len() > MARKER_OTA_FRAME_CAPACITY {
-            return Err("Marker OTA frame exceeds transport capacity".into());
+        if frame.is_empty() || frame.len() > self.marker_ota_frame() {
+            return Err("Marker OTA frame has invalid length".into());
         }
         match self {
             Self::Native { peripheral, .. } => {
@@ -302,35 +314,51 @@ impl Link {
                 })
             }
             Self::Dongle {
-                list, id, address, ..
+                list,
+                id,
+                address,
+                ota_frame,
+                firmware_version,
+                ..
             } => {
-                let mut data = [0; MARKER_OTA_FRAME_CAPACITY];
-                data[..frame.len()].copy_from_slice(frame);
-                let frame = VendorData {
-                    len: frame.len() as u8,
-                    data,
-                };
-                match list
-                    .accessory_request(
+                let mut data = List::default();
+                data.0
+                    .extend_from_slice(frame)
+                    .map_err(|_capacity| "Marker OTA frame exceeds transport capacity")?;
+                let reply = list
+                    .marker_ota_exchange(
                         id,
-                        Command::MarkerOta {
+                        MarkerOtaExchange {
                             address: *address,
-                            frame,
+                            frame: data,
                         },
                     )
-                    .await?
-                {
-                    Reply::Done() => {}
-                    _ => return Err("Unexpected dongle marker OTA write reply".into()),
-                }
-                match list
-                    .accessory_request(id, Command::MarkerOtaStatus { address: *address })
-                    .await?
-                {
-                    Reply::MarkerOtaStatus(status) => Ok(status),
-                    _ => Err("Dongle did not return marker OTA status".into()),
-                }
+                    .await?;
+                *ota_frame = clamp_ota_frame(reply.max_frame);
+                *firmware_version = reply.firmware_version;
+                Ok(reply.status)
             }
+        }
+    }
+
+    /// Largest OTA frame in bytes this link carries. A dongle link reports it with each
+    /// exchange, so it holds the 20-byte default until the first reply.
+    pub(super) const fn marker_ota_frame(&self) -> usize {
+        match self {
+            Self::Native { ota_frame, .. } | Self::Dongle { ota_frame, .. } => *ota_frame,
+        }
+    }
+
+    /// Firmware identity the board reported on this connection: from its Hello on a native
+    /// link, or relayed with the last OTA reply through a dongle. Empty until then.
+    pub(super) fn marker_firmware_version(&self) -> &str {
+        match self {
+            Self::Native {
+                firmware_version, ..
+            }
+            | Self::Dongle {
+                firmware_version, ..
+            } => firmware_version,
         }
     }
 
@@ -472,15 +500,13 @@ async fn negotiate_marker(
     characteristic: &Characteristic,
     timeout: Duration,
     update_only: bool,
-) -> Result<(), String> {
+) -> Result<(usize, FirmwareVersionString), String> {
     let mut request = [0; MAX_HELLO_TRANSFER];
     let mut writer = Writer::new(&mut request, MAX_HELLO_TRANSFER);
     writer
         .push(&HostMsg::Request {
             id: 1,
-            body: Request::Hello(HostHello {
-                protocol: PROTOCOL_RANGE,
-            }),
+            body: Request::Hello(HostHello::CURRENT),
         })
         .map_err(|error| error.to_string())?;
     tokio::time::timeout(
@@ -497,37 +523,49 @@ async fn negotiate_marker(
     check_marker_hello(&response, update_only)
 }
 
-fn check_marker_hello(response: &[u8], update_only: bool) -> Result<(), String> {
-    let mut reader = Reader::<UnitMsg>::new(response);
+const fn clamp_ota_frame(reported: u16) -> usize {
+    let reported = reported as usize;
+    if reported < marker_control::MAX_OTA_WRITE {
+        marker_control::MAX_OTA_WRITE
+    } else if reported > odyssey_protocol::v1::MAX_OTA_FRAME {
+        odyssey_protocol::v1::MAX_OTA_FRAME
+    } else {
+        reported
+    }
+}
+
+/// Returns the largest OTA frame in bytes the board accepts on this connection, and the
+/// firmware identity it reported.
+fn check_marker_hello(
+    response: &[u8],
+    update_only: bool,
+) -> Result<(usize, FirmwareVersionString), String> {
+    let mut reader = Reader::<UnitMsg>::new(Channel::Control, response);
     let hello = match reader.next() {
         Some(Item::Message(UnitMsg::Response {
             id: 1,
+            key: HELLO_KEY,
             result: Ok(Response::Hello(hello)),
         })) if reader.next().is_none() => hello,
         _ => return Err("Marker returned an invalid Hello response".into()),
     };
-    if hello.kind != DeviceKind::MarkerBoard
-        || hello.protocol.min > hello.protocol.max
-        || hello.selected_protocol != PROTOCOL_RANGE.common(&hello.protocol)
-    {
-        return Err("Marker returned an invalid protocol selection".into());
+    if hello.kind != DeviceKind::MarkerBoard {
+        return Err("Marker returned an invalid device kind".into());
     }
     if update_only {
         if hello.ota_revision != odyssey_protocol::OTA_PROTOCOL_REVISION {
             return Err("Marker firmware has no supported OTA revision".into());
         }
-    } else if hello.selected_protocol.is_none() || hello.data_schema_hash != DATA_SCHEMA_HASH {
-        return Err("Marker returned an incompatible data schema".into());
+    } else if !hello.protocol_compatibility().is_eq() {
+        return Err("Marker returned an incompatible protocol".into());
     }
-    Ok(())
+    Ok((clamp_ota_frame(hello.max_message), hello.firmware_version))
 }
 
 async fn done(list: &DongleList, id: &str, command: Command) -> Result<(), String> {
     match list.accessory_request(id, command).await? {
         Reply::Done() => Ok(()),
-        Reply::Capabilities(_) | Reply::MarkerOtaStatus(_) => {
-            Err("Unexpected dongle accessory reply".into())
-        }
+        Reply::Capabilities(_) => Err("Unexpected dongle accessory reply".into()),
     }
 }
 
@@ -679,60 +717,45 @@ mod tests {
     use super::*;
 
     #[test]
-    fn marker_agreement_rejects_invalid_selection_schema_and_framing() {
-        use odyssey_protocol::FirmwareVersionString;
-        use odyssey_protocol::v1::{Capabilities, Hello, ProtocolRange};
+    fn marker_agreement_checks_identity_and_protocol_but_not_the_tracker_schema() {
+        use odyssey_protocol::v1::{Capabilities, Hello};
 
+        let identity: FirmwareVersionString = "0.1.4-nightly.20261210.t103752.gf6829a8826cc"
+            .parse()
+            .unwrap();
         let hello = Hello::new(
             DeviceKind::MarkerBoard,
             0,
             [0; 6],
-            [0; 3],
-            FirmwareVersionString::default(),
+            identity.clone(),
             Capabilities::default(),
             MAX_HELLO_TRANSFER as u16,
-        )
-        .negotiate(HostHello {
-            protocol: PROTOCOL_RANGE,
-        });
-        let encode = |hello| {
+        );
+        let expected = Ok((MAX_HELLO_TRANSFER, identity));
+        let encode = |hello, key| {
             let mut buffer = [0; MAX_HELLO_TRANSFER];
             let mut writer = Writer::new(&mut buffer, MAX_HELLO_TRANSFER);
             writer
                 .push(&UnitMsg::Response {
                     id: 1,
+                    key,
                     result: Ok(Response::Hello(hello)),
                 })
                 .unwrap();
             writer.finish().to_vec()
         };
-        let response = encode(hello.clone());
-        assert_eq!(check_marker_hello(&response, false), Ok(()));
+        let response = encode(hello.clone(), HELLO_KEY);
+        check_marker_hello(&encode(hello.clone(), [0; 8]), false).unwrap_err();
+        assert_eq!(check_marker_hello(&response, false), expected);
+        let mut different_tracker_layout = hello.clone();
+        different_tracker_layout.data_schema_hash[0] ^= 1;
+        assert_eq!(
+            check_marker_hello(&encode(different_tracker_layout, HELLO_KEY), false),
+            expected
+        );
         for invalid in [
             Hello {
-                selected_protocol: None,
-                ..hello.clone()
-            },
-            Hello {
-                selected_protocol: Some([0, 5, 0]),
-                ..hello.clone()
-            },
-            Hello {
-                protocol: ProtocolRange {
-                    min: [0, 5, 0],
-                    max: [0, 5, 9],
-                },
-                ..hello.clone()
-            },
-            Hello {
-                protocol: ProtocolRange {
-                    min: [0, 9, 0],
-                    max: [0, 1, 0],
-                },
-                ..hello.clone()
-            },
-            Hello {
-                data_schema_hash: [0; 8],
+                protocol: [0, 5, 9],
                 ..hello.clone()
             },
             Hello {
@@ -740,23 +763,19 @@ mod tests {
                 ..hello.clone()
             },
         ] {
-            assert!(check_marker_hello(&encode(invalid), false).is_err());
+            check_marker_hello(&encode(invalid, HELLO_KEY), false).unwrap_err();
         }
-        assert!(check_marker_hello(&response[..response.len() - 1], false).is_err());
+        check_marker_hello(&response[..response.len() - 1], false).unwrap_err();
         let mut duplicate = response.clone();
         duplicate.extend_from_slice(&response);
-        assert!(check_marker_hello(&duplicate, false).is_err());
+        check_marker_hello(&duplicate, false).unwrap_err();
         let mut older = hello;
-        older.protocol = ProtocolRange {
-            min: [0, 5, 0],
-            max: [0, 5, 9],
-        };
-        older.selected_protocol = None;
-        assert!(check_marker_hello(&encode(older.clone()), true).is_err());
+        older.protocol = [0, 5, 9];
+        check_marker_hello(&encode(older.clone(), HELLO_KEY), true).unwrap_err();
         older.ota_revision = odyssey_protocol::OTA_PROTOCOL_REVISION;
-        let response = encode(older);
-        assert_eq!(check_marker_hello(&response, true), Ok(()));
-        assert!(check_marker_hello(&response, false).is_err());
+        let response = encode(older, HELLO_KEY);
+        assert_eq!(check_marker_hello(&response, true), expected);
+        check_marker_hello(&response, false).unwrap_err();
     }
 
     #[test]
