@@ -262,6 +262,9 @@ def build_rules(
                 "Cargo.lock",
                 "crates/xtask/Cargo.toml",
                 "crates/xtask/Cargo.lock",
+                "crates/xtask/src/main.rs",
+                "crates/odyssey-firmware-manifest",
+                "firmware/firmware-image",
                 "firmware/slot-table",
                 f"{workflow}host-ci.yml",
             ]
