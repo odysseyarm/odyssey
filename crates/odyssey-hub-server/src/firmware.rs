@@ -1,4 +1,4 @@
-//! Firmware manifest fetching and DFU update support.
+//! Firmware manifest loading and DFU update support.
 
 mod dfu_download;
 /// Since: Odyssey Desktop 0.7.5.
@@ -26,82 +26,6 @@ use sha2::{Digest as _, Sha256};
 use thiserror::Error;
 
 use crate::policy;
-
-/// Firmware manifest base URL. Promotion from nightly to stable is a deliberate
-/// copy of an entry between the two files.
-const MANIFEST_BASE_URL: &str = match option_env!("ODYSSEY_FIRMWARE_MANIFEST_URL") {
-    Some(url) => url,
-    None => "https://raw.githubusercontent.com/odysseyarm/odyssey/master/firmware/manifests",
-};
-
-/// Which manifest a host follows.
-///
-/// Since: Odyssey Desktop 0.6.4.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub enum FirmwareChannel {
-    /// Entries someone promoted by hand. What customers follow.
-    ///
-    /// Since: Odyssey Desktop 0.6.4.
-    #[default]
-    Stable,
-    /// Every release as it is published.
-    ///
-    /// Since: Odyssey Desktop (unreleased).
-    Nightly,
-}
-
-impl FirmwareChannel {
-    /// Since: Odyssey Desktop 0.6.4.
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Stable => "stable",
-            Self::Nightly => "nightly",
-        }
-    }
-
-    /// An unrecognised name falls back to stable: the safe channel is the one
-    /// to land on when a settings file is stale or hand-edited. `alpha` is the
-    /// nightly channel's name in settings saved before it was renamed.
-    ///
-    /// Since: Odyssey Desktop 0.6.4.
-    pub fn from_name(name: &str) -> Self {
-        match name {
-            "nightly" | "alpha" => Self::Nightly,
-            _ => Self::Stable,
-        }
-    }
-
-    /// The channel the user chose, stable if they never did.
-    ///
-    /// Since: Odyssey Desktop 0.6.4.
-    pub async fn load() -> Self {
-        odyssey_hub_common::config::firmware_channel_async()
-            .await
-            .map_or(Self::Stable, |name| Self::from_name(&name))
-    }
-
-    /// Save this channel as the user's firmware preference.
-    ///
-    /// # Errors
-    ///
-    /// Returns the configuration error if the preference cannot be written.
-    ///
-    /// Since: Odyssey Desktop 0.6.4.
-    pub async fn save(self) -> Result<(), odyssey_hub_common::config::ConfigError> {
-        odyssey_hub_common::config::firmware_channel_save_async(self.name()).await
-    }
-
-    fn manifest_url(self) -> String {
-        format!("{MANIFEST_BASE_URL}/releases.{}.json", self.name())
-    }
-}
-
-/// Base URL of GitHub release downloads.
-const RELEASES_BASE_URL: &str = "https://github.com/odysseyarm/odyssey/releases/download";
-
-/// Upper bound for one firmware download, including connection, redirects and
-/// the complete response body. A stalled transfer must release the update claim.
-const FIRMWARE_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// The manifest's device type name for each known (VID, PID).
 ///
@@ -194,9 +118,6 @@ pub const SUPPORTED_MANIFEST_VERSION: u32 = 2;
 #[derive(Debug, Error)]
 pub enum FirmwareSourceError {
     /// Since: Odyssey Desktop 0.7.0.
-    #[error("firmware request failed")]
-    Network(#[from] reqwest::Error),
-    /// Since: Odyssey Desktop 0.7.0.
     #[error(
         "unsupported firmware manifest version {0}; this build requires {SUPPORTED_MANIFEST_VERSION}"
     )]
@@ -255,44 +176,26 @@ pub enum FirmwareSourceError {
     },
 }
 
-/// Fetch the channel manifest from GitHub, or complete releases from the offline pack.
+/// The complete releases in the firmware pack.
 ///
 /// # Errors
-/// Returns [`FirmwareSourceError::Network`] for request, HTTP status, or JSON
-/// decoding failures, [`FirmwareSourceError::ManifestVersion`] if the manifest
-/// uses a newer version, and pack errors for a missing, unreadable, malformed,
-/// unsupported, or incomplete offline pack.
+/// Returns pack errors for a missing, unreadable, malformed, unsupported, or
+/// incomplete pack.
 ///
 /// # Since
 /// Odyssey Desktop 0.5.0 (earliest tagged release).
-pub async fn fetch_manifest(
-    channel: FirmwareChannel,
-) -> Result<FirmwareManifest, FirmwareSourceError> {
-    if policy::offline() {
-        let dir = policy::firmware_pack_dir();
-        let loaded = pack::load_manifest(&dir, channel)?;
-        for dropped in &loaded.dropped {
-            tracing::warn!(
-                "Firmware pack: not offering {} {}: {}",
-                dropped.device,
-                dropped.version,
-                dropped.problems.join("; ")
-            );
-        }
-        return Ok(loaded.manifest);
+pub fn load_manifest() -> Result<FirmwareManifest, FirmwareSourceError> {
+    let dir = policy::firmware_pack_dir();
+    let loaded = pack::load_manifest(&dir)?;
+    for dropped in &loaded.dropped {
+        tracing::warn!(
+            "Firmware pack: not offering {} {}: {}",
+            dropped.device,
+            dropped.version,
+            dropped.problems.join("; ")
+        );
     }
-    let client = reqwest::Client::new();
-    let manifest: FirmwareManifest = client
-        .get(channel.manifest_url())
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
-        .await?;
-    if manifest.version != SUPPORTED_MANIFEST_VERSION {
-        return Err(FirmwareSourceError::ManifestVersion(manifest.version));
-    }
-    Ok(manifest)
+    Ok(loaded.manifest)
 }
 
 /// What a manifest offers one device, given the desktop doing the offering and
@@ -436,18 +339,6 @@ pub fn is_worth_installing(
             .is_some_and(|(carried, running)| carried > running)
 }
 
-/// The download URL of `filename` in the release `source` names.
-///
-/// Since: Odyssey Desktop 0.5.0 (earliest tagged release).
-pub fn build_download_url(device_type: &str, source: ReleaseSource<'_>, filename: &str) -> String {
-    format!(
-        "{}/{}/{}",
-        RELEASES_BASE_URL,
-        source.tag(device_type),
-        asset_filename(filename)
-    )
-}
-
 /// Fails unless `data` hashes to `expected_sha256`.
 fn verify_sha256(data: &[u8], expected_sha256: &str) -> Result<(), FirmwareSourceError> {
     let mut hasher = Sha256::new();
@@ -463,81 +354,37 @@ fn verify_sha256(data: &[u8], expected_sha256: &str) -> Result<(), FirmwareSourc
     Ok(())
 }
 
-/// Download and verify firmware bytes against the manifest's SHA256 hash.
+/// Read firmware bytes from the firmware pack and verify them against the manifest.
 ///
-/// Offline mode reads from the firmware pack. Online mode fetches from the release
-/// server with a two-minute deadline covering headers and body.
-///
-/// The manifest's declared size bounds accumulation before hash validation.
+/// The manifest's declared size bounds the read before hash validation.
 ///
 /// # Errors
-/// Returns [`FirmwareSourceError::Network`] for request, HTTP status, transfer,
-/// or response-body failures, [`FirmwareSourceError::ImageSize`] when received
-/// size differs from the manifest, [`FirmwareSourceError::HashMismatch`] when
-/// SHA256 differs, and pack read, size, or hash errors in offline mode.
+/// Returns pack read errors, [`FirmwareSourceError::ImageSize`] when the file's
+/// size differs from the manifest, and [`FirmwareSourceError::HashMismatch`] when
+/// SHA256 differs.
 ///
 /// # Since
 /// Odyssey Desktop 0.5.0 (earliest tagged release).
-pub async fn download_firmware(
+pub fn read_firmware(
     device_type: &str,
     source: ReleaseSource<'_>,
     filename: &str,
     expected_sha256: &str,
     expected_size: u64,
 ) -> Result<Vec<u8>, FirmwareSourceError> {
-    if policy::offline() {
-        let dir = policy::firmware_pack_dir();
-        tracing::info!(
-            "Reading {filename} from the firmware pack in {}",
-            dir.display()
-        );
-        return pack::read_file(
-            &dir,
-            device_type,
-            source,
-            filename,
-            expected_sha256,
-            expected_size,
-        );
-    }
-
-    let url = build_download_url(device_type, source, filename);
-    tracing::info!("Downloading firmware from {}", url);
-
-    tracing::debug!("Creating reqwest client...");
-    let client = reqwest::Client::builder()
-        .timeout(FIRMWARE_DOWNLOAD_TIMEOUT)
-        .build()?;
-    tracing::debug!("Sending GET request...");
-    let response = client.get(&url).send().await?;
-    tracing::debug!("Got response, status: {}", response.status());
-
-    let mut response = response.error_for_status()?;
-
-    tracing::debug!("Reading response bytes...");
-    let mut data = Vec::new();
-    while let Some(chunk) = response.chunk().await? {
-        let actual = data.len() as u64 + chunk.len() as u64;
-        if actual > expected_size {
-            return Err(FirmwareSourceError::ImageSize {
-                expected: expected_size,
-                actual,
-            });
-        }
-        data.extend_from_slice(&chunk);
-    }
-    if data.len() as u64 != expected_size {
-        return Err(FirmwareSourceError::ImageSize {
-            expected: expected_size,
-            actual: data.len() as u64,
-        });
-    }
-    tracing::debug!("Got {} bytes", data.len());
-
-    verify_sha256(&data, expected_sha256)?;
-
-    tracing::info!("Downloaded {} bytes, SHA256 verified", data.len());
-    Ok(data)
+    let dir = policy::firmware_pack_dir();
+    tracing::info!(
+        "Reading {filename} from the firmware pack in {}",
+        dir.display()
+    );
+    pack::read_file(
+        &dir,
+        device_type,
+        source,
+        filename,
+        expected_sha256,
+        expected_size,
+    )
 }
 
 /// The VID/PID of the connected known device whose USB serial is `uuid` (its BLE MAC).
@@ -1820,66 +1667,6 @@ mod tests {
         assert_eq!(plan_bootloader(None, None, &v("0.0.0")), Ok(false));
     }
 
-    const NIGHTLY: &str = include_str!("../../../firmware/manifests/releases.nightly.json");
-    const STABLE: &str = include_str!("../../../firmware/manifests/releases.stable.json");
-
-    /// Every host parses the manifest whole or not at all, so one entry missing
-    /// a required field would hide every update from every device.
-    #[test]
-    fn committed_manifests_parse() {
-        for (name, text) in [("nightly", NIGHTLY), ("stable", STABLE)] {
-            let manifest: FirmwareManifest =
-                serde_json::from_str(text).unwrap_or_else(|e| panic!("{name} parses: {e}"));
-            assert!(manifest.version <= SUPPORTED_MANIFEST_VERSION);
-            for (device, entries) in &manifest.devices {
-                assert!(
-                    !entries.firmwares.is_empty(),
-                    "{name} {device} has no firmware"
-                );
-                let mut previous: Option<[u32; 3]> = None;
-                for entry in &entries.firmwares {
-                    let version = entry.version_parts().unwrap_or_else(|| {
-                        panic!("{name} {device} {} is not a version", entry.version)
-                    });
-                    assert!(
-                        parse_version(&entry.min_desktop).is_some(),
-                        "{name} {device} {} has min_desktop {:?}",
-                        entry.version,
-                        entry.min_desktop
-                    );
-                    // Hosts take the first installable entry, so order is semantics.
-                    if let Some(newer) = previous {
-                        assert!(
-                            version_newer(version, newer),
-                            "{name} {device} is not newest-first"
-                        );
-                    }
-                    previous = Some(version);
-                }
-            }
-        }
-    }
-
-    /// Stable is promoted from nightly by copying, so it can never hold an entry
-    /// nightly does not, or one that differs from it.
-    #[test]
-    fn stable_only_holds_promoted_nightly_entries() {
-        let nightly: serde_json::Value = serde_json::from_str(NIGHTLY).unwrap();
-        let stable: serde_json::Value = serde_json::from_str(STABLE).unwrap();
-        for (device, entries) in stable["devices"].as_object().unwrap() {
-            for entry in entries["firmwares"].as_array().unwrap() {
-                let in_nightly = nightly["devices"][device]["firmwares"]
-                    .as_array()
-                    .is_some_and(|all| all.contains(entry));
-                assert!(
-                    in_nightly,
-                    "stable {device} {} is not a nightly entry",
-                    entry["version"]
-                );
-            }
-        }
-    }
-
     fn manifest_with(entries: &[(&str, &str)]) -> FirmwareManifest {
         let firmwares: Vec<_> = entries
             .iter()
@@ -2152,15 +1939,6 @@ mod tests {
     }
 
     #[test]
-    fn committed_manifests_let_every_unit_reach_the_newest_entry() {
-        for (name, text) in [("nightly", NIGHTLY), ("stable", STABLE)] {
-            let manifest: FirmwareManifest = serde_json::from_str(text).unwrap();
-            let stuck = unreachable_starts(&manifest);
-            assert_eq!(stuck, Vec::<String>::new(), "{name}: {stuck:?}");
-        }
-    }
-
-    #[test]
     fn a_proper_bridge_reaches_the_newest_entry_from_every_start() {
         let manifest = netcore_manifest(&[
             ("0.3.0", 2, Some(2)),
@@ -2227,23 +2005,6 @@ mod tests {
     }
 
     #[test]
-    fn channel_names_round_trip_and_unknown_falls_back_to_stable() {
-        for channel in [FirmwareChannel::Stable, FirmwareChannel::Nightly] {
-            assert_eq!(FirmwareChannel::from_name(channel.name()), channel);
-        }
-        assert_eq!(FirmwareChannel::from_name(""), FirmwareChannel::Stable);
-        assert_eq!(FirmwareChannel::from_name("beta"), FirmwareChannel::Stable);
-    }
-
-    #[test]
-    fn a_channel_saved_as_alpha_reads_as_nightly() {
-        assert_eq!(
-            FirmwareChannel::from_name("alpha"),
-            FirmwareChannel::Nightly
-        );
-    }
-
-    #[test]
     fn unreadable_min_desktop_is_never_offered() {
         let manifest = manifest_with(&[("0.2.0", "soon"), ("0.1.0", "0.6.0")]);
         assert_eq!(
@@ -2254,29 +2015,6 @@ mod tests {
                 0
             )),
             (Some("0.1.0"), Some("0.2.0"))
-        );
-    }
-
-    #[test]
-    fn download_urls_follow_each_components_own_release() {
-        let url = |source| build_download_url("atslite1", source, "app-a");
-        assert_eq!(
-            url(ReleaseSource::Application { version: "0.1.15" }),
-            "https://github.com/odysseyarm/odyssey/releases/download/atslite1-v0.1.15/app-a.bin"
-        );
-        let legacy = semver::Version::new(0, 0, 3);
-        assert_eq!(
-            ReleaseSource::Bootloader { version: &legacy }.tag("legacy-atslite1"),
-            "legacy-atslite1-bootloader-v3"
-        );
-        let modern = semver::Version::new(1, 2, 3);
-        assert_eq!(
-            ReleaseSource::Bootloader { version: &modern }.tag("legacy-atslite1"),
-            "legacy-atslite1-bootloader-v1.2.3"
-        );
-        assert_eq!(
-            ReleaseSource::NetCore { release: 2 }.tag("atslite1"),
-            "atslite1-netcore-v2"
         );
     }
 

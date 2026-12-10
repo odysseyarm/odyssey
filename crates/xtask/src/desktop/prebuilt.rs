@@ -10,6 +10,8 @@
 //! tools/xtask.exe              this program
 //! packager.json                [package.metadata.packager] of crates/odyssey-desktop
 //! THIRD_PARTY_NOTICES.txt      notices installed beside the application
+//! firmware/                    the firmware pack built from the same commit; its releases.json
+//!                              pins every image by sha256
 //! prebuilt.json                app version, packager version and the sha256 of every file above
 //! ```
 //!
@@ -88,7 +90,14 @@ fn verify(
     let app = format!("{}/odyssey-desktop.exe", variant.name());
     let config = "packager.json";
     let mut config_json = Vec::new();
-    for relative in [app.as_str(), PACKAGER, config, "THIRD_PARTY_NOTICES.txt"] {
+    let firmware = "firmware/releases.json";
+    for relative in [
+        app.as_str(),
+        PACKAGER,
+        config,
+        "THIRD_PARTY_NOTICES.txt",
+        firmware,
+    ] {
         let Some(expected) = manifest.sha256.get(relative) else {
             eros::bail!("{} does not list {relative}", dir.join("prebuilt.json"));
         };
@@ -102,10 +111,13 @@ fn verify(
     let mut config: serde_json::Value =
         serde_json::from_slice(&config_json).context("parsing packager.json")?;
     config["binariesDir"] = binaries.as_str().into();
-    config["resources"] = serde_json::json!([{
-        "src": dir.join("THIRD_PARTY_NOTICES.txt").as_str(),
-        "target": "THIRD_PARTY_NOTICES.txt"
-    }]);
+    config["resources"] = serde_json::json!([
+        {
+            "src": dir.join("THIRD_PARTY_NOTICES.txt").as_str(),
+            "target": "THIRD_PARTY_NOTICES.txt"
+        },
+        { "src": dir.join("firmware").as_str(), "target": "firmware" }
+    ]);
     Ok(config)
 }
 
@@ -140,13 +152,14 @@ mod tests {
 
     use super::{Manifest, Variant, pinned_packager, verify};
 
-    const FILES: [(&str, &[u8]); 6] = [
+    const FILES: [(&str, &[u8]); 7] = [
         ("online/odyssey-desktop.exe", b"online app"),
         ("full/odyssey-desktop.exe", b"full app"),
         ("tools/cargo-packager.exe", b"packager"),
         ("tools/xtask.exe", b"xtask"),
         ("packager.json", br#"{"productName":"Odyssey"}"#),
         ("THIRD_PARTY_NOTICES.txt", b"notices"),
+        ("firmware/releases.json", b"{}"),
     ];
 
     /// A prebuilt directory as Nix lays it out, and the manifest that describes it.

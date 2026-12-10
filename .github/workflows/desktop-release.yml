@@ -12,15 +12,11 @@ on:
     tags:
       - 'odyssey-desktop-v*.*.*'
     # Tag pushes skip this filter, so Stable always builds. Every crate counts, which keeps
-    # the list right when Desktop gains a dependency.
-    # shortcut: the firmware crates and data Desktop reads are listed by hand; extend the
-    # list when crates/ gains another path dependency or embedded file under firmware/.
+    # the list right when Desktop gains a dependency. Desktop installs the firmware built
+    # from its commit, so every firmware change counts too.
     paths:
       - crates/**
-      - firmware/firmware-image/**
-      - firmware/manifests/**
-      - firmware/memory/**
-      - firmware/dongle-fw/memory-dongle.kdl
+      - firmware/**
       - tools/**
       - nix/**
       - flake.nix

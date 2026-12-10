@@ -139,15 +139,19 @@ pub fn policy_file_path() -> PathBuf {
     machine_dir().join("policy.json")
 }
 
-/// The folder Odyssey looks for the offline firmware pack in when policy does not
-/// name one.
+/// The firmware Odyssey was built with, installed beside the executable. Used when
+/// policy names no other folder.
 ///
 /// Since: Odyssey Desktop 0.6.6.
 pub fn default_firmware_pack_dir() -> PathBuf {
-    if cfg!(any(windows, target_os = "macos")) {
-        machine_dir().join("firmware-pack")
+    let dir = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf))
+        .unwrap_or_default();
+    if cfg!(windows) {
+        dir.join("firmware")
     } else {
-        PathBuf::from("/var/lib/odyssey/firmware-pack")
+        dir.join("../share/odyssey/firmware")
     }
 }
 

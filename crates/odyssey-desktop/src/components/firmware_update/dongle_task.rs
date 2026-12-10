@@ -3,6 +3,7 @@ use std::time::{Duration, Instant};
 
 use eros::Context as _;
 use futures::FutureExt as _;
+use odyssey_hub_common::firmware_version::FirmwareVersion;
 use odyssey_hub_server::firmware::FirmwareEntry;
 use odyssey_hub_server::firmware::dongle::{
     self, DongleTarget, DongleUpdateError, DongleUpdateProgress,
@@ -110,7 +111,7 @@ async fn run_update(
     operation: DongleOperation,
     versions: watch::Receiver<VersionSnapshot>,
 ) -> eros::Result<FirmwareUpdateState> {
-    let expected = entry.version_parts().ok_or_else(|| {
+    let expected: FirmwareVersion = entry.version.parse().map_err(|_unreadable| {
         eros::error!("Couldn't read the version of the dongle update. Contact Odyssey support.")
     })?;
     let progress_manager = manager.clone();
@@ -161,7 +162,7 @@ async fn run_update(
 async fn wait_for_version(
     mut versions: watch::Receiver<VersionSnapshot>,
     id: &str,
-    expected: [u32; 3],
+    expected: FirmwareVersion,
     transferred_at: Instant,
 ) -> eros::Result<()> {
     let wait = async {
@@ -170,7 +171,7 @@ async fn wait_for_version(
                 let snapshot = versions.borrow_and_update();
                 if snapshot.observed_at >= transferred_at
                     && snapshot.dongles.iter().any(|info| {
-                        info.id.eq_ignore_ascii_case(id) && info.firmware_version == expected
+                        info.id.eq_ignore_ascii_case(id) && info.firmware_identity == expected
                     })
                 {
                     return Ok(());
@@ -183,7 +184,7 @@ async fn wait_for_version(
         }
     };
     tokio::time::timeout(Duration::from_secs(30), wait).await
-        .map_err(|_elapsed| eros::error!("Couldn't confirm that the dongle is running firmware {}.{}.{}. Check its version before trying again.", expected[0], expected[1], expected[2]))?
+        .map_err(|_elapsed| eros::error!("Couldn't confirm that the dongle is running firmware {expected}. Check its version before trying again."))?
 }
 
 #[cfg(test)]
@@ -192,10 +193,12 @@ mod tests {
 
     use super::*;
 
-    fn info(id: &str, firmware_version: [u32; 3]) -> DongleInfo {
+    fn info(id: &str, version: &str) -> DongleInfo {
+        let firmware_identity: FirmwareVersion = version.parse().unwrap();
         DongleInfo {
             id: id.into(),
-            firmware_version,
+            firmware_version: firmware_identity.core,
+            firmware_identity,
             protocol_version: [0; 3],
             connected_devices: Vec::new(),
             bonded_devices: Vec::new(),
@@ -205,17 +208,25 @@ mod tests {
 
     #[tokio::test]
     async fn completion_requires_fresh_full_identity_and_expected_version() {
+        let old = "0.1.13-nightly.20261111.t010000.g000000000001";
+        let new = "0.1.13-nightly.20261111.t020000.g000000000002";
         let transferred = Instant::now();
         let (sender, receiver) = watch::channel(VersionSnapshot {
             observed_at: transferred.checked_sub(Duration::from_secs(1)).unwrap(),
-            dongles: vec![info("0011223344556677", [0, 1, 13])],
+            dongles: vec![info("0011223344556677", new)],
         });
-        let wait = wait_for_version(receiver, "0011223344556677", [0, 1, 13], transferred);
+        let wait = wait_for_version(
+            receiver,
+            "0011223344556677",
+            new.parse().unwrap(),
+            transferred,
+        );
         tokio::pin!(wait);
         assert!(futures::poll!(&mut wait).is_pending());
         for dongle in [
-            info("8899223344556677", [0, 1, 13]),
-            info("0011223344556677", [0, 1, 12]),
+            info("8899223344556677", new),
+            info("0011223344556677", "0.1.12"),
+            info("0011223344556677", old),
         ] {
             sender.send_replace(VersionSnapshot {
                 observed_at: Instant::now(),
@@ -225,7 +236,7 @@ mod tests {
         }
         sender.send_replace(VersionSnapshot {
             observed_at: Instant::now(),
-            dongles: vec![info("0011223344556677", [0, 1, 13])],
+            dongles: vec![info("0011223344556677", new)],
         });
         wait.await.unwrap();
     }

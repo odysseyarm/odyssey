@@ -4,6 +4,9 @@
 //! A component changed when a file in its crate, in a path dependency of it, in
 //! its lock file or in its memory map differs between its newest tag and HEAD.
 //! That errs toward bumping: a comment-only edit in a shared crate counts.
+//!
+//! Odyssey Desktop installs the firmware built from its own commit, so a
+//! firmware release reaches users only through a Desktop release.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -17,8 +20,8 @@ use eros::Context as _;
 use pure_release::{Fact, Layout, Refusal, Regressed, State};
 use serde_json::Value;
 
+use crate::cmd;
 use crate::firmware::{self, Task};
-use crate::{cmd, dongle};
 
 const DESKTOP: &str = "odyssey-desktop";
 const RELEASE_POLL: Duration = Duration::from_secs(20);
@@ -38,10 +41,10 @@ pub(crate) enum Cmd {
     /// Cargo versions are raised by cargo-release. Review minor or major changes separately.
     Bump { components: Vec<String> },
     /// Publish each component whose source is ahead of its tag: net cores and
-    /// bootloaders first, then the applications that deliver them, then the rest.
+    /// bootloaders first, then the firmware that carries them, then Desktop
+    /// and the SDKs.
     ///
-    /// Needs a clean tree on a commit merged into master. Firmware entries
-    /// are added to the nightly manifest in the working tree. Merge them through a PR.
+    /// Needs a clean tree on a commit merged into master.
     Publish {
         components: Vec<String>,
         /// Print what would be published and stop.
@@ -52,7 +55,10 @@ pub(crate) enum Cmd {
 
 pub(crate) fn run(command: Cmd) -> eros::Result<()> {
     match command {
-        Cmd::Plan => print(&plan()?),
+        Cmd::Plan => {
+            print(&plan()?);
+            Ok(())
+        }
         Cmd::Bump { components } => bump(&components),
         Cmd::Publish {
             components,
@@ -88,30 +94,18 @@ impl AtsLite {
 enum Role {
     /// Pushing the tag is the release: a workflow builds and publishes.
     Workflow,
-    /// A workflow publishes the packages. The nightly manifest entry is added here.
+    /// A workflow publishes the packages.
     Dongle,
     Marker,
-    /// Built and published here, with its nightly manifest entry.
+    /// Built and published here, with its factory image.
     App(AtsLite),
-    /// A bootloader `SemVer` release or net-core counter release delivered through
-    /// `file` in its carrier application's manifest entry.
+    /// A bootloader `SemVer` release or net-core counter release delivered as
+    /// `file` of its carrier application.
     Part {
         app: &'static str,
         file: &'static str,
     },
 }
-
-/// A wire-format version constant in odyssey-protocol that a Desktop has to reach.
-#[derive(Clone, Copy)]
-struct Wire {
-    file: &'static str,
-    constant: &'static str,
-}
-
-const DEVICE_WIRE: Wire = Wire {
-    file: "crates/odyssey-protocol/src/version.rs",
-    constant: "DEVICE_PROTOCOL",
-};
 
 struct Component {
     /// Releases are tagged `<name>-v<version>`. Firmware uses it as its manifest device key.
@@ -120,7 +114,6 @@ struct Component {
     /// Files outside the crate and its path dependencies that shape the image.
     extra: &'static [&'static str],
     role: Role,
-    wires: &'static [Wire],
     /// Bumped only by name.
     manual: bool,
 }
@@ -131,7 +124,6 @@ const fn component(name: &'static str, dir: &'static str, role: Role) -> Compone
         dir,
         extra: &[],
         role,
-        wires: &[],
         manual: false,
     }
 }
@@ -173,10 +165,7 @@ const COMPONENTS: [Component; COMPONENT_COUNT] = [
             LITE1_MEMORY,
         )
     },
-    Component {
-        wires: &[DEVICE_WIRE],
-        ..component("atslite1", "firmware/lite1", Role::App(AtsLite::Lite1))
-    },
+    component("atslite1", "firmware/lite1", Role::App(AtsLite::Lite1)),
     part(
         "legacy-atslite1-netcore",
         "firmware/legacy-atslite-net-core",
@@ -194,12 +183,18 @@ const COMPONENTS: [Component; COMPONENT_COUNT] = [
             LEGACY_MEMORY,
         )
     },
+    component(
+        "legacy-atslite1",
+        "firmware/legacy-atslite",
+        Role::App(AtsLite::Legacy),
+    ),
+    component("dongle", "firmware/dongle-fw", Role::Dongle),
     Component {
-        wires: &[DEVICE_WIRE],
+        extra: &["firmware/memory/memory-marker-control-board.kdl"],
         ..component(
-            "legacy-atslite1",
-            "firmware/legacy-atslite",
-            Role::App(AtsLite::Legacy),
+            "marker-control-board",
+            "firmware/marker-control-board",
+            Role::Marker,
         )
     },
     component(DESKTOP, "crates/odyssey-desktop", Role::Workflow),
@@ -213,18 +208,6 @@ const COMPONENTS: [Component; COMPONENT_COUNT] = [
         "sdk/odyssey-hub-client-uniffi",
         Role::Workflow,
     ),
-    Component {
-        wires: &[DEVICE_WIRE],
-        ..component("dongle", "firmware/dongle-fw", Role::Dongle)
-    },
-    Component {
-        extra: &["firmware/memory/memory-marker-control-board.kdl"],
-        ..component(
-            "marker-control-board",
-            "firmware/marker-control-board",
-            Role::Marker,
-        )
-    },
 ];
 
 /// Dot-separated numbers: a semver triple, or a release counter as one number.
@@ -447,7 +430,6 @@ struct Row {
 
 struct Plan {
     rows: Vec<Row>,
-    tags: Vec<(String, String)>,
     rules: pure_release::Plan<'static, COMPONENT_COUNT>,
 }
 
@@ -461,10 +443,6 @@ impl Plan {
                 format!("no component '{name}'; known: {}", known.join(", "))
             })?;
         Ok(index)
-    }
-
-    fn row(&self, name: &str) -> eros::Result<&Row> {
-        Ok(&self.rows[Self::index(name)?])
     }
 
     /// The components `names` selects, or `None` when it names none.
@@ -482,17 +460,20 @@ impl Plan {
 
 /// For each component, the table positions of what it ships inside. A part
 /// naming no component maps past the table, which `Layout::new` rejects.
+/// Desktop installs every firmware application from its own commit.
 static INSIDE: LazyLock<Vec<Vec<usize>>> = LazyLock::new(|| {
+    let position = |name: &str| {
+        COMPONENTS
+            .iter()
+            .position(|other| other.name == name)
+            .unwrap_or(usize::MAX)
+    };
     COMPONENTS
         .iter()
         .map(|component| match component.role {
-            Role::Part { app, .. } => vec![
-                COMPONENTS
-                    .iter()
-                    .position(|other| other.name == app)
-                    .unwrap_or(usize::MAX),
-            ],
-            Role::App(_) | Role::Workflow | Role::Dongle | Role::Marker => Vec::new(),
+            Role::Part { app, .. } => vec![position(app)],
+            Role::App(_) | Role::Dongle | Role::Marker => vec![position(DESKTOP)],
+            Role::Workflow => Vec::new(),
         })
         .collect()
 });
@@ -505,37 +486,11 @@ fn layout() -> Result<Layout<'static, COMPONENT_COUNT>, pure_release::Invalid> {
     }))
 }
 
-/// `part`'s source is ahead of the copy its application's newest manifest
-/// entry carries.
-fn stale_in_app(app: &str, file: &str, source: &[u64]) -> eros::Result<bool> {
-    let entry = firmware::nightly_head(app)?;
-    Ok(if file == "stage2-bootloader" {
-        let carried = entry
-            .and_then(|entry| {
-                entry["files"][file]["version"]
-                    .as_str()
-                    .and_then(|text| semver::Version::parse(text).ok())
-            })
-            .map_or([0; 3], |version| {
-                [version.major, version.minor, version.patch]
-            });
-        carried.as_slice() < source
-    } else {
-        let carried = entry
-            .and_then(|entry| entry["files"][file]["release"].as_u64())
-            .unwrap_or(0);
-        carried < source.first().copied().unwrap_or(0)
-    })
-}
-
 fn plan() -> eros::Result<Plan> {
     let layout = layout().context("the component table is not a release layout")?;
     let tags = remote_tags()?;
     let mut rows = Vec::new();
     let mut facts = [Fact::Unreleased; COMPONENT_COUNT];
-    // The first part each application's newest manifest entry carries an older
-    // copy of. The layout lists every part before its application.
-    let mut stale = [None; COMPONENT_COUNT];
     for (index, component) in COMPONENTS.iter().enumerate() {
         let closure = closure(component)?;
         let source = source_version(component)?;
@@ -544,22 +499,16 @@ fn plan() -> eros::Result<Plan> {
             Some(tag) => changed_since(&tag.commit, &closure.paths)?,
             None => Vec::new(),
         };
-        if let Role::Part { app, file } = component.role
-            && stale_in_app(app, file, &source)?
-        {
-            stale[Plan::index(app)?].get_or_insert(index);
-        }
         if let Some(tag) = &tag {
             facts[index] = Fact::Released {
                 source: source.cmp(&tag.version),
-                changed: !changed.is_empty() || stale[index].is_some(),
+                changed: !changed.is_empty(),
             };
         }
-        let why = match (&tag, changed.as_slice(), stale[index]) {
-            (None, ..) => "never released".to_owned(),
-            (Some(_), [], Some(part)) => format!("delivers {}", COMPONENTS[part].name),
-            (Some(_), [], None) => String::new(),
-            (Some(_), [first, ..], _) => {
+        let why = match (&tag, changed.as_slice()) {
+            (None, _) => "never released".to_owned(),
+            (Some(_), []) => String::new(),
+            (Some(_), [first, ..]) => {
                 format!("{} files changed, e.g. {first}", changed.len())
             }
         };
@@ -586,100 +535,10 @@ fn plan() -> eros::Result<Plan> {
             row.why = format!("delivers {}", COMPONENTS[part].name);
         }
     }
-    Ok(Plan { rows, tags, rules })
+    Ok(Plan { rows, rules })
 }
 
-fn wire_constant(source: &str, name: &str) -> Option<[u64; 3]> {
-    let (_, rest) = source.split_once(&format!("const {name}: [u16; 3] = ["))?;
-    let (list, _) = rest.split_once(']')?;
-    let parts: Vec<u64> = list
-        .split(',')
-        .map(str::trim)
-        .filter(|part| !part.is_empty())
-        .map(|part| part.parse().ok())
-        .collect::<Option<_>>()?;
-    parts.try_into().ok()
-}
-
-fn oldest_covering_all(
-    wants: &[[u64; 3]],
-    speaks: &[impl AsRef<[Option<[u64; 3]>]>],
-) -> Option<usize> {
-    let covering = speaks
-        .iter()
-        .rev()
-        .take_while(|versions| {
-            let versions = versions.as_ref();
-            versions.len() == wants.len()
-                && versions
-                    .iter()
-                    .zip(wants)
-                    .all(|(version, want)| version.is_some_and(|version| version >= *want))
-        })
-        .count();
-    (covering > 0).then(|| speaks.len() - covering)
-}
-
-/// The `min_desktop` of the row's next manifest entry: oldest Desktop release
-/// that speaks every listed wire version, never below previous entry's floor.
-/// That floor also records updater capability, which wire versions cannot.
-fn min_desktop(row: &Row, plan: &Plan) -> eros::Result<Option<String>> {
-    let wires = row.component.wires;
-    if wires.is_empty() {
-        return Ok(None);
-    }
-    let mut wants = Vec::with_capacity(wires.len());
-    for wire in wires {
-        let path = cmd::root().join(wire.file);
-        let source = fs::read_to_string(&path)
-            .with_context(|| format!("could not read {}", path.display()))?;
-        wants.push((
-            wire,
-            wire_constant(&source, wire.constant)
-                .with_context(|| format!("no {} in {}", wire.constant, wire.file))?,
-        ));
-    }
-    let prefix = format!("{DESKTOP}-v");
-    let mut desktops = Vec::new();
-    for (tag, commit) in &plan.tags {
-        let Some(version) = tag.strip_prefix(&prefix).and_then(parse_version) else {
-            continue;
-        };
-        let speaks = wants
-            .iter()
-            .map(|(wire, _)| {
-                quiet("git", &["show", &format!("{commit}:{}", wire.file)])
-                    .and_then(|text| wire_constant(&text, wire.constant))
-            })
-            .collect::<Vec<_>>();
-        desktops.push((version, speaks));
-    }
-    desktops.sort_by(|left, right| left.0.cmp(&right.0));
-    let speaks = desktops
-        .iter()
-        .map(|(_, versions)| versions.as_slice())
-        .collect::<Vec<_>>();
-    let want_versions = wants.iter().map(|(_, want)| *want).collect::<Vec<_>>();
-    let mut floor = if let Some(oldest) = oldest_covering_all(&want_versions, &speaks) {
-        desktops[oldest].0.clone()
-    } else {
-        let desktop = plan.row(DESKTOP)?;
-        if desktop.state != State::Ready {
-            eros::bail!("no released Desktop speaks required wire versions: bump {DESKTOP} first");
-        }
-        desktop.source.clone()
-    };
-    let previous = firmware::nightly_head(row.component.name)?
-        .and_then(|entry| parse_version(entry["min_desktop"].as_str()?));
-    if let Some(previous) = previous
-        && previous > floor
-    {
-        floor = previous;
-    }
-    Ok(Some(dotted(&floor)))
-}
-
-fn print(plan: &Plan) -> eros::Result<()> {
+fn print(plan: &Plan) {
     for row in &plan.rows {
         let released = row
             .tag
@@ -691,17 +550,14 @@ fn print(plan: &Plan) -> eros::Result<()> {
             State::NeedsBump => "needs bump",
             State::Ready => "ready to publish",
         };
-        let floor = min_desktop(row, plan)?
-            .map_or_else(String::new, |floor| format!("  [desktop >= {floor}]"));
         println!(
-            "{:<28} {:>7} -> {:<7} {state:<22} {}{floor}",
+            "{:<28} {:>7} -> {:<7} {state:<22} {}",
             row.component.name,
             released,
             dotted(&row.source),
             row.why,
         );
     }
-    Ok(())
 }
 
 fn is_netcore(row: &Row) -> bool {
@@ -852,7 +708,7 @@ fn publish(names: &[String], dry_run: bool) -> eros::Result<()> {
         }
     }
     for row in targets {
-        release(row, &plan, &head, dry_run)?;
+        release(row, &head, dry_run)?;
     }
     Ok(())
 }
@@ -861,13 +717,11 @@ fn tag_of(row: &Row) -> String {
     format!("{}-v{}", row.component.name, dotted(&row.source))
 }
 
-fn release(row: &Row, plan: &Plan, head: &str, dry_run: bool) -> eros::Result<()> {
+fn release(row: &Row, head: &str, dry_run: bool) -> eros::Result<()> {
     let version = dotted(&row.source);
     let tag = tag_of(row);
-    let floor = min_desktop(row, plan)?;
     if dry_run {
-        let floor = floor.map_or_else(String::new, |floor| format!(", min_desktop {floor}"));
-        println!("would publish {tag} from {head}{floor}");
+        println!("would publish {tag} from {head}");
         return Ok(());
     }
     match row.component.role {
@@ -876,32 +730,11 @@ fn release(row: &Row, plan: &Plan, head: &str, dry_run: bool) -> eros::Result<()
             println!("Pushed {tag}; its workflow builds and publishes it.");
         }
         Role::Part { .. } => wait_for_release(&tag)?,
-        Role::Dongle => {
+        Role::Dongle | Role::Marker => {
             push_tag(&tag, head)?;
             wait_for_release(&tag)?;
-            let min_desktop = floor.context("the dongle has no wire version")?;
-            dongle::run(dongle::Cmd::GenRelease { min_desktop })?;
         }
-        Role::Marker => {
-            push_tag(&tag, head)?;
-            wait_for_release(&tag)?;
-            let package = cmd::output(cmd::at(row.component.dir, "cargo").arg("read-manifest"))?;
-            let package: Value = serde_json::from_str(&package)
-                .context("cargo read-manifest printed invalid JSON")?;
-            let min_desktop = package["metadata"]["firmware"]["min-desktop"]
-                .as_str()
-                .context("marker package has no min-desktop")?
-                .to_owned();
-            firmware::run(firmware::Cmd::MarkerControlBoard(Task::GenRelease {
-                requires_bootloader: semver::Version::new(1, 0, 0),
-                requires_netcore: 0,
-                min_desktop,
-            }))?;
-        }
-        Role::App(board) => {
-            let min_desktop = floor.context("the application has no wire version")?;
-            publish_app(row, board, &tag, &version, min_desktop, head)?;
-        }
+        Role::App(board) => publish_app(row, board, &tag, &version, head)?,
     }
     Ok(())
 }
@@ -911,41 +744,13 @@ fn publish_app(
     board: AtsLite,
     tag: &str,
     version: &str,
-    min_desktop: String,
     head: &str,
 ) -> eros::Result<()> {
     let device = row.component.name;
-    let previous = firmware::nightly_head(device)?;
-    if previous
-        .as_ref()
-        .is_some_and(|entry| entry["version"] == version)
-    {
-        eros::bail!(
-            "the nightly manifest already lists {device} {version}: restore it, or finish this release by hand"
-        );
-    }
-    // A floor is a compatibility claim nothing here can derive, so it carries
-    // over from the previous entry. Raise one with `gen-release` by hand.
-    let bootloader_floor = previous
-        .as_ref()
-        .and_then(|entry| entry["requires_bootloader"].as_str())
-        .unwrap_or("0.0.0")
-        .parse::<semver::Version>()
-        .context("nightly entry has invalid requires_bootloader SemVer")?;
-    let bootloader_floor = firmware::with_ats_ota_bootloader_floor(
-        matches!(board, AtsLite::Lite1 | AtsLite::Legacy),
-        bootloader_floor,
-    );
-    let netcore_floor = previous
-        .as_ref()
-        .and_then(|entry| entry["requires_netcore"].as_u64())
-        .and_then(|floor| u32::try_from(floor).ok())
-        .unwrap_or(0);
     firmware::run(board.cmd(Task::Build))?;
-    // Stage1 and the network bootloader are not published separately, so
-    // gen-release takes them from the local build. It assembles merged.hex
-    // from the published stage2 and net core pinned by the entry, so a hex
-    // left by the local build must not ship.
+    // Stage1 and the network bootloader are not published separately, so the
+    // factory image takes them from the local build. It is assembled from the
+    // published stage2 and net core, so a hex left by the local build must not ship.
     let build = cmd::root().join(row.component.dir).join("build");
     for stale in ["merged.hex", "merged.trace"] {
         let path = build.join(stale);
@@ -954,13 +759,9 @@ fn publish_app(
                 .with_context(|| format!("could not remove {}", path.display()))?;
         }
     }
-    firmware::run(board.cmd(Task::GenRelease {
-        requires_bootloader: bootloader_floor,
-        requires_netcore: netcore_floor,
-        min_desktop,
-    }))?;
+    firmware::run(board.cmd(Task::AssembleRelease))?;
     if !build.join("merged.hex").is_file() {
-        eros::bail!("gen-release did not assemble build/merged.hex from the published parts");
+        eros::bail!("assemble-release did not write build/merged.hex from the published parts");
     }
     let title = format!("{device} v{version}");
     let notes = format!("{} application firmware {version}", board.product());
@@ -1094,65 +895,6 @@ mod tests {
     }
 
     #[test]
-    fn the_desktop_floor_is_the_oldest_release_every_later_one_covers() {
-        type Case<'a> = (&'a [Option<[u64; 3]>], Option<usize>);
-        let want = [1, 2, 0];
-        let (old, exact, newer) = (Some([1, 1, 9]), Some([1, 2, 0]), Some([2, 0, 0]));
-        let cases: [Case<'_>; 6] = [
-            (&[], None),
-            (&[exact, old], None),
-            (&[exact, None], None),
-            (&[exact, newer], Some(0)),
-            (&[old, exact, newer], Some(1)),
-            (&[exact, None, newer], Some(2)),
-        ];
-        for (speaks, floor) in cases {
-            let releases: Vec<_> = speaks.iter().map(|version| [*version]).collect();
-            assert_eq!(oldest_covering_all(&[want], &releases), floor, "{speaks:?}");
-        }
-    }
-
-    #[test]
-    fn nested_device_and_mux_versions_both_raise_the_desktop_floor() {
-        let wants = [[2, 0, 0], [1, 0, 0]];
-        let mux_unchanged = [
-            [Some([1, 0, 0]), Some([1, 0, 0])],
-            [Some([2, 0, 0]), Some([1, 0, 0])],
-        ];
-        assert_eq!(oldest_covering_all(&wants, &mux_unchanged), Some(1));
-
-        let wants = [[1, 0, 0], [2, 0, 0]];
-        let device_unchanged = [
-            [Some([1, 0, 0]), Some([1, 0, 0])],
-            [Some([1, 0, 0]), Some([2, 0, 0])],
-        ];
-        assert_eq!(oldest_covering_all(&wants, &device_unchanged), Some(1));
-    }
-
-    #[test]
-    fn combined_desktop_floor_uses_oldest_release_covering_both_versions() {
-        let wants = [[2, 0, 0], [2, 0, 0]];
-        let releases = [
-            [Some([2, 0, 0]), Some([1, 0, 0])],
-            [Some([2, 0, 0]), Some([2, 0, 0])],
-            [Some([3, 0, 0]), Some([3, 0, 0])],
-        ];
-        assert_eq!(oldest_covering_all(&wants, &releases), Some(1));
-        assert_eq!(oldest_covering_all(&wants, &releases[..1]), None);
-    }
-
-    #[test]
-    fn a_wire_constant_is_three_numbers() {
-        let source = "/// doc\npub const MUX_PROTOCOL: [u16; 3] = [0, 4, 12];\n";
-        assert_eq!(wire_constant(source, "MUX_PROTOCOL"), Some([0, 4, 12]));
-        assert_eq!(wire_constant(source, "DEVICE_PROTOCOL"), None);
-        for broken in ["[0, 4];", "[0, 4, 1, 2];", "[0, x, 1];", "[0, 4, 1"] {
-            let source = format!("const MUX_PROTOCOL: [u16; 3] = {broken}");
-            assert_eq!(wire_constant(&source, "MUX_PROTOCOL"), None, "{broken}");
-        }
-    }
-
-    #[test]
     fn raising_a_counter_rewrites_only_the_last_declaration() {
         let source = "const PORT: u16 = 9;\nmacro_rules! release {\n    () => {\n        9\n    };\n}\nconst X: u8 = 9;\n";
         let raised = raise_counter(source, "10").unwrap();
@@ -1215,5 +957,27 @@ mod tests {
     #[test]
     fn the_component_table_is_one_the_proofs_cover() {
         layout().expect("every part is listed before a non-manual application");
+    }
+
+    #[test]
+    fn a_firmware_release_needs_a_desktop_release_to_reach_users() {
+        let desktop = Plan::index(DESKTOP).unwrap();
+        for firmware in [
+            "atslite1",
+            "legacy-atslite1-netcore",
+            "dongle",
+            "marker-control-board",
+        ] {
+            let mut facts = [Fact::Released {
+                source: std::cmp::Ordering::Equal,
+                changed: false,
+            }; COMPONENT_COUNT];
+            facts[Plan::index(firmware).unwrap()] = Fact::Released {
+                source: std::cmp::Ordering::Greater,
+                changed: true,
+            };
+            let plan = layout().unwrap().plan(&facts).unwrap();
+            assert_eq!(plan.states()[desktop], State::NeedsBump, "{firmware}");
+        }
     }
 }

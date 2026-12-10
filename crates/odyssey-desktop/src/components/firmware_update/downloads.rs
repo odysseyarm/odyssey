@@ -60,15 +60,14 @@ pub(super) fn published_release<'a>(
     Some((file, file.release?))
 }
 
-async fn download_image(
+fn read_image(
     device_type: &str,
     source: firmware::ReleaseSource<'_>,
     name: &str,
     file: &FileEntry,
 ) -> eros::Result<Vec<u8>> {
-    let data = firmware::download_firmware(device_type, source, name, &file.sha256, file.size)
-        .await
-        .with_context(|| format!("Download of {name} failed"))?;
+    let data = firmware::read_firmware(device_type, source, name, &file.sha256, file.size)
+        .with_context(|| format!("Reading {name} failed"))?;
     validate_image_size(name, data.len(), file.size)?;
     Ok(data)
 }
@@ -89,13 +88,12 @@ fn validate_image_size(name: &str, actual: usize, expected: u64) -> eros::Result
 
 impl Downloads {
     /// Which bank to write is only readable once the bootloader is running, so
-    /// fetch both candidates up front. Detaching is the point of no return: the
+    /// read both candidates up front. Detaching is the point of no return: the
     /// app marks the boot state for DFU before resetting, and only a completed
-    /// download clears that mark, so a download that fails after the detach
-    /// leaves the device in the bootloader across every later reboot. The same
-    /// holds for the net core image, so every download happens before the first
-    /// detach.
-    pub(super) async fn fetch(
+    /// update clears that mark, so a read that fails after the detach leaves the
+    /// device in the bootloader across every later reboot. The same holds for the
+    /// net core image, so every read happens before the first detach.
+    pub(super) fn fetch(
         device_type: &str,
         entry: &FirmwareEntry,
         steps: &[UpdateStep],
@@ -111,13 +109,12 @@ impl Downloads {
                 if include_netcore || steps.contains(&UpdateStep::FlashNetCore) =>
             {
                 tracing::info!("Downloading net-core release {}", release);
-                let data = download_image(
+                let data = read_image(
                     device_type,
                     firmware::ReleaseSource::NetCore { release },
                     "net-core",
                     file,
-                )
-                .await?;
+                )?;
                 Some(ReleaseImage {
                     data,
                     release,
@@ -136,15 +133,14 @@ impl Downloads {
         let mut applications = HashMap::new();
         for (slot_file, file) in application_files {
             tracing::info!("Downloading {} for {}", slot_file, entry.version);
-            let data = download_image(
+            let data = read_image(
                 device_type,
                 firmware::ReleaseSource::Application {
                     version: &entry.version,
                 },
                 slot_file,
                 file,
-            )
-            .await?;
+            )?;
             applications.insert(
                 slot_file,
                 DfuImage {
@@ -167,13 +163,12 @@ impl Downloads {
         let bootloader = match bootloader {
             Some((file, version)) => {
                 tracing::info!("Release carries stage2 bootloader version {}", version);
-                let data = download_image(
+                let data = read_image(
                     device_type,
                     firmware::ReleaseSource::Bootloader { version },
                     "stage2-bootloader",
                     file,
-                )
-                .await?;
+                )?;
                 Some(BootloaderImage {
                     data,
                     version: version.clone(),

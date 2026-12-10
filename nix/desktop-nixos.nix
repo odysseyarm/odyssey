@@ -5,6 +5,7 @@
   nativeInputs,
   nativeLibraries,
   nativeEnvironment,
+  firmwarePack,
 }:
 let
   inherit (pkgs) lib;
@@ -63,6 +64,8 @@ let
           --prefix LD_LIBRARY_PATH : "${runtimeLibraryPath}"
         install -Dm644 ${icon} "$out/share/icons/hicolor/256x256/apps/${mainBinary}.png"
         install -Dm644 ${notices} "$out/share/licenses/odyssey/THIRD_PARTY_NOTICES.txt"
+        mkdir -p "$out/share/odyssey"
+        cp -r --no-preserve=mode ${firmwarePack} "$out/share/odyssey/firmware"
         mkdir -p "$out/share/applications"
         cat > "$out/share/applications/${mainBinary}.desktop" <<EOF
         [Desktop Entry]
@@ -87,6 +90,7 @@ in
       }
       ''
         test -s ${desktop}/share/licenses/odyssey/THIRD_PARTY_NOTICES.txt
+        test -s ${desktop}/share/odyssey/firmware/releases.json
         exe=${desktop}/bin/.${mainBinary}-wrapped
         test "$(patchelf --print-interpreter "$exe")" = "${pkgs.glibc}/lib/ld-linux-x86-64.so.2"
         touch $out

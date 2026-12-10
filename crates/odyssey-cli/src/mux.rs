@@ -3,8 +3,8 @@
 use clap::Subcommand;
 use eros::Context as _;
 use nusb::DeviceInfo;
+use odyssey_hub_server::firmware;
 use odyssey_hub_server::firmware::dongle::{self, DongleUpdateProgress};
-use odyssey_hub_server::firmware::{self, FirmwareChannel};
 use odyssey_protocol::v1::PairingError;
 use odyssey_usb::device::{MuxDevice, PairingEvent};
 
@@ -218,14 +218,12 @@ async fn cmd_provision(device_index: Option<usize>) -> eros::Result<()> {
         );
     }
 
-    let mut manifest = firmware::fetch_manifest(FirmwareChannel::Nightly)
-        .await
-        .context("Failed to fetch the nightly firmware manifest")?;
+    let mut manifest = firmware::load_manifest().context("Failed to load the firmware pack")?;
     let entry = manifest
         .devices
         .remove("dongle")
         .and_then(|device| device.firmwares.into_iter().next())
-        .ok_or_else(|| eros::error!("The nightly firmware manifest has no mux release"))?;
+        .ok_or_else(|| eros::error!("The firmware pack has no mux release"))?;
 
     println!(
         "Provisioning mux {} with Odyssey firmware {}.",

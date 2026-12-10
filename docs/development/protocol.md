@@ -273,8 +273,8 @@ change can also break it. Every build advertises 0.6.0 only at present.
 The hub exposes compatibility outcomes through `Device.gate` and the
 `control`, `dfu`, and `events_connected` fields. SDK clients must preserve those
 gates and treat unrecognized gate values as requiring a client update.
-Firmware release dependencies such as `min_desktop` and bootloader requirements
-are separate [update checks](../../firmware/manifests/README.md).
+Firmware pack requirements such as bootloader floors are separate
+[update checks](../../firmware/releases.md#pack-manifest-schema).
 
 ## Wireless updates
 

@@ -9549,7 +9549,6 @@ dependencies = [
  "parking_lot",
  "pin-project",
  "postcard",
- "reqwest",
  "semver",
  "serde",
  "serde_json",

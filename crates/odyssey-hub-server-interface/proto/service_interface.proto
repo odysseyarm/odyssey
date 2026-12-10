@@ -496,6 +496,7 @@ message Dongle {
   // Always empty: the dongle has one protocol, reported in `protocol_version`.
   FirmwareVersion control_protocol_version = 6 [deprecated = true];
   DongleState state = 7;
+  optional string firmware_version_string = 8; // Full firmware identity, as Device.firmware_version_string.
 }
 
 enum DongleState {

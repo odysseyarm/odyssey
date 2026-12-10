@@ -164,6 +164,17 @@ async fn run_firmware_update(
             "Couldn't read the version of this firmware update. Contact Odyssey support. ({error})"
         )
     })?;
+    if !is_in_bootloader(&device)
+        && would_downgrade(
+            device.firmware_identity.known(),
+            device.firmware_version,
+            &expected,
+        )
+    {
+        eros::bail!(
+            "This device runs newer firmware than this Odyssey app carries. Update the Odyssey app instead."
+        );
+    }
 
     // The net core is released separately from the application, so the entry
     // only says which release it was tested with. Whether it has to be written
@@ -189,7 +200,15 @@ async fn run_firmware_update(
 
     let over_radio = device.transport == Transport::UsbMux;
     session.set_state(FirmwareUpdateState::Downloading);
-    let mut downloads = Downloads::fetch(&device_type, firmware_entry, &steps, over_radio).await?;
+    let mut downloads = {
+        let (device_type, entry, steps) =
+            (device_type.clone(), firmware_entry.clone(), steps.clone());
+        tokio::task::spawn_blocking(move || {
+            Downloads::fetch(&device_type, &entry, &steps, over_radio)
+        })
+        .await
+        .context("Reading the firmware stopped unexpectedly")??
+    };
     if over_radio {
         let client = client
             .ok_or_else(|| eros::error!("Odyssey isn't ready yet. Wait a moment and try again."))?;
@@ -447,4 +466,42 @@ fn reported_application_version(
             device.uuid == uuid && (device.control || device.dfu == DfuMode::Application)
         })
         .map(|device| (device.firmware_version, device.firmware_identity.known()))
+}
+
+/// Whether `expected` is older than what the device runs. Local Dev builds are
+/// replaced by any packaged release, as the Devices row offers them.
+fn would_downgrade(
+    installed: Option<FirmwareVersion>,
+    reported: [u32; 3],
+    expected: &FirmwareVersion,
+) -> bool {
+    match installed {
+        Some(installed) => {
+            installed.channel != odyssey_hub_common::firmware_version::FirmwareChannel::Dev
+                && *expected < installed
+        }
+        None => reported != [0; 3] && expected.core < reported,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_older_bundle_is_refused_at_the_flash_boundary() {
+        let v = |text: &str| text.parse::<FirmwareVersion>().unwrap();
+        let older = v("0.1.1-nightly.20261111.t010000.g000000000001");
+        let newer = v("0.1.1-nightly.20261111.t020000.g000000000002");
+        assert!(would_downgrade(Some(newer), [0, 1, 1], &older));
+        assert!(!would_downgrade(Some(older), [0, 1, 1], &newer));
+        assert!(!would_downgrade(Some(newer), [0, 1, 1], &newer));
+        assert!(!would_downgrade(
+            Some(v("9.9.9-dev+gabcdef012345")),
+            [9, 9, 9],
+            &older
+        ));
+        assert!(would_downgrade(None, [0, 2, 0], &older));
+        assert!(!would_downgrade(None, [0, 0, 0], &older));
+    }
 }

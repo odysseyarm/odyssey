@@ -1,6 +1,6 @@
 # Releases
 
-Odyssey publishes desktop releases and firmware assets from GitHub Actions. Changes to release manifests and release tooling go through reviewed pull requests; see the [contributor workflow](../../CONTRIBUTING.md) for merge requirements. This page records publication triggers and gates.
+Odyssey publishes desktop releases and firmware assets from GitHub Actions. Changes to release tooling go through reviewed pull requests; see the [contributor workflow](../../CONTRIBUTING.md) for merge requirements. This page records publication triggers and gates.
 
 ## Desktop channels
 
@@ -14,10 +14,12 @@ The public `odysseyarm/odyssey-nix` repository holds `stable` and `nightly` chan
 
 The full Windows installer includes Orbbec camera software and supports installation and camera calibration without internet access. For computers that must never connect to the internet, use `OFFLINE_MODE=1`; see the [offline-mode reference](../../crates/odyssey-desktop/OFFLINE.md). The online installer and AppImage do not bundle that camera software.
 
+Every Desktop package installs the firmware built from its own commit, so a firmware-only change on `master` also publishes a Nightly. Desktop never downloads firmware. See the [firmware release guide](../../firmware/releases.md).
+
 ## Firmware and bootloader tags
 
 The [dongle release workflow](../../.github/workflows/dongle-release.yml) builds on `dongle-vX.Y.Z` tags. The tag version must match `firmware/dongle-fw/Cargo.toml`. A manual workflow run builds and uploads artifacts but does not publish a release. The tag workflow leaves an existing GitHub release untouched.
 
-The [bootloader release workflow](../../.github/workflows/bootloader-release.yml) builds tags named `<device>-bootloader-v<version>` for supported bootloader devices. The version must match the relevant firmware bootloader crate. A manual run takes a tag string and builds artifacts without publishing. A tag push skips publication if a release with that tag already exists, protecting assets that a firmware release may already reference. Bootloader assets are referenced by manifests and must not be deleted.
+The [bootloader release workflow](../../.github/workflows/bootloader-release.yml) builds tags named `<device>-bootloader-v<version>` for supported bootloader devices. The version must match the relevant firmware bootloader crate. A manual run takes a tag string and builds artifacts without publishing. A tag push skips publication if a release with that tag already exists, protecting assets that a factory image may already contain. Factory images are assembled from published bootloader assets, so they must not be deleted.
 
-Firmware images embed their source revision; build release artifacts from the clean committed revision that CI should publish. The release workflows validate their relevant inputs and versions. Preserve generated assets and their manifest hashes when updating published firmware; see [offline firmware pack contents](../../crates/odyssey-desktop/OFFLINE.md#the-firmware-pack).
+Firmware images embed their source revision; build release artifacts from the clean committed revision that CI should publish. The release workflows validate their relevant inputs and versions.

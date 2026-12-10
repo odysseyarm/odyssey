@@ -1,16 +1,15 @@
 # Odyssey Desktop in offline mode
 
 For machines that must not reach the internet. With offline mode on, Odyssey Desktop opens
-**no** connection to the internet: firmware comes from a folder on disk, and the camera
-software is not downloaded. Its own traffic between the app and the hub is on this machine
-(localhost) only.
+**no** connection to the internet: the camera software is not downloaded, and links to the web
+are hidden. Firmware updates come from the firmware installed with Odyssey whether offline
+mode is on or off. Its own traffic between the app and the hub is on this machine (localhost)
+only.
 
 ## What Odyssey connects to when offline mode is off
 
 | What | Where | When |
 | --- | --- | --- |
-| Firmware manifest | `raw.githubusercontent.com/odysseyarm/odyssey/master/firmware/manifests/` | at start, and again when the firmware channel changes |
-| Firmware images | `github.com/odysseyarm/odyssey/releases/download/` | when you update a device |
 | Orbbec camera software (online installer only) | `github.com/orbbec/OrbbecSDK_v2/releases/download/` and `raw.githubusercontent.com/orbbec/OrbbecSDK_v2/` | only when you press the download button |
 
 Links in the app (for example to a newer Odyssey) open in your browser and are not shown in
@@ -34,7 +33,7 @@ on (and the home screen says why).
   comments:
 
   ```json
-  { "offline": true, "firmware_pack_dir": "D:\\odyssey-firmware-pack" }
+  { "offline": true }
   ```
 
   | OS | Path |
@@ -55,11 +54,11 @@ mode.
 
 ## The firmware pack
 
-In offline mode Odyssey reads firmware from a **firmware pack**: a folder laid out exactly like
-GitHub, so nothing has to be named or placed by hand.
+Odyssey installs the firmware built from its own source commit in a **firmware pack** beside
+the application. Desktop offers the releases in that pack and never downloads firmware.
 
 ```
-releases.stable.json                          the manifest (and releases.nightly.json)
+releases.json                                 the manifest
 atslite1-v0.1.22/app-a.bin                    an application release carries both slots
 atslite1-v0.1.22/app-b.bin
 atslite1-netcore-v1/net-core.bin              net core and bootloader releases a manifest
@@ -88,21 +87,15 @@ the previous version. The pinhole returns the dongle to the factory
 bootloader; select **Set up dongle** again from there. Neither recovery path
 requires SWD or a command-line DFU tool.
 
-Where the folder is, in order: `ODYSSEY_FIRMWARE_PACK_DIR`, the registry value `FirmwarePackDir`,
-`firmware_pack_dir` in the policy file, then the default:
+Odyssey reads the pack from the first of these that is set: `ODYSSEY_FIRMWARE_PACK_DIR`, the
+registry value `FirmwarePackDir`, `firmware_pack_dir` in the policy file, then the folder
+installed with the application:
 
-| OS | Default folder |
+| Package | Installed folder |
 | --- | --- |
-| Windows | `%ProgramData%\OdysseyArm\Odyssey\firmware-pack` (installing with `OFFLINE_MODE=1` creates it) |
-| macOS | `/Library/Application Support/OdysseyArm/Odyssey/firmware-pack` |
-| Linux | `/var/lib/odyssey/firmware-pack` |
+| Windows installer | `firmware` in the installation folder |
+| AppImage and NixOS | `share/odyssey/firmware` beside the `bin` folder |
 
-Build a pack on a machine with internet access, from the repository root, and carry it over:
-
-```
-cargo xtask firmware build-pack D:\odyssey-firmware-pack --channel stable --latest 2
-```
-
-It downloads the newest releases of each device, checks every file's size and hash, and writes
-`releases.<channel>.json`, `SHA256SUMS`, and a short README. Use `--device` to limit it, and
-`--channel stable --channel nightly` for both channels.
+A different pack replaces the installed firmware entirely, for example to test a firmware build
+with `cargo xtask firmware <board> local-pack <folder>`. Each release in such a pack still names
+the oldest Desktop it needs in `min_desktop`.

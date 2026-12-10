@@ -9,6 +9,7 @@
 {
   pkgs,
   common,
+  firmwarePack,
   ...
 }:
 let
@@ -349,6 +350,7 @@ let
         cp ${cargoPackager}/bin/cargo-packager.exe ${xtask}/bin/xtask.exe $out/tools/
         cp ${packagerConfig} $out/packager.json
         cp ${common.desktopNotices} $out/THIRD_PARTY_NOTICES.txt
+        cp -r --no-preserve=mode ${firmwarePack} $out/firmware
 
         # Each is a 64-bit Windows binary, and the apps carry their icon and manifest.
         for exe in $out/online/odyssey-desktop.exe $out/full/odyssey-desktop.exe \
@@ -364,6 +366,7 @@ let
         cd $out
         sha256sum online/odyssey-desktop.exe full/odyssey-desktop.exe \
           tools/cargo-packager.exe tools/xtask.exe packager.json THIRD_PARTY_NOTICES.txt \
+          firmware/releases.json \
           | jq -Rn --arg version ${lib.escapeShellArg desktopVersion} --arg packager ${lib.escapeShellArg packagerPin.version} '{
               version: $version,
               cargoPackager: $packager,

@@ -105,7 +105,7 @@ async fn lite1_pairing_relay_and_dongle_update_preserve_bond() -> eros::Result<(
 
     let pack = std::env::var("ODYSSEY_FIRMWARE_PACK_DIR")?;
     let manifest: serde_json::Value = serde_json::from_slice(&std::fs::read(
-        std::path::Path::new(&pack).join("releases.nightly.json"),
+        std::path::Path::new(&pack).join("releases.json"),
     )?)?;
     let entry: FirmwareEntry =
         serde_json::from_value(manifest["devices"]["dongle"]["firmwares"][0].clone())?;

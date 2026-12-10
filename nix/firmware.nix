@@ -184,7 +184,7 @@ let
     let
       name = lib.removePrefix "firmware/" dir;
       buildVersionEnv = {
-        ODYSSEY_BUILD_VERSION = common.buildVersionFor (tomlOf dir).package.version;
+        ODYSSEY_BUILD_VERSION = common.firmwareVersionFor (tomlOf dir).package.version;
       };
       configPath = readable + "/${dir}/.cargo/config.toml";
       configuredFlags = lib.concatMap (table: table.rustflags or [ ]) (
@@ -200,7 +200,16 @@ let
         else
           configuredFlags;
       sysroot = if buildStd then sysrootFor.forTarget target targetFlags else null;
-      rustFlags = lib.concatStringsSep " " ([ "--sysroot=${sysroot}" ] ++ targetFlags);
+      # Rustc maps std's virtual source paths back to the toolchain's rust-src, which puts the
+      # toolchain's store path into panic locations.
+      remapToolchain = "--remap-path-prefix=${toolchain}=/rustc";
+      rustFlags = lib.concatStringsSep " " (
+        [
+          "--sysroot=${sysroot}"
+          remapToolchain
+        ]
+        ++ targetFlags
+      );
       shared =
         common.cargoArgs {
           workspace = dir;
@@ -221,6 +230,9 @@ let
           ]
           ++ lib.optionals (extraArgs != "") (lib.splitString " " extraArgs);
           DEFMT_LOG = "info";
+          # Joins the workspace's own target rustflags rather than replacing them as RUSTFLAGS would.
+          "CARGO_TARGET_${lib.toUpper (lib.replaceStrings [ "-" "." ] [ "_" "_" ] target)}_RUSTFLAGS" =
+            remapToolchain;
         }
         // lib.optionalAttrs buildStd {
           RUSTFLAGS = rustFlags;
@@ -288,7 +300,7 @@ let
     }:
     let
       buildVersionEnv = {
-        ODYSSEY_BUILD_VERSION = common.buildVersionFor (tomlOf boardDir).package.version;
+        ODYSSEY_BUILD_VERSION = common.firmwareVersionFor (tomlOf boardDir).package.version;
       };
     in
     pkgs.runCommand name
@@ -657,7 +669,7 @@ let
     pkgs.runCommand name { nativeBuildInputs = [ xtask ]; } ''
       export ODYSSEY_REPO=${localPackSource}
       ${lib.concatMapStrings (device: ''
-        ODYSSEY_BUILD_VERSION=${lib.escapeShellArg (common.buildVersionFor (tomlOf device.dir).package.version)} \
+        ODYSSEY_BUILD_VERSION=${lib.escapeShellArg (common.firmwareVersionFor (tomlOf device.dir).package.version)} \
           xtask ${device.command} local-pack "$out" --images ${device.images}
       '') devices}
     '';

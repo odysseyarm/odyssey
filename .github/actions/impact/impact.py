@@ -60,10 +60,8 @@ EVERYWHERE = (
 )
 
 # Files the host and tracking builds read without a Cargo dependency on them:
-# the firmware manifests and memory maps embedded by odyssey-hub-server, and
-# helper tools.
+# the memory maps embedded by odyssey-hub-server, and helper tools.
 HOST_DATA = (
-    "firmware/manifests",
     "firmware/memory",
     "firmware/dongle-fw/memory-dongle.kdl",
     "tools",

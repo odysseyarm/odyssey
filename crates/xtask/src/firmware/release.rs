@@ -1,15 +1,12 @@
-use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use eros::Context as _;
-use odyssey_firmware_manifest::{ReleaseSource, asset_filename};
-use serde_json::{Value, json};
+use serde_json::json;
 
 use super::board::{Board, Crate};
-use super::manifest::{self, NIGHTLY};
-use super::{FileDigest, OUTPUT_DIR, download, listing};
+use super::{FileDigest, OUTPUT_DIR, download, listing, manifest};
 use crate::cmd;
 
 const RELEASES_BASE_URL: &str = "https://github.com/odysseyarm/odyssey/releases/download";
@@ -252,27 +249,11 @@ fn published(board: &Board, part: Part, device: &str) -> eros::Result<Published>
     })
 }
 
-pub(super) fn gen_release(
-    board: &Board,
-    requires_bootloader: &semver::Version,
-    requires_netcore: u32,
-    min_desktop: &str,
-) -> eros::Result<()> {
-    // Applied here too, not only when src/release.rs picks the floor, so a
-    // hand-run `gen-release` cannot write a lower one.
-    let requires_bootloader =
-        super::with_ats_ota_bootloader_floor(true, requires_bootloader.clone());
-    if board.name == "marker-control-board" {
-        return gen_single_release(board, &requires_bootloader, requires_netcore, min_desktop);
-    }
+/// Assembles `build/merged.hex` from this build's application banks and the
+/// published stage2 bootloader and net core, for factory programming.
+pub(super) fn assemble_release(board: &Board) -> eros::Result<()> {
     let dual = board.dual_core()?;
-    if !is_plain_version(min_desktop) {
-        eros::bail!("min_desktop must be a version like 0.6.0, got '{min_desktop}'.");
-    }
     let version = build_version(board.dir)?;
-    let manifest_name = format!("{}/{NIGHTLY}", manifest::MANIFESTS);
-    let manifest_path = cmd::root().join(&manifest_name);
-
     // The bootloader and net core are not among these: they are released on
     // their own and pinned from those releases below.
     for name in ["app-a.bin", "app-b.bin"] {
@@ -287,30 +268,8 @@ pub(super) fn gen_release(
     let app_b = read_digest(board, "app-b.bin")?;
     let net_core = published(board, Part::NetCore, dual.device)?;
     let bootloader = published(board, Part::Bootloader, dual.device)?;
-    if requires_bootloader
-        .cmp_precedence(&bootloader.version)
-        .is_gt()
-    {
-        eros::bail!(
-            "requires_bootloader {requires_bootloader} is above the bootloader being published ({}).",
-            bootloader.version
-        );
-    }
-
-    let mut manifest = manifest::read(&manifest_path)?;
-    let firmwares = manifest["devices"][dual.device]["firmwares"]
-        .as_array()
-        .with_context(|| format!("{manifest_name} lists no firmwares for {}", dual.device))?;
-    check_bootloader_version(firmwares, &bootloader)?;
-    check_counter(firmwares, &net_core, &Part::NetCore.krate(board)?.main_rs())?;
-    check_netcore_floor(firmwares, requires_netcore)?;
-
-    let today = cmd::output(Command::new("date").arg("+%Y-%m-%d"))?;
     let entry = json!({
         "version": version,
-        "requires_bootloader": requires_bootloader.to_string(),
-        "requires_netcore": requires_netcore,
-        "min_desktop": min_desktop,
         "files": {
             "app-a": { "sha256": app_a.sha256, "size": app_a.size },
             "app-b": { "sha256": app_b.sha256, "size": app_b.size },
@@ -325,7 +284,6 @@ pub(super) fn gen_release(
                 "version": bootloader.version.to_string(),
             },
         },
-        "released": today,
     });
     if board.name == "lite1" {
         super::modern::assemble_release_lite1(
@@ -344,28 +302,15 @@ pub(super) fn gen_release(
         )
         .context("could not assemble legacy ATS Lite release image")?;
     }
-    // The manifest lists newest first. check_netcore_floor reads firmwares[0].
-    manifest::prepend(&mut manifest, dual.device, entry)?;
-    manifest::write(&manifest_path, &manifest)?;
-
-    println!("Added release {version} to {manifest_name}");
-    println!("  requires_bootloader: {requires_bootloader}");
-    println!("  app-a: {} ({} bytes)", app_a.sha256, app_a.size);
-    println!("  app-b: {} ({} bytes)", app_b.sha256, app_b.size);
     println!(
-        "  net-core: {} ({} bytes, release {})",
-        net_core.digest.sha256, net_core.digest.size, net_core.release
-    );
-    println!(
-        "  stage2-bootloader: {} ({} bytes)",
-        bootloader.digest.sha256, bootloader.digest.size
+        "Assembled {version} with stage2 bootloader {} and net core {}",
+        bootloader.version, net_core.release
     );
     Ok(())
 }
 
-/// A one-release pack from this checkout's build, for testing an update before
-/// publishing it. The entry requires the stage2 it carries, so hosts install it
-/// first, as they would a published release.
+/// A one-release pack from this checkout's build. The entry requires the stage2
+/// it carries, so hosts install that stage2 first.
 pub(super) fn local_pack(board: &Board, out: &Path, images: &Path) -> eros::Result<()> {
     let stage2 = version(Part::Bootloader, &board.bootloader)?;
     if board.name == "marker-control-board" {
@@ -375,7 +320,7 @@ pub(super) fn local_pack(board: &Board, out: &Path, images: &Path) -> eros::Resu
             "requires_netcore": 0,
             "files": { "app": {} },
         });
-        return manifest::write_local_pack(out, images, board.name, entry);
+        return manifest::write_local_pack(out, images, board.name, entry, &[]);
     }
     let dual = board.dual_core()?;
     let floor = super::with_ats_ota_bootloader_floor(true, stage2.clone());
@@ -396,103 +341,19 @@ pub(super) fn local_pack(board: &Board, out: &Path, images: &Path) -> eros::Resu
             "stage2-bootloader": { "version": stage2.to_string() },
         },
     });
-    manifest::write_local_pack(out, images, dual.device, entry)
+    // Lite1's flash layout changed at the first integrity-header stage2.
+    let factory_update_at = if board.name == "lite1" {
+        vec![super::ATS_OTA_MIN_BOOTLOADER]
+    } else {
+        Vec::new()
+    };
+    manifest::write_local_pack(out, images, dual.device, entry, &factory_update_at)
 }
 
 fn read_digest(board: &Board, name: &str) -> eros::Result<FileDigest> {
     let path = board.path(OUTPUT_DIR).join(name);
     let data = fs::read(&path).with_context(|| format!("could not read {}", path.display()))?;
     Ok(FileDigest::of(&data))
-}
-
-fn gen_single_release(
-    board: &Board,
-    requires_bootloader: &semver::Version,
-    requires_netcore: u32,
-    min_desktop: &str,
-) -> eros::Result<()> {
-    let marker_floor = semver::Version::new(1, 0, 0);
-    if requires_netcore != 0 || requires_bootloader != &marker_floor {
-        eros::bail!(
-            "marker-control-board requires bootloader 1.0.0 and requires_netcore 0; bootloader updates require SWD"
-        );
-    }
-    if !is_plain_version(min_desktop) {
-        eros::bail!("min_desktop must be a version like 0.6.0");
-    }
-    let version = build_version(board.dir)?;
-    let base = std::env::var("RELEASES_BASE_URL").unwrap_or_else(|_| RELEASES_BASE_URL.to_owned());
-    let data = download(&format!("{base}/{}-v{version}/app.bin", board.name))?;
-    if data.is_empty() {
-        eros::bail!("published app.bin is empty");
-    }
-    let app = FileDigest::of(&data);
-    let today = cmd::output(Command::new("date").arg("+%Y-%m-%d"))?;
-    let path = cmd::root().join(manifest::MANIFESTS).join(NIGHTLY);
-    let mut manifest = manifest::read(&path)?;
-    let entry = json!({
-        "version": version,
-        "requires_bootloader": requires_bootloader.to_string(),
-        "requires_netcore": 0,
-        "min_desktop": min_desktop,
-        "files": { "app": { "sha256": app.sha256, "size": app.size } },
-        "released": today,
-    });
-    manifest::prepend(&mut manifest, board.name, entry)?;
-    manifest::write(&path, &manifest)
-}
-
-/// Adds a single-application nightly entry from published assets.
-pub(crate) fn gen_asset_release(
-    device: &str,
-    version: &str,
-    bootloader_version: &semver::Version,
-    min_desktop: &str,
-    keys: &[&str],
-) -> eros::Result<()> {
-    if !is_plain_version(min_desktop) {
-        eros::bail!("min_desktop must be a version like 0.6.0, got '{min_desktop}'.");
-    }
-    let base = std::env::var("RELEASES_BASE_URL").unwrap_or_else(|_| RELEASES_BASE_URL.to_owned());
-
-    let mut files = serde_json::Map::new();
-    for &key in keys {
-        let source = if key.starts_with("bootloader-") || key.starts_with("bridge-") {
-            ReleaseSource::Bootloader {
-                version: bootloader_version,
-            }
-        } else {
-            ReleaseSource::Application { version }
-        };
-        let tag = source.tag(device);
-        let asset = asset_filename(key);
-        let data = download(&format!("{base}/{tag}/{asset}"))
-            .with_context(|| format!("no published asset {asset} in {tag}"))?;
-        if data.is_empty() {
-            eros::bail!("published {asset} is empty");
-        }
-        let digest = FileDigest::of(&data);
-        files.insert(
-            key.to_owned(),
-            json!({ "sha256": digest.sha256, "size": digest.size }),
-        );
-    }
-    let today = cmd::output(Command::new("date").arg("+%Y-%m-%d"))?;
-    let path = cmd::root().join(manifest::MANIFESTS).join(NIGHTLY);
-    let mut manifest = manifest::read(&path)?;
-    manifest::prepend(
-        &mut manifest,
-        device,
-        json!({
-            "version": version,
-            "requires_bootloader": bootloader_version.to_string(),
-            "requires_netcore": 0,
-            "min_desktop": min_desktop,
-            "files": files,
-            "released": today,
-        }),
-    )?;
-    manifest::write(&path, &manifest)
 }
 
 fn build_version(dir: impl AsRef<Path>) -> eros::Result<String> {
@@ -504,122 +365,6 @@ fn build_version(dir: impl AsRef<Path>) -> eros::Result<String> {
 fn validate_build_version(version: &str) -> eros::Result<()> {
     if let Err(error) = semver::Version::parse(version) {
         eros::bail!("invalid firmware build version {version:?}: {error}");
-    }
-    Ok(())
-}
-
-/// `MAJOR.MINOR.PATCH`, digits only.
-fn is_plain_version(version: &str) -> bool {
-    let parts: Vec<&str> = version.split('.').collect();
-    parts.len() == 3
-        && parts
-            .iter()
-            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
-}
-
-fn check_bootloader_version(firmwares: &[Value], image: &Published) -> eros::Result<()> {
-    let image_version = image.version.to_string();
-    let mut newest: Option<semver::Version> = None;
-    for file in firmwares
-        .iter()
-        .filter_map(|entry| entry["files"].get("stage2-bootloader"))
-    {
-        let Some(text) = file["version"].as_str() else {
-            continue;
-        };
-        let old = semver::Version::parse(text)
-            .with_context(|| format!("invalid stage2 bootloader version {text:?}"))?;
-        let same_image = file["sha256"].as_str() == Some(image.digest.sha256.as_str());
-        if same_image && old != image.version {
-            eros::bail!(
-                "this bootloader image is already published as version {old} but Cargo.toml says {}.",
-                image.version
-            );
-        }
-        if !same_image && old == image.version {
-            eros::bail!(
-                "bootloader version {} is already published for a different image. Raise Cargo.toml version.",
-                image.version
-            );
-        }
-        if newest
-            .as_ref()
-            .is_none_or(|known| old.cmp_precedence(known).is_gt())
-        {
-            newest = Some(old);
-        }
-    }
-    if let Some(newest) = newest
-        && image.version.cmp_precedence(&newest).is_le()
-        && !firmwares.iter().any(|entry| {
-            entry["files"]["stage2-bootloader"]["sha256"].as_str()
-                == Some(image.digest.sha256.as_str())
-                && entry["files"]["stage2-bootloader"]["version"].as_str()
-                    == Some(image_version.as_str())
-        })
-    {
-        eros::bail!(
-            "bootloader image changed but Cargo.toml version ({}) is not above newest published ({newest}).",
-            image.version
-        );
-    }
-    Ok(())
-}
-
-/// Net-core counter/hash identity must remain unique.
-fn check_counter(firmwares: &[Value], image: &Published, main_rs: &str) -> eros::Result<()> {
-    let release = u64::from(image.release);
-    let mut sha_releases = BTreeSet::new();
-    let mut counter_on_other_image = false;
-    let mut newest = 0;
-    for firmware in firmwares {
-        let Some(file) = firmware["files"].get("net-core") else {
-            continue;
-        };
-        let file_release = manifest::release_of(file);
-        newest = newest.max(file_release);
-        if file["sha256"] == image.digest.sha256.as_str() {
-            sha_releases.insert(file_release);
-        } else if file["release"].as_u64() == Some(release) {
-            counter_on_other_image = true;
-        }
-    }
-    if !sha_releases.is_empty() && sha_releases != BTreeSet::from([release]) {
-        let listed: Vec<String> = sha_releases.iter().map(u64::to_string).collect();
-        eros::bail!(
-            "this net-core image is already published as release {} but its counter says {release}.",
-            listed.join(",")
-        );
-    }
-    if counter_on_other_image {
-        eros::bail!(
-            "release {release} is already published for a different net-core image. Raise the counter in {main_rs}."
-        );
-    }
-    if sha_releases.is_empty() && release <= newest {
-        eros::bail!(
-            "the net-core image changed but its release counter ({release}) is not above the newest published ({newest})."
-        );
-    }
-    Ok(())
-}
-
-/// `requires_netcore` is checked against the net core a unit is already running,
-/// and nothing reads the net core back until the new application runs, so the net
-/// core this entry carries can never satisfy its own floor. Selection is greedy:
-/// units take the newest entry they are allowed, so a floor may only name a
-/// release the current newest entry delivers. A release carried only by an older
-/// entry gets overtaken and never reaches units.
-fn check_netcore_floor(firmwares: &[Value], requires_netcore: u32) -> eros::Result<()> {
-    let head = firmwares
-        .first()
-        .map_or(0, |entry| manifest::release_of(&entry["files"]["net-core"]));
-    if u64::from(requires_netcore) > head {
-        eros::bail!(
-            "requires_netcore {requires_netcore} is above the net core carried by the newest entry ({head}).\n\
-             A net-core bump ships in a bridge entry that requires only what is deployed; \
-             the bridge has to be the newest entry when a later one requires the new release."
-        );
     }
     Ok(())
 }
@@ -663,15 +408,6 @@ mod tests {
     }
 
     #[test]
-    fn plain_versions_only() {
-        assert!(is_plain_version("0.6.0"));
-        assert!(is_plain_version("10.20.30"));
-        for bad in ["0.6", "0.6.0.1", "v0.6.0", "0.6.0-rc1", "0..1", ""] {
-            assert!(!is_plain_version(bad), "{bad}");
-        }
-    }
-
-    #[test]
     fn firmware_build_versions_accept_semver_nightly_identity() {
         validate_build_version("1.2.3").expect("plain semver is accepted");
         validate_build_version("1.2.4-nightly.20261111.t201500.gabcdef012345")
@@ -679,72 +415,5 @@ mod tests {
         for bad in ["1.2", "v1.2.3", "1.2.3-nightly.20261111.020000.gabcdef"] {
             validate_build_version(bad).expect_err("invalid build version is rejected");
         }
-    }
-
-    fn bootloader_entry(sha: &str, version: Option<&str>) -> Value {
-        let mut file = json!({ "sha256": sha, "size": 1 });
-        if let Some(version) = version {
-            file["version"] = json!(version);
-        }
-        json!({ "files": { "stage2-bootloader": file } })
-    }
-
-    fn image(sha: &str, version: &str) -> Published {
-        Published {
-            data: Vec::new(),
-            digest: FileDigest {
-                sha256: sha.to_owned(),
-                size: 1,
-            },
-            version: semver::Version::parse(version).unwrap(),
-            release: 0,
-        }
-    }
-
-    #[test]
-    fn bootloader_identity_uses_semver_and_ignores_unversioned_history() {
-        let firmwares = [
-            bootloader_entry("old", None),
-            bootloader_entry("aa", Some("0.2.1")),
-        ];
-        check_bootloader_version(&firmwares, &image("aa", "0.2.1"))
-            .expect("same image/version accepted");
-        check_bootloader_version(&firmwares, &image("cc", "0.2.2"))
-            .expect("higher version accepted");
-        assert!(
-            check_bootloader_version(&firmwares, &image("aa", "0.2.2")).is_err(),
-            "image cannot be relabeled"
-        );
-        assert!(
-            check_bootloader_version(&firmwares, &image("cc", "0.2.1")).is_err(),
-            "version cannot be reused for another image"
-        );
-    }
-
-    #[test]
-    fn bootloader_changed_image_must_advance_semver() {
-        let firmwares = [bootloader_entry("aa", Some("1.2.3"))];
-        assert!(check_bootloader_version(&firmwares, &image("bb", "1.2.2")).is_err());
-        check_bootloader_version(&firmwares, &image("bb", "1.2.3+build.2"))
-            .expect_err("build metadata does not advance release precedence");
-        check_bootloader_version(&firmwares, &image("bb", "1.2.4"))
-            .expect("new image with a higher version is publishable");
-    }
-
-    #[test]
-    fn net_core_floor_is_bounded_by_the_newest_entry() {
-        let carrying = |release: u64| json!({ "files": { "net-core": { "sha256": "aa", "size": 1, "release": release } } });
-        let firmwares = [carrying(1), carrying(2)];
-        check_netcore_floor(&firmwares, 1).expect("floor matches newest carried net core");
-        let error = check_netcore_floor(&firmwares, 2)
-            .expect_err("head carries 1")
-            .to_string();
-        assert!(
-            error.contains("above the net core carried by the newest entry (1)"),
-            "{error}"
-        );
-        check_netcore_floor(&[], 0).expect("empty history has no net-core floor");
-        check_netcore_floor(&[json!({ "files": {} })], 1)
-            .expect_err("missing net core is rejected");
     }
 }

@@ -100,21 +100,6 @@
                 </Directory>
             </Directory>
 
-            <!-- %ProgramData%\OdysseyArm\Odyssey\firmware-pack, where offline mode reads firmware. -->
-            <Directory Id="CommonAppDataFolder">
-                <Directory Id="OdysseyDataPublisher" Name="{{manufacturer}}">
-                    <Directory Id="OdysseyDataProduct" Name="{{product_name}}">
-                        <Directory Id="FirmwarePackFolder" Name="firmware-pack">
-                            <!-- A folder as the key path needs an explicit GUID; never change it. -->
-                            <Component Id="FirmwarePackFolderComponent" Guid="3F0B7A52-8C1D-4E7B-A6D5-9B2E41C70F18">
-                                <Condition>OFFLINE_MODE = "1"</Condition>
-                                <CreateFolder />
-                            </Component>
-                        </Directory>
-                    </Directory>
-                </Directory>
-            </Directory>
-
             <Directory Id="ProgramMenuFolder">
                 <Directory Id="ProgramMenuSubfolder" Name="{{product_name}}">
                     <Component Id="StartMenuShortcut" Guid="*">
@@ -168,7 +153,6 @@
             <ComponentRef Id="StartMenuShortcut" />
             <ComponentRef Id="DesktopShortcut" />
             <ComponentRef Id="OfflineModePolicy" />
-            <ComponentRef Id="FirmwarePackFolderComponent" />
             {{#each resource_file_ids}}
             <ComponentRef Id="{{this}}" />
             {{/each}}

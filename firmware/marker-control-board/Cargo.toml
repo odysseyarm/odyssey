@@ -53,7 +53,6 @@ unused_dependencies = "deny"
 unused_workspace_dependencies = "deny"
 
 [package.metadata.firmware]
-min-desktop = "0.7.3"
 upstream = "https://github.com/odysseyarm/marker-control-board"
 upstream-revision = "9c0779478329d84e9bfaafd6b11119c7a6ee3dea"
 
