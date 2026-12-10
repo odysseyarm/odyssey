@@ -33,18 +33,6 @@ Host and repository-tool build graphs use drowse to cache crate derivations inde
 
 Host Clippy uses [`host-lint-deps`](../../nix/host.nix) to cache compiled dependency artifacts separately from the lint result. Edits outside the patched `odyssey-common` crate can reuse those artifacts when the Cargo manifests, lockfile, and build settings stay the same.
 
-CI uploads cache data by category:
-
-| Category | Contents | Destination |
-|---|---|---|
-| Public build closures | Approved firmware, SDK, and `xtask` builds, including build-time dependencies | Public cache |
-| Private build closures | Host and tracking packages and checks, including the host Clippy dependency archive | Private cache only |
-| Finished outputs | Approved runtime outputs such as `desktop-nixos`, plus proof results | Public cache when approved |
-
-The public-cache selection rejects closures containing the locked private source or a dependency on an explicitly private build. Both caches exclude Microsoft Windows SDK, CRT, and `fxc` inputs and paths that reference them. Release workflows select approved finished outputs explicitly. A public store path does not make an output safe to publish. The selector cannot detect private source copied into an artifact without a store reference, so review any new public upload for embedded source and compiled private code. See the [cache selection safeguards](../../.github/actions/push-cache/paths.sh).
-
-Public uploads run from trusted CI release workflows or builds on `main` and `master`. Merge groups and same-repository pull requests, except Dependabot, may upload host and tracking graphs only to the private cache. Fork pull requests receive no upload credentials. Do not place private sources or compiled artifacts in GitHub Actions cache: fork pull requests can restore base-branch caches. A Nix signing key can attest any store output, so protect it as a trusted-builder credential.
-
-The workstation's `jj push` wrapper builds and lints each proposed bookmark target before pushing. It uploads those builds and any locally realised host and tracking test graphs for the same revision to the private cache. An upload failure does not block the push. The wrapper does not upload unrelated store contents or publish to the public cache.
+Host CI runs the host, protocol compatibility, repository tool, proof, and cache boundary suites in parallel. The required `host` check reports their combined result. Release proofs use the locked `pure-release` dependency, so unrelated workspace changes do not invalidate their result.
 
 The CI and workstation configurations use Nix 2.35.3. Matching versions matter because Nix 2.35 changed the content-addressed cache format. Content-addressed builds also need signed realisation records; uploading only resolved store paths does not publish those records. See [`setup-nix/action.yml`](../../.github/actions/setup-nix/action.yml) and [`upload.sh`](../../.github/actions/push-cache/upload.sh) for current cache mechanics.

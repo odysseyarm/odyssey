@@ -61,6 +61,21 @@ let
       pname = "release-proofs";
     })
     // {
+      src = lib.fileset.toSource {
+        root = ../.;
+        fileset = lib.fileset.unions [
+          ../Cargo.toml
+          ../crates/xtask/Cargo.toml
+          ../crates/xtask/Cargo.lock
+          ../crates/xtask/src/main.rs
+          ../crates/odyssey-version/Cargo.toml
+          ../crates/odyssey-version/src/lib.rs
+          ../crates/odyssey-firmware-manifest/Cargo.toml
+          ../crates/odyssey-firmware-manifest/src/lib.rs
+          ../firmware/firmware-image/Cargo.toml
+          ../firmware/firmware-image/src/lib.rs
+        ];
+      };
       nativeBuildInputs = [
         kani
         verus

@@ -15,12 +15,10 @@ permissions:
   contents: read
 
 jobs:
-  host:
+  impact:
     runs-on: ubuntu-latest
-    env:
-      GIT_CONFIG_COUNT: '1'
-      GIT_CONFIG_KEY_0: url.https://x-access-token:${{ secrets.ODYSSEY_CV_TOKEN }}@github.com/odysseyarm/odyssey-cv.git.insteadOf
-      GIT_CONFIG_VALUE_0: ssh://git@github.com/odysseyarm/odyssey-cv.git
+    outputs:
+      suites: ${{ toJSON(steps.impact.outputs) }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -29,23 +27,83 @@ jobs:
         id: impact
       - name: Test suite selector
         run: python3 -m unittest discover -s .github/actions/impact -v
+
+  suites:
+    name: Host CI / ${{ matrix.suite }}
+    needs: impact
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - suite: host
+            builds: .#host .#checks.x86_64-linux.host-tests .#checks.x86_64-linux.host-lint
+            cache: .#host .#checks.x86_64-linux.host-tests .#checks.x86_64-linux.host-lint
+          - suite: protocols
+            builds: >-
+              .#checks.x86_64-linux.postcard-compatibility
+              .#checks.x86_64-linux.better-ota-tests
+              .#checks.x86_64-linux.ota-channel-tests
+              .#checks.x86_64-linux.firmware-image-tests
+              .#checks.x86_64-linux.lite1-boot-tests
+            cache: .#checks.x86_64-linux.postcard-compatibility
+          - suite: xtask
+            builds: >-
+              .#xtask .#checks.x86_64-linux.xtask-tests .#checks.x86_64-linux.xtask-lint
+              .#firmware-legacy-vm-images
+            cache: .#checks.x86_64-linux.xtask-tests .#checks.x86_64-linux.xtask-lint
+          - suite: proofs
+            builds: >-
+              .#checks.x86_64-linux.release-proofs
+              .#checks.x86_64-linux.wire-proofs
+              .#checks.x86_64-linux.slot-table-proofs
+          - suite: cache
+    env:
+      GIT_CONFIG_COUNT: '1'
+      GIT_CONFIG_KEY_0: url.https://x-access-token:${{ secrets.ODYSSEY_CV_TOKEN }}@github.com/odysseyarm/odyssey-cv.git.insteadOf
+      GIT_CONFIG_VALUE_0: ssh://git@github.com/odysseyarm/odyssey-cv.git
+      RUN_SUITE: ${{ fromJSON(needs.impact.outputs.suites)[matrix.suite] }}
+      TRUSTED_CACHE_WRITER: >-
+        ${{ github.repository == 'odysseyarm/odyssey' &&
+            (github.event_name == 'merge_group' ||
+             ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+              (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')) ||
+             (github.event_name == 'pull_request' &&
+              github.event.pull_request.head.repo.full_name == github.repository &&
+              github.actor != 'dependabot[bot]')) }}
+    steps:
+      - uses: actions/checkout@v5
+        if: env.RUN_SUITE == 'true'
       - uses: ./.github/actions/setup-nix
-        if: steps.impact.outputs.host_ci == 'true'
+        if: env.RUN_SUITE == 'true'
         with:
           signing-key: ${{ secrets.NIX_SIGNING_KEY }}
           private-signing-key: ${{ secrets.PRIVATE_CACHE_SIGNING_KEY }}
           private-access-key-id: ${{ secrets.PRIVATE_CACHE_ACCESS_KEY_ID }}
           private-secret-access-key: ${{ secrets.PRIVATE_CACHE_SECRET_ACCESS_KEY }}
-      - name: Check public cache boundaries
-        if: steps.impact.outputs.cache == 'true'
+      - name: Check cache boundaries
+        if: env.RUN_SUITE == 'true' && matrix.suite == 'cache'
         run: nix shell --inputs-from . nixpkgs#python3 nixpkgs#jq nixpkgs#jujutsu --command bash .github/actions/push-cache/test.sh
-      - name: Build host package graph and repository tools
+      - name: Build host package and lint dependencies
         id: deps
-        if: steps.impact.outputs.host == 'true' || steps.impact.outputs.xtask == 'true'
-        run: nix build -L --no-link .#host .#xtask ${{ steps.impact.outputs.host == 'true' && '.#host-lint-deps' || '' }}
+        if: env.RUN_SUITE == 'true' && matrix.suite == 'host'
+        run: nix build -L --no-link --keep-going .#host .#host-lint-deps
+      - name: Run suite
+        id: build
+        if: env.RUN_SUITE == 'true' && matrix.builds != ''
+        env:
+          BUILDS: ${{ matrix.builds }}
+        run: |
+          read -ra builds <<< "$BUILDS"
+          paths=$(nix build -L --no-link --keep-going --print-out-paths "${builds[@]}")
+          {
+            echo 'paths<<EOF'
+            echo "$paths"
+            echo EOF
+          } >> "$GITHUB_OUTPUT"
       - name: Cache repository tools publicly
         if: >-
-          steps.deps.outcome == 'success' &&
+          steps.build.outcome == 'success' && matrix.suite == 'xtask' &&
           github.repository == 'odysseyarm/odyssey' &&
           (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
           (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
@@ -56,66 +114,44 @@ jobs:
           signing-key: ${{ secrets.NIX_SIGNING_KEY }}
           access-key-id: ${{ secrets.R2_ACCESS_KEY_ID }}
           secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
-      - name: Build, test and lint host applications
-        id: host_tests
-        if: steps.impact.outputs.host == 'true'
-        run: nix build -L --no-link --keep-going .#host .#checks.x86_64-linux.host-tests .#checks.x86_64-linux.host-lint
-      - name: Check postcard compatibility on host and firmware
-        id: compatibility
-        if: steps.impact.outputs.protocols == 'true'
-        run: nix build -L --no-link .#checks.x86_64-linux.postcard-compatibility .#checks.x86_64-linux.better-ota-tests .#checks.x86_64-linux.ota-channel-tests .#checks.x86_64-linux.firmware-image-tests .#checks.x86_64-linux.lite1-boot-tests
-      - name: Test and lint repository tools
-        id: xtask_checks
-        if: steps.impact.outputs.xtask == 'true'
-        run: nix build -L --no-link --keep-going .#checks.x86_64-linux.xtask-tests .#checks.x86_64-linux.xtask-lint
-      - name: Build nRF52840 tracker images
-        if: steps.impact.outputs.xtask == 'true'
-        run: nix build -L --no-link .#firmware-legacy-vm-images
-      - name: Prove release rules and wire layouts
-        id: proofs
-        if: steps.impact.outputs.proofs == 'true'
-        run: |
-          paths=$(nix build -L --no-link --print-out-paths .#checks.x86_64-linux.release-proofs .#checks.x86_64-linux.wire-proofs .#checks.x86_64-linux.slot-table-proofs)
-          {
-            echo 'paths<<EOF'
-            echo "$paths"
-            echo EOF
-          } >> "$GITHUB_OUTPUT"
-      - name: Push proof results
+      - name: Cache successful build graphs privately
         if: >-
-          steps.proofs.outcome == 'success' &&
-          github.repository == 'odysseyarm/odyssey' &&
-          (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
-          (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
-        uses: ./.github/actions/push-cache
-        with:
-          paths: ${{ steps.proofs.outputs.paths }}
-          signing-key: ${{ secrets.NIX_SIGNING_KEY }}
-          access-key-id: ${{ secrets.R2_ACCESS_KEY_ID }}
-          secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
-      - name: Cache successful host and repository checks privately
-        if: >-
-          !cancelled() &&
-          github.repository == 'odysseyarm/odyssey' &&
+          !cancelled() && env.TRUSTED_CACHE_WRITER == 'true' &&
           (steps.deps.outcome == 'success' ||
-           steps.host_tests.outcome == 'success' ||
-           steps.compatibility.outcome == 'success' ||
-           steps.xtask_checks.outcome == 'success') &&
-          (github.event_name == 'merge_group' ||
-           ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
-            (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')) ||
-           (github.event_name == 'pull_request' &&
-            github.event.pull_request.head.repo.full_name == github.repository &&
-            github.actor != 'dependabot[bot]'))
+           (steps.build.outcome == 'success' && matrix.cache != ''))
         continue-on-error: true
         uses: ./.github/actions/push-cache
         with:
           private-builds: >-
-            ${{ steps.deps.outcome == 'success' && '.#host' || '' }}
-            ${{ steps.deps.outcome == 'success' && steps.impact.outputs.host == 'true' && '.#host-lint-deps' || '' }}
-            ${{ steps.host_tests.outcome == 'success' && '.#checks.x86_64-linux.host-tests .#checks.x86_64-linux.host-lint' || '' }}
-            ${{ steps.compatibility.outcome == 'success' && '.#checks.x86_64-linux.postcard-compatibility' || '' }}
-            ${{ steps.xtask_checks.outcome == 'success' && '.#checks.x86_64-linux.xtask-tests .#checks.x86_64-linux.xtask-lint' || '' }}
+            ${{ steps.deps.outcome == 'success' && '.#host .#host-lint-deps' || '' }}
+            ${{ steps.build.outcome == 'success' && matrix.cache || '' }}
           private-signing-key: ${{ secrets.PRIVATE_CACHE_SIGNING_KEY }}
           private-access-key-id: ${{ secrets.PRIVATE_CACHE_ACCESS_KEY_ID }}
           private-secret-access-key: ${{ secrets.PRIVATE_CACHE_SECRET_ACCESS_KEY }}
+      - name: Cache proof stamps privately
+        if: steps.build.outcome == 'success' && matrix.suite == 'proofs' && env.TRUSTED_CACHE_WRITER == 'true'
+        continue-on-error: true
+        env:
+          PROOF_PATHS: ${{ steps.build.outputs.paths }}
+          SIGNING_KEY: ${{ secrets.PRIVATE_CACHE_SIGNING_KEY }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.PRIVATE_CACHE_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.PRIVATE_CACHE_SECRET_ACCESS_KEY }}
+        run: |
+          test -n "$PROOF_PATHS"
+          while IFS= read -r path; do
+            test -f "$path" && test ! -L "$path" && test ! -s "$path" || exit 1
+          done <<< "$PROOF_PATHS"
+          umask 077
+          key=$(mktemp)
+          trap 'rm -f "$key"' EXIT
+          printf '%s' "$SIGNING_KEY" > "$key"
+          nix store sign -k "$key" --stdin <<< "$PROOF_PATHS"
+          nix copy --no-recursive --to 's3://odyssey-cache-private?endpoint=a3499d8c0c6b0de52bda690ab62c8ded.r2.cloudflarestorage.com&region=auto&compression=zstd&parallel-compression=true' --stdin <<< "$PROOF_PATHS"
+
+  host:
+    needs: [impact, suites]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require successful host suites
+        run: test '${{ needs.impact.result }}' = success && test '${{ needs.suites.result }}' = success
