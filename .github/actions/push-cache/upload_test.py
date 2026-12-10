@@ -37,7 +37,7 @@ def check() -> None:
         log = root / "calls"
         nix = bindir / "nix"
         nix.write_text(
-            '#!/bin/sh\npayload=$(cat); printf "%s|%s|%s\\n" "$*" "${AWS_ACCESS_KEY_ID:-}" "$payload" >>"$CALL_LOG"\n'
+            '#!/bin/sh\npayload=$(cat); printf "%s|%s|%s|%s\\n" "$*" "${AWS_ACCESS_KEY_ID:-}" "${AWS_PROFILE:-}" "$payload" >>"$CALL_LOG"\n'
         )
         nix.chmod(0o755)
         base = {"PATH": f"{bindir}:{os.environ['PATH']}", "CALL_LOG": str(log)}
@@ -51,10 +51,31 @@ def check() -> None:
         success = run(script, base | private)
         assert success.returncode == 0, success.stderr
         calls = log.read_text()
-        assert "store sign -r" in calls and "s3://odyssey-cache-private?" in calls
+        assert "store sign -k" in calls and "s3://odyssey-cache-private?" in calls
         assert "s3://odyssey-cache?" not in calls
         assert "|private-id|" in calls
         assert "copy --no-recursive" in calls and ".#tracking" in calls
+        log.unlink()
+        key_file = root / "private-key"
+        key_file.write_text("private-key")
+        by_profile = run(
+            script,
+            base
+            | {
+                "PRIVATE_BUILDS": ".#tracking",
+                "PRIVATE_SIGNING_KEY_FILE": str(key_file),
+                "PRIVATE_AWS_PROFILE": "private-profile",
+                "TEST_PRIVATE": "1",
+            },
+        )
+        assert by_profile.returncode == 0, by_profile.stderr
+        calls = log.read_text()
+        assert f"store sign -k {key_file}" in calls
+        copies = [
+            line for line in calls.splitlines() if "odyssey-cache-private?" in line
+        ]
+        assert copies and all("||private-profile|" in line for line in copies)
+        log.unlink()
         for missing_key in (
             "PRIVATE_SIGNING_KEY",
             "PRIVATE_ACCESS_KEY_ID",
@@ -89,6 +110,9 @@ def check() -> None:
         assert "s3://odyssey-cache?" in calls
         assert "copy --no-recursive" in calls and ".#host" in calls
         log.unlink()
+        empty_private = run(script, base | {"PRIVATE_BUILDS": ".#tracking"})
+        assert empty_private.returncode != 0 and not log.exists()
+
         withheld = run(
             script,
             base

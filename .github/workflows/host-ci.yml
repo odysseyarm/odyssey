@@ -43,43 +43,29 @@ jobs:
         id: deps
         if: steps.impact.outputs.host == 'true' || steps.impact.outputs.xtask == 'true'
         run: nix build -L --no-link .#host .#xtask ${{ steps.impact.outputs.host == 'true' && '.#host-lint-deps' || '' }}
-      # Pushed before tests and lint so a failing check still warms the next run.
-      - name: Push host package graph
+      - name: Cache repository tools publicly
         if: >-
           steps.deps.outcome == 'success' &&
           github.repository == 'odysseyarm/odyssey' &&
           (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
           (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
+        continue-on-error: true
         uses: ./.github/actions/push-cache
         with:
           public-builds: .#xtask
-          private-builds: .#host ${{ steps.impact.outputs.host == 'true' && '.#host-lint-deps' || '' }}
           signing-key: ${{ secrets.NIX_SIGNING_KEY }}
           access-key-id: ${{ secrets.R2_ACCESS_KEY_ID }}
           secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
-          private-signing-key: ${{ secrets.PRIVATE_CACHE_SIGNING_KEY }}
-          private-access-key-id: ${{ secrets.PRIVATE_CACHE_ACCESS_KEY_ID }}
-          private-secret-access-key: ${{ secrets.PRIVATE_CACHE_SECRET_ACCESS_KEY }}
-      - name: Cache trusted PR host dependencies privately
-        if: >-
-          steps.deps.outcome == 'success' &&
-          github.repository == 'odysseyarm/odyssey' &&
-          github.event_name == 'pull_request' &&
-          github.event.pull_request.head.repo.full_name == github.repository &&
-          github.actor != 'dependabot[bot]'
-        uses: ./.github/actions/push-cache
-        with:
-          private-builds: .#host ${{ steps.impact.outputs.host == 'true' && '.#host-lint-deps' || '' }}
-          private-signing-key: ${{ secrets.PRIVATE_CACHE_SIGNING_KEY }}
-          private-access-key-id: ${{ secrets.PRIVATE_CACHE_ACCESS_KEY_ID }}
-          private-secret-access-key: ${{ secrets.PRIVATE_CACHE_SECRET_ACCESS_KEY }}
       - name: Build, test and lint host applications
+        id: host_tests
         if: steps.impact.outputs.host == 'true'
         run: nix build -L --no-link --keep-going .#host .#checks.x86_64-linux.host-tests .#checks.x86_64-linux.host-lint
       - name: Check postcard compatibility on host and firmware
+        id: compatibility
         if: steps.impact.outputs.protocols == 'true'
         run: nix build -L --no-link .#checks.x86_64-linux.postcard-compatibility .#checks.x86_64-linux.better-ota-tests .#checks.x86_64-linux.ota-channel-tests .#checks.x86_64-linux.firmware-image-tests .#checks.x86_64-linux.lite1-boot-tests
       - name: Test and lint repository tools
+        id: xtask_checks
         if: steps.impact.outputs.xtask == 'true'
         run: nix build -L --no-link --keep-going .#checks.x86_64-linux.xtask-tests .#checks.x86_64-linux.xtask-lint
       - name: Build nRF52840 tracker images
@@ -107,3 +93,29 @@ jobs:
           signing-key: ${{ secrets.NIX_SIGNING_KEY }}
           access-key-id: ${{ secrets.R2_ACCESS_KEY_ID }}
           secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+      - name: Cache successful host and repository checks privately
+        if: >-
+          !cancelled() &&
+          github.repository == 'odysseyarm/odyssey' &&
+          (steps.deps.outcome == 'success' ||
+           steps.host_tests.outcome == 'success' ||
+           steps.compatibility.outcome == 'success' ||
+           steps.xtask_checks.outcome == 'success') &&
+          (github.event_name == 'merge_group' ||
+           ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+            (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')) ||
+           (github.event_name == 'pull_request' &&
+            github.event.pull_request.head.repo.full_name == github.repository &&
+            github.actor != 'dependabot[bot]'))
+        continue-on-error: true
+        uses: ./.github/actions/push-cache
+        with:
+          private-builds: >-
+            ${{ steps.deps.outcome == 'success' && '.#host' || '' }}
+            ${{ steps.deps.outcome == 'success' && steps.impact.outputs.host == 'true' && '.#host-lint-deps' || '' }}
+            ${{ steps.host_tests.outcome == 'success' && '.#checks.x86_64-linux.host-tests .#checks.x86_64-linux.host-lint' || '' }}
+            ${{ steps.compatibility.outcome == 'success' && '.#checks.x86_64-linux.postcard-compatibility' || '' }}
+            ${{ steps.xtask_checks.outcome == 'success' && '.#checks.x86_64-linux.xtask-tests .#checks.x86_64-linux.xtask-lint' || '' }}
+          private-signing-key: ${{ secrets.PRIVATE_CACHE_SIGNING_KEY }}
+          private-access-key-id: ${{ secrets.PRIVATE_CACHE_ACCESS_KEY_ID }}
+          private-secret-access-key: ${{ secrets.PRIVATE_CACHE_SECRET_ACCESS_KEY }}

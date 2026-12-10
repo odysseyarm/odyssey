@@ -3,8 +3,6 @@
 set -euo pipefail
 set -f
 
-public_installables=
-private_installables=
 resolve_outputs() {
   local installable
   for installable in $1; do
@@ -45,17 +43,6 @@ if [ -n "${PRIVATE_BUILDS:-}" ]; then
   private_paths="$private_paths
 $private_outputs"
   private_closure=$(nix path-info -r --stdin <<<"$private_paths")
-  for installable in $PRIVATE_BUILDS; do
-    outputs=$(resolve_outputs "$installable")
-    if grep -vxF -f <(printf '%s\n' "$private_closure") <<<"$outputs"; then
-      echo "Private installable output missing from private closure: $installable" >&2
-      exit 1
-    fi
-    copy_installable=$installable
-    case "$copy_installable" in *.drv) copy_installable="${copy_installable}^*" ;; esac
-    private_installables="$private_installables
-$copy_installable"
-  done
 fi
 paths=${PATHS:-}
 public_derivations=
@@ -82,55 +69,74 @@ if [ -n "$closure" ] && [ -n "${PRIVATE_BUILDS:-}" ]; then
   fi
 fi
 
-# The explicit source set is persisted with queued immutable revisions. CI without
-# it falls back to its checked-out lock file.
-private_sources=${PRIVATE_SOURCES:-}
-if [ -z "$private_sources" ]; then
-  private_hash=$(jq -er '.nodes[.nodes[.root].inputs["odyssey-cv"]].locked.narHash' flake.lock)
-  private_sources=$(nix-store --print-fixed-path --recursive sha256 "$private_hash" source)
-fi
-if grep -xF -f <(printf '%s\n' $private_sources) <<<"$closure" >&2; then
-  echo 'Private source in public closure; refusing cache upload' >&2
-  exit 1
-fi
-# Microsoft inputs and their runtime dependents cannot enter the public cache.
 # shortcut: matched by store name, extend when a new Microsoft input is added.
-excluded=$(grep -E -- '-(xwin-msvc-sysroot-[^/]*|microsoft-fxc-[^/]*|VisualStudio\.[^/]*\.chman|[0-9a-f]{32}\.cab)$' <<<"$closure" || true)
+excluded=$(grep -E -- '-(xwin-msvc-sysroot-[^/]*|microsoft-fxc-[^/]*|VisualStudio\.[^/]*\.chman|[0-9a-f]{32}\.cab)(\.drv)?$' <<<"$closure"$'\n'"$private_closure" | sort -u) || test "$?" -eq 1
 if [ -n "$excluded" ]; then
   dependents=$(xargs nix-store --query --referrers-closure <<<"$excluded")
-  withheld=$(grep -xF -f <(printf '%s\n' "$dependents") <<<"$closure")
-  private_closure="$private_closure
-$(nix path-info -r --stdin <<<"$withheld")"
   closure=$(grep -vxF -f <(printf '%s\n' "$dependents") <<<"$closure" || true)
+  private_closure=$(grep -vxF -f <(printf '%s\n' "$dependents") <<<"$private_closure" || true)
 fi
-if [ -n "${PUBLIC_BUILDS:-}" ]; then
-  for installable in $PUBLIC_BUILDS; do
-    outputs=$(resolve_outputs "$installable")
-    if grep -vxF -f <(printf '%s\n' "$closure") <<<"$outputs"; then
+if [ -n "$closure" ]; then
+  private_hash=$(jq -er '.nodes[.nodes[.root].inputs["odyssey-cv"]].locked.narHash' flake.lock)
+  private_source=$(nix-store --print-fixed-path --recursive sha256 "$private_hash" source)
+  if grep -xF "$private_source" <<<"$closure" >&2; then
+    echo 'Private source in public closure; refusing cache upload' >&2
+    exit 1
+  fi
+fi
+selected_installables() {
+  local selection=$1 installable outputs
+  for installable in $2; do
+    outputs=$(resolve_outputs "$installable") || return
+    if grep -qvxF -f <(printf '%s\n' "$selection") <<<"$outputs"; then
       continue
     fi
-    copy_installable=$installable
-    case "$copy_installable" in *.drv) copy_installable="${copy_installable}^*" ;; esac
-    public_installables="$public_installables
-$copy_installable"
-  done
-fi
-closure_installables() {
-  local selected=$1 drv outputs output
-  for drv in $selected; do
-    case "$drv" in *.drv) ;; *) continue ;; esac
-    outputs=$(resolve_outputs "$drv" 2>/dev/null) || continue
-    for output in $outputs; do
-      grep -qxF "$output" <<<"$selected" || continue 2
-    done
-    printf '%s^*\n' "$drv"
+    case "$installable" in *.drv) installable="${installable}^*" ;; esac
+    printf '%s\n' "$installable"
   done
 }
+public_installables=$(selected_installables "$closure" "${PUBLIC_BUILDS:-}")
+private_installables=$(selected_installables "$private_closure" "${PRIVATE_BUILDS:-}")
+# Prints "drv output..." for each derivation whose outputs are known locally. Input-addressed
+# outputs come from one batched read; content-addressed ones need a realisation each, and a
+# single unbuilt one would fail a batched query. Uploads need only local paths, hence --offline.
+# shellcheck disable=SC2016
+derivation_outputs() {
+  local shown known unknown
+  shown=$(nix derivation show --stdin) || return
+  known=$(jq -r '.derivations | to_entries[]
+    | select([.value.outputs[] | has("path")] | all)
+    | ([.key] + [.value.outputs[].path] | map("/nix/store/" + ltrimstr("/nix/store/")) | join(" "))' <<<"$shown") || return
+  unknown=$(jq -r '.derivations | to_entries[]
+    | select([.value.outputs[] | has("path")] | all | not)
+    | "/nix/store/" + (.key | ltrimstr("/nix/store/"))' <<<"$shown") || return
+  printf '%s\n' "$known"
+  if [ -n "$unknown" ]; then
+    xargs -r -P "$(nproc)" -n 1 sh -c 'if outputs=$(nix path-info --offline "$1^*" 2>/dev/null); then echo "$1" $outputs; fi' sh <<<"$unknown"
+  fi
+}
+closure_installables() {
+  local selected=$1 drvs drv outputs output path resolved
+  local -A member=()
+  for path in $selected; do member[$path]=1; done
+  drvs=$(grep '\.drv$' <<<"$selected" || true)
+  [ -n "$drvs" ] || return 0
+  resolved=$(derivation_outputs <<<"$drvs") || return
+  while read -r drv outputs; do
+    [ -n "$drv" ] || continue
+    for output in $outputs; do
+      [[ ${member[$output]+present} ]] || continue 2
+    done
+    printf '%s^*\n' "$drv"
+  done <<<"$resolved"
+}
 if [ -n "${PUBLIC_SELECTION:-}" ]; then
-  printf '%s\n' "$public_installables" "$(closure_installables "$closure")" | grep . | sort -u >"$PUBLIC_SELECTION" || :
+  selected=$(closure_installables "$closure")
+  printf '%s\n' "$public_installables" "$selected" | grep . | sort -u >"$PUBLIC_SELECTION" || :
 fi
 if [ -n "${PRIVATE_INSTALLABLE_SELECTION:-}" ]; then
-  printf '%s\n' "$private_installables" "$(closure_installables "$private_closure")" | grep . | sort -u >"$PRIVATE_INSTALLABLE_SELECTION" || :
+  selected=$(closure_installables "$private_closure")
+  printf '%s\n' "$private_installables" "$selected" | grep . | sort -u >"$PRIVATE_INSTALLABLE_SELECTION" || :
 fi
 if [ -n "${PRIVATE_SELECTION:-}" ]; then
   printf '%s\n' "$private_closure" | grep . | sort -u >"$PRIVATE_SELECTION" || [ -z "$private_closure" ]

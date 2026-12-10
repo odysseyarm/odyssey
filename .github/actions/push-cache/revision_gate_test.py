@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check multi-revision uploads and push blocking against a real local jj remote."""
+"""Exercise exact-revision build and upload selection with a local jj remote."""
 
 import json
 import os
@@ -7,8 +7,6 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
-
-import local
 
 SCRIPTS = Path(__file__).resolve().parent
 
@@ -18,21 +16,27 @@ def check(shell: str, private: str) -> None:
         root = Path(work)
         repo = root / "repo"
         remote = root / "remote"
-        state = root / "queue"
+        scripts = root / "scripts"
+        scripts.mkdir()
+        push = scripts / "push.sh"
+        push.write_bytes((SCRIPTS / "push.sh").read_bytes())
+        uploads = root / "uploads"
+        (scripts / "upload.sh").write_text(
+            'printf "%s|%s|%s\\n" "$PATHS" "$PUBLIC_BUILDS" "$PRIVATE_BUILDS" >>"$UPLOAD_LOG"\n'
+            'exit "${UPLOAD_STATUS:-0}"\n'
+        )
         jj_config = root / "jj.toml"
         jj_config.write_text(
             '[user]\nname = "Cache Test"\nemail = "cache-test@example.invalid"\n'
             "[aliases]\npush = "
-            + json.dumps(
-                ["util", "exec", "--", "bash", str(SCRIPTS / "local.sh"), "--push"]
-            )
+            + json.dumps(["util", "exec", "--", "bash", str(push)])
             + '\n[remotes.origin]\nauto-track-bookmarks = "*"\n'
         )
         env = os.environ | {
             "JJ_CONFIG": str(jj_config),
-            "ODYSSEY_CACHE_STATE": str(state),
-            "ODYSSEY_CACHE_EVENTS": str(root / "events"),
-            "NIX_SIGNING_KEY_FILE": str(root / "missing-key"),
+            "UPLOAD_LOG": str(uploads),
+            "PUBLIC_BUILDS": "unrelated-public-build",
+            "PATHS": "unrelated-public-output",
         }
 
         def run(
@@ -61,7 +65,7 @@ def check(shell: str, private: str) -> None:
             "nix", "eval", "--impure", "--raw", "--expr", "builtins.currentSystem"
         ).stdout
 
-        def write_flake(name: str, policy: bool, cwd: Path = repo) -> None:
+        def write_flake(name: str, cwd: Path = repo) -> None:
             name = f"{name}-{root.name}"
             (cwd / "flake.nix").write_text(f'''{{
   inputs.odyssey-cv = {{ url = "path:{private}"; flake = false; }};
@@ -87,11 +91,12 @@ def check(shell: str, private: str) -> None:
     packages.{system}.host = drv;
     packages.{system}.tracking = tracking;
     checks.{system}.host-lint = lint;
-    {f"legacyPackages.{system}.publicCache = {{ closures = {{ xtask = drv; host = drv; }}; private-closures = {{ tracking = tracking; }}; outputs = {{}}; }};" if policy else ""}
+    checks.{system}.host-tests = drv;
+    checks.{system}.tracking-tests = tracking;
   }};
 }}''')
 
-        write_flake("cache-revision-first", False)
+        write_flake("cache-revision-first")
         run("jj", "status")
         run("nix", "flake", "lock", "--offline")
         run("jj", "describe", "-m", "test: First cache revision")
@@ -104,7 +109,7 @@ def check(shell: str, private: str) -> None:
             f"git+file://{repo}?rev={first}#xtask",
         )
         run("jj", "new", "-m", "test: Second cache revision")
-        write_flake("cache-revision-second", True)
+        write_flake("cache-revision-second")
         run("jj", "describe", "-m", "test: Second cache revision")
         second = run("jj", "log", "--no-graph", "-r", "@", "-T", "commit_id").stdout
         run("jj", "bookmark", "create", "cache-test")
@@ -113,7 +118,7 @@ def check(shell: str, private: str) -> None:
             ("lint", "printf lint > $out"),
         ):
             run("jj", "new", "-r", second, "-m", f"test: Failing {label} revision")
-            write_flake(f"cache-revision-{label}-failure", True)
+            write_flake(f"cache-revision-{label}-failure")
             flake = repo / "flake.nix"
             flake.write_text(flake.read_text().replace(command, "exit 17"))
             run("jj", "bookmark", "create", "build-failure")
@@ -125,7 +130,7 @@ def check(shell: str, private: str) -> None:
                 check=False,
             )
             assert rejected.returncode != 0, rejected.stdout + rejected.stderr
-            assert not (state / "queue.sqlite").exists()
+            assert not uploads.exists(), rejected.stdout + rejected.stderr
             assert not run(
                 "jj", "log", "--no-graph", "-r", "remote_bookmarks()", "-T", "commit_id"
             ).stdout
@@ -133,57 +138,33 @@ def check(shell: str, private: str) -> None:
         run("jj", "new", "-r", second, "-m", "test: Push checked revision")
 
         dry = run("jj", "push", "--bookmark", "cache-test", "--dry-run")
-        assert not (state / "queue.sqlite").exists(), dry.stdout + dry.stderr
+        assert not uploads.exists(), dry.stdout + dry.stderr
+        env["UPLOAD_STATUS"] = "17"
         pushed = run("jj", "push", "--bookmark", "cache-test")
+        del env["UPLOAD_STATUS"]
         assert (
             run(
                 "jj", "log", "--no-graph", "-r", "remote_bookmarks()", "-T", "commit_id"
             ).stdout
             == second
         ), pushed.stdout + pushed.stderr
-        failed = pushed
-        assert "Cache upload failed" in failed.stdout + failed.stderr
-        db = local.open_queue(state)
-        rows, _selection = local.pending_selection(db)
-        assert len(rows) == 3, failed.stdout + failed.stderr
-        dependencies = run(
-            "nix",
-            "eval",
-            "--raw",
-            f"git+file://{repo}?rev={second}#host.drvPath",
-        ).stdout
-        dependencies = run(
-            "nix", "path-info", "--derivation", dependencies
-        ).stdout.strip()
-        assert dependencies in _selection["PUBLIC_BUILDS"].split(), _selection
-
-        def copy(selection: dict[str, str]) -> None:
-            selected = subprocess.check_output(
-                ["bash", str(SCRIPTS / "paths.sh")],
-                cwd=repo,
-                env=env | selection,
-                text=True,
-            ).split()
-            if selected:
-                run("nix", "copy", "--to", f"file://{root}/cache", *selected)
-
-        local.flush(db, state, copy)
-        db.close()
+        assert "Private cache upload failed" in pushed.stderr, pushed.stderr
+        uri = f"git+file://{run('jj', 'git', 'root').stdout.strip()}?rev={second}"
+        expected = [
+            f"{uri}#host",
+            f"{uri}#tracking",
+            f"{uri}#xtask",
+            f"{uri}#checks.{system}.host-lint",
+            f"{uri}#checks.{system}.host-tests",
+            f"{uri}#checks.{system}.tracking-tests",
+        ]
+        assert uploads.read_text() == "||" + " ".join(expected) + "\n"
+        uploads.unlink()
         run("jj", "push", "--bookmark", "cache-test")
-        run("jj", "bookmark", "create", "cache-ancestor", "-r", first)
-        env["ODYSSEY_CACHE_STATE"] = str(root / "ancestor-queue")
-        failed = run("jj", "push", "--bookmark", "cache-ancestor")
-        db = local.open_queue(root / "ancestor-queue")
-        assert len(local.pending_selection(db)[0]) == 2, failed.stdout + failed.stderr
-        db.close()
-        env["ODYSSEY_CACHE_STATE"] = str(state)
-        db = local.open_queue(state)
-        local.discover(db, state)
-        local.flush(db, state, copy)
-        db.close()
-        run("jj", "bookmark", "delete", "cache-ancestor")
+        assert not uploads.exists()
         run("jj", "bookmark", "delete", "cache-test")
         deleted = run("jj", "push", "--deleted")
+        assert not uploads.exists()
         assert not run(
             "jj", "log", "--no-graph", "-r", "remote_bookmarks()", "-T", "commit_id"
         ).stdout, deleted.stdout + deleted.stderr
@@ -215,7 +196,7 @@ def check(shell: str, private: str) -> None:
             "flake.lock",
             cwd=linked,
         )
-        write_flake("cache-revision-linked", True, cwd=linked)
+        write_flake("cache-revision-linked", cwd=linked)
         run("jj", "describe", "-m", "test: Push linked workspace", cwd=linked)
         run("jj", "bookmark", "create", "linked-cache", cwd=linked)
         linked_revision = run(
@@ -227,20 +208,14 @@ def check(shell: str, private: str) -> None:
             preview.stdout + preview.stderr
         )
         run("jj", "push", "--revisions", "@", cwd=linked)
-        git_repo = run("jj", "git", "root", cwd=linked).stdout.strip()
-        dependencies = run(
-            "nix",
-            "eval",
-            "--raw",
-            f"git+file://{git_repo}?rev={linked_revision}#host.drvPath",
-        ).stdout
-        dependencies = run(
-            "nix", "path-info", "--derivation", dependencies
-        ).stdout.strip()
-        db = local.open_queue(state)
-        assert dependencies in local.pending_selection(db)[1]["PUBLIC_BUILDS"].split()
-        local.flush(db, state, copy)
-        db.close()
+        assert uploads.read_text() == (
+            "||"
+            + " ".join(
+                target.replace(f"?rev={second}", f"?rev={linked_revision}")
+                for target in expected
+            )
+            + "\n"
+        )
         assert (
             run(
                 "jj",
@@ -257,9 +232,7 @@ def check(shell: str, private: str) -> None:
             run("jj", "log", "--no-graph", "-r", "@", "-T", "commit_id").stdout
             == default_revision
         )
-    print(
-        "Revision gate self-check passed: configured jj push alias, linked-workspace selection and shared Git store, exact-revision dependencies, build and lint failures, legacy and current revisions, dry run, failed upload keeps the push and the queue, no-op and deletion"
-    )
+    print("Revision gate self-check passed")
 
 
 if __name__ == "__main__":
