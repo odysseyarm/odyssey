@@ -14,9 +14,9 @@ use std::time::Duration;
 
 use board::{Board, Cores, Crate, Flash, LEGACY_ATSLITE, LEGACY_VM, LITE1, MARKER_CONTROL_BOARD};
 use eros::Context as _;
-pub(crate) use manifest::{nightly_head, write_local_pack};
+pub(crate) use manifest::write_local_pack;
 use release::Part;
-pub(crate) use release::{counter, gen_asset_release};
+pub(crate) use release::counter;
 use sha2::{Digest as _, Sha256};
 
 use crate::cmd;
@@ -86,33 +86,6 @@ pub(crate) enum Cmd {
     /// ship mode through its probe and reset it. Needs `odyssey-cli` and
     /// `probe-rs` on `PATH`.
     OffLite1(rig::RigArgs),
-    /// Build an offline firmware pack: everything an Odyssey in offline mode needs
-    /// to update devices, in one folder, laid out like GitHub so nothing has to be
-    /// named by hand.
-    ///
-    /// For each channel it writes OUT/releases.<channel>.json, holding the newest
-    /// N releases of each device from the manifests, and downloads every file
-    /// those releases list into OUT/<tag>/<name>.bin, checking each against the
-    /// size and sha256 in the manifest. Single-image boards download app. Dual-bank
-    /// boards download both app-a and app-b, whichever slot unit is not running.
-    ///
-    /// The result goes wherever the administrator points Odyssey's
-    /// `firmware_pack_dir` policy, by default
-    /// %ProgramData%\OdysseyArm\Odyssey\firmware-pack. Odyssey itself leaves out
-    /// any release whose files are not all there (see
-    /// crates/odyssey-hub-server/src/firmware/pack.rs), and this runs the same
-    /// completeness check before it finishes.
-    BuildPack(manifest::PackArgs),
-    /// Copy one release entry from the nightly manifest to the stable one.
-    ///
-    /// Stable only ever contains entries someone promoted here, so this is the one
-    /// place customers' firmware changes. Entries are prepended, keeping the
-    /// newest-first order hosts rely on.
-    Promote {
-        /// The manifest device key, e.g. atslite1.
-        device: String,
-        version: String,
-    },
 }
 
 /// The recipes of one board. A board without the parts a recipe needs refuses it.
@@ -186,23 +159,11 @@ pub(crate) enum Task {
     Reset,
     /// Check all components.
     Check,
-    /// Generate a release entry in firmware/manifests/releases.nightly.json from the current build.
-    ///
-    /// None of the arguments has a default: leaving one out would silently mean "any".
-    GenRelease {
-        /// Lowest bootloader version this application can run on. 0.0.0 means no floor.
-        requires_bootloader: semver::Version,
-        /// The net-core release the unit must already be running before this entry
-        /// installs, 0 for none. This entry's own net core never counts, so it may not
-        /// exceed what an existing entry carries.
-        requires_netcore: u32,
-        /// The oldest Odyssey Desktop this firmware is required and tested with, which
-        /// is not automatically the desktop shipping alongside it.
-        min_desktop: String,
-    },
-    /// Write an offline firmware pack holding this checkout's build, to test an
-    /// update through Odyssey Desktop before publishing it. Point Desktop at OUT
-    /// with `ODYSSEY_OFFLINE=1` and `ODYSSEY_FIRMWARE_PACK_DIR`.
+    /// Assemble build/merged.hex for factory programming from this build's
+    /// application banks and the published stage2 bootloader and net core.
+    AssembleRelease,
+    /// Write a firmware pack holding this checkout's build, to test an update
+    /// through Odyssey Desktop. Point Desktop at OUT with `ODYSSEY_FIRMWARE_PACK_DIR`.
     LocalPack {
         /// The folder to write the pack into.
         out: PathBuf,
@@ -232,8 +193,6 @@ pub(crate) fn run(command: Cmd) -> eros::Result<()> {
         Cmd::LockDebugLite1(args) => provision::lock_debug_lite1(&args),
         Cmd::WakeLite1(args) => rig::wake_lite1(&args),
         Cmd::OffLite1(args) => rig::off_lite1(&args),
-        Cmd::BuildPack(args) => manifest::build_pack(&args),
-        Cmd::Promote { device, version } => manifest::promote(&device, &version),
     }
 }
 
@@ -284,11 +243,7 @@ fn run_task(board: &Board, task: Task) -> eros::Result<()> {
             cmd::run(cmd::at(board.dir, "probe-rs").args(["reset", "--chip", board.chip]))
         }
         Task::Check => check(board),
-        Task::GenRelease {
-            requires_bootloader,
-            requires_netcore,
-            min_desktop,
-        } => release::gen_release(board, &requires_bootloader, requires_netcore, &min_desktop),
+        Task::AssembleRelease => release::assemble_release(board),
         Task::LocalPack { out, images } => {
             let images = if let Some(images) = images {
                 images
@@ -1113,11 +1068,7 @@ mod tests {
             Task::AttachNet,
             Task::AttachBootloader,
             Task::AttachNetBootloader,
-            Task::GenRelease {
-                requires_bootloader: semver::Version::new(0, 0, 0),
-                requires_netcore: 0,
-                min_desktop: "0.6.0".to_owned(),
-            },
+            Task::AssembleRelease,
         ] {
             assert!(refusal(&LEGACY_VM, task).contains("legacy-vm is single-core"));
         }

@@ -10,25 +10,46 @@ let
     version:
     builtins.match "(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-nightly\\.[0-9]{8}\\.t[0-9]{6}\\.g[0-9a-f]{12}|-dev(\\+g[0-9a-f]{12}(\\.dirty)?)?)?" version
     != null;
-  buildVersionFor =
+  explicitVersion = builtins.getEnv "ODYSSEY_BUILD_VERSION";
+  # Clean committed sources get a commit-time nightly stamp, so the same commit always
+  # yields the same version and later master commits sort higher.
+  commitVersionFor =
     packageVersion:
     let
-      explicit = builtins.getEnv "ODYSSEY_BUILD_VERSION";
       dirtyRevision = if src ? dirtyRev && src.dirtyRev != null then src.dirtyRev else "";
       sourceRevision = if (src.rev or null) != null then src.rev else dirtyRevision;
       revision = lib.toLower (lib.removeSuffix "-dirty" sourceRevision);
       hasRevision = builtins.match "[0-9a-f]{12,}" revision != null;
-      provenance = if hasRevision then "+g${builtins.substring 0 12 revision}" else "";
+      short = builtins.substring 0 12 revision;
       dirty = dirtyRevision != "";
+      date = src.lastModifiedDate or "";
       parts = lib.splitString "." packageVersion;
       nextPatch = toString (lib.toInt (builtins.elemAt parts 2) + 1);
-      developmentCore = "${builtins.elemAt parts 0}.${builtins.elemAt parts 1}.${nextPatch}";
+      core = "${builtins.elemAt parts 0}.${builtins.elemAt parts 1}.${nextPatch}";
     in
-    if explicit != "" then
-      if validVersion explicit then explicit else throw "invalid ODYSSEY_BUILD_VERSION: ${explicit}"
+    if hasRevision && !dirty && builtins.stringLength date == 14 then
+      "${core}-nightly.${builtins.substring 0 8 date}.t${builtins.substring 8 6 date}.g${short}"
     else
-      # A development build precedes the next release, as nightly stamps do.
-      "${developmentCore}-dev${provenance}${lib.optionalString (hasRevision && dirty) ".dirty"}";
+      "${core}-dev${lib.optionalString hasRevision "+g${short}"}${
+        lib.optionalString (hasRevision && dirty) ".dirty"
+      }";
+  buildVersionFor =
+    packageVersion:
+    if explicitVersion != "" then
+      if validVersion explicitVersion then
+        explicitVersion
+      else
+        throw "invalid ODYSSEY_BUILD_VERSION: ${explicitVersion}"
+    else
+      commitVersionFor packageVersion;
+  # A Stable Desktop build ships each board's package version. Any other build stamps
+  # firmware from the commit, never with Desktop's own version.
+  firmwareVersionFor =
+    packageVersion:
+    if builtins.match "[0-9]+\\.[0-9]+\\.[0-9]+" explicitVersion != null then
+      packageVersion
+    else
+      commitVersionFor packageVersion;
 
   source = lib.cleanSourceWith {
     src = src;
@@ -152,6 +173,7 @@ in
 {
   inherit
     buildVersionFor
+    firmwareVersionFor
     source
     vendor
     cargoArgs

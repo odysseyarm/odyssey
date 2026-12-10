@@ -247,7 +247,7 @@ async fn download_application(entry: &FirmwareEntry) -> Result<Vec<u8>, DongleUp
             "application exceeds its flash slot",
         ));
     }
-    let image = download_asset(entry, "app", file).await?;
+    let image = read_asset(entry, "app", file)?;
     validate_app_image(&image)?;
     Ok(image)
 }
@@ -277,7 +277,7 @@ fn validate_app_image(image: &[u8]) -> Result<(), DongleUpdateError> {
     Ok(())
 }
 
-async fn download_asset(
+fn read_asset(
     entry: &FirmwareEntry,
     key: &str,
     file: &super::FileEntry,
@@ -285,7 +285,13 @@ async fn download_asset(
     let source = entry
         .asset_source(key)
         .ok_or(DongleUpdateError::InvalidPackage("invalid asset source"))?;
-    Ok(super::download_firmware("dongle", source, key, &file.sha256, file.size).await?)
+    Ok(super::read_firmware(
+        "dongle",
+        source,
+        key,
+        &file.sha256,
+        file.size,
+    )?)
 }
 
 async fn flash_application(

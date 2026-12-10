@@ -30,7 +30,7 @@ The [website](https://odysseyarm.com/) owns Desktop user instructions. It also p
 
 ## Component references
 
-- [Firmware](../firmware/README.md) covers hardware targets, builds, flashing, and recovery. [Firmware manifests](../firmware/manifests/README.md) covers release preparation and compatibility metadata.
+- [Firmware](../firmware/README.md) covers hardware targets, builds, flashing, and recovery. [Firmware releases](../firmware/releases.md) covers release preparation and compatibility metadata.
 - [Offline Desktop](../crates/odyssey-desktop/OFFLINE.md) describes network policy and firmware packs.
 - [Autocalibration markers](../crates/odyssey-autocalib/MARKERS.md) and the [calibration board](../crates/odyssey-autocalib/tools/BOARD.md) describe calibration geometry and measurements.
 - [Odyssey Stage](../crates/odyssey-stage-app/README.md) describes scene authoring for tracking experiments.

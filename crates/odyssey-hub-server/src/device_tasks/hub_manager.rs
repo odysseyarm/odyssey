@@ -415,6 +415,7 @@ pub(super) fn spawn_unserved_dongle(
             id: id.clone(),
             protocol_version: [0, 0, 0],
             firmware_version: [0, 0, 0],
+            firmware_identity: odyssey_hub_common::firmware_version::FirmwareVersion::default(),
             connected_devices: Vec::new(),
             bonded_devices: Vec::new(),
             state,

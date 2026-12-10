@@ -11,8 +11,8 @@ use super::layout::{
 use super::nordic::{self, Link, Package, Query};
 use super::{
     DongleTarget, DongleUpdateError, DongleUpdateProgress, FACTORY_BOOTLOADER_PID, FirmwareEntry,
-    VID, connected_targets, download_application, download_asset, enter_bootloader,
-    flash_application, package,
+    VID, connected_targets, download_application, enter_bootloader, flash_application, package,
+    read_asset,
 };
 
 const SERIAL_PORT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -248,7 +248,7 @@ async fn download_package(
     if file.size == 0 || file.size > MAX_ZIP_SIZE {
         return Err(DongleUpdateError::InvalidPackage("invalid Nordic ZIP size"));
     }
-    let bytes = download_asset(entry, key, file).await?;
+    let bytes = read_asset(entry, key, file)?;
     tokio::task::spawn_blocking(move || package::parse(&bytes, max_image)).await?
 }
 

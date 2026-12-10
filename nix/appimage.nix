@@ -6,6 +6,7 @@
   nativeLibraries,
   nativeEnvironment,
   zigBackend,
+  firmwarePack,
 }:
 let
   inherit (pkgs) lib;
@@ -166,6 +167,8 @@ let
       install -Dm644 ${desktopFile} AppDir/${mainBinary}.desktop
       install -Dm644 ${desktopFile} AppDir/usr/share/applications/${mainBinary}.desktop
       install -Dm644 ${icon} AppDir/usr/share/icons/hicolor/256x256/apps/${mainBinary}.png
+      mkdir -p AppDir/usr/share/odyssey
+      cp -r --no-preserve=mode ${firmwarePack} AppDir/usr/share/odyssey/firmware
       install -m644 ${icon} AppDir/.DirIcon
       ln -s usr/share/icons/hicolor/256x256/apps/${mainBinary}.png AppDir/${mainBinary}.png
       python3 ${./appimage/verify.py} AppDir --policy ${policy}
@@ -226,6 +229,7 @@ let
           cp ${pkgs.glibc}/lib/libc.so.6 usr/lib/libc.so.6
         reject notices "missing or empty usr/share/licenses/odyssey/THIRD_PARTY_NOTICES.txt" \
           rm usr/share/licenses/odyssey/THIRD_PARTY_NOTICES.txt
+        test -s squashfs-root/usr/share/odyssey/firmware/releases.json
         touch $out
       '';
 in

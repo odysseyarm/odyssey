@@ -261,6 +261,7 @@ fn dongle_list_reply_from(dongles: &[DongleInfo]) -> DongleListReply {
                 bonded_devices: d.bonded_devices.iter().map(|addr| addr.to_vec()).collect(),
                 state: wire_state(d.state) as i32,
                 control_protocol_version: None,
+                firmware_version_string: d.firmware_identity.known().map(|v| v.to_string()),
             })
             .collect(),
     }
@@ -675,6 +676,7 @@ mod tests {
             id: "serial".to_owned(),
             protocol_version: [0, 0, 0],
             firmware_version: [0, 4, 0],
+            firmware_identity: odyssey_hub_common::firmware_version::FirmwareVersion::default(),
             connected_devices: vec![[1; 6]],
             bonded_devices: Vec::new(),
             state: DongleState::Ready,
@@ -697,6 +699,7 @@ mod tests {
             id: "serial".to_owned(),
             protocol_version: [0, 0, 0],
             firmware_version: [0, 0, 0],
+            firmware_identity: odyssey_hub_common::firmware_version::FirmwareVersion::default(),
             connected_devices: Vec::new(),
             bonded_devices: Vec::new(),
             state,

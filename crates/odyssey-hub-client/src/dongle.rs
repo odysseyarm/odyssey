@@ -1,3 +1,4 @@
+use odyssey_hub_common::firmware_version::FirmwareVersion;
 use odyssey_hub_server_interface as proto;
 
 /// Conversion rejects malformed hardware addresses and overflowing protocol version fields.
@@ -13,6 +14,10 @@ pub struct DongleInfo {
     pub protocol_version: [u16; 3],
     /// Since: Odyssey Desktop 0.5.0 (earliest tagged release).
     pub firmware_version: [u32; 3],
+    /// Full firmware identity. [`FirmwareVersion::default`] when the dongle reported none.
+    ///
+    /// Since: Unreleased.
+    pub firmware_identity: FirmwareVersion,
     /// Since: Odyssey Desktop 0.5.0 (earliest tagged release).
     pub connected_devices: Vec<[u8; 6]>,
     /// Since: Odyssey Desktop 0.5.0 (earliest tagged release).
@@ -59,6 +64,13 @@ impl TryFrom<proto::Dongle> for DongleInfo {
             id: dongle.id,
             protocol_version: protocol_version_triplet(dongle.protocol_version)?,
             firmware_version: firmware_version_triplet(dongle.firmware_version),
+            firmware_identity: dongle
+                .firmware_version_string
+                .as_deref()
+                .map(str::parse)
+                .transpose()
+                .map_err(|_conversion_error| "firmware version is not an Odyssey release")?
+                .unwrap_or_default(),
             connected_devices: addresses(&dongle.connected_devices)?,
             bonded_devices: addresses(&dongle.bonded_devices)?,
             state: dongle_state(dongle.state),
@@ -123,10 +135,17 @@ mod tests {
             bonded_devices: vec![],
             state: proto::DongleState::UpdateRequired.into(),
             control_protocol_version: None,
+            firmware_version_string: Some(
+                "1.2.4-nightly.20261111.t201500.gabcdef012345".to_owned(),
+            ),
         })
         .unwrap();
         assert_eq!(info.id, "dongle-1");
         assert_eq!(info.firmware_version, [1, 2, 3]);
+        assert_eq!(
+            info.firmware_identity.to_string(),
+            "1.2.4-nightly.20261111.t201500.gabcdef012345"
+        );
         assert_eq!(info.protocol_version, [4, 5, 6]);
         assert_eq!(info.state, DongleState::UpdateRequired);
     }

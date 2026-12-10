@@ -74,8 +74,9 @@ its physical button:
   for two seconds, then release.
 
 In Odyssey Desktop, open **Devices** and select **Set up dongle**. From a
-terminal, run `odyssey-cli mux provision` instead. The CLI uses the newest
-dongle release in the nightly manifest.
+terminal, run `odyssey-cli mux provision` instead. The CLI uses the dongle
+release in the firmware pack that `ODYSSEY_FIRMWARE_PACK_DIR` names, such as
+the output of `nix build .#dongle-local-pack`.
 
 Setup installs a bridge application when the factory bootloader needs staging
 space or an Odyssey stage is already installed. The bridge overwrites the

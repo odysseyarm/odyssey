@@ -10,6 +10,8 @@ let
     "-Cdebuginfo=2"
     "-Zforce-unstable-if-unmarked"
     "-Zunstable-options"
+    # Panic locations otherwise embed the toolchain's store path in every firmware image.
+    "--remap-path-prefix=${toolchain}=/rustc"
   ];
   forTarget =
     target: targetFlags:

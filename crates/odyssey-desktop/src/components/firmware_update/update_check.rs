@@ -91,8 +91,9 @@ pub(super) fn check_for_update_with_bootloader(
     let device_version = device.firmware_version;
     let installed = device.firmware_identity.known();
     let is_dfu_device = is_in_bootloader(device);
-    // Firmware below the control floor is updated whatever version it reports: the host
-    // cannot control it, and only a newer release restores that.
+    // Firmware below the control floor is updated even when its version cannot be read:
+    // the host cannot control it, and only a newer release restores that. A readable
+    // version still has to be older than the offer, so an older bundle never downgrades it.
     let update_required = device.gate == DeviceGate::UpdateRequired;
 
     if device.product_id == 0
@@ -125,9 +126,11 @@ pub(super) fn check_for_update_with_bootloader(
         firmware::known_netcore_release(device.netcore_known, device.netcore_release);
     let is_newer = |fw: &firmware::FirmwareEntry| {
         is_dfu_device
-            || update_required
             || installed.map_or_else(
-                || firmware::is_worth_installing(fw, device_version, readable_netcore),
+                || {
+                    update_required
+                        || firmware::is_worth_installing(fw, device_version, readable_netcore)
+                },
                 |installed| {
                     fw.version
                         .parse::<FirmwareVersion>()
@@ -377,6 +380,42 @@ mod tests {
                 &device,
                 &FirmwareUpdateState::Idle,
             ),
+            FirmwareUpdateState::Idle
+        ));
+    }
+
+    #[test]
+    fn an_older_bundle_never_replaces_newer_firmware_even_when_update_is_required() {
+        let older = "0.1.1-nightly.20261111.t010000.g000000000001";
+        let newer = "0.1.1-nightly.20261111.t020000.g000000000002";
+        let manifest: FirmwareManifest = serde_json::from_value(serde_json::json!({
+            "version": 2,
+            "devices": { "marker-control-board": { "firmwares": [{
+                "version": older, "requires_bootloader": "0.0.1", "requires_netcore": 0,
+                "min_desktop": "0.7.3",
+                "files": { "app": { "sha256": "unused", "size": 1 } }
+            }] } }
+        }))
+        .unwrap();
+        let device = Device {
+            uuid: [1; 6],
+            transport: Transport::Usb,
+            control: false,
+            dfu: DfuMode::Application,
+            auto_transport: false,
+            firmware_identity: newer.parse().unwrap(),
+            firmware_version: [0, 1, 1],
+            events_transport: EventsTransport::Wired,
+            events_connected: false,
+            product_id: 0x5213,
+            name: [0; 33],
+            netcore_release: 0,
+            netcore_known: false,
+            bootloader_version: [0, 0, 0],
+            gate: DeviceGate::UpdateRequired,
+        };
+        assert!(matches!(
+            check_for_update(&manifest, &device, &FirmwareUpdateState::Idle),
             FirmwareUpdateState::Idle
         ));
     }

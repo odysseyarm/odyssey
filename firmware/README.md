@@ -3,7 +3,7 @@
 Odyssey firmware supports ATS trackers, USB dongles, and marker control boards.
 Use this guide for builds, hardware checks, flashing, and recovery. Release
 preparation and compatibility metadata belong in the
-[manifest guide](manifests/README.md).
+[release guide](releases.md).
 
 ## Build and test
 
@@ -19,13 +19,13 @@ hardware for one process.
 
 ### Test an update through Odyssey Desktop
 
-A local pack is an offline firmware pack built from this checkout, so Desktop
-installs the firmware through its normal update path before anything is
-published. Nix builds the packs:
+A local pack is a firmware pack built from this checkout, so Desktop installs
+the firmware through its normal update path before anything is published. Nix
+builds the packs:
 
 ```sh
 nix build .#firmware-local-pack
-ODYSSEY_OFFLINE=1 ODYSSEY_FIRMWARE_PACK_DIR=result cargo run --release -p odyssey-desktop
+ODYSSEY_FIRMWARE_PACK_DIR=result cargo run --release -p odyssey-desktop
 ```
 
 `firmware-local-pack` holds every updatable device. A single-device pack keeps
@@ -46,8 +46,8 @@ which needs a clean tree. A Cargo build is not byte-identical to the Nix one:
 the legacy ATS Lite application measured 348,548 bytes from Cargo and 333,444
 bytes from Nix. Test release behavior with the Nix outputs.
 
-A pack lists one release per device in both channels. Its version is the build
-stamp the firmware reports, such as `0.1.26-dev+g1210b30776cb.dirty`, so
+A pack lists one release per device. Its version is the build stamp the
+firmware reports, such as `0.1.26-dev+g1210b30776cb.dirty`, so
 Desktop's version check after the update matches. The command refuses an
 application or stage2 image that does not carry the version it is listed
 under, which happens when the checkout changed after the build. The net core
@@ -347,13 +347,13 @@ authenticity. Bootloader 1.0.0 additionally requires a matching image header
 (role, size, and SHA-256) before activating a USB DFU download. The hash detects
 corruption only.
 
-Release tags, compatibility floors, channel promotion, and immutable published
-hashes follow [firmware manifest instructions](manifests/README.md#marker-control-board).
+Release tags and immutable published hashes follow the
+[release guide](releases.md#marker-control-board).
 
 ## Bluetooth OTA
 
-Odyssey Desktop downloads the app and, for ATS Lite, net-core assets from the
-firmware manifest, verifies their published size and SHA-256, then stages them
+Odyssey Desktop reads the app and, for ATS Lite, net-core images from the
+firmware pack it was installed with, verifies their size and SHA-256, then stages them
 over an encrypted, owner-authorized BLE link. Marker control boards accept a
 system Bluetooth controller or an Odyssey dongle. ATS Lite boards use an
 Odyssey dongle or, on Linux, the computer's own Bluetooth adapter once it is
@@ -372,7 +372,7 @@ through the shared protocol. Transfers include CRC-32 and SHA-256 readback check
 The device builds its image integrity header from the
 image role, the size in `Begin`, and the SHA-256 of the staged readback, and writes it
 before activation. These checks detect corruption, not publisher identity; see
-[image integrity](manifests/README.md#image-integrity-and-ota-compatibility).
+[image integrity](releases.md#image-integrity-and-ota-compatibility).
 
 Incomplete transfers are not activated. A complete image is read back and
 checked before the application or boot state changes. ATS Lite's stage2
@@ -424,9 +424,9 @@ stage2 of the integrity-header image format and the first with the current Lite1
 flash layout (stage1 32 KiB, stage2 64 KiB at `0x8000`, banks moved), and it does
 not authenticate publishers. A unit running stage2 `0.0.5` or older cannot cross
 that boundary over USB or OTA: migrate it only by physical SWD provisioning of
-matching stage1, stage2, and application. The manifest records the boundary as
+matching stage1, stage2, and application. The firmware pack records the boundary as
 `factory_update_at: ["0.0.6"]` on `atslite1`
-([rule](manifests/README.md#schema-rules)). Legacy ATS Lite's layout did not
+([rule](releases.md#pack-manifest-schema)). Legacy ATS Lite's layout did not
 change, so it has no boundary and its units update over USB.
 An OTA update cannot add a trusted verifier to unsigned units. See
 [`firmware-image`](firmware-image/README.md) for image integrity limits and
@@ -481,7 +481,7 @@ and signing tools. Nix release builds use `DEFMT_LOG=info`; local Lite1 Cargo
 builds default to debug. Use `DEFMT_LOG=info cargo build --release` for a
 production-like local build.
 
-The [manifest guide](manifests/README.md) describes release artifacts.
+The [release guide](releases.md) describes release artifacts.
 Component references cover [dongles](dongle-fw/README.md),
 [modern Lite1 stage1](lite1-stage1-bootloader/README.md),
 [legacy ATS Lite stage1](legacy-atslite-stage1-bootloader/README.md),

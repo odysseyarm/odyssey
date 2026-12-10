@@ -1,19 +1,18 @@
-//! Typed view of the firmware channel manifest and the release asset naming.
+//! Typed view of the firmware pack manifest and the release asset naming.
 //!
-//! The manifest is published JSON with one list of releases per device type.
-//! `odyssey_hub_server::firmware` selects and downloads from it and the desktop
+//! The manifest is JSON with one list of releases per device type.
+//! `odyssey_hub_server::firmware` selects and reads from it and the desktop
 //! update UI reads it through the same types, so a missing required field is
 //! rejected in one place. Unknown fields are ignored on read; a caller that
 //! rewrites the manifest keeps the source JSON.
 //!
-//! The release flow that produces entries is described in
-//! `firmware/manifests/README.md`.
+//! `firmware/releases.md` describes how releases and their packs are produced.
 
 use std::collections::HashMap;
 
 use serde::Deserialize;
 
-/// Firmware channel manifest. Deserialization enforces required fields while callers may retain
+/// Firmware pack manifest. Deserialization enforces required fields while callers may retain
 /// the original JSON to preserve metadata this version does not interpret.
 #[derive(Debug, Clone, Deserialize)]
 pub struct FirmwareManifest {
@@ -33,7 +32,7 @@ pub struct DeviceManifest {
 
 /// One firmware release and what a unit needs before it can install it.
 ///
-/// The floors are the compatibility claims; `firmware/manifests/README.md`
+/// The floors are the compatibility claims; `firmware/releases.md`
 /// says how each is set. For ATS Lite, `requires_bootloader` is the floor that
 /// gates Bluetooth updates; see `RADIO_OTA_MIN_BOOTLOADER` in odyssey-desktop's
 /// `firmware_update/update_manager.rs`.

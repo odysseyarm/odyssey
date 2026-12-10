@@ -139,26 +139,6 @@ impl<T> ConfigLoadResult<T> {
     }
 }
 
-/// The firmware channel the user chose, by name. `None` when they never chose
-/// one or the file cannot be read, which callers treat as the default.
-///
-/// Since: Odyssey Desktop 0.6.4.
-pub async fn firmware_channel_async() -> Option<String> {
-    let path = config_root().ok()?.join("firmware_channel");
-    let name = fs::read_to_string(&path).await.ok()?;
-    Some(name.trim().to_string())
-}
-
-/// # Errors
-/// Returns an error if the config directory is unavailable or writing the file fails.
-///
-/// Since: Odyssey Desktop 0.6.4.
-pub async fn firmware_channel_save_async(name: &str) -> Result<(), ConfigError> {
-    let config_dir = config_root()?;
-    fs::write(config_dir.join("firmware_channel"), name).await?;
-    Ok(())
-}
-
 /// Identifies a monitor across launches.
 ///
 /// Models repeat across a desk (two identical panels share a name), so the key

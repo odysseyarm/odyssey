@@ -1,5 +1,6 @@
 //! What a dongle is, and which units it has bonded.
 
+use odyssey_hub_common::firmware_version::FirmwareVersion;
 use odyssey_protocol::v1::BondedDevice;
 use odyssey_usb::device::MuxDevice;
 use tracing::info;
@@ -15,6 +16,7 @@ pub(super) struct DongleIdentity {
     /// Newest protocol version the dongle speaks
     protocol_version: [u16; 3],
     firmware_version: [u32; 3],
+    firmware_identity: FirmwareVersion,
     state: DongleState,
 }
 
@@ -31,6 +33,7 @@ impl DongleIdentity {
             id: serial.to_owned(),
             protocol_version: selected_protocol,
             firmware_version: hello.firmware_semver,
+            firmware_identity: hello.firmware_version.parse().unwrap_or_default(),
             state: if hello.selected_protocol.is_some() {
                 DongleState::Ready
             } else {
@@ -48,6 +51,7 @@ impl DongleIdentity {
             id: self.id.clone(),
             protocol_version: self.protocol_version,
             firmware_version: self.firmware_version,
+            firmware_identity: self.firmware_identity,
             connected_devices,
             bonded_devices,
             state: self.state,

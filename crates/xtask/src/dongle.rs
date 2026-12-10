@@ -66,17 +66,10 @@ pub(crate) enum Cmd {
     /// Build and program the app over SWD (probe-rs), erasing only its sectors.
     /// Needs the Odyssey stage already installed.
     FlashSwd,
-    /// Add the published release to the nightly manifest so desktops prompt for it.
-    /// Run after the release workflow has published the assets.
-    GenRelease {
-        /// The oldest Odyssey Desktop this firmware is required and tested with.
-        min_desktop: String,
-    },
     /// Attach probe-rs to a running DK.
     AttachDk,
-    /// Write an offline firmware pack holding this checkout's app and stage
-    /// packages, to test setup and updates through Odyssey Desktop before
-    /// publishing. Point Desktop at OUT with `ODYSSEY_OFFLINE=1` and
+    /// Write a firmware pack holding this checkout's app and stage packages, to
+    /// test setup and updates through Odyssey Desktop. Point Desktop at OUT with
     /// `ODYSSEY_FIRMWARE_PACK_DIR`.
     LocalPack {
         /// The folder to write the pack into.
@@ -90,19 +83,6 @@ pub(crate) enum Cmd {
 
 pub(crate) fn run(command: Cmd) -> eros::Result<()> {
     match command {
-        Cmd::GenRelease { min_desktop } => crate::firmware::gen_asset_release(
-            "dongle",
-            &cmd::package_version(DIR)?,
-            &semver::Version::parse(&cmd::package_version(BOOTLOADER_DIR)?)?,
-            &min_desktop,
-            &[
-                "app",
-                "bridge-fanstel",
-                "bridge-laird",
-                "bootloader-fanstel",
-                "bootloader-laird",
-            ],
-        ),
         Cmd::LocalPack { out, images } => crate::firmware::write_local_pack(
             &out,
             &if let Some(images) = images {
@@ -124,6 +104,7 @@ pub(crate) fn run(command: Cmd) -> eros::Result<()> {
                     "bootloader-laird": {},
                 },
             }),
+            &[],
         ),
         Cmd::FlashSwd => {
             let source = build(DIR, BIN)?;

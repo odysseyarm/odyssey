@@ -4,6 +4,7 @@ use std::time::Instant;
 use futures::StreamExt as _;
 use gpui::{AnyElement, IntoElement as _, ParentElement as _, Styled as _, div};
 use odyssey_hub_client::client::{DongleInfo, DongleState};
+use odyssey_hub_common::firmware_version::FirmwareVersion;
 use odyssey_hub_server::firmware::dongle::DongleTarget;
 use odyssey_hub_server::firmware::{self, FirmwareEntry, FirmwareManifest};
 use tokio::sync::watch;
@@ -101,12 +102,23 @@ pub(super) fn watch_dongles(manager: FirmwareUpdateManager) {
     });
 }
 
-fn offered(manifest: &FirmwareManifest, installed: [u32; 3]) -> Option<&FirmwareEntry> {
+fn offered(
+    manifest: &FirmwareManifest,
+    installed: [u32; 3],
+    identity: FirmwareVersion,
+) -> Option<&FirmwareEntry> {
     if installed == [0; 3] {
         return None;
     }
     let entry = firmware::select_firmware(manifest, "dongle", &desktop_version(), 0).offered?;
-    firmware::version_newer(installed, entry.version_parts()?).then_some(entry)
+    let newer = match identity.known() {
+        Some(identity) => entry
+            .version
+            .parse::<FirmwareVersion>()
+            .is_ok_and(|available| available > identity),
+        None => firmware::version_newer(installed, entry.version_parts()?),
+    };
+    newer.then_some(entry)
 }
 
 const SETUP_ASSETS: [&str; 5] = [
@@ -181,7 +193,8 @@ pub(crate) fn dongle_update_cards(
                         .offered
                         .filter(|entry| !setup || supports_setup(entry))
                 } else {
-                    offered(manifest, info?.firmware_version)
+                    let info = info?;
+                    offered(manifest, info.firmware_version, info.firmware_identity)
                 }
             });
         let missing_setup = setup && entry.is_none();
@@ -334,7 +347,9 @@ mod tests {
     #[test]
     fn setup_requires_app_and_both_vendors_packages() {
         let manifest = manifest(&[("0.2.0", "0.0.0")]);
-        let mut entry = offered(&manifest, [0, 1, 0]).unwrap().clone();
+        let mut entry = offered(&manifest, [0, 1, 0], FirmwareVersion::default())
+            .unwrap()
+            .clone();
         for key in SETUP_ASSETS {
             let asset = serde_json::from_value(serde_json::json!({
                 "sha256": "00", "size": 1,
@@ -359,21 +374,34 @@ mod tests {
             ([0, 3, 0], None),
             ([0, 0, 0], None),
         ] {
-            let got = offered(&manifest, installed).map(|entry| entry.version.as_str());
+            let got = offered(&manifest, installed, FirmwareVersion::default())
+                .map(|entry| entry.version.as_str());
             assert_eq!(got, want, "{installed:?}");
+        }
+    }
+
+    #[test]
+    fn a_newer_nightly_of_the_same_release_is_offered_and_an_older_one_is_not() {
+        let older = "0.2.1-nightly.20261111.t010000.g000000000001";
+        let newer = "0.2.1-nightly.20261111.t020000.g000000000002";
+        for (bundled, installed, want) in [(newer, older, true), (older, newer, false)] {
+            let manifest = manifest(&[(bundled, "0.0.0")]);
+            let got = offered(&manifest, [0, 2, 1], installed.parse().unwrap());
+            assert_eq!(got.is_some(), want, "{bundled} over {installed}");
         }
     }
 
     #[test]
     fn release_needing_a_newer_desktop_is_not_offered() {
         let manifest = manifest(&[("0.2.0", "99.0.0")]);
-        assert!(offered(&manifest, [0, 1, 0]).is_none());
+        assert!(offered(&manifest, [0, 1, 0], FirmwareVersion::default()).is_none());
     }
 
     #[test]
     fn an_older_installable_entry_is_offered_when_the_newest_needs_a_newer_desktop() {
         let manifest = manifest(&[("0.3.0", "99.0.0"), ("0.2.0", "0.0.0")]);
-        let got = offered(&manifest, [0, 1, 0]).map(|entry| entry.version.as_str());
+        let got = offered(&manifest, [0, 1, 0], FirmwareVersion::default())
+            .map(|entry| entry.version.as_str());
         assert_eq!(got, Some("0.2.0"));
     }
 }

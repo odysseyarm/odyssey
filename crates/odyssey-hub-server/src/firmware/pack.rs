@@ -1,10 +1,11 @@
-//! The offline firmware pack: firmware read from a folder instead of GitHub.
+//! The firmware pack: firmware read from a folder. Desktop installs one built from
+//! its own commit; a policy may point at another.
 //!
-//! The folder is laid out exactly like what GitHub serves, so a pack is a mirror
-//! and nobody has to name anything by hand:
+//! The folder is laid out like GitHub release downloads, so nobody has to name
+//! anything by hand:
 //!
 //! ```text
-//! releases.stable.json                       the manifest (and releases.nightly.json)
+//! releases.json                              the manifest
 //! atslite1-v0.1.22/app-a.bin                 an application release carries both slots
 //! atslite1-v0.1.22/app-b.bin
 //! atslite1-netcore-v1/net-core.bin           the net core and bootloader releases a
@@ -22,8 +23,7 @@ use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
 use super::{
-    FirmwareChannel, FirmwareEntry, FirmwareManifest, ReleaseSource, SUPPORTED_MANIFEST_VERSION,
-    verify_sha256,
+    FirmwareEntry, FirmwareManifest, ReleaseSource, SUPPORTED_MANIFEST_VERSION, verify_sha256,
 };
 
 /// A release left out of the offered ones, and why.
@@ -51,8 +51,8 @@ pub struct Loaded {
 }
 
 /// Since: Odyssey Desktop 0.6.6.
-pub fn manifest_path(dir: &Path, channel: FirmwareChannel) -> PathBuf {
-    dir.join(format!("releases.{}.json", channel.name()))
+pub fn manifest_path(dir: &Path) -> PathBuf {
+    dir.join("releases.json")
 }
 
 /// Where a file of a release is, relative to the pack.
@@ -88,11 +88,11 @@ fn problems(dir: &Path, device: &str, entry: &FirmwareEntry) -> Vec<String> {
     found
 }
 
-/// Reads the pack's manifest for `channel` and keeps the releases whose files are
+/// Reads the pack's manifest and keeps the releases whose files are
 /// all there. Fails, saying what is missing, when no release is complete.
 ///
 /// # Errors
-/// Returns [`super::FirmwareSourceError::MissingPack`] when the channel manifest
+/// Returns [`super::FirmwareSourceError::MissingPack`] when the manifest
 /// is absent, [`super::FirmwareSourceError::Read`] when it cannot be read,
 /// [`super::FirmwareSourceError::Manifest`] when JSON parsing fails,
 /// [`super::FirmwareSourceError::ManifestVersion`] when its version is unsupported,
@@ -100,11 +100,8 @@ fn problems(dir: &Path, device: &str, entry: &FirmwareEntry) -> Vec<String> {
 /// required files at their declared sizes.
 ///
 /// Since: Odyssey Desktop 0.6.6.
-pub fn load_manifest(
-    dir: &Path,
-    channel: FirmwareChannel,
-) -> Result<Loaded, super::FirmwareSourceError> {
-    let path = manifest_path(dir, channel);
+pub fn load_manifest(dir: &Path) -> Result<Loaded, super::FirmwareSourceError> {
+    let path = manifest_path(dir);
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
         Err(source) if source.kind() == std::io::ErrorKind::NotFound => {
@@ -253,11 +250,7 @@ mod tests {
     /// A pack that holds that release completely.
     fn complete_pack(name: &str) -> PathBuf {
         let dir = scratch(name);
-        put(
-            &dir,
-            "releases.stable.json",
-            manifest_json("0.2.0").as_bytes(),
-        );
+        put(&dir, "releases.json", manifest_json("0.2.0").as_bytes());
         put(&dir, "atslite1-v0.2.0/app-a.bin", b"slot a");
         put(&dir, "atslite1-v0.2.0/app-b.bin", b"slot b");
         put(&dir, "atslite1-netcore-v1/net-core.bin", b"net core");
@@ -280,7 +273,7 @@ mod tests {
     #[test]
     fn a_complete_pack_offers_its_release() {
         let dir = complete_pack("complete");
-        let loaded = load_manifest(&dir, FirmwareChannel::Stable).unwrap();
+        let loaded = load_manifest(&dir).unwrap();
         assert_eq!(versions(&loaded), ["0.2.0"]);
         assert_eq!(loaded.dropped, []);
     }
@@ -303,11 +296,7 @@ mod tests {
                 }
             }] } }
         });
-        put(
-            &dir,
-            "releases.nightly.json",
-            manifest.to_string().as_bytes(),
-        );
+        put(&dir, "releases.json", manifest.to_string().as_bytes());
         for path in [
             "dongle-v0.1.16/app.bin",
             "dongle-bootloader-v1.0.0/bridge-laird.zip",
@@ -317,7 +306,7 @@ mod tests {
         ] {
             put(&dir, path, b"data");
         }
-        let loaded = load_manifest(&dir, FirmwareChannel::Nightly).unwrap();
+        let loaded = load_manifest(&dir).unwrap();
         assert!(loaded.manifest.devices.contains_key("dongle"));
         assert_eq!(loaded.dropped.len(), 0);
     }
@@ -334,13 +323,9 @@ mod tests {
                 "files": { "app": { "sha256": sha(image), "size": image.len() } }
             }] } }
         });
-        put(
-            &dir,
-            "releases.nightly.json",
-            manifest.to_string().as_bytes(),
-        );
+        put(&dir, "releases.json", manifest.to_string().as_bytes());
         put(&dir, "marker-control-board-v0.1.0/app.bin", image);
-        let loaded = load_manifest(&dir, FirmwareChannel::Nightly).unwrap();
+        let loaded = load_manifest(&dir).unwrap();
         let entry = &loaded.manifest.devices["marker-control-board"].firmwares[0];
         let file = &entry.files["app"];
         assert_eq!(
@@ -370,13 +355,9 @@ mod tests {
                 "min_desktop": "0.7.5", "files": {"app": file}
             }]}}
         });
-        put(
-            &dir,
-            "releases.nightly.json",
-            manifest.to_string().as_bytes(),
-        );
+        put(&dir, "releases.json", manifest.to_string().as_bytes());
         put(&dir, "dongle-v0.1.16/app.bin", bytes);
-        let loaded = load_manifest(&dir, FirmwareChannel::Nightly).unwrap();
+        let loaded = load_manifest(&dir).unwrap();
         let entry = &loaded.manifest.devices["dongle"].firmwares[0];
         let file = &entry.files["app"];
         assert_eq!(
@@ -395,7 +376,7 @@ mod tests {
         );
         std::fs::remove_file(dir.join("dongle-v0.1.16/app.bin")).unwrap();
         assert!(matches!(
-            load_manifest(&dir, FirmwareChannel::Nightly),
+            load_manifest(&dir),
             Err(super::super::FirmwareSourceError::IncompletePack { .. })
         ));
     }
@@ -407,7 +388,7 @@ mod tests {
             let dir = complete_pack("slot");
             std::fs::remove_file(dir.join(missing)).unwrap();
             assert!(matches!(
-                load_manifest(&dir, FirmwareChannel::Stable),
+                load_manifest(&dir),
                 Err(super::super::FirmwareSourceError::IncompletePack { .. })
             ));
         }
@@ -421,10 +402,7 @@ mod tests {
         ] {
             let dir = complete_pack("support");
             std::fs::remove_file(dir.join(missing)).unwrap();
-            assert!(
-                load_manifest(&dir, FirmwareChannel::Stable).is_err(),
-                "{missing}"
-            );
+            assert!(load_manifest(&dir).is_err(), "{missing}");
         }
     }
 
@@ -434,11 +412,11 @@ mod tests {
         let without_releases = manifest_json("0.1.9")
             .replace(r#", "release": 1"#, "")
             .replace(r#", "version": "0.0.4""#, "");
-        put(&dir, "releases.stable.json", without_releases.as_bytes());
+        put(&dir, "releases.json", without_releases.as_bytes());
         put(&dir, "atslite1-v0.1.9/app-a.bin", b"slot a");
         put(&dir, "atslite1-v0.1.9/app-b.bin", b"slot b");
 
-        let loaded = load_manifest(&dir, FirmwareChannel::Stable).unwrap();
+        let loaded = load_manifest(&dir).unwrap();
 
         assert_eq!(versions(&loaded), ["0.1.9"]);
     }
@@ -448,7 +426,7 @@ mod tests {
         let dir = complete_pack("short");
         put(&dir, "atslite1-v0.2.0/app-b.bin", b"slot"); // cut short
         assert!(matches!(
-            load_manifest(&dir, FirmwareChannel::Stable),
+            load_manifest(&dir),
             Err(super::super::FirmwareSourceError::IncompletePack { .. })
         ));
     }
@@ -465,13 +443,9 @@ mod tests {
             .as_array_mut()
             .unwrap()
             .insert(0, entry);
-        put(
-            &dir,
-            "releases.stable.json",
-            manifest.to_string().as_bytes(),
-        );
+        put(&dir, "releases.json", manifest.to_string().as_bytes());
 
-        let loaded = load_manifest(&dir, FirmwareChannel::Stable).unwrap();
+        let loaded = load_manifest(&dir).unwrap();
 
         assert_eq!(
             versions(&loaded),
@@ -497,24 +471,11 @@ mod tests {
             .as_object_mut()
             .unwrap()
             .remove("app-b");
-        put(
-            &dir,
-            "releases.stable.json",
-            manifest.to_string().as_bytes(),
-        );
+        put(&dir, "releases.json", manifest.to_string().as_bytes());
         assert!(matches!(
-            load_manifest(&dir, FirmwareChannel::Stable),
+            load_manifest(&dir),
             Err(super::super::FirmwareSourceError::IncompletePack { .. })
         ));
-    }
-
-    #[test]
-    fn each_channel_reads_its_own_manifest() {
-        let dir = complete_pack("channels");
-        assert!(
-            load_manifest(&dir, FirmwareChannel::Nightly).is_err(),
-            "no nightly manifest here"
-        );
     }
 
     #[test]
@@ -522,13 +483,13 @@ mod tests {
         let dir = complete_pack("future");
         put(
             &dir,
-            "releases.stable.json",
+            "releases.json",
             manifest_json("0.2.0")
                 .replace(r#""version": 2,"#, r#""version": 99,"#)
                 .as_bytes(),
         );
         assert!(matches!(
-            load_manifest(&dir, FirmwareChannel::Stable),
+            load_manifest(&dir),
             Err(super::super::FirmwareSourceError::ManifestVersion(99))
         ));
     }
@@ -537,13 +498,13 @@ mod tests {
         let dir = complete_pack("old-schema");
         put(
             &dir,
-            "releases.stable.json",
+            "releases.json",
             manifest_json("0.2.0")
                 .replace(r#""version": 2,"#, r#""version": 1,"#)
                 .as_bytes(),
         );
         assert!(matches!(
-            load_manifest(&dir, FirmwareChannel::Stable),
+            load_manifest(&dir),
             Err(super::super::FirmwareSourceError::ManifestVersion(1))
         ));
     }

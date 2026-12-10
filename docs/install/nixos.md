@@ -31,17 +31,14 @@ to apply the rules.
 For an offline deployment, add the machine policy to the same module:
 
 ```nix
-services.odyssey = {
-  offline = true;
-  firmwarePackDir = "/srv/odyssey/firmware-pack";
-};
+services.odyssey.offline = true;
 ```
 
-Offline mode defaults to `false`. When `firmwarePackDir` is omitted, Desktop uses
-`/var/lib/odyssey/firmware-pack`. The configured path must be absolute. Copy a
-complete firmware pack there, or point it at a pack supplied by another Nix
-derivation. Changing the policy takes effect when Desktop restarts.
-See [offline deployment](../../crates/odyssey-desktop/OFFLINE.md) for pack contents
+Offline mode defaults to `false`. Desktop updates devices from the firmware
+installed with the package in either mode. Set `firmwarePackDir` only to test
+another firmware pack; the configured path must be absolute. Changing the
+policy takes effect when Desktop restarts. See
+[offline deployment](../../crates/odyssey-desktop/OFFLINE.md) for pack contents
 and policy precedence.
 
 The flake lock pins the selected channel. Run `nix flake update` to advance the

@@ -166,6 +166,7 @@ let
           nativeEnvironment
           ;
         zigBackend = sdk.backendWith;
+        firmwarePack = firmware.packages.firmware-local-pack;
       }
     else
       {
@@ -183,6 +184,7 @@ let
           nativeLibraries
           nativeEnvironment
           ;
+        firmwarePack = firmware.packages.firmware-local-pack;
       }
     else
       {
@@ -193,6 +195,7 @@ let
     if system == "x86_64-linux" then
       import ./desktop-windows.nix {
         inherit pkgs common;
+        firmwarePack = firmware.packages.firmware-local-pack;
       }
     else
       {

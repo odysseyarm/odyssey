@@ -3,6 +3,7 @@ use std::sync::Arc;
 use nalgebra::{Point2, Translation3};
 use odyssey_hub_common::device::Device;
 use odyssey_hub_common::events::TrackingEvent;
+use odyssey_hub_common::firmware_version::FirmwareVersion;
 use odyssey_usb::device::{MuxDevice, VmDevice};
 use tokio::sync::{mpsc, oneshot};
 
@@ -220,6 +221,8 @@ pub(crate) struct DongleInfo {
     /// Newest protocol version the dongle speaks.
     pub protocol_version: [u16; 3],
     pub firmware_version: [u32; 3],
+    /// Full identity from `Hello`; [`FirmwareVersion::default`] when unreadable.
+    pub firmware_identity: FirmwareVersion,
     /// BLE addresses of the connected ATS units.
     pub connected_devices: Vec<[u8; 6]>,
     /// BLE addresses of the bonded ATS units.
