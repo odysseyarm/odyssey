@@ -42,7 +42,7 @@ jobs:
       - name: Build host package graph and repository tools
         id: deps
         if: steps.impact.outputs.host == 'true' || steps.impact.outputs.xtask == 'true'
-        run: nix build -L --no-link .#host .#xtask
+        run: nix build -L --no-link .#host .#xtask ${{ steps.impact.outputs.host == 'true' && '.#host-lint-deps' || '' }}
       # Pushed before tests and lint so a failing check still warms the next run.
       - name: Push host package graph
         if: >-
@@ -53,7 +53,7 @@ jobs:
         uses: ./.github/actions/push-cache
         with:
           public-builds: .#xtask
-          private-builds: .#host
+          private-builds: .#host ${{ steps.impact.outputs.host == 'true' && '.#host-lint-deps' || '' }}
           signing-key: ${{ secrets.NIX_SIGNING_KEY }}
           access-key-id: ${{ secrets.R2_ACCESS_KEY_ID }}
           secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
@@ -69,7 +69,7 @@ jobs:
           github.actor != 'dependabot[bot]'
         uses: ./.github/actions/push-cache
         with:
-          private-builds: .#host
+          private-builds: .#host ${{ steps.impact.outputs.host == 'true' && '.#host-lint-deps' || '' }}
           private-signing-key: ${{ secrets.PRIVATE_CACHE_SIGNING_KEY }}
           private-access-key-id: ${{ secrets.PRIVATE_CACHE_ACCESS_KEY_ID }}
           private-secret-access-key: ${{ secrets.PRIVATE_CACHE_SECRET_ACCESS_KEY }}

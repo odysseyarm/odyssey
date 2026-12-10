@@ -1,6 +1,7 @@
 {
   pkgs,
   common,
+  crane,
   toolchain,
   rustGraph,
   nativeInputs,
@@ -131,20 +132,67 @@ let
       }
     );
   features = "--features odyssey-hub-server/tracking-regression,odyssey-desktop/sim,odyssey-vision-tool/sim";
+  lintFlags = "--locked --offline --workspace ${features} --all-targets";
+  lintArgs =
+    let
+      args = common.cargoArgs { pname = "odyssey-host-lint"; };
+    in
+    args
+    // nativeEnvironment
+    // {
+      cargoVendorDir = null;
+      nativeBuildInputs = args.nativeBuildInputs ++ nativeInputs ++ [ platform.cargoSetupHook ];
+      buildInputs = nativeLibraries;
+      # Cargo fingerprints can contain absolute paths from build scripts.
+      postUnpack = args.postUnpack + ''
+        mv "$sourceRoot" odyssey-source
+        sourceRoot=odyssey-source
+      '';
+      # The Cargo setup hook copies vendor files with fresh mtimes; Crane restores timestamps at epoch + 1.
+      preBuild = ''
+        find ../cargo-vendor-dir -exec touch -h -m -d @1 {} +
+      '';
+    };
+  # odyssey-cv imports odyssey-common through the workspace path patch.
+  commonSource = builtins.path {
+    path = ../crates/odyssey-common/src;
+    name = "odyssey-common-source";
+  };
+  host-lint-deps = crane.buildDepsOnly (
+    (removeAttrs lintArgs [ "src" ])
+    // {
+      dummySrc = crane.mkDummySrc {
+        inherit (lintArgs) src;
+        extraDummyScript = ''
+          rm -rf "$out/crates/odyssey-common/src"
+          cp -r ${commonSource} "$out/crates/odyssey-common/src"
+          chmod -R u+w "$out/crates/odyssey-common/src"
+        '';
+      };
+      doCheck = false;
+      buildPhaseCargoCommand = "cargo check --release ${lintFlags}";
+    }
+  );
 in
 {
   inherit hostGraph;
   packages = {
     default = host;
     inherit host tracking xtask;
+    inherit host-lint-deps;
   };
   checks = {
     host-tests = hostTests;
     tracking-tests = trackingTests;
-    host-lint = check {
-      name = "odyssey-host-lint";
-      command = "cargo clippy --release --locked --offline --workspace ${features} --all-targets -- -D warnings";
-    };
+    host-lint = crane.cargoClippy (
+      lintArgs
+      // {
+        cargoArtifacts = host-lint-deps;
+        cargoClippyExtraArgs = "${lintFlags} -- -D warnings";
+        cargoExtraArgs = "";
+        doInstallCargoArtifacts = false;
+      }
+    );
     postcard-compatibility = check {
       name = "odyssey-postcard-compatibility";
       native = false;

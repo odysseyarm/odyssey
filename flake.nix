@@ -7,6 +7,7 @@
       url = "github:oxalica/rust-overlay/2218bb2a9ebb59adb5280d7be8e67ac792d26a01";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    crane.url = "github:ipetkov/crane/5b11710bb76ad7a97764dc630775a89d34d8c019";
     drowse = {
       url = "github:figsoda/drowse/7cb3e3da1fcbcb927f1458b667291e04a5e76be6";
       inputs.nixpkgs.follows = "nixpkgs";

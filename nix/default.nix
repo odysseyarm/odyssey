@@ -112,6 +112,7 @@ let
     nativeEnvironment
     ;
   host = import ./host.nix {
+    crane = (inputs.crane.mkLib pkgs).overrideToolchain (_: toolchain);
     inherit
       pkgs
       toolchain
