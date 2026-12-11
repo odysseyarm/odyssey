@@ -856,23 +856,29 @@ in
     };
   };
 
-  devShell = pkgs.mkShell (
-    {
-      packages = [
-        toolchain
-        pkgs.gcc
-        arm
-        pkgs.gh
-        nrfutil
-        pkgs.probe-rs-tools
-      ]
-      # Nordic's tools only come for Linux.
-      ++ lib.optional pkgs.stdenv.hostPlatform.isLinux pkgs.nrf-command-line-tools;
-      # nrfutil runs extensions from its home (~/.nrfutil) before the ones on PATH.
-      # Those are generic-Linux binaries NixOS cannot start, so the shell points it
-      # at a home of its own and uses the nix-built ones.
-      shellHook = ''export NRFUTIL_HOME="''${XDG_CACHE_HOME:-$HOME/.cache}/nrfutil-nix"'';
-    }
-    // bindgenEnv
-  );
+  # Extends the host shell's arguments so `cargo xtask` keeps its host tools from the repository root.
+  devShellFor =
+    hostArgs:
+    pkgs.mkShell (
+      hostArgs
+      // {
+        packages =
+          hostArgs.packages
+          ++ [
+            pkgs.gcc
+            arm
+            nrfutil
+            pkgs.probe-rs-tools
+          ]
+          # Nordic's tools only come for Linux.
+          ++ lib.optional pkgs.stdenv.hostPlatform.isLinux pkgs.nrf-command-line-tools;
+        # nrfutil runs extensions from its home (~/.nrfutil) before the ones on PATH.
+        # Those are generic-Linux binaries NixOS cannot start, so the shell points it
+        # at a home of its own and uses the nix-built ones.
+        shellHook = hostArgs.shellHook + ''
+          export NRFUTIL_HOME="''${XDG_CACHE_HOME:-$HOME/.cache}/nrfutil-nix"
+        '';
+      }
+      // bindgenEnv
+    );
 }
