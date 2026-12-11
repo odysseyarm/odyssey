@@ -80,17 +80,23 @@ pub(super) async fn discover(
     cancel: CancellationToken,
 ) {
     let run = async {
-        io(adapter.start_scan(ScanFilter::default())).await?;
         let mut tick = tokio::time::interval(Duration::from_secs(2));
         let mut discoveries = HashMap::new();
         let mut pairing_windows = PairingWindows::default();
+        start_scan(&adapter).await?;
         loop {
             tick.tick().await;
+            // A replaced worker's late StopDiscovery ends this D-Bus client's discovery, so
+            // BlueZ discovery is asked for again on every tick. WinRT adds a handler per start.
+            if cfg!(target_os = "linux") {
+                start_scan(&adapter).await?;
+            }
             let peripherals = io(adapter.peripherals()).await?;
             let mut by_address = HashMap::new();
             let mut found = Vec::new();
             for peripheral in peripherals {
-                let Some(properties) = io(peripheral.properties()).await? else {
+                // A device BlueZ drops between the listing and this read is skipped.
+                let Ok(Some(properties)) = io(peripheral.properties()).await else {
                     continue;
                 };
                 let address = properties.address.into_inner();
@@ -137,6 +143,38 @@ pub(super) async fn discover(
         }
     }
     let _ = io(adapter.stop_scan()).await;
+}
+
+/// Starts discovery. `BlueZ` keeps one discovery per D-Bus client and answers `InProgress`
+/// while it runs, which means discovery is already on.
+async fn start_scan(adapter: &Adapter) -> Result<(), String> {
+    match tokio::time::timeout(
+        Duration::from_secs(8),
+        adapter.start_scan(ScanFilter::default()),
+    )
+    .await
+    {
+        Err(_elapsed) => Err("Bluetooth operation timed out".into()),
+        Ok(Err(error)) if discovery_in_progress(&error) => Ok(()),
+        Ok(result) => result.map_err(|error| error.to_string()),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn discovery_in_progress(error: &btleplug::Error) -> bool {
+    let btleplug::Error::Other(error) = error else {
+        return false;
+    };
+    matches!(
+        error.downcast_ref::<bluez_async::BluetoothError>(),
+        Some(bluez_async::BluetoothError::DbusError(error))
+            if error.name() == Some("org.bluez.Error.InProgress")
+    )
+}
+
+#[cfg(not(target_os = "linux"))]
+fn discovery_in_progress(_error: &btleplug::Error) -> bool {
+    false
 }
 
 fn advertised_pairing_window(service_data: &HashMap<Uuid, Vec<u8>>) -> Option<u8> {
