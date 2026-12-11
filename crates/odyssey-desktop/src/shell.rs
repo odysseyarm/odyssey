@@ -98,6 +98,7 @@ impl Shell {
                         let page = match event {
                             views::HomeEvent::OpenPairing => Page::Pairing,
                             views::HomeEvent::OpenDevices => Page::Devices,
+                            views::HomeEvent::OpenAccessories => Page::Accessories,
                             views::HomeEvent::BackToSetup => Page::Home,
                         };
                         this.navigate(page, window, cx);

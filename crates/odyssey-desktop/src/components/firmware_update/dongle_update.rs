@@ -231,7 +231,10 @@ pub(crate) fn dongle_update_cards(
         } else if let Some(installed) = info {
             content = content.child(div().text_xs().text_color(p.fg_muted).child(format!(
                 "Installed version {}",
-                format_version(installed.firmware_version)
+                installed.firmware_identity.known().map_or_else(
+                    || format_version(installed.firmware_version),
+                    |version| version.to_string(),
+                )
             )));
         }
         match state {
