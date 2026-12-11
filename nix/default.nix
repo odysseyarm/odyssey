@@ -195,6 +195,7 @@ let
     if system == "x86_64-linux" then
       import ./desktop-windows.nix {
         inherit pkgs common;
+        craneLib = inputs.crane.mkLib pkgs;
         firmwarePack = firmware.packages.firmware-local-pack;
       }
     else
