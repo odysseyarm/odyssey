@@ -9,6 +9,7 @@
 {
   pkgs,
   common,
+  craneLib,
   firmwarePack,
   ...
 }:
@@ -24,6 +25,7 @@ let
     targets = [ target ];
   };
   rustPlatform = common.rustPlatformFor toolchain;
+  crane = craneLib.overrideToolchain (_: toolchain);
 
   # A sandbox HOME and the cargo-xwin cache around the pinned sysroot.
   sandbox = ''
@@ -129,38 +131,86 @@ let
   };
   appBase = appCommon // {
     cargoDeps = gpuiVendor;
+    cargoVendorDir = null;
     nativeBuildInputs =
       appCommon.nativeBuildInputs
       ++ [
-        toolchain
         rustPlatform.cargoSetupHook
         pkgs.removeReferencesTo
+        pkgs.jq
       ]
       ++ xwin.tools;
     GPUI_FXC_PATH = "${fxcUnderWine}";
-    preBuild = sandbox + fxcPrefix;
+    # Build scripts record absolute paths, so the dependency layer and the app must build in the same directory.
+    postUnpack = appCommon.postUnpack + ''
+      mv "$sourceRoot" odyssey-source
+      sourceRoot=odyssey-source
+    '';
+    # The Cargo setup hook copies vendor files with fresh mtimes; Crane restores timestamps at epoch + 1.
+    preBuild =
+      sandbox
+      + fxcPrefix
+      + ''
+        find ../cargo-vendor-dir -exec touch -h -m -d @1 {} +
+      '';
     doCheck = false;
-    dontFixup = true;
   };
-  app =
-    { variant, flags }:
-    pkgs.stdenv.mkDerivation (
+  guiTest = "cargo xwin test --release --locked --offline --target ${target} -p odyssey-desktop --no-default-features --features ui-automation,sim --test gui_smoke --no-run";
+  # Third-party crates for all three builds, against stub workspace sources, so a commit that
+  # leaves the manifests and lockfile alone reuses them.
+  deps = crane.buildDepsOnly (
+    (removeAttrs appBase [ "src" ])
+    // {
+      pname = "odyssey-desktop-windows-deps";
+      dummySrc = crane.mkDummySrc {
+        inherit (appBase) src;
+        # odyssey-cv builds against the real odyssey-common through the workspace path patch. Its
+        # real manifest, and the root one it inherits lints and package fields from, keep the
+        # crate's fingerprint equal to the app build's, so neither crate rebuilds there.
+        extraDummyScript = ''
+          rm -rf "$out/crates/odyssey-common"
+          cp -r ${../crates/odyssey-common} "$out/crates/odyssey-common"
+          chmod -R u+w "$out/crates/odyssey-common"
+          rm -f "$out/Cargo.toml"
+          cp --no-preserve=mode ${../Cargo.toml} "$out/Cargo.toml"
+        '';
+      };
+      buildPhaseCargoCommand = ''
+        ${cargoXwin} -p odyssey-desktop
+        ${cargoXwin} -p odyssey-desktop --no-default-features
+        ${guiTest}
+      '';
+    }
+  );
+  build =
+    {
+      pname,
+      command,
+      install,
+    }:
+    crane.mkCargoDerivation (
       appBase
       // {
-        pname = "odyssey-desktop-windows-${variant}";
+        inherit pname;
+        cargoArtifacts = deps;
         ODYSSEY_BUILD_VERSION = desktopVersion;
-        buildPhase = ''
-          runHook preBuild
-          ${cargoXwin} -p odyssey-desktop ${flags}
-          runHook postBuild
-        '';
-        installPhase = ''
-          mkdir -p $out/bin
-          cp target/${target}/release/odyssey-desktop.exe $out/bin/
-          remove-references-to -t ${toolchain} -t ${gpuiVendor} "$out/bin/odyssey-desktop.exe"
-        '';
+        buildPhaseCargoCommand = command;
+        installPhaseCommand = install;
+        doInstallCargoArtifacts = false;
+        dontFixup = true;
       }
     );
+  app =
+    { variant, flags }:
+    build {
+      pname = "odyssey-desktop-windows-${variant}";
+      command = "${cargoXwin} -p odyssey-desktop ${flags}";
+      install = ''
+        mkdir -p $out/bin
+        cp target/${target}/release/odyssey-desktop.exe $out/bin/
+        remove-references-to -t ${toolchain} -t ${gpuiVendor} "$out/bin/odyssey-desktop.exe"
+      '';
+    };
   online = app {
     variant = "online";
     flags = "";
@@ -170,31 +220,22 @@ let
     variant = "full";
     flags = "--no-default-features";
   };
-  gui = pkgs.stdenv.mkDerivation (
-    appBase
-    // {
-      pname = "odyssey-desktop-windows-gui";
-      ODYSSEY_BUILD_VERSION = desktopVersion;
-      nativeBuildInputs = appBase.nativeBuildInputs ++ [ pkgs.jq ];
-      buildPhase = ''
-        runHook preBuild
-        cargo xwin test --release --locked --offline --target ${target} -p odyssey-desktop \
-          --no-default-features --features ui-automation,sim --test gui_smoke --no-run \
-          --message-format=json-render-diagnostics > cargo-test-output.json
-        jq -ers '[.[] | select(.reason == "compiler-artifact" and .target.name == "gui_smoke" and .executable != null) | .executable]
-          | if length == 1 then .[0] else error("expected exactly one gui_smoke executable") end' \
-          cargo-test-output.json > gui-smoke-executable.txt
-        runHook postBuild
-      '';
-      installPhase = ''
-        mkdir -p $out/app $out/tests
-        cp target/${target}/release/odyssey-desktop.exe $out/app/
-        cp "$(cat gui-smoke-executable.txt)" $out/tests/gui_smoke.exe
-        remove-references-to -t ${toolchain} -t ${gpuiVendor} "$out/app/odyssey-desktop.exe"
-        remove-references-to -t ${toolchain} -t ${gpuiVendor} "$out/tests/gui_smoke.exe"
-      '';
-    }
-  );
+  gui = build {
+    pname = "odyssey-desktop-windows-gui";
+    command = ''
+      ${guiTest} --message-format=json-render-diagnostics > cargo-test-output.json
+      jq -ers '[.[] | select(.reason == "compiler-artifact" and .target.name == "gui_smoke" and .executable != null) | .executable]
+        | if length == 1 then .[0] else error("expected exactly one gui_smoke executable") end' \
+        cargo-test-output.json > gui-smoke-executable.txt
+    '';
+    install = ''
+      mkdir -p $out/app $out/tests
+      cp target/${target}/release/odyssey-desktop.exe $out/app/
+      cp "$(cat gui-smoke-executable.txt)" $out/tests/gui_smoke.exe
+      remove-references-to -t ${toolchain} -t ${gpuiVendor} "$out/app/odyssey-desktop.exe"
+      remove-references-to -t ${toolchain} -t ${gpuiVendor} "$out/tests/gui_smoke.exe"
+    '';
+  };
   desktopWindowsGui =
     pkgs.runCommand "odyssey-desktop-windows-gui"
       {
@@ -379,6 +420,7 @@ in
     desktop-windows = desktopWindows;
     desktop-windows-gui = desktopWindowsGui;
     desktop-windows-online = online;
+    desktop-windows-deps = deps;
     desktop-windows-full = full;
     xtask-windows = xtask;
     cargo-packager-windows = cargoPackager;
