@@ -72,9 +72,9 @@ pub(crate) struct MarkerPins {
     /// Since: Odyssey Desktop 0.7.4.
     pub twi: embassy_nrf::Peri<'static, peripherals::TWISPI0>,
     /// Since: Odyssey Desktop 0.7.4.
-    pub scl: embassy_nrf::Peri<'static, peripherals::P0_10>,
+    pub scl: embassy_nrf::Peri<'static, peripherals::P0_09>,
     /// Since: Odyssey Desktop 0.7.4.
-    pub sda: embassy_nrf::Peri<'static, peripherals::P0_09>,
+    pub sda: embassy_nrf::Peri<'static, peripherals::P0_10>,
 }
 
 /// Since: Odyssey Desktop 0.7.4.
