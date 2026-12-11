@@ -8,7 +8,13 @@ Odyssey uses a locked Nix flake to provide Rust toolchains, native dependencies,
 nix develop
 ```
 
-`direnv` users can run `direnv allow`. `nix-shell` also works through the locked `flake-compat` input. The flake pins Nixpkgs, Rust overlay, drowse, and other build inputs in [`flake.lock`](../../flake.lock). Specialized shells are available with `nix develop .#sdk`, `nix develop .#firmware`, and `nix develop .#tracking`.
+`direnv` users can run `direnv allow`. `nix-shell` also works through the locked `flake-compat` input. The flake pins Nixpkgs, Rust overlay, drowse, and other build inputs in [`flake.lock`](../../flake.lock). Specialized shells are available with `nix develop .#sdk`, `nix develop .#firmware`, and `nix develop .#tracking`. The firmware and tracking shells include the default shell's tools.
+
+To have `direnv` load a specialized shell, create `.envrc.local` in the repository root. Git ignores it. For firmware work, it holds one line:
+
+```sh
+ODYSSEY_SHELL=firmware
+```
 
 Host and repository-tool builds use Nix dynamic derivations and drowse. Enable `ca-derivations`, `dynamic-derivations`, and `recursive-nix`; add `recursive-nix` to builder system features. The default shell and CI setup configure these features. See [`nix/default.nix`](../../nix/default.nix), [`nix/drowse.nix`](../../nix/drowse.nix), and [Nix setup action](../../.github/actions/setup-nix/action.yml).
 

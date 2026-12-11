@@ -203,31 +203,30 @@ let
         packages = { };
         checks = { };
       };
-  shell = pkgs.mkShell (
-    {
-      packages = [
-        toolchain
-        pkgs.cargo-release
-        pkgs.cargo-nextest
-        pkgs.python3
-        pkgs.gh
-      ]
-      ++ nativeInputs
-      ++ nativeLibraries
-      ++ lib.optionals pkgs.stdenv.hostPlatform.isLinux [
-        (pkgs.dotnetCorePackages.combinePackages [
-          pkgs.dotnetCorePackages.sdk_10_0
-          pkgs.dotnetCorePackages.runtime_8_0
-        ])
-      ];
-      RUST_SRC_PATH = "${toolchain}/lib/rustlib/src/rust/library";
-      shellHook = ''export PATH="${toolchain}/bin:$PATH"'';
-    }
-    // nativeEnvironment
-    // lib.optionalAttrs (system == "x86_64-linux") {
-      ODYSSEY_ORBBEC_SDK_DIR = "${orbbecSdk}/lib";
-    }
-  );
+  shellArgs = {
+    packages = [
+      toolchain
+      pkgs.cargo-release
+      pkgs.cargo-nextest
+      pkgs.python3
+      pkgs.gh
+    ]
+    ++ nativeInputs
+    ++ nativeLibraries
+    ++ lib.optionals pkgs.stdenv.hostPlatform.isLinux [
+      (pkgs.dotnetCorePackages.combinePackages [
+        pkgs.dotnetCorePackages.sdk_10_0
+        pkgs.dotnetCorePackages.runtime_8_0
+      ])
+    ];
+    RUST_SRC_PATH = "${toolchain}/lib/rustlib/src/rust/library";
+    shellHook = ''export PATH="${toolchain}/bin:$PATH"'';
+  }
+  // nativeEnvironment
+  // lib.optionalAttrs (system == "x86_64-linux") {
+    ODYSSEY_ORBBEC_SDK_DIR = "${orbbecSdk}/lib";
+  };
+  shell = pkgs.mkShell shellArgs;
 in
 {
   inherit pkgs;
@@ -289,14 +288,16 @@ in
   devShells = {
     default = shell;
     sdk = sdk.devShell;
-    firmware = firmware.devShell;
-    tracking = pkgs.mkShell {
-      inputsFrom = [ shell ];
-      packages = [
-        pkgs.blender
-        pkgs.rerun
-        (pkgs.python3.withPackages (ps: [ ps.rerun-sdk ]))
-      ];
-    };
+    firmware = firmware.devShellFor shellArgs;
+    tracking = pkgs.mkShell (
+      shellArgs
+      // {
+        packages = shellArgs.packages ++ [
+          pkgs.blender
+          pkgs.rerun
+          (pkgs.python3.withPackages (ps: [ ps.rerun-sdk ]))
+        ];
+      }
+    );
   };
 }
