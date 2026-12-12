@@ -1,12 +1,21 @@
-//! Per-unit data at the start of the manufacturing page, independent of firmware updates.
-//! The first 27 bytes double as the optional USB string, without reformatting in firmware.
+//! Per-unit data on the manufacturing page, independent of firmware updates.
+//!
+//! USB reads the tagged serial in place. Only the provisioning tool interprets
+//! the CBOR metadata, so its fields can grow without changing the flash reader.
 
 use core::fmt;
 
-/// Bytes programmed at the start of an otherwise erased page.
-pub const RECORD_LEN: usize = 64;
-const MAGIC: &[u8; 7] = b"ODY-SN:";
-const SCHEMA: u8 = 1;
+/// Size in bytes of the checksummed region at the start of the page.
+pub const RECORD_LEN: usize = 256;
+const USB_PREFIX: &str = "ODY-SN:";
+const SERIAL_END: usize = USB_PREFIX.len() + 64;
+const PRODUCT: usize = SERIAL_END;
+const SCHEMA: usize = PRODUCT + 1;
+const METADATA_LEN: usize = SCHEMA + 1;
+const METADATA: usize = METADATA_LEN + 1;
+const CRC: usize = RECORD_LEN - 4;
+const VERSION: u8 = 1;
+const _: () = assert!(CRC - METADATA <= u8::MAX as usize);
 
 /// The product that may use a record.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -15,10 +24,6 @@ pub enum Product {
     Lite1 = 1,
     Marker = 2,
 }
-
-/// A validated record with zero-padded fields and a little-endian CRC-32.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct Record([u8; RECORD_LEN]);
 
 /// The factory input or flash contents failed validation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -32,144 +37,272 @@ impl fmt::Display for Error {
 
 impl core::error::Error for Error {}
 
-impl Record {
-    /// Encodes a label, hardware revision, batch, and Gregorian date (`YYYY-MM-DD`).
-    ///
-    /// # Errors
-    /// Rejects invalid labels, fields that do not fit, and nonexistent dates.
-    pub fn new(
-        product: Product,
-        serial: &str,
-        revision: &str,
-        batch: &str,
-        date: &str,
-    ) -> Result<Self, Error> {
-        let mut bytes = [0; RECORD_LEN];
-        bytes[..7].copy_from_slice(MAGIC);
-        put(&mut bytes[7..27], serial, false)
-            .map_err(|()| Error("invalid serial (1-20 uppercase letters, digits or hyphens)"))?;
-        put(&mut bytes[27..35], revision, true)
-            .map_err(|()| Error("invalid hardware revision (1-8 characters)"))?;
-        put(&mut bytes[35..51], batch, true)
-            .map_err(|()| Error("invalid batch (1-16 characters)"))?;
-        let invalid = Error("expected a valid manufacturing date (YYYY-MM-DD)");
-        if date.len() != 10 || !date.is_ascii() || &date[4..5] != "-" || &date[7..8] != "-" {
-            return Err(invalid);
-        }
-        let number = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
-        if !number(&date[..4]) || !number(&date[5..7]) || !number(&date[8..]) {
-            return Err(invalid);
-        }
-        let year: u16 = date[..4].parse().map_err(|_| invalid)?;
-        bytes[51..53].copy_from_slice(&year.to_le_bytes());
-        bytes[53] = date[5..7].parse().map_err(|_| invalid)?;
-        bytes[54] = date[8..].parse().map_err(|_| invalid)?;
-        bytes[55] = SCHEMA;
-        bytes[56] = product as u8;
-        validate_date(&bytes)?;
-        let crc = crc32(&bytes[..60]);
-        bytes[60..].copy_from_slice(&crc.to_le_bytes());
-        Ok(Self(bytes))
+/// Returns the tagged USB string without decoding factory metadata.
+///
+/// # Errors
+/// Rejects damaged records, foreign products, unsupported versions, and unsafe USB text.
+pub fn usb_serial(product: Product, bytes: &[u8; RECORD_LEN]) -> Result<&str, Error> {
+    if bytes[SCHEMA] != VERSION
+        || bytes[PRODUCT] != product as u8
+        || !(1..=CRC - METADATA).contains(&usize::from(bytes[METADATA_LEN]))
+        || bytes[CRC..] != crc32(&bytes[..CRC]).to_le_bytes()
+    {
+        return Err(Error("invalid manufacturing record, product or checksum"));
     }
-
-    /// Checks the page before exposing its serial to USB or retaining it on reprovision.
-    ///
-    /// # Errors
-    /// Rejects erased, damaged, malformed, foreign, and unknown-format records.
-    pub fn decode(product: Product, bytes: &[u8; RECORD_LEN]) -> Result<Self, Error> {
-        if &bytes[..7] != MAGIC
-            || bytes[55] != SCHEMA
-            || bytes[56] != product as u8
-            || bytes[57..60] != [0; 3]
-            || bytes[60..] != crc32(&bytes[..60]).to_le_bytes()
-        {
-            return Err(Error("invalid manufacturing record, product or checksum"));
-        }
-        // Format rules live in the provisioning tool so they can change without firmware.
-        if [&bytes[7..27], &bytes[27..35], &bytes[35..51]]
-            .iter()
-            .any(|field| !printable(trim(field)))
-        {
-            return Err(Error("invalid manufacturing fields"));
-        }
-        validate_date(bytes)?;
-        Ok(Self(*bytes))
+    let label = core::str::from_utf8(&bytes[..SERIAL_END])
+        .map_err(|_| Error("invalid serial encoding"))?
+        .trim_end_matches('\0');
+    let serial = label
+        .strip_prefix(USB_PREFIX)
+        .ok_or(Error("missing serial prefix"))?;
+    if !printable(serial) {
+        return Err(Error("invalid serial text"));
     }
-
-    /// Reads the factory page on boards with a dedicated manufacturing region.
-    #[cfg(all(target_arch = "arm", target_os = "none"))]
-    #[expect(
-        unsafe_code,
-        reason = "read-only page supplied by the board linker script"
-    )]
-    pub fn from_flash(product: Product) -> Option<Self> {
-        unsafe extern "C" {
-            static __manufacturing_start: [u8; RECORD_LEN];
-        }
-        // SAFETY: both maps reserve a full flash page, written only by SWD while offline.
-        Self::decode(product, unsafe { &__manufacturing_start }).ok()
-    }
-
-    /// The exact flash representation.
-    pub const fn as_bytes(&self) -> &[u8; RECORD_LEN] {
-        &self.0
-    }
-
-    /// Serial printed on the product and box.
-    pub fn serial(&self) -> &str {
-        &self.usb_serial()[MAGIC.len()..]
-    }
-
-    /// Tagged serial for the optional USB descriptor, not the USB hardware ID.
-    ///
-    /// # Panics
-    /// Only if the record contains non-ASCII serial bytes, which both constructors reject.
-    pub fn usb_serial(&self) -> &str {
-        core::str::from_utf8(trim(&self.0[..27])).expect("validated ASCII serial")
-    }
+    Ok(label)
 }
 
-fn trim(mut field: &[u8]) -> &[u8] {
-    while let [rest @ .., 0] = field {
-        field = rest;
+/// Returns the product label descriptor only for a valid record on this board.
+#[cfg(all(target_arch = "arm", target_os = "none"))]
+#[expect(
+    unsafe_code,
+    reason = "read-only page supplied by the board linker script"
+)]
+pub fn usb_serial_from_flash(product: Product) -> Option<&'static str> {
+    unsafe extern "C" {
+        static __manufacturing_start: [u8; RECORD_LEN];
     }
-    field
-}
-fn printable(value: &[u8]) -> bool {
-    !value.is_empty() && value.iter().all(|b| matches!(b, b' '..=b'~'))
+    // SAFETY: both maps reserve a full flash page, written only by SWD while offline.
+    usb_serial(product, unsafe { &__manufacturing_start }).ok()
 }
 
-fn valid(value: &[u8], metadata: bool) -> bool {
-    !value.is_empty()
-        && value.iter().all(|&b| {
-            b.is_ascii_uppercase()
-                || b.is_ascii_digit()
-                || b == b'-'
-                || (metadata && (b.is_ascii_lowercase() || matches!(b, b'.' | b'_')))
-        })
-}
+#[cfg(feature = "provisioning")]
+pub use provisioning::Record;
 
-fn put(field: &mut [u8], value: &str, metadata: bool) -> Result<(), ()> {
-    if value.len() > field.len() || !valid(value.as_bytes(), metadata) {
-        return Err(());
-    }
-    field[..value.len()].copy_from_slice(value.as_bytes());
-    Ok(())
-}
+#[cfg(feature = "provisioning")]
+mod provisioning {
+    use minicbor::encode::write::Cursor;
+    use minicbor::{Decode, Encode};
 
-fn validate_date(bytes: &[u8; RECORD_LEN]) -> Result<(), Error> {
-    let year = u16::from_le_bytes([bytes[51], bytes[52]]);
-    let leap = year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400));
-    let days = match bytes[53] {
-        2 => 28 + u8::from(leap),
-        4 | 6 | 9 | 11 => 30,
-        1..=12 => 31,
-        _ => 0,
+    use super::{
+        CRC, Error, METADATA, METADATA_LEN, PRODUCT, Product, RECORD_LEN, SCHEMA, SERIAL_END,
+        USB_PREFIX, VERSION, crc32, printable, usb_serial,
     };
-    if !(1..=9999).contains(&year) || !(1..=days).contains(&bytes[54]) {
-        return Err(Error("invalid manufacturing date"));
+
+    #[derive(Encode, Decode)]
+    #[cbor(map)]
+    struct Fields<'a> {
+        #[b(0)]
+        revision: &'a str,
+        #[b(1)]
+        batch: &'a str,
+        #[b(2)]
+        date: &'a str,
     }
-    Ok(())
+
+    /// The programmer preserves the original bytes, including unknown metadata keys.
+    #[derive(Debug, Eq, PartialEq)]
+    pub struct Record([u8; RECORD_LEN]);
+
+    impl Record {
+        /// Encodes a label, hardware revision, batch, and Gregorian date (`YYYY-MM-DD`).
+        ///
+        /// # Errors
+        /// Rejects labels outside the production format, fields that are too long,
+        /// and nonexistent dates.
+        pub fn new(
+            product: Product,
+            serial: &str,
+            revision: &str,
+            batch: &str,
+            date: &str,
+        ) -> Result<Self, Error> {
+            if !conforms(serial, SERIAL_END - USB_PREFIX.len(), false) {
+                return Err(Error(
+                    "invalid serial (1-64 uppercase letters, digits or hyphens)",
+                ));
+            }
+            if !conforms(revision, 8, true) {
+                return Err(Error("invalid hardware revision (1-8 characters)"));
+            }
+            if !conforms(batch, 16, true) {
+                return Err(Error("invalid batch (1-16 characters)"));
+            }
+            validate_date(date)?;
+            let fields = Fields {
+                revision,
+                batch,
+                date,
+            };
+            let mut bytes = [0; RECORD_LEN];
+            bytes[..USB_PREFIX.len()].copy_from_slice(USB_PREFIX.as_bytes());
+            bytes[USB_PREFIX.len()..USB_PREFIX.len() + serial.len()]
+                .copy_from_slice(serial.as_bytes());
+            bytes[PRODUCT] = product as u8;
+            bytes[SCHEMA] = VERSION;
+            let mut body = Cursor::new(&mut bytes[METADATA..CRC]);
+            minicbor::encode(fields, &mut body)
+                .map_err(|_| Error("manufacturing metadata too large"))?;
+            bytes[METADATA_LEN] = body.position() as u8;
+            let crc = crc32(&bytes[..CRC]).to_le_bytes();
+            bytes[CRC..].copy_from_slice(&crc);
+            Ok(Self(bytes))
+        }
+
+        /// Validates a backup without re-encoding its metadata.
+        ///
+        /// # Errors
+        /// Rejects erased, damaged, malformed, foreign, and unknown-format records.
+        pub fn decode(product: Product, bytes: [u8; RECORD_LEN]) -> Result<Self, Error> {
+            usb_serial(product, &bytes)?;
+            let metadata = &bytes[METADATA..METADATA + usize::from(bytes[METADATA_LEN])];
+            let mut decoder = minicbor::Decoder::new(metadata);
+            let invalid = Error("invalid manufacturing metadata");
+            let fields: Fields<'_> = decoder.decode().map_err(|_| invalid)?;
+            if decoder.position() != metadata.len()
+                || !printable(fields.revision)
+                || !printable(fields.batch)
+                || !printable(fields.date)
+            {
+                return Err(invalid);
+            }
+            Ok(Self(bytes))
+        }
+
+        /// The exact flash representation.
+        pub const fn as_bytes(&self) -> &[u8; RECORD_LEN] {
+            &self.0
+        }
+
+        /// Serial printed on the product and box.
+        ///
+        /// # Panics
+        /// Both constructors require an ASCII label, so the conversion cannot fail.
+        pub fn serial(&self) -> &str {
+            core::str::from_utf8(&self.0[USB_PREFIX.len()..SERIAL_END])
+                .expect("validated ASCII serial")
+                .trim_end_matches('\0')
+        }
+    }
+
+    fn conforms(value: &str, max: usize, metadata: bool) -> bool {
+        (1..=max).contains(&value.len())
+            && value.bytes().all(|b| {
+                b.is_ascii_uppercase()
+                    || b.is_ascii_digit()
+                    || b == b'-'
+                    || (metadata && (b.is_ascii_lowercase() || matches!(b, b'.' | b'_')))
+            })
+    }
+
+    fn validate_date(date: &str) -> Result<(), Error> {
+        let invalid = Error("expected a valid manufacturing date (YYYY-MM-DD)");
+        let bytes = date.as_bytes();
+        if bytes.len() != 10
+            || bytes[4] != b'-'
+            || bytes[7] != b'-'
+            || !bytes
+                .iter()
+                .enumerate()
+                .all(|(i, b)| i == 4 || i == 7 || b.is_ascii_digit())
+        {
+            return Err(invalid);
+        }
+        let number = |range: core::ops::Range<usize>| {
+            bytes[range]
+                .iter()
+                .fold(0u16, |n, b| n * 10 + u16::from(b - b'0'))
+        };
+        let (year, month, day) = (number(0..4), number(5..7), number(8..10));
+        let leap =
+            year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400));
+        let days = match month {
+            2 => 28 + u16::from(leap),
+            4 | 6 | 9 | 11 => 30,
+            1..=12 => 31,
+            _ => 0,
+        };
+        if year == 0 || !(1..=days).contains(&day) {
+            return Err(invalid);
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use Product::{Lite1, Marker};
+
+        use super::*;
+
+        #[test]
+        fn serial_is_bound_to_product_and_all_record_bytes() {
+            assert_eq!(crc32(b"123456789"), 0xcbf4_3926);
+            let record =
+                Record::new(Marker, "M-0001", "A.2", "lot_4", "2028-02-29").expect("valid label");
+            let read = Record::decode(Marker, *record.as_bytes()).expect("valid readback");
+            assert_eq!(read, record);
+            assert_eq!(read.serial(), "M-0001");
+            assert_eq!(usb_serial(Marker, read.as_bytes()), Ok("ODY-SN:M-0001"));
+            assert!(usb_serial(Lite1, record.as_bytes()).is_err());
+            assert!(usb_serial(Marker, &[0xff; RECORD_LEN]).is_err());
+            let bytes = record.as_bytes();
+            for index in 0..bytes.len() {
+                let mut damaged = *bytes;
+                damaged[index] ^= 1;
+                assert!(usb_serial(Marker, &damaged).is_err());
+            }
+        }
+
+        #[test]
+        fn provisioning_preserves_unknown_metadata_from_a_later_writer() {
+            let mut bytes = [0; 256];
+            bytes[..13].copy_from_slice(b"ODY-SN:m-0001");
+            bytes[71..74].copy_from_slice(&[2, 1, 33]);
+            bytes[74..107]
+                .copy_from_slice(b"\xa4\x00\x63A.2\x01\x65lot_4\x02\x6a2028-02-29\x03\x66future");
+            bytes[252..].copy_from_slice(&0xece7_e88c_u32.to_le_bytes());
+            assert_eq!(usb_serial(Marker, &bytes), Ok("ODY-SN:m-0001"));
+            let retained = Record::decode(Marker, bytes).expect("unknown key 3");
+            assert_eq!(retained.as_bytes(), &bytes);
+        }
+
+        #[test]
+        fn rejects_invalid_fields_even_with_a_matching_checksum() {
+            let record = Record::new(Lite1, "L1", "A", "1", "2028-01-01").expect("valid label");
+            for (offset, value) in [(0, b'?'), (7, b'\n'), (SCHEMA, 2), (METADATA_LEN, 255)] {
+                let mut bytes = *record.as_bytes();
+                bytes[offset] = value;
+                let crc = crc32(&bytes[..CRC]).to_le_bytes();
+                bytes[CRC..].copy_from_slice(&crc);
+                assert!(usb_serial(Lite1, &bytes).is_err(), "offset {offset}");
+                assert!(Record::decode(Lite1, bytes).is_err(), "offset {offset}");
+            }
+        }
+
+        #[test]
+        fn programmer_rejects_invalid_dates_and_labels() {
+            for date in [
+                "2100-02-29",
+                "2028-04-31",
+                "2028-01-00",
+                "2028-+1-01",
+                "2028-1-01",
+                "0000-01-01",
+            ] {
+                assert!(Record::new(Lite1, "L1", "A", "1", date).is_err());
+            }
+            let longest = "1".repeat(64);
+            let record =
+                Record::new(Lite1, &longest, "A", "1", "2028-01-01").expect("maximum serial");
+            assert_eq!(record.serial(), longest);
+            for serial in ["", &"1".repeat(65), "L\0", "L\n2", "l1", "é"] {
+                assert!(Record::new(Lite1, serial, "A", "1", "2028-01-01").is_err());
+            }
+        }
+    }
+}
+
+fn printable(value: &str) -> bool {
+    !value.is_empty() && value.bytes().all(|b| matches!(b, b' '..=b'~'))
 }
 
 fn crc32(bytes: &[u8]) -> u32 {
@@ -181,56 +314,4 @@ fn crc32(bytes: &[u8]) -> u32 {
         }
     }
     !crc
-}
-
-#[cfg(test)]
-mod tests {
-    use super::Product::{Lite1, Marker};
-    use super::{Record, crc32};
-
-    #[test]
-    fn serial_is_bound_to_product_and_all_record_bytes() {
-        assert_eq!(crc32(b"123456789"), 0xcbf4_3926);
-        let record =
-            Record::new(Marker, "M-0001", "A.2", "lot_4", "2028-02-29").expect("valid label");
-        let read = Record::decode(Marker, record.as_bytes()).expect("valid readback");
-        assert_eq!(read.serial(), "M-0001");
-        assert_eq!(read.usb_serial(), "ODY-SN:M-0001");
-        assert!(Record::decode(Lite1, record.as_bytes()).is_err());
-        for index in 0..record.0.len() {
-            let mut damaged = record.0;
-            damaged[index] ^= 1;
-            assert!(Record::decode(Marker, &damaged).is_err());
-        }
-    }
-
-    #[test]
-    fn decode_accepts_any_printable_serial_but_not_control_bytes() {
-        let record = Record::new(Lite1, "L1-1", "A", "1", "2028-01-01").expect("valid label");
-        let reseal = |serial: &[u8]| {
-            let mut bytes = record.0;
-            bytes[7..7 + serial.len()].copy_from_slice(serial);
-            let crc = crc32(&bytes[..60]).to_le_bytes();
-            bytes[60..].copy_from_slice(&crc);
-            Record::decode(Lite1, &bytes)
-        };
-        assert_eq!(reseal(b"l1-a").expect("newer tool format").serial(), "l1-a");
-        assert!(reseal(b"L\n-1").is_err());
-    }
-
-    #[test]
-    fn rejects_truncation_invalid_dates_and_hidden_characters() {
-        for date in [
-            "2100-02-29",
-            "2028-04-31",
-            "2028-01-00",
-            "2028-+1-01",
-            "2028-1-01",
-        ] {
-            assert!(Record::new(Lite1, "L1", "A", "1", date).is_err());
-        }
-        for serial in ["", "123456789012345678901", "L\0", "L\n2", "é"] {
-            assert!(Record::new(Lite1, serial, "A", "1", "2028-01-01").is_err());
-        }
-    }
 }

@@ -40,7 +40,7 @@ use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Timer};
 use embassy_usb::types::StringIndex;
 use embassy_usb::{Builder, msos};
-use firmware_image::manufacturing::{Product, Record};
+use firmware_image::manufacturing::{Product, usb_serial_from_flash};
 use hardware::{DEVICE_INTERFACE_GUIDS, Irqs, Markers, force_markers_off, reset_safe};
 use nrf_sdc::{self as sdc, mpsl};
 use odyssey_protocol::usb_diagnostics::{
@@ -57,7 +57,7 @@ static STARTUP: AtomicU8 = AtomicU8::new(0);
 struct Diagnostics {
     version: StringIndex,
     startup: StringIndex,
-    record: Option<Record>,
+    product_serial: Option<&'static str>,
     text: heapless::String<80>,
 }
 
@@ -67,7 +67,7 @@ impl embassy_usb::Handler for Diagnostics {
             return Some(odyssey_version::cargo_semver!());
         }
         if u8::from(index) == PRODUCT_SERIAL_INDEX {
-            return self.record.as_ref().map(Record::usb_serial);
+            return self.product_serial;
         }
         if index != self.startup {
             return None;
@@ -217,7 +217,7 @@ async fn main(spawner: Spawner) {
     diagnostics = Diagnostics {
         version,
         startup,
-        record: Record::from_flash(Product::Marker),
+        product_serial: usb_serial_from_flash(Product::Marker),
         text: heapless::String::new(),
     };
     builder.handler(&mut diagnostics);

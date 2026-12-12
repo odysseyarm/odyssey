@@ -39,23 +39,27 @@ mismatch.
 [Provisioning](../README.md#provision-a-production-unit) writes one record at
 the start of `flash.manufacturing` on Lite1 and marker boards. This record
 is separate from the image header and does not belong in `merged.hex`.
-Text fields use ASCII with trailing zero padding. Integers are little endian.
+The [record format](src/manufacturing.rs) occupies 256 bytes. The application
+borrows the USB string directly from flash without decoding the factory metadata.
 
 | Bytes | Content |
 |---|---|
-| 0..7 | `ODY-SN:` |
-| 7..27 | Product serial |
-| 27..35 | Hardware revision |
-| 35..51 | Batch |
-| 51..53 | Year as `u16` |
-| 53..55 | Month and day, one byte each |
-| 55 | Format version `1` |
-| 56 | Product: `1` for Lite1 or `2` for a marker board |
-| 57..60 | Reserved, zero |
-| 60..64 | IEEE CRC-32 of bytes `0..60` |
+| 0..7 | USB label prefix `ODY-SN:` |
+| 7..71 | Product serial, padded with zeros |
+| 71 | Product code: `1` for Lite1 or `2` for a marker board |
+| 72 | Record format version `1` |
+| 73 | CBOR length in bytes, excluding padding |
+| 74..252 | CBOR metadata, padded with zeros |
+| 252..256 | Little-endian IEEE CRC-32 of bytes `0..252` |
 
-The CRC detects damage, not counterfeits. The application exposes only the
-prefix and serial over USB, without padding, after validating the whole record.
+The CBOR map uses integer keys `0` for hardware revision, `1` for batch, and
+`2` for manufacture date. Each value is a text string. Add optional fields
+under unused keys. Keep the existing keys and types so the programmer can
+validate a backup and preserve the original bytes, including unknown fields.
+
+The application checks the product, format version, metadata length, checksum,
+and tagged serial before it offers the USB string. The CRC detects corruption.
+It does not authenticate the board or authorize an update.
 
 ## Signed firmware
 
@@ -63,7 +67,7 @@ Future signed batches are intended to use post-quantum signatures and a signed
 key policy in flash. Unsigned firmware reserves policy space but implements
 neither signature verification nor policy updates. Installing a verifier
 requires physical stage1 reprovisioning; OTA cannot add one to unsigned units.
-The [provisioning documentation](../README.md#modern-ats-lite-unsigned-provisioning-generation)
+The [provisioning documentation](../README.md#lite1-provisioning-and-image-integrity)
 describes the reserved regions and delegated policy-management requirements.
 These choices remain open:
 

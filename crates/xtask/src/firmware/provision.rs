@@ -54,7 +54,7 @@ pub(crate) struct MarkerProvisionArgs {
 
 #[derive(clap::Args, Default)]
 pub(crate) struct ManufacturingArgs {
-    /// Unit serial: 1-20 uppercase ASCII letters, digits, or hyphens.
+    /// Unit serial: 1-64 uppercase ASCII letters, digits, or hyphens.
     #[arg(long, requires_all = ["revision", "batch", "date"])]
     serial: Option<String>,
     /// Hardware revision: 1-8 ASCII letters, digits, hyphens, periods, or underscores.
@@ -258,7 +258,7 @@ pub(crate) fn provision_lite1(args: &ProvisionArgs) -> eros::Result<()> {
         backup,
         settings,
         manufacturing.clone(),
-        record,
+        record.as_ref(),
         net_flash,
     )?;
     let app_hex = args.backup_dir.join("provision-app.hex");
@@ -418,7 +418,7 @@ fn manufacturing_record(
         if data.iter().all(|byte| *byte == 0xff) {
             None
         } else {
-            Some(Record::decode(product, &data).map_err(|error| {
+            Some(Record::decode(product, data).map_err(|error| {
                 eros::error!("existing manufacturing record is corrupt: {error}")
             })?)
         };
@@ -456,7 +456,7 @@ fn split_image(
     backup: Option<&[(u32, u8)]>,
     settings: Range<u32>,
     manufacturing: Range<u32>,
-    record: Option<Record>,
+    record: Option<&Record>,
     net_flash: u32,
 ) -> eros::Result<(BTreeMap<u32, u8>, BTreeMap<u32, u8>)> {
     check_image_ranges(image, &settings, &manufacturing)?;
@@ -552,7 +552,7 @@ mod tests {
             Some(&backup),
             SETTINGS,
             MANUFACTURING,
-            Some(expected),
+            Some(&expected),
             NET,
         )
         .unwrap();
@@ -563,7 +563,11 @@ mod tests {
         assert_eq!(net[&0x0100_F000], 4);
         assert!(app.keys().all(|address| *address < NET));
         assert!(net.keys().all(|address| *address >= NET));
-        assert_eq!(app[&MANUFACTURING.start], expected.as_bytes()[0]);
+        let programmed = std::array::from_fn(|i| app[&(MANUFACTURING.start + i as u32)]);
+        assert_eq!(
+            Record::decode(Product::Lite1, programmed).unwrap(),
+            expected
+        );
         assert_eq!(app[&0x00FF_8000], 0xFA);
         assert_eq!(app[&0x00FF_801C], 0xFA);
         assert_eq!(net[&0x01FF_8003], 0x50);

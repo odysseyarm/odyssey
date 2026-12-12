@@ -248,7 +248,7 @@ fn printable_text(text: &str) -> Option<&str> {
 
 fn product_serial(descriptor: &str) -> Option<&str> {
     let label = descriptor.strip_prefix(PRODUCT_SERIAL_PREFIX)?;
-    ((1..=20).contains(&label.len()) && label.bytes().all(|byte| matches!(byte, b' '..=b'~')))
+    ((1..=64).contains(&label.len()) && label.bytes().all(|byte| matches!(byte, b' '..=b'~')))
         .then_some(label)
 }
 
@@ -268,13 +268,13 @@ mod tests {
         assert_eq!(product_serial("ODY-SN:M-0001"), Some("M-0001"));
         assert_eq!(product_serial("ODY-SN:m-0001"), Some("m-0001"));
         assert_eq!(product_serial("ODY-SN:a "), Some("a "));
-        for invalid in [
-            "DFU",
-            "ODY-SN:",
-            "ODY-SN:M\nS",
-            "ODY-SN:123456789012345678901",
-            "ODY-SN:  12345678901234567890",
-        ] {
+        let longest = "S".repeat(64);
+        assert_eq!(
+            product_serial(&format!("ODY-SN:{longest}")),
+            Some(longest.as_str())
+        );
+        assert_eq!(product_serial(&format!("ODY-SN: {longest}")), None);
+        for invalid in ["DFU", "ODY-SN:", "ODY-SN:M\nS"] {
             assert_eq!(product_serial(invalid), None);
         }
     }

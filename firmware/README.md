@@ -68,6 +68,8 @@ On Lite1 and marker boards, **Product serial** matches the label on the unit
 and box. **USB serial number** identifies the hardware even if the manufacturing
 record is missing, fails validation, or the firmware predates product labels.
 Reading either number needs no network connection.
+In recovery mode, use the DFU device's USB hardware ID to look up the label
+in the production log. The bootloader does not read the manufacturing page.
 
 The report includes the last startup phase reached on the current boot. It
 also shows the phase of a previous crash if its record survived the reset in
@@ -133,9 +135,12 @@ includes settings and security keys. `flash-app` writes only the application,
 and `reset` goes through probe-rs. Nordic `mergehex` is still used at build time
 to package images. It flashes nothing.
 
-Modern Lite1 factory images use `assemble-lite1`. The `provision-lite1` command
-backs up both cores before erasing and accepts `--keep-settings` to carry
-calibration and bonds into the image.
+For a full Lite1 flash, use `assemble-lite1` and
+[`provision-lite1`](#lite1-provisioning-and-image-integrity).
+`lite1 build` produces separate components, not the `merged.hex` that
+`lite1 flash` expects. Omit the four label fields to leave a blank unit
+unassigned or preserve its existing record. Provisioning erases both cores
+after backup. Pass `--keep-settings` to restore calibration and bonds.
 
 ### Provision a production unit
 
@@ -156,12 +161,13 @@ cargo xtask firmware provision-marker-control-board --image marker/merged.hex --
   --serial M-000001 --revision A.1 --batch B01 --date 2026-12-01
 ```
 
-Serials take 1–20 uppercase ASCII letters, digits, or hyphens. Hardware
+The [programmer](firmware-image/src/manufacturing.rs) accepts serials of
+1–64 uppercase ASCII letters, digits, or hyphens. Hardware
 revisions take 1–8 characters and batches take 1–16. Both also accept
 lowercase ASCII letters, periods, and underscores. Dates use `YYYY-MM-DD`.
-Only the programmer enforces these formats. Firmware and Desktop accept any
-printable ASCII, so a later programmer can widen the formats without a firmware
-release.
+Firmware and Desktop accept printable ASCII within the serial length limit.
+The programmer can change the label alphabet without a firmware release.
+
 After verification, check **Product serial** in [USB diagnostics](#read-usb-startup-diagnostics)
 against the log and use that number on both the unit and the box. Record the
 USB hardware ID alongside it.
