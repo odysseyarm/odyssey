@@ -255,11 +255,7 @@ async fn usb_rcv_loop<'d, P: Platform>(
             let mut event = None;
             // `None` when another task answers.
             let (id, key, result) = match request {
-                Err(id) => (
-                    id,
-                    ERROR_KEY,
-                    Some(Err(ControlError::Unsupported)),
-                ),
+                Err(id) => (id, ERROR_KEY, Some(Err(ControlError::Unsupported))),
                 Ok(HostMsg::Request { id, body }) => {
                     let key = body.key();
                     let result = match control.handle(id, body, link).await {

@@ -12,9 +12,8 @@ use odyssey_protocol::v1::rpc::{
 };
 use odyssey_protocol::v1::{
     BLE_SDU, Capabilities, Channel, DONGLE_TX, DeviceKind, DongleRequest, DongleToHost,
-    HELLO_EXTENSIONS_LEN, Hello,
-    HostHello, HostMsg, HostToDongle, MAX_HELLO_TRANSFER, MAX_OTA_DATA, MAX_RELAYED_TRANSFER,
-    PropId, Request, Response, UnitMsg,
+    HELLO_EXTENSIONS_LEN, Hello, HostHello, HostMsg, HostToDongle, MAX_HELLO_TRANSFER,
+    MAX_OTA_DATA, MAX_RELAYED_TRANSFER, PropId, Request, Response, UnitMsg,
 };
 use odyssey_protocol::{
     AccelReport, BatteryReport, FIRMWARE_VERSION_LEN, ImpactReport, List, MarkersReport,
@@ -49,7 +48,9 @@ fn widest_hello_fits_max_hello_transfer() {
         bootloader_version: widest(),
         netcore_version: widest(),
         max_message: u16::MAX,
-        extensions: List(heapless::Vec::from_slice(&[u8::MAX; HELLO_EXTENSIONS_LEN]).expect("fits")),
+        extensions: List(
+            heapless::Vec::from_slice(&[u8::MAX; HELLO_EXTENSIONS_LEN]).expect("fits"),
+        ),
     };
     let mut buf = [0; MAX_HELLO_TRANSFER];
     let mut writer = Writer::new(&mut buf, MAX_HELLO_TRANSFER);
@@ -89,9 +90,8 @@ fn hello_encoding_is_pinned() {
 #[test]
 fn hello_extensions_skip_unknown_tags_and_stop_at_an_overrun() {
     let mut hello = hello();
-    hello.extensions = List(
-        heapless::Vec::from_slice(&[9, 2, 0xaa, 0xbb, 4, 0, 7, 5, 1]).expect("fits"),
-    );
+    hello.extensions =
+        List(heapless::Vec::from_slice(&[9, 2, 0xaa, 0xbb, 4, 0, 7, 5, 1]).expect("fits"));
     let records: Vec<_> = hello.extension_records().collect();
     assert_eq!(records, [(9, &[0xaa, 0xbb][..]), (4, &[][..])]);
 }

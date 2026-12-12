@@ -4,8 +4,8 @@ use odyssey_protocol::DeviceName;
 use odyssey_protocol::v1::frame::{Item, Reader, Writer};
 use odyssey_protocol::v1::rpc::wire_key;
 use odyssey_protocol::v1::{Channel, HostMsg, Prop, PropId, Request};
-use postcard_rpc::{Key, Key4};
 use postcard_rpc::header::{VarHeader, VarKey, VarSeq};
+use postcard_rpc::{Key, Key4};
 
 /// Encodes to the same byte as `PropId::Name` under a different schema.
 #[derive(Debug, postcard_schema::Schema)]

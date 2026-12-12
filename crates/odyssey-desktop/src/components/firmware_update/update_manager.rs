@@ -381,6 +381,7 @@ impl FirmwareUpdateManager {
 #[cfg(test)]
 mod tests {
     use odyssey_hub_common::device::{DeviceGate, DfuMode, EventsTransport, Transport};
+
     use super::*;
 
     fn device_reporting(bootloader_version: &str) -> Device {

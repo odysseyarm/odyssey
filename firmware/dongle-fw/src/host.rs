@@ -164,9 +164,7 @@ impl Host {
                 Item::Message(HostToDongle::Relay { .. }) => {
                     warn!("Host relay before negotiation or outside OTA-only scope ignored");
                 }
-                Item::Undecodable(id) => {
-                    link.reply(id, ERROR_KEY, Err(Error::Unsupported))
-                }
+                Item::Undecodable(id) => link.reply(id, ERROR_KEY, Err(Error::Unsupported)),
                 Item::Unknown(tag) => warn!("Unknown host message tag {}", tag),
                 Item::Malformed(kind) => {
                     warn!("Malformed host message: {:?}", defmt::Debug2Format(&kind));

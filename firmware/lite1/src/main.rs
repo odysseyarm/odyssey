@@ -260,9 +260,7 @@ async fn main(spawner: Spawner) {
     static NVMC: StaticCell<Mutex<NoopRawMutex, RefCell<Nvmc<'static>>>> = StaticCell::new();
     let nvmc = NVMC.init_with(|| Mutex::new(RefCell::new(Nvmc::new(p.NVMC))));
     defmt::info!("NVMC initialized");
-    spawner.spawn(
-        atslite_common::ota::task(ota_flash_slots(nvmc)).unwrap(),
-    );
+    spawner.spawn(atslite_common::ota::task(ota_flash_slots(nvmc)).unwrap());
 
     Phase::Settings.publish();
     // Settings come up before the PAG so its saved configuration can be applied.

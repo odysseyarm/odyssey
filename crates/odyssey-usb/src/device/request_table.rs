@@ -174,11 +174,7 @@ mod tests {
     async fn a_generic_wire_error_reaches_the_waiting_request() {
         let table = Arc::new(RequestTable::<u8>::new());
         let (slot, receiver) = table.reserve([1; 4]).unwrap();
-        assert!(table.deliver(
-            slot.id,
-            v1::rpc::ERROR_KEY,
-            Err(v1::Error::Unsupported),
-        ));
+        assert!(table.deliver(slot.id, v1::rpc::ERROR_KEY, Err(v1::Error::Unsupported),));
         assert!(matches!(
             receiver.await.unwrap(),
             Err(Error::Device(v1::Error::Unsupported))

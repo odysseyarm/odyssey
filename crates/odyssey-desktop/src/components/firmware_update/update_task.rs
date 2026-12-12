@@ -142,7 +142,8 @@ async fn run_firmware_update(
             "Couldn't check update mode on this ATS Lite. Its firmware hasn't changed. Contact Odyssey support."
         );
     }
-    let running_netcore = semver_of(device.netcore_version).unwrap_or(semver::Version::new(0, 0, 0));
+    let running_netcore =
+        semver_of(device.netcore_version).unwrap_or(semver::Version::new(0, 0, 0));
     let offer = firmware::select_firmware_with_bootloader(
         &manifest,
         &device_type,

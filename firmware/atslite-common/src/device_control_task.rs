@@ -6,11 +6,11 @@ use embassy_futures::select::{Either, select};
 use embassy_time::{Duration, Instant, Timer};
 use odyssey_protocol::control::BondEntry;
 use odyssey_protocol::control::device::TransportMode;
+use odyssey_protocol::v1::rpc::WireKey;
 use odyssey_protocol::v1::{
     Capabilities, ConfigId, ConfigValue, DeviceKind, Error, Hello, PairingError, PairingResult,
     Prop, PropId, Request, Response, TransportMode as WireTransportMode, UnitMsg,
 };
-use odyssey_protocol::v1::rpc::WireKey;
 use odyssey_protocol::{DeviceName, FirmwareVersionString};
 
 use crate::ble::{l2cap_bridge, peripheral};

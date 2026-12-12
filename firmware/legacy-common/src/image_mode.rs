@@ -419,14 +419,7 @@ async fn serve<P: Platform>(
     let (HostMsg::Request { id, body }, link) = match inbound {
         Inbound::Request(message, link) => (message, link),
         Inbound::Undecodable(id) => {
-            respond(
-                writer,
-                id,
-                ERROR_KEY,
-                Err(Error::Unsupported),
-                usb,
-            )
-            .await;
+            respond(writer, id, ERROR_KEY, Err(Error::Unsupported), usb).await;
             return false;
         }
         Inbound::Reply(msg) => {

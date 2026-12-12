@@ -8,6 +8,7 @@ use postcard_rpc::header::{VarHeader, VarKey, VarSeq};
 use postcard_rpc::{Endpoint, Key, Key4, Topic};
 use serde::de::DeserializeOwned;
 
+pub use super::WireKey;
 use super::frame::{Decode, Item, Malformed, Message, Reader, exact};
 use super::{
     BondRecord, BondRef, BondSlot, BondedDevice, Channel, ConfigId, ConfigValue, DongleRequest,
@@ -20,8 +21,6 @@ use crate::control::MAX_BONDS;
 use crate::image::{ImageChunk, ImageCommand, ImageObject, ImageStatus};
 use crate::marker_hint::MarkerHint;
 use crate::{DeviceName, List, ReadRegisterResponse, Register, WriteRegister, accessory};
-
-pub use super::WireKey;
 
 /// The wire form of a schema-derived `key`.
 ///
