@@ -786,3 +786,20 @@ fn headers_read_without_their_payloads_and_one_endpoint_reads_alone() {
     let other_endpoint = reply(OTA_KEY, Ok(Response::Hello(hello())));
     assert_eq!(single_reply::<Hello>(&other_endpoint, 1), None);
 }
+
+/// Firmware that predates a change to one of these keys refuses `Hello` or the update, and USB
+/// DFU is then its only way to a newer build. A deliberate change also needs a new USB format
+/// generation.
+#[test]
+fn the_keys_that_reach_the_updater_keep_their_bytes() {
+    assert_eq!(HELLO_KEY, [0x20, 0xd4, 0x51, 0x15, 0xe6, 0xfe, 0x45, 0x5c]);
+    assert_eq!(
+        DONGLE_HELLO_KEY,
+        [0x85, 0x56, 0x24, 0x41, 0xbe, 0x25, 0x62, 0xd4]
+    );
+    assert_eq!(OTA_KEY, [0x86, 0x21, 0xa1, 0x07, 0x98, 0xb6, 0xac, 0xd3]);
+    assert_eq!(
+        ERROR_KEY.to_bytes(),
+        [0xfd, 0xa5, 0xfa, 0xaf, 0x61, 0x64, 0x51, 0xd4]
+    );
+}
