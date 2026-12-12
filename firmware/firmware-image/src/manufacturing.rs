@@ -163,19 +163,14 @@ mod provisioning {
         /// Rejects erased, damaged, malformed, foreign, and unknown-format records.
         pub fn decode(product: Product, bytes: [u8; RECORD_LEN]) -> Result<Self, Error> {
             usb_serial(product, &bytes)?;
-            let offset = usize::from(bytes[METADATA_OFFSET]);
-            let metadata = &bytes[offset..offset + usize::from(bytes[METADATA_LEN])];
-            let mut decoder = minicbor::Decoder::new(metadata);
-            let invalid = Error("invalid manufacturing metadata");
-            let fields: Fields<'_> = decoder.decode().map_err(|_| invalid)?;
-            if decoder.position() != metadata.len()
-                || !printable(fields.revision)
-                || !printable(fields.batch)
-                || !printable(fields.date)
-            {
-                return Err(invalid);
-            }
+            fields(&bytes)?;
             Ok(Self(bytes))
+        }
+
+        /// Whether both records carry the same serial and known metadata.
+        /// Unknown fields from a later writer do not count.
+        pub fn same_identity(&self, other: &Self) -> bool {
+            self.serial() == other.serial() && identity(&self.0) == identity(&other.0)
         }
 
         /// The exact flash representation.
@@ -192,6 +187,42 @@ mod provisioning {
                 .expect("validated ASCII serial")
                 .trim_end_matches('\0')
         }
+    }
+
+    fn identity(bytes: &[u8; RECORD_LEN]) -> [&str; 3] {
+        let fields = fields(bytes).expect("constructors validate metadata");
+        [fields.revision, fields.batch, fields.date]
+    }
+
+    /// Decodes known metadata. Keys must be unique unsigned integers so every reader agrees.
+    fn fields(bytes: &[u8; RECORD_LEN]) -> Result<Fields<'_>, Error> {
+        let offset = usize::from(bytes[METADATA_OFFSET]);
+        let metadata = &bytes[offset..offset + usize::from(bytes[METADATA_LEN])];
+        let invalid = Error("invalid manufacturing metadata");
+        let mut decoder = minicbor::Decoder::new(metadata);
+        // A definite map of single-byte entries cannot exceed the metadata size.
+        let mut keys = [0u64; CRC - FIXED_END];
+        let count = decoder.map().ok().flatten().ok_or(invalid)?;
+        let count = usize::try_from(count).map_err(|_| invalid)?;
+        if count > keys.len() {
+            return Err(invalid);
+        }
+        for index in 0..count {
+            let key = decoder.u64().map_err(|_| invalid)?;
+            if keys[..index].contains(&key) {
+                return Err(Error("duplicate manufacturing metadata key"));
+            }
+            keys[index] = key;
+            decoder.skip().map_err(|_| invalid)?;
+        }
+        if decoder.position() != metadata.len() {
+            return Err(invalid);
+        }
+        let fields: Fields<'_> = minicbor::decode(metadata).map_err(|_| invalid)?;
+        if !printable(fields.revision) || !printable(fields.batch) || !printable(fields.date) {
+            return Err(invalid);
+        }
+        Ok(fields)
     }
 
     fn conforms(value: &str, max: usize, metadata: bool) -> bool {
@@ -273,6 +304,23 @@ mod provisioning {
             assert_eq!(usb_serial(Marker, &bytes), Ok("ODY-SN:m-0001"));
             let retained = Record::decode(Marker, bytes).expect("unknown key 3");
             assert_eq!(retained.as_bytes(), &bytes);
+            let mut upper = bytes;
+            upper[7] = b'M';
+            let crc = crc32(&upper[..CRC]).to_le_bytes();
+            upper[CRC..].copy_from_slice(&crc);
+            let existing = Record::decode(Marker, upper).expect("uppercase copy");
+            let supplied =
+                Record::new(Marker, "M-0001", "A.2", "lot_4", "2028-02-29").expect("same labels");
+            assert!(existing.same_identity(&supplied));
+            assert_ne!(existing, supplied);
+            let mut duplicate = bytes;
+            duplicate[77] = 0xa5;
+            duplicate[74] = 36;
+            duplicate[110..113].copy_from_slice(b"\x00\x61B");
+            let crc = crc32(&duplicate[..CRC]).to_le_bytes();
+            duplicate[CRC..].copy_from_slice(&crc);
+            assert_eq!(usb_serial(Marker, &duplicate), Ok("ODY-SN:m-0001"));
+            assert!(Record::decode(Marker, duplicate).is_err());
         }
 
         #[test]

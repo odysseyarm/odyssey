@@ -424,7 +424,7 @@ fn manufacturing_record(
         };
     match (existing, supplied) {
         (Some(existing), None) => Ok(Some(existing)),
-        (Some(existing), Some(supplied)) if existing == supplied => Ok(Some(existing)),
+        (Some(existing), Some(supplied)) if existing.same_identity(&supplied) => Ok(Some(existing)),
         (Some(_), Some(_)) => {
             eros::bail!("manufacturing identity exists; pass --replace-manufacturing to change it")
         }
