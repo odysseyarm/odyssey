@@ -46,12 +46,12 @@ jobs:
               .#checks.x86_64-linux.ota-channel-tests
               .#checks.x86_64-linux.firmware-image-tests
               .#checks.x86_64-linux.lite1-boot-tests
-            cache: .#checks.x86_64-linux.postcard-compatibility
+            cache: .#protocol-deps .#checks.x86_64-linux.postcard-compatibility
           - suite: xtask
             builds: >-
               .#xtask .#checks.x86_64-linux.xtask-tests .#checks.x86_64-linux.xtask-lint
               .#firmware-legacy-vm-images
-            cache: .#checks.x86_64-linux.xtask-tests .#checks.x86_64-linux.xtask-lint
+            cache: .#xtask-deps .#checks.x86_64-linux.xtask-tests .#checks.x86_64-linux.xtask-lint
           - suite: proofs
             builds: >-
               .#checks.x86_64-linux.release-proofs
