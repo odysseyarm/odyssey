@@ -247,8 +247,9 @@ fn printable_text(text: &str) -> Option<&str> {
 }
 
 fn product_serial(descriptor: &str) -> Option<&str> {
-    printable_text(descriptor.strip_prefix(PRODUCT_SERIAL_PREFIX)?)
-        .filter(|label| label.len() <= 20)
+    let label = descriptor.strip_prefix(PRODUCT_SERIAL_PREFIX)?;
+    ((1..=20).contains(&label.len()) && label.bytes().all(|byte| matches!(byte, b' '..=b'~')))
+        .then_some(label)
 }
 
 fn startup_phase(descriptor: &str) -> &str {
@@ -266,11 +267,13 @@ mod tests {
     fn only_label_serials_can_add_a_report_line() {
         assert_eq!(product_serial("ODY-SN:M-0001"), Some("M-0001"));
         assert_eq!(product_serial("ODY-SN:m-0001"), Some("m-0001"));
+        assert_eq!(product_serial("ODY-SN:a "), Some("a "));
         for invalid in [
             "DFU",
             "ODY-SN:",
             "ODY-SN:M\nS",
             "ODY-SN:123456789012345678901",
+            "ODY-SN:  12345678901234567890",
         ] {
             assert_eq!(product_serial(invalid), None);
         }
