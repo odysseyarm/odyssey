@@ -199,7 +199,13 @@ let
           ]
         else
           configuredFlags;
-      sysroot = if buildStd then sysrootFor.forTarget target targetFlags else null;
+      # Crate cfgs such as sha2's backend mean nothing to core, and buildRustCrate's shell
+      # quoting would strip their value quotes.
+      sysroot =
+        if buildStd then
+          sysrootFor.forTarget target (lib.filter (flag: !lib.hasPrefix "--cfg" flag) targetFlags)
+        else
+          null;
       # Rustc maps std's virtual source paths back to the toolchain's rust-src, which puts the
       # toolchain's store path into panic locations.
       remapToolchain = "--remap-path-prefix=${toolchain}=/rustc";
@@ -443,12 +449,14 @@ let
       dir = "firmware/marker-control-board";
       bin = "app";
       target = triple.nrf52;
+      buildStd = true;
     };
     # Its build script and two modules are the app's.
     bootloader = mkCrate {
       dir = "firmware/marker-control-board-bootloader";
       bin = "marker-control-board-bootloader";
       target = triple.nrf52;
+      buildStd = true;
       files = map (file: "firmware/marker-control-board/${file}") [
         "build_support.rs"
         "src/hardware.rs"
