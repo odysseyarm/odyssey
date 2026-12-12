@@ -121,9 +121,9 @@ impl HubManager {
             events_connected: false,
             product_id: hello.product_id,
             name: self.device_name(&vm_device, address).await,
-            netcore_known: hello.ota_netcore != 0,
-            netcore_release: hello.ota_netcore,
-            bootloader_version: hello.ota_bootloader,
+            netcore_known: hello.netcore_release != 0,
+            netcore_release: hello.netcore_release,
+            bootloader_version: hello.bootloader_version,
         };
 
         // A unit already connected over USB gets the BLE events merged into its handler.

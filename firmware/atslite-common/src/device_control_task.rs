@@ -144,8 +144,8 @@ fn hello(origin: Origin, product_id: u16, firmware_version_string: &str) -> Hell
         origin.max_message(),
     );
     if matches!(origin, Origin::Ble { .. }) {
-        hello.ota_bootloader = crate::bootloader_version::bootloader_version();
-        hello.ota_netcore = crate::ble::netcore::netcore_release();
+        hello.bootloader_version = crate::bootloader_version::bootloader_version();
+        hello.netcore_release = crate::ble::netcore::netcore_release();
     } else {
         hello.ota_revision = 0;
     }

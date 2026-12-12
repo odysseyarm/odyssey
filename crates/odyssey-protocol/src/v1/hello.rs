@@ -51,9 +51,9 @@ pub struct Hello {
     /// OTA revision available on this link, or zero when the link does not support OTA.
     pub ota_revision: u8,
     /// Installed bootloader version for radio update eligibility, or zero if unavailable.
-    pub ota_bootloader: [u32; 3],
+    pub bootloader_version: [u32; 3],
     /// Installed network-core release, or zero if unavailable.
-    pub ota_netcore: u16,
+    pub netcore_release: u16,
     /// Largest transfer in bytes the sender accepts on this link. A host never sends more.
     pub max_message: u16,
 }
@@ -82,8 +82,8 @@ impl Hello {
             } else {
                 0
             },
-            ota_bootloader: [0; 3],
-            ota_netcore: 0,
+            bootloader_version: [0; 3],
+            netcore_release: 0,
             max_message,
         }
     }

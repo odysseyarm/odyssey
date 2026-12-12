@@ -224,9 +224,9 @@ async fn register(
         events_connected: streams,
         product_id: hello.product_id,
         name,
-        netcore_known: hello.ota_netcore != 0,
-        netcore_release: hello.ota_netcore,
-        bootloader_version: hello.ota_bootloader,
+        netcore_known: hello.netcore_release != 0,
+        netcore_release: hello.netcore_release,
+        bootloader_version: hello.bootloader_version,
     };
 
     let (commands, control_rx) = mpsc::channel(HANDLER_CHANNEL_CAPACITY);

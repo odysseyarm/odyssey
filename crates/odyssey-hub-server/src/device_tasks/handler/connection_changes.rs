@@ -36,8 +36,8 @@ impl DeviceHandler {
         self.hub_device = Some((hub, address));
         if !events_device.control_ready() {
             if self.connections.control_device.is_none() {
-                self.device.bootloader_version = events_device.hello().ota_bootloader;
-                self.device.netcore_release = events_device.hello().ota_netcore;
+                self.device.bootloader_version = events_device.hello().bootloader_version;
+                self.device.netcore_release = events_device.hello().netcore_release;
                 self.device.netcore_known = self.device.netcore_release != 0;
                 self.connections.events_device = Some(events_device);
                 self.events_owner = Some(owner);
@@ -385,9 +385,9 @@ impl DeviceHandler {
 
         self.device.transport = Transport::UsbMux;
         if let Some(events) = &self.connections.events_device {
-            self.device.netcore_release = events.hello().ota_netcore;
+            self.device.netcore_release = events.hello().netcore_release;
             self.device.netcore_known = self.device.netcore_release != 0;
-            self.device.bootloader_version = events.hello().ota_bootloader;
+            self.device.bootloader_version = events.hello().bootloader_version;
             if events.control_ready() {
                 spawn_packet_probes(&self.self_tx, events);
             }

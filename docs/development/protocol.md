@@ -239,7 +239,7 @@ Every link uses the shared [frame reader and writer](../../crates/odyssey-protoc
 | `data_schema_hash` | `DATA_SCHEMA_HASH` of the device build. |
 | `capabilities` | One bit per optional feature. |
 | `ota_revision` | OTA wire revision available on the link, or zero when unavailable. A dongle advertises its relay revision support. |
-| `ota_bootloader`, `ota_netcore` | Installed tracker bootloader version and network-core release for wireless update selection. Zero means unavailable. |
+| `bootloader_version`, `netcore_release` | Installed tracker bootloader version and network-core release for wireless update selection. Zero means unavailable. |
 | `max_message` | Largest transfer in bytes that the device accepts on this link. |
 
 Each peer compares the other's version with its own compatibility family. `v1`

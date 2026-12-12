@@ -184,8 +184,8 @@ impl Control {
             u16::try_from(max_message).expect("transfer limits fit u16"),
         );
         if matches!(link, Link::Ble { .. }) && self.ota.is_some() {
-            hello.ota_bootloader = (self.bootloader_version)();
-            hello.ota_netcore = (self.netcore_release)();
+            hello.bootloader_version = (self.bootloader_version)();
+            hello.netcore_release = (self.netcore_release)();
         } else {
             hello.ota_revision = 0;
         }
