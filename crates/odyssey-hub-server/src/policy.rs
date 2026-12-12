@@ -29,21 +29,13 @@ use std::sync::LazyLock;
 use serde::Deserialize;
 
 /// The merged policy.
-///
-/// Since: Odyssey Desktop 0.6.6.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Policy {
     /// No feature may connect to the internet.
-    ///
-    /// Since: Odyssey Desktop 0.6.6.
     pub offline: bool,
     /// Where the offline firmware pack is, if the administrator said.
-    ///
-    /// Since: Odyssey Desktop 0.6.6.
     pub firmware_pack_dir: Option<PathBuf>,
     /// Sources that could not be read, for whoever is looking at the screen.
-    ///
-    /// Since: Odyssey Desktop 0.6.6.
     pub issues: Vec<String>,
 }
 
@@ -133,16 +125,12 @@ fn environment_source(get: impl Fn(&str) -> Option<String>) -> Source {
 }
 
 /// Where the machine-wide policy file is: a place a standard user cannot write.
-///
-/// Since: Odyssey Desktop 0.6.6.
 pub fn policy_file_path() -> PathBuf {
     machine_dir().join("policy.json")
 }
 
 /// The firmware Odyssey was built with, installed beside the executable. Used when
 /// policy names no other folder.
-///
-/// Since: Odyssey Desktop 0.6.6.
 pub fn default_firmware_pack_dir() -> PathBuf {
     let dir = std::env::current_exe()
         .ok()
@@ -222,23 +210,17 @@ fn load() -> Policy {
 }
 
 /// The policy, read once at first use: changing it takes a restart.
-///
-/// Since: Odyssey Desktop 0.6.6.
 pub fn current() -> &'static Policy {
     static POLICY: LazyLock<Policy> = LazyLock::new(load);
     &POLICY
 }
 
 /// Whether offline mode is on. Check this before any feature touches the network.
-///
-/// Since: Odyssey Desktop 0.6.6.
 pub fn offline() -> bool {
     current().offline
 }
 
 /// The folder the offline firmware pack is read from.
-///
-/// Since: Odyssey Desktop 0.6.6.
 pub fn firmware_pack_dir() -> PathBuf {
     current()
         .firmware_pack_dir

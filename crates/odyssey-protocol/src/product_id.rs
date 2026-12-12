@@ -6,13 +6,9 @@ use odyssey_protocol_macros::protocol_type;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u16)]
 pub enum ProductId {
-    /// Since: Odyssey Desktop 0.6.0.
     AtsVm = 0x520f,
-    /// Since: Odyssey Desktop 0.6.0.
     AtsLite = 0x5210,
-    /// Since: Odyssey Desktop 0.6.0.
     AtsPro = 0x5211,
-    /// Since: Odyssey Desktop 0.6.0.
     Mux = 0x5212,
 }
 

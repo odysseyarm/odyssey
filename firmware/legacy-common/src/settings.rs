@@ -7,7 +7,6 @@ mod settings_region {
         static __settings_start: u32;
         static __settings_end: u32;
     }
-    /// Since: Odyssey Desktop 0.7.0.
     pub fn get_settings_region() -> core::ops::Range<u32> {
         let s = core::ptr::addr_of!(__settings_start) as u32;
         let e = core::ptr::addr_of!(__settings_end) as u32;
@@ -33,13 +32,11 @@ use embassy_time::Duration;
 use embedded_hal_bus::spi::DeviceError;
 use odyssey_protocol::wire::{CameraCalibrationParams, StereoCalibrationParams};
 use paj7025::Paj7025Error;
-/// Since: Odyssey Desktop 0.7.0.
 pub use settings_region::get_settings_region;
 use static_cell::StaticCell;
 
 use crate::Paj;
 
-/// Since: Odyssey Desktop 0.7.0.
 pub static LIST: StorageList<NoodleRawMutex> = StorageList::new();
 
 /// StorageList in use, this module's own LIST or an external one. Set by
@@ -54,7 +51,6 @@ static FLUSH_FN: AtomicPtr<()> = AtomicPtr::new(core::ptr::null_mut());
 /// another crate must register it (legacy atslite delegates to atslite-common).
 static GENERAL_WRITE_FN: AtomicPtr<()> = AtomicPtr::new(core::ptr::null_mut());
 
-/// Since: Odyssey Desktop 0.7.0.
 pub fn register_general_write_fn(f: fn(&GeneralSettings)) {
     GENERAL_WRITE_FN.store(f as *mut (), Ordering::Release);
 }
@@ -88,12 +84,10 @@ static SETTINGS_CELL: StaticCell<Settings> = StaticCell::new();
 
 static ACCEL_ODR: AtomicU16 = AtomicU16::new(100);
 
-/// Since: Odyssey Desktop 0.7.0.
 pub fn accel_odr() -> u16 {
     ACCEL_ODR.load(Ordering::Relaxed)
 }
 
-/// Since: Odyssey Desktop 0.7.0.
 pub fn set_accel_odr(odr: u16) {
     ACCEL_ODR.store(odr, Ordering::Relaxed);
 }
@@ -118,7 +112,6 @@ async fn settings_worker(
     .await
 }
 
-/// Since: Odyssey Desktop 0.7.0.
 #[inline]
 pub fn settings_flush_now() {
     SETTINGS_FLUSH.signal(());
@@ -143,8 +136,6 @@ fn set_active(list: &'static StorageList<NoodleRawMutex>, flush_fn: fn()) {
 
 /// Self-contained init that spawns its own worker on this module's LIST, for
 /// boards that share no settings infrastructure with another crate (the VM).
-///
-/// Since: Odyssey Desktop 0.7.0.
 pub async fn init_settings(
     spawner: &Spawner,
     flash_dev: embassy_embedded_hal::adapter::BlockingAsync<Nvmc<'static>>,
@@ -204,8 +195,6 @@ pub async fn init_settings(
 /// the returned sensor settings. Await it together with the external crate's node
 /// loading so one flash read serves both. No worker is spawned and the BLE bond is
 /// left to the external crate.
-///
-/// Since: Odyssey Desktop 0.7.0.
 pub async fn init_legacy_settings(
     list: &'static StorageList<NoodleRawMutex>,
     flush_fn: fn(),
@@ -236,21 +225,15 @@ pub async fn init_legacy_settings(
     SETTINGS_CELL.init(s)
 }
 
-/// Since: Odyssey Desktop 0.7.0.
 #[derive(Debug)]
 pub struct Settings {
-    /// Since: Odyssey Desktop 0.7.0.
     pub pajs: PajsSettings,
-    /// Since: Odyssey Desktop 0.7.0.
     pub general: GeneralSettings,
-    /// Since: Odyssey Desktop 0.7.0.
     pub transient: TransientSettings,
-    /// Since: Odyssey Desktop 0.7.0.
     pub ble_bond: BleBondSettings,
 }
 
 impl Settings {
-    /// Since: Odyssey Desktop 0.7.0.
     pub async fn apply(
         &self,
         pajr2: &mut Paj<'_>,
@@ -259,7 +242,6 @@ impl Settings {
         self.pajs.apply(pajr2, pajr3).await
     }
 
-    /// Since: Odyssey Desktop 0.7.0.
     pub fn write(&self) {
         let list = active_list();
         embassy_futures::block_on(async {
@@ -281,7 +263,6 @@ impl Settings {
         flush();
     }
 
-    /// Since: Odyssey Desktop 0.7.0.
     pub fn transient_write(&self) {
         let list = active_list();
         embassy_futures::block_on(async {
@@ -291,7 +272,6 @@ impl Settings {
         flush();
     }
 
-    /// Since: Odyssey Desktop 0.7.0.
     pub fn ble_bond_write(&self) {
         let list = active_list();
         embassy_futures::block_on(async {
@@ -301,7 +281,6 @@ impl Settings {
         flush();
     }
 
-    /// Since: Odyssey Desktop 0.7.0.
     pub fn ble_bond_clear(&mut self) {
         self.ble_bond = BleBondSettings::default();
         let list = active_list();
@@ -313,51 +292,36 @@ impl Settings {
     }
 }
 
-/// Since: Odyssey Desktop 0.7.0.
 #[derive(Debug, Clone, Encode, Decode, CborLen, Format)]
 pub struct PajSettings {
-    /// Since: Odyssey Desktop 0.7.0.
     #[n(0)]
     pub frame_period: u32,
-    /// Since: Odyssey Desktop 0.7.0.
     #[n(1)]
     pub area_threshold_max: u16,
-    /// Since: Odyssey Desktop 0.7.0.
     #[n(2)]
     pub exposure_time: u16,
-    /// Since: Odyssey Desktop 0.7.0.
     #[n(3)]
     pub resolution_x: u16,
-    /// Since: Odyssey Desktop 0.7.0.
     #[n(4)]
     pub resolution_y: u16,
-    /// Since: Odyssey Desktop 0.7.0.
     #[n(5)]
     pub area_threshold_min: u8,
-    /// Since: Odyssey Desktop 0.7.0.
     #[n(6)]
     pub brightness_threshold: u8,
-    /// Since: Odyssey Desktop 0.7.0.
     #[n(7)]
     pub frame_subtraction: u8,
-    /// Since: Odyssey Desktop 0.7.0.
     #[n(8)]
     pub gain_1: u8,
-    /// Since: Odyssey Desktop 0.7.0.
     #[n(9)]
     pub gain_2: u8,
-    /// Since: Odyssey Desktop 0.7.0.
     #[n(10)]
     pub max_object_cnt: u8,
-    /// Since: Odyssey Desktop 0.7.0.
     #[n(11)]
     pub noise_threshold: u8,
-    /// Since: Odyssey Desktop 0.7.0.
     #[n(12)]
     pub operation_mode: u8,
 }
 
-/// Since: Odyssey Desktop 0.7.0.
 #[derive(Debug, Clone, Encode, Decode, CborLen, Format)]
 pub struct PajsSettings(#[n(0)] pub PajSettings, #[n(1)] pub PajSettings);
 
@@ -607,7 +571,6 @@ async fn paj_read_settings(
 }
 
 impl PajsSettings {
-    /// Since: Odyssey Desktop 0.7.0.
     pub async fn apply(
         &self,
         pajr2: &mut Paj<'_>,
@@ -617,7 +580,6 @@ impl PajsSettings {
         paj_apply_settings(pajr3, &self.1).await
     }
 
-    /// Since: Odyssey Desktop 0.7.0.
     pub async fn read_from_pajs(
         pajr2: &mut Paj<'_>,
         pajr3: &mut Paj<'_>,
@@ -634,7 +596,6 @@ mod heapless_str32_cbor {
     use cfg_noodle::minicbor::encode::{Error as EncodeError, Write};
     use cfg_noodle::minicbor::{Decoder, Encoder};
 
-    /// Since: Odyssey Desktop 0.7.0.
     pub(super) fn encode<Ctx, W: Write>(
         s: &heapless::String<32>,
         e: &mut Encoder<W>,
@@ -644,7 +605,6 @@ mod heapless_str32_cbor {
         Ok(())
     }
 
-    /// Since: Odyssey Desktop 0.7.0.
     pub(super) fn decode<'b, Ctx>(
         d: &mut Decoder<'b>,
         _ctx: &mut Ctx,
@@ -659,7 +619,6 @@ mod heapless_str32_cbor {
         Ok(hs)
     }
 
-    /// Since: Odyssey Desktop 0.7.0.
     pub(super) fn cbor_len<Ctx>(s: &heapless::String<32>, _ctx: &mut Ctx) -> usize {
         let n = s.as_bytes().len();
         let header = if n <= 23 { 1 } else { 2 };
@@ -667,37 +626,26 @@ mod heapless_str32_cbor {
     }
 }
 
-/// Since: Odyssey Desktop 0.7.0.
 #[derive(Debug, Clone, Encode, Decode, CborLen, Format)]
 pub struct GeneralSettings {
-    /// Since: Odyssey Desktop 0.7.0.
     #[n(0)]
     pub impact_threshold: u8,
-    /// Since: Odyssey Desktop 0.7.0.
     #[n(1)]
     pub suppress_ms: u8,
-    /// Since: Odyssey Desktop 0.7.0.
     #[n(2)]
     pub accel_config: odyssey_protocol::AccelConfig,
-    /// Since: Odyssey Desktop 0.7.0.
     #[n(3)]
     pub gyro_config: odyssey_protocol::GyroConfig,
-    /// Since: Odyssey Desktop 0.7.0.
     #[n(4)]
     pub camera_model_nf: CameraCalibrationParams,
-    /// Since: Odyssey Desktop 0.7.0.
     #[n(5)]
     pub camera_model_wf: CameraCalibrationParams,
-    /// Since: Odyssey Desktop 0.7.0.
     #[n(6)]
     pub stereo_iso: StereoCalibrationParams,
     /// Ignored: the device picks USB or BLE from the USB state at run time. The field stays so
     /// settings stored by earlier firmware keep decoding with the same CBOR indices.
-    ///
-    /// Since: Odyssey Desktop 0.7.0.
     #[n(7)]
     pub transport_mode: odyssey_protocol::control::device::TransportMode,
-    /// Since: Odyssey Desktop 0.7.0.
     #[n(8)]
     #[cbor(with = "heapless_str32_cbor")]
     pub name: heapless::String<32>,
@@ -735,7 +683,6 @@ impl Default for GeneralSettings {
 }
 
 impl GeneralSettings {
-    /// Since: Odyssey Desktop 0.7.0.
     pub fn set_general_config(&mut self, config: &odyssey_protocol::v1::ConfigValue) {
         use odyssey_protocol::v1::ConfigValue as CV;
         match *config {
@@ -753,10 +700,8 @@ impl GeneralSettings {
     }
 }
 
-/// Since: Odyssey Desktop 0.7.0.
 #[derive(Debug, Clone, Encode, Decode, CborLen, Format)]
 pub struct TransientSettings {
-    /// Since: Odyssey Desktop 0.7.0.
     #[n(0)]
     pub mode: odyssey_protocol::legacy::Mode,
 }
@@ -769,25 +714,18 @@ impl Default for TransientSettings {
     }
 }
 
-/// Since: Odyssey Desktop 0.7.0.
 #[derive(Debug, Clone, Encode, Decode, CborLen, Format)]
 pub struct BleBondSettings {
-    /// Since: Odyssey Desktop 0.7.0.
     #[n(0)]
     pub bd_addr: [u8; 6],
-    /// Since: Odyssey Desktop 0.7.0.
     #[n(1)]
     pub ltk: [u8; 16],
-    /// Since: Odyssey Desktop 0.7.0.
     #[n(2)]
     pub security_level: u8,
-    /// Since: Odyssey Desktop 0.7.0.
     #[n(3)]
     pub is_bonded: bool,
-    /// Since: Odyssey Desktop 0.7.0.
     #[n(4)]
     pub irk: Option<[u8; 16]>,
-    /// Since: Unreleased.
     #[n(5)]
     pub addr_kind: Option<u8>,
 }
@@ -806,7 +744,6 @@ impl Default for BleBondSettings {
 }
 
 impl BleBondSettings {
-    /// Since: Odyssey Desktop 0.7.0.
     pub fn from_bond_info(info: &trouble_host::prelude::BondInformation) -> Self {
         let mut bd_addr = [0u8; 6];
         bd_addr.copy_from_slice(info.identity.addr.addr.raw());
@@ -824,7 +761,6 @@ impl BleBondSettings {
         }
     }
 
-    /// Since: Unreleased.
     pub fn to_bond_infos(
         &self,
     ) -> impl Iterator<Item = trouble_host::prelude::BondInformation> + '_ {

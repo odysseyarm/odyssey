@@ -14,8 +14,6 @@ use static_cell::ConstStaticCell;
 use crate::object_mode::{ImuData, ImuInterrupt, ImuSensor, PagInterrupt, PagSensor};
 
 /// PAG7665QN driver on its own SPIM bus.
-///
-/// Since: Odyssey Desktop 0.6.0.
 pub type PagDriver<M> = Pag7665Qn<
     Pag7665QnSpi<
         ExclusiveDevice<
@@ -29,33 +27,25 @@ pub type PagDriver<M> = Pag7665Qn<
 >;
 
 /// Sensor failure, kept field-less so defmt can print it.
-///
-/// Since: Odyssey Desktop 0.6.0.
 #[derive(Debug, Format)]
 pub enum SensorError {
-    /// Since: Odyssey Desktop 0.6.0.
     Spi,
-    /// Since: Odyssey Desktop 0.6.0.
     InvalidData,
     Lsm(crate::lsm::LsmError),
     FifoOverflow,
 }
 
 /// The PAG7665QN as an object_mode [`PagSensor`].
-///
-/// Since: Odyssey Desktop 0.6.0.
 #[expect(
     missing_debug_implementations,
     reason = "fields are embassy or driver types without Debug"
 )]
 pub struct Pag7665QnSensor {
-    /// Since: Odyssey Desktop 0.6.0.
     pub driver: PagDriver<mode::Mode>,
     image_roi: Option<u8>,
 }
 
 impl Pag7665QnSensor {
-    /// Since: Odyssey Desktop 0.6.0.
     pub fn new(driver: PagDriver<mode::Mode>) -> Self {
         Self {
             driver,
@@ -160,14 +150,11 @@ impl PagSensor for Pag7665QnSensor {
 }
 
 /// The PAG7665QN INT_O line as an object_mode [`PagInterrupt`]. Waits for it to go high.
-///
-/// Since: Odyssey Desktop 0.6.0.
 #[expect(
     missing_debug_implementations,
     reason = "fields are embassy or driver types without Debug"
 )]
 pub struct Pag7665QnInterrupt {
-    /// Since: Odyssey Desktop 0.6.0.
     pub int_o: Input<'static, embassy_nrf::mode::Async>,
 }
 

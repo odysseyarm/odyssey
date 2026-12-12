@@ -20,8 +20,6 @@ struct AlignedWrite([u8; MAX_WRITE]);
 
 /// Flash slot operations used by the receiver. One implementation per board owns the flash
 /// layout and is the only code that touches boot metadata.
-///
-/// Since: Unreleased.
 pub trait Slots {
     /// Usable image capacity after backend reservations.
     fn capacity(&self, image: Image) -> u32;
@@ -69,8 +67,6 @@ pub trait Slots {
 }
 
 /// What the transport does after sending the status reply.
-///
-/// Since: Unreleased.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Action {
     Continue,
@@ -91,8 +87,6 @@ struct Transfer {
 ///
 /// One receiver serves one session. The transport must feed it one frame at a time and call
 /// [`Receiver::abort`] when the link drops.
-///
-/// Since: Unreleased.
 #[derive(Clone, Copy, Debug)]
 pub struct Receiver {
     error: Code,

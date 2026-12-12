@@ -1,4 +1,4 @@
-//! Orbbec depth cameras through the OrbbecSDK v2 C API, loaded at run time.
+//! Orbbec depth cameras through the `OrbbecSDK` v2 C API, loaded at run time.
 //!
 //! The SDK is not linked. [`runtime_status`] looks for its shared library when
 //! asked and [`OrbbecBackend`] fails with [`CameraError::RuntimeUnavailable`]
@@ -15,7 +15,6 @@
 //! IMU callback.
 
 mod ffi;
-/// Since: Odyssey Desktop 0.6.5.
 pub mod runtime;
 
 use std::collections::VecDeque;
@@ -32,7 +31,6 @@ use nalgebra::{Matrix3, Vector3};
 use parking_lot::Mutex;
 
 use self::runtime::Sdk;
-/// Since: Odyssey Desktop 0.6.5.
 pub use self::runtime::{
     LIBRARY_NAME, RuntimeStatus, SDK_DIR_ENV, SUPPORTED_VERSIONS, SdkVersion, runtime_status,
 };
@@ -974,23 +972,18 @@ impl Drop for ImuSensor {
 /// Every call first makes sure the SDK library is loaded, and fails with
 /// [`CameraError::RuntimeUnavailable`] when it cannot be. Check
 /// [`runtime_status`] to tell the reasons apart.
-///
-/// Since: Odyssey Desktop 0.6.5.
 #[derive(Debug, Default, Clone)]
 pub struct OrbbecBackend {
     extra_dir: Option<PathBuf>,
 }
 
 impl OrbbecBackend {
-    /// Since: Odyssey Desktop 0.6.5.
     pub fn new() -> Self {
         Self::default()
     }
 
     /// A backend that also looks for the SDK library in `extra_dir`, after the
     /// environment variable and the system loader path (see [`runtime`]).
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
     pub fn with_extra_dir(extra_dir: Option<PathBuf>) -> Self {
         Self { extra_dir }
     }
@@ -1035,8 +1028,6 @@ impl OrbbecBackend {
     /// Every video profile the camera's pipeline offers right now, which depends on
     /// the link it is plugged into, with the ones [`CameraBackend::open`] would
     /// pick marked. Infrared is listed for the first imager that has a Y8 profile.
-    ///
-    /// Since: Odyssey Desktop 0.6.7.
     ///
     /// # Errors
     ///
@@ -1089,23 +1080,14 @@ impl OrbbecBackend {
 }
 
 /// One video profile a camera offers.
-///
-/// Since: Odyssey Desktop 0.6.7.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OfferedProfile {
-    /// Since: Odyssey Desktop 0.6.7.
     pub stream: &'static str,
-    /// Since: Odyssey Desktop 0.6.7.
     pub width: u32,
-    /// Since: Odyssey Desktop 0.6.7.
     pub height: u32,
-    /// Since: Odyssey Desktop 0.6.7.
     pub fps: u32,
-    /// Since: Odyssey Desktop 0.6.7.
     pub format: String,
     /// The one streaming would use for this stream.
-    ///
-    /// Since: Odyssey Desktop 0.6.7.
     pub chosen: bool,
 }
 
@@ -1166,8 +1148,6 @@ impl Opened {
 /// Fields drop in declaration order after [`Drop::drop`]: sensors stop before
 /// the pipeline, the pipeline before its device, and the context goes last.
 /// Each field holds the loaded library, so it outlives every one of them.
-///
-/// Since: Odyssey Desktop 0.6.5.
 pub struct OrbbecStream {
     imu: Vec<ImuSensor>,
     imu_state: Arc<Mutex<ImuState>>,

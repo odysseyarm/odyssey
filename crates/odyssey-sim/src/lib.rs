@@ -39,39 +39,13 @@
 //! Firmware flashing and OTA stay unsupported: the unit claims no OTA capability and answers
 //! `Error::Unsupported` instead of a fabricated acknowledgement.
 
-/// Since: Odyssey Desktop 0.7.0.
 pub mod dataset;
-/// Since: Odyssey Desktop 0.7.0.
 pub mod scene_asset;
-/// Since: Odyssey Desktop 0.7.0.
 pub mod surface;
 
 mod simulator;
 
 /// Simulator commands, handles and state snapshots.
-///
-/// # Since
-///
-/// - `ClockMode`: Odyssey Desktop 0.7.0.
-/// - `Command`: Odyssey Desktop 0.7.0.
-/// - `DONGLE_UUID`: Odyssey Desktop 0.7.0.
-/// - `DongleState`: Odyssey Desktop 0.7.5.
-/// - `ScenarioStep`: Odyssey Desktop 0.7.0.
-/// - `SensorModel`: Odyssey Desktop 0.7.0.
-/// - `SimError`: Odyssey Desktop 0.7.0.
-/// - `Simulator`: Odyssey Desktop 0.7.0.
-/// - `SimulatorHandle`: Odyssey Desktop 0.7.0.
-/// - `Snapshot`: Odyssey Desktop 0.7.0.
-/// - `Target`: Odyssey Desktop 0.7.5.
-/// - `Transport`: Odyssey Desktop 0.7.0.
-/// - `UNIT_UUID`: Odyssey Desktop 0.7.0.
-/// - `UnitState`: Odyssey Desktop 0.7.5.
-/// - `Uuid`: Odyssey Desktop 0.7.5.
-/// - `dongle_uuid`: Odyssey Desktop 0.7.5.
-/// - `is_simulated`: Odyssey Desktop 0.7.5.
-/// - `synthetic_screen_calibration`: Odyssey Desktop 0.7.0.
-/// - `unit_uuid`: Odyssey Desktop 0.7.5.
-/// - `uuid_text`: Odyssey Desktop 0.7.5.
 pub use simulator::{
     ClockMode, Command, DONGLE_UUID, DongleState, ScenarioStep, SensorModel, SimError, Simulator,
     SimulatorHandle, Snapshot, Target, Transport, UNIT_UUID, UnitState, Uuid, dongle_uuid,

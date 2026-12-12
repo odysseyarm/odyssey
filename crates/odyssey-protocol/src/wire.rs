@@ -11,10 +11,8 @@ use opencv_ros_camera::RosOpenCvIntrinsicsPod;
 #[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all))]
 #[derive(Clone, Debug, PartialEq)]
 pub struct CameraCalibrationParams {
-    /// Since: Odyssey Desktop 0.6.0.
     #[cfg_attr(feature = "minicbor", n(0))]
     pub camera_matrix: [f32; 9],
-    /// Since: Odyssey Desktop 0.6.0.
     #[cfg_attr(feature = "minicbor", n(1))]
     pub dist_coeffs: [f32; 5],
 }
@@ -51,10 +49,8 @@ impl From<RosOpenCvIntrinsicsPod<f32>> for CameraCalibrationParams {
 #[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all))]
 #[derive(Clone, Debug, PartialEq)]
 pub struct StereoCalibrationParams {
-    /// Since: Odyssey Desktop 0.6.0.
     #[cfg_attr(feature = "minicbor", n(0))]
     pub r: [f32; 9],
-    /// Since: Odyssey Desktop 0.6.0.
     #[cfg_attr(feature = "minicbor", n(1))]
     pub t: [f32; 3],
 }

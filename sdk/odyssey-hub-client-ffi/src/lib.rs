@@ -64,8 +64,7 @@ pub extern "C" fn rt_init() -> *mut Handle {
 /// `handle` must be null or an owned runtime from `rt_init`, not borrowed by
 /// another call. Pending work is cancelled. See the crate's ownership contract.
 ///
-/// # Since
-/// FFI SDK 0.1.0 (earliest tagged release).
+/// Since: FFI SDK 0.1.0 (earliest tagged release).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_free(handle: *mut Handle) {
     if !handle.is_null() {

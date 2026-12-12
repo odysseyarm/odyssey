@@ -36,18 +36,12 @@ enum ServerEvent {
 }
 
 /// How the hub finds its devices. The default is what a user's hub does.
-///
-/// Since: Odyssey Desktop 0.7.5.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ServerOptions {
     /// Run simulated units and dongles next to the physical ones.
-    ///
-    /// Since: Odyssey Desktop 0.7.5.
     #[cfg(feature = "sim")]
     pub simulator: Option<odyssey_sim::SensorModel>,
     /// Leave USB devices and the system Bluetooth radio alone.
-    ///
-    /// Since: Odyssey Desktop 0.7.5.
     #[cfg(feature = "sim")]
     pub no_discovery: bool,
 }
@@ -66,8 +60,6 @@ pub struct ServerOptions {
 /// local socket fails, `ServerError::Simulator` when simulator startup fails,
 /// `ServerError::Transport` when the gRPC server fails, or `ServerError::DeviceTasksExited`
 /// when the device task supervisor exits unexpectedly.
-///
-/// Since: Odyssey Desktop 0.5.0 (earliest tagged release).
 #[cfg_attr(
     not(feature = "sim"),
     expect(

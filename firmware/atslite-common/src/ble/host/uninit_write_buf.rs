@@ -4,7 +4,6 @@ use core::mem::MaybeUninit;
 use embedded_io as eio;
 use embedded_io_async as eioa;
 
-/// Since: Odyssey Desktop 0.7.0.
 #[derive(Debug)]
 pub(super) struct UninitWriteBuf<'a> {
     raw: &'a mut [MaybeUninit<u8>],
@@ -12,17 +11,14 @@ pub(super) struct UninitWriteBuf<'a> {
 }
 
 impl<'a> UninitWriteBuf<'a> {
-    /// Since: Odyssey Desktop 0.7.0.
     pub(super) fn new(raw: &'a mut [MaybeUninit<u8>]) -> Self {
         Self { raw, pos: 0 }
     }
 
-    /// Since: Odyssey Desktop 0.7.0.
     pub(super) fn capacity(&self) -> usize {
         self.raw.len()
     }
 
-    /// Since: Odyssey Desktop 0.7.0.
     pub(super) fn remaining(&self) -> usize {
         self.capacity().saturating_sub(self.pos)
     }
@@ -38,7 +34,6 @@ impl<'a> UninitWriteBuf<'a> {
         n
     }
 
-    /// Since: Odyssey Desktop 0.7.0.
     pub(super) fn as_init(self) -> &'a mut [u8] {
         let ptr = self.raw.as_ptr() as *mut u8;
         // SAFETY: consumed self retains exclusive access; only the first `pos` bytes were initialized.

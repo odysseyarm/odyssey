@@ -7,11 +7,8 @@ use embedded_hal_async::delay::DelayNs;
 use embedded_hal_async::digital;
 use embedded_hal_async::spi::SpiDevice;
 
-/// Since: Odyssey Desktop 0.6.0.
 pub mod mode;
-/// Since: Odyssey Desktop 0.6.0.
 pub mod spi;
-/// Since: Odyssey Desktop 0.6.0.
 pub mod types;
 
 use mode::{Mode, ModeT};
@@ -28,105 +25,66 @@ const HANDSHAKE_POLLS: usize = 100;
 )]
 mod regs {
     // Identification
-    /// Since: Odyssey Desktop 0.6.0.
     pub(crate) const PART_ID_LO: u8 = 0x00;
-    /// Since: Odyssey Desktop 0.6.0.
     pub(crate) const PART_ID_HI: u8 = 0x01;
 
     // Status and control
-    /// Since: Odyssey Desktop 0.6.0.
     pub(crate) const INTO_STATUS: u8 = 0x04;
-    /// Since: Odyssey Desktop 0.6.0.
     pub(crate) const CPU_RESET_ENL: u8 = 0x0A;
-    /// Since: Odyssey Desktop 0.6.0.
     pub(crate) const REPORT_BUF_SEL: u8 = 0x0E;
-    /// Since: Odyssey Desktop 0.6.0.
     pub(crate) const RPT_SRAM_DATA: u8 = 0x0F;
 
     // Mode control
-    /// Since: Odyssey Desktop 0.6.0.
     pub(crate) const OP_MODE_HOST: u8 = 0x10;
-    /// Since: Odyssey Desktop 0.6.0.
     pub(crate) const SENSOR_SIZE_SEL: u8 = 0x12;
-    /// Since: Odyssey Desktop 0.6.0.
     pub(crate) const SENSOR_FRAME_RATE: u8 = 0x13;
-    /// Since: Odyssey Desktop 0.6.0.
     pub(crate) const OP_MODE_ACTIVE: u8 = 0x14;
 
     // Firmware version
-    /// Since: Odyssey Desktop 0.6.0.
     pub(crate) const FW_MAJOR_VERSION: u8 = 0x15;
-    /// Since: Odyssey Desktop 0.6.0.
     pub(crate) const FW_MINOR_VERSION: u8 = 0x7C;
-    /// Since: Odyssey Desktop 0.6.0.
     pub(crate) const FW_CUSTOMER_NUM: u8 = 0x7D;
-    /// Since: Odyssey Desktop 0.6.0.
     pub(crate) const FW_REVISION_NUM: u8 = 0x7E;
 
     // Circle detection parameters
-    /// Since: Odyssey Desktop 0.6.0.
     pub(crate) const CIRCLE_R_LB: u8 = 0x23;
-    /// Since: Odyssey Desktop 0.6.0.
     pub(crate) const CIRCLE_R_UB: u8 = 0x24;
-    /// Since: Odyssey Desktop 0.6.0.
     pub(crate) const CIRCLE_K_LB: u8 = 0x77;
-    /// Since: Odyssey Desktop 0.6.0.
     pub(crate) const CIRCLE_K_UB: u8 = 0x78;
 
     // Object output
-    /// Since: Odyssey Desktop 0.6.0.
     pub(crate) const OBJ_COUNT: u8 = 0x25;
-    /// Since: Odyssey Desktop 0.6.0.
     pub(crate) const OBJ_DATA_START: u8 = 0x26; // 8 bytes per object, 8 objects max per read
 
     // Manual power control
-    /// Since: Odyssey Desktop 0.6.0.
     pub(crate) const MANUAL_POWER_CTRL: u8 = 0x2F;
-    /// Since: Odyssey Desktop 0.6.0.
     pub(crate) const MANUAL_POWER_TRIG: u8 = 0x30;
 
     // Sensor settings. These addresses differ from the PAG7661QN.
-    /// Since: Odyssey Desktop 0.6.0.
     pub(crate) const SENSOR_EXPO: u8 = 0x67; // bit[7]=LED_Always_ON, bits[6:0]=time in 100 µs steps
-    /// Since: Odyssey Desktop 0.6.0.
     pub(crate) const SENSOR_GAIN: u8 = 0x68; // Analog gain
-    /// Since: Odyssey Desktop 0.6.0.
     pub(crate) const OBJ_LIGHT_THRD: u8 = 0x6D;
-    /// Since: Odyssey Desktop 0.6.0.
     pub(crate) const OBJ_AREA_LB_LO: u8 = 0x6E; // Area lower bound [7:0]
-    /// Since: Odyssey Desktop 0.6.0.
     pub(crate) const OBJ_AREA_LB_HI: u8 = 0x6F; // Area lower bound [15:8]
-    /// Since: Odyssey Desktop 0.6.0.
     pub(crate) const OBJ_AREA_UB_LO: u8 = 0x70; // Area upper bound [7:0]
-    /// Since: Odyssey Desktop 0.6.0.
     pub(crate) const OBJ_AREA_UB_HI: u8 = 0x71; // Area upper bound [15:8]
 
     // ROI (Region of Interest)
-    /// Since: Odyssey Desktop 0.6.0.
     pub(crate) const ROI_CTRL: u8 = 0x72; // bit[5]=X1[8], bit[4]=X0[8], bit[0]=ROI_EN
-    /// Since: Odyssey Desktop 0.6.0.
     pub(crate) const ROI_X0_LO: u8 = 0x73; // X0[7:0]
-    /// Since: Odyssey Desktop 0.6.0.
     pub(crate) const ROI_Y0: u8 = 0x74; // Y0[7:0]
-    /// Since: Odyssey Desktop 0.6.0.
     pub(crate) const ROI_X1_LO: u8 = 0x75; // X1[7:0]
-    /// Since: Odyssey Desktop 0.6.0.
     pub(crate) const ROI_Y1: u8 = 0x76; // Y1[7:0]
 
     // Error registers
-    /// Since: Odyssey Desktop 0.6.0.
     pub(crate) const FW_ERROR_TYPE: u8 = 0x7A;
-    /// Since: Odyssey Desktop 0.6.0.
     pub(crate) const FW_ERROR_CODE: u8 = 0x7B;
 
     // Bank select, reachable from every bank.
-    /// Since: Odyssey Desktop 0.6.0.
     pub(crate) const BANK_NO: u8 = 0x7F;
 
     // Bank 0x06 registers
-    /// Since: Odyssey Desktop 0.6.0.
     pub(crate) mod bank6 {
-        /// Since: Odyssey Desktop 0.6.0.
         pub(crate) const SW_RESET: u8 = 0x1F;
     }
 }
@@ -134,8 +92,6 @@ mod regs {
 /// PAG7665QN driver. `M` tracks the sensor mode, either at the type level ([`mode::Idle`],
 /// [`mode::Image`], [`mode::Object`]) or at runtime ([`Mode`]). The selected register bank is
 /// cached so repeated accesses to the same bank skip the bank-select write.
-///
-/// Since: Odyssey Desktop 0.6.0.
 #[derive(Debug)]
 pub struct Pag7665Qn<I, D, M> {
     bus: I,
@@ -145,11 +101,8 @@ pub struct Pag7665Qn<I, D, M> {
 }
 
 /// The PAG7665QN INT_O pin, returned next to the driver by [`Pag7665Qn::init_spi`].
-///
-/// Since: Odyssey Desktop 0.6.0.
 #[derive(Debug)]
 pub struct Pag7665QnInterrupt<O> {
-    /// Since: Odyssey Desktop 0.6.0.
     pub int_o: O,
 }
 
@@ -166,8 +119,6 @@ impl<S: SpiDevice, D: DelayNs, M: ModeT> Pag7665Qn<Pag7665QnSpi<S>, D, M> {
     /// enabled.
     ///
     /// Initialization also returns an interface error if an SPI operation fails.
-    /// # Since
-    /// Odyssey Desktop 0.6.0.
     pub async fn init_spi<O: digital::Wait>(
         spi: S,
         mut timer: D,
@@ -252,22 +203,16 @@ impl<I: Interface, D: DelayNs, M: ModeT> Pag7665Qn<I, D, M> {
     ///
     /// Writes through it bypass the cached mode and bank, so the driver's state can disagree with
     /// the device afterwards.
-    ///
-    /// Since: Odyssey Desktop 0.6.0.
     pub fn bus_unchecked(&mut self) -> &mut I {
         &mut self.bus
     }
 
     /// Overwrites the cached bank without writing BANK_NO (0x7F).
-    ///
-    /// Since: Odyssey Desktop 0.6.0.
     pub fn set_bank_unchecked(&mut self, bank: u8) {
         self.bank = bank
     }
 
     /// Changes the mode type without writing OP_MODE_HOST (0x10).
-    ///
-    /// Since: Odyssey Desktop 0.6.0.
     pub fn set_mode_unchecked<N: ModeT>(self, mode: N) -> Pag7665Qn<I, D, N> {
         Pag7665Qn {
             bus: self.bus,
@@ -320,7 +265,6 @@ impl<I: Interface, D: DelayNs, M: ModeT> Pag7665Qn<I, D, M> {
     ///
     /// # Errors
     /// Returns an interface error if writing the selected bank fails.
-    /// Since: Odyssey Desktop 0.6.0.
     pub fn set_bank(
         &mut self,
         bank: u8,
@@ -329,7 +273,6 @@ impl<I: Interface, D: DelayNs, M: ModeT> Pag7665Qn<I, D, M> {
         self._set_bank(bank)
     }
 
-    /// Since: Odyssey Desktop 0.6.0.
     pub fn mode(&self) -> Mode {
         self.mode.mode()
     }
@@ -353,7 +296,6 @@ impl<I: Interface, D: DelayNs, M: ModeT> Pag7665Qn<I, D, M> {
 
     /// # Errors
     /// Returns an interface error on SPI failure or [`Error::Timeout`] if sensor does not acknowledge the mode.
-    /// Since: Odyssey Desktop 0.6.0.
     pub async fn switch_mode<N: ModeT>(
         mut self,
         new_mode: N,
@@ -374,7 +316,6 @@ impl<I: Interface, D: DelayNs, M: ModeT> Pag7665Qn<I, D, M> {
         })
     }
 
-    /// Since: Odyssey Desktop 0.6.0.
     pub fn as_dynamic_mode(self) -> Pag7665Qn<I, D, Mode> {
         Pag7665Qn {
             mode: self.mode.mode(),
@@ -404,7 +345,6 @@ impl<I: Interface, D: DelayNs, M: ModeT> Pag7665Qn<I, D, M> {
     ///
     /// # Errors
     /// Returns an interface error if register access fails.
-    /// Since: Odyssey Desktop 0.6.0.
     pub async fn sensor_fps(&mut self) -> Result<u8, Error<I::Error, Infallible, Infallible>> {
         self._set_bank(0x00).await?;
         let mut value = [0];
@@ -417,7 +357,6 @@ impl<I: Interface, D: DelayNs, M: ModeT> Pag7665Qn<I, D, M> {
     ///
     /// # Errors
     /// Returns an interface error if register access fails.
-    /// Since: Odyssey Desktop 0.6.0.
     pub async fn sensor_exposure_us(
         &mut self,
     ) -> Result<(bool, u16), Error<I::Error, Infallible, Infallible>> {
@@ -432,7 +371,6 @@ impl<I: Interface, D: DelayNs, M: ModeT> Pag7665Qn<I, D, M> {
     ///
     /// # Errors
     /// Returns an interface error if register access fails.
-    /// Since: Odyssey Desktop 0.6.0.
     pub async fn sensor_gain(&mut self) -> Result<u8, Error<I::Error, Infallible, Infallible>> {
         self._set_bank(0x00).await?;
         self.read_byte(regs::SENSOR_GAIN).await
@@ -442,7 +380,6 @@ impl<I: Interface, D: DelayNs, M: ModeT> Pag7665Qn<I, D, M> {
     ///
     /// # Errors
     /// Returns an interface error if register access fails.
-    /// Since: Odyssey Desktop 0.6.0.
     pub async fn area_lower_bound(
         &mut self,
     ) -> Result<u16, Error<I::Error, Infallible, Infallible>> {
@@ -457,7 +394,6 @@ impl<I: Interface, D: DelayNs, M: ModeT> Pag7665Qn<I, D, M> {
     ///
     /// # Errors
     /// Returns an interface error if register access fails.
-    /// Since: Odyssey Desktop 0.6.0.
     pub async fn area_upper_bound(
         &mut self,
     ) -> Result<u16, Error<I::Error, Infallible, Infallible>> {
@@ -472,7 +408,6 @@ impl<I: Interface, D: DelayNs, M: ModeT> Pag7665Qn<I, D, M> {
     ///
     /// # Errors
     /// Returns an interface error if register access fails.
-    /// Since: Odyssey Desktop 0.6.0.
     pub async fn light_threshold(&mut self) -> Result<u8, Error<I::Error, Infallible, Infallible>> {
         self._set_bank(0x00).await?;
         self.read_byte(regs::OBJ_LIGHT_THRD).await
@@ -482,7 +417,6 @@ impl<I: Interface, D: DelayNs, M: ModeT> Pag7665Qn<I, D, M> {
     ///
     /// # Errors
     /// Returns an interface error if register access fails.
-    /// Since: Odyssey Desktop 0.6.0.
     pub async fn circle_params(
         &mut self,
     ) -> Result<CircleParams, Error<I::Error, Infallible, Infallible>> {
@@ -503,7 +437,6 @@ impl<I: Interface, D: DelayNs, M: ModeT> Pag7665Qn<I, D, M> {
     ///
     /// # Errors
     /// Returns an interface error if register access fails.
-    /// Since: Odyssey Desktop 0.6.0.
     pub async fn roi(&mut self) -> Result<Roi, Error<I::Error, Infallible, Infallible>> {
         self._set_bank(0x00).await?;
         let ctrl = self.read_byte(regs::ROI_CTRL).await?;
@@ -529,7 +462,6 @@ impl<I: Interface, D: DelayNs, M: ModeT> Pag7665Qn<I, D, M> {
     ///
     /// # Errors
     /// Returns an interface error if the reset write fails.
-    /// Since: Odyssey Desktop 0.6.0.
     pub async fn software_reset(&mut self) -> Result<(), Error<I::Error, Infallible, Infallible>> {
         self._set_bank(0x06).await?;
         self.write(regs::bank6::SW_RESET, &[0xFF]).await?;
@@ -544,8 +476,6 @@ impl<I: Interface, D: DelayNs, M: mode::IsIdle> Pag7665Qn<I, D, M> {
     ///
     /// # Errors
     /// Returns a mode error if runtime mode is not idle, or an interface error if register access fails.
-    ///
-    /// Since: Odyssey Desktop 0.6.0.
     pub async fn set_sensor_fps(
         &mut self,
         value: u8,
@@ -566,9 +496,6 @@ impl<I: Interface, D: DelayNs, M: mode::IsIdle> Pag7665Qn<I, D, M> {
     ///
     /// Returns a mode error if runtime mode is not idle, or an interface error if register access fails.
     ///
-    /// # Since
-    /// Odyssey Desktop 0.6.0.
-    ///
     pub async fn set_sensor_exposure_us(
         &mut self,
         led_always_on: bool,
@@ -588,7 +515,6 @@ impl<I: Interface, D: DelayNs, M: mode::IsIdle> Pag7665Qn<I, D, M> {
     ///
     /// # Errors
     /// Returns a mode error if runtime mode is not idle, or an interface error if register access fails.
-    /// Since: Odyssey Desktop 0.6.0.
     pub async fn set_sensor_gain(
         &mut self,
         x: u8,
@@ -604,7 +530,6 @@ impl<I: Interface, D: DelayNs, M: mode::IsIdle> Pag7665Qn<I, D, M> {
     ///
     /// # Errors
     /// Returns a mode error if runtime mode is not idle, or an interface error if register access fails.
-    /// Since: Odyssey Desktop 0.6.0.
     pub async fn set_area_lower_bound(
         &mut self,
         x: u16,
@@ -620,7 +545,6 @@ impl<I: Interface, D: DelayNs, M: mode::IsIdle> Pag7665Qn<I, D, M> {
     ///
     /// # Errors
     /// Returns a mode error if runtime mode is not idle, or an interface error if register access fails.
-    /// Since: Odyssey Desktop 0.6.0.
     pub async fn set_area_upper_bound(
         &mut self,
         x: u16,
@@ -636,7 +560,6 @@ impl<I: Interface, D: DelayNs, M: mode::IsIdle> Pag7665Qn<I, D, M> {
     ///
     /// # Errors
     /// Returns a mode error if runtime mode is not idle, or an interface error if register access fails.
-    /// Since: Odyssey Desktop 0.6.0.
     pub async fn set_light_threshold(
         &mut self,
         x: u8,
@@ -652,7 +575,6 @@ impl<I: Interface, D: DelayNs, M: mode::IsIdle> Pag7665Qn<I, D, M> {
     ///
     /// # Errors
     /// Returns a mode error if runtime mode is not idle, or an interface error if register access fails.
-    /// Since: Odyssey Desktop 0.6.0.
     pub async fn set_circle_params(
         &mut self,
         params: CircleParams,
@@ -674,8 +596,6 @@ impl<I: Interface, D: DelayNs, M: mode::IsIdle> Pag7665Qn<I, D, M> {
     /// sensor must be idle.
     /// # Errors
     /// Returns a mode error if runtime mode is not idle, or an interface error if register access fails.
-    ///
-    /// Since: Odyssey Desktop 0.6.0.
     pub async fn set_roi(&mut self, roi: Roi) -> Result<(), Error<I::Error, Infallible, M::Error>> {
         self.mode.is_idle().map_err(Error::ModeError)?;
         self._set_bank(0x00).await?;
@@ -699,8 +619,6 @@ impl<I: Interface, D: DelayNs, M: mode::IsImage> Pag7665Qn<I, D, M> {
     /// Waits on INT_O until a frame is ready, then reads the 320×240 image into `image`.
     /// # Errors
     /// Returns an interface, INT_O wait, or mode error.
-    ///
-    /// Since: Odyssey Desktop 0.6.0.
     pub async fn wait_for_image<O: digital::Wait>(
         &mut self,
         interrupt: &mut Pag7665QnInterrupt<O>,
@@ -729,7 +647,6 @@ impl<I: Interface, D: DelayNs, M: mode::IsImage> Pag7665Qn<I, D, M> {
     ///
     /// # Errors
     /// Returns an interface error, mode error, or [`Error::Timeout`] if report-buffer locking times out.
-    /// Since: Odyssey Desktop 0.7.0.
     pub async fn try_get_image<EO>(
         &mut self,
         image: &mut [u8; 320 * 240],
@@ -769,7 +686,6 @@ impl<I: Interface, D: DelayNs, M: mode::IsObject> Pag7665Qn<I, D, M> {
     /// # Errors
     /// Returns an interface error, INT_O wait error, or mode error.
     /// Also returns [`Error::Timeout`] if object report handshake times out.
-    /// Since: Odyssey Desktop 0.6.0.
     pub async fn wait_for_objects<O: digital::Wait>(
         &mut self,
         interrupt: &mut Pag7665QnInterrupt<O>,
@@ -794,8 +710,6 @@ impl<I: Interface, D: DelayNs, M: mode::IsObject> Pag7665Qn<I, D, M> {
     ///
     /// # Errors
     /// Returns an interface error, mode error, [`Error::InvalidObjectCount`] for counts above 16, or [`Error::Timeout`] if report handshake times out.
-    ///
-    /// Since: Odyssey Desktop 0.6.0.
     pub async fn try_get_objects<EO>(
         &mut self,
         obj: &mut [types::Object; 16],
@@ -870,8 +784,6 @@ impl<I: Interface, D: DelayNs> Pag7665Qn<I, D, Mode> {
     ///
     /// # Errors
     /// Returns an interface error or [`Error::Timeout`] if the sensor does not acknowledge the mode.
-    ///
-    /// Since: Odyssey Desktop 0.6.0.
     pub async fn switch_mode_mut(
         &mut self,
         new_mode: Mode,
@@ -898,7 +810,6 @@ impl<I: Interface, D: DelayNs> Pag7665Qn<I, D, Mode> {
     /// releasing the report buffer fails.
     ///
     /// Returns an interface error or [`Error::Timeout`] if the sensor does not acknowledge object mode.
-    /// Since: Odyssey Desktop 0.7.0.
     pub async fn restore_object_mode(
         &mut self,
     ) -> Result<(), Error<I::Error, Infallible, Infallible>> {
@@ -919,27 +830,22 @@ impl<O: digital::Wait> Pag7665QnInterrupt<O> {
     /// # Errors
     ///
     /// Returns the pin wait error.
-    /// Since: Odyssey Desktop 0.6.0.
     pub async fn wait(&mut self) -> Result<(), O::Error> {
         self.int_o.wait_for_high().await
     }
 }
 
-/// Since: Odyssey Desktop 0.6.0.
 #[expect(
     async_fn_in_trait,
     reason = "the driver interface is asynchronous and has one concrete hardware implementation"
 )]
 pub trait Interface {
-    /// Since: Odyssey Desktop 0.6.0.
     type Error;
-    /// Since: Odyssey Desktop 0.6.0.
     /// Writes `data` to the register.
     ///
     /// # Errors
     /// Returns the interface error if the register write fails.
     async fn write(&mut self, address: u8, data: &[u8]) -> Result<(), Self::Error>;
-    /// Since: Odyssey Desktop 0.6.0.
     /// Reads register bytes into `data`.
     ///
     /// # Errors
@@ -950,7 +856,6 @@ pub trait Interface {
     ///
     /// # Errors
     /// Returns the interface error if the register read fails.
-    /// Since: Odyssey Desktop 0.6.0.
     async fn read_byte(&mut self, address: u8) -> Result<u8, Self::Error> {
         let mut value = [0];
         self.read(address, &mut value).await?;
@@ -960,8 +865,6 @@ pub trait Interface {
     /// Reads INTO_Status (0x04) and logs its error bit. The caller must have selected bank 0x00.
     /// # Errors
     /// Returns the interface error if the status read fails.
-    ///
-    /// Since: Odyssey Desktop 0.6.0.
     async fn int_o_status(&mut self) -> Result<IntOStatus, Self::Error> {
         let value = self.read_byte(regs::INTO_STATUS).await?;
         let status = IntOStatus::new_with_raw_value(value);
@@ -975,21 +878,16 @@ pub trait Interface {
     ///
     /// # Errors
     /// Returns the interface error if the status write fails.
-    /// Since: Odyssey Desktop 0.6.0.
     async fn set_int_o_status(&mut self, value: IntOStatus) -> Result<(), Self::Error> {
         self.write(regs::INTO_STATUS, &[value.raw_value()]).await?;
         Ok(())
     }
 }
 
-/// Since: Odyssey Desktop 0.6.0.
 #[derive(Debug)]
 pub enum InitError<E> {
-    /// Since: Odyssey Desktop 0.6.0.
     FailedPartIdCheck,
-    /// Since: Odyssey Desktop 0.6.0.
     FailedBootLoader,
-    /// Since: Odyssey Desktop 0.6.0.
     InterfaceError(E),
 }
 
@@ -999,22 +897,14 @@ impl<E> From<E> for InitError<E> {
     }
 }
 
-/// Since: Odyssey Desktop 0.6.0.
 #[derive(Debug)]
 pub enum Error<I, O, M> {
-    /// Since: Odyssey Desktop 0.6.0.
     InterfaceError(I),
-    /// Since: Odyssey Desktop 0.6.0.
     IntOError(O),
-    /// Since: Odyssey Desktop 0.6.0.
     ModeError(M),
     /// The sensor reported more objects than its 16-object output buffer can hold.
-    ///
-    /// Since: Odyssey Desktop 0.7.0.
     InvalidObjectCount(u8),
     /// The sensor did not acknowledge a mode/report handshake within 100 ms.
-    ///
-    /// Since: Odyssey Desktop 0.7.0.
     Timeout,
 }
 

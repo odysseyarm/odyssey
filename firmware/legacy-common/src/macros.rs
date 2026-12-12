@@ -1,4 +1,3 @@
-/// Since: Odyssey Desktop 0.7.0.
 #[macro_export]
 macro_rules! battery_model_inc {
     (

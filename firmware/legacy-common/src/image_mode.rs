@@ -25,52 +25,36 @@ use crate::odyssey_protocol::v1::{Error, HostMsg, Request, Response, UnitMsg};
 use crate::platform::{L2capChannels, L2capReceiver, L2capSender, Link, Platform};
 use crate::usb::{self, UsbConfigHandle, UsbTx};
 
-/// Since: Odyssey Desktop 0.7.0.
 #[expect(
     missing_debug_implementations,
     reason = "fields are embassy or driver types without Debug"
 )]
 pub struct ImageStart {
     /// Id of the `Start` request, which is answered once image mode is entered.
-    ///
-    /// Since: Unreleased.
     pub request_id: u16,
     /// Request key echoed by image-mode acknowledgement.
     pub request_key: WireKey,
-    /// Since: Odyssey Desktop 0.7.0.
     pub generation: u32,
-    /// Since: Odyssey Desktop 0.7.0.
     pub config: ImageStreamConfig,
 }
 
 /// What object mode hands to the board when it leaves for image mode. It no longer refers to
 /// the sensors, so the board can drop them and reuse their SPI peripheral and pins.
-///
-/// Since: Unreleased.
 #[expect(
     missing_debug_implementations,
     reason = "fields are embassy or driver types without Debug"
 )]
 pub struct ImageHandoff<L> {
-    /// Since: Unreleased.
     pub start: ImageStart,
     /// Whether the sensor reached image output. A failed transition still leaves register
     /// mode, so object mode cannot resume either way.
-    ///
-    /// Since: Unreleased.
     pub prepared: bool,
-    /// Since: Unreleased.
     pub usb_snd: UsbTx,
-    /// Since: Unreleased.
     pub usb_rcv: Endpoint<'static, Out>,
-    /// Since: Unreleased.
     pub usb_configured: UsbConfigHandle,
-    /// Since: Unreleased.
     pub l2cap_channels: L,
     /// Identity, settings and platform hooks, so image mode answers the requests that need no
     /// sensor.
-    ///
-    /// Since: Unreleased.
     pub control: Control,
 }
 
@@ -82,8 +66,6 @@ pub struct ImageHandoff<L> {
 /// # Errors
 ///
 /// Returns the SPI error of the first failed write. The transition is irreversible either way.
-///
-/// Since: Unreleased.
 pub async fn prepare(
     sensor: &mut Paj<'_>,
     camera: Port,
@@ -162,8 +144,6 @@ pub async fn prepare(
 ///
 /// Besides image commands it answers the requests that need no sensor; the ones that do get
 /// `Busy`.
-///
-/// Since: Odyssey Desktop 0.7.0.
 pub async fn run<'r, P: Platform>(
     handoff: ImageHandoff<P::L2capChannels>,
     receiver: impl FnOnce(Port) -> Spis<'r, Async>,

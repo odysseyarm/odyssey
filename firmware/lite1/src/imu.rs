@@ -17,8 +17,6 @@ use crate::sensors::{Imu, SensorInterrupt};
 use crate::{Irqs, lsm};
 
 /// The ready ICM-42688-P on its own SPI bus.
-///
-/// Since: Odyssey Desktop 0.6.0.
 pub type IcmDriver = ICM42688<
     ExclusiveDevice<Spim<'static, embassy_nrf::mode::Async>, Output<'static>, Delay>,
     Ready,
@@ -65,8 +63,6 @@ fn nearest_odr_index(hz: u16) -> usize {
 }
 
 /// Rounds `hz` to the nearest accelerometer ODR the ICM-42688-P supports.
-///
-/// Since: Odyssey Desktop 0.6.0.
 pub fn round_accel_odr_hz(hz: u16) -> u16 {
     VALID_ODRS_ICM42688[nearest_odr_index(hz)].0
 }

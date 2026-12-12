@@ -11,12 +11,9 @@ use opencv::imgproc::{COLOR_GRAY2BGR, INTER_CUBIC, cvt_color_def, resize};
 
 use crate::{PatternPoints, Port, ViewerError};
 
-/// Since: Odyssey Desktop 0.6.0.
 pub mod special;
 
 /// Returns detected points and pattern status, or the OpenCV failure.
-///
-/// Since: Odyssey Desktop 0.6.0.
 pub fn get_circles_centers(
     image: &[u8],
     port: Port,

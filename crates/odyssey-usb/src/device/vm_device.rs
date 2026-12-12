@@ -142,7 +142,6 @@ impl Core {
     }
 }
 
-/// Since: Odyssey Desktop 0.6.0.
 #[derive(Clone, Debug)]
 pub struct VmDevice {
     core: Arc<Core>,
@@ -239,8 +238,6 @@ impl VmDevice {
     ///
     /// # Errors
     /// Returns a request error from `Hello`.
-    ///
-    /// Since: Unreleased.
     #[cfg(any(test, feature = "sim"))]
     pub async fn connect_simulated(
         interface_protocol: u8,
@@ -258,8 +255,6 @@ impl VmDevice {
     }
 
     /// A simulated link whose peer already said hello, for tests that play the unit by hand.
-    ///
-    /// Since: Unreleased.
     #[cfg(any(test, feature = "sim"))]
     pub fn from_hello_channels(
         hello: Hello,
@@ -273,7 +268,6 @@ impl VmDevice {
 
     /// # Errors
     /// Returns USB, interface discovery, transport-mode, or stream-cleanup errors.
-    /// Since: Odyssey Desktop 0.6.0.
     pub async fn connect_usb(info: DeviceInfo) -> Result<Session> {
         Self::connect_usb_inner(info, UsbModeRequirement::Required).await
     }
@@ -283,7 +277,6 @@ impl VmDevice {
     ///
     /// # Errors
     /// Returns USB, interface discovery, or request errors.
-    /// Since: Odyssey Desktop 0.6.0.
     pub async fn connect_usb_any_mode(info: DeviceInfo) -> Result<Session> {
         Self::connect_usb_inner(info, UsbModeRequirement::NotRequired).await
     }
@@ -328,7 +321,6 @@ impl VmDevice {
     /// # Errors
     /// Returns mux transport, `Hello` or stream-disable errors, or [`Error::ConnectOverUsb`]
     /// when the unit does not answer the wire-protocol `Hello`.
-    /// Since: Odyssey Desktop 0.6.0.
     pub async fn connect_via_mux(mux: MuxDevice, unit: [u8; 6]) -> Result<Session> {
         let session = Self::open_via_mux(mux, unit).await?;
         if let Session::Ready { device, .. } = &session {
@@ -346,7 +338,6 @@ impl VmDevice {
     /// # Errors
     /// Returns [`Error::ConnectOverUsb`] when the unit does not answer `Hello`, plus
     /// transport errors.
-    /// Since: Odyssey Desktop 0.7.0.
     pub async fn open_via_mux(mux: MuxDevice, unit: [u8; 6]) -> Result<Session> {
         debug!("VmDevice::open_via_mux() for {}", HexAddress(unit));
         let restricted = !mux.hello().protocol_compatibility().is_eq();
@@ -373,7 +364,6 @@ impl VmDevice {
     /// # Errors
     /// Returns the Bluetooth error when the unit cannot be reached or the host is not one of
     /// its bonds, or [`Error::ConnectOverUsb`] when the unit does not answer `Hello`.
-    /// Since: Unreleased.
     #[cfg(target_os = "linux")]
     pub async fn connect_via_l2cap(address: [u8; 6]) -> Result<Session> {
         debug!("VmDevice::connect_via_l2cap() to {}", HexAddress(address));
@@ -381,8 +371,6 @@ impl VmDevice {
     }
 
     /// What the unit reported in its `Hello`.
-    ///
-    /// Since: Unreleased.
     ///
     /// # Panics
     /// Never for a device obtained from a [`Session::Ready`].
@@ -402,8 +390,6 @@ impl VmDevice {
 
     /// How the unit's data-schema hash compares with this build's. The caller decides what a
     /// mismatch means.
-    ///
-    /// Since: Unreleased.
     #[must_use]
     pub fn schema_mismatch(&self) -> Option<SchemaMismatch> {
         super::session::schema_mismatch(self.hello())
@@ -411,8 +397,6 @@ impl VmDevice {
 
     /// Resolves once the link to the unit has closed: the unit disconnected or the
     /// transport failed.
-    ///
-    /// Since: Unreleased.
     pub async fn closed(&self) {
         self.core.link.cancelled().await;
     }
@@ -422,7 +406,6 @@ impl VmDevice {
     ///
     /// # Errors
     /// Returns transport-closed, timeout, request-slot, or [`Error::Device`] errors.
-    /// Since: Odyssey Desktop 0.6.0.
     pub async fn request(&self, body: Request) -> Result<Response> {
         self.core.request(body).await
     }
@@ -435,7 +418,6 @@ impl VmDevice {
     /// # Errors
     /// Returns [`Error::NoResponse`] when no attempt receives a reply, or other transport
     /// errors.
-    /// Since: Odyssey Desktop 0.6.5.
     pub async fn request_with_retry(
         &self,
         body: Request,
@@ -467,7 +449,6 @@ impl VmDevice {
     ///
     /// # Errors
     /// Returns USB-mode, argument, capacity, transport, or image-start errors.
-    /// Since: Odyssey Desktop 0.7.0.
     pub async fn stream_images(
         &self,
         config: odyssey_protocol::image::ImageStreamConfig,
@@ -515,7 +496,6 @@ impl VmDevice {
 
     /// # Errors
     /// Returns stream reservation or transport errors.
-    /// Since: Odyssey Desktop 0.7.5.
     pub async fn stream_legacy_combined_markers(
         &self,
     ) -> Result<impl Stream<Item = CombinedMarkersReport> + Send + Sync + use<>> {
@@ -528,7 +508,6 @@ impl VmDevice {
 
     /// # Errors
     /// Returns stream reservation or transport errors.
-    /// Since: Odyssey Desktop 0.7.5.
     pub async fn stream_markers(
         &self,
     ) -> Result<impl Stream<Item = MarkersReport> + Send + Sync + use<>> {
@@ -544,7 +523,6 @@ impl VmDevice {
     ///
     /// # Errors
     /// Returns stream reservation or transport errors.
-    /// Since: Unreleased.
     pub async fn stream_marker_reports(
         &self,
     ) -> Result<impl Stream<Item = MarkerReport> + Send + Sync + use<>> {
@@ -558,7 +536,6 @@ impl VmDevice {
 
     /// # Errors
     /// Returns stream reservation or transport errors.
-    /// Since: Odyssey Desktop 0.6.0.
     pub async fn stream_accel(
         &self,
     ) -> Result<impl Stream<Item = AccelReport> + Send + Sync + use<>> {
@@ -573,7 +550,6 @@ impl VmDevice {
     ///
     /// # Errors
     /// Returns stream reservation or transport errors.
-    /// Since: Odyssey Desktop 0.6.0.
     pub async fn stream_impact(
         &self,
     ) -> Result<impl Stream<Item = ImpactReport> + Send + Sync + use<>> {
@@ -588,7 +564,6 @@ impl VmDevice {
     ///
     /// # Errors
     /// Returns stream reservation errors.
-    /// Since: Odyssey Desktop 0.6.0.
     pub async fn stream_battery(
         &self,
     ) -> Result<impl Stream<Item = BatteryReport> + Send + Sync + use<>> {
@@ -603,7 +578,6 @@ impl VmDevice {
     ///
     /// # Errors
     /// Returns transport, timeout, or device-refusal errors.
-    /// Since: Odyssey Desktop 0.6.0.
     pub async fn flash_settings(&self) -> Result<()> {
         self.core
             .request_ok_within(Request::FlashSettings, FLASH_WRITE_REPLY_TIMEOUT)
@@ -615,7 +589,6 @@ impl VmDevice {
     ///
     /// # Errors
     /// Returns closed-link or stream-disable errors.
-    /// Since: Odyssey Desktop 0.6.0.
     pub async fn clear_all_streams(&self) -> Result<()> {
         self.core.clear_streams().await
     }
@@ -623,8 +596,6 @@ impl VmDevice {
     /// Closes this link's subscriptions without telling the device, so dropping them sends no
     /// Disable. For a device whose subscriptions are shared with another link that keeps
     /// streaming: a Disable over this link would stop that link's reports too.
-    ///
-    /// Since: Odyssey Desktop 0.7.0.
     pub fn forget_streams(&self) {
         self.core.streams.clear();
     }

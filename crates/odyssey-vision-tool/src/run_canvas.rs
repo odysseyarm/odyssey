@@ -7,8 +7,6 @@ use crate::mot_runner::MotRunner;
 use crate::tracking_canvas_helpers;
 
 /// Tracking view with calibrated markers, filling the available space.
-///
-/// Since: Odyssey Desktop 0.7.0.
 pub fn show(ui: &mut egui::Ui, runner: &Arc<Mutex<MotRunner>>) {
     tracking_canvas_helpers::show(ui, runner);
 }

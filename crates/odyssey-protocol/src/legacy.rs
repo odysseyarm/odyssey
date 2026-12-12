@@ -7,15 +7,15 @@ use odyssey_protocol_macros::protocol_type;
 
 use crate::MarkersReport;
 
+/// `Object` and `Image` date to Odyssey Desktop 0.6.0.
+///
 /// Since: Odyssey Desktop 0.7.5.
 #[protocol_type]
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Mode {
-    /// Since: Odyssey Desktop 0.6.0.
     #[cfg_attr(feature = "minicbor", n(0))]
     Object,
-    /// Since: Odyssey Desktop 0.6.0.
     #[cfg_attr(feature = "minicbor", n(1))]
     Image,
 }
@@ -28,10 +28,8 @@ pub enum Mode {
 #[cfg_attr(feature = "pyo3", pyo3::pyclass)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CombinedMarkersReport {
-    /// Since: Odyssey Desktop 0.6.0.
     #[postcard_type = "[[u16; 2]; 16]"]
     pub nf_points: [Point2<u16>; 16],
-    /// Since: Odyssey Desktop 0.6.0.
     #[postcard_type = "[[u16; 2]; 16]"]
     pub wf_points: [Point2<u16>; 16],
 }

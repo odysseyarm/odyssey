@@ -19,8 +19,6 @@ const WRITE_MAX_DELAY: Duration = Duration::from_secs(3);
 /// write. `flush` writes at once, and so does every `interval`. Every write pass collects garbage,
 /// retries a failed write, and then raises `settled`. `on_read_error` receives every failed read;
 /// the attaches it was serving keep waiting.
-///
-/// Since: Unreleased.
 pub async fn run<R, S, const KEPT: usize>(
     list: &'static StorageList<R, KEPT>,
     flash: &mut S,

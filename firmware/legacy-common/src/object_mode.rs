@@ -43,52 +43,31 @@ type Sender<'a, T, const N: usize> = embassy_sync::channel::Sender<'a, NoopRawMu
 type Receiver<'a, T, const N: usize> = embassy_sync::channel::Receiver<'a, NoopRawMutex, T, N>;
 
 /// Everything object_mode needs from the board.
-///
-/// Since: Odyssey Desktop 0.7.0.
 #[expect(
     missing_debug_implementations,
     reason = "fields are embassy or driver types without Debug"
 )]
 pub struct ObjectModeContext<'a, 'd, P: Platform> {
     /// Near-field sensor.
-    ///
-    /// Since: Odyssey Desktop 0.7.0.
     pub paj7025r2: &'a AsyncMutex<NoopRawMutex, Paj<'d>>,
     /// Wide-field sensor.
-    ///
-    /// Since: Odyssey Desktop 0.7.0.
     pub paj7025r3: &'a AsyncMutex<NoopRawMutex, Paj<'d>>,
     /// Frame-of-detection trigger for both sensors; started when tracking runs.
-    ///
-    /// Since: Unreleased.
     pub fod: FodTrigger<'d, P::Timer>,
-    /// Since: Odyssey Desktop 0.7.0.
     pub imu: P::Imu,
-    /// Since: Odyssey Desktop 0.7.0.
     pub imu_int: P::ImuInterrupt,
-    /// Since: Odyssey Desktop 0.7.0.
     pub usb_snd: UsbTx,
-    /// Since: Odyssey Desktop 0.7.0.
     pub usb_rcv: Endpoint<'static, Out>,
-    /// Since: Odyssey Desktop 0.7.0.
     pub usb_configured: UsbConfigHandle,
-    /// Since: Odyssey Desktop 0.7.0.
     pub settings: &'static mut Settings,
-    /// Since: Odyssey Desktop 0.7.0.
     pub l2cap_channels: P::L2capChannels,
     /// Transport that carries reports right now. Requests are accepted from every transport.
-    ///
-    /// Since: Odyssey Desktop 0.7.0.
     pub data_mode: fn() -> TransportMode,
     /// Complete SemVer build identity.
     pub firmware_version_string: &'static str,
     /// Battery state-of-charge percentage (0–100), updated by power_state_task.
-    ///
-    /// Since: Odyssey Desktop 0.7.0.
     pub battery_soc: &'static AtomicU8,
     /// Whether VBUS (USB power / charging) is present, updated by power_state_task.
-    ///
-    /// Since: Odyssey Desktop 0.7.0.
     pub battery_charging: &'static AtomicBool,
 }
 
@@ -99,8 +78,6 @@ pub struct ObjectModeContext<'a, 'd, P: Platform> {
 /// # Errors
 ///
 /// Returns the sensor error that ended tracking.
-///
-/// Since: Odyssey Desktop 0.7.0.
 pub async fn object_mode<'a, P: Platform>(
     pid: u16,
     mut ctx: ObjectModeContext<'a, '_, P>,
@@ -656,8 +633,6 @@ async fn obj_loop<'d, T: embassy_nrf::timer::Instance>(
 }
 
 /// Reads the transfers the host sends on USB bulk OUT.
-///
-/// Since: Odyssey Desktop 0.7.0.
 #[expect(
     missing_debug_implementations,
     reason = "fields are embassy or driver types without Debug"
@@ -668,7 +643,6 @@ pub struct RequestReader<'a> {
 }
 
 impl<'a> RequestReader<'a> {
-    /// Since: Odyssey Desktop 0.7.0.
     pub fn new(rcv: &'a mut Endpoint<'static, Out>) -> Self {
         Self {
             rcv,
@@ -682,8 +656,6 @@ impl<'a> RequestReader<'a> {
     /// # Errors
     ///
     /// Returns USB endpoint errors.
-    ///
-    /// Since: Odyssey Desktop 0.7.0.
     pub async fn wait_for_transfer(&mut self) -> Result<&[u8], EndpointError> {
         defmt::debug!("Read transfer start");
         let data = self.transfer.read(self.rcv).await?;
@@ -693,8 +665,6 @@ impl<'a> RequestReader<'a> {
 }
 
 /// Writes one message per transfer on USB bulk IN.
-///
-/// Since: Odyssey Desktop 0.7.0.
 #[expect(
     missing_debug_implementations,
     reason = "fields are embassy or driver types without Debug"
@@ -708,8 +678,6 @@ impl TransferWriter<'_> {
     ///
     /// Returns [`TransferError::Frame`] for a message that does not fit one transfer and
     /// [`TransferError::Usb`] for USB endpoint errors.
-    ///
-    /// Since: Odyssey Desktop 0.7.0.
     pub async fn write_message(&mut self, msg: &UnitMsg) -> Result<(), TransferError> {
         let endpoint = if msg.is_report() {
             &mut self.snd.data
@@ -735,12 +703,9 @@ async fn write_message(
     Ok(())
 }
 
-/// Since: Odyssey Desktop 0.7.0.
 #[derive(Debug)]
 pub enum TransferError {
-    /// Since: Odyssey Desktop 0.7.0.
     Frame(WriteError),
-    /// Since: Odyssey Desktop 0.7.0.
     Usb(EndpointError),
 }
 

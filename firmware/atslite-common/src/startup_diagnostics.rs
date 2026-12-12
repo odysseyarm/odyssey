@@ -18,8 +18,6 @@ static PREVIOUS_CRASH: AtomicU8 = AtomicU8::new(u8::MAX);
 macro_rules! phases {
     ($($phase:ident = $id:literal => $label:literal),+ $(,)?) => {
         /// Startup milestones reported over USB and RTT.
-        ///
-        /// Since: Unreleased.
         #[derive(Clone, Copy, Debug)]
         #[repr(u8)]
         pub enum Phase {
@@ -69,8 +67,6 @@ phases! {
 
 impl Phase {
     /// Publishes the phase to USB, RTT, and the crash recorder.
-    ///
-    /// Since: Unreleased.
     pub fn publish(self) {
         CURRENT.store(self as u8, Ordering::Relaxed);
         if let Some(status) = label(self as u8) {
@@ -116,8 +112,6 @@ impl embassy_usb::Handler for Descriptor {
 
 /// Registers the startup descriptor. Call first in the board's USB builder callback,
 /// after the shared builder has allocated firmware string index 4.
-///
-/// Since: Unreleased.
 pub fn register<D: Driver<'static>>(builder: &mut Builder<'static, D>) {
     static DESCRIPTOR: StaticCell<Descriptor> = StaticCell::new();
     let index = builder.string();

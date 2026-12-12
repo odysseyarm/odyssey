@@ -19,26 +19,16 @@ use crate::consts::{
 };
 
 /// Image a DFU download is written to, selected by the interface alternate setting.
-///
-/// Since: Odyssey Desktop 0.6.0.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum DfuTarget {
     /// Application core bank A (direct XIP)
-    ///
-    /// Since: Odyssey Desktop 0.6.0.
     AppBankA,
     /// Application core bank B (direct XIP)
-    ///
-    /// Since: Odyssey Desktop 0.6.0.
     AppBankB,
     /// Network core (swap-based, forwarded via IPC)
-    ///
-    /// Since: Odyssey Desktop 0.6.0.
     NetCore,
     /// Stage2 bootloader (swap-based self-update)
-    ///
-    /// Since: Odyssey Desktop 0.6.0.
     Bootloader,
 }
 
@@ -158,7 +148,6 @@ impl<'d, WRITER: FirmwareWriter, RST: Reset, const BLOCK_SIZE: usize>
     Control<'d, WRITER, RST, BLOCK_SIZE>
 {
     /// The default download target is the app bank that is not running, per `active_bank_is_a`.
-    /// Since: Odyssey Desktop 0.6.0.
     pub fn new(writer: WRITER, attrs: DfuAttributes, reset: RST, active_bank_is_a: bool) -> Self {
         Self {
             writer,
@@ -204,9 +193,6 @@ impl<'d, WRITER: FirmwareWriter, RST: Reset, const BLOCK_SIZE: usize>
     /// # Panics
     ///
     /// Panics if the USB block size is zero or not flash-write aligned.
-    ///
-    /// # Since
-    /// Odyssey Desktop 0.7.4.
     pub fn new_single_bank(
         writer: WRITER,
         attrs: DfuAttributes,
@@ -226,8 +212,6 @@ impl<'d, WRITER: FirmwareWriter, RST: Reset, const BLOCK_SIZE: usize>
 
     /// Sets the string descriptors for alt settings 0 (labelled `app_label`), 1 (NET) and 2 (bootloader).
     /// [`usb_dfu`] calls this.
-    ///
-    /// Since: Odyssey Desktop 0.6.0.
     pub fn set_interface_strings(
         &mut self,
         app_string: StringIndex,
@@ -248,15 +232,11 @@ impl<'d, WRITER: FirmwareWriter, RST: Reset, const BLOCK_SIZE: usize>
     /// the one in the firmware manifest. A bootloader that keeps the default
     /// label reports no version, and the host treats it as older than
     /// anything: bootloaders built without this call report the same label.
-    ///
-    /// Since: Odyssey Desktop 0.6.4.
     pub fn set_bootloader_label(&mut self, label: &'static str) {
         self.bootloader_label = label;
     }
 
     /// Exposes full software `SemVer` through a USB string descriptor.
-    ///
-    /// Since: Odyssey Desktop (unreleased).
     pub fn set_firmware_version(&mut self, version: &'static str) {
         self.firmware_version = Some(version);
     }
@@ -265,8 +245,6 @@ impl<'d, WRITER: FirmwareWriter, RST: Reset, const BLOCK_SIZE: usize>
     /// before validating or writing its contents, including empty or rejected downloads.
     /// This handler never clears the flag, including on Abort, USB reset, errors or alt changes.
     /// Register before serving requests; registration leaves the flag's current value unchanged.
-    ///
-    /// Since: Odyssey Desktop 0.7.4.
     pub fn set_download_started_flag(&mut self, flag: &'d Cell<bool>) {
         self.download_started_flag = Some(flag);
     }
@@ -704,8 +682,6 @@ impl<WRITER: FirmwareWriter, RST: Reset, const BLOCK_SIZE: usize> Handler
 ///
 /// `func_modifier` can add function-level descriptors such as MSOS headers, for when DFU is part of a
 /// composite USB device.
-///
-/// Since: Odyssey Desktop 0.6.0.
 pub fn usb_dfu<'d, D: Driver<'d>, WRITER: FirmwareWriter, RST: Reset, const BLOCK_SIZE: usize>(
     builder: &mut Builder<'d, D>,
     handler: &'d mut Control<'d, WRITER, RST, BLOCK_SIZE>,

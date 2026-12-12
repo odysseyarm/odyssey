@@ -20,29 +20,23 @@ use odyssey_common::ScreenCalibration;
 use crate::camera::{CameraError, CameraGeometry, CameraStream, Frames};
 use crate::imu::{GravityEstimator, Tilt};
 use crate::markers::{self, MarkerBlob, MarkerError, MarkerFit};
-/// Since: Odyssey Desktop 0.6.5.
 pub use crate::pattern::{EdgeCheck, SideSet};
 use crate::pattern::{Pattern, check_edges, detect};
-/// Since: Odyssey Desktop 0.6.7.
 pub use crate::placement::Circle;
 use crate::solve::{
     self, BURST_FRAMES, ScreenFit, SolveError, SolveOptions, build_calibration, solve_screen,
 };
-/// Since: Odyssey Desktop 0.6.5.
 pub use crate::solve::{KnownSize, SizeCheck, SizeSource};
 
 mod analysis;
 mod storage;
 
-/// Since: Odyssey Desktop 0.6.5.
 pub use storage::{
     calibration_from_json, calibration_to_json, load_calibration, save_calibration,
     screen_file_name,
 };
 
 /// Infrared frames averaged when measuring markers.
-///
-/// Since: Odyssey Desktop 0.6.5.
 pub const MARKER_FRAMES: usize = 5;
 
 /// Frames discarded after changing infrared exposure so the sensor has
@@ -55,34 +49,23 @@ const MARKER_COUNT: usize = 6;
 /// Least time between two logged accounts of a failing marker search.
 const MARKER_REPORT_INTERVAL: Duration = Duration::from_secs(3);
 
-/// Since: Odyssey Desktop 0.6.5.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SessionOptions {
     /// Color and depth frames merged by [`Session::measure_screen`].
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
     pub burst_frames: usize,
     /// Infrared exposure for marker detection, microseconds. Short enough that
     /// only the marker LEDs stay bright.
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
     pub ir_exposure_us: u32,
     /// Declared screen size, from the display's EDID or the user. The result
     /// is rectified to it, which removes depth scale error. Leave unset for a
     /// projector, whose size only the depth camera can tell.
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
     pub known_size: Option<KnownSize>,
     /// Refuse to call the screen ready, and to measure it, while the display
     /// crops the pattern's border. Set it together with a `known_size` taken
     /// from the panel: an overscanned image is larger than the panel, so the
     /// panel size is no scale anchor for it.
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
     pub require_visible_edges: bool,
     /// How long to wait for each frame.
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
     pub frame_timeout: Duration,
 }
 
@@ -98,28 +81,20 @@ impl Default for SessionOptions {
     }
 }
 
-/// Since: Odyssey Desktop 0.6.5.
 #[derive(Debug, thiserror::Error)]
 pub enum SessionError {
-    /// Since: Odyssey Desktop 0.6.5.
     #[error(transparent)]
     Camera(#[from] CameraError),
-    /// Since: Odyssey Desktop 0.6.5.
     #[error(transparent)]
     Solve(#[from] SolveError),
-    /// Since: Odyssey Desktop 0.6.5.
     #[error(transparent)]
     Markers(#[from] MarkerError),
-    /// Since: Odyssey Desktop 0.6.5.
     #[error("the screen has not been measured yet")]
     ScreenNotMeasured,
-    /// Since: Odyssey Desktop 0.6.5.
     #[error("the markers have not been measured yet")]
     MarkersNotMeasured,
     /// The display crops the pattern's border on these sides and the options
     /// ask for the whole image to be visible.
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
     #[error("the screen does not show the whole picture; its border is cut off")]
     EdgesCropped(SideSet),
     /// An owner requested that ongoing frame capture stop.
@@ -128,256 +103,149 @@ pub enum SessionError {
 }
 
 /// The most important thing the user should change, or `Ready`.
-///
-/// Since: Odyssey Desktop 0.6.5.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Hint {
-    /// Since: Odyssey Desktop 0.6.5.
     Ready,
     /// The dot pattern is not visible.
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
     ScreenNotFound,
     /// Part of the screen is outside the image or hidden.
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
     ScreenPartlyVisible,
-    /// Since: Odyssey Desktop 0.6.5.
     TooDark,
-    /// Since: Odyssey Desktop 0.6.5.
     TooBright,
-    /// Since: Odyssey Desktop 0.6.5.
     TooClose,
-    /// Since: Odyssey Desktop 0.6.5.
     TooFar,
     /// The depth sensor returns too little usable data on the screen.
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
     DepthPoor,
-    /// Since: Odyssey Desktop 0.6.5.
     CameraTiltedTooMuch,
     /// The camera looks at the screen from too steep an angle.
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
     ScreenTooOblique,
     /// The display cuts off the picture's border (overscan), so its panel
     /// size does not match the pattern. Reported only when
     /// [`SessionOptions::require_visible_edges`] is set.
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
     EdgesCropped,
 }
 
 /// One live frame with what the detector made of it.
-///
-/// Since: Odyssey Desktop 0.6.5.
 #[derive(Debug, Clone)]
 pub struct Preview {
-    /// Since: Odyssey Desktop 0.6.5.
     pub color: RgbImage,
     /// Centers of the detected dots in the color image.
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
     pub dots: Vec<Point2<f32>>,
     /// Screen corners (top left, top right, bottom right, bottom left) in the
     /// color image, when the pattern was found.
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
     pub screen_quad: Option<[Point2<f32>; 4]>,
-    /// Since: Odyssey Desktop 0.6.5.
     pub dots_matched: usize,
-    /// Since: Odyssey Desktop 0.6.5.
     pub dots_expected: usize,
     /// Share of the screen region with usable depth, `0..=1`.
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
     pub depth_coverage: Option<f32>,
     /// Distance from the camera to the screen in meters.
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
     pub distance_m: Option<f32>,
-    /// Since: Odyssey Desktop 0.6.5.
     pub tilt: Option<Tilt>,
     /// Whether the pattern's border ring is visible: `Cropped` means the
     /// display shows less than the whole image (overscan). Only blocks
     /// [`Hint::Ready`] when [`SessionOptions::require_visible_edges`] is set.
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
     pub edges: EdgeCheck,
-    /// Since: Odyssey Desktop 0.6.5.
     pub hint: Hint,
 }
 
 impl Preview {
-    /// Since: Odyssey Desktop 0.6.5.
     pub fn is_ready(&self) -> bool {
         self.hint == Hint::Ready
     }
 }
 
 /// Progress of a measurement, for a progress display.
-///
-/// Since: Odyssey Desktop 0.6.5.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Step {
-    /// Since: Odyssey Desktop 0.6.5.
-    Capturing {
-        #[doc = "Since: Odyssey Desktop 0.6.5."]
-        frame: usize,
-        #[doc = "Since: Odyssey Desktop 0.6.5."]
-        total: usize,
-    },
-    /// Since: Odyssey Desktop 0.6.5.
+    Capturing { frame: usize, total: usize },
     Solving,
-    /// Since: Odyssey Desktop 0.6.5.
     Done,
 }
 
-/// Since: Odyssey Desktop 0.6.5.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ScreenSummary {
     /// Width and height in meters.
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
     pub size_m: [f64; 2],
-    /// Since: Odyssey Desktop 0.6.5.
     pub diagonal_in: f64,
-    /// Since: Odyssey Desktop 0.6.5.
     pub size_source: SizeSource,
-    /// Since: Odyssey Desktop 0.6.5.
     pub size_check: Option<SizeCheck>,
-    /// Since: Odyssey Desktop 0.6.5.
     pub edges: EdgeCheck,
-    /// Since: Odyssey Desktop 0.6.5.
     pub plane_rmse_m: f64,
-    /// Since: Odyssey Desktop 0.6.5.
     pub plane_max_error_m: f64,
-    /// Since: Odyssey Desktop 0.6.5.
     pub dots_used: usize,
-    /// Since: Odyssey Desktop 0.6.5.
     pub quad_px: [Point2<f32>; 4],
 }
 
-/// Since: Odyssey Desktop 0.6.5.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MarkerHint {
-    /// Since: Odyssey Desktop 0.6.5.
     Ready,
     /// No bright spots at all: markers off, or the infrared view is blocked.
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
     NoMarkers,
-    /// Since: Odyssey Desktop 0.6.5.
     TooFewMarkers {
-        /// Since: Odyssey Desktop 0.6.5.
         found: usize,
     },
     /// Not six spots on or near the screen. The markers cannot be told from other lights.
-    ///
-    /// Since: Odyssey Desktop 0.6.7.
     WrongCount {
-        /// Since: Odyssey Desktop 0.6.7.
         near_screen: usize,
     },
     /// Six spots on the screen, but no three of them make the row the tracker needs.
-    ///
-    /// Since: Odyssey Desktop 0.6.7.
     NoRow,
 }
 
-/// Since: Odyssey Desktop 0.6.5.
 #[derive(Debug, Clone)]
 pub struct MarkerPreview {
-    /// Since: Odyssey Desktop 0.6.5.
     pub ir: GrayImage,
     /// Bright spots in the infrared image.
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
     pub blobs: Vec<Point2<f32>>,
     /// Index into `blobs` for each of the six markers when they were matched.
     /// Matching needs a measured screen. Without one, `Ready` only means that
     /// at least six spots are visible.
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
     pub matched: Option<[usize; 6]>,
-    /// Since: Odyssey Desktop 0.6.5.
     pub hint: MarkerHint,
 }
 
-/// Since: Odyssey Desktop 0.6.5.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MarkerSummary {
     /// Marker positions in meters in the screen frame, in the order of
     /// `ScreenCalibration::object_points`.
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
     pub points_m: [Point2<f64>; 6],
     /// See [`Review::seed_circle`].
-    ///
-    /// Since: Odyssey Desktop 0.6.7.
     pub seed_circle: Option<Circle>,
 }
 
 /// Data for the review screen.
-///
-/// Since: Odyssey Desktop 0.6.5.
 #[derive(Debug, Clone)]
 pub struct Review {
     /// Color frame the pattern was measured in.
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
     pub color: RgbImage,
-    /// Since: Odyssey Desktop 0.6.5.
     pub plane_rmse_m: f64,
-    /// Since: Odyssey Desktop 0.6.5.
     pub plane_max_error_m: f64,
-    /// Since: Odyssey Desktop 0.6.5.
     pub plane_inliers: usize,
-    /// Since: Odyssey Desktop 0.6.5.
     pub screen_quad_px: [Point2<f32>; 4],
     /// Marker positions in the color image.
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
     pub marker_px: [Point2<f32>; 6],
-    /// Since: Odyssey Desktop 0.6.5.
     pub size_m: [f64; 2],
-    /// Since: Odyssey Desktop 0.6.5.
     pub diagonal_in: f64,
     /// Where `size_m` comes from.
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
     pub size_source: SizeSource,
     /// The depth-measured size against the declared one, when one was declared.
     /// Check [`SizeCheck::disagrees`] to warn about overscan or a wrong size.
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
     pub size_check: Option<SizeCheck>,
     /// Whether the pattern's border was visible when the screen was measured.
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
     pub edges: EdgeCheck,
-    /// Since: Odyssey Desktop 0.6.5.
     pub dots_used: usize,
-    /// Since: Odyssey Desktop 0.6.5.
     pub dots_expected: usize,
     /// The circle through the first three markers, where the tracker's seed solve is
     /// ill-conditioned for a camera whose position, projected onto the screen's plane, is on
     /// it. `None` when the three are collinear.
-    ///
-    /// Since: Odyssey Desktop 0.6.7.
     pub seed_circle: Option<Circle>,
     /// Whether IMU data aligned the result to gravity.
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
     pub gravity_aligned: bool,
 }
 
-/// Since: Odyssey Desktop 0.6.5.
 #[derive(Debug, Clone)]
 pub struct Calibration {
-    /// Since: Odyssey Desktop 0.6.5.
     pub calibration: ScreenCalibration<f32>,
-    /// Since: Odyssey Desktop 0.6.5.
     pub review: Review,
 }
 
@@ -452,27 +320,17 @@ fn average_markers(
 }
 
 /// What an attempt looked at: the frames the solver and the marker search used.
-///
-/// Since: Odyssey Desktop 0.6.7.
 #[derive(Debug, Clone)]
 pub struct AttemptFrames {
-    /// Since: Odyssey Desktop 0.6.7.
     pub geometry: CameraGeometry,
     /// Color, depth and infrared of every frame in the screen burst.
-    ///
-    /// Since: Odyssey Desktop 0.6.7.
     pub screen_burst: Vec<Frames>,
     /// The infrared frames of the latest marker measurement.
-    ///
-    /// Since: Odyssey Desktop 0.6.7.
     pub marker_burst_ir: Vec<GrayImage>,
     /// The latest infrared frame shown while positioning for the markers.
-    ///
-    /// Since: Odyssey Desktop 0.6.7.
     pub marker_preview_ir: Option<GrayImage>,
 }
 
-/// Since: Odyssey Desktop 0.6.5.
 pub struct Session {
     stream: Box<dyn CameraStream>,
     geometry: CameraGeometry,
@@ -565,8 +423,6 @@ fn best_effort<T>(what: &str, result: Result<T, CameraError>) {
 impl Session {
     /// Starts a session on an open camera. `aspect` is the screen's width over
     /// height, which fixes the pattern.
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
     pub fn start(mut stream: Box<dyn CameraStream>, aspect: f64, options: SessionOptions) -> Self {
         let geometry = *stream.geometry();
         // Depth quality depends on the projector, and a previous session may
@@ -613,8 +469,6 @@ impl Session {
     }
 
     /// The pattern the screen must display.
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
     pub fn pattern(&self) -> &Pattern {
         &self.pattern
     }
@@ -622,8 +476,6 @@ impl Session {
     /// Everything the attempt looked at, for a diagnostic bundle: the screen burst
     /// (the one that failed, else the one the screen was measured from) and the
     /// infrared frames of the latest marker measurement and preview.
-    ///
-    /// Since: Odyssey Desktop 0.6.7.
     pub fn attempt_frames(&self) -> AttemptFrames {
         AttemptFrames {
             geometry: self.geometry,
@@ -637,17 +489,14 @@ impl Session {
         }
     }
 
-    /// Since: Odyssey Desktop 0.6.5.
     pub fn geometry(&self) -> &CameraGeometry {
         &self.geometry
     }
 
-    /// Since: Odyssey Desktop 0.6.5.
     pub fn screen_fit(&self) -> Option<&ScreenFit> {
         self.screen.as_ref().map(|s| &s.fit)
     }
 
-    /// Since: Odyssey Desktop 0.6.5.
     pub fn tilt(&self) -> Option<Tilt> {
         self.gravity.tilt()
     }
@@ -743,8 +592,6 @@ impl Session {
     /// at once while the camera is in marker mode and at the next entry
     /// otherwise, so a UI can offer an exposure slider next to the live marker
     /// preview.
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
     /// # Errors
     ///
     /// Returns [`SessionError::Camera`] if the camera refuses exposure or
@@ -763,8 +610,6 @@ impl Session {
     }
 
     /// Grabs one frame and reports whether the screen is ready to measure.
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
     /// # Errors
     ///
     /// Returns [`SessionError::Camera`] if frame capture fails.
@@ -844,8 +689,6 @@ impl Session {
     }
 
     /// Captures a burst while the pattern is shown and measures the screen.
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
     /// # Errors
     ///
     /// Returns [`SessionError::Camera`] for capture or camera-data failures,
@@ -907,8 +750,6 @@ impl Session {
     }
 
     /// Switches the camera to marker detection and reports what it sees.
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
     /// # Errors
     ///
     /// Returns [`SessionError::Camera`] if switching modes or frame capture
@@ -953,8 +794,6 @@ impl Session {
 
     /// Measures the six markers from a short burst of infrared frames. Needs
     /// [`measure_screen`](Self::measure_screen) first.
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
     /// # Errors
     ///
     /// Returns [`SessionError::ScreenNotMeasured`] when no screen fit exists,
@@ -1006,8 +845,6 @@ impl Session {
     }
 
     /// The calibration and review data, once the screen and markers are measured.
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
     /// # Errors
     ///
     /// Returns [`SessionError::ScreenNotMeasured`] or
@@ -1024,8 +861,6 @@ impl Session {
     /// review screen can offer it after the stream has stopped. Reuses the
     /// gravity frame captured with the screen, not later marker-phase IMU
     /// readings. Equals `finish` when no size was declared.
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
     /// # Errors
     ///
     /// Returns [`SessionError::ScreenNotMeasured`] or

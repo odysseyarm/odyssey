@@ -14,27 +14,18 @@ use std::str::FromStr;
 ///
 /// Variants are ordered with local Dev versions before published Nightly and
 /// Stable versions of the same numeric core.
-/// Since: Odyssey Desktop (unreleased).
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum FirmwareChannel {
     /// The device reported no readable version. Every field of its
     /// [`FirmwareVersion`] is zero.
-    ///
-    /// Since: Odyssey Desktop (unreleased).
     #[default]
     Unknown = 0,
     /// A build stamped with `-nightly.<date>.t<time>.g<commit>`.
-    ///
-    /// Since: Odyssey Desktop (unreleased).
     Nightly = 1,
     /// A plain `X.Y.Z` release.
-    ///
-    /// Since: Odyssey Desktop (unreleased).
     Stable = 2,
     /// A local development build stamped with `-dev` and optional source commit.
-    ///
-    /// Since: Odyssey Desktop (unreleased).
     Dev = 3,
 }
 
@@ -60,43 +51,26 @@ impl Ord for FirmwareChannel {
 ///
 /// Total ordering compares the numeric core, channel, and build metadata.
 /// Dev versions sort before Nightly and Stable at the same numeric core.
-///
-/// Since: Odyssey Desktop (unreleased).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct FirmwareVersion {
     /// `[major, minor, patch]`.
-    ///
-    /// Since: Odyssey Desktop (unreleased).
     pub core: [u32; 3],
-    /// Since: Odyssey Desktop (unreleased).
     pub channel: FirmwareChannel,
     /// UTC build date as `YYYYMMDD`, 0 unless Nightly.
-    ///
-    /// Since: Odyssey Desktop (unreleased).
     pub date: u32,
     /// UTC build time as `HHMMSS`, 0 unless Nightly.
-    ///
-    /// Since: Odyssey Desktop (unreleased).
     pub time: u32,
     /// First 12 hex digits of source commit as raw bytes.
-    ///
-    /// Since: Odyssey Desktop (unreleased).
     pub commit: [u8; 6],
     /// False for a plain `-dev` stamp, which reports no source revision.
-    ///
-    /// Since: Odyssey Desktop (unreleased).
     pub source_known: bool,
     /// True when a Dev build's source tree had uncommitted changes.
-    ///
-    /// Since: Odyssey Desktop (unreleased).
     pub dirty: bool,
 }
 
 impl FirmwareVersion {
     /// `self` unless the device reported no version.
-    ///
-    /// Since: Odyssey Desktop (unreleased).
     #[must_use]
     pub fn known(self) -> Option<Self> {
         (self.channel != FirmwareChannel::Unknown).then_some(self)
@@ -104,8 +78,6 @@ impl FirmwareVersion {
 }
 
 /// The text is neither a Stable, Nightly, nor Dev Odyssey firmware version.
-///
-/// Since: Odyssey Desktop (unreleased).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("not an Odyssey firmware version")]
 pub struct ParseFirmwareVersionError;

@@ -8,7 +8,6 @@
 
 use core::sync::atomic::{AtomicU8, Ordering};
 
-/// Since: Odyssey Desktop 0.7.0.
 pub use better_boot::{BootState, BootStateManager};
 use embassy_nrf::nvmc::Nvmc;
 
@@ -37,7 +36,6 @@ fn running_slot() -> u8 {
     u8::from(running_slot as *const () as usize >= &raw const __bootloader_app_b_start as usize)
 }
 
-/// Since: Odyssey Desktop 0.7.0.
 #[derive(Debug)]
 pub struct BootConfirmation;
 
@@ -45,8 +43,6 @@ impl BootConfirmation {
     /// Marks the current boot as successful in flash and caches the resulting
     /// slots for [`Self::request_dfu_with`]. The application calls this once it
     /// has booted.
-    ///
-    /// Since: Odyssey Desktop 0.7.0.
     pub fn mark_booted(nvmc: &mut Nvmc<'_>) -> Result<(), ()> {
         let manager = boot_state_manager();
 
@@ -87,8 +83,6 @@ impl BootConfirmation {
 
     /// Requests DFU by writing SWAP_MAGIC to the flash state page, keeping the
     /// active and pending slots cached at the last confirm.
-    ///
-    /// Since: Odyssey Desktop 0.7.0.
     pub fn request_dfu_with(nvmc: &mut Nvmc<'_>) -> Result<(), ()> {
         let manager = boot_state_manager();
 

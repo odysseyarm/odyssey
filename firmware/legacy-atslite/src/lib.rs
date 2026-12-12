@@ -4,31 +4,21 @@
 )]
 #![no_std]
 
-/// Since: Odyssey Desktop 0.7.0.
 pub mod battery_model;
-/// Since: Odyssey Desktop 0.7.0.
 pub mod imu;
-/// Since: Odyssey Desktop 0.7.0.
 pub mod l2cap;
-/// Since: Odyssey Desktop 0.7.0.
 pub mod pins;
-/// Since: Odyssey Desktop 0.7.0.
 pub mod platform;
 
-/// Since: Odyssey Desktop 0.7.0.
 pub use atslite_common::{
     ble, device_control, device_control_task, nrf5340_init, pmic_leds, power, power_button,
     power_state, utils,
 };
-/// Since: Odyssey Desktop 0.7.0.
 pub use embassy_executor;
-/// Since: Odyssey Desktop 0.7.0.
 pub use embassy_nrf;
 use embassy_nrf::{bind_interrupts, gpio, interrupt, pac, peripherals, spim, twim};
 // legacy-common: object mode, settings and the rest of the board-independent code.
-/// Since: Odyssey Desktop 0.7.0.
 pub use legacy_common;
-/// Since: Odyssey Desktop 0.7.0.
 pub use platform::AtslitePlatform;
 
 bind_interrupts!(pub struct Irqs {
@@ -45,7 +35,6 @@ bind_interrupts!(pub struct Irqs {
         gpio::InterruptHandler<peripherals::P0_21>;
 });
 
-/// Since: Odyssey Desktop 0.7.0.
 #[derive(Debug)]
 pub struct TimerIrq;
 

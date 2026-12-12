@@ -46,16 +46,10 @@ pub struct DeviceClient {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Bond {
     /// Identity address of the bonded host, little-endian as on air.
-    ///
-    /// Since: Unreleased.
     pub bd_addr: [u8; 6],
     /// This host holds the unit's BLE link now.
-    ///
-    /// Since: Unreleased.
     pub connected: bool,
     /// The bonded host is the Bluetooth adapter of the computer running the hub.
-    ///
-    /// Since: Unreleased.
     pub this_computer: bool,
 }
 
@@ -131,8 +125,7 @@ impl Client {
     /// [`ClientError::Io`] if the socket name is invalid on this platform,
     /// [`ClientError::Transport`] if no hub accepts the connection.
     ///
-    /// # Since
-    /// Odyssey Desktop 0.5.0 (earliest tagged release).
+    /// Since: Odyssey Desktop 0.5.0 (earliest tagged release).
     pub async fn connect() -> Result<Self, ClientError> {
         let name = if GenericNamespaced::is_supported() {
             "@odyhub.sock".to_ns_name::<GenericNamespaced>()?
@@ -600,7 +593,7 @@ impl DeviceClient {
     ///
     /// # Errors
     /// Returns an error if the device transport or OTA RPC fails.
-    /// Since: Odyssey Desktop (unreleased).
+    /// Since: Unreleased.
     pub async fn exchange_ota(
         &self,
         frame: Vec<u8>,

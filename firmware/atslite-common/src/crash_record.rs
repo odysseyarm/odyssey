@@ -13,16 +13,11 @@ use cortex_m_rt::ExceptionFrame;
 const MAGIC: u32 = 0x4352_4154;
 
 /// What ended the previous boot.
-///
-/// Since: Odyssey Desktop 0.7.1.
 #[derive(Clone, Copy, PartialEq, Eq, defmt::Format, Debug)]
 #[repr(u32)]
 pub enum CrashKind {
-    /// Since: Odyssey Desktop 0.7.1.
     Panic = 1,
     /// A hard fault, including a UsageFault escalated from an MSPLIM stack overflow.
-    ///
-    /// Since: Odyssey Desktop 0.7.1.
     Fault = 2,
 }
 
@@ -85,8 +80,6 @@ fn store(kind: CrashKind, pc: u32, lr: u32) {
 }
 
 /// Logs and clears the record left by the previous boot, with the reset reason.
-///
-/// Since: Odyssey Desktop 0.7.1.
 pub fn report_previous_boot() {
     // Read only: the boards' boot VBUS policy reads and clears RESETREAS after this.
     let reason = embassy_nrf::pac::RESET.resetreas().read();

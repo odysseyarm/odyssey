@@ -1,12 +1,9 @@
 use nalgebra::Matrix3;
 use odyssey_common::MARKER_PATTERN_LEN;
 
-/// Since: Odyssey Desktop 0.6.0.
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug)]
 pub struct ScreenInfo {
-    /// Since: Odyssey Desktop 0.6.0.
     pub screen_dimensions_meters: [f32; 2],
-    /// Since: Odyssey Desktop 0.6.0.
     pub marker_points: [nalgebra::Point3<f32>; MARKER_PATTERN_LEN],
 }
 

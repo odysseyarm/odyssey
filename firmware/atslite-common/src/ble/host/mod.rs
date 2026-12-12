@@ -19,9 +19,7 @@ mod icmsg_config {
         static __icmsg_rx_end: u32;
     }
 
-    /// Since: Odyssey Desktop 0.7.0.
     pub(super) const ALIGN: usize = 4;
-    /// Since: Odyssey Desktop 0.7.0.
     pub(super) fn get_icmsg_config() -> icmsg::MemoryConfig {
         // Linker symbols delimit a region, not one Rust allocation.
         let header_len = size_of::<icmsg::transport::SharedMemoryRegionHeader<ALIGN>>();
@@ -46,9 +44,6 @@ mod icmsg_config {
 /// # Safety
 /// Writes SPU_S registers and trusts the linker-provided ICMSG symbol layout.
 /// Any `extdomain_idx` must name an implemented EXTDOMAIN slot.
-///
-/// # Since
-/// Odyssey Desktop 0.7.0.
 pub unsafe fn grant_spu(extdomain_idx: Option<usize>) {
     use embassy_nrf::pac::spu::vals;
 
@@ -100,11 +95,9 @@ pub unsafe fn grant_spu(extdomain_idx: Option<usize>) {
     }
 }
 
-/// Since: Odyssey Desktop 0.7.0.
 pub type BleController =
     ExternalController<MyTransport<NoopRawMutex, IpcWait<'static>, IpcNotify<'static>>, 10>;
 
-/// Since: Odyssey Desktop 0.7.0.
 pub async fn init(mut ipc: Ipc<'static>) -> BleController {
     Phase::NetCore.publish();
     // SAFETY: valid linker symbols are supplied by the board linker script; slot 0 is the network core and has not started.
@@ -154,7 +147,6 @@ pub async fn init(mut ipc: Ipc<'static>) -> BleController {
     ExternalController::new(driver)
 }
 
-/// Since: Odyssey Desktop 0.7.0.
 #[expect(
     missing_debug_implementations,
     reason = "fields are embassy or driver types without Debug"
@@ -163,7 +155,6 @@ pub struct IpcNotify<'d> {
     trigger: ipc::EventTrigger<'d>,
 }
 
-/// Since: Odyssey Desktop 0.7.0.
 #[expect(
     missing_debug_implementations,
     reason = "fields are embassy or driver types without Debug"

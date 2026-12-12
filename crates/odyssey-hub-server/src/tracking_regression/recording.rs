@@ -9,27 +9,19 @@ use super::{
     Trace,
 };
 
-/// Since: Odyssey Desktop 0.7.0.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RecordingTemplate {
-    /// Since: Odyssey Desktop 0.7.0.
     pub name: String,
-    /// Since: Odyssey Desktop 0.7.0.
     pub source: RecordingSource,
-    /// Since: Odyssey Desktop 0.7.0.
     pub screens: Vec<Screen>,
-    /// Since: Odyssey Desktop 0.7.0.
     pub thresholds: Thresholds,
 }
 
-/// Since: Odyssey Desktop 0.7.0.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RecordingSource {
-    /// Since: Odyssey Desktop 0.7.0.
     pub id: String,
-    /// Since: Odyssey Desktop 0.7.0.
     pub device_uuid: [u8; 6],
 }
 
@@ -40,8 +32,6 @@ pub struct RecordingSource {
 /// # Errors
 /// Returns an error for I/O failures, a recording whose header this build does not read,
 /// oversized or empty recordings, backward or overflowing arrival timestamps, or an invalid trace.
-///
-/// Since: Odyssey Desktop 0.7.0.
 pub fn import_recording(path: &Path, template: RecordingTemplate) -> Result<Trace, Error> {
     if std::fs::metadata(path)?.len() > MAX_INPUT_BYTES {
         return Err(Error::Invalid("recording exceeds 64 MiB".into()));

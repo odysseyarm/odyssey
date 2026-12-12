@@ -19,9 +19,7 @@ macro_rules! impl_from_simple {
 /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
 #[derive(uniffi::Record, Clone, Debug)]
 pub struct Device {
-    /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
     pub uuid: Vec<u8>,
-    /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
     pub transport: common::device::Transport,
     /// Whether the hub holds a control link.
     ///
@@ -35,17 +33,12 @@ pub struct Device {
     ///
     /// Since: Unreleased.
     pub auto_transport: bool,
-    /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
     pub firmware_version: Option<Vec<u32>>,
-    /// Since: UniFFI SDK (unreleased).
+    /// Since: Unreleased.
     pub firmware_version_string: Option<String>,
-    /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
     pub events_transport: common::device::EventsTransport,
-    /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
     pub events_connected: bool,
-    /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
     pub product_id: Option<u16>,
-    /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
     pub name: String,
     /// Whether the hub has a settled reading for `netcore_version`.
     ///
@@ -70,26 +63,18 @@ pub struct Device {
 /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
 #[derive(uniffi::Enum, Clone, Debug)]
 pub enum Event {
-    /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
     AccessoryEvent(AccessoryEvent),
-    /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
     DeviceEvent(DeviceEvent),
-    /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
     DonglePairingResult(DonglePairingResult),
 }
 
 /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
 #[derive(uniffi::Record, Clone, Debug)]
 pub struct DonglePairingResult {
-    /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
     pub dongle_id: String,
-    /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
     pub success: bool,
-    /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
     pub paired_address: Vec<u8>,
-    /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
     pub paired_name: String,
-    /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
     pub error: String,
 }
 
@@ -103,170 +88,122 @@ pub struct DeviceEvent {
 /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
 #[derive(uniffi::Enum, Clone, Debug)]
 pub enum DeviceEventKind {
-    /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
     AccelerometerEvent(AccelerometerEvent),
-    /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
     TrackingEvent(TrackingEvent),
-    /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
     ImpactEvent(ImpactEvent),
-    /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
     ZeroResult(bool),
-    /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
     SaveZeroResult(bool),
     /// The device snapshot reflects a change in its state.
     ///
     /// Since: Unreleased.
     StateChanged,
-    /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
     PairingResult(PairingResult),
-    /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
     BatteryEvent(BatteryEvent),
 }
 
 /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
 #[derive(uniffi::Record, Clone, Debug)]
 pub struct PairingResult {
-    /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
     pub success: bool,
-    /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
     pub paired_address: Vec<u8>,
-    /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
     pub paired_name: String,
-    /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
     pub error: String,
 }
 
 /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
 #[derive(uniffi::Record, Clone, Debug)]
 pub struct BatteryEvent {
-    /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
     pub percent: u8,
-    /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
     pub charging: bool,
 }
 
 /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
 #[derive(uniffi::Record, Clone, Debug)]
 pub struct AccessoryEvent {
-    /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
     pub info: AccessoryInfo,
-    /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
     pub kind: AccessoryEventKind,
 }
 
 /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
 #[derive(uniffi::Enum, Clone, Debug)]
 pub enum AccessoryEventKind {
-    /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
     Connect(Option<u64>),
-    /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
     Disconnect,
-    /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
     AssignmentChange(Option<u64>),
 }
 
 /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
 #[derive(uniffi::Record, Clone, Debug)]
 pub struct AccelerometerEvent {
-    /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
     pub timestamp: u32,
-    /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
     pub accel: crate::funny::Vector3f32,
-    /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
     pub gyro: crate::funny::Vector3f32,
-    /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
     pub euler_angles: crate::funny::Vector3f32,
 }
 
 /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
 #[derive(uniffi::Record, Clone, Debug)]
 pub struct TrackingEvent {
-    /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
     pub timestamp: u32,
-    /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
     pub aimpoint: crate::funny::Vector2f32,
-    /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
     pub pose: Pose,
-    /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
     pub distance: f32,
-    /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
     pub screen_id: u32,
 }
 
 /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
 #[derive(uniffi::Record, Clone, Debug)]
 pub struct ImpactEvent {
-    /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
     pub timestamp: u32,
 }
 
 /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
 #[derive(uniffi::Record, Clone, Debug, Default)]
 pub struct Pose {
-    /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
     pub rotation: crate::funny::Matrix3f32,
-    /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
     pub translation: crate::funny::Matrix3x1f32,
 }
 
 /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
 #[derive(uniffi::Record, Clone, Debug)]
 pub struct ScreenInfo {
-    /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
     pub id: u8,
-    /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
     pub tl: crate::funny::Vector2f32,
-    /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
     pub tr: crate::funny::Vector2f32,
-    /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
     pub bl: crate::funny::Vector2f32,
-    /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
     pub br: crate::funny::Vector2f32,
 }
 
 /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
 #[derive(uniffi::Enum, Clone, Debug)]
 pub enum AccessoryType {
-    /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
     DryFireMag,
-    /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
     MantisX,
-    /// Since: UniFFI SDK (unreleased).
+    /// Since: Unreleased.
     MarkerControlBoard,
 }
 
-/// Since: UniFFI SDK (unreleased).
+/// Since: Unreleased.
 #[derive(uniffi::Enum, Clone, Debug, PartialEq, Eq)]
 pub enum AccessoryRadio {
-    /// Since: UniFFI SDK (unreleased).
-    Native {
-        #[doc = "Since: UniFFI SDK (unreleased)."]
-        id: String,
-    },
-    /// Since: UniFFI SDK (unreleased).
-    Dongle {
-        #[doc = "Since: UniFFI SDK (unreleased)."]
-        id: String,
-    },
+    Native { id: String },
+    Dongle { id: String },
 }
 
 /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
 #[derive(uniffi::Record, Clone, Debug)]
 pub struct AccessoryInfo {
-    /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
     pub name: String,
-    /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
     pub ty: AccessoryType,
-    /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
     pub assignment: Option<u64>,
     /// Zero-based screen index; `None` leaves a marker board unassigned.
     ///
-    /// Since: UniFFI SDK (unreleased).
+    /// Since: Unreleased.
     #[uniffi(default = None)]
     pub screen_id: Option<u8>,
     /// `None` selects the system Bluetooth radio.
     ///
-    /// Since: UniFFI SDK (unreleased).
+    /// Since: Unreleased.
     #[uniffi(default = None)]
     pub radio: Option<AccessoryRadio>,
 }
@@ -274,27 +211,21 @@ pub struct AccessoryInfo {
 /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
 #[derive(uniffi::Record, Clone, Debug)]
 pub struct AccessoryStatus {
-    /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
     pub info: AccessoryInfo,
-    /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
     pub connected: bool,
 }
 
 /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
 #[derive(uniffi::Record, Clone, Debug)]
 pub struct AccessoryMapEntry {
-    /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
     pub key: u64,
-    /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
     pub status: AccessoryStatus,
 }
 
 /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
 #[derive(uniffi::Record, Clone, Debug)]
 pub struct AccessoryInfoMapEntry {
-    /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
     pub key: u64,
-    /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
     pub info: AccessoryInfo,
 }
 

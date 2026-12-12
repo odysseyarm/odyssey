@@ -6,7 +6,6 @@ use legacy_common::platform::Link;
 use crate::imu::{AtsliteImu, AtsliteImuInterrupt};
 use crate::l2cap::AtsliteL2capChannels;
 
-/// Since: Odyssey Desktop 0.7.0.
 #[derive(Debug)]
 pub struct AtslitePlatform;
 

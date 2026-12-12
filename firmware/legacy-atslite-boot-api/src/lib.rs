@@ -7,7 +7,6 @@
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use better_boot::{BOOT_MAGIC, STATE_MAGIC};
-/// Since: Odyssey Desktop 0.7.0.
 pub use better_boot::{BootState, BootStateManager};
 use embassy_nrf::nvmc::Nvmc;
 
@@ -39,14 +38,11 @@ fn is_running_trial(state: &BootState, running: u8) -> bool {
     state.active_slot != running && state.pending_slot == running && state.boot_counter != 0
 }
 
-/// Since: Odyssey Desktop 0.7.0.
 #[derive(Debug)]
 pub struct BootConfirmation;
 
 impl BootConfirmation {
     /// Reads the boot metadata for runtime DFU without changing flash. Call before serving DFU.
-    ///
-    /// Since: Unreleased.
     pub fn cache_boot_state() {
         let state = boot_state_manager().read();
         let slots = [state.active_slot, state.pending_slot, state.boot_counter, 0];
@@ -58,8 +54,6 @@ impl BootConfirmation {
     /// # Errors
     ///
     /// Returns an error if the journal or boot metadata cannot be written.
-    ///
-    /// Since: Odyssey Desktop 0.7.0.
     pub fn mark_booted(nvmc: &mut Nvmc<'_>) -> Result<(), ()> {
         let manager = boot_state_manager();
         let running = running_slot();
@@ -96,8 +90,6 @@ impl BootConfirmation {
     }
 
     /// Requests DFU by writing SWAP_MAGIC and the cached boot metadata. The journal is not changed.
-    ///
-    /// Since: Odyssey Desktop 0.7.0.
     pub fn request_dfu_with(nvmc: &mut Nvmc<'_>) -> Result<(), ()> {
         // The USB reset is deferred even if the marker write fails.
         DFU_REQUESTED.store(true, Ordering::Release);

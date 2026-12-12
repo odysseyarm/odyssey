@@ -6,8 +6,6 @@ use std::path::{Path, PathBuf};
 use odyssey_common::{MAX_SCREEN_ID, ScreenCalibration};
 
 /// File name the hub reads for screen `id`.
-///
-/// Since: Odyssey Desktop 0.6.5.
 pub fn screen_file_name(id: u8) -> String {
     format!("screen_{id}.json")
 }
@@ -17,8 +15,6 @@ pub fn screen_file_name(id: u8) -> String {
 /// `rotation` uses `[i, j, k, w]`, `homography` uses nine column-major values,
 /// and `object_points` uses six `[x, y, z]` triples. Invalid numeric data is
 /// rejected.
-///
-/// Since: Odyssey Desktop 0.6.5.
 /// # Errors
 ///
 /// Returns a serialization error when calibration validation or JSON
@@ -33,8 +29,6 @@ pub fn calibration_to_json(
 }
 
 /// Deserializes and validates bounds, coordinates and the rotation quaternion.
-///
-/// Since: Odyssey Desktop 0.6.5.
 /// # Errors
 ///
 /// Returns a deserialization error for malformed JSON or calibration data
@@ -60,8 +54,6 @@ fn check_id(id: u8) -> io::Result<()> {
 /// Writes `screen_<id>.json` into `screens_dir`, creating the directory. The
 /// write goes through a temporary file so the hub never reads a partial
 /// calibration. Returns the file's path.
-///
-/// Since: Odyssey Desktop 0.6.5.
 /// # Errors
 ///
 /// Returns an I/O error when `id` exceeds [`MAX_SCREEN_ID`], directory or file
@@ -87,7 +79,6 @@ pub fn save_calibration(
     Ok(path)
 }
 
-/// Since: Odyssey Desktop 0.6.5.
 /// # Errors
 ///
 /// Returns an I/O error when `id` exceeds [`MAX_SCREEN_ID`], reading fails, or

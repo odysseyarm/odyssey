@@ -37,8 +37,6 @@ const VENDOR_ID: u16 = 0x1915;
 ///
 /// Device IO runs on the tokio runtime. [`ConfigWindow::poll_events`] applies
 /// results even when this window is hidden.
-///
-/// Since: Odyssey Desktop 0.7.0.
 pub struct ConfigWindow {
     runtime: tokio::runtime::Handle,
     runner: Arc<Mutex<MotRunner>>,
@@ -85,8 +83,6 @@ impl std::fmt::Debug for ConfigWindow {
 
 impl ConfigWindow {
     /// Creates the window. Simulation explicitly disables physical discovery.
-    ///
-    /// Since: Odyssey Desktop 0.7.0.
     pub fn new(
         runner: Arc<Mutex<MotRunner>>,
         runtime: tokio::runtime::Handle,
@@ -130,16 +126,12 @@ impl ConfigWindow {
 
     /// The connected device, if any. Cloning a device is not free, so compare
     /// [`ConfigWindow::device_revision`] first.
-    ///
-    /// Since: Odyssey Desktop 0.7.0.
     pub fn device(&self) -> Option<VmDevice> {
         self.device.clone()
     }
 
     /// Increments every time the connected device changes: connect,
     /// disconnect, or switching to another device.
-    ///
-    /// Since: Odyssey Desktop 0.7.0.
     pub fn device_revision(&self) -> u64 {
         self.device_revision
     }
@@ -148,23 +140,17 @@ impl ConfigWindow {
     }
 
     /// Increments when the tracker adopts settings from a connect, reload or apply.
-    ///
-    /// Since: Odyssey Desktop 0.7.0.
     pub fn config_revision(&self) -> u64 {
         self.config_revision
     }
 
     /// The device's accepted configuration, never an unapplied form edit.
-    ///
-    /// Since: Odyssey Desktop 0.7.0.
     pub fn applied_accel_config(&self) -> AccelConfig {
         self.applied_accel_config
     }
 
     /// Whether async config work is pending. Recording must not start until
     /// pending device reads/writes and their UI-thread completion have finished.
-    ///
-    /// Since: Odyssey Desktop 0.7.0.
     pub fn busy(&self) -> bool {
         self.operation.is_some()
     }
@@ -259,8 +245,6 @@ impl ConfigWindow {
     }
 
     /// Draws the configuration window.
-    ///
-    /// Since: Odyssey Desktop 0.7.0.
     pub fn show(&mut self, ui: &mut egui::Ui) {
         self.poll_events();
         self.expire_flash(ui.ctx());
@@ -274,8 +258,6 @@ impl ConfigWindow {
     }
 
     /// Applies async results independently of whether the viewport is visible.
-    ///
-    /// Since: Odyssey Desktop 0.7.0.
     pub fn poll_events(&mut self) {
         let completed = self.task.as_mut().and_then(|task| {
             let mut context = std::task::Context::from_waker(&self.task_waker);

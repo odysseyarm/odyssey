@@ -22,26 +22,15 @@ const MAX_MARKERS: usize = 16;
 /// The tracking state shared between the UI and the device-stream tasks.
 ///
 /// Lock order is the runner first, then `packets` or `datapoints`.
-///
-/// Since: Odyssey Desktop 0.6.0.
 pub struct MotRunner {
-    /// Since: Odyssey Desktop 0.6.0.
     pub state: crate::MotState,
-    /// Since: Odyssey Desktop 0.6.0.
     pub device: Option<VmDevice>,
-    /// Since: Odyssey Desktop 0.6.0.
     pub general_config: GeneralSettings,
-    /// Since: Odyssey Desktop 0.6.0.
     pub record_impact: bool,
-    /// Since: Odyssey Desktop 0.6.0.
     pub record_packets: bool,
-    /// Since: Odyssey Desktop 0.6.0.
     pub datapoints: Arc<Mutex<Vec<TestFrame>>>,
-    /// Since: Odyssey Desktop 0.6.0.
     pub packets: Arc<Mutex<Vec<(u128, UnitMsg)>>>,
-    /// Since: Odyssey Desktop 0.6.0.
     pub wfnf_realign: bool,
-    /// Since: Odyssey Desktop 0.6.0.
     pub screen_calibrations: ArrayVec<
         (u8, odyssey_common::ScreenCalibration<f32>),
         { (odyssey_common::MAX_SCREEN_ID + 1) as usize },
@@ -79,8 +68,6 @@ impl MotRunner {
 ///
 /// Returns an error when no device is selected or any subscribed device stream
 /// fails.
-///
-/// Since: Odyssey Desktop 0.6.0.
 pub async fn run(runner: Arc<Mutex<MotRunner>>) -> Result<()> {
     let device = runner.lock().device.clone().context("no device selected")?;
     tokio::select! {

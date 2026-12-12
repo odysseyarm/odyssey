@@ -17,7 +17,6 @@
 //! Image capture is one-way until the board's reboot/power-cycle recovery workflow.
 //! Stopping reception must never recreate a register SPI master on these pins.
 
-/// Since: Odyssey Desktop 0.6.0.
 pub mod types;
 mod u2048;
 
@@ -37,29 +36,22 @@ const IMAGE_EXPOSURE_STEP_NS: u32 = 800;
 const MIN_IMAGE_EXPOSURE_NS: u32 = 20_000;
 const MAX_IMAGE_EXPOSURE_NS: u32 = u16::MAX as u32 * IMAGE_EXPOSURE_STEP_NS;
 
-/// Since: Odyssey Desktop 0.6.0.
 #[derive(thiserror::Error, Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum Paj7025Error<SpiError> {
-    /// Since: Odyssey Desktop 0.6.0.
     Spi(SpiError),
     /// Image exposure must be 20,000..=52,428,000 ns, in exact 800 ns steps.
-    ///
-    /// Since: Odyssey Desktop 0.7.0.
     InvalidImageExposure {
-        /// Since: Odyssey Desktop 0.7.0.
         nanoseconds: u32,
     },
 }
 
-/// Since: Odyssey Desktop 0.6.0.
 #[derive(Debug)]
 pub struct DeviceInterface<SpiDevice> {
     spi_device: Option<SpiDevice>,
 }
 
 impl<I> DeviceInterface<I> {
-    /// Since: Odyssey Desktop 0.6.0.
     /// Owns the SPI device used for PAJ7025 register access.
     ///
     pub fn new(spi_device: I) -> Self {
@@ -152,14 +144,12 @@ where
     }
 }
 
-/// Since: Odyssey Desktop 0.6.0.
 #[derive(Debug)]
 pub struct Paj7025<SpiDevice, E>
 where
     SpiDevice: embedded_hal_async::spi::SpiDevice<Error = E>,
     E: core::fmt::Debug,
 {
-    /// Since: Odyssey Desktop 0.6.0.
     pub ll: low_level::Paj7025<DeviceInterface<SpiDevice>>,
     _marker: core::marker::PhantomData<E>,
 }
@@ -169,7 +159,6 @@ where
     SpiDevice: embedded_hal_async::spi::SpiDevice<Error = E>,
     E: core::fmt::Debug,
 {
-    /// Since: Odyssey Desktop 0.6.0.
     /// Wraps the SPI device without accessing sensor registers.
     ///
     /// # Errors
@@ -184,7 +173,6 @@ where
         Ok(driver)
     }
 
-    /// Since: Odyssey Desktop 0.6.0.
     /// Reads register bytes from the range selected by `bank` and `address`.
     ///
     /// # Errors
@@ -200,7 +188,6 @@ where
         self.ll.interface().read_register(address, 0, data).await
     }
 
-    /// Since: Odyssey Desktop 0.6.0.
     /// Writes `data` to the register range selected by `bank` and `address`.
     ///
     /// # Errors
@@ -230,9 +217,6 @@ where
     ///
     /// # Errors
     /// Returns the SPI error if any configuration write fails.
-    ///
-    /// # Since
-    /// Odyssey Desktop 0.7.0.
     pub async fn init_image_settings(&mut self, v_flip: bool) -> Result<(), Paj7025Error<E>> {
         let writes = [
             (0xEF, 0x00),
@@ -282,9 +266,6 @@ where
     /// # Errors
     /// Returns [`Paj7025Error::InvalidImageExposure`] for an unrepresentable exposure,
     /// or the SPI error if writing a valid exposure fails.
-    ///
-    /// # Since
-    /// Odyssey Desktop 0.7.0.
     pub async fn set_image_exposure_ns(&mut self, nanoseconds: u32) -> Result<(), Paj7025Error<E>> {
         if !(MIN_IMAGE_EXPOSURE_NS..=MAX_IMAGE_EXPOSURE_NS).contains(&nanoseconds)
             || !nanoseconds.is_multiple_of(IMAGE_EXPOSURE_STEP_NS)
@@ -312,9 +293,6 @@ where
     ///
     /// # Errors
     /// Returns the SPI error if any transition write fails. The device is still released.
-    ///
-    /// # Since
-    /// Odyssey Desktop 0.7.0.
     pub async fn into_image_mode(mut self) -> Result<(), Paj7025Error<E>> {
         self.release_for_image_mode().await
     }
@@ -327,7 +305,6 @@ where
     /// # Errors
     ///
     /// Returns the SPI error if any transition write fails. The SPI device is released even on error.
-    /// Since: Odyssey Desktop 0.7.0.
     pub async fn release_for_image_mode(&mut self) -> Result<(), Paj7025Error<E>> {
         let writes = [
             (0xEF, 0x00),
@@ -362,7 +339,6 @@ where
         result
     }
 
-    /// Since: Odyssey Desktop 0.6.0.
     /// Applies legacy object-mode and calibration settings.
     ///
     /// SPI errors or cancellation can leave the sensor partially configured.
@@ -461,7 +437,6 @@ where
     }
 }
 
-/// Since: Odyssey Desktop 0.6.0.
 pub mod low_level {
     #[expect(
         non_camel_case_types,
@@ -626,7 +601,6 @@ pub mod low_level {
     );
 }
 
-/// Since: Odyssey Desktop 0.6.0.
 /// Parses 16 object records from the bank-5 output buffer.
 ///
 /// Each 16-byte record uses the sensor's little-endian object encoding.

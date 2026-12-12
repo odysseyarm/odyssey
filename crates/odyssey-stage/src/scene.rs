@@ -34,8 +34,6 @@ impl Compiled {
     /// # Errors
     ///
     /// Returns an error if device, frame rate, or generated scene is invalid.
-    ///
-    /// Since: Odyssey Desktop 0.7.5.
     pub fn scene(&self, device_id: &str, fps: f64) -> Result<SceneDescription, StageError> {
         let stage = self.stage();
         let device = stage.device(device_id)?;

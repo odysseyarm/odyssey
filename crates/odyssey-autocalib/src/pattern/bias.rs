@@ -37,8 +37,6 @@ const MIN_POLE_W: f64 = 1e-12;
 /// for the lens even though its outline is bent slightly. At dot sizes of
 /// 1-2% of the screen height that second-order term stays far below the
 /// perspective term.
-///
-/// Since: Odyssey Desktop 0.6.5.
 pub fn center_bias(
     pattern: &Pattern,
     dot: usize,
@@ -62,8 +60,6 @@ pub fn center_bias(
 /// Estimates true image centers by subtracting [`center_bias`] from measured
 /// centroids in undistorted pixels. Each measurement pairs dot index and
 /// centroid. Returns `None` if any dot is degenerate.
-///
-/// Since: Odyssey Desktop 0.6.5.
 pub fn corrected_centers(
     pattern: &Pattern,
     unit_to_pixel: &Matrix3<f64>,

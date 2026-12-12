@@ -12,7 +12,6 @@ use icm426xx::{ICM42688, Ready};
 /// FIFO read header word, then room for 16 packets of 20 bytes.
 const FIFO_WORDS: usize = 1 + 16 * 5;
 
-/// Since: Odyssey Desktop 0.7.0.
 #[expect(
     missing_debug_implementations,
     reason = "fields are embassy or driver types without Debug"
@@ -27,7 +26,6 @@ pub struct AtsliteImu {
     recovery: atslite_common::icm_fifo::Recovery,
 }
 
-/// Since: Odyssey Desktop 0.7.0.
 #[expect(
     missing_debug_implementations,
     reason = "fields are embassy or driver types without Debug"
@@ -36,7 +34,6 @@ pub struct AtsliteImuInterrupt {
     int1: Input<'static, Async>,
 }
 
-/// Since: Odyssey Desktop 0.7.0.
 #[derive(Debug)]
 pub struct ImuError;
 
@@ -120,8 +117,6 @@ impl legacy_common::platform::ImuInterrupt for AtsliteImuInterrupt {
 }
 
 /// Sums the 1 kHz samples into one report per `accel_odr`.
-///
-/// Since: Unreleased.
 #[derive(Default, Debug)]
 pub struct AtsliteImuReporter(odyssey_cv::imu::Integrator);
 
@@ -176,12 +171,10 @@ fn nearest_odr_index(hz: u16) -> usize {
     best
 }
 
-/// Since: Odyssey Desktop 0.7.0.
 pub fn round_accel_odr_hz(hz: u16) -> u16 {
     VALID_ODRS_ICM42688[nearest_odr_index(hz)].0
 }
 
-/// Since: Odyssey Desktop 0.7.0.
 #[allow(clippy::too_many_arguments)]
 pub async fn init<T: timer::Instance, C: gpiote::Channel>(
     spim_instance: Peri<'static, SPIM4>,

@@ -18,11 +18,9 @@ mod edges;
 mod grid;
 
 use bias::{Debiased, remove_center_bias};
-/// Since: Odyssey Desktop 0.6.5.
 pub use bias::{center_bias, corrected_centers};
 pub(crate) use blobs::components;
 use blobs::{Blob, find_blobs};
-/// Since: Odyssey Desktop 0.6.5.
 pub use edges::{EdgeCheck, SideSet, check_edges};
 use grid::{Matcher, PointIndex, find_seed, refine};
 
@@ -47,8 +45,6 @@ const ANCHOR_RADIUS_H: f64 = 0.035;
 const MIN_DOT_SCALE: f64 = 0.5;
 const MAX_DOT_SCALE: f64 = 1.4;
 /// Thickness of the border ring as a fraction of the screen height.
-///
-/// Since: Odyssey Desktop 0.6.5.
 pub const FRAME_THICKNESS_H: f64 = 0.006;
 /// Thickness of the corner brackets' arms as a fraction of the screen height.
 const BRACKET_THICKNESS_H: f64 = 0.015;
@@ -74,39 +70,24 @@ const RANSAC_ITERATIONS: usize = 200;
 const RANSAC_SEED: u64 = 0x5EED;
 
 /// A filled rectangle of the pattern's border frame. See [`Pattern::frame_rects`].
-///
-/// Since: Odyssey Desktop 0.6.5.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FrameRect {
-    /// Since: Odyssey Desktop 0.6.5.
     pub x: f64,
-    /// Since: Odyssey Desktop 0.6.5.
     pub y: f64,
-    /// Since: Odyssey Desktop 0.6.5.
     pub width: f64,
-    /// Since: Odyssey Desktop 0.6.5.
     pub height: f64,
 }
 
 /// One dot of the pattern.
-///
-/// Since: Odyssey Desktop 0.6.5.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Dot {
     /// Horizontal position, `0` at the left edge and `1` at the right edge.
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
     pub u: f64,
     /// Vertical position, `0` at the top edge and `1` at the bottom edge.
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
     pub v: f64,
     /// Radius as a fraction of the screen *height*, so a dot is round for any
     /// aspect ratio.
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
     pub radius_h: f64,
-    /// Since: Odyssey Desktop 0.6.5.
     pub anchor: bool,
 }
 
@@ -119,8 +100,6 @@ impl Dot {
 
 /// The grid of dots for a screen of a given width-to-height ratio. The same
 /// description serves every resolution: the renderer scales it to pixels.
-///
-/// Since: Odyssey Desktop 0.6.5.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Pattern {
     aspect: f64,
@@ -131,8 +110,6 @@ pub struct Pattern {
 
 impl Pattern {
     /// `aspect` is screen width divided by screen height.
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
     pub fn new(aspect: f64) -> Self {
         let aspect = if aspect.is_finite() {
             aspect.clamp(MIN_ASPECT, MAX_ASPECT)
@@ -178,8 +155,6 @@ impl Pattern {
     /// Like [`Pattern::new`] with every dot radius multiplied by `scale`,
     /// clamped to `0.5..=1.4` so neighboring dots stay apart. Larger dots help
     /// low-resolution cameras and stress the perspective correction.
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
     pub fn with_dot_scale(aspect: f64, scale: f64) -> Self {
         let mut pattern = Self::new(aspect);
         let scale = if scale.is_finite() {
@@ -193,7 +168,6 @@ impl Pattern {
         pattern
     }
 
-    /// Since: Odyssey Desktop 0.6.5.
     pub fn aspect(&self) -> f64 {
         self.aspect
     }
@@ -206,8 +180,6 @@ impl Pattern {
     /// the image the ring disappears, which is how [`check_edges`] notices
     /// overscan. The brackets are thicker, so a cropped corner stays easy to
     /// see even when a thin ring blurs away.
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
     pub fn frame_rects(&self) -> Vec<FrameRect> {
         let (width, ring, thickness, length) = (
             self.aspect,
@@ -247,15 +219,11 @@ impl Pattern {
     }
 
     /// Grid size as `(columns, rows)`.
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
     pub fn grid(&self) -> (usize, usize) {
         (self.cols, self.rows)
     }
 
     /// Dots in row-major order, top row first.
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
     pub fn dots(&self) -> &[Dot] {
         &self.dots
     }
@@ -270,24 +238,12 @@ impl Pattern {
 }
 
 /// Why no pattern was found.
-///
-/// Since: Odyssey Desktop 0.6.5.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DetectFailure {
     /// Fewer than 8 dot-like blobs in the image.
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
-    NoDots {
-        #[doc = "Since: Odyssey Desktop 0.6.5."]
-        blobs: usize,
-    },
+    NoDots { blobs: usize },
     /// Dots are visible but no anchor triple with a consistent grid.
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
-    NoGrid {
-        #[doc = "Since: Odyssey Desktop 0.6.5."]
-        blobs: usize,
-    },
+    NoGrid { blobs: usize },
 }
 
 impl std::fmt::Display for DetectFailure {
@@ -303,79 +259,50 @@ impl std::fmt::Display for DetectFailure {
 }
 
 /// A detected dot paired with its place in the pattern.
-///
-/// Since: Odyssey Desktop 0.6.5.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Correspondence {
     /// Index into [`Pattern::dots`].
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
     pub index: usize,
     /// Normalized pattern position `(u, v)`.
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
     pub pattern: Point2<f64>,
     /// Estimated image of the dot's true center in the pinhole pixel grid,
     /// i.e. with lens distortion and the perspective bias of the dot's
     /// elliptical image removed.
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
     pub pixel: Point2<f64>,
     /// Measured centroid of the dot's image, undistorted but not corrected for
     /// perspective. Differs from `pixel` by [`center_bias`].
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
     pub centroid: Point2<f64>,
     /// Centroid in the raw image.
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
     pub raw: Point2<f64>,
 }
 
-/// Since: Odyssey Desktop 0.6.5.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DetectionQuality {
-    /// Since: Odyssey Desktop 0.6.5.
     pub matched: usize,
-    /// Since: Odyssey Desktop 0.6.5.
     pub expected: usize,
     /// Root-mean-square distance between detected centers and the fitted
     /// homography's prediction, in undistorted pixels.
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
     pub rms_px: f64,
     /// Typical pixel distance between neighboring dots.
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
     pub spacing_px: f64,
     /// Dot-like blobs found, including ones that matched nothing.
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
     pub blobs: usize,
 }
 
 impl DetectionQuality {
-    /// Since: Odyssey Desktop 0.6.5.
     pub fn completeness(&self) -> f64 {
         self.matched as f64 / self.expected as f64
     }
 }
 
-/// Since: Odyssey Desktop 0.6.5.
 #[derive(Debug, Clone)]
 pub struct Detection {
-    /// Since: Odyssey Desktop 0.6.5.
     pub correspondences: Vec<Correspondence>,
     /// Maps normalized pattern coordinates to undistorted pixels.
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
     pub homography: Matrix3<f64>,
     /// Screen corners (top left, top right, bottom right, bottom left) in the
     /// raw image, extrapolated from the grid.
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
     pub quad_px: [Point2<f64>; 4],
-    /// Since: Odyssey Desktop 0.6.5.
     pub quality: DetectionQuality,
 }
 
@@ -429,9 +356,6 @@ fn robust_fit(src: &[Point2<f64>], dst: &[Point2<f64>], threshold: f64) -> Optio
 ///
 /// [`DetectFailure::NoDots`] when too few blobs are found, [`DetectFailure::NoGrid`] when no
 /// anchor triple yields a grid or the screen corners do not project to finite pixels.
-///
-/// # Since
-/// Odyssey Desktop 0.6.5.
 pub fn detect(
     pattern: &Pattern,
     image: &RgbImage,

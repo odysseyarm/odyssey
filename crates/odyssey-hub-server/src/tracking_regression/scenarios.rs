@@ -37,8 +37,6 @@ enum Trajectory {
 ///
 /// # Panics
 /// Panics if authored synthetic geometry cannot be constructed or projected.
-///
-/// Since: Odyssey Desktop 0.7.0.
 pub fn builtin_scenarios() -> Vec<Trace> {
     [
         ("stationary-center", Trajectory::Stationary([0.5, 0.5])),
@@ -100,8 +98,6 @@ const SURFACE_CASES: [&str; 4] = [
 ///
 /// # Panics
 /// Panics if authored synthetic geometry cannot be constructed or projected.
-///
-/// Since: Odyssey Desktop 0.7.0.
 pub fn surface_cases() -> Vec<Trace> {
     SURFACE_CASES
         .into_iter()
@@ -124,8 +120,6 @@ pub fn surface_cases() -> Vec<Trace> {
 ///
 /// # Panics
 /// Panics if authored geometry cannot be constructed, labeled, or relabeled.
-///
-/// Since: Odyssey Desktop 0.7.0.
 pub fn scene_cases() -> Vec<(String, SceneDescription)> {
     surface_cases()
         .into_iter()

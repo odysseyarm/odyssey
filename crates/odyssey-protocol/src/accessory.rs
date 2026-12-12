@@ -29,16 +29,10 @@ pub const MANTIS_SHOT_MARKER: u8 = 1;
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(odyssey_protocol_macros::PostcardSchema, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Profile {
-    /// Since: Odyssey Desktop 0.7.4.
-    ///
     /// Wire baseline: mux protocol 0.4.0.
     MarkerControlBoard,
-    /// Since: Odyssey Desktop 0.7.4.
-    ///
     /// Wire baseline: mux protocol 0.4.0.
     DryFireMag,
-    /// Since: Odyssey Desktop 0.7.4.
-    ///
     /// Wire baseline: mux protocol 0.4.0.
     MantisX,
 }
@@ -68,17 +62,11 @@ impl Profile {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(odyssey_protocol_macros::PostcardSchema, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Capabilities {
-    /// Since: Odyssey Desktop 0.7.4.
     pub total_capacity: u8,
-    /// Since: Odyssey Desktop 0.7.4.
     pub tracker_capacity: u8,
-    /// Since: Odyssey Desktop 0.7.4.
     pub accessory_capacity: u8,
-    /// Since: Odyssey Desktop 0.7.4.
     pub connected_trackers: u8,
-    /// Since: Odyssey Desktop 0.7.4.
     pub connected_accessories: u8,
-    /// Since: Odyssey Desktop 0.7.4.
     pub connecting_accessories: u8,
 }
 
@@ -88,53 +76,25 @@ pub struct Capabilities {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(odyssey_protocol_macros::PostcardSchema, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
-    /// Since: Odyssey Desktop 0.7.4.
-    ///
     /// Wire baseline: mux protocol 0.4.0.
     Capabilities(),
-    /// Since: Odyssey Desktop 0.7.4.
-    ///
     /// Wire baseline: mux protocol 0.4.0.
-    Scan {
-        /// Since: Odyssey Desktop 0.7.4.
-        enabled: bool,
-    },
-    /// Since: Odyssey Desktop 0.7.4.
-    ///
+    Scan { enabled: bool },
     /// Wire baseline: mux protocol 0.4.0.
     Connect {
-        /// Since: Odyssey Desktop 0.7.4.
         address: [u8; 6],
-        /// Since: Odyssey Desktop 0.7.4.
         profile: Profile,
-        /// Since: Odyssey Desktop 0.7.4.
         enroll: bool,
     },
-    /// Since: Odyssey Desktop 0.7.4.
-    ///
     /// Wire baseline: mux protocol 0.4.0.
-    Disconnect {
-        /// Since: Odyssey Desktop 0.7.4.
-        address: [u8; 6],
-    },
-    /// Since: Odyssey Desktop 0.7.4.
-    ///
+    Disconnect { address: [u8; 6] },
     /// Wire baseline: mux protocol 0.4.0.
-    MarkerDemand {
-        /// Since: Odyssey Desktop 0.7.4.
-        address: [u8; 6],
-        /// Since: Odyssey Desktop 0.7.4.
-        active: bool,
-    },
+    MarkerDemand { address: [u8; 6], active: bool },
     /// Acknowledged write of the marker board's Mode characteristic.
-    ///
-    /// Since: Odyssey Desktop 0.7.4.
     ///
     /// Wire baseline: mux protocol 0.4.0.
     MarkerMode {
-        /// Since: Odyssey Desktop 0.7.4.
         address: [u8; 6],
-        /// Since: Odyssey Desktop 0.7.4.
         mode: crate::marker_control::Mode,
     },
 }
@@ -145,12 +105,8 @@ pub enum Command {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(odyssey_protocol_macros::PostcardSchema, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reply {
-    /// Since: Odyssey Desktop 0.7.4.
-    ///
     /// Wire baseline: mux protocol 0.4.0.
     Done(),
-    /// Since: Odyssey Desktop 0.7.4.
-    ///
     /// Wire baseline: mux protocol 0.4.0.
     Capabilities(Capabilities),
 }
@@ -161,52 +117,28 @@ pub enum Reply {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(odyssey_protocol_macros::PostcardSchema, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
-    /// Since: Odyssey Desktop 0.7.4.
-    ///
     /// Wire baseline: mux protocol 0.4.0.
     Unsupported,
-    /// Since: Odyssey Desktop 0.7.4.
-    ///
     /// Wire baseline: mux protocol 0.4.0.
     Busy,
-    /// Since: Odyssey Desktop 0.7.4.
-    ///
     /// Wire baseline: mux protocol 0.4.0.
     Capacity,
-    /// Since: Odyssey Desktop 0.7.4.
-    ///
     /// Wire baseline: mux protocol 0.4.0.
     NotConnected,
-    /// Since: Odyssey Desktop 0.7.4.
-    ///
     /// Wire baseline: mux protocol 0.4.0.
     UnknownPeer,
-    /// Since: Odyssey Desktop 0.7.4.
-    ///
     /// Wire baseline: mux protocol 0.4.0.
     InvalidProfile,
-    /// Since: Odyssey Desktop 0.7.4.
-    ///
     /// Wire baseline: mux protocol 0.4.0.
     Security,
-    /// Since: Odyssey Desktop 0.7.4.
-    ///
     /// Wire baseline: mux protocol 0.4.0.
     BondStorage,
-    /// Since: Odyssey Desktop 0.7.4.
-    ///
     /// Wire baseline: mux protocol 0.4.0.
     Timeout,
-    /// Since: Odyssey Desktop 0.7.4.
-    ///
     /// Wire baseline: mux protocol 0.4.0.
     Disconnected,
-    /// Since: Odyssey Desktop 0.7.4.
-    ///
     /// Wire baseline: mux protocol 0.4.0.
     Gatt,
-    /// Since: Odyssey Desktop 0.7.4.
-    ///
     /// Wire baseline: mux protocol 0.4.0.
     NotificationTooLarge,
 }
@@ -236,9 +168,7 @@ impl core::fmt::Display for Error {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(odyssey_protocol_macros::PostcardSchema, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Request {
-    /// Since: Odyssey Desktop 0.7.4.
     pub id: u32,
-    /// Since: Odyssey Desktop 0.7.4.
     pub command: Command,
 }
 
@@ -247,9 +177,7 @@ pub struct Request {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(odyssey_protocol_macros::PostcardSchema, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Completion {
-    /// Since: Odyssey Desktop 0.7.4.
     pub id: u32,
-    /// Since: Odyssey Desktop 0.7.4.
     pub result: Result<Reply, Error>,
 }
 
@@ -259,60 +187,27 @@ pub struct Completion {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(odyssey_protocol_macros::PostcardSchema, Clone, Debug, PartialEq, Eq)]
 pub enum Event {
-    /// Since: Odyssey Desktop 0.7.4.
-    ///
     /// Wire baseline: mux protocol 0.4.0.
     Discovered {
-        /// Since: Odyssey Desktop 0.7.4.
         address: [u8; 6],
-        /// Since: Odyssey Desktop 0.7.4.
         profile: Profile,
-        /// Since: Odyssey Desktop 0.7.4.
         name: List<u8, 32>,
     },
-    /// Since: Odyssey Desktop 0.7.4.
-    ///
     /// Wire baseline: mux protocol 0.4.0.
-    Connected {
-        /// Since: Odyssey Desktop 0.7.4.
-        address: [u8; 6],
-        /// Since: Odyssey Desktop 0.7.4.
-        profile: Profile,
-    },
-    /// Since: Odyssey Desktop 0.7.4.
-    ///
+    Connected { address: [u8; 6], profile: Profile },
     /// Wire baseline: mux protocol 0.4.0.
-    Disconnected {
-        /// Since: Odyssey Desktop 0.7.4.
-        address: [u8; 6],
-    },
-    /// Since: Odyssey Desktop 0.7.4.
-    ///
+    Disconnected { address: [u8; 6] },
     /// Wire baseline: mux protocol 0.4.0.
     Notification {
-        /// Since: Odyssey Desktop 0.7.4.
         address: [u8; 6],
-        /// Since: Odyssey Desktop 0.7.4.
         profile: Profile,
-        /// Since: Odyssey Desktop 0.7.4.
         data: List<u8, MAX_NOTIFICATION>,
     },
-    /// Since: Odyssey Desktop 0.7.4.
-    ///
     /// Wire baseline: mux protocol 0.4.0.
-    Error {
-        /// Since: Odyssey Desktop 0.7.4.
-        address: [u8; 6],
-        /// Since: Odyssey Desktop 0.7.4.
-        error: Error,
-    },
-    /// Since: Odyssey Desktop 0.7.4.
-    ///
+    Error { address: [u8; 6], error: Error },
     /// Wire baseline: mux protocol 0.4.0.
     PairingWindow {
-        /// Since: Odyssey Desktop 0.7.4.
         address: [u8; 6],
-        /// Since: Odyssey Desktop 0.7.4.
         seconds_remaining: u8,
     },
 }

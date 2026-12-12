@@ -52,8 +52,6 @@ static NETCORE_VERSION: Mutex<CriticalSectionRawMutex, RefCell<FirmwareVersionSt
 
 /// Version of the net-core firmware, empty when the net core did not report one (or not queried
 /// yet).
-///
-/// Since: Unreleased.
 pub fn netcore_version() -> FirmwareVersionString {
     NETCORE_VERSION.lock(|v| v.borrow().clone())
 }
@@ -124,8 +122,6 @@ fn store(version: FirmwareVersionString) {
 
 /// Query the net-core version once the host runner is being polled, and store it for
 /// [`netcore_version`]. Gives up quietly, so BLE and USB never depend on the answer.
-///
-/// Since: Unreleased.
 pub async fn query<C, P>(stack: &Stack<'_, C, P>)
 where
     C: Controller + ControllerCmdSync<ReadNetCoreVersion> + ControllerCmdSync<ReadNetCoreRelease>,

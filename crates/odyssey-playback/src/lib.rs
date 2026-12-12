@@ -17,8 +17,6 @@ use odyssey_usb::device::GeneralSettings;
 use postcard::take_from_bytes;
 
 /// First bytes of every recording.
-///
-/// Since: Unreleased.
 pub const MAGIC: [u8; 8] = *b"ODYREC\0\x01";
 
 const TIMESTAMP_LEN: usize = size_of::<u128>();
@@ -28,8 +26,6 @@ const HEADER_LEN: usize = MAGIC.len() + PROTOCOL_LEN + DATA_SCHEMA_HASH.len();
 const RECORD_BUFFER: usize = MAX_MESSAGE + 2;
 
 /// Why a recording could not be read or written.
-///
-/// Since: Unreleased.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     /// The file could not be read.
@@ -69,16 +65,12 @@ pub enum Error {
 }
 
 /// A recording read back: the unit's settings and every timestamped report.
-///
-/// Since: Unreleased.
 pub type Recording = (GeneralSettings, Vec<(u128, UnitMsg)>);
 
 /// Serializes a recording: header, settings, then every timestamped report.
 ///
 /// # Errors
 /// Fails when the settings do not encode, or a report exceeds one frame.
-///
-/// Since: Unreleased.
 pub fn encode_recording(
     settings: &GeneralSettings,
     reports: &[(u128, UnitMsg)],
@@ -106,8 +98,6 @@ pub fn encode_recording(
 /// [`Error::MissingMagic`], [`Error::ProtocolMismatch`] and [`Error::SchemaMismatch`] for a
 /// header this build does not read; [`Error::Settings`], [`Error::Truncated`] or
 /// [`Error::Malformed`] for a damaged body.
-///
-/// Since: Unreleased.
 pub fn decode_recording(data: &[u8]) -> Result<Recording, Error> {
     let data = data.strip_prefix(&MAGIC).ok_or(Error::MissingMagic)?;
     let (protocol, data) = data
@@ -155,8 +145,6 @@ pub fn decode_recording(data: &[u8]) -> Result<Recording, Error> {
 ///
 /// # Errors
 /// [`Error::Io`] when the file cannot be read, otherwise as [`decode_recording`].
-///
-/// Since: Unreleased.
 pub fn read_file(path: &Path) -> Result<Recording, Error> {
     decode_recording(&fs::read(path)?)
 }

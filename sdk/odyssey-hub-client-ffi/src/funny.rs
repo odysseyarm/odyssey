@@ -75,23 +75,14 @@ mod _nalgebra_impls {
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Matrix3f32 {
-    /// Since: FFI SDK 0.1.0 (earliest tagged release).
     pub m11: f32,
-    /// Since: FFI SDK 0.1.0 (earliest tagged release).
     pub m12: f32,
-    /// Since: FFI SDK 0.1.0 (earliest tagged release).
     pub m13: f32,
-    /// Since: FFI SDK 0.1.0 (earliest tagged release).
     pub m21: f32,
-    /// Since: FFI SDK 0.1.0 (earliest tagged release).
     pub m22: f32,
-    /// Since: FFI SDK 0.1.0 (earliest tagged release).
     pub m23: f32,
-    /// Since: FFI SDK 0.1.0 (earliest tagged release).
     pub m31: f32,
-    /// Since: FFI SDK 0.1.0 (earliest tagged release).
     pub m32: f32,
-    /// Since: FFI SDK 0.1.0 (earliest tagged release).
     pub m33: f32,
 }
 
@@ -99,11 +90,8 @@ pub struct Matrix3f32 {
 #[repr(C)]
 #[derive(Clone, Copy, Default, Debug)]
 pub struct Matrix3x1f32 {
-    /// Since: FFI SDK 0.1.0 (earliest tagged release).
     pub x: f32,
-    /// Since: FFI SDK 0.1.0 (earliest tagged release).
     pub y: f32,
-    /// Since: FFI SDK 0.1.0 (earliest tagged release).
     pub z: f32,
 }
 
@@ -111,11 +99,8 @@ pub struct Matrix3x1f32 {
 #[repr(C)]
 #[derive(Clone, Copy, Default, Debug)]
 pub struct Vector3f32 {
-    /// Since: FFI SDK 0.1.0 (earliest tagged release).
     pub x: f32,
-    /// Since: FFI SDK 0.1.0 (earliest tagged release).
     pub y: f32,
-    /// Since: FFI SDK 0.1.0 (earliest tagged release).
     pub z: f32,
 }
 
@@ -123,8 +108,6 @@ pub struct Vector3f32 {
 #[repr(C)]
 #[derive(Clone, Copy, Default, Debug)]
 pub struct Vector2f32 {
-    /// Since: FFI SDK 0.1.0 (earliest tagged release).
     pub x: f32,
-    /// Since: FFI SDK 0.1.0 (earliest tagged release).
     pub y: f32,
 }

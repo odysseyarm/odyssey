@@ -36,9 +36,7 @@ pub const IMAGE_LEASE_RENEW_INTERVAL_MS: u64 = 1000;
 #[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ImageStreamConfig {
-    /// Since: Odyssey Desktop 0.7.0.
     pub camera: Port,
-    /// Since: Odyssey Desktop 0.7.0.
     pub fps: u8,
 }
 
@@ -53,25 +51,15 @@ pub struct ImageStreamConfig {
 #[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ObjectFeature {
-    /// Since: Odyssey Desktop 0.7.0.
     pub id: u8,
-    /// Since: Odyssey Desktop 0.7.0.
     pub x: f32,
-    /// Since: Odyssey Desktop 0.7.0.
     pub y: f32,
-    /// Since: Odyssey Desktop 0.7.0.
     pub area: u32,
-    /// Since: Odyssey Desktop 0.7.0.
     pub mean_brightness: u8,
-    /// Since: Odyssey Desktop 0.7.0.
     pub max_brightness: Option<u8>,
-    /// Since: Odyssey Desktop 0.7.0.
     pub bounds: Option<[u16; 4]>,
-    /// Since: Odyssey Desktop 0.7.0.
     pub radius: Option<f32>,
-    /// Since: Odyssey Desktop 0.7.0.
     pub aspect_ratio: Option<f32>,
-    /// Since: Odyssey Desktop 0.7.0.
     pub is_circle: Option<bool>,
 }
 
@@ -80,31 +68,17 @@ pub struct ObjectFeature {
 #[cfg_attr(feature = "pyo3", pyo3::pyclass)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ImageCommand {
-    /// Since: Odyssey Desktop 0.7.0.
-    ///
     /// Wire baseline: device protocol 0.1.6.
     Start {
-        /// Since: Odyssey Desktop 0.7.0.
         generation: u32,
-        /// Since: Odyssey Desktop 0.7.0.
         config: ImageStreamConfig,
     },
-    /// Since: Odyssey Desktop 0.7.0.
-    ///
     /// Wire baseline: device protocol 0.1.6.
-    Stop {
-        /// Since: Odyssey Desktop 0.7.0.
-        generation: u32,
-    },
+    Stop { generation: u32 },
     /// Extends the active session's lease. Never answered, and stale generations are ignored.
     ///
-    /// Since: Odyssey Desktop 0.7.0.
-    ///
     /// Wire baseline: device protocol 0.1.6.
-    Renew {
-        /// Since: Odyssey Desktop 0.7.0.
-        generation: u32,
-    },
+    Renew { generation: u32 },
 }
 
 /// Since: Odyssey Desktop 0.7.0.
@@ -112,45 +86,27 @@ pub enum ImageCommand {
 #[cfg_attr(feature = "pyo3", pyo3::pyclass(eq, eq_int))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ImageStatusCode {
-    /// Since: Odyssey Desktop 0.7.0.
-    ///
     /// Wire baseline: device protocol 0.1.6.
     Started,
-    /// Since: Odyssey Desktop 0.7.0.
-    ///
     /// Wire baseline: device protocol 0.1.6.
     Stopped,
-    /// Since: Odyssey Desktop 0.7.0.
-    ///
     /// Wire baseline: device protocol 0.1.6.
     UnsupportedCamera,
-    /// Since: Odyssey Desktop 0.7.0.
-    ///
     /// Wire baseline: device protocol 0.1.6.
     UsbRequired,
-    /// Since: Odyssey Desktop 0.7.0.
-    ///
     /// Wire baseline: device protocol 0.1.6.
     Busy,
-    /// Since: Odyssey Desktop 0.7.0.
-    ///
     /// Wire baseline: device protocol 0.1.6.
     CaptureError,
     /// Firmware does not implement image capture.
-    ///
-    /// Since: Odyssey Desktop 0.7.0.
     ///
     /// Wire baseline: device protocol 0.1.6.
     Unsupported,
     /// Pixel transfer ended, but legacy sensor image mode requires reboot/reconnect.
     ///
-    /// Since: Odyssey Desktop 0.7.0.
-    ///
     /// Wire baseline: device protocol 0.1.6.
     RebootRequired,
     /// No Renew arrived in time, so modern firmware restored tracking.
-    ///
-    /// Since: Odyssey Desktop 0.7.0.
     ///
     /// Wire baseline: device protocol 0.1.6.
     LeaseExpired,
@@ -161,9 +117,7 @@ pub enum ImageStatusCode {
 #[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ImageStatus {
-    /// Since: Odyssey Desktop 0.7.0.
     pub generation: u32,
-    /// Since: Odyssey Desktop 0.7.0.
     pub status: ImageStatusCode,
 }
 
@@ -175,29 +129,17 @@ pub struct ImageStatus {
 #[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ImageChunk {
-    /// Since: Odyssey Desktop 0.7.0.
     pub generation: u32,
-    /// Since: Odyssey Desktop 0.7.0.
     pub frame_id: u32,
-    /// Since: Odyssey Desktop 0.7.0.
     pub timestamp_us: u32,
     /// Zero with `object_count=0` means no object sample was acquired.
-    ///
-    /// Since: Odyssey Desktop 0.7.0.
     pub objects_timestamp_us: u32,
-    /// Since: Odyssey Desktop 0.7.0.
     pub camera: Port,
-    /// Since: Odyssey Desktop 0.7.0.
     pub width: u16,
-    /// Since: Odyssey Desktop 0.7.0.
     pub height: u16,
-    /// Since: Odyssey Desktop 0.7.0.
     pub object_count: u8,
-    /// Since: Odyssey Desktop 0.7.0.
     pub offset: u32,
-    /// Since: Odyssey Desktop 0.7.0.
     pub len: u16,
-    /// Since: Odyssey Desktop 0.7.0.
     #[cfg_attr(feature = "serde", serde(with = "serde_bytes"))]
     pub data: [u8; IMAGE_CHUNK_CAPACITY],
 }
@@ -207,13 +149,9 @@ pub struct ImageChunk {
 #[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ImageObject {
-    /// Since: Odyssey Desktop 0.7.0.
     pub generation: u32,
-    /// Since: Odyssey Desktop 0.7.0.
     pub frame_id: u32,
-    /// Since: Odyssey Desktop 0.7.0.
     pub index: u8,
-    /// Since: Odyssey Desktop 0.7.0.
     pub feature: ObjectFeature,
 }
 
@@ -227,20 +165,12 @@ pub struct ImageObject {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Debug, PartialEq)]
 pub struct ImageFrame {
-    /// Since: Odyssey Desktop 0.7.0.
     pub frame_id: u32,
-    /// Since: Odyssey Desktop 0.7.0.
     pub timestamp_us: u32,
-    /// Since: Odyssey Desktop 0.7.0.
     pub camera: Port,
-    /// Since: Odyssey Desktop 0.7.0.
     pub width: u16,
-    /// Since: Odyssey Desktop 0.7.0.
     pub height: u16,
-    /// Since: Odyssey Desktop 0.7.0.
     pub pixels: std::vec::Vec<u8>,
-    /// Since: Odyssey Desktop 0.7.0.
     pub objects: std::vec::Vec<ObjectFeature>,
-    /// Since: Odyssey Desktop 0.7.0.
     pub objects_timestamp_us: u32,
 }

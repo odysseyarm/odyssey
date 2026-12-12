@@ -1,11 +1,9 @@
 //! Firmware manifest loading and DFU update support.
 
 mod dfu_download;
-/// Since: Odyssey Desktop 0.7.5.
 pub mod dongle;
 /// Sends complete application and net-core images over acknowledged OTA transports.
 pub mod ota;
-/// Since: Odyssey Desktop 0.6.6.
 pub mod pack;
 use std::num::NonZeroU8;
 use std::time::Duration;
@@ -29,8 +27,6 @@ use thiserror::Error;
 use crate::policy;
 
 /// The manifest's device type name for each known (VID, PID).
-///
-/// Since: Odyssey Desktop 0.5.0 (earliest tagged release).
 pub const DEVICE_MAP: &[(u16, u16, &str)] = &[
     (0x1915, 0x5210, "legacy-atslite1"),
     (0x1915, 0x5211, "atslite1"),
@@ -45,15 +41,11 @@ pub const DEVICE_MAP: &[(u16, u16, &str)] = &[
 /// bootloader's own version while it is in charge. It is an offset because
 /// 0x5210 and 0x5211 already have bit 4 set, so setting the bit would not be
 /// reversible.
-///
-/// Since: Odyssey Desktop 0.6.4.
 pub const fn bootloader_pid(app_pid: u16) -> u16 {
     app_pid + 0x10
 }
 
 /// The application's product id for a device currently in its bootloader.
-///
-/// Since: Odyssey Desktop 0.6.4.
 pub const fn app_pid(pid: u16) -> u16 {
     pid - 0x10
 }
@@ -71,8 +63,6 @@ fn legacy_bootloader_semver(bcd_device: u16) -> Option<semver::Version> {
 }
 
 /// Whether `manifest` is a newer version than `device`.
-///
-/// Since: Odyssey Desktop 0.5.0 (earliest tagged release).
 pub fn version_newer(device: [u32; 3], manifest: [u32; 3]) -> bool {
     if manifest[0] != device[0] {
         return manifest[0] > device[0];
@@ -84,8 +74,6 @@ pub fn version_newer(device: [u32; 3], manifest: [u32; 3]) -> bool {
 }
 
 /// The manifest device type of a VID/PID, if it is a known device.
-///
-/// Since: Odyssey Desktop 0.5.0 (earliest tagged release).
 pub fn device_type_from_vid_pid(vid: u16, pid: u16) -> Option<&'static str> {
     DEVICE_MAP
         .iter()
@@ -94,8 +82,6 @@ pub fn device_type_from_vid_pid(vid: u16, pid: u16) -> Option<&'static str> {
 }
 
 /// The VID, PID and device type name of a known product id.
-///
-/// Since: Odyssey Desktop 0.5.0 (earliest tagged release).
 pub fn device_info_from_pid(pid: u16) -> Option<(u16, u16, &'static str)> {
     DEVICE_MAP
         .iter()
@@ -107,72 +93,43 @@ pub fn device_info_from_pid(pid: u16) -> Option<(u16, u16, &'static str)> {
 ///
 /// A schema change that alters field meaning makes this build reject older and
 /// newer manifests alike, so a host never acts on entries it would misread.
-///
-/// Since: Odyssey Desktop 0.6.4.
 pub const SUPPORTED_MANIFEST_VERSION: u32 = 2;
 
 /// Network and offline-pack failures keep their concrete source errors.
 /// Callers tell an incompatible manifest from an incomplete pack by variant,
 /// without inspecting the user-facing message.
-///
-/// Since: Odyssey Desktop 0.7.0.
 #[derive(Debug, Error)]
 pub enum FirmwareSourceError {
-    /// Since: Odyssey Desktop 0.7.0.
     #[error(
         "unsupported firmware manifest version {0}; this build requires {SUPPORTED_MANIFEST_VERSION}"
     )]
     ManifestVersion(u32),
-    /// Since: Odyssey Desktop 0.7.0.
     #[error("SHA256 mismatch: expected {expected}, got {actual}")]
-    HashMismatch {
-        #[doc = "Since: Odyssey Desktop 0.7.0."]
-        expected: String,
-        #[doc = "Since: Odyssey Desktop 0.7.0."]
-        actual: String,
-    },
-    /// Since: Odyssey Desktop 0.7.0.
+    HashMismatch { expected: String, actual: String },
     #[error("firmware size mismatch: expected {expected} bytes, received {actual}")]
-    ImageSize {
-        #[doc = "Since: Odyssey Desktop 0.7.0."]
-        expected: u64,
-        #[doc = "Since: Odyssey Desktop 0.7.0."]
-        actual: u64,
-    },
-    /// Since: Odyssey Desktop 0.7.0.
+    ImageSize { expected: u64, actual: u64 },
     #[error(
         "There is no firmware pack in {dir}: {manifest} is missing. Unpack the Odyssey offline firmware pack into that folder."
     )]
     MissingPack {
-        /// Since: Odyssey Desktop 0.7.0.
         dir: std::path::PathBuf,
-        /// Since: Odyssey Desktop 0.7.0.
         manifest: String,
     },
-    /// Since: Odyssey Desktop 0.7.0.
     #[error("could not read firmware pack file {path}")]
     Read {
-        /// Since: Odyssey Desktop 0.7.0.
         path: std::path::PathBuf,
-        /// Since: Odyssey Desktop 0.7.0.
         #[source]
         source: std::io::Error,
     },
-    /// Since: Odyssey Desktop 0.7.0.
     #[error("{path} is not a firmware manifest")]
     Manifest {
-        /// Since: Odyssey Desktop 0.7.0.
         path: std::path::PathBuf,
-        /// Since: Odyssey Desktop 0.7.0.
         #[source]
         source: serde_json::Error,
     },
-    /// Since: Odyssey Desktop 0.7.0.
     #[error("The firmware pack in {dir} has no complete release.{details}")]
     IncompletePack {
-        /// Since: Odyssey Desktop 0.7.0.
         dir: std::path::PathBuf,
-        /// Since: Odyssey Desktop 0.7.0.
         details: String,
     },
 }
@@ -182,9 +139,6 @@ pub enum FirmwareSourceError {
 /// # Errors
 /// Returns pack errors for a missing, unreadable, malformed, unsupported, or
 /// incomplete pack.
-///
-/// # Since
-/// Odyssey Desktop 0.5.0 (earliest tagged release).
 pub fn load_manifest() -> Result<FirmwareManifest, FirmwareSourceError> {
     let dir = policy::firmware_pack_dir();
     let loaded = pack::load_manifest(&dir)?;
@@ -204,8 +158,6 @@ pub fn load_manifest() -> Result<FirmwareManifest, FirmwareSourceError> {
 ///
 /// `held_back` and `net_core_blocked` only ever name entries newer than
 /// `offered`: an older entry that was skipped is not news.
-///
-/// Since: Odyssey Desktop 0.6.4.
 #[derive(Debug, Clone, Copy)]
 pub struct FirmwareOffer<'a> {
     /// Newest compatible release for this desktop, unit and bootloader.
@@ -229,8 +181,6 @@ pub struct FirmwareOffer<'a> {
 /// none, which never satisfies a floor above `0.0.0`). A prerelease sorts below
 /// its release. An entry skipped for both reasons counts as held back by the
 /// desktop.
-///
-/// Since: Unreleased.
 pub fn select_firmware<'a>(
     manifest: &'a FirmwareManifest,
     device_type: &str,
@@ -244,8 +194,6 @@ pub fn select_firmware<'a>(
 ///
 /// An unknown actual bootloader counts as `0.0.0`, so it blocks entries on the
 /// far side of a boundary. See [`installable_without_factory_update`].
-///
-/// Since: Unreleased.
 pub fn select_firmware_with_bootloader<'a>(
     manifest: &'a FirmwareManifest,
     device_type: &str,
@@ -303,8 +251,6 @@ pub fn select_firmware_with_bootloader<'a>(
 /// an unsettled reading must not be judged. An unknown version that stays after
 /// the hub's last retry is the net core's real answer: it predates version
 /// reporting, and judges as `0.0.0`.
-///
-/// Since: Unreleased.
 pub fn known_netcore_version(settled: bool, reported: FirmwareVersion) -> Option<semver::Version> {
     settled.then(|| firmware_semver(reported).unwrap_or_else(|| semver::Version::new(0, 0, 0)))
 }
@@ -313,8 +259,6 @@ pub fn known_netcore_version(settled: bool, reported: FirmwareVersion) -> Option
 ///
 /// Display of a [`FirmwareVersion`] is always valid `SemVer`: the Nightly and Dev
 /// stamps are prerelease and build metadata of the numeric core.
-///
-/// Since: Unreleased.
 pub fn firmware_semver(version: FirmwareVersion) -> Option<semver::Version> {
     semver::Version::parse(&version.known()?.to_string()).ok()
 }
@@ -331,8 +275,6 @@ pub fn firmware_semver(version: FirmwareVersion) -> Option<semver::Version> {
 /// `running_netcore` is `None` when the net core's identity is not known, so
 /// that "unknown" never counts as "behind" and offers a repair nobody needs.
 /// [`known_netcore_version`] decides which readings are real.
-///
-/// Since: Unreleased.
 pub fn is_worth_installing(
     entry: &FirmwareEntry,
     installed: [u32; 3],
@@ -381,9 +323,6 @@ fn verify_sha256(data: &[u8], expected_sha256: &str) -> Result<(), FirmwareSourc
 /// Returns pack read errors, [`FirmwareSourceError::ImageSize`] when the file's
 /// size differs from the manifest, and [`FirmwareSourceError::HashMismatch`] when
 /// SHA256 differs.
-///
-/// # Since
-/// Odyssey Desktop 0.5.0 (earliest tagged release).
 pub fn read_firmware(
     device_type: &str,
     source: ReleaseSource<'_>,
@@ -409,8 +348,6 @@ pub fn read_firmware(
 /// The VID/PID of the connected known device whose USB serial is `uuid` (its BLE MAC).
 /// Serials encode the MAC as hex (e.g. "AABBCCDDEEFF"). Case, colons and dashes
 /// are ignored.
-///
-/// Since: Odyssey Desktop 0.5.0 (earliest tagged release).
 pub fn find_device_vid_pid_by_uuid(uuid: &[u8; 6]) -> Option<(u16, u16)> {
     let uuid_hex = format!(
         "{:02X}{:02X}{:02X}{:02X}{:02X}{:02X}",
@@ -434,8 +371,6 @@ pub fn find_device_vid_pid_by_uuid(uuid: &[u8; 6]) -> Option<(u16, u16)> {
 }
 
 /// The first known device type with a device connected, and its VID/PID.
-///
-/// Since: Odyssey Desktop 0.5.0 (earliest tagged release).
 pub fn find_any_known_device() -> Option<(u16, u16, &'static str)> {
     for &(vid, pid, device_type) in DEVICE_MAP {
         if find_device(vid, pid).is_ok() {
@@ -447,8 +382,6 @@ pub fn find_any_known_device() -> Option<(u16, u16, &'static str)> {
 
 /// Whether the device with `uuid` is connected and running its application. `false` when
 /// it is absent, cannot be opened, or exposes the DFU-mode interface.
-///
-/// Since: Odyssey Desktop 0.5.0 (earliest tagged release).
 pub fn is_device_in_app_mode(uuid: &[u8; 6], vid: u16, pid: u16) -> bool {
     let Ok(info) = find_device_by_uuid(uuid, vid, pid) else {
         return false;
@@ -479,55 +412,38 @@ pub fn is_device_in_app_mode(uuid: &[u8; 6], vid: u16, pid: u16) -> bool {
     true
 }
 
-/// Since: Odyssey Desktop 0.5.0 (earliest tagged release).
 #[derive(Debug, Error)]
 pub enum DfuError {
-    /// Since: Odyssey Desktop 0.5.0 (earliest tagged release).
     #[error("Device not found")]
     DeviceNotFound,
-    /// Since: Odyssey Desktop 0.5.0 (earliest tagged release).
     #[error("No suitable alt interface found for slot: {0}")]
     AltInterfaceNotFound(String),
-    /// Since: Odyssey Desktop 0.5.0 (earliest tagged release).
     #[error("DFU interface not found on device")]
     DfuInterfaceNotFound,
-    /// Since: Odyssey Desktop (unreleased).
     #[error("unrecognized legacy bootloader counter {0}")]
     UnknownBootloaderCounter(u16),
-    /// Since: Odyssey Desktop (unreleased).
     #[error("bootloader has no readable SemVer in USB string descriptor 4")]
     UnreadableBootloaderVersion,
-    /// Since: Odyssey Desktop (unreleased).
     #[error("could not read bootloader USB version descriptor")]
     BootloaderDescriptor(#[from] nusb::GetDescriptorError),
-    /// Since: Odyssey Desktop (unreleased).
     #[error("invalid bootloader version")]
     InvalidBootloaderVersion(#[from] semver::Error),
-    /// Since: Odyssey Desktop (unreleased).
     #[error("DFU image metadata does not match target bootloader generation")]
     IncompatibleDfuComponent,
-    /// Since: Odyssey Desktop (unreleased).
     #[error("DFU image length exceeds protocol limit")]
     DfuImageTooLarge,
-    /// Since: Odyssey Desktop 0.5.0 (earliest tagged release).
     #[error("DFU error: {0}")]
     Dfu(#[from] dfu_nusb::Error),
-    /// Since: Odyssey Desktop 0.5.0 (earliest tagged release).
     #[error("USB error: {0}")]
     Usb(#[from] nusb::Error),
-    /// Since: Odyssey Desktop 0.5.0 (earliest tagged release).
     #[error("IO error: {0}")]
     Io(#[from] std::io::Error),
 }
 
 /// DFU interface class/subclass, and the protocol byte that distinguishes the
 /// bootloader from the runtime interface an application also exposes.
-///
-/// Since: Odyssey Desktop 0.6.3.
 pub const DFU_CLASS: u8 = 0xFE;
-/// Since: Odyssey Desktop 0.6.3.
 pub const DFU_SUBCLASS: u8 = 0x01;
-/// Since: Odyssey Desktop 0.6.3.
 pub const DFU_PROTOCOL_DFU_MODE: u8 = 0x02;
 
 /// The first USB device with this VID/PID.
@@ -535,7 +451,6 @@ pub const DFU_PROTOCOL_DFU_MODE: u8 = 0x02;
 /// # Errors
 /// Returns [`DfuError::Usb`] if USB enumeration fails, or
 /// [`DfuError::DeviceNotFound`] if no device has the requested VID/PID.
-/// Since: Odyssey Desktop 0.5.0 (earliest tagged release).
 pub fn find_device(vid: u16, pid: u16) -> Result<nusb::DeviceInfo, DfuError> {
     nusb::list_devices()
         .wait()
@@ -554,7 +469,6 @@ pub fn find_device(vid: u16, pid: u16) -> Result<nusb::DeviceInfo, DfuError> {
 /// # Errors
 /// Returns [`DfuError::Usb`] if USB enumeration fails, or
 /// [`DfuError::DeviceNotFound`] if no matching serial is found.
-/// Since: Odyssey Desktop 0.5.0 (earliest tagged release).
 pub fn find_device_by_uuid(
     uuid: &[u8; 6],
     vid: u16,
@@ -586,7 +500,6 @@ pub fn find_device_by_uuid(
 ///
 /// # Errors
 /// Returns [`DfuError::DfuInterfaceNotFound`] if the device has no DFU interface.
-/// Since: Odyssey Desktop 0.5.0 (earliest tagged release).
 pub fn find_dfu_interface(device: &nusb::Device) -> Result<u8, DfuError> {
     for config in device.configurations() {
         for interface in config.interfaces() {
@@ -610,7 +523,6 @@ fn slot_label_matches(descriptor: &str, slot: &str) -> bool {
 ///
 /// # Errors
 /// Returns [`DfuError::AltInterfaceNotFound`] if no DFU alternate setting names `slot`.
-/// Since: Odyssey Desktop 0.5.0 (earliest tagged release).
 pub fn find_alt_for_slot(
     device: &nusb::Device,
     interface_num: u8,
@@ -651,7 +563,6 @@ pub fn find_alt_for_slot(
 ///
 /// # Errors
 /// Returns [`DfuError::AltInterfaceNotFound`] if no application slot is exposed.
-/// Since: Odyssey Desktop 0.5.0 (earliest tagged release).
 pub fn determine_target_slot(
     device: &nusb::Device,
     interface_num: u8,
@@ -685,7 +596,6 @@ pub fn determine_target_slot(
 /// # Errors
 /// Returns [`DfuError`] if the device cannot be found, opened, or inspected, or
 /// does not expose a suitable application slot.
-/// Since: Odyssey Desktop 0.5.0 (earliest tagged release).
 pub fn determine_target_slot_for_device(
     uuid: &[u8; 6],
     vid: u16,
@@ -698,8 +608,6 @@ pub fn determine_target_slot_for_device(
 }
 
 /// Parse `SemVer` with `u32` core components, retaining Nightly identity in its string field.
-///
-/// Since: Odyssey Desktop 0.6.4.
 pub fn parse_version(version: &str) -> Option<[u32; 3]> {
     let version = semver::Version::parse(version).ok()?;
     Some([
@@ -717,7 +625,6 @@ pub fn parse_version(version: &str) -> Option<[u32; 3]> {
 ///
 /// # Errors
 /// Returns [`DfuError`] if the bootloader cannot be found by UUID.
-/// Since: Odyssey Desktop 0.6.4.
 pub fn find_bootloader_by_uuid(
     uuid: &[u8; 6],
     vid: u16,
@@ -737,7 +644,6 @@ pub fn find_bootloader_by_uuid(
 /// # Errors
 /// Returns [`DfuError`] when the device is missing, reports unknown legacy
 /// counter, or lacks a readable modern `SemVer`.
-/// Since: Odyssey Desktop (unreleased).
 pub async fn read_bootloader_release_for_device(
     uuid: &[u8; 6],
     vid: u16,
@@ -780,8 +686,6 @@ async fn read_bootloader_release(
 /// Whether the device is running its bootloader right now.
 ///
 /// Only DFU-mode interfaces count. Applications expose a runtime DFU interface too.
-///
-/// Since: Odyssey Desktop 0.6.4.
 pub fn is_device_in_dfu_mode(uuid: &[u8; 6], vid: u16, pid: u16) -> bool {
     find_bootloader_by_uuid(uuid, vid, pid).is_ok_and(|info| {
         info.interfaces().any(|i| {
@@ -797,7 +701,6 @@ pub fn is_device_in_dfu_mode(uuid: &[u8; 6], vid: u16, pid: u16) -> bool {
 /// # Errors
 /// Returns [`DfuError`] if the bootloader cannot be found, opened, or inspected,
 /// or does not expose its bootloader alternate setting.
-/// Since: Odyssey Desktop 0.6.4.
 pub fn find_bootloader_alt_for_device(uuid: &[u8; 6], vid: u16, pid: u16) -> Result<u8, DfuError> {
     let info = find_bootloader_by_uuid(uuid, vid, pid)?;
     let device = info.open().wait()?;
@@ -812,7 +715,6 @@ pub fn find_bootloader_alt_for_device(uuid: &[u8; 6], vid: u16, pid: u16) -> Res
 /// # Errors
 /// Returns [`DfuError`] if the bootloader cannot be found, opened, or inspected,
 /// or does not expose its net-core alternate setting.
-/// Since: Odyssey Desktop 0.6.4.
 pub fn find_netcore_alt_for_device(uuid: &[u8; 6], vid: u16, pid: u16) -> Result<u8, DfuError> {
     let info = find_bootloader_by_uuid(uuid, vid, pid)?;
     let device = info.open().wait()?;
@@ -821,11 +723,8 @@ pub fn find_netcore_alt_for_device(uuid: &[u8; 6], vid: u16, pid: u16) -> Result
 }
 
 /// The application cannot run on any bootloader this device will end up with.
-///
-/// Since: Odyssey Desktop 0.6.4.
 #[derive(Debug, PartialEq, Eq)]
 pub struct BootloaderTooOld {
-    /// Since: Odyssey Desktop 0.6.4.
     pub required: semver::Version,
 }
 
@@ -846,8 +745,6 @@ impl std::error::Error for BootloaderTooOld {}
 /// # Errors
 /// Returns [`BootloaderTooOld`] if neither running nor published version reaches
 /// the application's required minimum.
-///
-/// Since: Odyssey Desktop 0.6.4.
 pub fn plan_bootloader(
     running: Option<&semver::Version>,
     published: Option<&semver::Version>,
@@ -870,8 +767,6 @@ pub fn plan_bootloader(
 }
 
 /// Whether bootloader reports exactly version written.
-///
-/// Since: Odyssey Desktop 0.6.4.
 pub fn bootloader_took_update(now: Option<&semver::Version>, published: &semver::Version) -> bool {
     now == Some(published)
 }
@@ -881,11 +776,8 @@ const NETCORE_ALT_LABEL: &str = "NET";
 
 /// The unit is not running the net core the application needs before it may be
 /// installed.
-///
-/// Since: Odyssey Desktop 0.6.4.
 #[derive(Debug, PartialEq, Eq)]
 pub struct NetCoreTooOld {
-    /// Since: Unreleased.
     pub required: semver::Version,
 }
 
@@ -920,7 +812,6 @@ impl std::error::Error for NetCoreTooOld {}
 /// # Errors
 /// Returns [`NetCoreTooOld`] if the running net-core version is below the
 /// application's required minimum.
-/// Since: Unreleased.
 pub fn plan_netcore(
     running: &semver::Version,
     published: Option<&semver::Version>,
@@ -940,33 +831,23 @@ pub fn plan_netcore(
 /// identity is as much a mismatch between image and manifest as a lower one. A
 /// net core that reports nothing (`0.0.0`) never matches, since a copy that
 /// failed leaves it silent.
-///
-/// Since: Unreleased.
 pub fn netcore_took_update(now: &semver::Version, published: &semver::Version) -> bool {
     now == published
 }
 
 /// One stage of a firmware update, in the order a host performs it.
-///
-/// Since: Odyssey Desktop 0.6.4.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UpdateStep {
     /// Write the published net core image through the bootloader. The net core
     /// bootloader copies it into net flash afterwards, while the device sits in
     /// the stage2 bootloader awaiting an application.
-    ///
-    /// Since: Odyssey Desktop 0.6.4.
     FlashNetCore,
     /// Read the net core identity back from the running application and require
     /// it to equal the published one ([`netcore_took_update`]).
-    ///
-    /// Since: Odyssey Desktop 0.6.4.
     VerifyNetCore,
     /// The bootloader and application session: detach if needed, optional
     /// bootloader update, application image, and the check that the device
     /// returns.
-    ///
-    /// Since: Odyssey Desktop 0.6.4.
     WriteApplication,
 }
 
@@ -990,7 +871,6 @@ pub enum UpdateStep {
 /// # Errors
 /// Returns [`NetCoreTooOld`] if the running net-core version is below the
 /// application's required minimum.
-/// Since: Unreleased.
 pub fn plan_update_steps(
     running: &semver::Version,
     published: Option<&semver::Version>,
@@ -1011,7 +891,6 @@ pub fn plan_update_steps(
 /// # Errors
 /// Returns [`DfuError`] if the bootloader cannot be found, opened, or claimed, or
 /// if the DFU interface at `alt` cannot be opened.
-/// Since: Odyssey Desktop 0.5.0 (earliest tagged release).
 pub fn open_dfu_device(
     uuid: &[u8; 6],
     vid: u16,
@@ -1036,7 +915,6 @@ pub fn open_dfu_device(
 /// Returns [`DfuError`] if the device cannot be found, opened, or claimed, if its
 /// DFU interface cannot be opened, or if detach fails without subsequent DFU-mode
 /// enumeration.
-/// Since: Odyssey Desktop 0.5.0 (earliest tagged release).
 pub async fn send_dfu_detach(uuid: &[u8; 6], vid: u16, pid: u16) -> Result<(), DfuError> {
     let info = find_device_by_uuid(uuid, vid, pid)?;
     let device = info.open().wait()?;
@@ -1087,7 +965,6 @@ pub async fn send_dfu_detach(uuid: &[u8; 6], vid: u16, pid: u16) -> Result<(), D
 /// # Errors
 /// Returns [`DfuError`] if the bootloader cannot be found, opened, or claimed, or
 /// if the DFU transfer fails.
-/// Since: Odyssey Desktop 0.5.0 (earliest tagged release).
 pub async fn flash_firmware(
     uuid: &[u8; 6],
     vid: u16,
@@ -1167,7 +1044,6 @@ impl<R: futures::io::AsyncRead + Unpin, F: FnMut(usize, usize) + Unpin> futures:
 /// # Errors
 /// Returns [`DfuError`] if the bootloader cannot be found, opened, or claimed, or
 /// if the DFU transfer fails.
-/// Since: Odyssey Desktop 0.5.0 (earliest tagged release).
 #[expect(
     clippy::too_many_arguments,
     reason = "Adds a progress callback to the existing flash_firmware parameters"
@@ -1341,9 +1217,6 @@ fn is_in_dfu_mode(uuid: [u8; 6], vid: u16, pid: u16) -> bool {
 /// # Errors
 /// Returns [`DfuError::DeviceNotFound`] once `timeout` has passed without the
 /// device exposing its DFU-mode interface.
-///
-/// # Since
-/// Odyssey Desktop 0.5.0 (earliest tagged release).
 pub async fn wait_for_dfu_device(
     uuid: &[u8; 6],
     vid: u16,
@@ -1385,7 +1258,6 @@ pub async fn wait_for_dfu_device(
 /// # Errors
 /// Returns [`DfuError`] if detach, DFU enumeration, slot selection, or flashing
 /// fails.
-/// Since: Odyssey Desktop 0.5.0 (earliest tagged release).
 pub async fn update_firmware(
     uuid: &[u8; 6],
     vid: u16,

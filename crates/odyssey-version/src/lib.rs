@@ -15,11 +15,8 @@ mod legacy_bootloader_version;
 mod proofs;
 mod usb_revision;
 
-/// Since: Odyssey Desktop (unreleased).
 pub use cargo_version::parse_cargo_version;
-/// Since: Odyssey Desktop (unreleased).
 pub use legacy_bootloader_version::{
     legacy_bootloader_counter, legacy_bootloader_version, legacy_netcore_counter,
 };
-/// Since: Odyssey Desktop (unreleased).
 pub use usb_revision::firmware_bcd_device;

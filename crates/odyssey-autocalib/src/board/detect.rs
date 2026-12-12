@@ -51,9 +51,6 @@ const MIN_RMS_LIMIT_PX: f64 = 1.0;
 /// [`BoardError::AmbiguousPlacement`] when a partial view fits two placements
 /// equally well, [`BoardError::BadFit`] when the matched dots do not span the
 /// board or do not fit a rigid board, and [`BoardError::DegeneratePose`].
-///
-/// # Since
-/// Odyssey Desktop 0.6.7.
 pub fn detect_board(
     color: &RgbImage,
     intrinsics: &Intrinsics,

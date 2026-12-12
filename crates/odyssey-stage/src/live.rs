@@ -16,13 +16,9 @@ const REJOIN_MARGIN_DB: f64 = 3.0;
 
 /// The staged moment the simulator should show at its own time `at_ms`
 /// ([`Snapshot::time_ms`]).
-///
-/// Since: Odyssey Desktop 0.7.5.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Cue {
-    /// Since: Odyssey Desktop 0.7.5.
     pub t_s: f64,
-    /// Since: Odyssey Desktop 0.7.5.
     pub at_ms: u64,
 }
 
@@ -32,8 +28,6 @@ type Bound<'a> = Vec<(Uuid, &'a Device)>;
 /// Turns the staged run into the commands a hub's simulator takes: which units
 /// and dongles exist, where each tracker is, its button presses, and whether
 /// its dongle can hear it.
-///
-/// Since: Odyssey Desktop 0.7.5.
 #[derive(Debug, Default)]
 pub struct SimFeed {
     prepared: bool,
@@ -54,8 +48,6 @@ impl SimFeed {
     /// # Errors
     ///
     /// Returns an error if stage device, geometry, or simulated state is invalid.
-    ///
-    /// Since: Odyssey Desktop 0.7.5.
     pub fn step(
         &mut self,
         compiled: &Compiled,
@@ -117,8 +109,6 @@ impl SimFeed {
     }
 
     /// The simulated unit and the dongle it belongs to.
-    ///
-    /// Since: Odyssey Desktop 0.7.5.
     pub fn target(&self, unit: Uuid) -> Target {
         Target {
             unit: Some(unit),
@@ -278,8 +268,6 @@ fn track(
 /// # Errors
 ///
 /// Returns an error if interval, device, or display geometry is invalid.
-///
-/// Since: Odyssey Desktop 0.7.5.
 pub fn scenario(
     compiled: &Compiled,
     device_id: &str,
