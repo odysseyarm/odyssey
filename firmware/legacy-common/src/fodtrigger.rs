@@ -9,10 +9,8 @@ use embassy_nrf::timer::{self, Instance, Timer};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::signal::Signal;
 
-/// Since: Odyssey Desktop 0.7.0.
 pub static FOD_TICK_SIG: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 
-/// Since: Odyssey Desktop 0.7.0.
 #[expect(
     missing_debug_implementations,
     reason = "fields are embassy or driver types without Debug"
@@ -28,7 +26,6 @@ pub struct FodTrigger<'d, T: Instance> {
 }
 
 impl<'d, T: Instance> FodTrigger<'d, T> {
-    /// Since: Odyssey Desktop 0.7.0.
     #[expect(
         clippy::too_many_arguments,
         reason = "Constructor takes each pin and timer resource needed by hardware"
@@ -101,12 +98,10 @@ impl<'d, T: Instance> FodTrigger<'d, T> {
         }
     }
 
-    /// Since: Odyssey Desktop 0.7.0.
     pub async fn wait_tick(&self) {
         FOD_TICK_SIG.wait().await;
     }
 
-    /// Since: Odyssey Desktop 0.7.0.
     pub fn start(&mut self) {
         if self.running {
             return;
@@ -127,7 +122,6 @@ impl<'d, T: Instance> FodTrigger<'d, T> {
         self.running = true;
     }
 
-    /// Since: Odyssey Desktop 0.7.0.
     pub fn stop(&mut self) {
         if !self.running {
             return;

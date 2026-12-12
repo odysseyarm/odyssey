@@ -16,7 +16,6 @@ macro_rules! static_byte_buffer {
 
 pub(crate) use static_byte_buffer;
 
-/// Since: Odyssey Desktop 0.7.0.
 #[expect(
     clippy::too_many_arguments,
     reason = "Each peripheral and pin is a distinct typed resource"

@@ -39,8 +39,6 @@ pub(crate) fn requests(transfer: &[u8]) -> impl Iterator<Item = Result<HostMsg, 
 
 /// What a board needs to answer requests that touch no sensor: identity, settings and the
 /// platform hooks.
-///
-/// Since: Unreleased.
 #[expect(
     missing_debug_implementations,
     reason = "holds the settings and function pointers"

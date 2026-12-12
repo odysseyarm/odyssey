@@ -28,8 +28,6 @@ type UsbActiveWatch = Watch<CriticalSectionRawMutex, ConnectionState, USB_STATE_
 
 /// Waits on whether a USB host is using the device (see [`is_active`]). Up to
 /// [`USB_STATE_WAITERS`] tasks can wait at once.
-///
-/// Since: Odyssey Desktop 0.7.0.
 #[derive(Clone, Copy, Debug)]
 pub struct UsbConfigHandle {
     watch: &'static UsbActiveWatch,
@@ -38,32 +36,24 @@ pub struct UsbConfigHandle {
 /// Whether a USB host is talking to the device: it has configured the device
 /// and the bus is not suspended. False until [`usb_device`] has been called
 /// and a host has enumerated the device.
-///
-/// Since: Odyssey Desktop 0.7.0.
 pub fn is_active() -> bool {
     USB_ACTIVE.try_get().is_some_and(|state| state.active)
 }
 
 /// The two bulk IN endpoints of the vendor interface. The endpoint a transfer arrives on tells
 /// the host which decoder applies: replies and events on `control`, reports on `data`.
-///
-/// Since: Unreleased.
 #[expect(
     missing_debug_implementations,
     reason = "embassy endpoints have no Debug"
 )]
 pub struct UsbTx {
-    /// Since: Unreleased.
     pub control: Endpoint<'static, In>,
-    /// Since: Unreleased.
     pub data: Endpoint<'static, In>,
 }
 
 impl UsbConfigHandle {
     /// Changes on each active-to-inactive USB boundary, including a reset or
     /// suspend that completes before a task next polls the configuration state.
-    ///
-    /// Since: Odyssey Desktop 0.7.0.
     pub fn generation(&self) -> u32 {
         self.watch.try_get().map_or(0, |state| state.generation)
     }
@@ -73,9 +63,6 @@ impl UsbConfigHandle {
     /// # Panics
     ///
     /// Panics if more than [`USB_STATE_WAITERS`] waits are pending at once.
-    ///
-    /// # Since
-    /// Odyssey Desktop 0.7.0.
     pub async fn wait_until_generation_changes(&self, generation: u32) {
         let mut receiver = self
             .watch
@@ -92,9 +79,6 @@ impl UsbConfigHandle {
     /// # Panics
     ///
     /// Panics if more than [`USB_STATE_WAITERS`] waits are pending at once.
-    ///
-    /// # Since
-    /// Odyssey Desktop 0.7.0.
     pub async fn wait_until_active(&self) {
         self.wait_for(true).await;
     }
@@ -105,9 +89,6 @@ impl UsbConfigHandle {
     /// # Panics
     ///
     /// Panics if more than [`USB_STATE_WAITERS`] waits are pending at once.
-    ///
-    /// # Since
-    /// Odyssey Desktop 0.7.0.
     pub async fn wait_until_inactive(&self) {
         self.wait_for(false).await;
     }
@@ -121,15 +102,11 @@ impl UsbConfigHandle {
     }
 }
 
-/// Since: Odyssey Desktop 0.7.0.
 pub type UsbDriver = NrfUsbDriver<'static, HardwareVbusDetect>;
-/// Since: Odyssey Desktop 0.7.0.
 pub type StaticUsbDevice = UsbDevice<'static, UsbDriver>;
 
-/// Since: Odyssey Desktop 0.7.0.
 pub const VID: u16 = 0x1915;
 
-/// Since: Odyssey Desktop 0.7.0.
 #[embassy_executor::task]
 pub async fn run_usb(mut dev: StaticUsbDevice) -> ! {
     dev.run().await
@@ -148,9 +125,6 @@ static USB_ACTIVE: UsbActiveWatch = Watch::new_with(ConnectionState::INITIAL);
 ///
 /// Panics if called more than once: the descriptor buffers and handler are
 /// statics.
-///
-/// # Since
-/// Odyssey Desktop 0.7.0.
 pub fn usb_device<Irqs>(
     pid: u16,
     firmware_version: [u32; 3],

@@ -13,7 +13,6 @@ use crate::Handle;
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct UserObj {
-    /// Since: FFI SDK 0.1.0 (earliest tagged release).
     pub ptr: *const c_void,
 }
 
@@ -67,13 +66,9 @@ unsafe impl Send for UserObj {}
 #[repr(C)]
 #[derive(Debug, PartialEq, Eq)]
 pub enum ClientError {
-    /// Since: FFI SDK 0.1.0 (earliest tagged release).
     None,
-    /// Since: FFI SDK 0.1.0 (earliest tagged release).
     NotConnected,
-    /// Since: FFI SDK 0.1.0 (earliest tagged release).
     StreamEnd,
-    /// Since: FFI SDK 0.1.0 (earliest tagged release).
     ConnectFailure,
     /// Since: FFI SDK 0.1.1.
     RpcFailure,
@@ -94,8 +89,7 @@ pub extern "C" fn client_new() -> *mut Client {
 /// # Safety
 /// `client` must be null or an owned handle from `client_new`, not in use by another call.
 ///
-/// # Since
-/// FFI SDK 0.1.0 (earliest tagged release).
+/// Since: FFI SDK 0.1.0 (earliest tagged release).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn client_free(client: *mut Client) {
     if !client.is_null() {
@@ -109,8 +103,7 @@ pub unsafe extern "C" fn client_free(client: *mut Client) {
 /// # Safety
 /// The pointers and callback userdata must satisfy the crate's ownership contract.
 ///
-/// # Since
-/// FFI SDK 0.1.0 (earliest tagged release).
+/// Since: FFI SDK 0.1.0 (earliest tagged release).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn client_connect(
     handle: *const Handle,
@@ -143,8 +136,7 @@ pub unsafe extern "C" fn client_connect(
 /// # Safety
 /// The pointers and callback userdata must satisfy the crate's ownership contract.
 ///
-/// # Since
-/// FFI SDK 0.1.0 (earliest tagged release).
+/// Since: FFI SDK 0.1.0 (earliest tagged release).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn client_get_device_list(
     handle: *const Handle,
@@ -184,8 +176,7 @@ pub unsafe extern "C" fn client_get_device_list(
 /// # Safety
 /// The pointers and callback userdata must satisfy the crate's ownership contract.
 ///
-/// # Since
-/// FFI SDK 0.1.0 (earliest tagged release).
+/// Since: FFI SDK 0.1.0 (earliest tagged release).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn client_start_stream(
     handle: *const Handle,
@@ -255,8 +246,7 @@ pub unsafe extern "C" fn client_start_stream(
 /// # Safety
 /// `client` must be a live handle. `_handle` is unused and may be null.
 ///
-/// # Since
-/// FFI SDK 0.1.0 (earliest tagged release).
+/// Since: FFI SDK 0.1.0 (earliest tagged release).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn client_stop_stream(_handle: *const Handle, client: *mut Client) {
     // SAFETY: The API requires `client` to be a live handle not freed concurrently.
@@ -267,8 +257,7 @@ pub unsafe extern "C" fn client_stop_stream(_handle: *const Handle, client: *mut
 /// # Safety
 /// The pointers and callback userdata must satisfy the crate's ownership contract.
 ///
-/// # Since
-/// FFI SDK 0.1.0 (earliest tagged release).
+/// Since: FFI SDK 0.1.0 (earliest tagged release).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn client_read_register(
     handle: *const Handle,
@@ -304,8 +293,7 @@ pub unsafe extern "C" fn client_read_register(
 /// # Safety
 /// The pointers and callback userdata must satisfy the crate's ownership contract.
 ///
-/// # Since
-/// FFI SDK 0.1.0 (earliest tagged release).
+/// Since: FFI SDK 0.1.0 (earliest tagged release).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn client_write_register(
     handle: *const Handle,
@@ -343,8 +331,7 @@ pub unsafe extern "C" fn client_write_register(
 /// # Safety
 /// The pointers and callback userdata must satisfy the crate's ownership contract.
 ///
-/// # Since
-/// FFI SDK 0.1.0 (earliest tagged release).
+/// Since: FFI SDK 0.1.0 (earliest tagged release).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn client_flash_settings(
     handle: *const Handle,
@@ -375,8 +362,7 @@ pub unsafe extern "C" fn client_flash_settings(
 /// # Safety
 /// The pointers and callback userdata must satisfy the crate's ownership contract.
 ///
-/// # Since
-/// FFI SDK 0.1.0 (earliest tagged release).
+/// Since: FFI SDK 0.1.0 (earliest tagged release).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn client_reset_zero(
     handle: *const Handle,
@@ -409,8 +395,7 @@ pub unsafe extern "C" fn client_reset_zero(
 /// # Safety
 /// The pointers and callback userdata must satisfy the crate's ownership contract.
 ///
-/// # Since
-/// FFI SDK 0.1.0 (earliest tagged release).
+/// Since: FFI SDK 0.1.0 (earliest tagged release).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn client_zero(
     handle: *const Handle,
@@ -453,8 +438,7 @@ pub unsafe extern "C" fn client_zero(
 /// # Safety
 /// The pointers and callback userdata must satisfy the crate's ownership contract.
 ///
-/// # Since
-/// FFI SDK 0.1.0 (earliest tagged release).
+/// Since: FFI SDK 0.1.0 (earliest tagged release).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn client_reset_shot_delay(
     handle: *const Handle,
@@ -485,8 +469,7 @@ pub unsafe extern "C" fn client_reset_shot_delay(
 /// # Safety
 /// The pointers and callback userdata must satisfy the crate's ownership contract.
 ///
-/// # Since
-/// FFI SDK 0.1.0 (earliest tagged release).
+/// Since: FFI SDK 0.1.0 (earliest tagged release).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn client_get_shot_delay(
     handle: *const Handle,
@@ -517,8 +500,7 @@ pub unsafe extern "C" fn client_get_shot_delay(
 /// # Safety
 /// The pointers and callback userdata must satisfy the crate's ownership contract.
 ///
-/// # Since
-/// FFI SDK 0.1.0 (earliest tagged release).
+/// Since: FFI SDK 0.1.0 (earliest tagged release).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn client_set_shot_delay(
     handle: *const Handle,
@@ -552,8 +534,7 @@ pub unsafe extern "C" fn client_set_shot_delay(
 /// # Safety
 /// The pointers and callback userdata must satisfy the crate's ownership contract.
 ///
-/// # Since
-/// FFI SDK 0.1.0 (earliest tagged release).
+/// Since: FFI SDK 0.1.0 (earliest tagged release).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn client_get_screen_info_by_id(
     handle: *const Handle,
@@ -593,8 +574,7 @@ pub unsafe extern "C" fn client_get_screen_info_by_id(
 /// # Safety
 /// The pointers and callback userdata must satisfy the crate's ownership contract.
 ///
-/// # Since
-/// FFI SDK 0.1.0 (earliest tagged release).
+/// Since: FFI SDK 0.1.0 (earliest tagged release).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn client_subscribe_device_list(
     handle: *const Handle,
@@ -647,8 +627,7 @@ pub unsafe extern "C" fn client_subscribe_device_list(
 /// # Safety
 /// The pointers and callback userdata must satisfy the crate's ownership contract.
 ///
-/// # Since
-/// FFI SDK 0.1.0 (earliest tagged release).
+/// Since: FFI SDK 0.1.0 (earliest tagged release).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn client_subscribe_shot_delay(
     handle: *const Handle,

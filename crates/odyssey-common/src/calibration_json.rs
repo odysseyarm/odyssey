@@ -9,8 +9,6 @@ use opencv_ros_camera::RosOpenCvIntrinsics;
 use crate::ocv_types;
 /// Read camera intrinsics from OpenCV calibration JSON.
 ///
-/// Since: Odyssey Desktop 0.6.0.
-///
 /// # Errors
 /// Returns an error when JSON cannot be read or parsed.
 pub fn get_intrinsics_from_opencv_camera_calibration_json<
@@ -23,8 +21,6 @@ pub fn get_intrinsics_from_opencv_camera_calibration_json<
 }
 
 /// Read stereo isometry from OpenCV calibration JSON.
-///
-/// Since: Odyssey Desktop 0.6.0.
 ///
 /// # Errors
 /// Returns an error when JSON cannot be read or parsed.
@@ -39,8 +35,6 @@ pub fn get_isometry_from_opencv_stereo_calibration_json<
 
 /// Write minimal camera calibration JSON.
 ///
-/// Since: Odyssey Desktop 0.6.0.
-///
 /// # Errors
 /// Returns an error when JSON cannot be serialized or written.
 pub fn write_opencv_minimal_camera_calibration_json<R: RealField + serde::Serialize>(
@@ -54,8 +48,6 @@ pub fn write_opencv_minimal_camera_calibration_json<R: RealField + serde::Serial
 }
 
 /// Write minimal stereo calibration JSON.
-///
-/// Since: Odyssey Desktop 0.6.0.
 ///
 /// # Errors
 /// Returns an error when JSON cannot be serialized or written.

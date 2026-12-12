@@ -3,8 +3,6 @@
 /// Keeping patch and minor releases out of this field avoids changing USB device
 /// revision identity for every software release. Full `SemVer` belongs in a string
 /// descriptor. USB BCD permits two decimal digits per byte.
-///
-/// Since: Odyssey Desktop (unreleased).
 /// # Panics
 /// Panics when `major` exceeds 99.
 ///

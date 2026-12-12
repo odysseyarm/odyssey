@@ -27,30 +27,20 @@ use super::{
 };
 
 /// A release left out of the offered ones, and why.
-///
-/// Since: Odyssey Desktop 0.6.6.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Dropped {
-    /// Since: Odyssey Desktop 0.6.6.
     pub device: String,
-    /// Since: Odyssey Desktop 0.6.6.
     pub version: String,
-    /// Since: Odyssey Desktop 0.6.6.
     pub problems: Vec<String>,
 }
 
 /// A manifest read from a pack, with only the releases the folder can complete.
-///
-/// Since: Odyssey Desktop 0.6.6.
 #[derive(Debug)]
 pub struct Loaded {
-    /// Since: Odyssey Desktop 0.6.6.
     pub manifest: FirmwareManifest,
-    /// Since: Odyssey Desktop 0.6.6.
     pub dropped: Vec<Dropped>,
 }
 
-/// Since: Odyssey Desktop 0.6.6.
 pub fn manifest_path(dir: &Path) -> PathBuf {
     dir.join("releases.json")
 }
@@ -98,8 +88,6 @@ fn problems(dir: &Path, device: &str, entry: &FirmwareEntry) -> Vec<String> {
 /// [`super::FirmwareSourceError::ManifestVersion`] when its version is unsupported,
 /// and [`super::FirmwareSourceError::IncompletePack`] when no release has all
 /// required files at their declared sizes.
-///
-/// Since: Odyssey Desktop 0.6.6.
 pub fn load_manifest(dir: &Path) -> Result<Loaded, super::FirmwareSourceError> {
     let path = manifest_path(dir);
     let text = match std::fs::read_to_string(&path) {
@@ -166,8 +154,6 @@ pub fn load_manifest(dir: &Path) -> Result<Loaded, super::FirmwareSourceError> {
 /// Returns [`super::FirmwareSourceError::Read`] if the file cannot be opened or
 /// read, [`super::FirmwareSourceError::ImageSize`] if its size differs from the
 /// manifest, or [`super::FirmwareSourceError::HashMismatch`] if its SHA256 differs.
-///
-/// Since: Odyssey Desktop 0.6.6.
 pub fn read_file(
     dir: &Path,
     device: &str,

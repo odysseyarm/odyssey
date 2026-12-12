@@ -27,19 +27,12 @@ const KINDS: usize = 4;
 
 /// A report stream of a unit. Marker reports of every form, including the two-sensor legacy
 /// one, share [`Self::Markers`], as the unit sends one of them.
-///
-/// Since: Unreleased.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StreamKind {
-    /// Since: Unreleased.
     Markers,
-    /// Since: Unreleased.
     Accel,
-    /// Since: Unreleased.
     Impact,
     /// Battery reports, sent without being enabled.
-    ///
-    /// Since: Unreleased.
     Battery,
 }
 
@@ -60,13 +53,9 @@ impl StreamKind {
 }
 
 /// One marker report of either form the unit can send.
-///
-/// Since: Unreleased.
 #[derive(Clone, Debug)]
 pub enum MarkerReport {
-    /// Since: Unreleased.
     Current(MarkersReport),
-    /// Since: Unreleased.
     Legacy(CombinedMarkersReport),
 }
 

@@ -29,50 +29,34 @@ const MAX_REQUEST_BYTES: u64 = 1024 * 1024;
 /// How often the simulator's screens are compared with the hub's calibrations.
 const SCREEN_POLL: Duration = Duration::from_millis(250);
 
-/// Since: Odyssey Desktop 0.7.0.
 #[derive(Debug, thiserror::Error)]
 pub enum ControlError {
-    /// Since: Odyssey Desktop 0.7.0.
     #[error("simulator local socket: {0}")]
     Io(#[from] io::Error),
-    /// Since: Odyssey Desktop 0.7.0.
     #[error("simulator control JSON: {0}")]
     Json(#[from] serde_json::Error),
-    /// Since: Odyssey Desktop 0.7.0.
     #[error("simulator: {0}")]
     Model(String),
-    /// Since: Odyssey Desktop 0.7.0.
     #[error("invalid simulator response")]
     InvalidResponse,
-    /// Since: Odyssey Desktop 0.7.0.
     #[error("simulator configuration: {0}")]
     Config(#[from] odyssey_hub_common::config::ConfigError),
 }
 
 /// The simulator flags of a command line, the same in the hub and the desktop.
-///
-/// Since: Odyssey Desktop 0.7.5.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Flags {
     /// `--sim`, `--sim-legacy`, or a truthy `ODYSSEY_SIM`.
-    ///
-    /// Since: Odyssey Desktop 0.7.5.
     pub simulator: Option<SensorModel>,
     /// `--no-discovery`: leave USB devices and the system Bluetooth radio alone.
-    ///
-    /// Since: Odyssey Desktop 0.7.5.
     pub no_discovery: bool,
     /// `--temp-config`: keep every setting in a directory of this process.
-    ///
-    /// Since: Odyssey Desktop 0.7.5.
     pub temp_config: bool,
 }
 
 impl Flags {
     /// Takes the simulator flags out of `arguments`. `environment` is the value
     /// of `ODYSSEY_SIM`.
-    ///
-    /// Since: Odyssey Desktop 0.7.5.
     pub fn take(arguments: &mut Vec<String>, environment: Option<&str>) -> Self {
         let mut flags = Self::default();
         if environment.is_some_and(|value| {
@@ -98,7 +82,6 @@ impl Flags {
         flags
     }
 
-    /// Since: Odyssey Desktop 0.7.5.
     pub fn server_options(self) -> ServerOptions {
         ServerOptions {
             simulator: self.simulator,
@@ -119,8 +102,6 @@ pub(crate) fn persists(uuid: [u8; 6]) -> bool {
 ///
 /// Call before any desktop hooks load settings. Repeated calls in a process share
 /// the same root and preserve edits made by that process.
-///
-/// Since: Odyssey Desktop 0.7.5.
 ///
 /// # Errors
 ///
@@ -230,8 +211,6 @@ enum Response {
 }
 
 /// A connection to the simulator owned by the running hub.
-///
-/// Since: Odyssey Desktop 0.7.5.
 #[derive(Debug)]
 pub struct Control {
     stream: BufReader<LocalSocketStream>,
@@ -239,7 +218,6 @@ pub struct Control {
 }
 
 impl Control {
-    /// Since: Odyssey Desktop 0.7.5.
     /// # Errors
     ///
     /// Returns `ControlError::Io` when the local socket name or connection fails.
@@ -279,7 +257,6 @@ impl Control {
         }
     }
 
-    /// Since: Odyssey Desktop 0.7.5.
     /// # Errors
     ///
     /// Returns `ControlError::Io` or `ControlError::Json` for local IPC failures,
@@ -290,7 +267,6 @@ impl Control {
             .await
     }
 
-    /// Since: Odyssey Desktop 0.7.5.
     /// # Errors
     ///
     /// Returns `ControlError::Io` or `ControlError::Json` for local IPC failures,
@@ -301,8 +277,6 @@ impl Control {
     }
 
     /// Execute ordered virtual-time scenario steps.
-    ///
-    /// Since: Odyssey Desktop 0.7.5.
     /// # Errors
     ///
     /// Returns `ControlError::Io` or `ControlError::Json` for local IPC failures,
@@ -316,8 +290,6 @@ impl Control {
     }
 
     /// The hub's screen calibrations: what its tracker believes the displays are.
-    ///
-    /// Since: Odyssey Desktop 0.7.5.
     /// # Errors
     ///
     /// Returns `ControlError::Io` or `ControlError::Json` for local IPC failures,
@@ -331,8 +303,6 @@ impl Control {
     }
 
     /// Make the simulated units look at the hub's calibrated screens again.
-    ///
-    /// Since: Odyssey Desktop 0.7.5.
     /// # Errors
     ///
     /// Returns `ControlError::Io` or `ControlError::Json` for local IPC failures,
@@ -343,8 +313,6 @@ impl Control {
     }
 
     /// Replace calibrations of a hub that runs on `--temp-config`.
-    ///
-    /// Since: Odyssey Desktop 0.7.5.
     /// # Errors
     ///
     /// Returns `ControlError::Io` or `ControlError::Json` for local IPC failures,

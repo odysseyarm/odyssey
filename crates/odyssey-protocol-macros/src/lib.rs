@@ -26,9 +26,6 @@ pub fn postcard_schema(input: TokenStream) -> TokenStream {
 ///
 /// The [executable Version example](https://github.com/odysseyarm/odyssey/blob/master/crates/odyssey-protocol/tests/protocol_type.rs)
 /// checks the C layout and feature-gated wire encodings of a one-field struct.
-///
-/// # Since
-/// Odyssey Desktop 0.6.0.
 #[proc_macro_attribute]
 pub fn protocol_type(args: TokenStream, item: TokenStream) -> TokenStream {
     let cbor = match args.to_string().trim() {

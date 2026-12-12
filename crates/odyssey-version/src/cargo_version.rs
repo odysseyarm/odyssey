@@ -3,8 +3,6 @@
 /// when called in a `const`.
 ///
 /// Moved from `firmware/dongle-fw/src/main.rs`.
-///
-/// Since: Odyssey Desktop (unreleased).
 /// # Panics
 /// Panics when `version` is not exactly three numeric components or a component exceeds `u32`.
 ///
@@ -50,7 +48,6 @@ pub const fn parse_cargo_version(version: &str) -> [u32; 3] {
 /// version with its patch incremented, so the stamp sorts after the last release
 /// and before the next one, as Nightly stamps do. Builds without VCS provenance
 /// use `X.Y.Z-dev`, which identifies development code without claiming a commit.
-/// Since: Odyssey Desktop (unreleased).
 #[macro_export]
 macro_rules! cargo_semver {
     () => {
@@ -62,8 +59,6 @@ macro_rules! cargo_semver {
 }
 
 /// Numeric core of the calling firmware's full build version.
-///
-/// Since: Odyssey Desktop (unreleased).
 #[macro_export]
 macro_rules! cargo_version {
     () => {

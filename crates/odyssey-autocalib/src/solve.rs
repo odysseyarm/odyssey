@@ -34,19 +34,13 @@ use crate::plane::{
 ///
 /// Nine frames take about two-thirds of a second at 15 fps, letting the median
 /// reject flicker and speckle without a long hold.
-///
-/// Since: Odyssey Desktop 0.6.5.
 pub const BURST_FRAMES: usize = 9;
 
 /// Depth readings outside this range (meters) are discarded.
-///
-/// Since: Odyssey Desktop 0.6.5.
 pub const DEPTH_RANGE_M: (f64, f64) = (0.1, 10.0);
 
 /// The part of the screen, in unit coordinates, whose depth feeds the plane
 /// fit. Staying off the edge keeps the bezel and its shadows out.
-///
-/// Since: Odyssey Desktop 0.6.5.
 pub const SCREEN_INSET: (f64, f64) = (0.05, 0.95);
 
 /// Dots must agree with the dot homography to within this many meters in the
@@ -87,40 +81,22 @@ pub(crate) const METERS_PER_INCH: f64 = 0.0254;
 
 /// A screen size the user or the display itself declares, used as the scale
 /// anchor instead of the depth camera's measurement.
-///
-/// Since: Odyssey Desktop 0.6.5.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum KnownSize {
     /// Diagonal of the displayed image in inches. The aspect ratio comes from
     /// the pattern.
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
-    Diagonal {
-        #[doc = "Since: Odyssey Desktop 0.6.5."]
-        inches: f64,
-    },
+    Diagonal { inches: f64 },
     /// Width and height of the displayed image in meters. Anchors both axes.
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
-    Dimensions {
-        #[doc = "Since: Odyssey Desktop 0.6.5."]
-        width_m: f64,
-        #[doc = "Since: Odyssey Desktop 0.6.5."]
-        height_m: f64,
-    },
+    Dimensions { width_m: f64, height_m: f64 },
 }
 
 /// Maximum ratio difference between declared size and pattern before refusal.
 ///
 /// A stretched or letterboxed desktop would otherwise distort the screen.
-///
-/// Since: Odyssey Desktop 0.6.5.
 pub const KNOWN_ASPECT_TOLERANCE: f64 = 0.015;
 
 impl KnownSize {
     /// Width and height in meters for a pattern of the given aspect ratio.
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
     /// # Errors
     ///
     /// Returns [`SolveError::KnownSizeInvalid`] for a non-finite or
@@ -167,16 +143,11 @@ impl KnownSize {
     }
 }
 
-/// Since: Odyssey Desktop 0.6.5.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SizeSource {
     /// The depth camera's measurement.
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
     Measured,
-    /// Since: Odyssey Desktop 0.6.5.
     KnownDiagonal,
-    /// Since: Odyssey Desktop 0.6.5.
     KnownDimensions,
 }
 
@@ -184,35 +155,22 @@ pub enum SizeSource {
 ///
 /// Depth scale error at room distances is lower. Overscan, wrong EDID or a
 /// wrong diagonal usually exceed this value.
-///
-/// Since: Odyssey Desktop 0.6.5.
 pub const SIZE_DISAGREEMENT: f64 = 0.02;
 
 /// The size measured from depth next to the size declared for the screen.
-///
-/// Since: Odyssey Desktop 0.6.5.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SizeCheck {
     /// Width and height from the depth-derived fit, before rectification.
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
     pub measured_m: [f64; 2],
     /// Width and height that rectification imposed.
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
     pub known_m: [f64; 2],
     /// `measured / known` along the width.
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
     pub ratio_w: f64,
     /// `measured / known` along the height.
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
     pub ratio_h: f64,
 }
 
 impl SizeCheck {
-    /// Since: Odyssey Desktop 0.6.5.
     pub fn new(measured_m: [f64; 2], known_m: [f64; 2]) -> Self {
         Self {
             measured_m,
@@ -224,31 +182,22 @@ impl SizeCheck {
 
     /// Whether either axis differs from the declared size by more than
     /// [`SIZE_DISAGREEMENT`].
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
     pub fn disagrees(&self) -> bool {
         (self.ratio_w - 1.0).abs() > SIZE_DISAGREEMENT
             || (self.ratio_h - 1.0).abs() > SIZE_DISAGREEMENT
     }
 }
 
-/// Since: Odyssey Desktop 0.6.5.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SolveOptions {
     /// Declared screen size. When set, the screen is rectified in 2D to this
     /// size, so depth scale error does not affect the result.
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
     pub known_size: Option<KnownSize>,
     /// Seed for the plane and dot RANSAC searches. Fixed, so a measurement is
     /// reproducible.
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
     pub seed: u64,
     /// Locate dots by the perspective-corrected center instead of the raw
     /// centroid. Only turn this off to measure what the correction buys.
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
     pub perspective_correction: bool,
 }
 
@@ -262,150 +211,93 @@ impl Default for SolveOptions {
     }
 }
 
-/// Since: Odyssey Desktop 0.6.5.
 #[derive(Debug, thiserror::Error)]
 pub enum SolveError {
-    /// Since: Odyssey Desktop 0.7.0.
     #[error(transparent)]
     Camera(#[from] CameraError),
-    /// Since: Odyssey Desktop 0.6.5.
     #[error("the dot pattern was not found in the color image ({0})")]
     PatternNotFound(DetectFailure),
-    /// Since: Odyssey Desktop 0.6.5.
     #[error("only {found} depth samples lie on the screen")]
-    TooFewDepthPoints {
-        #[doc = "Since: Odyssey Desktop 0.6.5."]
-        found: usize,
-    },
-    /// Since: Odyssey Desktop 0.6.5.
+    TooFewDepthPoints { found: usize },
     #[error("no plane fits the depth measurements on the screen")]
     NoPlane,
-    /// Since: Odyssey Desktop 0.6.5.
     #[error("the screen plane is seen edge-on")]
     DegeneratePose,
-    /// Since: Odyssey Desktop 0.6.5.
     #[error("the measured screen is mirrored; the camera must look at the front of the screen")]
     Mirrored,
-    /// Since: Odyssey Desktop 0.6.5.
     #[error("dot positions do not agree with a flat screen")]
     DotsInconsistent,
-    /// Since: Odyssey Desktop 0.7.0.
     #[error("the solved calibration is invalid: {0}")]
     InvalidCalibration(#[from] ScreenCalibrationError),
-    /// Since: Odyssey Desktop 0.6.5.
     #[error("the declared screen size must be positive")]
     KnownSizeInvalid,
     /// The declared width-to-height ratio differs from the displayed image's
     /// by more than [`KNOWN_ASPECT_TOLERANCE`]. Rectifying anyway would
     /// stretch the screen, so the measurement is refused.
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
     #[error(
         "the declared screen is {known_aspect:.3} wide per unit of height but the picture is {screen_aspect:.3}"
     )]
     KnownSizeAspectMismatch {
-        /// Since: Odyssey Desktop 0.6.5.
         known_aspect: f64,
-        /// Since: Odyssey Desktop 0.6.5.
         screen_aspect: f64,
     },
 }
 
 /// Everything measured about the screen.
-///
-/// Since: Odyssey Desktop 0.6.5.
 #[derive(Debug, Clone)]
 pub struct ScreenFit {
     /// Screen plane in the depth camera's frame, normal pointing away from the camera.
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
     pub plane_depth: Plane,
-    /// Since: Odyssey Desktop 0.6.5.
     pub plane_color: Plane,
-    /// Since: Odyssey Desktop 0.6.5.
     pub camera_to_aligned: Matrix3<f64>,
     /// Takes gravity-aligned coordinates to the screen frame: origin at the
     /// screen's top-left corner, `x` right along the top edge, `y` down, `z`
     /// away from the viewer.
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
     pub screen_from_aligned: Extrinsics,
-    /// Since: Odyssey Desktop 0.6.5.
     pub screen_from_color: Extrinsics,
-    /// Since: Odyssey Desktop 0.6.5.
     pub screen_from_depth: Extrinsics,
     /// Maps pattern unit coordinates to meters in the screen frame, including
     /// the optional rectification.
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
     pub unit_to_screen: Matrix3<f64>,
     /// 2D projective correction that took measured screen coordinates to the
     /// declared size. Identity without a known size.
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
     pub rectification: Matrix3<f64>,
     /// Screen corners in meters (top left, top right, bottom right, bottom
     /// left) in the screen frame.
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
     pub corners_m: [Point2<f64>; 4],
     /// Width and height in meters before rectification.
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
     pub measured_size_m: [f64; 2],
     /// Width and height in meters of the final screen model.
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
     pub size_m: [f64; 2],
-    /// Since: Odyssey Desktop 0.6.5.
     pub plane_rmse_m: f64,
-    /// Since: Odyssey Desktop 0.6.5.
     pub plane_max_error_m: f64,
-    /// Since: Odyssey Desktop 0.6.5.
     pub plane_inliers: usize,
-    /// Since: Odyssey Desktop 0.6.5.
     pub depth_samples: usize,
-    /// Since: Odyssey Desktop 0.6.5.
     pub dots_used: usize,
     /// Where `size_m` comes from.
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
     pub size_source: SizeSource,
     /// The depth-measured size against the declared one. Present exactly when
     /// a known size was given.
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
     pub size_check: Option<SizeCheck>,
     /// Maps pattern unit coordinates to undistorted color pixels, as fitted to
     /// the averaged dot centers.
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
     pub unit_to_pixel: Matrix3<f64>,
     /// Root-mean-square distance of the dots from the fitted homography, meters.
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
     pub dot_rmse_m: f64,
     /// Screen corners (top left, top right, bottom right, bottom left) in the
     /// raw color image.
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
     pub quad_px: [Point2<f64>; 4],
     /// Color intrinsics, kept so the fit can project screen points to pixels.
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
     pub camera_color: Intrinsics,
 }
 
 impl ScreenFit {
-    /// Since: Odyssey Desktop 0.6.5.
     pub fn diagonal_in(&self) -> f64 {
         self.size_m[0].hypot(self.size_m[1]) / METERS_PER_INCH
     }
 
     /// Where a point on the screen, given in final screen coordinates (meters),
     /// appears in the raw color image.
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
     pub fn screen_to_color_px(&self, xy: Point2<f64>) -> Option<Point2<f64>> {
         let measured = apply_homography(&self.rectification.try_inverse()?, xy)?;
         let p = self
@@ -417,8 +309,6 @@ impl ScreenFit {
 }
 
 /// `a` after `b`.
-///
-/// Since: Odyssey Desktop 0.6.5.
 pub fn compose(a: &Extrinsics, b: &Extrinsics) -> Extrinsics {
     Extrinsics {
         rotation: a.rotation * b.rotation,
@@ -438,8 +328,6 @@ pub(crate) fn is_at_least_half(count: usize, total: usize) -> bool {
 /// identity for a camera assumed upright.
 /// Every frame must match the geometry's image dimensions and use a positive,
 /// finite depth unit. Invalid camera data is returned before attempting a fit.
-///
-/// Since: Odyssey Desktop 0.6.5.
 /// # Errors
 ///
 /// Returns [`SolveError::Camera`] for invalid geometry or frames,
@@ -947,8 +835,6 @@ pub(crate) fn screen_depth_points(
 ///
 /// Marker positions use screen-frame meters with `z = 0`. Singular maps and
 /// values invalid after conversion to hub `f32` representation are rejected.
-///
-/// Since: Odyssey Desktop 0.6.5.
 /// # Errors
 ///
 /// Returns [`SolveError::DegeneratePose`] for an invalid rotation,

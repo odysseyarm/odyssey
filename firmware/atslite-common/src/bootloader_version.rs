@@ -8,8 +8,6 @@ use odyssey_protocol::FirmwareVersionString;
 ///
 /// The region end comes from `__stage2_bootloader_end` in `memory-*.kdl`, the same symbol the
 /// bootloader's own build script derives the record address from.
-///
-/// Since: Unreleased.
 pub fn bootloader_version() -> FirmwareVersionString {
     unsafe extern "C" {
         static __stage2_bootloader_end: u32;

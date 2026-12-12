@@ -3,21 +3,15 @@
 
 use legacy_common::odyssey_protocol::v1::{HostMsg, UnitMsg};
 
-/// Since: Odyssey Desktop 0.7.0.
 #[derive(Clone, Copy, Debug)]
 pub struct VmL2capChannels {
-    /// Since: Odyssey Desktop 0.7.0.
     pub control_rx: MockReceiver,
-    /// Since: Odyssey Desktop 0.7.0.
     pub data_rx: MockReceiver,
-    /// Since: Odyssey Desktop 0.7.0.
     pub control_tx: MockSender,
-    /// Since: Odyssey Desktop 0.7.0.
     pub data_tx: MockSender,
 }
 
 impl VmL2capChannels {
-    /// Since: Odyssey Desktop 0.7.0.
     pub const fn new() -> Self {
         Self {
             control_rx: MockReceiver,
@@ -28,11 +22,9 @@ impl VmL2capChannels {
     }
 }
 
-/// Since: Odyssey Desktop 0.7.0.
 #[derive(Clone, Copy, Debug)]
 pub struct MockReceiver;
 
-/// Since: Odyssey Desktop 0.7.0.
 #[derive(Clone, Copy, Debug)]
 pub struct MockSender;
 

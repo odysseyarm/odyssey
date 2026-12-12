@@ -6,21 +6,15 @@ use odyssey_hub_server_interface as proto;
 /// Since: Odyssey Desktop 0.5.0 (earliest tagged release).
 #[derive(Clone, Debug, PartialEq)]
 pub struct DongleInfo {
-    /// Since: Odyssey Desktop 0.5.0 (earliest tagged release).
     pub id: String,
     /// Newest protocol version the dongle speaks.
-    ///
-    /// Since: Odyssey Desktop 0.5.0 (earliest tagged release).
     pub protocol_version: [u16; 3],
-    /// Since: Odyssey Desktop 0.5.0 (earliest tagged release).
     pub firmware_version: [u32; 3],
     /// Full firmware identity. [`FirmwareVersion::default`] when the dongle reported none.
     ///
     /// Since: Unreleased.
     pub firmware_identity: FirmwareVersion,
-    /// Since: Odyssey Desktop 0.5.0 (earliest tagged release).
     pub connected_devices: Vec<[u8; 6]>,
-    /// Since: Odyssey Desktop 0.5.0 (earliest tagged release).
     pub bonded_devices: Vec<[u8; 6]>,
     /// Whether the hub talks to the dongle. A dongle that is not ready reports no versions and
     /// no devices.
@@ -42,8 +36,6 @@ pub enum DongleState {
     /// The dongle speaks a newer protocol than this Desktop.
     DesktopUpdateRequired,
     /// The hub reports a state this client does not recognise.
-    ///
-    /// Since: Unreleased.
     Unknown,
 }
 

@@ -72,17 +72,11 @@ pub fn parse_pairing_state(data: &[u8]) -> Option<u8> {
 #[derive(odyssey_protocol_macros::PostcardSchema, Clone, Copy, Debug, Default, Eq, PartialEq)]
 #[repr(u8)]
 pub enum Mode {
-    /// Since: Odyssey Desktop 0.7.4.
-    ///
     /// Wire: unversioned BLE Mode characteristic.
     #[default]
     Auto = 0,
-    /// Since: Odyssey Desktop 0.7.4.
-    ///
     /// Wire: unversioned BLE Mode characteristic.
     Off = 1,
-    /// Since: Odyssey Desktop 0.7.4.
-    ///
     /// Wire: unversioned BLE Mode characteristic.
     On = 2,
 }
@@ -90,9 +84,7 @@ pub enum Mode {
 /// Since: Odyssey Desktop 0.7.4.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum WriteError {
-    /// Since: Odyssey Desktop 0.7.4.
     Length,
-    /// Since: Odyssey Desktop 0.7.4.
     Value,
 }
 

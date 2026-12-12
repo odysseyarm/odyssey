@@ -11,19 +11,14 @@ use odyssey_protocol_macros::protocol_type;
 #[cfg_attr(feature = "minicbor", cbor(map))]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct BondEntry {
-    /// Since: Odyssey Desktop 0.6.0.
     #[cfg_attr(feature = "minicbor", n(0))]
     pub bd_addr: [u8; 6],
-    /// Since: Odyssey Desktop 0.6.0.
     #[cfg_attr(feature = "minicbor", n(1))]
     pub ltk: [u8; 16],
-    /// Since: Odyssey Desktop 0.6.0.
     #[cfg_attr(feature = "minicbor", n(2))]
     pub security_level: u8,
-    /// Since: Odyssey Desktop 0.6.0.
     #[cfg_attr(feature = "minicbor", n(3))]
     pub is_bonded: bool,
-    /// Since: Odyssey Desktop 0.6.0.
     #[cfg_attr(feature = "minicbor", n(4))]
     pub irk: Option<[u8; 16]>,
 }

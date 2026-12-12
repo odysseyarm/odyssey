@@ -19,10 +19,7 @@ pub const MAX_POINTS: usize = 6;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct MarkerHint {
     /// Entries past `len` are zero.
-    ///
-    /// Since: Unreleased.
     pub points: [[u16; 2]; MAX_POINTS],
-    /// Since: Unreleased.
     pub len: u8,
 }
 
@@ -33,12 +30,8 @@ pub struct MarkerHint {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MarkerHintError {
     /// `len` exceeds [`MAX_POINTS`].
-    ///
-    /// Since: Unreleased.
     Count,
     /// A point past `len` is not zero.
-    ///
-    /// Since: Unreleased.
     Padding,
 }
 

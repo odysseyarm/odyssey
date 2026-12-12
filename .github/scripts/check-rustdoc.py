@@ -79,7 +79,7 @@ class AvailabilityParser(HTMLParser):
 
 def main() -> None:
     root = Path(sys.argv[1])
-    for crate in ("odyssey_protocol", "odyssey_hub_client"):
+    for crate in sys.argv[2:] or ("odyssey_protocol", "odyssey_hub_client"):
         directory = root / crate
         if not directory.is_dir():
             raise FileNotFoundError(directory)

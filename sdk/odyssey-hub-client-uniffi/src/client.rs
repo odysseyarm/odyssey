@@ -51,32 +51,25 @@ impl ConnectionFailure {
 /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
 #[derive(uniffi::Enum, Debug, thiserror::Error)]
 pub enum ClientError {
-    /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
     #[error("Not connected to the server")]
     NotConnected,
-    /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
     #[error("Stream ended unexpectedly")]
     StreamEnd,
     /// Since: UniFFI SDK 0.3.0.
     #[error("{source}")]
     RpcFailure {
-        /// Since: UniFFI SDK 0.3.0.
         #[source]
         source: Arc<RpcFailure>,
     },
     /// Since: UniFFI SDK 0.3.0.
     #[error("{source}")]
     ConnectionFailure {
-        /// Since: UniFFI SDK 0.3.0.
         #[source]
         source: Arc<ConnectionFailure>,
     },
     /// Since: UniFFI SDK 0.3.0.
     #[error("{message}")]
-    InvalidArgument {
-        #[doc = "Since: UniFFI SDK 0.3.0."]
-        message: String,
-    },
+    InvalidArgument { message: String },
 }
 
 impl From<odyssey_hub_client::client::ClientError> for ClientError {
@@ -159,7 +152,6 @@ pub type SharedStream<T> = Arc<Mutex<futures::stream::BoxStream<'static, Result<
 /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
 #[derive(uniffi::Object)]
 pub struct EventStream {
-    /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
     pub inner: SharedStream<odyssey_hub_common::events::Event>,
     closed: CancellationToken,
 }
@@ -167,7 +159,6 @@ pub struct EventStream {
 /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
 #[derive(uniffi::Object)]
 pub struct DeviceListStream {
-    /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
     pub inner: SharedStream<Vec<odyssey_hub_common::device::Device>>,
     closed: CancellationToken,
 }
@@ -175,7 +166,6 @@ pub struct DeviceListStream {
 /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
 #[derive(uniffi::Object)]
 pub struct ShotDelayStream {
-    /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
     pub inner: SharedStream<u16>,
     closed: CancellationToken,
 }
@@ -183,7 +173,6 @@ pub struct ShotDelayStream {
 /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
 #[derive(uniffi::Object)]
 pub struct AccessoryMapStream {
-    /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
     pub inner: SharedStream<odyssey_hub_common::accessory::AccessoryMap>,
     closed: CancellationToken,
 }

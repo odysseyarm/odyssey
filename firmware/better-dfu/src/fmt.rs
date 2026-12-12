@@ -216,17 +216,12 @@ macro_rules! unwrap {
     }
 }
 
-/// Since: Odyssey Desktop 0.6.0.
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
 pub(crate) struct NoneError;
 
-/// Since: Odyssey Desktop 0.6.0.
 pub(crate) trait Try {
-    /// Since: Odyssey Desktop 0.6.0.
     type Ok;
-    /// Since: Odyssey Desktop 0.6.0.
     type Error;
-    /// Since: Odyssey Desktop 0.6.0.
     fn into_result(self) -> Result<Self::Ok, Self::Error>;
 }
 

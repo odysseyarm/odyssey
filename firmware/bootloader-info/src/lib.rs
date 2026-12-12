@@ -12,26 +12,18 @@
 
 /// Marks a record: the bytes of `"OBLS"` read as a big-endian number, stored
 /// little-endian.
-///
-/// Since: Unreleased.
 pub const MAGIC: u32 = 0x4F42_4C53;
 
 /// Longest version text a record holds, matching the firmware identity bound of
 /// the Odyssey protocol.
-///
-/// Since: Unreleased.
 pub const MAX_VERSION: usize = 52;
 
 /// Size of the record in bytes: the magic, the text length, the text, and zero padding to a
 /// whole flash word.
-///
-/// Since: Unreleased.
 pub const LEN: usize = 60;
 
 /// The record a bootloader embeds. Layout is frozen: the magic little-endian, one
 /// length byte, then the UTF-8 version text padded with zeros.
-///
-/// Since: Unreleased.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BootloaderInfo {
@@ -48,8 +40,6 @@ impl BootloaderInfo {
     ///
     /// Panics, at compile time in a `static`, when `version` is empty or longer
     /// than [`MAX_VERSION`] bytes.
-    ///
-    /// Since: Unreleased.
     #[must_use]
     pub const fn new(version: &str) -> Self {
         let text = version.as_bytes();
@@ -81,8 +71,6 @@ impl BootloaderInfo {
 
     /// The version text when `bytes` holds a record, `None` otherwise (a
     /// bootloader that predates the record, or a damaged one).
-    ///
-    /// Since: Unreleased.
     #[must_use]
     pub fn version_from_bytes(bytes: &[u8; LEN]) -> Option<&str> {
         if u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) != MAGIC {
@@ -96,8 +84,6 @@ impl BootloaderInfo {
     }
 
     /// The record as stored in flash.
-    ///
-    /// Since: Unreleased.
     #[must_use]
     pub const fn to_bytes(self) -> [u8; LEN] {
         self.bytes
@@ -106,8 +92,6 @@ impl BootloaderInfo {
 
 /// Flash address of the record for a bootloader region that ends at `region_end`
 /// (exclusive).
-///
-/// Since: Unreleased.
 #[must_use]
 pub const fn address(region_end: u32) -> u32 {
     region_end - LEN as u32

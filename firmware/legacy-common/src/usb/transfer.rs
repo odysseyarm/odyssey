@@ -9,8 +9,6 @@ pub(super) const BULK_MAX_PACKET_SIZE: u16 = 64;
 /// Use with the endpoints created by `usb_device`. A short packet (including a
 /// ZLP) terminates the transfer. Oversized transfers are drained to that boundary
 /// before reporting overflow, so their tail cannot become the next request.
-///
-/// Since: Odyssey Desktop 0.7.0.
 #[derive(Debug)]
 pub struct TransferReader<const N: usize> {
     data: [u8; N],
@@ -19,7 +17,6 @@ pub struct TransferReader<const N: usize> {
 }
 
 impl<const N: usize> TransferReader<N> {
-    /// Since: Odyssey Desktop 0.7.0.
     pub const fn new() -> Self {
         Self {
             data: [0; N],
@@ -30,8 +27,6 @@ impl<const N: usize> TransferReader<N> {
 
     /// Reads one packet at a time. A cancelled read can lose the packet the driver already
     /// copied, so keep one read future alive instead of racing it against other sources.
-    ///
-    /// Since: Odyssey Desktop 0.7.0.
     pub async fn read<'a>(
         &'a mut self,
         ep: &mut impl EndpointOut,

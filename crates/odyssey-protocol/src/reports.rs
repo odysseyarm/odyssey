@@ -12,7 +12,6 @@ use crate::v1::{AccelConfig, GyroConfig};
 #[cfg_attr(feature = "pyo3", pyo3::pyclass)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MarkersReport {
-    /// Since: Odyssey Desktop 0.7.5.
     #[postcard_type = "[[u16; 2]; 16]"]
     pub points: [Point2<u16>; 16],
 }
@@ -134,7 +133,6 @@ pub struct AccelReport {
 #[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ImpactReport {
-    /// Since: Odyssey Desktop 0.6.0.
     pub timestamp: u32,
 }
 
@@ -144,9 +142,7 @@ pub struct ImpactReport {
 #[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BatteryReport {
-    /// Since: Odyssey Desktop 0.6.0.
     pub percent: u8,
-    /// Since: Odyssey Desktop 0.6.0.
     pub charging: bool,
 }
 

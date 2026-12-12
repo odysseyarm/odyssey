@@ -37,40 +37,24 @@ const MARKER_COUNT: usize = 6;
 /// axis, and still count as a marker.
 const NEAR_SCREEN_MARGIN: f64 = 0.25;
 
-/// Since: Odyssey Desktop 0.6.5.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MarkerBlob {
     /// Intensity-weighted centroid in the raw infrared image.
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
     pub center: Point2<f64>,
-    /// Since: Odyssey Desktop 0.6.5.
     pub area: u32,
 }
 
-/// Since: Odyssey Desktop 0.6.5.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum MarkerError {
-    /// Since: Odyssey Desktop 0.6.5.
     #[error("found {found} bright spots, need at least 6")]
-    TooFewBlobs {
-        #[doc = "Since: Odyssey Desktop 0.6.5."]
-        found: usize,
-    },
-    /// Since: Odyssey Desktop 0.6.7.
+    TooFewBlobs { found: usize },
     #[error("found {near_screen} bright spots on or near the screen, need exactly 6")]
-    WrongCount {
-        #[doc = "Since: Odyssey Desktop 0.6.7."]
-        near_screen: usize,
-    },
-    /// Since: Odyssey Desktop 0.6.7.
+    WrongCount { near_screen: usize },
     #[error("the six markers cannot be told apart for tracking: {0}")]
     Placement(#[from] PlacementError),
 }
 
 /// Finds bright round spots in an infrared image, largest first.
-///
-/// Since: Odyssey Desktop 0.6.5.
 pub fn detect_blobs(ir: &GrayImage) -> Vec<MarkerBlob> {
     let (lo, hi) = ir
         .pixels()
@@ -109,8 +93,6 @@ pub fn detect_blobs(ir: &GrayImage) -> Vec<MarkerBlob> {
 /// Where a bright spot lies on the screen, in final screen coordinates
 /// (meters), found by intersecting its infrared ray with the screen plane.
 /// The infrared camera need not share the depth camera's frame.
-///
-/// Since: Odyssey Desktop 0.6.5.
 pub fn blob_on_screen(
     geometry: &CameraGeometry,
     fit: &ScreenFit,
@@ -136,8 +118,6 @@ fn within(v: f64, extent: f64) -> bool {
 /// Includes camera and screen geometry, spot locations, and tracker order:
 /// camera intrinsics, screen size and plane, spot positions in image and screen
 /// coordinates, and whether each spot lies on or near the screen.
-///
-/// Since: Odyssey Desktop 0.6.7.
 pub fn describe_spots(geometry: &CameraGeometry, fit: &ScreenFit, blobs: &[MarkerBlob]) -> String {
     let mut out = String::new();
     // Writing to a String cannot fail.
@@ -244,22 +224,14 @@ fn write_tracker_order(
 }
 
 /// The six markers, in the order the tracker needs them.
-///
-/// Since: Odyssey Desktop 0.6.5.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MarkerFit {
     /// Marker positions in final screen coordinates, in the order of
     /// `ScreenCalibration::object_points` (see [`crate::placement`]).
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
     pub points_m: [Point2<f64>; 6],
     /// Index into the blob list for each marker.
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
     pub blob_for_marker: [usize; 6],
     /// The circle through the first three markers, the seed of the tracker's pose solve.
-    ///
-    /// Since: Odyssey Desktop 0.6.7.
     pub seed_circle: Option<Circle>,
 }
 
@@ -271,9 +243,6 @@ pub struct MarkerFit {
 ///
 /// `TooFewBlobs` with fewer than six blobs, `WrongCount` unless exactly six land on or near
 /// the screen, and the placement error when those six cannot be ordered for the tracker.
-///
-/// # Since
-/// Odyssey Desktop 0.6.5.
 pub fn locate(
     geometry: &CameraGeometry,
     fit: &ScreenFit,
@@ -308,8 +277,6 @@ pub fn locate(
 /// Returns `None` when multiple reference markers claim one point.
 ///
 /// Markers stay fixed between frames, so labels follow the first frame's tracker order.
-///
-/// Since: Odyssey Desktop 0.6.7.
 pub fn relabel(
     reference: &[Point2<f64>; 6],
     points: &[Point2<f64>; 6],

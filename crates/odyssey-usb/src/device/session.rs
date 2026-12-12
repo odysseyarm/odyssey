@@ -11,8 +11,6 @@ use crate::{Error, Result};
 /// A USB device announces its protocol generation in `bInterfaceProtocol` of its vendor interface,
 /// and the host reads it before it opens the device. Only a device of this generation is sent a
 /// message. Every other link says hello first.
-///
-/// Since: Unreleased.
 #[derive(Clone, Debug)]
 pub enum Session<D = VmDevice> {
     /// The peer speaks this protocol and answered `Hello`.
@@ -89,8 +87,6 @@ pub(super) fn judge<D>(device: D, hello: Hello, allow_ota: bool) -> Session<D> {
 }
 
 /// A unit and this build disagree about the data-channel schema.
-///
-/// Since: Unreleased.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SchemaMismatch {
     /// Hash the unit reported.
@@ -102,8 +98,6 @@ pub struct SchemaMismatch {
 /// Compares the unit's data-schema hash with this build's.
 ///
 /// Only a peer in this build's protocol family is compared.
-///
-/// Since: Unreleased.
 #[must_use]
 pub fn schema_mismatch(hello: &Hello) -> Option<SchemaMismatch> {
     (hello.protocol_compatibility() == std::cmp::Ordering::Equal

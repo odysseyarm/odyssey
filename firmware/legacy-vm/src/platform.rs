@@ -1,7 +1,6 @@
 use crate::imu::{VmImu, VmImuInterrupt};
 use crate::l2cap::VmL2capChannels;
 
-/// Since: Odyssey Desktop 0.7.0.
 #[derive(Debug)]
 pub struct VmPlatform;
 

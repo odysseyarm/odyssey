@@ -12,7 +12,6 @@ use super::uninit_write_buf::UninitWriteBuf;
 
 const STASH_MAX: usize = 1024;
 
-/// Since: Odyssey Desktop 0.7.0.
 #[expect(
     missing_debug_implementations,
     reason = "fields are embassy or driver types without Debug"
@@ -23,7 +22,6 @@ pub struct MyTransport<M: RawMutex, W: icmsg::WaitForNotify, N: icmsg::Notifier>
 }
 
 impl<M: RawMutex, W: icmsg::WaitForNotify, N: icmsg::Notifier> MyTransport<M, W, N> {
-    /// Since: Odyssey Desktop 0.7.0.
     pub fn new(
         reader: icmsg::Receiver<W, { icmsg_config::ALIGN }>,
         writer: icmsg::Sender<N, { icmsg_config::ALIGN }>,
@@ -38,8 +36,6 @@ impl<M: RawMutex, W: icmsg::WaitForNotify, N: icmsg::Notifier> MyTransport<M, W,
 /// Transport failure. A local type because `ExternalController` needs
 /// `From<ReadHciError<Infallible>>` and the orphan rule forbids adding that to
 /// `ReadHciError<ErrorKind>`.
-///
-/// Since: Unreleased.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, defmt::Format)]
 pub struct TransportError(pub ReadHciError<ErrorKind>);
 
