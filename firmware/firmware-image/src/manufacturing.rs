@@ -11,11 +11,13 @@ const USB_PREFIX: &str = "ODY-SN:";
 const SERIAL_END: usize = USB_PREFIX.len() + 64;
 const PRODUCT: usize = SERIAL_END;
 const SCHEMA: usize = PRODUCT + 1;
-const METADATA_LEN: usize = SCHEMA + 1;
-const METADATA: usize = METADATA_LEN + 1;
+const METADATA_OFFSET: usize = SCHEMA + 1;
+const METADATA_LEN: usize = METADATA_OFFSET + 1;
+/// Writers append fields between here and the CBOR offset without bumping [`VERSION`].
+const FIXED_END: usize = METADATA_LEN + 1;
 const CRC: usize = RECORD_LEN - 4;
 const VERSION: u8 = 1;
-const _: () = assert!(CRC - METADATA <= u8::MAX as usize);
+const _: () = assert!(CRC <= u8::MAX as usize);
 
 /// The product that may use a record.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -42,9 +44,15 @@ impl core::error::Error for Error {}
 /// # Errors
 /// Rejects damaged records, foreign products, unsupported versions, and unsafe USB text.
 pub fn usb_serial(product: Product, bytes: &[u8; RECORD_LEN]) -> Result<&str, Error> {
+    let (offset, len) = (
+        usize::from(bytes[METADATA_OFFSET]),
+        usize::from(bytes[METADATA_LEN]),
+    );
     if bytes[SCHEMA] != VERSION
         || bytes[PRODUCT] != product as u8
-        || !(1..=CRC - METADATA).contains(&usize::from(bytes[METADATA_LEN]))
+        || offset < FIXED_END
+        || len == 0
+        || offset + len > CRC
         || bytes[CRC..] != crc32(&bytes[..CRC]).to_le_bytes()
     {
         return Err(Error("invalid manufacturing record, product or checksum"));
@@ -84,8 +92,8 @@ mod provisioning {
     use minicbor::{Decode, Encode};
 
     use super::{
-        CRC, Error, METADATA, METADATA_LEN, PRODUCT, Product, RECORD_LEN, SCHEMA, SERIAL_END,
-        USB_PREFIX, VERSION, crc32, printable, usb_serial,
+        CRC, Error, FIXED_END, METADATA_LEN, METADATA_OFFSET, PRODUCT, Product, RECORD_LEN, SCHEMA,
+        SERIAL_END, USB_PREFIX, VERSION, crc32, printable, usb_serial,
     };
 
     #[derive(Encode, Decode)]
@@ -139,7 +147,8 @@ mod provisioning {
                 .copy_from_slice(serial.as_bytes());
             bytes[PRODUCT] = product as u8;
             bytes[SCHEMA] = VERSION;
-            let mut body = Cursor::new(&mut bytes[METADATA..CRC]);
+            bytes[METADATA_OFFSET] = FIXED_END as u8;
+            let mut body = Cursor::new(&mut bytes[FIXED_END..CRC]);
             minicbor::encode(fields, &mut body)
                 .map_err(|_| Error("manufacturing metadata too large"))?;
             bytes[METADATA_LEN] = body.position() as u8;
@@ -154,7 +163,8 @@ mod provisioning {
         /// Rejects erased, damaged, malformed, foreign, and unknown-format records.
         pub fn decode(product: Product, bytes: [u8; RECORD_LEN]) -> Result<Self, Error> {
             usb_serial(product, &bytes)?;
-            let metadata = &bytes[METADATA..METADATA + usize::from(bytes[METADATA_LEN])];
+            let offset = usize::from(bytes[METADATA_OFFSET]);
+            let metadata = &bytes[offset..offset + usize::from(bytes[METADATA_LEN])];
             let mut decoder = minicbor::Decoder::new(metadata);
             let invalid = Error("invalid manufacturing metadata");
             let fields: Fields<'_> = decoder.decode().map_err(|_| invalid)?;
@@ -253,13 +263,13 @@ mod provisioning {
         }
 
         #[test]
-        fn provisioning_preserves_unknown_metadata_from_a_later_writer() {
+        fn later_writer_may_grow_fixed_fields_and_add_metadata_keys() {
             let mut bytes = [0; 256];
             bytes[..13].copy_from_slice(b"ODY-SN:m-0001");
-            bytes[71..74].copy_from_slice(&[2, 1, 33]);
-            bytes[74..107]
+            bytes[71..77].copy_from_slice(&[2, 1, 77, 33, 3, 0]);
+            bytes[77..110]
                 .copy_from_slice(b"\xa4\x00\x63A.2\x01\x65lot_4\x02\x6a2028-02-29\x03\x66future");
-            bytes[252..].copy_from_slice(&0xece7_e88c_u32.to_le_bytes());
+            bytes[252..].copy_from_slice(&0x7adb_9fd3_u32.to_le_bytes());
             assert_eq!(usb_serial(Marker, &bytes), Ok("ODY-SN:m-0001"));
             let retained = Record::decode(Marker, bytes).expect("unknown key 3");
             assert_eq!(retained.as_bytes(), &bytes);
@@ -268,7 +278,15 @@ mod provisioning {
         #[test]
         fn rejects_invalid_fields_even_with_a_matching_checksum() {
             let record = Record::new(Lite1, "L1", "A", "1", "2028-01-01").expect("valid label");
-            for (offset, value) in [(0, b'?'), (7, b'\n'), (SCHEMA, 2), (METADATA_LEN, 255)] {
+            for (offset, value) in [
+                (0, b'?'),
+                (7, b'\n'),
+                (SCHEMA, 2),
+                (METADATA_OFFSET, FIXED_END as u8 - 1),
+                (METADATA_OFFSET, 250),
+                (METADATA_LEN, 0),
+                (METADATA_LEN, 255),
+            ] {
                 let mut bytes = *record.as_bytes();
                 bytes[offset] = value;
                 let crc = crc32(&bytes[..CRC]).to_le_bytes();

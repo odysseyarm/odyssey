@@ -48,14 +48,24 @@ borrows the USB string directly from flash without decoding the factory metadata
 | 7..71 | Product serial, padded with zeros |
 | 71 | Product code: `1` for Lite1 or `2` for a marker board |
 | 72 | Record format version `1` |
-| 73 | CBOR length in bytes, excluding padding |
-| 74..252 | CBOR metadata, padded with zeros |
+| 73 | CBOR offset in bytes, `75` when no later fixed fields exist |
+| 74 | CBOR length in bytes, excluding padding |
+| 75..offset | Later fixed fields for readers without a CBOR decoder |
+| offset..252 | CBOR metadata, then zero padding |
 | 252..256 | Little-endian IEEE CRC-32 of bytes `0..252` |
 
 The CBOR map uses integer keys `0` for hardware revision, `1` for batch, and
 `2` for manufacture date. Each value is a text string. Add optional fields
 under unused keys. Keep the existing keys and types so the programmer can
 validate a backup and preserve the original bytes, including unknown fields.
+
+Bump the format version only when bytes `0..75` or the checksum change
+meaning. Add a fixed field at the end of the existing fixed fields, starting at
+`75` for the first one, and move the CBOR offset past it. Each field keeps its
+offset after that. A reader uses a field only when the CBOR offset lies past
+the field's end. The current writer emits offset `75` with no fixed extensions.
+Firmware that does not know a field still validates the record and serves the
+serial.
 
 The application checks the product, format version, metadata length, checksum,
 and tagged serial before it offers the USB string. The CRC detects corruption.
