@@ -399,8 +399,11 @@ fn manufacturing_record(
         ),
         _ => eros::bail!("pass --serial, --revision, --batch, and --date together"),
     };
-    if options.replace_manufacturing && supplied.is_none() {
-        eros::bail!("--replace-manufacturing requires all four identity fields");
+    if options.replace_manufacturing {
+        if supplied.is_none() {
+            eros::bail!("--replace-manufacturing requires all four identity fields");
+        }
+        return Ok(supplied);
     }
     let mut data = [0xff; RECORD_LEN];
     for (address, byte) in backup {
@@ -422,7 +425,6 @@ fn manufacturing_record(
     match (existing, supplied) {
         (Some(existing), None) => Ok(Some(existing)),
         (Some(existing), Some(supplied)) if existing == supplied => Ok(Some(existing)),
-        (Some(_), Some(supplied)) if options.replace_manufacturing => Ok(Some(supplied)),
         (Some(_), Some(_)) => {
             eros::bail!("manufacturing identity exists; pass --replace-manufacturing to change it")
         }
@@ -626,7 +628,7 @@ mod tests {
     }
 
     #[test]
-    fn missing_record_is_optional_but_corrupt_record_is_fatal() {
+    fn missing_record_is_optional_but_corrupt_record_requires_explicit_repair() {
         assert_eq!(
             manufacturing_record(
                 Product::Lite1,
@@ -637,12 +639,22 @@ mod tests {
             .unwrap(),
             None
         );
+        let damaged = [(MANUFACTURING.start, 0)];
         manufacturing_record(
             Product::Lite1,
-            &[(MANUFACTURING.start, 0)],
+            &damaged,
+            MANUFACTURING.start,
+            &options(false),
+        )
+        .expect_err("corrupt data must not be mistaken for a blank unit");
+        let repaired = manufacturing_record(
+            Product::Lite1,
+            &damaged,
             MANUFACTURING.start,
             &options(true),
         )
-        .expect_err("corrupt data must not be mistaken for a blank unit");
+        .expect("explicit replacement can restore a damaged record")
+        .expect("supplied record");
+        assert_eq!(repaired.serial(), "NEW");
     }
 }
