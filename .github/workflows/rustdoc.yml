@@ -3,7 +3,7 @@ name: Rust API docs
 on:
   push:
     branches: [master]
-    paths:
+    paths: &rustdoc-paths
       - crates/odyssey-protocol/**
       - crates/odyssey-hub-client/**
       - crates/odyssey-protocol-macros/**
@@ -19,6 +19,8 @@ on:
       - .cargo/config.toml
       - .github/workflows/rustdoc.yml
       - .github/scripts/check-rustdoc.py
+  pull_request:
+    paths: *rustdoc-paths
   schedule:
     - cron: '23 6 * * 1'
   release:
@@ -61,10 +63,12 @@ jobs:
           path: .rustdoc-tools
           sparse-checkout: .github/scripts/check-rustdoc.py
           sparse-checkout-cone-mode: false
-      - uses: dtolnay/rust-toolchain@master
+      - &rust-toolchain
+        uses: dtolnay/rust-toolchain@master
         with:
           toolchain: nightly-2026-11-20
-      - uses: arduino/setup-protoc@v3
+      - &protoc
+        uses: arduino/setup-protoc@v3
         with:
           version: "29.3"
           repo-token: ${{ github.token }}
@@ -103,14 +107,15 @@ jobs:
             '</html>' > "api/$version/index.html"
           test -s "api/$version/index.html"
           echo "version=$version" >> "$GITHUB_ENV"
-      - name: Check FFI and UniFFI availability metadata
-        if: (github.event_name == 'push' || github.event_name == 'schedule') && inputs.tag == ''
+      - &check-sdk
+        name: Check FFI and UniFFI availability metadata
+        if: inputs.tag == '' && github.event_name != 'release'
         env:
           CARGO_TARGET_DIR: ${{ runner.temp }}/rustdoc-target
         run: |
           cargo doc --locked --manifest-path sdk/odyssey-hub-client-ffi/Cargo.toml --no-deps --lib -p odyssey-hub-client-ffi
           cargo doc --locked --manifest-path sdk/odyssey-hub-client-uniffi/Cargo.toml --no-deps --lib -p odyssey-hub-client-uniffi
-          python3 .rustdoc-tools/.github/scripts/check-rustdoc.py "$CARGO_TARGET_DIR/doc" ohc ohc_uniffi
+          python3 .github/scripts/check-rustdoc.py "$CARGO_TARGET_DIR/doc" ohc ohc_uniffi
       - name: Pack master docs archive
         if: (github.event_name == 'push' || github.event_name == 'schedule') && inputs.tag == ''
         run: tar -czf rustdoc-master.tar.gz api/master
@@ -148,3 +153,12 @@ jobs:
             -f event_type="$EVENT" \
             -f "client_payload[ref]=$API_REF" \
             -f "client_payload[label]=$version"
+
+  sdk:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - *rust-toolchain
+      - *protoc
+      - *check-sdk

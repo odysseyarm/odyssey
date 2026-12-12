@@ -36,9 +36,11 @@ cargo doc --locked --offline --manifest-path sdk/odyssey-hub-client-ffi/Cargo.to
   --no-deps -p odyssey-protocol -p odyssey-hub-client --open
 ```
 
-On `master`, the workflow also checks FFI and UniFFI for repeated `Since` labels.
-It builds those pages after copying the public Rust docs, so the SDK pages stay
-out of the website archive. Release builds check only the two published Rust crates.
+The workflow checks FFI and UniFFI for repeated `Since` labels on pull requests
+and pushes to `master` that touch either SDK or its dependencies, and on weekly
+builds. Pull requests run a read-only check. On `master`, the workflow copies the
+public Rust docs before building the SDK pages to keep them out of the website
+archive. Release builds check only the two published Rust crates.
 
 To check both SDKs locally, run these commands from the repository root:
 
