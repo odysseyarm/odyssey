@@ -359,6 +359,16 @@ more entries than a released receiver can store is an incompatible change even
 if the key or report hash stays the same. This includes the eight-report wire
 limit of `AccelBatch`.
 
+Data that decides whether a device gets an update belongs in `Hello`, because
+the `ReadProp` key hashes the whole `Prop` enum and a device from another
+compatibility family refuses it. Once a release ships `Hello`, `Hello` gains no
+fields. Other device data becomes a property that the host reads with
+`ReadProp`. An older device refuses an unknown `PropId`, and the host treats
+that refusal as "not available". `ota_revision` changes only when
+the OTA wire format changes. The host offers an update only to a device whose
+`ota_revision` equals its own `OTA_PROTOCOL_REVISION`, so a new revision
+requires a host that accepts both revisions or a USB update for older devices.
+
 Keep the `Hello`, `Error`, and baseline OTA layouts and keys stable across
 control breaks. The dongle relay envelope must still carry the update
 exchange. The [wire tests](../../crates/odyssey-protocol/tests/v1_wire.rs) pin
