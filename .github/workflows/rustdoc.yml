@@ -13,8 +13,8 @@ on:
       - crates/odyssey-usb/**
       - Cargo.toml
       - Cargo.lock
-      - sdk/odyssey-hub-client-ffi/Cargo.toml
-      - sdk/odyssey-hub-client-ffi/Cargo.lock
+      - sdk/odyssey-hub-client-ffi/**
+      - sdk/odyssey-hub-client-uniffi/**
       - rust-toolchain.toml
       - .cargo/config.toml
       - .github/workflows/rustdoc.yml
@@ -103,6 +103,14 @@ jobs:
             '</html>' > "api/$version/index.html"
           test -s "api/$version/index.html"
           echo "version=$version" >> "$GITHUB_ENV"
+      - name: Check FFI and UniFFI availability metadata
+        if: (github.event_name == 'push' || github.event_name == 'schedule') && inputs.tag == ''
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/rustdoc-target
+        run: |
+          cargo doc --locked --manifest-path sdk/odyssey-hub-client-ffi/Cargo.toml --no-deps --lib -p odyssey-hub-client-ffi
+          cargo doc --locked --manifest-path sdk/odyssey-hub-client-uniffi/Cargo.toml --no-deps --lib -p odyssey-hub-client-uniffi
+          python3 .rustdoc-tools/.github/scripts/check-rustdoc.py "$CARGO_TARGET_DIR/doc" ohc ohc_uniffi
       - name: Pack master docs archive
         if: (github.event_name == 'push' || github.event_name == 'schedule') && inputs.tag == ''
         run: tar -czf rustdoc-master.tar.gz api/master
