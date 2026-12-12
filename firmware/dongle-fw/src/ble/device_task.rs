@@ -446,7 +446,7 @@ async fn run_connection(
                     if let Some(transfer) =
                         unit_transfer(target.into_inner(), UnitChannel::Control, &rx_buf[..len])
                     {
-                        device_packets.send(transfer).await;
+                        device_packets.control.send(transfer).await;
                     }
                 }
                 Err(e) => {
@@ -468,7 +468,7 @@ async fn run_connection(
                     else {
                         continue;
                     };
-                    if device_packets.try_send(transfer).is_err() {
+                    if device_packets.data.try_send(transfer).is_err() {
                         let c = DROPPED_DATA_TO_HOST.fetch_add(1, Ordering::AcqRel) + 1;
                         if c % 64 == 0 {
                             warn!("Dropped {} data transfers to host (channel full)", c);

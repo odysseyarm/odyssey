@@ -326,7 +326,7 @@ async fn main(mut spawner: Spawner) {
     spawner.spawn(unwrap!(host_mgmt_task(stack, settings)));
 
     static DEVICE_PACKETS: StaticCell<DevicePacketChannel> = StaticCell::new();
-    let device_packets = DEVICE_PACKETS.init(Channel::new());
+    let device_packets = DEVICE_PACKETS.init(DevicePacketChannel::new());
 
     use ble::central::DEVICE_QUEUES;
     let device_queues = DEVICE_QUEUES.init(ble::central::DeviceQueues::new());
@@ -340,10 +340,14 @@ async fn main(mut spawner: Spawner) {
     // Both TX tasks share the control endpoint ep_in through EP_MUTEX.
     let ep_mutex = EP_MUTEX.init(embassy_sync::mutex::Mutex::new(Some(ep_in)));
     spawner.spawn(unwrap!(host_responses_tx_task(ep_mutex)));
+    let data_ep_mutex = DATA_EP_MUTEX.init(embassy_sync::mutex::Mutex::new(Some(ep_data)));
     spawner.spawn(unwrap!(device_packets_tx_task(
         ep_mutex,
-        ep_data,
-        device_packets
+        RelayQueue::Control(&device_packets.control),
+    )));
+    spawner.spawn(unwrap!(device_packets_tx_task(
+        data_ep_mutex,
+        RelayQueue::Data(&device_packets.data),
     )));
     spawner.spawn(unwrap!(host::ep0_task(host)));
     spawner.spawn(unwrap!(ble::accessories::dispatcher(
@@ -771,20 +775,49 @@ async fn host_responses_tx_task(
         warn!("USB TX host task: deconfigured");
     }
 }
-// Forwards transfers from BLE units to the host: reports on the data IN endpoint, control
-// transfers on the control IN endpoint.
-#[embassy_executor::task]
+
+static DATA_EP_MUTEX: StaticCell<
+    embassy_sync::mutex::Mutex<
+        ThreadModeRawMutex,
+        Option<embassy_nrf::usb::Endpoint<'static, embassy_nrf::usb::In>>,
+    >,
+> = StaticCell::new();
+
+/// The queue one relay writer drains.
+enum RelayQueue {
+    Control(&'static ble::DevicePacketQueue<4>),
+    Data(&'static ble::DevicePacketQueue<12>),
+}
+
+impl RelayQueue {
+    async fn receive(&self) -> ble::Transfer {
+        match self {
+            Self::Control(queue) => queue.receive().await,
+            Self::Data(queue) => queue.receive().await,
+        }
+    }
+
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Control(_) => "control",
+            Self::Data(_) => "data",
+        }
+    }
+}
+
+// Forwards transfers from BLE units to the host. One instance writes control transfers on the
+// control IN endpoint and one writes reports on the data IN endpoint, so neither waits on the
+// other's endpoint.
+#[embassy_executor::task(pool_size = 2)]
 async fn device_packets_tx_task(
     ep_mutex: &'static embassy_sync::mutex::Mutex<
         ThreadModeRawMutex,
         Option<embassy_nrf::usb::Endpoint<'static, embassy_nrf::usb::In>>,
     >,
-    mut ep_data: embassy_nrf::usb::Endpoint<'static, embassy_nrf::usb::In>,
-    device_packets: &'static DevicePacketChannel,
+    queue: RelayQueue,
 ) {
-    use odyssey_protocol::v1::Channel;
-
     let mut write_buf = [0u8; DONGLE_TX];
+    let name = queue.name();
 
     loop {
         let mut cfg = usb::usb_config_receiver();
@@ -792,29 +825,34 @@ async fn device_packets_tx_task(
         } else {
             cfg.changed_and(|&v| v).await;
         }
-        info!("USB TX data task: configured");
+        info!("USB TX {}: configured", name);
 
         let mut idle_count: u32 = 0;
         let mut tx_count: u32 = 0;
         loop {
             // Bounded wait so a deconfigure is noticed while idle.
-            let (channel, msg) = match embassy_time::with_timeout(
+            let msg = match embassy_time::with_timeout(
                 embassy_time::Duration::from_millis(250),
-                device_packets.receive(),
+                queue.receive(),
             )
             .await
             {
                 Ok(transfer) => {
-                    if host::update_only() && transfer.channel != Channel::Control {
+                    if host::update_only() && matches!(queue, RelayQueue::Data(_)) {
                         continue;
                     }
-                    (transfer.channel, DongleToHost::from(transfer))
+                    DongleToHost::from(transfer)
                 }
                 Err(_) => {
                     idle_count += 1;
                     // Log every 20 timeouts, about 5 s of idle.
                     if idle_count % 20 == 0 {
-                        info!("USB TX data: idle {}s, sent {}", idle_count / 4, tx_count);
+                        info!(
+                            "USB TX {}: idle {}s, sent {}",
+                            name,
+                            idle_count / 4,
+                            tx_count
+                        );
                     }
                     if let Some(false) = cfg.try_get() {
                         break;
@@ -828,31 +866,29 @@ async fn device_packets_tx_task(
             }
             let mut writer = Writer::new(&mut write_buf, DONGLE_TX);
             if writer.push(&msg).is_err() {
-                warn!("USB TX data: relay exceeds transfer buffer");
+                warn!("USB TX {}: relay exceeds transfer buffer", name);
                 continue;
             }
             let data = writer.finish();
 
-            let result = if channel == Channel::Data {
-                EndpointIn::write_transfer(&mut ep_data, data, true).await
-            } else {
-                // Hold the lock across the write. The other task then waits for the
-                // endpoint instead of finding None and dropping its message.
-                let mut ep_guard = ep_mutex.lock().await;
-                let Some(endpoint) = &mut *ep_guard else {
-                    warn!("USB TX data: endpoint not initialized");
-                    continue;
-                };
-                EndpointIn::write_transfer(endpoint, data, true).await
+            // Hold the lock across the write. The other task then waits for the
+            // endpoint instead of finding None and dropping its message.
+            let mut ep_guard = ep_mutex.lock().await;
+            let Some(endpoint) = &mut *ep_guard else {
+                warn!("USB TX {}: endpoint not initialized", name);
+                continue;
             };
-            if result.is_ok() {
+            if EndpointIn::write_transfer(endpoint, data, true)
+                .await
+                .is_ok()
+            {
                 tx_count += 1;
             } else {
                 // A real driver error. The endpoint is likely disabled or stalled.
-                warn!("USB TX data: write failed after {} sent", tx_count);
+                warn!("USB TX {}: write failed after {} sent", name, tx_count);
                 break;
             }
         }
-        warn!("USB TX data task: deconfigured");
+        warn!("USB TX {} task: deconfigured", name);
     }
 }

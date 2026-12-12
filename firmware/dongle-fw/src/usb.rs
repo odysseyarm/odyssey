@@ -297,8 +297,9 @@ impl embassy_usb::Handler for MyHandler {
 }
 
 // A Watch rather than a Signal because several tasks gate on it and Signal has
-// a single consumer.
-static USB_CONFIG_WATCH: Watch<ThreadModeRawMutex, bool, 4> = Watch::new();
+// a single consumer. One receiver each: USB RX, host TX, the two relay TX
+// instances, and boot confirmation.
+static USB_CONFIG_WATCH: Watch<ThreadModeRawMutex, bool, 5> = Watch::new();
 
 pub(crate) fn usb_config_receiver() -> DynReceiver<'static, bool> {
     USB_CONFIG_WATCH
