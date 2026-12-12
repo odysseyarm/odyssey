@@ -15,7 +15,7 @@ use donger_common::usb_device;
 pub use donger_common::usb_device::UsbConfigHandle;
 use donger_common::usb_device::UsbTx;
 use embassy_futures::select::{Either, Either3, select, select3};
-use embassy_nrf::usb::{Endpoint, Out};
+use embassy_nrf::usb::{Endpoint, In, Out};
 use embassy_sync::blocking_mutex::raw::{NoopRawMutex, ThreadModeRawMutex};
 use embassy_sync::mutex::Mutex as AsyncMutex;
 use embassy_sync::signal::Signal;
@@ -817,7 +817,8 @@ async fn battery_loop<const N: usize>(
 /// Owns the outgoing side. Reports go over USB while a USB host is using the device and to the
 /// L2CAP queues otherwise. Replies to USB requests go over USB or nowhere. A USB write in
 /// progress is abandoned the moment USB goes away, so reports move to BLE without waiting for
-/// a stalled transfer.
+/// a stalled transfer. Each bulk IN endpoint has its own writer, so a report that the host
+/// does not read cannot hold back a reply.
 async fn stream_loop<const N: usize, const R: usize>(
     reports: Receiver<'_, UnitMsg, N>,
     usb_replies: Receiver<'_, UsbReply, R>,
@@ -828,136 +829,175 @@ async fn stream_loop<const N: usize, const R: usize>(
     usb_configured: UsbConfigHandle,
 ) {
     defmt::info!("[stream_loop] Started");
-    let mut pkt_count: u32 = 0;
-    let mut usb_snd_buf = [0u8; PACKING_TARGET];
-    let mut held_report = None;
+    embassy_futures::join::join(
+        control_loop(
+            usb_replies,
+            image_data,
+            image_state,
+            l2cap,
+            &mut usb_snd.control,
+            usb_configured,
+        ),
+        report_loop(
+            reports,
+            image_state,
+            l2cap,
+            &mut usb_snd.data,
+            usb_configured,
+        ),
+    )
+    .await;
+}
 
+/// Writes replies to USB requests and image chunks on the control endpoint.
+async fn control_loop<const R: usize>(
+    usb_replies: Receiver<'_, UsbReply, R>,
+    image_data: Receiver<'_, UnitMsg, IMAGE_QUEUE>,
+    image_state: &ImageState,
+    l2cap: &L2capChannels,
+    endpoint: &mut Endpoint<'static, In>,
+    usb_configured: UsbConfigHandle,
+) {
+    let mut buf = [0u8; PACKING_TARGET];
     loop {
-        let next_report = async {
-            match held_report.take() {
-                Some(pkt) => pkt,
-                None => reports.receive().await,
-            }
-        };
-        let (pkt, transport, usb_generation, report) =
-            match select3(usb_replies.receive(), next_report, image_data.receive()).await {
-                Either3::First(reply) => {
+        let (pkt, generation, event) =
+            match select(usb_replies.receive(), image_data.receive()).await {
+                Either::First(reply) => {
                     if reply.generation != usb_configured.generation() {
                         continue;
                     }
-                    (
-                        reply.msg,
-                        atslite_transport::reply_transport(
-                            TransportMode::Usb,
-                            usb_device::is_active(),
-                        ),
-                        reply.generation,
-                        false,
-                    )
+                    (reply.msg, reply.generation, false)
                 }
-                Either3::Second(pkt) => (
-                    pkt,
-                    Some(atslite_transport::report_transport(usb_device::is_active())),
-                    usb_configured.generation(),
-                    true,
-                ),
-                Either3::Third(pkt) => {
+                Either::Second(pkt) => {
                     let UnitMsg::ImageChunk(chunk) = &pkt else {
                         continue;
                     };
-                    let generation = chunk.generation;
                     if !image_state
                         .ownership
-                        .accepts(generation, usb_configured.generation())
+                        .accepts(chunk.generation, usb_configured.generation())
                     {
                         continue;
                     }
-                    (
-                        pkt,
-                        atslite_transport::reply_transport(
-                            TransportMode::Usb,
-                            usb_device::is_active(),
-                        ),
-                        image_state.ownership.usb_generation(),
-                        true,
-                    )
+                    (pkt, image_state.ownership.usb_generation(), true)
                 }
             };
-        pkt_count = pkt_count.wrapping_add(1);
-        if pkt_count % 100 == 0 {
-            defmt::debug!("[stream_loop] Processed {} packets", pkt_count);
+        if atslite_transport::reply_transport(TransportMode::Usb, usb_device::is_active()).is_none()
+        {
+            defmt::debug!("[stream_loop] Dropped USB reply - USB went away");
+            continue;
         }
+        if event && !device_control::is_negotiated(Origin::UsbBulk { generation }) {
+            continue;
+        }
+        write_usb(
+            pkt,
+            || None,
+            &mut buf,
+            endpoint,
+            generation,
+            l2cap,
+            image_state,
+            usb_configured,
+        )
+        .await;
+    }
+}
 
-        if report {
-            let origin = match transport {
-                Some(TransportMode::Usb) => Some(Origin::UsbBulk {
-                    generation: usb_generation,
-                }),
-                Some(TransportMode::Ble) => Some(Origin::Ble {
-                    session: Some(l2cap_bridge::session_generation()),
-                }),
-                None => None,
-            };
-            if !origin.is_some_and(device_control::is_negotiated) {
-                continue;
-            }
-        }
-        match transport {
-            Some(TransportMode::Usb) => {
-                // Reports queued for BLE before USB came up would still go out over BLE next to
-                // the newer ones on USB, so they are dropped. The data queue holds only reports;
-                // replies to BLE requests are on the control queue and still go out.
-                l2cap.data_tx.clear();
+/// Writes reports on the data endpoint, or queues them for BLE while no USB host is active.
+async fn report_loop<const N: usize>(
+    reports: Receiver<'_, UnitMsg, N>,
+    image_state: &ImageState,
+    l2cap: &L2capChannels,
+    endpoint: &mut Endpoint<'static, In>,
+    usb_configured: UsbConfigHandle,
+) {
+    let mut buf = [0u8; PACKING_TARGET];
+    let mut held_report = None;
+    loop {
+        let pkt = match held_report.take() {
+            Some(pkt) => pkt,
+            None => reports.receive().await,
+        };
+        let generation = usb_configured.generation();
+        match atslite_transport::report_transport(usb_device::is_active()) {
+            TransportMode::Usb => {
+                if !device_control::is_negotiated(Origin::UsbBulk { generation }) {
+                    continue;
+                }
                 let merge = matches!(&pkt, UnitMsg::AccelReport(_) | UnitMsg::AccelBatch(_));
-                let endpoint = if pkt.is_report() {
-                    &mut usb_snd.data
-                } else {
-                    &mut usb_snd.control
-                };
-                let used = match crate::packing::pack_queued(
+                held_report = write_usb(
                     pkt,
                     || merge.then(|| reports.try_receive().ok()).flatten(),
-                    &mut usb_snd_buf,
-                ) {
-                    Ok((used, unsent)) => {
-                        if unsent.is_some() {
-                            held_report = unsent;
-                        }
-                        used
-                    }
-                    Err(error) => {
-                        defmt::error!(
-                            "[stream_loop] USB serialization failed: {}",
-                            defmt::Debug2Format(&error)
-                        );
-                        continue;
-                    }
-                };
-                let payload = &usb_snd_buf[..used];
-                match select(
-                    usb_configured.wait_until_generation_changes(usb_generation),
-                    endpoint.write_transfer(payload, true),
+                    &mut buf,
+                    endpoint,
+                    generation,
+                    l2cap,
+                    image_state,
+                    usb_configured,
                 )
-                .await
-                {
-                    Either::First(()) => {
-                        defmt::info!("[stream_loop] USB epoch changed mid-write, packet dropped");
-                    }
-                    Either::Second(Ok(())) => {}
-                    Either::Second(Err(e)) => {
-                        image_state.abort.signal(());
-                        defmt::error!("[stream_loop] USB write error: {:?}", e);
-                    }
-                }
+                .await;
             }
-            Some(TransportMode::Ble) => {
+            TransportMode::Ble => {
+                let origin = Origin::Ble {
+                    session: Some(l2cap_bridge::session_generation()),
+                };
+                if !device_control::is_negotiated(origin) {
+                    continue;
+                }
                 if l2cap.try_send(pkt).is_err() {
                     defmt::warn!("[stream_loop] Dropped packet - L2CAP queue full");
                 }
             }
-            None => defmt::debug!("[stream_loop] Dropped USB reply - USB went away"),
         }
     }
+}
+
+/// Packs `first` with what `queued` yields into one transfer and writes it on `endpoint`, giving
+/// up when USB connection `generation` ends. Returns the queued message that did not fit.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "both endpoint writers pass their whole context"
+)]
+async fn write_usb(
+    first: UnitMsg,
+    queued: impl FnMut() -> Option<UnitMsg>,
+    buf: &mut [u8; PACKING_TARGET],
+    endpoint: &mut Endpoint<'static, In>,
+    generation: u32,
+    l2cap: &L2capChannels,
+    image_state: &ImageState,
+    usb_configured: UsbConfigHandle,
+) -> Option<UnitMsg> {
+    // Reports queued for BLE before USB came up would still go out over BLE next to
+    // the newer ones on USB, so they are dropped. The data queue holds only reports;
+    // replies to BLE requests are on the control queue and still go out.
+    l2cap.data_tx.clear();
+    let (used, unsent) = match crate::packing::pack_queued(first, queued, buf) {
+        Ok(packed) => packed,
+        Err(error) => {
+            defmt::error!(
+                "[stream_loop] USB serialization failed: {}",
+                defmt::Debug2Format(&error)
+            );
+            return None;
+        }
+    };
+    match select(
+        usb_configured.wait_until_generation_changes(generation),
+        endpoint.write_transfer(&buf[..used], true),
+    )
+    .await
+    {
+        Either::First(()) => {
+            defmt::info!("[stream_loop] USB epoch changed mid-write, packet dropped");
+        }
+        Either::Second(Ok(())) => {}
+        Either::Second(Err(e)) => {
+            image_state.abort.signal(());
+            defmt::error!("[stream_loop] USB write error: {:?}", e);
+        }
+    }
+    unsent
 }
 
 /// Streams accel/gyro reports and raises impact reports when acceleration crosses the threshold.

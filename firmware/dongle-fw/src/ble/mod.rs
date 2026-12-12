@@ -31,7 +31,20 @@ impl From<Transfer> for DongleToHost {
     }
 }
 
-/// Transfers from BLE units on their way to USB. Depth 16 because each entry holds a full
-/// transfer.
-pub(crate) type DevicePacketChannel = Channel<ThreadModeRawMutex, Transfer, 16>;
+/// Separate queues keep unread reports from blocking control transfers.
+pub(crate) struct DevicePacketChannel {
+    pub(crate) control: DevicePacketQueue<4>,
+    pub(crate) data: DevicePacketQueue<12>,
+}
+
+pub(crate) type DevicePacketQueue<const N: usize> = Channel<ThreadModeRawMutex, (Transfer, u32), N>;
+
+impl DevicePacketChannel {
+    pub(crate) const fn new() -> Self {
+        Self {
+            control: Channel::new(),
+            data: Channel::new(),
+        }
+    }
+}
 // Per-device queues and connection tracking live in `ble::central`.

@@ -208,8 +208,10 @@ length, as the [encoded byte budgets](report-streaming.md#encoded-byte-budgets) 
 | Dongle relay | `Relay` with `Channel::Control` on the dongle's control channel | `Relay` with `Channel::Data` on the dongle's data channel |
 
 The BLE channels prevent queued reports from occupying the control queue.
-Tracker firmware writes both USB bulk IN endpoints from one task, so a stalled
-report write still delays a reply on USB.
+Trackers and the dongle use a separate writer for each USB bulk IN endpoint.
+If the host stops reading reports, the control writer can still send replies.
+Legacy trackers discard queued USB replies when the connection ends.
+The dongle also discards queued relay transfers from that connection.
 The host sends unit requests on the control channel only.
 Units use bulk USB requests. The dongle also accepts requests addressed to
 itself through EP0. Dongle events and relayed control transfers arrive on its

@@ -9,7 +9,7 @@ use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use embassy_futures::join::join3;
 use embassy_futures::select::{Either, Either3, select, select3};
 use embassy_nrf::spim::Error;
-use embassy_nrf::usb::{Endpoint, Out};
+use embassy_nrf::usb::{Endpoint, In, Out};
 use embassy_sync::blocking_mutex::raw::NoopRawMutex;
 use embassy_sync::mutex::Mutex as AsyncMutex;
 use embassy_usb::driver::EndpointError;
@@ -23,11 +23,11 @@ use crate::fodtrigger::FodTrigger;
 use crate::image_mode::{ImageHandoff, ImageStart};
 use crate::odyssey_protocol::control::device::TransportMode;
 use crate::odyssey_protocol::image::{ImageCommand, ImageStatus, ImageStatusCode};
-use crate::odyssey_protocol::v1::frame::{WriteError, Writer};
+use crate::odyssey_protocol::v1::frame::{WriteError, Writer, pack_queued};
 use crate::odyssey_protocol::v1::rpc::ERROR_KEY;
 use crate::odyssey_protocol::v1::{
-    ConfigValue, Error as ControlError, HostMsg, MAX_MESSAGE, Request, Response, Stream,
-    StreamAction, StreamUpdate, UNIT_USB_RX, UnitMsg,
+    ConfigValue, Error as ControlError, HostMsg, MAX_MESSAGE, MAX_RELAYED_TRANSFER, Request,
+    Response, Stream, StreamAction, StreamUpdate, UNIT_USB_RX, UnitMsg,
 };
 use crate::odyssey_protocol::{self, BatteryReport, ReadRegisterResponse};
 use crate::platform::{
@@ -106,11 +106,9 @@ pub async fn object_mode<'a, P: Platform>(
     mut ctx: ObjectModeContext<'a, '_, P>,
 ) -> Result<ImageHandoff<P::L2capChannels>, Paj7025Error<DeviceError<Error, Infallible>>> {
     defmt::info!("Entering Object Mode on {}", P::NAME);
-    let pkt_writer = TransferWriter {
-        snd: &mut ctx.usb_snd,
-    };
     let mut pkt_rcv = RequestReader::new(&mut ctx.usb_rcv);
     let pkt_channel = Channel::<UnitMsg, 64>::new();
+    let reply_channel = Channel::<(UnitMsg, u32), 4>::new();
     let stream_infos = StreamInfos::new();
     let impact_settings = ImpactSettings::new(&ctx.settings.general);
     let near = ctx.paj7025r2;
@@ -136,7 +134,7 @@ pub async fn object_mode<'a, P: Platform>(
         near,
         wide,
         &stream_infos,
-        pkt_channel.sender(),
+        reply_channel.sender(),
         &mut pkt_rcv,
         ctx.usb_configured,
         &mut control,
@@ -145,8 +143,9 @@ pub async fn object_mode<'a, P: Platform>(
         P::round_accel_odr,
     );
     let b = usb_snd_loop(
-        pkt_writer,
+        &mut ctx.usb_snd,
         pkt_channel.receiver(),
+        reply_channel.receiver(),
         ctx.usb_configured,
         &ctx.l2cap_channels,
         ctx.data_mode,
@@ -198,7 +197,7 @@ async fn usb_rcv_loop<'d, P: Platform>(
     paj7025r2: &AsyncMutex<NoopRawMutex, Paj<'d>>,
     paj7025r3: &AsyncMutex<NoopRawMutex, Paj<'d>>,
     stream_infos: &StreamInfos,
-    pkt_snd: Sender<'_, UnitMsg, 64>,
+    usb_replies: Sender<'_, (UnitMsg, u32), 4>,
     pkt_rcv: &mut RequestReader<'_>,
     usb_configured: UsbConfigHandle,
     control: &mut Control,
@@ -396,7 +395,7 @@ async fn usb_rcv_loop<'d, P: Platform>(
                     .chain(event);
                 for msg in responses {
                     match link {
-                        Link::Usb { .. } => pkt_snd.send(msg).await,
+                        Link::Usb { generation } => usb_replies.send((msg, generation)).await,
                         Link::Ble { .. } => {
                             let queue = if msg.is_report() {
                                 l2cap_channels.data_tx()
@@ -425,56 +424,85 @@ async fn usb_rcv_loop<'d, P: Platform>(
     }
 }
 
-/// Sends reports over `data_mode()` and USB replies only to their original host.
-/// A USB write in progress is abandoned when USB goes away, so reports move to
-/// BLE without waiting for a stalled transfer.
+/// Sends reports over `data_mode()` and USB replies only to their original host. Each bulk IN
+/// endpoint has its own writer, so a report that the host does not read cannot hold back a
+/// reply. A USB write in progress is abandoned when USB goes away, so reports move to BLE
+/// without waiting for a stalled transfer.
 async fn usb_snd_loop<L: L2capChannels>(
-    mut pkt_writer: TransferWriter<'_>,
-    pkt_rcv: Receiver<'_, UnitMsg, 64>,
+    usb_snd: &mut UsbTx,
+    reports: Receiver<'_, UnitMsg, 64>,
+    usb_replies: Receiver<'_, (UnitMsg, u32), 4>,
     usb_configured: UsbConfigHandle,
     l2cap_channels: &L,
     data_mode: fn() -> TransportMode,
 ) -> ! {
-    let replies = usb::replies();
-    loop {
-        let msg = match select(pkt_rcv.receive(), replies.receive()).await {
-            Either::First(msg) => msg,
-            // Answers of the board's control task, for the connection that asked.
-            Either::Second((msg, generation)) => {
-                if generation != usb::generation() {
-                    continue;
-                }
-                msg
+    let control = async {
+        let replies = usb::replies();
+        loop {
+            let (msg, generation) = match select(usb_replies.receive(), replies.receive()).await {
+                Either::First(reply) | Either::Second(reply) => reply,
+            };
+            if generation == usb::generation() && usb::is_active() {
+                write_usb(usb_configured, write_message(&mut usb_snd.control, &msg)).await;
             }
-        };
-        // BLE replies bypass this queue. All queued responses and events belong to USB.
-        let Some(transport) = transport::queued_transport(&msg, data_mode(), usb::is_active())
-        else {
-            continue;
-        };
-        match transport {
-            TransportMode::Usb => {
-                let write = pkt_writer.write_message(&msg);
-                match select(usb_configured.wait_until_inactive(), write).await {
-                    Either::Second(Ok(())) => {}
-                    Either::Second(Err(error)) => {
-                        defmt::warn!(
-                            "[usb_snd_loop] USB write failed: {}",
-                            defmt::Debug2Format(&error)
-                        );
-                    }
-                    Either::First(()) => {
-                        defmt::debug!("[usb_snd_loop] USB went away mid-write, message dropped");
-                    }
+        }
+    };
+    let data = async {
+        let mut buf = [0u8; MAX_RELAYED_TRANSFER];
+        let mut held_report = None;
+        loop {
+            let msg = match held_report.take() {
+                Some(report) => report,
+                None => reports.receive().await,
+            };
+            match transport::queued_transport(&msg, data_mode(), usb::is_active()) {
+                Some(TransportMode::Usb) => {
+                    let merge = matches!(&msg, UnitMsg::AccelReport(_) | UnitMsg::AccelBatch(_));
+                    let queued = || merge.then(|| reports.try_receive().ok()).flatten();
+                    let (used, unsent) =
+                        match pack_queued(msg, queued, &mut buf, MAX_RELAYED_TRANSFER) {
+                            Ok(packed) => packed,
+                            Err(error) => {
+                                defmt::warn!(
+                                    "USB report encoding failed: {}",
+                                    defmt::Debug2Format(&error)
+                                );
+                                continue;
+                            }
+                        };
+                    held_report = unsent;
+                    write_usb(
+                        usb_configured,
+                        usb::write_transfer(&mut usb_snd.data, &buf[..used], true),
+                    )
+                    .await;
                 }
-            }
-            TransportMode::Ble => {
-                if msg.is_report() {
+                Some(TransportMode::Ble) => {
                     let _ = l2cap_channels.data_tx().try_send(msg);
-                } else {
-                    let _ = l2cap_channels.control_tx().try_send(msg);
                 }
+                None => {}
             }
+        }
+    };
+    match select(control, data).await {
+        Either::First(never) | Either::Second(never) => never,
+    }
+}
+
+async fn write_usb<E: core::fmt::Debug>(
+    usb: UsbConfigHandle,
+    write: impl Future<Output = Result<(), E>>,
+) {
+    match select(usb.wait_until_inactive(), write).await {
+        Either::Second(Ok(())) => {}
+        Either::Second(Err(error)) => {
+            defmt::warn!(
+                "[usb_snd_loop] USB write failed: {}",
+                defmt::Debug2Format(&error)
+            );
+        }
+        Either::First(()) => {
+            defmt::debug!("[usb_snd_loop] USB went away mid-write, message dropped");
         }
     }
 }
@@ -687,21 +715,28 @@ impl TransferWriter<'_> {
     ///
     /// Since: Odyssey Desktop 0.7.0.
     pub async fn write_message(&mut self, msg: &UnitMsg) -> Result<(), TransferError> {
-        // The length prefix of a message up to MAX_MESSAGE takes at most two bytes.
-        let mut buf = [0u8; MAX_MESSAGE + 2];
-        let limit = buf.len();
-        let mut writer = Writer::new(&mut buf, limit);
-        writer.push(msg)?;
-        let payload = writer.finish();
-        defmt::debug!("[USB] write_message: payload_len={}", payload.len());
         let endpoint = if msg.is_report() {
             &mut self.snd.data
         } else {
             &mut self.snd.control
         };
-        usb::write_transfer(endpoint, payload, true).await?;
-        Ok(())
+        write_message(endpoint, msg).await
     }
+}
+
+async fn write_message(
+    endpoint: &mut Endpoint<'static, In>,
+    msg: &UnitMsg,
+) -> Result<(), TransferError> {
+    // The length prefix of a message up to MAX_MESSAGE takes at most two bytes.
+    let mut buf = [0u8; MAX_MESSAGE + 2];
+    let limit = buf.len();
+    let mut writer = Writer::new(&mut buf, limit);
+    writer.push(msg)?;
+    let payload = writer.finish();
+    defmt::debug!("[USB] write_message: payload_len={}", payload.len());
+    usb::write_transfer(endpoint, payload, true).await?;
+    Ok(())
 }
 
 /// Since: Odyssey Desktop 0.7.0.
