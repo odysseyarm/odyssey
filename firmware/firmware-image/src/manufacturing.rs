@@ -85,9 +85,10 @@ impl Record {
         {
             return Err(Error("invalid manufacturing record, product or checksum"));
         }
-        if !valid(trim(&bytes[7..27]), false)
-            || !valid(trim(&bytes[27..35]), true)
-            || !valid(trim(&bytes[35..51]), true)
+        // Format rules live in the provisioning tool so they can change without firmware.
+        if [&bytes[7..27], &bytes[27..35], &bytes[35..51]]
+            .iter()
+            .any(|field| !printable(trim(field)))
         {
             return Err(Error("invalid manufacturing fields"));
         }
@@ -133,6 +134,9 @@ fn trim(mut field: &[u8]) -> &[u8] {
         field = rest;
     }
     field
+}
+fn printable(value: &[u8]) -> bool {
+    !value.is_empty() && value.iter().all(|b| matches!(b, b' '..=b'~'))
 }
 
 fn valid(value: &[u8], metadata: bool) -> bool {
@@ -198,6 +202,20 @@ mod tests {
             damaged[index] ^= 1;
             assert!(Record::decode(Marker, &damaged).is_err());
         }
+    }
+
+    #[test]
+    fn decode_accepts_any_printable_serial_but_not_control_bytes() {
+        let record = Record::new(Lite1, "L1-1", "A", "1", "2028-01-01").expect("valid label");
+        let reseal = |serial: &[u8]| {
+            let mut bytes = record.0;
+            bytes[7..7 + serial.len()].copy_from_slice(serial);
+            let crc = crc32(&bytes[..60]).to_le_bytes();
+            bytes[60..].copy_from_slice(&crc);
+            Record::decode(Lite1, &bytes)
+        };
+        assert_eq!(reseal(b"l1-a").expect("newer tool format").serial(), "l1-a");
+        assert!(reseal(b"L\n-1").is_err());
     }
 
     #[test]

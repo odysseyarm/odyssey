@@ -159,6 +159,9 @@ cargo xtask firmware provision-marker-control-board --image marker/merged.hex --
 Serials take 1–20 uppercase ASCII letters, digits, or hyphens. Hardware
 revisions take 1–8 characters and batches take 1–16. Both also accept
 lowercase ASCII letters, periods, and underscores. Dates use `YYYY-MM-DD`.
+Only the programmer enforces these formats. Firmware and Desktop accept any
+printable ASCII, so a later programmer can widen the formats without a firmware
+release.
 After verification, check **Product serial** in [USB diagnostics](#read-usb-startup-diagnostics)
 against the log and use that number on both the unit and the box. Record the
 USB hardware ID alongside it.
