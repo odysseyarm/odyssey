@@ -34,7 +34,6 @@ impl VmDevice {
 
     /// # Errors
     /// Returns transport, timeout, request-slot, or unexpected-reply errors.
-    /// Since: Odyssey Desktop 0.6.0.
     pub async fn read_prop(&self, id: PropId) -> Result<Prop> {
         self.prop(id).await
     }
@@ -43,7 +42,6 @@ impl VmDevice {
     ///
     /// # Errors
     /// Returns transport, timeout, or unexpected-property errors.
-    /// Since: Unreleased.
     pub async fn read_netcore_version(&self) -> Result<odyssey_protocol::FirmwareVersionString> {
         match self.prop(PropId::NetCoreVersion).await? {
             Prop::NetCoreVersion(version) => Ok(version),
@@ -56,7 +54,6 @@ impl VmDevice {
     ///
     /// # Errors
     /// Returns transport, timeout, or unexpected-property errors.
-    /// Since: Unreleased.
     pub async fn read_bootloader_version(&self) -> Result<odyssey_protocol::FirmwareVersionString> {
         match self.prop(PropId::BootloaderVersion).await? {
             Prop::BootloaderVersion(version) => Ok(version),
@@ -68,7 +65,6 @@ impl VmDevice {
     ///
     /// # Errors
     /// Returns transport, timeout, or unexpected-property errors.
-    /// Since: Unreleased.
     pub async fn read_firmware_version(&self) -> Result<odyssey_protocol::FirmwareVersionString> {
         match self.prop(PropId::FirmwareVersion).await? {
             Prop::FirmwareVersion(version) => Ok(version),
@@ -78,7 +74,6 @@ impl VmDevice {
 
     /// # Errors
     /// Returns transport, timeout, or unexpected-property errors.
-    /// Since: Odyssey Desktop 0.6.0.
     pub async fn read_uuid(&self) -> Result<[u8; 6]> {
         match self.prop(PropId::Uuid).await? {
             Prop::Uuid(uuid) => Ok(uuid),
@@ -95,7 +90,6 @@ impl VmDevice {
 
     /// # Errors
     /// Returns transport, timeout, or unexpected-reply errors.
-    /// Since: Odyssey Desktop 0.6.0.
     pub async fn get_transport_mode(&self) -> Result<TransportMode> {
         self.transport_mode(Request::GetTransportMode).await
     }
@@ -104,7 +98,6 @@ impl VmDevice {
     ///
     /// # Errors
     /// Returns transport, timeout, or unexpected-reply errors.
-    /// Since: Odyssey Desktop 0.6.0.
     pub async fn set_transport_mode(&self, mode: TransportMode) -> Result<TransportMode> {
         self.transport_mode(Request::SetTransportMode(mode)).await
     }
@@ -115,7 +108,6 @@ impl VmDevice {
     /// # Errors
     /// Returns USB errors, [`Error::UpdateRequired`] or [`Error::DesktopUpdateRequired`] for a
     /// unit of another protocol generation, or reply errors.
-    /// Since: Odyssey Desktop 0.6.0.
     pub async fn probe_transport_mode(info: &DeviceInfo) -> Result<TransportMode> {
         Self::connect_usb_any_mode(info.clone())
             .await?
@@ -128,7 +120,6 @@ impl VmDevice {
     ///
     /// # Errors
     /// Returns transport, timeout, or unexpected-reply errors.
-    /// Since: Odyssey Desktop 0.6.0.
     pub async fn start_pairing(&self, timeout_ms: u32) -> Result<()> {
         // Results of an earlier session are stale.
         let mut events = self.core.pairing.lock().await;
@@ -145,7 +136,6 @@ impl VmDevice {
     /// # Errors
     /// Returns [`Error::Pairing`] when pairing ended without a bond, [`Error::Timeout`] after
     /// two minutes, or [`Error::Closed`].
-    /// Since: Odyssey Desktop 0.6.0.
     pub async fn wait_pairing_event(&self) -> Result<BondedDevice> {
         let mut events = self.core.pairing.lock().await;
         let event = tokio::time::timeout(PAIRING_EVENT_TIMEOUT, events.recv())
@@ -159,7 +149,6 @@ impl VmDevice {
     ///
     /// # Errors
     /// Returns transport or request errors.
-    /// Since: Odyssey Desktop 0.6.0.
     pub async fn cancel_pairing(&self) -> Result<()> {
         self.core
             .request_ok_within(Request::CancelPairing, REPLY_TIMEOUT)
@@ -170,7 +159,6 @@ impl VmDevice {
     ///
     /// # Errors
     /// Returns transport, timeout, or unexpected-reply errors.
-    /// Since: Odyssey Desktop 0.6.0.
     pub async fn clear_bond(&self) -> Result<()> {
         self.core
             .request_ok_within(Request::ClearBonds, REPLY_TIMEOUT)
@@ -181,7 +169,6 @@ impl VmDevice {
     ///
     /// # Errors
     /// Returns transport, timeout, or unexpected-reply errors.
-    /// Since: Unreleased.
     pub async fn list_bonds(&self) -> Result<Vec<BondSlot>> {
         match self
             .core
@@ -199,7 +186,6 @@ impl VmDevice {
     /// # Errors
     /// Returns [`Error::BondNotFound`] when no bond has that address, and transport, timeout,
     /// refusal, or unexpected-reply errors otherwise.
-    /// Since: Unreleased.
     pub async fn remove_bond(&self, addr: [u8; 6]) -> Result<()> {
         match self
             .core
@@ -221,7 +207,6 @@ impl VmDevice {
     /// # Errors
     /// Returns [`Error::Device`] with `Failed` when the bond store is full, plus transport and
     /// timeout errors.
-    /// Since: Odyssey Desktop 0.6.0.
     pub async fn add_bond(&self, bond: BondRecord) -> Result<()> {
         self.core
             .request_ok_within(Request::AddBond(bond), FLASH_WRITE_REPLY_TIMEOUT)
@@ -232,7 +217,6 @@ impl VmDevice {
     ///
     /// # Errors
     /// Returns transport, timeout, or unexpected-reply errors.
-    /// Since: Odyssey Desktop 0.6.0.
     pub async fn reboot(&self) -> Result<()> {
         self.core
             .request_ok_within(Request::Reboot, REPLY_TIMEOUT)
@@ -254,7 +238,6 @@ impl VmDevice {
     /// # Errors
     /// Returns [`Error::InvalidArgument`] for a name longer than 32 bytes, plus transport,
     /// timeout, or device-rejection errors.
-    /// Since: Odyssey Desktop 0.6.0.
     pub async fn set_name(&self, name: &str) -> Result<()> {
         // Reject instead of truncating. Silently renaming a device to a prefix of what was
         // asked for is worse than failing.
@@ -268,7 +251,6 @@ impl VmDevice {
 
     /// # Errors
     /// Returns transport, timeout, request-slot, or unexpected-reply errors.
-    /// Since: Odyssey Desktop 0.6.0.
     pub async fn read_config(&self, id: ConfigId) -> Result<ConfigValue> {
         match self
             .core
@@ -284,7 +266,6 @@ impl VmDevice {
     ///
     /// # Errors
     /// Returns transport, timeout, or device-refusal errors.
-    /// Since: Odyssey Desktop 0.6.0.
     pub async fn write_config(&self, value: ConfigValue) -> Result<()> {
         self.core
             .request_ok_within(Request::WriteConfig(value), REPLY_TIMEOUT)
@@ -295,7 +276,6 @@ impl VmDevice {
     ///
     /// # Errors
     /// Returns the first section-read error.
-    /// Since: Odyssey Desktop 0.6.0.
     pub async fn read_all_config(&self) -> Result<GeneralSettings> {
         GeneralSettings::read_with(|id| self.read_config(id)).await
     }
@@ -304,7 +284,6 @@ impl VmDevice {
     ///
     /// # Errors
     /// Returns transport, timeout, request-slot, or unexpected-reply errors.
-    /// Since: Odyssey Desktop 0.6.0.
     #[tracing::instrument(skip(self))]
     pub async fn read_register(&self, port: Port, bank: u8, address: u8) -> Result<u8> {
         let reply = self
@@ -329,7 +308,6 @@ impl VmDevice {
     ///
     /// # Errors
     /// Returns transport, timeout, or device-refusal errors.
-    /// Since: Odyssey Desktop 0.6.0.
     pub async fn write_register(&self, port: Port, bank: u8, address: u8, data: u8) -> Result<()> {
         tracing::info!("write_register: port={port:?} bank={bank} addr={address} data={data}");
         self.core
@@ -346,7 +324,6 @@ impl VmDevice {
     ///
     /// # Errors
     /// Returns [`Error::InvalidArgument`] for an oversized payload, plus transport errors.
-    /// Since: Odyssey Desktop 0.6.0.
     pub async fn write_vendor(&self, tag: u8, data: &[u8]) -> Result<()> {
         if data.len() > VendorData::CAPACITY {
             return Err(Error::InvalidArgument(
@@ -371,7 +348,6 @@ impl VmDevice {
     ///
     /// # Errors
     /// Returns transport or timeout errors.
-    /// Since: Unreleased.
     pub async fn send_marker_hint(&self, hint: MarkerHint) -> Result<()> {
         self.core.request_ok(Request::MarkerHint(hint)).await
     }
@@ -382,8 +358,6 @@ impl VmDevice {
     /// # Errors
     /// Returns [`Error::InvalidArgument`] for a malformed or oversized frame, plus transport,
     /// timeout, and device-refusal errors.
-    ///
-    /// Since: Unreleased.
     pub async fn ota_exchange(&self, frame: &[u8]) -> Result<[u8; ota::STATUS_LEN]> {
         if self.hello().ota_revision != odyssey_protocol::OTA_PROTOCOL_REVISION {
             return Err(Error::Device(odyssey_protocol::v1::Error::Unsupported));

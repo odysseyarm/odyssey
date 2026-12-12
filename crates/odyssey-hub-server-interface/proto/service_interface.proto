@@ -1,9 +1,6 @@
 syntax = "proto3";
 
 package odyssey.service_interface;
-// # Since
-// Odyssey Desktop 0.7.5. All service methods, messages, enums, and fields in
-// this schema inherit this release unless marked otherwise.
 
 service Service {
   rpc GetDeviceList(DeviceListRequest) returns (DeviceListReply) {}
@@ -153,8 +150,6 @@ message Device {
   uint32 netcore_release = 9 [deprecated = true];
   // `X.Y.Z` (Stable) or `X.Y.Z-nightly.YYYYMMDD.tHHMMSS.g<12 hex>` (Nightly),
   // absent when the device reported no Odyssey release version.
-  // # Since
-  // Unreleased.
   optional string firmware_version_string = 10;
   reserved 11;
   DeviceGate gate = 12;
@@ -164,12 +159,8 @@ message Device {
   bool netcore_known = 16; // `netcore_version` is a settled reading.
   // nRF5340 net core version in the format of `firmware_version_string`, absent when unknown.
   // A net core that reports only a legacy counter `N` is `0.0.N`.
-  // # Since
-  // Unreleased.
   optional string netcore_version = 17;
   // The installed stage2 bootloader version is absent when the device cannot report it.
-  // # Since
-  // Unreleased.
   optional string bootloader_version = 18;
 }
 

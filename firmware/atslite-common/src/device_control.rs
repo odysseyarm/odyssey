@@ -101,8 +101,6 @@ static USB_SINK: Mutex<CriticalSectionRawMutex, Cell<Option<fn(UnitMsg, u32)>>> 
 
 /// Registers the sink for messages to USB connection `generation`, which drops one for a
 /// connection that has ended.
-///
-/// Since: Unreleased.
 pub fn register_usb_sink(sink: fn(UnitMsg, u32)) {
     USB_SINK.lock(|slot| slot.set(Some(sink)));
 }
@@ -114,8 +112,6 @@ pub(crate) fn send_usb(msg: UnitMsg, generation: u32) {
 }
 
 /// Where a command came from, and so where its replies go.
-///
-/// Since: Unreleased.
 #[derive(Clone, Copy, Debug)]
 pub enum Origin {
     /// Read from USB bulk. Replies go to the bulk IN queue of the same USB connection.
@@ -154,8 +150,6 @@ impl Origin {
 
 /// Queues a request that arrived over BLE or USB bulk and that a board's own request handler
 /// does not serve, so the device control task answers it. `false` when the queue is full.
-///
-/// Since: Unreleased.
 pub fn try_send_forwarded(id: u16, request: Request, origin: Origin) -> bool {
     CMD_CH.try_send((Command { id, request }, origin)).is_ok()
 }

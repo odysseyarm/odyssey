@@ -39,8 +39,6 @@ const EVENT_BUFFER: usize = 4;
 const CHANGES_BUFFER: usize = 16;
 
 /// Device addresses the dongle reports.
-///
-/// Since: Odyssey Desktop 0.6.0.
 pub type DeviceSnapshot = heapless::Vec<[u8; 6], MAX_DEVICES>;
 
 #[derive(Debug)]
@@ -58,22 +56,16 @@ struct MuxCore {
 }
 
 /// A dongle: its requests and events, and the relay that reaches the units behind it.
-///
-/// Since: Odyssey Desktop 0.6.0.
 #[derive(Clone, Debug)]
 pub struct MuxDevice {
     core: Arc<MuxCore>,
     _lifetime: Arc<DropGuard>,
 }
 
-/// Since: Odyssey Desktop 0.6.0.
 #[derive(Debug, Clone)]
 pub enum PairingEvent {
-    /// Since: Odyssey Desktop 0.6.0.
     Result(BondedDevice),
     /// Pairing ended without a bond.
-    ///
-    /// Since: Unreleased.
     Failed(PairingError),
 }
 
@@ -122,8 +114,6 @@ impl MuxDevice {
     ///
     /// # Errors
     /// Returns USB open or endpoint errors, or a request error from `Hello`.
-    ///
-    /// Since: Odyssey Desktop 0.6.0.
     pub async fn connect_usb(info: DeviceInfo) -> Result<Session<Self>> {
         let vendor = find_vendor_interface(&info)?;
         match interface_generation(vendor.protocol) {
@@ -143,8 +133,6 @@ impl MuxDevice {
     ///
     /// # Errors
     /// Returns a request error from `Hello`.
-    ///
-    /// Since: Unreleased.
     #[cfg(any(test, feature = "sim"))]
     pub async fn connect_simulated(
         interface_protocol: u8,
@@ -221,8 +209,6 @@ impl MuxDevice {
 
     /// What the dongle reported in its `Hello`.
     ///
-    /// Since: Unreleased.
-    ///
     /// # Panics
     /// Never for a device obtained from a [`Session::Ready`].
     #[must_use]
@@ -241,8 +227,6 @@ impl MuxDevice {
     }
 
     /// Resolves once the link to the dongle has closed.
-    ///
-    /// Since: Unreleased.
     pub async fn closed(&self) {
         self.core.cancel.cancelled().await;
     }
@@ -322,8 +306,6 @@ impl MuxDevice {
     ///
     /// # Errors
     /// Returns transport errors or [`Error::Timeout`] after the answer deadline.
-    ///
-    /// Since: Odyssey Desktop 0.6.0.
     pub async fn request_devices(&self) -> Result<DeviceSnapshot> {
         (async || match self
             .request_within(DongleRequest::ListDevices, DEVICES_TIMEOUT)
@@ -346,8 +328,6 @@ impl MuxDevice {
     ///
     /// # Errors
     /// Returns transport or request errors.
-    ///
-    /// Since: Odyssey Desktop 0.6.0.
     pub async fn subscribe_device_list(&self) -> Result<()> {
         self.request_ok(DongleRequest::SubscribeDevices, REQUEST_TIMEOUT)
             .await
@@ -357,8 +337,6 @@ impl MuxDevice {
     ///
     /// # Errors
     /// Returns transport or request errors.
-    ///
-    /// Since: Odyssey Desktop 0.6.0.
     pub async fn unsubscribe_device_list(&self) -> Result<()> {
         self.request_ok(DongleRequest::UnsubscribeDevices, REQUEST_TIMEOUT)
             .await
@@ -368,8 +346,6 @@ impl MuxDevice {
     ///
     /// # Errors
     /// Returns [`Error::Closed`] when the transport closes.
-    ///
-    /// Since: Odyssey Desktop 0.6.0.
     pub async fn receive_snapshot(&self) -> Result<DeviceSnapshot> {
         self.core
             .changes
@@ -384,8 +360,6 @@ impl MuxDevice {
     ///
     /// # Errors
     /// Returns [`Error::Accessory`] for a failed completion, plus transport and timeout errors.
-    ///
-    /// Since: Odyssey Desktop 0.7.4.
     pub async fn accessory_request(&self, command: Command) -> Result<Reply> {
         self.core
             .accessories
@@ -411,8 +385,6 @@ impl MuxDevice {
     }
 
     /// Subscribes without blocking USB reads. Slow subscribers receive `RecvError::Lagged`.
-    ///
-    /// Since: Odyssey Desktop 0.7.4.
     pub fn subscribe_accessory_events(&self) -> broadcast::Receiver<Event> {
         self.core.accessories.subscribe()
     }
@@ -421,8 +393,6 @@ impl MuxDevice {
     ///
     /// # Errors
     /// Returns transport or request errors.
-    ///
-    /// Since: Odyssey Desktop 0.6.0.
     pub async fn start_pairing(&self, timeout_ms: u32) -> Result<()> {
         // Results of an earlier session are stale.
         let mut pairing = self.core.pairing.lock().await;
@@ -439,8 +409,6 @@ impl MuxDevice {
     ///
     /// # Errors
     /// Returns transport or request errors.
-    ///
-    /// Since: Odyssey Desktop 0.6.0.
     pub async fn cancel_pairing(&self) -> Result<()> {
         self.request_ok(DongleRequest::CancelPairing, REPLY_TIMEOUT)
             .await
@@ -450,8 +418,6 @@ impl MuxDevice {
     ///
     /// # Errors
     /// Returns [`Error::Timeout`] after two minutes and [`Error::Closed`] when the link closes.
-    ///
-    /// Since: Odyssey Desktop 0.6.0.
     pub async fn wait_pairing_event(&self) -> Result<PairingEvent> {
         let mut pairing = self.core.pairing.lock().await;
         let event = tokio::time::timeout(PAIRING_EVENT_TIMEOUT, pairing.recv())
@@ -468,8 +434,6 @@ impl MuxDevice {
     ///
     /// # Errors
     /// Returns transport or request errors.
-    ///
-    /// Since: Odyssey Desktop 0.6.0.
     pub async fn clear_bonds(&self) -> Result<()> {
         self.request_ok(DongleRequest::ClearBonds, FLASH_WRITE_REPLY_TIMEOUT)
             .await
@@ -479,8 +443,6 @@ impl MuxDevice {
     ///
     /// # Errors
     /// Returns transport or request errors.
-    ///
-    /// Since: Odyssey Desktop 0.6.0.
     pub async fn list_bonds(&self) -> Result<Vec<BondedDevice>> {
         match self
             .request_within(DongleRequest::ListBonds, REPLY_TIMEOUT)
@@ -495,8 +457,6 @@ impl MuxDevice {
     ///
     /// # Errors
     /// Returns [`Error::Device`] with `InvalidArgument` for an unknown unit, plus transport errors.
-    ///
-    /// Since: Odyssey Desktop 0.6.0.
     pub async fn update_bond_name(&self, unit: [u8; 6], name: DeviceName) -> Result<()> {
         self.request_ok(
             DongleRequest::UpdateBondName(UpdateBondName { unit, name }),
@@ -509,8 +469,6 @@ impl MuxDevice {
     ///
     /// # Errors
     /// Returns [`Error::Device`] with `Failed` when the store is full, plus transport errors.
-    ///
-    /// Since: Odyssey Desktop 0.6.0.
     pub async fn add_bond(&self, bond: BondRecord) -> Result<()> {
         self.request_ok(DongleRequest::AddBond(bond), FLASH_WRITE_REPLY_TIMEOUT)
             .await

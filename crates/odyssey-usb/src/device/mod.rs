@@ -15,17 +15,9 @@ mod usb_bulk_io;
 mod vm_connection_info;
 mod vm_device;
 
-/// Since: Odyssey Desktop 0.6.0.
 pub use general_settings::GeneralSettings;
-/// Since: Odyssey Desktop 0.6.0.
 pub use mux_device::{DeviceSnapshot, MuxDevice, PairingEvent};
-/// Since: Odyssey Desktop 0.6.0.
 pub use odyssey_protocol::ProductId;
-/// Since: Unreleased.
 pub use session::{SchemaMismatch, Session, schema_mismatch};
-/// Since: Odyssey Desktop 0.6.0.
 pub use vm_connection_info::VmConnectionInfo;
-/// Since: Unreleased.
-pub use vm_device::MarkerReport;
-/// Since: Odyssey Desktop 0.6.0.
-pub use vm_device::{StreamKind, VmDevice};
+pub use vm_device::{MarkerReport, StreamKind, VmDevice};

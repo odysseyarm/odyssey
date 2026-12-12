@@ -22,15 +22,12 @@ const USB_STATE_WAITERS: usize = 4;
 
 mod transfer;
 use transfer::BULK_MAX_PACKET_SIZE;
-/// Since: Odyssey Desktop 0.7.0.
 pub use transfer::TransferReader;
 
 type UsbActiveWatch = Watch<CriticalSectionRawMutex, bool, USB_STATE_WAITERS>;
 
 /// Waits on whether a USB host is using the device (see [`is_active`]). Up to
 /// [`USB_STATE_WAITERS`] tasks can wait at once.
-///
-/// Since: Odyssey Desktop 0.7.0.
 #[derive(Clone, Copy, Debug)]
 pub struct UsbConfigHandle {
     watch: &'static UsbActiveWatch,
@@ -39,8 +36,6 @@ pub struct UsbConfigHandle {
 /// Whether a USB host is talking to the device: it has configured the device
 /// and the bus is not suspended. False until [`usb_device`] has been called
 /// and a host has enumerated the device.
-///
-/// Since: Odyssey Desktop 0.7.0.
 pub fn is_active() -> bool {
     USB_ACTIVE.try_get().unwrap_or(false)
 }
@@ -52,9 +47,6 @@ impl UsbConfigHandle {
     /// # Panics
     ///
     /// Panics if more than [`USB_STATE_WAITERS`] waits are pending at once.
-    ///
-    /// # Since
-    /// Odyssey Desktop 0.7.0.
     pub async fn wait_until_active(&self) {
         self.wait_for(true).await;
     }
@@ -65,9 +57,6 @@ impl UsbConfigHandle {
     /// # Panics
     ///
     /// Panics if more than [`USB_STATE_WAITERS`] waits are pending at once.
-    ///
-    /// # Since
-    /// Odyssey Desktop 0.7.0.
     pub async fn wait_until_inactive(&self) {
         self.wait_for(false).await;
     }
@@ -86,15 +75,11 @@ impl UsbConfigHandle {
 
 use crate::utils::static_byte_buffer;
 
-/// Since: Odyssey Desktop 0.7.0.
 pub type UsbDriver = NrfUsbDriver<'static, HardwareVbusDetect>;
-/// Since: Odyssey Desktop 0.7.0.
 pub type StaticUsbDevice = UsbDevice<'static, UsbDriver>;
 
-/// Since: Odyssey Desktop 0.7.0.
 pub const VID: u16 = 0x1915;
 
-/// Since: Odyssey Desktop 0.7.0.
 #[embassy_executor::task]
 pub async fn run_usb(mut dev: StaticUsbDevice) -> ! {
     dev.run().await
@@ -107,8 +92,6 @@ static USB_ACTIVE: UsbActiveWatch = Watch::new_with(false);
 static GENERATION: AtomicU32 = AtomicU32::new(0);
 
 /// The current USB connection.
-///
-/// Since: Unreleased.
 pub fn generation() -> u32 {
     GENERATION.load(Ordering::Relaxed)
 }
@@ -118,8 +101,6 @@ static REPLIES: Channel<CriticalSectionRawMutex, (UnitMsg, u32), 4> = Channel::n
 
 /// Queues `msg` for bulk IN of USB connection `generation`. Drops it if the queue is full; the
 /// bulk IN writer drops one for a connection that has ended.
-///
-/// Since: Unreleased.
 pub fn try_send_reply(msg: UnitMsg, generation: u32) {
     let _ = REPLIES.try_send((msg, generation));
 }
@@ -130,20 +111,15 @@ pub(crate) fn replies() -> Receiver<'static, CriticalSectionRawMutex, (UnitMsg, 
 
 /// The two bulk IN endpoints of the vendor interface. The endpoint a transfer arrives on tells
 /// the host which decoder applies: replies and events on `control`, reports on `data`.
-///
-/// Since: Unreleased.
 #[expect(
     missing_debug_implementations,
     reason = "embassy endpoints have no Debug"
 )]
 pub struct UsbTx {
-    /// Since: Unreleased.
     pub control: Endpoint<'static, In>,
-    /// Since: Unreleased.
     pub data: Endpoint<'static, In>,
 }
 
-/// Since: Odyssey Desktop 0.7.0.
 pub fn usb_device<Irqs>(
     pid: u16,
     device_id: [u8; 8],
@@ -308,7 +284,6 @@ impl embassy_usb::Handler for MyHandler {
     }
 }
 
-/// Since: Odyssey Desktop 0.7.0.
 pub async fn write_transfer(
     ep: &mut Endpoint<'_, In>,
     payload: &[u8],

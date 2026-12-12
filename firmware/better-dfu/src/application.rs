@@ -18,12 +18,8 @@ use crate::consts::{
 /// Tells the bootloader to enter USB DFU mode on the next boot.
 ///
 /// With the `embassy-boot` feature, `BlockingFirmwareState` implements this trait.
-///
-/// Since: Odyssey Desktop 0.6.0.
 pub trait DfuMarker {
     /// Signal to the bootloader that DFU mode should be used on the next boot.
-    ///
-    /// Since: Odyssey Desktop 0.6.0.
     fn mark_dfu(&mut self);
 }
 
@@ -36,8 +32,6 @@ impl<STATE: NorFlash> DfuMarker for BlockingFirmwareState<'_, STATE> {
 }
 
 /// DFU runtime state and USB control handler; [`usb_dfu`] registers it.
-///
-/// Since: Odyssey Desktop 0.6.0.
 #[expect(
     missing_debug_implementations,
     reason = "holds a generic marker and reset handler"
@@ -57,8 +51,6 @@ pub struct Control<MARK: DfuMarker, RST: Reset> {
 
 impl<MARK: DfuMarker, RST: Reset> Control<MARK, RST> {
     /// Starts in appIDLE. Pass it to [`usb_dfu`] to add the interface.
-    ///
-    /// Since: Odyssey Desktop 0.6.0.
     pub fn new(dfu_marker: MARK, attrs: DfuAttributes, reset: RST) -> Self {
         Control {
             dfu_marker,
@@ -183,8 +175,6 @@ impl<MARK: DfuMarker, RST: Reset> Handler for Control<MARK, RST> {
 /// Otherwise, a host USB reset within `wTimeout` marks DFU and resets.
 ///
 /// `timeout` is advertised as wDetachTimeOut in the functional descriptor, in milliseconds truncated to `u16`.
-///
-/// Since: Odyssey Desktop 0.6.0.
 pub fn usb_dfu<'d, D: Driver<'d>, MARK: DfuMarker, RST: Reset>(
     builder: &mut Builder<'d, D>,
     handler: &'d mut Control<MARK, RST>,

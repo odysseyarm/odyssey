@@ -1,16 +1,12 @@
 pub(crate) const DOMAIN: &[u8; 18] = b"ODYSSEY-FW-IMG-V1\0";
 
 /// Length of [`message`]: domain tag, component, size, image hash.
-///
-/// Since: Unreleased.
 pub(crate) const MESSAGE_LEN: usize = DOMAIN.len() + 1 + 4 + 32;
 
 /// The image's product and execution role.
 ///
 /// `Lite1Secure*` identifies the `TrustZone` secure-address slot layout, not
 /// signature verification or publisher authentication.
-///
-/// Since: Unreleased.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum Component {
@@ -30,8 +26,6 @@ pub enum Component {
 /// Image metadata: product role, payload length and SHA-256.
 ///
 /// Integers are little-endian.
-///
-/// Since: Unreleased.
 #[must_use]
 pub(crate) fn message(component: Component, size: u32, sha256: &[u8; 32]) -> [u8; MESSAGE_LEN] {
     let mut out = [0; MESSAGE_LEN];

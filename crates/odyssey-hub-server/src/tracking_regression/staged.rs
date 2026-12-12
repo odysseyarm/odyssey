@@ -31,8 +31,6 @@ fn orientation(pose: &ScenePose) -> UnitQuaternion<f64> {
 /// # Errors
 /// Returns an error unless scene has exactly one valid screen and camera, or
 /// when scene geometry lacks required markers.
-///
-/// Since: Odyssey Desktop 0.7.5.
 pub fn trace_from_scene(
     name: &str,
     scene: SceneDescription,

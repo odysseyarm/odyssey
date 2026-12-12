@@ -10,27 +10,19 @@ use crate::plane::{apply_homography, distort_pixel};
 
 /// A set of screen sides. The ring on a side is the pattern's
 /// outermost pixel row or column there.
-///
-/// Since: Odyssey Desktop 0.6.5.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct SideSet {
-    /// Since: Odyssey Desktop 0.6.5.
     pub top: bool,
-    /// Since: Odyssey Desktop 0.6.5.
     pub right: bool,
-    /// Since: Odyssey Desktop 0.6.5.
     pub bottom: bool,
-    /// Since: Odyssey Desktop 0.6.5.
     pub left: bool,
 }
 
 impl SideSet {
-    /// Since: Odyssey Desktop 0.6.5.
     pub fn is_empty(&self) -> bool {
         !(self.top || self.right || self.bottom || self.left)
     }
 
-    /// Since: Odyssey Desktop 0.6.5.
     pub fn count(&self) -> usize {
         [self.top, self.right, self.bottom, self.left]
             .into_iter()
@@ -50,26 +42,15 @@ impl SideSet {
 
 /// Whether the pattern's border ring reaches the camera, i.e. whether the
 /// screen shows its whole image.
-///
-/// Since: Odyssey Desktop 0.6.5.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EdgeCheck {
     /// The ring is visible on all four sides.
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
     Visible,
     /// The ring is missing or broken on these sides: the display crops the
     /// image (overscan) or something covers its border.
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
-    Cropped {
-        #[doc = "Since: Odyssey Desktop 0.6.5."]
-        sides: SideSet,
-    },
+    Cropped { sides: SideSet },
     /// The ring cannot be judged: too faint or small in the picture, or partly
     /// outside the camera's view. Never a reason to refuse a measurement.
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
     Unknown,
 }
 
@@ -295,8 +276,6 @@ enum SideVerdict {
 /// asks for a ridge. A ridge needs no assumption about what lies outside the
 /// screen: a cropped ring leaves the bezel or wall there, which is flat, and
 /// the test fails however bright the room is.
-///
-/// Since: Odyssey Desktop 0.6.5.
 pub fn check_edges(
     pattern: &Pattern,
     image: &RgbImage,

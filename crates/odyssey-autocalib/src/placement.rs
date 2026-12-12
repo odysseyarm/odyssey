@@ -41,43 +41,30 @@ const MIN_AREA_SHARE: f64 = 0.5;
 /// practical purposes: the points are collinear and have no circumcircle.
 const MIN_CIRCUMCIRCLE_DETERMINANT: f64 = 1e-12;
 
-/// Since: Odyssey Desktop 0.6.7.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum PlacementError {
-    /// Since: Odyssey Desktop 0.6.7.
     #[error(
         "no three markers form a straight row with exactly one between the ends, with a marker below its left end"
     )]
     NoSeed,
-    /// Since: Odyssey Desktop 0.6.7.
     #[error("a marker position is not a finite number")]
     NotFinite,
 }
 
 /// The markers in tracker order, and the seed they were ordered by.
-///
-/// Since: Odyssey Desktop 0.6.7.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TrackerOrder {
     /// `order[n]` is the index into the input of `object_points[n]`.
-    ///
-    /// Since: Odyssey Desktop 0.6.7.
     pub order: [usize; 6],
     /// The circle through `object_points[0..3]`: the seed solve is ill-conditioned for a
     /// camera whose position, projected onto the screen's plane, is on it.
-    ///
-    /// Since: Odyssey Desktop 0.6.7.
     pub seed_circle: Option<Circle>,
 }
 
 /// A circle in the screen's plane.
-///
-/// Since: Odyssey Desktop 0.6.7.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Circle {
-    /// Since: Odyssey Desktop 0.6.7.
     pub center: Point2<f64>,
-    /// Since: Odyssey Desktop 0.6.7.
     pub radius: f64,
 }
 
@@ -202,9 +189,6 @@ fn best_seed(seeds: &[Seed]) -> Option<&Seed> {
 /// [`PlacementError::NotFinite`] if a coordinate is NaN or infinite.
 /// [`PlacementError::NoSeed`] if no choice of markers meets the seed conditions in the
 /// module documentation.
-///
-/// # Since
-/// Odyssey Desktop 0.6.7.
 pub fn tracker_order(points: &[Point2<f64>; 6]) -> Result<TrackerOrder, PlacementError> {
     if points.iter().any(|p| !p.x.is_finite() || !p.y.is_finite()) {
         return Err(PlacementError::NotFinite);

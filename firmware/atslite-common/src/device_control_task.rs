@@ -31,8 +31,6 @@ const CAPABILITIES: Capabilities = Capabilities::BATTERY_STREAM
 
 /// Serves device control commands forever. `active_transport` names the transport currently
 /// carrying reports. `GetTransportMode` and `SetTransportMode` both answer with it.
-///
-/// Since: Odyssey Desktop 0.7.0.
 #[embassy_executor::task]
 pub async fn device_control_task(
     firmware_version_string: &'static str,

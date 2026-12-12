@@ -56,7 +56,6 @@ include!(concat!(env!("OUT_DIR"), "/layout.rs"));
 
 static STATE: Mutex<CriticalSectionRawMutex, RefCell<OutputState>> =
     Mutex::new(RefCell::new(OutputState::new()));
-/// Since: Odyssey Desktop 0.7.4.
 pub(crate) static CHANGED: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 static ENROLLMENT: Mutex<CriticalSectionRawMutex, RefCell<Enrollment>> =
     Mutex::new(RefCell::new(Enrollment::new()));
@@ -324,7 +323,6 @@ fn state<R>(f: impl FnOnce(&mut OutputState) -> R) -> R {
     })
 }
 
-/// Since: Odyssey Desktop 0.7.4.
 pub(crate) async fn outputs(mut markers: Markers<'_>) {
     let mut previous = false;
     let mut previous_led = Led::Off;
@@ -377,7 +375,6 @@ fn open_enrollment() {
     ENROLLMENT_CHANGED.signal(());
 }
 
-/// Since: Odyssey Desktop 0.7.4.
 pub(crate) async fn button(button: Input<'_>) {
     let mut clicks = PowerButton::default();
     loop {
@@ -418,7 +415,6 @@ pub(crate) async fn button(button: Input<'_>) {
     }
 }
 
-/// Since: Odyssey Desktop 0.7.4.
 pub(crate) async fn run<C: Controller, F: NorFlash>(
     controller: C,
     flash: F,

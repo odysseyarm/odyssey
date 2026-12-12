@@ -13,8 +13,6 @@ use crate::stage::{Device, DeviceKind, Stage, Tracker};
 const OFFSET_HALVINGS: u32 = 8;
 
 /// A stage with its display validated and built once.
-///
-/// Since: Odyssey Desktop 0.7.5.
 #[derive(Clone, Debug)]
 pub struct Compiled {
     stage: Stage,
@@ -22,34 +20,21 @@ pub struct Compiled {
 }
 
 /// A tracker's pose at one instant.
-///
-/// Since: Odyssey Desktop 0.7.5.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub struct Pose {
-    /// Since: Odyssey Desktop 0.7.5.
     pub position_m: [f64; 3],
     /// Camera-to-world rotation as x, y, z, w.
-    ///
-    /// Since: Odyssey Desktop 0.7.5.
     pub orientation_xyzw: [f64; 4],
     /// Where the tracker actually points, in display fractions.
-    ///
-    /// Since: Odyssey Desktop 0.7.5.
     pub aim_uv: [f64; 2],
-    /// Since: Odyssey Desktop 0.7.5.
     pub distance_m: f64,
 }
 
-/// Since: Odyssey Desktop 0.7.5.
 #[derive(Clone, Debug, Serialize)]
 pub struct LinkReport {
-    /// Since: Odyssey Desktop 0.7.5.
     pub dongle: String,
-    /// Since: Odyssey Desktop 0.7.5.
     pub endpoint: String,
-    /// Since: Odyssey Desktop 0.7.5.
     pub best: bool,
-    /// Since: Odyssey Desktop 0.7.5.
     #[serde(flatten)]
     pub link: Link,
 }
@@ -60,8 +45,6 @@ impl Stage {
     /// # Errors
     ///
     /// Returns an error if stage configuration or display calibration is invalid.
-    ///
-    /// Since: Odyssey Desktop 0.7.5.
     pub fn compile(&self) -> Result<Compiled, StageError> {
         self.validate()?;
         Ok(Compiled {
@@ -72,12 +55,10 @@ impl Stage {
 }
 
 impl Compiled {
-    /// Since: Odyssey Desktop 0.7.5.
     pub fn stage(&self) -> &Stage {
         &self.stage
     }
 
-    /// Since: Odyssey Desktop 0.7.5.
     pub fn screen(&self) -> &SceneScreen {
         &self.screen
     }
@@ -85,8 +66,6 @@ impl Compiled {
     /// # Errors
     ///
     /// Returns an error if screen calibration has invalid geometry.
-    ///
-    /// Since: Odyssey Desktop 0.7.5.
     pub fn geometry(&self) -> Result<ScreenGeometry<'_>, StageError> {
         Ok(self.screen.geometry()?)
     }
@@ -96,8 +75,6 @@ impl Compiled {
     /// # Errors
     ///
     /// Returns an error if screen has no usable marker positions.
-    ///
-    /// Since: Odyssey Desktop 0.7.5.
     pub fn markers(&self) -> Result<[[f64; 3]; 6], StageError> {
         let geometry = self.geometry()?;
         let mut markers = [[0.0; 3]; 6];
@@ -114,8 +91,6 @@ impl Compiled {
     /// # Errors
     ///
     /// Returns an error if device is not a tracker.
-    ///
-    /// Since: Odyssey Desktop 0.7.5.
     pub fn pose(
         &self,
         geometry: &ScreenGeometry<'_>,
@@ -129,8 +104,6 @@ impl Compiled {
     }
 
     /// Current position of any device, following a tracker's movement.
-    ///
-    /// Since: Odyssey Desktop 0.7.5.
     pub fn position(&self, device: &Device, t_s: f64) -> [f64; 3] {
         match &device.kind {
             DeviceKind::Tracker(tracker) => tracker.movement.position(device.position_m, t_s),
@@ -144,8 +117,6 @@ impl Compiled {
     /// # Errors
     ///
     /// Returns an error if display markers cannot be computed.
-    ///
-    /// Since: Odyssey Desktop 0.7.5.
     pub fn links(&self, t_s: f64) -> Result<Vec<LinkReport>, StageError> {
         self.links_with(t_s, |_| None)
     }
@@ -156,8 +127,6 @@ impl Compiled {
     /// # Errors
     ///
     /// Returns an error if display markers cannot be computed.
-    ///
-    /// Since: Odyssey Desktop 0.7.5.
     pub fn links_with(
         &self,
         t_s: f64,
@@ -211,7 +180,6 @@ impl Compiled {
         Ok(reports)
     }
 
-    /// Since: Odyssey Desktop 0.7.5.
     pub fn trigger_times(&self, device: &Device) -> Vec<f64> {
         device
             .tracker()

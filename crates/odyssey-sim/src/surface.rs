@@ -9,40 +9,28 @@ use odyssey_common::ScreenCalibrationError;
 
 use crate::dataset::SceneScreen;
 
-/// Since: Odyssey Desktop 0.7.0.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum SurfaceError {
-    /// Since: Odyssey Desktop 0.7.0.
     #[error("invalid screen calibration: {0}")]
     Calibration(#[from] ScreenCalibrationError),
-    /// Since: Odyssey Desktop 0.7.0.
     #[error("invalid screen ID, marker IDs or canonical marker geometry")]
     Markers,
-    /// Since: Odyssey Desktop 0.7.0.
     #[error("UV must be finite and in [0,1]^2")]
     Uv,
-    /// Since: Odyssey Desktop 0.7.0.
     #[error("ray origin and nonzero direction must be finite")]
     Ray,
 }
 
 /// Nearest forward hit. Distance is meters regardless of input direction length.
-///
-/// Since: Odyssey Desktop 0.7.0.
 #[derive(Clone, Copy, Debug)]
 pub struct SurfaceHit {
-    /// Since: Odyssey Desktop 0.7.0.
     pub uv: [f64; 2],
-    /// Since: Odyssey Desktop 0.7.0.
     pub position_world_m: [f64; 3],
-    /// Since: Odyssey Desktop 0.7.0.
     pub distance_m: f64,
 }
 
 /// Validated borrowed geometry. Construct once with [`SceneScreen::geometry`], then
 /// reuse for rays/UV samples. Validation scans grids but queries do not allocate.
-///
-/// Since: Odyssey Desktop 0.7.0.
 #[derive(Debug)]
 pub struct ScreenGeometry<'a> {
     screen: &'a SceneScreen,
@@ -57,8 +45,6 @@ impl SceneScreen {
     /// # Errors
     ///
     /// Returns an error when calibration geometry or marker identities are invalid.
-    ///
-    /// Since: Odyssey Desktop 0.7.0.
     pub fn geometry(&self) -> Result<ScreenGeometry<'_>, SurfaceError> {
         self.calibration.validate()?;
         let points = &self.calibration.object_points;
@@ -100,8 +86,6 @@ impl SceneScreen {
 
 impl ScreenGeometry<'_> {
     /// Physical-screen meters to world meters. Calibration has rotation, no translation.
-    ///
-    /// Since: Odyssey Desktop 0.7.0.
     pub fn screen_to_world(&self, point_m: [f64; 3]) -> [f64; 3] {
         self.world_to_screen
             .inverse_transform_vector(&Vector3::from(point_m))
@@ -109,8 +93,6 @@ impl ScreenGeometry<'_> {
     }
 
     /// World meters to physical-screen meters, using calibration's world->screen rotation.
-    ///
-    /// Since: Odyssey Desktop 0.7.0.
     pub fn world_to_screen(&self, point_m: [f64; 3]) -> [f64; 3] {
         self.world_to_screen
             .transform_vector(&Vector3::from(point_m))
@@ -118,8 +100,6 @@ impl ScreenGeometry<'_> {
     }
 
     /// Canonical marker in world meters. Index follows `marker_ids` / `object_points`.
-    ///
-    /// Since: Odyssey Desktop 0.7.0.
     pub fn marker_world(&self, index: usize) -> Option<[f64; 3]> {
         self.screen
             .calibration
@@ -134,8 +114,6 @@ impl ScreenGeometry<'_> {
     /// # Errors
     ///
     /// Returns an error when UV lies outside [0, 1] or surface mapping fails.
-    ///
-    /// Since: Odyssey Desktop 0.7.0.
     pub fn point_at_uv(&self, uv: [f64; 2]) -> Result<[f64; 3], SurfaceError> {
         if !uv.iter().all(|v| v.is_finite() && (0.0..=1.0).contains(v)) {
             return Err(SurfaceError::Uv);
@@ -158,8 +136,6 @@ impl ScreenGeometry<'_> {
     /// # Errors
     ///
     /// Returns an error when inputs are nonfinite or direction is zero.
-    ///
-    /// Since: Odyssey Desktop 0.7.0.
     pub fn raycast(
         &self,
         origin_world_m: [f64; 3],

@@ -1,23 +1,15 @@
-/// Since: Odyssey Desktop 0.7.4.
 pub(crate) const ENROLLMENT_HOLD_MS: u64 = 3000;
 
 /// Hold that clears every bond; well past [`ENROLLMENT_HOLD_MS`] so a wipe is never accidental.
-///
-/// Since: Unreleased.
 pub(crate) const CLEAR_HOLD_MS: u64 = 10_000;
 
-/// Since: Odyssey Desktop 0.7.4.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ButtonAction {
-    /// Since: Odyssey Desktop 0.7.4.
     Click,
-    /// Since: Odyssey Desktop 0.7.4.
     Enroll,
-    /// Since: Unreleased.
     Clear,
 }
 
-/// Since: Odyssey Desktop 0.7.4.
 #[derive(Debug, Default)]
 pub struct PowerButton {
     armed: bool,
@@ -28,13 +20,10 @@ pub struct PowerButton {
 
 impl PowerButton {
     /// True from the enrollment threshold until the clear hold fires or the button is released.
-    ///
-    /// Since: Unreleased.
     pub fn clear_pending(&self) -> bool {
         self.long_press && !self.cleared && self.pressed_at.is_some()
     }
 
-    /// Since: Odyssey Desktop 0.7.4.
     pub fn observe(&mut self, is_low: bool, now: u64) -> Option<ButtonAction> {
         if is_low {
             if !self.armed {

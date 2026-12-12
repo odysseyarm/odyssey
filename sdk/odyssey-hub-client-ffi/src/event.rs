@@ -6,7 +6,6 @@ use crate::funny::{Matrix3f32, Matrix3x1f32, Vector2f32, Vector3f32};
 #[repr(C)]
 #[derive(Debug, Clone)]
 pub enum Event {
-    /// Since: FFI SDK 0.1.0 (earliest tagged release).
     DeviceEvent(DeviceEvent),
 }
 
@@ -14,9 +13,7 @@ pub enum Event {
 #[repr(C)]
 #[derive(Debug, Clone)]
 pub struct DeviceEvent {
-    /// Since: FFI SDK 0.1.0 (earliest tagged release).
     pub device: common::device::Device,
-    /// Since: FFI SDK 0.1.0 (earliest tagged release).
     pub kind: DeviceEventKind,
 }
 
@@ -24,13 +21,9 @@ pub struct DeviceEvent {
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct AccelerometerEvent {
-    /// Since: FFI SDK 0.1.0 (earliest tagged release).
     pub timestamp: u32,
-    /// Since: FFI SDK 0.1.0 (earliest tagged release).
     pub accel: Vector3f32,
-    /// Since: FFI SDK 0.1.0 (earliest tagged release).
     pub gyro: Vector3f32,
-    /// Since: FFI SDK 0.1.0 (earliest tagged release).
     pub euler_angles: Vector3f32,
 }
 
@@ -38,9 +31,7 @@ pub struct AccelerometerEvent {
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Pose {
-    /// Since: FFI SDK 0.1.0 (earliest tagged release).
     pub rotation: Matrix3f32,
-    /// Since: FFI SDK 0.1.0 (earliest tagged release).
     pub translation: Matrix3x1f32,
 }
 
@@ -48,15 +39,10 @@ pub struct Pose {
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct TrackingEvent {
-    /// Since: FFI SDK 0.1.0 (earliest tagged release).
     pub timestamp: u32,
-    /// Since: FFI SDK 0.1.0 (earliest tagged release).
     pub aimpoint: Vector2f32,
-    /// Since: FFI SDK 0.1.0 (earliest tagged release).
     pub pose: Pose,
-    /// Since: FFI SDK 0.1.0 (earliest tagged release).
     pub distance: f32,
-    /// Since: FFI SDK 0.1.0 (earliest tagged release).
     pub screen_id: u32,
 }
 
@@ -64,7 +50,6 @@ pub struct TrackingEvent {
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct ImpactEvent {
-    /// Since: FFI SDK 0.1.0 (earliest tagged release).
     pub timestamp: u32,
 }
 
@@ -72,9 +57,7 @@ pub struct ImpactEvent {
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct ScreenInfo {
-    /// Since: FFI SDK 0.1.0 (earliest tagged release).
     pub id: u8,
-    /// Since: FFI SDK 0.1.0 (earliest tagged release).
     pub bounds: [Vector2f32; 4],
 }
 
@@ -82,15 +65,10 @@ pub struct ScreenInfo {
 #[repr(C)]
 #[derive(Debug, Clone)]
 pub enum DeviceEventKind {
-    /// Since: FFI SDK 0.1.0 (earliest tagged release).
     AccelerometerEvent(AccelerometerEvent),
-    /// Since: FFI SDK 0.1.0 (earliest tagged release).
     TrackingEvent(TrackingEvent),
-    /// Since: FFI SDK 0.1.0 (earliest tagged release).
     ImpactEvent(ImpactEvent),
-    /// Since: FFI SDK 0.1.0 (earliest tagged release).
     ZeroResult(bool),
-    /// Since: FFI SDK 0.1.0 (earliest tagged release).
     SaveZeroResult(bool),
     /// The device snapshot reflects a change in its state.
     ///

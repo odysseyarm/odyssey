@@ -10,8 +10,6 @@ use simba::scalar::SubsetOf;
 ///
 /// # Errors
 /// Returns an OpenCV error if dimensions exceed OpenCV limits or allocation fails.
-///
-/// Since: Odyssey Desktop 0.6.0.
 pub fn nalg_to_mat<T, R, C, S>(mat: &Matrix<T, R, C, S>) -> opencv::Result<Mat>
 where
     T: SubsetOf<f32> + Scalar,

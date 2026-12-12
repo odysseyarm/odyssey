@@ -14,8 +14,6 @@ use crate::camera::ImuSample;
 
 /// Madgwick's gradient-descent gain, the value the reference implementation
 /// recommends for a 6-axis filter.
-///
-/// Since: Odyssey Desktop 0.6.5.
 pub const MADGWICK_GAIN: f64 = 0.5;
 
 /// A gap longer than this between samples is skipped instead of extrapolating the gyro
@@ -39,8 +37,6 @@ fn camera_to_filter() -> Matrix3<f64> {
 
 /// Madgwick's IMU-only orientation filter. The quaternion rotates filter-frame
 /// vectors into the earth frame whose z axis points up.
-///
-/// Since: Odyssey Desktop 0.6.5.
 #[derive(Debug, Clone)]
 pub struct Madgwick {
     q: Vector4<f64>, // w, x, y, z
@@ -49,8 +45,6 @@ pub struct Madgwick {
 
 impl Madgwick {
     /// Starts level with identity orientation.
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
     pub fn new(gain: f64) -> Self {
         Self {
             q: Vector4::new(1.0, 0.0, 0.0, 0.0),
@@ -60,8 +54,6 @@ impl Madgwick {
 
     /// Starts from the orientation that points "up" at the measured specific
     /// force, so the filter does not spend its first second converging.
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
     pub fn from_accelerometer(gain: f64, accel: &Vector3<f64>) -> Self {
         let q = UnitQuaternion::rotation_between(accel, &Vector3::z()).unwrap_or_else(|| {
             // Opposite vectors have infinitely many valid half-turn axes, so
@@ -79,7 +71,6 @@ impl Madgwick {
         }
     }
 
-    /// Since: Odyssey Desktop 0.6.5.
     pub fn orientation(&self) -> UnitQuaternion<f64> {
         UnitQuaternion::from_quaternion(nalgebra::Quaternion::new(
             self.q[0], self.q[1], self.q[2], self.q[3],
@@ -91,8 +82,6 @@ impl Madgwick {
     /// whenever the sample rate differs from the assumed one.
     /// Non-finite readings, non-positive intervals and overflowing updates are
     /// ignored rather than poisoning the orientation for the rest of a session.
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
     pub fn update(&mut self, gyro: &Vector3<f64>, accel: &Vector3<f64>, dt: f64) {
         if !dt.is_finite() || dt <= 0.0 || !gyro.iter().chain(accel.iter()).all(|v| v.is_finite()) {
             return;
@@ -161,23 +150,15 @@ fn gravity_gradient(q: &Vector4<f64>, accel: &Vector3<f64>) -> Option<Vector4<f6
 }
 
 /// Camera tilt relative to gravity, in degrees.
-///
-/// Since: Odyssey Desktop 0.6.5.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Tilt {
     /// Positive when the camera looks down.
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
     pub pitch_deg: f64,
     /// Rotation about the optical axis. Positive turns the image clockwise.
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
     pub roll_deg: f64,
 }
 
 /// Consumes IMU samples and reports the camera-to-aligned rotation.
-///
-/// Since: Odyssey Desktop 0.6.5.
 #[derive(Debug, Clone, Default)]
 pub struct GravityEstimator {
     filter: Option<Madgwick>,
@@ -186,15 +167,12 @@ pub struct GravityEstimator {
 }
 
 impl GravityEstimator {
-    /// Since: Odyssey Desktop 0.6.5.
     pub fn new() -> Self {
         Self::default()
     }
 
     /// Consumes a reading, ignoring non-finite vectors and out-of-order
     /// timestamps. Neither may corrupt the last usable orientation or clock.
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
     pub fn push(&mut self, sample: &ImuSample) {
         self.samples += 1;
         if !sample
@@ -229,7 +207,6 @@ impl GravityEstimator {
         }
     }
 
-    /// Since: Odyssey Desktop 0.6.5.
     pub fn extend<'a>(&mut self, samples: impl IntoIterator<Item = &'a ImuSample>) {
         for s in samples {
             self.push(s);
@@ -238,24 +215,18 @@ impl GravityEstimator {
 
     /// Samples consumed since creation, including ones skipped as non-finite, out of
     /// order, or before a usable accelerometer reading started the filter.
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
     pub fn sample_count(&self) -> usize {
         self.samples
     }
 
     /// Whether an accelerometer reading long enough to give a gravity direction has
     /// started the filter.
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
     pub fn is_ready(&self) -> bool {
         self.filter.is_some()
     }
 
     /// Rotation taking camera-frame vectors to the aligned frame. Identity
     /// without IMU data, which assumes an upright camera.
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
     pub fn camera_to_aligned(&self) -> Matrix3<f64> {
         let Some(filter) = &self.filter else {
             return Matrix3::identity();
@@ -265,14 +236,11 @@ impl GravityEstimator {
     }
 
     /// Unit gravity direction in the camera frame, when known.
-    ///
-    /// Since: Odyssey Desktop 0.6.5.
     pub fn down_in_camera(&self) -> Option<Vector3<f64>> {
         self.filter.as_ref()?;
         Some(self.camera_to_aligned().transpose() * Vector3::y())
     }
 
-    /// Since: Odyssey Desktop 0.6.5.
     pub fn tilt(&self) -> Option<Tilt> {
         let d = self.down_in_camera()?;
         Some(Tilt {

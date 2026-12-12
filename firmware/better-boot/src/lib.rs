@@ -22,17 +22,11 @@ pub mod single_slot;
 
 /// Value of [`BootState::magic`] once the state has been written. Specific to
 /// this crate, since embassy-boot has no equivalent.
-///
-/// Since: Odyssey Desktop 0.6.0.
 pub const STATE_MAGIC: u32 = 0xB007_10AD;
 /// Partition magic word for a normal boot. Same value as embassy-boot.
-///
-/// Since: Odyssey Desktop 0.6.0.
 pub const BOOT_MAGIC: u32 = 0xD0D0_D0D0;
 /// Partition magic word that requests DFU mode. Same value as embassy-boot's
 /// swap magic.
-///
-/// Since: Odyssey Desktop 0.6.0.
 pub const SWAP_MAGIC: u32 = 0xF0F0_F0F0;
 
 #[cfg(any(feature = "direct-xip", test))]
@@ -40,32 +34,20 @@ pub const SWAP_MAGIC: u32 = 0xF0F0_F0F0;
 struct AlignedMagic([u8; 4]);
 
 /// Boot state stored in flash right after the 4-byte partition magic word.
-///
-/// Since: Odyssey Desktop 0.6.0.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct BootState {
     /// [`STATE_MAGIC`] if the state was written by this crate. Anything else
     /// means erased or corrupt flash.
-    ///
-    /// Since: Odyssey Desktop 0.6.0.
     pub magic: u32,
     /// Currently active slot (0 = Bank A, 1 = Bank B)
-    ///
-    /// Since: Odyssey Desktop 0.6.0.
     pub active_slot: u8,
     /// Pending slot to boot next (if different from active)
-    ///
-    /// Since: Odyssey Desktop 0.6.0.
     pub pending_slot: u8,
     /// Incremented by the bootloader each time it boots the pending slot.
-    ///
-    /// Since: Odyssey Desktop 0.6.0.
     pub boot_counter: u8,
     /// Unused, always written as 0.
-    ///
-    /// Since: Odyssey Desktop 0.6.0.
     pub reserved: u8,
 }
 
@@ -74,8 +56,6 @@ const _: () = assert!(size_of::<BootState>() == 8);
 
 impl BootState {
     /// Both slots on Bank A, boot counter at zero.
-    ///
-    /// Since: Odyssey Desktop 0.6.0.
     pub fn new() -> Self {
         Self {
             magic: STATE_MAGIC,
@@ -88,15 +68,11 @@ impl BootState {
 
     /// True if the magic matches [`STATE_MAGIC`] and both bank slots are 0 or 1.
     /// A matching magic alone does not make corrupted slot bytes safe to boot.
-    ///
-    /// Since: Odyssey Desktop 0.6.0.
     pub fn is_valid(&self) -> bool {
         self.magic == STATE_MAGIC && self.active_slot <= 1 && self.pending_slot <= 1
     }
 
     /// The eight bytes written to flash after the partition magic word, in field order.
-    ///
-    /// Since: Odyssey Desktop (unreleased).
     pub fn as_bytes(&self) -> &[u8] {
         bytemuck::bytes_of(self)
     }
@@ -122,8 +98,6 @@ pub fn valid_vectors(bank: core::ops::Range<usize>, sp: u32, reset: u32) -> bool
 #[cfg(feature = "direct-xip")]
 /// Reads and writes the boot state partition at `state_addr`: a 4-byte magic
 /// word ([`BOOT_MAGIC`] or [`SWAP_MAGIC`]) followed by a [`BootState`].
-///
-/// Since: Odyssey Desktop 0.6.0.
 #[derive(Debug)]
 pub struct BootStateManager {
     state_addr: u32,
@@ -134,8 +108,6 @@ pub struct BootStateManager {
 impl BootStateManager {
     /// `state_addr` must be aligned and identify the start of readable,
     /// memory-mapped flash containing the magic word and [`BootState`].
-    ///
-    /// Since: Odyssey Desktop 0.6.0.
     pub const fn new(state_addr: u32, journal_addr: u32) -> Self {
         Self {
             state_addr,
@@ -145,8 +117,6 @@ impl BootStateManager {
 
     /// Reads the state stored after the magic word, or [`BootState::new`] if
     /// its magic or bank slots are invalid.
-    ///
-    /// Since: Odyssey Desktop 0.6.0.
     pub fn read(&self) -> BootState {
         let state_ptr = (self.state_addr as usize + size_of::<u32>()) as *const BootState;
         // SAFETY: Constructor contract guarantees memory-mapped flash. Adding
@@ -162,8 +132,6 @@ impl BootStateManager {
     }
 
     /// Reads the magic word at the start of the state partition.
-    ///
-    /// Since: Odyssey Desktop 0.6.0.
     pub fn read_magic(&self) -> u32 {
         // SAFETY: Constructor guarantees an aligned, readable flash address.
         unsafe { ptr::read_volatile(self.state_addr as *const u32) }
@@ -175,9 +143,6 @@ impl BootStateManager {
     /// # Errors
     ///
     /// Returns the flash driver's error if the erase or a write fails.
-    ///
-    /// # Since
-    /// Odyssey Desktop 0.6.0.
     pub fn write_boot_state<F: NorFlash>(
         &self,
         flash: &mut F,
@@ -204,9 +169,6 @@ impl BootStateManager {
     /// # Errors
     ///
     /// Returns the flash driver's error if the erase or a write fails.
-    ///
-    /// # Since
-    /// Odyssey Desktop 0.6.0.
     pub fn request_dfu<F: NorFlash>(
         &self,
         flash: &mut F,
@@ -228,8 +190,6 @@ impl BootStateManager {
     }
 
     /// True if the partition magic word is [`SWAP_MAGIC`].
-    ///
-    /// Since: Odyssey Desktop 0.6.0.
     pub fn is_dfu_requested(&self) -> bool {
         self.read_magic() == SWAP_MAGIC
     }

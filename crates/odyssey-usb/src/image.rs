@@ -29,8 +29,6 @@ struct Latest {
 /// A bounded, cancellation-owning stream of complete images.
 /// Slow consumers get the newest complete frame, and invalid metadata ends the
 /// stream. It does not borrow the `VmDevice` that opened it.
-///
-/// Since: Odyssey Desktop 0.7.0.
 #[derive(Debug)]
 pub struct ImageStream {
     latest: Arc<parking_lot::Mutex<Latest>>,
@@ -65,9 +63,6 @@ impl ImageStream {
     ///
     /// # Errors
     /// [`Error::Closed`] once the stream is stopped or dropped.
-    ///
-    /// # Since
-    /// Odyssey Desktop 0.7.0.
     pub fn renew_lease(&self) -> Result<()> {
         if self.cancel.is_cancelled() {
             return Err(Error::Closed);
@@ -81,7 +76,6 @@ impl ImageStream {
     ///
     /// # Errors
     /// Returns stop-handshake or timeout errors.
-    /// Since: Odyssey Desktop 0.7.0.
     pub async fn stop(&mut self) -> Result<()> {
         self.cancel.cancel();
         let wake = {

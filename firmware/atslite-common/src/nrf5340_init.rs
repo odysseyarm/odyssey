@@ -89,7 +89,6 @@ unsafe fn configure_spu_for_network_core() {
     configure_ram_range(rx_first, rx_last);
 }
 
-/// Since: Odyssey Desktop 0.7.0.
 pub fn init() -> (cortex_m::Peripherals, Peripherals) {
     crate::crash_record::report_previous_boot();
 
@@ -130,8 +129,6 @@ pub fn init() -> (cortex_m::Peripherals, Peripherals) {
 }
 
 /// Releases the network core from FORCEOFF. Call only after the SPU grants are written.
-///
-/// Since: Odyssey Desktop 0.7.0.
 pub fn start_network_core_after_spu() {
     use embassy_nrf::pac::reset::vals::Forceoff;
     // Erratum 161: hold 0x50005618 at 1 while toggling FORCEOFF.

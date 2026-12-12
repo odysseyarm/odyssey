@@ -20,10 +20,5 @@ mod scene;
 mod stream;
 mod view;
 
-/// # Since
-/// - `SIMULATED_MARKERS`: Odyssey Desktop 0.6.7.
-/// - `SyntheticScene`: Odyssey Desktop 0.6.5.
-/// - `Truth`: Odyssey Desktop 0.6.5.
 pub use scene::{SIMULATED_MARKERS, SyntheticScene, Truth};
-/// Since: Odyssey Desktop 0.6.5.
 pub use stream::{SyntheticBackend, SyntheticStream};

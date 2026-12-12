@@ -11,7 +11,6 @@
 use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use donger_common::usb_device;
-/// Since: Odyssey Desktop 0.7.0.
 pub use donger_common::usb_device::UsbConfigHandle;
 use donger_common::usb_device::UsbTx;
 use embassy_futures::select::{Either, Either3, select, select3};
@@ -209,61 +208,43 @@ impl StreamInfos {
 }
 
 /// PAG7665QN vision sensor as seen by object mode.
-///
-/// Since: Odyssey Desktop 0.7.0.
 #[expect(
     async_fn_in_trait,
     reason = "Sensor and interrupt implementations borrow hardware across async operations"
 )]
 pub trait PagSensor {
-    /// Since: Odyssey Desktop 0.7.0.
     type Error: defmt::Format;
 
-    /// Since: Odyssey Desktop 0.7.0.
     async fn read_register(&mut self, bank: u8, address: u8) -> Result<u8, Self::Error>;
 
-    /// Since: Odyssey Desktop 0.7.0.
     async fn write_register(&mut self, bank: u8, address: u8, data: u8) -> Result<(), Self::Error>;
 
     /// Puts the sensor in object mode and reads the detected objects into `objs`.
-    ///
-    /// Since: Odyssey Desktop 0.7.0.
     async fn get_objects(
         &mut self,
         objs: &mut [pag7665qn::types::Object; 16],
     ) -> Result<Option<u8>, Self::Error>;
 
-    /// Since: Odyssey Desktop 0.7.0.
     async fn switch_to_idle(&mut self) -> Result<(), Self::Error>;
 
     /// Enters Image with ROI temporarily disabled. `restore_object` reinstates the live ROI.
-    ///
-    /// Since: Odyssey Desktop 0.7.0.
     async fn switch_to_image(&mut self) -> Result<(), Self::Error>;
 
     /// Polls one full-resolution native-orientation frame. Never waits for a future frame.
-    ///
-    /// Since: Odyssey Desktop 0.7.0.
     async fn try_get_image(&mut self, image: &mut [u8; IMAGE_PIXELS]) -> Result<bool, Self::Error>;
 
     /// Releases a report-buffer lock and restores Object even after a failed transition.
-    ///
-    /// Since: Odyssey Desktop 0.7.0.
     async fn restore_object(&mut self) -> Result<(), Self::Error>;
 }
 
-/// Since: Odyssey Desktop 0.7.0.
 #[expect(
     async_fn_in_trait,
     reason = "Sensor and interrupt implementations borrow hardware across async operations"
 )]
 pub trait ImuSensor {
-    /// Since: Odyssey Desktop 0.7.0.
     type Error: defmt::Format;
 
     /// Reads one accel/gyro sample with its timestamp.
-    ///
-    /// Since: Odyssey Desktop 0.7.0.
     async fn read_data(&mut self) -> Result<ImuData, Self::Error>;
 
     /// Whether another captured sample can be read without waiting for an IRQ.
@@ -272,7 +253,6 @@ pub trait ImuSensor {
     }
 }
 
-/// Since: Odyssey Desktop 0.7.0.
 #[expect(
     missing_debug_implementations,
     reason = "fields are embassy or driver types without Debug"
@@ -282,31 +262,24 @@ pub struct ImuData {
     pub accel: [f32; 3],
     /// Board-frame angular velocity in rad/s.
     pub gyro: [f32; 3],
-    /// Since: Odyssey Desktop 0.7.0.
     pub timestamp_micros: u32,
 }
 
-/// Since: Odyssey Desktop 0.7.0.
 #[expect(
     async_fn_in_trait,
     reason = "Sensor and interrupt implementations borrow hardware across async operations"
 )]
 pub trait ImuInterrupt {
     /// Waits for the IMU data-ready interrupt.
-    ///
-    /// Since: Odyssey Desktop 0.7.0.
     async fn wait(&mut self);
 }
 
-/// Since: Odyssey Desktop 0.7.0.
 #[expect(
     async_fn_in_trait,
     reason = "Sensor and interrupt implementations borrow hardware across async operations"
 )]
 pub trait PagInterrupt {
     /// Waits for the PAG data-ready interrupt.
-    ///
-    /// Since: Odyssey Desktop 0.7.0.
     async fn wait(&mut self);
 }
 
@@ -340,8 +313,6 @@ async fn read_pag_settings<P: PagSensor>(pag: &mut P) -> Result<PagSettings, P::
 }
 
 /// Hardware handed to [`run`]. Settings are borrowed synchronously through `with_settings`.
-///
-/// Since: Odyssey Desktop 0.7.0.
 #[expect(
     missing_debug_implementations,
     reason = "fields are embassy or driver types without Debug"
@@ -353,33 +324,21 @@ where
     PI: PagInterrupt,
     II: ImuInterrupt,
 {
-    /// Since: Odyssey Desktop 0.7.0.
     pub pag: &'a AsyncMutex<NoopRawMutex, P>,
-    /// Since: Odyssey Desktop 0.7.0.
     pub pag_int: PI,
-    /// Since: Odyssey Desktop 0.7.0.
     pub imu: I,
-    /// Since: Odyssey Desktop 0.7.0.
     pub imu_int: II,
     /// USB bulk IN endpoints: responses and events on one, reports on the other.
-    ///
-    /// Since: Odyssey Desktop 0.7.0.
     pub usb_snd: UsbTx,
     /// USB bulk OUT: commands from the host.
-    ///
-    /// Since: Odyssey Desktop 0.7.0.
     pub usb_rcv: Endpoint<'static, Out>,
-    /// Since: Odyssey Desktop 0.7.0.
     pub usb_configured: UsbConfigHandle,
-    /// Since: Unreleased.
     pub ota: ota_channel::OtaHandle,
 }
 
 /// Runs object mode forever: the USB reader and the receive, IMU, marker, battery and send
 /// loops run concurrently. Which streams are enabled is one set for the whole device, so a
 /// stream enabled over either transport keeps flowing when reports move to the other.
-///
-/// Since: Odyssey Desktop 0.7.0.
 pub async fn run<P, I, PI, II>(mut ctx: ObjectModeContext<'_, P, I, PI, II>)
 where
     P: PagSensor,

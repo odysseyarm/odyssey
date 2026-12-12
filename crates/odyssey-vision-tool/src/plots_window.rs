@@ -293,8 +293,6 @@ impl ChartData {
 
 /// Live telemetry charts in a grid that fills the window. Space pauses and
 /// resumes them.
-///
-/// Since: Odyssey Desktop 0.7.0.
 #[derive(Debug)]
 pub struct PlotsWindow {
     /// While set, the charts keep showing the data they had when paused.
@@ -309,7 +307,6 @@ impl Default for PlotsWindow {
 }
 
 impl PlotsWindow {
-    /// Since: Odyssey Desktop 0.7.0.
     pub fn new() -> Self {
         Self {
             paused: false,
@@ -317,7 +314,6 @@ impl PlotsWindow {
         }
     }
 
-    /// Since: Odyssey Desktop 0.7.0.
     pub fn show(&mut self, ui: &mut Ui) {
         if ui.input(|i| i.key_released(Key::Space)) {
             self.paused = !self.paused;

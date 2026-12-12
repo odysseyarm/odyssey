@@ -74,21 +74,16 @@ fn gaussian_vector(rng: &mut StdRng, sigma: f64) -> Vector3<f64> {
 }
 
 /// Lists one synthetic camera and opens it.
-///
-/// Since: Odyssey Desktop 0.6.5.
 #[derive(Debug, Clone, Default)]
 pub struct SyntheticBackend {
-    /// Since: Odyssey Desktop 0.6.5.
     pub scene: SyntheticScene,
 }
 
 impl SyntheticBackend {
-    /// Since: Odyssey Desktop 0.6.5.
     pub fn new(scene: SyntheticScene) -> Self {
         Self { scene }
     }
 
-    /// Since: Odyssey Desktop 0.6.5.
     pub fn truth(&self) -> Truth {
         self.scene.truth()
     }
@@ -114,8 +109,6 @@ impl CameraBackend for SyntheticBackend {
 }
 
 /// A running synthetic camera.
-///
-/// Since: Odyssey Desktop 0.6.5.
 pub struct SyntheticStream {
     view: View,
     color_base: RgbImage,
@@ -143,7 +136,6 @@ impl fmt::Debug for SyntheticStream {
 }
 
 impl SyntheticStream {
-    /// Since: Odyssey Desktop 0.6.5.
     pub fn new(scene: SyntheticScene, settings: &CaptureSettings) -> Self {
         let mut rng = StdRng::seed_from_u64(scene.seed);
         let view = View::new(scene, settings);
@@ -167,7 +159,6 @@ impl SyntheticStream {
         stream
     }
 
-    /// Since: Odyssey Desktop 0.6.5.
     pub fn scene(&self) -> &SyntheticScene {
         &self.view.scene
     }

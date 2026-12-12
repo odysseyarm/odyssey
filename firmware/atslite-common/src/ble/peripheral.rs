@@ -30,8 +30,6 @@ struct Server {}
 
 /// Runs the BLE host: loads the stored bonds, advertises, and serves one connection at a time,
 /// advertising again whenever the connection ends. Never returns.
-///
-/// Since: Odyssey Desktop 0.7.0.
 pub async fn run<C>(
     controller: C,
     seed: [u8; 32],
@@ -743,8 +741,6 @@ static CURRENT_NAME: BlockingMutex<BmRaw, RefCell<heapless::String<32>>> =
 
 /// Sets the advertised name without restarting advertising. Before `run()` this replaces its
 /// `device_name`. Afterwards the name takes effect on the next advertising cycle.
-///
-/// Since: Odyssey Desktop 0.7.0.
 pub fn set_device_name_initial(name: &str) {
     CURRENT_NAME.lock(|n| {
         let mut s = n.borrow_mut();
@@ -755,12 +751,10 @@ pub fn set_device_name_initial(name: &str) {
     });
 }
 
-/// Since: Odyssey Desktop 0.7.0.
 pub fn get_device_name() -> heapless::String<32> {
     CURRENT_NAME.lock(|n| n.borrow().clone())
 }
 
-/// Since: Odyssey Desktop 0.7.0.
 pub fn request_disconnect() {
     DISCONNECT_REQUEST.signal(());
 }
@@ -768,8 +762,6 @@ pub fn request_disconnect() {
 /// Advertises the pairing data and makes the next connection bondable. Drops the current
 /// connection so the host pairs from scratch, and forgets a completion left over from an
 /// earlier pairing window.
-///
-/// Since: Odyssey Desktop 0.7.0.
 pub fn enter_pairing_mode() {
     PAIRING_COMPLETE_SIGNAL.reset();
     PAIRING_ADVERTISING.reset();
@@ -778,16 +770,12 @@ pub fn enter_pairing_mode() {
 }
 
 /// Resolves once advertising with the pairing data has started after [`enter_pairing_mode`].
-///
-/// Since: Unreleased.
 pub async fn wait_for_pairing_advertising() {
     PAIRING_ADVERTISING.wait().await;
 }
 
 /// Leaves pairing mode and aborts an in-flight pairing connection. Successful pairing clears
 /// `PAIRING` before notifying device control, so acknowledging success keeps the link up.
-///
-/// Since: Odyssey Desktop 0.7.0.
 pub fn cancel_pairing_mode() {
     if PAIRING.swap(false, Ordering::Relaxed) {
         DISCONNECT_REQUEST.signal(());
@@ -797,18 +785,14 @@ pub fn cancel_pairing_mode() {
 
 /// Reloads stored bonds into the BLE host by restarting an advertising cycle in progress. An
 /// open link from another host stays up; the bonds load before the next cycle starts.
-///
-/// Since: Unreleased.
 pub fn reload_bonds() {
     ADVERTISING_STALE.signal(());
 }
 
-/// Since: Odyssey Desktop 0.7.0.
 pub fn is_pairing_active() -> bool {
     PAIRING.load(Ordering::Relaxed)
 }
 
-/// Since: Odyssey Desktop 0.7.0.
 pub async fn wait_for_pairing_complete() -> PairingResult {
     PairingResult {
         result: PAIRING_COMPLETE_SIGNAL
@@ -822,8 +806,6 @@ pub async fn wait_for_pairing_complete() -> PairingResult {
 }
 
 /// The stored bonds, marking the host whose link is open.
-///
-/// Since: Unreleased.
 pub fn bond_slots() -> odyssey_protocol::List<BondSlot, { odyssey_protocol::control::MAX_BONDS }> {
     let connected = CONNECTED_PEER.lock(core::cell::Cell::get);
     let mut slots = odyssey_protocol::List::default();
@@ -846,15 +828,11 @@ pub fn bond_slots() -> odyssey_protocol::List<BondSlot, { odyssey_protocol::cont
 }
 
 /// Whether an encrypted, bonded L2CAP session is up.
-///
-/// Since: Unreleased.
 pub fn is_connected() -> bool {
     CONNECTED_PEER.lock(|peer| peer.get().is_some())
 }
 
 /// Whether the host with identity address `bd_addr` holds the BLE link.
-///
-/// Since: Unreleased.
 pub fn is_connected_peer(bd_addr: [u8; 6]) -> bool {
     CONNECTED_PEER.lock(|peer| {
         peer.get()

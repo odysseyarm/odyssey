@@ -1,6 +1,4 @@
 /// Reject erased/truncated vectors, non-Thumb entrypoints and addresses outside this image.
-///
-/// Since: Odyssey Desktop 0.7.4.
 #[allow(
     unreachable_pub,
     reason = "the bootloader includes this file as a private module; the lib re-exports it"
