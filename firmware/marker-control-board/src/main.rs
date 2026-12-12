@@ -149,8 +149,8 @@ async fn main(spawner: Spawner) {
             output_3: p.P0_17,
             output_4: p.P0_20,
             twi: p.TWISPI0,
-            scl: p.P0_10,
-            sda: p.P0_09,
+            scl: p.P0_09,
+            sda: p.P0_10,
         },
         &mut twi_buffer,
     );
