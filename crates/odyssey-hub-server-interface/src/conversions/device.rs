@@ -70,17 +70,7 @@ impl From<common::device::Device> for Device {
             netcore_known: d.netcore_known,
             netcore_release: legacy_netcore_counter(d.netcore_version),
             netcore_version: d.netcore_version.known().map(|version| version.to_string()),
-            bootloader_version: (d.bootloader_version.channel
-                == common::firmware_version::FirmwareChannel::Stable)
-                .then(|| {
-                    let [major, minor, patch] = d.bootloader_version.core;
-                    FirmwareVersion {
-                        major,
-                        minor,
-                        patch,
-                    }
-                }),
-            bootloader_version_string: d
+            bootloader_version: d
                 .bootloader_version
                 .known()
                 .map(|version| version.to_string()),
@@ -178,18 +168,13 @@ impl TryFrom<Device> for common::device::Device {
                 .unwrap_or_default(),
             netcore_known: d.netcore_known,
             netcore_version,
-            bootloader_version: if let Some(text) = d.bootloader_version_string {
-                text.parse()
-                    .map_err(|_conversion_error| "bootloader version is not an Odyssey release")?
-            } else if let Some(version) = d.bootloader_version {
-                common::firmware_version::FirmwareVersion {
-                    core: [version.major, version.minor, version.patch],
-                    channel: common::firmware_version::FirmwareChannel::Stable,
-                    ..Default::default()
-                }
-            } else {
-                common::firmware_version::FirmwareVersion::default()
-            },
+            bootloader_version: d
+                .bootloader_version
+                .as_deref()
+                .map(str::parse)
+                .transpose()
+                .map_err(|_conversion_error| "bootloader version is not an Odyssey release")?
+                .unwrap_or_default(),
         })
     }
 }
@@ -364,7 +349,7 @@ mod tests {
                 common::device::Device::try_from(Device {
                     uuid: vec![0; 6],
                     netcore_version: netcore.map(str::to_owned),
-                    bootloader_version_string: bootloader.map(str::to_owned),
+                    bootloader_version: bootloader.map(str::to_owned),
                     ..Device::default()
                 })
                 .is_err(),
@@ -377,30 +362,12 @@ mod tests {
     fn bootloader_version_round_trips_as_text() {
         let wire = Device {
             uuid: vec![0; 6],
-            bootloader_version_string: Some("0.2.1-dev+gabcdef012345".into()),
+            bootloader_version: Some("0.2.1-dev+gabcdef012345".into()),
             ..Device::default()
         };
         let decoded = common::device::Device::try_from(wire.clone()).expect("valid version");
         assert_eq!(decoded.bootloader_version.core, [0, 2, 1]);
         assert_eq!(Device::from(decoded), wire);
-    }
-
-    #[test]
-    fn numeric_bootloader_versions_work_with_legacy_hubs_and_clients() {
-        let wire = Device {
-            uuid: vec![0; 6],
-            bootloader_version: Some(FirmwareVersion {
-                major: 0,
-                minor: 2,
-                patch: 1,
-            }),
-            ..Device::default()
-        };
-        let decoded = common::device::Device::try_from(wire.clone()).expect("numeric version");
-        assert_eq!(decoded.bootloader_version, "0.2.1".parse().unwrap());
-        let encoded = Device::from(decoded);
-        assert_eq!(encoded.bootloader_version, wire.bootloader_version);
-        assert_eq!(encoded.bootloader_version_string.as_deref(), Some("0.2.1"));
     }
 
     #[test]

@@ -156,11 +156,7 @@ message Device {
   // # Since
   // Unreleased.
   optional string firmware_version_string = 10;
-  // Only Stable versions fit this numeric field. Read `bootloader_version_string`
-  // for the full identity, including Nightly and development builds.
-  // # Since
-  // Unreleased.
-  FirmwareVersion bootloader_version = 11;
+  reserved 11;
   DeviceGate gate = 12;
   bool control = 13;
   DfuMode dfu = 14;
@@ -168,13 +164,9 @@ message Device {
   bool netcore_known = 16; // `netcore_version` is a settled reading.
   // nRF5340 net core version in the format of `firmware_version_string`, absent when unknown.
   // A net core that reports only a legacy counter `N` is `0.0.N`.
-  // # Since
-  // Unreleased.
   optional string netcore_version = 17;
   // The installed stage2 bootloader version is absent when the device cannot report it.
-  // # Since
-  // Unreleased.
-  optional string bootloader_version_string = 18;
+  optional string bootloader_version = 18;
 }
 
 // Only the first message's fields are read; later messages are lease renewals.
