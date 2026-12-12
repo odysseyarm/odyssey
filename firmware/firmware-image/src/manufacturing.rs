@@ -4,20 +4,47 @@
 //! the CBOR metadata, so its fields can grow without changing the flash reader.
 
 use core::fmt;
+use core::mem::offset_of;
+
+use bytemuck::{Pod, Zeroable};
 
 /// Size in bytes of the checksummed region at the start of the page.
 pub const RECORD_LEN: usize = 256;
 const USB_PREFIX: &str = "ODY-SN:";
 const SERIAL_END: usize = USB_PREFIX.len() + 64;
-const PRODUCT: usize = SERIAL_END;
-const SCHEMA: usize = PRODUCT + 1;
-const METADATA_OFFSET: usize = SCHEMA + 1;
-const METADATA_LEN: usize = METADATA_OFFSET + 1;
-/// Writers append fields between here and the CBOR offset without bumping [`VERSION`].
-const FIXED_END: usize = METADATA_LEN + 1;
 const CRC: usize = RECORD_LEN - 4;
 const VERSION: u8 = 1;
-const _: () = assert!(CRC <= u8::MAX as usize);
+
+/// Bytes `0..75`, which firmware reads without a CBOR decoder.
+#[derive(Clone, Copy, Pod, Zeroable)]
+#[repr(C)]
+struct Header {
+    label: [u8; SERIAL_END],
+    product: u8,
+    version: u8,
+    metadata_offset: u8,
+    metadata_len: u8,
+}
+
+const PRODUCT: usize = offset_of!(Header, product);
+const SCHEMA: usize = offset_of!(Header, version);
+const METADATA_OFFSET: usize = offset_of!(Header, metadata_offset);
+const METADATA_LEN: usize = offset_of!(Header, metadata_len);
+/// Writers append fields between here and the CBOR offset without bumping [`VERSION`].
+const FIXED_END: usize = size_of::<Header>();
+// Moving any of these breaks records already provisioned; that needs a new VERSION.
+const _: () = assert!(
+    PRODUCT == 71
+        && SCHEMA == 72
+        && METADATA_OFFSET == 73
+        && METADATA_LEN == 74
+        && FIXED_END == 75
+        && CRC == 252
+);
+
+fn header(bytes: &[u8; RECORD_LEN]) -> &Header {
+    bytemuck::from_bytes(&bytes[..FIXED_END])
+}
 
 /// The product that may use a record.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -44,12 +71,13 @@ impl core::error::Error for Error {}
 /// # Errors
 /// Rejects damaged records, foreign products, unsupported versions, and unsafe USB text.
 pub fn usb_serial(product: Product, bytes: &[u8; RECORD_LEN]) -> Result<&str, Error> {
+    let header = header(bytes);
     let (offset, len) = (
-        usize::from(bytes[METADATA_OFFSET]),
-        usize::from(bytes[METADATA_LEN]),
+        usize::from(header.metadata_offset),
+        usize::from(header.metadata_len),
     );
-    if bytes[SCHEMA] != VERSION
-        || bytes[PRODUCT] != product as u8
+    if header.version != VERSION
+        || header.product != product as u8
         || offset < FIXED_END
         || len == 0
         || offset + len > CRC
@@ -57,7 +85,7 @@ pub fn usb_serial(product: Product, bytes: &[u8; RECORD_LEN]) -> Result<&str, Er
     {
         return Err(Error("invalid manufacturing record, product or checksum"));
     }
-    let label = core::str::from_utf8(&bytes[..SERIAL_END])
+    let label = core::str::from_utf8(&header.label)
         .map_err(|_| Error("invalid serial encoding"))?
         .trim_end_matches('\0');
     let serial = label
@@ -92,9 +120,11 @@ mod provisioning {
     use minicbor::{Decode, Encode};
 
     use super::{
-        CRC, Error, FIXED_END, METADATA_LEN, METADATA_OFFSET, PRODUCT, Product, RECORD_LEN, SCHEMA,
-        SERIAL_END, USB_PREFIX, VERSION, crc32, printable, usb_serial,
+        CRC, Error, FIXED_END, Header, METADATA_LEN, Product, RECORD_LEN, SERIAL_END, USB_PREFIX,
+        VERSION, crc32, printable, usb_serial,
     };
+    #[cfg(test)]
+    use super::{METADATA_OFFSET, SCHEMA};
 
     #[derive(Encode, Decode)]
     #[cbor(map)]
@@ -142,12 +172,13 @@ mod provisioning {
                 date,
             };
             let mut bytes = [0; RECORD_LEN];
-            bytes[..USB_PREFIX.len()].copy_from_slice(USB_PREFIX.as_bytes());
-            bytes[USB_PREFIX.len()..USB_PREFIX.len() + serial.len()]
+            let header: &mut Header = bytemuck::from_bytes_mut(&mut bytes[..FIXED_END]);
+            header.label[..USB_PREFIX.len()].copy_from_slice(USB_PREFIX.as_bytes());
+            header.label[USB_PREFIX.len()..USB_PREFIX.len() + serial.len()]
                 .copy_from_slice(serial.as_bytes());
-            bytes[PRODUCT] = product as u8;
-            bytes[SCHEMA] = VERSION;
-            bytes[METADATA_OFFSET] = FIXED_END as u8;
+            header.product = product as u8;
+            header.version = VERSION;
+            header.metadata_offset = FIXED_END as u8;
             let mut body = Cursor::new(&mut bytes[FIXED_END..CRC]);
             minicbor::encode(fields, &mut body)
                 .map_err(|_| Error("manufacturing metadata too large"))?;
@@ -196,8 +227,9 @@ mod provisioning {
 
     /// Decodes known metadata. Keys must be unique unsigned integers so every reader agrees.
     fn fields(bytes: &[u8; RECORD_LEN]) -> Result<Fields<'_>, Error> {
-        let offset = usize::from(bytes[METADATA_OFFSET]);
-        let metadata = &bytes[offset..offset + usize::from(bytes[METADATA_LEN])];
+        let header = super::header(bytes);
+        let offset = usize::from(header.metadata_offset);
+        let metadata = &bytes[offset..offset + usize::from(header.metadata_len)];
         let invalid = Error("invalid manufacturing metadata");
         let mut decoder = minicbor::Decoder::new(metadata);
         // A definite map of single-byte entries cannot exceed the metadata size.
