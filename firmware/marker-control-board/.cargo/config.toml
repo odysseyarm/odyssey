@@ -1,5 +1,14 @@
 [target.'cfg(all(target_arch = "arm", target_os = "none"))']
 runner = "probe-rs run --chip nRF52833_xxAA"
+# Panics and faults both run reset_safe, so aborting straight to HardFault keeps the
+# outputs-off guarantee. Building with these flags needs -Zbuild-std (see xtask).
+rustflags = [
+  "-Z", "location-detail=none",
+  "-Z", "fmt-debug=none",
+  "-Z", "unstable-options",
+  "-C", "panic=immediate-abort",
+  '--cfg=sha2_backend_soft="compact"',
+]
 
 [build]
 target = "thumbv7em-none-eabihf"

@@ -109,8 +109,10 @@ unify across applications.
 - `legacy-vm` owns nRF52840 board wiring and BMI270 support; `legacy-atslite` owns its
   nRF5340 board wiring and ICM support. Neither application implements shared protocol logic.
 
-Nix release builds of both ATS Lite trackers use immediate-abort panics to fit
-their fixed flash banks.
+Nix release builds of both ATS Lite trackers and the marker control board use
+immediate-abort panics to fit their fixed flash regions. Marker builds also select
+the compact SHA-256 software backend, which is about 6.7 KiB smaller per image
+(measured) and slower per byte.
 
 ## Board flashing
 

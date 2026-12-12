@@ -234,6 +234,16 @@ pub(super) const LEGACY_ATSLITE: Board = Board {
 };
 
 const LEGACY_VM_RELEASE: &[&str] = &["--release", "--target", NRF52840_TARGET];
+/// Marker crates rebuild `core` so their `panic=immediate-abort` config flag links.
+const MARKER_SIZE_OPTIMIZED: &[&str] = &[
+    "-Z",
+    "build-std",
+    "-Z",
+    "build-std-features=optimize_for_size",
+    "--release",
+    "--target",
+    NRF52840_TARGET,
+];
 const LEGACY_VM_APP: Crate = Crate {
     dir: "firmware/legacy-vm",
     bin: "app",
@@ -263,13 +273,13 @@ const MARKER_APP: Crate = Crate {
     dir: "firmware/marker-control-board",
     bin: "app",
     target: NRF52840_TARGET,
-    build: LEGACY_VM_RELEASE,
+    build: MARKER_SIZE_OPTIMIZED,
 };
 const MARKER_BOOTLOADER: Crate = Crate {
     dir: "firmware/marker-control-board-bootloader",
     bin: "marker-control-board-bootloader",
     target: NRF52840_TARGET,
-    build: LEGACY_VM_RELEASE,
+    build: MARKER_SIZE_OPTIMIZED,
 };
 
 pub(super) const MARKER_CONTROL_BOARD: Board = Board {
