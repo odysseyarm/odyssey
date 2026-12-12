@@ -163,9 +163,10 @@ USB hardware ID alongside it.
 
 Omit all four fields when reprovisioning a unit to keep its existing record,
 even without `--keep-settings` on Lite1. An unassigned development board stays
-unassigned. To correct a record, check the hardware ID against the log first,
-then pass all four fields and `--replace-manufacturing`. Firmware updates and
-settings resets leave the record alone. A raw chip erase or recovery does not.
+unassigned. To correct or restore a damaged record, check the hardware ID
+against the log first, then pass all four fields and `--replace-manufacturing`.
+Use `--keep-settings` on Lite1 to retain calibration and bonds. Firmware updates
+and settings resets leave the record alone. A raw chip erase or recovery does not.
 
 ## USB DFU reset protocol
 
