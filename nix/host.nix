@@ -94,43 +94,6 @@ let
     '';
   };
   platform = common.rustPlatformFor toolchain;
-  check =
-    {
-      name,
-      workspace ? ".",
-      command,
-      native ? true,
-    }:
-    let
-      args = common.cargoArgs {
-        inherit workspace;
-        pname = name;
-      };
-    in
-    pkgs.stdenv.mkDerivation (
-      args
-      // pkgs.lib.optionalAttrs native nativeEnvironment
-      // {
-        nativeBuildInputs =
-          args.nativeBuildInputs
-          ++ [
-            toolchain
-            platform.cargoSetupHook
-            pkgs.cargo-nextest
-          ]
-          ++ pkgs.lib.optionals native nativeInputs;
-        buildInputs = pkgs.lib.optionals native nativeLibraries;
-        dontConfigure = true;
-        buildPhase = ''
-          runHook preBuild
-          export CARGO_BUILD_JOBS="$NIX_BUILD_CORES"
-          ${command}
-          runHook postBuild
-        '';
-        installPhase = "touch $out";
-        dontFixup = true;
-      }
-    );
   features = "--features odyssey-hub-server/tracking-regression,odyssey-desktop/sim,odyssey-vision-tool/sim";
   lintFlags = "--locked --offline --workspace ${features} --all-targets";
   lintArgs =
@@ -173,13 +136,76 @@ let
       buildPhaseCargoCommand = "cargo check --release ${lintFlags}";
     }
   );
+  # The xtask and protocol checks compile in one derivation each, so any source change
+  # rebuilt every dependency. These cache the dependencies Crane-style, as for host-lint.
+  craneArgs =
+    { workspace, pname }:
+    let
+      args = common.cargoArgs { inherit workspace pname; };
+    in
+    args
+    // {
+      cargoVendorDir = null;
+      nativeBuildInputs = args.nativeBuildInputs ++ [
+        platform.cargoSetupHook
+        pkgs.cargo-nextest
+      ];
+      cargoExtraArgs = "--locked --offline";
+      preBuild = ''
+        export CARGO_BUILD_JOBS="$NIX_BUILD_CORES"
+        find "$NIX_BUILD_TOP/cargo-vendor-dir" -exec touch -h -m -d @1 {} +
+      '';
+    };
+  depsOnly =
+    args: extraScript: command:
+    crane.buildDepsOnly (
+      (removeAttrs args [ "src" ])
+      // {
+        dummySrc = crane.mkDummySrc {
+          inherit (args) src;
+          extraDummyScript = ''
+            rm -rf "$out/crates/odyssey-common/src"
+            cp -r ${commonSource} "$out/crates/odyssey-common/src"
+            chmod -R u+w "$out/crates/odyssey-common/src"
+            ${extraScript}
+          '';
+        };
+        doCheck = false;
+        buildPhaseCargoCommand = command;
+      }
+    );
+  # mkDummySrc keeps only the top-level Cargo.lock. A single-file path keeps the
+  # dependency build independent of source edits.
+  xtaskLock = builtins.path {
+    path = ../crates/xtask/Cargo.lock;
+    name = "xtask-Cargo.lock";
+  };
+  xtaskArgs = craneArgs {
+    workspace = "crates/xtask";
+    pname = "odyssey-xtask-check";
+  };
+  xtask-deps = depsOnly xtaskArgs ''cp ${xtaskLock} "$out/crates/xtask/Cargo.lock"'' ''
+    cargo check --release --locked --offline --all-targets
+    cargo test --release --locked --offline --no-run
+  '';
+  protocolArgs = craneArgs {
+    workspace = ".";
+    pname = "odyssey-postcard-compatibility";
+  };
+  protocolFeatures = "-p odyssey-protocol -p odyssey-protocol-macros --features odyssey-protocol/schema,odyssey-protocol/minicbor";
+  protocolNoStd = "-p odyssey-protocol --no-default-features --features schema,serde-no-std,device,minicbor";
+  protocol-deps = depsOnly protocolArgs "" ''
+    cargo test --release --locked --offline ${protocolFeatures} --lib --tests --no-run
+    cargo test --release --locked --offline ${protocolNoStd} --lib --tests --no-run
+    cargo check --release --locked --offline ${protocolFeatures} --all-targets
+  '';
 in
 {
   inherit hostGraph;
   packages = {
     default = host;
     inherit host tracking xtask;
-    inherit host-lint-deps;
+    inherit host-lint-deps xtask-deps protocol-deps;
   };
   checks = {
     host-tests = hostTests;
@@ -193,29 +219,40 @@ in
         doInstallCargoArtifacts = false;
       }
     );
-    postcard-compatibility = check {
-      name = "odyssey-postcard-compatibility";
-      native = false;
-      command = ''
-        cargo nextest run --release --test-threads "$NIX_BUILD_CORES" --locked --offline \
-          -p odyssey-protocol -p odyssey-protocol-macros --features odyssey-protocol/schema,odyssey-protocol/minicbor --lib --tests
-        cargo nextest run --release --test-threads "$NIX_BUILD_CORES" --locked --offline \
-          -p odyssey-protocol --no-default-features --features schema,serde-no-std,device,minicbor --lib --tests
-        cargo clippy --release --locked --offline -p odyssey-protocol -p odyssey-protocol-macros \
-          --features odyssey-protocol/schema,odyssey-protocol/minicbor --all-targets -- -D warnings
-      '';
-    };
-    xtask-tests = check {
-      name = "odyssey-xtask-tests";
-      workspace = "crates/xtask";
-      native = false;
-      command = ''cargo nextest run --release --locked --offline --test-threads "$NIX_BUILD_CORES"'';
-    };
-    xtask-lint = check {
-      name = "odyssey-xtask-lint";
-      workspace = "crates/xtask";
-      native = false;
-      command = "cargo clippy --release --locked --offline --all-targets -- -D warnings";
-    };
+    postcard-compatibility = crane.mkCargoDerivation (
+      protocolArgs
+      // {
+        cargoArtifacts = protocol-deps;
+        doInstallCargoArtifacts = false;
+        buildPhaseCargoCommand = ''
+          cargo nextest run --release --test-threads "$NIX_BUILD_CORES" --locked --offline \
+            ${protocolFeatures} --lib --tests
+          cargo nextest run --release --test-threads "$NIX_BUILD_CORES" --locked --offline \
+            ${protocolNoStd} --lib --tests
+          cargo clippy --release --locked --offline ${protocolFeatures} --all-targets -- -D warnings
+        '';
+        installPhaseCommand = "touch $out";
+      }
+    );
+    xtask-tests = crane.mkCargoDerivation (
+      xtaskArgs
+      // {
+        pname = "odyssey-xtask-tests";
+        cargoArtifacts = xtask-deps;
+        doInstallCargoArtifacts = false;
+        buildPhaseCargoCommand = ''cargo nextest run --release --locked --offline --test-threads "$NIX_BUILD_CORES"'';
+        installPhaseCommand = "touch $out";
+      }
+    );
+    xtask-lint = crane.mkCargoDerivation (
+      xtaskArgs
+      // {
+        pname = "odyssey-xtask-lint";
+        cargoArtifacts = xtask-deps;
+        doInstallCargoArtifacts = false;
+        buildPhaseCargoCommand = "cargo clippy --release --locked --offline --all-targets -- -D warnings";
+        installPhaseCommand = "touch $out";
+      }
+    );
   };
 }
