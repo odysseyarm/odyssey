@@ -23,11 +23,11 @@ use crate::fodtrigger::FodTrigger;
 use crate::image_mode::{ImageHandoff, ImageStart};
 use crate::odyssey_protocol::control::device::TransportMode;
 use crate::odyssey_protocol::image::{ImageCommand, ImageStatus, ImageStatusCode};
-use crate::odyssey_protocol::v1::frame::{WriteError, Writer};
+use crate::odyssey_protocol::v1::frame::{WriteError, Writer, pack_queued};
 use crate::odyssey_protocol::v1::rpc::ERROR_KEY;
 use crate::odyssey_protocol::v1::{
-    ConfigValue, Error as ControlError, HostMsg, MAX_MESSAGE, Request, Response, Stream,
-    StreamAction, StreamUpdate, UNIT_USB_RX, UnitMsg,
+    ConfigValue, Error as ControlError, HostMsg, MAX_MESSAGE, MAX_RELAYED_TRANSFER, Request,
+    Response, Stream, StreamAction, StreamUpdate, UNIT_USB_RX, UnitMsg,
 };
 use crate::odyssey_protocol::{self, BatteryReport, ReadRegisterResponse};
 use crate::platform::{
@@ -443,16 +443,39 @@ async fn usb_snd_loop<L: L2capChannels>(
                 Either::First(reply) | Either::Second(reply) => reply,
             };
             if generation == usb::generation() && usb::is_active() {
-                write_usb(&mut usb_snd.control, &msg, usb_configured).await;
+                write_usb(usb_configured, write_message(&mut usb_snd.control, &msg)).await;
             }
         }
     };
     let data = async {
+        let mut buf = [0u8; MAX_RELAYED_TRANSFER];
+        let mut held_report = None;
         loop {
-            let msg = reports.receive().await;
+            let msg = match held_report.take() {
+                Some(report) => report,
+                None => reports.receive().await,
+            };
             match transport::queued_transport(&msg, data_mode(), usb::is_active()) {
                 Some(TransportMode::Usb) => {
-                    write_usb(&mut usb_snd.data, &msg, usb_configured).await;
+                    let merge = matches!(&msg, UnitMsg::AccelReport(_) | UnitMsg::AccelBatch(_));
+                    let queued = || merge.then(|| reports.try_receive().ok()).flatten();
+                    let (used, unsent) =
+                        match pack_queued(msg, queued, &mut buf, MAX_RELAYED_TRANSFER) {
+                            Ok(packed) => packed,
+                            Err(error) => {
+                                defmt::warn!(
+                                    "USB report encoding failed: {}",
+                                    defmt::Debug2Format(&error)
+                                );
+                                continue;
+                            }
+                        };
+                    held_report = unsent;
+                    write_usb(
+                        usb_configured,
+                        usb::write_transfer(&mut usb_snd.data, &buf[..used], true),
+                    )
+                    .await;
                 }
                 Some(TransportMode::Ble) => {
                     let _ = l2cap_channels.data_tx().try_send(msg);
@@ -466,8 +489,11 @@ async fn usb_snd_loop<L: L2capChannels>(
     }
 }
 
-async fn write_usb(endpoint: &mut Endpoint<'static, In>, msg: &UnitMsg, usb: UsbConfigHandle) {
-    match select(usb.wait_until_inactive(), write_message(endpoint, msg)).await {
+async fn write_usb<E: core::fmt::Debug>(
+    usb: UsbConfigHandle,
+    write: impl Future<Output = Result<(), E>>,
+) {
+    match select(usb.wait_until_inactive(), write).await {
         Either::Second(Ok(())) => {}
         Either::Second(Err(error)) => {
             defmt::warn!(

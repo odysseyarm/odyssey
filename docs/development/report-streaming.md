@@ -28,8 +28,10 @@ An IMU batch retains each report's timestamp, duration, and float values.
 The [report types](../../crates/odyssey-protocol/src/reports.rs) define expansion
 and the batch bound.
 
-A sender takes the first queued message and sends it without waiting to fill a
-batch. It joins adjacent IMU reports up to the batch count and byte limits. The
+ATS Lite 1, legacy ATS Lite, and VM batch queued IMU reports on direct USB.
+Both ATS Lite models also batch them over Bluetooth. The writer sends the first
+report without waiting for more samples. It joins adjacent IMU reports up to
+the batch count and byte limits. The
 first report that cannot join starts the next transfer. Marker, impact, and
 battery reports each use their own transfer.
 
