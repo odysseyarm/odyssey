@@ -89,12 +89,12 @@ embedded-io = "0.7"
 embedded-io-async = "0.7"
 
 # Power management
-npm1300-rs = { git = "https://github.com/Abrahamh08/npm1300-rs" }
-nrf-fuel-gauge = { git = "https://github.com/Abrahamh08/nrf-fuel-gauge" }
-nrfxlib-sys = { git = "https://github.com/Abrahamh08/nrfxlib-sys", features = ["nrf_fuel_gauge", "nrf5340"] }
+npm1300-rs = { git = "https://github.com/a6b6f64a/npm1300-rs" }
+nrf-fuel-gauge = { git = "https://github.com/a6b6f64a/nrf-fuel-gauge" }
+nrfxlib-sys = { git = "https://github.com/a6b6f64a/nrfxlib-sys", features = ["nrf_fuel_gauge", "nrf5340"] }
 
 # IMU
-icm426xx = { git = "https://github.com/Abrahamh08/icm426xx", default-features = false, features = ["async"] }
+icm426xx = { git = "https://github.com/a6b6f64a/icm426xx", default-features = false, features = ["async"] }
 
 # Vision sensor
 pag7665qn = { path = "../pag7665qn" }
@@ -136,17 +136,21 @@ secure-boot = []
 oberon = ["firmware-image/oberon", "ble-crypto/oberon"]
 
 [patch.crates-io]
-embassy-boot = { git = "https://github.com/Abrahamh08/embassy", rev = "6956f911079b240f5928c7c367f2cb1bb2d6271f" }
-minicbor = { git = "https://github.com/Abrahamh08/minicbor" }
-minicbor-derive = { git = "https://github.com/Abrahamh08/minicbor" }
-minicbor-serde = { git = "https://github.com/Abrahamh08/minicbor" }
-embassy-nrf = { git = "https://github.com/Abrahamh08/embassy", rev = "6956f911079b240f5928c7c367f2cb1bb2d6271f" }
-embassy-executor = { git = "https://github.com/Abrahamh08/embassy", rev = "6956f911079b240f5928c7c367f2cb1bb2d6271f" }
-embassy-time = { git = "https://github.com/Abrahamh08/embassy", rev = "6956f911079b240f5928c7c367f2cb1bb2d6271f" }
-embassy-time-driver = { git = "https://github.com/Abrahamh08/embassy", rev = "6956f911079b240f5928c7c367f2cb1bb2d6271f" }
-embassy-time-queue-utils = { git = "https://github.com/Abrahamh08/embassy", rev = "6956f911079b240f5928c7c367f2cb1bb2d6271f" }
-embassy-usb = { git = "https://github.com/Abrahamh08/embassy", rev = "6956f911079b240f5928c7c367f2cb1bb2d6271f" }
-embassy-usb-driver = { git = "https://github.com/Abrahamh08/embassy", rev = "6956f911079b240f5928c7c367f2cb1bb2d6271f" }
-embassy-sync = { git = "https://github.com/Abrahamh08/embassy", rev = "6956f911079b240f5928c7c367f2cb1bb2d6271f" }
-embassy-futures = { git = "https://github.com/Abrahamh08/embassy", rev = "6956f911079b240f5928c7c367f2cb1bb2d6271f" }
-embassy-embedded-hal = { git = "https://github.com/Abrahamh08/embassy", rev = "6956f911079b240f5928c7c367f2cb1bb2d6271f" }
+embassy-boot = { git = "https://github.com/a6b6f64a/embassy", rev = "6956f911079b240f5928c7c367f2cb1bb2d6271f" }
+minicbor = { git = "https://github.com/a6b6f64a/minicbor" }
+minicbor-derive = { git = "https://github.com/a6b6f64a/minicbor" }
+minicbor-serde = { git = "https://github.com/a6b6f64a/minicbor" }
+embassy-nrf = { git = "https://github.com/a6b6f64a/embassy", rev = "6956f911079b240f5928c7c367f2cb1bb2d6271f" }
+embassy-executor = { git = "https://github.com/a6b6f64a/embassy", rev = "6956f911079b240f5928c7c367f2cb1bb2d6271f" }
+embassy-time = { git = "https://github.com/a6b6f64a/embassy", rev = "6956f911079b240f5928c7c367f2cb1bb2d6271f" }
+embassy-time-driver = { git = "https://github.com/a6b6f64a/embassy", rev = "6956f911079b240f5928c7c367f2cb1bb2d6271f" }
+embassy-time-queue-utils = { git = "https://github.com/a6b6f64a/embassy", rev = "6956f911079b240f5928c7c367f2cb1bb2d6271f" }
+embassy-usb = { git = "https://github.com/a6b6f64a/embassy", rev = "6956f911079b240f5928c7c367f2cb1bb2d6271f" }
+embassy-usb-driver = { git = "https://github.com/a6b6f64a/embassy", rev = "6956f911079b240f5928c7c367f2cb1bb2d6271f" }
+embassy-sync = { git = "https://github.com/a6b6f64a/embassy", rev = "6956f911079b240f5928c7c367f2cb1bb2d6271f" }
+embassy-futures = { git = "https://github.com/a6b6f64a/embassy", rev = "6956f911079b240f5928c7c367f2cb1bb2d6271f" }
+embassy-embedded-hal = { git = "https://github.com/a6b6f64a/embassy", rev = "6956f911079b240f5928c7c367f2cb1bb2d6271f" }
+
+# odyssey-cv still names the fork's former owner; delete once its lockfile uses a6b6f64a.
+[patch."https://github.com/Abrahamh08/opencv-ros-camera"]
+opencv-ros-camera = { git = "https://github.com/a6b6f64a/opencv-ros-camera", branch = "pod-minicbor-repro" }

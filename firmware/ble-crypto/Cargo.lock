@@ -271,7 +271,7 @@ dependencies = [
 [[package]]
 name = "embassy-crypto"
 version = "0.1.0"
-source = "git+https://github.com/Abrahamh08/embassy?rev=6956f911079b240f5928c7c367f2cb1bb2d6271f#6956f911079b240f5928c7c367f2cb1bb2d6271f"
+source = "git+https://github.com/a6b6f64a/embassy?rev=6956f911079b240f5928c7c367f2cb1bb2d6271f#6956f911079b240f5928c7c367f2cb1bb2d6271f"
 dependencies = [
  "unitrait",
 ]
@@ -279,7 +279,7 @@ dependencies = [
 [[package]]
 name = "embassy-crypto-rustcrypto"
 version = "0.1.0"
-source = "git+https://github.com/Abrahamh08/embassy?rev=6956f911079b240f5928c7c367f2cb1bb2d6271f#6956f911079b240f5928c7c367f2cb1bb2d6271f"
+source = "git+https://github.com/a6b6f64a/embassy?rev=6956f911079b240f5928c7c367f2cb1bb2d6271f#6956f911079b240f5928c7c367f2cb1bb2d6271f"
 dependencies = [
  "aes",
  "cipher",
@@ -417,7 +417,7 @@ dependencies = [
 [[package]]
 name = "nrfxlib-sys"
 version = "4.0.0+3.4.0"
-source = "git+https://github.com/Abrahamh08/nrfxlib-sys#28d358b5cedb49bf9478ffb93831005d59da01bb"
+source = "git+https://github.com/a6b6f64a/nrfxlib-sys#28d358b5cedb49bf9478ffb93831005d59da01bb"
 dependencies = [
  "bindgen",
  "llvm-tools",

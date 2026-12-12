@@ -18,7 +18,7 @@ odyssey-protocol = { workspace = true }
 tracing-subscriber = { workspace = true, features = ["env-filter"] }
 tracing = { workspace = true }
 gpui = { package = "gpui-kit", version = "0.9.0" }
-gpui-goo = { git = "https://github.com/Abrahamh08/gpui-goo", optional = true, features = ["gpui"] }
+gpui-goo = { git = "https://github.com/a6b6f64a/gpui-goo", optional = true, features = ["gpui"] }
 odyssey-autocalib = { workspace = true }
 odyssey-common = { path = "../odyssey-common" }
 odyssey-hub-client = { workspace = true }

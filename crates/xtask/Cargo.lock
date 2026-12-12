@@ -1104,7 +1104,7 @@ dependencies = [
 [[package]]
 name = "pure-release"
 version = "0.2.0"
-source = "git+https://github.com/Abrahamh08/pure-release#59ac60649dd0b5f3aad98ab0dfce5586487de259"
+source = "git+https://github.com/a6b6f64a/pure-release#59ac60649dd0b5f3aad98ab0dfce5586487de259"
 
 [[package]]
 name = "quote"

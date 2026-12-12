@@ -116,7 +116,7 @@ dependencies = [
 [[package]]
 name = "aprilgrid"
 version = "0.5.3"
-source = "git+https://github.com/Abrahamh08/aprilgrid-rs.git?rev=8459e7d245f5c672a3bc316e2205985fae068b25#8459e7d245f5c672a3bc316e2205985fae068b25"
+source = "git+https://github.com/a6b6f64a/aprilgrid-rs.git#8459e7d245f5c672a3bc316e2205985fae068b25"
 dependencies = [
  "faer",
  "glam",

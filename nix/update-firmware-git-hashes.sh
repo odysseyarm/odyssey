@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Regenerate nix/firmware-git-hashes.json: the fixed-output hash of every git
-# dependency in the firmware Cargo.lock files, keyed by the lock's source string.
+# dependency in the repository's Cargo.lock files, keyed by the lock's source string.
 # Run it from the repository root after changing a git dependency or its revision.
 set -euo pipefail
 
@@ -8,7 +8,7 @@ dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
 
 # odyssey-cv is private: firmware.nix vendors it from the flake input, never by hash.
-cat firmware/*/Cargo.lock | grep -o '^source = "git+[^"]*"' | sed 's/^source = "//; s/"$//' | sort -u |
+cat Cargo.lock crates/*/Cargo.lock firmware/*/Cargo.lock sdk/*/Cargo.lock | grep -o '^source = "git+[^"]*"' | sed 's/^source = "//; s/"$//' | sort -u |
   grep -v 'odysseyarm/odyssey-cv\.git' |
   while read -r source; do
     url=${source#git+}

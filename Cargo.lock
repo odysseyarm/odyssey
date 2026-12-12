@@ -403,7 +403,7 @@ dependencies = [
 [[package]]
 name = "aprilgrid"
 version = "0.5.3"
-source = "git+https://github.com/Abrahamh08/aprilgrid-rs.git#8459e7d245f5c672a3bc316e2205985fae068b25"
+source = "git+https://github.com/a6b6f64a/aprilgrid-rs.git#8459e7d245f5c672a3bc316e2205985fae068b25"
 dependencies = [
  "faer",
  "glam 0.29.3",
@@ -5711,7 +5711,7 @@ dependencies = [
 [[package]]
 name = "gpui-goo"
 version = "0.1.0"
-source = "git+https://github.com/Abrahamh08/gpui-goo#2ea3573c128186b678c0bd86a55125434e23e9b9"
+source = "git+https://github.com/a6b6f64a/gpui-goo#2ea3573c128186b678c0bd86a55125434e23e9b9"
 dependencies = [
  "async-channel",
  "base64 0.22.1",
@@ -8096,7 +8096,7 @@ dependencies = [
 [[package]]
 name = "minicbor"
 version = "2.1.1"
-source = "git+https://github.com/Abrahamh08/minicbor#16b2a01f94d9bfdb60ba077a196eb18838a3fddb"
+source = "git+https://github.com/a6b6f64a/minicbor#16b2a01f94d9bfdb60ba077a196eb18838a3fddb"
 dependencies = [
  "minicbor-derive",
 ]
@@ -8104,7 +8104,7 @@ dependencies = [
 [[package]]
 name = "minicbor-derive"
 version = "0.18.2"
-source = "git+https://github.com/Abrahamh08/minicbor#16b2a01f94d9bfdb60ba077a196eb18838a3fddb"
+source = "git+https://github.com/a6b6f64a/minicbor#16b2a01f94d9bfdb60ba077a196eb18838a3fddb"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -8114,7 +8114,7 @@ dependencies = [
 [[package]]
 name = "minicbor-serde"
 version = "0.6.1"
-source = "git+https://github.com/Abrahamh08/minicbor#16b2a01f94d9bfdb60ba077a196eb18838a3fddb"
+source = "git+https://github.com/a6b6f64a/minicbor#16b2a01f94d9bfdb60ba077a196eb18838a3fddb"
 dependencies = [
  "minicbor",
  "serde",
@@ -9870,7 +9870,7 @@ dependencies = [
 [[package]]
 name = "opencv-ros-camera"
 version = "0.17.0"
-source = "git+https://github.com/Abrahamh08/opencv-ros-camera?branch=pod-minicbor-repro#3a9e6072708f7a4c773a0344f14765622087ce2d"
+source = "git+https://github.com/a6b6f64a/opencv-ros-camera?branch=pod-minicbor-repro#3a9e6072708f7a4c773a0344f14765622087ce2d"
 dependencies = [
  "cam-geom",
  "nalgebra 0.35.0",

@@ -76,7 +76,7 @@ bytemuck = "1.24.0"
 nalgebra = { version = "0.35", default-features = false, features = ["libm"] }
 
 # VM-specific: BMI270 IMU
-bmi2 = { git = "https://github.com/Abrahamh08/bmi2", branch = "async", features = ["async"] }
+bmi2 = { git = "https://github.com/a6b6f64a/bmi2", branch = "async", features = ["async"] }
 
 # PAJ sensor dependencies
 paj7025 = { path = "../paj7025", features = ["nrf"] }
@@ -89,16 +89,16 @@ bt-hci = { git = "https://github.com/embassy-rs/bt-hci", default-features = fals
 memory-spec = "0.3.0"
 
 [patch.crates-io]
-minicbor = { git = "https://github.com/Abrahamh08/minicbor" }
-minicbor-derive = { git = "https://github.com/Abrahamh08/minicbor" }
-minicbor-serde = { git = "https://github.com/Abrahamh08/minicbor" }
-embassy-nrf = { git = "https://github.com/Abrahamh08/embassy", rev = "6956f911079b240f5928c7c367f2cb1bb2d6271f" }
-embassy-executor = { git = "https://github.com/Abrahamh08/embassy", rev = "6956f911079b240f5928c7c367f2cb1bb2d6271f" }
-embassy-time = { git = "https://github.com/Abrahamh08/embassy", rev = "6956f911079b240f5928c7c367f2cb1bb2d6271f" }
-embassy-time-driver = { git = "https://github.com/Abrahamh08/embassy", rev = "6956f911079b240f5928c7c367f2cb1bb2d6271f" }
-embassy-time-queue-utils = { git = "https://github.com/Abrahamh08/embassy", rev = "6956f911079b240f5928c7c367f2cb1bb2d6271f" }
-embassy-usb = { git = "https://github.com/Abrahamh08/embassy", rev = "6956f911079b240f5928c7c367f2cb1bb2d6271f" }
-embassy-usb-driver = { git = "https://github.com/Abrahamh08/embassy", rev = "6956f911079b240f5928c7c367f2cb1bb2d6271f" }
-embassy-sync = { git = "https://github.com/Abrahamh08/embassy", rev = "6956f911079b240f5928c7c367f2cb1bb2d6271f" }
-embassy-futures = { git = "https://github.com/Abrahamh08/embassy", rev = "6956f911079b240f5928c7c367f2cb1bb2d6271f" }
-embassy-embedded-hal = { git = "https://github.com/Abrahamh08/embassy", rev = "6956f911079b240f5928c7c367f2cb1bb2d6271f" }
+minicbor = { git = "https://github.com/a6b6f64a/minicbor" }
+minicbor-derive = { git = "https://github.com/a6b6f64a/minicbor" }
+minicbor-serde = { git = "https://github.com/a6b6f64a/minicbor" }
+embassy-nrf = { git = "https://github.com/a6b6f64a/embassy", rev = "6956f911079b240f5928c7c367f2cb1bb2d6271f" }
+embassy-executor = { git = "https://github.com/a6b6f64a/embassy", rev = "6956f911079b240f5928c7c367f2cb1bb2d6271f" }
+embassy-time = { git = "https://github.com/a6b6f64a/embassy", rev = "6956f911079b240f5928c7c367f2cb1bb2d6271f" }
+embassy-time-driver = { git = "https://github.com/a6b6f64a/embassy", rev = "6956f911079b240f5928c7c367f2cb1bb2d6271f" }
+embassy-time-queue-utils = { git = "https://github.com/a6b6f64a/embassy", rev = "6956f911079b240f5928c7c367f2cb1bb2d6271f" }
+embassy-usb = { git = "https://github.com/a6b6f64a/embassy", rev = "6956f911079b240f5928c7c367f2cb1bb2d6271f" }
+embassy-usb-driver = { git = "https://github.com/a6b6f64a/embassy", rev = "6956f911079b240f5928c7c367f2cb1bb2d6271f" }
+embassy-sync = { git = "https://github.com/a6b6f64a/embassy", rev = "6956f911079b240f5928c7c367f2cb1bb2d6271f" }
+embassy-futures = { git = "https://github.com/a6b6f64a/embassy", rev = "6956f911079b240f5928c7c367f2cb1bb2d6271f" }
+embassy-embedded-hal = { git = "https://github.com/a6b6f64a/embassy", rev = "6956f911079b240f5928c7c367f2cb1bb2d6271f" }

@@ -31,7 +31,7 @@ tokio-stream = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true, features = ["env-filter"] }
 parking_lot = { workspace = true }
-opencv-ros-camera = { git = "https://github.com/Abrahamh08/opencv-ros-camera", branch = "pod-minicbor-repro" }
+opencv-ros-camera = { git = "https://github.com/a6b6f64a/opencv-ros-camera", branch = "pod-minicbor-repro" }
 cam-geom = { workspace = true }
 socket2 = "0.6.0"
 app_dirs2 = { workspace = true }

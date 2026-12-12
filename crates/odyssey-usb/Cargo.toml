@@ -11,7 +11,7 @@ thiserror = { workspace = true }
 backon = { workspace = true }
 odyssey-common = { path = "../odyssey-common", features = ["std"] }
 nalgebra = "0.35"
-opencv-ros-camera = { git = "https://github.com/Abrahamh08/opencv-ros-camera", branch = "pod-minicbor-repro", features = ["serde-serialize"] }
+opencv-ros-camera = { git = "https://github.com/a6b6f64a/opencv-ros-camera", branch = "pod-minicbor-repro", features = ["serde-serialize"] }
 serde = "1.0.204"
 socket2 = "0.6.0"
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "rt", "sync", "time", "net", "io-util"] }

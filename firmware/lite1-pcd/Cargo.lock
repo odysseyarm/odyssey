@@ -3,5 +3,5 @@
 version = 4
 
 [[package]]
-name = "pcd"
+name = "lite1-pcd"
 version = "0.1.0"

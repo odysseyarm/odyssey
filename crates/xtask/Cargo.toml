@@ -86,7 +86,7 @@ eros = "0.8"
 hex = "0.4"
 firmware-image = { path = "../../firmware/firmware-image" }
 memory-spec = "0.3"
-pure-release = { git = "https://github.com/Abrahamh08/pure-release" }
+pure-release = { git = "https://github.com/a6b6f64a/pure-release" }
 # The default features add hidapi (CMSIS-DAP v1) and target descriptions; the rig only drives probe pins.
 probe-rs = { version = "0.32", default-features = false }
 serde = { version = "1", features = ["derive"] }

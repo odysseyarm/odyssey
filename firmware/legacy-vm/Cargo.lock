@@ -179,7 +179,7 @@ dependencies = [
 [[package]]
 name = "bmi2"
 version = "0.1.1"
-source = "git+https://github.com/Abrahamh08/bmi2?branch=async#7c54df8575c9db97875e2dd6b37044f2cd3f2395"
+source = "git+https://github.com/a6b6f64a/bmi2?branch=async#7c54df8575c9db97875e2dd6b37044f2cd3f2395"
 dependencies = [
  "embedded-hal 1.0.0",
  "embedded-hal-async",
@@ -625,7 +625,7 @@ checksum = "48c757948c5ede0e46177b7add2e67155f70e33c07fea8284df6576da70b3719"
 [[package]]
 name = "embassy-crypto"
 version = "0.1.0"
-source = "git+https://github.com/Abrahamh08/embassy?rev=6956f911079b240f5928c7c367f2cb1bb2d6271f#6956f911079b240f5928c7c367f2cb1bb2d6271f"
+source = "git+https://github.com/a6b6f64a/embassy?rev=6956f911079b240f5928c7c367f2cb1bb2d6271f#6956f911079b240f5928c7c367f2cb1bb2d6271f"
 dependencies = [
  "defmt 1.0.1",
  "unitrait",
@@ -643,7 +643,7 @@ dependencies = [
 [[package]]
 name = "embassy-embedded-hal"
 version = "0.6.0"
-source = "git+https://github.com/Abrahamh08/embassy?rev=6956f911079b240f5928c7c367f2cb1bb2d6271f#6956f911079b240f5928c7c367f2cb1bb2d6271f"
+source = "git+https://github.com/a6b6f64a/embassy?rev=6956f911079b240f5928c7c367f2cb1bb2d6271f#6956f911079b240f5928c7c367f2cb1bb2d6271f"
 dependencies = [
  "defmt 1.0.1",
  "embassy-futures",
@@ -659,7 +659,7 @@ dependencies = [
 [[package]]
 name = "embassy-executor"
 version = "0.10.0"
-source = "git+https://github.com/Abrahamh08/embassy?rev=6956f911079b240f5928c7c367f2cb1bb2d6271f#6956f911079b240f5928c7c367f2cb1bb2d6271f"
+source = "git+https://github.com/a6b6f64a/embassy?rev=6956f911079b240f5928c7c367f2cb1bb2d6271f#6956f911079b240f5928c7c367f2cb1bb2d6271f"
 dependencies = [
  "cordyceps",
  "cortex-m",
@@ -674,7 +674,7 @@ dependencies = [
 [[package]]
 name = "embassy-executor-macros"
 version = "0.8.0"
-source = "git+https://github.com/Abrahamh08/embassy?rev=6956f911079b240f5928c7c367f2cb1bb2d6271f#6956f911079b240f5928c7c367f2cb1bb2d6271f"
+source = "git+https://github.com/a6b6f64a/embassy?rev=6956f911079b240f5928c7c367f2cb1bb2d6271f#6956f911079b240f5928c7c367f2cb1bb2d6271f"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -684,7 +684,7 @@ dependencies = [
 [[package]]
 name = "embassy-executor-timer-queue"
 version = "0.1.1"
-source = "git+https://github.com/Abrahamh08/embassy?rev=6956f911079b240f5928c7c367f2cb1bb2d6271f#6956f911079b240f5928c7c367f2cb1bb2d6271f"
+source = "git+https://github.com/a6b6f64a/embassy?rev=6956f911079b240f5928c7c367f2cb1bb2d6271f#6956f911079b240f5928c7c367f2cb1bb2d6271f"
 dependencies = [
  "unitrait",
 ]
@@ -692,7 +692,7 @@ dependencies = [
 [[package]]
 name = "embassy-futures"
 version = "0.1.2"
-source = "git+https://github.com/Abrahamh08/embassy?rev=6956f911079b240f5928c7c367f2cb1bb2d6271f#6956f911079b240f5928c7c367f2cb1bb2d6271f"
+source = "git+https://github.com/a6b6f64a/embassy?rev=6956f911079b240f5928c7c367f2cb1bb2d6271f#6956f911079b240f5928c7c367f2cb1bb2d6271f"
 dependencies = [
  "defmt 1.0.1",
 ]
@@ -700,7 +700,7 @@ dependencies = [
 [[package]]
 name = "embassy-hal-internal"
 version = "0.5.0"
-source = "git+https://github.com/Abrahamh08/embassy?rev=6956f911079b240f5928c7c367f2cb1bb2d6271f#6956f911079b240f5928c7c367f2cb1bb2d6271f"
+source = "git+https://github.com/a6b6f64a/embassy?rev=6956f911079b240f5928c7c367f2cb1bb2d6271f#6956f911079b240f5928c7c367f2cb1bb2d6271f"
 dependencies = [
  "cortex-m",
  "critical-section",
@@ -710,7 +710,7 @@ dependencies = [
 [[package]]
 name = "embassy-net-driver-channel"
 version = "0.4.0"
-source = "git+https://github.com/Abrahamh08/embassy?rev=6956f911079b240f5928c7c367f2cb1bb2d6271f#6956f911079b240f5928c7c367f2cb1bb2d6271f"
+source = "git+https://github.com/a6b6f64a/embassy?rev=6956f911079b240f5928c7c367f2cb1bb2d6271f#6956f911079b240f5928c7c367f2cb1bb2d6271f"
 dependencies = [
  "embassy-sync 0.8.0",
  "xarxa-driver",
@@ -719,7 +719,7 @@ dependencies = [
 [[package]]
 name = "embassy-nrf"
 version = "0.11.0"
-source = "git+https://github.com/Abrahamh08/embassy?rev=6956f911079b240f5928c7c367f2cb1bb2d6271f#6956f911079b240f5928c7c367f2cb1bb2d6271f"
+source = "git+https://github.com/a6b6f64a/embassy?rev=6956f911079b240f5928c7c367f2cb1bb2d6271f#6956f911079b240f5928c7c367f2cb1bb2d6271f"
 dependencies = [
  "bitflags 2.10.0",
  "cortex-m",
@@ -727,7 +727,7 @@ dependencies = [
  "critical-section",
  "defmt 1.0.1",
  "document-features",
- "embassy-crypto 0.1.0 (git+https://github.com/Abrahamh08/embassy?rev=6956f911079b240f5928c7c367f2cb1bb2d6271f)",
+ "embassy-crypto 0.1.0 (git+https://github.com/a6b6f64a/embassy?rev=6956f911079b240f5928c7c367f2cb1bb2d6271f)",
  "embassy-embedded-hal",
  "embassy-futures",
  "embassy-hal-internal",
@@ -764,7 +764,7 @@ dependencies = [
 [[package]]
 name = "embassy-sync"
 version = "0.8.0"
-source = "git+https://github.com/Abrahamh08/embassy?rev=6956f911079b240f5928c7c367f2cb1bb2d6271f#6956f911079b240f5928c7c367f2cb1bb2d6271f"
+source = "git+https://github.com/a6b6f64a/embassy?rev=6956f911079b240f5928c7c367f2cb1bb2d6271f#6956f911079b240f5928c7c367f2cb1bb2d6271f"
 dependencies = [
  "critical-section",
  "defmt 1.0.1",
@@ -777,7 +777,7 @@ dependencies = [
 [[package]]
 name = "embassy-time"
 version = "0.5.1"
-source = "git+https://github.com/Abrahamh08/embassy?rev=6956f911079b240f5928c7c367f2cb1bb2d6271f#6956f911079b240f5928c7c367f2cb1bb2d6271f"
+source = "git+https://github.com/a6b6f64a/embassy?rev=6956f911079b240f5928c7c367f2cb1bb2d6271f#6956f911079b240f5928c7c367f2cb1bb2d6271f"
 dependencies = [
  "critical-section",
  "defmt 1.0.1",
@@ -792,7 +792,7 @@ dependencies = [
 [[package]]
 name = "embassy-time-driver"
 version = "0.2.2"
-source = "git+https://github.com/Abrahamh08/embassy?rev=6956f911079b240f5928c7c367f2cb1bb2d6271f#6956f911079b240f5928c7c367f2cb1bb2d6271f"
+source = "git+https://github.com/a6b6f64a/embassy?rev=6956f911079b240f5928c7c367f2cb1bb2d6271f#6956f911079b240f5928c7c367f2cb1bb2d6271f"
 dependencies = [
  "document-features",
 ]
@@ -800,7 +800,7 @@ dependencies = [
 [[package]]
 name = "embassy-time-queue-utils"
 version = "0.3.2"
-source = "git+https://github.com/Abrahamh08/embassy?rev=6956f911079b240f5928c7c367f2cb1bb2d6271f#6956f911079b240f5928c7c367f2cb1bb2d6271f"
+source = "git+https://github.com/a6b6f64a/embassy?rev=6956f911079b240f5928c7c367f2cb1bb2d6271f#6956f911079b240f5928c7c367f2cb1bb2d6271f"
 dependencies = [
  "embassy-executor-timer-queue",
  "heapless 0.9.4",
@@ -809,7 +809,7 @@ dependencies = [
 [[package]]
 name = "embassy-usb"
 version = "0.6.0"
-source = "git+https://github.com/Abrahamh08/embassy?rev=6956f911079b240f5928c7c367f2cb1bb2d6271f#6956f911079b240f5928c7c367f2cb1bb2d6271f"
+source = "git+https://github.com/a6b6f64a/embassy?rev=6956f911079b240f5928c7c367f2cb1bb2d6271f#6956f911079b240f5928c7c367f2cb1bb2d6271f"
 dependencies = [
  "aligned",
  "bitflags 2.10.0",
@@ -827,7 +827,7 @@ dependencies = [
 [[package]]
 name = "embassy-usb-driver"
 version = "0.3.0"
-source = "git+https://github.com/Abrahamh08/embassy?rev=6956f911079b240f5928c7c367f2cb1bb2d6271f#6956f911079b240f5928c7c367f2cb1bb2d6271f"
+source = "git+https://github.com/a6b6f64a/embassy?rev=6956f911079b240f5928c7c367f2cb1bb2d6271f#6956f911079b240f5928c7c367f2cb1bb2d6271f"
 dependencies = [
  "defmt 1.0.1",
 ]
@@ -835,7 +835,7 @@ dependencies = [
 [[package]]
 name = "embassy-usb-synopsys-otg"
 version = "0.4.0"
-source = "git+https://github.com/Abrahamh08/embassy?rev=6956f911079b240f5928c7c367f2cb1bb2d6271f#6956f911079b240f5928c7c367f2cb1bb2d6271f"
+source = "git+https://github.com/a6b6f64a/embassy?rev=6956f911079b240f5928c7c367f2cb1bb2d6271f#6956f911079b240f5928c7c367f2cb1bb2d6271f"
 dependencies = [
  "defmt 1.0.1",
  "document-features",
@@ -1370,7 +1370,7 @@ dependencies = [
 [[package]]
 name = "minicbor"
 version = "2.1.1"
-source = "git+https://github.com/Abrahamh08/minicbor#16b2a01f94d9bfdb60ba077a196eb18838a3fddb"
+source = "git+https://github.com/a6b6f64a/minicbor#16b2a01f94d9bfdb60ba077a196eb18838a3fddb"
 dependencies = [
  "minicbor-derive",
 ]
@@ -1378,7 +1378,7 @@ dependencies = [
 [[package]]
 name = "minicbor-derive"
 version = "0.18.2"
-source = "git+https://github.com/Abrahamh08/minicbor#16b2a01f94d9bfdb60ba077a196eb18838a3fddb"
+source = "git+https://github.com/a6b6f64a/minicbor#16b2a01f94d9bfdb60ba077a196eb18838a3fddb"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1611,7 +1611,7 @@ checksum = "42f5e15c9953c5e4ccceeb2e7382a716482c34515315f7b03532b8b4e8393d2d"
 [[package]]
 name = "opencv-ros-camera"
 version = "0.16.0"
-source = "git+https://github.com/Abrahamh08/opencv-ros-camera#f105e8a556da7dd3d5ee90556f1582e5c4231588"
+source = "git+https://github.com/a6b6f64a/opencv-ros-camera#f105e8a556da7dd3d5ee90556f1582e5c4231588"
 dependencies = [
  "cam-geom 0.16.0",
  "nalgebra 0.34.1",
@@ -1620,7 +1620,7 @@ dependencies = [
 [[package]]
 name = "opencv-ros-camera"
 version = "0.17.0"
-source = "git+https://github.com/Abrahamh08/opencv-ros-camera?branch=pod-minicbor-repro#3a9e6072708f7a4c773a0344f14765622087ce2d"
+source = "git+https://github.com/a6b6f64a/opencv-ros-camera?branch=pod-minicbor-repro#3a9e6072708f7a4c773a0344f14765622087ce2d"
 dependencies = [
  "cam-geom 0.17.0",
  "nalgebra 0.35.0",
@@ -2509,4 +2509,4 @@ dependencies = [
 [[patch.unused]]
 name = "minicbor-serde"
 version = "0.6.1"
-source = "git+https://github.com/Abrahamh08/minicbor#16b2a01f94d9bfdb60ba077a196eb18838a3fddb"
+source = "git+https://github.com/a6b6f64a/minicbor#16b2a01f94d9bfdb60ba077a196eb18838a3fddb"

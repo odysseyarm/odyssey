@@ -425,7 +425,7 @@ Source: https://github.com/strawlab/cam-geom
 
 opencv-ros-camera 0.17.0 — MIT
 Authors: Andrew Straw <strawman@astraw.com>
-Source: https://github.com/Abrahamh08/opencv-ros-camera?branch=pod-minicbor-repro#3a9e6072708f7a4c773a0344f14765622087ce2d
+Source: https://github.com/a6b6f64a/opencv-ros-camera?branch=pod-minicbor-repro#3a9e6072708f7a4c773a0344f14765622087ce2d
 
 [LICENSE-MIT]
 Copyright (c) 2020 Andrew D. Straw
