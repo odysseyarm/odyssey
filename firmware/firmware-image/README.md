@@ -55,8 +55,10 @@ borrows the USB string directly from flash without decoding the factory metadata
 | 252..256 | Little-endian IEEE CRC-32 of bytes `0..252` |
 
 The CBOR map uses integer keys `0` for hardware revision, `1` for batch, and
-`2` for manufacture date. Each value is a text string. Keys are unsigned
-integers and appear once; the programmer rejects a map with a repeated key.
+`2` for manufacture date. Each value is a text string. Encode the metadata as a
+definite-length map whose keys are unsigned integers that appear once, as in
+[RFC 8949 core deterministic encoding](https://www.rfc-editor.org/rfc/rfc8949#section-4.2.1).
+The programmer rejects a map with a repeated key or an indefinite length.
 Add optional fields under unused keys. Keep the existing keys and types so the
 programmer can validate a backup and preserve the original bytes, including
 unknown fields. Reprovisioning with the same serial, revision, batch, and date
