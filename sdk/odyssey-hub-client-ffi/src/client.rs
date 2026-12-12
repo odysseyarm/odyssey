@@ -758,9 +758,9 @@ mod tests {
             events_connected: false,
             product_id: 0,
             name: [0; 33],
-            netcore_release: 0,
             netcore_known: false,
-            bootloader_version: [0, 0, 0],
+            netcore_version: common::firmware_version::FirmwareVersion::default(),
+            bootloader_version: common::firmware_version::FirmwareVersion::default(),
             gate: common::device::DeviceGate::None,
         };
 

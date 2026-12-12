@@ -12,8 +12,8 @@ pub struct Capabilities(pub u32);
 impl Capabilities {
     /// Battery reports on the data channel.
     pub const BATTERY_STREAM: Self = Self(1 << 0);
-    /// Net core release is readable.
-    pub const NETCORE_RELEASE: Self = Self(1 << 1);
+    /// Net core version is readable.
+    pub const NETCORE_VERSION: Self = Self(1 << 1);
     /// Transport mode switches automatically.
     pub const AUTO_TRANSPORT: Self = Self(1 << 2);
     /// Bootloader version is readable.

@@ -65,7 +65,7 @@ The host reads the name of a tracker with request ID 300.
 ```text
 0c                       length: 12 bytes follow
 d0                       format: 8-byte key, 2-byte request ID
-f8 cc 28 33 4b cf 99 10  key of Request::ReadProp
+2c 71 aa d0 15 b7 8f d1  key of Request::ReadProp
 2c 01                    request ID 300, low byte first
 02                       PropId::Name
 ```
@@ -77,7 +77,7 @@ The tracker answers under the same endpoint key and request ID. Its name is `ody
 ```text
 10                       length: 16 bytes follow
 d0                       format: 8-byte key, 2-byte request ID
-f8 cc 28 33 4b cf 99 10  key of Request::ReadProp
+2c 71 aa d0 15 b7 8f d1  key of Request::ReadProp
 2c 01                    request ID 300
 02                       Prop::Name
 03 6f 64 79              3 bytes of text: "ody"
@@ -239,7 +239,7 @@ Every link uses the shared [frame reader and writer](../../crates/odyssey-protoc
 | `data_schema_hash` | `DATA_SCHEMA_HASH` of the device build. |
 | `capabilities` | One bit per optional feature. |
 | `ota_revision` | OTA wire revision available on the link, or zero when unavailable. A dongle advertises its relay revision support. |
-| `bootloader_version`, `netcore_release` | Installed tracker bootloader version and network-core release for wireless update selection. Zero means unavailable. |
+| `bootloader_version`, `netcore_version` | Complete identities of the installed tracker stage2 bootloader and network core, such as `0.0.7-dev+gf6829a8826cc` or `0.1.0`, for wireless update selection. Each is UTF-8 text of at most 60 bytes. An empty string means unknown. |
 | `max_message` | Largest transfer in bytes that the device accepts on this link. |
 
 Each peer compares the other's version with its own compatibility family. `v1`
@@ -291,6 +291,12 @@ status bytes for trackers and marker boards. Trackers carry those bytes in
 them over their OTA GATT characteristic. The dongle's keyed `MarkerOta`
 endpoint performs one acknowledged write followed by one status read. Its reply
 holds the raw status and the largest frame the marker link carries.
+
+The status is 8 bytes: OTA revision (currently 3), error code, application slot, a flag byte
+(supported images in bits 0-1, staged images in bits 2-3, the image being received in bits 4-5),
+and the little-endian byte offset. It does not name the running firmware or net core. The
+host reads those from `Hello`, which it repeats on every reconnect, or from
+`ReadProp(NetCoreVersion)`.
 
 Trackers take at most 220 data bytes per frame. A marker link takes one GATT
 write per frame, so its limit is the negotiated ATT MTU minus 3 bytes, capped at

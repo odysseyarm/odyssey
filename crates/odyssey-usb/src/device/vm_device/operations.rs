@@ -39,25 +39,25 @@ impl VmDevice {
         self.prop(id).await
     }
 
-    /// Reads the net core's release counter, 0 when the net core reports none.
-    ///
-    /// # Errors
-    /// Returns transport, timeout, or unexpected-property errors.
-    /// Since: Odyssey Desktop 0.6.4.
-    pub async fn read_netcore_release(&self) -> Result<u16> {
-        match self.prop(PropId::NetCoreRelease).await? {
-            Prop::NetCoreRelease(release) => Ok(release),
-            other => Err(Error::unexpected(&other)),
-        }
-    }
-
-    /// Reads the installed stage2 bootloader's version, `[0, 0, 0]` when the bootloader predates
-    /// reporting.
+    /// Reads the net core's full version text, empty when the net core reports none.
     ///
     /// # Errors
     /// Returns transport, timeout, or unexpected-property errors.
     /// Since: Unreleased.
-    pub async fn read_bootloader_version(&self) -> Result<[u32; 3]> {
+    pub async fn read_netcore_version(&self) -> Result<odyssey_protocol::FirmwareVersionString> {
+        match self.prop(PropId::NetCoreVersion).await? {
+            Prop::NetCoreVersion(version) => Ok(version),
+            other => Err(Error::unexpected(&other)),
+        }
+    }
+
+    /// Reads the installed stage2 bootloader's full version text, empty when the bootloader
+    /// predates reporting.
+    ///
+    /// # Errors
+    /// Returns transport, timeout, or unexpected-property errors.
+    /// Since: Unreleased.
+    pub async fn read_bootloader_version(&self) -> Result<odyssey_protocol::FirmwareVersionString> {
         match self.prop(PropId::BootloaderVersion).await? {
             Prop::BootloaderVersion(version) => Ok(version),
             other => Err(Error::unexpected(&other)),

@@ -229,7 +229,7 @@ fn hello_transfer(
 /// Status reported to the hub. The board has one update slot (0), accepts only application
 /// images, and has no net core.
 fn ota_status(receiver: &Receiver) -> Status {
-    receiver.status(0, Image::Application.bit(), 0)
+    receiver.status(0, Image::Application.bit())
 }
 
 /// Application image staged in the DFU partition for embassy-boot to swap in.

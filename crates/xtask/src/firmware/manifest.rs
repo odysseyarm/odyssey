@@ -39,17 +39,6 @@ fn validate(manifest: &Value) -> eros::Result<()> {
     if manifest.version != 2 {
         eros::bail!("firmware manifest must use schema 2");
     }
-    for (device, entries) in manifest.devices {
-        for entry in entries.firmwares {
-            if entry
-                .files
-                .get("stage2-bootloader")
-                .is_some_and(|file| file.release.is_some())
-            {
-                eros::bail!("{device} stage2 bootloader uses obsolete release counter");
-            }
-        }
-    }
     Ok(())
 }
 
@@ -187,7 +176,7 @@ fn validate_layout(entry: &Value) -> eros::Result<()> {
         if a || b
             || files.get("net-core").is_some()
             || files.get("stage2-bootloader").is_some()
-            || entry["requires_netcore"].as_u64() != Some(0)
+            || entry["requires_netcore"].as_str() != Some("0.0.0")
         {
             eros::bail!(
                 "single app layout has bank/core/bootloader files or nonzero requires_netcore"
@@ -270,7 +259,7 @@ mod tests {
         let mut valid = json!({ "version": 2, "devices": { "atslite1": { "firmwares": [{
             "version": "1.2.3",
             "requires_bootloader": "0.0.0",
-            "requires_netcore": 0,
+            "requires_netcore": "0.0.0",
             "min_desktop": "0.6.0",
             "files": { "app-a": { "sha256": "00", "size": 1 } },
         }] } } });
@@ -288,15 +277,15 @@ mod tests {
 
     #[test]
     fn pack_accepts_single_or_dual_but_not_mixed_layouts() {
-        validate_layout(&json!({"files": {"app": {}}, "requires_netcore": 0}))
+        validate_layout(&json!({"files": {"app": {}}, "requires_netcore": "0.0.0"}))
             .expect("single app layout is valid");
         validate_layout(&json!({"files": {"app-a": {}, "app-b": {}}}))
             .expect("dual app layout is valid");
         for entry in [
-            json!({"files": {"app": {}, "app-a": {}}, "requires_netcore": 0}),
-            json!({"files": {"app": {}, "net-core": {}}, "requires_netcore": 0}),
-            json!({"files": {"app": {}, "stage2-bootloader": {}}, "requires_netcore": 0}),
-            json!({"files": {"app": {}}, "requires_netcore": 1}),
+            json!({"files": {"app": {}, "app-a": {}}, "requires_netcore": "0.0.0"}),
+            json!({"files": {"app": {}, "net-core": {}}, "requires_netcore": "0.0.0"}),
+            json!({"files": {"app": {}, "stage2-bootloader": {}}, "requires_netcore": "0.0.0"}),
+            json!({"files": {"app": {}}, "requires_netcore": "0.0.1"}),
             json!({"files": {"app-a": {}}}),
             json!({"files": {}}),
         ] {
@@ -312,7 +301,7 @@ mod tests {
             "devices": {"dongle": {"firmwares": [{
                 "version": "0.1.16",
                 "requires_bootloader": "1.0.0",
-                "requires_netcore": 0,
+                "requires_netcore": "0.0.0",
                 "min_desktop": "0.7.5",
                 "files": {
                     "app": file,

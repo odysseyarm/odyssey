@@ -1,4 +1,5 @@
 use atslite_common::device_control::Origin;
+use legacy_common::odyssey_protocol::FirmwareVersionString;
 use legacy_common::odyssey_protocol::v1::{Capabilities, Request};
 use legacy_common::platform::Link;
 
@@ -18,7 +19,7 @@ impl legacy_common::platform::Platform for AtslitePlatform {
 
     const NAME: &'static str = "ATSlite (nRF5340)";
     const CAPABILITIES: Capabilities = Capabilities::BATTERY_STREAM
-        .union(Capabilities::NETCORE_RELEASE)
+        .union(Capabilities::NETCORE_VERSION)
         .union(Capabilities::AUTO_TRANSPORT)
         .union(Capabilities::BOOTLOADER_VERSION)
         .union(Capabilities::BOND_MANAGEMENT)
@@ -58,8 +59,8 @@ impl legacy_common::platform::Platform for AtslitePlatform {
         atslite_common::settings::settings_wait_settled(timeout).await;
     }
 
-    fn netcore_release() -> u16 {
-        crate::ble::netcore::netcore_release()
+    fn netcore_version() -> FirmwareVersionString {
+        crate::ble::netcore::netcore_version()
     }
 
     fn forward_control(request_id: u16, request: Request, link: Link) -> bool {
@@ -77,7 +78,7 @@ impl legacy_common::platform::Platform for AtslitePlatform {
         true
     }
 
-    fn bootloader_version() -> [u32; 3] {
+    fn bootloader_version() -> FirmwareVersionString {
         atslite_common::bootloader_version::bootloader_version()
     }
 }

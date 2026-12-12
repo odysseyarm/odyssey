@@ -39,27 +39,41 @@ use static_cell::StaticCell;
 use crate::cmd_dispatch::exec_cmd_by_opcode;
 use crate::icmsg_config::ALIGN;
 
-/// Release counter of this net-core image. Release tooling reads the literal through
-/// `cargo xtask firmware release-counter`, which ignores layout. 0 is reserved for "unknown" on the host side.
-macro_rules! release {
-    () => {
-        4
-    };
-}
+/// Version of this net-core image, stamped by `build.rs`.
+const VERSION: &str = env!("ODYSSEY_COMPONENT_VERSION");
+const _: () = assert!(!VERSION.is_empty() && VERSION.len() <= 60);
 
-const RELEASE: u16 = release!();
-const _: () = assert!(RELEASE != 0);
-
-/// Vendor-specific HCI command (OGF 0x3F, OCF 0x3F0) that returns [`RELEASE`]. The net core answers
+/// Vendor-specific HCI command (OGF 0x3F, OCF 0x3F1) that returns [`VERSION`]. The net core answers
 /// it itself. The SoftDevice Controller never sees it.
-const OPCODE_READ_RELEASE: u16 = 0xFFF0;
+const OPCODE_READ_VERSION: u16 = 0xFFF1;
 
-/// H4 Command Complete event for [`OPCODE_READ_RELEASE`]: indicator 0x04, event 0x0E, plen 6,
-/// one command credit, the opcode, status 0 and the release counter little-endian.
-const fn read_release_reply(release: u16) -> [u8; 9] {
-    let op = OPCODE_READ_RELEASE.to_le_bytes();
-    let rel = release.to_le_bytes();
-    [0x04, 0x0E, 0x06, 0x01, op[0], op[1], 0x00, rel[0], rel[1]]
+/// Return parameters after the status: one length byte and the text zero-padded to 60 bytes, so
+/// the application can read a fixed-size return.
+const VERSION_RETURN_LEN: usize = 1 + 60;
+/// Whole H4 event: indicator, event code, plen, then plen bytes.
+const VERSION_REPLY_LEN: usize = 3 + 4 + VERSION_RETURN_LEN;
+
+/// H4 Command Complete event for [`OPCODE_READ_VERSION`]: indicator 0x04, event 0x0E, plen 65
+/// (command credit 1, opcode, status 0 and the 61 return bytes), credit 1, the opcode
+/// little-endian, status 0, text length, then the UTF-8 text padded with zeros.
+const fn read_version_reply() -> [u8; VERSION_REPLY_LEN] {
+    let op = OPCODE_READ_VERSION.to_le_bytes();
+    let text = VERSION.as_bytes();
+    let mut reply = [0u8; VERSION_REPLY_LEN];
+    reply[0] = 0x04;
+    reply[1] = 0x0E;
+    reply[2] = (VERSION_REPLY_LEN - 3) as u8;
+    reply[3] = 0x01;
+    reply[4] = op[0];
+    reply[5] = op[1];
+    reply[6] = 0x00;
+    reply[7] = text.len() as u8;
+    let mut i = 0;
+    while i < text.len() {
+        reply[8 + i] = text[i];
+        i += 1;
+    }
+    reply
 }
 
 embassy_nrf::bind_interrupts!(struct Irqs {
@@ -312,8 +326,8 @@ async fn exec_h4_to_sdc(
         PacketKind::Cmd => {
             let (opcode, payload) = parse_cmd_after_h4(rest)?;
             defmt::debug!("opcode {}", opcode);
-            if opcode.to_raw() == OPCODE_READ_RELEASE {
-                let reply = read_release_reply(RELEASE);
+            if opcode.to_raw() == OPCODE_READ_VERSION {
+                let reply = read_version_reply();
                 return send
                     .lock(|x| x.borrow_mut().send(&reply))
                     .map_err(|_| cmd::Error::Io(sdc::Error::EIO));

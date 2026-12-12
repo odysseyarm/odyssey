@@ -51,8 +51,8 @@ pub struct Control {
     pub(crate) firmware_version_string: &'static str,
     pub(crate) capabilities: Capabilities,
     pub(crate) settings: &'static mut Settings,
-    pub(crate) netcore_release: fn() -> u16,
-    pub(crate) bootloader_version: fn() -> [u32; 3],
+    pub(crate) netcore_version: fn() -> FirmwareVersionString,
+    pub(crate) bootloader_version: fn() -> FirmwareVersionString,
     pub(crate) set_ble_name: fn(&str),
     pub(crate) data_mode: fn() -> TransportMode,
     pub(crate) forward: fn(u16, Request, Link) -> bool,
@@ -185,7 +185,7 @@ impl Control {
         );
         if matches!(link, Link::Ble { .. }) && self.ota.is_some() {
             hello.bootloader_version = (self.bootloader_version)();
-            hello.netcore_release = (self.netcore_release)();
+            hello.netcore_version = (self.netcore_version)();
         } else {
             hello.ota_revision = 0;
         }
@@ -221,7 +221,7 @@ impl Control {
             ),
             PropId::ProductId => Prop::ProductId(self.pid),
             PropId::Name => Prop::Name(self.settings.general.name.clone().into()),
-            PropId::NetCoreRelease => Prop::NetCoreRelease((self.netcore_release)()),
+            PropId::NetCoreVersion => Prop::NetCoreVersion((self.netcore_version)()),
             PropId::BootloaderVersion => Prop::BootloaderVersion((self.bootloader_version)()),
             PropId::FirmwareVersion => Prop::FirmwareVersion(
                 self.firmware_version_string

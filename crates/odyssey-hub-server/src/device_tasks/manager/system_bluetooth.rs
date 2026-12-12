@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use eros::Context as _;
 use odyssey_hub_common::device::{Device, DeviceGate, DfuMode, EventsTransport, Transport};
+use odyssey_hub_common::firmware_version::FirmwareVersion;
 use odyssey_protocol::v1::{Capabilities, Prop, PropId};
 use odyssey_usb::device::VmDevice;
 use parking_lot::Mutex;
@@ -209,6 +210,7 @@ async fn register(
     };
     let streams = !update_only && gate != DeviceGate::SchemaMismatch;
     let packet_control = !update_only && hello.capabilities.contains(Capabilities::DEVICE_CONTROL);
+    let netcore_version: FirmwareVersion = hello.netcore_version.parse().unwrap_or_default();
     // No `Transport` value names the system adapter: the units' OTA and device-list
     // handling for a Bluetooth-only unit keys on `UsbMux`.
     let device = Device {
@@ -224,9 +226,9 @@ async fn register(
         events_connected: streams,
         product_id: hello.product_id,
         name,
-        netcore_known: hello.netcore_release != 0,
-        netcore_release: hello.netcore_release,
-        bootloader_version: hello.bootloader_version,
+        netcore_known: netcore_version.known().is_some(),
+        netcore_version,
+        bootloader_version: hello.bootloader_version.parse().unwrap_or_default(),
     };
 
     let (commands, control_rx) = mpsc::channel(HANDLER_CHANNEL_CAPACITY);

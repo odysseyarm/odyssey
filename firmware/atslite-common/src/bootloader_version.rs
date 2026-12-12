@@ -2,14 +2,15 @@
 //! its flash region (see the `bootloader-info` crate).
 
 use bootloader_info::{BootloaderInfo, LEN};
+use odyssey_protocol::FirmwareVersionString;
 
-/// Version of the stage2 bootloader, `[0, 0, 0]` when it predates the record.
+/// Version of the stage2 bootloader, empty when it predates the record.
 ///
 /// The region end comes from `__stage2_bootloader_end` in `memory-*.kdl`, the same symbol the
 /// bootloader's own build script derives the record address from.
 ///
 /// Since: Unreleased.
-pub fn bootloader_version() -> [u32; 3] {
+pub fn bootloader_version() -> FirmwareVersionString {
     unsafe extern "C" {
         static __stage2_bootloader_end: u32;
     }
@@ -19,4 +20,6 @@ pub fn bootloader_version() -> [u32; 3] {
     // which is always mapped and readable; the bytes are plain data and any content parses.
     let bytes = unsafe { core::ptr::read_volatile(address) };
     BootloaderInfo::version_from_bytes(&bytes)
+        .and_then(|version| version.parse().ok())
+        .unwrap_or_default()
 }

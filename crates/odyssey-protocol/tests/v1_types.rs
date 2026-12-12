@@ -48,7 +48,7 @@ fn code_enums_encode_as_varints_and_decode_any_value() {
 fn capabilities_keep_their_ten_bits_and_unknown_bits() {
     let all = [
         Capabilities::BATTERY_STREAM,
-        Capabilities::NETCORE_RELEASE,
+        Capabilities::NETCORE_VERSION,
         Capabilities::AUTO_TRANSPORT,
         Capabilities::BOOTLOADER_VERSION,
         Capabilities::BOND_MANAGEMENT,

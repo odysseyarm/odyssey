@@ -38,7 +38,7 @@ pub const DATA_SCHEMA_HASH: [u8; 8] =
 pub const USB_INTERFACE_PROTOCOL: u8 = 2;
 
 /// Wire revision of the shared radio OTA codec. Zero denotes no updater in Hello.
-pub const OTA_PROTOCOL_REVISION: u8 = 2;
+pub const OTA_PROTOCOL_REVISION: u8 = 3;
 
 /// Wire revision of the marker pairing-window advertisement.
 pub const MARKER_PAIRING_STATE_REVISION: u8 = 1;

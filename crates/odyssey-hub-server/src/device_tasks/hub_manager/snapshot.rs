@@ -4,6 +4,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use odyssey_hub_common::device::{Device, DeviceGate, DfuMode, EventsTransport, Transport};
+use odyssey_hub_common::firmware_version::FirmwareVersion;
 use odyssey_protocol::v1::{Hello, Prop, PropId};
 use odyssey_usb::device::VmDevice;
 use tokio::sync::mpsc;
@@ -102,6 +103,7 @@ impl HubManager {
             hello.firmware_version.as_str(),
             hello.protocol,
         );
+        let netcore_version: FirmwareVersion = hello.netcore_version.parse().unwrap_or_default();
         let device = Device {
             uuid,
             transport: Transport::UsbMux,
@@ -121,9 +123,9 @@ impl HubManager {
             events_connected: false,
             product_id: hello.product_id,
             name: self.device_name(&vm_device, address).await,
-            netcore_known: hello.netcore_release != 0,
-            netcore_release: hello.netcore_release,
-            bootloader_version: hello.bootloader_version,
+            netcore_known: netcore_version.known().is_some(),
+            netcore_version,
+            bootloader_version: hello.bootloader_version.parse().unwrap_or_default(),
         };
 
         // A unit already connected over USB gets the BLE events merged into its handler.

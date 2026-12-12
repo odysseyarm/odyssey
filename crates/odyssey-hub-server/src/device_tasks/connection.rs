@@ -55,8 +55,8 @@ pub(super) fn unserved_radio_device(
         product_id: 0,
         name,
         netcore_known: false,
-        netcore_release: 0,
-        bootloader_version: [0, 0, 0],
+        netcore_version: FirmwareVersion::default(),
+        bootloader_version: FirmwareVersion::default(),
     }
 }
 

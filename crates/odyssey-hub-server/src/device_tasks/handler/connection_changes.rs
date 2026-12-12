@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use odyssey_hub_common::device::{DeviceGate, DfuMode, EventsTransport, Transport};
 use odyssey_hub_common::events::DeviceEventKind;
+use odyssey_hub_common::firmware_version::FirmwareVersion;
 use odyssey_protocol::v1::TransportMode;
 use odyssey_usb::device::{MuxDevice, VmDevice};
 use tracing::{info, warn};
@@ -36,9 +37,11 @@ impl DeviceHandler {
         self.hub_device = Some((hub, address));
         if !events_device.control_ready() {
             if self.connections.control_device.is_none() {
-                self.device.bootloader_version = events_device.hello().bootloader_version;
-                self.device.netcore_release = events_device.hello().netcore_release;
-                self.device.netcore_known = self.device.netcore_release != 0;
+                let hello = events_device.hello();
+                self.device.bootloader_version =
+                    hello.bootloader_version.parse().unwrap_or_default();
+                self.device.netcore_version = hello.netcore_version.parse().unwrap_or_default();
+                self.device.netcore_known = self.device.netcore_version.known().is_some();
                 self.connections.events_device = Some(events_device);
                 self.events_owner = Some(owner);
                 self.device.gate = DeviceGate::UpdateRequired;
@@ -135,7 +138,8 @@ impl DeviceHandler {
         // A unit with no cable has no USB control to read the net core
         // through, so ask over the packet stream instead.
         if self.connections.control_device.is_none()
-            && (self.device.netcore_release == 0 || self.device.bootloader_version == [0, 0, 0])
+            && (self.device.netcore_version.known().is_none()
+                || self.device.bootloader_version.known().is_none())
         {
             spawn_packet_probes(&self.self_tx, &events_device);
         }
@@ -334,25 +338,25 @@ impl DeviceHandler {
         }
     }
 
-    pub(super) async fn on_net_core_release(&mut self, release: u16) {
-        if self.device.netcore_release == release && self.device.netcore_known {
+    pub(super) async fn on_net_core_version(&mut self, version: FirmwareVersion) {
+        if self.device.netcore_version == version && self.device.netcore_known {
             return;
         }
         info!(
-            "Net core of {:02x?} reports release {release}",
+            "Net core of {:02x?} reports version {version}",
             self.device.uuid
         );
-        self.device.netcore_release = release;
+        self.device.netcore_version = version;
         self.device.netcore_known = true;
         self.send_device_update().await;
     }
 
-    pub(super) async fn on_bootloader_version(&mut self, version: [u32; 3]) {
+    pub(super) async fn on_bootloader_version(&mut self, version: FirmwareVersion) {
         if self.device.bootloader_version == version {
             return;
         }
         info!(
-            "Bootloader of {:02x?} reports version {version:?}",
+            "Bootloader of {:02x?} reports version {version}",
             self.device.uuid
         );
         self.device.bootloader_version = version;
@@ -385,9 +389,10 @@ impl DeviceHandler {
 
         self.device.transport = Transport::UsbMux;
         if let Some(events) = &self.connections.events_device {
-            self.device.netcore_release = events.hello().netcore_release;
-            self.device.netcore_known = self.device.netcore_release != 0;
-            self.device.bootloader_version = events.hello().bootloader_version;
+            let hello = events.hello();
+            self.device.netcore_version = hello.netcore_version.parse().unwrap_or_default();
+            self.device.netcore_known = self.device.netcore_version.known().is_some();
+            self.device.bootloader_version = hello.bootloader_version.parse().unwrap_or_default();
             if events.control_ready() {
                 spawn_packet_probes(&self.self_tx, events);
             }

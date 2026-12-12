@@ -8,7 +8,7 @@
 #[expect(clippy::print_stdout, reason = "build scripts talk to cargo on stdout")]
 mod build_stamp;
 #[cfg(any(feature = "std", test))]
-pub use build_stamp::{track_build_inputs, version_for};
+pub use build_stamp::{component_version_for, track_build_inputs, version_for};
 mod cargo_version;
 mod legacy_bootloader_version;
 #[cfg(kani)]
@@ -18,6 +18,8 @@ mod usb_revision;
 /// Since: Odyssey Desktop (unreleased).
 pub use cargo_version::parse_cargo_version;
 /// Since: Odyssey Desktop (unreleased).
-pub use legacy_bootloader_version::{legacy_bootloader_counter, legacy_bootloader_version};
+pub use legacy_bootloader_version::{
+    legacy_bootloader_counter, legacy_bootloader_version, legacy_netcore_counter,
+};
 /// Since: Odyssey Desktop (unreleased).
 pub use usb_revision::firmware_bcd_device;

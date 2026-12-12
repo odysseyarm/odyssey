@@ -15,7 +15,9 @@ use odyssey_protocol::v1::{
     HostHello, HostMsg, HostToDongle, MAX_HELLO_TRANSFER, MAX_OTA_DATA, MAX_RELAYED_TRANSFER,
     PropId, Request, Response, UnitMsg,
 };
-use odyssey_protocol::{AccelReport, BatteryReport, ImpactReport, List, MarkersReport};
+use odyssey_protocol::{
+    AccelReport, BatteryReport, FIRMWARE_VERSION_LEN, ImpactReport, List, MarkersReport,
+};
 use postcard_rpc::header::{VarHeader, VarKey, VarSeq};
 
 fn hello() -> Hello {
@@ -33,17 +35,18 @@ fn hello() -> Hello {
 
 #[test]
 fn widest_hello_fits_max_hello_transfer() {
+    let widest = || "9".repeat(FIRMWARE_VERSION_LEN).parse().expect("fits");
     let hello = Hello {
         kind: DeviceKind::Unknown(u16::MAX),
         product_id: u16::MAX,
         serial: [u8::MAX; 6],
-        firmware_version: "9".repeat(80).parse().expect("fits"),
+        firmware_version: widest(),
         protocol: [u16::MAX; 3],
         data_schema_hash: [u8::MAX; 8],
         capabilities: Capabilities(u32::MAX),
         ota_revision: u8::MAX,
-        bootloader_version: [u32::MAX; 3],
-        netcore_release: u16::MAX,
+        bootloader_version: widest(),
+        netcore_version: widest(),
         max_message: u16::MAX,
     };
     let mut buf = [0; MAX_HELLO_TRANSFER];
@@ -55,6 +58,7 @@ fn widest_hello_fits_max_hello_transfer() {
             result: Ok(Response::Hello(hello)),
         })
         .expect("the widest Hello fits MAX_HELLO_TRANSFER");
+    assert_eq!(writer.finish().len(), MAX_HELLO_TRANSFER);
 }
 
 #[test]
@@ -68,7 +72,7 @@ fn hello_encoding_is_pinned() {
         0, 7, 0,                      // protocol version
         0x08, 0xde, 0xad, 0xbe, 0xef, 1, 2, 3, 4, // data_schema_hash: serde_bytes, length 8
         0xff, 0x07,                   // capabilities 0x3ff = 127 + 7 * 128
-        2, 0, 0, 0, 0,                // OTA revision and installed component versions
+        3, 0, 0,                      // OTA revision, empty bootloader and net-core versions
         0x80, 0x04,                   // max_message 512 = 0 + 4 * 128
     ];
     let bytes = postcard::to_stdvec(&hello()).expect("hello encodes");
@@ -362,9 +366,9 @@ fn the_update_path_keys_are_pinned() {
             ERROR_KEY.to_bytes(),
         ],
         [
-            [0xad, 0x4f, 0x9e, 0xba, 0xba, 0xc2, 0x2b, 0x23],
-            [0xe0, 0x0b, 0xa5, 0x73, 0x5c, 0x8c, 0x21, 0x9a],
-            [0x86, 0x21, 0xa1, 0x07, 0x98, 0xb6, 0xac, 0xd3],
+            [0xb9, 0x82, 0xe8, 0x15, 0x05, 0x14, 0x9d, 0xd8],
+            [0x8a, 0x65, 0x5e, 0xa6, 0x4f, 0x15, 0x7c, 0x06],
+            [0x98, 0x7b, 0xa0, 0x81, 0xe9, 0xa7, 0x68, 0x72],
             [0xfd, 0xa5, 0xfa, 0xaf, 0x61, 0x64, 0x51, 0xd4],
         ]
     );
@@ -423,7 +427,7 @@ fn documented_examples_match_the_encoder() {
     #[rustfmt::skip]
     assert_eq!(
         transfer(&read_prop_request()),
-        [0x0c, 0xd0, 0xf8, 0xcc, 0x28, 0x33, 0x4b, 0xcf, 0x99, 0x10, 0x2c, 0x01, 0x02]
+        [0x0c, 0xd0, 0x2c, 0x71, 0xaa, 0xd0, 0x15, 0xb7, 0x8f, 0xd1, 0x2c, 0x01, 0x02]
     );
     let name =
         odyssey_protocol::v1::Prop::Name(odyssey_protocol::DeviceName::from_str_lossy("ody"));
@@ -435,7 +439,7 @@ fn documented_examples_match_the_encoder() {
             result: Ok(Response::Prop(name)),
         }),
         [
-            0x10, 0xd0, 0xf8, 0xcc, 0x28, 0x33, 0x4b, 0xcf, 0x99, 0x10, 0x2c, 0x01,
+            0x10, 0xd0, 0x2c, 0x71, 0xaa, 0xd0, 0x15, 0xb7, 0x8f, 0xd1, 0x2c, 0x01,
             0x02, 0x03, b'o', b'd', b'y',
         ]
     );

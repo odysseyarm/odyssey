@@ -657,7 +657,7 @@ let
         (board: [
           "firmware/${board}/Cargo.toml"
           "firmware/${board}-bootloader/Cargo.toml"
-          "firmware/${board}-net-core/src/main.rs"
+          "firmware/${board}-net-core/Cargo.toml"
         ])
         [
           "lite1"

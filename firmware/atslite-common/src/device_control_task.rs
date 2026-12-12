@@ -18,7 +18,7 @@ use crate::{power, settings};
 
 /// Features this firmware implements.
 const CAPABILITIES: Capabilities = Capabilities::BATTERY_STREAM
-    .union(Capabilities::NETCORE_RELEASE)
+    .union(Capabilities::NETCORE_VERSION)
     .union(Capabilities::AUTO_TRANSPORT)
     .union(Capabilities::BOOTLOADER_VERSION)
     .union(Capabilities::BOND_MANAGEMENT)
@@ -145,7 +145,7 @@ fn hello(origin: Origin, product_id: u16, firmware_version_string: &str) -> Hell
     );
     if matches!(origin, Origin::Ble { .. }) {
         hello.bootloader_version = crate::bootloader_version::bootloader_version();
-        hello.netcore_release = crate::ble::netcore::netcore_release();
+        hello.netcore_version = crate::ble::netcore::netcore_version();
     } else {
         hello.ota_revision = 0;
     }
@@ -186,8 +186,8 @@ async fn handle_request(
                     };
                     Prop::Name(DeviceName::from(name))
                 }
-                PropId::NetCoreRelease => {
-                    Prop::NetCoreRelease(crate::ble::netcore::netcore_release())
+                PropId::NetCoreVersion => {
+                    Prop::NetCoreVersion(crate::ble::netcore::netcore_version())
                 }
                 PropId::BootloaderVersion => {
                     Prop::BootloaderVersion(crate::bootloader_version::bootloader_version())

@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use backon::Retryable as _;
+use odyssey_hub_common::firmware_version::FirmwareVersion;
 use odyssey_protocol::v1::Capabilities;
 use odyssey_usb::Result;
 use odyssey_usb::device::VmDevice;
@@ -20,14 +21,22 @@ pub(super) enum ProbeLink {
 }
 
 impl ProbeLink {
-    async fn read(&self) -> Result<u16> {
+    async fn read(&self) -> Result<FirmwareVersion> {
         let (Self::Control(device) | Self::Packets(device)) = self;
-        device.read_netcore_release().await
+        Ok(device
+            .read_netcore_version()
+            .await?
+            .parse()
+            .unwrap_or_default())
     }
 
-    async fn read_bootloader_version(&self) -> Result<[u32; 3]> {
+    async fn read_bootloader_version(&self) -> Result<FirmwareVersion> {
         let (Self::Control(device) | Self::Packets(device)) = self;
-        device.read_bootloader_version().await
+        Ok(device
+            .read_bootloader_version()
+            .await?
+            .parse()
+            .unwrap_or_default())
     }
 
     /// Whether the unit's `Hello` lists `capability`.
@@ -40,29 +49,30 @@ impl ProbeLink {
 /// Gaps before each net core read.
 pub(super) const NETCORE_PROBE_DELAYS_S: [u64; 6] = [0, 1, 2, 4, 8, 15];
 
-/// Poll `read` for the net core release. Returns the release to report to the
+/// Poll `read` for the net core version. Returns the version to report to the
 /// handler, or `None` to leave it unknown.
 ///
 /// The application asks the net core itself once its BLE host is running and
 /// keeps asking while the net core is still starting, so a read right after
-/// connecting can legitimately come back 0. The probe retries with growing
+/// connecting can legitimately come back empty. The probe retries with growing
 /// gaps, and gives up for good after the last one: polling forever would only
 /// compete with the handler for the link. A failed or unanswered read never
-/// affects the device itself and leaves the release unknown.
+/// affects the device itself and leaves the version unknown.
 ///
-/// A 0 is only reported (as settled) when `settle_zero` and the *final* read
-/// itself answered 0: a net core that still says 0 after every retry has no
-/// release to report. An error or timeout after a 0 clears that, because the
-/// last word from the unit is then "no answer", not "0".
+/// An empty answer is only reported (as settled) when `settle_unreported` and the
+/// *final* read itself answered empty: a net core that still says nothing after
+/// every retry has no version to report. An error or timeout after an empty
+/// answer clears that, because the last word from the unit is then "no answer",
+/// not "none".
 async fn probe_net_core<F, Fut>(
     delays_s: &[u64],
-    settle_zero: bool,
+    settle_unreported: bool,
     is_closed: impl Fn() -> bool,
     mut read: F,
-) -> Option<u16>
+) -> Option<FirmwareVersion>
 where
     F: FnMut() -> Fut,
-    Fut: Future<Output = Result<u16>>,
+    Fut: Future<Output = Result<FirmwareVersion>>,
 {
     let (first_delay_s, later_delays_s) = delays_s.split_first()?;
     sleep(Duration::from_secs(*first_delay_s)).await;
@@ -73,17 +83,17 @@ where
                 return Err(ProbeMiss::Closed);
             };
             match tokio::time::timeout(Duration::from_secs(3), pending).await {
-                Ok(Ok(0)) => {
-                    debug!("Net core release not reported yet");
-                    Err(ProbeMiss::Zero)
+                Ok(Ok(version)) if version.known().is_none() => {
+                    debug!("Net core version not reported yet");
+                    Err(ProbeMiss::Unreported)
                 }
-                Ok(Ok(release)) => Ok(release),
+                Ok(Ok(version)) => Ok(version),
                 Ok(Err(e)) => {
-                    debug!("Could not read the net core release: {e}");
+                    debug!("Could not read the net core version: {e}");
                     Err(ProbeMiss::NoAnswer)
                 }
                 Err(_) => {
-                    debug!("Reading the net core release timed out");
+                    debug!("Reading the net core version timed out");
                     Err(ProbeMiss::NoAnswer)
                 }
             }
@@ -93,45 +103,45 @@ where
     .when(|miss| !matches!(miss, ProbeMiss::Closed))
     .await;
     match outcome {
-        Ok(release) => Some(release),
-        Err(ProbeMiss::Zero) => settle_zero.then_some(0),
+        Ok(version) => Some(version),
+        Err(ProbeMiss::Unreported) => settle_unreported.then(FirmwareVersion::default),
         Err(ProbeMiss::Closed | ProbeMiss::NoAnswer) => None,
     }
 }
 
-/// Why one net core read produced no release.
+/// Why one net core read produced no version.
 enum ProbeMiss {
     /// The device went away: stop probing.
     Closed,
-    /// The net core answered 0: it has not reported a release yet.
-    Zero,
+    /// The net core answered with no version: it has not reported one yet.
+    Unreported,
     /// The read failed or timed out.
     NoAnswer,
 }
 
-/// Read the net core release over `link` and hand it to the device's handler
+/// Read the net core version over `link` and hand it to the device's handler
 /// task. See [`probe_net_core`] for when a reading counts.
 ///
-/// Over the cable a settled 0 is real (the net core predates release
-/// reporting). Over Bluetooth a 0 is also what an unanswered read looks like,
-/// so only a positive release is reported there. A device protocol that cannot
-/// carry the property never starts a probe and stays unknown.
+/// Over the cable a settled empty answer is real (the net core predates version
+/// reporting). Over Bluetooth an empty answer is also what an unanswered read
+/// looks like, so only a real version is reported there. A device protocol that
+/// cannot carry the property never starts a probe and stays unknown.
 pub(super) fn spawn_netcore_probe(link: ProbeLink, handler: mpsc::Sender<DeviceTaskMessage>) {
-    if !link.supports(Capabilities::NETCORE_RELEASE) {
+    if !link.supports(Capabilities::NETCORE_VERSION) {
         return;
     }
     tokio::spawn(async move {
         let over_control = matches!(link, ProbeLink::Control(_));
-        let release = probe_net_core(
+        let version = probe_net_core(
             &NETCORE_PROBE_DELAYS_S,
             over_control,
             || handler.is_closed(),
             || link.read(),
         )
         .await;
-        if let Some(release) = release {
+        if let Some(version) = version {
             let _ = handler
-                .send(DeviceTaskMessage::SetNetCoreRelease(release))
+                .send(DeviceTaskMessage::SetNetCoreVersion(version))
                 .await;
         }
     });
@@ -141,16 +151,16 @@ pub(super) fn spawn_netcore_probe(link: ProbeLink, handler: mpsc::Sender<DeviceT
 /// the handler, or `None` when no read ever answered.
 ///
 /// Unlike the net core, the application answers from flash at once, so any
-/// answer settles the probe, including `[0, 0, 0]` from a bootloader that
+/// answer settles the probe, including unknown from a bootloader that
 /// predates the version record. Only a failed or timed-out read is retried.
 async fn probe_bootloader<F, Fut>(
     delays_s: &[u64],
     is_closed: impl Fn() -> bool,
     mut read: F,
-) -> Option<[u32; 3]>
+) -> Option<FirmwareVersion>
 where
     F: FnMut() -> Fut,
-    Fut: Future<Output = Result<[u32; 3]>>,
+    Fut: Future<Output = Result<FirmwareVersion>>,
 {
     let (first_delay_s, later_delays_s) = delays_s.split_first()?;
     sleep(Duration::from_secs(*first_delay_s)).await;
@@ -221,13 +231,25 @@ mod netcore_probe_tests {
 
     use super::*;
 
+    fn v(text: &str) -> FirmwareVersion {
+        text.parse().expect("valid version")
+    }
+
+    #[expect(clippy::unnecessary_wraps, reason = "scripted reads are results")]
+    fn unreported() -> Result<FirmwareVersion> {
+        Ok(FirmwareVersion::default())
+    }
+
     /// Runs the probe against a scripted unit. The script must cover every read.
-    async fn probe(script: Vec<Result<u16>>, settle_zero: bool) -> Option<u16> {
+    async fn probe(
+        script: Vec<Result<FirmwareVersion>>,
+        settle_unreported: bool,
+    ) -> Option<FirmwareVersion> {
         let delays = vec![0u64; script.len()];
         let script = RefCell::new(VecDeque::from(script));
         probe_net_core(
             &delays,
-            settle_zero,
+            settle_unreported,
             || false,
             || {
                 let next = script
@@ -240,34 +262,54 @@ mod netcore_probe_tests {
         .await
     }
 
-    fn failed() -> Result<u16> {
+    fn failed() -> Result<FirmwareVersion> {
         Err(odyssey_usb::Error::Closed)
     }
 
     #[tokio::test]
-    async fn zero_on_every_read_settles_at_zero_over_the_cable() {
-        assert_eq!(probe(vec![Ok(0), Ok(0), Ok(0)], true).await, Some(0));
+    async fn unreported_on_every_read_settles_as_unknown_over_the_cable() {
+        assert_eq!(
+            probe(vec![unreported(), unreported(), unreported()], true).await,
+            Some(FirmwareVersion::default())
+        );
     }
 
     #[tokio::test]
-    async fn zero_over_bluetooth_stays_unknown() {
-        assert_eq!(probe(vec![Ok(0), Ok(0), Ok(0)], false).await, None);
+    async fn unreported_over_bluetooth_stays_unknown() {
+        assert_eq!(
+            probe(vec![unreported(), unreported(), unreported()], false).await,
+            None
+        );
     }
 
     #[tokio::test]
-    async fn a_zero_followed_by_no_answer_stays_unknown() {
-        assert_eq!(probe(vec![Ok(0), failed(), failed()], true).await, None);
+    async fn unreported_followed_by_no_answer_stays_unknown() {
+        assert_eq!(
+            probe(vec![unreported(), failed(), failed()], true).await,
+            None
+        );
     }
 
     #[tokio::test]
-    async fn a_zero_is_settled_only_by_the_final_read_answering_zero() {
-        assert_eq!(probe(vec![failed(), Ok(0), Ok(0)], true).await, Some(0));
-        assert_eq!(probe(vec![Ok(0), Ok(0), failed()], true).await, None);
+    async fn unreported_is_settled_only_by_the_final_read_answering_so() {
+        assert_eq!(
+            probe(vec![failed(), unreported(), unreported()], true).await,
+            Some(FirmwareVersion::default())
+        );
+        assert_eq!(
+            probe(vec![unreported(), unreported(), failed()], true).await,
+            None
+        );
     }
 
     #[tokio::test]
-    async fn a_positive_release_is_reported_at_once() {
-        assert_eq!(probe(vec![Ok(0), Ok(3)], false).await, Some(3));
+    async fn a_reported_version_is_reported_at_once() {
+        assert_eq!(
+            probe(vec![unreported(), Ok(v("0.1.0"))], false).await,
+            Some(v("0.1.0"))
+        );
+        let dev = "0.1.1-dev+gabcdef012345";
+        assert_eq!(probe(vec![Ok(v(dev))], false).await, Some(v(dev)));
     }
 
     #[tokio::test]
@@ -279,7 +321,7 @@ mod netcore_probe_tests {
             || true,
             || {
                 *reads.borrow_mut() += 1;
-                async { Ok(0) }
+                async { unreported() }
             },
         )
         .await;
@@ -287,7 +329,9 @@ mod netcore_probe_tests {
         assert_eq!(*reads.borrow(), 0);
     }
 
-    async fn probe_bootloader_script(script: Vec<Result<[u32; 3]>>) -> Option<[u32; 3]> {
+    async fn probe_bootloader_script(
+        script: Vec<Result<FirmwareVersion>>,
+    ) -> Option<FirmwareVersion> {
         let delays = vec![0u64; script.len()];
         let script = RefCell::new(VecDeque::from(script));
         probe_bootloader(
@@ -305,30 +349,26 @@ mod netcore_probe_tests {
     }
 
     #[tokio::test]
-    async fn bootloader_without_a_record_settles_at_zero() {
+    async fn bootloader_without_a_record_settles_as_unknown() {
         assert_eq!(
-            probe_bootloader_script(vec![Ok([0, 0, 0])]).await,
-            Some([0, 0, 0])
+            probe_bootloader_script(vec![unreported()]).await,
+            Some(FirmwareVersion::default())
         );
     }
 
     #[tokio::test]
     async fn bootloader_read_is_retried_after_a_failed_read() {
         assert_eq!(
-            probe_bootloader_script(vec![failed_version(), Ok([0, 2, 1])]).await,
-            Some([0, 2, 1])
+            probe_bootloader_script(vec![failed(), Ok(v("0.2.1-dev"))]).await,
+            Some(v("0.2.1-dev"))
         );
     }
 
     #[tokio::test]
     async fn bootloader_stays_unknown_when_no_read_answers() {
         assert_eq!(
-            probe_bootloader_script(vec![failed_version(), failed_version()]).await,
+            probe_bootloader_script(vec![failed(), failed()]).await,
             None
         );
-    }
-
-    fn failed_version() -> Result<[u32; 3]> {
-        Err(odyssey_usb::Error::Closed)
     }
 }

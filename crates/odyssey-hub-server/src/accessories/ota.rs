@@ -47,11 +47,12 @@ pub(super) async fn update(
 
     let manifest = firmware::load_manifest()
         .map_err(|error| format!("Could not load firmware manifest: {error}"))?;
+    // The marker is single-core: it reports no net core and its entries carry no net-core image.
     let entry = firmware::select_firmware(
         &manifest,
         "marker-control-board",
         desktop_version,
-        status.netcore_release,
+        &semver::Version::new(0, 0, 0),
     )
     .offered
     .ok_or_else(|| "No marker firmware is installable; connect this marker by USB".to_string())?
@@ -95,35 +96,11 @@ pub(super) async fn update(
     )
     .map_err(|error| format!("Could not read verified marker app: {error}"))?;
 
-    let netcore_file = entry.files.get("net-core");
-    let netcore = if let Some(file) = netcore_file.filter(|file| {
-        file.release
-            .is_some_and(|release| release > status.netcore_release)
-    }) {
-        Some(
-            firmware::read_firmware(
-                "marker-control-board",
-                firmware::ReleaseSource::Application {
-                    version: &entry.version,
-                },
-                "net-core",
-                &file.sha256,
-                file.size,
-            )
-            .map_err(|error| format!("Could not read verified marker net-core: {error}"))?,
-        )
-    } else {
-        None
-    };
     let app_version = bundled;
     let app_image = firmware::ota::VerifiedImage {
         bytes: &app,
         manifest: app_file,
     };
-    let netcore_image = netcore
-        .as_ref()
-        .zip(netcore_file)
-        .map(|(bytes, manifest)| firmware::ota::VerifiedImage { bytes, manifest });
     let mut transport = MarkerOtaTransport { link, info };
     firmware::ota::send(
         &mut transport,
@@ -134,8 +111,9 @@ pub(super) async fn update(
             application: Some(app_image),
             app_a: None,
             app_b: None,
-            netcore: netcore_image,
+            netcore: None,
             app_version,
+            running_netcore: FirmwareVersion::default(),
             known_bootloader_floor: &MARKER_BOOTLOADER,
         },
     )
@@ -164,21 +142,20 @@ impl OtaTransport for MarkerOtaTransport<'_> {
     async fn verify_reconnected(
         &mut self,
         app_version: &FirmwareVersion,
-        netcore_release: u16,
+        _netcore_version: Option<&FirmwareVersion>,
     ) -> Result<bool, String> {
         let deadline = tokio::time::Instant::now() + APP_VERSION_TIMEOUT;
         loop {
             let _ = self.link.disconnect(false).await;
             tokio::time::sleep(RECONNECT_RETRY_DELAY).await;
             if self.link.connect_for_update(self.info).await.is_ok()
-                && let Ok(status) = read_status(self.link).await
+                && read_status(self.link).await.is_ok()
                 && self
                     .link
                     .marker_firmware_version()
                     .parse::<FirmwareVersion>()
                     .ok()
                     == Some(*app_version)
-                && status.netcore_release == netcore_release
             {
                 return Ok(true);
             }

@@ -11,7 +11,7 @@ pub(super) struct DfuImage {
 
 pub(super) struct ReleaseImage {
     pub(super) data: Vec<u8>,
-    pub(super) release: u16,
+    pub(super) version: semver::Version,
     pub(super) metadata: firmware::DfuMetadata,
 }
 
@@ -51,13 +51,13 @@ fn component(
     }
 }
 
-/// Net-core file and release counter.
+/// Net-core file and its published version.
 pub(super) fn published_release<'a>(
     entry: &'a FirmwareEntry,
     name: &str,
-) -> Option<(&'a FileEntry, u16)> {
+) -> Option<(&'a FileEntry, &'a semver::Version)> {
     let file = entry.files.get(name)?;
-    Some((file, file.release?))
+    Some((file, file.version.as_ref()?))
 }
 
 fn read_image(
@@ -105,19 +105,19 @@ impl Downloads {
             )
         })?;
         let netcore = match published_release(entry, "net-core") {
-            Some((file, release))
+            Some((file, version))
                 if include_netcore || steps.contains(&UpdateStep::FlashNetCore) =>
             {
-                tracing::info!("Downloading net-core release {}", release);
+                tracing::info!("Downloading net-core version {}", version);
                 let data = read_image(
                     device_type,
-                    firmware::ReleaseSource::NetCore { release },
+                    firmware::ReleaseSource::NetCore { version },
                     "net-core",
                     file,
                 )?;
                 Some(ReleaseImage {
                     data,
-                    release,
+                    version: version.clone(),
                     metadata: firmware::DfuMetadata {
                         component: component(device_type, "net-core", &entry.requires_bootloader)
                             .ok_or_else(|| {
@@ -214,7 +214,7 @@ mod tests {
             let entry = FirmwareEntry {
                 version: "1.0.0".into(),
                 requires_bootloader: semver::Version::new(0, 0, 0),
-                requires_netcore: 0,
+                requires_netcore: semver::Version::new(0, 0, 0),
                 min_desktop: "0.6.0".into(),
                 files: HashMap::from([(
                     present.into(),
@@ -222,7 +222,6 @@ mod tests {
                         sha256: "unused".into(),
                         size: 1,
                         version: None,
-                        release: None,
                     },
                 )]),
                 released: None,

@@ -1,9 +1,18 @@
+#[path = "../../crates/odyssey-version/src/build_stamp.rs"]
+pub mod build_stamp;
+
 use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::str::FromStr;
 use std::{env, fs, io};
 
 fn main() -> io::Result<()> {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    build_stamp::track_build_inputs(root);
+    println!(
+        "cargo:rustc-env=ODYSSEY_COMPONENT_VERSION={}",
+        build_stamp::component_version_for(env!("CARGO_PKG_VERSION"), root)
+    );
     let manifest =
         PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("Cargo sets manifest path"));
     let memory_path = manifest.join("../memory/memory-dongle.kdl");
@@ -61,7 +70,7 @@ fn main() -> io::Result<()> {
         out.join("bootloader_info.x"),
         format!(
             "SECTIONS {{\n  .bootloader_info {:#010x} : {{ KEEP(*(.bootloader_info)) }} > FLASH\n}}\nINSERT AFTER .gnu.sgstubs;\n",
-            stage.end() - 16
+            bootloader_info::address(u32::try_from(stage.end()).expect("flash addresses fit u32"))
         ),
     )?;
     println!("cargo:rustc-link-search={}", out.display());

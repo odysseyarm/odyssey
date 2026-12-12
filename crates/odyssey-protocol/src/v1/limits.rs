@@ -27,11 +27,13 @@ pub const DONGLE_TX: usize = MAX_RELAYED_TRANSFER + RELAY_OVERHEAD;
 pub const MAX_MESSAGE: usize = 264;
 /// Largest framed transfer holding one [`super::Hello`].
 ///
-/// Every field is at its widest and the firmware version string is 80 bytes. Sized for buffers
-/// that store a ready-made Hello, such as the marker board's Hello characteristic.
+/// Every field is at its widest and each version string is
+/// [`crate::FIRMWARE_VERSION_LEN`] bytes. Sized for buffers that store a ready-made Hello,
+/// such as the marker board's Hello characteristic. A tracker behind a dongle sends its Hello
+/// in one relayed transfer.
 ///
 /// Since: Unreleased.
-pub const MAX_HELLO_TRANSFER: usize = 196;
+pub const MAX_HELLO_TRANSFER: usize = 236;
 
 /// Bytes of a control `Relay` transfer besides its payload: the transfer's length prefix (2),
 /// the postcard-rpc header (10), the unit address with its length byte (7), the channel (1)
@@ -48,3 +50,4 @@ pub const MAX_RELAYED_TRANSFER: usize = 243;
 
 const _: () = assert!(MAX_RELAYED_TRANSFER <= BLE_SDU);
 const _: () = assert!(DONGLE_TX - 2 <= MAX_MESSAGE);
+const _: () = assert!(MAX_HELLO_TRANSFER <= MAX_RELAYED_TRANSFER);

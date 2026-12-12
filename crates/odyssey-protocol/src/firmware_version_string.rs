@@ -1,12 +1,18 @@
 use odyssey_protocol_macros::protocol_type;
 
-/// Complete firmware identity, bounded to 80 UTF-8 bytes.
+/// Longest firmware identity in UTF-8 bytes. Three identities fit one `Hello` inside
+/// [`crate::v1::MAX_RELAYED_TRANSFER`]; a Nightly stamp adds 37 bytes to its `X.Y.Z` core.
+///
+/// Since: Unreleased.
+pub const FIRMWARE_VERSION_LEN: usize = 60;
+
+/// Complete firmware identity, bounded to [`FIRMWARE_VERSION_LEN`] UTF-8 bytes.
 ///
 /// Since: Unreleased.
 #[protocol_type(no_cbor)]
 #[cfg_attr(feature = "serde", serde(transparent))]
 #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct FirmwareVersionString(pub heapless::String<80>);
+pub struct FirmwareVersionString(pub heapless::String<FIRMWARE_VERSION_LEN>);
 
 impl FirmwareVersionString {
     /// Return firmware identity as UTF-8 text.

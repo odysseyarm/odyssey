@@ -731,7 +731,7 @@ mod tests {
             Capabilities::default(),
             MAX_HELLO_TRANSFER as u16,
         );
-        let expected = Ok((MAX_HELLO_TRANSFER, identity));
+        let expected = Ok((clamp_ota_frame(MAX_HELLO_TRANSFER as u16), identity));
         let encode = |hello, key| {
             let mut buffer = [0; MAX_HELLO_TRANSFER];
             let mut writer = Writer::new(&mut buffer, MAX_HELLO_TRANSFER);

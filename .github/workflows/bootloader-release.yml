@@ -101,15 +101,19 @@ jobs:
         id: artifacts
         env:
           BOARD: ${{ needs.resolve.outputs.board }}
+          RELEASE: ${{ needs.resolve.outputs.release }}
         run: |
           set -eu
           if [ "$BOARD" = dongle ]; then
             package=dongle-dist
           else
             package="bootloader-dist-$BOARD"
+            # The published image reports its plain package version. The variable is
+            # read at evaluation time, so the build needs --impure.
+            export ODYSSEY_BUILD_VERSION="$RELEASE"
           fi
-          echo "package=$package" >> "$GITHUB_OUTPUT"
-          out=$(nix build -L --no-link --print-out-paths ".#$package")
+          out=$(nix build --impure -L --no-link --print-out-paths ".#$package")
+          echo "out=$out" >> "$GITHUB_OUTPUT"
           mkdir dist-bootloader
           if [ "$BOARD" = dongle ]; then
             for asset in bootloader-fanstel.zip bootloader-laird.zip bridge-fanstel.zip bridge-laird.zip; do
@@ -123,7 +127,7 @@ jobs:
       - uses: ./.github/actions/push-cache
         if: github.event_name != 'pull_request'
         with:
-          public-builds: '.#${{ steps.artifacts.outputs.package }}'
+          paths: ${{ steps.artifacts.outputs.out }}
           signing-key: ${{ secrets.NIX_SIGNING_KEY }}
           access-key-id: ${{ secrets.R2_ACCESS_KEY_ID }}
           secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}

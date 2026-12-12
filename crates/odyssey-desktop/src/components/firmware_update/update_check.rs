@@ -11,7 +11,7 @@ use odyssey_hub_common::device::{Device, DeviceGate, DfuMode, Transport};
 use odyssey_hub_common::firmware_version::FirmwareVersion;
 use odyssey_hub_server::firmware::{self, FirmwareManifest};
 
-use super::update_manager::RADIO_OTA_MIN_BOOTLOADER;
+use super::update_manager::{RADIO_OTA_MIN_BOOTLOADER, semver_of};
 use super::update_notes::{HeldBack, NetCoreBlocked};
 use super::update_state::{FACTORY_UPDATE_BODY, FirmwareUpdateState};
 
@@ -38,6 +38,15 @@ pub(super) fn is_ats_lite(device_type: &str) -> bool {
     matches!(device_type, "atslite1" | "legacy-atslite1")
 }
 
+/// Whether a published net core is newer than the running one. An unknown
+/// running net core counts as `0.0.0`, and a file without a version is always
+/// offered.
+fn netcore_update_offered(published: Option<&semver::Version>, running: FirmwareVersion) -> bool {
+    published.is_none_or(|published| {
+        *published > semver_of(running).unwrap_or(semver::Version::new(0, 0, 0))
+    })
+}
+
 /// Whether an ATS Lite has to be updated over USB because Bluetooth is not
 /// allowed for it yet.
 ///
@@ -59,11 +68,13 @@ fn ats_ble_update_needs_usb(
         return true;
     };
     let target_needs_new_bootloader = target.requires_bootloader > *installed_bootloader;
-    let netcore_update = target
-        .files
-        .get("net-core")
-        .and_then(|image| image.release)
-        .is_none_or(|release| release > device.netcore_release);
+    let netcore_update = netcore_update_offered(
+        target
+            .files
+            .get("net-core")
+            .and_then(|image| image.version.as_ref()),
+        device.netcore_version,
+    );
     target_needs_new_bootloader
         || netcore_update && installed_bootloader < &RADIO_OTA_MIN_BOOTLOADER
 }
@@ -116,20 +127,24 @@ pub(super) fn check_for_update_with_bootloader(
         manifest,
         device_type,
         &desktop_version(),
-        device.netcore_release,
+        &semver_of(device.netcore_version).unwrap_or(semver::Version::new(0, 0, 0)),
         radio_ota_bootloader,
     );
     // A zero the hub has not settled on yet can mean the net core has
     // not answered (e.g. right after a transport swap), so it is not
     // judged as "behind".
     let readable_netcore =
-        firmware::known_netcore_release(device.netcore_known, device.netcore_release);
+        firmware::known_netcore_version(device.netcore_known, device.netcore_version);
     let is_newer = |fw: &firmware::FirmwareEntry| {
         is_dfu_device
             || installed.map_or_else(
                 || {
                     update_required
-                        || firmware::is_worth_installing(fw, device_version, readable_netcore)
+                        || firmware::is_worth_installing(
+                            fw,
+                            device_version,
+                            readable_netcore.as_ref(),
+                        )
                 },
                 |installed| {
                     fw.version
@@ -145,8 +160,8 @@ pub(super) fn check_for_update_with_bootloader(
                                     && fw
                                         .files
                                         .get("net-core")
-                                        .and_then(|file| file.release)
-                                        .zip(readable_netcore)
+                                        .and_then(|file| file.version.as_ref())
+                                        .zip(readable_netcore.as_ref())
                                         .is_some_and(|(carried, running)| carried > running)
                         })
                 },
@@ -257,7 +272,7 @@ mod tests {
         let manifest: FirmwareManifest = serde_json::from_value(serde_json::json!({
             "version": 2,
             "devices": { "marker-control-board": { "firmwares": [{
-                "version": "0.1.1", "requires_bootloader": "0.0.1", "requires_netcore": 0,
+                "version": "0.1.1", "requires_bootloader": "0.0.1", "requires_netcore": "0.0.0",
                 "min_desktop": "0.7.3",
                 "files": { "app": { "sha256": "unused", "size": 1 } }
             }] } }
@@ -275,9 +290,9 @@ mod tests {
             events_connected: false,
             product_id: 0x5213,
             name: [0; 33],
-            netcore_release: 0,
+            netcore_version: FirmwareVersion::default(),
             netcore_known: false,
-            bootloader_version: [0, 0, 0],
+            bootloader_version: FirmwareVersion::default(),
             gate: DeviceGate::None,
         };
         assert!(!is_in_bootloader(&device));
@@ -314,7 +329,7 @@ mod tests {
                     serde_json::json!({
                         "version": version,
                         "requires_bootloader": "0.0.1",
-                        "requires_netcore": 0,
+                        "requires_netcore": "0.0.0",
                         "min_desktop": "0.7.3",
                         "files": { "app": { "sha256": "unused", "size": 1 } }
                     })
@@ -340,9 +355,9 @@ mod tests {
             events_connected: false,
             product_id: 0x5213,
             name: [0; 33],
-            netcore_release: 0,
+            netcore_version: FirmwareVersion::default(),
             netcore_known: false,
-            bootloader_version: [0, 0, 0],
+            bootloader_version: FirmwareVersion::default(),
             gate: DeviceGate::None,
         };
         let state = check_for_update(
@@ -391,7 +406,7 @@ mod tests {
         let manifest: FirmwareManifest = serde_json::from_value(serde_json::json!({
             "version": 2,
             "devices": { "marker-control-board": { "firmwares": [{
-                "version": older, "requires_bootloader": "0.0.1", "requires_netcore": 0,
+                "version": older, "requires_bootloader": "0.0.1", "requires_netcore": "0.0.0",
                 "min_desktop": "0.7.3",
                 "files": { "app": { "sha256": "unused", "size": 1 } }
             }] } }
@@ -409,9 +424,9 @@ mod tests {
             events_connected: false,
             product_id: 0x5213,
             name: [0; 33],
-            netcore_release: 0,
+            netcore_version: FirmwareVersion::default(),
             netcore_known: false,
-            bootloader_version: [0, 0, 0],
+            bootloader_version: FirmwareVersion::default(),
             gate: DeviceGate::UpdateRequired,
         };
         assert!(matches!(
@@ -427,18 +442,18 @@ mod tests {
                 {
                     "version": "0.3.0",
                     "requires_bootloader": "0.2.0",
-                    "requires_netcore": 0,
+                    "requires_netcore": "0.0.0",
                     "min_desktop": "0.0.0",
                     "files": {
                         "app-a": { "sha256": "unused", "size": 8 },
                         "app-b": { "sha256": "unused", "size": 8 },
-                        "net-core": { "sha256": "unused", "size": 8, "release": 2 }
+                        "net-core": { "sha256": "unused", "size": 8, "version": "0.0.2" }
                     }
                 },
                 {
                     "version": "0.2.0",
                     "requires_bootloader": "0.2.0",
-                    "requires_netcore": 0,
+                    "requires_netcore": "0.0.0",
                     "min_desktop": "0.0.0",
                     "files": {
                         "app-a": { "sha256": "unused", "size": 8 },
@@ -461,9 +476,9 @@ mod tests {
             events_connected: true,
             product_id: 0x5211,
             name: [0; 33],
-            netcore_release: 1,
+            netcore_version: "0.0.1".parse().unwrap(),
             netcore_known: false,
-            bootloader_version: [0, 0, 0],
+            bootloader_version: FirmwareVersion::default(),
             gate: DeviceGate::None,
         };
 
@@ -492,5 +507,21 @@ mod tests {
             check_for_update(&manifest, &device, &FirmwareUpdateState::Idle),
             FirmwareUpdateState::NeedsUsbConnection { .. }
         ));
+    }
+
+    #[test]
+    fn netcore_update_follows_published_version() {
+        let published = semver::Version::new(0, 1, 0);
+        let running = |text: &str| text.parse::<FirmwareVersion>().unwrap();
+        assert!(netcore_update_offered(Some(&published), running("0.0.3")));
+        assert!(netcore_update_offered(
+            Some(&published),
+            FirmwareVersion::default()
+        ));
+        assert!(!netcore_update_offered(
+            Some(&published),
+            running("0.1.1-dev+g0123456789ab")
+        ));
+        assert!(!netcore_update_offered(Some(&published), running("0.1.0")));
     }
 }

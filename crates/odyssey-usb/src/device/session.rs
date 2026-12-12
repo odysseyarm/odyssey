@@ -131,8 +131,8 @@ mod tests {
             data_schema_hash: hash,
             capabilities: Capabilities::default(),
             ota_revision: 0,
-            bootloader_version: [0; 3],
-            netcore_release: 0,
+            bootloader_version: FirmwareVersionString::default(),
+            netcore_version: FirmwareVersionString::default(),
             max_message: 512,
         }
     }

@@ -37,11 +37,6 @@ impl Crate {
             .join("release")
             .join(self.bin)
     }
-
-    /// The net-core `main.rs` that declares its release counter.
-    pub(super) fn main_rs(&self) -> String {
-        format!("{}/src/main.rs", self.dir)
-    }
 }
 
 pub(super) struct Board {

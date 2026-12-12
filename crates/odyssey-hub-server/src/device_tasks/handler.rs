@@ -373,8 +373,8 @@ impl DeviceHandler {
                 self.on_add_control_device(device, dfu, transport_selection)
                     .await;
             }
-            DeviceTaskMessage::SetNetCoreRelease(release) => {
-                self.on_net_core_release(release).await;
+            DeviceTaskMessage::SetNetCoreVersion(version) => {
+                self.on_net_core_version(version).await;
             }
             DeviceTaskMessage::SetBootloaderVersion(version) => {
                 self.on_bootloader_version(version).await;

@@ -110,7 +110,7 @@ fn offered(
     if installed == [0; 3] {
         return None;
     }
-    let entry = firmware::select_firmware(manifest, "dongle", &desktop_version(), 0).offered?;
+    let entry = firmware::select_firmware(manifest, "dongle", &desktop_version(), &semver::Version::new(0, 0, 0)).offered?;
     let newer = match identity.known() {
         Some(identity) => entry
             .version
@@ -189,7 +189,7 @@ pub(crate) fn dongle_update_cards(
                 let manifest = manifest?;
                 // The hub reports no firmware version for a dongle below protocol 1, which any release replaces.
                 if target.in_bootloader || dongle_state == DongleState::UpdateRequired {
-                    firmware::select_firmware(manifest, "dongle", &desktop_version(), 0)
+                    firmware::select_firmware(manifest, "dongle", &desktop_version(), &semver::Version::new(0, 0, 0))
                         .offered
                         .filter(|entry| !setup || supports_setup(entry))
                 } else {
@@ -342,7 +342,7 @@ mod tests {
 
     fn manifest(entries: &[(&str, &str)]) -> FirmwareManifest {
         let firmwares: Vec<_> = entries.iter().map(|(version, min_desktop)| {
-            serde_json::json!({ "version": version, "requires_bootloader": "0.0.0", "requires_netcore": 0, "min_desktop": min_desktop, "files": {} })
+            serde_json::json!({ "version": version, "requires_bootloader": "0.0.0", "requires_netcore": "0.0.0", "min_desktop": min_desktop, "files": {} })
         }).collect();
         serde_json::from_value(serde_json::json!({ "version": 2, "devices": { "dongle": { "firmwares": firmwares } } })).unwrap()
     }

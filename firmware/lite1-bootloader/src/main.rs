@@ -52,7 +52,7 @@ const VERSION: [u32; 3] = odyssey_version::parse_cargo_version(env!("CARGO_PKG_V
 #[used]
 #[unsafe(link_section = ".bootloader_info")]
 static BOOTLOADER_INFO: bootloader_info::BootloaderInfo =
-    bootloader_info::BootloaderInfo::new(VERSION);
+    bootloader_info::BootloaderInfo::new(env!("ODYSSEY_COMPONENT_VERSION"));
 const BOOTLOADER_BCD_DEVICE: u16 = odyssey_version::firmware_bcd_device(VERSION[0]);
 const SLOT_A: u8 = 0;
 const SLOT_B: u8 = 1;
@@ -1111,8 +1111,8 @@ async fn main(spawner: Spawner) -> ! {
             ResetDeferred,
             active_bank_is_a,
         );
-        state.set_firmware_version(env!("CARGO_PKG_VERSION"));
-        state.set_bootloader_label(concat!("BOOTLOADER ", env!("CARGO_PKG_VERSION")));
+        state.set_firmware_version(env!("ODYSSEY_COMPONENT_VERSION"));
+        state.set_bootloader_label(concat!("BOOTLOADER ", env!("ODYSSEY_COMPONENT_VERSION")));
         state.set_download_started_flag(&download_started);
 
         let mut builder = Builder::new(

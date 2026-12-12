@@ -121,7 +121,7 @@ pub async fn object_mode<'a, P: Platform>(
         firmware_version_string: ctx.firmware_version_string,
         capabilities: P::CAPABILITIES,
         settings: ctx.settings,
-        netcore_release: P::netcore_release,
+        netcore_version: P::netcore_version,
         bootloader_version: P::bootloader_version,
         set_ble_name: P::set_ble_name,
         data_mode: ctx.data_mode,

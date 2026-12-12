@@ -55,8 +55,8 @@ fn device(control: bool) -> Device {
         product_id: 0,
         name: Device::name_bytes(""),
         netcore_known: false,
-        netcore_release: 0,
-        bootloader_version: [0, 0, 0],
+        netcore_version: FirmwareVersion::default(),
+        bootloader_version: FirmwareVersion::default(),
         gate: DeviceGate::None,
     }
 }
@@ -116,7 +116,6 @@ fn answer(request: &Request, usb_mode: bool) -> Result<Response, WireError> {
                 staged: 0,
                 receiving: None,
                 offset: 0,
-                netcore_release: 0,
             }
             .encode(),
         )),
@@ -521,24 +520,28 @@ async fn unknown_config_kind_is_refused() {
         .expect_err("the handler refuses the request");
 }
 
+fn version(text: &str) -> FirmwareVersion {
+    text.parse().expect("valid version")
+}
+
 #[tokio::test]
-async fn net_core_release_is_published_once_per_change() {
+async fn net_core_version_is_published_once_per_change() {
     let mut harness = start_handler(device(false));
     harness
         .commands
-        .send(DeviceTaskMessage::SetNetCoreRelease(7))
+        .send(DeviceTaskMessage::SetNetCoreVersion(version("0.1.1-dev")))
         .await
         .unwrap();
     let Message::UpdateDevice(updated) = harness.next_message().await else {
         panic!("expected UpdateDevice");
     };
-    assert_eq!(updated.netcore_release, 7);
+    assert_eq!(updated.netcore_version, version("0.1.1-dev"));
     assert!(updated.netcore_known);
 
-    // Reporting the same release again is not news.
+    // Reporting the same version again is not news.
     harness
         .commands
-        .send(DeviceTaskMessage::SetNetCoreRelease(7))
+        .send(DeviceTaskMessage::SetNetCoreVersion(version("0.1.1-dev")))
         .await
         .unwrap();
     harness.barrier().await;
@@ -550,17 +553,17 @@ async fn bootloader_version_is_published_once_per_change() {
     let mut harness = start_handler(device(false));
     harness
         .commands
-        .send(DeviceTaskMessage::SetBootloaderVersion([0, 2, 1]))
+        .send(DeviceTaskMessage::SetBootloaderVersion(version("0.2.1")))
         .await
         .unwrap();
     let Message::UpdateDevice(updated) = harness.next_message().await else {
         panic!("expected UpdateDevice");
     };
-    assert_eq!(updated.bootloader_version, [0, 2, 1]);
+    assert_eq!(updated.bootloader_version, version("0.2.1"));
 
     harness
         .commands
-        .send(DeviceTaskMessage::SetBootloaderVersion([0, 2, 1]))
+        .send(DeviceTaskMessage::SetBootloaderVersion(version("0.2.1")))
         .await
         .unwrap();
     harness.barrier().await;

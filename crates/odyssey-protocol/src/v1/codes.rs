@@ -34,7 +34,7 @@ code_enum! {
         Uuid = 0,
         ProductId = 1,
         Name = 2,
-        NetCoreRelease = 3,
+        NetCoreVersion = 3,
         BootloaderVersion = 4,
         FirmwareVersion = 5,
     }

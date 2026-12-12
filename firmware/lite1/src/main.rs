@@ -261,7 +261,7 @@ async fn main(spawner: Spawner) {
     let nvmc = NVMC.init_with(|| Mutex::new(RefCell::new(Nvmc::new(p.NVMC))));
     defmt::info!("NVMC initialized");
     spawner.spawn(
-        atslite_common::ota::task(ota_flash_slots(nvmc), ble::netcore::netcore_release).unwrap(),
+        atslite_common::ota::task(ota_flash_slots(nvmc)).unwrap(),
     );
 
     Phase::Settings.publish();

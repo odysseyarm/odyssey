@@ -1,5 +1,6 @@
 //! Traits each board crate (legacy-vm, legacy-atslite) implements so the core
 //! logic here stays board-independent.
+use crate::odyssey_protocol::FirmwareVersionString;
 use crate::odyssey_protocol::v1::{Capabilities, HostMsg, Request, UnitMsg};
 
 /// One IMU sample.
@@ -213,18 +214,18 @@ pub trait Platform {
     /// Since: Odyssey Desktop 0.7.0.
     fn set_ble_name(_name: &str) {}
 
-    /// Net-core release counter, 0 when unknown or when the platform has no net core.
-    ///
-    /// Since: Odyssey Desktop 0.7.0.
-    fn netcore_release() -> u16 {
-        0
-    }
-
-    /// Stage2 bootloader version, `[0, 0, 0]` when unknown or when the platform has no
-    /// versioned bootloader.
+    /// Net-core version, empty when unknown or when the platform has no net core.
     ///
     /// Since: Unreleased.
-    fn bootloader_version() -> [u32; 3] {
-        [0, 0, 0]
+    fn netcore_version() -> FirmwareVersionString {
+        FirmwareVersionString::default()
+    }
+
+    /// Stage2 bootloader version, empty when unknown or when the platform has no versioned
+    /// bootloader.
+    ///
+    /// Since: Unreleased.
+    fn bootloader_version() -> FirmwareVersionString {
+        FirmwareVersionString::default()
     }
 }

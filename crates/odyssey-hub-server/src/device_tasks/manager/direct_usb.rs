@@ -519,8 +519,8 @@ fn direct_usb_device(metadata: &DirectUsbMetadata<'_>, probed: &ProbedUsbDevice)
         product_id: hello.product_id,
         name: Device::name_bytes(metadata.product_name),
         netcore_known: false,
-        netcore_release: 0,
-        bootloader_version: [0, 0, 0],
+        netcore_version: FirmwareVersion::default(),
+        bootloader_version: FirmwareVersion::default(),
     }
 }
 
@@ -553,8 +553,8 @@ fn unserved_usb_device(
         product_id: metadata.product_id,
         name: Device::name_bytes(metadata.product_name),
         netcore_known: false,
-        netcore_release: 0,
-        bootloader_version: [0, 0, 0],
+        netcore_version: FirmwareVersion::default(),
+        bootloader_version: FirmwareVersion::default(),
     }
 }
 
