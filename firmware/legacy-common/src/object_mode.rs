@@ -108,7 +108,7 @@ pub async fn object_mode<'a, P: Platform>(
     defmt::info!("Entering Object Mode on {}", P::NAME);
     let mut pkt_rcv = RequestReader::new(&mut ctx.usb_rcv);
     let pkt_channel = Channel::<UnitMsg, 64>::new();
-    let reply_channel = Channel::<UnitMsg, 4>::new();
+    let reply_channel = Channel::<(UnitMsg, u32), 4>::new();
     let stream_infos = StreamInfos::new();
     let impact_settings = ImpactSettings::new(&ctx.settings.general);
     let near = ctx.paj7025r2;
@@ -197,7 +197,7 @@ async fn usb_rcv_loop<'d, P: Platform>(
     paj7025r2: &AsyncMutex<NoopRawMutex, Paj<'d>>,
     paj7025r3: &AsyncMutex<NoopRawMutex, Paj<'d>>,
     stream_infos: &StreamInfos,
-    usb_replies: Sender<'_, UnitMsg, 4>,
+    usb_replies: Sender<'_, (UnitMsg, u32), 4>,
     pkt_rcv: &mut RequestReader<'_>,
     usb_configured: UsbConfigHandle,
     control: &mut Control,
@@ -395,7 +395,7 @@ async fn usb_rcv_loop<'d, P: Platform>(
                     .chain(event);
                 for msg in responses {
                     match link {
-                        Link::Usb { .. } => usb_replies.send(msg).await,
+                        Link::Usb { generation } => usb_replies.send((msg, generation)).await,
                         Link::Ble { .. } => {
                             let queue = if msg.is_report() {
                                 l2cap_channels.data_tx()
@@ -431,7 +431,7 @@ async fn usb_rcv_loop<'d, P: Platform>(
 async fn usb_snd_loop<L: L2capChannels>(
     usb_snd: &mut UsbTx,
     reports: Receiver<'_, UnitMsg, 64>,
-    usb_replies: Receiver<'_, UnitMsg, 4>,
+    usb_replies: Receiver<'_, (UnitMsg, u32), 4>,
     usb_configured: UsbConfigHandle,
     l2cap_channels: &L,
     data_mode: fn() -> TransportMode,
@@ -439,17 +439,10 @@ async fn usb_snd_loop<L: L2capChannels>(
     let control = async {
         let replies = usb::replies();
         loop {
-            let msg = match select(usb_replies.receive(), replies.receive()).await {
-                Either::First(msg) => msg,
-                // Answers of the board's control task, for the connection that asked.
-                Either::Second((msg, generation)) => {
-                    if generation != usb::generation() {
-                        continue;
-                    }
-                    msg
-                }
+            let (msg, generation) = match select(usb_replies.receive(), replies.receive()).await {
+                Either::First(reply) | Either::Second(reply) => reply,
             };
-            if transport::queued_transport(&msg, data_mode(), usb::is_active()).is_some() {
+            if generation == usb::generation() && usb::is_active() {
                 write_usb(&mut usb_snd.control, &msg, usb_configured).await;
             }
         }

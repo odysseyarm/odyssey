@@ -73,11 +73,14 @@ impl UsbConfigHandle {
     }
 
     async fn wait_for(&self, active: bool) {
+        let start = generation();
         let mut receiver = self
             .watch
             .receiver()
             .expect("no more than USB_STATE_WAITERS tasks wait on the USB state at once");
-        receiver.get_and(|state| *state == active).await;
+        receiver
+            .get_and(|state| *state == active || (!active && generation() != start))
+            .await;
     }
 }
 

@@ -31,15 +31,13 @@ impl From<Transfer> for DongleToHost {
     }
 }
 
-/// Transfers from BLE units on their way to USB, one queue per bulk IN endpoint so that reports
-/// the host does not read cannot hold back control transfers. Each entry holds a full transfer,
-/// so the depths add up to the 16 entries of RAM one shared queue used.
+/// Separate queues keep unread reports from blocking control transfers.
 pub(crate) struct DevicePacketChannel {
     pub(crate) control: DevicePacketQueue<4>,
     pub(crate) data: DevicePacketQueue<12>,
 }
 
-pub(crate) type DevicePacketQueue<const N: usize> = Channel<ThreadModeRawMutex, Transfer, N>;
+pub(crate) type DevicePacketQueue<const N: usize> = Channel<ThreadModeRawMutex, (Transfer, u32), N>;
 
 impl DevicePacketChannel {
     pub(crate) const fn new() -> Self {

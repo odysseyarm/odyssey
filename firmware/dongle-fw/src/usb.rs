@@ -301,6 +301,13 @@ impl embassy_usb::Handler for MyHandler {
 // instances, and boot confirmation.
 static USB_CONFIG_WATCH: Watch<ThreadModeRawMutex, bool, 5> = Watch::new();
 
+pub(crate) fn configured_generation() -> Option<u32> {
+    USB_CONFIG_WATCH
+        .try_get()
+        .filter(|&active| active)
+        .map(|_| generation())
+}
+
 pub(crate) fn usb_config_receiver() -> DynReceiver<'static, bool> {
     USB_CONFIG_WATCH
         .dyn_receiver()
