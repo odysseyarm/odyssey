@@ -2,8 +2,9 @@
 
 use odyssey_protocol::DeviceName;
 use odyssey_protocol::v1::frame::{Item, Reader, Writer};
+use odyssey_protocol::v1::rpc::wire_key;
 use odyssey_protocol::v1::{Channel, HostMsg, Prop, PropId, Request};
-use postcard_rpc::Key;
+use postcard_rpc::{Key, Key4};
 use postcard_rpc::header::{VarHeader, VarKey, VarSeq};
 
 /// Encodes to the same byte as `PropId::Name` under a different schema.
@@ -13,11 +14,11 @@ pub struct ChangedPropId(pub u8);
 #[test]
 fn a_changed_payload_schema_refuses_only_its_own_command() {
     let changed = Key::for_path::<(ChangedPropId, Prop)>("odyssey/Request/ReadProp");
-    assert_ne!(changed.to_bytes(), Request::ReadProp(PropId::Name).key());
+    assert_ne!(wire_key(changed), Request::ReadProp(PropId::Name).key());
 
     let mut packet = [0; 64];
     let (header, body) = VarHeader {
-        key: VarKey::Key8(changed),
+        key: VarKey::Key4(Key4::from_key8(changed)),
         seq_no: VarSeq::Seq2(17),
     }
     .write_to_slice(&mut packet)
@@ -60,7 +61,7 @@ fn a_reply_only_schema_change_refuses_a_write_before_dispatch() {
         .expect("fits");
     let compatible = writer.finish();
     let mut incompatible = compatible.to_vec();
-    incompatible[2..10].copy_from_slice(&changed_reply.to_bytes());
+    incompatible[2..6].copy_from_slice(&wire_key(changed_reply));
     assert!(matches!(
         Reader::<HostMsg>::new(Channel::Control, &incompatible).next(),
         Some(Item::Undecodable(42))

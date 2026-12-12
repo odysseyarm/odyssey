@@ -20,12 +20,13 @@ pub const MAGIC: u32 = 0x4F42_4C53;
 /// the Odyssey protocol.
 ///
 /// Since: Unreleased.
-pub const MAX_VERSION: usize = 60;
+pub const MAX_VERSION: usize = 52;
 
-/// Size of the record in bytes: the magic, the text length, the text, and zero padding.
+/// Size of the record in bytes: the magic, the text length, the text, and zero padding to a
+/// whole flash word.
 ///
 /// Since: Unreleased.
-pub const LEN: usize = 68;
+pub const LEN: usize = 60;
 
 /// The record a bootloader embeds. Layout is frozen: the magic little-endian, one
 /// length byte, then the UTF-8 version text padded with zeros.
@@ -142,6 +143,6 @@ mod tests {
 
     #[test]
     fn record_sits_in_last_bytes_of_region() {
-        assert_eq!(address(0x2000 + 44 * 1024), 0xCFBC);
+        assert_eq!(address(0x2000 + 44 * 1024), 0xCFC4);
     }
 }

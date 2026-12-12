@@ -624,7 +624,7 @@ impl Unit {
             match item {
                 Item::Message(HostMsg::Request { id, body }) => self.request(id, body, link, io),
                 Item::Undecodable(id) => {
-                    self.answer(id, ERROR_KEY.to_bytes(), Err(Error::Unsupported), link, io);
+                    self.answer(id, ERROR_KEY, Err(Error::Unsupported), link, io);
                 }
                 Item::Unknown(tag) => io.errors.unsupported(("unknown host message", tag)),
                 Item::Malformed(_) => io
@@ -637,7 +637,7 @@ impl Unit {
     fn answer(
         &self,
         id: u16,
-        key: [u8; 8],
+        key: odyssey_protocol::v1::rpc::WireKey,
         result: Result<Response, Error>,
         link: Link,
         io: &mut Io<'_>,

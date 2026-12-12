@@ -606,7 +606,7 @@ pub(super) mod test_dongle {
     pub(in crate::device) struct Dongle {
         pub(in crate::device) requests: mpsc::Receiver<Vec<u8>>,
         pub(in crate::device) replies: mpsc::Sender<(Channel, Vec<u8>)>,
-        pub(super) keys: HashMap<u16, [u8; 8]>,
+        pub(super) keys: HashMap<u16, odyssey_protocol::v1::rpc::WireKey>,
     }
 
     pub(in crate::device) fn dongle_hello() -> Hello {

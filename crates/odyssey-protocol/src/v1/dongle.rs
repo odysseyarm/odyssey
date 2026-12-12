@@ -164,7 +164,7 @@ pub enum DongleToHost {
         /// Id of the request.
         id: u16,
         /// Endpoint key echoed from the request, or the generic error key.
-        key: [u8; 8],
+        key: super::WireKey,
         /// The answer, or why the dongle refused.
         result: Result<DongleResponse, Error>,
     },

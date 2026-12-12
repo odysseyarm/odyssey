@@ -22,7 +22,7 @@ use bt_hci::controller::ControllerCmdSync;
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_time::{Duration, Timer, with_timeout};
-use odyssey_protocol::FirmwareVersionString;
+use odyssey_protocol::{FIRMWARE_VERSION_LEN, FirmwareVersionString};
 use trouble_host::prelude::{Controller, PacketPool, Stack};
 
 cmd! {
@@ -31,7 +31,7 @@ cmd! {
         Params = ();
         ReadNetCoreVersionReturn {
             len: u8,
-            text: [u8; 60],
+            text: [u8; FIRMWARE_VERSION_LEN],
         }
     }
 }
@@ -148,7 +148,7 @@ where
             };
             let release = { ret.release };
             if release >= 1 {
-                let mut text = heapless::String::<60>::new();
+                let mut text = heapless::String::<FIRMWARE_VERSION_LEN>::new();
                 let _ = write!(text, "0.0.{release}");
                 store(FirmwareVersionString(text));
             }

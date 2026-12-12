@@ -38,20 +38,20 @@ use crate::icmsg_config::ALIGN;
 
 /// Version of this net-core image, stamped by `build.rs`.
 const VERSION: &str = env!("ODYSSEY_COMPONENT_VERSION");
-const _: () = assert!(!VERSION.is_empty() && VERSION.len() <= 60);
+const _: () = assert!(!VERSION.is_empty() && VERSION.len() <= 52);
 
 /// Vendor-specific HCI command (OGF 0x3F, OCF 0x3F1) that returns [`VERSION`]. The net core answers
 /// it itself and the SoftDevice Controller never sees it.
 const OPCODE_READ_VERSION: u16 = 0xFFF1;
 
-/// Return parameters after the status: one length byte and the text zero-padded to 60 bytes, so
+/// Return parameters after the status: one length byte and the text zero-padded to 52 bytes, so
 /// the application can read a fixed-size return.
-const VERSION_RETURN_LEN: usize = 1 + 60;
+const VERSION_RETURN_LEN: usize = 1 + 52;
 /// Whole H4 event: indicator, event code, plen, then plen bytes.
 const VERSION_REPLY_LEN: usize = 3 + 4 + VERSION_RETURN_LEN;
 
-/// H4 Command Complete event for [`OPCODE_READ_VERSION`]: indicator 0x04, event 0x0E, plen 65
-/// (command credit 1, opcode, status 0 and the 61 return bytes), credit 1, the opcode
+/// H4 Command Complete event for [`OPCODE_READ_VERSION`]: indicator 0x04, event 0x0E, plen 57
+/// (command credit 1, opcode, status 0 and the 53 return bytes), credit 1, the opcode
 /// little-endian, status 0, text length, then the UTF-8 text padded with zeros.
 const fn read_version_reply() -> [u8; VERSION_REPLY_LEN] {
     let op = OPCODE_READ_VERSION.to_le_bytes();

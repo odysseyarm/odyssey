@@ -1,10 +1,10 @@
 use odyssey_protocol_macros::protocol_type;
 
 /// Longest firmware identity in UTF-8 bytes. Three identities fit one `Hello` inside
-/// [`crate::v1::MAX_RELAYED_TRANSFER`]; a Nightly stamp adds 37 bytes to its `X.Y.Z` core.
+/// [`crate::v1::MAX_RELAYED_TRANSFER`]; a Nightly stamp adds 39 bytes to its `X.Y.Z` core.
 ///
 /// Since: Unreleased.
-pub const FIRMWARE_VERSION_LEN: usize = 60;
+pub const FIRMWARE_VERSION_LEN: usize = 52;
 
 /// Complete firmware identity, bounded to [`FIRMWARE_VERSION_LEN`] UTF-8 bytes.
 ///

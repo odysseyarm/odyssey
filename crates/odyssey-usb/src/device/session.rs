@@ -134,6 +134,7 @@ mod tests {
             bootloader_version: FirmwareVersionString::default(),
             netcore_version: FirmwareVersionString::default(),
             max_message: 512,
+            extensions: odyssey_protocol::List::default(),
         }
     }
 

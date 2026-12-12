@@ -201,7 +201,7 @@ async fn a_message_beyond_the_peers_limit_is_never_sent() {
 #[tokio::test]
 async fn a_reply_under_a_different_or_unknown_endpoint_key_fails_its_request() {
     let (device, mut peer) = link();
-    for key in [Request::SetTransportMode(TransportMode::Usb).key(), [0; 8]] {
+    for key in [Request::SetTransportMode(TransportMode::Usb).key(), [0; 4]] {
         let reading = tokio::spawn({
             let device = device.clone();
             async move { device.get_transport_mode().await }

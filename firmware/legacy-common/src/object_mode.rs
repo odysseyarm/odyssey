@@ -257,7 +257,7 @@ async fn usb_rcv_loop<'d, P: Platform>(
             let (id, key, result) = match request {
                 Err(id) => (
                     id,
-                    ERROR_KEY.to_bytes(),
+                    ERROR_KEY,
                     Some(Err(ControlError::Unsupported)),
                 ),
                 Ok(HostMsg::Request { id, body }) => {

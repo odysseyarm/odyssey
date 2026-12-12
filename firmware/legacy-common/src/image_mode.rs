@@ -20,7 +20,7 @@ use crate::odyssey_protocol::Port;
 use crate::odyssey_protocol::image::{
     IMAGE_CHUNK_CAPACITY, ImageChunk, ImageCommand, ImageStatus, ImageStatusCode, ImageStreamConfig,
 };
-use crate::odyssey_protocol::v1::rpc::ERROR_KEY;
+use crate::odyssey_protocol::v1::rpc::{ERROR_KEY, WireKey};
 use crate::odyssey_protocol::v1::{Error, HostMsg, Request, Response, UnitMsg};
 use crate::platform::{L2capChannels, L2capReceiver, L2capSender, Link, Platform};
 use crate::usb::{self, UsbConfigHandle, UsbTx};
@@ -36,7 +36,7 @@ pub struct ImageStart {
     /// Since: Unreleased.
     pub request_id: u16,
     /// Request key echoed by image-mode acknowledgement.
-    pub request_key: [u8; 8],
+    pub request_key: WireKey,
     /// Since: Odyssey Desktop 0.7.0.
     pub generation: u32,
     /// Since: Odyssey Desktop 0.7.0.
@@ -422,7 +422,7 @@ async fn serve<P: Platform>(
             respond(
                 writer,
                 id,
-                ERROR_KEY.to_bytes(),
+                ERROR_KEY,
                 Err(Error::Unsupported),
                 usb,
             )
@@ -523,7 +523,7 @@ async fn serve<P: Platform>(
 async fn respond(
     writer: &mut TransferWriter<'_>,
     id: u16,
-    key: [u8; 8],
+    key: WireKey,
     result: Result<Response, Error>,
     usb: UsbConfigHandle,
 ) {

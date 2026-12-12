@@ -20,7 +20,7 @@ pub(super) type Answer<T> = Result<T>;
 struct Inner<T> {
     next: u16,
     closed: bool,
-    waiting: HashMap<u16, ([u8; 8], oneshot::Sender<Answer<T>>)>,
+    waiting: HashMap<u16, (v1::rpc::WireKey, oneshot::Sender<Answer<T>>)>,
 }
 
 pub(super) struct RequestTable<T> {
@@ -50,7 +50,7 @@ impl<T> RequestTable<T> {
     /// [`Error::Closed`] once the link is gone, [`Error::Busy`] while too many requests wait.
     pub(super) fn reserve(
         self: &Arc<Self>,
-        key: [u8; 8],
+        key: v1::rpc::WireKey,
     ) -> Result<(Slot<T>, oneshot::Receiver<Answer<T>>)> {
         let mut inner = self.inner.lock();
         if inner.closed {
@@ -93,7 +93,7 @@ impl<T> RequestTable<T> {
     pub(super) fn deliver(
         &self,
         id: u16,
-        key: [u8; 8],
+        key: v1::rpc::WireKey,
         answer: std::result::Result<T, v1::Error>,
     ) -> bool {
         let Some((expected_key, sender)) = self.inner.lock().waiting.remove(&id) else {
@@ -142,28 +142,28 @@ mod tests {
     fn ids_are_never_zero_and_skip_ids_in_flight() {
         let table = Arc::new(RequestTable::<()>::new());
         table.inner.lock().next = u16::MAX;
-        let (first, _first_rx) = table.reserve([0; 8]).unwrap();
-        let (second, _second_rx) = table.reserve([0; 8]).unwrap();
+        let (first, _first_rx) = table.reserve([0; 4]).unwrap();
+        let (second, _second_rx) = table.reserve([0; 4]).unwrap();
         assert_eq!((first.id, second.id), (u16::MAX, 1));
         table.inner.lock().next = 1;
-        let (third, _third_rx) = table.reserve([0; 8]).unwrap();
+        let (third, _third_rx) = table.reserve([0; 4]).unwrap();
         assert_eq!(third.id, 2, "id 1 is still in flight");
     }
 
     #[tokio::test]
     async fn an_answer_reaches_only_the_request_with_its_id() {
         let table = Arc::new(RequestTable::<u8>::new());
-        let (slot, receiver) = table.reserve([0; 8]).unwrap();
-        assert!(!table.deliver(slot.id.wrapping_add(1), [0; 8], Ok(9)));
-        assert!(table.deliver(slot.id, [0; 8], Ok(7)));
+        let (slot, receiver) = table.reserve([0; 4]).unwrap();
+        assert!(!table.deliver(slot.id.wrapping_add(1), [0; 4], Ok(9)));
+        assert!(table.deliver(slot.id, [0; 4], Ok(7)));
         assert_eq!(receiver.await.unwrap().unwrap(), 7);
     }
 
     #[tokio::test]
     async fn a_success_with_the_wrong_key_fails_immediately() {
         let table = Arc::new(RequestTable::<u8>::new());
-        let (slot, receiver) = table.reserve([1; 8]).unwrap();
-        assert!(table.deliver(slot.id, [2; 8], Ok(7)));
+        let (slot, receiver) = table.reserve([1; 4]).unwrap();
+        assert!(table.deliver(slot.id, [2; 4], Ok(7)));
         assert!(matches!(
             receiver.await.unwrap(),
             Err(Error::UnexpectedReply(_))
@@ -173,10 +173,10 @@ mod tests {
     #[tokio::test]
     async fn a_generic_wire_error_reaches_the_waiting_request() {
         let table = Arc::new(RequestTable::<u8>::new());
-        let (slot, receiver) = table.reserve([1; 8]).unwrap();
+        let (slot, receiver) = table.reserve([1; 4]).unwrap();
         assert!(table.deliver(
             slot.id,
-            v1::rpc::ERROR_KEY.to_bytes(),
+            v1::rpc::ERROR_KEY,
             Err(v1::Error::Unsupported),
         ));
         assert!(matches!(
@@ -188,21 +188,21 @@ mod tests {
     #[test]
     fn a_dropped_slot_releases_its_id_and_a_late_answer_is_dropped() {
         let table = Arc::new(RequestTable::<u8>::new());
-        let (slot, _receiver) = table.reserve([0; 8]).unwrap();
+        let (slot, _receiver) = table.reserve([0; 4]).unwrap();
         let id = slot.id;
         drop(slot);
-        assert!(!table.deliver(id, [0; 8], Ok(1)));
+        assert!(!table.deliver(id, [0; 4], Ok(1)));
     }
 
     #[test]
     fn the_table_bounds_requests_in_flight_and_refuses_after_close() {
         let table = Arc::new(RequestTable::<()>::new());
         let held: Vec<_> = (0..MAX_IN_FLIGHT)
-            .map(|_| table.reserve([0; 8]).unwrap())
+            .map(|_| table.reserve([0; 4]).unwrap())
             .collect();
-        assert!(matches!(table.reserve([0; 8]), Err(Error::Busy)));
+        assert!(matches!(table.reserve([0; 4]), Err(Error::Busy)));
         drop(held);
         table.close();
-        assert!(matches!(table.reserve([0; 8]), Err(Error::Closed)));
+        assert!(matches!(table.reserve([0; 4]), Err(Error::Closed)));
     }
 }

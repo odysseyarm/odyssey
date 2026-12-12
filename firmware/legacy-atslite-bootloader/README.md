@@ -127,8 +127,8 @@ to prevent rollback.
 
 ## Version Record
 
-The last 68 bytes of the stage2 region hold the bootloader's `bootloader_info::BootloaderInfo`: the magic
-`OBLS` (`0x4F424C53`), one length byte, and the full version text (`ODYSSEY_COMPONENT_VERSION`, at most 60 UTF-8
+The last 60 bytes of the stage2 region hold the bootloader's `bootloader_info::BootloaderInfo`: the magic
+`OBLS` (`0x4F424C53`), one length byte, and the full version text (`ODYSSEY_COMPONENT_VERSION`, at most 52 UTF-8
 bytes) zero-padded. `build.rs` stamps that text with `component_version_for`: a published build reports the plain
 Cargo version, a local or Nightly build a `-dev`/`-nightly` identity. It also places the `.bootloader_info` section
 at the record address with a linker script, so the `.bin` image is padded to the full region. The application reads

@@ -745,7 +745,7 @@ mod tests {
             writer.finish().to_vec()
         };
         let response = encode(hello.clone(), HELLO_KEY);
-        check_marker_hello(&encode(hello.clone(), [0; 8]), false).unwrap_err();
+        check_marker_hello(&encode(hello.clone(), [0; 4]), false).unwrap_err();
         assert_eq!(check_marker_hello(&response, false), expected);
         let mut different_tracker_layout = hello.clone();
         different_tracker_layout.data_schema_hash[0] ^= 1;

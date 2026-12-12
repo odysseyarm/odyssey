@@ -11,7 +11,8 @@ use odyssey_protocol::v1::rpc::{
     single_reply, tracker_endpoints,
 };
 use odyssey_protocol::v1::{
-    BLE_SDU, Capabilities, Channel, DONGLE_TX, DeviceKind, DongleRequest, DongleToHost, Hello,
+    BLE_SDU, Capabilities, Channel, DONGLE_TX, DeviceKind, DongleRequest, DongleToHost,
+    HELLO_EXTENSIONS_LEN, Hello,
     HostHello, HostMsg, HostToDongle, MAX_HELLO_TRANSFER, MAX_OTA_DATA, MAX_RELAYED_TRANSFER,
     PropId, Request, Response, UnitMsg,
 };
@@ -48,6 +49,7 @@ fn widest_hello_fits_max_hello_transfer() {
         bootloader_version: widest(),
         netcore_version: widest(),
         max_message: u16::MAX,
+        extensions: List(heapless::Vec::from_slice(&[u8::MAX; HELLO_EXTENSIONS_LEN]).expect("fits")),
     };
     let mut buf = [0; MAX_HELLO_TRANSFER];
     let mut writer = Writer::new(&mut buf, MAX_HELLO_TRANSFER);
@@ -74,6 +76,7 @@ fn hello_encoding_is_pinned() {
         0xff, 0x07,                   // capabilities 0x3ff = 127 + 7 * 128
         3, 0, 0,                      // OTA revision, empty bootloader and net-core versions
         0x80, 0x04,                   // max_message 512 = 0 + 4 * 128
+        0,                            // extensions: empty
     ];
     let bytes = postcard::to_stdvec(&hello()).expect("hello encodes");
     assert_eq!(bytes, expected);
@@ -81,6 +84,16 @@ fn hello_encoding_is_pinned() {
         postcard::from_bytes::<Hello>(&bytes).expect("hello decodes"),
         hello()
     );
+}
+
+#[test]
+fn hello_extensions_skip_unknown_tags_and_stop_at_an_overrun() {
+    let mut hello = hello();
+    hello.extensions = List(
+        heapless::Vec::from_slice(&[9, 2, 0xaa, 0xbb, 4, 0, 7, 5, 1]).expect("fits"),
+    );
+    let records: Vec<_> = hello.extension_records().collect();
+    assert_eq!(records, [(9, &[0xaa, 0xbb][..]), (4, &[][..])]);
 }
 
 #[test]
@@ -114,8 +127,8 @@ fn request_carries_the_key_of_its_command_and_its_sequence() {
     let (length, message) = postcard::take_from_bytes::<u16>(writer.finish()).expect("length");
     assert_eq!(usize::from(length), message.len());
     let (header, body) = VarHeader::take_from_slice(message).expect("RPC header");
-    let VarKey::Key8(key) = header.key else {
-        panic!("expected an eight-byte key")
+    let VarKey::Key4(key) = header.key else {
+        panic!("expected a four-byte key")
     };
     assert_eq!(key.to_bytes(), Request::ReadProp(PropId::Name).key());
     assert_eq!(header.seq_no, VarSeq::Seq2(300));
@@ -140,8 +153,8 @@ fn response_echoes_the_request_key_and_id() {
     let transfer = writer.finish();
     let (_, message) = postcard::take_from_bytes::<u16>(transfer).expect("length");
     let (header, _) = VarHeader::take_from_slice(message).expect("RPC header");
-    let VarKey::Key8(reply_key) = header.key else {
-        panic!("expected an eight-byte key")
+    let VarKey::Key4(reply_key) = header.key else {
+        panic!("expected a four-byte key")
     };
     assert_eq!(reply_key.to_bytes(), key);
     assert_eq!(header.seq_no, VarSeq::Seq2(300));
@@ -293,10 +306,10 @@ fn an_unreadable_message_skips_only_itself() {
     ));
 }
 
-fn rpc_request(key: [u8; 8], id: u16, payload: &[u8]) -> Vec<u8> {
-    let mut transfer = postcard::to_stdvec(&((11 + payload.len()) as u16)).expect("length");
-    // Width byte: an 8-byte key and a 2-byte sequence number.
-    transfer.push(0xd0);
+fn rpc_request(key: [u8; 4], id: u16, payload: &[u8]) -> Vec<u8> {
+    let mut transfer = postcard::to_stdvec(&((7 + payload.len()) as u16)).expect("length");
+    // Width byte: a 4-byte key and a 2-byte sequence number.
+    transfer.push(0x90);
     transfer.extend(key);
     transfer.extend(id.to_le_bytes());
     transfer.extend_from_slice(payload);
@@ -305,7 +318,7 @@ fn rpc_request(key: [u8; 8], id: u16, payload: &[u8]) -> Vec<u8> {
 
 #[test]
 fn keys_select_commands_with_identical_request_bodies() {
-    let mut transfer = rpc_request([0; 8], 40, &[]);
+    let mut transfer = rpc_request([0; 4], 40, &[]);
     transfer.extend(rpc_request(Request::Reboot.key(), 41, &[]));
     transfer.extend(rpc_request(Request::CancelPairing.key(), 42, &[]));
     let items: Vec<_> = Reader::<HostMsg>::new(Channel::Control, &transfer).collect();
@@ -363,13 +376,13 @@ fn the_update_path_keys_are_pinned() {
             Request::Hello(HostHello::CURRENT).key(),
             DongleRequest::Hello(HostHello::CURRENT).key(),
             Request::Ota(List::default()).key(),
-            ERROR_KEY.to_bytes(),
+            ERROR_KEY,
         ],
         [
-            [0xb9, 0x82, 0xe8, 0x15, 0x05, 0x14, 0x9d, 0xd8],
-            [0x8a, 0x65, 0x5e, 0xa6, 0x4f, 0x15, 0x7c, 0x06],
-            [0x98, 0x7b, 0xa0, 0x81, 0xe9, 0xa7, 0x68, 0x72],
-            [0xfd, 0xa5, 0xfa, 0xaf, 0x61, 0x64, 0x51, 0xd4],
+            [0x95, 0xe6, 0xff, 0x41],
+            [0xa9, 0x88, 0xfd, 0x4c],
+            [0xe3, 0x21, 0x4e, 0x1a],
+            [0x58, 0x55, 0x05, 0x85],
         ]
     );
     let ota = HostMsg::Request {
@@ -389,9 +402,9 @@ fn the_update_path_keys_are_pinned() {
         })
         .expect("fits");
     let (ota_transfer, dongle_transfer) = writer.finish().split_at(ota_len);
-    assert_eq!(&ota_transfer[2..10], &OTA_KEY);
-    assert_eq!(&ota_transfer[12..], &[1, 0]);
-    assert_eq!(&dongle_transfer[2..10], &DONGLE_HELLO_KEY);
+    assert_eq!(&ota_transfer[2..6], &OTA_KEY);
+    assert_eq!(&ota_transfer[8..], &[1, 0]);
+    assert_eq!(&dongle_transfer[2..6], &DONGLE_HELLO_KEY);
 }
 
 #[test]
@@ -427,7 +440,7 @@ fn documented_examples_match_the_encoder() {
     #[rustfmt::skip]
     assert_eq!(
         transfer(&read_prop_request()),
-        [0x0c, 0xd0, 0x2c, 0x71, 0xaa, 0xd0, 0x15, 0xb7, 0x8f, 0xd1, 0x2c, 0x01, 0x02]
+        [0x08, 0x90, 0x5d, 0x7a, 0xa2, 0x5e, 0x2c, 0x01, 0x02]
     );
     let name =
         odyssey_protocol::v1::Prop::Name(odyssey_protocol::DeviceName::from_str_lossy("ody"));
@@ -439,7 +452,7 @@ fn documented_examples_match_the_encoder() {
             result: Ok(Response::Prop(name)),
         }),
         [
-            0x10, 0xd0, 0x2c, 0x71, 0xaa, 0xd0, 0x15, 0xb7, 0x8f, 0xd1, 0x2c, 0x01,
+            0x0c, 0x90, 0x5d, 0x7a, 0xa2, 0x5e, 0x2c, 0x01,
             0x02, 0x03, b'o', b'd', b'y',
         ]
     );
@@ -450,7 +463,7 @@ fn documented_examples_match_the_encoder() {
             key: Request::ReadProp(PropId::Name).key(),
             result: Err(odyssey_protocol::v1::Error::Unsupported),
         }),
-        [0x0c, 0xd0, 0xfd, 0xa5, 0xfa, 0xaf, 0x61, 0x64, 0x51, 0xd4, 0x2c, 0x01, 0x00]
+        [0x08, 0x90, 0x58, 0x55, 0x05, 0x85, 0x2c, 0x01, 0x00]
     );
     let report = transfer(&UnitMsg::ImpactReport(ImpactReport { timestamp: 300 }));
     assert_eq!(report, [0x03, 0x04, 0xac, 0x02]);
@@ -514,16 +527,16 @@ fn the_largest_relay_fills_the_dongle_transmit_buffer_exactly() {
     let mut writer = Writer::new(&mut buffer, 32);
     writer.push(&toward_dongle).expect("fits");
     let transfer = writer.finish();
-    // Length 19, then the width byte for an 8-byte key and a 1-byte sequence number.
-    assert_eq!(transfer[..2], [0x13, 0xc0]);
+    // Length 15, then the width byte for a 4-byte key and a 1-byte sequence number.
+    assert_eq!(transfer[..2], [0x0f, 0x80]);
     // Sequence 0, six address bytes, channel 0, empty byte list.
-    assert_eq!(transfer[10..], [0x00, 6, 9, 9, 9, 9, 9, 9, 0x00, 0x00]);
+    assert_eq!(transfer[6..], [0x00, 6, 9, 9, 9, 9, 9, 9, 0x00, 0x00]);
 }
 
 #[test]
 fn a_message_that_does_not_fit_leaves_the_transfer_untouched() {
-    let mut buffer = [0; 24];
-    let mut writer = Writer::new(&mut buffer, 24);
+    let mut buffer = [0; 16];
+    let mut writer = Writer::new(&mut buffer, 16);
     writer.push(&read_prop_request()).expect("fits");
     let first_length = writer.len();
     assert_eq!(
@@ -666,8 +679,8 @@ fn an_event_is_a_topic_and_an_unknown_topic_is_skipped() {
     let mut writer = Writer::new(&mut buffer, 64);
     writer.push(&event).expect("fits");
     let known = writer.finish().to_vec();
-    // Width byte for an 8-byte key and a 1-byte sequence number, then the key and sequence 0.
-    assert_eq!((known[1], known[10]), (0xc0, 0));
+    // Width byte for a 4-byte key and a 1-byte sequence number, then the key and sequence 0.
+    assert_eq!((known[1], known[6]), (0x80, 0));
     let mut transfer = known.clone();
     transfer[2] ^= 0xff;
     transfer.extend_from_slice(&known);

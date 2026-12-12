@@ -10,6 +10,7 @@ use odyssey_protocol::v1::{
     Capabilities, ConfigId, ConfigValue, DeviceKind, Error, Hello, PairingError, PairingResult,
     Prop, PropId, Request, Response, TransportMode as WireTransportMode, UnitMsg,
 };
+use odyssey_protocol::v1::rpc::WireKey;
 use odyssey_protocol::{DeviceName, FirmwareVersionString};
 
 use crate::ble::{l2cap_bridge, peripheral};
@@ -110,7 +111,7 @@ async fn deliver(origin: Origin, msg: UnitMsg, flushed: bool) {
 async fn respond(
     origin: Origin,
     id: u16,
-    key: [u8; 8],
+    key: WireKey,
     result: Result<Response, Error>,
     flushed: bool,
 ) {
