@@ -355,7 +355,7 @@ dependencies = [
 [[package]]
 name = "opencv-ros-camera"
 version = "0.17.0"
-source = "git+https://github.com/Abrahamh08/opencv-ros-camera?branch=pod-minicbor-repro#3a9e6072708f7a4c773a0344f14765622087ce2d"
+source = "git+https://github.com/a6b6f64a/opencv-ros-camera?branch=pod-minicbor-repro#3a9e6072708f7a4c773a0344f14765622087ce2d"
 dependencies = [
  "cam-geom",
  "nalgebra",

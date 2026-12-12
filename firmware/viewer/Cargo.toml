@@ -51,7 +51,7 @@ unused_dependencies = "deny"
 unused_workspace_dependencies = "deny"
 
 [dependencies]
-aprilgrid = { version = "0.5.3", git = "https://github.com/Abrahamh08/aprilgrid-rs.git" }
+aprilgrid = { version = "0.5.3", git = "https://github.com/a6b6f64a/aprilgrid-rs.git" }
 ccalib = { version = "0.1.0", path = "../ccalib" }
 clap = { version = "4.5.4", features = ["derive"] }
 eros = "0.8"
