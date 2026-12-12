@@ -22,11 +22,10 @@ use crate::cmd;
 
 /// Where `build`, `build-dual-bank` and `flash-app` put their images, inside the board directory.
 const OUTPUT_DIR: &str = "build";
-/// `stage1_state` and `stage2_state` in `memory-atslite.kdl`. Erased so both bootloaders
-/// start from `0xFFFFFFFF`.
+/// `stage1_state` and `stage2_state` in `memory-atslite.kdl`.
 const BOOT_STATE_PAGES: [&str; 2] = ["0xF9000", "0xFA000"];
-/// The same state pages in `memory-lite1.kdl`; reserved policy storage is not erased.
-const LITE1_BOOT_STATE_PAGES: [&str; 2] = ["0xC8000", "0xF5000"];
+/// The same state pages in `memory-lite1.kdl`.
+const LITE1_BOOT_STATE_PAGES: [&str; 2] = ["0xC9000", "0xF6000"];
 /// Guard pages between boot state and settings in `memory-*.kdl`, erased after a
 /// chip erase or recover, which have already cleared the boot state pages.
 const GUARD_PAGES: [&str; 2] = ["0xFC000", "0xFD000"];
@@ -64,10 +63,13 @@ pub(crate) enum Cmd {
     #[command(subcommand)]
     MarkerControlBoard(Task),
     AssembleLite1(modern::AssembleLite1Args),
-    /// Back up, erase and program a modern ATS Lite over SWD with an assembled
-    /// image. Needs `nrfjprog` and exactly one connected J-Link. Does not lock
-    /// debug.
+    /// Back up, erase, and program assembled Lite1 HEX with nrfjprog. Preserves
+    /// manufacturing identity by default; pass all identity fields to set or replace it.
+    /// Needs exactly one J-Link. Does not lock debug.
     ProvisionLite1(provision::ProvisionArgs),
+    /// Provision marker merged HEX with nrfjprog. Preserves owner bonds and boot
+    /// information, resets boot state, and preserves manufacturing identity.
+    ProvisionMarkerControlBoard(provision::MarkerProvisionArgs),
     /// Lock debug access on a provisioned modern ATS Lite: SWD can no longer read
     /// or write either core. Erase-all over the debug port still recovers the unit
     /// but wipes settings and bonds. Run only after the unit has booted.
@@ -127,13 +129,15 @@ pub(crate) enum Task {
     BuildDualBank,
     /// Flash the complete firmware.
     Flash,
-    /// Flash with chip erase.
+    /// Flash with chip erase. Explicitly erases manufacturing records and other
+    /// reserved flash outside pages present in image.
     FlashChiperase,
-    /// Flash with recover.
+    /// Recover and flash. Explicitly erases manufacturing records, bonds, and other
+    /// reserved flash outside pages present in image.
     FlashRecover,
-    /// Flash dual-bank with chip erase.
+    /// Flash dual-bank with chip erase, including manufacturing records.
     FlashDualChiperase,
-    /// Flash dual-bank with recover.
+    /// Flash dual-bank with recover, including manufacturing records and bonds.
     FlashDualRecover,
     /// Flash the application only.
     FlashApp,
@@ -176,6 +180,7 @@ pub(crate) fn run(command: Cmd) -> eros::Result<()> {
         Cmd::MarkerControlBoard(task) => run_task(&MARKER_CONTROL_BOARD, task),
         Cmd::AssembleLite1(args) => modern::assemble_lite1(&args),
         Cmd::ProvisionLite1(args) => provision::provision_lite1(&args),
+        Cmd::ProvisionMarkerControlBoard(args) => provision::provision_marker_control_board(&args),
         Cmd::LockDebugLite1(args) => provision::lock_debug_lite1(&args),
         Cmd::WakeLite1(args) => rig::wake_lite1(&args),
         Cmd::OffLite1(args) => rig::off_lite1(&args),
@@ -795,6 +800,8 @@ fn flash(board: &Board, images: Images, erase: Erase) -> eros::Result<()> {
         Images::Full => build_full(board)?,
         Images::DualBank => build_dual_bank(board)?,
     }
+    let image = output(images.merged());
+    provision::validate_developer_image(board, &board.path(&image))?;
     if matches!(erase, Erase::Recover) {
         cmd::run(cmd::at(board.dir, "probe-rs").args([
             "erase",
@@ -822,7 +829,7 @@ fn flash(board: &Board, images: Images, erase: Erase) -> eros::Result<()> {
     if matches!(erase, Erase::Chip) {
         command.arg("--chip-erase");
     }
-    command.arg(output(images.merged()));
+    command.arg(image);
     cmd::run(&mut command)
 }
 
@@ -887,6 +894,7 @@ fn flash_app(board: &Board) -> eros::Result<()> {
     copy(&board.app.elf(), &board.path(&elf))?;
     let tool = cmd::llvm_objcopy()?;
     objcopy(board, &tool, "ihex", Path::new(&elf), Path::new(&hex))?;
+    provision::validate_developer_image(board, &board.path(&hex))?;
     if board.name == "marker-control-board" {
         erase_marker_state(board)?;
     }

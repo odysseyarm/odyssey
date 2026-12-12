@@ -21,3 +21,10 @@ pub const STARTUP_INDEX: u8 = 5;
 ///
 /// Since: Unreleased.
 pub const STARTUP_PREFIX: &str = "odyssey-startup-v1:";
+
+/// Optional product label serial on Lite1 and marker boards. USB iSerialNumber
+/// remains the hardware identifier used for device discovery and pairing.
+pub const PRODUCT_SERIAL_INDEX: u8 = 6;
+
+/// Prefix before the 1–20 uppercase ASCII letters, digits, or hyphens on the label.
+pub const PRODUCT_SERIAL_PREFIX: &str = "ODY-SN:";

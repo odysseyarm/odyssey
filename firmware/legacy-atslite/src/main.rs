@@ -382,7 +382,7 @@ async fn main(spawner: Spawner) {
         Irqs,
         vbus,
         |builder| {
-            startup_diagnostics::register(builder);
+            startup_diagnostics::register(builder, None);
             // DFU runtime interface, for detach.
             usb_dfu(
                 builder,
