@@ -2,16 +2,18 @@
 
 mod connected_device_row;
 mod connected_devices;
+mod connections;
 mod firmware_state;
 mod offline_notice;
 mod screen_actions;
 mod usb_diagnostics;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use gpui::{
     AppContext as _, Context, Entity, EventEmitter, IntoElement, Render, Subscription, Window,
 };
+use odyssey_hub_common::accessory::AccessoryRadio;
 
 use self::connected_device_row::ConnectedDeviceRow;
 use self::firmware_state::FirmwareManifestModel;
@@ -28,6 +30,7 @@ use crate::workspace::{Workspace, WorkspaceHandle};
 pub(crate) enum HomeEvent {
     OpenPairing,
     OpenDevices,
+    OpenAccessories,
     BackToSetup,
 }
 
@@ -45,6 +48,8 @@ pub(crate) struct HomeView {
     selection: Entity<MonitorSelection>,
     picker: Entity<ScreenPicker>,
     usb_diagnostics: Option<Entity<usb_diagnostics::UsbDiagnostics>>,
+    /// Connections on the Devices page whose details are open.
+    expanded_connections: HashSet<AccessoryRadio>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -84,6 +89,7 @@ impl HomeView {
             selection,
             picker,
             usb_diagnostics: None,
+            expanded_connections: HashSet::new(),
             _subscriptions: subscriptions,
         };
         this.sync_rows(window, cx);
@@ -135,6 +141,7 @@ impl Render for HomeView {
                 .into_any_element(),
             );
             children.push(self.usb_diagnostics_panel(cx));
+            children.push(self.connections(p, cx));
             children.extend(self.dongle_updates(p, cx));
             children.push(self.connected_devices(p, cx));
             return page(
@@ -142,7 +149,7 @@ impl Render for HomeView {
                 p,
                 "Devices",
                 Some(
-                    "Firmware updates and settings for each tracker, dongle and marker board."
+                    "Connections, firmware updates and settings for each tracker, dongle and marker board."
                         .into(),
                 ),
                 children,

@@ -3,10 +3,10 @@
 
 mod edits;
 mod hub_sync;
-mod radios;
+pub(super) mod radios;
 mod status_chip;
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::num::NonZeroU64;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -15,9 +15,9 @@ use gpui::component::select::{Select, SelectEvent, SelectState};
 use gpui::component::{IndexPath, Sizable as _};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, AppContext as _, Context, ElementId, Entity, FontWeight, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, Rgba, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Task, Window, div, px,
+    AnyElement, AppContext as _, Context, ElementId, Entity, FontWeight, IntoElement,
+    ParentElement as _, Render, Rgba, SharedString, Styled as _, Subscription, Task, Window, div,
+    px,
 };
 use hub_sync::Known;
 use odyssey_hub_common::accessory::{
@@ -202,7 +202,6 @@ pub(crate) struct AccessoriesView {
     infos: AccessoryInfoMap,
     radio_selects: HashMap<[u8; 6], AssignSelect>,
     radio_drafts: HashMap<[u8; 6], AccessoryRadio>,
-    expanded_radios: HashSet<AccessoryRadio>,
     edit_error: Option<String>,
     edit_pending: bool,
     enrolling: Option<[u8; 6]>,
@@ -253,7 +252,6 @@ impl AccessoriesView {
             infos: AccessoryInfoMap::new(),
             radio_selects: HashMap::new(),
             radio_drafts: HashMap::new(),
-            expanded_radios: HashSet::new(),
             edit_error: None,
             edit_pending: false,
             enrolling: None,
@@ -600,7 +598,7 @@ impl AccessoriesView {
             )
             .child(badges)
             .when_some(connection.and_then(|connection| connection.error.as_ref()), |row, error| {
-                row.child(div().text_sm().text_color(p.danger).child(radios::radio_error_summary(error).into_owned()))
+                row.child(div().text_sm().text_color(p.danger).child(radios::radio_error_summary(&info.radio, error).into_owned()))
             })
             .child(controls)
             .child(self.radio_controls(id, info, radios, p, cx))
@@ -731,11 +729,10 @@ impl Render for AccessoriesView {
                 .child(text.to_string())
         };
         let mut groups = vec![
-            self.radios_panel(&radios, p, cx),
             card(p)
                 .child(card_title(p, "Pair accessories"))
                 .child(empty("Choose this computer's Bluetooth or an Odyssey dongle. For a marker board, hold its power button for 3 seconds and wait for 'Ready to pair'. Keep the accessory nearby until pairing finishes."))
-                .child(empty("Pair your marker board in a private place. Someone nearby could interfere with pairing."))
+                .child(empty("Each Bluetooth connection's status and limits are on the Devices page."))
                 .into_any_element(),
         ];
         if let Some(error) = &self.hub.read(cx).accessory_radio_error {
