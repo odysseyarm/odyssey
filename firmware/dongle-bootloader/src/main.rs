@@ -33,7 +33,7 @@ const DEVICE_INTERFACE_GUIDS: &[&str] = &["{B0714FF4-0D68-4222-A73A-7CE3B8B9A601
 #[used]
 #[unsafe(link_section = ".bootloader_info")]
 static BOOTLOADER_INFO: bootloader_info::BootloaderInfo =
-    bootloader_info::BootloaderInfo::new(VERSION);
+    bootloader_info::BootloaderInfo::new(env!("ODYSSEY_COMPONENT_VERSION"));
 
 embassy_nrf::bind_interrupts!(struct Irqs {
     USBD => embassy_nrf::usb::InterruptHandler<embassy_nrf::peripherals::USBD>;
@@ -132,7 +132,7 @@ fn run_dfu(
         (APP_END - APP_START) as usize,
         AppWriter::COMPONENT,
     );
-    state.set_firmware_version(env!("CARGO_PKG_VERSION"));
+    state.set_firmware_version(env!("ODYSSEY_COMPONENT_VERSION"));
     let mut builder = Builder::new(
         driver,
         config,

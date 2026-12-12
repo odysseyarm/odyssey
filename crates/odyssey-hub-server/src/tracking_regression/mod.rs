@@ -723,8 +723,8 @@ pub async fn replay(trace: &Trace) -> Result<Report, Error> {
             product_id: 0,
             name: Device::name_bytes(&source.id),
             netcore_known: false,
-            netcore_release: 0,
-            bootloader_version: [0, 0, 0],
+            netcore_version: FirmwareVersion::default(),
+            bootloader_version: FirmwareVersion::default(),
             gate: DeviceGate::None,
         };
         let event = match &sample.input {

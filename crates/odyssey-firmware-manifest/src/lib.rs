@@ -41,8 +41,8 @@ pub struct FirmwareEntry {
     pub version: String,
     /// Lowest bootloader this application runs on. `0.0.0` means no floor.
     pub requires_bootloader: semver::Version,
-    /// Net-core release the unit must already be running. `0` means none.
-    pub requires_netcore: u16,
+    /// Lowest net core the unit must already be running. `0.0.0` means no floor.
+    pub requires_netcore: semver::Version,
     /// Oldest Odyssey Desktop that may install this release.
     pub min_desktop: String,
     /// Assets by role: `app`, `app-a`/`app-b`, `net-core`, `stage2-bootloader`,
@@ -59,13 +59,9 @@ pub struct FirmwareEntry {
 pub struct FileEntry {
     pub sha256: String,
     pub size: u64,
-    /// Version of a bootloader asset.
+    /// Version of a bootloader or net-core asset.
     #[serde(default)]
     pub version: Option<semver::Version>,
-    /// Counter of a net-core asset, which is released separately from the
-    /// application and reported by the unit as its net-core release.
-    #[serde(default)]
-    pub release: Option<u16>,
 }
 
 /// Whether `entry` may install on a unit reporting `actual_bootloader`, given
@@ -112,7 +108,7 @@ impl FirmwareEntry {
             self.files.get("app-b"),
         ) {
             (Some(app), None, None)
-                if self.requires_netcore == 0
+                if self.requires_netcore == semver::Version::new(0, 0, 0)
                     && !self.files.contains_key("net-core")
                     && !self.files.contains_key("stage2-bootloader") =>
             {
@@ -129,8 +125,9 @@ impl FirmwareEntry {
         let file = self.files.get(key)?;
         match key {
             "net-core" => file
-                .release
-                .map(|release| ReleaseSource::NetCore { release }),
+                .version
+                .as_ref()
+                .map(|version| ReleaseSource::NetCore { version }),
             "stage2-bootloader" => file
                 .version
                 .as_ref()
@@ -161,11 +158,11 @@ pub fn asset_filename(key: &str) -> String {
 pub enum ReleaseSource<'a> {
     Application { version: &'a str },
     Bootloader { version: &'a semver::Version },
-    NetCore { release: u16 },
+    NetCore { version: &'a semver::Version },
 }
 
 impl ReleaseSource<'_> {
-    /// Preserve historical counter tags for shipped bootloaders.
+    /// Preserve historical counter tags for shipped bootloaders and net cores.
     pub fn tag(&self, device_type: &str) -> String {
         match self {
             Self::Application { version } => format!("{device_type}-v{version}"),
@@ -173,28 +170,30 @@ impl ReleaseSource<'_> {
                 format!("{device_type}-bootloader-v{version}")
             }
             Self::Bootloader { version } => {
-                let legacy = if version.pre.is_empty() && version.build.is_empty() {
-                    match (
-                        u32::try_from(version.major),
-                        u32::try_from(version.minor),
-                        u32::try_from(version.patch),
-                    ) {
-                        (Ok(major), Ok(minor), Ok(patch)) => {
-                            odyssey_version::legacy_bootloader_counter([major, minor, patch])
-                        }
-                        _ => None,
-                    }
-                } else {
-                    None
-                };
-                match legacy {
+                match legacy_parts(version).and_then(odyssey_version::legacy_bootloader_counter) {
                     Some(counter) => format!("{device_type}-bootloader-v{counter}"),
                     None => format!("{device_type}-bootloader-v{version}"),
                 }
             }
-            Self::NetCore { release } => format!("{device_type}-netcore-v{release}"),
+            Self::NetCore { version } => {
+                match legacy_parts(version).and_then(odyssey_version::legacy_netcore_counter) {
+                    Some(counter) => format!("{device_type}-netcore-v{counter}"),
+                    None => format!("{device_type}-netcore-v{version}"),
+                }
+            }
         }
     }
+}
+
+fn legacy_parts(version: &semver::Version) -> Option<[u32; 3]> {
+    if !version.pre.is_empty() || !version.build.is_empty() {
+        return None;
+    }
+    Some([
+        u32::try_from(version.major).ok()?,
+        u32::try_from(version.minor).ok()?,
+        u32::try_from(version.patch).ok()?,
+    ])
 }
 
 #[cfg(test)]
@@ -208,7 +207,7 @@ mod tests {
         serde_json::from_value(serde_json::json!({
             "version": "2.0.0",
             "requires_bootloader": requires_bootloader,
-            "requires_netcore": 0,
+            "requires_netcore": "0.0.0",
             "min_desktop": "0.1.0",
             "files": {}
         }))
@@ -248,7 +247,7 @@ mod tests {
             "devices": { "unit": { "firmwares": [{
                 "version": "1.2.3",
                 "requires_bootloader": "0.0.0",
-                "requires_netcore": 0,
+                "requires_netcore": "0.0.0",
                 "min_desktop": "0.1.0",
                 "files": { "app": { "sha256": "abc", "size": 1, "future": "kept by source JSON" } }
             }] } }
@@ -268,9 +267,15 @@ mod tests {
             ReleaseSource::Application { version: "1.2.3" }.tag("unit"),
             "unit-v1.2.3"
         );
+        let netcore = semver::Version::new(0, 0, 2);
         assert_eq!(
-            ReleaseSource::NetCore { release: 2 }.tag("unit"),
+            ReleaseSource::NetCore { version: &netcore }.tag("unit"),
             "unit-netcore-v2"
+        );
+        let netcore = semver::Version::new(0, 1, 0);
+        assert_eq!(
+            ReleaseSource::NetCore { version: &netcore }.tag("unit"),
+            "unit-netcore-v0.1.0"
         );
         let version = semver::Version::parse("0.0.4").expect("valid semver");
         assert_eq!(
@@ -293,7 +298,7 @@ mod tests {
         let entry: FirmwareEntry = serde_json::from_value(serde_json::json!({
             "version": "1.2.3",
             "requires_bootloader": "0.0.0",
-            "requires_netcore": 0,
+            "requires_netcore": "0.0.0",
             "min_desktop": "0.1.0",
             "files": {
                 "app-a": { "sha256": "a", "size": 1 },

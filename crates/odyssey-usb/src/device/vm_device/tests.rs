@@ -113,7 +113,6 @@ async fn update_only_link_sends_ota_frames_but_no_regular_requests() {
         staged: 0,
         receiving: None,
         offset: 0,
-        netcore_release: 3,
     };
     let exchange = tokio::spawn(async move { device.ota_exchange(&QUERY_FRAME).await });
     let (id, body) = peer.request().await;
@@ -154,7 +153,7 @@ async fn a_refusal_surfaces_as_the_device_error() {
     let (device, mut peer) = link();
     let reading = tokio::spawn({
         let device = device.clone();
-        async move { device.read_netcore_release().await }
+        async move { device.read_netcore_version().await }
     });
     let (id, _) = peer.request().await;
     peer.answer(id, Err(WireError::Unsupported)).await;
@@ -202,7 +201,7 @@ async fn a_message_beyond_the_peers_limit_is_never_sent() {
 #[tokio::test]
 async fn a_reply_under_a_different_or_unknown_endpoint_key_fails_its_request() {
     let (device, mut peer) = link();
-    for key in [Request::SetTransportMode(TransportMode::Usb).key(), [0; 8]] {
+    for key in [Request::SetTransportMode(TransportMode::Usb).key(), [0; 4]] {
         let reading = tokio::spawn({
             let device = device.clone();
             async move { device.get_transport_mode().await }

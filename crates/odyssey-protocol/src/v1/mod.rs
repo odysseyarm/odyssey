@@ -2,7 +2,7 @@
 //! `v1` names the format; it does not mean protocol SemVer 1.0.0.
 //!
 //! Transfers hold length-prefixed messages (see [`frame`]). The channel a transfer arrives on
-//! selects its decoder. [`rpc`] assigns an eight-byte key to each control endpoint based on its
+//! selects its decoder. [`rpc`] assigns a four-byte key to each control endpoint based on its
 //! path and both payload schemas, and to each event based on its topic path and payload schema.
 //! The key selects the payload decoder. Successful replies echo the request key and ID. The
 //! command, reply, and message enum tags are not transmitted.
@@ -47,6 +47,11 @@ pub mod frame;
 #[cfg(feature = "serde")]
 pub mod rpc;
 
+/// A control key as it travels: postcard-rpc's 4-byte fold of the 8-byte schema hash.
+///
+/// Since: Unreleased.
+pub type WireKey = [u8; 4];
+
 pub use bonds::{BondRecord, BondRef, BondSlot, BondedDevice, PairingResult, PairingStart};
 pub use capabilities::Capabilities;
 pub use codes::{
@@ -57,7 +62,7 @@ pub use dongle::{
     Channel, DongleRequest, DongleResponse, DongleToHost, HostToDongle, MAX_DEVICES,
     MarkerOtaExchange, MarkerOtaReply, UpdateBondName,
 };
-pub use hello::{Hello, HostHello};
+pub use hello::{HELLO_EXTENSIONS_LEN, Hello, HostHello};
 pub use limits::{
     BLE_SDU, DONGLE_RX, DONGLE_TX, EP0_TRANSFER, MAX_HELLO_TRANSFER, MAX_MESSAGE,
     MAX_RELAYED_TRANSFER, UNIT_USB_RX,

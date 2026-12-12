@@ -202,9 +202,7 @@ async fn main(spawner: Spawner) {
     defmt::info!("NVMC initialized");
     BootConfirmation::cache_boot_state();
     log_boot_state("at startup");
-    spawner.spawn(
-        atslite_common::ota::task(ota_flash_slots(nvmc), ble::netcore::netcore_release).unwrap(),
-    );
+    spawner.spawn(atslite_common::ota::task(ota_flash_slots(nvmc)).unwrap());
 
     defmt::info!("Splitting board peripherals...");
     let board: Board = split_board!(p);

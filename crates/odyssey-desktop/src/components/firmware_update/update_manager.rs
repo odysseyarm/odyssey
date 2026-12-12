@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use gpui::{App, AppContext as _, Entity, Global};
 use odyssey_hub_common::device::Device;
+use odyssey_hub_common::firmware_version::FirmwareVersion;
 use parking_lot::Mutex;
 
 use super::update_state::FirmwareUpdateState;
@@ -45,9 +46,13 @@ pub(super) const RADIO_OTA_MIN_BOOTLOADER: semver::Version = semver::Version::ne
 /// The bootloader version `device` reports, or `None` when it reports none or
 /// one below [`RADIO_OTA_MIN_BOOTLOADER`].
 pub(super) fn radio_ota_bootloader_version(device: &Device) -> Option<semver::Version> {
-    let [major, minor, patch] = device.bootloader_version;
-    let version = semver::Version::new(u64::from(major), u64::from(minor), u64::from(patch));
+    let version = semver_of(device.bootloader_version)?;
     (version >= RADIO_OTA_MIN_BOOTLOADER).then_some(version)
+}
+
+/// `version` as a `SemVer` value with its prerelease kept, `None` when unknown.
+pub(super) fn semver_of(version: FirmwareVersion) -> Option<semver::Version> {
+    version.known()?.to_string().parse().ok()
 }
 
 struct DeviceUpdate {
@@ -268,9 +273,7 @@ impl FirmwareUpdateManager {
             });
             return None;
         }
-        let [major, minor, patch] = device.bootloader_version;
-        (device.bootloader_version != [0, 0, 0])
-            .then(|| semver::Version::new(u64::from(major), u64::from(minor), u64::from(patch)))
+        semver_of(device.bootloader_version)
     }
 
     /// Availability is computed during render and may already be stale when it
@@ -378,11 +381,10 @@ impl FirmwareUpdateManager {
 #[cfg(test)]
 mod tests {
     use odyssey_hub_common::device::{DeviceGate, DfuMode, EventsTransport, Transport};
-    use odyssey_hub_common::firmware_version::FirmwareVersion;
 
     use super::*;
 
-    fn device_reporting(bootloader_version: [u32; 3]) -> Device {
+    fn device_reporting(bootloader_version: &str) -> Device {
         Device {
             uuid: [4; 6],
             transport: Transport::UsbMux,
@@ -395,9 +397,9 @@ mod tests {
             events_connected: false,
             product_id: 0x5211,
             name: Device::name_bytes(""),
-            netcore_release: 0,
+            netcore_version: FirmwareVersion::default(),
             netcore_known: false,
-            bootloader_version,
+            bootloader_version: bootloader_version.parse().unwrap_or_default(),
             gate: DeviceGate::None,
         }
     }
@@ -405,24 +407,33 @@ mod tests {
     #[test]
     fn bluetooth_gate_follows_the_reported_bootloader() {
         assert_eq!(
-            radio_ota_bootloader_version(&device_reporting([0, 0, 0])),
+            radio_ota_bootloader_version(&device_reporting("0.0.0")),
             None
         );
         assert_eq!(
-            radio_ota_bootloader_version(&device_reporting([0, 0, 2])),
+            radio_ota_bootloader_version(&device_reporting("0.0.2")),
             None
         );
         assert_eq!(
-            radio_ota_bootloader_version(&device_reporting([0, 0, 3])),
+            radio_ota_bootloader_version(&device_reporting("0.0.3")),
             Some(RADIO_OTA_MIN_BOOTLOADER)
         );
         assert_eq!(
-            radio_ota_bootloader_version(&device_reporting([0, 0, 6])),
+            radio_ota_bootloader_version(&device_reporting("0.0.6")),
             Some(semver::Version::new(0, 0, 6))
         );
         assert_eq!(
-            radio_ota_bootloader_version(&device_reporting([1, 0, 3])),
+            radio_ota_bootloader_version(&device_reporting("1.0.3")),
             Some(semver::Version::new(1, 0, 3))
+        );
+        assert_eq!(
+            radio_ota_bootloader_version(&device_reporting("0.0.4-dev+g0123456789ab"))
+                .map(|v| v.to_string()),
+            Some("0.0.4-dev+g0123456789ab".into())
+        );
+        assert_eq!(
+            radio_ota_bootloader_version(&device_reporting("0.0.3-dev")),
+            None
         );
     }
 

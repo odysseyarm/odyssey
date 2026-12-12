@@ -119,7 +119,7 @@ pub async fn object_mode<'a, P: Platform>(
         firmware_version_string: ctx.firmware_version_string,
         capabilities: P::CAPABILITIES,
         settings: ctx.settings,
-        netcore_release: P::netcore_release,
+        netcore_version: P::netcore_version,
         bootloader_version: P::bootloader_version,
         set_ble_name: P::set_ble_name,
         data_mode: ctx.data_mode,
@@ -254,11 +254,7 @@ async fn usb_rcv_loop<'d, P: Platform>(
             let mut event = None;
             // `None` when another task answers.
             let (id, key, result) = match request {
-                Err(id) => (
-                    id,
-                    ERROR_KEY.to_bytes(),
-                    Some(Err(ControlError::Unsupported)),
-                ),
+                Err(id) => (id, ERROR_KEY, Some(Err(ControlError::Unsupported))),
                 Ok(HostMsg::Request { id, body }) => {
                     let key = body.key();
                     let result = match control.handle(id, body, link).await {

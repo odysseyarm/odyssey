@@ -16,7 +16,6 @@ use board::{Board, Cores, Crate, Flash, LEGACY_ATSLITE, LEGACY_VM, LITE1, MARKER
 use eros::Context as _;
 pub(crate) use manifest::write_local_pack;
 use release::Part;
-pub(crate) use release::counter;
 use sha2::{Digest as _, Sha256};
 
 use crate::cmd;
@@ -64,11 +63,6 @@ pub(crate) enum Cmd {
     /// Marker control board (nRF52833), single application and USB DFU bootloader.
     #[command(subcommand)]
     MarkerControlBoard(Task),
-    /// Print net-core release counter from its `release!` macro. Bootloaders use `SemVer`.
-    ReleaseCounter {
-        /// The main.rs to read.
-        source: PathBuf,
-    },
     AssembleLite1(modern::AssembleLite1Args),
     /// Back up, erase and program a modern ATS Lite over SWD with an assembled
     /// image. Needs `nrfjprog` and exactly one connected J-Link. Does not lock
@@ -117,7 +111,7 @@ pub(crate) enum Task {
     BuildNet,
     /// Build the net-core artifacts a net-core release publishes, into dist-netcore/.
     DistNetcore,
-    /// Publish the net core as its own GitHub release, <device>-netcore-v<release>.
+    /// Publish the net core as its own GitHub release, <device>-netcore-v<semver>.
     ///
     /// Set `DRY_RUN=1` to run every check and stop before publishing.
     ///
@@ -180,14 +174,6 @@ pub(crate) fn run(command: Cmd) -> eros::Result<()> {
         Cmd::LegacyAtslite(task) => run_task(&LEGACY_ATSLITE, task),
         Cmd::LegacyVm(task) => run_task(&LEGACY_VM, task),
         Cmd::MarkerControlBoard(task) => run_task(&MARKER_CONTROL_BOARD, task),
-        Cmd::ReleaseCounter { source } => {
-            let text = fs::read_to_string(&source)
-                .with_context(|| format!("could not read {}", source.display()))?;
-            if let Some(counter) = counter(&text) {
-                println!("{counter}");
-            }
-            Ok(())
-        }
         Cmd::AssembleLite1(args) => modern::assemble_lite1(&args),
         Cmd::ProvisionLite1(args) => provision::provision_lite1(&args),
         Cmd::LockDebugLite1(args) => provision::lock_debug_lite1(&args),
@@ -296,6 +282,20 @@ fn build(krate: &Crate) -> eros::Result<()> {
         return require_prebuilt(&krate.elf());
     }
     cmd::run(cmd::at(krate.dir, "cargo").arg("build").args(krate.build))
+}
+
+/// Builds `krate` so that its image reports its plain package version, as a
+/// published bootloader or net core must.
+fn build_published(krate: &Crate) -> eros::Result<()> {
+    if prebuilt().is_some() {
+        return require_prebuilt(&krate.elf());
+    }
+    cmd::run(
+        cmd::at(krate.dir, "cargo")
+            .env("ODYSSEY_BUILD_VERSION", cmd::package_version(krate.dir)?)
+            .arg("build")
+            .args(krate.build),
+    )
 }
 
 #[derive(Clone, Copy)]
@@ -729,7 +729,7 @@ fn objcopy(board: &Board, tool: &Path, format: &str, elf: &Path, out: &Path) -> 
 /// Build one component and put its ELF, bin and hex into its dist directory.
 fn dist(board: &Board, part: Part) -> eros::Result<()> {
     let krate = part.krate(board)?;
-    build(krate)?;
+    build_published(krate)?;
     let tool = cmd::llvm_objcopy()?;
     let dist = board.path(part.dist_dir());
     remove_dir(&dist)?;

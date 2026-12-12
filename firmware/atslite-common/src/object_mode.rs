@@ -501,7 +501,7 @@ async fn usb_read_loop<const N: usize>(
                         Err(id) => try_send_usb_reply(
                             UnitMsg::Response {
                                 id,
-                                key: ERROR_KEY.to_bytes(),
+                                key: ERROR_KEY,
                                 result: Err(Error::Unsupported),
                             },
                             generation,

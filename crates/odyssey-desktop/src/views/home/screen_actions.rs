@@ -362,9 +362,9 @@ mod tests {
             events_connected,
             product_id: 0x5210,
             name: Device::name_bytes(""),
-            netcore_release: 0,
+            netcore_version: FirmwareVersion::default(),
             netcore_known: false,
-            bootloader_version: [0; 3],
+            bootloader_version: FirmwareVersion::default(),
         }
     }
 

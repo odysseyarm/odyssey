@@ -112,15 +112,15 @@ pub(crate) enum DeviceTaskMessage {
     CancelPairing {
         reply: Reply<()>,
     },
-    /// The net core release counter read back from the application. Sent by the
+    /// The net core version read back from the application. Sent by the
     /// probe that starts when the control endpoint attaches, because the
     /// application only learns it once its BLE controller has answered. Marks the
-    /// reading as settled (`Device::netcore_known`), including a settled 0.
-    SetNetCoreRelease(u16),
-    /// The installed bootloader's version read back from the application, `[0, 0, 0]`
+    /// reading as settled (`Device::netcore_known`), including a settled unknown.
+    SetNetCoreVersion(FirmwareVersion),
+    /// The installed bootloader's version read back from the application, unknown
     /// when the bootloader predates reporting. Sent by the probe that starts with the
     /// control endpoint or, for a unit with no cable, the Bluetooth events link.
-    SetBootloaderVersion([u32; 3]),
+    SetBootloaderVersion(FirmwareVersion),
     /// List the unit's stored BLE bonds. Needs a USB control link and a unit that lists
     /// `BOND_MANAGEMENT`.
     ListBonds {

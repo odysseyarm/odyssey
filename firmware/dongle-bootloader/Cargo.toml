@@ -22,6 +22,7 @@ odyssey-version = { path = "../../crates/odyssey-version" }
 bootloader-info = { path = "../bootloader-info" }
 
 [build-dependencies]
+bootloader-info = { path = "../bootloader-info" }
 memory-spec = "0.3.0"
 
 [patch.crates-io]

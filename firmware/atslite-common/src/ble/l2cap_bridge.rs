@@ -50,7 +50,7 @@ pub fn session_generation() -> u32 {
 pub(crate) fn refuse(id: u16) {
     let refusal = UnitMsg::Response {
         id,
-        key: ERROR_KEY.to_bytes(),
+        key: ERROR_KEY,
         result: Err(Error::Unsupported),
     };
     if L2CAP_CONTROL_TX.try_send(refusal).is_err() {

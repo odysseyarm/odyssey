@@ -30,9 +30,9 @@ impl Render for OfferPreview {
             events_connected: false,
             product_id: 0x5210,
             name: Device::name_bytes(""),
-            netcore_release: 0,
+            netcore_version: Default::default(),
             netcore_known: false,
-            bootloader_version: [0; 3],
+            bootloader_version: Default::default(),
         };
         div()
             .size_full()

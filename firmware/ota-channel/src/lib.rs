@@ -65,20 +65,14 @@ impl OtaHandle {
 }
 
 /// Owns the receiver for the life of the firmware. `app_slot` and `supported` are reported in
-/// every status; `netcore_release` is read per reply because a query to the net core can finish
-/// after boot.
-pub async fn run(
-    mut slots: impl Slots,
-    app_slot: u8,
-    supported: u8,
-    netcore_release: fn() -> u16,
-) -> ! {
+/// every status.
+pub async fn run(mut slots: impl Slots, app_slot: u8, supported: u8) -> ! {
     let mut receiver = Receiver::new();
     loop {
         let frame = REQUESTS.receive().await;
         let input = &frame.bytes[..usize::from(frame.len)];
         let action = receiver.handle(&mut slots, input).await;
-        let status = receiver.status(app_slot, supported, netcore_release());
+        let status = receiver.status(app_slot, supported);
         REPLIES
             .send(Reply {
                 status: status.encode(),

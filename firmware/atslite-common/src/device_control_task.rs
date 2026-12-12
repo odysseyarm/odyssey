@@ -6,6 +6,7 @@ use embassy_futures::select::{Either, select};
 use embassy_time::{Duration, Instant, Timer};
 use odyssey_protocol::control::BondEntry;
 use odyssey_protocol::control::device::TransportMode;
+use odyssey_protocol::v1::rpc::WireKey;
 use odyssey_protocol::v1::{
     Capabilities, ConfigId, ConfigValue, DeviceKind, Error, Hello, PairingError, PairingResult,
     Prop, PropId, Request, Response, TransportMode as WireTransportMode, UnitMsg,
@@ -18,7 +19,7 @@ use crate::{power, settings};
 
 /// Features this firmware implements.
 const CAPABILITIES: Capabilities = Capabilities::BATTERY_STREAM
-    .union(Capabilities::NETCORE_RELEASE)
+    .union(Capabilities::NETCORE_VERSION)
     .union(Capabilities::AUTO_TRANSPORT)
     .union(Capabilities::BOOTLOADER_VERSION)
     .union(Capabilities::BOND_MANAGEMENT)
@@ -110,7 +111,7 @@ async fn deliver(origin: Origin, msg: UnitMsg, flushed: bool) {
 async fn respond(
     origin: Origin,
     id: u16,
-    key: [u8; 8],
+    key: WireKey,
     result: Result<Response, Error>,
     flushed: bool,
 ) {
@@ -144,8 +145,8 @@ fn hello(origin: Origin, product_id: u16, firmware_version_string: &str) -> Hell
         origin.max_message(),
     );
     if matches!(origin, Origin::Ble { .. }) {
-        hello.ota_bootloader = crate::bootloader_version::bootloader_version();
-        hello.ota_netcore = crate::ble::netcore::netcore_release();
+        hello.bootloader_version = crate::bootloader_version::bootloader_version();
+        hello.netcore_version = crate::ble::netcore::netcore_version();
     } else {
         hello.ota_revision = 0;
     }
@@ -186,8 +187,8 @@ async fn handle_request(
                     };
                     Prop::Name(DeviceName::from(name))
                 }
-                PropId::NetCoreRelease => {
-                    Prop::NetCoreRelease(crate::ble::netcore::netcore_release())
+                PropId::NetCoreVersion => {
+                    Prop::NetCoreVersion(crate::ble::netcore::netcore_version())
                 }
                 PropId::BootloaderVersion => {
                     Prop::BootloaderVersion(crate::bootloader_version::bootloader_version())

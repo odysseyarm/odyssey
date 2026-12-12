@@ -33,10 +33,10 @@ use odyssey_hub_server::firmware::{self, FirmwareManifest};
 
 use super::dfu_session::DfuSession;
 use super::downloads::{Downloads, published_release};
-use super::netcore::wait_for_netcore_release;
+use super::netcore::wait_for_netcore_version;
 use super::poll_window::{poll_window, ready};
 use super::update_check::{desktop_version, format_version, is_in_bootloader};
-use super::update_manager::{FirmwareUpdateManager, radio_ota_bootloader_version};
+use super::update_manager::{FirmwareUpdateManager, radio_ota_bootloader_version, semver_of};
 use super::update_state::{FACTORY_UPDATE_BODY, FirmwareUpdateState};
 use crate::runtime;
 
@@ -135,20 +135,20 @@ async fn run_firmware_update(
             .await
             .map_err(|error| eros::error!("Couldn't read the version of update mode. Check the USB cable is pushed in firmly, then try again. ({error})"))?
     } else {
-        let [major, minor, patch] = device.bootloader_version;
-        (device.bootloader_version != [0, 0, 0])
-            .then(|| semver::Version::new(u64::from(major), u64::from(minor), u64::from(patch)))
+        semver_of(device.bootloader_version)
     };
     if is_in_bootloader(&device) && device_type == "atslite1" && reported_bootloader.is_none() {
         eros::bail!(
             "Couldn't check update mode on this ATS Lite. Its firmware hasn't changed. Contact Odyssey support."
         );
     }
+    let running_netcore =
+        semver_of(device.netcore_version).unwrap_or(semver::Version::new(0, 0, 0));
     let offer = firmware::select_firmware_with_bootloader(
         &manifest,
         &device_type,
         &desktop_version(),
-        device.netcore_release,
+        &running_netcore,
         reported_bootloader.as_ref(),
     );
     let Some(firmware_entry) = offer.offered else {
@@ -192,9 +192,9 @@ async fn run_firmware_update(
     // the update again.
     let published_netcore = published_release(firmware_entry, "net-core");
     let steps = firmware::plan_update_steps(
-        device.netcore_release,
-        published_netcore.map(|(_, release)| release),
-        firmware_entry.requires_netcore,
+        &running_netcore,
+        published_netcore.map(|(_, version)| version),
+        &firmware_entry.requires_netcore,
     )?;
     tracing::info!("Update steps for {:02x?}: {:?}", session.uuid, steps);
 
@@ -243,7 +243,7 @@ async fn run_firmware_update(
                     eros::error!("The Bluetooth firmware wasn't installed. Leave it plugged in and try again.")
                 })?;
                 session.set_state(FirmwareUpdateState::VerifyingNetCore);
-                wait_for_netcore_release(manager, session.uuid, image.release).await?;
+                wait_for_netcore_version(manager, session.uuid, &image.version).await?;
             }
             firmware::UpdateStep::WriteApplication => {
                 session
@@ -318,6 +318,7 @@ async fn run_radio_ota(
             app_b: application("app-b"),
             netcore,
             app_version,
+            running_netcore: device.netcore_version,
             known_bootloader_floor: &known_bootloader_floor,
         },
     )
@@ -348,7 +349,7 @@ impl OtaTransport for RadioOtaTransport {
     async fn verify_reconnected(
         &mut self,
         app_version: &FirmwareVersion,
-        netcore_release: u16,
+        netcore_version: Option<&FirmwareVersion>,
     ) -> Result<bool, String> {
         let deadline = tokio::time::Instant::now() + RADIO_RECONNECT_TIMEOUT;
         loop {
@@ -356,7 +357,7 @@ impl OtaTransport for RadioOtaTransport {
                 && devices.iter().any(|device| {
                     device.uuid == self.uuid
                         && device.firmware_identity == *app_version
-                        && device.netcore_release == netcore_release
+                        && netcore_version.is_none_or(|running| device.netcore_version == *running)
                 })
             {
                 return Ok(true);

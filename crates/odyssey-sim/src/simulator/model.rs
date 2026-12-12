@@ -179,7 +179,7 @@ impl Model {
                 Item::Undecodable(id) => dongle.emit(
                     &DongleToHost::Response {
                         id,
-                        key: odyssey_protocol::v1::rpc::ERROR_KEY.to_bytes(),
+                        key: odyssey_protocol::v1::rpc::ERROR_KEY,
                         result: Err(Error::Unsupported),
                     },
                     &mut self.errors,
@@ -623,7 +623,7 @@ mod tests {
                     id: 1,
                     key,
                     result: Err(Error::Unsupported)
-                }] if *key == odyssey_protocol::v1::rpc::ERROR_KEY.to_bytes()
+                }] if *key == odyssey_protocol::v1::rpc::ERROR_KEY
             ),
             "{messages:?}"
         );

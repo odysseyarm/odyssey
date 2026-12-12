@@ -26,7 +26,7 @@ impl From<Transport> for common::device::Transport {
 impl From<common::device::Device> for Device {
     #[expect(
         deprecated,
-        reason = "released SDK clients read the capability bitfield"
+        reason = "released SDK clients read the capability bitfield and the net core counter"
     )]
     fn from(d: common::device::Device) -> Self {
         Self {
@@ -68,17 +68,25 @@ impl From<common::device::Device> for Device {
                 .map(|version| version.to_string()),
             capabilities: legacy_capabilities(&d),
             netcore_known: d.netcore_known,
-            netcore_release: if d.netcore_known {
-                u32::from(d.netcore_release)
-            } else {
-                0
-            },
-            bootloader_version: (d.bootloader_version != [0, 0, 0]).then_some(FirmwareVersion {
-                major: d.bootloader_version[0],
-                minor: d.bootloader_version[1],
-                patch: d.bootloader_version[2],
-            }),
+            netcore_release: legacy_netcore_counter(d.netcore_version),
+            netcore_version: d.netcore_version.known().map(|version| version.to_string()),
+            bootloader_version: d
+                .bootloader_version
+                .known()
+                .map(|version| version.to_string()),
         }
+    }
+}
+
+/// The release counter released clients read: the `N` of a Stable `0.0.N`, else 0.
+fn legacy_netcore_counter(version: common::firmware_version::FirmwareVersion) -> u32 {
+    match version {
+        common::firmware_version::FirmwareVersion {
+            core: [0, 0, counter],
+            channel: common::firmware_version::FirmwareChannel::Stable,
+            ..
+        } if u16::try_from(counter).is_ok() => counter,
+        _ => 0,
     }
 }
 
@@ -98,11 +106,27 @@ fn legacy_capabilities(d: &common::device::Device) -> u32 {
 impl TryFrom<Device> for common::device::Device {
     type Error = &'static str;
 
+    #[expect(
+        deprecated,
+        reason = "a hub older than `netcore_version` reports only the net core counter"
+    )]
     fn try_from(d: Device) -> Result<Self, Self::Error> {
         let firmware_version = if let Some(version) = d.firmware_version {
             [version.major, version.minor, version.patch]
         } else {
             [0; 3]
+        };
+        let counter = u16::try_from(d.netcore_release)
+            .map_err(|_conversion_error| "net core release exceeds u16")?;
+        let netcore_version = if let Some(text) = d.netcore_version.as_deref() {
+            text.parse()
+                .map_err(|_conversion_error| "net core version is not an Odyssey release")?
+        } else if counter == 0 {
+            common::firmware_version::FirmwareVersion::default()
+        } else {
+            format!("0.0.{counter}")
+                .parse()
+                .map_err(|_conversion_error| "net core release is not a version")?
         };
         Ok(Self {
             uuid: address_from_bytes(&d.uuid)?,
@@ -143,11 +167,14 @@ impl TryFrom<Device> for common::device::Device {
                 .map_err(|_conversion_error| "firmware version is not an Odyssey release")?
                 .unwrap_or_default(),
             netcore_known: d.netcore_known,
-            netcore_release: u16::try_from(d.netcore_release)
-                .map_err(|_conversion_error| "net core release exceeds u16")?,
-            bootloader_version: d.bootloader_version.map_or([0; 3], |version| {
-                [version.major, version.minor, version.patch]
-            }),
+            netcore_version,
+            bootloader_version: d
+                .bootloader_version
+                .as_deref()
+                .map(str::parse)
+                .transpose()
+                .map_err(|_conversion_error| "bootloader version is not an Odyssey release")?
+                .unwrap_or_default(),
         })
     }
 }
@@ -264,28 +291,83 @@ mod tests {
     }
 
     #[test]
-    fn netcore_release_preserves_presence_and_checks_width() {
-        for (known, release) in [(false, 0), (true, 0), (true, u32::from(u16::MAX))] {
+    fn netcore_version_round_trips_with_the_legacy_counter_beside_it() {
+        for (known, version, release) in [
+            (false, None, 0),
+            (true, None, 0),
+            (true, Some("0.0.3"), 3),
+            (true, Some("0.1.0"), 0),
+            (true, Some("0.1.1-dev+gabcdef012345.dirty"), 0),
+            (
+                true,
+                Some("0.0.7-nightly.20261111.t201500.gabcdef012345"),
+                0,
+            ),
+        ] {
             let wire = Device {
                 uuid: vec![0; 6],
                 netcore_known: known,
+                netcore_version: version.map(str::to_owned),
                 netcore_release: release,
                 capabilities: if known { 0x08 } else { 0 },
                 ..Device::default()
             };
-            let decoded = common::device::Device::try_from(wire.clone()).expect("valid release");
-            assert_eq!(decoded.netcore_known, known, "{release}");
-            assert_eq!(Device::from(decoded), wire, "{release}");
+            let decoded = common::device::Device::try_from(wire.clone()).expect("valid version");
+            assert_eq!(decoded.netcore_known, known, "{version:?}");
+            assert_eq!(Device::from(decoded), wire, "{version:?}");
         }
-        assert_eq!(
+    }
+
+    #[test]
+    fn a_hub_that_only_sends_the_counter_reports_net_core_zero_zero_n() {
+        let decode = |release| {
             common::device::Device::try_from(Device {
                 uuid: vec![0; 6],
                 netcore_known: true,
-                netcore_release: u32::from(u16::MAX) + 1,
+                netcore_release: release,
                 ..Device::default()
-            }),
+            })
+        };
+        assert_eq!(
+            decode(3).expect("valid counter").netcore_version,
+            "0.0.3".parse().unwrap()
+        );
+        assert_eq!(
+            decode(0).expect("valid counter").netcore_version,
+            common::firmware_version::FirmwareVersion::default()
+        );
+        assert_eq!(
+            decode(u32::from(u16::MAX) + 1),
             Err("net core release exceeds u16")
         );
+    }
+
+    #[test]
+    fn unreadable_component_versions_are_refused() {
+        for (netcore, bootloader) in [(Some("0.1"), None), (None, Some("one"))] {
+            assert!(
+                common::device::Device::try_from(Device {
+                    uuid: vec![0; 6],
+                    netcore_version: netcore.map(str::to_owned),
+                    bootloader_version: bootloader.map(str::to_owned),
+                    ..Device::default()
+                })
+                .is_err(),
+                "{netcore:?} {bootloader:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn bootloader_version_round_trips_as_text() {
+        let wire = Device {
+            uuid: vec![0; 6],
+            bootloader_version: Some("0.2.1-dev+gabcdef012345".into()),
+            ..Device::default()
+        };
+        let decoded = common::device::Device::try_from(wire.clone()).expect("valid version");
+        assert_eq!(decoded.bootloader_version.core, [0, 2, 1]);
+        assert_eq!(Device::from(decoded), wire);
     }
 
     #[test]

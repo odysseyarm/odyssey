@@ -110,10 +110,10 @@ pub enum Prop {
     ProductId(u16),
     /// User-assigned name.
     Name(DeviceName),
-    /// Release counter of the net core firmware, 0 when unknown.
-    NetCoreRelease(u16),
-    /// Stage2 bootloader version, `[0, 0, 0]` when it predates reporting.
-    BootloaderVersion([u32; 3]),
+    /// Running net-core identity, empty when the net core reports none.
+    NetCoreVersion(FirmwareVersionString),
+    /// Installed stage2 bootloader identity, empty when it predates reporting.
+    BootloaderVersion(FirmwareVersionString),
     /// Complete firmware identity.
     FirmwareVersion(FirmwareVersionString),
 }
@@ -176,7 +176,7 @@ pub enum UnitMsg {
         /// Id of the request.
         id: u16,
         /// Endpoint key echoed from the request, or the generic error key.
-        key: [u8; 8],
+        key: super::WireKey,
         /// The answer, or why the unit refused.
         result: Result<Response, Error>,
     },

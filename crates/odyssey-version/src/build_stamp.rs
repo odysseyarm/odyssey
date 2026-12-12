@@ -38,6 +38,50 @@ pub fn version_for(package_version: &str, root: &Path) -> String {
     development_version(package_version, Some(&revision), dirty)
 }
 
+/// Returns the identity of a bootloader or net core built alongside an application.
+///
+/// An explicit `ODYSSEY_BUILD_VERSION` names the application. A stable one leaves the
+/// component at its own package version; a Nightly or development one gives the component
+/// the same stamp on its own next patch, so a test build never reports a published version.
+///
+/// # Panics
+/// Panics if an explicit version or source-provenance environment value is invalid.
+pub fn component_version_for(package_version: &str, root: &Path) -> String {
+    match std::env::var("ODYSSEY_BUILD_VERSION") {
+        Ok(version) if !version.is_empty() => {
+            assert!(
+                valid_build_version(&version),
+                "invalid ODYSSEY_BUILD_VERSION: {version}"
+            );
+            stamp_component(package_version, &version)
+        }
+        _ => version_for(package_version, root),
+    }
+}
+
+fn stamp_component(package_version: &str, application_version: &str) -> String {
+    match application_version.split_once('-') {
+        None => package_version.to_owned(),
+        Some((_, stamp)) => format!("{}-{stamp}", next_patch(package_version)),
+    }
+}
+
+fn next_patch(package_version: &str) -> String {
+    assert!(
+        valid_build_version(package_version) && !package_version.contains(['-', '+']),
+        "development builds require a numeric package version with u32 components"
+    );
+    let (prefix, patch) = package_version
+        .rsplit_once('.')
+        .expect("validated version has three components");
+    let patch = patch
+        .parse::<u32>()
+        .ok()
+        .and_then(|patch| patch.checked_add(1))
+        .expect("patch version leaves room for a development build");
+    format!("{prefix}.{patch}")
+}
+
 /// Emits Cargo rebuild triggers for version overrides and tracked source changes.
 pub fn track_build_inputs(root: &Path) {
     println!("cargo:rerun-if-env-changed=ODYSSEY_BUILD_VERSION");
@@ -95,24 +139,13 @@ fn nix_source() -> Result<Option<(String, bool)>, &'static str> {
 /// A development build precedes the release that follows `package_version`,
 /// so its stamp carries the next patch, as nightly stamps do.
 fn development_version(package_version: &str, revision: Option<&str>, dirty: bool) -> String {
-    assert!(
-        valid_build_version(package_version) && !package_version.contains(['-', '+']),
-        "development builds require a numeric package version with u32 components"
-    );
-    let (prefix, patch) = package_version
-        .rsplit_once('.')
-        .expect("validated version has three components");
-    let patch = patch
-        .parse::<u32>()
-        .ok()
-        .and_then(|patch| patch.checked_add(1))
-        .expect("patch version leaves room for a development build");
+    let next = next_patch(package_version);
     let Some(revision) = revision.filter(|revision| valid_revision(revision)) else {
-        return format!("{prefix}.{patch}-dev");
+        return format!("{next}-dev");
     };
     let revision = revision[..12].to_ascii_lowercase();
     format!(
-        "{prefix}.{patch}-dev+g{revision}{}",
+        "{next}-dev+g{revision}{}",
         if dirty { ".dirty" } else { "" }
     )
 }
@@ -290,5 +323,19 @@ mod tests {
         assert!(valid_revision("abcdef0123456789"));
         assert!(!valid_revision("abcdef01234"));
         assert!(!valid_revision("abcdef01234g"));
+    }
+
+    #[test]
+    fn components_share_the_application_stamp_on_their_own_version() {
+        use super::stamp_component;
+        assert_eq!(stamp_component("0.0.6", "0.1.16"), "0.0.6");
+        assert_eq!(
+            stamp_component("0.0.6", "0.1.17-nightly.20261212.t030641.gabcdef012345"),
+            "0.0.7-nightly.20261212.t030641.gabcdef012345"
+        );
+        assert_eq!(
+            stamp_component("0.1.0", "0.1.17-dev+gabcdef012345.dirty"),
+            "0.1.1-dev+gabcdef012345.dirty"
+        );
     }
 }

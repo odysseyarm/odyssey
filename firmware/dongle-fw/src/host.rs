@@ -10,7 +10,7 @@ use odyssey_protocol::accessory::{
     Request as AccessoryRequest,
 };
 use odyssey_protocol::v1::frame::{Item, Reader};
-use odyssey_protocol::v1::rpc::{ERROR_KEY, HELLO_KEY, OTA_KEY, control_headers};
+use odyssey_protocol::v1::rpc::{ERROR_KEY, HELLO_KEY, OTA_KEY, WireKey, control_headers};
 use odyssey_protocol::v1::{
     BondRecord, BondedDevice, Capabilities, Channel, DONGLE_RX, DeviceKind, DongleRequest,
     DongleResponse, DongleToHost, EP0_TRANSFER, Error, Hello, HostToDongle, MAX_DEVICES,
@@ -44,7 +44,7 @@ pub(crate) fn update_only_response(response: &DongleToHost) -> bool {
     }
 }
 
-const ERROR: [u8; 8] = ERROR_KEY.to_bytes();
+const ERROR: WireKey = ERROR_KEY;
 
 fn tracker_ota_response(transfer: &[u8]) -> bool {
     let mut found = false;
@@ -109,7 +109,7 @@ pub(crate) enum Link {
 }
 
 impl Link {
-    pub(crate) fn reply(self, id: u16, key: [u8; 8], result: Result<DongleResponse, Error>) {
+    pub(crate) fn reply(self, id: u16, key: WireKey, result: Result<DongleResponse, Error>) {
         let response = DongleToHost::Response { id, key, result };
         match self {
             Self::Bulk => {
@@ -164,9 +164,7 @@ impl Host {
                 Item::Message(HostToDongle::Relay { .. }) => {
                     warn!("Host relay before negotiation or outside OTA-only scope ignored");
                 }
-                Item::Undecodable(id) => {
-                    link.reply(id, ERROR_KEY.to_bytes(), Err(Error::Unsupported))
-                }
+                Item::Undecodable(id) => link.reply(id, ERROR_KEY, Err(Error::Unsupported)),
                 Item::Unknown(tag) => warn!("Unknown host message tag {}", tag),
                 Item::Malformed(kind) => {
                     warn!("Malformed host message: {:?}", defmt::Debug2Format(&kind));

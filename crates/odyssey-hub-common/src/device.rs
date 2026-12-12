@@ -134,25 +134,26 @@ pub struct Device {
     ///
     /// Since: Odyssey Desktop 0.5.0 (earliest tagged release).
     pub name: [u8; 33],
-    /// The release counter is a settled reading, not a read still in progress.
+    /// [`Self::netcore_version`] is a settled reading, not a read still in progress.
     ///
     /// Since: Unreleased.
     pub netcore_known: bool,
-    /// Release counter of the nRF5340 net core (BLE controller) firmware, 0 if unknown.
+    /// Identity of the nRF5340 net core (BLE controller) firmware.
     ///
     /// Unknown covers a device whose application predates the property, a net core
-    /// that does not report one, and a read that has not completed yet. A 0 only
-    /// means "reported no release" when [`Self::netcore_known`] is true.
+    /// that does not report one, and a read that has not completed yet. An unknown
+    /// version only means "reported none" when [`Self::netcore_known`] is true. A net
+    /// core that reports only a release counter `N` is `0.0.N`.
     ///
-    /// Since: Odyssey Desktop 0.6.4.
-    pub netcore_release: u16,
-    /// `[major, minor, patch]` of the installed stage2 bootloader, `[0, 0, 0]` if unknown.
+    /// Since: Unreleased.
+    pub netcore_version: FirmwareVersion,
+    /// Identity of the installed stage2 bootloader.
     ///
     /// Unknown covers a device whose application predates the property, a bootloader
     /// that predates the version record, and a read that has not completed yet.
     ///
     /// Since: Unreleased.
-    pub bootloader_version: [u32; 3],
+    pub bootloader_version: FirmwareVersion,
     /// Why the hub limits service for this device.
     ///
     /// Since: Unreleased.

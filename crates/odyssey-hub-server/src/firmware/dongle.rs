@@ -388,7 +388,7 @@ mod tests {
             let entry = serde_json::from_value(serde_json::json!({
                 "version": version,
                 "requires_bootloader": "1.0.0",
-                "requires_netcore": 0,
+                "requires_netcore": "0.0.0",
                 "min_desktop": "0.7.5",
                 "files": files,
             }))

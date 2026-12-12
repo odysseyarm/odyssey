@@ -3,6 +3,7 @@ use std::path::Path;
 use std::process::Stdio;
 
 use eros::Context as _;
+use odyssey_firmware_manifest::ReleaseSource;
 use serde_json::json;
 
 use super::board::{Board, Crate};
@@ -10,8 +11,8 @@ use super::{FileDigest, OUTPUT_DIR, download, listing, manifest};
 use crate::cmd;
 
 const RELEASES_BASE_URL: &str = "https://github.com/odysseyarm/odyssey/releases/download";
-const RELEASE_MACRO: &str = "macro_rules!release{()=>{";
-const RELEASE_MACRO_END: &str = "};}";
+/// `requires_netcore` of an entry that carries its own net core.
+const NO_NETCORE_FLOOR: &str = "0.0.0";
 const KEEP_NOTE: &str =
     "Installed by the desktop updater when a firmware release names this release. Do not delete.";
 
@@ -20,18 +21,6 @@ const KEEP_NOTE: &str =
 pub(super) enum Part {
     Bootloader,
     NetCore,
-}
-
-fn legacy_bootloader_counter(version: &semver::Version) -> Option<u16> {
-    if !version.pre.is_empty() || !version.build.is_empty() {
-        return None;
-    }
-    let triple = [
-        u32::try_from(version.major).ok()?,
-        u32::try_from(version.minor).ok()?,
-        u32::try_from(version.patch).ok()?,
-    ];
-    odyssey_version::legacy_bootloader_counter(triple)
 }
 
 impl Part {
@@ -71,17 +60,24 @@ impl Part {
     }
 
     fn tag(self, device: &str, version: &semver::Version) -> String {
-        let (kind, label) = match self {
-            Self::Bootloader => {
-                let legacy = legacy_bootloader_counter(version);
-                (
-                    "bootloader",
-                    legacy.map_or_else(|| version.to_string(), |n| n.to_string()),
-                )
-            }
-            Self::NetCore => ("netcore", version.patch.to_string()),
-        };
-        format!("{device}-{kind}-v{label}")
+        match self {
+            Self::Bootloader => ReleaseSource::Bootloader { version },
+            Self::NetCore => ReleaseSource::NetCore { version },
+        }
+        .tag(device)
+    }
+
+    /// Whether `version` names a historical counter release, never a new one.
+    fn is_reserved(self, version: &semver::Version) -> bool {
+        if !version.pre.is_empty() || !version.build.is_empty() {
+            return false;
+        }
+        let triple = [version.major, version.minor, version.patch]
+            .map(|part| u32::try_from(part).unwrap_or(u32::MAX));
+        match self {
+            Self::Bootloader => odyssey_version::legacy_bootloader_counter(triple).is_some(),
+            Self::NetCore => odyssey_version::legacy_netcore_counter(triple).is_some(),
+        }
     }
 
     /// The `release-*` task that publishes this component.
@@ -108,50 +104,20 @@ impl Part {
     }
 }
 
-/// The digits of the last `macro_rules! release { () => { N }; }` in `source`,
-/// whatever its layout. Spaces, tabs, CR and LF are dropped before matching.
-pub(crate) fn counter(source: &str) -> Option<String> {
-    let tokens: String = source
-        .chars()
-        .filter(|c| !matches!(c, ' ' | '\t' | '\r' | '\n'))
-        .collect();
-    let mut found = None;
-    for (at, _) in tokens.match_indices(RELEASE_MACRO) {
-        let rest = &tokens[at + RELEASE_MACRO.len()..];
-        let digits = rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_digit()).len();
-        if digits > 0 && rest[digits..].starts_with(RELEASE_MACRO_END) {
-            found = Some(rest[..digits].to_owned());
-        }
-    }
-    found
+/// The semver in `krate`'s `Cargo.toml`. Published images report exactly this.
+fn package_semver(krate: &Crate) -> eros::Result<semver::Version> {
+    let text = cmd::package_version(krate.dir)?;
+    Ok(semver::Version::parse(&text)
+        .with_context(|| format!("invalid SemVer {text:?} in {}", krate.dir))?)
 }
 
-/// The release counter of `main_rs`, relative to the repository root.
-fn read_counter(main_rs: &str) -> eros::Result<u32> {
-    let path = cmd::root().join(main_rs);
+/// The version `krate`'s image reports when built under the current
+/// `ODYSSEY_BUILD_VERSION`: stamped for a test build, plain for a published one.
+fn image_identity(krate: &Crate) -> eros::Result<semver::Version> {
     let text =
-        fs::read_to_string(&path).with_context(|| format!("could not read {}", path.display()))?;
-    let Some(counter) = counter(&text) else {
-        eros::bail!("no release counter found in {main_rs}");
-    };
-    let release = counter
-        .parse::<u32>()
-        .with_context(|| format!("release counter {counter} in {main_rs} does not fit 32 bits"))?;
-    Ok(release)
-}
-fn version(part: Part, krate: &Crate) -> eros::Result<semver::Version> {
-    match part {
-        Part::Bootloader => {
-            let text = cmd::package_version(krate.dir)?;
-            Ok(semver::Version::parse(&text)
-                .with_context(|| format!("invalid bootloader SemVer {text:?}"))?)
-        }
-        Part::NetCore => Ok(semver::Version::new(
-            0,
-            0,
-            u64::from(read_counter(&krate.main_rs())?),
-        )),
-    }
+        odyssey_version::component_version_for(&cmd::package_version(krate.dir)?, &cmd::root());
+    Ok(semver::Version::parse(&text)
+        .with_context(|| format!("invalid image version {text:?} for {}", krate.dir))?)
 }
 
 pub(super) fn publish(board: &Board, part: Part) -> eros::Result<()> {
@@ -164,9 +130,9 @@ pub(super) fn publish(board: &Board, part: Part) -> eros::Result<()> {
     cmd::require_clean_tree(board.dir)?;
     super::dist(board, part)?;
     let krate = part.krate(board)?;
-    let version = version(part, krate)?;
-    if matches!(part, Part::Bootloader) && legacy_bootloader_counter(&version).is_some() {
-        eros::bail!("bootloader version {version} is reserved for a historical counter release");
+    let version = package_semver(krate)?;
+    if part.is_reserved(&version) {
+        eros::bail!("version {version} is reserved for a historical counter release");
     }
     let tag = part.tag(device, &version);
     let commit = cmd::output(cmd::at(board.dir, "git").args(["rev-parse", "HEAD"]))?;
@@ -177,12 +143,7 @@ pub(super) fn publish(board: &Board, part: Part) -> eros::Result<()> {
             krate.dir
         );
     }
-    let label = if matches!(part, Part::NetCore) {
-        version.patch.to_string()
-    } else {
-        version.to_string()
-    };
-    let (title, mut notes) = part.title_and_notes(product, &label);
+    let (title, mut notes) = part.title_and_notes(product, &version.to_string());
     if board.name == "marker-control-board" {
         notes = format!(
             "Factory USB DFU bootloader release {version}. SWD installation only; application DFU cannot update this bootloader."
@@ -222,11 +183,10 @@ struct Published {
     data: Vec<u8>,
     digest: FileDigest,
     version: semver::Version,
-    release: u32,
 }
 /// Hash published asset: releases built elsewhere are not bit-identical.
 fn published(board: &Board, part: Part, device: &str) -> eros::Result<Published> {
-    let version = version(part, part.krate(board)?)?;
+    let version = package_semver(part.krate(board)?)?;
     let tag = part.tag(device, &version);
     let base = std::env::var("RELEASES_BASE_URL").unwrap_or_else(|_| RELEASES_BASE_URL.to_owned());
     let data = download(&format!("{base}/{tag}/{}.bin", part.stem())).with_context(|| {
@@ -240,11 +200,6 @@ fn published(board: &Board, part: Part, device: &str) -> eros::Result<Published>
     Ok(Published {
         data,
         digest,
-        release: if matches!(part, Part::NetCore) {
-            version.patch as u32
-        } else {
-            0
-        },
         version,
     })
 }
@@ -276,7 +231,7 @@ pub(super) fn assemble_release(board: &Board) -> eros::Result<()> {
             "net-core": {
                 "sha256": net_core.digest.sha256,
                 "size": net_core.digest.size,
-                "release": net_core.version.patch,
+                "version": net_core.version.to_string(),
             },
             "stage2-bootloader": {
                 "sha256": bootloader.digest.sha256,
@@ -304,25 +259,28 @@ pub(super) fn assemble_release(board: &Board) -> eros::Result<()> {
     }
     println!(
         "Assembled {version} with stage2 bootloader {} and net core {}",
-        bootloader.version, net_core.release
+        bootloader.version, net_core.version
     );
     Ok(())
 }
 
 /// A one-release pack from this checkout's build. The entry requires the stage2
-/// it carries, so hosts install that stage2 first.
+/// it carries, so hosts install that stage2 first. The stage2 and net-core
+/// versions are the identities the images report, which carry the build stamp
+/// of a test build.
 pub(super) fn local_pack(board: &Board, out: &Path, images: &Path) -> eros::Result<()> {
-    let stage2 = version(Part::Bootloader, &board.bootloader)?;
     if board.name == "marker-control-board" {
         let entry = json!({
             "version": build_version(board.dir)?,
-            "requires_bootloader": stage2.to_string(),
-            "requires_netcore": 0,
+            "requires_bootloader": package_semver(&board.bootloader)?.to_string(),
+            "requires_netcore": NO_NETCORE_FLOOR,
             "files": { "app": {} },
         });
         return manifest::write_local_pack(out, images, board.name, entry, &[]);
     }
     let dual = board.dual_core()?;
+    let stage2 = image_identity(&board.bootloader)?;
+    let net_core = image_identity(&dual.net_core)?;
     let floor = super::with_ats_ota_bootloader_floor(true, stage2.clone());
     if floor != stage2 {
         eros::bail!(
@@ -333,11 +291,11 @@ pub(super) fn local_pack(board: &Board, out: &Path, images: &Path) -> eros::Resu
     let entry = json!({
         "version": build_version(board.dir)?,
         "requires_bootloader": stage2.to_string(),
-        "requires_netcore": 0,
+        "requires_netcore": NO_NETCORE_FLOOR,
         "files": {
             "app-a": {},
             "app-b": {},
-            "net-core": { "release": read_counter(&dual.net_core.main_rs())? },
+            "net-core": { "version": net_core.to_string() },
             "stage2-bootloader": { "version": stage2.to_string() },
         },
     });
@@ -374,37 +332,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn counter_reads_the_rustfmt_layout() {
-        let source = "/// doc\nmacro_rules! release {\n    () => {\n        4\n    };\n}\n";
-        assert_eq!(counter(source).as_deref(), Some("4"));
-    }
-
-    #[test]
-    fn counter_ignores_layout_tabs_and_crlf() {
-        assert_eq!(
-            counter("macro_rules!release{()=>{12};}").as_deref(),
-            Some("12")
-        );
-        assert_eq!(
-            counter("macro_rules ! release\t{ ( ) =>\r\n{ 7 } ; }").as_deref(),
-            Some("7")
-        );
-    }
-
-    #[test]
-    fn counter_is_absent_without_a_numeric_literal() {
-        assert_eq!(counter("fn main() {}"), None);
-        assert_eq!(counter("macro_rules! release { () => { RELEASE }; }"), None);
-        assert_eq!(counter("macro_rules! release { () => { }; }"), None);
-        assert_eq!(counter("macro_rules! release { () => { 3 } }"), None);
-        assert_eq!(counter("macro_rules! release { () => { 3u16 }; }"), None);
-    }
-
-    #[test]
-    fn counter_takes_the_last_declaration_and_keeps_the_digits_verbatim() {
-        let source =
-            "macro_rules! release { () => { 1 }; }\nmacro_rules! release { () => { 007 }; }";
-        assert_eq!(counter(source).as_deref(), Some("007"));
+    fn tags_keep_historical_counters_only_for_shipped_versions() {
+        let tag = |part: Part, text: &str| part.tag("unit", &semver::Version::parse(text).unwrap());
+        assert_eq!(tag(Part::NetCore, "0.0.3"), "unit-netcore-v3");
+        assert_eq!(tag(Part::NetCore, "0.0.4"), "unit-netcore-v0.0.4");
+        assert_eq!(tag(Part::NetCore, "0.1.0"), "unit-netcore-v0.1.0");
+        assert_eq!(tag(Part::Bootloader, "0.0.5"), "unit-bootloader-v5");
+        assert_eq!(tag(Part::Bootloader, "0.0.6"), "unit-bootloader-v0.0.6");
+        assert!(Part::NetCore.is_reserved(&semver::Version::new(0, 0, 1)));
+        assert!(!Part::NetCore.is_reserved(&semver::Version::new(0, 0, 4)));
+        assert!(!Part::NetCore.is_reserved(&semver::Version::parse("0.0.1-dev").unwrap()));
     }
 
     #[test]

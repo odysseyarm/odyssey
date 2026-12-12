@@ -38,7 +38,9 @@ pub async fn run<C>(
     device_name: &'static str,
     prod_prefix: &'static [u8],
 ) where
-    C: Controller + bt_hci::controller::ControllerCmdSync<super::netcore::ReadNetCoreRelease>,
+    C: Controller
+        + bt_hci::controller::ControllerCmdSync<super::netcore::ReadNetCoreVersion>
+        + bt_hci::controller::ControllerCmdSync<super::netcore::ReadNetCoreRelease>,
 {
     defmt::info!("[adv] advertising task starting");
     // A name set earlier through set_device_name_initial() wins over `device_name`.

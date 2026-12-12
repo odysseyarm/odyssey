@@ -1,8 +1,9 @@
 name: Net Core Release
 
-# Build and publish an nRF5340 net-core image when a <device>-netcore-vN tag is
-# pushed, e.g. atslite1-netcore-v1. N is the net core's release counter, the
-# literal in its src/main.rs, and the tag has to agree with it.
+# Build and publish an nRF5340 net-core image when a <device>-netcore-v<semver> tag is
+# pushed, e.g. atslite1-netcore-v0.1.0. The full tag version has to match the version in the
+# net-core crate's Cargo.toml. Tags v1 to v3 are historical counter releases and are never
+# built here.
 #
 # Releases made with `cargo xtask firmware <board> release-netcore` already exist by the
 # time the tag does, so this workflow stands down for them instead of overwriting assets
@@ -23,7 +24,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Tag to build as, e.g. atslite1-netcore-v1. Builds only; nothing is published.
+        description: Tag to build as, e.g. atslite1-netcore-v0.1.0. Builds only; nothing is published.
         required: true
         type: string
 
@@ -75,13 +76,16 @@ jobs:
             *) echo "Unknown device '$device' in tag $RELEASE_TAG" >&2; exit 1 ;;
           esac
           case "$release" in
-            ''|*[!0-9]*) echo "Release '$release' is not a number" >&2; exit 1 ;;
+            [0-9]*.[0-9]*.[0-9]*) ;;
+            *) echo "Release '$release' is not a SemVer version" >&2; exit 1 ;;
+          esac
+          case "$release" in
+            0.0.[1-3]) echo "Version $release is reserved for a historical counter release" >&2; exit 1 ;;
           esac
           crate_dir="firmware/$board-net-core"
-          xtask=$(nix build --no-link --print-out-paths .#xtask)/bin/xtask
-          source_release=$("$xtask" firmware release-counter "$crate_dir/src/main.rs")
-          if [ "$release" != "$source_release" ]; then
-            echo "Tag release ($release) does not match $crate_dir/src/main.rs ($source_release)" >&2
+          source_version=$(python3 -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["package"]["version"])' "$crate_dir/Cargo.toml")
+          if [ "$release" != "$source_version" ]; then
+            echo "Tag version ($release) does not match $crate_dir Cargo.toml ($source_version)" >&2
             exit 1
           fi
           {
@@ -91,13 +95,6 @@ jobs:
             echo "board_dir=firmware/$board"
             echo "crate_dir=$crate_dir"
           } >> "$GITHUB_OUTPUT"
-      - uses: ./.github/actions/push-cache
-        if: github.event_name != 'pull_request' && steps.exists.outputs.skip != 'true'
-        with:
-          public-builds: '.#xtask'
-          signing-key: ${{ secrets.NIX_SIGNING_KEY }}
-          access-key-id: ${{ secrets.R2_ACCESS_KEY_ID }}
-          secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
 
   build:
     name: Build net core
@@ -110,18 +107,23 @@ jobs:
         with:
           signing-key: ${{ secrets.NIX_SIGNING_KEY }}
       - name: Build the release artifacts
+        id: build
         env:
           BOARD: ${{ needs.resolve.outputs.board }}
+          # The published image reports the plain package version. The variable is
+          # read at evaluation time, so the build needs --impure.
+          ODYSSEY_BUILD_VERSION: ${{ needs.resolve.outputs.release }}
         run: |
           set -eu
-          out=$(nix build -L --no-link --print-out-paths ".#netcore-dist-$BOARD")
+          out=$(nix build --impure -L --no-link --print-out-paths ".#netcore-dist-$BOARD")
+          echo "out=$out" >> "$GITHUB_OUTPUT"
           mkdir dist-netcore
           cp -rL "$out"/. dist-netcore/
           ls -l dist-netcore
       - uses: ./.github/actions/push-cache
         if: github.event_name != 'pull_request'
         with:
-          public-builds: '.#netcore-dist-${{ needs.resolve.outputs.board }}'
+          paths: ${{ steps.build.outputs.out }}
           signing-key: ${{ secrets.NIX_SIGNING_KEY }}
           access-key-id: ${{ secrets.R2_ACCESS_KEY_ID }}
           secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}

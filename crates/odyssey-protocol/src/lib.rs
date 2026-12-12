@@ -66,7 +66,9 @@ pub mod wire;
 
 pub use config::{AccelConfig, GyroConfig};
 pub use device_name::DeviceName;
-pub use firmware_version_string::{FirmwareVersionString, FirmwareVersionStringError};
+pub use firmware_version_string::{
+    FIRMWARE_VERSION_LEN, FirmwareVersionString, FirmwareVersionStringError,
+};
 pub use list::List;
 pub use product_id::ProductId;
 pub use register::{Port, ReadRegisterResponse, Register, WriteRegister};

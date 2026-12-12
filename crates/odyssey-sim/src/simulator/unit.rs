@@ -11,8 +11,8 @@ use odyssey_protocol::v1::{
     Stream, StreamAction, TransportMode, UnitMsg,
 };
 use odyssey_protocol::{
-    AccelReport, BatteryReport, DeviceName, ImpactReport, List, ProductId, ReadRegisterResponse,
-    USB_INTERFACE_PROTOCOL,
+    AccelReport, BatteryReport, DeviceName, FirmwareVersionString, ImpactReport, List, ProductId,
+    ReadRegisterResponse, USB_INTERFACE_PROTOCOL,
 };
 use tokio::sync::mpsc;
 
@@ -570,7 +570,7 @@ impl Unit {
     /// Features the simulated firmware has. No OTA: the simulator has no update slot to stage
     /// an image in, and the firmware identity property is not modelled.
     const CAPABILITIES: Capabilities = Capabilities::BATTERY_STREAM
-        .union(Capabilities::NETCORE_RELEASE)
+        .union(Capabilities::NETCORE_VERSION)
         .union(Capabilities::AUTO_TRANSPORT)
         .union(Capabilities::BOOTLOADER_VERSION)
         .union(Capabilities::BOND_MANAGEMENT)
@@ -604,9 +604,9 @@ impl Unit {
             PropId::Uuid => Prop::Uuid(self.uuid),
             PropId::ProductId => Prop::ProductId(self.product_id() as u16),
             PropId::Name => Prop::Name(DeviceName::from_str_lossy(&self.name)),
-            // Zero means no net-core firmware release, not a fabricated real release.
-            PropId::NetCoreRelease => Prop::NetCoreRelease(0),
-            PropId::BootloaderVersion => Prop::BootloaderVersion([0, 0, 0]),
+            // Empty means no version reported, not a fabricated real one.
+            PropId::NetCoreVersion => Prop::NetCoreVersion(FirmwareVersionString::default()),
+            PropId::BootloaderVersion => Prop::BootloaderVersion(FirmwareVersionString::default()),
             PropId::FirmwareVersion | PropId::Unknown(_) => return Err(Error::Unsupported),
         })
     }
@@ -624,7 +624,7 @@ impl Unit {
             match item {
                 Item::Message(HostMsg::Request { id, body }) => self.request(id, body, link, io),
                 Item::Undecodable(id) => {
-                    self.answer(id, ERROR_KEY.to_bytes(), Err(Error::Unsupported), link, io);
+                    self.answer(id, ERROR_KEY, Err(Error::Unsupported), link, io);
                 }
                 Item::Unknown(tag) => io.errors.unsupported(("unknown host message", tag)),
                 Item::Malformed(_) => io
@@ -637,7 +637,7 @@ impl Unit {
     fn answer(
         &self,
         id: u16,
-        key: [u8; 8],
+        key: odyssey_protocol::v1::rpc::WireKey,
         result: Result<Response, Error>,
         link: Link,
         io: &mut Io<'_>,

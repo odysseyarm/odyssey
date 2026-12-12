@@ -1668,8 +1668,8 @@ mod tests {
             product_id: 0,
             name: Device::name_bytes(""),
             netcore_known: false,
-            netcore_release: 0,
-            bootloader_version: [0, 0, 0],
+            netcore_version: FirmwareVersion::default(),
+            bootloader_version: FirmwareVersion::default(),
             gate: DeviceGate::None,
         };
         let device_list = DeviceList::default();

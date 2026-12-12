@@ -138,14 +138,17 @@ async fn fielded_legacy_usb_update_preserves_stage1_and_reaches_protocol_one() -
         "the updated unit must speak this build's protocol, found {:?}",
         hello.protocol
     );
-    // The application reports release 0 until its BLE controller has answered.
+    // The application reports no version until its BLE controller has answered.
     let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
-    let mut net_core = device.read_netcore_release().await?;
-    while net_core == 0 && tokio::time::Instant::now() < deadline {
+    let mut net_core = device.read_netcore_version().await?;
+    while net_core.is_empty() && tokio::time::Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(500)).await;
-        net_core = device.read_netcore_release().await?;
+        net_core = device.read_netcore_version().await?;
     }
-    eros::ensure!(net_core != 0, "the net core did not report its release");
+    eros::ensure!(
+        !net_core.is_empty(),
+        "the net core did not report its version"
+    );
     // The application confirms its boot 10 s after start. Only a reboot after that shows the
     // bank was committed: an unconfirmed trial falls back to the previous release.
     let installed = hello.firmware_version.clone();
@@ -174,8 +177,9 @@ async fn fielded_legacy_usb_update_preserves_stage1_and_reaches_protocol_one() -
         installed.as_str()
     );
     println!(
-        "legacy application: before postcard format generation 1 -> {}; net core: {net_core}; stage1: not written",
-        installed.as_str()
+        "legacy application: before postcard format generation 1 -> {}; net core: {}; stage1: not written",
+        installed.as_str(),
+        net_core.as_str()
     );
     Ok(())
 }

@@ -33,8 +33,8 @@ pub(crate) enum Cmd {
     /// List every released component: its newest tag, the version in the source,
     /// what changed since, and the Desktop floor its manifest entry would get.
     Plan,
-    /// Patch-bump Cargo versions and raise net-core source counters for components
-    /// that changed since their tag, plus applications delivering a raised net core.
+    /// Patch-bump Cargo versions for components
+    /// that changed since their tag, plus applications delivering a raised part.
     ///
     /// Without names, every changed component except bootloaders. A bootloader is
     /// raised only by name: releasing one reflashes every unit's bootloader.
@@ -99,7 +99,7 @@ enum Role {
     Marker,
     /// Built and published here, with its factory image.
     App(AtsLite),
-    /// A bootloader `SemVer` release or net-core counter release delivered as
+    /// A bootloader or net-core `SemVer` release delivered as
     /// `file` of its carrier application.
     Part {
         app: &'static str,
@@ -257,26 +257,37 @@ fn remote_tags() -> eros::Result<Vec<(String, String)>> {
     Ok(tags)
 }
 
+fn legacy_netcore_version(counter: u16) -> Option<[u32; 3]> {
+    let version = [0, 0, u32::from(counter)];
+    odyssey_version::legacy_netcore_counter(version).map(|_| version)
+}
+
+/// Maps a historical counter to the version it identifies.
+type Legacy = fn(u16) -> Option<[u32; 3]>;
+
 fn newest_tag(tags: &[(String, String)], component: &Component) -> eros::Result<Option<Tag>> {
     let prefix = format!("{}-v", component.name);
-    let bootloader = matches!(
-        component.role,
+    let legacy: Option<Legacy> = match component.role {
         Role::Part {
             file: "stage2-bootloader",
             ..
-        }
-    );
+        } => Some(odyssey_version::legacy_bootloader_version),
+        Role::Part {
+            file: "net-core", ..
+        } => Some(legacy_netcore_version),
+        _ => None,
+    };
     let mut newest: Option<Tag> = None;
     for (tag, commit) in tags {
         let Some(text) = tag.strip_prefix(&prefix) else {
             continue;
         };
-        let version = if bootloader {
+        let version = if let Some(legacy) = legacy {
             if let Ok(version) = semver::Version::parse(text) {
                 vec![version.major, version.minor, version.patch]
             } else if let Ok(counter) = text.parse::<u16>() {
-                let Some(version) = odyssey_version::legacy_bootloader_version(counter) else {
-                    eros::bail!("unknown legacy bootloader release counter {counter} in tag {tag}");
+                let Some(version) = legacy(counter) else {
+                    eros::bail!("unknown legacy release counter {counter} in tag {tag}");
                 };
                 version.into_iter().map(u64::from).collect()
             } else {
@@ -403,18 +414,6 @@ fn changed_since(commit: &str, paths: &[String]) -> eros::Result<Vec<String>> {
 }
 
 fn source_version(component: &Component) -> eros::Result<Vec<u64>> {
-    if let Role::Part {
-        file: "net-core", ..
-    } = component.role
-    {
-        let main_rs = cmd::root().join(component.dir).join("src/main.rs");
-        let source = fs::read_to_string(&main_rs)
-            .with_context(|| format!("could not read {}", main_rs.display()))?;
-        let text = firmware::counter(&source)
-            .with_context(|| format!("no release counter in {}", main_rs.display()))?;
-        return Ok(parse_version(&text)
-            .with_context(|| format!("{} has unreadable counter '{text}'", component.name))?);
-    }
     Ok(parse_version(&cmd::package_version(component.dir)?)
         .with_context(|| format!("{} has an unreadable source version", component.name))?)
 }
@@ -560,16 +559,6 @@ fn print(plan: &Plan) {
     }
 }
 
-fn is_netcore(row: &Row) -> bool {
-    matches!(
-        row.component.role,
-        Role::Part {
-            file: "net-core",
-            ..
-        }
-    )
-}
-
 fn bump(names: &[String]) -> eros::Result<()> {
     let plan = plan()?;
     let raise_these = match Plan::named(names)? {
@@ -585,10 +574,8 @@ fn bump(names: &[String]) -> eros::Result<()> {
         println!("Nothing to bump");
         return Ok(());
     }
-    if targets.iter().any(|row| !is_netcore(row)) {
-        cmd::output(cmd::at(".", "cargo").args(["release", "--version"]))
-            .context("cargo-release is required; enter the default Nix development shell")?;
-    }
+    cmd::output(cmd::at(".", "cargo").args(["release", "--version"]))
+        .context("cargo-release is required; enter the default Nix development shell")?;
     for row in targets {
         let next = raise(row)?;
         println!(
@@ -606,62 +593,16 @@ fn bump(names: &[String]) -> eros::Result<()> {
 
 fn raise(row: &Row) -> eros::Result<Vec<u64>> {
     let dir = cmd::root().join(row.component.dir);
-    if !is_netcore(row) {
-        cmd::run(
-            cmd::at(".", "cargo")
-                .args(["release", "version", "patch", "--manifest-path"])
-                .arg(dir.join("Cargo.toml"))
-                .args(["--package", &row.closure.package, "--config"])
-                .arg(cmd::root().join("release.toml"))
-                .args(["--isolated", "--execute", "--no-confirm"]),
-        )?;
-        return Ok(parse_version(&cmd::package_version(row.component.dir)?)
-            .context("cargo-release produced an unsupported package version")?);
-    }
-    let mut next = row.source.clone();
-    let maximum = u64::from(u16::MAX);
-    let last = next
-        .last_mut()
-        .with_context(|| format!("{} has no version components", row.component.name))?;
-    *last = last
-        .checked_add(1)
-        .filter(|next| *next <= maximum)
-        .with_context(|| {
-            format!(
-                "{} release counter exhausted at {}",
-                row.component.name,
-                dotted(&row.source)
-            )
-        })?;
-    let new = dotted(&next);
-    edit(&dir.join("src/main.rs"), |text| raise_counter(text, &new))?;
-    Ok(next)
-}
-
-fn edit(path: &Path, change: impl FnOnce(&str) -> Option<String>) -> eros::Result<()> {
-    let text =
-        fs::read_to_string(path).with_context(|| format!("could not read {}", path.display()))?;
-    let changed = change(&text)
-        .with_context(|| format!("{} does not hold the version to raise", path.display()))?;
-    fs::write(path, changed).with_context(|| format!("could not write {}", path.display()))?;
-    Ok(())
-}
-
-/// `source` with its release counter set to `release`. Only the layout rustfmt
-/// gives the macro is rewritten. Any other layout is refused, no guessing.
-fn raise_counter(source: &str, release: &str) -> Option<String> {
-    let old = firmware::counter(source)?;
-    let declared = source.rfind("macro_rules! release")?;
-    let digits = declared + source[declared..].find(|c: char| c.is_ascii_digit())?;
-    if !source[digits..].starts_with(&old) {
-        return None;
-    }
-    let raised = format!(
-        "{}{release}{}",
-        &source[..digits],
-        &source[digits + old.len()..]
-    );
-    (firmware::counter(&raised).as_deref() == Some(release)).then_some(raised)
+    cmd::run(
+        cmd::at(".", "cargo")
+            .args(["release", "version", "patch", "--manifest-path"])
+            .arg(dir.join("Cargo.toml"))
+            .args(["--package", &row.closure.package, "--config"])
+            .arg(cmd::root().join("release.toml"))
+            .args(["--isolated", "--execute", "--no-confirm"]),
+    )?;
+    Ok(parse_version(&cmd::package_version(row.component.dir)?)
+        .context("cargo-release produced an unsupported package version")?)
 }
 
 fn publish(names: &[String], dry_run: bool) -> eros::Result<()> {
@@ -868,7 +809,10 @@ mod tests {
             .iter()
             .find(|component| component.name == "atslite1-netcore")
             .unwrap();
-        assert_eq!(newest_tag(&tags, netcore).unwrap().unwrap().version, [2]);
+        assert_eq!(
+            newest_tag(&tags, netcore).unwrap().unwrap().version,
+            [0, 0, 2]
+        );
         let dongle = COMPONENTS
             .iter()
             .find(|component| component.name == "dongle")
@@ -895,19 +839,21 @@ mod tests {
     }
 
     #[test]
-    fn raising_a_counter_rewrites_only_the_last_declaration() {
-        let source = "const PORT: u16 = 9;\nmacro_rules! release {\n    () => {\n        9\n    };\n}\nconst X: u8 = 9;\n";
-        let raised = raise_counter(source, "10").unwrap();
+    fn netcore_tags_are_semver_with_historical_counters_as_zero_zero_n() {
+        let component = COMPONENTS
+            .iter()
+            .find(|component| component.name == "atslite1-netcore")
+            .unwrap();
+        let tags = vec![
+            ("atslite1-netcore-v3".to_owned(), "old".to_owned()),
+            ("atslite1-netcore-v0.1.0".to_owned(), "new".to_owned()),
+        ];
         assert_eq!(
-            raised,
-            "const PORT: u16 = 9;\nmacro_rules! release {\n    () => {\n        10\n    };\n}\nconst X: u8 = 9;\n"
+            newest_tag(&tags, component).unwrap().unwrap().version,
+            [0, 1, 0]
         );
-        assert_eq!(raise_counter("fn main() {}", "2"), None);
-        assert_eq!(
-            raise_counter("macro_rules!release{()=>{4};}", "5"),
-            None,
-            "a layout rustfmt does not produce is refused"
-        );
+        let tags = vec![("atslite1-netcore-v4".to_owned(), "unknown".to_owned())];
+        assert!(newest_tag(&tags, component).is_err());
     }
 
     #[test]

@@ -61,7 +61,7 @@ the application. Desktop offers the releases in that pack and never downloads fi
 releases.json                                 the manifest
 atslite1-v0.1.22/app-a.bin                    an application release carries both slots
 atslite1-v0.1.22/app-b.bin
-atslite1-netcore-v1/net-core.bin              net core and bootloader releases a manifest
+atslite1-netcore-v0.1.0/net-core.bin          net core and bootloader releases a manifest
 atslite1-bootloader-v4/stage2-bootloader.bin  entry refers to
 dongle-v<app-version>/app.bin                     dongle application update
 dongle-bootloader-v<stage-version>/bridge-fanstel.zip

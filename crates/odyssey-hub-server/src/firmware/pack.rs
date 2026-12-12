@@ -221,10 +221,10 @@ mod tests {
     /// A manifest with one release of one device, carrying everything a real one
     /// does: both slots, a net core and a bootloader.
     fn manifest_json(version: &str) -> String {
-        let file = |data: &[u8], release: Option<u16>| {
-            let release = release.map_or(String::new(), |r| format!(r#", "release": {r}"#));
+        let file = |data: &[u8], version: Option<&str>| {
+            let version = version.map_or(String::new(), |v| format!(r#", "version": "{v}""#));
             format!(
-                r#"{{ "sha256": "{}", "size": {}{release} }}"#,
+                r#"{{ "sha256": "{}", "size": {}{version} }}"#,
                 sha(data),
                 data.len()
             )
@@ -236,13 +236,13 @@ mod tests {
         );
         format!(
             r#"{{ "version": 2, "devices": {{ "atslite1": {{ "firmwares": [ {{
-                "version": "{version}", "requires_bootloader": "0.0.0", "requires_netcore": 0,
+                "version": "{version}", "requires_bootloader": "0.0.0", "requires_netcore": "0.0.0",
                 "min_desktop": "0.6.0",
                 "files": {{ "app-a": {}, "app-b": {}, "net-core": {}, "stage2-bootloader": {} }}
             }} ] }} }} }}"#,
             file(b"slot a", None),
             file(b"slot b", None),
-            file(b"net core", Some(1)),
+            file(b"net core", Some("0.0.1")),
             boot,
         )
     }
@@ -285,7 +285,7 @@ mod tests {
         let manifest = serde_json::json!({
             "version": 2,
             "devices": { "dongle": { "firmwares": [{
-                "version": "0.1.16", "requires_bootloader": "1.0.0", "requires_netcore": 0,
+                "version": "0.1.16", "requires_bootloader": "1.0.0", "requires_netcore": "0.0.0",
                 "min_desktop": "0.7.5",
                 "files": {
                     "app": file,
@@ -318,7 +318,7 @@ mod tests {
         let manifest = serde_json::json!({
             "version": 2,
             "devices": { "marker-control-board": { "firmwares": [{
-                "version": "0.1.0", "requires_bootloader": "0.0.0", "requires_netcore": 0,
+                "version": "0.1.0", "requires_bootloader": "0.0.0", "requires_netcore": "0.0.0",
                 "min_desktop": "0.7.3",
                 "files": { "app": { "sha256": sha(image), "size": image.len() } }
             }] } }
@@ -351,7 +351,7 @@ mod tests {
         let file = serde_json::json!({"size": bytes.len(), "sha256": sha(bytes)});
         let manifest = serde_json::json!({
             "version": 2, "devices": {"dongle": {"firmwares": [{
-                "version": "0.1.16", "requires_bootloader": "1.0.0", "requires_netcore": 0,
+                "version": "0.1.16", "requires_bootloader": "1.0.0", "requires_netcore": "0.0.0",
                 "min_desktop": "0.7.5", "files": {"app": file}
             }]}}
         });
@@ -410,7 +410,7 @@ mod tests {
     fn entries_without_component_images_need_only_application_slots() {
         let dir = scratch("old-style");
         let without_releases = manifest_json("0.1.9")
-            .replace(r#", "release": 1"#, "")
+            .replace(r#", "version": "0.0.1""#, "")
             .replace(r#", "version": "0.0.4""#, "");
         put(&dir, "releases.json", without_releases.as_bytes());
         put(&dir, "atslite1-v0.1.9/app-a.bin", b"slot a");
@@ -529,7 +529,9 @@ mod tests {
         let data = read_file(&dir, "atslite1", source, "app-a", &sha(b"slot a"), 6).unwrap();
         assert_eq!(data, b"slot a");
 
-        let net = ReleaseSource::NetCore { release: 1 };
+        let net = ReleaseSource::NetCore {
+            version: &semver::Version::new(0, 0, 1),
+        };
         read_file(&dir, "atslite1", net, "net-core", &sha(b"net core"), 8)
             .expect("a net core image with the right digest reads");
 

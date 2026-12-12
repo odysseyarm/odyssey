@@ -71,7 +71,7 @@ enum HubUpdate {
     Devices(Result<Vec<Device>, RpcError>),
     Dongles(Result<Vec<DongleInfo>, RpcError>),
     AccessoryRadios(Result<Vec<AccessoryRadioInfo>, RpcError>),
-    Event(Result<oe::Event, RpcError>),
+    Event(Result<Box<oe::Event>, RpcError>),
     /// A stream ran dry. `Merge` keeps polling the others after one ends, so
     /// the end has to be an item of its own for the session to notice it.
     Closed(StreamKind),
@@ -138,7 +138,9 @@ fn merged_updates(
             StreamKind::AccessoryRadios,
             HubUpdate::AccessoryRadios,
         ),
-        tagged(events, StreamKind::Events, HubUpdate::Event),
+        tagged(events, StreamKind::Events, |event| {
+            HubUpdate::Event(event.map(Box::new))
+        }),
     )
         .merge()
 }

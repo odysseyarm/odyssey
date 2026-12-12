@@ -1,3 +1,8 @@
+#![allow(
+    dead_code_pub_in_binary,
+    reason = "app build scripts use only part of the shared stamp helpers"
+)]
+
 #[path = "../../crates/odyssey-version/src/build_stamp.rs"]
 pub mod build_stamp;
 

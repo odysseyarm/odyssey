@@ -115,8 +115,8 @@ impl UsbDeviceManager {
             },
             name: Device::name_bytes(dev_info.product_string().unwrap_or("")),
             netcore_known: false,
-            netcore_release: 0,
-            bootloader_version: [0, 0, 0],
+            netcore_version: FirmwareVersion::default(),
+            bootloader_version: FirmwareVersion::default(),
             gate: DeviceGate::None,
         };
         self.dfu_devices

@@ -16,7 +16,7 @@ use odyssey_protocol::accessory::{
 };
 use odyssey_protocol::marker_control;
 use odyssey_protocol::v1::frame::Writer;
-use odyssey_protocol::v1::rpc::{single_reply, tracker_endpoints};
+use odyssey_protocol::v1::rpc::{WireKey, single_reply, tracker_endpoints};
 use odyssey_protocol::v1::{
     DeviceKind, DongleResponse, DongleToHost, Error as WireError, HostHello, HostMsg,
     MAX_HELLO_TRANSFER, MAX_OTA_FRAME, MarkerOtaExchange, MarkerOtaReply,
@@ -77,7 +77,7 @@ enum MarkerCommand {
 struct OtaReply {
     link: Link,
     id: u16,
-    key: [u8; 8],
+    key: WireKey,
 }
 
 impl OtaReply {
@@ -299,7 +299,7 @@ pub(crate) fn submit(request: Request) -> Result<(), QueueFull> {
 pub(crate) fn submit_marker_ota(
     link: Link,
     id: u16,
-    key: [u8; 8],
+    key: WireKey,
     request: MarkerOtaExchange,
 ) -> Result<(), WireError> {
     if request.frame.is_empty() {

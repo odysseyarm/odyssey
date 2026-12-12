@@ -131,9 +131,10 @@ mod tests {
             data_schema_hash: hash,
             capabilities: Capabilities::default(),
             ota_revision: 0,
-            ota_bootloader: [0; 3],
-            ota_netcore: 0,
+            bootloader_version: FirmwareVersionString::default(),
+            netcore_version: FirmwareVersionString::default(),
             max_message: 512,
+            extensions: odyssey_protocol::List::default(),
         }
     }
 

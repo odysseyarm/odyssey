@@ -28,6 +28,8 @@ use odyssey_hub_common::firmware_version::FirmwareVersion;
 use odyssey_protocol::ota::{self, Code, Image, Request, Status};
 use sha2::Digest as _;
 
+use crate::firmware::firmware_semver;
+
 /// A relayed transfer carries at most this many OTA data bytes; the message framing takes the rest.
 const PACKET_DATA_CHUNK: usize = odyssey_protocol::v1::MAX_OTA_DATA;
 /// Data bytes a marker link carries at the default 23-byte ATT MTU.
@@ -105,10 +107,13 @@ pub trait OtaTransport {
         &mut self,
         frame: &[u8],
     ) -> impl Future<Output = Result<[u8; ota::STATUS_LEN], String>>;
+    /// Reconnects and reports whether the unit now runs exactly `app_version` and,
+    /// when `netcore_version` is given, exactly that net core. The net core is read
+    /// from the unit's `Hello` after the reconnect, never from OTA status.
     fn verify_reconnected(
         &mut self,
         app_version: &FirmwareVersion,
-        netcore_release: u16,
+        netcore_version: Option<&FirmwareVersion>,
     ) -> impl Future<Output = Result<bool, String>>;
     /// Largest request frame in bytes the link carries now. A marker link learns it during
     /// the first exchange, so [`send`] reads it after the `Begin` request.
@@ -138,6 +143,9 @@ pub struct Images<'a> {
     pub netcore: Option<VerifiedImage<'a>>,
     /// Full identity the unit must report after it reboots into the new application.
     pub app_version: FirmwareVersion,
+    /// Net core identity the unit reported in its latest `Hello`, unknown when it
+    /// reports none. A unit without a net core passes unknown and carries no net-core image.
+    pub running_netcore: FirmwareVersion,
     /// Bootloader version the unit is known to run. A release whose
     /// `requires_bootloader` is above it is refused before any radio traffic.
     /// ATS Lite reports it over the control channel (`Device::bootloader_version`); see
@@ -296,15 +304,32 @@ pub async fn send<T: OtaTransport>(
     }
     // Unlike `plan_update_steps` (DFU), a net core this release carries counts
     // toward `requires_netcore` here; the reconnect check reads it back.
-    let published_netcore = images.netcore.and_then(|image| image.manifest.release);
-    let netcore_floor = entry.requires_netcore;
-    if status.netcore_release < netcore_floor
-        && published_netcore.is_none_or(|release| release < netcore_floor)
+    let running_netcore =
+        firmware_semver(images.running_netcore).unwrap_or_else(|| semver::Version::new(0, 0, 0));
+    let published_netcore = images
+        .netcore
+        .and_then(|image| image.manifest.version.as_ref());
+    let netcore_floor = &entry.requires_netcore;
+    let has_floor = *netcore_floor != semver::Version::new(0, 0, 0);
+    if has_floor
+        && running_netcore.cmp_precedence(netcore_floor).is_lt()
+        && published_netcore.is_none_or(|published| published.cmp_precedence(netcore_floor).is_lt())
     {
         return Err(OtaError::MissingImage("net-core meeting required floor"));
     }
-    let netcore_target = published_netcore.unwrap_or(status.netcore_release);
-    let needs_netcore = netcore_target > status.netcore_release && netcore_target >= netcore_floor;
+    let netcore_target = published_netcore.unwrap_or(&running_netcore);
+    let needs_netcore = netcore_target.cmp_precedence(&running_netcore).is_gt()
+        && (!has_floor || netcore_target.cmp_precedence(netcore_floor).is_ge());
+    let expected_netcore = if needs_netcore {
+        Some(
+            netcore_target
+                .to_string()
+                .parse::<FirmwareVersion>()
+                .map_err(|_unreadable| OtaError::InvalidImage("net-core"))?,
+        )
+    } else {
+        images.running_netcore.known()
+    };
     // The device keeps its session across BLE drops; a stale one answers Begin with Busy.
     if status.receiving.is_some() || status.staged != 0 {
         exchange(transport, Request::Abort).await?;
@@ -340,11 +365,6 @@ pub async fn send<T: OtaTransport>(
         return Err(error);
     }
 
-    let expected_netcore = if needs_netcore {
-        netcore_target
-    } else {
-        status.netcore_release
-    };
     // The commit reboots the unit, so its acknowledgement can be lost with the
     // link. The versions seen after reconnecting are the authority.
     let committed = exchange(transport, Request::Commit).await;
@@ -353,7 +373,7 @@ pub async fn send<T: OtaTransport>(
         return Err(error);
     }
     let verified = transport
-        .verify_reconnected(&images.app_version, expected_netcore)
+        .verify_reconnected(&images.app_version, expected_netcore.as_ref())
         .await
         .map_err(OtaError::Transport)?;
     if !verified {
@@ -477,9 +497,9 @@ mod tests {
         receiver: Receiver,
         flash: Flash,
         slot: u8,
-        current_netcore: u16,
+        current_netcore: FirmwareVersion,
         app_version: FirmwareVersion,
-        target_netcore: u16,
+        target_netcore: FirmwareVersion,
         corrupt_next_data: bool,
         reset: bool,
         protocol_version: u8,
@@ -492,9 +512,9 @@ mod tests {
                 receiver: Receiver::new(),
                 flash: Flash::new(),
                 slot: 2,
-                current_netcore: 1,
+                current_netcore: netcore_of("0.0.3"),
                 app_version: version(),
-                target_netcore: 2,
+                target_netcore: netcore_of("0.1.0"),
                 corrupt_next_data,
                 reset: false,
                 protocol_version: odyssey_protocol::OTA_PROTOCOL_REVISION,
@@ -512,11 +532,9 @@ mod tests {
             }
             if let (Some(code), Ok(Request::Commit)) = (self.refuse_commit, Request::decode(&frame))
             {
-                let mut status = self.receiver.status(
-                    self.slot,
-                    Image::Application.bit() | Image::NetCore.bit(),
-                    self.current_netcore,
-                );
+                let mut status = self
+                    .receiver
+                    .status(self.slot, Image::Application.bit() | Image::NetCore.bit());
                 status.error = code;
                 return Ok(status.encode());
             }
@@ -524,11 +542,9 @@ mod tests {
                 Ok(Action::Reset) => self.reset = true,
                 Ok(Action::Continue) | Err(_) => {}
             }
-            let status = self.receiver.status(
-                self.slot,
-                Image::Application.bit() | Image::NetCore.bit(),
-                self.current_netcore,
-            );
+            let status = self
+                .receiver
+                .status(self.slot, Image::Application.bit() | Image::NetCore.bit());
             let mut bytes = status.encode();
             bytes[0] = self.protocol_version;
             Ok(bytes)
@@ -537,11 +553,11 @@ mod tests {
         fn verify_reconnected(
             &mut self,
             app_version: &FirmwareVersion,
-            netcore_release: u16,
+            netcore_version: Option<&FirmwareVersion>,
         ) -> impl Future<Output = Result<bool, String>> {
             std::future::ready(Ok(self.reset
                 && *app_version == self.app_version
-                && netcore_release == self.target_netcore))
+                && netcore_version.is_none_or(|expected| *expected == self.target_netcore)))
         }
     }
 
@@ -551,12 +567,15 @@ mod tests {
             .expect("valid identity")
     }
 
-    fn file(bytes: &[u8], release: Option<u16>) -> FileEntry {
+    fn netcore_of(text: &str) -> FirmwareVersion {
+        text.parse().expect("valid net core identity")
+    }
+
+    fn file(bytes: &[u8], version: Option<&str>) -> FileEntry {
         FileEntry {
             sha256: hex::encode(sha2::Sha256::digest(bytes)),
             size: bytes.len() as u64,
-            version: None,
-            release,
+            version: version.map(|version| version.parse().expect("valid semver")),
         }
     }
 
@@ -564,7 +583,7 @@ mod tests {
         FirmwareEntry {
             version: "1.2.3".into(),
             requires_bootloader: semver::Version::new(0, 0, 0),
-            requires_netcore: 1,
+            requires_netcore: semver::Version::new(0, 0, 1),
             min_desktop: "0.0.0".into(),
             files: std::collections::HashMap::default(),
             released: None,
@@ -596,7 +615,7 @@ mod tests {
         let netcore = b"new network core image";
         let app_a_file = file(app_a, None);
         let app_b_file = file(app_b, None);
-        let netcore_file = file(netcore, Some(2));
+        let netcore_file = file(netcore, Some("0.1.0"));
         let mut device = Device::new(false);
 
         send(
@@ -619,6 +638,7 @@ mod tests {
                     manifest: &netcore_file,
                 }),
                 app_version: version(),
+                running_netcore: netcore_of("0.0.3"),
                 known_bootloader_floor: &semver::Version::new(0, 0, 0),
             },
         )
@@ -651,6 +671,7 @@ mod tests {
                 }),
                 netcore: None,
                 app_version: version(),
+                running_netcore: netcore_of("0.0.3"),
                 known_bootloader_floor: &semver::Version::new(0, 0, 0),
             },
         )
@@ -664,11 +685,9 @@ mod tests {
         assert!(error.to_string().contains("USB"));
         assert_eq!(device.flash.commits, 0);
         assert!(!device.reset);
-        let status = device.receiver.status(
-            device.slot,
-            Image::Application.bit() | Image::NetCore.bit(),
-            device.current_netcore,
-        );
+        let status = device
+            .receiver
+            .status(device.slot, Image::Application.bit() | Image::NetCore.bit());
         assert_eq!(status.receiving, None);
         assert_eq!(status.staged, 0);
     }
@@ -687,7 +706,7 @@ mod tests {
         };
         exchange(&mut device, begin).await.expect("stale begin");
         assert_eq!(
-            device.receiver.status(2, 0, 0).receiving,
+            device.receiver.status(2, 0).receiving,
             Some(Image::Application)
         );
 
@@ -709,7 +728,7 @@ mod tests {
         transfer(&mut device, Image::Application, stale, LinkMtu::Packet)
             .await
             .expect("stage stale image");
-        assert_ne!(device.receiver.status(2, 0, 0).staged, 0);
+        assert_ne!(device.receiver.status(2, 0).staged, 0);
 
         update(&mut device, LinkMtu::Packet, (app, &app_file), None)
             .await
@@ -729,6 +748,7 @@ mod tests {
             LinkMtu::Packet => semver::Version::new(1, 0, 0),
             LinkMtu::Marker => semver::Version::new(0, 0, 0),
         };
+        let running_netcore = device.current_netcore;
         send(
             device,
             link,
@@ -743,7 +763,36 @@ mod tests {
                 }),
                 netcore: netcore.map(|(bytes, manifest)| VerifiedImage { bytes, manifest }),
                 app_version: version(),
+                running_netcore,
                 known_bootloader_floor: &bootloader,
+            },
+        )
+        .await
+    }
+
+    async fn update_with(
+        device: &mut Device,
+        target: &FirmwareEntry,
+        app: (&[u8], &FileEntry),
+        netcore: Option<(&[u8], &FileEntry)>,
+    ) -> Result<(), OtaError> {
+        let running_netcore = device.current_netcore;
+        send(
+            device,
+            LinkMtu::Packet,
+            target,
+            Images {
+                device_type: "atslite1",
+                application: None,
+                app_a: None,
+                app_b: Some(VerifiedImage {
+                    bytes: app.0,
+                    manifest: app.1,
+                }),
+                netcore: netcore.map(|(bytes, manifest)| VerifiedImage { bytes, manifest }),
+                app_version: version(),
+                running_netcore,
+                known_bootloader_floor: &semver::Version::new(1, 0, 0),
             },
         )
         .await
@@ -754,7 +803,7 @@ mod tests {
         let app = b"application image";
         let netcore = b"network core image";
         let app_file = file(app, None);
-        let netcore_file = file(netcore, Some(2));
+        let netcore_file = file(netcore, Some("0.1.0"));
         let mut device = Device::new(false);
 
         update(
@@ -806,6 +855,7 @@ mod tests {
                 }),
                 netcore: None,
                 app_version: version(),
+                running_netcore: netcore_of("0.0.3"),
                 known_bootloader_floor: &semver::Version::new(0, 0, 6),
             },
         )
@@ -813,6 +863,94 @@ mod tests {
         .expect("legacy ATS Lite has no factory-update boundary");
         assert_eq!(device.flash.commits, 1);
         assert_eq!(&device.flash.app[..app.len()], app);
+    }
+
+    #[tokio::test]
+    async fn netcore_update_is_confirmed_only_by_the_exact_manifest_identity() {
+        let app = b"application image";
+        let netcore = b"network core image";
+        let app_file = file(app, None);
+        let netcore_file = file(netcore, Some("0.1.0"));
+        for (reported, confirmed) in [
+            ("0.1.0", true),
+            ("0.0.3", false),
+            ("0.1.1", false),
+            ("0.1.0-dev", false),
+        ] {
+            let mut device = Device::new(false);
+            assert_eq!(device.current_netcore, netcore_of("0.0.3"));
+            device.target_netcore = netcore_of(reported);
+
+            let result = update(
+                &mut device,
+                LinkMtu::Packet,
+                (app, &app_file),
+                Some((netcore, &netcore_file)),
+            )
+            .await;
+
+            assert_eq!(
+                result.is_ok(),
+                confirmed,
+                "reconnect reporting {reported}: {result:?}"
+            );
+            assert_eq!(&device.flash.netcore[..netcore.len()], netcore);
+            if !confirmed {
+                assert!(matches!(result, Err(OtaError::VersionMismatch)));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn netcore_at_or_above_the_manifest_is_not_sent_again() {
+        let app = b"application image";
+        let netcore = b"network core image";
+        let app_file = file(app, None);
+        let netcore_file = file(netcore, Some("0.1.0"));
+        for running in ["0.1.0", "0.2.0"] {
+            let mut device = Device::new(false);
+            device.current_netcore = netcore_of(running);
+            device.target_netcore = netcore_of(running);
+
+            update(
+                &mut device,
+                LinkMtu::Packet,
+                (app, &app_file),
+                Some((netcore, &netcore_file)),
+            )
+            .await
+            .expect("application-only update");
+
+            assert!(
+                device.flash.netcore.iter().all(|byte| *byte == 0xff),
+                "{running}"
+            );
+            assert_eq!(&device.flash.app[..app.len()], app);
+        }
+    }
+
+    #[tokio::test]
+    async fn netcore_floor_is_judged_on_the_reported_identity() {
+        let app = b"application image";
+        let app_file = file(app, None);
+        let mut target = entry();
+        target.requires_netcore = semver::Version::new(0, 1, 0);
+        for (running, allowed) in [("0.0.3", false), ("0.1.0-dev", false), ("0.1.0", true)] {
+            let mut device = Device::new(false);
+            device.current_netcore = netcore_of(running);
+            device.target_netcore = netcore_of(running);
+            let result = update_with(&mut device, &target, (app, &app_file), None).await;
+            assert_eq!(result.is_ok(), allowed, "{running}: {result:?}");
+        }
+        // 0.0.0 is no floor, even for a net core that reports nothing.
+        let mut device = Device::new(false);
+        device.current_netcore = FirmwareVersion::default();
+        device.target_netcore = FirmwareVersion::default();
+        let mut open = entry();
+        open.requires_netcore = semver::Version::new(0, 0, 0);
+        update_with(&mut device, &open, (app, &app_file), None)
+            .await
+            .expect("no floor");
     }
 
     #[tokio::test]

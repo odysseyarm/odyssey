@@ -3,7 +3,12 @@ use core::cmp::Ordering;
 use odyssey_protocol_macros::protocol_type;
 
 use super::{Capabilities, DeviceKind};
-use crate::FirmwareVersionString;
+use crate::{FirmwareVersionString, List};
+
+/// Capacity of [`Hello::extensions`] in bytes.
+///
+/// Since: Unreleased.
+pub const HELLO_EXTENSIONS_LEN: usize = 32;
 
 /// The protocol version of the host opening the link.
 #[protocol_type(no_cbor)]
@@ -28,7 +33,8 @@ impl HostHello {
 
 /// Identity and limits of a unit, dongle or marker board, answering [`HostHello`].
 ///
-/// The schema stays fixed so hosts can discover the updater on older firmware.
+/// The schema stays fixed so hosts can discover the updater on older firmware. Data added
+/// after a release goes into [`Self::extensions`], which keeps the key unchanged.
 #[protocol_type(no_cbor)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Hello {
@@ -50,12 +56,15 @@ pub struct Hello {
     pub capabilities: Capabilities,
     /// OTA revision available on this link, or zero when the link does not support OTA.
     pub ota_revision: u8,
-    /// Installed bootloader version for radio update eligibility, or zero if unavailable.
-    pub ota_bootloader: [u32; 3],
-    /// Installed network-core release, or zero if unavailable.
-    pub ota_netcore: u16,
+    /// Installed stage2 bootloader identity, empty when unavailable.
+    pub bootloader_version: FirmwareVersionString,
+    /// Running network-core identity, empty when unavailable.
+    pub netcore_version: FirmwareVersionString,
     /// Largest transfer in bytes the sender accepts on this link. A host never sends more.
     pub max_message: u16,
+    /// Records of `tag u8, length u8, value` that later builds add. A receiver skips a tag it
+    /// does not define. Tags are defined in this module.
+    pub extensions: List<u8, HELLO_EXTENSIONS_LEN>,
 }
 
 impl Hello {
@@ -82,9 +91,10 @@ impl Hello {
             } else {
                 0
             },
-            ota_bootloader: [0; 3],
-            ota_netcore: 0,
+            bootloader_version: FirmwareVersionString::default(),
+            netcore_version: FirmwareVersionString::default(),
             max_message,
+            extensions: List::default(),
         }
     }
 
@@ -108,5 +118,19 @@ impl Hello {
             (Some(Ok(major)), Some(Ok(minor)), Some(Ok(patch)), None) => [major, minor, patch],
             _ => [0; 3],
         }
+    }
+
+    /// The `(tag, value)` records of [`Self::extensions`], ending at the first record whose
+    /// length runs past the area.
+    pub fn extension_records(&self) -> impl Iterator<Item = (u8, &[u8])> {
+        let mut rest: &[u8] = &self.extensions;
+        core::iter::from_fn(move || {
+            let [tag, len, tail @ ..] = rest else {
+                return None;
+            };
+            let value = tail.get(..usize::from(*len))?;
+            rest = &tail[value.len()..];
+            Some((*tag, value))
+        })
     }
 }

@@ -24,7 +24,7 @@ pub(super) fn hello(max_message: u16) -> Hello {
 
 pub(super) struct Peer {
     pub(super) requests: mpsc::Receiver<Vec<u8>>,
-    pub(super) keys: std::collections::HashMap<u16, [u8; 8]>,
+    pub(super) keys: std::collections::HashMap<u16, odyssey_protocol::v1::rpc::WireKey>,
     pub(super) replies: mpsc::Sender<(Channel, Vec<u8>)>,
 }
 

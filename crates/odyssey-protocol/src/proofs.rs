@@ -66,7 +66,6 @@ fn ota_status_accepts_only_protocol_version() {
         staged: 0,
         receiving: None,
         offset: 0,
-        netcore_release: 0,
     };
     let mut bytes = status.encode();
     assert_eq!(crate::ota::Status::decode(&bytes), Ok(status));
@@ -92,7 +91,6 @@ fn ota_status_keeps_frozen_flags_and_little_endian_fields() {
         staged: 2,
         receiving: Some(crate::ota::Image::Application),
         offset,
-        netcore_release: 0xabcd,
     };
     let bytes = status.encode();
     assert_eq!(bytes[0], crate::OTA_PROTOCOL_REVISION);
@@ -103,8 +101,7 @@ fn ota_status_keeps_frozen_flags_and_little_endian_fields() {
     assert_eq!(bytes[5], (offset >> 8) as u8);
     assert_eq!(bytes[6], (offset >> 16) as u8);
     assert_eq!(bytes[7], (offset >> 24) as u8);
-    assert_eq!(bytes[8], 0xcd);
-    assert_eq!(bytes[9], 0xab);
+    assert_eq!(bytes.len(), crate::ota::STATUS_LEN);
     let decoded = crate::ota::Status::decode(&bytes);
     assert!(decoded.is_ok());
     let decoded = decoded.unwrap_or(status);
@@ -114,7 +111,6 @@ fn ota_status_keeps_frozen_flags_and_little_endian_fields() {
     assert_eq!(decoded.staged, status.staged);
     assert_eq!(decoded.receiving, status.receiving);
     assert_eq!(decoded.offset, offset);
-    assert_eq!(decoded.netcore_release, status.netcore_release);
 }
 
 /// A hint that validates is exactly one `MarkerHint::new` builds from its own points.

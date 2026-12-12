@@ -1,13 +1,14 @@
-//! Control messages are postcard-rpc frames: an 8-byte key, a sequence number, and a payload.
+//! Control messages are postcard-rpc frames: a 4-byte key, a sequence number, and a payload.
 //!
 //! A request and its successful reply carry the key of their endpoint, which selects the payload
 //! schema before decoding. An event carries the key of its topic. Reports on the data channel
 //! keep their one-byte tags and have no header.
 
 use postcard_rpc::header::{VarHeader, VarKey, VarSeq};
-use postcard_rpc::{Endpoint, Key, Topic};
+use postcard_rpc::{Endpoint, Key, Key4, Topic};
 use serde::de::DeserializeOwned;
 
+pub use super::WireKey;
 use super::frame::{Decode, Item, Malformed, Message, Reader, exact};
 use super::{
     BondRecord, BondRef, BondSlot, BondedDevice, Channel, ConfigId, ConfigValue, DongleRequest,
@@ -21,17 +22,29 @@ use crate::image::{ImageChunk, ImageCommand, ImageObject, ImageStatus};
 use crate::marker_hint::MarkerHint;
 use crate::{DeviceName, List, ReadRegisterResponse, Register, WriteRegister, accessory};
 
+/// The wire form of a schema-derived `key`.
+///
+/// Since: Unreleased.
+#[must_use]
+pub const fn wire_key(key: Key) -> WireKey {
+    Key4::from_key8(key).to_bytes()
+}
+
+const fn same_key(a: WireKey, b: WireKey) -> bool {
+    u32::from_le_bytes(a) == u32::from_le_bytes(b)
+}
+
 /// Key of a refused request. [`Error`] encodes as a `u16` code, so added codes keep this key.
 ///
 /// Since: Unreleased.
-pub const ERROR_KEY: Key = Key::for_path::<Error>("odyssey/Error");
+pub const ERROR_KEY: WireKey = wire_key(Key::for_path::<Error>("odyssey/Error"));
 
 /// Tracker identity and update discovery endpoint.
-pub const HELLO_KEY: [u8; 8] = Request::HELLO.to_bytes();
+pub const HELLO_KEY: WireKey = wire_key(Request::HELLO);
 /// Dongle identity and update discovery endpoint.
-pub const DONGLE_HELLO_KEY: [u8; 8] = DongleRequest::HELLO.to_bytes();
+pub const DONGLE_HELLO_KEY: WireKey = wire_key(DongleRequest::HELLO);
 /// Tracker update endpoint.
-pub const OTA_KEY: [u8; 8] = Request::OTA.to_bytes();
+pub const OTA_KEY: WireKey = wire_key(Request::OTA);
 
 macro_rules! payload_type {
     () => {
@@ -90,7 +103,7 @@ macro_rules! endpoints {
         }
 
         const _: () = {
-            $(assert!(!$request::$key.const_cmp(&ERROR_KEY));)*
+            $(assert!(!same_key(wire_key($request::$key), ERROR_KEY));)*
         };
 
         impl $request {
@@ -100,8 +113,8 @@ macro_rules! endpoints {
 
             /// Key derived from this endpoint's path, request schema, and reply schema.
             #[must_use]
-            pub fn key(&self) -> [u8; 8] {
-                self.endpoint_key().to_bytes()
+            pub fn key(&self) -> WireKey {
+                wire_key(self.endpoint_key())
             }
 
             fn endpoint_key(&self) -> Key {
@@ -114,8 +127,7 @@ macro_rules! endpoints {
             }
 
             fn write_request(&self, id: u16, buffer: &mut [u8]) -> Result<usize, postcard::Error> {
-                let (header, buffer) =
-                    write_header(self.endpoint_key(), VarSeq::Seq2(id), buffer)?;
+                let (header, buffer) = write_header(self.key(), VarSeq::Seq2(id), buffer)?;
                 let body = match self {
                     $(Self::$command $(($payload))? => write_body!(buffer $(, $payload)?),)*
                 }?;
@@ -123,18 +135,18 @@ macro_rules! endpoints {
             }
 
             #[deny(unreachable_patterns)]
-            fn read_request(key: Key, body: &[u8]) -> Result<Self, postcard::Error> {
-                $(const $key: [u8; 8] = $request::$key.to_bytes();)*
-                match key.to_bytes() {
+            fn read_request(key: WireKey, body: &[u8]) -> Result<Self, postcard::Error> {
+                $(const $key: WireKey = wire_key($request::$key);)*
+                match key {
                     $($key => read_body!(body, Self::$command $(, $request_ty)?),)*
                     _ => Err(postcard::Error::DeserializeBadEncoding),
                 }
             }
 
             #[cfg(any(feature = "std", not(feature = "device")))]
-            fn read_response(key: Key, body: &[u8]) -> Result<$response, postcard::Error> {
-                $(const $key: [u8; 8] = $request::$key.to_bytes();)*
-                match key.to_bytes() {
+            fn read_response(key: WireKey, body: &[u8]) -> Result<$response, postcard::Error> {
+                $(const $key: WireKey = wire_key($request::$key);)*
+                match key {
                     $($key => read_body!(body, $response::$reply $(, $reply_ty)?),)*
                     _ => Err(postcard::Error::DeserializeBadEncoding),
                 }
@@ -220,13 +232,13 @@ macro_rules! topics {
         }
 
         const _: () = {
-            $(assert!(!<$topic_mod::$marker as Topic>::TOPIC_KEY.const_cmp(&ERROR_KEY));)*
+            $(assert!(!same_key(wire_key(<$topic_mod::$marker as Topic>::TOPIC_KEY), ERROR_KEY));)*
         };
 
         #[cfg(any(feature = "std", not(feature = "device")))]
         impl $message {
-            fn read_topic(key: Key, body: &[u8]) -> Option<Result<Self, postcard::Error>> {
-                $(if key == <$topic_mod::$marker as Topic>::TOPIC_KEY {
+            fn read_topic(key: WireKey, body: &[u8]) -> Option<Result<Self, postcard::Error>> {
+                $(if key == wire_key(<$topic_mod::$marker as Topic>::TOPIC_KEY) {
                     return Some(exact::<$ty>(body).map(Self::$variant));
                 })*
                 None
@@ -267,7 +279,7 @@ struct RelayBody {
     bytes: List<u8, MAX_RELAYED_TRANSFER>,
 }
 
-const RELAY_KEY: Key = Key::for_path::<RelayBody>("odyssey/Relay");
+const RELAY_KEY: WireKey = wire_key(Key::for_path::<RelayBody>("odyssey/Relay"));
 
 fn write_relay(
     unit: [u8; 6],
@@ -280,12 +292,16 @@ fn write_relay(
 }
 
 fn write_header(
-    key: Key,
+    key: WireKey,
     seq_no: VarSeq,
     buffer: &mut [u8],
 ) -> Result<(usize, &mut [u8]), postcard::Error> {
+    // postcard-rpc builds a `Key4` only by folding an 8-byte key pairwise with XOR, and a pair
+    // whose second byte is zero folds to its first byte.
+    let [a, b, c, d] = key;
+    let folded = postcard::from_bytes::<Key>(&[a, 0, b, 0, c, 0, d, 0])?;
     let header = VarHeader {
-        key: VarKey::Key8(key),
+        key: VarKey::Key4(Key4::from_key8(folded)),
         seq_no,
     };
     let (header, buffer) = header
@@ -295,7 +311,7 @@ fn write_header(
 }
 
 fn write_keyed(
-    key: Key,
+    key: WireKey,
     seq_no: VarSeq,
     buffer: &mut [u8],
     body: impl FnOnce(&mut [u8]) -> Result<usize, postcard::Error>,
@@ -308,14 +324,14 @@ fn write_topic<T: Topic>(body: &T::Message, buffer: &mut [u8]) -> Result<usize, 
 where
     T::Message: serde::Serialize,
 {
-    write_keyed(T::TOPIC_KEY, TOPIC_SEQ, buffer, |buffer| {
+    write_keyed(wire_key(T::TOPIC_KEY), TOPIC_SEQ, buffer, |buffer| {
         write_body!(buffer, body)
     })
 }
 
-fn decode_header(message: &[u8]) -> Option<(Key, u16, &[u8])> {
+fn decode_header(message: &[u8]) -> Option<(WireKey, u16, &[u8])> {
     let (header, body) = VarHeader::take_from_slice(message)?;
-    let VarKey::Key8(key) = header.key else {
+    let VarKey::Key4(key) = header.key else {
         return None;
     };
     let id = match header.seq_no {
@@ -323,12 +339,12 @@ fn decode_header(message: &[u8]) -> Option<(Key, u16, &[u8])> {
         VarSeq::Seq2(id) => id,
         VarSeq::Seq4(id) => u16::try_from(id).ok()?,
     };
-    Some((key, id, body))
+    Some((key.to_bytes(), id, body))
 }
 
 fn decode_request<R, M>(
-    (key, id, body): (Key, u16, &[u8]),
-    decode: impl FnOnce(Key, &[u8]) -> Result<R, postcard::Error>,
+    (key, id, body): (WireKey, u16, &[u8]),
+    decode: impl FnOnce(WireKey, &[u8]) -> Result<R, postcard::Error>,
     request: impl FnOnce(u16, R) -> M,
 ) -> Item<M> {
     if id == 0 {
@@ -342,25 +358,22 @@ fn decode_request<R, M>(
 
 fn encode_reply<R>(
     id: u16,
-    key: [u8; 8],
+    key: WireKey,
     result: &Result<R, Error>,
     buffer: &mut [u8],
     write: impl FnOnce(&R, &mut [u8]) -> Result<usize, postcard::Error>,
 ) -> Result<usize, postcard::Error> {
     match result {
-        Ok(response) => write_keyed(
-            postcard::from_bytes::<Key>(&key)?,
-            VarSeq::Seq2(id),
-            buffer,
-            |buffer| write(response, buffer),
-        ),
+        Ok(response) => write_keyed(key, VarSeq::Seq2(id), buffer, |buffer| {
+            write(response, buffer)
+        }),
         Err(error) => write_keyed(ERROR_KEY, VarSeq::Seq2(id), buffer, |buffer| {
             write_body!(buffer, error)
         }),
     }
 }
 
-fn single_header(transfer: &[u8]) -> Option<(Key, u16, &[u8])> {
+fn single_header(transfer: &[u8]) -> Option<(WireKey, u16, &[u8])> {
     let message = Reader::<HostMsg>::new(Channel::Control, transfer).single_message()?;
     decode_header(message)
 }
@@ -375,7 +388,7 @@ where
     E::Request: DeserializeOwned,
 {
     let (key, found, body) = single_header(transfer)?;
-    (found == id && key == E::REQ_KEY)
+    (found == id && key == wire_key(E::REQ_KEY))
         .then(|| exact(body).ok())
         .flatten()
 }
@@ -396,7 +409,7 @@ where
     if key == ERROR_KEY {
         return exact(body).ok().map(Err);
     }
-    (key == E::RESP_KEY)
+    (key == wire_key(E::RESP_KEY))
         .then(|| exact(body).ok())
         .flatten()
         .map(Ok)
@@ -416,7 +429,7 @@ pub fn marker_host_hello(transfer: &[u8]) -> Option<HostHello> {
 /// A relay filters by endpoint with this, so it links no decoder of the traffic it forwards.
 ///
 /// Since: Unreleased.
-pub fn control_headers(transfer: &[u8]) -> impl Iterator<Item = Option<([u8; 8], u16)>> + '_ {
+pub fn control_headers(transfer: &[u8]) -> impl Iterator<Item = Option<(WireKey, u16)>> + '_ {
     let mut reader = Reader::<HostMsg>::new(Channel::Control, transfer);
     core::iter::from_fn(move || {
         let message = reader.take_message()?;
@@ -424,7 +437,7 @@ pub fn control_headers(transfer: &[u8]) -> impl Iterator<Item = Option<([u8; 8],
             message
                 .ok()
                 .and_then(decode_header)
-                .map(|(key, id, _)| (key.to_bytes(), id)),
+                .map(|(key, id, _)| (key, id)),
         )
     })
 }
@@ -434,9 +447,9 @@ pub fn control_headers(transfer: &[u8]) -> impl Iterator<Item = Option<([u8; 8],
 #[cfg(any(feature = "std", not(feature = "device")))]
 fn decode_control<R, M>(
     message: &[u8],
-    topic: impl FnOnce(Key, &[u8]) -> Option<Result<M, postcard::Error>>,
-    decode: impl FnOnce(Key, &[u8]) -> Result<R, postcard::Error>,
-    reply: impl FnOnce(u16, [u8; 8], Result<R, Error>) -> M,
+    topic: impl FnOnce(WireKey, &[u8]) -> Option<Result<M, postcard::Error>>,
+    decode: impl FnOnce(WireKey, &[u8]) -> Result<R, postcard::Error>,
+    reply: impl FnOnce(u16, WireKey, Result<R, Error>) -> M,
 ) -> Item<M> {
     let Some((key, id, body)) = decode_header(message) else {
         return Item::Malformed(Malformed::Message);
@@ -453,7 +466,7 @@ fn decode_control<R, M>(
         decode(key, body).map(Ok)
     };
     match result {
-        Ok(result) => Item::Message(reply(id, key.to_bytes(), result)),
+        Ok(result) => Item::Message(reply(id, key, result)),
         Err(_) => Item::Undecodable(id),
     }
 }

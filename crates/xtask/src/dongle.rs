@@ -95,7 +95,7 @@ pub(crate) fn run(command: Cmd) -> eros::Result<()> {
             serde_json::json!({
                 "version": odyssey_version::version_for(&cmd::package_version(DIR)?, &cmd::root()),
                 "requires_bootloader": cmd::package_version(BOOTLOADER_DIR)?,
-                "requires_netcore": 0,
+                "requires_netcore": "0.0.0",
                 "files": {
                     "app": {},
                     "bridge-fanstel": {},

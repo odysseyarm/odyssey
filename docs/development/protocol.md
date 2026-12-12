@@ -23,7 +23,7 @@ The [protocol module](../../crates/odyssey-protocol/src/v1/mod.rs) defines the t
 ```text
 transfer:         length │ message
 
-control message:  format (1 byte) │ key (8 bytes) │ sequence (1 or 2 bytes) │ payload
+control message:  format (1 byte) │ key (4 bytes) │ sequence (1 or 2 bytes) │ payload
 data message:     tag (1 byte) │ measurement
 ```
 
@@ -63,9 +63,9 @@ listing in this section against the encoder.
 The host reads the name of a tracker with request ID 300.
 
 ```text
-0c                       length: 12 bytes follow
-d0                       format: 8-byte key, 2-byte request ID
-f8 cc 28 33 4b cf 99 10  key of Request::ReadProp
+08                       length: 8 bytes follow
+90                       format: 4-byte key, 2-byte request ID
+5d 7a a2 5e              key of Request::ReadProp
 2c 01                    request ID 300, low byte first
 02                       PropId::Name
 ```
@@ -75,9 +75,9 @@ f8 cc 28 33 4b cf 99 10  key of Request::ReadProp
 The tracker answers under the same endpoint key and request ID. Its name is `ody`.
 
 ```text
-10                       length: 16 bytes follow
-d0                       format: 8-byte key, 2-byte request ID
-f8 cc 28 33 4b cf 99 10  key of Request::ReadProp
+0c                       length: 12 bytes follow
+90                       format: 4-byte key, 2-byte request ID
+5d 7a a2 5e              key of Request::ReadProp
 2c 01                    request ID 300
 02                       Prop::Name
 03 6f 64 79              3 bytes of text: "ody"
@@ -89,9 +89,9 @@ A tracker that cannot serve the request answers with an error code. Every
 refusal uses the key of `Error`.
 
 ```text
-0c                       length: 12 bytes follow
-d0                       format: 8-byte key, 2-byte request ID
-fd a5 fa af 61 64 51 d4  key of Error
+08                       length: 8 bytes follow
+90                       format: 4-byte key, 2-byte request ID
+58 55 05 85              key of Error
 2c 01                    request ID 300
 00                       Error::Unsupported
 ```
@@ -123,7 +123,9 @@ control transfer has the same body after a header that carries the key of
 
 ## Command keys
 
-An endpoint key is an 8-byte hash computed at compile time. Its inputs are a
+An endpoint key is an 8-byte hash computed at compile time, and a message
+carries its 4-byte postcard-rpc `Key4` form, which XORs each pair of hash bytes.
+The hash inputs are a
 path, such as `odyssey/Request/ReadProp`, and the postcard-schema tuple of the
 request and success payloads. `ReadProp` hashes `(PropId, Prop)`, and a command
 with no input or output uses `()` for that side. The tuple defines the key, not
@@ -148,7 +150,7 @@ define.
 
 The [RPC module](../../crates/odyssey-protocol/src/v1/rpc.rs) lists every
 endpoint and every topic with an explicit wire path. Renaming a Rust variant
-does not rename its endpoint or topic. Senders always write an 8-byte key. The
+does not rename its endpoint or topic. Senders always write a 4-byte key. The
 module also defines a postcard-rpc `Endpoint` marker type for each endpoint and
 a `Topic` marker type for each event. Both key constants of an `Endpoint` hold
 the one endpoint key.
@@ -193,7 +195,7 @@ are topics. Odyssey sends sensor reports in its own compact format instead of
 using postcard-rpc topics. `Hello` is a control request with a reply.
 
 Reports stay outside postcard-rpc because of their size. A report tag is 1 byte.
-The control header that Odyssey writes is 11 bytes, and the smallest header that
+The control header that Odyssey writes is 7 bytes, and the smallest header that
 postcard-rpc defines is 3 bytes. That smallest header holds a 1-byte key, which
 keeps 8 bits of the schema hash. One IMU report is 31 bytes with its tag and
 length, as the [encoded byte budgets](report-streaming.md#encoded-byte-budgets) show.
@@ -241,8 +243,9 @@ Every link uses the shared [frame reader and writer](../../crates/odyssey-protoc
 | `data_schema_hash` | `DATA_SCHEMA_HASH` of the device build. |
 | `capabilities` | One bit per optional feature. |
 | `ota_revision` | OTA wire revision available on the link, or zero when unavailable. A dongle advertises its relay revision support. |
-| `ota_bootloader`, `ota_netcore` | Installed tracker bootloader version and network-core release for wireless update selection. Zero means unavailable. |
+| `bootloader_version`, `netcore_version` | Complete identities of the installed tracker stage2 bootloader and network core, such as `0.0.7-dev+gf6829a8826cc` or `0.1.0`, for wireless update selection. Each is UTF-8 text of at most 52 bytes. An empty string means unknown. |
 | `max_message` | Largest transfer in bytes that the device accepts on this link. |
+| `extensions` | Records of one tag byte, one length byte, and the value, at most 32 bytes in total. A receiver skips a tag that it does not define. Data that a release adds to `Hello` goes here, so the `Hello` key stays the same. |
 
 Each peer compares the other's version with its own compatibility family. `v1`
 names the wire format. It does not mean protocol SemVer 1.0.0 or implementation
@@ -293,6 +296,12 @@ status bytes for trackers and marker boards. Trackers carry those bytes in
 them over their OTA GATT characteristic. The dongle's keyed `MarkerOta`
 endpoint performs one acknowledged write followed by one status read. Its reply
 holds the raw status and the largest frame the marker link carries.
+
+The status is 8 bytes: OTA revision (currently 3), error code, application slot, a flag byte
+(supported images in bits 0-1, staged images in bits 2-3, the image being received in bits 4-5),
+and the little-endian byte offset. It does not name the running firmware or net core. The
+host reads those from `Hello`, which it repeats on every reconnect, or from
+`ReadProp(NetCoreVersion)`.
 
 Trackers take at most 220 data bytes per frame. A marker link takes one GATT
 write per frame, so its limit is the negotiated ATT MTU minus 3 bytes, capped at
@@ -361,6 +370,18 @@ more entries than a released receiver can store is an incompatible change even
 if the key or report hash stays the same. This includes the eight-report wire
 limit of `AccelBatch`.
 
+Data that decides whether a device gets an update belongs in `Hello`, because
+the `ReadProp` key hashes the whole `Prop` enum and a device from another
+compatibility family refuses it. Once a release ships `Hello`, its fields stay
+fixed, and such data goes into a new tag in `extensions`. A tag never changes
+its meaning or value layout, and the 32-byte capacity stays fixed because the
+key does not encode it. Other device data becomes a property that the host
+reads with `ReadProp`. An older device refuses an unknown `PropId`, and the host
+treats that refusal as "not available". `ota_revision` changes only when the
+OTA wire format changes. The host offers an update only to a device whose
+`ota_revision` equals its own `OTA_PROTOCOL_REVISION`, so a new revision
+requires a host that accepts both revisions or a USB update for older devices.
+
 Keep the `Hello`, `Error`, and baseline OTA layouts and keys stable across
 control breaks. The dongle relay envelope must still carry the update
 exchange. The [wire tests](../../crates/odyssey-protocol/tests/v1_wire.rs) pin
@@ -395,15 +416,15 @@ The [protocol limits](../../crates/odyssey-protocol/src/v1/limits.rs) and the
 |---|---|---|
 | Largest message | 264 | `MAX_MESSAGE` |
 | Largest tracker transfer that a dongle relays | 243 | `MAX_RELAYED_TRANSFER` |
-| Largest transfer that a dongle sends | 265 | `DONGLE_TX` |
+| Largest transfer that a dongle sends | 261 | `DONGLE_TX` |
 | Largest OTA data chunk | 220 | `MAX_OTA_DATA` |
-| Header before a request or result | 11 | 1 format byte, the 8-byte key, and the 2-byte request ID |
-| Header before an event | 10 | 1 format byte, the 8-byte key, and the 1-byte sequence number |
-| Envelope of a relayed control transfer | 22 | The 2-byte length, the 10-byte header, the 7-byte unit address, the 1-byte channel, and the 2-byte payload length |
+| Header before a request or result | 7 | 1 format byte, the 4-byte key, and the 2-byte request ID |
+| Header before an event | 6 | 1 format byte, the 4-byte key, and the 1-byte sequence number |
+| Envelope of a relayed control transfer | 18 | The 2-byte length, the 6-byte header, the 7-byte unit address, the 1-byte channel, and the 2-byte payload length |
 
 An OTA chunk carries at most 220 data bytes so that a worst-case control request
 fits one relayed transfer. The dongle's largest transfer is one relayed control
-transfer of 243 bytes in its 22-byte envelope.
+transfer of 243 bytes in its 18-byte envelope.
 
 ## Code locations
 

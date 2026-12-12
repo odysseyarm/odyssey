@@ -47,15 +47,20 @@ pub struct Device {
     pub product_id: Option<u16>,
     /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
     pub name: String,
-    /// The release counter of the radio controller firmware. A zero is meaningful only when
-    /// `netcore_known` is true.
-    ///
-    /// Since: Unreleased.
-    pub netcore_release: u16,
-    /// Whether the hub has a settled reading for `netcore_release`.
+    /// Whether the hub has a settled reading for `netcore_version`.
     ///
     /// Since: Unreleased.
     pub netcore_known: bool,
+    /// Version of the radio controller firmware in the format of `firmware_version_string`.
+    /// Absent when unknown, which is meaningful only when `netcore_known` is true.
+    ///
+    /// Since: Unreleased.
+    pub netcore_version: Option<String>,
+    /// Version of the installed stage2 bootloader in the format of `firmware_version_string`,
+    /// absent when unknown.
+    ///
+    /// Since: Unreleased.
+    pub bootloader_version: Option<String>,
     /// Why the hub limits service for this device.
     ///
     /// Since: Unreleased.
@@ -438,8 +443,15 @@ impl From<common::device::Device> for Device {
                 Some(device.product_id)
             },
             name: device.name().to_string(),
-            netcore_release: device.netcore_release,
             netcore_known: device.netcore_known,
+            netcore_version: device
+                .netcore_version
+                .known()
+                .map(|version| version.to_string()),
+            bootloader_version: device
+                .bootloader_version
+                .known()
+                .map(|version| version.to_string()),
             gate: device.gate,
         }
     }
@@ -486,12 +498,24 @@ impl TryFrom<Device> for common::device::Device {
             events_connected: device.events_connected,
             product_id: device.product_id.unwrap_or(0),
             name: Self::name_bytes(&device.name),
-            netcore_release: device.netcore_release,
             netcore_known: device.netcore_known,
-            bootloader_version: [0, 0, 0],
+            netcore_version: parse_version(device.netcore_version.as_deref())?,
+            bootloader_version: parse_version(device.bootloader_version.as_deref())?,
             gate: device.gate,
         })
     }
+}
+
+/// An absent version is unknown.
+fn parse_version(
+    text: Option<&str>,
+) -> Result<common::firmware_version::FirmwareVersion, crate::client::ClientError> {
+    text.map(str::parse)
+        .transpose()
+        .map_err(|_parse_error| crate::client::ClientError::InvalidArgument {
+            message: "firmware version is not an Odyssey release".to_owned(),
+        })
+        .map(Option::unwrap_or_default)
 }
 
 impl From<common::events::Event> for Event {
@@ -580,8 +604,9 @@ mod tests {
             events_connected: false,
             product_id: None,
             name: String::new(),
-            netcore_release: 0,
             netcore_known: false,
+            netcore_version: None,
+            bootloader_version: None,
             gate: common::device::DeviceGate::None,
         }
     }
@@ -593,8 +618,9 @@ mod tests {
         sdk_device.control = true;
         sdk_device.dfu = common::device::DfuMode::Application;
         sdk_device.auto_transport = true;
-        sdk_device.netcore_release = 7;
         sdk_device.netcore_known = true;
+        sdk_device.netcore_version = Some("0.1.1-dev+gabcdef012345".to_owned());
+        sdk_device.bootloader_version = Some("0.2.1".to_owned());
         let common_device =
             common::device::Device::try_from(sdk_device.clone()).expect("valid device");
         assert_eq!(common_device.gate, sdk_device.gate);
@@ -603,7 +629,8 @@ mod tests {
         assert_eq!(round_trip.control, sdk_device.control);
         assert_eq!(round_trip.dfu, sdk_device.dfu);
         assert_eq!(round_trip.auto_transport, sdk_device.auto_transport);
-        assert_eq!(round_trip.netcore_release, sdk_device.netcore_release);
+        assert_eq!(round_trip.netcore_version, sdk_device.netcore_version);
+        assert_eq!(round_trip.bootloader_version, sdk_device.bootloader_version);
         assert_eq!(round_trip.netcore_known, sdk_device.netcore_known);
     }
 
@@ -620,6 +647,14 @@ mod tests {
         for length in [0, 2, 4] {
             let mut device = device();
             device.firmware_version = Some(vec![0; length]);
+            assert!(matches!(
+                common::device::Device::try_from(device),
+                Err(ClientError::InvalidArgument { .. }),
+            ));
+        }
+        for unreadable in ["0.1", "v0.1.0"] {
+            let mut device = device();
+            device.netcore_version = Some(unreadable.to_owned());
             assert!(matches!(
                 common::device::Device::try_from(device),
                 Err(ClientError::InvalidArgument { .. }),

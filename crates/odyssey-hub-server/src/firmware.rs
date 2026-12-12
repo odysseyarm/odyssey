@@ -21,6 +21,7 @@ pub use odyssey_firmware_manifest::{
     DeviceManifest, FileEntry, FirmwareEntry, FirmwareManifest, ReleaseSource,
     installable_without_factory_update,
 };
+use odyssey_hub_common::firmware_version::FirmwareVersion;
 use odyssey_version::legacy_bootloader_version;
 use sha2::{Digest as _, Sha256};
 use thiserror::Error;
@@ -224,16 +225,17 @@ pub struct FirmwareOffer<'a> {
 /// a minor would strand devices on a line that is no longer built. An entry
 /// whose `min_desktop` is above `desktop`, or cannot be read, is not
 /// installable here. Neither is one whose `requires_netcore` is above
-/// `running_netcore`, the release the unit reports (`0` when it reports none,
-/// which never satisfies a floor above `0`). An entry skipped for both reasons
-/// counts as held back by the desktop.
+/// `running_netcore`, the identity the unit reports (`0.0.0` when it reports
+/// none, which never satisfies a floor above `0.0.0`). A prerelease sorts below
+/// its release. An entry skipped for both reasons counts as held back by the
+/// desktop.
 ///
-/// Since: Odyssey Desktop 0.6.4.
+/// Since: Unreleased.
 pub fn select_firmware<'a>(
     manifest: &'a FirmwareManifest,
     device_type: &str,
     desktop: &semver::Version,
-    running_netcore: u16,
+    running_netcore: &semver::Version,
 ) -> FirmwareOffer<'a> {
     select_firmware_with_bootloader(manifest, device_type, desktop, running_netcore, None)
 }
@@ -242,11 +244,13 @@ pub fn select_firmware<'a>(
 ///
 /// An unknown actual bootloader counts as `0.0.0`, so it blocks entries on the
 /// far side of a boundary. See [`installable_without_factory_update`].
+///
+/// Since: Unreleased.
 pub fn select_firmware_with_bootloader<'a>(
     manifest: &'a FirmwareManifest,
     device_type: &str,
     desktop: &semver::Version,
-    running_netcore: u16,
+    running_netcore: &semver::Version,
     actual_bootloader: Option<&semver::Version>,
 ) -> FirmwareOffer<'a> {
     let mut offer = FirmwareOffer {
@@ -277,7 +281,11 @@ pub fn select_firmware_with_bootloader<'a>(
             actual_bootloader,
         ) {
             offer.format_blocked.get_or_insert(entry);
-        } else if entry.requires_netcore > running_netcore {
+        } else if entry
+            .requires_netcore
+            .cmp_precedence(running_netcore)
+            .is_gt()
+        {
             offer.net_core_blocked.get_or_insert(entry);
         } else {
             offer.offered = Some(entry);
@@ -287,17 +295,28 @@ pub fn select_firmware_with_bootloader<'a>(
     offer
 }
 
-/// The net core release to judge a unit by, or `None` when the hub has no settled
+/// The net core identity to judge a unit by, or `None` when the hub has no settled
 /// reading of it (`Device::netcore_known`).
 ///
-/// The application reports 0 until its BLE controller has answered, which is
-/// also what a unit shows for a while after every reboot or transport swap, so
-/// an unsettled 0 must not be judged. A 0 that stays after the hub's last retry
-/// is the net core's real answer: it predates release reporting.
+/// The application reports no version until its BLE controller has answered, which
+/// is also what a unit shows for a while after every reboot or transport swap, so
+/// an unsettled reading must not be judged. An unknown version that stays after
+/// the hub's last retry is the net core's real answer: it predates version
+/// reporting, and judges as `0.0.0`.
 ///
-/// Since: Odyssey Desktop 0.6.5.
-pub fn known_netcore_release(settled: bool, reported: u16) -> Option<u16> {
-    settled.then_some(reported)
+/// Since: Unreleased.
+pub fn known_netcore_version(settled: bool, reported: FirmwareVersion) -> Option<semver::Version> {
+    settled.then(|| firmware_semver(reported).unwrap_or_else(|| semver::Version::new(0, 0, 0)))
+}
+
+/// `version` as `SemVer`, `None` when the device reported no version.
+///
+/// Display of a [`FirmwareVersion`] is always valid `SemVer`: the Nightly and Dev
+/// stamps are prerelease and build metadata of the numeric core.
+///
+/// Since: Unreleased.
+pub fn firmware_semver(version: FirmwareVersion) -> Option<semver::Version> {
+    semver::Version::parse(&version.known()?.to_string()).ok()
 }
 
 /// Whether offering `entry` to a unit changes anything worth a click.
@@ -309,15 +328,15 @@ pub fn known_netcore_release(settled: bool, reported: u16) -> Option<u16> {
 /// nothing newer is installable past its floor, and "run the update again" has
 /// nothing to offer.
 ///
-/// `running_netcore` is `None` when the net core's release is not known, so
+/// `running_netcore` is `None` when the net core's identity is not known, so
 /// that "unknown" never counts as "behind" and offers a repair nobody needs.
-/// [`known_netcore_release`] decides which readings are real.
+/// [`known_netcore_version`] decides which readings are real.
 ///
-/// Since: Odyssey Desktop 0.6.4.
+/// Since: Unreleased.
 pub fn is_worth_installing(
     entry: &FirmwareEntry,
     installed: [u32; 3],
-    running_netcore: Option<u16>,
+    running_netcore: Option<&semver::Version>,
 ) -> bool {
     let Ok(version) = semver::Version::parse(&entry.version) else {
         return false;
@@ -334,9 +353,9 @@ pub fn is_worth_installing(
         && entry
             .files
             .get("net-core")
-            .and_then(|file| file.release)
+            .and_then(|file| file.version.as_ref())
             .zip(running_netcore)
-            .is_some_and(|(carried, running)| carried > running)
+            .is_some_and(|(carried, running)| carried.cmp_precedence(running).is_gt())
 }
 
 /// Fails unless `data` hashes to `expected_sha256`.
@@ -866,15 +885,15 @@ const NETCORE_ALT_LABEL: &str = "NET";
 /// Since: Odyssey Desktop 0.6.4.
 #[derive(Debug, PartialEq, Eq)]
 pub struct NetCoreTooOld {
-    /// Since: Odyssey Desktop 0.6.4.
-    pub required: u16,
+    /// Since: Unreleased.
+    pub required: semver::Version,
 }
 
 impl std::fmt::Display for NetCoreTooOld {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "this firmware needs the net core to be running release {} or newer before it is installed; \
+            "this firmware needs the net core to be running version {} or newer before it is installed; \
              install the earlier firmware that carries it first",
             self.required
         )
@@ -886,42 +905,44 @@ impl std::error::Error for NetCoreTooOld {}
 /// Decide whether the net core has to be written, and whether the update is
 /// allowed at all.
 ///
-/// `running` is what the device last reported, `0` when it reported nothing:
+/// `running` is what the device last reported, `0.0.0` when it reported nothing:
 /// firmware that predates the property, a net core that did not answer, or a
 /// device that is in the bootloader. Unknown is treated as the oldest possible,
-/// so it is replaced whenever a release is published and never satisfies a
-/// `requires` above `0`.
+/// so it is replaced whenever a version is published and never satisfies a
+/// `requires` above `0.0.0`, which itself means no floor.
 ///
 /// Returns whether to flash `published`. As for the bootloader, replacing a
 /// superseded image and refusing below the floor are separate rules, but the
 /// floor is judged against `running` alone: nothing reports the net core between
-/// writing it and the new application running, so the release this update
+/// writing it and the new application running, so the version this update
 /// publishes can never vouch for its own `requires`. See [`plan_update_steps`].
 ///
 /// # Errors
-/// Returns [`NetCoreTooOld`] if the running net-core release is below the
+/// Returns [`NetCoreTooOld`] if the running net-core version is below the
 /// application's required minimum.
-/// Since: Odyssey Desktop 0.6.4.
+/// Since: Unreleased.
 pub fn plan_netcore(
-    running: u16,
-    published: Option<u16>,
-    requires: u16,
+    running: &semver::Version,
+    published: Option<&semver::Version>,
+    requires: &semver::Version,
 ) -> Result<bool, NetCoreTooOld> {
-    if running < requires {
-        return Err(NetCoreTooOld { required: requires });
+    if *requires != semver::Version::new(0, 0, 0) && running.cmp_precedence(requires).is_lt() {
+        return Err(NetCoreTooOld {
+            required: requires.clone(),
+        });
     }
-    Ok(published.is_some_and(|p| running < p))
+    Ok(published.is_some_and(|published| published.cmp_precedence(running).is_gt()))
 }
 
 /// Whether a net core reads back as the image just written.
 ///
 /// An exact match is required, for the same reason as the bootloader: a higher
-/// counter is as much a mismatch between image and manifest as a lower one. A
-/// net core that reports nothing (`0`) never matches, since a copy that failed
-/// leaves it silent.
+/// identity is as much a mismatch between image and manifest as a lower one. A
+/// net core that reports nothing (`0.0.0`) never matches, since a copy that
+/// failed leaves it silent.
 ///
-/// Since: Odyssey Desktop 0.6.4.
-pub fn netcore_took_update(now: u16, published: u16) -> bool {
+/// Since: Unreleased.
+pub fn netcore_took_update(now: &semver::Version, published: &semver::Version) -> bool {
     now == published
 }
 
@@ -936,7 +957,7 @@ pub enum UpdateStep {
     ///
     /// Since: Odyssey Desktop 0.6.4.
     FlashNetCore,
-    /// Read the net core release back from the running application and require
+    /// Read the net core identity back from the running application and require
     /// it to equal the published one ([`netcore_took_update`]).
     ///
     /// Since: Odyssey Desktop 0.6.4.
@@ -955,7 +976,7 @@ pub enum UpdateStep {
 /// application, then read-back. The stage2 bootloader leaves the device in DFU
 /// mode after a net core update, so the only way on is writing the application,
 /// and nothing reports the net core while the device is in the bootloader: the
-/// read-back needs the new application running and relaying the release.
+/// read-back needs the new application running and relaying the identity.
 /// Consequently `requires` is enforced against the net core the device already
 /// runs, never against the one this update installs, and the read-back after the
 /// application is written only detects a copy that failed silently. A device
@@ -963,17 +984,17 @@ pub enum UpdateStep {
 /// running the update again retries.
 ///
 /// When nothing needs flashing the update is only the application. An
-/// unreported net core counts as release 0, so it is replaced whenever a release
-/// is published and never satisfies a `requires` above `0`.
+/// unreported net core counts as `0.0.0`, so it is replaced whenever a version
+/// is published and never satisfies a `requires` above `0.0.0`.
 ///
 /// # Errors
-/// Returns [`NetCoreTooOld`] if the running net-core release is below the
+/// Returns [`NetCoreTooOld`] if the running net-core version is below the
 /// application's required minimum.
-/// Since: Odyssey Desktop 0.6.4.
+/// Since: Unreleased.
 pub fn plan_update_steps(
-    running: u16,
-    published: Option<u16>,
-    requires: u16,
+    running: &semver::Version,
+    published: Option<&semver::Version>,
+    requires: &semver::Version,
 ) -> Result<Vec<UpdateStep>, NetCoreTooOld> {
     if !plan_netcore(running, published, requires)? {
         return Ok(vec![UpdateStep::WriteApplication]);
@@ -1411,6 +1432,23 @@ mod tests {
 
     use super::*;
 
+    /// The net core `0.0.n`, the identity a net core that only knows a legacy counter reports.
+    fn nc(n: u64) -> semver::Version {
+        semver::Version::new(0, 0, n)
+    }
+
+    fn plan(running: u64, published: Option<u64>, requires: u64) -> Result<bool, NetCoreTooOld> {
+        plan_netcore(&nc(running), published.map(nc).as_ref(), &nc(requires))
+    }
+
+    fn steps(
+        running: u64,
+        published: Option<u64>,
+        requires: u64,
+    ) -> Result<Vec<UpdateStep>, NetCoreTooOld> {
+        plan_update_steps(&nc(running), published.map(nc).as_ref(), &nc(requires))
+    }
+
     #[test]
     fn header_format_starts_at_the_device_family_floor() {
         use DfuComponent::{DongleApp, LegacyAtsliteApp, Lite1App, MarkerApp};
@@ -1483,7 +1521,7 @@ mod tests {
         let nightly = FirmwareEntry {
             version: "1.2.4-nightly.20261111.t201500.gabcdef".into(),
             requires_bootloader: semver::Version::new(0, 0, 0),
-            requires_netcore: 0,
+            requires_netcore: semver::Version::new(0, 0, 0),
             min_desktop: "0.0.0".into(),
             files: HashMap::new(),
             released: None,
@@ -1554,51 +1592,39 @@ mod tests {
     #[test]
     fn netcore_plan_follows_published_release() {
         // Unknown always updates once something is published.
-        assert_eq!(plan_netcore(0, Some(1), 0), Ok(true));
-        assert_eq!(plan_netcore(1, Some(2), 0), Ok(true));
+        assert_eq!(plan(0, Some(1), 0), Ok(true));
+        assert_eq!(plan(1, Some(2), 0), Ok(true));
         // Current, newer, or nothing published: leave it alone.
-        assert_eq!(plan_netcore(2, Some(2), 0), Ok(false));
-        assert_eq!(plan_netcore(3, Some(2), 0), Ok(false));
-        assert_eq!(plan_netcore(0, None, 0), Ok(false));
-        assert_eq!(plan_netcore(5, None, 0), Ok(false));
+        assert_eq!(plan(2, Some(2), 0), Ok(false));
+        assert_eq!(plan(3, Some(2), 0), Ok(false));
+        assert_eq!(plan(0, None, 0), Ok(false));
+        assert_eq!(plan(5, None, 0), Ok(false));
     }
 
     #[test]
     fn netcore_requirement_is_judged_against_the_running_release() {
         // Running at the floor (boundary) or above it.
-        assert_eq!(plan_netcore(2, None, 2), Ok(false));
-        assert_eq!(plan_netcore(2, Some(3), 2), Ok(true));
-        assert_eq!(plan_netcore(4, Some(3), 2), Ok(false));
+        assert_eq!(plan(2, None, 2), Ok(false));
+        assert_eq!(plan(2, Some(3), 2), Ok(true));
+        assert_eq!(plan(4, Some(3), 2), Ok(false));
         // Running below it.
-        assert_eq!(plan_netcore(1, None, 2), Err(NetCoreTooOld { required: 2 }));
-        assert_eq!(plan_netcore(0, None, 1), Err(NetCoreTooOld { required: 1 }));
+        assert_eq!(plan(1, None, 2), Err(NetCoreTooOld { required: nc(2) }));
+        assert_eq!(plan(0, None, 1), Err(NetCoreTooOld { required: nc(1) }));
         // The published release never satisfies the entry's own floor.
-        assert_eq!(
-            plan_netcore(0, Some(2), 2),
-            Err(NetCoreTooOld { required: 2 })
-        );
-        assert_eq!(
-            plan_netcore(1, Some(3), 2),
-            Err(NetCoreTooOld { required: 2 })
-        );
-        assert_eq!(
-            plan_netcore(1, Some(1), 2),
-            Err(NetCoreTooOld { required: 2 })
-        );
+        assert_eq!(plan(0, Some(2), 2), Err(NetCoreTooOld { required: nc(2) }));
+        assert_eq!(plan(1, Some(3), 2), Err(NetCoreTooOld { required: nc(2) }));
+        assert_eq!(plan(1, Some(1), 2), Err(NetCoreTooOld { required: nc(2) }));
         // Unknown (0) never satisfies a floor above 0, and always satisfies 0.
-        assert_eq!(
-            plan_netcore(0, Some(5), 1),
-            Err(NetCoreTooOld { required: 1 })
-        );
-        assert_eq!(plan_netcore(0, Some(5), 0), Ok(true));
+        assert_eq!(plan(0, Some(5), 1), Err(NetCoreTooOld { required: nc(1) }));
+        assert_eq!(plan(0, Some(5), 0), Ok(true));
     }
 
     #[test]
     fn only_the_published_netcore_counts_as_written() {
-        assert!(netcore_took_update(2, 2));
-        assert!(!netcore_took_update(1, 2));
-        assert!(!netcore_took_update(3, 2));
-        assert!(!netcore_took_update(0, 2));
+        assert!(netcore_took_update(&nc(2), &nc(2)));
+        assert!(!netcore_took_update(&nc(1), &nc(2)));
+        assert!(!netcore_took_update(&nc(3), &nc(2)));
+        assert!(!netcore_took_update(&nc(0), &nc(2)));
     }
 
     #[test]
@@ -1606,45 +1632,33 @@ mod tests {
         use UpdateStep::{FlashNetCore, VerifyNetCore, WriteApplication};
         let flash = Ok(vec![FlashNetCore, WriteApplication, VerifyNetCore]);
         // Superseded, and unknown (0), both replace the net core.
-        assert_eq!(plan_update_steps(1, Some(2), 0), flash);
-        assert_eq!(plan_update_steps(0, Some(2), 0), flash);
+        assert_eq!(steps(1, Some(2), 0), flash);
+        assert_eq!(steps(0, Some(2), 0), flash);
     }
 
     #[test]
     fn current_or_unpublished_net_core_leaves_only_the_application() {
         use UpdateStep::WriteApplication;
-        assert_eq!(plan_update_steps(2, Some(2), 0), Ok(vec![WriteApplication]));
-        assert_eq!(plan_update_steps(3, Some(2), 0), Ok(vec![WriteApplication]));
-        assert_eq!(plan_update_steps(0, None, 0), Ok(vec![WriteApplication]));
+        assert_eq!(steps(2, Some(2), 0), Ok(vec![WriteApplication]));
+        assert_eq!(steps(3, Some(2), 0), Ok(vec![WriteApplication]));
+        assert_eq!(steps(0, None, 0), Ok(vec![WriteApplication]));
     }
 
     #[test]
     fn net_core_floor_refuses_before_any_step_runs() {
         use UpdateStep::{FlashNetCore, VerifyNetCore, WriteApplication};
         // Already at the floor, with and without a newer net core to write.
-        assert_eq!(plan_update_steps(3, None, 3), Ok(vec![WriteApplication]));
+        assert_eq!(steps(3, None, 3), Ok(vec![WriteApplication]));
         assert_eq!(
-            plan_update_steps(2, Some(3), 2),
+            steps(2, Some(3), 2),
             Ok(vec![FlashNetCore, WriteApplication, VerifyNetCore])
         );
         // Flashing the published release does not reach the floor.
-        assert_eq!(
-            plan_update_steps(1, Some(3), 3),
-            Err(NetCoreTooOld { required: 3 })
-        );
-        assert_eq!(
-            plan_update_steps(1, Some(2), 3),
-            Err(NetCoreTooOld { required: 3 })
-        );
+        assert_eq!(steps(1, Some(3), 3), Err(NetCoreTooOld { required: nc(3) }));
+        assert_eq!(steps(1, Some(2), 3), Err(NetCoreTooOld { required: nc(3) }));
         // An unknown net core never meets a floor on its own.
-        assert_eq!(
-            plan_update_steps(0, None, 1),
-            Err(NetCoreTooOld { required: 1 })
-        );
-        assert_eq!(
-            plan_update_steps(0, Some(1), 1),
-            Err(NetCoreTooOld { required: 1 })
-        );
+        assert_eq!(steps(0, None, 1), Err(NetCoreTooOld { required: nc(1) }));
+        assert_eq!(steps(0, Some(1), 1), Err(NetCoreTooOld { required: nc(1) }));
     }
 
     #[test]
@@ -1674,7 +1688,7 @@ mod tests {
                 serde_json::json!({
                     "version": version,
                     "requires_bootloader": "0.0.0",
-                    "requires_netcore": 0,
+                    "requires_netcore": "0.0.0",
                     "min_desktop": min_desktop,
                     "files": {},
                 })
@@ -1703,7 +1717,7 @@ mod tests {
                 &manifest,
                 "atslite1",
                 &semver::Version::new(0, 7, 1),
-                0
+                &nc(0)
             )),
             (Some("0.2.0"), Some("0.3.0"))
         );
@@ -1713,7 +1727,7 @@ mod tests {
                 &manifest,
                 "atslite1",
                 &semver::Version::new(0, 8, 0),
-                0
+                &nc(0)
             )),
             (Some("0.3.0"), None)
         );
@@ -1723,7 +1737,7 @@ mod tests {
                 &manifest,
                 "atslite1",
                 &semver::Version::new(0, 5, 0),
-                0
+                &nc(0)
             )),
             (None, Some("0.3.0"))
         );
@@ -1733,7 +1747,7 @@ mod tests {
                 &manifest,
                 "nope",
                 &semver::Version::new(9, 9, 9),
-                0
+                &nc(0)
             )),
             (None, None)
         );
@@ -1750,7 +1764,7 @@ mod tests {
             &manifest,
             "atslite1",
             &semver::Version::new(9, 0, 0),
-            0,
+            &nc(0),
             Some(&actual),
         );
         assert_eq!(
@@ -1767,7 +1781,7 @@ mod tests {
         let manifest = manifest_with(&[("0.3.0", "0.7.6")]);
         let nightly = semver::Version::parse("0.7.6-nightly.20260619.t020000.gabcdef").unwrap();
         assert_eq!(
-            selected(select_firmware(&manifest, "atslite1", &nightly, 0)),
+            selected(select_firmware(&manifest, "atslite1", &nightly, &nc(0))),
             (None, Some("0.3.0"))
         );
         assert_eq!(
@@ -1775,28 +1789,28 @@ mod tests {
                 &manifest,
                 "atslite1",
                 &semver::Version::new(0, 7, 6),
-                0
+                &nc(0)
             )),
             (Some("0.3.0"), None)
         );
     }
 
-    /// Entries are `(version, requires_netcore, net-core release carried)`,
-    /// newest first, all installable by any desktop.
-    fn netcore_manifest(entries: &[(&str, u16, Option<u16>)]) -> FirmwareManifest {
+    /// Entries are `(version, requires_netcore, net core carried)`, newest first,
+    /// all installable by any desktop. Net cores are `0.0.n`, see [`nc`].
+    fn netcore_manifest(entries: &[(&str, u64, Option<u64>)]) -> FirmwareManifest {
         let firmwares: Vec<_> = entries
             .iter()
             .map(|(version, requires, carries)| {
                 let files = match carries {
-                    Some(release) => serde_json::json!({
-                        "net-core": { "sha256": "00", "size": 1, "release": release },
+                    Some(carried) => serde_json::json!({
+                        "net-core": { "sha256": "00", "size": 1, "version": nc(*carried) },
                     }),
                     None => serde_json::json!({}),
                 };
                 serde_json::json!({
                     "version": version,
                     "requires_bootloader": "0.0.0",
-                    "requires_netcore": requires,
+                    "requires_netcore": nc(*requires),
                     "min_desktop": "0.6.0",
                     "files": files,
                 })
@@ -1809,12 +1823,12 @@ mod tests {
         .unwrap()
     }
 
-    fn netcore_selected(manifest: &FirmwareManifest, running: u16) -> (Option<&str>, Option<&str>) {
+    fn netcore_selected(manifest: &FirmwareManifest, running: u64) -> (Option<&str>, Option<&str>) {
         let offer = select_firmware(
             manifest,
             "atslite1",
             &semver::Version::new(1, 0, 0),
-            running,
+            &nc(running),
         );
         (
             offer.offered.map(|e| e.version.as_str()),
@@ -1865,7 +1879,12 @@ mod tests {
     fn desktop_hold_takes_precedence_over_the_net_core_floor() {
         let mut manifest = netcore_manifest(&[("0.2.0", 1, Some(1)), ("0.1.0", 0, None)]);
         manifest.devices.get_mut("atslite1").unwrap().firmwares[0].min_desktop = "9.0.0".into();
-        let offer = select_firmware(&manifest, "atslite1", &semver::Version::new(1, 0, 0), 0);
+        let offer = select_firmware(
+            &manifest,
+            "atslite1",
+            &semver::Version::new(1, 0, 0),
+            &nc(0),
+        );
         assert_eq!(offer.offered.map(|e| e.version.as_str()), Some("0.1.0"));
         assert_eq!(offer.held_back.map(|e| e.version.as_str()), Some("0.2.0"));
         assert!(offer.net_core_blocked.is_none());
@@ -1880,25 +1899,25 @@ mod tests {
         manifest: &FirmwareManifest,
         device: &str,
         mut app: [u32; 3],
-        mut running: u16,
+        mut running: u64,
     ) -> [u32; 3] {
         for _ in 0..=2 * manifest.devices[device].firmwares.len() {
             let Some(entry) = select_firmware(
                 manifest,
                 device,
                 &semver::Version::new(u64::MAX, u64::MAX, u64::MAX),
-                running,
+                &nc(running),
             )
             .offered
             else {
                 break;
             };
-            if !is_worth_installing(entry, app, Some(running)) {
+            if !is_worth_installing(entry, app, Some(&nc(running))) {
                 break;
             }
             app = entry.version_parts().unwrap();
-            if let Some(release) = entry.files.get("net-core").and_then(|f| f.release) {
-                running = running.max(release);
+            if let Some(carried) = entry.files.get("net-core").and_then(|f| f.version.as_ref()) {
+                running = running.max(carried.patch);
             }
         }
         app
@@ -1913,11 +1932,15 @@ mod tests {
         let mut stuck = Vec::new();
         for (device, entries) in &manifest.devices {
             let newest = entries.firmwares[0].version_parts().unwrap();
-            let mut starts = vec![([0, 0, 0], 0u16)];
+            let mut starts = vec![([0, 0, 0], 0u64)];
             for entry in &entries.firmwares {
                 if let (Some(version), Some(release)) = (
                     entry.version_parts(),
-                    entry.files.get("net-core").and_then(|f| f.release),
+                    entry
+                        .files
+                        .get("net-core")
+                        .and_then(|f| f.version.as_ref())
+                        .map(|version| version.patch),
                 ) {
                     // A unit that took the application but whose net-core copy
                     // failed sits at this version with any lower release.
@@ -1978,9 +2001,87 @@ mod tests {
     #[test]
     fn a_net_core_reading_only_counts_once_it_has_settled() {
         // A 0 is a real answer once settled, and "not answered yet" before.
-        assert_eq!(known_netcore_release(true, 0), Some(0));
-        assert_eq!(known_netcore_release(true, 2), Some(2));
-        assert_eq!(known_netcore_release(false, 0), None);
+        let unknown = FirmwareVersion::default();
+        let two: FirmwareVersion = "0.0.2".parse().unwrap();
+        assert_eq!(known_netcore_version(true, unknown), Some(nc(0)));
+        assert_eq!(known_netcore_version(true, two), Some(nc(2)));
+        assert_eq!(known_netcore_version(false, unknown), None);
+        assert_eq!(known_netcore_version(false, two), None);
+    }
+
+    fn nc_text(version: &str) -> semver::Version {
+        version.parse().expect("valid version")
+    }
+
+    #[test]
+    fn net_core_zero_zero_three_is_offered_the_manifest_zero_one_zero_and_confirmed_only_by_it() {
+        let manifest: FirmwareManifest = serde_json::from_value(serde_json::json!({
+            "version": 2,
+            "devices": { "atslite1": { "firmwares": [{
+                "version": "0.4.0",
+                "requires_bootloader": "0.0.0",
+                "requires_netcore": "0.0.0",
+                "min_desktop": "0.6.0",
+                "files": { "net-core": { "sha256": "00", "size": 1, "version": "0.1.0" } },
+            }] } },
+        }))
+        .unwrap();
+        let entry = &manifest.devices["atslite1"].firmwares[0];
+        let running = known_netcore_version(true, "0.0.3".parse().unwrap()).unwrap();
+        let carried = entry.files["net-core"].version.as_ref().unwrap();
+
+        let offer = select_firmware(
+            &manifest,
+            "atslite1",
+            &semver::Version::new(1, 0, 0),
+            &running,
+        );
+        assert_eq!(offer.offered.map(|e| e.version.as_str()), Some("0.4.0"));
+        // Same application, behind net core: still worth installing as a repair.
+        assert!(is_worth_installing(entry, [0, 4, 0], Some(&running)));
+        assert_eq!(
+            plan_update_steps(&running, Some(carried), &entry.requires_netcore),
+            Ok(vec![
+                UpdateStep::FlashNetCore,
+                UpdateStep::WriteApplication,
+                UpdateStep::VerifyNetCore,
+            ])
+        );
+        for (reported, confirmed) in [
+            ("0.1.0", true),
+            ("0.0.3", false),
+            ("0.1.1", false),
+            ("0.1.0-dev", false),
+            ("0.1.0-nightly.20261111.t201500.gabcdef012345", false),
+        ] {
+            let now = firmware_semver(reported.parse().unwrap()).unwrap();
+            assert_eq!(netcore_took_update(&now, carried), confirmed, "{reported}");
+        }
+        // A net core already at the manifest identity has nothing to write.
+        assert!(!is_worth_installing(entry, [0, 4, 0], Some(carried)));
+    }
+
+    #[test]
+    fn net_core_floors_use_full_identities_and_zero_is_no_floor() {
+        let release = nc_text("0.1.0");
+        let dev = nc_text("0.1.0-dev+gabcdef012345");
+        assert_eq!(plan_netcore(&release, None, &release), Ok(false));
+        assert_eq!(
+            plan_netcore(&dev, None, &release),
+            Err(NetCoreTooOld {
+                required: release.clone()
+            })
+        );
+        // A dev net core is replaced by the release of the same numbers.
+        assert_eq!(
+            plan_netcore(&dev, Some(&release), &nc_text("0.0.0")),
+            Ok(true)
+        );
+        // Even an unknown reading (`0.0.0`) and a prerelease of it meet "no floor".
+        assert_eq!(
+            plan_netcore(&nc_text("0.0.0-dev"), None, &nc_text("0.0.0")),
+            Ok(false)
+        );
     }
 
     #[test]
@@ -1989,19 +2090,19 @@ mod tests {
         let bridge = &manifest.devices["atslite1"].firmwares[0];
         let plain = &manifest.devices["atslite1"].firmwares[1];
         // Net core behind what the entry carries: repair.
-        assert!(is_worth_installing(bridge, [0, 2, 1], Some(1)));
-        assert!(is_worth_installing(bridge, [0, 2, 1], Some(0)));
+        assert!(is_worth_installing(bridge, [0, 2, 1], Some(&nc(1))));
+        assert!(is_worth_installing(bridge, [0, 2, 1], Some(&nc(0))));
         // Net core already there or ahead: nothing to do.
-        assert!(!is_worth_installing(bridge, [0, 2, 1], Some(2)));
-        assert!(!is_worth_installing(bridge, [0, 2, 1], Some(3)));
+        assert!(!is_worth_installing(bridge, [0, 2, 1], Some(&nc(2))));
+        assert!(!is_worth_installing(bridge, [0, 2, 1], Some(&nc(3))));
         // A net core that cannot be read (Bluetooth only) is not evidence of a failed copy.
         assert!(!is_worth_installing(bridge, [0, 2, 1], None));
         // An entry that carries no net core never repairs anything.
-        assert!(!is_worth_installing(plain, [0, 2, 0], Some(0)));
+        assert!(!is_worth_installing(plain, [0, 2, 0], Some(&nc(0))));
         // Newer always counts, readable net core or not. Older never does.
-        assert!(is_worth_installing(bridge, [0, 2, 0], Some(2)));
+        assert!(is_worth_installing(bridge, [0, 2, 0], Some(&nc(2))));
         assert!(is_worth_installing(bridge, [0, 2, 0], None));
-        assert!(!is_worth_installing(plain, [0, 2, 1], Some(0)));
+        assert!(!is_worth_installing(plain, [0, 2, 1], Some(&nc(0))));
     }
 
     #[test]
@@ -2012,7 +2113,7 @@ mod tests {
                 &manifest,
                 "atslite1",
                 &semver::Version::new(1, 0, 0),
-                0
+                &nc(0)
             )),
             (Some("0.1.0"), Some("0.2.0"))
         );
@@ -2055,7 +2156,7 @@ mod tests {
             let mut entry = FirmwareEntry {
                 version: "0.1.0".into(),
                 requires_bootloader: semver::Version::new(0, 0, 1),
-                requires_netcore: required_netcore,
+                requires_netcore: nc(required_netcore),
                 min_desktop: "0.7.3".into(),
                 files: HashMap::new(),
                 released: None,
@@ -2067,7 +2168,6 @@ mod tests {
                         sha256: "unused".into(),
                         size: 1,
                         version: None,
-                        release: None,
                     },
                 );
             }
