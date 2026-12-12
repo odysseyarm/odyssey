@@ -34,6 +34,29 @@ mismatch.
 - **Legacy ATS Lite and marker slots:** the slot stores the payload alone. The
   header is checked during the USB download.
 
+## Manufacturing record
+
+[Provisioning](../README.md#provision-a-production-unit) writes one record at
+the start of `flash.manufacturing` on Lite1 and marker boards. This record
+is separate from the image header and does not belong in `merged.hex`.
+Text fields use ASCII with trailing zero padding. Integers are little endian.
+
+| Bytes | Content |
+|---|---|
+| 0..7 | `ODY-SN:` |
+| 7..27 | Product serial |
+| 27..35 | Hardware revision |
+| 35..51 | Batch |
+| 51..53 | Year as `u16` |
+| 53..55 | Month and day, one byte each |
+| 55 | Format version `1` |
+| 56 | Product: `1` for Lite1 or `2` for a marker board |
+| 57..60 | Reserved, zero |
+| 60..64 | IEEE CRC-32 of bytes `0..60` |
+
+The CRC detects damage, not counterfeits. The application exposes only the
+prefix and serial over USB, without padding, after validating the whole record.
+
 ## Signed firmware
 
 Future signed batches are intended to use post-quantum signatures and a signed

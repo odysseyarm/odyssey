@@ -40,9 +40,12 @@ use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Timer};
 use embassy_usb::types::StringIndex;
 use embassy_usb::{Builder, msos};
+use firmware_image::manufacturing::{Product, Record};
 use hardware::{DEVICE_INTERFACE_GUIDS, Irqs, Markers, force_markers_off, reset_safe};
 use nrf_sdc::{self as sdc, mpsl};
-use odyssey_protocol::usb_diagnostics::{STARTUP_INDEX, STARTUP_PREFIX, VERSION_INDEX};
+use odyssey_protocol::usb_diagnostics::{
+    PRODUCT_SERIAL_INDEX, STARTUP_INDEX, STARTUP_PREFIX, VERSION_INDEX,
+};
 use static_cell::StaticCell;
 
 const FIRMWARE_VERSION: [u32; 3] = odyssey_version::cargo_version!();
@@ -54,6 +57,7 @@ static STARTUP: AtomicU8 = AtomicU8::new(0);
 struct Diagnostics {
     version: StringIndex,
     startup: StringIndex,
+    record: Option<Record>,
     text: heapless::String<80>,
 }
 
@@ -61,6 +65,9 @@ impl embassy_usb::Handler for Diagnostics {
     fn get_string(&mut self, index: StringIndex, _: u16) -> Option<&str> {
         if index == self.version {
             return Some(odyssey_version::cargo_semver!());
+        }
+        if u8::from(index) == PRODUCT_SERIAL_INDEX {
+            return self.record.as_ref().map(Record::usb_serial);
         }
         if index != self.startup {
             return None;
@@ -202,6 +209,7 @@ async fn main(spawner: Spawner) {
     );
     let version = builder.string();
     let startup = builder.string();
+    assert_eq!(u8::from(builder.string()), PRODUCT_SERIAL_INDEX);
     assert_eq!(
         (u8::from(version), u8::from(startup)),
         (VERSION_INDEX, STARTUP_INDEX)
@@ -209,6 +217,7 @@ async fn main(spawner: Spawner) {
     diagnostics = Diagnostics {
         version,
         startup,
+        record: Record::from_flash(Product::Marker),
         text: heapless::String::new(),
     };
     builder.handler(&mut diagnostics);

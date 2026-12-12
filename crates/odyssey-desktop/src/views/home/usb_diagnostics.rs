@@ -10,7 +10,9 @@ use gpui::{
     Window, div, px,
 };
 use nusb::descriptors::language_id::US_ENGLISH;
-use odyssey_protocol::usb_diagnostics::{STARTUP_INDEX, STARTUP_PREFIX, VERSION_INDEX};
+use odyssey_protocol::usb_diagnostics::{
+    PRODUCT_SERIAL_INDEX, PRODUCT_SERIAL_PREFIX, STARTUP_INDEX, STARTUP_PREFIX, VERSION_INDEX,
+};
 use tokio::time::timeout;
 
 use super::HomeView;
@@ -195,6 +197,18 @@ async fn read_diagnostics() -> String {
             const { NonZeroU8::new(STARTUP_INDEX).expect("startup descriptor index is nonzero") },
         )
         .await;
+        if matches!(pid, 0x5211 | 0x5213) {
+            let index = const {
+                NonZeroU8::new(PRODUCT_SERIAL_INDEX).expect("product serial index is nonzero")
+            };
+            if let Some(label) = read_string(&device, index)
+                .await
+                .as_deref()
+                .and_then(product_serial)
+            {
+                let _ = writeln!(report, "Product serial: {label}");
+            }
+        }
         let version = version
             .as_deref()
             .and_then(printable_text)
@@ -205,7 +219,7 @@ async fn read_diagnostics() -> String {
         );
         let _ = write!(
             report,
-            "Serial number: {serial}\nFirmware version: {version}\nStartup status: {startup}"
+            "USB serial number: {serial}\nFirmware version: {version}\nStartup status: {startup}"
         );
     }
     if report.is_empty() {
@@ -232,6 +246,15 @@ fn printable_text(text: &str) -> Option<&str> {
         .then_some(trimmed)
 }
 
+fn product_serial(descriptor: &str) -> Option<&str> {
+    let label = descriptor.strip_prefix(PRODUCT_SERIAL_PREFIX)?;
+    ((1..=20).contains(&label.len())
+        && label
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'-'))
+    .then_some(label)
+}
+
 fn startup_phase(descriptor: &str) -> &str {
     match descriptor.strip_prefix(STARTUP_PREFIX) {
         Some(phase) => printable_text(phase).unwrap_or("Couldn't read startup status"),
@@ -241,7 +264,20 @@ fn startup_phase(descriptor: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use super::{printable_text, startup_phase};
+    use super::{printable_text, product_serial, startup_phase};
+
+    #[test]
+    fn only_label_serials_can_add_a_report_line() {
+        assert_eq!(product_serial("ODY-SN:M-0001"), Some("M-0001"));
+        for invalid in [
+            "DFU",
+            "ODY-SN:",
+            "ODY-SN:M\nS",
+            "ODY-SN:123456789012345678901",
+        ] {
+            assert_eq!(product_serial(invalid), None);
+        }
+    }
 
     #[test]
     fn startup_requires_known_prefix_and_printable_nonempty_payload() {

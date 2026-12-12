@@ -28,7 +28,8 @@ regions {
         // PQ policy capacity is unproven; size the records before provisioning a signed stage1.
         reserved_policy_a origin=0x000F_9000 length="page_size" align="page_size"
         reserved_policy_b origin=0x000F_A000 length="page_size"
-        reserved_future_storage origin=0x000F_B000 length="12K" align="page_size"
+        manufacturing     origin=0x000F_B000 length="page_size" align="page_size"
+        reserved_future_storage origin=0x000F_C000 length="8K" align="page_size"
         settings          origin=0x000F_E000 length="settings_size" align="page_size"
     }
 
@@ -50,6 +51,7 @@ regions {
 }
 
 symbols {
+    __manufacturing_start     "flash.manufacturing.origin"
     __stage2_bootloader_start "flash.stage2_bootloader.origin"
     __stage2_bootloader_end   "flash.stage2_bootloader.end"
     __stage1_state_start      "flash.stage1_state.origin"

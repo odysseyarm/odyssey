@@ -18,10 +18,14 @@ pub(crate) fn build(bootloader: bool) -> io::Result<()> {
     let dfu = &flash["dfu"];
     let state = &flash["bootloader_state"];
     let loader = &flash["bootloader"];
+    let manufacturing = &flash["manufacturing"];
+    let info = &flash["bootloader_info"];
     let bonds = &flash["owner_bonds"];
     let ram = &regions["ram"];
     assert_eq!(loader.origin(), flash.origin());
-    assert_eq!(loader.end(), bonds.origin());
+    assert_eq!(loader.end(), manufacturing.origin());
+    assert_eq!(manufacturing.end(), info.origin());
+    assert_eq!(info.end(), bonds.origin());
     assert_eq!(bonds.end(), state.origin());
     assert_eq!(bonds.length(), 8192);
     assert_eq!(state.end(), active.origin());
@@ -29,7 +33,7 @@ pub(crate) fn build(bootloader: bool) -> io::Result<()> {
     assert_eq!(dfu.end(), flash.end());
     assert_eq!(dfu.length(), active.length() + 4096);
     assert!(state.length() >= (2 + 4 * (active.length() / 4096)) * 4);
-    for region in [loader, bonds, state, active, dfu] {
+    for region in [loader, manufacturing, info, bonds, state, active, dfu] {
         assert_eq!(region.origin() % 4096, 0);
         assert_eq!(region.length() % 4096, 0);
     }
@@ -41,6 +45,15 @@ pub(crate) fn build(bootloader: bool) -> io::Result<()> {
             "  {name} : ORIGIN = {:#x}, LENGTH = {:#x}",
             region.origin(),
             region.length()
+        )
+        .expect("formatting into String cannot fail");
+    }
+    if bootloader {
+        writeln!(
+            script,
+            "  BOOT_INFO : ORIGIN = {:#x}, LENGTH = {:#x}",
+            info.origin(),
+            info.length()
         )
         .expect("formatting into String cannot fail");
     }
@@ -73,11 +86,11 @@ pub(crate) fn build(bootloader: bool) -> io::Result<()> {
         // after the last FLASH-loaded section of cortex-m-rt's link.x: lld wants load addresses
         // to rise in script order, and an earlier slot would also move the packing of .text.
         let info_address =
-            bootloader_info::address(u32::try_from(loader.end()).expect("flash addresses fit u32"));
+            bootloader_info::address(u32::try_from(info.end()).expect("flash addresses fit u32"));
         fs::write(
             out.join("bootloader_info.x"),
             format!(
-                "SECTIONS {{\n  .bootloader_info {info_address:#010x} : {{ KEEP(*(.bootloader_info)) }} > FLASH\n}}\nINSERT AFTER .gnu.sgstubs;\n"
+                "SECTIONS {{\n  .bootloader_info {info_address:#010x} : {{ KEEP(*(.bootloader_info)) }} > BOOT_INFO\n}}\nINSERT AFTER .gnu.sgstubs;\n"
             ),
         )?;
         println!("cargo:rustc-link-arg-bins=-Tbootloader_info.x");
