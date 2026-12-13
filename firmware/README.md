@@ -291,9 +291,15 @@ installed.
 
 To test power loss, use a batteryless tracker on the assigned YKUSH3 socket.
 Choose a different application version that runs on the installed stage2
-and net core. This test writes only the application. It checks that the old
-bank boots after a cut during transfer and that the new bank boots after a
-cut 300 ms after the commit acknowledgement.
+and net core. The test writes only the application and cuts power three times:
+
+1. After the first packet, the original bank must boot with no staged image.
+2. Immediately after the commit reply, the test requests a power cut before
+   the tracker resets. The new bank must boot and report `AwaitingConfirmation`.
+3. With the trial still unconfirmed, the test cuts power again. The original
+   bank must boot with no staged image.
+
+The test then retries the update without interruption and confirms the new bank.
 
 ```sh
 export ODYSSEY_RIG_YKUSH=<serial>

@@ -138,7 +138,7 @@ async fn bluetooth_ota_confirms_release() -> eros::Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "cuts power twice on a batteryless tracker; assign ODYSSEY_HIL_UUID, ODYSSEY_FIRMWARE_PACK_DIR, ODYSSEY_RIG_YKUSH, and ODYSSEY_RIG_PORT"]
+#[ignore = "cuts power three times on a batteryless tracker; assign ODYSSEY_HIL_UUID, ODYSSEY_FIRMWARE_PACK_DIR, ODYSSEY_RIG_YKUSH, and ODYSSEY_RIG_PORT"]
 async fn usb_ota_survives_power_loss() -> eros::Result<()> {
     update(Route::Usb, Scenario::AppPowerLoss).await
 }
@@ -410,30 +410,41 @@ async fn update(route: Route, scenario: Scenario) -> eros::Result<()> {
             let partial = exchange(&mut tracker, Request::Data { offset: 0, data }).await?;
             assert_eq!(partial.receiving, Some(Image::Application));
             assert_eq!(partial.offset as usize, data.len());
+            let check_restored = async |tracker: &mut Tracker| -> eros::Result<()> {
+                tracker.reconnect().await?;
+                let restored = query_until_ready(tracker).await?;
+                assert_eq!(restored.app_slot, before.app_slot);
+                assert_eq!(restored.receiving, None);
+                assert_eq!(restored.staged, 0);
+                assert_eq!(
+                    tracker
+                        .connected()
+                        .hello()
+                        .firmware_version
+                        .parse::<FirmwareVersion>()?,
+                    images.running_app
+                );
+                Ok(())
+            };
             tokio::task::block_in_place(cycle)?;
-            tracker.reconnect().await?;
-            assert_eq!(
-                tracker
-                    .connected()
-                    .hello()
-                    .firmware_version
-                    .parse::<FirmwareVersion>()?,
-                images.running_app
-            );
-            let reset = query_until_ready(&mut tracker).await?;
-            assert_eq!(reset.app_slot, before.app_slot);
-            assert_eq!(reset.receiving, None);
-            assert_eq!(reset.staged, 0);
+            check_restored(&mut tracker).await?;
+
             transfer(&mut tracker, Image::Application, app, LinkMtu::Packet).await?;
             exchange(&mut tracker, Request::Commit).await?;
-            sleep(Duration::from_millis(300)).await;
+            // Cut before the firmware's 100 ms reset delay expires.
             tokio::task::block_in_place(cycle)?;
             tracker.reconnect().await?;
             assert_eq!(
                 tracker.connected().hello().firmware_version.as_str(),
                 entry.version
             );
-            confirm_application(&mut tracker, before.app_slot).await?;
+            let trial = wait_for_startup(&mut tracker).await?;
+            assert_eq!(trial.error, Code::AwaitingConfirmation);
+            assert_eq!(trial.app_slot, 3 - before.app_slot);
+
+            tokio::task::block_in_place(cycle)?;
+            check_restored(&mut tracker).await?;
+            update_application(&mut tracker, LinkMtu::Packet, entry, &images, None).await?;
         }
     } else {
         send(&mut tracker, LinkMtu::Packet, entry, images).await?;
