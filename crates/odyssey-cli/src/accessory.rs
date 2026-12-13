@@ -195,6 +195,15 @@ fn parse_address(value: &str) -> eros::Result<[u8; 6]> {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    #[ignore = "resets ODYSSEY_HIL_MARKER to Auto through a running hub and its bonded radio"]
+    async fn bonded_marker_accepts_control_after_hello() -> eros::Result<()> {
+        let address = parse_address(&std::env::var("ODYSSEY_HIL_MARKER")?)?;
+        let client = Client::connect().await?;
+        client.reset_marker_mode(address).await?;
+        Ok(())
+    }
+
     #[test]
     fn addresses_round_trip_and_reject_malformed_input() {
         let address = [0xC0, 0x48, 0x4D, 0x00, 0x00, 0x01];

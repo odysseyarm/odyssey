@@ -158,14 +158,19 @@ impl Link {
                 ota_frame,
                 firmware_version,
             } => {
-                // Weak links miss a connection's first events (HCI 0x3E), and BlueZ gives up without retrying.
-                let mut connected = io(peripheral.connect()).await;
-                for _ in 1..CONNECT_ATTEMPTS {
-                    let Err(error) = &connected else { break };
-                    tracing::info!(%error, "Retrying Bluetooth connect");
-                    connected = io(peripheral.connect()).await;
-                }
-                connected?;
+                // Dropping a pending BlueZ Connect leaves it running. Retry completed
+                // failures (e.g. HCI 0x3E), not an in-flight connection.
+                tokio::time::timeout(Duration::from_secs(30), async {
+                    let mut connected = peripheral.connect().await;
+                    for _ in 1..CONNECT_ATTEMPTS {
+                        let Err(error) = &connected else { break };
+                        tracing::info!(%error, "Retrying Bluetooth connect");
+                        connected = peripheral.connect().await;
+                    }
+                    connected.map_err(|error| error.to_string())
+                })
+                .await
+                .map_err(|_elapsed| "Bluetooth connect timed out".to_string())??;
                 #[cfg(any(target_os = "linux", target_os = "windows"))]
                 if enroll && info.ty == AccessoryType::MarkerControlBoard {
                     tokio::time::timeout(ENROLL_TIMEOUT, native::pair(peripheral))

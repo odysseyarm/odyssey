@@ -14,6 +14,8 @@ mod bluez {
         MacAddress,
     };
     use futures::StreamExt as _;
+    use odyssey_protocol::marker_control;
+    use uuid::Uuid;
 
     /// Appearance of a unit's GAP service: the firmware sets
     /// `appearance::power_device::GENERIC_POWER_DEVICE`, category 0x1E, sub-category 0, so
@@ -151,13 +153,15 @@ mod bluez {
 
     /// Whether `BlueZ` knows `device` as a unit this host is bonded to.
     ///
-    /// Nothing in a unit's advertisement is specific to it outside pairing mode and its
-    /// name is user-chosen, so the GAP appearance `BlueZ` cached from the unit's GATT
-    /// service is what identifies it.
+    /// Trackers and marker boards share a GAP appearance. Only the accessory manager
+    /// should connect to a marker, which accepts just one central.
     fn is_bonded_unit(device: &DeviceInfo) -> bool {
+        let marker = Uuid::from_bytes(marker_control::SERVICE_UUID);
         device.paired
             && device.address_type == AddressType::Random
             && device.appearance == Some(UNIT_APPEARANCE)
+            && !device.services.contains(&marker)
+            && !device.service_data.contains_key(&marker)
     }
 
     /// A `BlueZ` session that lists the units bonded to this host.

@@ -310,8 +310,10 @@ stays available whenever USB is attached.
 The board advertises **Odyssey Markers** with a stable FICR-derived static-random
 address and accepts one GATT central.
 [`odyssey_protocol::marker_control`](../crates/odyssey-protocol/src/marker_control.rs)
-defines service UUIDs, raw control values, and lease/enrollment timing. Its
-read-only Hello characteristic reports firmware identity and wire compatibility.
+defines service UUIDs, raw control values, and lease and enrollment timing. The
+hub writes its Hello request to the Hello characteristic, then reads the
+board's reply from that same characteristic to check firmware identity and
+wire compatibility.
 
 In Auto, active demand enables the outputs for **6 seconds**. The hub renews
 every **2 seconds**, and a disconnect, an explicit clear, or lease expiry
@@ -327,6 +329,14 @@ for **3 seconds** (after boot, starting from a released button). That opens a
 the Odyssey dongle, and enrollment succeeds only when the board acknowledges the
 OFF write, which happens after the owner bond is committed to flash and read
 back. A new owner replaces the old one only after that commit.
+
+To check a bonded connection with the pairing window closed, start the hub
+and run the following command with the board's Bluetooth address. The test
+uses the radio saved in the hub, negotiates Hello, and resets the board to Auto.
+
+```sh
+ODYSSEY_HIL_MARKER=C0:48:4D:00:00:01 cargo test -p odyssey-cli bonded_marker_accepts_control_after_hello -- --ignored
+```
 
 Hold the button for **10 seconds** to clear the owner bond (flash and the BLE
 host's table), then open a fresh enrollment window. The LED turns red from the
