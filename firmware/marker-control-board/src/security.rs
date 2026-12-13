@@ -62,8 +62,10 @@ impl OwnerBond {
         encrypted: bool,
         registered_alias: Option<&Self>,
     ) -> Option<Self> {
-        let public_alias = self.address_kind.is_none()
-            && candidate.address_kind == Some(OwnerAddressKind::Public)
+        if self.address_kind.is_some() {
+            return None;
+        }
+        let public_alias = candidate.address_kind == Some(OwnerAddressKind::Public)
             && candidate.irk.is_none()
             && registered_alias.is_some_and(|alias| {
                 alias.address_kind == Some(OwnerAddressKind::Public)
@@ -424,10 +426,15 @@ mod tests {
             legacy.migrate_address_kind(random, true, None),
             Some(random)
         );
+        assert_eq!(random.migrate_address_kind(random, true, None), None);
 
         let mut public_alias = bond(1);
         public_alias.address_kind = Some(OwnerAddressKind::Public);
         public_alias.irk = None;
+        assert_eq!(
+            random.migrate_address_kind(public_alias, true, Some(&public_alias)),
+            None
+        );
         assert_eq!(legacy.migrate_address_kind(public_alias, true, None), None);
         assert_eq!(
             legacy.migrate_address_kind(public_alias, true, Some(&public_alias)),

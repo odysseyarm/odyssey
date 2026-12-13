@@ -810,8 +810,12 @@ async fn session<F: NorFlash>(
                 server.set(&server.markers.demand, &demand)?;
                 let reply = match (error, event) {
                     (Some(error), event) => event.reject(error)?,
-                    // The receiver consumed the frame; the attribute stores the status only.
-                    (None, GattEvent::Write(write)) if ota_write => write.accept_unprocessed()?,
+                    // Storing the request would overwrite the Hello response or OTA status.
+                    (None, GattEvent::Write(write))
+                        if ota_write || write.handle() == server.markers.hello.handle =>
+                    {
+                        write.accept_unprocessed()?
+                    }
                     (None, event) => event.accept()?,
                 };
                 if let Some((mode, value)) = update {
