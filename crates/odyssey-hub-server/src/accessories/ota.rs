@@ -120,7 +120,12 @@ pub(super) async fn update(
         },
     )
     .await
-    .map_err(|error| format!("{error}; USB recovery required for this same marker"))?;
+    .map_err(|error| match error {
+        OtaError::Transport(_) => format!(
+            "{error}. Retry over Bluetooth. If the board won't reconnect, plug it in over USB and choose Install update in Devices."
+        ),
+        _ => error.to_string(),
+    })?;
     Ok(format!("Marker updated to {}", entry.version))
 }
 

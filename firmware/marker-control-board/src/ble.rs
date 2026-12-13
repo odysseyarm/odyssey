@@ -505,7 +505,15 @@ pub(crate) async fn run<C: Controller, F: NorFlash>(
                 CHANGED.signal(());
                 state(OutputState::disconnect);
                 CHANGED.signal(());
-                conn.raw().disconnect();
+                if conn.raw().is_connected() {
+                    // The controller needs the only connection slot free before advertising again.
+                    conn.raw().disconnect();
+                    loop {
+                        if matches!(conn.next().await, GattConnectionEvent::Disconnected { .. }) {
+                            break;
+                        }
+                    }
+                }
                 while let Some(identity) = stack.with_bond_information(|bond_information| {
                     bond_information.first().map(|bond| bond.identity)
                 }) {

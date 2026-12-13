@@ -519,21 +519,6 @@ impl AccessoriesView {
                 .disabled(!ota_enabled || self.marker_ota_busy.is_some())
                 .on_click(cx.listener(move |this, _, _, cx| this.update_marker_ota(id, cx))),
             );
-            if let Some((result_id, result)) = &self.marker_ota_result
-                && *result_id == id
-            {
-                actions = actions.child(
-                    div()
-                        .text_sm()
-                        .text_color(if result.is_ok() { p.success_ink } else { p.danger_ink })
-                        .child(match result {
-                            Ok(message) => message.clone(),
-                            Err(error) => format!(
-                                "Couldn't update the marker board over Bluetooth. Plug that same board in with a USB cable. In Devices, press Install update for that board. ({error})"
-                            ),
-                        }),
-                );
-            }
             actions = actions.child(
                 button(
                     row_id("reset-auto"),
@@ -555,6 +540,25 @@ impl AccessoriesView {
         }
         controls = controls.child(actions);
         if marker {
+            if let Some((result_id, result)) = &self.marker_ota_result
+                && *result_id == id
+            {
+                controls = controls.child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .text_sm()
+                        .text_color(if result.is_ok() {
+                            p.success_ink
+                        } else {
+                            p.danger_ink
+                        })
+                        .child(match result {
+                            Ok(message) => message.clone(),
+                            Err(error) => format!("Marker update failed: {error}"),
+                        }),
+                );
+            }
             controls = controls.child(
                 div()
                     .text_xs()

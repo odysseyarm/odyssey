@@ -398,6 +398,7 @@ An unencrypted write gets `INSUFFICIENT_ENCRYPTION`, and an encrypted write from
 anyone else gets `INSUFFICIENT_AUTHORISATION`. To enroll, hold the power button
 for **3 seconds** (after boot, starting from a released button). That opens a
 three-minute enrollment window that closes as soon as the board saves the new bond.
+If the board is connected, it waits for the link to close before advertising again.
 The host pairs inside it through BlueZ, WinRT, or
 the Odyssey dongle, and enrollment succeeds only when the board acknowledges the
 OFF write, which happens after the owner bond is committed to flash and read
@@ -419,7 +420,7 @@ from the 3 second mark stays open.
 
 Locked boards remain discoverable. The advertisement carries 128-bit service
 data (AD type `0x21`) for the marker service UUID: version `1`, followed by one
-byte of remaining enrollment seconds (`0..=30`, where zero means closed). The
+byte of remaining enrollment seconds (`0..=180`, where zero means closed). The
 full **Odyssey Markers** name is in the scan response. While the board is
 advertising, that service data is refreshed whenever the window physically
 changes and at each countdown boundary. Desktop enrollment goes by the deadline
@@ -434,7 +435,7 @@ colours are on/off mixes. If markers stay lit or dark while the hub shows Idle,
 look at the LED: a short button click that left it yellow or magenta is why.
 
 Pairing is LE Secure Connections **Just Works**. The link is encrypted and
-bonded, but an active attacker who races the 30-second window is not kept out.
+bonded, but an active attacker who races the three-minute window is not kept out.
 The lease limits stale demand after a host failure. A host keeps its stale OS
 bond when a board is enrolled elsewhere, so forget the board in the OS before
 re-enrolling. Desktop connects to a board only while its screen has demand or
