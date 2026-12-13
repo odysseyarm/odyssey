@@ -71,6 +71,7 @@ pub async fn run<C>(
     }))
     .unwrap();
 
+    crate::ota::BLE_STARTED.signal(());
     let _ = join3(ble_task(runner), super::netcore::query(&stack), async {
         loop {
             // Each cycle rebuilds the bond table and the advertising data from current state, so

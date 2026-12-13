@@ -104,7 +104,7 @@ pub(crate) fn run(command: Cmd) -> eros::Result<()> {
                     "bootloader-laird": {},
                 },
             }),
-            &[],
+            &crate::firmware::EVERY_BOOTLOADER,
         ),
         Cmd::FlashSwd => {
             let source = build(DIR, BIN)?;

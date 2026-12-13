@@ -511,35 +511,35 @@ mod tests {
         assert_eq!(enrollment.remaining_seconds(0), 0);
         assert_eq!(enrollment.next_change_at(0), None);
         enrollment.open(100);
-        for elapsed in 0..30 {
+        for elapsed in 0..180 {
             let now = 100 + elapsed * 1000;
-            assert_eq!(enrollment.remaining_seconds(now), (30 - elapsed) as u8);
+            assert_eq!(enrollment.remaining_seconds(now), (180 - elapsed) as u8);
             assert_eq!(
                 enrollment.remaining_seconds(now + 999),
-                (30 - elapsed) as u8
+                (180 - elapsed) as u8
             );
             assert_eq!(enrollment.next_change_at(now), Some(now + 1000));
             assert!(enrollment.active(now + 999));
         }
-        assert!(!enrollment.active(30_100));
-        assert_eq!(enrollment.remaining_seconds(30_100), 0);
-        assert_eq!(enrollment.next_change_at(30_100), None);
+        assert!(!enrollment.active(180_100));
+        assert_eq!(enrollment.remaining_seconds(180_100), 0);
+        assert_eq!(enrollment.next_change_at(180_100), None);
     }
 
     #[test]
     fn physical_window_reopens_closes_and_saturates() {
         let mut enrollment = Enrollment::new();
         enrollment.open(100);
-        assert_eq!(enrollment.remaining_seconds(1100), 29);
+        assert_eq!(enrollment.remaining_seconds(1100), 179);
         enrollment.open(1100);
-        assert_eq!(enrollment.remaining_seconds(1100), 30);
+        assert_eq!(enrollment.remaining_seconds(1100), 180);
         assert_eq!(enrollment.next_change_at(1100), Some(2100));
         enrollment.close();
         assert!(!enrollment.active(1100));
         assert_eq!(enrollment.remaining_seconds(1100), 0);
         assert_eq!(enrollment.next_change_at(1100), None);
         enrollment.open(2100);
-        assert_eq!(enrollment.remaining_seconds(2100), 30);
+        assert_eq!(enrollment.remaining_seconds(2100), 180);
         enrollment.open(u64::MAX - 1);
         assert_eq!(enrollment.remaining_seconds(u64::MAX - 1), 1);
         assert_eq!(enrollment.next_change_at(u64::MAX - 1), Some(u64::MAX));

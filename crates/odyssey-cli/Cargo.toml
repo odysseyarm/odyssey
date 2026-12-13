@@ -29,3 +29,6 @@ eros = { workspace = true }
 rand = "0.8"
 ratatui = { version = "0.28", default-features = false, features = ["crossterm"] }
 tempfile = "3"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+odyssey-usb-power = { workspace = true }

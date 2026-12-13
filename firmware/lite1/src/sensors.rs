@@ -310,6 +310,51 @@ impl ImuInterrupt for SensorInterrupt {
     }
 }
 
+/// The IMU slot of object mode. [`Self::Absent`] after a failed IMU init: it never yields a
+/// sample, so object mode serves USB, BLE and the PAG without motion reports.
+#[expect(
+    missing_debug_implementations,
+    reason = "fields are embassy or driver types without Debug"
+)]
+pub enum ImuSlot {
+    Present(Imu),
+    Absent,
+}
+
+impl ImuSensor for ImuSlot {
+    type Error = SensorError;
+
+    async fn read_data(&mut self) -> Result<ImuData, Self::Error> {
+        match self {
+            Self::Present(imu) => imu.read_data().await,
+            Self::Absent => core::future::pending().await,
+        }
+    }
+
+    fn has_pending_data(&self) -> bool {
+        matches!(self, Self::Present(imu) if imu.has_pending_data())
+    }
+}
+
+/// Data-ready line paired with [`ImuSlot`]; [`Self::Absent`] never fires.
+#[expect(
+    missing_debug_implementations,
+    reason = "fields are embassy or driver types without Debug"
+)]
+pub enum ImuIrq {
+    Present(SensorInterrupt),
+    Absent,
+}
+
+impl ImuInterrupt for ImuIrq {
+    async fn wait(&mut self) {
+        match self {
+            Self::Present(interrupt) => interrupt.wait().await,
+            Self::Absent => core::future::pending().await,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

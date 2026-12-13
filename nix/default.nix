@@ -72,6 +72,8 @@ let
           ../crates/odyssey-version/src/lib.rs
           ../crates/odyssey-firmware-manifest/Cargo.toml
           ../crates/odyssey-firmware-manifest/src/lib.rs
+          ../crates/odyssey-usb-power/Cargo.toml
+          ../crates/odyssey-usb-power/src/lib.rs
           ../firmware/firmware-image/Cargo.toml
           ../firmware/firmware-image/src/lib.rs
         ];

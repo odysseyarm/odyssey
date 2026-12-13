@@ -50,6 +50,16 @@ cmd! {
 static NETCORE_VERSION: Mutex<CriticalSectionRawMutex, RefCell<FirmwareVersionString>> =
     Mutex::new(RefCell::new(FirmwareVersionString(heapless::String::new())));
 
+/// Raised each time the net core reported its version.
+static NETCORE_VERSION_REPORTED: embassy_sync::signal::Signal<CriticalSectionRawMutex, ()> =
+    embassy_sync::signal::Signal::new();
+
+/// Waits until the net core reports its version, then returns it.
+pub async fn reported_netcore_version() -> FirmwareVersionString {
+    NETCORE_VERSION_REPORTED.wait().await;
+    netcore_version()
+}
+
 /// Version of the net-core firmware, empty when the net core did not report one (or not queried
 /// yet).
 pub fn netcore_version() -> FirmwareVersionString {
@@ -118,6 +128,7 @@ where
 fn store(version: FirmwareVersionString) {
     defmt::info!("[ble] net-core version {=str}", version.as_str());
     NETCORE_VERSION.lock(|v| *v.borrow_mut() = version);
+    NETCORE_VERSION_REPORTED.signal(());
 }
 
 /// Query the net-core version once the host runner is being polled, and store it for

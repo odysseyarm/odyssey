@@ -75,7 +75,7 @@ fn hello_encoding_is_pinned() {
         0, 7, 0,                      // protocol version
         0x08, 0xde, 0xad, 0xbe, 0xef, 1, 2, 3, 4, // data_schema_hash: serde_bytes, length 8
         0xff, 0x07,                   // capabilities 0x3ff = 127 + 7 * 128
-        3, 0, 0,                      // OTA revision, empty bootloader and net-core versions
+        5, 0, 0,                      // OTA revision, empty bootloader and net-core versions
         0x80, 0x04,                   // max_message 512 = 0 + 4 * 128
         0,                            // extensions: empty
     ];
@@ -381,7 +381,7 @@ fn the_update_path_keys_are_pinned() {
         [
             [0x95, 0xe6, 0xff, 0x41],
             [0xa9, 0x88, 0xfd, 0x4c],
-            [0xe3, 0x21, 0x4e, 0x1a],
+            [0x46, 0xf1, 0x31, 0x58],
             [0x58, 0x55, 0x05, 0x85],
         ]
     );

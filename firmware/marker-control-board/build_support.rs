@@ -94,6 +94,9 @@ pub(crate) fn build(bootloader: bool) -> io::Result<()> {
             ),
         )?;
         println!("cargo:rustc-link-arg-bins=-Tbootloader_info.x");
+    } else {
+        println!("cargo:rerun-if-changed=../better-ota/trial.x");
+        println!("cargo:rustc-link-arg-bins=-T../better-ota/trial.x");
     }
     Ok(())
 }

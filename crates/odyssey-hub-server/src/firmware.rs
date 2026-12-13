@@ -17,7 +17,7 @@ use nusb::MaybeFuture as _;
 use odyssey_firmware_manifest::asset_filename;
 pub use odyssey_firmware_manifest::{
     DeviceManifest, FileEntry, FirmwareEntry, FirmwareManifest, ReleaseSource,
-    installable_without_factory_update,
+    installable_by_update,
 };
 use odyssey_hub_common::firmware_version::FirmwareVersion;
 use odyssey_version::legacy_bootloader_version;
@@ -190,10 +190,10 @@ pub fn select_firmware<'a>(
     select_firmware_with_bootloader(manifest, device_type, desktop, running_netcore, None)
 }
 
-/// Select firmware while enforcing the device's factory-update boundaries.
+/// Select firmware while enforcing the device's oldest updatable bootloader.
 ///
-/// An unknown actual bootloader counts as `0.0.0`, so it blocks entries on the
-/// far side of a boundary. See [`installable_without_factory_update`].
+/// An unknown actual bootloader counts as `0.0.0`, so it blocks every entry
+/// when that floor is above `0.0.0`. See [`installable_by_update`].
 pub fn select_firmware_with_bootloader<'a>(
     manifest: &'a FirmwareManifest,
     device_type: &str,
@@ -223,8 +223,8 @@ pub fn select_firmware_with_bootloader<'a>(
         };
         if !desktop_ok {
             offer.held_back.get_or_insert(entry);
-        } else if !installable_without_factory_update(
-            &device.factory_update_at,
+        } else if !installable_by_update(
+            &device.oldest_updatable_bootloader,
             entry,
             actual_bootloader,
         ) {
@@ -438,6 +438,24 @@ pub enum DfuError {
     Usb(#[from] nusb::Error),
     #[error("IO error: {0}")]
     Io(#[from] std::io::Error),
+}
+
+impl DfuError {
+    /// Whether the bootloader answered a download with a DFU error status or state.
+    ///
+    /// Stage2 answers this way when it refuses a write to the shared net-core and
+    /// bootloader staging area while stage1 has not confirmed the running stage2. A
+    /// write that fails for another reason answers the same way, so a caller that
+    /// treats this as a refusal must have another route for the image.
+    #[must_use]
+    pub fn is_status_refusal(&self) -> bool {
+        matches!(
+            self,
+            Self::Dfu(dfu_nusb::Error::Dfu(
+                dfu_core::Error::StatusError(_) | dfu_core::Error::StateError(_)
+            ))
+        )
+    }
 }
 
 /// DFU interface class/subclass, and the protocol byte that distinguishes the
@@ -683,6 +701,70 @@ async fn read_bootloader_release(
     Ok(Some(semver::Version::parse(&descriptor)?))
 }
 
+/// What the stage2 bootloader reports about itself while it enumerates in DFU mode.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DfuReport {
+    /// Stage2's own release, `None` for a bootloader that predates the version record.
+    pub bootloader: Option<semver::Version>,
+    /// Net core version stage2 last installed or saw running. Unknown covers an empty
+    /// descriptor and a stage2 that serves none.
+    pub netcore: FirmwareVersion,
+    /// The `odyssey_protocol::bootloader_diagnostics::DfuReason` token, `None` when stage2
+    /// serves none. A token this build does not know is kept as served.
+    pub reason: Option<String>,
+}
+
+/// Read what the stage2 bootloader of the device with `uuid` reports in DFU mode.
+///
+/// # Errors
+/// Returns [`DfuError`] when the device is missing or its bootloader version cannot be
+/// read. Descriptors that stage2 does not serve read as unknown instead.
+pub async fn read_dfu_report_for_device(
+    uuid: &[u8; 6],
+    vid: u16,
+    pid: u16,
+) -> Result<DfuReport, DfuError> {
+    use odyssey_protocol::bootloader_diagnostics::{DFU_REASON_INDEX, NETCORE_VERSION_INDEX};
+
+    let info = find_bootloader_by_uuid(uuid, vid, pid)?;
+    let bootloader = read_bootloader_release(&info).await?;
+    let bcd_device = info.device_version();
+    // Counter-identified and unversioned bootloaders predate the diagnostic descriptors.
+    if bcd_device & 0xF000 == 0xF000 || bcd_device == 0x0010 {
+        return Ok(DfuReport {
+            bootloader,
+            ..DfuReport::default()
+        });
+    }
+    let device = info.open().await?;
+    let netcore = read_optional_descriptor(&device, NETCORE_VERSION_INDEX)
+        .await
+        .and_then(|text| text.parse::<FirmwareVersion>().ok())
+        .unwrap_or_default();
+    let reason = read_optional_descriptor(&device, DFU_REASON_INDEX).await;
+    Ok(DfuReport {
+        bootloader,
+        netcore,
+        reason,
+    })
+}
+
+/// A string descriptor that an older stage2 stalls, or serves empty, reads as `None`.
+async fn read_optional_descriptor(device: &nusb::Device, index: u8) -> Option<String> {
+    let index = NonZeroU8::new(index)?;
+    let timeout = Duration::from_secs(3);
+    let language = device
+        .get_string_descriptor_supported_languages(timeout)
+        .await
+        .ok()?
+        .next()?;
+    let text = device
+        .get_string_descriptor(index, language, timeout)
+        .await
+        .ok()?;
+    (!text.is_empty()).then_some(text)
+}
+
 /// Whether the device is running its bootloader right now.
 ///
 /// Only DFU-mode interfaces count. Applications expose a runtime DFU interface too.
@@ -877,6 +959,37 @@ pub fn plan_update_steps(
     requires: &semver::Version,
 ) -> Result<Vec<UpdateStep>, NetCoreTooOld> {
     if !plan_netcore(running, published, requires)? {
+        return Ok(vec![UpdateStep::WriteApplication]);
+    }
+    Ok(vec![
+        UpdateStep::FlashNetCore,
+        UpdateStep::WriteApplication,
+        UpdateStep::VerifyNetCore,
+    ])
+}
+
+/// Order the stages of a recovery from stage2 DFU mode.
+///
+/// `reported` is the net core version stage2 serves at
+/// [`NETCORE_VERSION_INDEX`](odyssey_protocol::bootloader_diagnostics::NETCORE_VERSION_INDEX),
+/// `None` when it serves none. The net core is written unless it equals `published`, so an
+/// unknown version is written. The application is always written. The floor is judged
+/// against `reported` as in [`plan_update_steps`].
+///
+/// # Errors
+/// Returns [`NetCoreTooOld`] if the reported net-core version is below the
+/// application's required minimum.
+pub fn plan_recovery_steps(
+    reported: Option<&semver::Version>,
+    published: Option<&semver::Version>,
+    requires: &semver::Version,
+) -> Result<Vec<UpdateStep>, NetCoreTooOld> {
+    plan_netcore(
+        reported.unwrap_or(&semver::Version::new(0, 0, 0)),
+        published,
+        requires,
+    )?;
+    if published.is_none_or(|published| reported == Some(published)) {
         return Ok(vec![UpdateStep::WriteApplication]);
     }
     Ok(vec![
@@ -1118,7 +1231,7 @@ where
     let transfer = u32::try_from(total).map_err(|_overflow| DfuError::DfuImageTooLarge)?;
     let interface = find_dfu_interface(&device)?;
     let interface = device.claim_interface(interface).wait()?;
-    let dfu = DfuNusb::open(device, interface, alt)?;
+    let dfu = dfu_download::open(device, interface, alt).await?;
     tracing::info!("Flashing {} bytes to slot {slot}", firmware.len());
     if let Some(header) = header {
         let reader = Cursor::new(header).chain(Cursor::new(firmware));
@@ -1568,7 +1681,7 @@ mod tests {
             .collect();
         serde_json::from_value(serde_json::json!({
             "version": 2,
-            "devices": { "atslite1": { "firmwares": firmwares } },
+            "devices": { "atslite1": { "oldest_updatable_bootloader": "0.0.0", "firmwares": firmwares } },
         }))
         .unwrap()
     }
@@ -1626,10 +1739,10 @@ mod tests {
     }
 
     #[test]
-    fn boundary_gate_selects_historical_release_and_reports_blocked_target() {
+    fn unit_below_oldest_updatable_bootloader_is_offered_nothing() {
         let mut manifest = manifest_with(&[("2.0.0", "0.1.0"), ("1.9.0", "0.1.0")]);
         let device = manifest.devices.get_mut("atslite1").unwrap();
-        device.factory_update_at = vec![semver::Version::new(0, 0, 6)];
+        device.oldest_updatable_bootloader = semver::Version::new(0, 0, 6);
         device.firmwares[0].requires_bootloader = semver::Version::new(0, 0, 6);
         let actual = semver::Version::new(0, 0, 5);
         let offer = select_firmware_with_bootloader(
@@ -1639,10 +1752,7 @@ mod tests {
             &nc(0),
             Some(&actual),
         );
-        assert_eq!(
-            offer.offered.map(|entry| entry.version.as_str()),
-            Some("1.9.0")
-        );
+        assert_eq!(offer.offered.map(|entry| entry.version.as_str()), None);
         assert_eq!(
             offer.format_blocked.map(|entry| entry.version.as_str()),
             Some("2.0.0")
@@ -1690,7 +1800,7 @@ mod tests {
             .collect();
         serde_json::from_value(serde_json::json!({
             "version": 2,
-            "devices": { "atslite1": { "firmwares": firmwares } },
+            "devices": { "atslite1": { "oldest_updatable_bootloader": "0.0.0", "firmwares": firmwares } },
         }))
         .unwrap()
     }
@@ -1889,7 +1999,7 @@ mod tests {
     fn net_core_zero_zero_three_is_offered_the_manifest_zero_one_zero_and_confirmed_only_by_it() {
         let manifest: FirmwareManifest = serde_json::from_value(serde_json::json!({
             "version": 2,
-            "devices": { "atslite1": { "firmwares": [{
+            "devices": { "atslite1": { "oldest_updatable_bootloader": "0.0.0", "firmwares": [{
                 "version": "0.4.0",
                 "requires_bootloader": "0.0.0",
                 "requires_netcore": "0.0.0",
@@ -2051,5 +2161,43 @@ mod tests {
                 "{names:?} requires_netcore={required_netcore}",
             );
         }
+    }
+
+    #[test]
+    fn only_a_dfu_status_error_reads_as_a_refused_staging_write() {
+        use dfu_core::{Error as Core, Status};
+        let dfu = |error| DfuError::Dfu(dfu_nusb::Error::Dfu(error));
+        assert!(dfu(Core::StatusError(Status::ErrWrite)).is_status_refusal());
+        assert!(dfu(Core::StateError(dfu_core::State::DfuError)).is_status_refusal());
+        assert!(!dfu(Core::OutOfCapabilities).is_status_refusal());
+        assert!(!DfuError::DeviceNotFound.is_status_refusal());
+        assert!(!DfuError::Dfu(dfu_nusb::Error::DeviceNotFound).is_status_refusal());
+    }
+
+    #[test]
+    fn recovery_writes_the_net_core_unless_stage2_reports_the_published_one() {
+        use UpdateStep::{FlashNetCore, VerifyNetCore, WriteApplication};
+        let with_net_core = vec![FlashNetCore, WriteApplication, VerifyNetCore];
+        let published = nc(2);
+        for (reported, expected) in [
+            (None, &with_net_core),
+            (Some(nc(1)), &with_net_core),
+            (Some(nc(3)), &with_net_core),
+            (Some(nc(2)), &vec![WriteApplication]),
+        ] {
+            assert_eq!(
+                plan_recovery_steps(reported.as_ref(), Some(&published), &nc(0)),
+                Ok(expected.clone()),
+                "{reported:?}"
+            );
+        }
+        assert_eq!(
+            plan_recovery_steps(Some(&nc(1)), None, &nc(0)),
+            Ok(vec![WriteApplication])
+        );
+        assert_eq!(
+            plan_recovery_steps(None, Some(&published), &nc(1)),
+            Err(NetCoreTooOld { required: nc(1) })
+        );
     }
 }

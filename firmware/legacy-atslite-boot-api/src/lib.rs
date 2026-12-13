@@ -38,6 +38,32 @@ fn is_running_trial(state: &BootState, running: u8) -> bool {
     state.active_slot != running && state.pending_slot == running && state.boot_counter != 0
 }
 
+/// Confirms the stage2 bootloader to stage1. A failure is not fatal: stage1 then reverts stage2
+/// at the next reset, which is the safe outcome.
+fn confirm_stage1(nvmc: &mut Nvmc<'_>) {
+    static DONE: AtomicBool = AtomicBool::new(false);
+    if DONE.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    unsafe extern "C" {
+        static __stage1_state_start: u32;
+        static __bootloader_state_start: u32;
+    }
+    let result = better_boot::confirm_stage1(
+        &raw const __stage1_state_start as u32,
+        &raw const __bootloader_state_start as u32,
+        nvmc,
+        PAGE_SIZE,
+    );
+    match result {
+        #[cfg(feature = "defmt")]
+        Ok(true) => defmt::info!("[boot-api] confirmed stage2 to stage1"),
+        #[cfg(feature = "defmt")]
+        Err(_) => defmt::warn!("[boot-api] failed to confirm stage2 to stage1"),
+        _ => {}
+    }
+}
+
 #[derive(Debug)]
 pub struct BootConfirmation;
 
@@ -55,6 +81,7 @@ impl BootConfirmation {
     ///
     /// Returns an error if the journal or boot metadata cannot be written.
     pub fn mark_booted(nvmc: &mut Nvmc<'_>) -> Result<(), ()> {
+        confirm_stage1(nvmc);
         let manager = boot_state_manager();
         let running = running_slot();
         let state = manager.read();

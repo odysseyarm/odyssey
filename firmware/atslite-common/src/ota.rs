@@ -3,14 +3,20 @@
 //! [`ota_channel`] owns the transport-independent receiver task and request/reply channels.
 //!
 //! [`FlashSlots`] implements `better_ota::Slots`. The application goes into the bank that is not
-//! running, the net core into a staging region. `commit` writes the boot-state page through
+//! running, the net core or the stage2 bootloader into the shared DFU staging region. `commit` writes the boot-state page through
 //! `better_boot::write_ota_state`; `firmware/lite1-bootloader` and
 //! `firmware/legacy-atslite-bootloader` read it on the next reset. `firmware/better-ota/src/lib.rs`
 //! describes the whole flow.
 
-use better_ota::Slots;
+use better_ota::{Slots, Staged};
+use embassy_futures::select::{Either, select};
+use embassy_nrf::nvmc::Nvmc;
+use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
+use embassy_sync::signal::Signal;
+use embassy_time::{Duration, Timer};
 use firmware_image::Component;
 use odyssey_protocol::ota::{Code, Image};
+use ota_channel::Boot;
 
 /// nRF5340 flash page, the erase unit.
 const PAGE_SIZE: u32 = 4096;
@@ -37,7 +43,7 @@ pub struct Layout {
     /// Shared with boot confirmation and DFU, which use the same NVMC.
     pub flash: &'static embassy_sync::blocking_mutex::Mutex<
         embassy_sync::blocking_mutex::raw::NoopRawMutex,
-        core::cell::RefCell<embassy_nrf::nvmc::Nvmc<'static>>,
+        core::cell::RefCell<Nvmc<'static>>,
     >,
     /// Flash ranges of application bank A and bank B.
     pub app_banks: [core::ops::Range<u32>; 2],
@@ -51,6 +57,11 @@ pub struct Layout {
     pub netcore_active: core::ops::Range<u32>,
     /// RAM a valid net core initial stack pointer points into.
     pub netcore_ram: core::ops::Range<u32>,
+    /// Flash the stage2 bootloader executes from, header included. Its length bounds a staged
+    /// bootloader and its vectors are checked against it.
+    pub stage2: core::ops::Range<u32>,
+    /// Address of the stage1 state page that `better_boot::request_stage1_swap` rewrites.
+    pub stage1_state: u32,
     /// Address of the boot-state page that `better_boot::write_ota_state` rewrites.
     pub boot_state: u32,
     /// Start of the separate two-page Embassy direct-XIP journal.
@@ -66,7 +77,7 @@ pub struct Layout {
 pub struct FlashSlots {
     layout: Layout,
     target_app: u8,
-    erased_until: [u32; 2],
+    erased_until: [u32; 3],
 }
 
 impl FlashSlots {
@@ -74,7 +85,7 @@ impl FlashSlots {
         Self {
             target_app: 1 - layout.running_app,
             layout,
-            erased_until: [0; 2],
+            erased_until: [0; 3],
         }
     }
 
@@ -109,6 +120,13 @@ impl FlashSlots {
                     self.layout.netcore_stage.start + staging_capacity.min(active_capacity),
                 )
             }
+            // Stage1 swaps the DFU area into the stage2 region page for page, so the staged image
+            // has the stage2 region's size and layout.
+            Image::Bootloader => (
+                self.layout.netcore_stage.start,
+                self.layout.netcore_stage.start
+                    + (self.layout.stage2.end - self.layout.stage2.start),
+            ),
         }
     }
     fn prefix(&self) -> u32 {
@@ -116,10 +134,28 @@ impl FlashSlots {
     }
 }
 
+/// Net-core and bootloader images share the DFU region with stage1's revert copy of stage2, so
+/// every write there rereads the stage1 state word from flash.
+fn dfu_region_writable(flash: &mut Nvmc<'static>, stage1_state: u32) -> Result<(), Code> {
+    match better_boot::stage1_state_confirmed(flash, stage1_state) {
+        Ok(true) => Ok(()),
+        _ => Err(Code::Starting),
+    }
+}
+
 impl Slots for FlashSlots {
     fn capacity(&self, image: Image) -> u32 {
         let (start, end) = self.region(image);
         end.saturating_sub(start).saturating_sub(self.prefix())
+    }
+
+    fn begin_allowed(&mut self, image: Image) -> Result<(), Code> {
+        if image == Image::Application {
+            return Ok(());
+        }
+        self.layout
+            .flash
+            .lock(|cell| dfu_region_writable(&mut *cell.borrow_mut(), self.layout.stage1_state))
     }
 
     async fn write(&mut self, image: Image, offset: u32, data: &[u8]) -> Result<(), Code> {
@@ -151,6 +187,8 @@ impl Slots for FlashSlots {
                 if manager.update_slot(&mut *flash).map_err(|_| Code::Busy)? != self.target_app {
                     return Err(Code::Busy);
                 }
+            } else {
+                dfu_region_writable(&mut *flash, self.layout.stage1_state)?;
             }
             if erase_start < erase_end {
                 flash
@@ -191,6 +229,8 @@ impl Slots for FlashSlots {
             (Product::Lite1, Image::NetCore) => Component::Lite1SecureNetCore,
             (Product::LegacyAtslite, Image::Application) => Component::LegacyAtsliteApp,
             (Product::LegacyAtslite, Image::NetCore) => Component::LegacyAtsliteNetCore,
+            (Product::Lite1, Image::Bootloader) => Component::Lite1SecureBootloader,
+            (Product::LegacyAtslite, Image::Bootloader) => Component::LegacyAtsliteBootloader,
         }
     }
     async fn write_header(
@@ -205,9 +245,9 @@ impl Slots for FlashSlots {
         }
         let base = self.region(image).0;
         self.layout.flash.lock(|cell| {
-            cell.borrow_mut()
-                .write(base, header)
-                .map_err(|_| Code::Flash)
+            let mut flash = cell.borrow_mut();
+            dfu_region_writable(&mut *flash, self.layout.stage1_state)?;
+            flash.write(base, header).map_err(|_| Code::Flash)
         })
     }
 
@@ -222,6 +262,7 @@ impl Slots for FlashSlots {
                 &self.layout.app_banks[self.target_app as usize],
             ),
             Image::NetCore => (&self.layout.netcore_ram, &self.layout.netcore_active),
+            Image::Bootloader => (&self.layout.app_ram, &self.layout.stage2),
         };
         let payload_start = execution
             .start
@@ -240,12 +281,9 @@ impl Slots for FlashSlots {
         Ok(())
     }
 
-    async fn commit(
-        &mut self,
-        app_size: Option<u32>,
-        netcore_size: Option<u32>,
-    ) -> Result<(), Code> {
-        let netcore = netcore_size
+    async fn commit(&mut self, staged: Staged) -> Result<(), Code> {
+        let netcore = staged
+            .netcore
             .map(|size| {
                 size.checked_next_multiple_of(4)
                     .and_then(|len| len.checked_add(self.prefix()))
@@ -254,11 +292,17 @@ impl Slots for FlashSlots {
             })
             .transpose()?;
         self.layout.flash.lock(|cell| {
+            let mut flash = cell.borrow_mut();
+            if staged.bootloader.is_some() {
+                better_boot::request_stage1_swap(self.layout.stage1_state, &mut *flash, PAGE_SIZE)
+                    .map_err(|_| Code::Flash)?;
+            }
+            // Rewrites the stage2 state page, which the stage1 state erase above disturbs.
             better_boot::write_ota_state(
                 self.layout.boot_state,
                 self.layout.boot_journal,
-                &mut *cell.borrow_mut(),
-                app_size.map(|_| self.target_app),
+                &mut *flash,
+                staged.app.map(|_| self.target_app),
                 netcore,
                 PAGE_SIZE,
             )
@@ -267,10 +311,130 @@ impl Slots for FlashSlots {
     }
 }
 
+pub(crate) static BLE_STARTED: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+
+/// Both trackers signal entry into the tracking loop after sensor setup.
+pub static TRACKING_STARTED: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+
+/// A sensor failure before confirmation cancels the trial, even during the grace period.
+pub static BOOT_FAILED: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+
+// Leave time for startup crashes in USB, BLE, or tracking to roll back the trial image.
+const TRIAL_GRACE: Duration = Duration::from_secs(10);
+const ROLLBACK_DELAY: Duration = Duration::from_secs(2);
+const HOST_CONFIRM_TIMEOUT: Duration = Duration::from_secs(better_ota::HOST_CONFIRM_TIMEOUT_SECS);
+
+type MarkBooted = fn(&mut Nvmc<'_>) -> Result<(), ()>;
+
 #[embassy_executor::task]
-pub async fn task(slots: FlashSlots) -> ! {
+pub async fn task(slots: FlashSlots, mark_booted: MarkBooted) -> ! {
     let app_slot = slots.app_slot();
-    ota_channel::run(slots, app_slot, 3).await
+    let flash = slots.layout.flash;
+    let boot_state = slots.layout.boot_state;
+    let manager = better_boot::BootStateManager::new(boot_state, slots.layout.boot_journal);
+    let stage1_state = slots.layout.stage1_state;
+    let running = slots.layout.running_app;
+    let trial_open = || {
+        let stage1_open = flash.lock(|cell| {
+            !matches!(
+                better_boot::stage1_state_confirmed(&mut *cell.borrow_mut(), stage1_state),
+                Ok(true)
+            )
+        });
+        let state = manager.read();
+        stage1_open || state.active_slot != running || state.pending_slot != running
+    };
+    let trial = trial_open();
+    let host_trial = manager.read().active_slot != running && better_ota::host_trial();
+    let boot = core::cell::Cell::new(Boot::Starting);
+    let approval = Signal::new();
+    let (never, ()) = embassy_futures::join::join(
+        ota_channel::run(
+            slots,
+            app_slot,
+            Image::Application.bit() | Image::NetCore.bit() | Image::Bootloader.bit(),
+            &boot,
+            &approval,
+        ),
+        async {
+            let ready = async {
+                TRACKING_STARTED.wait().await;
+                BLE_STARTED.wait().await;
+                if trial {
+                    Timer::after(TRIAL_GRACE).await;
+                }
+                if host_trial {
+                    boot.set(Boot::AwaitingConfirmation);
+                    approval.wait().await;
+                }
+            };
+            let timeout = async {
+                if host_trial {
+                    Timer::after(HOST_CONFIRM_TIMEOUT).await;
+                } else {
+                    core::future::pending::<()>().await;
+                }
+            };
+            match select(BOOT_FAILED.wait(), select(ready, timeout)).await {
+                Either::First(()) => {
+                    boot.set(Boot::Failed);
+                    if trial {
+                        Timer::after(ROLLBACK_DELAY).await;
+                        cortex_m::peripheral::SCB::sys_reset();
+                    }
+                }
+                Either::Second(Either::Second(())) => {
+                    defmt::error!("Host confirmation timed out");
+                    cortex_m::peripheral::SCB::sys_reset();
+                }
+                Either::Second(Either::First(())) => {
+                    // Confirmation would overwrite DETACH on the same page during its reset delay.
+                    if manager.is_dfu_requested() {
+                        return;
+                    }
+                    if trial {
+                        let result = flash.lock(|cell| mark_booted(&mut cell.borrow_mut()));
+                        if result.is_err() || trial_open() {
+                            defmt::error!("Boot confirmation failed");
+                            cortex_m::peripheral::SCB::sys_reset();
+                        }
+                    }
+                    boot.set(Boot::Confirmed);
+                    record_netcore_version(flash, boot_state).await;
+                }
+            }
+        },
+    )
+    .await;
+    never
+}
+
+/// Stores the version the running net core reports in the stage2 state page. The bootloader
+/// shows it in DFU mode and forgets it before it installs a different net core.
+async fn record_netcore_version(
+    flash: &'static embassy_sync::blocking_mutex::Mutex<
+        embassy_sync::blocking_mutex::raw::NoopRawMutex,
+        core::cell::RefCell<Nvmc<'static>>,
+    >,
+    boot_state: u32,
+) {
+    loop {
+        let version = crate::ble::netcore::reported_netcore_version().await;
+        let Some(record) = better_boot::NetcoreVersionRecord::new(version.as_str()) else {
+            continue;
+        };
+        let stored = flash.lock(|cell| {
+            better_boot::store_netcore_version(
+                boot_state,
+                &mut *cell.borrow_mut(),
+                &record,
+                PAGE_SIZE,
+            )
+        });
+        if stored.is_err() {
+            defmt::warn!("[ota] failed to record the net-core version");
+        }
+    }
 }
 #[cfg(test)]
 mod tests {

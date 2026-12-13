@@ -4,8 +4,9 @@ use std::io::{Read as _, Write as _};
 use std::path::PathBuf;
 
 use eros::Context as _;
+use odyssey_usb_power::topology::normalize_location;
 
-use super::backend::{Device, Inventory, normalize_location};
+use super::backend::{Device, Inventory};
 use super::illustrations;
 
 const MAX_CACHE_BYTES: usize = 1024 * 1024;

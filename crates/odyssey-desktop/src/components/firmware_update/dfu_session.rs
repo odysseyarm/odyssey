@@ -2,6 +2,7 @@ use std::time::{Duration, Instant};
 
 use backon::Retryable as _;
 use eros::Context as _;
+use odyssey_hub_common::config::UpdateImage;
 use odyssey_hub_server::firmware;
 
 use super::poll_window::{poll_window, ready};
@@ -16,6 +17,14 @@ const APP_MODE_POLL_INTERVAL: Duration = Duration::from_millis(200);
 const BOOTLOADER_RESET_POLL_INTERVAL: Duration = Duration::from_millis(100);
 const RETURN_TO_DFU_POLL_INTERVAL: Duration = Duration::from_secs(1);
 
+/// What became of a write to the net-core and bootloader staging area. Stage2 refuses it
+/// until stage1 has confirmed the running stage2, which only the booted application does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Flashed {
+    Written,
+    Refused,
+}
+
 /// One device being driven through DFU, and where its progress is published.
 #[derive(Clone, Copy)]
 pub(super) struct DfuSession<'a> {
@@ -28,6 +37,11 @@ pub(super) struct DfuSession<'a> {
 impl DfuSession<'_> {
     pub(super) fn set_state(&self, state: FirmwareUpdateState) {
         self.manager.set_state(self.uuid, state);
+    }
+
+    /// Notes in the unit's update record that `image` is written.
+    pub(super) fn mark_written(&self, image: UpdateImage) {
+        self.manager.records().mark_written(self.uuid, image);
     }
 
     /// Poll until the device enumerates in application mode, `false` on timeout.
@@ -80,7 +94,8 @@ impl DfuSession<'_> {
         Ok(())
     }
 
-    /// Write one image to a DFU alt setting, publishing progress as it goes.
+    /// Write one image to a DFU alt setting, publishing progress as it goes. A refusal
+    /// by the bootloader is an error.
     pub(super) async fn flash_with_progress(
         &self,
         slot: &str,
@@ -90,6 +105,28 @@ impl DfuSession<'_> {
         what: &str,
         progress_state: fn(usize, usize) -> FirmwareUpdateState,
     ) -> eros::Result<()> {
+        match self
+            .flash_staged(slot, alt, data, metadata, what, progress_state)
+            .await?
+        {
+            Flashed::Written => Ok(()),
+            Flashed::Refused => {
+                eros::bail!("{what} failed. Update mode refused the write. Try again.")
+            }
+        }
+    }
+
+    /// Write one image to a DFU alt setting, publishing progress as it goes. The caller
+    /// handles [`Flashed::Refused`], which leaves the unit in update mode untouched.
+    pub(super) async fn flash_staged(
+        &self,
+        slot: &str,
+        alt: u8,
+        data: &[u8],
+        metadata: &firmware::DfuMetadata,
+        what: &str,
+        progress_state: fn(usize, usize) -> FirmwareUpdateState,
+    ) -> eros::Result<Flashed> {
         let total_size = data.len();
         self.set_state(progress_state(0, total_size));
 
@@ -117,6 +154,12 @@ impl DfuSession<'_> {
         )
         .await;
 
+        if let Err(error) = &flash_result
+            && error.is_status_refusal()
+        {
+            tracing::warn!("{what} was refused by update mode: {error}");
+            return Ok(Flashed::Refused);
+        }
         flash_result.with_context(|| format!("{what} failed"))?;
 
         if final_progress < total_size {
@@ -124,7 +167,7 @@ impl DfuSession<'_> {
                 "{what} stopped early. Leave it plugged in and try again. ({final_progress} of {total_size} bytes)"
             );
         }
-        Ok(())
+        Ok(Flashed::Written)
     }
 
     /// Poll until the device stops enumerating as a bootloader, `false` on timeout.

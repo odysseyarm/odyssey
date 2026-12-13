@@ -1,27 +1,31 @@
 //! Radio OTA session shared by every device that stages images over a link.
 //!
 //! [`send`] runs the whole update against an [`OtaTransport`]: check the
-//! bootloader and net-core floors, stage the net core (when it has to change)
-//! and the application, commit, then wait for the unit to come back reporting
-//! the new versions. Frame and status layouts are in `odyssey_protocol::ota`;
-//! the device side is `better_ota`'s receiver.
+//! bootloader and net-core floors, stage the bootloader first when the release
+//! needs a newer one than the unit runs, then stage the net core (when it has to
+//! change) and the application, commit, and wait for the unit to come back
+//! reporting the new versions. For application trials, verify the bank, send
+//! `Confirm`, and wait for the recorded decision. Frame and status layouts are in
+//! `odyssey_protocol::ota`; the device side is `better_ota`'s receiver.
 //!
 //! The session is identical for every device. Only the way a frame reaches the
 //! unit differs, and that is what each [`OtaTransport`] supplies:
 //!
-//! - ATS Lite: `RadioOtaTransport` in odyssey-desktop's
+//! - ATS Lite: `HubOtaTransport` in odyssey-desktop's
 //!   `firmware_update/update_task.rs`. Frames go through the hub's
-//!   `exchange_ota` RPC and out through `VmDevice::ota_exchange` over the device's selected
-//!   link, BLE through a mux dongle. Chunking is [`LinkMtu::Packet`].
+//!   `exchange_ota` RPC and out through `VmDevice::ota_exchange` over the device's
+//!   link: USB for a plugged-in unit, BLE through a mux dongle otherwise. Chunking is
+//!   [`LinkMtu::Packet`].
 //! - Marker control board: `MarkerOtaTransport` in `accessories/ota.rs`. Frames
 //!   go to the marker's OTA GATT characteristic, either on the host's own
 //!   Bluetooth adapter or relayed by an Odyssey dongle (`accessories/transport.rs`
 //!   picks which). Chunking is [`LinkMtu::Marker`].
 //!
 //! The dongle's own firmware never takes this path; it is updated over USB DFU.
-//! Bootloaders never take it either: only an application and a net core are
-//! sent, so a release that needs a newer bootloader than the unit is known to
-//! run is refused up front and has to be installed over USB.
+//! The stage2 USB DFU path of an ATS Lite is recovery for a unit that no longer
+//! runs its application.
+
+use std::time::Duration;
 
 use odyssey_firmware_manifest::{FileEntry, FirmwareEntry};
 use odyssey_hub_common::firmware_version::FirmwareVersion;
@@ -30,6 +34,11 @@ use sha2::Digest as _;
 
 use crate::firmware::firmware_semver;
 
+/// Stage1 confirms the running stage2 once the booted application tells it to. Until the
+/// application has confirmed its boot, the device answers [`Code::Starting`]. [`send`] asks again
+/// every [`STAGE1_CONFIRM_POLL`] for at most [`STAGE1_CONFIRM_POLLS`] times; `Busy` is an error.
+const STAGE1_CONFIRM_POLL: Duration = Duration::from_secs(2);
+const STAGE1_CONFIRM_POLLS: usize = 30;
 /// A relayed transfer carries at most this many OTA data bytes; the message framing takes the rest.
 const PACKET_DATA_CHUNK: usize = odyssey_protocol::v1::MAX_OTA_DATA;
 /// Data bytes a marker link carries at the default 23-byte ATT MTU.
@@ -93,8 +102,20 @@ pub enum OtaError {
     Offset { expected: u32, actual: u32 },
     #[error("device reported unsupported image {0:?}")]
     ImageUnsupported(Image),
-    #[error("device did not return expected application/net-core versions after reboot")]
+    #[error("device did not return the expected firmware versions after reboot")]
     VersionMismatch,
+    #[error(
+        "the new firmware could not start the motion sensor; the unit keeps or returns to its previous firmware"
+    )]
+    SensorFailed,
+}
+
+/// Firmware identities a unit must report after reconnecting. `None` is not checked.
+#[derive(Clone, Copy, Debug)]
+pub struct Expected<'a> {
+    pub app: Option<&'a FirmwareVersion>,
+    pub netcore: Option<&'a FirmwareVersion>,
+    pub bootloader: Option<&'a FirmwareVersion>,
 }
 
 /// Carries one OTA request frame to the device and returns its status reply.
@@ -103,22 +124,50 @@ pub enum OtaError {
 /// reboots the unit. It reports failures as text; [`send`] wraps them in
 /// [`OtaError::Transport`].
 pub trait OtaTransport {
+    /// Sends the data phase and validates each receipt before the final staging query.
+    fn send_data(
+        &mut self,
+        image: Image,
+        bytes: &[u8],
+        chunk_size: usize,
+    ) -> impl Future<Output = Result<(), OtaError>>
+    where
+        Self: Sized,
+    {
+        async move {
+            for (index, data) in bytes.chunks(chunk_size).enumerate() {
+                let offset = index * chunk_size;
+                let request = Request::Data {
+                    offset: u32::try_from(offset)
+                        .map_err(|_conversion_error| OtaError::InvalidImage("image"))?,
+                    data,
+                };
+                let status = exchange(self, request).await?;
+                check_receipt(status, image, offset + data.len(), bytes.len())?;
+            }
+            Ok(())
+        }
+    }
     fn exchange(
         &mut self,
         frame: &[u8],
     ) -> impl Future<Output = Result<[u8; ota::STATUS_LEN], String>>;
-    /// Reconnects and reports whether the unit now runs exactly `app_version` and,
-    /// when `netcore_version` is given, exactly that net core. The net core is read
-    /// from the unit's `Hello` after the reconnect, never from OTA status.
+    /// Reconnects and reports whether the unit now runs exactly the identities in
+    /// `expected`. The net core and the bootloader are read from the unit's `Hello`
+    /// after the reconnect, never from OTA status.
     fn verify_reconnected(
         &mut self,
-        app_version: &FirmwareVersion,
-        netcore_version: Option<&FirmwareVersion>,
+        expected: Expected<'_>,
     ) -> impl Future<Output = Result<bool, String>>;
     /// Largest request frame in bytes the link carries now. A marker link learns it during
     /// the first exchange, so [`send`] reads it after the `Begin` request.
     fn max_frame(&self) -> usize {
         ota::MAX_FRAME
+    }
+    /// Pause between attempts while the device answers `Starting` because its application has
+    /// not confirmed its boot yet.
+    fn confirmation_poll(&self) -> Duration {
+        STAGE1_CONFIRM_POLL
     }
 }
 
@@ -147,15 +196,22 @@ pub struct Images<'a> {
     /// reports none. A unit without a net core passes unknown and carries no net-core image.
     pub running_netcore: FirmwareVersion,
     /// Bootloader version the unit is known to run. A release whose
-    /// `requires_bootloader` is above it is refused before any radio traffic.
+    /// `requires_bootloader` is above it needs the bootloader round, or is refused with
+    /// [`OtaError::BootloaderFloor`] before any image is sent when it cannot run.
     /// ATS Lite reports it over the control channel (`Device::bootloader_version`); see
     /// `RADIO_OTA_MIN_BOOTLOADER` in odyssey-desktop's
     /// `firmware_update/update_manager.rs` for why. Marker physical-provisioning
     /// generations define their compatible floor in `accessories/ota.rs`.
     pub known_bootloader_floor: &'a semver::Version,
+    /// Stage2 bootloader image of the release. Its manifest `version` is what the unit
+    /// must report after the bootloader round.
+    pub bootloader: Option<VerifiedImage<'a>>,
+    /// Application identity the unit reported in its latest `Hello`, unknown when it
+    /// reports none. The bootloader round expects the unit to still run it afterwards.
+    pub running_app: FirmwareVersion,
 }
 
-async fn exchange<T: OtaTransport>(
+async fn request_status<T: OtaTransport>(
     transport: &mut T,
     request: Request<'_>,
 ) -> Result<Status, OtaError> {
@@ -165,11 +221,44 @@ async fn exchange<T: OtaTransport>(
         .exchange(&frame[..length])
         .await
         .map_err(OtaError::Transport)?;
-    let status = Status::decode(&reply).map_err(OtaError::Status)?;
+    Status::decode(&reply).map_err(OtaError::Status)
+}
+
+async fn exchange<T: OtaTransport>(
+    transport: &mut T,
+    request: Request<'_>,
+) -> Result<Status, OtaError> {
+    check_status(request_status(transport, request).await?)
+}
+
+pub(crate) fn check_status(status: Status) -> Result<Status, OtaError> {
+    if status.error == Code::SensorFailed {
+        return Err(OtaError::SensorFailed);
+    }
     if status.error != Code::Ok {
         return Err(OtaError::Device(status.error));
     }
     Ok(status)
+}
+
+/// Waits for the application to confirm its boot after OTA or USB DFU.
+///
+/// # Errors
+///
+/// Returns the transport or status error, including `Starting` if the trial never settles.
+pub async fn query_until_ready<T: OtaTransport>(transport: &mut T) -> Result<Status, OtaError> {
+    check_status(wait_for_startup(transport).await?)
+}
+
+async fn wait_for_startup<T: OtaTransport>(transport: &mut T) -> Result<Status, OtaError> {
+    for _ in 0..STAGE1_CONFIRM_POLLS {
+        let status = request_status(transport, Request::Query).await?;
+        if status.error != Code::Starting {
+            return Ok(status);
+        }
+        tokio::time::sleep(transport.confirmation_poll()).await;
+    }
+    request_status(transport, Request::Query).await
 }
 
 fn ensure_image(image: VerifiedImage<'_>, name: &'static str) -> Result<(), OtaError> {
@@ -178,6 +267,24 @@ fn ensure_image(image: VerifiedImage<'_>, name: &'static str) -> Result<(), OtaE
         || hex::encode(sha2::Sha256::digest(image.bytes)) != image.manifest.sha256
     {
         return Err(OtaError::InvalidImage(name));
+    }
+    Ok(())
+}
+
+pub(crate) fn check_receipt(
+    status: Status,
+    image: Image,
+    end: usize,
+    size: usize,
+) -> Result<(), OtaError> {
+    let expected =
+        u32::try_from(end).map_err(|_conversion_error| OtaError::InvalidImage("image"))?;
+    let staged = end == size && status.receiving.is_none() && status.staged & image.bit() != 0;
+    if !staged && (status.receiving != Some(image) || status.offset != expected) {
+        return Err(OtaError::Offset {
+            expected,
+            actual: status.offset,
+        });
     }
     Ok(())
 }
@@ -207,33 +314,7 @@ async fn transfer<T: OtaTransport>(
     }
 
     let chunk_size = link.data_chunk(transport.max_frame());
-    for (index, chunk) in bytes.chunks(chunk_size).enumerate() {
-        let offset = index * chunk_size;
-        let offset =
-            u32::try_from(offset).map_err(|_conversion_error| OtaError::InvalidImage("image"))?;
-        let status = exchange(
-            transport,
-            Request::Data {
-                offset,
-                data: chunk,
-            },
-        )
-        .await?;
-        let expected = offset
-            .checked_add(
-                u32::try_from(chunk.len())
-                    .map_err(|_conversion_error| OtaError::InvalidImage("image"))?,
-            )
-            .ok_or(OtaError::InvalidImage("image"))?;
-        let final_chunk_staged =
-            expected == size && status.receiving.is_none() && status.staged & image.bit() != 0;
-        if status.offset != expected && !final_chunk_staged {
-            return Err(OtaError::Offset {
-                expected,
-                actual: status.offset,
-            });
-        }
-    }
+    transport.send_data(image, bytes, chunk_size).await?;
 
     let status = exchange(transport, Request::Query).await?;
     if status.staged & image.bit() == 0 {
@@ -258,31 +339,91 @@ async fn transfer_safely<T: OtaTransport>(
 
 /// Sends verified images through an acknowledged accessory or packet transport.
 ///
-/// Both images are staged before a single commit, and any failure before it
-/// aborts the staged data, so the running firmware is untouched. The net core
-/// is staged first, and only when the release carries a newer one than the
-/// unit runs.
+/// A release whose `requires_bootloader` is above the bootloader the unit runs
+/// takes two rounds. The first stages only the bootloader, commits, and waits
+/// for the unit to come back reporting the new bootloader and still the old
+/// application. The second stages the application and, when the release carries
+/// a newer one than the unit runs, the net core, then commits and waits for the
+/// new versions. Within a round every image is staged before the single commit,
+/// and any failure before it aborts the staged data, so the running firmware is
+/// untouched.
 ///
 /// # Errors
 ///
 /// Returns an [`OtaError`] when the transport fails, the device rejects or does not
 /// support the update, an image is missing or fails validation, a transfer is not
 /// acknowledged at the expected offset, or the device does not report the new versions
-/// after reboot. A failed transfer is aborted on the device before the error returns.
+/// after reboot. A release that needs a newer bootloader than the unit runs is refused
+/// with [`OtaError::BootloaderFloor`] unless the device can take a bootloader and the
+/// release carries one that meets the requirement. A failed transfer is aborted on the
+/// device before the error returns.
 pub async fn send<T: OtaTransport>(
     transport: &mut T,
     link: LinkMtu,
     entry: &FirmwareEntry,
     images: Images<'_>,
 ) -> Result<(), OtaError> {
-    if entry.requires_bootloader > *images.known_bootloader_floor {
-        return Err(OtaError::BootloaderFloor {
-            floor: entry.requires_bootloader.to_string(),
-            known: images.known_bootloader_floor.to_string(),
-        });
-    }
+    let installed_bootloader = if entry.requires_bootloader > *images.known_bootloader_floor {
+        Some(update_bootloader(transport, link, entry, &images).await?)
+    } else {
+        None
+    };
+    update_application(transport, link, entry, &images, installed_bootloader).await
+}
 
-    let status = exchange(transport, Request::Query).await?;
+/// First round: stages the release's bootloader alone and returns the version the unit
+/// reports once it has been swapped in.
+async fn update_bootloader<T: OtaTransport>(
+    transport: &mut T,
+    link: LinkMtu,
+    entry: &FirmwareEntry,
+    images: &Images<'_>,
+) -> Result<FirmwareVersion, OtaError> {
+    let floor = || OtaError::BootloaderFloor {
+        floor: entry.requires_bootloader.to_string(),
+        known: images.known_bootloader_floor.to_string(),
+    };
+    let bootloader = images.bootloader.ok_or_else(floor)?;
+    let target = bootloader
+        .manifest
+        .version
+        .as_ref()
+        .filter(|target| target.cmp_precedence(&entry.requires_bootloader).is_ge())
+        .ok_or_else(floor)?;
+    ensure_image(bootloader, "bootloader")?;
+    let expected_bootloader = target
+        .to_string()
+        .parse::<FirmwareVersion>()
+        .map_err(|_unreadable| OtaError::InvalidImage("bootloader"))?;
+
+    let status = query_until_ready(transport).await?;
+    if status.supported & Image::Bootloader.bit() == 0 {
+        return Err(floor());
+    }
+    stage_and_commit(
+        transport,
+        link,
+        &status,
+        &[(Image::Bootloader, bootloader.bytes)],
+        Expected {
+            app: images.running_app.known().as_ref(),
+            netcore: None,
+            bootloader: Some(&expected_bootloader),
+        },
+    )
+    .await?;
+    Ok(expected_bootloader)
+}
+
+/// Last round: stages the application and, when the release carries a newer one, the net core.
+async fn update_application<T: OtaTransport>(
+    transport: &mut T,
+    link: LinkMtu,
+    entry: &FirmwareEntry,
+    images: &Images<'_>,
+    installed_bootloader: Option<FirmwareVersion>,
+) -> Result<(), OtaError> {
+    let status = query_until_ready(transport).await?;
     if status.supported == 0 {
         return Err(OtaError::Unsupported);
     }
@@ -330,39 +471,102 @@ pub async fn send<T: OtaTransport>(
     } else {
         images.running_netcore.known()
     };
-    // The device keeps its session across BLE drops; a stale one answers Begin with Busy.
-    if status.receiving.is_some() || status.staged != 0 {
-        exchange(transport, Request::Abort).await?;
-    }
+    let mut transfers = Vec::with_capacity(2);
     if needs_netcore {
         if status.supported & Image::NetCore.bit() == 0 {
             return Err(OtaError::ImageUnsupported(Image::NetCore));
         }
         let netcore = images.netcore.ok_or(OtaError::MissingImage("net-core"))?;
-        transfer_safely(transport, Image::NetCore, netcore.bytes, link).await?;
+        transfers.push((Image::NetCore, netcore.bytes));
     }
-    transfer_safely(transport, app_image, application.bytes, link).await?;
-    let status = match exchange(transport, Request::Query).await {
-        Ok(status) => status,
+    // A net-core round that follows a USB recovery finds the target application running.
+    if !(needs_netcore && images.running_app.known() == Some(images.app_version)) {
+        transfers.push((app_image, application.bytes));
+    }
+    stage_and_commit(
+        transport,
+        link,
+        &status,
+        &transfers,
+        Expected {
+            app: Some(&images.app_version),
+            netcore: expected_netcore.as_ref(),
+            bootloader: installed_bootloader.as_ref(),
+        },
+    )
+    .await
+}
+
+async fn confirm_application<T: OtaTransport>(
+    transport: &mut T,
+    previous_slot: u8,
+) -> Result<(), OtaError> {
+    let trial = wait_for_startup(transport).await?;
+    if trial.error != Code::AwaitingConfirmation {
+        check_status(trial)?;
+        return Err(OtaError::VersionMismatch);
+    }
+    let expected_slot = match previous_slot {
+        0 => 0,
+        1 | 2 => 3 - previous_slot,
+        _ => return Err(OtaError::Status(Code::State)),
+    };
+    if trial.app_slot != expected_slot {
+        return Err(OtaError::VersionMismatch);
+    }
+    match exchange(transport, Request::Confirm).await {
+        Ok(_) | Err(OtaError::Device(Code::Starting)) => {}
+        Err(error) => return Err(error),
+    }
+    let confirmed = query_until_ready(transport).await?;
+    if confirmed.app_slot != expected_slot {
+        return Err(OtaError::VersionMismatch);
+    }
+    Ok(())
+}
+
+/// Stages `transfers` in order, commits once, and waits for the unit to report `expected`.
+async fn stage_and_commit<T: OtaTransport>(
+    transport: &mut T,
+    link: LinkMtu,
+    status: &Status,
+    transfers: &[(Image, &[u8])],
+    expected: Expected<'_>,
+) -> Result<(), OtaError> {
+    // The device keeps its session across BLE drops; a stale one answers Begin with Busy.
+    if status.receiving.is_some() || status.staged != 0 {
+        exchange(transport, Request::Abort).await?;
+    }
+    for &(image, bytes) in transfers {
+        let mut polls = 0;
+        loop {
+            match transfer_safely(transport, image, bytes, link).await {
+                Err(OtaError::Device(Code::Starting))
+                    if image != Image::Application && polls < STAGE1_CONFIRM_POLLS =>
+                {
+                    polls += 1;
+                    tokio::time::sleep(transport.confirmation_poll()).await;
+                }
+                result => {
+                    result?;
+                    break;
+                }
+            }
+        }
+    }
+    let staged = match exchange(transport, Request::Query).await {
+        Ok(status) => status.staged,
         Err(error) => {
             let _ = exchange(transport, Request::Abort).await;
             return Err(error);
         }
     };
-    let staged = app_image.bit()
-        | if needs_netcore {
-            Image::NetCore.bit()
-        } else {
-            0
-        };
-    if status.staged & staged != staged {
-        let error = OtaError::NotStaged(if needs_netcore {
-            Image::NetCore
-        } else {
-            app_image
-        });
+    if let Some((missing, _)) = transfers
+        .iter()
+        .find(|(image, _)| staged & image.bit() == 0)
+    {
         let _ = exchange(transport, Request::Abort).await;
-        return Err(error);
+        return Err(OtaError::NotStaged(*missing));
     }
 
     // The commit reboots the unit, so its acknowledgement can be lost with the
@@ -373,11 +577,26 @@ pub async fn send<T: OtaTransport>(
         return Err(error);
     }
     let verified = transport
-        .verify_reconnected(&images.app_version, expected_netcore.as_ref())
+        .verify_reconnected(expected)
         .await
         .map_err(OtaError::Transport)?;
     if !verified {
+        // A unit that failed to start its sensor answers until its rollback reset; a unit that
+        // already rolled back answers normally and the versions stay the verdict.
+        if let Err(error @ OtaError::SensorFailed) = exchange(transport, Request::Query).await {
+            return Err(error);
+        }
         return Err(OtaError::VersionMismatch);
+    }
+    let result = if staged & Image::Application.bit() != 0 {
+        confirm_application(transport, status.app_slot).await
+    } else {
+        query_until_ready(transport).await.map(|_| ())
+    };
+    match result {
+        Ok(()) => {}
+        Err(OtaError::Transport(_)) => return Err(OtaError::VersionMismatch),
+        Err(error) => return Err(error),
     }
     if let Err(error) = committed {
         tracing::debug!(?error, "OTA commit acknowledgement lost during reconnect");
@@ -386,22 +605,48 @@ pub async fn send<T: OtaTransport>(
 }
 
 #[cfg(test)]
+pub(super) mod hardware_tests;
+
+#[cfg(test)]
 mod tests {
-    use better_ota::{Action, Receiver, Slots};
+    use better_ota::{Action, Receiver, Slots, Staged};
     use firmware_image::Component;
     use odyssey_firmware_manifest::{FileEntry, FirmwareEntry};
     use odyssey_protocol::ota::{self, Code, Image, Request};
     use sha2::Digest as _;
 
     use super::{
-        FirmwareVersion, Images, LinkMtu, OtaError, OtaTransport, VerifiedImage, exchange, send,
-        transfer,
+        Expected, FirmwareVersion, Images, LinkMtu, OtaError, OtaTransport, VerifiedImage,
+        confirm_application, exchange, send, transfer,
     };
+
+    const APP: &[u8] = b"test-appOTA5";
+
+    #[test]
+    fn marker_receipts_cannot_skip_chunks_or_stage_early() {
+        let app = Image::Application;
+        let mut receipt = ota::Status {
+            error: Code::Ok,
+            app_slot: 0,
+            supported: app.bit(),
+            staged: 0,
+            receiving: Some(app),
+            offset: 440,
+        };
+        assert!(super::check_receipt(receipt, app, 220, 444).is_err());
+        super::check_receipt(receipt, app, 440, 444).unwrap();
+        receipt.receiving = None;
+        receipt.offset = 0;
+        receipt.staged = app.bit();
+        assert!(super::check_receipt(receipt, app, 440, 444).is_err());
+        super::check_receipt(receipt, app, 444, 444).unwrap();
+    }
 
     struct Flash {
         app: Vec<u8>,
         netcore: Vec<u8>,
-        commits: usize,
+        bootloader: Vec<u8>,
+        committed: Vec<Staged>,
         headers: Vec<(Image, [u8; firmware_image::DFU_HEADER_LEN])>,
         headers_at_commit: usize,
     }
@@ -411,7 +656,8 @@ mod tests {
             Self {
                 app: vec![0xff; 256],
                 netcore: vec![0xff; 256],
-                commits: 0,
+                bootloader: vec![0xff; 256],
+                committed: Vec::new(),
                 headers: Vec::new(),
                 headers_at_commit: 0,
             }
@@ -432,6 +678,7 @@ mod tests {
             let memory = match image {
                 Image::Application => &mut self.app,
                 Image::NetCore => &mut self.netcore,
+                Image::Bootloader => &mut self.bootloader,
             };
             std::future::ready(range(memory.len(), offset, data.len()).map(|range| {
                 memory[range].copy_from_slice(data);
@@ -447,6 +694,7 @@ mod tests {
             let memory = match image {
                 Image::Application => &self.app,
                 Image::NetCore => &self.netcore,
+                Image::Bootloader => &self.bootloader,
             };
             std::future::ready(range(memory.len(), offset, data.len()).map(|range| {
                 data.copy_from_slice(&memory[range]);
@@ -457,6 +705,7 @@ mod tests {
             match image {
                 Image::Application => Component::Lite1App,
                 Image::NetCore => Component::Lite1NetCore,
+                Image::Bootloader => Component::Lite1Bootloader,
             }
         }
 
@@ -473,13 +722,9 @@ mod tests {
             std::future::ready(Ok(()))
         }
 
-        fn commit(
-            &mut self,
-            _app_size: Option<u32>,
-            _netcore_size: Option<u32>,
-        ) -> impl Future<Output = Result<(), Code>> {
+        fn commit(&mut self, staged: Staged) -> impl Future<Output = Result<(), Code>> {
             self.headers_at_commit = self.headers.len();
-            self.commits += 1;
+            self.committed.push(staged);
             std::future::ready(Ok(()))
         }
     }
@@ -497,13 +742,25 @@ mod tests {
         receiver: Receiver,
         flash: Flash,
         slot: u8,
+        /// Image bits the device reports as receivable.
+        supported: u8,
         current_netcore: FirmwareVersion,
+        /// Identity the unit reports after an application commit.
         app_version: FirmwareVersion,
+        running_app: FirmwareVersion,
         target_netcore: FirmwareVersion,
+        bootloader: FirmwareVersion,
+        /// Bootloader the unit reports after a bootloader commit.
+        target_bootloader: FirmwareVersion,
         corrupt_next_data: bool,
         reset: bool,
         protocol_version: u8,
         refuse_commit: Option<Code>,
+        /// `Begin` requests for the net core or the bootloader still to answer with `Starting`.
+        busy_begins: usize,
+        /// After a commit the unit answers every frame `SensorFailed`.
+        sensor_failed: bool,
+        trial: bool,
     }
 
     impl Device {
@@ -512,52 +769,116 @@ mod tests {
                 receiver: Receiver::new(),
                 flash: Flash::new(),
                 slot: 2,
+                supported: Image::Application.bit()
+                    | Image::NetCore.bit()
+                    | Image::Bootloader.bit(),
                 current_netcore: netcore_of("0.0.3"),
                 app_version: version(),
+                running_app: old_version(),
                 target_netcore: netcore_of("0.1.0"),
+                bootloader: netcore_of("0.0.5"),
+                target_bootloader: netcore_of("0.0.6"),
                 corrupt_next_data,
                 reset: false,
                 protocol_version: odyssey_protocol::OTA_PROTOCOL_REVISION,
                 refuse_commit: None,
+                busy_begins: 0,
+                sensor_failed: false,
+                trial: false,
             }
         }
     }
 
+    #[tokio::test]
+    async fn wrong_bank_does_not_receive_approval() {
+        let mut device = Device::new(false);
+        device.trial = true;
+        let previous = device.slot;
+        assert!(matches!(
+            confirm_application(&mut device, previous).await,
+            Err(OtaError::VersionMismatch)
+        ));
+        assert!(device.trial);
+    }
+
     impl OtaTransport for Device {
         async fn exchange(&mut self, frame: &[u8]) -> Result<[u8; ota::STATUS_LEN], String> {
+            if self.reset && self.sensor_failed {
+                let mut status = self.receiver.status(self.slot, self.supported);
+                status.error = Code::SensorFailed;
+                return Ok(status.encode());
+            }
+            if self.trial {
+                let mut status = self.receiver.status(self.slot, self.supported);
+                status.error = if Request::decode(frame) == Ok(Request::Confirm) {
+                    self.trial = false;
+                    Code::Starting
+                } else {
+                    Code::AwaitingConfirmation
+                };
+                return Ok(status.encode());
+            }
             let mut frame = frame.to_vec();
             if self.corrupt_next_data && frame.first() == Some(&2) && frame.len() > 5 {
                 frame[5] ^= 1;
                 self.corrupt_next_data = false;
             }
+            if self.busy_begins > 0
+                && matches!(
+                    Request::decode(&frame),
+                    Ok(Request::Begin { image, .. }) if image != Image::Application
+                )
+            {
+                self.busy_begins -= 1;
+                let mut status = self.receiver.status(self.slot, self.supported);
+                status.error = Code::Starting;
+                return Ok(status.encode());
+            }
             if let (Some(code), Ok(Request::Commit)) = (self.refuse_commit, Request::decode(&frame))
             {
-                let mut status = self
-                    .receiver
-                    .status(self.slot, Image::Application.bit() | Image::NetCore.bit());
+                let mut status = self.receiver.status(self.slot, self.supported);
                 status.error = code;
                 return Ok(status.encode());
             }
             match self.receiver.handle(&mut self.flash, &frame).await {
-                Ok(Action::Reset) => self.reset = true,
+                Ok(Action::Reset) => {
+                    self.reset = true;
+                    let committed = self.flash.committed.last().copied().unwrap_or_default();
+                    if committed.app.is_some() {
+                        self.running_app = self.app_version;
+                        self.trial = true;
+                        if self.slot != 0 {
+                            self.slot = 3 - self.slot;
+                        }
+                    }
+                    if committed.bootloader.is_some() {
+                        self.bootloader = self.target_bootloader;
+                    }
+                }
                 Ok(Action::Continue) | Err(_) => {}
             }
-            let status = self
-                .receiver
-                .status(self.slot, Image::Application.bit() | Image::NetCore.bit());
+            let status = self.receiver.status(self.slot, self.supported);
             let mut bytes = status.encode();
             bytes[0] = self.protocol_version;
             Ok(bytes)
         }
 
+        fn confirmation_poll(&self) -> std::time::Duration {
+            std::time::Duration::ZERO
+        }
+
         fn verify_reconnected(
             &mut self,
-            app_version: &FirmwareVersion,
-            netcore_version: Option<&FirmwareVersion>,
+            expected: Expected<'_>,
         ) -> impl Future<Output = Result<bool, String>> {
             std::future::ready(Ok(self.reset
-                && *app_version == self.app_version
-                && netcore_version.is_none_or(|expected| *expected == self.target_netcore)))
+                && expected.app.is_none_or(|app| *app == self.running_app)
+                && expected
+                    .netcore
+                    .is_none_or(|netcore| *netcore == self.target_netcore)
+                && expected
+                    .bootloader
+                    .is_none_or(|bootloader| *bootloader == self.bootloader)))
         }
     }
 
@@ -565,6 +886,10 @@ mod tests {
         "1.2.3-nightly.20261210.t103752.gf6829a8826cc"
             .parse()
             .expect("valid identity")
+    }
+
+    fn old_version() -> FirmwareVersion {
+        "1.2.2".parse().expect("valid identity")
     }
 
     fn netcore_of(text: &str) -> FirmwareVersion {
@@ -604,14 +929,14 @@ mod tests {
                 "version {version}: {result:?}"
             );
             assert!(device.flash.app.iter().all(|byte| *byte == 0xff));
-            assert_eq!(device.flash.commits, 0);
+            assert_eq!(device.flash.committed.len(), 0);
             assert_eq!(device.flash.headers.len(), 0);
         }
     }
     #[tokio::test]
     async fn stages_target_bank_and_netcore_before_one_commit() {
         let app_a = b"wrong bank application image";
-        let app_b = b"target bank application image";
+        let app_b = APP;
         let netcore = b"new network core image";
         let app_a_file = file(app_a, None);
         let app_b_file = file(app_b, None);
@@ -640,20 +965,23 @@ mod tests {
                 app_version: version(),
                 running_netcore: netcore_of("0.0.3"),
                 known_bootloader_floor: &semver::Version::new(0, 0, 0),
+                bootloader: None,
+                running_app: FirmwareVersion::default(),
             },
         )
         .await
         .expect("complete radio update");
 
-        assert_eq!(device.flash.commits, 1);
+        assert_eq!(device.flash.committed.len(), 1);
         assert!(device.reset);
+        assert!(!device.trial);
         assert_eq!(&device.flash.app[..app_b.len()], app_b);
         assert_eq!(&device.flash.netcore[..netcore.len()], netcore);
     }
 
     #[tokio::test]
     async fn checksum_failure_never_commits_and_can_recover_over_usb() {
-        let app = b"valid application image";
+        let app = APP;
         let app_file = file(app, None);
         let mut device = Device::new(true);
 
@@ -673,6 +1001,8 @@ mod tests {
                 app_version: version(),
                 running_netcore: netcore_of("0.0.3"),
                 known_bootloader_floor: &semver::Version::new(0, 0, 0),
+                bootloader: None,
+                running_app: FirmwareVersion::default(),
             },
         )
         .await;
@@ -683,11 +1013,9 @@ mod tests {
             "unexpected OTA failure: {error:?}"
         );
         assert!(error.to_string().contains("USB"));
-        assert_eq!(device.flash.commits, 0);
+        assert_eq!(device.flash.committed.len(), 0);
         assert!(!device.reset);
-        let status = device
-            .receiver
-            .status(device.slot, Image::Application.bit() | Image::NetCore.bit());
+        let status = device.receiver.status(device.slot, device.supported);
         assert_eq!(status.receiving, None);
         assert_eq!(status.staged, 0);
     }
@@ -695,7 +1023,7 @@ mod tests {
     #[tokio::test]
     async fn interrupted_receiving_session_is_aborted_before_retry() {
         let stale = b"interrupted application image";
-        let app = b"retried application image";
+        let app = APP;
         let app_file = file(app, None);
         let mut device = Device::new(false);
         device.target_netcore = device.current_netcore;
@@ -714,14 +1042,14 @@ mod tests {
             .await
             .expect("retry after interrupted transfer");
 
-        assert_eq!(device.flash.commits, 1);
+        assert_eq!(device.flash.committed.len(), 1);
         assert_eq!(&device.flash.app[..app.len()], app);
     }
 
     #[tokio::test]
     async fn staged_session_is_aborted_before_retry() {
-        let stale = b"staged but never committed";
-        let app = b"retried application image";
+        let stale = b"oldstageOTA5";
+        let app = APP;
         let app_file = file(app, None);
         let mut device = Device::new(false);
         device.target_netcore = device.current_netcore;
@@ -734,7 +1062,7 @@ mod tests {
             .await
             .expect("retry after staged session");
 
-        assert_eq!(device.flash.commits, 1);
+        assert_eq!(device.flash.committed.len(), 1);
         assert_eq!(&device.flash.app[..app.len()], app);
     }
 
@@ -765,6 +1093,8 @@ mod tests {
                 app_version: version(),
                 running_netcore,
                 known_bootloader_floor: &bootloader,
+                bootloader: None,
+                running_app: FirmwareVersion::default(),
             },
         )
         .await
@@ -793,6 +1123,8 @@ mod tests {
                 app_version: version(),
                 running_netcore,
                 known_bootloader_floor: &semver::Version::new(1, 0, 0),
+                bootloader: None,
+                running_app: FirmwareVersion::default(),
             },
         )
         .await
@@ -800,7 +1132,7 @@ mod tests {
 
     #[tokio::test]
     async fn device_builds_headers_from_component_size_and_sha256_before_commit() {
-        let app = b"application image";
+        let app = APP;
         let netcore = b"network core image";
         let app_file = file(app, None);
         let netcore_file = file(netcore, Some("0.1.0"));
@@ -830,12 +1162,12 @@ mod tests {
             ]
         );
         assert_eq!(device.flash.headers_at_commit, 2);
-        assert_eq!(device.flash.commits, 1);
+        assert_eq!(device.flash.committed.len(), 1);
     }
 
     #[tokio::test]
     async fn legacy_ats_lite_updates_over_ota_on_the_header_format_stage2() {
-        let app = b"legacy unsigned application";
+        let app = APP;
         let app_file = file(app, None);
         let mut device = Device::new(false);
         device.target_netcore = device.current_netcore;
@@ -857,17 +1189,19 @@ mod tests {
                 app_version: version(),
                 running_netcore: netcore_of("0.0.3"),
                 known_bootloader_floor: &semver::Version::new(0, 0, 6),
+                bootloader: None,
+                running_app: FirmwareVersion::default(),
             },
         )
         .await
         .expect("legacy ATS Lite has no factory-update boundary");
-        assert_eq!(device.flash.commits, 1);
+        assert_eq!(device.flash.committed.len(), 1);
         assert_eq!(&device.flash.app[..app.len()], app);
     }
 
     #[tokio::test]
     async fn netcore_update_is_confirmed_only_by_the_exact_manifest_identity() {
-        let app = b"application image";
+        let app = APP;
         let netcore = b"network core image";
         let app_file = file(app, None);
         let netcore_file = file(netcore, Some("0.1.0"));
@@ -897,13 +1231,14 @@ mod tests {
             assert_eq!(&device.flash.netcore[..netcore.len()], netcore);
             if !confirmed {
                 assert!(matches!(result, Err(OtaError::VersionMismatch)));
+                assert!(device.trial);
             }
         }
     }
 
     #[tokio::test]
     async fn netcore_at_or_above_the_manifest_is_not_sent_again() {
-        let app = b"application image";
+        let app = APP;
         let netcore = b"network core image";
         let app_file = file(app, None);
         let netcore_file = file(netcore, Some("0.1.0"));
@@ -931,7 +1266,7 @@ mod tests {
 
     #[tokio::test]
     async fn netcore_floor_is_judged_on_the_reported_identity() {
-        let app = b"application image";
+        let app = APP;
         let app_file = file(app, None);
         let mut target = entry();
         target.requires_netcore = semver::Version::new(0, 1, 0);
@@ -955,7 +1290,7 @@ mod tests {
 
     #[tokio::test]
     async fn commit_refusal_reports_reason_without_waiting_for_reboot() {
-        let app = b"application image";
+        let app = APP;
         let app_file = file(app, None);
         for refusal in [Code::Checksum, Code::Flash] {
             let mut device = Device::new(false);
@@ -968,8 +1303,242 @@ mod tests {
                 matches!(&result, Err(OtaError::Device(code)) if *code == refusal),
                 "unexpected OTA result for {refusal:?}: {result:?}"
             );
-            assert_eq!(device.flash.commits, 0);
+            assert_eq!(device.flash.committed.len(), 0);
             assert!(!device.reset);
+        }
+    }
+
+    fn bootloader_release() -> FirmwareEntry {
+        let mut target = entry();
+        target.requires_bootloader = semver::Version::new(0, 0, 6);
+        target
+    }
+
+    /// Sends `app` to a unit that runs bootloader 0.0.5 against a release needing 0.0.6.
+    async fn update_needing_bootloader(
+        device: &mut Device,
+        app: (&[u8], &FileEntry),
+        bootloader: Option<(&[u8], &FileEntry)>,
+    ) -> Result<(), OtaError> {
+        let running_netcore = device.current_netcore;
+        send(
+            device,
+            LinkMtu::Packet,
+            &bootloader_release(),
+            Images {
+                device_type: "atslite1",
+                application: None,
+                app_a: None,
+                app_b: Some(VerifiedImage {
+                    bytes: app.0,
+                    manifest: app.1,
+                }),
+                netcore: None,
+                app_version: version(),
+                running_netcore,
+                known_bootloader_floor: &semver::Version::new(0, 0, 5),
+                bootloader: bootloader.map(|(bytes, manifest)| VerifiedImage { bytes, manifest }),
+                running_app: old_version(),
+            },
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn newer_bootloader_is_staged_and_confirmed_before_the_application_round() {
+        let app = APP;
+        let bootloader = b"stage2 bootloader image";
+        let app_file = file(app, None);
+        let bootloader_file = file(bootloader, Some("0.0.6"));
+        let mut device = Device::new(false);
+        device.target_netcore = device.current_netcore;
+
+        update_needing_bootloader(
+            &mut device,
+            (app, &app_file),
+            Some((bootloader, &bootloader_file)),
+        )
+        .await
+        .expect("two-round update");
+
+        let size = |bytes: &[u8]| Some(u32::try_from(bytes.len()).expect("size"));
+        assert_eq!(
+            device.flash.committed,
+            [
+                Staged {
+                    bootloader: size(bootloader),
+                    ..Staged::default()
+                },
+                Staged {
+                    app: size(app),
+                    ..Staged::default()
+                },
+            ]
+        );
+        assert_eq!(&device.flash.bootloader[..bootloader.len()], bootloader);
+        assert_eq!(&device.flash.app[..app.len()], app);
+        assert_eq!(device.bootloader, netcore_of("0.0.6"));
+        assert_eq!(device.running_app, version());
+    }
+
+    #[tokio::test]
+    async fn application_is_not_staged_when_the_unit_does_not_report_the_new_bootloader() {
+        let app = APP;
+        let bootloader = b"stage2 bootloader image";
+        let app_file = file(app, None);
+        let bootloader_file = file(bootloader, Some("0.0.6"));
+        let mut device = Device::new(false);
+        device.target_netcore = device.current_netcore;
+        // The unit reverts the trial swap: it reconnects on the old bootloader.
+        device.target_bootloader = netcore_of("0.0.5");
+
+        let result = update_needing_bootloader(
+            &mut device,
+            (app, &app_file),
+            Some((bootloader, &bootloader_file)),
+        )
+        .await;
+
+        assert!(
+            matches!(result, Err(OtaError::VersionMismatch)),
+            "{result:?}"
+        );
+        assert_eq!(device.flash.committed.len(), 1);
+        assert!(device.flash.app.iter().all(|byte| *byte == 0xff));
+    }
+
+    #[tokio::test]
+    async fn release_needing_a_bootloader_the_unit_cannot_take_is_refused_untouched() {
+        type Bootloader<'a> = Option<(&'a [u8], &'a FileEntry)>;
+        let app = APP;
+        let bootloader = b"stage2 bootloader image";
+        let old_bootloader = b"older stage2 bootloader";
+        let app_file = file(app, None);
+        let bootloader_file = file(bootloader, Some("0.0.6"));
+        let old_bootloader_file = file(old_bootloader, Some("0.0.5"));
+
+        let mut cannot_take = Device::new(false);
+        cannot_take.supported = Image::Application.bit() | Image::NetCore.bit();
+        let cases: [(Device, Bootloader<'_>); 3] = [
+            (cannot_take, Some((bootloader, &bootloader_file))),
+            (Device::new(false), None),
+            (
+                Device::new(false),
+                Some((old_bootloader, &old_bootloader_file)),
+            ),
+        ];
+        for (index, (mut device, bootloader)) in cases.into_iter().enumerate() {
+            let result = update_needing_bootloader(&mut device, (app, &app_file), bootloader).await;
+
+            assert!(
+                matches!(result, Err(OtaError::BootloaderFloor { .. })),
+                "case {index}: {result:?}"
+            );
+            assert_eq!(device.flash.committed.len(), 0, "case {index}");
+            assert!(device.flash.app.iter().all(|byte| *byte == 0xff));
+            assert!(device.flash.bootloader.iter().all(|byte| *byte == 0xff));
+        }
+    }
+
+    /// The round that follows a USB recovery whose stage2 refused the net core: the target
+    /// application already runs and only the net core is missing.
+    async fn update_netcore_only(
+        device: &mut Device,
+        app: (&[u8], &FileEntry),
+        netcore: (&[u8], &FileEntry),
+    ) -> Result<(), OtaError> {
+        let running_netcore = device.current_netcore;
+        send(
+            device,
+            LinkMtu::Packet,
+            &entry(),
+            Images {
+                device_type: "atslite1",
+                application: None,
+                app_a: None,
+                app_b: Some(VerifiedImage {
+                    bytes: app.0,
+                    manifest: app.1,
+                }),
+                netcore: Some(VerifiedImage {
+                    bytes: netcore.0,
+                    manifest: netcore.1,
+                }),
+                app_version: version(),
+                running_netcore,
+                known_bootloader_floor: &semver::Version::new(1, 0, 0),
+                bootloader: None,
+                running_app: version(),
+            },
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn net_core_round_after_recovery_stages_only_the_net_core_and_waits_for_stage1() {
+        let app = APP;
+        let netcore = b"network core image";
+        let app_file = file(app, None);
+        let netcore_file = file(netcore, Some("0.1.0"));
+        let mut device = Device::new(false);
+        device.running_app = version();
+        // Stage1 has not confirmed the running stage2 for the first three `Begin` requests.
+        device.busy_begins = 3;
+
+        update_netcore_only(&mut device, (app, &app_file), (netcore, &netcore_file))
+            .await
+            .expect("net-core round");
+
+        assert_eq!(
+            device.flash.committed,
+            [Staged {
+                netcore: Some(u32::try_from(netcore.len()).expect("size")),
+                ..Staged::default()
+            }]
+        );
+        assert_eq!(&device.flash.netcore[..netcore.len()], netcore);
+        assert!(device.flash.app.iter().all(|byte| *byte == 0xff));
+    }
+
+    #[tokio::test]
+    async fn net_core_round_gives_up_when_stage1_never_confirms() {
+        let app = APP;
+        let netcore = b"network core image";
+        let app_file = file(app, None);
+        let netcore_file = file(netcore, Some("0.1.0"));
+        let mut device = Device::new(false);
+        device.running_app = version();
+        device.busy_begins = usize::MAX;
+
+        let result =
+            update_netcore_only(&mut device, (app, &app_file), (netcore, &netcore_file)).await;
+
+        assert!(
+            matches!(result, Err(OtaError::Device(Code::Starting))),
+            "{result:?}"
+        );
+        assert_eq!(device.flash.committed.len(), 0);
+    }
+
+    #[tokio::test]
+    async fn sensor_failure_wins_even_when_hello_reports_the_target_versions() {
+        let app = APP;
+        let netcore = b"network core image";
+        let app_file = file(app, None);
+        let netcore_file = file(netcore, Some("0.1.0"));
+        for reported in ["0.0.3", "0.1.0"] {
+            let mut device = Device::new(false);
+            device.running_app = version();
+            device.target_netcore = netcore_of(reported);
+            device.sensor_failed = true;
+
+            let result =
+                update_netcore_only(&mut device, (app, &app_file), (netcore, &netcore_file)).await;
+
+            assert!(
+                matches!(result, Err(OtaError::SensorFailed)),
+                "reconnect reporting {reported}: {result:?}"
+            );
         }
     }
 }

@@ -4,10 +4,13 @@
 
 #![no_std]
 
+use core::cell::Cell;
+
 use better_ota::{Action, Receiver, Slots};
-use embassy_sync::blocking_mutex::raw::ThreadModeRawMutex;
+use embassy_sync::blocking_mutex::raw::{NoopRawMutex, ThreadModeRawMutex};
 use embassy_sync::channel::Channel;
-use odyssey_protocol::ota::{MAX_FRAME, STATUS_LEN};
+use embassy_sync::signal::Signal;
+use odyssey_protocol::ota::{Code, MAX_FRAME, Request, STATUS_LEN};
 use odyssey_protocol::v1::{Error, OtaRequest, OtaStatus};
 
 const QUEUE: usize = 1;
@@ -64,19 +67,58 @@ impl OtaHandle {
     }
 }
 
+/// Current boot state, shared with the startup future on the same executor.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Boot {
+    /// Local checks or the flash write are still in progress.
+    Starting,
+    /// Boot confirmation ran; OTA is served.
+    Confirmed,
+    /// Startup succeeded; explicit host confirmation is pending.
+    AwaitingConfirmation,
+    /// Startup failed and the application runs without its sensors; nothing may be staged.
+    Failed,
+}
+
 /// Owns the receiver for the life of the firmware. `app_slot` and `supported` are reported in
 /// every status.
-pub async fn run(mut slots: impl Slots, app_slot: u8, supported: u8) -> ! {
+///
+/// Until confirmation, nothing may touch the rollback copy. Only an explicit
+/// `Confirm` after local checks can release the startup future.
+pub async fn run(
+    mut slots: impl Slots,
+    app_slot: u8,
+    supported: u8,
+    boot: &Cell<Boot>,
+    approval: &Signal<NoopRawMutex, ()>,
+) -> ! {
     let mut receiver = Receiver::new();
     loop {
         let frame = REQUESTS.receive().await;
         let input = &frame.bytes[..usize::from(frame.len)];
-        let action = receiver.handle(&mut slots, input).await;
-        let status = receiver.status(app_slot, supported);
+        let (status, reset) = if boot.get() == Boot::Confirmed {
+            let action = receiver.handle(&mut slots, input).await;
+            let status = receiver.status(app_slot, supported);
+            (status, matches!(action, Ok(Action::Reset)))
+        } else {
+            let mut status = receiver.status(app_slot, supported);
+            if boot.get() == Boot::AwaitingConfirmation
+                && Request::decode(input) == Ok(Request::Confirm)
+            {
+                boot.set(Boot::Starting);
+                approval.signal(());
+            }
+            status.error = match boot.get() {
+                Boot::Failed => Code::SensorFailed,
+                Boot::AwaitingConfirmation => Code::AwaitingConfirmation,
+                Boot::Starting | Boot::Confirmed => Code::Starting,
+            };
+            (status, false)
+        };
         REPLIES
             .send(Reply {
                 status: status.encode(),
-                reset: matches!(action, Ok(Action::Reset)),
+                reset,
             })
             .await;
     }

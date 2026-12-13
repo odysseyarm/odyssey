@@ -1,5 +1,7 @@
-//! Odyssey application firmware exposes diagnostics through standard, device-recipient USB
-//! `GET_DESCRIPTOR` requests on endpoint zero. The host does not claim an interface or open a
+//! Odyssey application firmware exposes diagnostics as USB string descriptors.
+//!
+//! The host reads them with standard, device-recipient `GET_DESCRIPTOR` requests on endpoint
+//! zero. The host does not claim an interface or open a
 //! tracker or dongle session. Older firmware may stall these optional requests.
 //!
 //! Startup text starts with [`STARTUP_PREFIX`] and continues with a nonempty printable ASCII

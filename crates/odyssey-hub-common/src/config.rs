@@ -141,6 +141,10 @@ pub struct UiState {
     /// scale anchor when it is right. Applies to every monitor, and a size the
     /// user types still wins over both.
     pub prefer_camera_size: bool,
+    /// Firmware updates that have started and not yet been seen to finish, one per unit.
+    pub firmware_updates: Vec<FirmwareUpdateRecord>,
+    /// Application versions that failed to start on a unit after an update, one per unit.
+    pub failed_firmware: Vec<FailedFirmware>,
 }
 
 /// What a display is, as far as calibration cares: a flat panel has a known
@@ -166,6 +170,45 @@ pub struct MonitorDisplayKind {
 pub struct MonitorScreen {
     pub monitor: MonitorKey,
     pub screen_id: u8,
+}
+
+/// An image a firmware update writes to a unit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum UpdateImage {
+    Bootloader,
+    NetCore,
+    Application,
+}
+
+/// A firmware update that has started on a unit and not yet been seen to finish.
+///
+/// A unit that later appears in its bootloader with a matching record continues
+/// the update without skipping the images already written.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct FirmwareUpdateRecord {
+    pub uuid: [u8; 6],
+    /// The application version the update installs, as the firmware manifest names it.
+    pub app_version: String,
+    /// Images the update has finished writing, in the order they were written.
+    pub written: Vec<UpdateImage>,
+}
+
+/// Why a firmware version that installed did not run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum FirmwareFailure {
+    /// The motion sensor did not start, so the unit rolled back or runs without it.
+    MotionSensor,
+}
+
+/// An application version a unit failed to start, so Desktop stops offering it by itself.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct FailedFirmware {
+    pub uuid: [u8; 6],
+    /// The application version that failed, as the firmware manifest names it.
+    pub app_version: String,
+    pub reason: FirmwareFailure,
 }
 
 impl UiState {
@@ -199,6 +242,32 @@ impl UiState {
         self.display_kinds.retain(|k| k.monitor != monitor);
         self.display_kinds
             .push(MonitorDisplayKind { monitor, kind });
+    }
+
+    /// The unfinished firmware update recorded for the unit `uuid`, if any.
+    pub fn firmware_update(&self, uuid: [u8; 6]) -> Option<&FirmwareUpdateRecord> {
+        self.firmware_updates.iter().find(|r| r.uuid == uuid)
+    }
+
+    /// Records an unfinished update, replacing any earlier one for the same unit.
+    pub fn remember_firmware_update(&mut self, record: FirmwareUpdateRecord) {
+        self.firmware_updates.retain(|r| r.uuid != record.uuid);
+        self.firmware_updates.push(record);
+    }
+
+    pub fn forget_firmware_update(&mut self, uuid: [u8; 6]) {
+        self.firmware_updates.retain(|r| r.uuid != uuid);
+    }
+
+    /// Records that `failure.app_version` failed on its unit, replacing an earlier failure
+    /// of that unit.
+    pub fn remember_failed_firmware(&mut self, failure: FailedFirmware) {
+        self.failed_firmware.retain(|f| f.uuid != failure.uuid);
+        self.failed_firmware.push(failure);
+    }
+
+    pub fn forget_failed_firmware(&mut self, uuid: [u8; 6]) {
+        self.failed_firmware.retain(|f| f.uuid != uuid);
     }
 }
 
@@ -653,6 +722,16 @@ mod tests {
                 kind: DisplayKind::Projector,
             }],
             prefer_camera_size: true,
+            firmware_updates: vec![FirmwareUpdateRecord {
+                uuid: [7; 6],
+                app_version: "0.1.2".into(),
+                written: vec![UpdateImage::Bootloader],
+            }],
+            failed_firmware: vec![FailedFirmware {
+                uuid: [7; 6],
+                app_version: "0.1.3".into(),
+                reason: FirmwareFailure::MotionSensor,
+            }],
         };
 
         block_on(async {
@@ -788,6 +867,35 @@ mod tests {
         state.remember_calibration_screen(other_key(), 2);
         assert_eq!(state.calibration_screen(&key()), None);
         assert_eq!(state.calibration_screen(&other_key()), Some(2));
+    }
+
+    #[test]
+    fn firmware_update_record_is_per_unit_replaced_forgotten_and_loads_when_absent() {
+        let record = |uuid: u8, written: &[UpdateImage]| FirmwareUpdateRecord {
+            uuid: [uuid; 6],
+            app_version: "0.1.2".into(),
+            written: written.to_vec(),
+        };
+        let mut state = UiState::default();
+        state.remember_firmware_update(record(1, &[]));
+        state.remember_firmware_update(record(2, &[]));
+        state.remember_firmware_update(record(1, &[UpdateImage::NetCore]));
+        assert_eq!(state.firmware_updates.len(), 2);
+        assert_eq!(
+            state.firmware_update([1; 6]),
+            Some(&record(1, &[UpdateImage::NetCore]))
+        );
+        let reloaded: UiState = json5::from_str(&serde_json::to_string(&state).unwrap()).unwrap();
+        assert_eq!(reloaded, state);
+        state.forget_firmware_update([1; 6]);
+        assert_eq!(state.firmware_update([1; 6]), None);
+        assert_eq!(state.firmware_update([2; 6]), Some(&record(2, &[])));
+        assert_eq!(
+            json5::from_str::<UiState>(r#"{ "prefer_camera_size": true }"#)
+                .unwrap()
+                .firmware_updates,
+            []
+        );
     }
 
     #[test]

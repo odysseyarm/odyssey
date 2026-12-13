@@ -780,7 +780,7 @@ mod tests {
         assert!(matches!(body, DongleRequest::MarkerOta(request)
             if request.address == [7; 6] && request.frame[..] == [0]));
         let reply = MarkerOtaReply {
-            status: [0x42; odyssey_protocol::ota::STATUS_LEN],
+            status: Some([0x42; odyssey_protocol::ota::STATUS_LEN]),
             max_frame: 20,
             firmware_version: "0.1.4-nightly.20261210.t103752.gf6829a8826cc"
                 .parse()

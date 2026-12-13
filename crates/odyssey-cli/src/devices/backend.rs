@@ -9,6 +9,10 @@ use std::time::{Duration, Instant};
 
 use eros::Context as _;
 use nusb::MaybeFuture as _;
+use odyssey_usb_power::topology::{
+    device_location_parent, display_safe, format_location, normalize_location,
+};
+use odyssey_usb_power::ykush3;
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, Eq, PartialEq)]
 pub(super) struct Device {
@@ -85,8 +89,7 @@ pub(super) fn device_port<'a>(device: &Device, inventory: &'a Inventory) -> Opti
 
 fn usb_port_number(controller: &Controller, physical: u8) -> Option<u8> {
     match controller {
-        // YKUSH3's physical socket 1 corresponds to USB hub port 3.
-        Controller::Ykush3 { .. } => (1..=3).contains(&physical).then(|| 4 - physical),
+        Controller::Ykush3 { .. } => ykush3::usb_port_number(physical),
         Controller::Uhubctl => (physical != 0).then_some(physical),
     }
 }
@@ -130,63 +133,6 @@ fn ykush_devices_use_physical_socket_numbers() {
             "3-4",
             usb_port_number(&controller, other)
         ));
-    }
-}
-
-pub(super) fn normalize_location(location: &str) -> Option<String> {
-    fn component(value: &str) -> Option<String> {
-        if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
-            return None;
-        }
-        let number = value.parse::<u8>().ok()?;
-        (number > 0).then(|| number.to_string())
-    }
-
-    let (bus, chain) = location
-        .split_once('-')
-        .map_or((location, None), |(bus, chain)| (bus, Some(chain)));
-    let mut result = component(bus)?;
-    if let Some(chain) = chain {
-        if chain.is_empty() {
-            return None;
-        }
-        let parts = chain
-            .split('.')
-            .map(component)
-            .collect::<Option<Vec<_>>>()?;
-        result.push('-');
-        result.push_str(&parts.join("."));
-    }
-    Some(result)
-}
-
-fn device_location_parent(location: &str) -> Option<(String, u8)> {
-    let normalized = normalize_location(location)?;
-    let (bus, chain) = normalized.split_once('-')?;
-    let mut parts = chain.split('.').collect::<Vec<_>>();
-    let number = parts.pop()?.parse::<u8>().ok()?;
-    if number == 0 {
-        return None;
-    }
-    let parent = if parts.is_empty() {
-        bus.to_owned()
-    } else {
-        format!("{bus}-{}", parts.join("."))
-    };
-    Some((parent, number))
-}
-
-fn format_location(info: &nusb::DeviceInfo) -> String {
-    let chain = info
-        .port_chain()
-        .iter()
-        .map(u8::to_string)
-        .collect::<Vec<_>>()
-        .join(".");
-    if chain.is_empty() {
-        info.bus_id().to_owned()
-    } else {
-        format!("{}-{chain}", info.bus_id())
     }
 }
 
@@ -370,7 +316,7 @@ pub(super) fn set_all_power(controller: &Controller, hub: &str, on: bool) -> ero
     let Controller::Ykush3 { serial } = controller else {
         eros::bail!("Native all-port switching requires a YKUSH3 controller");
     };
-    yepkit::set_all_power(serial, hub, on)
+    ykush3::set_all_power(serial, hub, on)
 }
 
 pub(super) fn set_power(
@@ -380,7 +326,7 @@ pub(super) fn set_power(
     on: bool,
 ) -> eros::Result<()> {
     match controller {
-        Controller::Ykush3 { serial } => return yepkit::set_power(serial, hub, port, on),
+        Controller::Ykush3 { serial } => return ykush3::set_power(serial, Some(hub), port, on),
         Controller::Uhubctl => {}
     }
     if !valid_location(hub) || port == 0 {
@@ -451,14 +397,6 @@ pub(super) fn set_power(
 
 fn valid_location(location: &str) -> bool {
     normalize_location(location).as_deref() == Some(location)
-}
-
-fn display_safe(value: &str) -> String {
-    value
-        .chars()
-        .filter(|character| !character.is_control())
-        .take(128)
-        .collect()
 }
 
 /// Hides every hub whose port path after the bus matches a controller's parent,

@@ -71,13 +71,16 @@ pub(crate) fn is_negotiated(origin: Origin) -> bool {
 }
 
 pub(crate) fn ota_ready(origin: Origin) -> bool {
-    let Origin::Ble {
-        session: Some(session),
-    } = origin
-    else {
-        return false;
-    };
-    NEGOTIATED.lock(|state| state.get().ble.is_some_and(|(id, _)| id == session))
+    NEGOTIATED.lock(|state| {
+        let links = state.get();
+        match origin {
+            Origin::UsbBulk { generation } => links.usb.is_some_and(|(id, _)| id == generation),
+            Origin::Ble {
+                session: Some(session),
+            } => links.ble.is_some_and(|(id, _)| id == session),
+            Origin::Ble { session: None } => false,
+        }
+    })
 }
 
 pub(crate) fn set_negotiated(origin: Origin, compatible: bool) {

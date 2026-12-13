@@ -1,7 +1,7 @@
 //! Accessory links own separate slots. Tracker queues and reconnect policy stay independent.
 //!
-//! Marker OTA relays each frame as an acknowledged GATT write followed by a status read. The
-//! dongle does not interpret the frame or status.
+//! Marker OTA control frames use write/read. Data writes and their notifications travel
+//! separately so the host can keep several writes in flight.
 use core::cell::{Cell, RefCell};
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
@@ -302,9 +302,6 @@ pub(crate) fn submit_marker_ota(
     key: WireKey,
     request: MarkerOtaExchange,
 ) -> Result<(), WireError> {
-    if request.frame.is_empty() {
-        return Err(WireError::InvalidArgument);
-    }
     queue_marker_command(
         request.address,
         Queued {
@@ -771,6 +768,8 @@ async fn accessory_session(
                     }
                 }
             }
+            let mut receipts = None;
+            let mut outstanding = 0;
             loop {
                 let queued = COMMANDS[slot].receive().await;
                 if queued.epoch != epoch {
@@ -796,6 +795,64 @@ async fn accessory_session(
                             pending.set(None);
                             continue;
                         }
+                        let data = matches!(
+                            odyssey_protocol::ota::Request::decode(&request.frame),
+                            Ok(odyssey_protocol::ota::Request::Data { .. })
+                        );
+                        if request.frame.is_empty() || data {
+                            if (data && outstanding == marker_control::OTA_WINDOW)
+                                || (!data && outstanding == 0)
+                            {
+                                reply.send(Err(WireError::InvalidArgument), epoch).await;
+                                pending.set(None);
+                                continue;
+                            }
+                            let operation = async {
+                                if receipts.is_none() {
+                                    receipts = Some(
+                                        client
+                                            .subscribe(characteristic, false)
+                                            .await
+                                            .map_err(|_| Error::Gatt)?,
+                                    );
+                                }
+                                if data {
+                                    client
+                                        .write_characteristic_without_response(
+                                            characteristic,
+                                            &request.frame,
+                                        )
+                                        .await
+                                        .map_err(|_| Error::Gatt)?;
+                                    outstanding += 1;
+                                    Ok::<_, Error>(None)
+                                } else {
+                                    let receipt =
+                                        receipts.as_mut().ok_or(Error::Gatt)?.next().await;
+                                    outstanding -= 1;
+                                    Ok(Some(receipt.as_ref().try_into().map_err(|_| Error::Gatt)?))
+                                }
+                            };
+                            let status = with_timeout(Duration::from_secs(5), operation)
+                                .await
+                                .map_err(|_| Error::Timeout)??;
+                            reply
+                                .send(
+                                    Ok(MarkerOtaReply {
+                                        status,
+                                        max_frame: ota_frame,
+                                        firmware_version: marker_version.clone(),
+                                    }),
+                                    epoch,
+                                )
+                                .await;
+                            pending.set(None);
+                            continue;
+                        }
+                        if outstanding != 0 {
+                            // Disconnect rather than carry stale notifications into another upload.
+                            return Err(Error::Gatt);
+                        }
                         let write = with_timeout(
                             Duration::from_secs(5),
                             client.write_characteristic(characteristic, &request.frame),
@@ -818,7 +875,7 @@ async fn accessory_session(
                                 )
                                 .await
                                 {
-                                    Ok(Ok(len)) if len == status.len() => Ok(status),
+                                    Ok(Ok(len)) if len == status.len() => Ok(Some(status)),
                                     Ok(_) => Err(Error::Gatt),
                                     Err(_) => Err(Error::Timeout),
                                 }
@@ -1074,11 +1131,11 @@ mod tests {
         data[2..18].copy_from_slice(&uuid);
         data[18] = odyssey_protocol::MARKER_PAIRING_STATE_REVISION;
         data[19] = marker_control::ENROLLMENT_SECONDS;
-        assert_eq!(advertised_pairing_window(&data), Some(30));
+        assert_eq!(advertised_pairing_window(&data), Some(180));
         assert_eq!(advertised_profile(&data), Some(Profile::MarkerControlBoard));
         data[19] = 0;
         assert_eq!(advertised_pairing_window(&data), Some(0));
-        data[19] = 31;
+        data[19] = 181;
         assert_eq!(advertised_pairing_window(&data), None);
         data[19] = 1;
         data[18] += 1;

@@ -38,13 +38,22 @@ pub(super) fn is_ats_lite(device_type: &str) -> bool {
     matches!(device_type, "atslite1" | "legacy-atslite1")
 }
 
+/// Whether the app can bring a unit running bootloader `installed` up to what `target`
+/// requires over OTA: it already does, or the release carries a stage2 bootloader to stage first.
+pub(super) fn ota_can_carry_bootloader(
+    target: &firmware::FirmwareEntry,
+    installed: &semver::Version,
+) -> bool {
+    target.requires_bootloader <= *installed || target.files.contains_key("stage2-bootloader")
+}
+
 /// Whether an ATS Lite has to be updated over USB because Bluetooth is not
 /// allowed for it yet.
 ///
 /// Only ATS Lite reached over BLE through the dongle (`Transport::UsbMux`) is
 /// ever forced. It is forced when the unit reports no bootloader at the floor
 /// (see `RADIO_OTA_MIN_BOOTLOADER` for why), or when the target needs a newer
-/// bootloader than the reported one, because radio OTA never writes a bootloader.
+/// bootloader than the reported one and carries none to stage first.
 fn ats_ble_update_needs_usb(
     device_type: &str,
     device: &Device,
@@ -54,7 +63,7 @@ fn ats_ble_update_needs_usb(
     if !is_ats_lite(device_type) || device.transport != Transport::UsbMux {
         return false;
     }
-    radio_ota_bootloader.is_none_or(|installed| target.requires_bootloader > *installed)
+    radio_ota_bootloader.is_none_or(|installed| !ota_can_carry_bootloader(target, installed))
 }
 
 #[cfg(test)]
@@ -193,22 +202,30 @@ pub(super) fn check_for_update_with_bootloader(
         && device.transport == Transport::UsbMux
         && (device.events_connected || update_required && radio_ota_bootloader.is_some());
     if device.dfu != DfuMode::None || device.control || radio_ota {
-        if !matches!(current_state, FirmwareUpdateState::Available { .. }) {
-            if is_dfu_device {
+        if is_dfu_device {
+            if !matches!(current_state, FirmwareUpdateState::Recover { .. }) {
                 tracing::info!(
-                    "DFU device {:02x?} (PID 0x{:04x}) ready to flash -> {}",
+                    "DFU device {:02x?} (PID 0x{:04x}) can recover -> {}",
                     device_uuid,
                     pid,
                     available_version
                 );
-            } else {
-                tracing::info!(
-                    "Update available for {:02x?}: {} -> {}",
-                    device_uuid,
-                    format_version(device_version),
-                    available_version
-                );
             }
+            return FirmwareUpdateState::Recover {
+                current: device_version,
+                available: available_version,
+                device_type: device_type.to_string(),
+                vid,
+                pid,
+            };
+        }
+        if !matches!(current_state, FirmwareUpdateState::Available { .. }) {
+            tracing::info!(
+                "Update available for {:02x?}: {} -> {}",
+                device_uuid,
+                format_version(device_version),
+                available_version
+            );
         }
         return FirmwareUpdateState::Available {
             current: device_version,
@@ -249,7 +266,7 @@ mod tests {
     fn dfu_only_runtime_is_updatable_but_unknown_version_never_counts_as_recovery() {
         let manifest: FirmwareManifest = serde_json::from_value(serde_json::json!({
             "version": 2,
-            "devices": { "marker-control-board": { "firmwares": [{
+            "devices": { "marker-control-board": { "oldest_updatable_bootloader": "0.0.0", "firmwares": [{
                 "version": "0.1.1", "requires_bootloader": "0.0.1", "requires_netcore": "0.0.0",
                 "min_desktop": "0.7.3",
                 "files": { "app": { "sha256": "unused", "size": 1 } }
@@ -294,7 +311,7 @@ mod tests {
         assert!(is_in_bootloader(&device));
         assert!(matches!(
             check_for_update(&manifest, &device, &FirmwareUpdateState::Idle),
-            FirmwareUpdateState::Available { .. }
+            FirmwareUpdateState::Recover { .. }
         ));
     }
 
@@ -303,7 +320,7 @@ mod tests {
         let make_manifest = |versions: &[&str]| {
             serde_json::from_value(serde_json::json!({
                 "version": 2,
-                "devices": { "marker-control-board": { "firmwares": versions.iter().map(|version| {
+                "devices": { "marker-control-board": { "oldest_updatable_bootloader": "0.0.0", "firmwares": versions.iter().map(|version| {
                     serde_json::json!({
                         "version": version,
                         "requires_bootloader": "0.0.1",
@@ -383,7 +400,7 @@ mod tests {
         let newer = "0.1.1-nightly.20261111.t020000.g000000000002";
         let manifest: FirmwareManifest = serde_json::from_value(serde_json::json!({
             "version": 2,
-            "devices": { "marker-control-board": { "firmwares": [{
+            "devices": { "marker-control-board": { "oldest_updatable_bootloader": "0.0.0", "firmwares": [{
                 "version": older, "requires_bootloader": "0.0.1", "requires_netcore": "0.0.0",
                 "min_desktop": "0.7.3",
                 "files": { "app": { "sha256": "unused", "size": 1 } }
@@ -416,7 +433,7 @@ mod tests {
     fn ats_ble_netcore_update_requires_reported_bounded_retry_bootloader() {
         let manifest: FirmwareManifest = serde_json::from_value(serde_json::json!({
             "version": 2,
-            "devices": { "atslite1": { "firmwares": [
+            "devices": { "atslite1": { "oldest_updatable_bootloader": "0.0.0", "firmwares": [
                 {
                     "version": "0.3.0",
                     "requires_bootloader": "0.2.0",
@@ -485,5 +502,120 @@ mod tests {
             check_for_update(&manifest, &device, &FirmwareUpdateState::Idle),
             FirmwareUpdateState::NeedsUsbConnection { .. }
         ));
+    }
+
+    fn device_in_dfu() -> Device {
+        Device {
+            uuid: [1; 6],
+            transport: Transport::Usb,
+            control: false,
+            dfu: DfuMode::Bootloader,
+            auto_transport: false,
+            firmware_identity: FirmwareVersion::default(),
+            firmware_version: [0, 0, 0],
+            events_transport: EventsTransport::Wired,
+            events_connected: false,
+            product_id: 0x5211,
+            name: [0; 33],
+            netcore_version: FirmwareVersion::default(),
+            netcore_known: false,
+            bootloader_version: FirmwareVersion::default(),
+            gate: DeviceGate::None,
+        }
+    }
+
+    fn atslite_manifest(oldest_updatable_bootloader: &str) -> FirmwareManifest {
+        serde_json::from_value(serde_json::json!({
+            "version": 2,
+            "devices": { "atslite1": { "oldest_updatable_bootloader": oldest_updatable_bootloader, "firmwares": [{
+                "version": "0.3.0",
+                "requires_bootloader": "0.0.6",
+                "requires_netcore": "0.0.0",
+                "min_desktop": "0.0.0",
+                "files": {
+                    "app-a": { "sha256": "unused", "size": 8 },
+                    "app-b": { "sha256": "unused", "size": 8 }
+                }
+            }] } }
+        }))
+        .expect("valid fixture")
+    }
+
+    #[test]
+    fn unit_in_stage2_dfu_is_offered_recovery_not_an_update() {
+        let device = device_in_dfu();
+        let manifest = atslite_manifest("0.0.0");
+        let reported = semver::Version::new(0, 0, 6);
+        assert!(matches!(
+            check_for_update_with_bootloader(
+                &manifest,
+                &device,
+                &FirmwareUpdateState::Idle,
+                Some(&reported),
+            ),
+            FirmwareUpdateState::Recover { .. }
+        ));
+        assert!(matches!(
+            check_for_update_with_bootloader(&manifest, &device, &FirmwareUpdateState::Idle, None),
+            FirmwareUpdateState::BootloaderUnknown
+        ));
+    }
+
+    #[test]
+    fn unit_in_stage2_dfu_below_the_oldest_updatable_bootloader_needs_a_factory_update() {
+        let device = device_in_dfu();
+        let manifest = atslite_manifest("0.0.6");
+        let reported = semver::Version::new(0, 0, 5);
+        assert!(matches!(
+            check_for_update_with_bootloader(
+                &manifest,
+                &device,
+                &FirmwareUpdateState::Idle,
+                Some(&reported),
+            ),
+            FirmwareUpdateState::IncompatibleBootloader
+        ));
+    }
+
+    #[test]
+    fn bluetooth_update_needs_usb_only_when_it_cannot_carry_the_bootloader() {
+        let entry = |with_stage2: bool| {
+            let mut files = std::collections::HashMap::new();
+            if with_stage2 {
+                files.insert(
+                    "stage2-bootloader".to_string(),
+                    firmware::FileEntry {
+                        sha256: "unused".into(),
+                        size: 8,
+                        version: Some(semver::Version::new(0, 0, 6)),
+                    },
+                );
+            }
+            firmware::FirmwareEntry {
+                version: "0.3.0".into(),
+                requires_bootloader: semver::Version::new(0, 0, 6),
+                requires_netcore: semver::Version::new(0, 0, 0),
+                min_desktop: "0.0.0".into(),
+                files,
+                released: None,
+            }
+        };
+        let mut device = device_in_dfu();
+        device.dfu = DfuMode::None;
+        device.transport = Transport::UsbMux;
+        let old = semver::Version::new(0, 0, 5);
+        let current = semver::Version::new(0, 0, 6);
+        for (with_stage2, installed, forced) in [
+            (true, Some(&old), false),
+            (false, Some(&old), true),
+            (false, Some(&current), false),
+            (true, None, true),
+        ] {
+            assert_eq!(
+                ats_ble_update_needs_usb("atslite1", &device, &entry(with_stage2), installed),
+                forced,
+                "stage2 in release: {with_stage2}, installed {installed:?}"
+            );
+        }
     }
 }

@@ -39,6 +39,9 @@ mod version;
 /// Since: Odyssey Desktop 0.7.4.
 ///
 pub mod accessory;
+/// Since: Unreleased.
+///
+pub mod bootloader_diagnostics;
 /// Since: Odyssey Desktop 0.6.0.
 ///
 pub mod control;
@@ -54,8 +57,6 @@ pub mod marker_control;
 /// Since: Unreleased.
 ///
 pub mod marker_hint;
-/// Since: Unreleased.
-///
 pub mod usb_diagnostics;
 /// Since: Unreleased.
 ///

@@ -462,20 +462,18 @@ impl DeviceHandler {
             .collect()
     }
 
-    /// The Bluetooth links, standby first. The firmware answers radio update frames only
-    /// on Bluetooth, so one sent over USB would wait out its timeout before failing over.
-    fn radio_links(&self) -> Vec<VmDevice> {
-        let events_over_radio = self.device.events_transport == EventsTransport::Bluetooth;
+    /// The links an OTA frame can take, in the order to try them. A wired unit answers on
+    /// its USB events device. A unit reached over Bluetooth answers on the standby link
+    /// first, then on the events device.
+    fn ota_links(&self) -> Vec<VmDevice> {
+        if self.device.events_transport == EventsTransport::Wired {
+            return self.connections.events_device.iter().cloned().collect();
+        }
         self.standby
             .as_ref()
             .map(|link| &link.device)
             .into_iter()
-            .chain(
-                self.connections
-                    .events_device
-                    .iter()
-                    .filter(|_| events_over_radio),
-            )
+            .chain(self.connections.events_device.iter())
             .cloned()
             .collect()
     }

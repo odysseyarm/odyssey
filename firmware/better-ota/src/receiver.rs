@@ -16,13 +16,18 @@ const MAX_WRITE: usize = (MAX_FRAME - 5).next_multiple_of(WRITE_ALIGNMENT);
 /// Data payload copied here so the backend sees a word-aligned buffer, since a frame sits at an
 /// arbitrary offset inside the packet it arrived in.
 #[repr(align(4))]
-struct AlignedWrite([u8; MAX_WRITE]);
+struct AlignedWrite<const N: usize>([u8; N]);
 
 /// Flash slot operations used by the receiver. One implementation per board owns the flash
 /// layout and is the only code that touches boot metadata.
 pub trait Slots {
     /// Usable image capacity after backend reservations.
     fn capacity(&self, image: Image) -> u32;
+    /// Whether a transfer of `image` may start. A backend refuses with [`Code::Starting`] while
+    /// the flash it would overwrite still backs a pending revert.
+    fn begin_allowed(&mut self, _image: Image) -> Result<(), Code> {
+        Ok(())
+    }
     /// Writes bytes at aligned image offset. `offset` and `data.len()` are multiples of 4 and
     /// `data` is word aligned; an image's last write is padded with `0xff`. A write at offset 0
     /// starts a new image, so the backend erases what it needs there.
@@ -58,12 +63,17 @@ pub trait Slots {
         size: u32,
     ) -> impl core::future::Future<Output = Result<(), Code>>;
     /// Writes durable activation metadata so the bootloader runs the staged images on the next
-    /// reset. `None` means that image was not staged. An `Ok` return commits the update.
-    fn commit(
-        &mut self,
-        app_size: Option<u32>,
-        netcore_size: Option<u32>,
-    ) -> impl core::future::Future<Output = Result<(), Code>>;
+    /// reset. An `Ok` return commits the update.
+    fn commit(&mut self, staged: Staged) -> impl core::future::Future<Output = Result<(), Code>>;
+}
+
+/// Sizes from `Begin` of the images staged for a commit. `None` means that image was not staged.
+/// The net core and the bootloader share one staging area, so at most one of them is `Some`.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Staged {
+    pub app: Option<u32>,
+    pub netcore: Option<u32>,
+    pub bootloader: Option<u32>,
 }
 
 /// What the transport does after sending the status reply.
@@ -91,10 +101,9 @@ struct Transfer {
 pub struct Receiver {
     error: Code,
     transfer: Option<Transfer>,
-    app_size: Option<u32>,
-    netcore_size: Option<u32>,
+    staged: Staged,
     /// SHA-256 of each staged image as read back from flash, indexed by `Image as usize`.
-    digests: [[u8; 32]; 2],
+    digests: [[u8; 32]; 3],
 }
 
 impl Default for Receiver {
@@ -109,9 +118,12 @@ impl Receiver {
         Self {
             error: Code::Ok,
             transfer: None,
-            app_size: None,
-            netcore_size: None,
-            digests: [[0; 32]; 2],
+            staged: Staged {
+                app: None,
+                netcore: None,
+                bootloader: None,
+            },
+            digests: [[0; 32]; 3],
         }
     }
 
@@ -131,11 +143,17 @@ impl Receiver {
                 let Some(write_size) = size.checked_add(3).map(|value| value & !3) else {
                     return self.fail(Code::Size);
                 };
+                let mut capacity = slots.capacity(image);
+                if image == Image::Application {
+                    capacity = capacity.saturating_sub(4);
+                }
                 if self.transfer.is_some() {
                     Err(Code::Busy)
-                } else if size < MIN_IMAGE_SIZE || write_size > slots.capacity(image) {
+                } else if let Err(code) = slots.begin_allowed(image) {
+                    Err(code)
+                } else if size < MIN_IMAGE_SIZE || write_size > capacity {
                     Err(Code::Size)
-                } else if self.staged_size(image).is_some() {
+                } else if self.staged_size(image).is_some() || self.staging_area_taken(image) {
                     Err(Code::Busy)
                 } else {
                     self.transfer = Some(Transfer {
@@ -149,6 +167,7 @@ impl Receiver {
             }
             Request::Data { offset, data } => self.data(slots, offset, data).await,
             Request::Commit => self.commit(slots).await,
+            Request::Confirm => Err(Code::State),
             Request::Abort => {
                 self.abort();
                 Ok(Action::Continue)
@@ -169,8 +188,7 @@ impl Receiver {
             error: self.error,
             app_slot,
             supported,
-            staged: u8::from(self.app_size.is_some())
-                | (u8::from(self.netcore_size.is_some()) << 1),
+            staged: self.staged_mask(),
             receiving: self.transfer.map(|transfer| transfer.image),
             offset: self.transfer.map_or(0, |transfer| transfer.offset),
         }
@@ -179,8 +197,7 @@ impl Receiver {
     /// Drops in-memory partial and staged state without changing boot metadata.
     pub fn abort(&mut self) {
         self.transfer = None;
-        self.app_size = None;
-        self.netcore_size = None;
+        self.staged = Staged::default();
     }
 
     async fn data(
@@ -249,16 +266,21 @@ impl Receiver {
             self.abort();
             return Err(Code::Checksum);
         }
-        if slots.valid(transfer.image, transfer.size).await.is_err() {
+        if (transfer.image == Image::Application
+            && (transfer.size % 8 != 4 || !data.ends_with(b"OTA5")))
+            || slots.valid(transfer.image, transfer.size).await.is_err()
+        {
             self.abort();
             return Err(Code::Image);
         }
         self.digests[transfer.image as usize] = hash.finalize();
         self.transfer = None;
-        match transfer.image {
-            Image::Application => self.app_size = Some(transfer.size),
-            Image::NetCore => self.netcore_size = Some(transfer.size),
-        }
+        let slot = match transfer.image {
+            Image::Application => &mut self.staged.app,
+            Image::NetCore => &mut self.staged.netcore,
+            Image::Bootloader => &mut self.staged.bootloader,
+        };
+        *slot = Some(transfer.size);
         Ok(Action::Continue)
     }
 
@@ -266,30 +288,45 @@ impl Receiver {
         if self.transfer.is_some() {
             return Err(Code::Busy);
         }
-        if self.app_size.is_none() && self.netcore_size.is_none() {
+        if self.staged_mask() == 0 {
             return Err(Code::State);
+        }
+        if let Some(size) = self.staged.app {
+            // Keep the tag outside the verified image and persist it before activation.
+            let offset = size;
+            let tag = crate::TRIAL_TAG.to_le_bytes();
+            let word = AlignedWrite(tag);
+            let mut readback = AlignedWrite([0; 4]);
+            if slots
+                .write(Image::Application, offset, &word.0)
+                .await
+                .is_err()
+                || slots
+                    .read(Image::Application, offset, &mut readback.0)
+                    .await
+                    .is_err()
+                || readback.0 != tag
+            {
+                self.abort();
+                return Err(Code::Flash);
+            }
         }
         if let Err(error) = self.write_headers(slots).await {
             self.abort();
             return Err(error);
         }
-        if slots
-            .commit(self.app_size, self.netcore_size)
-            .await
-            .is_err()
-        {
+        if slots.commit(self.staged).await.is_err() {
             self.abort();
             return Err(Code::Flash);
         }
-        self.app_size = None;
-        self.netcore_size = None;
+        self.staged = Staged::default();
         Ok(Action::Reset)
     }
 
     /// Writes each staged image's integrity header: the board's component, the size from `Begin`
     /// and the SHA-256 taken over the flash read-back that passed the CRC-32 check.
     async fn write_headers(&self, slots: &mut impl Slots) -> Result<(), Code> {
-        for image in [Image::Application, Image::NetCore] {
+        for image in [Image::Application, Image::NetCore, Image::Bootloader] {
             let Some(size) = self.staged_size(image) else {
                 continue;
             };
@@ -301,8 +338,25 @@ impl Receiver {
 
     fn staged_size(&self, image: Image) -> Option<u32> {
         match image {
-            Image::Application => self.app_size,
-            Image::NetCore => self.netcore_size,
+            Image::Application => self.staged.app,
+            Image::NetCore => self.staged.netcore,
+            Image::Bootloader => self.staged.bootloader,
+        }
+    }
+
+    fn staged_mask(&self) -> u8 {
+        [Image::Application, Image::NetCore, Image::Bootloader]
+            .into_iter()
+            .filter(|image| self.staged_size(*image).is_some())
+            .fold(0, |mask, image| mask | image.bit())
+    }
+
+    /// The net core and the bootloader stage into the same flash area.
+    fn staging_area_taken(&self, image: Image) -> bool {
+        match image {
+            Image::Application => false,
+            Image::NetCore => self.staged.bootloader.is_some(),
+            Image::Bootloader => self.staged.netcore.is_some(),
         }
     }
 
@@ -319,17 +373,20 @@ mod tests {
     use firmware_image::Component;
     use odyssey_protocol::ota::{self, Code, Image, Request};
 
-    use super::{Action, Receiver, Slots};
+    use super::{Action, Receiver, Slots, Staged};
+
+    const APP: &[u8] = b"test-appOTA5";
 
     struct Flash {
         app: [u8; 256],
         netcore: [u8; 256],
+        bootloader: [u8; 256],
         capacity: u32,
         fail_write: bool,
         fail_read: bool,
         fail_valid: bool,
         fail_commit: bool,
-        committed: Option<(Option<u32>, Option<u32>)>,
+        committed: Option<Staged>,
         writes: std::vec::Vec<(Image, u32, std::vec::Vec<u8>)>,
         headers: std::vec::Vec<[u8; firmware_image::DFU_HEADER_LEN]>,
         headers_at_commit: Option<usize>,
@@ -339,6 +396,7 @@ mod tests {
             Self {
                 app: [0xff; 256],
                 netcore: [0xff; 256],
+                bootloader: [0xff; 256],
                 capacity: 256,
                 fail_write: false,
                 fail_read: false,
@@ -354,6 +412,7 @@ mod tests {
             match image {
                 Image::Application => &mut self.app,
                 Image::NetCore => &mut self.netcore,
+                Image::Bootloader => &mut self.bootloader,
             }
         }
     }
@@ -390,6 +449,7 @@ mod tests {
             match image {
                 Image::Application => Component::Lite1App,
                 Image::NetCore => Component::Lite1NetCore,
+                Image::Bootloader => Component::Lite1SecureBootloader,
             }
         }
         async fn write_header(
@@ -400,12 +460,12 @@ mod tests {
             self.headers.push(*header);
             Ok(())
         }
-        async fn commit(&mut self, app: Option<u32>, netcore: Option<u32>) -> Result<(), Code> {
+        async fn commit(&mut self, staged: Staged) -> Result<(), Code> {
             if self.fail_commit {
                 return Err(Code::Flash);
             }
             self.headers_at_commit = Some(self.headers.len());
-            self.committed = Some((app, netcore));
+            self.committed = Some(staged);
             Ok(())
         }
     }
@@ -460,12 +520,12 @@ mod tests {
             size,
             crc32: 0,
         };
-        flash.capacity = 11;
+        flash.capacity = 15;
         assert_eq!(
             request(&mut receiver, &mut flash, begin(9)),
             Err(Code::Size)
         );
-        flash.capacity = 12;
+        flash.capacity = 16;
         assert_eq!(
             request(&mut receiver, &mut flash, begin(9)),
             Ok(Action::Continue)
@@ -482,13 +542,12 @@ mod tests {
         let mut receiver = Receiver::new();
         let mut flash = Flash::new();
         let netcore = [1, 2, 3, 4, 5, 6, 7, 8];
-        let app = [9, 8, 7, 6, 5, 4, 3, 2];
         assert_eq!(
             transfer(&mut receiver, &mut flash, Image::NetCore, &netcore),
             Ok(Action::Continue)
         );
         assert_eq!(
-            transfer(&mut receiver, &mut flash, Image::Application, &app),
+            transfer(&mut receiver, &mut flash, Image::Application, APP),
             Ok(Action::Continue)
         );
         assert_eq!(receiver.status(1, 3).staged, 3);
@@ -496,7 +555,15 @@ mod tests {
             request(&mut receiver, &mut flash, Request::Commit),
             Ok(Action::Reset)
         );
-        assert_eq!(flash.committed, Some((Some(8), Some(8))));
+        assert_eq!(
+            flash.committed,
+            Some(Staged {
+                app: Some(12),
+                netcore: Some(8),
+                bootloader: None
+            })
+        );
+        assert_eq!(&flash.app[12..16], b"HOST");
     }
 
     #[test]
@@ -543,7 +610,7 @@ mod tests {
         flash.fail_write = false;
         flash.fail_valid = true;
         assert_eq!(
-            transfer(&mut receiver, &mut flash, Image::Application, &bytes),
+            transfer(&mut receiver, &mut flash, Image::Application, APP),
             Err(Code::Image)
         );
         assert_eq!(
@@ -620,13 +687,7 @@ mod tests {
             request(&mut receiver, &mut flash, Request::Commit),
             Err(Code::State)
         );
-        transfer(
-            &mut receiver,
-            &mut flash,
-            Image::Application,
-            &[1, 2, 3, 4, 5, 6, 7, 8],
-        )
-        .unwrap();
+        transfer(&mut receiver, &mut flash, Image::Application, APP).unwrap();
         request(&mut receiver, &mut flash, Request::Abort).unwrap();
         assert_eq!(
             request(&mut receiver, &mut flash, Request::Commit),
@@ -640,12 +701,12 @@ mod tests {
         let mut receiver = Receiver::new();
         let mut flash = Flash::new();
         let bytes = [1, 2, 3, 4, 5, 6, 7, 8, 9];
-        transfer(&mut receiver, &mut flash, Image::Application, &bytes).unwrap();
+        transfer(&mut receiver, &mut flash, Image::NetCore, &bytes).unwrap();
         assert_eq!(
             flash.writes[0].2,
             [1, 2, 3, 4, 5, 6, 7, 8, 9, 0xff, 0xff, 0xff]
         );
-        assert_eq!(ota::crc32(&flash.app[..9]), ota::crc32(&bytes));
+        assert_eq!(ota::crc32(&flash.netcore[..9]), ota::crc32(&bytes));
         assert_eq!(
             request(&mut receiver, &mut flash, Request::Commit),
             Ok(Action::Reset)
@@ -653,8 +714,35 @@ mod tests {
     }
 
     #[test]
+    fn rejects_applications_without_an_aligned_trial_word() {
+        let mut receiver = Receiver::new();
+        let mut flash = Flash::new();
+        for app in [b"old firmware".as_slice(), b"bad alignmentOTA5"] {
+            assert_eq!(
+                transfer(&mut receiver, &mut flash, Image::Application, app),
+                Err(Code::Image)
+            );
+            assert_eq!(receiver.status(1, 3).staged, 0);
+        }
+    }
+
+    #[test]
+    fn unreadable_trial_tag_prevents_activation() {
+        let mut receiver = Receiver::new();
+        let mut flash = Flash::new();
+        transfer(&mut receiver, &mut flash, Image::Application, APP).unwrap();
+        flash.fail_read = true;
+        assert_eq!(
+            request(&mut receiver, &mut flash, Request::Commit),
+            Err(Code::Flash)
+        );
+        assert!(flash.committed.is_none());
+    }
+
+    #[test]
     fn commit_writes_header_from_component_size_and_readback_sha256_before_activation() {
-        let bytes = [0x2a; 73];
+        let mut bytes = [0x2a; 76];
+        bytes[72..].copy_from_slice(b"OTA5");
         let mut hash = firmware_image::Sha256::new();
         hash.update(&bytes);
         let digest = hash.finalize();
@@ -668,7 +756,7 @@ mod tests {
         );
         assert_eq!(
             flash.headers,
-            [firmware_image::dfu_header(Component::Lite1App, 73, &digest)]
+            [firmware_image::dfu_header(Component::Lite1App, 76, &digest)]
         );
         assert_eq!(flash.headers_at_commit, Some(1));
     }
@@ -704,5 +792,44 @@ mod tests {
         );
         assert!(flash.headers.is_empty());
         assert_eq!(flash.committed, None);
+    }
+
+    #[test]
+    fn bootloader_stages_with_app_but_excludes_netcore() {
+        let bytes = [1, 2, 3, 4, 5, 6, 7, 8];
+        let mut receiver = Receiver::new();
+        let mut flash = Flash::new();
+        transfer(&mut receiver, &mut flash, Image::Bootloader, &bytes).unwrap();
+        transfer(&mut receiver, &mut flash, Image::Application, APP).unwrap();
+        assert_eq!(receiver.status(1, 7).staged, 0b101);
+        let begin = |image| Request::Begin {
+            image,
+            size: 8,
+            crc32: 0,
+        };
+        assert_eq!(
+            request(&mut receiver, &mut flash, begin(Image::NetCore)),
+            Err(Code::Busy)
+        );
+        assert_eq!(
+            request(&mut receiver, &mut flash, Request::Commit),
+            Ok(Action::Reset)
+        );
+        assert_eq!(
+            flash.committed,
+            Some(Staged {
+                app: Some(12),
+                netcore: None,
+                bootloader: Some(8)
+            })
+        );
+        assert_eq!(flash.headers.len(), 2);
+
+        let mut receiver = Receiver::new();
+        transfer(&mut receiver, &mut flash, Image::NetCore, &bytes).unwrap();
+        assert_eq!(
+            request(&mut receiver, &mut flash, begin(Image::Bootloader)),
+            Err(Code::Busy)
+        );
     }
 }

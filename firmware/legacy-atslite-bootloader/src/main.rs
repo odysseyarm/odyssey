@@ -8,7 +8,7 @@
 use core::cell::RefCell;
 use core::sync::atomic::Ordering;
 
-use better_boot::{BootState, BootStateManager};
+use better_boot::{BootState, BootStateManager, NetcoreVersionRecord};
 use better_dfu::consts::DfuAttributes;
 use better_dfu::{Control, DfuTarget, FirmwareWriter, ResetDeferred, usb_dfu};
 use cortex_m_rt::exception;
@@ -23,6 +23,7 @@ use embassy_sync::blocking_mutex::Mutex;
 use embassy_time::{Duration, Timer};
 use embassy_usb::{Builder, msos};
 use embedded_storage::nor_flash::NorFlash;
+use odyssey_protocol::bootloader_diagnostics::{self, DfuReason};
 use panic_probe as _;
 
 embassy_nrf::bind_interrupts!(struct Irqs {
@@ -66,6 +67,17 @@ const APP_DFU_FLAG_ADDR: u32 = 0x2006FF00;
 fn get_pcd_region() -> &'static PcdRegion {
     // SAFETY: this aligned SRAM range is reserved for PCD by both core layouts.
     unsafe { PcdRegion::at(PCD_REGION_ADDR as usize) }
+}
+
+/// False while stage1 waits for the application to confirm a stage2 trial. The DFU region then
+/// holds the stage2 that a revert copies back, so net-core and bootloader writes must not touch it.
+fn stage1_is_confirmed() -> bool {
+    unsafe extern "C" {
+        static __stage1_state_start: u32;
+    }
+    // SAFETY: Linker symbol points to aligned, readable stage-one state flash.
+    let word = unsafe { core::ptr::read_volatile(&raw const __stage1_state_start) };
+    better_boot::stage1_confirmed(word)
 }
 
 fn get_app_dfu_flag() -> &'static mut AppDfuFlag {
@@ -172,6 +184,16 @@ impl<'d> FirmwareWriter for DualBankFlashWriter<'d> {
             actual_target
         );
 
+        if !matches!(actual_target, DfuTarget::AppBankA | DfuTarget::AppBankB)
+            && !stage1_is_confirmed()
+        {
+            defmt::warn!(
+                "Refusing write to {:?}: stage1 is not confirmed",
+                actual_target
+            );
+            return Err(());
+        }
+
         let (bank_start, bank_end) = self.get_bank_range(actual_target);
 
         if bank_start == 0 {
@@ -206,20 +228,6 @@ impl<'d> FirmwareWriter for DualBankFlashWriter<'d> {
         let is_app = matches!(actual_target, DfuTarget::AppBankA | DfuTarget::AppBankB);
         if offset == 0 && !is_app {
             clear_netcore_dfu_info(self.flash)?;
-            // A stale stage1 swap must not consume this replacement staging payload.
-            unsafe extern "C" {
-                static __stage1_state_start: u32;
-            }
-            let state = &raw const __stage1_state_start as u32;
-            self.flash.lock(|flash_cell| {
-                let mut flash = flash_cell.borrow_mut();
-                flash
-                    .erase(state, state + PAGE_SIZE as u32)
-                    .map_err(|_| ())?;
-                flash
-                    .write(state, &better_boot::BOOT_MAGIC.to_le_bytes())
-                    .map_err(|_| ())
-            })?;
             let pcd = get_pcd_region();
             pcd.cmd.clear();
             pcd.status.clear();
@@ -342,26 +350,12 @@ impl<'d> FirmwareWriter for DualBankFlashWriter<'d> {
                 let stage1_state_addr = unsafe { &__stage1_state_start as *const u32 as usize };
 
                 self.flash.lock(|flash_cell| {
-                    let mut flash = flash_cell.borrow_mut();
-
-                    let page_start = stage1_state_addr & !(PAGE_SIZE - 1);
-                    let page_end = page_start + PAGE_SIZE;
-
-                    if let Err(_) = flash.erase(page_start as u32, page_end as u32) {
-                        defmt::error!("Failed to erase stage1 state page");
-                        return Err(());
-                    }
-
-                    if let Err(_) = flash.write(
+                    better_boot::request_stage1_swap(
                         stage1_state_addr as u32,
-                        &better_boot::SWAP_MAGIC.to_le_bytes(),
-                    ) {
-                        defmt::error!("Failed to write SWAP_MAGIC to stage1 state");
-                        return Err(());
-                    }
-
-                    defmt::info!("Stage1 state marked for bootloader swap");
-                    Ok(())
+                        &mut *flash_cell.borrow_mut(),
+                        PAGE_SIZE as u32,
+                    )
+                    .map_err(|_| defmt::error!("Failed to mark stage1 state for bootloader swap"))
                 })?;
 
                 return Ok(());
@@ -395,7 +389,7 @@ impl<'d> FirmwareWriter for DualBankFlashWriter<'d> {
 /// Returns DFU recovery when no bank is bootable or journal persistence fails.
 fn select_boot_bank(
     flash: &Mutex<embassy_sync::blocking_mutex::raw::NoopRawMutex, RefCell<Nvmc<'_>>>,
-) -> (Option<usize>, &'static str, BootState) {
+) -> (Option<usize>, &'static str, BootState, Option<DfuReason>) {
     unsafe extern "C" {
         static __bootloader_app_a_start: u32;
         static __bootloader_app_a_end: u32;
@@ -443,10 +437,16 @@ fn select_boot_bank(
             PAGE_SIZE as u32,
         )
     });
+    let mut failure = None;
     let slot = match result {
         Ok(slot) => Some(slot),
         Err(_) => {
             defmt::error!("Failed to prepare boot; entering DFU recovery");
+            failure = Some(if bank_a_valid || bank_b_valid {
+                DfuReason::BootState
+            } else {
+                DfuReason::NoApp
+            });
             None
         }
     };
@@ -464,7 +464,7 @@ fn select_boot_bank(
             }
         }
     };
-    (offset, name, state)
+    (offset, name, state, failure)
 }
 
 /// Check if bootloader should enter DFU mode by reading the state partition
@@ -548,6 +548,7 @@ fn rewrite_state_page_with_netcore(
     state: BootState,
     netcore_info: Option<(u32, u32)>,
     attempts: u32,
+    keep_netcore_version: bool,
 ) -> Result<(), ()> {
     unsafe extern "C" {
         static __bootloader_state_start: u32;
@@ -561,6 +562,12 @@ fn rewrite_state_page_with_netcore(
         let page_start = state_addr & !(PAGE_SIZE - 1);
         let page_end = page_start + PAGE_SIZE;
 
+        // Only a copy of a new net core makes the recorded version stale.
+        let netcore_version = if keep_netcore_version {
+            NetcoreVersionRecord::load(&mut *flash, state_addr as u32).map_err(|_| ())?
+        } else {
+            NetcoreVersionRecord::unknown()
+        };
         flash
             .erase(page_start as u32, page_end as u32)
             .map_err(|_| ())?;
@@ -593,16 +600,35 @@ fn rewrite_state_page_with_netcore(
         flash
             .write((state_addr + 24) as u32, &attempts.to_le_bytes())
             .map_err(|_| ())?;
+        netcore_version
+            .restore(&mut *flash, state_addr as u32)
+            .map_err(|_| ())?;
 
         Ok(())
     })
+}
+
+/// The net-core version the application last recorded, unknown when the record is erased or a
+/// net core copy started since.
+fn stored_netcore_version(
+    flash: &Mutex<embassy_sync::blocking_mutex::raw::NoopRawMutex, RefCell<Nvmc<'_>>>,
+) -> NetcoreVersionRecord {
+    // SAFETY: Linker script defines the boot-state flash partition.
+    unsafe extern "C" {
+        static __bootloader_state_start: u32;
+    }
+    // SAFETY: The linker symbol points to the boot-state flash partition.
+    let state_addr = unsafe { &__bootloader_state_start as *const u32 as u32 };
+    flash
+        .lock(|cell| NetcoreVersionRecord::load(&mut *cell.borrow_mut(), state_addr))
+        .unwrap_or(NetcoreVersionRecord::unknown())
 }
 
 fn clear_netcore_dfu_info(
     flash: &Mutex<embassy_sync::blocking_mutex::raw::NoopRawMutex, RefCell<Nvmc<'_>>>,
 ) -> Result<(), ()> {
     let (flag_word, state) = snapshot_state_words();
-    rewrite_state_page_with_netcore(flash, flag_word, state, None, ERASED_WORD)
+    rewrite_state_page_with_netcore(flash, flag_word, state, None, ERASED_WORD, true)
 }
 
 fn persist_netcore_dfu_info(
@@ -617,6 +643,7 @@ fn persist_netcore_dfu_info(
         state,
         Some((dfu_addr, dfu_size)),
         ERASED_WORD,
+        true,
     )
 }
 
@@ -634,6 +661,7 @@ fn persist_netcore_copy_attempt(
         state,
         Some((dfu_addr, dfu_size)),
         attempts,
+        false,
     )
 }
 
@@ -779,6 +807,15 @@ async fn main(spawner: Spawner) -> ! {
     // A command nothing has answered yet is pending, whether or not the net core
     // bootloader has written a status. Terminal statuses were settled above.
     let mut netcore_dfu_pending = pcd.copy_pending();
+    // The staging area holds stage1's revert copy of stage2 until stage1 is confirmed, so the
+    // command cannot point at a net core.
+    if netcore_dfu_pending && !stage1_is_confirmed() {
+        defmt::warn!("Dropping staged net core: stage1 is not confirmed");
+        let _ = clear_netcore_dfu_info(&flash);
+        pcd.cmd.clear();
+        pcd.status.clear();
+        netcore_dfu_pending = false;
+    }
 
     if netcore_dfu_pending {
         defmt::info!("PCD command VALID - will start netcore bootloader");
@@ -790,6 +827,7 @@ async fn main(spawner: Spawner) -> ! {
     // pending command survives power cycles, so an unbounded retry would trap the
     // unit before DFU. Giving up enters DFU so the update can be run again.
     let mut netcore_gave_up = false;
+    let mut netcore_failure = None;
     if netcore_dfu_pending {
         let stored_attempts = unsafe {
             unsafe extern "C" {
@@ -828,12 +866,13 @@ async fn main(spawner: Spawner) -> ! {
                 pcd.status.clear();
                 netcore_dfu_pending = false;
                 netcore_gave_up = true;
+                netcore_failure = Some(DfuReason::NetcoreFailed);
             }
         }
     }
 
     // Start network core if there's a pending DFU update
-    if netcore_dfu_pending {
+    if netcore_dfu_pending && stage1_is_confirmed() {
         defmt::info!("Network core DFU pending, starting network core bootloader");
         use embassy_nrf::pac::reset::vals::Forceoff;
         use embassy_nrf::pac::spu::vals;
@@ -986,10 +1025,13 @@ async fn main(spawner: Spawner) -> ! {
     }
 
     // If netcore DFU is pending via PCD, do not enter app DFU even if SWAP_MAGIC is set.
-    let mut should_enter_dfu = ram_dfu_request || check_dfu_state(&flash) || netcore_gave_up;
+    let mut dfu_flagged = check_dfu_state(&flash);
+    let mut should_enter_dfu = ram_dfu_request || dfu_flagged || netcore_gave_up;
     if netcore_dfu_pending && should_enter_dfu {
         defmt::info!("Clearing app DFU request because netcore DFU is pending");
         should_enter_dfu = false;
+        ram_dfu_request = false;
+        dfu_flagged = false;
         // Clear SWAP_MAGIC so we don't loop in DFU.
         let mut state = read_boot_state(&flash);
         state.boot_counter = 0;
@@ -1001,56 +1043,21 @@ async fn main(spawner: Spawner) -> ! {
         netcore_dfu_pending
     );
 
-    let (boot_offset, boot_bank_name, _) = select_boot_bank(&flash);
+    let (boot_offset, boot_bank_name, _, boot_failure) = select_boot_bank(&flash);
     if boot_offset.is_none() {
         should_enter_dfu = true;
     }
+    // Listed by what the host can act on first: a broken net core update, then a request
+    // that was honoured, then why no application would boot.
+    let dfu_reason = netcore_failure
+        .or(ram_dfu_request.then_some(DfuReason::Detach))
+        .or(dfu_flagged.then_some(DfuReason::Flagged))
+        .or(boot_failure)
+        .unwrap_or(DfuReason::NoApp);
 
-    // Stage1 swaps a new bootloader in on trial and puts the old one back at the
-    // next reset unless the new one confirms it booted. Without that, a bootloader
-    // update lasts until the first reset, which is the next thing the host does.
-    //
-    // Erasing the stage1 state page has disturbed the neighbouring stage2 state
-    // page on this part, so the write happens only when stage1 is waiting for the
-    // confirmation (once per bootloader update, never on an ordinary boot), and
-    // stage2's own state page is rewritten afterwards to refresh its cells.
-    {
-        unsafe extern "C" {
-            static __stage1_state_start: u32;
-        }
-        let stage1_state_addr = unsafe { &__stage1_state_start as *const u32 as usize };
-        let stage1_magic = unsafe { core::ptr::read_volatile(stage1_state_addr as *const u32) };
-        if stage1_magic != better_boot::BOOT_MAGIC && stage1_magic != ERASED_WORD {
-            defmt::info!(
-                "Confirming this bootloader to stage1 (state word was {:#010x})",
-                stage1_magic
-            );
-            let (flag_word, state) = snapshot_state_words();
-            let confirmed: Result<(), ()> = flash.lock(|flash_cell| {
-                let mut flash = flash_cell.borrow_mut();
-                let page_start = stage1_state_addr & !(PAGE_SIZE - 1);
-                flash
-                    .erase(page_start as u32, (page_start + PAGE_SIZE) as u32)
-                    .map_err(|_| ())?;
-                flash
-                    .write(
-                        stage1_state_addr as u32,
-                        &better_boot::BOOT_MAGIC.to_le_bytes(),
-                    )
-                    .map_err(|_| ())?;
-                cortex_m::asm::dsb();
-                cortex_m::asm::isb();
-                Ok(())
-            });
-            if confirmed.is_err() {
-                defmt::error!("Failed to confirm the bootloader to stage1");
-            }
-            if rewrite_state_page_with_netcore(&flash, flag_word, state, None, ERASED_WORD).is_err()
-            {
-                defmt::warn!("Failed to refresh the stage2 state page");
-            }
-        }
-    }
+    // The application confirms this bootloader to stage1 once it has booted
+    // (`better_boot::confirm_stage1`), so a stage2 that cannot start one is reverted at the next
+    // reset, and one sitting in DFU only then.
 
     if should_enter_dfu {
         defmt::info!("DFU mode");
@@ -1096,6 +1103,7 @@ async fn main(spawner: Spawner) -> ! {
         let active_bank_is_a = boot_bank_name.starts_with("Bank A");
         defmt::info!("Active bank for DFU: {}", boot_bank_name);
 
+        let netcore_record = stored_netcore_version(&flash);
         let dual_bank_writer = DualBankFlashWriter::new(&flash);
 
         let mut state = Control::new(
@@ -1106,6 +1114,16 @@ async fn main(spawner: Spawner) -> ! {
         );
         state.set_firmware_version(env!("ODYSSEY_COMPONENT_VERSION"));
         state.set_bootloader_label(concat!("BOOTLOADER ", env!("ODYSSEY_COMPONENT_VERSION")));
+        state.set_diagnostic_strings([
+            (
+                bootloader_diagnostics::NETCORE_VERSION_INDEX,
+                netcore_record.version().unwrap_or(""),
+            ),
+            (
+                bootloader_diagnostics::DFU_REASON_INDEX,
+                dfu_reason.as_str(),
+            ),
+        ]);
 
         let mut builder = Builder::new(
             driver,
@@ -1199,89 +1217,6 @@ async fn main(spawner: Spawner) -> ! {
             });
             defmt::info!("Locked RAM region {}", region);
         }
-    }
-
-    // Disabled: the stage1_state write happens after select_boot_bank instead,
-    // because erasing right before the app jump corrupted flash.
-    if false {
-        unsafe extern "C" {
-            static __stage1_state_start: u32;
-        }
-
-        let stage1_state_addr = unsafe { &__stage1_state_start as *const u32 as u32 };
-
-        // embassy-boot's mark_booted() writes the magic value 0xD0D0D0D0 to the state partition
-
-        defmt::info!(
-            "Marking stage2 bootloader boot as successful for stage1 (writing to state at {:#010x})",
-            stage1_state_addr
-        );
-
-        // Read stage2_state BEFORE erasing stage1_state to check if erase affects it
-        unsafe extern "C" {
-            static __bootloader_state_start: u32;
-        }
-        let stage2_state_addr = unsafe { &__bootloader_state_start as *const u32 as u32 };
-        let stage2_before = unsafe { core::ptr::read_volatile(stage2_state_addr as *const u32) };
-        defmt::info!(
-            "[PRE-ERASE] stage2_state at {:#010x} = {:#010x}",
-            stage2_state_addr,
-            stage2_before
-        );
-
-        flash.lock(|flash_cell| {
-            let mut flash = flash_cell.borrow_mut();
-
-            let page_start = stage1_state_addr & !(PAGE_SIZE as u32 - 1);
-            let page_end = page_start + PAGE_SIZE as u32;
-
-            defmt::info!(
-                "[ERASE] Erasing stage1 page: start={:#010x}, end={:#010x}, size={}",
-                page_start,
-                page_end,
-                page_end - page_start
-            );
-
-            if let Err(_) = flash.erase(page_start, page_end) {
-                defmt::error!("Failed to erase stage1 state page at {:#x}", page_start);
-                return;
-            }
-
-            defmt::info!("[ERASE] Stage1 state page erased successfully");
-
-            // The erase must complete before any other flash operation.
-            cortex_m::asm::dsb();
-            cortex_m::asm::isb();
-
-            // Check if stage2_state was affected by the erase
-            let stage2_after_erase =
-                unsafe { core::ptr::read_volatile(stage2_state_addr as *const u32) };
-            defmt::info!(
-                "[POST-ERASE] stage2_state at {:#010x} = {:#010x}",
-                stage2_state_addr,
-                stage2_after_erase
-            );
-
-            // Write BOOT_MAGIC to mark stage2 bootloader as successfully booted
-            if let Err(_) = flash.write(stage1_state_addr, &better_boot::BOOT_MAGIC.to_le_bytes()) {
-                defmt::error!(
-                    "Failed to write BOOT_MAGIC to stage1 state at {:#x}",
-                    stage1_state_addr
-                );
-                return;
-            }
-
-            let verify = unsafe { core::ptr::read_volatile(stage1_state_addr as *const u32) };
-            defmt::info!("Stage1 state marked booted: magic={:#010x}", verify);
-
-            // Check stage2_state one more time after writing to stage1
-            let stage2_final = unsafe { core::ptr::read_volatile(stage2_state_addr as *const u32) };
-            defmt::info!(
-                "[FINAL] stage2_state at {:#010x} = {:#010x}",
-                stage2_state_addr,
-                stage2_final
-            );
-        });
     }
 
     defmt::info!(

@@ -246,14 +246,14 @@ mod tests {
         let marker = Uuid::from_bytes(marker_control::SERVICE_UUID);
         let mut service_data = HashMap::from([(
             marker,
-            vec![odyssey_protocol::MARKER_PAIRING_STATE_REVISION, 30],
+            vec![odyssey_protocol::MARKER_PAIRING_STATE_REVISION, 180],
         )]);
         assert_eq!(
             detected_type("", &[], &service_data),
             Some(AccessoryType::MarkerControlBoard)
         );
-        assert_eq!(advertised_pairing_window(&service_data), Some(30));
-        for data in [vec![], vec![1], vec![1, 31], vec![2, 30], vec![1, 30, 0]] {
+        assert_eq!(advertised_pairing_window(&service_data), Some(180));
+        for data in [vec![], vec![1], vec![1, 181], vec![2, 30], vec![1, 30, 0]] {
             service_data.insert(marker, data);
             assert_eq!(advertised_pairing_window(&service_data), None);
         }

@@ -293,12 +293,18 @@ Firmware pack requirements such as bootloader floors are separate
 The [OTA codec](../../crates/odyssey-protocol/src/ota.rs) defines the request and
 status bytes for trackers and marker boards. Trackers carry those bytes in
 `Request::Ota` and `Response::Ota` over their control link. Marker boards carry
-them over their OTA GATT characteristic. The dongle's keyed `MarkerOta`
-endpoint performs one acknowledged write followed by one status read. Its reply
-holds the raw status and the largest frame the marker link carries.
+them over their OTA GATT characteristic. Control requests use an acknowledged
+write followed by a status read. For image data, the host keeps up to four
+writes without response in flight. The marker sends a status notification for
+each chunk. The host checks each offset in order before it sends another chunk.
 
-The status is 8 bytes: OTA revision (currently 3), error code, application slot, a flag byte
-(supported images in bits 0-1, staged images in bits 2-3, the image being received in bits 4-5),
+On a dongle link, `MarkerOta` returns no status when it queues a data write.
+An empty frame asks for the oldest outstanding notification. A missing or
+unexpected receipt fails the transfer. The host never commits on queueing alone.
+
+The status is 9 bytes: OTA revision (currently 6), error code, application slot, a flag byte
+(supported images in bits 0-2, staged images in bits 3-5), the image being received (0 none,
+1 application, 2 net core, 3 bootloader),
 and the little-endian byte offset. It does not name the running firmware or net core. The
 host reads those from `Hello`, which it repeats on every reconnect, or from
 `ReadProp(NetCoreVersion)`.

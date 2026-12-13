@@ -19,7 +19,7 @@ use odyssey_protocol::ota::{self, Request, Status};
 
 use super::Link;
 use crate::firmware;
-use crate::firmware::ota::OtaTransport;
+use crate::firmware::ota::{Expected, OtaError, OtaTransport, check_receipt, check_status};
 
 /// How long the marker gets to reboot after the commit and reconnect
 /// reporting the new versions.
@@ -115,6 +115,8 @@ pub(super) async fn update(
             app_version,
             running_netcore: FirmwareVersion::default(),
             known_bootloader_floor: &MARKER_BOOTLOADER,
+            bootloader: None,
+            running_app: FirmwareVersion::default(),
         },
     )
     .await
@@ -135,27 +137,63 @@ impl OtaTransport for MarkerOtaTransport<'_> {
         self.link.marker_ota_exchange(frame)
     }
 
+    async fn send_data(
+        &mut self,
+        image: ota::Image,
+        bytes: &[u8],
+        chunk_size: usize,
+    ) -> Result<(), OtaError> {
+        let mut window = self
+            .link
+            .marker_window()
+            .await
+            .map_err(OtaError::Transport)?;
+        let mut sent = 0;
+        let mut confirmed = 0;
+        let mut frame = [0; ota::MAX_FRAME];
+        while confirmed < bytes.len() {
+            while sent < bytes.len()
+                && sent - confirmed < odyssey_protocol::marker_control::OTA_WINDOW * chunk_size
+            {
+                let end = (sent + chunk_size).min(bytes.len());
+                let request = Request::Data {
+                    offset: u32::try_from(sent)
+                        .map_err(|_conversion_error| OtaError::InvalidImage("image"))?,
+                    data: &bytes[sent..end],
+                };
+                let len = request.encode(&mut frame).map_err(OtaError::Status)?;
+                window
+                    .send(&frame[..len])
+                    .await
+                    .map_err(OtaError::Transport)?;
+                sent = end;
+            }
+            let receipt = window.receive().await.map_err(OtaError::Transport)?;
+            let status = check_status(Status::decode(&receipt).map_err(OtaError::Status)?)?;
+            confirmed = (confirmed + chunk_size).min(bytes.len());
+            check_receipt(status, image, confirmed, bytes.len())?;
+        }
+        Ok(())
+    }
+
     fn max_frame(&self) -> usize {
         self.link.marker_ota_frame()
     }
 
-    async fn verify_reconnected(
-        &mut self,
-        app_version: &FirmwareVersion,
-        _netcore_version: Option<&FirmwareVersion>,
-    ) -> Result<bool, String> {
+    async fn verify_reconnected(&mut self, expected: Expected<'_>) -> Result<bool, String> {
         let deadline = tokio::time::Instant::now() + APP_VERSION_TIMEOUT;
         loop {
             let _ = self.link.disconnect(false).await;
             tokio::time::sleep(RECONNECT_RETRY_DELAY).await;
             if self.link.connect_for_update(self.info).await.is_ok()
                 && read_status(self.link).await.is_ok()
-                && self
-                    .link
-                    .marker_firmware_version()
-                    .parse::<FirmwareVersion>()
-                    .ok()
-                    == Some(*app_version)
+                && expected.app.is_none_or(|app| {
+                    self.link
+                        .marker_firmware_version()
+                        .parse::<FirmwareVersion>()
+                        .ok()
+                        == Some(*app)
+                })
             {
                 return Ok(true);
             }

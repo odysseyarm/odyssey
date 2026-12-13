@@ -126,16 +126,15 @@ impl Control {
                 reset: true,
             },
             Request::PowerOff => Handled::answer(Err(Error::Unsupported)),
-            // USB updates use DFU.
-            Request::Ota(step) => match (link, self.ota) {
-                (Link::Ble { .. }, Some(ota)) => match ota.step(&step).await {
+            Request::Ota(step) => match self.ota {
+                Some(ota) => match ota.step(&step).await {
                     Ok((status, reset)) => Handled {
                         result: Some(Ok(Response::Ota(status))),
                         reset,
                     },
                     Err(error) => Handled::answer(Err(error)),
                 },
-                _ => Handled::answer(Err(Error::Unsupported)),
+                None => Handled::answer(Err(Error::Unsupported)),
             },
             // Bonds and pairing belong to the board's BLE stack, which answers them itself.
             request @ (Request::ListBonds
@@ -181,7 +180,7 @@ impl Control {
             self.capabilities,
             u16::try_from(max_message).expect("transfer limits fit u16"),
         );
-        if matches!(link, Link::Ble { .. }) && self.ota.is_some() {
+        if self.ota.is_some() {
             hello.bootloader_version = (self.bootloader_version)();
             hello.netcore_version = (self.netcore_version)();
         } else {
@@ -197,8 +196,11 @@ impl Control {
     }
 
     pub(crate) fn ota_ready(&self, link: Link) -> bool {
-        matches!(link, Link::Ble { session } if self.ble_negotiated.is_some_and(|(id, _)| id == session))
-            && self.ota.is_some()
+        let negotiated = match link {
+            Link::Usb { generation } => self.usb_negotiated.is_some_and(|(id, _)| id == generation),
+            Link::Ble { session } => self.ble_negotiated.is_some_and(|(id, _)| id == session),
+        };
+        negotiated && self.ota.is_some()
     }
 
     fn set_negotiated(&mut self, link: Link, valid: bool, selected: bool) {

@@ -17,7 +17,7 @@
 //! probes that cannot measure it, when probe-rs fails to reach it several times
 //! in a row.
 //!
-//! Both commands run `odyssey-cli` from `PATH`; `off-lite1` also runs `probe-rs`.
+//! Both commands use `probe-rs` from `PATH` to check whether the chip responds.
 
 use std::process::{Command, Stdio};
 use std::thread;
@@ -28,7 +28,6 @@ use probe_rs::probe::DebugProbeSelector;
 use probe_rs::probe::list::Lister;
 
 use super::LITE1;
-use crate::cmd;
 
 #[cfg(test)]
 mod tests;
@@ -64,7 +63,7 @@ pub(crate) struct RigArgs {
 
 pub(crate) fn wake_lite1(args: &RigArgs) -> eros::Result<()> {
     let selector = selector(args)?;
-    set_port(args, true)?;
+    odyssey_usb_power::ykush3::set_power(&args.ykush, None, args.port, true)?;
     wait_powered(args, &selector)?;
     for pulse in 1..=WAKE_PULSES {
         pulse_reset(args, &selector)?;
@@ -84,7 +83,7 @@ pub(crate) fn wake_lite1(args: &RigArgs) -> eros::Result<()> {
 
 pub(crate) fn off_lite1(args: &RigArgs) -> eros::Result<()> {
     let selector = selector(args)?;
-    set_port(args, false)?;
+    odyssey_usb_power::ykush3::set_power(&args.ykush, None, args.port, false)?;
     if wait_off(args, &selector, SELF_OFF_TIMEOUT)? {
         println!(
             "The unit on YKUSH3 {} port {} powered off when its port was cut",
@@ -206,15 +205,6 @@ fn wait_off(
         }
         thread::sleep(RETRY);
     }
-}
-
-fn set_port(args: &RigArgs, on: bool) -> eros::Result<()> {
-    cmd::run(
-        Command::new("odyssey-cli")
-            .args(["devices", "power", "--ykush", &args.ykush, "--port"])
-            .arg(args.port.to_string())
-            .arg(if on { "on" } else { "off" }),
-    )
 }
 
 /// Runs one probe-rs command against the unit. A unit without power fails the

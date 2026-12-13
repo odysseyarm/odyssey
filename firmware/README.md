@@ -127,7 +127,8 @@ For legacy boards and the marker control board, `cargo xtask firmware <board> fl
 runs `probe-rs download` with read-back verification and a reset. Probe-rs picks
 the flash algorithm for each nRF5340 core from the addresses in the merged HEX.
 A normal flash erases the sectors it touches, and on dual-core boards it also
-clears the boot-state pages.
+clears the boot-state pages. Those pages are cleared with `nrfjprog --erasepage`
+because probe-rs cannot connect to an nRF5340 whose network core is held in reset.
 
 The other commands go further or do less. `flash-chiperase` erases the whole
 chip. `flash-recover` explicitly permits erasing protected memory, which
@@ -135,10 +136,11 @@ includes settings and security keys. `flash-app` writes only the application,
 and `reset` goes through probe-rs. Nordic `mergehex` is still used at build time
 to package images. It flashes nothing.
 
-For a full Lite1 flash, use `assemble-lite1` and
-[`provision-lite1`](#lite1-provisioning-and-image-integrity).
-`lite1 build` produces separate components, not the `merged.hex` that
-`lite1 flash` expects. Omit the four label fields to leave a blank unit
+For development, `cargo xtask firmware lite1 flash` is the Lite1 path. `lite1 build`
+wraps stage2, both app banks, and the net core in unsigned integrity-header
+containers and writes `build/merged.hex` with the same assembler as
+`assemble-lite1`. Use [`provision-lite1`](#lite1-provisioning-and-image-integrity)
+for production units. Omit the four label fields to leave a blank unit
 unassigned or preserve its existing record. Provisioning erases both cores
 after backup. Pass `--keep-settings` to restore calibration and bonds.
 
@@ -222,8 +224,8 @@ two happened. It counts the unit as off once the probe reads its supply below
 1.7 V. On probes that cannot measure the supply, three failed probe-rs reads in
 a row count instead, which a wiring fault also produces.
 
-Both commands need `odyssey-cli` on `PATH`, and `off-lite1` also needs
-`probe-rs`.
+Both commands use `probe-rs` from `PATH`. They switch the YKUSH3 port through
+the same `odyssey-usb-power` library as `odyssey-cli devices power`.
 
 ### Hardware power-cycle test
 
@@ -243,22 +245,82 @@ cargo test --manifest-path crates/xtask/Cargo.toml --release \
 
 The unit must start awake with USB identity `1915:5211`. The test does not flash
 firmware or erase storage. It attempts to leave the unit awake even if a test
-step fails. The rig commands need `odyssey-cli` and `probe-rs` on `PATH`.
+step fails. The rig commands need `probe-rs` on `PATH`.
 Only one process may use the assigned rig while the test runs.
 
 The test requires a voltage-sensing probe. Its assumed off threshold is
 0.1 V, stricter than the command's 1.7 V threshold. A low VTref reading does
 not measure leakage current or prove that the battery and PMIC are unpowered.
 
+### Tracker OTA hardware tests
+
+Close Desktop and the hub. Use a pack with one release for the connected
+tracker. These tests write firmware, including stage2 and the net core when
+the release calls for them. The Bluetooth test needs a paired dongle. It
+uses the radio even if the tracker is plugged in.
+
+```sh
+export ODYSSEY_HIL_UUID=<12-hex-digit-USB-serial>
+export ODYSSEY_FIRMWARE_PACK_DIR=<firmware-pack-directory>
+cargo test -p odyssey-hub-server --lib ota_confirms_release \
+  -- --ignored --nocapture --test-threads=1
+```
+
+To test rollback, run `usb_ota_reverts_unconfirmed_application` with an
+application-only upgrade. The test sends `Confirm` during `Starting` and
+checks that the tracker ignores it. It then withholds approval after
+`AwaitingConfirmation` and checks that the original version and bank return
+after the 90-second timeout.
+
+To check compatibility with the previous application, select its running
+version and a newer net core. Run `bluetooth_ota_confirms_release` alone.
+The test checks that the application bank stays put and that the tracker
+reports the new net-core version over Bluetooth.
+
+To check radio recovery, run `bluetooth_matches_usb_after_recovery` with
+both USB and the paired dongle connected. It reads both versions without
+writing firmware. On a bench net core that rejects advertising, check that
+the dongle loses the tracker. Install a newer working net core with
+`usb_ota_confirms_release`, then rerun the radio check.
+
+For `usb_ota_failed_trial_keeps_new_net_core`, use a newer net core and
+a different application that fails sensor initialization before confirming
+its boot. The original application must work with that net core. The test
+checks the original version and bank after rollback. The net core stays
+installed.
+
+To test power loss, use a batteryless tracker on the assigned YKUSH3 socket.
+Choose a different application version that runs on the installed stage2
+and net core. This test writes only the application. It checks that the old
+bank boots after a cut during transfer and that the new bank boots after a
+cut 300 ms after the commit acknowledgement.
+
+```sh
+export ODYSSEY_RIG_YKUSH=<serial>
+export ODYSSEY_RIG_PORT=<1-3>
+cargo test -p odyssey-hub-server --lib usb_ota_survives_power_loss \
+  -- --ignored --nocapture
+```
+
+For `usb_ota_retries_net_core_after_power_loss`, use the same rig with
+the running application version and a newer net core. Power drops 1.5 s
+after commit. The test checks the net-core version and application bank
+after restart. Timing alone cannot prove that the copy was in progress.
+
+After each cut the test restores power and waits up to two minutes for the
+same tracker. If the board stays in the charging state, press its power
+button or use `wake-lite1` with the attached probe.
+
 ### USB DFU hardware test
 
 The USB hardware test requires a successful runtime DETACH acknowledgement
 and waits for device-driven bootloader entry without a host USB reset. In
 the bootloader it checks that DETACH stalls with `errSTALLEDPKT` and
-`dfuERROR`. It then updates the inactive
-Lite1 application bank and checks that the bootloader exposes the other bank
-after the application boots. It installs the original bank to leave the unit
-in application mode. Both banks are written during this test.
+`dfuERROR`. It interrupts a download after the image header, restarts the
+transfer without a USB reset, and checks that the bootloader exposes the other bank
+after the application confirms its boot. It installs the original bank to
+leave the unit in application mode. Both banks are written during this test.
+Both trackers must support OTA status queries so the test can wait for boot confirmation.
 
 The unit must run a stage2 of `0.0.6` or newer (integrity-header format). The image directory must
 contain raw `app-a.bin` and `app-b.bin` files matching the firmware version
@@ -272,6 +334,10 @@ cargo test --release -p odyssey-hub-server --lib \
   firmware::hardware_tests::usb_dfu_activates_the_inactive_bank \
   -- --ignored --exact --nocapture --test-threads=1
 ```
+
+For a legacy ATS Lite with the same integrity-header support, set
+`ODYSSEY_LEGACY_HIL_UUID` and `ODYSSEY_LEGACY_HIL_IMAGES` instead and run
+`legacy_usb_dfu_resumes_interrupted_download`. Use matching legacy images.
 
 The fielded legacy test writes to an assigned legacy ATS Lite over USB. It
 requires a device running firmware from before the integrity-header format.
@@ -325,7 +391,8 @@ Control writes require an encrypted link from the single approved owner bond.
 An unencrypted write gets `INSUFFICIENT_ENCRYPTION`, and an encrypted write from
 anyone else gets `INSUFFICIENT_AUTHORISATION`. To enroll, hold the power button
 for **3 seconds** (after boot, starting from a released button). That opens a
-30-second enrollment window. The host pairs inside it through BlueZ, WinRT or
+three-minute enrollment window that closes as soon as the board saves the new bond.
+The host pairs inside it through BlueZ, WinRT, or
 the Odyssey dongle, and enrollment succeeds only when the board acknowledges the
 OFF write, which happens after the owner bond is committed to flash and read
 back. A new owner replaces the old one only after that commit.
@@ -401,9 +468,12 @@ application `0x11000..0x48000` (220 KiB), and DFU `0x48000..0x80000`
 (224 KiB, including scratch). SWD firmware writes must skip the manufacturing
 and owner-bond pages. A full-chip erase loses both the label record and the
 owner. Restore the record from the production log and re-enroll the board.
-Interrupted swaps resume. A trial image is confirmed only after the outputs and
-the current driver initialize successfully, and an unconfirmed image reverts on
-reset. Vector checks validate address ranges and Thumb entry; they do not prove
+Interrupted swaps resume. The board checks the outputs and current driver
+before confirming a trial. For Bluetooth updates, the bonded owner must also
+reconnect and approve the new application within 90 seconds. Until then, the
+outputs stay off and the board refuses further staging. A timeout resets the
+board and reverts the swap. USB DFU recovery needs no Bluetooth connection.
+Vector checks validate address ranges and Thumb entry; they do not prove
 authenticity. Bootloader 1.0.0 additionally requires a matching image header
 (role, size, and SHA-256) before activating a USB DFU download. The hash detects
 corruption only.
@@ -411,16 +481,137 @@ corruption only.
 Release tags and immutable published hashes follow the
 [release guide](releases.md#marker-control-board).
 
-## Bluetooth OTA
+## Update paths
 
-Odyssey Desktop reads the app and, for ATS Lite, net-core images from the
-firmware pack it was installed with, verifies their size and SHA-256, then stages them
-over an encrypted, owner-authorized BLE link. Marker control boards accept a
-system Bluetooth controller or an Odyssey dongle. ATS Lite boards use an
-Odyssey dongle or, on Linux, the computer's own Bluetooth adapter once it is
-paired from Desktop ("Pair this computer"); the dongle relays packets and is
-not an OTA receiver. The transfer library is shared by the marker and ATS Lite
-applications.
+An ATS Lite that runs its application updates through one path. Desktop stages
+the images over the OTA protocol, on USB for a plugged-in unit and on Bluetooth
+otherwise, and the unit installs them when it resets. Both links reach the same
+receiver. A release that requires a newer stage2 bootloader than the unit runs
+takes two rounds. The first stages only the stage2 bootloader and commits. After
+the unit reconnects, Desktop reads its `Hello` and checks that it reports the new
+bootloader and still the old application. The second round stages the net core,
+when the release carries a newer one, and the application. The unit rejects a
+session that stages the net core and the bootloader together, because they share
+the DFU staging area, so the bootloader never travels in the second round.
+
+Stage1 swaps a staged stage2 in on trial through embassy-boot. It records the
+copy progress, so a power cut resumes the swap, and it reverts to the previous
+stage2 if the new one never confirms.
+
+Each image is confirmed by the next one up. Stage1 is immutable and confirms
+nothing. Stage2 does not confirm itself: the application writes the stage1
+confirmation (`better_boot::confirm_stage1`) once it has booted, in the same
+call that confirms the application trial, and it refreshes the stage2 state
+page afterwards. A stage2 that cannot get an application running therefore
+reverts at the next reset, while a stage2 sitting in DFU reverts only on reset,
+never mid-session. Stage2 still boots applications and enters DFU while stage1
+is unconfirmed. The net-core and bootloader staging area is also stage1's revert
+copy of the old stage2 until that confirmation lands, so the application
+(`Begin` answers `Starting`), stage2 USB DFU (net-core and bootloader alt settings
+fail), and the stage2 net-core install all refuse to use it while stage1 is
+unconfirmed. Application banks stay writable.
+
+Both ATS Lite applications wait for tracking and the BLE host to start.
+If the application or stage2 is on trial, the tracker then waits 10 seconds.
+A reset before confirmation lets the bootloaders revert the trial. A normal
+boot skips the delay. A stage2-only update and a USB DFU recovery confirm
+locally, so they can finish even if the host has disconnected.
+
+For an application staged over USB control or Bluetooth, the tracker also
+needs approval from the updater. Desktop reconnects to the same unit, checks
+the application, stage2, and net-core versions, and polls OTA status. During
+`Starting`, the tracker ignores `Confirm`. Once it reports
+`AwaitingConfirmation` with the expected bank, Desktop sends `Confirm`.
+The application records the decision in flash. Desktop waits for `Ok` before
+reporting success, including after USB DFU. If approval never arrives, the
+tracker resets 90 seconds after startup and rolls back the application.
+This does not undo a net-core installation.
+
+Stage2 USB DFU is recovery. Desktop uses it only for a unit that already sits in
+stage2 and for a wired unit whose stage2 is older than `0.0.3`, because those
+releases do not bound their net-core install retries
+(`RADIO_OTA_MIN_BOOTLOADER` in
+[`update_manager.rs`](../crates/odyssey-desktop/src/components/firmware_update/update_manager.rs)).
+
+### Recover a unit in update mode
+
+A unit in stage2 DFU mode shows **Recover tracker** in Desktop, next to the
+reason stage2 reports for being there in plain words. Stage2 serves that reason
+and the net-core version it last installed or saw running as USB string
+descriptors 8 and 9
+([`bootloader_diagnostics`](../crates/odyssey-protocol/src/bootloader_diagnostics.rs)).
+An older stage2 serves neither, and Desktop treats both as unknown.
+
+Recovery writes the stage2 bootloader only when the unit reports an older one
+than the release carries. It writes the net core unless the unit reports the
+version the release carries, so an unknown version is written. It always writes
+the application, then waits for the application's `Hello` to report the
+expected versions and for OTA status to confirm the boot. A unit whose stage2 is older than the device's
+`oldest_updatable_bootloader` shows the factory-update message instead.
+
+Stage2 refuses writes to the net-core and bootloader staging area while stage1 has
+not confirmed the running stage2, and only the booted application confirms it.
+Recovery treats the refusal as a normal step. It writes the application, waits for
+the application's `Hello`, and shows that it is finishing the update. It then stages
+the net core over OTA, and the unit restarts once more. The application answers
+`Begin` for those images with `Starting` until stage1 has confirmed, so Desktop asks
+again every 2 seconds for up to 60 seconds. A refused bootloader write is left for
+a later update when the running stage2 already meets the release's
+`requires_bootloader`, and is an error otherwise.
+
+### Resume an interrupted update
+
+When an update starts, Desktop records the unit's UUID, the application version
+the update installs, and the images it has written so far. The record lives in
+the UI state file (`ui_state.json` in Odyssey's config directory) and is
+removed after boot confirmation. A unit that appears in stage2 DFU
+mode with a record for the release Desktop carries resumes without a click and
+skips the images the record lists. Desktop tries the resume once each time the
+unit enters DFU mode. A unit without a record, or with a record for a different
+release, waits for **Recover tracker**.
+
+### A new application that cannot start the motion sensor
+
+Lite1 brings up the IMU after the PAG sensor. When that fails, the application
+still starts USB, Bluetooth and the OTA receiver, without motion reports, so the
+host can read why. It confirms nothing, and every OTA frame is answered with
+`Code::SensorFailed` instead of `Starting`. If something is on trial, either stage1
+has not confirmed stage2 (`better_boot::stage1_state_confirmed`) or the running
+application bank is the pending one in the stage2 boot state (`active_slot` differs
+from `pending_slot`), the unit resets after 2 seconds so the reply goes out first and
+the bootloaders roll back. A confirmed bank keeps running without the sensor and
+does not reset. After an update, Desktop sees the code when it asks the reconnected
+unit for its status, records that version as failed for that unit with the reason,
+and does not offer it again by itself. Retrying is a manual click, and a newer
+release is offered as usual. Legacy ATS Lite signals the same failure if its
+tracking loop returns a sensor error before confirmation.
+
+## OTA over Bluetooth and USB
+
+Odyssey Desktop reads the app and, for ATS Lite, net-core and stage2 bootloader
+images from the firmware pack it was installed with, verifies their size and
+SHA-256, then stages them over an encrypted, owner-authorized BLE link or, for
+an ATS Lite plugged in over USB, over its USB control link. Marker control
+boards accept a system Bluetooth controller or an Odyssey dongle. ATS Lite
+boards use an Odyssey dongle or, on Linux, the computer's own Bluetooth
+adapter once it is paired from Desktop ("Pair this computer"); the dongle
+relays packets and is not an OTA receiver. The transfer library is shared by
+the marker and ATS Lite applications.
+
+OTA revision 6 keeps revision 5's host approval and adds windowed marker
+transfers on both Bluetooth routes. Tracker L2CAP and USB framing are unchanged.
+Use a revision 6 dongle for Bluetooth relay. On units with a compatible bootloader
+but an older OTA revision, install the application once through USB DFU.
+The bootloader format stays the same.
+
+If BlueZ still lists only `read` and `write` on a bench marker's OTA
+characteristic, remove that marker from Bluetooth settings and enroll it again.
+The cached layout lacks the notification descriptor and points at the wrong
+Hello handle.
+
+The application binary ends with `OTA5` followed in flash by a reserved word
+on the same erase page. USB DFU leaves that word erased. OTA writes `HOST`
+there before activation. The application checks it only during a trial.
 
 ATS Lite stores multiple owner bonds and refuses another host when its bond
 table is full. [`slot-table`](slot-table/src/lib.rs) implements slot selection.
@@ -437,14 +628,15 @@ before activation. These checks detect corruption, not publisher identity; see
 
 Incomplete transfers are not activated. A complete image is read back and
 checked before the application or boot state changes. ATS Lite's stage2
-bootloader still performs the net-core install at reset; stage2 bootloader
-updates themselves remain USB-only. Newly generated ATS Lite releases (both
-boards) require stage2 bootloader `0.0.6`.
+bootloader still performs the net-core install at reset, and stage1 swaps in a
+staged stage2 (see [Update paths](#update-paths)). Newly generated ATS Lite
+releases (both boards) require stage2 bootloader `0.0.6`.
 The direct-XIP journal cutover below still requires a paired SWD installation;
 do not offer it as a standalone bootloader update to released units.
-If a BLE update reports failure or the device enters
-recovery, connect that same unit over USB and use Desktop's firmware update
-flow; it verifies bootloader, application, and net-core versions after updates.
+If an update reports failure or the device enters recovery, connect that same
+unit over USB. Desktop shows **Recover tracker** for a unit in update mode (see
+[Recover a unit in update mode](#recover-a-unit-in-update-mode)) and verifies
+bootloader, application, and net-core versions after updates.
 
 After a net-core copy, the network bootloader finishes its state-page write
 before reporting success, then waits for stage2 to stop it. The application
@@ -485,8 +677,8 @@ stage2 of the integrity-header image format and the first with the current Lite1
 flash layout (stage1 32 KiB, stage2 64 KiB at `0x8000`, banks moved), and it does
 not authenticate publishers. A unit running stage2 `0.0.5` or older cannot cross
 that boundary over USB or OTA: migrate it only by physical SWD provisioning of
-matching stage1, stage2, and application. The firmware pack records the boundary as
-`factory_update_at: ["0.0.6"]` on `atslite1`
+matching stage1, stage2, and application. The firmware pack records this as
+`oldest_updatable_bootloader: "0.0.6"` on `atslite1`
 ([rule](releases.md#pack-manifest-schema)). Legacy ATS Lite's layout did not
 change, so it has no boundary and its units update over USB.
 An OTA update cannot add a trusted verifier to unsigned units. See
