@@ -11,7 +11,7 @@ use odyssey_hub_common::device::{Device, DeviceGate, DfuMode, Transport};
 use odyssey_hub_common::firmware_version::FirmwareVersion;
 use odyssey_hub_server::firmware::{self, FirmwareManifest};
 
-use super::update_manager::{RADIO_OTA_MIN_BOOTLOADER, semver_of};
+use super::update_manager::semver_of;
 use super::update_notes::{HeldBack, NetCoreBlocked};
 use super::update_state::{FACTORY_UPDATE_BODY, FirmwareUpdateState};
 
@@ -38,23 +38,13 @@ pub(super) fn is_ats_lite(device_type: &str) -> bool {
     matches!(device_type, "atslite1" | "legacy-atslite1")
 }
 
-/// Whether a published net core is newer than the running one. An unknown
-/// running net core counts as `0.0.0`, and a file without a version is always
-/// offered.
-fn netcore_update_offered(published: Option<&semver::Version>, running: FirmwareVersion) -> bool {
-    published.is_none_or(|published| {
-        *published > semver_of(running).unwrap_or(semver::Version::new(0, 0, 0))
-    })
-}
-
 /// Whether an ATS Lite has to be updated over USB because Bluetooth is not
 /// allowed for it yet.
 ///
 /// Only ATS Lite reached over BLE through the dongle (`Transport::UsbMux`) is
-/// ever forced. It is forced when the unit reports no bootloader at the floor;
-/// see `RADIO_OTA_MIN_BOOTLOADER` for why. With one, it is forced when the
-/// target needs a newer bootloader than the reported one, or carries a net core
-/// and the reported one is below that floor.
+/// ever forced. It is forced when the unit reports no bootloader at the floor
+/// (see `RADIO_OTA_MIN_BOOTLOADER` for why), or when the target needs a newer
+/// bootloader than the reported one, because radio OTA never writes a bootloader.
 fn ats_ble_update_needs_usb(
     device_type: &str,
     device: &Device,
@@ -64,19 +54,7 @@ fn ats_ble_update_needs_usb(
     if !is_ats_lite(device_type) || device.transport != Transport::UsbMux {
         return false;
     }
-    let Some(installed_bootloader) = radio_ota_bootloader else {
-        return true;
-    };
-    let target_needs_new_bootloader = target.requires_bootloader > *installed_bootloader;
-    let netcore_update = netcore_update_offered(
-        target
-            .files
-            .get("net-core")
-            .and_then(|image| image.version.as_ref()),
-        device.netcore_version,
-    );
-    target_needs_new_bootloader
-        || netcore_update && installed_bootloader < &RADIO_OTA_MIN_BOOTLOADER
+    radio_ota_bootloader.is_none_or(|installed| target.requires_bootloader > *installed)
 }
 
 #[cfg(test)]
@@ -507,21 +485,5 @@ mod tests {
             check_for_update(&manifest, &device, &FirmwareUpdateState::Idle),
             FirmwareUpdateState::NeedsUsbConnection { .. }
         ));
-    }
-
-    #[test]
-    fn netcore_update_follows_published_version() {
-        let published = semver::Version::new(0, 1, 0);
-        let running = |text: &str| text.parse::<FirmwareVersion>().unwrap();
-        assert!(netcore_update_offered(Some(&published), running("0.0.3")));
-        assert!(netcore_update_offered(
-            Some(&published),
-            FirmwareVersion::default()
-        ));
-        assert!(!netcore_update_offered(
-            Some(&published),
-            running("0.1.1-dev+g0123456789ab")
-        ));
-        assert!(!netcore_update_offered(Some(&published), running("0.1.0")));
     }
 }
