@@ -39,9 +39,12 @@ unimplemented = "warn"
 unused_dependencies = "deny"
 
 [dependencies]
+bytemuck = { version = "1.24.0", features = ["derive", "min_const_generics"] }
 sha2 = { version = "0.11", default-features = false }
 nrfxlib-sys = { git = "https://github.com/a6b6f64a/nrfxlib-sys", features = ["nrf5340"], optional = true }
+minicbor = { git = "https://github.com/a6b6f64a/minicbor", features = ["derive"], optional = true }
 
 [features]
 # nRF5340 image SHA-256 through Nordic's Oberon library.
 oberon = ["dep:nrfxlib-sys"]
+provisioning = ["dep:minicbor"]

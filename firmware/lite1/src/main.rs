@@ -416,7 +416,8 @@ async fn main(spawner: Spawner) {
         Irqs,
         vbus,
         |builder| {
-            startup_diagnostics::register(builder);
+            use firmware_image::manufacturing::{Product, usb_serial_from_flash};
+            startup_diagnostics::register(builder, usb_serial_from_flash(Product::Lite1));
             usb_dfu(
                 builder,
                 dfu_state,

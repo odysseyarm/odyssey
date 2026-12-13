@@ -56,13 +56,20 @@ bootloader they carry, so Desktop installs it first.
 
 ### Read USB startup diagnostics
 
-Open **Devices → USB diagnostics** in Odyssey Desktop to read startup status
+Open **Devices → Show USB diagnostics** in Odyssey Desktop to read startup status
 from a USB-connected ATS Lite1, Legacy ATS Lite, Odyssey Dongle, or Odyssey
-Marker Control Board. Select **Copy diagnostics** to copy the report for troubleshooting.
+Marker Control Board. Select **Copy report** to copy the report for troubleshooting.
 Desktop reads a separate, read-only USB string descriptor. Older firmware
 without that descriptor can still report its application version, but does not
 report startup status. Seeing the application version does not mean startup
 completed.
+
+On Lite1 and marker boards, **Product serial** matches the label on the unit
+and box. **USB serial number** identifies the hardware even if the manufacturing
+record is missing, fails validation, or the firmware predates product labels.
+Reading either number needs no network connection.
+In recovery mode, use the DFU device's USB hardware ID to look up the label
+in the production log. The bootloader does not read the manufacturing page.
 
 The report includes the last startup phase reached on the current boot. It
 also shows the phase of a previous crash if its record survived the reset in
@@ -128,9 +135,49 @@ includes settings and security keys. `flash-app` writes only the application,
 and `reset` goes through probe-rs. Nordic `mergehex` is still used at build time
 to package images. It flashes nothing.
 
-Modern Lite1 factory images use `assemble-lite1`. The `provision-lite1` command
-backs up both cores before erasing and accepts `--keep-settings` to carry
-calibration and bonds into the image.
+For a full Lite1 flash, use `assemble-lite1` and
+[`provision-lite1`](#lite1-provisioning-and-image-integrity).
+`lite1 build` produces separate components, not the `merged.hex` that
+`lite1 flash` expects. Omit the four label fields to leave a blank unit
+unassigned or preserve its existing record. Provisioning erases both cores
+after backup. Pass `--keep-settings` to restore calibration and bonds.
+
+### Provision a production unit
+
+Use the same `merged.hex` for every unit of the same product and firmware
+release. Keep the serial number out of that file. Assign a unique serial in
+the production log before connecting the unit to a single J-Link. Save the
+hardware revision, batch, manufacture date, and image checksum with the serial.
+The log is the recovery source after a chip erase. The programmer cannot
+detect a serial already assigned to another unit.
+
+Run only the command for the connected board. Replace the examples with the
+values from the log. Use a new backup directory for each run.
+
+```sh
+cargo xtask firmware provision-lite1 --image lite1/merged.hex --backup-dir backups/L1-000001 \
+  --serial L1-000001 --revision A.1 --batch B01 --date 2026-12-01
+cargo xtask firmware provision-marker-control-board --image marker/merged.hex --backup-dir backups/M-000001 \
+  --serial M-000001 --revision A.1 --batch B01 --date 2026-12-01
+```
+
+The [programmer](firmware-image/src/manufacturing.rs) accepts serials of
+1–64 uppercase ASCII letters, digits, or hyphens. Hardware
+revisions take 1–8 characters and batches take 1–16. Both also accept
+lowercase ASCII letters, periods, and underscores. Dates use `YYYY-MM-DD`.
+Firmware and Desktop accept printable ASCII within the serial length limit.
+The programmer can change the label alphabet without a firmware release.
+
+After verification, check **Product serial** in [USB diagnostics](#read-usb-startup-diagnostics)
+against the log and use that number on both the unit and the box. Record the
+USB hardware ID alongside it.
+
+Omit all four fields when reprovisioning a unit to keep its existing record,
+even without `--keep-settings` on Lite1. An unassigned development board stays
+unassigned. To correct or restore a damaged record, check the hardware ID
+against the log first, then pass all four fields and `--replace-manufacturing`.
+Use `--keep-settings` on Lite1 to retain calibration and bonds. Firmware updates
+and settings resets leave the record alone. A raw chip erase or recovery does not.
 
 ## USB DFU reset protocol
 
@@ -337,11 +384,13 @@ requires SWD. DFU requests persist in flash, and an incomplete download leaves
 the board in DFU across resets.
 
 [`memory/memory-marker-control-board.kdl`](memory/memory-marker-control-board.kdl)
-defines bootloader `0x00000..0x0e000` (56 KiB), owner-bond pages
+defines bootloader code `0x00000..0x0c000` (48 KiB), the manufacturing page
+`0x0c000..0x0d000`, the bootloader version page `0x0d000..0x0e000`, owner-bond pages
 `0x0e000..0x10000`, state `0x10000..0x11000`,
 application `0x11000..0x48000` (220 KiB), and DFU `0x48000..0x80000`
-(224 KiB, including scratch). SWD programming must preserve `0x0e000..0x10000`.
-A full-chip erase clears the owner and requires physical re-enrollment.
+(224 KiB, including scratch). SWD firmware writes must skip the manufacturing
+and owner-bond pages. A full-chip erase loses both the label record and the
+owner. Restore the record from the production log and re-enroll the board.
 Interrupted swaps resume. A trial image is confirmed only after the outputs and
 the current driver initialize successfully, and an unconfirmed image reverts on
 reset. Vector checks validate address ranges and Thumb entry; they do not prove
@@ -437,8 +486,8 @@ future authentication design.
 The Lite1 memory map is [`memory/memory-lite1.kdl`](memory/memory-lite1.kdl).
 Stage1 occupies `0x00000..0x08000`, stage2 `0x08000..0x18000`, and each app bank
 352 KiB. The shared stage2/network-core update staging area is 176 KiB.
-The map reserves `0xFB000..0xFE000` (12 KiB) for future persistent storage;
-no firmware component uses it. Settings occupy `0xFE000..0x100000`.
+The manufacturing page occupies `0xFB000..0xFC000`. The next 8 KiB remain
+reserved for future storage. Settings occupy `0xFE000..0x100000`.
 Role-specific 56-byte headers precede payloads; hashes and bounds checks
 detect corruption, not publisher identity.
 Fatal stage1 errors retry three times using uninitialized RAM, then halt; power
@@ -457,7 +506,7 @@ cargo xtask firmware provision-lite1 --image merged.hex --backup-dir <new-dir> [
 Boot and verify update recovery before locking debug. `cargo xtask firmware
 lock-debug-lite1 --yes` locks both access ports; SWD cannot then read or write
 either core. `nrfjprog --recover` unlocks by erasing the device, including
-settings, bonds, and stage1.
+the manufacturing record, settings, bonds, and stage1.
 Do not lock development units. Debug locking does not authenticate unsigned
 updates. Keep ERASEPROTECT disabled so destructive CTRL-AP recovery remains
 available.

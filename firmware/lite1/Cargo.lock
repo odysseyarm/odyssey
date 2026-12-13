@@ -1299,6 +1299,7 @@ checksum = "1c66915cc5391097de7a2b0b972e8505aa33c0df401fd3a6811dbdb32881ba48"
 name = "firmware-image"
 version = "0.0.0"
 dependencies = [
+ "bytemuck",
  "nrfxlib-sys",
  "sha2",
 ]

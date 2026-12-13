@@ -4,7 +4,7 @@ use core::sync::atomic::{AtomicU8, AtomicU32, Ordering};
 use embassy_usb::Builder;
 use embassy_usb::driver::Driver;
 use embassy_usb::types::StringIndex;
-use odyssey_protocol::usb_diagnostics::{STARTUP_INDEX, STARTUP_PREFIX};
+use odyssey_protocol::usb_diagnostics::{PRODUCT_SERIAL_INDEX, STARTUP_INDEX, STARTUP_PREFIX};
 use static_cell::StaticCell;
 
 const PREVIOUS_LABEL: &str = ". Previous crash: ";
@@ -85,6 +85,7 @@ pub(crate) fn record_previous_crash(phase: u8) {
 
 struct Descriptor {
     index: StringIndex,
+    product_serial: Option<&'static str>,
     text: heapless::String<TEXT_CAPACITY>,
 }
 
@@ -94,6 +95,9 @@ pub(crate) fn record_reset_flags(flags: u32) {
 
 impl embassy_usb::Handler for Descriptor {
     fn get_string(&mut self, index: StringIndex, _lang_id: u16) -> Option<&str> {
+        if u8::from(index) == PRODUCT_SERIAL_INDEX {
+            return self.product_serial;
+        }
         if index != self.index {
             return None;
         }
@@ -112,12 +116,19 @@ impl embassy_usb::Handler for Descriptor {
 
 /// Registers the startup descriptor. Call first in the board's USB builder callback,
 /// after the shared builder has allocated firmware string index 4.
-pub fn register<D: Driver<'static>>(builder: &mut Builder<'static, D>) {
+pub fn register<D: Driver<'static>>(
+    builder: &mut Builder<'static, D>,
+    product_serial: Option<&'static str>,
+) {
     static DESCRIPTOR: StaticCell<Descriptor> = StaticCell::new();
     let index = builder.string();
     assert_eq!(u8::from(index), STARTUP_INDEX);
+    if product_serial.is_some() {
+        assert_eq!(u8::from(builder.string()), PRODUCT_SERIAL_INDEX);
+    }
     builder.handler(DESCRIPTOR.init(Descriptor {
         index,
+        product_serial,
         text: heapless::String::new(),
     }));
 }

@@ -12,6 +12,7 @@
 
 mod dfu;
 mod hash;
+pub mod manufacturing;
 mod message;
 
 pub use dfu::{DFU_HEADER_LEN, DfuError, DfuVerifier, dfu_header};

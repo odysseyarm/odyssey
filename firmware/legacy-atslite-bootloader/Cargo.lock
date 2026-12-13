@@ -542,6 +542,7 @@ checksum = "3e44f110d1777dc6559a51e7d45083945ded4f1bf3305494350f693b6d20b9c8"
 name = "firmware-image"
 version = "0.0.0"
 dependencies = [
+ "bytemuck",
  "sha2",
 ]
 

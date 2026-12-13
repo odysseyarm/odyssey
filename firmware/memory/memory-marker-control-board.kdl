@@ -4,8 +4,10 @@ vars {
 }
 regions {
     flash origin=0x0000_0000 length="512K" {
-        bootloader       origin=0x0000_0000 length="56K"
-        owner_bonds      origin=0x0000_e000 length="8K" align="page_size"
+        bootloader       origin=0x0000_0000 length="48K"
+        manufacturing    origin=0x0000_C000 length="page_size" align="page_size"
+        bootloader_info  origin=0x0000_D000 length="page_size" align="page_size"
+        owner_bonds      origin=0x0000_E000 length="8K" align="page_size"
         bootloader_state origin=0x0001_0000 length="page_size" align="page_size"
         app_flash        origin=0x0001_1000 length="220K" align="page_size"
         dfu              origin=0x0004_8000 length="224K" align="page_size"
@@ -13,6 +15,7 @@ regions {
     ram origin=0x2000_0000 length="128K"
 }
 symbols {
+    __manufacturing_start     "flash.manufacturing.origin"
     __bootloader_state_start  "flash.bootloader_state.origin"
     __bootloader_state_end    "flash.bootloader_state.end"
     __bootloader_active_start "flash.app_flash.origin"

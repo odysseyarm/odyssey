@@ -855,7 +855,7 @@ in
     firmware-image-tests = testArgs {
       dir = "firmware/firmware-image";
       pname = "firmware-image-tests";
-      cargoExtraArgs = "--locked --offline";
+      cargoExtraArgs = "--locked --offline --features provisioning";
     };
     lite1-boot-tests = testArgs {
       dir = "firmware/lite1-boot";
