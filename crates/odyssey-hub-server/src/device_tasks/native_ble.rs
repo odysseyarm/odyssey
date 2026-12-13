@@ -48,6 +48,38 @@ mod bluez {
         }
     }
 
+    /// Starts discovery, clearing a stale session when `BlueZ` answers `InProgress`.
+    ///
+    /// FIXME: `BlueZ` can stop scanning without telling anyone and then refuses every new
+    /// `StartDiscovery`, until discovery is stopped or the adapter restarts. Remove this
+    /// once https://github.com/bluez/bluez/issues/1554 is fixed.
+    async fn start_discovery(session: &BluetoothSession) -> eros::Result<()> {
+        let first = call(
+            "BlueZ discovery",
+            BLUEZ_CALL_TIMEOUT,
+            session.start_discovery(),
+        )
+        .await;
+        match first {
+            Err(e) if e.to_string().to_ascii_lowercase().contains("in progress") => {
+                tracing::warn!("BlueZ reports discovery in progress; restarting it");
+                let _ = call(
+                    "BlueZ stop discovery",
+                    BLUEZ_CALL_TIMEOUT,
+                    session.stop_discovery(),
+                )
+                .await;
+                call(
+                    "BlueZ discovery",
+                    BLUEZ_CALL_TIMEOUT,
+                    session.start_discovery(),
+                )
+                .await
+            }
+            other => other,
+        }
+    }
+
     async fn session() -> eros::Result<BluetoothSession> {
         let (_, session) = BluetoothSession::new()
             .await
@@ -88,12 +120,7 @@ mod bluez {
             .await
             .map_err(|e| eros::error!("BlueZ events: {e}"))?;
         let mut events = pin!(events);
-        call(
-            "BlueZ discovery",
-            BLUEZ_CALL_TIMEOUT,
-            session.start_discovery(),
-        )
-        .await?;
+        start_discovery(&session).await?;
         let known = call(
             "BlueZ device list",
             BLUEZ_CALL_TIMEOUT,
@@ -184,12 +211,7 @@ mod bluez {
                     .iter()
                     .any(|device| device.paired && device.address_type == AddressType::Random)
             {
-                call(
-                    "BlueZ discovery",
-                    BLUEZ_CALL_TIMEOUT,
-                    self.session.start_discovery(),
-                )
-                .await?;
+                start_discovery(&self.session).await?;
                 self.discovering = true;
             }
             Ok(devices
