@@ -552,7 +552,7 @@ async fn advertise<'values, 'server, C: Controller>(
         &[AdStructure::CompleteLocalName(b"Odyssey Markers")],
         &mut scan_data,
     )?;
-    loop {
+    let mut countdown = |data: &mut [u8; 31]| {
         ENROLLMENT_CHANGED.reset();
         let (remaining, next_change) = ENROLLMENT.lock(|window| {
             let window = window.borrow();
@@ -560,7 +560,6 @@ async fn advertise<'values, 'server, C: Controller>(
             (window.remaining_seconds(now), window.next_change_at(now))
         });
         service_data[17] = remaining;
-        let mut data = [0; 31];
         let len = AdStructure::encode_slice(
             &[
                 AdStructure::Flags(LE_GENERAL_DISCOVERABLE | BR_EDR_NOT_SUPPORTED),
@@ -570,32 +569,35 @@ async fn advertise<'values, 'server, C: Controller>(
                     data: &service_data,
                 },
             ],
-            &mut data,
+            data,
         )?;
-        let connection = async {
-            Ok(peripheral
-                .advertise(
-                    &Default::default(),
-                    Advertisement::ConnectableScannableUndirected {
-                        adv_data: &data[..len],
-                        scan_data: &scan_data[..scan_len],
-                    },
-                )
-                .await?
-                .accept()
-                .await?
-                .with_attribute_server(server)?)
-        };
+        Ok::<_, Error>((len, next_change))
+    };
+    let mut data = [0; 31];
+    let (len, mut next_change) = countdown(&mut data)?;
+    let advertiser = peripheral
+        .advertise(
+            &Default::default(),
+            Advertisement::ConnectableScannableUndirected {
+                adv_data: &data[..len],
+                scan_data: &scan_data[..scan_len],
+            },
+        )
+        .await?;
+    // Keep the same accept future across ticks so a countdown update can't cancel a connection.
+    let mut connection = core::pin::pin!(advertiser.accept());
+    loop {
         let expiry = async {
             match next_change {
                 Some(deadline) => Timer::at(Instant::from_millis(deadline)).await,
                 None => core::future::pending::<()>().await,
             }
         };
-        // Dropping Advertiser/advertise cancels through trouble-host's command state.
         let interrupts = select(ENROLLMENT_CHANGED.wait(), select(expiry, CLEAR_WAKE.wait()));
-        match select(connection, interrupts).await {
-            Either::First(connection) => return connection.map(Some),
+        match select(connection.as_mut(), interrupts).await {
+            Either::First(connection) => {
+                return Ok(Some(connection?.with_attribute_server(server)?));
+            }
             Either::Second(Either::Second(Either::Second(()))) => return Ok(None),
             Either::Second(Either::Second(Either::First(()))) => {
                 if !enrollment_active() {
@@ -604,6 +606,14 @@ async fn advertise<'values, 'server, C: Controller>(
             }
             Either::Second(Either::First(())) => {}
         }
+        let (len, next) = countdown(&mut data)?;
+        next_change = next;
+        peripheral
+            .update_adv_data(Advertisement::ConnectableScannableUndirected {
+                adv_data: &data[..len],
+                scan_data: &[],
+            })
+            .await?;
     }
 }
 

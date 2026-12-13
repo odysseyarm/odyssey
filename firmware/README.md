@@ -421,9 +421,9 @@ from the 3 second mark stays open.
 Locked boards remain discoverable. The advertisement carries 128-bit service
 data (AD type `0x21`) for the marker service UUID: version `1`, followed by one
 byte of remaining enrollment seconds (`0..=180`, where zero means closed). The
-full **Odyssey Markers** name is in the scan response. While the board is
-advertising, that service data is refreshed whenever the window physically
-changes and at each countdown boundary. Desktop enrollment goes by the deadline
+full **Odyssey Markers** name is in the scan response. The board updates the
+service data in place when enrollment opens or closes and on each countdown
+tick, without stopping advertising. Desktop enrollment goes by the deadline
 the selected radio reports. Discovering a board is not enough.
 
 The RGB status LED (PCAL6408A P5 red, P6 green, P7 blue, per schematic 117-27606
