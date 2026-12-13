@@ -143,10 +143,20 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       RELEASE: ${{ needs.resolve.outputs.release }}
     steps:
+      - uses: actions/checkout@v5
       - uses: actions/download-artifact@v6
         with:
           name: netcore
           path: dist
+      - name: Prepare release notes
+        env:
+          CRATE_DIR: ${{ needs.resolve.outputs.crate_dir }}
+          RELEASE: ${{ needs.resolve.outputs.release }}
+        run: |
+          set -eu
+          python3 .github/scripts/release-notes.py "$CRATE_DIR/CHANGELOG.md" "$RELEASE" > release-notes.md
+          test -s release-notes.md
+          printf '\n## Installation\n\nNet core (BLE controller) firmware release %s. Installed by the desktop updater when a firmware release names this release. Do not delete.\n' "$RELEASE" >> release-notes.md
       - name: Publish
         run: |
           set -eu
@@ -158,5 +168,5 @@ jobs:
           gh release create "$GITHUB_REF_NAME" \
             --repo "$GITHUB_REPOSITORY" --verify-tag \
             --title "Net core release $RELEASE" \
-            --notes "Net core (BLE controller) firmware release $RELEASE. Installed by the desktop updater when a firmware release names this release. Do not delete." \
+            --notes-file release-notes.md \
             dist/net-core.bin dist/net-core.hex dist/net-core.elf

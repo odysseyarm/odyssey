@@ -39,4 +39,6 @@ Target `master` with a focused change. Explain the behavior being changed, why i
 
 Update the documentation that describes a changed contract or workflow. Use the [documentation guide](docs/development/documentation.md) for page placement and SDK authoring conventions.
 
+Add a user-visible entry under `## Unreleased - ReleaseDate` in each released component's `CHANGELOG.md` that the pull request changes. The *Changelog* workflow warns when a component directory changes without that file. Apply the `no-changelog` label to internal-only changes. The workflow cannot attribute shared crates or memory maps to components, so check those manually.
+
 Pull requests merge through the merge queue. CI selects affected suites and reruns the required checks on the queued result. Fix failures before merging; a passing local check does not replace CI. Release procedures are in [the release guide](docs/development/releases.md), not part of ordinary patch submission.

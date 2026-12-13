@@ -91,9 +91,18 @@ jobs:
     env:
       VERSION: ${{ needs.check-version.outputs.version }}
     steps:
+      - uses: actions/checkout@v5
       - uses: actions/download-artifact@v6
         with:
           name: dongle-fw
+      - name: Prepare release notes
+        env:
+          VERSION: ${{ needs.check-version.outputs.version }}
+        run: |
+          set -eu
+          python3 .github/scripts/release-notes.py firmware/dongle-fw/CHANGELOG.md "$VERSION" > release-notes.md
+          test -s release-notes.md
+          printf '\n## Installation\n\nDongle application %s. Factory provisioning packages are published with the Odyssey dongle bootloader release.\n' "$VERSION" >> release-notes.md
       - name: Publish release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -106,5 +115,5 @@ jobs:
           gh release create "$GITHUB_REF_NAME" \
             --repo "$GITHUB_REPOSITORY" --verify-tag \
             --title "Dongle firmware v$VERSION" \
-            --notes "Dongle application $VERSION. Factory provisioning packages are published with the Odyssey dongle bootloader release." \
+            --notes-file release-notes.md \
             app.bin

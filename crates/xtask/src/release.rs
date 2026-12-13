@@ -9,6 +9,7 @@
 //! firmware release reaches users only through a Desktop release.
 
 use std::collections::BTreeSet;
+use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
 use std::process::Stdio;
@@ -78,14 +79,6 @@ impl AtsLite {
         match self {
             Self::Lite1 => firmware::Cmd::Lite1(task),
             Self::Legacy => firmware::Cmd::LegacyAtslite(task),
-        }
-    }
-
-    /// The product name in release notes.
-    fn product(self) -> &'static str {
-        match self {
-            Self::Lite1 => "Lite 1",
-            Self::Legacy => "Legacy ATS Lite",
         }
     }
 }
@@ -574,6 +567,14 @@ fn bump(names: &[String]) -> eros::Result<()> {
         println!("Nothing to bump");
         return Ok(());
     }
+    for row in &targets {
+        if changelog(row.component.dir, "Unreleased")?.is_empty() {
+            eros::bail!(
+                "{}/CHANGELOG.md has no Unreleased entries: describe this release before bumping",
+                row.component.dir
+            );
+        }
+    }
     cmd::output(cmd::at(".", "cargo").args(["release", "--version"]))
         .context("cargo-release is required; enter the default Nix development shell")?;
     for row in targets {
@@ -593,14 +594,19 @@ fn bump(names: &[String]) -> eros::Result<()> {
 
 fn raise(row: &Row) -> eros::Result<Vec<u64>> {
     let dir = cmd::root().join(row.component.dir);
-    cmd::run(
-        cmd::at(".", "cargo")
-            .args(["release", "version", "patch", "--manifest-path"])
-            .arg(dir.join("Cargo.toml"))
-            .args(["--package", &row.closure.package, "--config"])
-            .arg(cmd::root().join("release.toml"))
-            .args(["--isolated", "--execute", "--no-confirm"]),
-    )?;
+    // `version` raises Cargo.toml; `replace` dates the pending changelog section with it.
+    for step in [&["version", "patch"][..], &["replace"]] {
+        cmd::run(
+            cmd::at(".", "cargo")
+                .arg("release")
+                .args(step)
+                .arg("--manifest-path")
+                .arg(dir.join("Cargo.toml"))
+                .args(["--package", &row.closure.package, "--config"])
+                .arg(cmd::root().join("release.toml"))
+                .args(["--isolated", "--execute", "--no-confirm"]),
+        )?;
+    }
     Ok(parse_version(&cmd::package_version(row.component.dir)?)
         .context("cargo-release produced an unsupported package version")?)
 }
@@ -648,8 +654,8 @@ fn publish(names: &[String], dry_run: bool) -> eros::Result<()> {
             push_tag(&tag_of(row), &head)?;
         }
     }
-    for row in targets {
-        release(row, &head, dry_run)?;
+    for row in &targets {
+        release(row, &targets, &head, dry_run)?;
     }
     Ok(())
 }
@@ -658,10 +664,11 @@ fn tag_of(row: &Row) -> String {
     format!("{}-v{}", row.component.name, dotted(&row.source))
 }
 
-fn release(row: &Row, head: &str, dry_run: bool) -> eros::Result<()> {
+fn release(row: &Row, parts: &[&Row], head: &str, dry_run: bool) -> eros::Result<()> {
     let version = dotted(&row.source);
     let tag = tag_of(row);
     if dry_run {
+        changelog(row.component.dir, &version)?;
         println!("would publish {tag} from {head}");
         return Ok(());
     }
@@ -675,13 +682,24 @@ fn release(row: &Row, head: &str, dry_run: bool) -> eros::Result<()> {
             push_tag(&tag, head)?;
             wait_for_release(&tag)?;
         }
-        Role::App(board) => publish_app(row, board, &tag, &version, head)?,
+        Role::App(board) => publish_app(row, parts, board, &tag, &version, head)?,
     }
     Ok(())
 }
 
+/// The changelog section a release publishes as its notes. Workflows use the same script.
+pub(crate) fn changelog(dir: &str, version: &str) -> eros::Result<String> {
+    cmd::output(
+        cmd::at(".", "python3")
+            .arg(cmd::root().join(".github/scripts/release-notes.py"))
+            .arg(cmd::root().join(dir).join("CHANGELOG.md"))
+            .arg(version),
+    )
+}
+
 fn publish_app(
     row: &Row,
+    parts: &[&Row],
     board: AtsLite,
     tag: &str,
     version: &str,
@@ -705,7 +723,18 @@ fn publish_app(
         eros::bail!("assemble-release did not write build/merged.hex from the published parts");
     }
     let title = format!("{device} v{version}");
-    let notes = format!("{} application firmware {version}", board.product());
+    let mut notes = changelog(row.component.dir, version)?;
+    for part in parts {
+        if matches!(part.component.role, Role::Part { app, .. } if app == device) {
+            let part_version = dotted(&part.source);
+            let section = changelog(part.component.dir, &part_version)?;
+            write!(
+                notes,
+                "\n\n### {} {part_version}\n\n{section}",
+                part.component.name
+            )?;
+        }
+    }
     let mut assets = vec!["build/app-a.bin", "build/app-b.bin", "build/merged.hex"];
     if matches!(board, AtsLite::Lite1) {
         assets.push("build/merged.trace");

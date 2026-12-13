@@ -80,13 +80,21 @@ jobs:
         with:
           name: marker-control-board
           path: dist
+      - name: Prepare release notes
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          set -eu
+          python3 .github/scripts/release-notes.py firmware/marker-control-board/CHANGELOG.md "$VERSION" > release-notes.md
+          test -s release-notes.md
+          printf '\n## Installation\n\napp.bin installs through USB DFU. merged.hex and bootloader artifacts require SWD for initial installation; bootloader cannot self-update.\n' >> release-notes.md
       - name: Publish immutable application assets
         run: |
           set -eu
           if ! gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             gh release create "$GITHUB_REF_NAME" --verify-tag --draft \
               --title "Marker Control Board v$VERSION" \
-              --notes "app.bin installs through USB DFU. merged.hex and bootloader artifacts require SWD for initial installation; bootloader cannot self-update." \
+              --notes-file release-notes.md \
               dist/app.bin dist/app.elf dist/app.hex dist/merged.hex dist/bootloader.elf dist/bootloader.hex
             gh release edit "$GITHUB_REF_NAME" --draft=false
           fi
