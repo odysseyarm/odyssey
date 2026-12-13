@@ -452,7 +452,7 @@ pub(crate) async fn run<C: Controller, F: NorFlash>(
     let mut runner = stack.runner();
     let Ok(server) = Server::new_with_config(GapConfig::Peripheral(PeripheralConfig {
         name: "Odyssey Markers",
-        appearance: &appearance::power_device::GENERIC_POWER_DEVICE,
+        appearance: &appearance::control_device::GENERIC_CONTROL_DEVICE,
     })) else {
         reset_safe();
     };

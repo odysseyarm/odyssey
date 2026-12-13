@@ -3,6 +3,9 @@ pub mod device;
 
 use odyssey_protocol_macros::protocol_type;
 
+/// Tracker discovery UUID in Bluetooth service data. Control and data use L2CAP.
+pub const TRACKER_SERVICE_UUID: u128 = 0x9b7a1001_4f4e_4f44_5953_53455941524d;
+
 /// A BLE bond as firmware keeps it on flash. The wire counterpart is [`crate::v1::BondRecord`].
 ///
 /// Since: Odyssey Desktop 0.6.0.

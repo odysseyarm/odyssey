@@ -595,6 +595,14 @@ tracking loop returns a sensor error before confirmation.
 
 ## OTA over Bluetooth and USB
 
+On Linux, Desktop looks for bonded trackers advertising service data with UUID
+`9b7a1001-4f4e-4f44-5953-53455941524d`. The one-byte payload is `1` during
+pairing and `0` otherwise. The tracker name is in the scan response. Desktop
+uses `Hello` over L2CAP to identify the tracker after connecting. GAP appearance
+is for display only: Motion Sensor for trackers and Generic Control Device for
+marker boards. Update older trackers over USB or through a dongle before using
+the computer's Bluetooth adapter.
+
 Odyssey Desktop reads the app and, for ATS Lite, net-core and stage2 bootloader
 images from the firmware pack it was installed with, verifies their size and
 SHA-256, then stages them over an encrypted, owner-authorized BLE link or, for
