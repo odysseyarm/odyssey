@@ -344,6 +344,7 @@ jobs:
       RELEASE_TYPE: ${{ needs.check-version.outputs.release_type }}
       RELEASE_TAG: ${{ needs.check-version.outputs.release_tag }}
     steps:
+      - uses: actions/checkout@v5
       - uses: actions/download-artifact@v6
         with:
           name: odyssey-desktop-msi
@@ -353,10 +354,23 @@ jobs:
       - uses: actions/download-artifact@v6
         with:
           name: odyssey-desktop-nixos-store-path
+      - name: Prepare release notes
+        env:
+          VERSION: ${{ needs.check-version.outputs.version }}
+          RELEASE_TYPE: ${{ needs.check-version.outputs.release_type }}
+          NOTES: Windows installers, Linux AppImage, and a NixOS prebuilt package. Full Windows installer includes Orbbec camera software, so installing and calibrating need no internet connection. For computers that must never connect to the internet, install with OFFLINE_MODE=1 (see crates/odyssey-desktop/OFFLINE.md).
+        run: |
+          if [ "$RELEASE_TYPE" = nightly ]; then
+            python3 .github/scripts/release-notes.py crates/odyssey-desktop/CHANGELOG.md Unreleased > changelog-notes.md
+            printf 'Nightly build %s — %s\n\n' "$VERSION" "$NOTES" > release-notes.md
+          else
+            python3 .github/scripts/release-notes.py crates/odyssey-desktop/CHANGELOG.md "$VERSION" > changelog-notes.md
+            printf 'Odyssey %s — %s\n\n' "$VERSION" "$NOTES" > release-notes.md
+          fi
+          cat changelog-notes.md >> release-notes.md
       - name: Publish release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          NOTES: Windows installers, Linux AppImage, and a NixOS prebuilt package. Full Windows installer includes Orbbec camera software, so installing and calibrating need no internet connection. For computers that must never connect to the internet, install with OFFLINE_MODE=1 (see crates/odyssey-desktop/OFFLINE.md).
         run: |
           set -eu
           assets=(
@@ -372,7 +386,7 @@ jobs:
                 -f "sha=$GITHUB_SHA" -F force=true
               gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
                 --target "$GITHUB_SHA" --title "Odyssey Desktop Nightly $VERSION" \
-                --prerelease --latest=false --notes "Nightly build $VERSION — $NOTES"
+                --prerelease --latest=false --notes-file release-notes.md
               while IFS= read -r asset; do
                 if [[ ! " ${assets[*]} " == *" $asset "* ]]; then
                   gh release delete-asset "$RELEASE_TAG" "$asset" --repo "$GITHUB_REPOSITORY" --yes
@@ -382,7 +396,7 @@ jobs:
               gh release create "$RELEASE_TAG" "${assets[@]}" \
                 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
                 --title "Odyssey Desktop Nightly $VERSION" \
-                --prerelease --latest=false --notes "Nightly build $VERSION — $NOTES"
+                --prerelease --latest=false --notes-file release-notes.md
             fi
           else
             if ! gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
@@ -390,7 +404,7 @@ jobs:
                 --repo "$GITHUB_REPOSITORY" \
                 --target "$GITHUB_SHA" \
                 --title "Odyssey Desktop v$VERSION" \
-                --notes "Odyssey $VERSION — $NOTES"
+                --notes-file release-notes.md
             fi
             gh release upload "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --clobber "${assets[@]}"
           fi

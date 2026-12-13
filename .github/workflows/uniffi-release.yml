@@ -48,11 +48,23 @@ jobs:
       PRIVATE_CACHE_SIGNING_KEY: ${{ secrets.PRIVATE_CACHE_SIGNING_KEY }}
       PRIVATE_CACHE_ACCESS_KEY_ID: ${{ secrets.PRIVATE_CACHE_ACCESS_KEY_ID }}
       PRIVATE_CACHE_SECRET_ACCESS_KEY: ${{ secrets.PRIVATE_CACHE_SECRET_ACCESS_KEY }}
+  release-notes:
+    name: Record UniFFI release notes
+    runs-on: ubuntu-latest
+    needs: check-version
+    steps:
+      - uses: actions/checkout@v5
+      - name: Add release notes to workflow summary
+        env:
+          VERSION: ${{ needs.check-version.outputs.version }}
+        run: |
+          python3 .github/scripts/release-notes.py sdk/odyssey-hub-client-uniffi/CHANGELOG.md "$VERSION" > "$RUNNER_TEMP/release-notes.md"
+          cat "$RUNNER_TEMP/release-notes.md" >> "$GITHUB_STEP_SUMMARY"
 
   publish-python:
     name: Publish Python to PyPI
     runs-on: ubuntu-latest
-    needs: build
+    needs: [build, release-notes]
     permissions:
       # OIDC token for PyPI trusted publishing. The pypi.org publisher for
       # odysseyhubclient is bound to this repo and this workflow filename.
@@ -70,7 +82,7 @@ jobs:
   publish-dotnet:
     name: Publish C# to NuGet
     runs-on: ubuntu-latest
-    needs: build
+    needs: [build, release-notes]
     permissions:
       # OIDC token for nuget.org trusted publishing. The nuget.org policy
       # "odysseyhubclient-publish" is bound to this repo and this exact

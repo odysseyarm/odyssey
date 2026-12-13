@@ -147,10 +147,19 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       RELEASE: ${{ needs.resolve.outputs.release }}
     steps:
+      - uses: actions/checkout@v5
       - uses: actions/download-artifact@v6
         with:
           name: bootloader
           path: dist
+      - name: Prepare release notes
+        env:
+          CRATE_DIR: ${{ needs.resolve.outputs.crate_dir }}
+          RELEASE: ${{ needs.resolve.outputs.release }}
+        run: |
+          set -eu
+          python3 .github/scripts/release-notes.py "$CRATE_DIR/CHANGELOG.md" "$RELEASE" > release-notes.md
+          test -s release-notes.md
       - name: Publish
         run: |
           set -eu
@@ -173,8 +182,9 @@ jobs:
               set -- dist/bootloader-fanstel.zip dist/bootloader-laird.zip dist/bridge-fanstel.zip dist/bridge-laird.zip
               ;;
           esac
+          printf '\n## Installation\n\n%s\n' "$notes" >> release-notes.md
           gh release create "$GITHUB_REF_NAME" \
             --repo "$GITHUB_REPOSITORY" --verify-tag \
             --title "Bootloader release $RELEASE" \
-            --notes "$notes" \
+            --notes-file release-notes.md \
             "$@"

@@ -149,6 +149,10 @@ pub(super) fn publish(board: &Board, part: Part) -> eros::Result<()> {
             "Factory USB DFU bootloader release {version}. SWD installation only; application DFU cannot update this bootloader."
         );
     }
+    notes = format!(
+        "{}\n\n{notes}",
+        crate::release::changelog(krate.dir, &version.to_string())?
+    );
     let dist = part.dist_dir();
     if std::env::var("DRY_RUN").as_deref() == Ok("1") {
         println!("Dry run: would publish {tag} from {commit} with:");
