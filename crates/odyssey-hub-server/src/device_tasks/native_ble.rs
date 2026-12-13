@@ -53,6 +53,9 @@ mod bluez {
     /// FIXME: `BlueZ` can stop scanning without telling anyone and then refuses every new
     /// `StartDiscovery`, until discovery is stopped or the adapter restarts. Remove this
     /// once <https://github.com/bluez/bluez/issues/1554> is fixed.
+    ///
+    /// We could not reproduce the wedge on demand, so this recovery is untested. Stopping
+    /// discovery may not clear it. Powering the adapter off and on did on the bench.
     async fn start_discovery(session: &BluetoothSession) -> eros::Result<()> {
         let first = call(
             "BlueZ discovery",
