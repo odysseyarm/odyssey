@@ -46,6 +46,11 @@ struct ZeroWindow(
 );
 impl Global for ZeroWindow {}
 
+pub(crate) fn is_open(cx: &App) -> bool {
+    cx.try_global::<ZeroWindow>()
+        .is_some_and(|state| state.0.is_some())
+}
+
 pub(crate) fn open(monitor: MonitorKey, cx: &mut App) {
     if let Some(existing) = cx.try_global::<ZeroWindow>().and_then(|state| state.0)
         && existing
