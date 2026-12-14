@@ -33,6 +33,8 @@ cargo nextest run --offline --locked -p odyssey-desktop \
   --features ui-automation,sim --test gui_smoke --profile gui --run-ignored only
 ```
 
+To simulate a 4K TV at 300% scaling on Linux, start a private X11 display with Xvfb at `3840x2160x24` and `-noreset`. Point `DISPLAY` at that server, unset `WAYLAND_DISPLAY`, and run `printf 'Xft.dpi: 288\n' | xrdb -merge` before starting the test. Setup should show a 1280 × 720 display. The test checks that the entire Zero tracker button fits in the Setup viewport without scrolling.
+
 The test writes evidence to `target/gui-smoke/<PID-nonce>/` by default. Set `ODYSSEY_GUI_ARTIFACTS` to choose another artifact root, or `ODYSSEY_GUI_EXECUTABLE` to run a separately packaged instrumented app. Evidence includes screenshots, widget snapshots, and logs; failure handling attempts `failure.png` and `failure.json`. Screenshots support manual review and are not pixel baselines.
 
 The Windows release workflow runs hosted MSI install/uninstall checks and waits for a separate isolated GUI result. The GUI package and runner exercise simulator scenarios; these checks make no USB, Bluetooth, or DFU claims. Physical hardware coverage requires separately enrolled devices and exclusive device leases. See [desktop release workflow](../../.github/workflows/desktop-release.yml).

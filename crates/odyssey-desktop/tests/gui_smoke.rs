@@ -284,6 +284,16 @@ fn calibration_input_dialog_and_sidebar_use_real_widgets() {
                 .expect("missing firmware pack is explained on Devices");
         } else {
             let nodes = client.snapshot().expect("read setup status");
+            let zero = nodes
+                .iter()
+                .find(|node| Selector::id("zero").matches(node))
+                .expect("Setup offers Zero tracker");
+            assert!(
+                zero.visible && zero.bounds[1] + zero.bounds[3] <= node.bounds[1] + node.bounds[3],
+                "Zero tracker must fit without scrolling: {:?} in {:?}",
+                zero.bounds,
+                node.bounds
+            );
             assert!(
                 nodes.iter().all(|node| {
                     !Selector::id("offline-status").matches(node)

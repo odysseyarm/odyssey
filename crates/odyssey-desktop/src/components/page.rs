@@ -1,5 +1,4 @@
-//! The frame every sidebar page sits in, so they share one width, one heading
-//! style and one background. Scrolls when the content is taller than the window.
+//! Scrollable frame for Setup and Devices.
 
 use gpui::{
     AnyElement, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
@@ -13,6 +12,7 @@ use crate::theme::Palette;
 /// is for.
 pub(crate) fn page(
     id: &'static str,
+    max_width: f32,
     p: &Palette,
     title: impl Into<SharedString>,
     description: Option<SharedString>,
@@ -23,5 +23,5 @@ pub(crate) fn page(
         .test_support()
         .size_full()
         .overflow_y_scroll()
-        .child(ui::page(p, title, description, children))
+        .child(ui::page_with_width(p, title, description, children, max_width))
 }

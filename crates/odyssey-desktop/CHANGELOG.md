@@ -4,3 +4,7 @@ This file records user-visible changes in each release. The format follows [Keep
 
 <!-- next-header -->
 ## Unreleased - ReleaseDate
+
+### Fixed
+
+- On wide windows, Setup now shows the display picker beside the tracker controls so you can reach Zero tracker without scrolling past the display diagram.

@@ -146,6 +146,7 @@ impl Render for HomeView {
             children.push(self.connected_devices(p, cx));
             return page(
                 "devices",
+                672.0,
                 p,
                 "Devices",
                 Some(
@@ -159,6 +160,7 @@ impl Render for HomeView {
         children.push(self.screen_actions(p, cx));
         page(
             "home",
+            1088.0,
             p,
             "Setup",
             Some("Do these three steps in order.".into()),

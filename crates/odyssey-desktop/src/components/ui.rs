@@ -182,13 +182,22 @@ pub(crate) fn progress_bar(p: &Palette, percent: usize) -> impl IntoElement {
         )
 }
 
-/// The frame every sidebar page sits in: one width, one heading style, one
-/// background.
+/// Standard single-column sidebar page.
 pub(crate) fn page(
     p: &Palette,
     title: impl Into<SharedString>,
     description: Option<SharedString>,
     children: impl IntoIterator<Item = AnyElement>,
+) -> Div {
+    page_with_width(p, title, description, children, 672.0)
+}
+
+pub(crate) fn page_with_width(
+    p: &Palette,
+    title: impl Into<SharedString>,
+    description: Option<SharedString>,
+    children: impl IntoIterator<Item = AnyElement>,
+    max_width: f32,
 ) -> Div {
     let mut header = div().flex().flex_col().gap_1().child(
         div()
@@ -210,7 +219,7 @@ pub(crate) fn page(
             div()
                 .mx_auto()
                 .w_full()
-                .max_w(px(672.0))
+                .max_w(px(max_width))
                 .flex()
                 .flex_col()
                 .gap_4()
