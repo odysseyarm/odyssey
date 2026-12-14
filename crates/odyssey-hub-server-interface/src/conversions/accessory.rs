@@ -229,6 +229,7 @@ impl From<common::accessory::AccessoryRadioInfo> for crate::AccessoryRadioInfo {
                     address: address_to_key(connection.address),
                     state: crate::AccessoryConnectionState::from(connection.state) as i32,
                     error: connection.error,
+                    firmware_version_string: connection.firmware_version,
                 })
                 .collect(),
             nearby: value
@@ -287,6 +288,7 @@ impl TryFrom<crate::AccessoryRadioInfo> for common::accessory::AccessoryRadioInf
                             .map_err(|_conversion_error| "unknown accessory connection state")?
                             .into(),
                         error: connection.error,
+                        firmware_version: connection.firmware_version_string,
                     })
                 })
                 .collect::<Result<_, Self::Error>>()?,

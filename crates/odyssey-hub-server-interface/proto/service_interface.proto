@@ -345,6 +345,7 @@ message AccessoryConnectionInfo {
   uint64 address = 1;
   AccessoryConnectionState state = 2;
   optional string error = 3;
+  optional string firmware_version_string = 4; // Last firmware identity the accessory reported, as Device.firmware_version_string.
 }
 message DiscoveredAccessory {
   uint64 address = 1;

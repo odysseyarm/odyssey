@@ -24,10 +24,13 @@ use odyssey_hub_common::accessory::{
     AccessoryConnectionState, AccessoryInfo, AccessoryInfoMap, AccessoryMap, AccessoryRadio,
     AccessoryRadioInfo, AccessoryType, DiscoveredAccessory,
 };
+use odyssey_hub_common::firmware_version::{FirmwareChannel, FirmwareVersion};
+use odyssey_hub_server::firmware;
 use status_chip::status_chip;
 
 use crate::components::ui::{ButtonKind, button, card, card_title, page};
 use crate::hub::{Hub, HubHandle};
+use crate::runtime;
 use crate::theme::{Palette, palette};
 use crate::views::calibrate::automatic::screens::{SCREEN_COUNT, screen_label};
 use crate::views::device_label;
@@ -208,6 +211,7 @@ pub(crate) struct AccessoriesView {
     resetting: Option<[u8; 6]>,
     marker_ota_busy: Option<[u8; 6]>,
     marker_ota_result: Option<([u8; 6], Result<String, String>)>,
+    marker_bundled: Option<FirmwareVersion>,
     selects: HashMap<[u8; 6], AssignSelect>,
     _hub_sync: Task<()>,
     _pairing_clock: Task<()>,
@@ -246,6 +250,17 @@ impl AccessoriesView {
                 }
             }
         });
+        let bundled =
+            runtime::spawn(async { tokio::task::spawn_blocking(marker_bundled_version).await });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(version))) = bundled.await {
+                let _ = this.update(cx, |this, cx| {
+                    this.marker_bundled = Some(version);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
         Self {
             hub,
             known: Known::new(),
@@ -258,6 +273,7 @@ impl AccessoriesView {
             resetting: None,
             marker_ota_busy: None,
             marker_ota_result: None,
+            marker_bundled: None,
             selects: HashMap::new(),
             _hub_sync: hub_sync::follow(cx),
             _pairing_clock: pairing_clock,
@@ -501,24 +517,35 @@ impl AccessoriesView {
             .disabled(self.edit_pending)
             .on_click(cx.listener(move |this, _, _, cx| this.remove(id, cx))),
         );
+        let installed = connection
+            .and_then(|connection| connection.firmware_version.as_deref())
+            .and_then(|version| version.parse::<FirmwareVersion>().ok());
+        let update_available =
+            installed
+                .zip(self.marker_bundled)
+                .is_some_and(|(installed, bundled)| {
+                    installed.channel == FirmwareChannel::Dev || installed < bundled
+                });
         if marker {
             let ota_enabled =
                 radio.is_some_and(|radio| radio.available && radio.accessory_supported);
-            actions = actions.child(
-                button(
-                    row_id("marker-ota"),
-                    if self.marker_ota_busy == Some(id) {
-                        "Updating…"
-                    } else {
-                        "Update firmware over Bluetooth"
-                    },
-                    ButtonKind::Secondary,
-                    p,
-                )
-                .small()
-                .disabled(!ota_enabled || self.marker_ota_busy.is_some())
-                .on_click(cx.listener(move |this, _, _, cx| this.update_marker_ota(id, cx))),
-            );
+            if update_available || self.marker_ota_busy == Some(id) {
+                actions = actions.child(
+                    button(
+                        row_id("marker-ota"),
+                        if self.marker_ota_busy == Some(id) {
+                            "Updating…"
+                        } else {
+                            "Update firmware over Bluetooth"
+                        },
+                        ButtonKind::Secondary,
+                        p,
+                    )
+                    .small()
+                    .disabled(!ota_enabled || self.marker_ota_busy.is_some())
+                    .on_click(cx.listener(move |this, _, _, cx| this.update_marker_ota(id, cx))),
+                );
+            }
             actions = actions.child(
                 button(
                     row_id("reset-auto"),
@@ -540,6 +567,14 @@ impl AccessoriesView {
         }
         controls = controls.child(actions);
         if marker {
+            if let Some(installed) = installed {
+                controls = controls.child(
+                    div()
+                        .text_xs()
+                        .text_color(p.fg_muted)
+                        .child(format!("Firmware {installed}")),
+                );
+            }
             if let Some((result_id, result)) = &self.marker_ota_result
                 && *result_id == id
             {
@@ -829,6 +864,21 @@ impl Render for AccessoriesView {
     }
 }
 
+/// The marker firmware this Desktop installs over Bluetooth, if its pack carries one.
+fn marker_bundled_version() -> Option<FirmwareVersion> {
+    let manifest = firmware::load_manifest().ok()?;
+    let desktop = semver::Version::parse(env!("ODYSSEY_BUILD_VERSION")).ok()?;
+    firmware::select_firmware(
+        &manifest,
+        "marker-control-board",
+        &desktop,
+        &semver::Version::new(0, 0, 0),
+    )
+    .offered?
+    .version
+    .parse()
+    .ok()
+}
 #[cfg(test)]
 mod tests {
     use super::*;
