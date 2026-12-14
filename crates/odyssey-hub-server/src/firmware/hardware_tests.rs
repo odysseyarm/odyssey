@@ -189,7 +189,7 @@ async fn enter_dfu_after_ack(uuid: &[u8; 6], pid: u16, report: &mut String) -> e
     let device = find_device_by_uuid(uuid, VID, pid)?.open().wait()?;
     let interface_num = find_dfu_interface(&device)?;
     let interface = device.claim_interface(interface_num).wait()?;
-    let dfu = DfuNusb::open(device, interface, 0)?.into_async_dfu();
+    let dfu = DfuNusb::open(device, interface, 0).await?.into_async_dfu();
     eros::ensure!(
         dfu.will_detach(),
         "runtime must support device-driven detach on Windows"
@@ -210,7 +210,8 @@ async fn reject_bootloader_detach(uuid: &[u8; 6], pid: u16) -> eros::Result<u8> 
         device.clone(),
         device.claim_interface(interface).wait()?,
         alt,
-    )?
+    )
+    .await?
     .into_async_dfu();
     eros::ensure!(
         matches!(
@@ -252,7 +253,7 @@ async fn interrupt_app_download(
     );
     let device = find_bootloader_by_uuid(uuid, VID, pid)?.open().await?;
     let interface = device.claim_interface(find_dfu_interface(&device)?).await?;
-    let dfu = DfuNusb::open(device, interface, alt)?;
+    let dfu = DfuNusb::open(device, interface, alt).await?;
     dfu.write_control(0x21, 1, 0, &header).await?;
     let mut status = [0; 6];
     let count = dfu.read_control(0xa1, 3, 0, &mut status).await?;

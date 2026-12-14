@@ -3440,22 +3440,23 @@ dependencies = [
 
 [[package]]
 name = "dfu-core"
-version = "0.8.0"
+version = "0.11.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7fb2ba9f64688f3ef95762dfdaadaee8efb06c2d6097ee18ca022c306d366f2a"
+checksum = "bfdef35f2e2bb7c34d4891a41e35d62aae017e43e2c862b07c902951f9f2e22c"
 dependencies = [
  "bytes",
  "displaydoc",
  "futures",
  "log",
  "pretty-hex",
- "thiserror 1.0.69",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "dfu-nusb"
-version = "0.1.1"
-source = "git+https://github.com/florg-32/dfu-nusb?branch=bump-nusb-0.2#4d29ec2e7a6dbf46370e7b43fbab568fbfbdef4c"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "363226a7c50e078736873ccc2c5045e52cc07372fb5fbdfcad5b54333ca5344c"
 dependencies = [
  "dfu-core",
  "nusb",
@@ -10597,9 +10598,9 @@ checksum = "e8cf8e6a8aa66ce33f63993ffc4ea4271eb5b0530a9002db8455ea6050c77bfa"
 
 [[package]]
 name = "pretty-hex"
-version = "0.3.0"
+version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c6fa0831dd7cc608c38a5e323422a0077678fa5744aa2be4ad91c4ece8eec8d5"
+checksum = "9a65843dfefbafd3c879c683306959a6de478443ffe9c9adf02f5976432402d7"
 
 [[package]]
 name = "prettyplease"

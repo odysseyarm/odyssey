@@ -198,6 +198,11 @@ with a STALL and `dfuERROR`; DETACH is not a command to return to the applicatio
 After a download, the bootloader returns its final manifestation status
 while scheduling the same deferred reset.
 
+`dfu-util` 0.11 does not handle a device that is not manifestation tolerant. It
+polls once more after `dfuMANIFEST`, finds the device already reset, and
+exits with status 74 and `unable to read DFU status after completion`. The
+image is installed; check that the device re-enumerates instead.
+
 ## Test rig power control
 
 `wake-lite1` and `off-lite1` power a Lite1 on and off when it sits on a YKUSH3

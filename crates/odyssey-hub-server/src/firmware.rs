@@ -1004,7 +1004,7 @@ pub fn plan_recovery_steps(
 /// # Errors
 /// Returns [`DfuError`] if the bootloader cannot be found, opened, or claimed, or
 /// if the DFU interface at `alt` cannot be opened.
-pub fn open_dfu_device(
+pub async fn open_dfu_device(
     uuid: &[u8; 6],
     vid: u16,
     pid: u16,
@@ -1014,7 +1014,7 @@ pub fn open_dfu_device(
     let info = find_bootloader_by_uuid(uuid, vid, pid)?;
     let device = info.open().wait()?;
     let interface = device.claim_interface(interface_num).wait()?;
-    let dfu = DfuNusb::open(device, interface, alt)?;
+    let dfu = dfu_download::open_dfu(device, interface, alt).await?;
     Ok(dfu)
 }
 
@@ -1036,13 +1036,12 @@ pub async fn send_dfu_detach(uuid: &[u8; 6], vid: u16, pid: u16) -> Result<(), D
     let interface = device.claim_interface(interface_num).wait()?;
 
     // The alt setting does not matter for detach.
-    let dfu = DfuNusb::open(device, interface, 0)?;
-    let dfu_async = dfu.into_async_dfu();
+    let dfu = dfu_download::open_dfu(device, interface, 0).await?;
 
-    match dfu_async.detach().await {
-        Ok(()) if !dfu_async.will_detach() => {
+    match dfu_download::detach(&dfu).await {
+        Ok(()) if !dfu_download::will_detach(&dfu) => {
             // Host-reset devices acknowledge DETACH before the USB reset starts DFU.
-            let _ = dfu_async.usb_reset().await;
+            let _ = dfu_download::host_reset(dfu).await;
         }
         Ok(()) => {}
         Err(e) => {
@@ -1054,7 +1053,7 @@ pub async fn send_dfu_detach(uuid: &[u8; 6], vid: u16, pid: u16) -> Result<(), D
                         | nusb::transfer::TransferError::Disconnected
                 )
             );
-            if !dfu_async.will_detach()
+            if !dfu_download::will_detach(&dfu)
                 || !reset_interrupted_transfer
                 || wait_for_dfu_device(uuid, vid, pid, Duration::from_secs(10))
                     .await
@@ -1239,10 +1238,10 @@ where
             progress(written.saturating_sub(DFU_HEADER_LEN), firmware.len());
         };
         let cursor = ProgressReader::new(reader, total, Some(callback));
-        dfu_download::download(&dfu, cursor, transfer).await?;
+        dfu_download::download(dfu, cursor, transfer).await?;
     } else {
         let cursor = ProgressReader::new(Cursor::new(firmware), total, Some(progress));
-        dfu_download::download(&dfu, cursor, transfer).await?;
+        dfu_download::download(dfu, cursor, transfer).await?;
     }
     Ok(())
 }
