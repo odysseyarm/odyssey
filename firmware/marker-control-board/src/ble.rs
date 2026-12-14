@@ -210,9 +210,7 @@ fn hello_transfer(
         DeviceKind::MarkerBoard,
         NO_PRODUCT_ID,
         device_serial(),
-        odyssey_version::cargo_semver!()
-            .parse()
-            .expect("build stamp fits the 80-byte firmware version string"),
+        odyssey_version::cargo_semver!().parse().unwrap_or_default(),
         Capabilities::OTA,
         max_frame,
     );

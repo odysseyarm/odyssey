@@ -95,12 +95,6 @@ fn update_only_accessory_request(request: &AccessoryRequest) -> bool {
     )
 }
 
-const BUILD_VERSION: &str = env!("ODYSSEY_BUILD_VERSION");
-const _: () = assert!(
-    BUILD_VERSION.len() <= 80,
-    "Hello carries at most 80 bytes of version"
-);
-
 /// Where a request arrived, and so where its response goes.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Link {
@@ -350,9 +344,7 @@ fn hello(link: Link) -> Hello {
         DeviceKind::Dongle,
         usb::PID,
         usb::device_serial(),
-        BUILD_VERSION
-            .parse()
-            .expect("BUILD_VERSION length is asserted at compile time"),
+        env!("ODYSSEY_BUILD_VERSION").parse().unwrap_or_default(),
         Capabilities::BOND_MANAGEMENT | Capabilities::FIRMWARE_IDENTITY,
         link.max_message() as u16,
     );

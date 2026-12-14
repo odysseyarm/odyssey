@@ -141,17 +141,19 @@ async fn fielded_legacy_usb_update_preserves_stage1_and_reaches_protocol_one() -
     // The application reports no version until its BLE controller has answered.
     let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
     let mut net_core = device.read_netcore_version().await?;
-    while net_core.is_empty() && tokio::time::Instant::now() < deadline {
+    while net_core == odyssey_protocol::FirmwareVersion::Unknown
+        && tokio::time::Instant::now() < deadline
+    {
         tokio::time::sleep(Duration::from_millis(500)).await;
         net_core = device.read_netcore_version().await?;
     }
     eros::ensure!(
-        !net_core.is_empty(),
+        net_core != odyssey_protocol::FirmwareVersion::Unknown,
         "the net core did not report its version"
     );
     // The application confirms its boot 10 s after start. Only a reboot after that shows the
     // bank was committed: an unconfirmed trial falls back to the previous release.
-    let installed = hello.firmware_version.clone();
+    let installed = hello.firmware_version;
     tokio::time::sleep(Duration::from_secs(20)).await;
     device.reboot().await?;
     drop(device);
@@ -173,13 +175,9 @@ async fn fielded_legacy_usb_update_preserves_stage1_and_reaches_protocol_one() -
     eros::ensure!(
         after.firmware_version == installed,
         "the unit runs {} after the reboot, not the installed {}",
-        after.firmware_version.as_str(),
-        installed.as_str()
+        after.firmware_version,
+        installed
     );
-    println!(
-        "legacy application: before postcard format generation 1 -> {}; net core: {}; stage1: not written",
-        installed.as_str(),
-        net_core.as_str()
-    );
+    println!("legacy application: {installed}; net core: {net_core}; stage1: not written");
     Ok(())
 }

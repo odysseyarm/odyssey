@@ -35,7 +35,7 @@ async fn open(interface_protocol: u8) -> (Result<Session>, Peer) {
 
 #[tokio::test]
 async fn the_interface_protocol_decides_before_any_message_is_sent() {
-    for protocol in [0, 1] {
+    for protocol in 0..odyssey_protocol::USB_INTERFACE_PROTOCOL {
         let (below, mut peer) = open(protocol).await;
         assert!(matches!(below, Ok(Session::UpdateRequired)));
         assert!(

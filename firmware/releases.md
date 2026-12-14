@@ -4,7 +4,7 @@ Odyssey Desktop installs the firmware built from its own source commit and offer
 
 ## Firmware version identity
 
-Firmware reports its application version in USB string descriptor 4, and the dongle also reports it in `Hello`. The hub accepts three forms and turns them into `FirmwareVersion` (`odyssey-hub-common`), a fixed-size value that crosses the C ABI without a string buffer and orders by SemVer precedence:
+Firmware reports its application version as a build-stamp string in USB string descriptor 4. The dongle reports its application version in `Hello` as `FirmwareVersion`, a compact enum parsed from that stamp. The hub accepts three stamp forms and turns them into its own `FirmwareVersion` (`odyssey-hub-common`), a fixed-size value that crosses the C ABI without a string buffer and orders by SemVer precedence:
 
 | Form | Built from |
 |---|---|
@@ -16,7 +16,7 @@ Firmware reports its application version in USB string descriptor 4, and the don
 
 Anything else reads as "no version reported". That includes other build metadata and other pre-release tags.
 
-The stage2 bootloader and the net core report the same kinds of identity as complete version strings, not numbers: the bootloader in USB descriptor 4 and `Hello`, the net core over HCI and `Hello`. A Stable build reports the component's own Cargo version. A Nightly or dev build stamps the component with its own next patch and the same stamp suffix, for example `0.1.1-nightly.20261210.t103752.gf6829a8826cc`, so a test build never reports a published version. A local pack lists these exact identities in `files.stage2-bootloader.version` and `files.net-core.version`. The pack's stage2 floor check uses SemVer ordering, where a prerelease sorts below its release. A stage2 built from package `0.0.5` reports `0.0.6-dev…` and does not meet the `0.0.6` floor, while a modified `0.0.6` reports `0.0.7-dev…` and does.
+The stage2 bootloader and net core report the same kinds of identity as complete version stamps, not numbers: the bootloader in USB descriptor 4 and `Hello`, the net core over HCI as text and in `Hello` as `FirmwareVersion`. Invalid or unreadable text becomes `Unknown` in `Hello`. A Stable build reports the component's own Cargo version. A Nightly or dev build stamps the component with its own next patch and the same stamp suffix, for example `0.1.1-nightly.20261210.t103752.gf6829a8826cc`, so a test build never reports a published version. A local pack lists these exact identities in `files.stage2-bootloader.version` and `files.net-core.version`. The pack's stage2 floor check uses SemVer ordering, where a prerelease sorts below its release. A stage2 built from package `0.0.5` reports `0.0.6-dev…` and does not meet the `0.0.6` floor, while a modified `0.0.6` reports `0.0.7-dev…` and does.
 
 ## Releasing everything that changed
 

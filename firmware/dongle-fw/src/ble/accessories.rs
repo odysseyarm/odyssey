@@ -576,7 +576,7 @@ async fn find_ota_characteristic(
 async fn negotiate_marker(
     client: &GattClient<'_, crate::Controller, crate::Pool, 4>,
     service: &ServiceHandle,
-) -> Result<(bool, u16, odyssey_protocol::FirmwareVersionString), Error> {
+) -> Result<(bool, u16, odyssey_protocol::FirmwareVersion), Error> {
     let characteristic: Characteristic<u8> = client
         .characteristic_by_uuid(
             service,
@@ -685,7 +685,7 @@ async fn accessory_session(
         .map_err(|_| Error::Gatt)?;
         let mut marker_update_only = false;
         let mut ota_frame = marker_control::MAX_OTA_WRITE as u16;
-        let mut marker_version = odyssey_protocol::FirmwareVersionString::default();
+        let mut marker_version = odyssey_protocol::FirmwareVersion::Unknown;
         let operations = async {
             let setup = async {
                 let services = client

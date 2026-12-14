@@ -210,7 +210,7 @@ async fn register(
     };
     let streams = !update_only && gate != DeviceGate::SchemaMismatch;
     let packet_control = !update_only && hello.capabilities.contains(Capabilities::DEVICE_CONTROL);
-    let netcore_version: FirmwareVersion = hello.netcore_version.parse().unwrap_or_default();
+    let netcore_version = FirmwareVersion::from(hello.netcore_version);
     // No `Transport` value names the system adapter: the units' OTA and device-list
     // handling for a Bluetooth-only unit keys on `UsbMux`.
     let device = Device {
@@ -220,15 +220,15 @@ async fn register(
         dfu: DfuMode::None,
         auto_transport: selection == TransportSelection::Automatic,
         gate,
-        firmware_identity: firmware_identity(uuid, &hello).unwrap_or_default(),
-        firmware_version: hello.firmware_core(),
+        firmware_identity: firmware_identity(&hello).unwrap_or_default(),
+        firmware_version: hello.firmware_version.core(),
         events_transport: EventsTransport::Bluetooth,
         events_connected: streams,
         product_id: hello.product_id,
         name,
         netcore_known: netcore_version.known().is_some(),
         netcore_version,
-        bootloader_version: hello.bootloader_version.parse().unwrap_or_default(),
+        bootloader_version: hello.bootloader_version.into(),
     };
 
     let (commands, control_rx) = mpsc::channel(HANDLER_CHANNEL_CAPACITY);

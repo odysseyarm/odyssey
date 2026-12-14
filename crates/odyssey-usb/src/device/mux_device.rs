@@ -556,7 +556,7 @@ async fn dispatch(
 pub(super) mod test_dongle {
     use std::collections::HashMap;
 
-    use odyssey_protocol::FirmwareVersionString;
+    use odyssey_protocol::FirmwareVersion;
     use odyssey_protocol::v1::{Capabilities, DeviceKind, Error as WireError};
 
     use super::*;
@@ -572,7 +572,7 @@ pub(super) mod test_dongle {
             DeviceKind::Dongle,
             0x5212,
             [9; 6],
-            FirmwareVersionString::default(),
+            FirmwareVersion::default(),
             Capabilities::default(),
             512,
         )
@@ -696,17 +696,19 @@ mod tests {
 
     #[tokio::test]
     async fn the_interface_protocol_decides_before_any_message_is_sent() {
-        for protocol in [0, 1, odyssey_protocol::USB_INTERFACE_PROTOCOL + 1] {
+        let current = odyssey_protocol::USB_INTERFACE_PROTOCOL;
+        for protocol in (0..current).chain([current + 1]) {
             let (outgoing, mut requests) = mpsc::channel(8);
             let (_replies, incoming) = mpsc::channel(8);
             let session = MuxDevice::connect_simulated(protocol, outgoing, incoming)
                 .await
                 .unwrap();
             assert!(
-                matches!(
-                    (&session, protocol),
-                    (Session::UpdateRequired, 0 | 1) | (Session::DesktopUpdateRequired, 3)
-                ),
+                if protocol < current {
+                    matches!(session, Session::UpdateRequired)
+                } else {
+                    matches!(session, Session::DesktopUpdateRequired)
+                },
                 "{session:?}"
             );
             requests.try_recv().unwrap_err();

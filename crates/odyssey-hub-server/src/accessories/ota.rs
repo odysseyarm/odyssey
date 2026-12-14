@@ -57,10 +57,7 @@ pub(super) async fn update(
     .offered
     .ok_or_else(|| "No marker firmware is installable; connect this marker by USB".to_string())?
     .clone();
-    let installed = link
-        .marker_firmware_version()
-        .parse::<FirmwareVersion>()
-        .ok();
+    let installed = link.marker_firmware_version().known().map(Into::into);
     let bundled = entry
         .version
         .parse::<FirmwareVersion>()
@@ -193,11 +190,7 @@ impl OtaTransport for MarkerOtaTransport<'_> {
             if self.link.connect_for_update(self.info).await.is_ok()
                 && read_status(self.link).await.is_ok()
                 && expected.app.is_none_or(|app| {
-                    self.link
-                        .marker_firmware_version()
-                        .parse::<FirmwareVersion>()
-                        .ok()
-                        == Some(*app)
+                    self.link.marker_firmware_version().known().map(Into::into) == Some(*app)
                 })
             {
                 return Ok(true);

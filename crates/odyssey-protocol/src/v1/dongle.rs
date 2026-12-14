@@ -65,7 +65,7 @@ pub struct MarkerOtaReply {
     /// [`crate::marker_control::MAX_OTA_WRITE`] at the default MTU.
     pub max_frame: u16,
     /// Firmware identity the marker reported in its `Hello` on this connection.
-    pub firmware_version: crate::FirmwareVersionString,
+    pub firmware_version: crate::FirmwareVersion,
 }
 
 /// What a host asks a dongle.

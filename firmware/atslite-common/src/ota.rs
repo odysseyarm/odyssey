@@ -419,10 +419,7 @@ async fn record_netcore_version(
     boot_state: u32,
 ) {
     loop {
-        let version = crate::ble::netcore::reported_netcore_version().await;
-        let Some(record) = better_boot::NetcoreVersionRecord::new(version.as_str()) else {
-            continue;
-        };
+        let record = crate::ble::netcore::VERSION_RECORD.wait().await;
         let stored = flash.lock(|cell| {
             better_boot::store_netcore_version(
                 boot_state,

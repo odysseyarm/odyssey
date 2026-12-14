@@ -16,7 +16,7 @@ use odyssey_protocol::v1::{
     MAX_OTA_DATA, MAX_RELAYED_TRANSFER, PropId, Request, Response, UnitMsg,
 };
 use odyssey_protocol::{
-    AccelReport, BatteryReport, FIRMWARE_VERSION_LEN, ImpactReport, List, MarkersReport,
+    AccelReport, BatteryReport, FirmwareVersion, ImpactReport, List, MarkersReport,
 };
 use postcard_rpc::header::{VarHeader, VarKey, VarSeq};
 
@@ -35,7 +35,12 @@ fn hello() -> Hello {
 
 #[test]
 fn widest_hello_fits_max_hello_transfer() {
-    let widest = || "9".repeat(FIRMWARE_VERSION_LEN).parse().expect("fits");
+    let widest = || FirmwareVersion::Nightly {
+        core: [u32::MAX; 3],
+        date: u32::MAX,
+        time: u32::MAX,
+        commit: [u8::MAX; 6],
+    };
     let hello = Hello {
         kind: DeviceKind::Unknown(u16::MAX),
         product_id: u16::MAX,
@@ -71,11 +76,11 @@ fn hello_encoding_is_pinned() {
         0x00,                         // kind: Tracker = 0
         0x90, 0xa4, 0x01,             // product_id 0x5210 = 21008 = 0x10 + 0x24 * 128 + 1 * 16384
         0x06, 1, 2, 3, 4, 5, 6,       // serial: serde_bytes, length 6
-        5, b'1', b'.', b'2', b'.', b'3',
+        1, 1, 2, 3,                   // firmware_version: Stable { core: [1, 2, 3] }
         0, 7, 0,                      // protocol version
         0x08, 0xde, 0xad, 0xbe, 0xef, 1, 2, 3, 4, // data_schema_hash: serde_bytes, length 8
         0xff, 0x07,                   // capabilities 0x3ff = 127 + 7 * 128
-        1, 0, 0,                      // OTA revision, empty bootloader and net-core versions
+        1, 0, 0,                      // OTA revision, unknown bootloader and net-core versions
         0x80, 0x04,                   // max_message 512 = 0 + 4 * 128
         0,                            // extensions: empty
     ];
@@ -97,19 +102,18 @@ fn hello_extensions_skip_unknown_tags_and_stop_at_an_overrun() {
 }
 
 #[test]
-fn the_numeric_firmware_version_comes_from_the_identity() {
+fn the_numeric_firmware_version_is_the_core_of_the_identity() {
     let mut hello = hello();
     for (identity, core) in [
         ("1.2.3", [1, 2, 3]),
         ("0.1.26-nightly.20261210.t103752.gf6829a8826cc", [0, 1, 26]),
         ("0.1.26-dev+g1210b30776cb.dirty", [0, 1, 26]),
-        ("", [0; 3]),
-        ("1.2", [0; 3]),
-        ("1.2.x", [0; 3]),
     ] {
-        hello.firmware_version = identity.parse().expect("fits");
+        hello.firmware_version = identity.parse().expect("valid stamp");
         assert_eq!(hello.firmware_core(), core, "{identity:?}");
     }
+    hello.firmware_version = FirmwareVersion::Unknown;
+    assert_eq!(hello.firmware_core(), [0; 3]);
 }
 
 fn read_prop_request() -> HostMsg {
@@ -379,8 +383,8 @@ fn the_update_path_keys_are_pinned() {
             ERROR_KEY,
         ],
         [
-            [0x95, 0xe6, 0xff, 0x41],
-            [0xa9, 0x88, 0xfd, 0x4c],
+            [0x26, 0x1a, 0x88, 0xa5],
+            [0x38, 0xd0, 0x01, 0x96],
             [0x46, 0xf1, 0x31, 0x58],
             [0x58, 0x55, 0x05, 0x85],
         ]
@@ -440,7 +444,7 @@ fn documented_examples_match_the_encoder() {
     #[rustfmt::skip]
     assert_eq!(
         transfer(&read_prop_request()),
-        [0x08, 0x90, 0x5d, 0x7a, 0xa2, 0x5e, 0x2c, 0x01, 0x02]
+        [0x08, 0x90, 0xfc, 0x96, 0x67, 0x90, 0x2c, 0x01, 0x02]
     );
     let name =
         odyssey_protocol::v1::Prop::Name(odyssey_protocol::DeviceName::from_str_lossy("ody"));
@@ -452,7 +456,7 @@ fn documented_examples_match_the_encoder() {
             result: Ok(Response::Prop(name)),
         }),
         [
-            0x0c, 0x90, 0x5d, 0x7a, 0xa2, 0x5e, 0x2c, 0x01,
+            0x0c, 0x90, 0xfc, 0x96, 0x67, 0x90, 0x2c, 0x01,
             0x02, 0x03, b'o', b'd', b'y',
         ]
     );

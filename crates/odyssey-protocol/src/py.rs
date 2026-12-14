@@ -2,10 +2,12 @@
 //! complex enum needs every variant field convertible, and the orphan rule
 //! blocks that for `heapless` types and `Result`.
 
+use std::string::ToString as _;
+
 use pyo3::types::{PyAnyMethods as _, PyList, PyString, PyStringMethods as _};
 use pyo3::{Borrowed, Bound, FromPyObject, IntoPyObject, PyAny, PyErr, PyResult, Python};
 
-use crate::{DeviceName, FirmwareVersionString, List};
+use crate::{DeviceName, FirmwareVersion, List};
 
 impl<'py> IntoPyObject<'py> for DeviceName {
     type Target = PyString;
@@ -32,26 +34,27 @@ impl<'a, 'py> FromPyObject<'a, 'py> for DeviceName {
     }
 }
 
-impl<'py> IntoPyObject<'py> for FirmwareVersionString {
+impl<'py> IntoPyObject<'py> for FirmwareVersion {
     type Target = PyString;
     type Output = Bound<'py, PyString>;
     type Error = core::convert::Infallible;
 
     fn into_pyobject(self, py: Python<'py>) -> Result<Self::Output, Self::Error> {
-        Ok(PyString::new(py, self.as_str()))
+        Ok(PyString::new(py, &self.to_string()))
     }
 }
 
-impl<'a, 'py> FromPyObject<'a, 'py> for FirmwareVersionString {
+impl<'a, 'py> FromPyObject<'a, 'py> for FirmwareVersion {
     type Error = PyErr;
 
     fn extract(obj: Borrowed<'a, 'py, PyAny>) -> PyResult<Self> {
         let value = obj.cast::<PyString>()?;
         let text = value.to_cow()?;
-        text.parse().map_err(|_too_long| {
-            pyo3::exceptions::PyValueError::new_err(
-                "firmware version must be at most 80 UTF-8 bytes",
-            )
+        if text.is_empty() {
+            return Ok(Self::Unknown);
+        }
+        text.parse().map_err(|_refused| {
+            pyo3::exceptions::PyValueError::new_err("not an Odyssey firmware version")
         })
     }
 }

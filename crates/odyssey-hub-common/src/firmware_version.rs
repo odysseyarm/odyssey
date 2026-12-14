@@ -10,6 +10,8 @@
 use std::fmt;
 use std::str::FromStr;
 
+use odyssey_protocol::{FirmwareVersion as WireVersion, ParseFirmwareVersionError};
+
 /// Release channel of installed application firmware.
 ///
 /// Variants are ordered with local Dev versions before published Nightly and
@@ -77,157 +79,70 @@ impl FirmwareVersion {
     }
 }
 
-/// The text is neither a Stable, Nightly, nor Dev Odyssey firmware version.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("not an Odyssey firmware version")]
-pub struct ParseFirmwareVersionError;
+impl From<WireVersion> for FirmwareVersion {
+    fn from(version: WireVersion) -> Self {
+        match version {
+            WireVersion::Unknown => Self::default(),
+            WireVersion::Stable { core } => Self {
+                core,
+                channel: FirmwareChannel::Stable,
+                ..Self::default()
+            },
+            WireVersion::Nightly {
+                core,
+                date,
+                time,
+                commit,
+            } => Self {
+                core,
+                channel: FirmwareChannel::Nightly,
+                date,
+                time,
+                commit,
+                ..Self::default()
+            },
+            WireVersion::Dev {
+                core,
+                commit,
+                dirty,
+            } => Self {
+                core,
+                channel: FirmwareChannel::Dev,
+                commit: commit.unwrap_or_default(),
+                source_known: commit.is_some(),
+                dirty,
+                ..Self::default()
+            },
+        }
+    }
+}
 
 impl FromStr for FirmwareVersion {
     type Err = ParseFirmwareVersionError;
 
     fn from_str(text: &str) -> Result<Self, Self::Err> {
-        let (core_text, stamp) = match text.split_once('-') {
-            Some((core, stamp)) => (core, Some(stamp)),
-            None => (text, None),
-        };
-        let mut parts = core_text.split('.');
-        let (Some(major), Some(minor), Some(patch), None) =
-            (parts.next(), parts.next(), parts.next(), parts.next())
-        else {
-            return Err(ParseFirmwareVersionError);
-        };
-        let core = [number(major)?, number(minor)?, number(patch)?];
-        match stamp {
-            None => Ok(Self {
-                core,
-                channel: FirmwareChannel::Stable,
-                ..Self::default()
-            }),
-            Some(stamp) if stamp.starts_with("dev") => dev_stamp(core, stamp),
-            Some(stamp) => nightly_stamp(core, stamp),
-        }
+        text.parse::<WireVersion>().map(Self::from)
     }
 }
 
 impl fmt::Display for FirmwareVersion {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let [major, minor, patch] = self.core;
-        write!(f, "{major}.{minor}.{patch}")?;
+        let core = self.core;
         match self.channel {
-            FirmwareChannel::Nightly => {
-                write!(f, "-nightly.{:08}.t{:06}.g", self.date, self.time)?;
-                write_commit(f, self.commit)?;
-            }
-            FirmwareChannel::Dev => {
-                f.write_str("-dev")?;
-                if self.source_known {
-                    f.write_str("+g")?;
-                    write_commit(f, self.commit)?;
-                }
-                if self.dirty {
-                    f.write_str(".dirty")?;
-                }
-            }
-            _ => {}
+            FirmwareChannel::Unknown | FirmwareChannel::Stable => WireVersion::Stable { core },
+            FirmwareChannel::Nightly => WireVersion::Nightly {
+                core,
+                date: self.date,
+                time: self.time,
+                commit: self.commit,
+            },
+            FirmwareChannel::Dev => WireVersion::Dev {
+                core,
+                commit: self.source_known.then_some(self.commit),
+                dirty: self.dirty,
+            },
         }
-        Ok(())
-    }
-}
-
-/// A `SemVer` numeric component: decimal digits without a leading zero.
-fn number(text: &str) -> Result<u32, ParseFirmwareVersionError> {
-    if text.len() > 1 && text.starts_with('0') {
-        return Err(ParseFirmwareVersionError);
-    }
-    digits(text, 1..=10).ok_or(ParseFirmwareVersionError)
-}
-
-/// `text` as a number when it is ASCII digits and its length lies in `len`.
-fn digits(text: &str, len: impl std::ops::RangeBounds<usize>) -> Option<u32> {
-    if !len.contains(&text.len()) || !text.bytes().all(|byte| byte.is_ascii_digit()) {
-        return None;
-    }
-    text.parse().ok()
-}
-
-/// `dev` or `dev+g<12 lowercase hex>[.dirty]`, the part after `X.Y.Z-`.
-fn dev_stamp(core: [u32; 3], text: &str) -> Result<FirmwareVersion, ParseFirmwareVersionError> {
-    let stamp = text.strip_prefix("dev").ok_or(ParseFirmwareVersionError)?;
-    let (stamp, dirty) = stamp
-        .strip_suffix(".dirty")
-        .map_or((stamp, false), |stamp| (stamp, true));
-    if dirty && stamp.is_empty() {
-        return Err(ParseFirmwareVersionError);
-    }
-    let (commit, source_known) = if stamp.is_empty() {
-        ([0; 6], false)
-    } else {
-        let hex = stamp.strip_prefix("+g").ok_or(ParseFirmwareVersionError)?;
-        (commit_bytes(hex).ok_or(ParseFirmwareVersionError)?, true)
-    };
-    Ok(FirmwareVersion {
-        core,
-        channel: FirmwareChannel::Dev,
-        commit,
-        source_known,
-        dirty,
-        ..FirmwareVersion::default()
-    })
-}
-
-fn write_commit(f: &mut fmt::Formatter<'_>, commit: [u8; 6]) -> fmt::Result {
-    for byte in commit {
-        write!(f, "{byte:02x}")?;
-    }
-    Ok(())
-}
-
-/// `nightly.YYYYMMDD.tHHMMSS.g<12 lowercase hex>`, the part after `X.Y.Z-`.
-fn nightly_stamp(core: [u32; 3], text: &str) -> Result<FirmwareVersion, ParseFirmwareVersionError> {
-    let mut parts = text.split('.');
-    let (Some("nightly"), Some(date), Some(time), Some(commit), None) = (
-        parts.next(),
-        parts.next(),
-        parts.next(),
-        parts.next(),
-        parts.next(),
-    ) else {
-        return Err(ParseFirmwareVersionError);
-    };
-    let date = digits(date, 8..=8);
-    let time = time.strip_prefix('t').and_then(|time| digits(time, 6..=6));
-    let commit = commit.strip_prefix('g').and_then(commit_bytes);
-    let (Some(date), Some(time), Some(commit)) = (date, time, commit) else {
-        return Err(ParseFirmwareVersionError);
-    };
-    Ok(FirmwareVersion {
-        core,
-        channel: FirmwareChannel::Nightly,
-        date,
-        time,
-        commit,
-        ..FirmwareVersion::default()
-    })
-}
-
-/// 12 lowercase hex digits as 6 bytes. Uppercase is refused so [`fmt::Display`]
-/// reproduces the input.
-fn commit_bytes(hex: &str) -> Option<[u8; 6]> {
-    if hex.len() != 12 {
-        return None;
-    }
-    let mut commit = [0; 6];
-    for (byte, [high, low]) in commit.iter_mut().zip(hex.as_bytes().as_chunks::<2>().0) {
-        *byte = (nibble(*high)? << 4) | nibble(*low)?;
-    }
-    Some(commit)
-}
-
-fn nibble(digit: u8) -> Option<u8> {
-    match digit {
-        b'0'..=b'9' => Some(digit - b'0'),
-        b'a'..=b'f' => Some(digit - b'a' + 10),
-        _ => None,
+        .fmt(f)
     }
 }
 
@@ -303,35 +218,6 @@ mod tests {
                 pair[0],
                 pair[1]
             );
-        }
-    }
-
-    #[test]
-    fn other_text_is_refused() {
-        for text in [
-            "",
-            "1.2",
-            "1.2.3.4",
-            "v1.2.3",
-            "01.2.3",
-            "1.2.-3",
-            "4294967296.0.0",
-            "1.2.3+build",
-            "1.2.3-nightly",
-            "1.2.3-nightly.1",
-            "1.2.3-rc.1",
-            "1.2.3-nightly.2026111.t201500.gabcdef012345",
-            "1.2.3-nightly.20261111.201500.gabcdef012345",
-            "1.2.3-nightly.20261111.t20150.gabcdef012345",
-            "1.2.3-nightly.20261111.t201500.gabcdef01234",
-            "1.2.3-nightly.20261111.t201500.gABCDEF012345",
-            "1.2.3-dev+gABCDEF012345",
-            "1.2.3-dev+gabcdef01234",
-            "1.2.3-dev+gabcdef012345.extra",
-            "1.2.3-dev+",
-            "1.2.3-dev.dirty",
-        ] {
-            assert!(text.parse::<FirmwareVersion>().is_err(), "{text:?}");
         }
     }
 }

@@ -99,11 +99,11 @@ impl HubManager {
         };
         let uuid = hello.serial;
         tracing::info!(
-            "BLE device {address:02x?} has UUID {uuid:02x?}, firmware version: {:?}, protocol: {:?}",
-            hello.firmware_version.as_str(),
+            "BLE device {address:02x?} has UUID {uuid:02x?}, firmware version: {}, protocol: {:?}",
+            hello.firmware_version,
             hello.protocol,
         );
-        let netcore_version: FirmwareVersion = hello.netcore_version.parse().unwrap_or_default();
+        let netcore_version = FirmwareVersion::from(hello.netcore_version);
         let device = Device {
             uuid,
             transport: Transport::UsbMux,
@@ -117,15 +117,15 @@ impl HubManager {
             } else {
                 schema_gate(uuid, &hello)
             },
-            firmware_identity: firmware_identity(uuid, &hello).unwrap_or_default(),
-            firmware_version: hello.firmware_core(),
+            firmware_identity: firmware_identity(&hello).unwrap_or_default(),
+            firmware_version: hello.firmware_version.core(),
             events_transport: EventsTransport::Bluetooth,
             events_connected: false,
             product_id: hello.product_id,
             name: self.device_name(&vm_device, address).await,
             netcore_known: netcore_version.known().is_some(),
             netcore_version,
-            bootloader_version: hello.bootloader_version.parse().unwrap_or_default(),
+            bootloader_version: hello.bootloader_version.into(),
         };
 
         // A unit already connected over USB gets the BLE events merged into its handler.

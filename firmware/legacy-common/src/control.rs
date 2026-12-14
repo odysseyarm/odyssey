@@ -1,7 +1,7 @@
 //! The requests every state of a legacy board answers the same way, in object mode and in image
 //! mode, on USB bulk and on BLE.
 
-use odyssey_protocol::FirmwareVersionString;
+use odyssey_protocol::FirmwareVersion;
 use odyssey_protocol::control::device::TransportMode;
 use odyssey_protocol::v1::frame::{Item, Reader};
 use odyssey_protocol::v1::{
@@ -49,8 +49,8 @@ pub struct Control {
     pub(crate) firmware_version_string: &'static str,
     pub(crate) capabilities: Capabilities,
     pub(crate) settings: &'static mut Settings,
-    pub(crate) netcore_version: fn() -> FirmwareVersionString,
-    pub(crate) bootloader_version: fn() -> FirmwareVersionString,
+    pub(crate) netcore_version: fn() -> FirmwareVersion,
+    pub(crate) bootloader_version: fn() -> FirmwareVersion,
     pub(crate) set_ble_name: fn(&str),
     pub(crate) data_mode: fn() -> TransportMode,
     pub(crate) forward: fn(u16, Request, Link) -> bool,
@@ -175,8 +175,8 @@ impl Control {
                 .try_into()
                 .expect("device id is 8 bytes"),
             self.firmware_version_string
-                .parse::<FirmwareVersionString>()
-                .expect("validated firmware version fits protocol identity"),
+                .parse()
+                .unwrap_or(FirmwareVersion::Unknown),
             self.capabilities,
             u16::try_from(max_message).expect("transfer limits fit u16"),
         );
@@ -225,8 +225,8 @@ impl Control {
             PropId::BootloaderVersion => Prop::BootloaderVersion((self.bootloader_version)()),
             PropId::FirmwareVersion => Prop::FirmwareVersion(
                 self.firmware_version_string
-                    .parse::<FirmwareVersionString>()
-                    .expect("validated firmware version fits protocol identity"),
+                    .parse()
+                    .unwrap_or(FirmwareVersion::Unknown),
             ),
             PropId::Unknown(_) => return Err(Error::Unsupported),
         })

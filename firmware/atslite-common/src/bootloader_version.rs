@@ -2,13 +2,13 @@
 //! its flash region (see the `bootloader-info` crate).
 
 use bootloader_info::{BootloaderInfo, LEN};
-use odyssey_protocol::FirmwareVersionString;
+use odyssey_protocol::FirmwareVersion;
 
-/// Version of the stage2 bootloader, empty when it predates the record.
+/// Version of the stage2 bootloader, unknown when it predates the record.
 ///
 /// The region end comes from `__stage2_bootloader_end` in `memory-*.kdl`, the same symbol the
 /// bootloader's own build script derives the record address from.
-pub fn bootloader_version() -> FirmwareVersionString {
+pub fn bootloader_version() -> FirmwareVersion {
     unsafe extern "C" {
         static __stage2_bootloader_end: u32;
     }

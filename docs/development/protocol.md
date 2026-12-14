@@ -65,7 +65,7 @@ The host reads the name of a tracker with request ID 300.
 ```text
 08                       length: 8 bytes follow
 90                       format: 4-byte key, 2-byte request ID
-5d 7a a2 5e              key of Request::ReadProp
+fc 96 67 90              key of Request::ReadProp
 2c 01                    request ID 300, low byte first
 02                       PropId::Name
 ```
@@ -77,7 +77,7 @@ The tracker answers under the same endpoint key and request ID. Its name is `ody
 ```text
 0c                       length: 12 bytes follow
 90                       format: 4-byte key, 2-byte request ID
-5d 7a a2 5e              key of Request::ReadProp
+fc 96 67 90              key of Request::ReadProp
 2c 01                    request ID 300
 02                       Prop::Name
 03 6f 64 79              3 bytes of text: "ody"
@@ -238,14 +238,24 @@ Every link uses the shared [frame reader and writer](../../crates/odyssey-protoc
 |---|---|
 | `kind` | Tracker, dongle, or marker board. |
 | `product_id`, `serial` | USB product ID and hardware UUID. |
-| `firmware_version` | Complete firmware identity, such as `0.1.26-nightly.20261210.t103752.gf6829a8826cc`. The host reads the numeric version from its leading `X.Y.Z`. |
+| `firmware_version` | The running firmware identity, including its release channel and build details. |
 | `protocol` | Numeric wire protocol version that the device advertises. |
 | `data_schema_hash` | `DATA_SCHEMA_HASH` of the device build. |
 | `capabilities` | One bit per optional feature. |
 | `ota_revision` | OTA wire revision available on the link, or zero when unavailable. A dongle advertises its relay revision support. |
-| `bootloader_version`, `netcore_version` | Complete identities of the installed tracker stage2 bootloader and network core, such as `0.0.7-dev+gf6829a8826cc` or `0.1.0`, for wireless update selection. Each is UTF-8 text of at most 52 bytes. An empty string means unknown. |
+| `bootloader_version`, `netcore_version` | The host uses the installed stage2 and network core identities to select update images even on an update-only link. |
 | `max_message` | Largest transfer in bytes that the device accepts on this link. |
 | `extensions` | Records of one tag byte, one length byte, and the value, at most 32 bytes in total. A receiver skips a tag that it does not define. Data that a release adds to `Hello` goes here, so the `Hello` key stays the same. |
+
+[`FirmwareVersion`](../../crates/odyssey-protocol/src/firmware_version.rs) encodes
+each identity in `Hello` and `ReadProp`. The first byte identifies the channel.
+`Unknown` (0) has no payload. Stable (1), Nightly (2), and Dev (3) carry major,
+minor, and patch as three unsigned Postcard varints. For example, `1.2.3`
+encodes as `01 01 02 03`.
+
+A Nightly build such as `0.1.26-nightly.20261210.t103752.gf6829a8826cc`
+also carries its UTC date and time as integers and its commit as six bytes.
+A Dev build carries an optional six-byte commit and a dirty flag.
 
 Each peer compares the other's version with its own compatibility family. `v1`
 names the wire format. It does not mean protocol SemVer 1.0.0 or implementation
@@ -253,7 +263,7 @@ maturity.
 
 | Check | Required behavior |
 |---|---|
-| USB format generation | Keyed control uses format byte 2. For older formats, Desktop skips `Hello` and routes the device to USB update or provisioning. A newer format requires a Desktop update. |
+| USB format generation | Keyed control with structured firmware identities uses format byte 3. For older formats, Desktop skips `Hello` and routes the device to USB update or provisioning. A newer format requires a Desktop update. |
 | Same compatibility family | Allow normal control. Check the report schema hash on tracker streams only. |
 | Different compatibility family | An older device can enter `UpdateOnly` when the link offers a supported OTA revision. Otherwise the host reports `UpdateRequired`. Newer tracker firmware reports `DesktopUpdateRequired`. |
 | Missing relayed or BLE `Hello` | Use USB DFU rather than guessing the protocol. This includes marker boards without the Hello characteristic. |
@@ -422,6 +432,7 @@ The [protocol limits](../../crates/odyssey-protocol/src/v1/limits.rs) and the
 |---|---|---|
 | Largest message | 264 | `MAX_MESSAGE` |
 | Largest tracker transfer that a dongle relays | 243 | `MAX_RELAYED_TRANSFER` |
+| Largest framed `Hello` reply | 178 | `MAX_HELLO_TRANSFER` |
 | Largest transfer that a dongle sends | 261 | `DONGLE_TX` |
 | Largest OTA data chunk | 220 | `MAX_OTA_DATA` |
 | Header before a request or result | 7 | 1 format byte, the 4-byte key, and the 2-byte request ID |

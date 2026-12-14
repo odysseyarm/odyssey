@@ -97,12 +97,12 @@ impl OtaTransport for Tracker {
     async fn verify_reconnected(&mut self, expected: Expected<'_>) -> Result<bool, String> {
         self.reconnect().await.map_err(|error| error.to_string())?;
         let hello = self.connected().hello();
-        let matches = |want: Option<&FirmwareVersion>, got: &str| {
-            want.is_none_or(|version| got.parse().ok().as_ref() == Some(version))
+        let matches = |want: Option<&FirmwareVersion>, got: odyssey_protocol::FirmwareVersion| {
+            want.is_none_or(|version| got.known().map(Into::into) == Some(*version))
         };
-        Ok(matches(expected.app, &hello.firmware_version)
-            && matches(expected.netcore, &hello.netcore_version)
-            && matches(expected.bootloader, &hello.bootloader_version))
+        Ok(matches(expected.app, hello.firmware_version)
+            && matches(expected.netcore, hello.netcore_version)
+            && matches(expected.bootloader, hello.bootloader_version))
     }
 }
 
@@ -209,7 +209,8 @@ async fn update(route: Route, scenario: Scenario) -> eros::Result<()> {
     let [entry] = board.firmwares.as_slice() else {
         eros::bail!("assign a pack with exactly one release for {device_type}");
     };
-    let boot = hello.bootloader_version.parse()?;
+    let boot = firmware_semver(hello.bootloader_version.into())
+        .context("tracker did not report its bootloader version")?;
     eros::ensure!(
         installable_by_update(&board.oldest_updatable_bootloader, entry, Some(&boot)),
         "incompatible bootloader layout"
@@ -225,6 +226,12 @@ async fn update(route: Route, scenario: Scenario) -> eros::Result<()> {
             .get(key)
             .map(|(bytes, manifest)| VerifiedImage { bytes, manifest })
     };
+    eros::ensure!(
+        hello.firmware_version.known().is_some() && hello.netcore_version.known().is_some(),
+        "tracker did not report its application and net-core versions"
+    );
+    let expected_app = entry.version.parse::<odyssey_protocol::FirmwareVersion>()?;
+    let original_app = hello.firmware_version;
     let images = Images {
         device_type,
         application: None,
@@ -232,15 +239,14 @@ async fn update(route: Route, scenario: Scenario) -> eros::Result<()> {
         app_b: image("app-b"),
         netcore: image("net-core"),
         bootloader: image("stage2-bootloader"),
-        app_version: entry.version.parse()?,
-        running_app: hello.firmware_version.parse()?,
-        running_netcore: hello.netcore_version.parse()?,
+        app_version: expected_app.into(),
+        running_app: original_app.into(),
+        running_netcore: hello.netcore_version.into(),
         known_bootloader_floor: &boot,
     };
     println!(
         "Running app {}, bootloader {boot}, net core {}",
-        hello.firmware_version.as_str(),
-        hello.netcore_version.as_str()
+        hello.firmware_version, hello.netcore_version
     );
     let before = query_until_ready(&mut tracker).await?;
     let net_upgrade = images.netcore.and_then(|image| {
@@ -268,10 +274,7 @@ async fn update(route: Route, scenario: Scenario) -> eros::Result<()> {
         transfer(&mut tracker, Image::Application, app.bytes, LinkMtu::Packet).await?;
         exchange(&mut tracker, Request::Commit).await?;
         tracker.reconnect().await?;
-        assert_eq!(
-            tracker.connected().hello().firmware_version.as_str(),
-            entry.version
-        );
+        assert_eq!(tracker.connected().hello().firmware_version, expected_app);
         assert!(matches!(
             exchange(&mut tracker, Request::Query).await,
             Err(OtaError::Device(Code::Starting))
@@ -288,14 +291,7 @@ async fn update(route: Route, scenario: Scenario) -> eros::Result<()> {
         tracker.reconnect().await?;
         let restored = query_until_ready(&mut tracker).await?;
         assert_eq!(restored.app_slot, before.app_slot);
-        assert_eq!(
-            tracker
-                .connected()
-                .hello()
-                .firmware_version
-                .parse::<FirmwareVersion>()?,
-            images.running_app
-        );
+        assert_eq!(tracker.connected().hello().firmware_version, original_app);
         return Ok(());
     }
     if matches!(scenario, Scenario::Rollback) {
@@ -315,13 +311,7 @@ async fn update(route: Route, scenario: Scenario) -> eros::Result<()> {
         timeout(Duration::from_secs(120), async {
             loop {
                 tracker.reconnect().await?;
-                if tracker
-                    .connected()
-                    .hello()
-                    .firmware_version
-                    .parse::<FirmwareVersion>()?
-                    == images.running_app
-                {
+                if tracker.connected().hello().firmware_version == original_app {
                     return eros::Result::Ok(());
                 }
             }
@@ -330,8 +320,8 @@ async fn update(route: Route, scenario: Scenario) -> eros::Result<()> {
         let restored = query_until_ready(&mut tracker).await?;
         assert_eq!(restored.app_slot, before.app_slot);
         assert_eq!(
-            tracker.connected().hello().netcore_version.as_str(),
-            target.to_string()
+            firmware_semver(tracker.connected().hello().netcore_version.into()).as_ref(),
+            Some(target)
         );
         return Ok(());
     }
@@ -416,14 +406,7 @@ async fn update(route: Route, scenario: Scenario) -> eros::Result<()> {
                 assert_eq!(restored.app_slot, before.app_slot);
                 assert_eq!(restored.receiving, None);
                 assert_eq!(restored.staged, 0);
-                assert_eq!(
-                    tracker
-                        .connected()
-                        .hello()
-                        .firmware_version
-                        .parse::<FirmwareVersion>()?,
-                    images.running_app
-                );
+                assert_eq!(tracker.connected().hello().firmware_version, original_app);
                 Ok(())
             };
             tokio::task::block_in_place(cycle)?;
@@ -434,10 +417,7 @@ async fn update(route: Route, scenario: Scenario) -> eros::Result<()> {
             // Cut before the firmware's 100 ms reset delay expires.
             tokio::task::block_in_place(cycle)?;
             tracker.reconnect().await?;
-            assert_eq!(
-                tracker.connected().hello().firmware_version.as_str(),
-                entry.version
-            );
+            assert_eq!(tracker.connected().hello().firmware_version, expected_app);
             let trial = wait_for_startup(&mut tracker).await?;
             assert_eq!(trial.error, Code::AwaitingConfirmation);
             assert_eq!(trial.app_slot, 3 - before.app_slot);
@@ -450,10 +430,7 @@ async fn update(route: Route, scenario: Scenario) -> eros::Result<()> {
         send(&mut tracker, LinkMtu::Packet, entry, images).await?;
     }
     let after = query_until_ready(&mut tracker).await?;
-    assert_eq!(
-        tracker.connected().hello().firmware_version.as_str(),
-        entry.version
-    );
+    assert_eq!(tracker.connected().hello().firmware_version, expected_app);
     assert_eq!(after.staged, 0);
     assert_eq!(after.receiving, None);
     if images.running_app != images.app_version {
@@ -463,8 +440,8 @@ async fn update(route: Route, scenario: Scenario) -> eros::Result<()> {
     }
     if let Some((_, target)) = net_upgrade {
         assert_eq!(
-            tracker.connected().hello().netcore_version.as_str(),
-            target.to_string()
+            firmware_semver(tracker.connected().hello().netcore_version.into()).as_ref(),
+            Some(target)
         );
     }
     Ok(())

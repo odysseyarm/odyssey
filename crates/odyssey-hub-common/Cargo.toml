@@ -12,6 +12,7 @@ workspace = true
 [dependencies]
 arrayvec = { workspace = true }
 odyssey-common = { path = "../odyssey-common" }
+odyssey-protocol = { workspace = true }
 nalgebra = "0.35"
 app_dirs2 = { workspace = true }
 serde = "1.0.197"

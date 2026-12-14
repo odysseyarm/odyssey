@@ -9499,6 +9499,7 @@ dependencies = [
  "json5",
  "nalgebra 0.35.0",
  "odyssey-common",
+ "odyssey-protocol",
  "serde",
  "serde_json",
  "tempfile",

@@ -22,27 +22,16 @@ pub(super) enum ProbeLink {
 
 impl ProbeLink {
     async fn read(&self) -> Result<FirmwareVersion> {
-        let (Self::Control(device) | Self::Packets(device)) = self;
-        Ok(device
-            .read_netcore_version()
-            .await?
-            .parse()
-            .unwrap_or_default())
+        Ok(self.device().read_netcore_version().await?.into())
     }
 
     async fn read_bootloader_version(&self) -> Result<FirmwareVersion> {
-        let (Self::Control(device) | Self::Packets(device)) = self;
-        Ok(device
-            .read_bootloader_version()
-            .await?
-            .parse()
-            .unwrap_or_default())
+        Ok(self.device().read_bootloader_version().await?.into())
     }
 
-    /// Whether the unit's `Hello` lists `capability`.
-    fn supports(&self, capability: Capabilities) -> bool {
+    fn device(&self) -> &VmDevice {
         let (Self::Control(device) | Self::Packets(device)) = self;
-        device.hello().capabilities.contains(capability)
+        device
     }
 }
 
@@ -127,7 +116,11 @@ enum ProbeMiss {
 /// looks like, so only a real version is reported there. A device protocol that
 /// cannot carry the property never starts a probe and stays unknown.
 pub(super) fn spawn_netcore_probe(link: ProbeLink, handler: mpsc::Sender<DeviceTaskMessage>) {
-    if !link.supports(Capabilities::NETCORE_VERSION) {
+    let hello = link.device().hello();
+    if hello.netcore_version.known().is_some()
+        || !hello.capabilities.contains(Capabilities::NETCORE_VERSION)
+        || !link.device().control_ready()
+    {
         return;
     }
     tokio::spawn(async move {
@@ -193,7 +186,13 @@ where
 /// task. A device protocol that cannot carry the property never starts a probe
 /// and stays unknown.
 pub(super) fn spawn_bootloader_probe(link: ProbeLink, handler: mpsc::Sender<DeviceTaskMessage>) {
-    if !link.supports(Capabilities::BOOTLOADER_VERSION) {
+    let hello = link.device().hello();
+    if hello.bootloader_version.known().is_some()
+        || !hello
+            .capabilities
+            .contains(Capabilities::BOOTLOADER_VERSION)
+        || !link.device().control_ready()
+    {
         return;
     }
     tokio::spawn(async move {

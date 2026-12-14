@@ -8,7 +8,7 @@ use odyssey_protocol::v1::{
     BondRecord, BondRef, BondSlot, BondedDevice, ConfigId, ConfigValue, PairingStart, Prop, PropId,
     Request, Response, TransportMode, Vendor, VendorData,
 };
-use odyssey_protocol::{DeviceName, Port, Register, WriteRegister, ota};
+use odyssey_protocol::{DeviceName, FirmwareVersion, Port, Register, WriteRegister, ota};
 
 use super::VmDevice;
 use crate::device::control_transfer::{FLASH_WRITE_REPLY_TIMEOUT, REPLY_TIMEOUT};
@@ -42,7 +42,7 @@ impl VmDevice {
     ///
     /// # Errors
     /// Returns transport, timeout, or unexpected-property errors.
-    pub async fn read_netcore_version(&self) -> Result<odyssey_protocol::FirmwareVersionString> {
+    pub async fn read_netcore_version(&self) -> Result<FirmwareVersion> {
         match self.prop(PropId::NetCoreVersion).await? {
             Prop::NetCoreVersion(version) => Ok(version),
             other => Err(Error::unexpected(&other)),
@@ -54,7 +54,7 @@ impl VmDevice {
     ///
     /// # Errors
     /// Returns transport, timeout, or unexpected-property errors.
-    pub async fn read_bootloader_version(&self) -> Result<odyssey_protocol::FirmwareVersionString> {
+    pub async fn read_bootloader_version(&self) -> Result<FirmwareVersion> {
         match self.prop(PropId::BootloaderVersion).await? {
             Prop::BootloaderVersion(version) => Ok(version),
             other => Err(Error::unexpected(&other)),
@@ -65,7 +65,7 @@ impl VmDevice {
     ///
     /// # Errors
     /// Returns transport, timeout, or unexpected-property errors.
-    pub async fn read_firmware_version(&self) -> Result<odyssey_protocol::FirmwareVersionString> {
+    pub async fn read_firmware_version(&self) -> Result<FirmwareVersion> {
         match self.prop(PropId::FirmwareVersion).await? {
             Prop::FirmwareVersion(version) => Ok(version),
             other => Err(Error::unexpected(&other)),

@@ -96,8 +96,10 @@ Dongles derive a static-random BLE address from their device identity by setting
 the top two address bits. Their USB identity does not change. A dongle that used
 an address without those bits needs re-pairing when it adopts this derivation.
 Manual bonding with `odyssey-cli bond` uses the same derived address.
-The desktop displays the installed firmware's full identity and suppresses an update
-to that same identity unless the bundled network core requires an upgrade.
+The desktop displays installed firmware's full identity and suppresses an update
+to that same identity unless bundled network core requires an upgrade. USB string
+descriptor 4 carries firmware stamp as text; protocol `Hello` and `Prop` carry it
+as `FirmwareVersion`, with unknown or invalid stamp represented as `Unknown`.
 
 ## Firmware library boundaries
 

@@ -1,5 +1,5 @@
 use atslite_common::device_control::Origin;
-use legacy_common::odyssey_protocol::FirmwareVersionString;
+use legacy_common::odyssey_protocol::FirmwareVersion;
 use legacy_common::odyssey_protocol::v1::{Capabilities, Request};
 use legacy_common::platform::Link;
 
@@ -58,7 +58,7 @@ impl legacy_common::platform::Platform for AtslitePlatform {
         atslite_common::settings::settings_wait_settled(timeout).await;
     }
 
-    fn netcore_version() -> FirmwareVersionString {
+    fn netcore_version() -> FirmwareVersion {
         crate::ble::netcore::netcore_version()
     }
 
@@ -77,7 +77,7 @@ impl legacy_common::platform::Platform for AtslitePlatform {
         true
     }
 
-    fn bootloader_version() -> FirmwareVersionString {
+    fn bootloader_version() -> FirmwareVersion {
         atslite_common::bootloader_version::bootloader_version()
     }
 }

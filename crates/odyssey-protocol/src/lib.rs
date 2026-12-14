@@ -22,7 +22,7 @@ extern crate std;
 
 mod config;
 mod device_name;
-mod firmware_version_string;
+mod firmware_version;
 mod list;
 /// Since: Unreleased.
 pub mod ota;
@@ -67,9 +67,7 @@ pub mod wire;
 
 pub use config::{AccelConfig, GyroConfig};
 pub use device_name::DeviceName;
-pub use firmware_version_string::{
-    FIRMWARE_VERSION_LEN, FirmwareVersionString, FirmwareVersionStringError,
-};
+pub use firmware_version::{FIRMWARE_VERSION_LEN, FirmwareVersion, ParseFirmwareVersionError};
 pub use list::List;
 pub use product_id::ProductId;
 pub use register::{Port, ReadRegisterResponse, Register, WriteRegister};

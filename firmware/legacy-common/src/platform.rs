@@ -1,6 +1,6 @@
 //! Traits each board crate (legacy-vm, legacy-atslite) implements so the core
 //! logic here stays board-independent.
-use crate::odyssey_protocol::FirmwareVersionString;
+use crate::odyssey_protocol::FirmwareVersion;
 use crate::odyssey_protocol::v1::{Capabilities, HostMsg, Request, UnitMsg};
 
 /// One IMU sample.
@@ -156,14 +156,13 @@ pub trait Platform {
     /// Update the BLE advertising name. No-op on platforms without BLE.
     fn set_ble_name(_name: &str) {}
 
-    /// Net-core version, empty when unknown or when the platform has no net core.
-    fn netcore_version() -> FirmwareVersionString {
-        FirmwareVersionString::default()
+    /// Net-core version, unknown when the platform has no readable version.
+    fn netcore_version() -> FirmwareVersion {
+        FirmwareVersion::Unknown
     }
 
-    /// Stage2 bootloader version, empty when unknown or when the platform has no versioned
-    /// bootloader.
-    fn bootloader_version() -> FirmwareVersionString {
-        FirmwareVersionString::default()
+    /// Stage2 bootloader version, unknown when the platform has no readable version.
+    fn bootloader_version() -> FirmwareVersion {
+        FirmwareVersion::Unknown
     }
 }

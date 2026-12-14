@@ -28,7 +28,7 @@ use odyssey_protocol::v1::{
     Channel, DeviceKind, HostHello, HostMsg, MAX_HELLO_TRANSFER, MarkerOtaExchange, Request,
     Response, UnitMsg,
 };
-use odyssey_protocol::{FirmwareVersionString, List, ota};
+use odyssey_protocol::{FirmwareVersion, List, ota};
 use tokio::sync::{broadcast, mpsc, watch};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -60,7 +60,7 @@ pub(super) enum Link {
         /// Largest OTA frame in bytes the board's Hello reported for this connection.
         ota_frame: usize,
         /// Firmware identity in the board's last Hello on this connection.
-        firmware_version: FirmwareVersionString,
+        firmware_version: FirmwareVersion,
     },
     Dongle {
         list: DongleList,
@@ -70,7 +70,7 @@ pub(super) enum Link {
         /// Largest OTA frame in bytes the dongle reported for this board's link.
         ota_frame: usize,
         /// Firmware identity the dongle relayed with the last OTA reply.
-        firmware_version: FirmwareVersionString,
+        firmware_version: FirmwareVersion,
     },
 }
 
@@ -120,7 +120,7 @@ impl RadioBackend {
                                 characteristic: None,
                                 notifications: None,
                                 ota_frame: marker_control::MAX_OTA_WRITE,
-                                firmware_version: FirmwareVersionString::default(),
+                                firmware_version: FirmwareVersion::Unknown,
                             });
                         }
                         nearby.changed().await.map_err(|e| e.to_string())?;
@@ -136,7 +136,7 @@ impl RadioBackend {
                 address,
                 events: list.subscribe_accessory_events(id).await?,
                 ota_frame: marker_control::MAX_OTA_WRITE,
-                firmware_version: FirmwareVersionString::default(),
+                firmware_version: FirmwareVersion::Unknown,
             }),
         }
     }
@@ -413,16 +413,15 @@ impl Link {
         }
     }
 
-    /// Firmware identity the board reported on this connection: from its Hello on a native
-    /// link, or relayed with the last OTA reply through a dongle. Empty until then.
-    pub(super) fn marker_firmware_version(&self) -> &str {
+    /// Firmware identity the board reported on this connection, or `Unknown` before then.
+    pub(super) fn marker_firmware_version(&self) -> FirmwareVersion {
         match self {
             Self::Native {
                 firmware_version, ..
             }
             | Self::Dongle {
                 firmware_version, ..
-            } => firmware_version,
+            } => *firmware_version,
         }
     }
 
@@ -652,7 +651,7 @@ async fn negotiate_marker(
     characteristic: &Characteristic,
     timeout: Duration,
     update_only: bool,
-) -> Result<(usize, FirmwareVersionString), String> {
+) -> Result<(usize, FirmwareVersion), String> {
     let mut request = [0; MAX_HELLO_TRANSFER];
     let mut writer = Writer::new(&mut request, MAX_HELLO_TRANSFER);
     writer
@@ -691,7 +690,7 @@ const fn clamp_ota_frame(reported: u16) -> usize {
 fn check_marker_hello(
     response: &[u8],
     update_only: bool,
-) -> Result<(usize, FirmwareVersionString), String> {
+) -> Result<(usize, FirmwareVersion), String> {
     let mut reader = Reader::<UnitMsg>::new(Channel::Control, response);
     let hello = match reader.next() {
         Some(Item::Message(UnitMsg::Response {
@@ -872,14 +871,14 @@ mod tests {
     fn marker_agreement_checks_identity_and_protocol_but_not_the_tracker_schema() {
         use odyssey_protocol::v1::{Capabilities, Hello};
 
-        let identity: FirmwareVersionString = "0.1.4-nightly.20261210.t103752.gf6829a8826cc"
+        let identity: FirmwareVersion = "0.1.4-nightly.20261210.t103752.gf6829a8826cc"
             .parse()
             .unwrap();
         let hello = Hello::new(
             DeviceKind::MarkerBoard,
             0,
             [0; 6],
-            identity.clone(),
+            identity,
             Capabilities::default(),
             MAX_HELLO_TRANSFER as u16,
         );

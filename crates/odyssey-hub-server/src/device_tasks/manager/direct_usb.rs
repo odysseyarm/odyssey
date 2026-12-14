@@ -233,10 +233,10 @@ impl UsbDeviceManager {
         // The Hello carries the serial, which is the unit's uuid.
         let uuid = hello.serial;
         info!(
-            "Device {uuid:02x?} firmware version: {:?}",
-            hello.firmware_version.as_str()
+            "Device {uuid:02x?} firmware version: {}",
+            hello.firmware_version
         );
-        let firmware_identity = firmware_identity(uuid, &hello).or(descriptor_identity);
+        let firmware_identity = firmware_identity(&hello).or(descriptor_identity);
         let transport_selection = TransportSelection::for_hello(&hello);
         let transport_mode = read_transport_mode(&vm_device, uuid).await;
         ProbedUsbDevice {
@@ -508,7 +508,7 @@ fn direct_usb_device(metadata: &DirectUsbMetadata<'_>, probed: &ProbedUsbDevice)
         },
         auto_transport: probed.transport_selection == TransportSelection::Automatic,
         gate,
-        firmware_version: hello.firmware_core(),
+        firmware_version: hello.firmware_version.core(),
         firmware_identity: probed.firmware_identity.unwrap_or_default(),
         events_transport: if in_usb_mode {
             EventsTransport::Wired
@@ -518,9 +518,9 @@ fn direct_usb_device(metadata: &DirectUsbMetadata<'_>, probed: &ProbedUsbDevice)
         events_connected: events,
         product_id: hello.product_id,
         name: Device::name_bytes(metadata.product_name),
-        netcore_known: false,
-        netcore_version: FirmwareVersion::default(),
-        bootloader_version: FirmwareVersion::default(),
+        netcore_known: hello.netcore_version.known().is_some(),
+        netcore_version: hello.netcore_version.into(),
+        bootloader_version: hello.bootloader_version.into(),
     }
 }
 
@@ -675,7 +675,7 @@ mod hello_listing_tests {
             DeviceKind::Tracker,
             0x5212,
             [1, 2, 3, 4, 5, 6],
-            firmware.parse().expect("short enough"),
+            firmware.parse().expect("valid firmware version"),
             Capabilities::default(),
             512,
         );
@@ -703,6 +703,20 @@ mod hello_listing_tests {
             product_name: "Odyssey",
             dfu: true,
         }
+    }
+
+    #[tokio::test]
+    async fn usb_lists_component_versions_before_property_reads() {
+        let mut hello = hello("2.0.1", odyssey_protocol::DATA_SCHEMA_HASH);
+        hello.bootloader_version = "0.0.6".parse().unwrap();
+        hello.netcore_version = "0.1.2-dev+g0123456789ab.dirty".parse().unwrap();
+        let device = direct_usb_device(&metadata(), &probed(hello));
+        assert!(device.netcore_known);
+        assert_eq!(
+            device.netcore_version.to_string(),
+            "0.1.2-dev+g0123456789ab.dirty"
+        );
+        assert_eq!(device.bootloader_version.to_string(), "0.0.6");
     }
 
     #[tokio::test]

@@ -11,7 +11,7 @@ mod world;
 
 use std::sync::{Arc, Mutex};
 
-use odyssey_protocol::{FirmwareVersionString, MarkersReport};
+use odyssey_protocol::MarkersReport;
 use odyssey_usb::device::{MuxDevice, Session, VmDevice};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Notify, broadcast, mpsc, oneshot, watch};
@@ -27,12 +27,6 @@ const UUID_PREFIX: [u8; 3] = *b"SIM";
 pub const UNIT_UUID: Uuid = unit_uuid(0);
 pub const DONGLE_UUID: Uuid = dongle_uuid(0);
 const CAPACITY: usize = 64;
-
-fn firmware_version() -> FirmwareVersionString {
-    "odyssey-sim"
-        .parse()
-        .expect("the name fits the 80-byte bound")
-}
 
 /// Address of the `index`th simulated unit.
 pub const fn unit_uuid(index: u8) -> Uuid {

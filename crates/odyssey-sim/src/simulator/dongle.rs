@@ -5,12 +5,14 @@ use odyssey_protocol::v1::{
     BondedDevice, Capabilities, Channel, DONGLE_RX, DONGLE_TX, DeviceKind, DongleRequest,
     DongleResponse, DongleToHost, Error, Hello, MAX_DEVICES, PairingError, PairingResult,
 };
-use odyssey_protocol::{DeviceName, List, ProductId, USB_INTERFACE_PROTOCOL, accessory};
+use odyssey_protocol::{
+    DeviceName, FirmwareVersion, List, ProductId, USB_INTERFACE_PROTOCOL, accessory,
+};
 use tokio::sync::mpsc;
 
 use super::model::{Errors, send};
 use super::transfer::{ToHost, encode};
-use super::{DongleState, Uuid, firmware_version};
+use super::{DongleState, Uuid};
 
 pub(crate) struct Dongle {
     pub(crate) uuid: Uuid,
@@ -144,7 +146,7 @@ impl Dongle {
             DeviceKind::Dongle,
             ProductId::Mux as u16,
             self.uuid,
-            firmware_version(),
+            FirmwareVersion::Unknown,
             Capabilities::default(),
             DONGLE_RX as u16,
         )

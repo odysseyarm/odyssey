@@ -1,6 +1,6 @@
 //! A hand-played unit on the far end of an in-process link.
 
-use odyssey_protocol::FirmwareVersionString;
+use odyssey_protocol::FirmwareVersion;
 use odyssey_protocol::v1::frame::{Item, Reader};
 use odyssey_protocol::v1::{
     Capabilities, Channel, DeviceKind, Error as WireError, Hello, HostMsg, Request, Response,
@@ -16,7 +16,7 @@ pub(super) fn hello(max_message: u16) -> Hello {
         DeviceKind::Tracker,
         0x5210,
         [1, 2, 3, 4, 5, 6],
-        FirmwareVersionString::default(),
+        FirmwareVersion::default(),
         Capabilities::default(),
         max_message,
     )

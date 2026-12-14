@@ -11,7 +11,7 @@ use odyssey_protocol::v1::{
     Stream, StreamAction, TransportMode, UnitMsg,
 };
 use odyssey_protocol::{
-    AccelReport, BatteryReport, DeviceName, FirmwareVersionString, ImpactReport, List, ProductId,
+    AccelReport, BatteryReport, DeviceName, FirmwareVersion, ImpactReport, List, ProductId,
     ReadRegisterResponse, USB_INTERFACE_PROTOCOL,
 };
 use tokio::sync::mpsc;
@@ -21,7 +21,7 @@ use super::model::{Errors, send};
 use super::plant::Sensor;
 use super::transfer::{ToHost, USB_TRANSFER, encode, relay, unit_channel};
 use super::world::World;
-use super::{SensorModel, SimError, Transport, UnitState, Uuid, firmware_version};
+use super::{SensorModel, SimError, Transport, UnitState, Uuid};
 use crate::dataset::ScenePose;
 
 pub(crate) type Registers = BTreeMap<(u8, u8), u8>;
@@ -587,7 +587,7 @@ impl Unit {
             DeviceKind::Tracker,
             self.product_id() as u16,
             self.uuid,
-            firmware_version(),
+            FirmwareVersion::Unknown,
             Self::CAPABILITIES,
             max_message as u16,
         )
@@ -604,9 +604,8 @@ impl Unit {
             PropId::Uuid => Prop::Uuid(self.uuid),
             PropId::ProductId => Prop::ProductId(self.product_id() as u16),
             PropId::Name => Prop::Name(DeviceName::from_str_lossy(&self.name)),
-            // Empty means no version reported, not a fabricated real one.
-            PropId::NetCoreVersion => Prop::NetCoreVersion(FirmwareVersionString::default()),
-            PropId::BootloaderVersion => Prop::BootloaderVersion(FirmwareVersionString::default()),
+            PropId::NetCoreVersion => Prop::NetCoreVersion(FirmwareVersion::Unknown),
+            PropId::BootloaderVersion => Prop::BootloaderVersion(FirmwareVersion::Unknown),
             PropId::FirmwareVersion | PropId::Unknown(_) => return Err(Error::Unsupported),
         })
     }

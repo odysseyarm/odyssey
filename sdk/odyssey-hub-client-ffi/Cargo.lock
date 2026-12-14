@@ -1171,6 +1171,7 @@ dependencies = [
  "json5",
  "nalgebra",
  "odyssey-common",
+ "odyssey-protocol",
  "serde",
  "serde_json",
  "tempfile",
