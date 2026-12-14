@@ -20,12 +20,12 @@ This shared target is not tuned for direct USB throughput.
 
 ## Report packing and measurement time
 
-A sparse marker report keeps the IDs of its occupied slots and their integer
-coordinates. The host rejects a mask whose occupied-slot count differs from its
-point count. Firmware chooses between the dense and sparse encoding by encoded
-size. An IMU batch keeps each report's timestamp, duration, and float values.
-The [report types](../../crates/odyssey-protocol/src/reports.rs) define expansion
-and the batch bound.
+A sparse marker report records which slots are occupied, as a bitmask, and the
+integer coordinates of those slots. The host rejects a report whose mask and
+point count disagree. Firmware sends whichever form, dense or sparse, encodes
+shorter. An IMU batch keeps each report's timestamp, duration, and float values.
+The [report types](../../crates/odyssey-protocol/src/reports.rs) define how the
+host expands each form, and the batch limit.
 
 ATS Lite 1, legacy ATS Lite, and VM batch queued IMU reports on direct USB.
 Both ATS Lite models also batch them over Bluetooth. The writer does not wait
@@ -62,6 +62,7 @@ includes the dongle envelope.
 | Four occupied sparse markers | 21 | 31 |
 
 These sizes exclude USB and BLE link-layer overhead. Sensor transfers carry no
-RPC header. The 11-byte RPC header applies to control traffic only. OTA chunks
+RPC header. The control header (7 bytes on a request or reply, 6 on an event; see
+[size limits](protocol.md#size-limits)) applies to control traffic only. OTA chunks
 carry at most 220 data bytes so that a worst-case control request fits the
 243-byte relay payload budget.

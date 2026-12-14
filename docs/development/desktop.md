@@ -1,6 +1,6 @@
 # Desktop development
 
-Odyssey Desktop combines the GPUI application with the local hub client and device workflows. Do not present simulator or GUI check results as evidence about physical devices.
+Odyssey Desktop combines the GPUI application with the local hub client and device workflows. Simulator and GUI checks say nothing about physical devices, so don't cite them as hardware test results.
 
 ## Code locations
 
@@ -11,11 +11,19 @@ Odyssey Desktop combines the GPUI application with the local hub client and devi
 
 ## Remote control
 
-On the TV, open Settings → Remote control and choose a trusted private network. Desktop listens on the selected IPv4 address on TCP port 8765 until you disable remote control or quit. The browser uses Dioxus pages served by Desktop, not the local Hub socket. No SDK update or internet connection is required.
+Remote control lets a browser on a phone or laptop select a display and tracker and start calibration or Zero. Those workflows finish on the TV. The browser uses Dioxus pages served by Desktop, not the local hub socket, so it needs no SDK update and no internet connection.
 
-Scan the QR code or enter the HTTPS address in a browser on the same network. Desktop generates a self-signed certificate for each address. Compare the browser's SHA-256 fingerprint with the one on the TV before accepting a certificate warning. If the browser can't show the fingerprint or your network requires a trusted certificate, set `ODYSSEY_REMOTE_CERT` and `ODYSSEY_REMOTE_KEY` to PEM file paths before starting Desktop. The certificate must cover the selected IP address. Don't share the generated PEM file: it includes the private key.
+To connect a browser:
 
-Enter the two-minute pairing code and approve the request on the TV. Desktop remembers approved browsers. Revoke individual browsers in Settings when access is no longer needed. You can select a display and tracker from the browser and start calibration or Zero. Finish those workflows on the TV.
+1. On the TV, select **Settings** > **Remote control**, then choose a trusted private network. Desktop listens on that network's IPv4 address, on TCP port 8765, until you turn off remote control or quit.
+2. In a browser on the same network, scan the QR code or enter the HTTPS address.
+3. Desktop generates a self-signed certificate for each address. Before you accept the browser's certificate warning, check that its SHA-256 fingerprint matches the one on the TV.
+4. Enter the pairing code shown on the TV. The code is valid for two minutes.
+5. Approve the request on the TV.
+
+Desktop remembers approved browsers. To remove a browser's access, revoke it in **Settings** > **Remote control**.
+
+To use your own certificate, for example when the browser can't show the fingerprint or your network requires a trusted certificate, set `ODYSSEY_REMOTE_CERT` and `ODYSSEY_REMOTE_KEY` to PEM file paths before you start Desktop. The certificate must cover the selected IP address. Don't share the generated PEM file, because it contains the private key.
 
 ## Simulator checks
 

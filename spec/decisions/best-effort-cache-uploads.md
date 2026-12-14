@@ -22,5 +22,5 @@
 
 ## Rejected
 
-- *Upload before push, failing closed:* it made an optimisation a precondition of publishing code.
+- *Upload before push, failing closed:* it made publishing code depend on an optimization.
 - *Dropping the workstation's uploads and publishing from CI alone:* the workstation's builds would then add nothing to the cache. This becomes the better choice once CI jobs run on the workstation ([workstation-runners](workstation-runners.md)).

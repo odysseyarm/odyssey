@@ -14,7 +14,7 @@
 - **A public upload is refused when its closure contains the private source path, a build marked private, or a path that depends on one** (`.github/actions/push-cache/paths.sh`).
 - **Private builds go to the private cache,** with the closure that built them.
 - **File contents are not inspected.**
-- **Microsoft inputs and what depends on them are withheld from the public cache by store name,** for licensing and not for privacy.
+- **Microsoft inputs and what depends on them are withheld from the public cache by store name,** for licensing reasons, not privacy.
 
 ## Accepted
 

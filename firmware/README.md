@@ -1,16 +1,16 @@
 # Firmware development
 
-Odyssey firmware supports ATS trackers, USB dongles, and marker control boards.
-Use this guide for builds, hardware checks, flashing, and recovery. Release
-preparation and compatibility metadata belong in the
-[release guide](releases.md).
+The `firmware/` directory contains the firmware for the hardware that Odyssey
+supports: ATS trackers, USB dongles, and marker control boards. This guide
+covers builds, hardware tests, flashing, and recovery. For release preparation
+and compatibility metadata, see the [release guide](releases.md).
 
 ## Build and test
 
 To build a board, run `cargo xtask firmware <board> build` from the repository
-root. Common board names are `lite1`, `legacy-atslite`, `legacy-vm`, and
-`marker-control-board`. `lite1` and `marker-control-board` also support
-`check`. The dongle has its own `cargo xtask dongle` commands. For the pinned
+root. Replace `<board>` with the board name, for example `lite1`,
+`legacy-atslite`, `legacy-vm`, or `marker-control-board`. `lite1` and
+`marker-control-board` also support `check`. The dongle has its own `cargo xtask dongle` commands. For the pinned
 firmware toolchain and hardware tools, use `nix develop .#firmware`.
 
 Hardware tests are opt-in and may write device state. Before you run a test,
@@ -140,12 +140,11 @@ The other flash commands do more or less than `flash`:
 | Command | What it does |
 |---|---|
 | `flash-chiperase` | Erases the whole chip. |
-| `flash-recover` | Explicitly permits erasing protected memory, which includes settings and security keys. |
+| `flash-recover` | Erases the whole chip, even when read-back protection is active, then flashes it. This erases settings, bonds, and the manufacturing record. |
 | `flash-app` | Writes only the application. |
 | `reset` | Resets the board through probe-rs. |
 
-Nordic `mergehex` is still used at build time to package images. It flashes
-nothing.
+The build still uses Nordic `mergehex` to package images, but not to flash.
 
 To flash a Lite1 during development, run `cargo xtask firmware lite1 flash`.
 `lite1 build` wraps stage2, both app banks, and the net core in unsigned
@@ -429,9 +428,9 @@ ODYSSEY_HIL_MARKER=C0:48:4D:00:00:01 cargo test -p odyssey-cli bonded_marker_acc
 ```
 
 To clear the owner bond (in flash and in the BLE host's table) and open a
-fresh enrollment window, press and hold the button for 10 seconds. The LED
-turns red from the 3-second mark until the clear, flashes white four times when
-the clear is done, then shows blue. If you release the button before 10
+fresh enrollment window, press and hold the power button for 10 seconds, until
+the LED flashes white four times. The LED is red from the 3-second mark until
+the clear, and blue after the white flashes. If you release the button before 10
 seconds, the bond is kept, and the enrollment window from the 3-second mark
 stays open.
 
@@ -486,8 +485,9 @@ Application updates use `build/app.bin` through Desktop, which prefixes the
 rejects raw uploads such as `dfu-util -d 1915:5223 -a 0 -D app.bin`.
 Desktop sends a runtime detach.
 
-For physical recovery, press and hold the power button (P0_11 low) while you
-power or reset the board with USB attached. Missing or invalid application
+To put the board into USB DFU mode by hand, hold down the power button while
+you plug the board into USB or reset it with USB attached. The button pulls
+P0_11 low. Missing or invalid application
 vectors also leave the board in DFU. DFU requests persist in flash, and an
 incomplete download leaves the board in DFU across resets.
 
@@ -592,8 +592,8 @@ releases do not bound their net-core install retries
 
 ### Recover a unit in update mode
 
-For a unit in stage2 DFU mode, Desktop shows **Recover tracker** next to the
-reason, in plain words, that stage2 reports for being there. Stage2 serves that reason
+For a unit in stage2 DFU mode, Desktop shows why the unit is in update mode,
+in plain words, next to **Recover tracker**. Stage2 serves that reason
 and the net-core version it last installed or saw running as USB string
 descriptors 8 and 9
 ([`bootloader_diagnostics`](../crates/odyssey-protocol/src/bootloader_diagnostics.rs)).
@@ -677,10 +677,10 @@ Bluetooth routes. Tracker L2CAP and USB framing carry the same frames. Use a
 dongle that reports the same OTA revision for Bluetooth relay. A unit that
 reports a different revision, or none, is updated once through USB DFU.
 
-If BlueZ still lists only `read` and `write` on a bench marker's OTA
-characteristic, remove that marker from Bluetooth settings and enroll it again.
-The cached layout lacks the notification descriptor and points at the wrong
-Hello handle.
+If BlueZ lists only `read` and `write` on a bench marker's OTA
+characteristic, BlueZ has cached an old layout that lacks the notification
+descriptor and points at the wrong Hello handle. To resolve this issue, remove
+the marker from Bluetooth settings and enroll it again.
 
 The application binary ends with `OTA5` followed in flash by a reserved word
 on the same erase page. USB DFU leaves that word erased. OTA writes `HOST`
@@ -736,8 +736,9 @@ NF/WF images, but stopping capture does not restore tracking.
 > After legacy image capture, tracking and settings operations resume only after
 > a reboot or power cycle.
 
-To stop capture and reboot, select **Stop images & reboot legacy device** in
-Desktop, or **Stop preview & reboot legacy device** in vision-tool. Wait for a
+To stop capture and reboot, select **Stop preview & reboot legacy device** in
+vision-tool. Desktop does not reboot the device itself. It asks you to restart
+the tracker. Wait for a
 fresh USB connection, because a reboot acknowledgement alone does not prove
 that tracking recovered. Disconnecting USB alone does not exit image mode, and
 battery-powered units may stay on after you unplug USB. Saved settings return

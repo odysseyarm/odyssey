@@ -1,17 +1,20 @@
-# Second-stage bootloader for ATSlite (nRF5340)
+# Legacy ATS Lite stage2 bootloader (nRF5340)
 
-This is the second-stage (stage 2) bootloader for the ATSlite board. It updates firmware over USB DFU (Device Firmware Update). It uses `embassy-boot` to access flash and `embassy-usb-dfu` for the USB DFU protocol.
+The second-stage (stage 2) bootloader for the legacy ATS Lite updates firmware over USB DFU (Device Firmware Update). It uses `embassy-boot` to access flash and `embassy-usb-dfu` for the USB DFU protocol.
 
 ## Flash layout
 
-This bootloader is stage 2 of a two-stage boot system. Flash is divided as follows:
+This bootloader is stage 2 of a two-stage boot system. The [memory map](../memory/memory-atslite.kdl) divides flash as follows:
 
 | Region | Size | Start | Contents |
 |---|---|---|---|
 | Stage 1 | 8K | `0x00000000` | Validates and boots images using DirectXIP. |
-| Stage 2 | 16K | `0x00002000` | This bootloader. It handles USB DFU updates. |
-| Application | 340K | `0x00007000` | The main application firmware. |
-| DFU slot | 344K | `0x0005C000` | Where new firmware is downloaded. |
+| Stage 2 | 44K | `0x00002000` | This bootloader. It handles USB DFU updates. |
+| Application bank A | 376K | `0x0000D000` | One of the two application banks. |
+| Application bank B | 376K | `0x0006B000` | The other application bank. |
+| DFU staging area | 176K | `0x000C9000` | Where new stage2 and net core images are staged. |
+
+The memory map also holds the state, journal, and settings pages.
 
 ## Supported features
 
@@ -27,7 +30,7 @@ On Windows, the WinUSB driver is assigned automatically. Each DFU transfer begin
 
 ## DirectXIP mode
 
-The system uses DirectXIP (eXecute-In-Place): each image runs directly from its flash slot. Unlike a traditional bootloader, nothing is swapped or copied between slots. The first-stage bootloader selects which image to boot. This stage mostly downloads and validates DFU images.
+The system uses DirectXIP (eXecute-In-Place): each image runs directly from its flash slot. Application images are not swapped or copied between banks. The first-stage bootloader selects which image to boot. This stage mostly downloads and validates DFU images.
 
 This stage2 is version 0.0.6, the first with the integrity-header format. Legacy ATS Lite's flash layout did not change from earlier stage2 releases (`0.0.1` to `0.0.5`), so there is no factory-update boundary and units update over USB.
 
@@ -38,7 +41,7 @@ The bootloader enters DFU mode in two cases:
 - The application calls `embassy_boot::FirmwareUpdater::mark_dfu()` and resets.
 - No valid application image exists to boot.
 
-In DFU mode, the bootloader exposes a USB DFU interface, downloads new firmware to the DFU slot, and marks the image for boot. It then resets, and stage 1 boots the new firmware.
+In DFU mode, the bootloader exposes a USB DFU interface, downloads new firmware to the inactive application bank or the DFU staging area, and marks the image for boot. It then resets, and stage 1 boots the new firmware.
 
 ## Network core updates
 

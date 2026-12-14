@@ -2,7 +2,7 @@
 
 **Areas:** [Engineering](../engineering.md#ci), [roadmap](../roadmap.md#workstation-runners)
 
-The runners are registered. The workflows that route jobs to them are not built.
+Partly built: the runners are registered, but no workflow routes jobs to them yet.
 
 ## Facts
 

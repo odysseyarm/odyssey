@@ -3,7 +3,7 @@
 `firmware-image` defines the integrity header that bootloaders and host tools
 share, and the streaming check that verifies a payload against it. The header
 detects damaged, truncated, and wrong-role images. It does not authenticate the
-publisher: these images carry no signature.
+publisher, because these images carry no signature.
 
 ## Header
 

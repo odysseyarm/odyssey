@@ -18,7 +18,7 @@
 ## Accepted
 
 - **An upgrade that changes content-addressed cache formats can make the next builds cold.** Compatibility is checked before the pins change.
-- **Unresolvable upload queue entries require explicit recovery or removal.** An upgrade is not a reason to discard valid queued outputs.
+- **Upload queue entries that Nix cannot resolve must be recovered or removed by hand.** An upgrade is not a reason to discard valid queued outputs.
 - **Who can write to the cache buckets is the security boundary** for content-addressed outputs until Nix verifies record signatures.
 
 ## Rejected

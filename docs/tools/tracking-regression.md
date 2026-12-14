@@ -1,9 +1,10 @@
 # Tracking regression and bench evidence
 
-The regression runner executes the production hub tracker, not a second tracking
+The tracking regression runner replays sensor input through the production hub
+tracker and scores the result. It runs the hub's own tracker, not a second
 implementation. Synthetic scenes provide independently projected observations and
-known truth. Limits are engineering regression limits, not measured hardware
-accuracy specifications.
+known truth. The limits are regression limits, not hardware accuracy
+specifications.
 
 ## Run locally
 
@@ -53,7 +54,7 @@ reference tracker.
 
 Traces and captures are CBOR only, and generated fixtures use `.cbor`. Reports,
 scenes, noise models, and recording templates are JSON only. The file extension
-never selects the output encoding. Both readers reject unknown and duplicate
+does not change the output encoding. Both readers reject unknown and duplicate
 fields and limit input to 64 MiB. CBOR preserves f32 values exactly.
 
 `dump` reads a CBOR trace or capture and prints JSON for inspection. That JSON
@@ -85,7 +86,7 @@ Legacy arrival clocks are wall-clock milliseconds, and import normalizes them
 to microseconds. Equal timestamps keep their order. Backward clocks and
 overflow are rejected.
 
-## Shared software / hardware boundary
+## Software and hardware boundary
 
 A trace contains calibration, source identity, and clock provenance, ordered raw
 sensor observations, and optional independent truth. Arrival `elapsed_us` is not
@@ -110,14 +111,14 @@ one run with observations from another. A report with no independent truth canno
 certify accuracy. Comparing against previous software output is useful for change
 detection, but does not turn that output into physical ground truth.
 
-For bench sessions, retain device firmware and hardware revision, calibration,
-clock synchronization method and uncertainty, raw inputs, output capture, and
-reference-system provenance with the trace. Measure reference pose independently
+For bench sessions, keep these with the trace: device firmware and hardware
+revision, calibration, clock synchronization method and uncertainty, raw inputs,
+output capture, and reference-system provenance. Measure reference pose independently
 using a calibrated fixture or reference tracker. Align reference and device clocks
 before computing latency or motion error. A host receipt timestamp alone cannot
 measure sensor-to-output latency.
 
-For mixed HIL/simulation, retain distinct source IDs and clock descriptions for
+For mixed hardware-in-the-loop and simulation runs, keep distinct source IDs and clock descriptions for
 physical and synthetic inputs. Merge inputs on an explicitly established arrival
 timebase, keep device timestamps unchanged, and record which channels were
 replaced. Each replayed device must use its matching calibration. Source metadata
@@ -166,7 +167,7 @@ tools share one implementation. When a surface is present, the tracker
 zeroing targets through the surface too. If the ray misses the surface, the
 tracker falls back to the plane, which keeps off-screen aim values. The
 homography stays the planar fit used for marker identification. Calibrations
-without a surface behave exactly as before.
+without a surface use the plane.
 
 Zero targets use the same calibrated surface as aim raycasts, including on the
 hub's tracking-event path. They are not projected onto the fitted plane.
@@ -177,8 +178,7 @@ production tracker, with markers on the surface at their calibrated UVs and
 truth derived from the mesh. All four use the default limits. A test replays
 each grid case with the surface removed from the tracker's calibration. It
 requires the error with the surface present to be at most half the error
-without it. These
-are simulator numbers, not hardware accuracy. Measuring a real display's
+without it. These are simulator numbers, not hardware accuracy. Measuring a real display's
 surface is not implemented, and the desktop calibration wizard still produces
 only the planar fit.
 
@@ -288,7 +288,7 @@ selfcheck compares the stored image with the model and checks that the
 normalized noise has unit spread.
 
 Model parameters must come from measurements of the real sensor. With guessed
-values, the images are still not evidence of hardware behaviour. Rolling
+values, the images are still not evidence of hardware behavior. Rolling
 shutter, dark current, fixed-pattern noise, and per-pixel gain are not modeled.
 
 ### Rerun inspection
@@ -313,12 +313,14 @@ bench scoring do not need a viewer dependency.
 
 ## Release gate
 
-Run deterministic regressions on every change. Keep representative real recordings
+Run deterministic regressions on every change. Keep representative real recordings,
 and add each reproduced field bug as a fixture. Require absolute product limits as
-well as comparisons against the shipped version; a baseline can preserve a bug.
+well as comparisons against the shipped version, because a baseline can preserve a
+bug.
 
-Before customer rollout, run supported boards and host OSes on a bench, including
-tracking loss/reacquisition, transport transitions, image-mode restoration, real
-updates from deployed versions, interrupted update recovery, and calibration
-retention. Use internal/canary devices before the remaining customer fleet. Passing
-software tests does not replace these hardware checks.
+Before a release reaches customers, test the supported boards and host operating
+systems on a bench. Cover tracking loss and reacquisition, transport transitions,
+image-mode restoration, real updates from deployed versions, recovery from an
+interrupted update, and calibration retention. Roll out to internal and canary
+devices before the rest of the customer fleet. Passing software tests does not
+replace these hardware checks.

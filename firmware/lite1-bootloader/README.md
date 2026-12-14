@@ -1,17 +1,20 @@
-# Second-stage bootloader for ATSlite (nRF5340)
+# ATS Lite1 stage2 bootloader (nRF5340)
 
-This is the second-stage (stage 2) bootloader for the ATSlite board. It updates firmware over USB DFU (Device Firmware Update). It uses `embassy-boot` to access flash and `embassy-usb-dfu` for the USB DFU protocol.
+The second-stage (stage 2) bootloader for the ATS Lite1 updates firmware over USB DFU (Device Firmware Update). It uses `embassy-boot` to access flash and `embassy-usb-dfu` for the USB DFU protocol.
 
 ## Flash layout
 
-This bootloader is stage 2 of a two-stage boot system. Flash is divided as follows:
+This bootloader is stage 2 of a two-stage boot system. The [memory map](../memory/memory-lite1.kdl) divides flash as follows:
 
 | Region | Size | Start | Contents |
 |---|---|---|---|
-| Stage 1 | 8K | `0x00000000` | Validates and boots images using DirectXIP. |
-| Stage 2 | 16K | `0x00002000` | This bootloader. It handles USB DFU updates. |
-| Application | 340K | `0x00007000` | The main application firmware. |
-| DFU slot | 344K | `0x0005C000` | Where new firmware is downloaded. |
+| Stage 1 | 32K | `0x00000000` | Validates and boots images using DirectXIP. |
+| Stage 2 | 64K | `0x00008000` | This bootloader. It handles USB DFU updates. |
+| Application bank A | 352K | `0x00018000` | One of the two application banks. |
+| Application bank B | 352K | `0x00070000` | The other application bank. |
+| DFU staging area | 176K | `0x000CA000` | Where new stage2 and net core images are staged. |
+
+The memory map also holds the state, journal, manufacturing, and settings pages.
 
 ## Supported features
 
@@ -23,11 +26,11 @@ The bootloader is compatible with USB DFU 1.1 and exposes three alt interfaces:
 | 1 | Network core | Net core updates |
 | 2 | Bootloader | Bootloader self-updates by swap |
 
-On Windows, the WinUSB driver is assigned automatically. Images are validated with magic numbers and CRC. The bootloader updates itself by swap with rollback protection, and it calls `mark_booted()` after a successful boot to prevent rollback.
+On Windows, the WinUSB driver is assigned automatically. Each DFU transfer begins with the firmware-image integrity header (component, payload length, and SHA-256). The bootloader verifies the payload hash before it marks the image for boot. The header detects corruption but does not authenticate the publisher. The bootloader updates itself by swap with rollback protection, and it calls `mark_booted()` after a successful boot to prevent rollback.
 
 ## DirectXIP mode
 
-The system uses DirectXIP (eXecute-In-Place): each image runs directly from its flash slot. Unlike a traditional bootloader, nothing is swapped or copied between slots. The first-stage bootloader selects which image to boot. This stage mostly downloads and validates DFU images.
+The system uses DirectXIP (eXecute-In-Place): each image runs directly from its flash slot. Application images are not swapped or copied between banks. The first-stage bootloader selects which image to boot. This stage mostly downloads and validates DFU images.
 
 Firmware image headers carry SHA-256 integrity metadata only. Hash checks detect corruption. They do not authenticate the firmware or its publisher. A signed stage1 requires physical provisioning of a different immutable stage1.
 
@@ -40,7 +43,7 @@ The bootloader enters DFU mode in two cases:
 - The application calls `embassy_boot::FirmwareUpdater::mark_dfu()` and resets.
 - No valid application image exists to boot.
 
-In DFU mode, the bootloader exposes a USB DFU interface, downloads new firmware to the DFU slot, and marks the image for boot. It then resets, and stage 1 boots the new firmware.
+In DFU mode, the bootloader exposes a USB DFU interface, downloads new firmware to the inactive application bank or the DFU staging area, and marks the image for boot. It then resets, and stage 1 boots the new firmware.
 
 ## Network core updates
 

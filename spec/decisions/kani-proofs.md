@@ -11,7 +11,7 @@
 ## Decision
 
 - **Layouts and release rules whose whole input space is bounded are proved with Kani.**
-- **Property tests complement proofs for floating-point and tracking math.** They do not replace proofs of bounded wire layouts and integer rules.
+- **Floating-point and tracking math use property tests.** They do not replace proofs of bounded wire layouts and integer rules.
 
 ## Accepted
 

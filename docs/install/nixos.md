@@ -10,7 +10,7 @@ Add the public flake to your system flake inputs:
 inputs.odyssey.url = "github:odysseyarm/odyssey-nix";
 ```
 
-To install Desktop with its device permissions, import the NixOS module and enable it:
+To install Odyssey Desktop with its device permissions, add the following to your configuration:
 
 ```nix
 imports = [ inputs.odyssey.nixosModules.default ];
@@ -22,52 +22,57 @@ services.odyssey = {
 };
 ```
 
-The module writes `/etc/odyssey/policy.json` and installs scoped udev rules for
-Odyssey trackers, marker boards, dongles, and their USB update modes. Access is
-granted to the active local session through `uaccess`. For a headless service,
-set `services.odyssey.headless = true;` and add only its service account to the
-`odyssey` group. Group members can open devices even without a local session.
-The module does not grant access to J-Link probes or YKUSH hubs.
+To let Desktop open Odyssey trackers, marker boards, and dongles over USB, the
+module installs scoped udev rules for them and their USB update modes. The rules
+give access to the active local session through `uaccess`. The module also
+writes `/etc/odyssey/policy.json`. For a headless service, set
+`services.odyssey.headless = true;` and add only its service account to the
+`odyssey` group. The `odyssey` group lets its members open devices even
+without a local session. The module does not grant access to J-Link probes or
+YKUSH hubs.
 
-Run `sudo nixos-rebuild switch` with your usual flake arguments, then unplug
-and reconnect the devices. Restart any service whose group membership changed.
+Run `sudo nixos-rebuild switch` with your usual flake arguments. Afterwards,
+disconnect and reconnect your devices. Restart any service whose group
+membership changed, so that its group membership is re-evaluated.
 
 ### Check USB access
 
-Run `lsusb -d 1915:` from a terminal in the active desktop session. An ATS Lite
-reports `1915:5211` in application mode and `1915:5221` in DFU mode. The legacy
-model uses `1915:5210` and `1915:5220`, respectively.
+To check that Desktop can open your devices, run `lsusb -d 1915:` from a
+terminal in the active desktop session. An ATS Lite reports `1915:5211` in
+application mode and `1915:5221` in DFU mode. The legacy model uses `1915:5210`
+and `1915:5220`, respectively.
 
-For `Bus 003 Device 097`, check that you can open the USB node for reading and
-writing without `sudo`:
+Then check that you can open the device's USB node for reading and writing
+without `sudo`. For example, for `Bus 003 Device 097`:
 
 ```sh
 (exec 3<>/dev/bus/usb/003/097)
 ```
 
-Use the bus and device numbers from your own output. A successful open exits
-silently. Repeat the check in DFU mode with the new device number. Listing a
-device alone does not prove that Desktop can open it.
+Use the bus and device numbers from your own output. If the command prints
+nothing, the check passed. Repeat the check in DFU mode with the new device
+number. `lsusb` can list a device that Desktop still can't open.
 
 ### Offline mode
 
-For an offline deployment, turn on offline mode in the machine policy. Add this line to the same module:
+To turn on offline mode, add this line to the same module:
 
 ```nix
 services.odyssey.offline = true;
 ```
 
-Offline mode is `false` by default. In both modes, Desktop updates devices with
-the firmware that is installed with the package. Set `firmwarePackDir` only to
-test a different firmware pack, and give it an absolute path. Policy changes
-take effect the next time Desktop starts. For what a firmware pack contains and
-which policy settings take precedence, see
+Offline mode is turned off by default. In both modes, Desktop updates devices
+with the firmware that is installed with the package. Set `firmwarePackDir`
+only to test a different firmware pack, and give it an absolute path. Policy
+changes take effect the next time Desktop starts. For what a firmware pack
+contains and which policy settings take precedence, see
 [offline deployment](../../crates/odyssey-desktop/OFFLINE.md).
 
 Your flake lock pins the channel you selected. To move to the channel's latest
 release, run `nix flake update`, then rebuild the system. To install only the
 package, without the policy or device rules, add
 `inputs.odyssey.packages.${pkgs.system}.stable` to `environment.systemPackages`.
+Without the device rules, Desktop may not be able to open your devices.
 
 ## Install the prebuilt native package
 

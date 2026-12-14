@@ -74,7 +74,7 @@ A bootloader's firmware version comes from its Cargo package SemVer and is repor
 
 Bootloader major versions mark breaking update-interface changes, minor versions add compatible features, and patch versions fix bugs. SemVer alone does not prove flash-layout compatibility, or that a bootloader can install the next release. A pack entry's stage2 bootloader is installed when it is newer than the one a unit reports, so change a bootloader's image only together with its version.
 
-Both ATS Lite stage2 bootloaders validate each bank's initial stack pointer and Thumb reset vector before jumping. Pending banks get two boot attempts before rollback. If neither bank is valid, the bootloader enters USB DFU recovery; it never jumps into invalid flash.
+Both ATS Lite stage2 bootloaders validate each bank's initial stack pointer and Thumb reset vector before jumping. Pending banks get two boot attempts before rollback. If neither bank is valid, the bootloader enters USB DFU recovery instead of jumping into invalid flash.
 
 ## Release a bootloader
 
@@ -110,7 +110,7 @@ Do not delete a published net-core release. Factory images are assembled from it
 
 ## Marker control board
 
-Initial installation requires SWD when the device has no compatible USB DFU loader. Build and flashing commands, memory bounds, and owner-bond preservation requirements are in [the firmware guide](README.md#marker-control-board).
+Initial installation requires SWD when the device has no compatible USB DFU loader. For build and flashing commands, memory bounds, and how to keep the owner bond, see [the firmware guide](README.md#marker-control-board).
 
 *Marker Control Board Release* builds application and factory images on a `marker-control-board-v<semver>` tag and publishes immutable GitHub assets. A manual dispatch builds and uploads artifacts only. The factory bootloader release uses the *Bootloader Release* workflow with `marker-control-board-bootloader-v1.0.0`. Factory images install through SWD only.
 
@@ -120,7 +120,7 @@ The [image format](firmware-image/README.md) records image role, payload size, a
 
 The [firmware guide](README.md#lite1-provisioning-and-image-integrity) describes the physical provisioning boundary of the Lite1 layout change at stage2 `0.0.6` (the `oldest_updatable_bootloader` rule below). When a bootloader's application layout is incompatible with the installed application, do not update the bootloader on its own. Stage1 remains immutable during updates. It swaps a new stage2 in on trial through embassy-boot, records copy progress so a power cut resumes the swap, and reverts if the new stage2 never confirms.
 
-Physical image assembly verifies header roles, bounds, and slot layouts. OTA, over Bluetooth or USB, validates the staged readback before activation; incompatible OTA versions are rejected before transfer. Neither hashes nor unsigned OTA can install a trusted verifier. The [firmware guide](README.md#update-paths) describes the update paths, including recovery from stage2 USB DFU.
+Physical image assembly verifies header roles, bounds, and slot layouts. OTA, over Bluetooth or USB, validates the staged readback before activation. Incompatible OTA versions are rejected before transfer. Neither hashes nor unsigned OTA can install a trusted verifier. The [firmware guide](README.md#update-paths) describes the update paths, including recovery from stage2 USB DFU.
 
 The factory Fanstel and Laird bootloaders require vendor-signed bridge and stage packages. Those packages use vendor compatibility keys, not Odyssey release keys.
 
@@ -133,4 +133,4 @@ The factory Fanstel and Laird bootloaders require vendor-signed bridge and stage
 - `requires_netcore` is the lowest net-core SemVer a unit must already run before the entry installs, and `0.0.0` means no floor. Pack entries set `0.0.0` and carry their own net core. In a pack, `files.net-core.version` and `files.stage2-bootloader.version` are the exact identities the images report, so a locally packed test build lists a `-dev` or `-nightly` version.
 - `min_desktop` is the oldest Desktop that may install the entry. The pack writer sets it to the Desktop package version, so it matters only for a pack supplied through the `firmware_pack_dir` policy.
 - `oldest_updatable_bootloader` (required, per device type) is the oldest bootloader a unit can run and still be updated over USB or Bluetooth. The pack writer takes it from the board table in [`board.rs`](../crates/xtask/src/firmware/board.rs). Only `atslite1` sets one, `0.0.6`: Lite1's flash layout changed there, so a unit on `0.0.5` or older needs a factory update over SWD. Every other device sets `0.0.0`. An entry is installable only when both the unit's reported bootloader (unknown counts as `0.0.0`) and the entry's `requires_bootloader` are at least this version.
-- A change that older hosts must not act on needs a bump of the manifest's top-level `version`, which hosts refuse to read when they do not support it.
+- If older hosts must not act on a change, bump the manifest's top-level `version`. A host refuses to read a version it does not support.

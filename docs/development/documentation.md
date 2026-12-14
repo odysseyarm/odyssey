@@ -1,6 +1,6 @@
 # Documentation maintenance
 
-Odyssey publishes SDK guides on its website and keeps contributor, development, and bench-tool documentation in this repository.
+This page says where each kind of documentation goes, how to word it, how the Rust API reference and SDK pages are published, and how to write SDK pages.
 
 ## Page placement
 
@@ -14,7 +14,24 @@ User instructions for the Desktop application belong in the
 [website repository](https://github.com/odysseyarm/odysseyarm.github.io).
 Do not copy user walkthroughs or private infrastructure provisioning procedures
 into the contributor guide. Keep component-specific references beside their code.
-Delete obsolete instructions rather than preserving them as migration history.
+Delete instructions that no longer apply. Don't keep them as migration history.
+
+## Writing style
+
+[Writing](../design/writing.md) has the wording rules for every surface,
+including developer docs and doc comments, with the projects each rule comes
+from. Where a well-known project already has a sentence for the same job, use
+it and swap only the nouns. These are the ones the developer pages here use most:
+
+| Moment | Sentence | Based on |
+|---|---|---|
+| A README or directory opener | "The `firmware/` directory contains the firmware for the hardware that Odyssey supports." | [Tock](https://github.com/tock/tock/blob/master/boards/README.md) |
+| A placeholder in a command | "Replace `<board>` with the board name, for example `lite1`." | [Zephyr](https://github.com/zephyrproject-rtos/zephyr/blob/main/boards/nordic/nrf5340dk/doc/index.rst) |
+| A step with a goal | "To build a board, run `cargo xtask firmware <board> build`." | [Google](https://developers.google.com/style/procedures) |
+| Entering a bootloader by hand | "Hold down the power button while you plug the board into USB." | [MicroPython](https://micropython.org/download/RPI_PICO/), [Adafruit](https://github.com/adafruit/Adafruit_nRF52_Bootloader/blob/master/README.md) |
+| A timed button hold | "Press and hold the power button for 10 seconds, until the LED flashes white four times." | [Apple](https://support.apple.com/118576) |
+| Troubleshooting opener | "When you work with the dongle, you might encounter the following issues." | [GitLab](https://gitlab.com/gitlab-org/gitlab/-/blob/master/doc/development/documentation/topic_types/troubleshooting.md) |
+| A release that must stay | "Do not delete a published bootloader release. Factory images are assembled from it." | Odyssey's own |
 
 ## Rust API documentation
 
@@ -56,8 +73,7 @@ python3 .github/scripts/check-rustdoc.py target/doc ohc ohc_uniffi
 
 ## SDK publication
 
-The website copies [`docs/sdk/`](../sdk/index.md) during its build. Pages must
-read well as Markdown on GitHub as well as when published on the website.
+The website copies [`docs/sdk/`](../sdk/index.md) during its build.
 
 ## Writing SDK pages
 
@@ -77,7 +93,7 @@ conventions fall back to plain Markdown.
 | `<!-- cards -->`, a list of `- [Title](./page.md): description`, then `<!-- /cards -->` | The list | Link cards |
 | `<!-- steps -->`, a numbered list, then `<!-- /steps -->` | The list | Numbered steps |
 
-A few more rules.
+Also follow these rules:
 
 Link to other pages with relative paths and the `.md` extension, as in
 `[Zeroing](./zeroing.md)`. The site rewrites them. Anything outside `sdk/` gets

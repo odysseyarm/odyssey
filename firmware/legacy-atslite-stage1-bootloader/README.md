@@ -1,10 +1,13 @@
-# First-stage bootloader for ATSlite (nRF5340)
+# Legacy ATS Lite stage1 bootloader (nRF5340)
 
-This is the first-stage (stage 1) bootloader for the ATSlite board. It implements the A/B DirectXIP (eXecute-In-Place) boot logic.
+The first-stage (stage 1) bootloader for the legacy ATS Lite implements the A/B DirectXIP (eXecute-In-Place) boot logic.
 
 ## Flash layout
 
-The ATSlite boots through two bootloader stages in A/B DirectXIP mode. The application core's flash is laid out as follows:
+> [!IMPORTANT]
+> The stage2, application, and DFU sizes and addresses on this page are out of date. The current layout has stage2 at 44 KiB and two 376 KiB application banks. The [memory map](../memory/memory-atslite.kdl) is the source of truth for every address and size.
+
+The legacy ATS Lite boots through two bootloader stages in A/B DirectXIP mode. The application core's flash is laid out as follows:
 
 ```
 ┌─────────────────────────────────────────────────────────┐

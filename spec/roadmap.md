@@ -2,7 +2,7 @@
 
 This file lists what is not built yet: the open areas of work and the gaps between the spec and `master`. Everything else in the spec describes what is on `master`.
 
-**New work is an open area here, never a numbered milestone.** Each area says when it is done. When an area is built, its behaviour moves into the other docs and its entry is removed from this file.
+**New work is an open area here, never a numbered milestone.** Each area has a "Done when" line. When an area is built, its behavior moves into the other docs and its entry is removed from this file.
 
 ## Open areas of work
 
@@ -22,6 +22,6 @@ The test, lint, and doc-test checks each run one Cargo build over the workspace,
 
 ### Upload selection time
 
-In one CI log, the tracking cache step spent about 20 minutes before signing began and about 11 seconds copying paths. The step has not been profiled to show where that time goes; the suspected cost is one `nix path-info` call per derivation in `paths.sh`.
+In one CI log, the tracking cache step spent about 20 minutes before signing began and about 11 seconds copying paths. The step has not been profiled. The suspected cost is one `nix path-info` call per derivation in `paths.sh`.
 
 - **Done when:** a run with nothing to upload spends under two minutes in the upload step.

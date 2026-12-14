@@ -16,6 +16,6 @@ Each file records one choice between real alternatives: the facts that forced it
 
 - Give a new decision a short file name that says what was decided, in lowercase words joined by hyphens, such as `one-nix-release.md`. The file's heading is its title and states the decision in full. A name is never reused for another decision, so `spec/decisions/one-nix-release.md` stays valid as a citation in code.
 - Add a row to the table above, where its name falls in alphabetical order.
-- Use the same sections as the existing files: Areas, Facts, Decision, Accepted, and Rejected. Leave out dates and history, which version control already records. Include past experience only as an argument ("CI measured …").
+- Use the same sections as the existing files: Areas, Facts, Decision, Accepted, and Rejected. Leave out dates and history, which version control already records. Include past experience only as an argument ("CI measured …"). Keep the Facts value-neutral: they describe the situation, and the other sections argue.
 - Keep it to the reasons. A number belongs in a decision only when the argument is about it.
-- When a decision replaces another, move whatever still argues for the current design (usually the rejected option and why) into the new file, then delete the old file.
+- When a decision replaces another, move whatever still argues for the current design (usually the rejected option and why) into the new file, then delete the old file. This differs from [Nygard's decision records](https://cognitect.com/blog/2011/11/15/documenting-architecture-decisions), which keep a reversed decision and mark it as superseded. Version control keeps the old file.

@@ -28,8 +28,9 @@ data message:     tag (1 byte) │ measurement
 ```
 
 The length is a postcard `u16`. It occupies one byte below 128 and two bytes from
-128 upward. It counts the message. Readers validate that boundary and can also
-skip individual frames in concatenated input.
+128 upward. It counts the bytes of the message that follows. Readers check that
+the message ends inside the transfer, and can skip single messages in
+concatenated input.
 
 The channel that a transfer arrives on selects its decoder. No byte of a message
 says whether it is a control message or a report. [Links](#links) lists the
@@ -123,13 +124,12 @@ control transfer has the same body after a header that carries the key of
 
 ## Command keys
 
-An endpoint key is an 8-byte hash computed at compile time, and a message
-carries its 4-byte postcard-rpc `Key4` form, which XORs each pair of hash bytes.
-The hash inputs are a
-path, such as `odyssey/Request/ReadProp`, and the postcard-schema tuple of the
-request and success payloads. `ReadProp` hashes `(PropId, Prop)`, and a command
-with no input or output uses `()` for that side. The tuple defines the key, not
-the bytes sent. Each message carries only its own payload.
+An endpoint key is an 8-byte hash computed at compile time. A message carries
+its 4-byte postcard-rpc `Key4` form, which XORs each pair of hash bytes. The
+hash covers a path, such as `odyssey/Request/ReadProp`, and the postcard-schema
+tuple of the request and success payloads. `ReadProp` hashes `(PropId, Prop)`,
+and a command with no input or output uses `()` for that side. The tuple defines
+the key, not the bytes sent. Each message carries only its own payload.
 
 The receiver looks up the key before decoding the payload. Neither the Rust
 command enum's tag nor a `Result` or response enum tag goes on the wire. A
@@ -209,7 +209,7 @@ length, as the [encoded byte budgets](report-streaming.md#encoded-byte-budgets) 
 | BLE | Control L2CAP channel | Data L2CAP channel |
 | Dongle relay | `Relay` with `Channel::Control` on the dongle's control channel | `Relay` with `Channel::Data` on the dongle's data channel |
 
-The BLE channels prevent queued reports from occupying the control queue.
+BLE uses two channels so that queued reports cannot fill the control queue.
 Trackers and the dongle use a separate writer for each USB bulk IN endpoint.
 If the host stops reading reports, the control writer can still send replies.
 Legacy trackers discard queued USB replies when the connection ends.
@@ -318,11 +318,19 @@ On a dongle link, `MarkerOta` returns no status when it queues a data write.
 An empty frame asks for the oldest outstanding notification. A missing or
 unexpected receipt fails the transfer. The host never commits on queueing alone.
 
-The status is 9 bytes: OTA revision (currently 1), error code, application slot, a flag byte
-(supported images in bits 0-2, staged images in bits 3-5), the image being received (0 none,
-1 application, 2 net core, 3 bootloader),
-and the little-endian byte offset. It does not name the running firmware or net core. The
-host reads those from `Hello`, which it repeats on every reconnect, or from
+The status is 9 bytes:
+
+| Byte | Field |
+|---|---|
+| 0 | OTA revision, currently 1 |
+| 1 | Error code |
+| 2 | Application slot |
+| 3 | Supported images in bits 0 to 2, staged images in bits 3 to 5 |
+| 4 | Image being received: 0 none, 1 application, 2 network core, 3 bootloader |
+| 5 to 8 | Byte offset, little endian |
+
+The status does not name the running firmware or network core. The host reads
+those from `Hello`, which it repeats on every reconnect, or from
 `ReadProp(NetCoreVersion)`.
 
 Trackers take at most 220 data bytes per frame. A marker link takes one GATT

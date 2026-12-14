@@ -1,6 +1,6 @@
 # Releases
 
-Odyssey publishes desktop releases and firmware assets from GitHub Actions. Changes to release tooling go through reviewed pull requests; see the [contributor workflow](../../CONTRIBUTING.md) for merge requirements. This page describes what starts each release and what must pass before it is published.
+Odyssey publishes desktop releases and firmware assets from GitHub Actions. Changes to release tooling go through reviewed pull requests. For merge requirements, see the [contributor workflow](../../CONTRIBUTING.md). This page describes what starts each release and what must pass before it is published.
 
 ## Desktop channels
 
@@ -12,7 +12,7 @@ The release job waits for Windows installer bundling and install/uninstall smoke
 
 The public `odysseyarm/odyssey-nix` repository holds `stable` and `nightly` channel metadata. A channel update publishes the AppImage at an immutable URL addressed by its digest, verifies the downloaded digest, and then updates `channels.json`. A flake lock pins its selected channel until `nix flake update` advances it. See [NixOS installation](../install/nixos.md).
 
-The full Windows installer includes Orbbec camera software and supports installation and camera calibration without internet access. For computers that must never connect to the internet, use `OFFLINE_MODE=1`; see the [offline-mode reference](../../crates/odyssey-desktop/OFFLINE.md). The online installer and AppImage do not bundle that camera software.
+The full Windows installer includes Orbbec camera software, so you can install and calibrate without an internet connection. For computers that must never connect to the internet, install with `OFFLINE_MODE=1`. See the [offline-mode reference](../../crates/odyssey-desktop/OFFLINE.md). The online installer and AppImage do not bundle that camera software.
 
 Every Desktop package installs the firmware built from its own commit, so a firmware-only change on `master` also publishes a Nightly. Desktop never downloads firmware. See the [firmware release guide](../../firmware/releases.md).
 

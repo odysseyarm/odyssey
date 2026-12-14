@@ -1,6 +1,6 @@
 # Engineering
 
-Odyssey's build, binary caches, and CI follow the rules in this specification. The [build guide](../docs/development/builds.md) documents the commands that carry them out.
+This page sets the rules for Odyssey's build, binary caches, and CI. The [build guide](../docs/development/builds.md) lists the commands that apply them.
 
 ## Builds
 
@@ -17,7 +17,7 @@ Two caches hold build outputs: a public one and a private one that needs credent
 
 - **The build graph decides what is public** ([cache-privacy-by-closure](decisions/cache-privacy-by-closure.md)). A public upload is refused when its closure contains the private source, a build marked private, or a path that depends on one. The selection is in `.github/actions/push-cache/paths.sh`.
 - **File contents are not inspected.** Only review catches private source copied into an output without a store reference, so each output family is reviewed before it is approved in `nix/default.nix`.
-- **A cache is an optimisation, never a gate** ([best-effort-cache-uploads](decisions/best-effort-cache-uploads.md)). A failed upload leaves the outputs queued and does not fail a push.
+- **A cache is an optimization, never a gate** ([best-effort-cache-uploads](decisions/best-effort-cache-uploads.md)). A failed upload leaves the outputs queued and does not fail a push.
 - **The workstation and CI run one Nix release** ([one-nix-release](decisions/one-nix-release.md)). The pin is in `.github/actions/setup-nix/action.yml` and in the workstation's system configuration.
 - **Private sources and outputs never enter GitHub's Actions cache,** which a fork's pull request can restore.
 

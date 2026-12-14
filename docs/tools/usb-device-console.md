@@ -1,8 +1,9 @@
 # USB device console
 
-This console is built for one specific Odyssey hardware bench. Contributions
-that add support for other setups are welcome. The `devices` console runs on
-Linux only. On other platforms it exits with an error.
+The USB device console is a terminal tool that shows the USB devices on a
+hardware bench and turns their ports' power on and off. It is built for one
+specific Odyssey bench, and it runs on Linux only. On other platforms it exits
+with an error. Contributions that add support for other setups are welcome.
 
 To start the console, run:
 
@@ -102,9 +103,9 @@ sudo udevadm trigger --action=change --subsystem-match=usb
 sudo udevadm settle
 ```
 
-You need a new session only when your group membership changes. Run `id`. If
-the output does not include `usbpower`, log in again or start a shell with
-`newgrp usbpower`.
+If you were just added to the `usbpower` group, run `id` to check. If the
+output does not include `usbpower`, log out and log back in, or start a shell
+with `newgrp usbpower`.
 
 ## Switch power
 
@@ -146,8 +147,7 @@ use Off in the TUI.
 
 Press `O` for All On or `F` for All Off on the selected YKUSH3 board. The board
 receives one native all-port command, and the console then reads back the
-status of all three physical ports. These controls do not offer software bulk
-switching on other hub types.
+status of all three physical ports. Other hub types have no all-port control.
 
 An empty target list, or a stale or unknown target state, blocks the request.
 The confirmation lists every targeted controller identity and its physical
@@ -190,6 +190,7 @@ port, because switching only one logical hub can leave USB power on
 ([upstream explanation](https://github.com/mvp/uhubctl#usb-30-duality-note)).
 Topology is rechecked before power changes.
 
-Never cut power during writes or flashing. A downstream hub can disconnect
+Do not cut power to a device while it writes to flash or is being flashed.
+A downstream hub can disconnect
 several devices, and devices with external power or a battery may stay on. The
 reported USB power state is not a voltage measurement.

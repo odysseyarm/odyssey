@@ -1,8 +1,8 @@
 # Supplementary license notices
 
-`collect-cv-notices.py` reads license files from the exact sources resolved by
-Cargo. This directory supplies the text for crates whose resolved source has no
-license file.
+This directory supplies license text for crates whose resolved source has no
+license file. For every other crate, `collect-cv-notices.py` reads the license
+files from the exact sources that Cargo resolved.
 
 `eskf-MIT.txt` supplies the MIT permission text and credits Jørgen Nordmoen and
 contributors. The fork's manifest and the

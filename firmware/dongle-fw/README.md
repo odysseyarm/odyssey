@@ -1,6 +1,6 @@
 # Dongle firmware
 
-This is the firmware for the nRF52840 USB dongle. The dongle is a BLE-to-USB mux for three trackers plus three supported accessories. Accessories have their own slots and never take a tracker slot.
+The dongle firmware runs on the nRF52840 USB dongle. The dongle connects up to three trackers and three supported accessories to a computer, relaying between BLE and USB. Accessories have their own slots and never take a tracker slot.
 
 ## Features
 
@@ -55,7 +55,7 @@ Before you start, make sure the factory dongle you want to set up is the only on
 
 1. Put the dongle in factory DFU with its physical button:
    - On the Laird/Ezurio BL654 USB (451-00004), press and release the pinhole reset button while USB stays connected.
-   - On the Fanstel USB840F, press and hold the Bootloader button while you connect USB. Keep holding it for two seconds, then release it.
+   - On the Fanstel USB840F, hold down the Bootloader button while you plug the dongle into USB. Keep holding it for two seconds, then release it.
 2. In Odyssey Desktop, open **Devices** and select **Set up dongle**. To set up from a terminal instead, run `odyssey-cli mux provision`. The CLI uses the dongle release in the firmware pack that `ODYSSEY_FIRMWARE_PACK_DIR` names, such as the output of `nix build .#dongle-local-pack`.
 3. If the host prompts you, repeat the button action from step 1 to re-enter factory DFU. If the dongle does not appear, repeat the button action once more.
 
@@ -289,21 +289,23 @@ bonds remain. It does not clear bonds or replace tracker firmware.
 
 ## Troubleshooting
 
-### Connection issues
+When you work with the dongle, you might encounter the following issues.
+
+### Trackers don't connect
 
 - Make sure the vm-fw devices are advertising and in pairing mode.
 - Check that the devices are bonded. To reset bonds, use `ClearBonds`.
 - Make sure the pairing timeout hasn't expired.
-- Check that the BLE connection count hasn't exceeded 7 devices.
+- Check that no more than three trackers are connected. Accessories use their own three slots.
 
-### USB not detected
+### The computer doesn't detect the dongle
 
 - Check that the VID/PID is 0x1915:0x5212.
 - Make sure the USB cable supports data and is not charge-only.
 - Try a different USB port.
 - On Windows, check that the WinUSB driver is installed.
 
-### Pairing issues
+### Pairing doesn't work
 
 - Send the `StartPairing` control message with an appropriate timeout.
 - The blue LED should flash during pairing mode.

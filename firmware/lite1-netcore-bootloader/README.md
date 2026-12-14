@@ -1,4 +1,4 @@
-# Network core bootloader for ATSlite (nRF5340)
+# ATS Lite1 network core bootloader (nRF5340)
 
 This bootloader runs on the network core. It receives firmware updates over IPC from the application core's second-stage bootloader.
 
@@ -27,6 +27,9 @@ The bootloader uses the same shared memory regions as BLE. BLE does not use them
 For an IPC usage example, see [`firmware/atslite-common/src/ble/host/mod.rs`](../atslite-common/src/ble/host/mod.rs).
 
 ## Memory layout
+
+> [!IMPORTANT]
+> This diagram is out of date. The [memory map](../memory/memory-lite1.kdl) has the current network core layout: a 60 KiB bootloader and a 172 KiB application, with no DFU slot on the network core.
 
 The network core flash is laid out as follows:
 
