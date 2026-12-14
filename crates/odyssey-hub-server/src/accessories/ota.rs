@@ -202,7 +202,7 @@ impl OtaTransport for MarkerOtaTransport<'_> {
     }
 }
 
-async fn read_status(link: &mut Link) -> Result<Status, String> {
+pub(super) async fn read_status(link: &mut Link) -> Result<Status, String> {
     let mut frame = [0; ota::MAX_FRAME];
     let len = Request::Query
         .encode(&mut frame)

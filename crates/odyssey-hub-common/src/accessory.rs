@@ -58,6 +58,8 @@ pub struct AccessoryConnectionInfo {
     pub address: [u8; 6],
     pub state: AccessoryConnectionState,
     pub error: Option<String>,
+    /// Full firmware identity the accessory last reported, absent until the hub has read it.
+    pub firmware_version: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
