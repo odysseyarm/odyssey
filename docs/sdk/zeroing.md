@@ -22,13 +22,17 @@ app and survives restarts.
 
 ## Zeroing in Odyssey Desktop
 
-Most users zero on the **Zero** page of Odyssey Desktop:
+Most users zero in Odyssey Desktop:
 
 <!-- steps -->
-1. Aim carefully at the target in the center of the screen.
-2. Press **Z**, or fire with shot detection turned on.
-3. Select **Save zero**.
+1. Select **Zero tracker**.
+2. Aim at the center of the target and press **Z**.
+3. Aim at the center again. If the red crosshair is on the center, select
+   **Save zero**. If not, zero again.
 <!-- /steps -->
+
+To zero from a shot instead of the Z key, select **Advanced settings** >
+**Zero on next shot**, then fire at the center of the target.
 
 If your app leaves zeroing to Odyssey Desktop, it needs no zeroing code.
 
@@ -37,7 +41,7 @@ If your app leaves zeroing to Odyssey Desktop, it needs no zeroing code.
 | Call | Effect |
 |---|---|
 | `zero(device, translation, target)` | Zero `device` against `target`, using its current tracking. The hub answers with a `ZeroResult` event. |
-| `reset_zero(device)` | Remove the device's zero. The hub answers with `ZeroResult`. |
+| `reset_zero(device)` | Undo any zero set since the last save: restore the device's saved zero, or remove its zero if none is saved. The hub answers with `ZeroResult`. |
 
 - `target` is the point being aimed at, in aimpoint coordinates:
   `(0.5, 0.5)` is the center of the screen.
@@ -126,6 +130,6 @@ client
 
 > [!NOTE]
 > A zero set from your app lasts until Odyssey Desktop restarts. To keep it,
-> the user must save it on the **Zero** page of Odyssey Desktop. Rust apps can
+> the user must select **Save zero** in Odyssey Desktop. Rust apps can
 > also save it with `save_zero`, and the hub replies with a `SaveZeroResult`
 > event. The C#, Python, C, and C++ bindings can't save a zero.

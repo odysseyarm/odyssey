@@ -11,25 +11,26 @@ use odyssey_protocol_macros::protocol_type;
 pub struct Capabilities(pub u32);
 
 impl Capabilities {
-    /// Battery reports on the data channel.
+    /// The device sends battery reports on the data channel.
     pub const BATTERY_STREAM: Self = Self(1 << 0);
-    /// Net core version is readable.
+    /// The device reports its network core version.
     pub const NETCORE_VERSION: Self = Self(1 << 1);
-    /// Transport mode switches automatically.
+    /// The device picks its transport mode on its own.
     pub const AUTO_TRANSPORT: Self = Self(1 << 2);
-    /// Bootloader version is readable.
+    /// The device reports its bootloader version.
     pub const BOOTLOADER_VERSION: Self = Self(1 << 3);
-    /// Multiple bonds can be listed and removed.
+    /// The device stores several bonds and can list and remove them one at a time.
     pub const BOND_MANAGEMENT: Self = Self(1 << 4);
-    /// BLE address is derived from the uuid, with the static-random bits set.
+    /// The device's BLE address is derived from its uuid, with the static random bits set. See
+    /// [`crate::control::ble_address`].
     pub const DERIVED_BLE_ADDRESS: Self = Self(1 << 5);
-    /// Marker hints are accepted.
+    /// The device accepts marker hints.
     pub const MARKER_HINT: Self = Self(1 << 6);
-    /// OTA over the control channel.
+    /// The device accepts OTA updates over the control channel.
     pub const OTA: Self = Self(1 << 7);
-    /// Control messages over BLE.
+    /// The device accepts control messages over BLE.
     pub const DEVICE_CONTROL: Self = Self(1 << 8);
-    /// Full firmware identity string is readable.
+    /// The device reports its full firmware identity.
     pub const FIRMWARE_IDENTITY: Self = Self(1 << 9);
 
     /// Returns `true` if every bit of `other` is set in `self`.

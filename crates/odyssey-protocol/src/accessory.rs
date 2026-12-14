@@ -1,29 +1,55 @@
-//! Accessory profiles the dongle supports, relayed over its vendor USB bulk endpoints.
-//! Addresses are in canonical MSB-first octet order, as they are displayed, unlike raw HCI
-//! address bytes.
+//! Commands, replies, and events for the BLE accessories that a dongle connects to, carried over
+//! the dongle's vendor USB bulk endpoints.
+//!
+//! Addresses are written most significant byte first, as they are displayed, not in raw HCI byte
+//! order.
+//!
+//! Since: Odyssey Desktop 0.7.4.
 use crate::List;
 
+/// Maximum number of accessories a dongle connects to at once.
+///
 /// Since: Odyssey Desktop 0.7.4.
 pub const ACCESSORY_CAPACITY: usize = 3;
+/// Maximum number of BLE connections a dongle holds: trackers plus accessories.
+///
 /// Since: Odyssey Desktop 0.7.4.
 pub const TOTAL_CAPACITY: usize = crate::v1::MAX_DEVICES + ACCESSORY_CAPACITY;
+/// Largest accessory notification payload, in bytes.
+///
 /// Since: Odyssey Desktop 0.7.4.
 pub const MAX_NOTIFICATION: usize = 64;
+/// Maximum number of accessory requests the host keeps in flight on one dongle.
+///
 /// Since: Odyssey Desktop 0.7.4.
 pub const MAX_PENDING_REQUESTS: usize = 8;
+/// How long the host waits for an accessory request to complete, in milliseconds.
+///
 /// Since: Odyssey Desktop 0.7.4.
 pub const REQUEST_TIMEOUT_MILLIS: u64 = 30_000;
+/// UUID of the Nordic UART Service, in canonical byte order.
+///
 /// Since: Odyssey Desktop 0.7.4.
 pub const NUS_SERVICE_UUID: [u8; 16] = 0x6e400001_b5a3_f393_e0a9_e50e24dcca9eu128.to_be_bytes();
+/// UUID of the Nordic UART Service TX characteristic, in canonical byte order.
+///
 /// Since: Odyssey Desktop 0.7.4.
 pub const NUS_TX_UUID: [u8; 16] = 0x6e400003_b5a3_f393_e0a9_e50e24dcca9eu128.to_be_bytes();
+/// UUID of the `MantisX` service, in canonical byte order.
+///
 /// Since: Odyssey Desktop 0.7.4.
 pub const MANTIS_SERVICE_UUID: [u8; 16] = 0x6e400001_204d_616e_7469_732054656368u128.to_be_bytes();
+/// UUID of the `MantisX` shot characteristic, in canonical byte order.
+///
 /// Since: Odyssey Desktop 0.7.4.
 pub const MANTIS_SHOT_UUID: [u8; 16] = 0x6e40000e_204d_616e_7469_732054656368u128.to_be_bytes();
+/// Notification value with which a `MantisX` reports a shot.
+///
 /// Since: Odyssey Desktop 0.7.4.
 pub const MANTIS_SHOT_MARKER: u8 = 1;
 
+/// Kind of accessory a dongle can connect to.
+///
 /// Since: Odyssey Desktop 0.7.4.
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all))]
@@ -39,6 +65,8 @@ pub enum Profile {
 }
 
 impl Profile {
+    /// Returns the UUID of the GATT service of this kind of accessory.
+    ///
     /// Since: Odyssey Desktop 0.7.4.
     pub const fn service_uuid(self) -> [u8; 16] {
         match self {
@@ -47,6 +75,8 @@ impl Profile {
             Self::MantisX => MANTIS_SERVICE_UUID,
         }
     }
+    /// Returns the UUID of the characteristic that the dongle uses for this kind of accessory.
+    ///
     /// Since: Odyssey Desktop 0.7.4.
     pub const fn characteristic_uuid(self) -> [u8; 16] {
         match self {
@@ -57,6 +87,8 @@ impl Profile {
     }
 }
 
+/// The dongle's connection capacity and how much of it is in use.
+///
 /// Since: Odyssey Desktop 0.7.4.
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all))]
@@ -71,24 +103,36 @@ pub struct Capabilities {
     pub connecting_accessories: u8,
 }
 
+/// Accessory command from the host to a dongle.
+///
 /// Since: Odyssey Desktop 0.7.4.
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all))]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(odyssey_protocol_macros::PostcardSchema, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
+    /// Reads the dongle's [`Capabilities`]. Answered with [`Reply::Capabilities`].
+    ///
     /// Wire baseline: mux protocol 0.4.0.
     Capabilities(),
+    /// Turns accessory scanning on or off.
+    ///
     /// Wire baseline: mux protocol 0.4.0.
     Scan { enabled: bool },
+    /// Connects to the accessory at `address`. With `enroll` set, the dongle also bonds with it.
+    ///
     /// Wire baseline: mux protocol 0.4.0.
     Connect {
         address: [u8; 6],
         profile: Profile,
         enroll: bool,
     },
+    /// Disconnects the accessory at `address`.
+    ///
     /// Wire baseline: mux protocol 0.4.0.
     Disconnect { address: [u8; 6] },
+    /// Renews (`active`) or clears the demand lease on a marker board.
+    ///
     /// Wire baseline: mux protocol 0.4.0.
     MarkerDemand { address: [u8; 6], active: bool },
     /// Writes the marker board's Mode characteristic and waits for the acknowledgement.
@@ -100,18 +144,26 @@ pub enum Command {
     },
 }
 
+/// Successful result of an accessory [`Command`].
+///
 /// Since: Odyssey Desktop 0.7.4.
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all))]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(odyssey_protocol_macros::PostcardSchema, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reply {
+    /// The command succeeded and returns nothing.
+    ///
     /// Wire baseline: mux protocol 0.4.0.
     Done(),
+    /// Answers [`Command::Capabilities`].
+    ///
     /// Wire baseline: mux protocol 0.4.0.
     Capabilities(Capabilities),
 }
 
+/// Reason an accessory command failed.
+///
 /// Since: Odyssey Desktop 0.7.4.
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all))]
@@ -148,13 +200,13 @@ impl core::fmt::Display for Error {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str(match self {
             Self::Unsupported => "dongle firmware does not support accessories; update required",
-            Self::Busy => "dongle accessory request queue full",
-            Self::Capacity => "dongle accessory connection capacity exhausted",
+            Self::Busy => "dongle accessory request queue is full",
+            Self::Capacity => "dongle has no free accessory connection slot",
             Self::NotConnected => "accessory not connected",
             Self::UnknownPeer => "accessory not discovered on selected dongle",
             Self::InvalidProfile => "accessory profile mismatch",
             Self::Security => "accessory secure enrollment or authentication failed",
-            Self::BondStorage => "accessory bond persistence failed",
+            Self::BondStorage => "could not save the accessory bond",
             Self::Timeout => "accessory BLE operation timed out",
             Self::Disconnected => "accessory disconnected",
             Self::Gatt => "accessory GATT operation failed",
@@ -163,6 +215,8 @@ impl core::fmt::Display for Error {
     }
 }
 
+/// An accessory command and the id that its [`Completion`] echoes.
+///
 /// Since: Odyssey Desktop 0.7.4.
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all))]
@@ -173,6 +227,8 @@ pub struct Request {
     pub command: Command,
 }
 
+/// Result of the [`Request`] with the same `id`.
+///
 /// Since: Odyssey Desktop 0.7.4.
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -182,22 +238,32 @@ pub struct Completion {
     pub result: Result<Reply, Error>,
 }
 
+/// Unsolicited accessory event from a dongle.
+///
 /// Since: Odyssey Desktop 0.7.4.
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all))]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(odyssey_protocol_macros::PostcardSchema, Clone, Debug, PartialEq, Eq)]
 pub enum Event {
+    /// A scan found an accessory.
+    ///
     /// Wire baseline: mux protocol 0.4.0.
     Discovered {
         address: [u8; 6],
         profile: Profile,
         name: List<u8, 32>,
     },
+    /// An accessory connected.
+    ///
     /// Wire baseline: mux protocol 0.4.0.
     Connected { address: [u8; 6], profile: Profile },
+    /// An accessory disconnected.
+    ///
     /// Wire baseline: mux protocol 0.4.0.
     Disconnected { address: [u8; 6] },
+    /// An accessory sent a notification of at most [`MAX_NOTIFICATION`] bytes.
+    ///
     /// Wire baseline: mux protocol 0.4.0.
     Notification {
         address: [u8; 6],
@@ -206,6 +272,8 @@ pub enum Event {
     },
     /// Wire baseline: mux protocol 0.4.0.
     Error { address: [u8; 6], error: Error },
+    /// A marker board's pairing window is open, with `seconds_remaining` left.
+    ///
     /// Wire baseline: mux protocol 0.4.0.
     PairingWindow {
         address: [u8; 6],

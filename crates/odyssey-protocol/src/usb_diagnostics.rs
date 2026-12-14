@@ -1,4 +1,4 @@
-//! Odyssey application firmware exposes diagnostics as USB string descriptors.
+//! Diagnostics that Odyssey application firmware exposes as USB string descriptors.
 //!
 //! The host reads them with standard, device-recipient `GET_DESCRIPTOR` requests on endpoint
 //! zero. The host does not claim an interface or open a
@@ -9,23 +9,23 @@
 //! interpret it as proof that startup, image confirmation, or a firmware update succeeded.
 //! Bootloaders are outside this contract.
 
-/// USB string descriptor containing the running application's semantic version.
+/// Index of the USB string descriptor that holds the running application's semantic version.
 ///
 /// Since: Unreleased.
 pub const VERSION_INDEX: u8 = 4;
 
-/// USB string descriptor containing the startup status.
+/// Index of the USB string descriptor that holds the startup status.
 ///
 /// Since: Unreleased.
 pub const STARTUP_INDEX: u8 = 5;
 
-/// Prefix identifying version 1 of the startup status text.
+/// Prefix that marks version 1 of the startup status text.
 ///
 /// Since: Unreleased.
 pub const STARTUP_PREFIX: &str = "odyssey-startup-v1:";
 
-/// USB string descriptor containing the optional serial number from the product label, on Lite1
-/// and marker boards.
+/// Index of the USB string descriptor that holds the serial number from the product label, on
+/// Lite1 and marker boards. The descriptor is optional.
 ///
 /// The USB `iSerialNumber` remains the hardware identifier used for device discovery and pairing.
 ///

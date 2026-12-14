@@ -28,9 +28,9 @@ pub struct Client {
     internal: InternalClient<Channel>,
 }
 
-/// Client for calls addressed to one device. It holds that device's wire form.
+/// A client for calls addressed to one device.
 ///
-/// Clones share the [`Client`]'s connection.
+/// It holds the device's wire form. Clones share the [`Client`]'s connection.
 ///
 /// Since: Odyssey Desktop 0.7.0.
 #[derive(Clone, Debug)]
@@ -151,6 +151,8 @@ impl Client {
         })
     }
 
+    /// Returns a client for calls addressed to `device`.
+    ///
     /// Since: Odyssey Desktop 0.7.0.
     pub fn device(&self, device: common::device::Device) -> DeviceClient {
         DeviceClient {
@@ -160,6 +162,8 @@ impl Client {
         }
     }
 
+    /// Returns the devices connected to the hub.
+    ///
     /// # Errors
     ///
     /// Returns an error if the hub RPC fails.
@@ -175,6 +179,8 @@ impl Client {
         Ok(devices_from_reply(reply)?)
     }
 
+    /// Brings the Odyssey Desktop window to the front.
+    ///
     /// # Errors
     ///
     /// Returns an error if the hub RPC fails.
@@ -188,6 +194,8 @@ impl Client {
         Ok(())
     }
 
+    /// Streams the device list, once at the start and again after every change.
+    ///
     /// # Errors
     ///
     /// Returns an error if the subscription request fails.
@@ -209,6 +217,8 @@ impl Client {
         Ok(stream.map(|item| item.map_err(RpcError::from).and_then(devices_from_reply)))
     }
 
+    /// Returns every configured accessory with its settings and whether it is connected.
+    ///
     /// # Errors
     ///
     /// Returns an error if the hub RPC fails or the reply is malformed.
@@ -224,6 +234,8 @@ impl Client {
         Ok(reply.try_into().map_err(invalid_reply)?)
     }
 
+    /// Streams the accessory map, once at the start and again after every change.
+    ///
     /// # Errors
     ///
     /// Returns an error if the subscription request fails.
@@ -248,6 +260,9 @@ impl Client {
         }))
     }
 
+    /// Returns the radios the hub can use for accessories, with their connections and nearby
+    /// accessories.
+    ///
     /// # Errors
     ///
     /// Returns an error if the hub RPC fails or the reply is malformed.
@@ -265,6 +280,8 @@ impl Client {
         Ok(reply.try_into().map_err(invalid_reply)?)
     }
 
+    /// Streams the accessory radio list, once at the start and again after every change.
+    ///
     /// # Errors
     ///
     /// Returns an error if the subscription request fails.
@@ -372,7 +389,7 @@ impl Client {
         self.subscribe_events_with_demand(false, None).await
     }
 
-    /// Monitors hub events without requesting marker illumination.
+    /// Streams hub events without requesting marker illumination.
     ///
     /// # Errors
     ///
@@ -388,7 +405,9 @@ impl Client {
         self.subscribe_events_with_demand(true, None).await
     }
 
-    /// Requests marker illumination for one screen. Event payloads remain unfiltered.
+    /// Streams hub events and requests marker illumination for screen `screen_id` only.
+    ///
+    /// Events for every screen still arrive.
     ///
     /// # Errors
     ///
@@ -430,9 +449,12 @@ impl Client {
         Ok(event_stream(stream))
     }
 
+    /// Returns the corners of screen `id`, in meters, from its calibration.
+    ///
     /// # Errors
     ///
-    /// Returns an error if the hub RPC fails or the reply is malformed.
+    /// Returns an error if the hub RPC fails, screen `id` is not calibrated, or the reply is
+    /// malformed.
     ///
     /// Since: Odyssey Desktop 0.5.0 (earliest tagged release).
     pub async fn get_screen_info_by_id(&self, id: u8) -> Result<common::ScreenInfo, ClientError> {
@@ -445,6 +467,8 @@ impl Client {
         Ok(reply.try_into().map_err(invalid_reply)?)
     }
 
+    /// Replaces the saved accessory settings with `map` and applies them.
+    ///
     /// # Errors
     ///
     /// Returns an error if the hub RPC fails.
@@ -461,6 +485,8 @@ impl Client {
         Ok(())
     }
 
+    /// Streams the dongle list, once at the start and again after every change.
+    ///
     /// # Errors
     ///
     /// Returns an error if the subscription request fails.
@@ -489,6 +515,8 @@ impl Client {
         }))
     }
 
+    /// Puts dongle `dongle_id` in pairing mode for `timeout_ms` milliseconds.
+    ///
     /// # Errors
     ///
     /// Returns an error if the hub RPC fails.
@@ -509,6 +537,8 @@ impl Client {
         Ok(())
     }
 
+    /// Cancels pairing mode on dongle `dongle_id`.
+    ///
     /// # Errors
     ///
     /// Returns an error if the hub RPC fails.
@@ -522,6 +552,8 @@ impl Client {
         Ok(())
     }
 
+    /// Removes every bond stored on dongle `dongle_id`.
+    ///
     /// # Errors
     ///
     /// Returns an error if the hub RPC fails.
@@ -598,9 +630,10 @@ impl DeviceClient {
         })
     }
 
-    /// Requests a reset over the current USB control endpoint. An acknowledgement
-    /// does not confirm that the device recovered. Wait for a new connection and
-    /// tracking reports.
+    /// Requests a reset over the current USB control endpoint.
+    ///
+    /// An acknowledgement does not confirm that the device recovered. Wait for a new
+    /// connection and tracking reports.
     ///
     /// # Errors
     ///
@@ -615,9 +648,12 @@ impl DeviceClient {
         Ok(())
     }
 
+    /// Sends `data` to the device under vendor tag `tag`.
+    ///
     /// # Errors
     ///
-    /// Returns an error if the hub RPC fails.
+    /// Returns an error if the hub RPC fails, including when `tag` is outside `0x81..=0xFE` or
+    /// `data` is too long.
     ///
     /// Since: Odyssey Desktop 0.7.0.
     pub async fn write_vendor(&self, tag: u8, data: Vec<u8>) -> Result<(), ClientError> {
@@ -661,6 +697,8 @@ impl DeviceClient {
             .map_err(|_wrong_length| invalid_reply("OTA status has invalid length"))?)
     }
 
+    /// Reads one sensor register on the device.
+    ///
     /// # Errors
     ///
     /// Returns an error if the hub RPC fails or the register value in the reply does not fit
@@ -683,6 +721,8 @@ impl DeviceClient {
             .map_err(|_conversion_error| invalid_reply("register reply exceeds u8"))?)
     }
 
+    /// Writes one sensor register on the device.
+    ///
     /// # Errors
     ///
     /// Returns an error if the hub RPC fails.
@@ -708,6 +748,8 @@ impl DeviceClient {
         Ok(())
     }
 
+    /// Reads one configuration value from the device.
+    ///
     /// # Errors
     ///
     /// Returns an error if the hub RPC fails or the config value in the reply does not fit in
@@ -728,6 +770,8 @@ impl DeviceClient {
             .map_err(|_conversion_error| invalid_reply("config reply exceeds u8"))?)
     }
 
+    /// Writes one configuration value to the device.
+    ///
     /// # Errors
     ///
     /// Returns an error if the hub RPC fails.
@@ -745,6 +789,8 @@ impl DeviceClient {
         Ok(())
     }
 
+    /// Puts the device in pairing mode for `timeout_ms` milliseconds.
+    ///
     /// # Errors
     ///
     /// Returns an error if the hub RPC fails.
@@ -761,6 +807,8 @@ impl DeviceClient {
         Ok(())
     }
 
+    /// Cancels pairing mode on the device.
+    ///
     /// # Errors
     ///
     /// Returns an error if the hub RPC fails.
@@ -776,6 +824,8 @@ impl DeviceClient {
         Ok(())
     }
 
+    /// Removes every bond stored on the device.
+    ///
     /// # Errors
     ///
     /// Returns an error if the hub RPC fails.
@@ -791,8 +841,9 @@ impl DeviceClient {
         Ok(())
     }
 
-    /// Lists the unit's stored BLE bonds. Requires a USB control link and a unit that
-    /// supports bond management.
+    /// Lists the unit's stored BLE bonds.
+    ///
+    /// Requires a USB control link and a unit that supports bond management.
     ///
     /// # Errors
     ///
@@ -825,7 +876,9 @@ impl DeviceClient {
     }
 
     /// Removes the bond with identity address `bd_addr`, as listed by
-    /// [`Self::list_bonds`]. Has the same requirements as that method.
+    /// [`Self::list_bonds`].
+    ///
+    /// Has the same requirements as that method.
     ///
     /// # Errors
     ///
@@ -872,9 +925,11 @@ impl DeviceClient {
             .map_err(|_unknown| invalid_reply("unknown system pairing result"))?)
     }
 
-    /// Asks a device to stream over USB (`usb_mode`) or Bluetooth. The device stores the choice
-    /// and reboots. Returns the mode the device confirmed. A device with `auto_transport` ignores
-    /// the request and replies with whether it currently streams over USB.
+    /// Asks a device to stream over USB (`usb_mode`) or Bluetooth.
+    ///
+    /// The device stores the choice and reboots. Returns the mode the device confirmed. A device
+    /// with `auto_transport` ignores the request and replies with whether it currently streams
+    /// over USB.
     ///
     /// # Errors
     ///
@@ -894,6 +949,8 @@ impl DeviceClient {
         Ok(reply.usb_mode)
     }
 
+    /// Saves the device's current settings to its flash memory.
+    ///
     /// # Errors
     ///
     /// Returns an error if the hub RPC fails.
@@ -909,6 +966,10 @@ impl DeviceClient {
         Ok(())
     }
 
+    /// Restores the device's saved zero, or removes its zero if none is saved.
+    ///
+    /// The hub reports the outcome as a `ZeroResult` event.
+    ///
     /// # Errors
     ///
     /// Returns an error if the hub RPC fails.
@@ -919,6 +980,12 @@ impl DeviceClient {
         Ok(())
     }
 
+    /// Zeroes the device so that its aimpoint lands on `target`.
+    ///
+    /// `translation` is where the sight line starts relative to the tracker, in meters. With
+    /// `tracking_event`, the hub uses that event's pose. With `None`, it uses the device's current
+    /// tracking. The hub reports the outcome as a `ZeroResult` event.
+    ///
     /// # Errors
     ///
     /// Returns an error if the hub RPC fails.
@@ -942,6 +1009,10 @@ impl DeviceClient {
         Ok(())
     }
 
+    /// Saves the device's current zero so that it survives restarts.
+    ///
+    /// The hub reports the outcome as a `SaveZeroResult` event.
+    ///
     /// # Errors
     ///
     /// Returns an error if the hub RPC fails.
@@ -952,6 +1023,11 @@ impl DeviceClient {
         Ok(())
     }
 
+    /// Removes the device's current zero. The saved zero stays until the next
+    /// [`save_zero`](Self::save_zero).
+    ///
+    /// The hub reports the outcome as a `ZeroResult` event.
+    ///
     /// # Errors
     ///
     /// Returns an error if the hub RPC fails.
@@ -962,6 +1038,8 @@ impl DeviceClient {
         Ok(())
     }
 
+    /// Sets the device's shot delay back to the default and returns it, in milliseconds.
+    ///
     /// # Errors
     ///
     /// Returns an error if the hub RPC fails or the value in the reply does not fit in a `u16`.
@@ -978,6 +1056,8 @@ impl DeviceClient {
             .map_err(|_conversion_error| invalid_reply("shot delay reply exceeds u16"))?)
     }
 
+    /// Returns the device's shot delay, in milliseconds.
+    ///
     /// # Errors
     ///
     /// Returns an error if the hub RPC fails or the value in the reply does not fit in a `u16`.
@@ -994,6 +1074,10 @@ impl DeviceClient {
             .map_err(|_conversion_error| invalid_reply("shot delay reply exceeds u16"))?)
     }
 
+    /// Sets the device's shot delay to `delay_ms` milliseconds.
+    ///
+    /// To keep it after a restart, call [`save_shot_delay`](Self::save_shot_delay).
+    ///
     /// # Errors
     ///
     /// Returns an error if the hub RPC fails.
@@ -1010,6 +1094,8 @@ impl DeviceClient {
         Ok(())
     }
 
+    /// Streams the device's shot delay, once at the start and again after every change.
+    ///
     /// # Errors
     ///
     /// Returns an error if the subscription request fails. Stream items may contain RPC errors.
@@ -1034,6 +1120,8 @@ impl DeviceClient {
         }))
     }
 
+    /// Saves the device's current shot delay so that it survives restarts.
+    ///
     /// # Errors
     ///
     /// Returns an error if the hub RPC fails.
@@ -1047,6 +1135,8 @@ impl DeviceClient {
         Ok(())
     }
 
+    /// Renames the device. The device stores the name and advertises it over Bluetooth.
+    ///
     /// # Errors
     ///
     /// Returns an error if the hub RPC fails.

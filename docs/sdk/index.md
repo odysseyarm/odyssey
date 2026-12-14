@@ -4,9 +4,8 @@
 
 # Build with Odyssey
 
-The Odyssey client SDK lets your game, simulator, or training app follow every
-Odyssey device live: where it is aimed on the screen, where it is in front of
-the screen, and when it fires.
+The Odyssey client SDK provides live access to Odyssey devices from your game,
+simulator, or training app.
 
 ![Odyssey devices connect to Odyssey Desktop over USB, Bluetooth, or the dongle. Odyssey Desktop runs the hub, which does the tracking. Your app connects to the hub on the same computer with the client SDK.](./images/data-flow.svg)
 
@@ -16,8 +15,8 @@ tracking, and applies each device's zero. Your app connects to the hub on the
 same computer and subscribes to its events.
 
 > [!IMPORTANT]
-> To receive tracking data, Odyssey Desktop must be running, the device must be
-> connected, and the screen must be calibrated in Odyssey Desktop.
+> Your app receives tracking data only while Odyssey Desktop is running, the
+> device is connected, and the screen is calibrated in Odyssey Desktop.
 
 ## What you get
 

@@ -1,17 +1,28 @@
-//! GATT protocol for the marker control board. Accessory registration is separate from BLE
-//! bonding.
+//! GATT services and characteristics of the marker control board.
+//!
+//! UUID constants hold their bytes in canonical (big-endian) order. Reverse them for BLE
+//! advertising data. Accessory registration is separate from BLE bonding.
+//!
+//! Since: Odyssey Desktop 0.7.4.
 
-/// UUID bytes in canonical (big-endian) order. Reverse them for BLE advertising data.
+/// UUID of the marker control service.
 ///
 /// Since: Odyssey Desktop 0.7.4.
 pub const SERVICE_UUID: [u8; 16] = 0x9b7a0001_4f4e_4f44_5953_53455941524du128.to_be_bytes();
+/// UUID of the Demand characteristic. See [`parse_demand`].
+///
 /// Since: Odyssey Desktop 0.7.4.
 pub const DEMAND_UUID: [u8; 16] = 0x9b7a0002_4f4e_4f44_5953_53455941524du128.to_be_bytes();
+/// UUID of the Mode characteristic. See [`Mode`].
+///
 /// Since: Odyssey Desktop 0.7.4.
 pub const MODE_UUID: [u8; 16] = 0x9b7a0003_4f4e_4f44_5953_53455941524du128.to_be_bytes();
+/// UUID of the OTA characteristic, which carries [`crate::ota`] frames.
+///
 /// Since: Unreleased.
 pub const OTA_UUID: [u8; 16] = 0x9b7a0004_4f4e_4f44_5953_53455941524du128.to_be_bytes();
-/// Maximum number of unconfirmed data writes, bounded by the dongle's notification queue.
+/// Maximum number of OTA data writes that can await confirmation, bounded by the dongle's
+/// notification queue.
 pub const OTA_WINDOW: usize = 4;
 /// Largest OTA write at the default 23-byte ATT MTU, excluding the 3-byte header. A link with a
 /// larger negotiated MTU carries frames up to [`max_ota_frame`].
@@ -41,7 +52,7 @@ const _: () = {
     assert!(max_ota_frame(247) == crate::v1::MAX_OTA_FRAME as u16);
 };
 
-/// Read/write characteristic for the negotiated `v1` `Hello` exchange.
+/// UUID of the read/write characteristic for the negotiated `v1` `Hello` exchange.
 ///
 /// The host writes a framed `HostMsg::Request` with request id 1 and `Request::Hello`. The board
 /// returns a framed `UnitMsg::Response` with the same id and `Response::Hello`.
@@ -49,14 +60,23 @@ const _: () = {
 ///
 /// Since: Unreleased.
 pub const HELLO_UUID: [u8; 16] = 0x9b7a0005_4f4e_4f44_5953_53455941524du128.to_be_bytes();
+/// How long a demand stays active after the last renewal, in milliseconds.
+///
 /// Since: Odyssey Desktop 0.7.4.
 pub const LEASE_MILLIS: u64 = 6000;
+/// How often the host renews a demand, in milliseconds.
+///
 /// Since: Odyssey Desktop 0.7.4.
 pub const RENEW_MILLIS: u64 = 2000;
+/// Length of the board's pairing window, in seconds.
+///
 /// Since: Odyssey Desktop 0.7.4.
 pub const ENROLLMENT_SECONDS: u8 = 180;
 
-/// Returns the advisory state of the physical pairing window from the marker's `ServiceData128`.
+/// Returns the seconds left in the board's pairing window, read from its `ServiceData128`, or
+/// `None` if the data is not a pairing state this crate supports.
+///
+/// The value is advisory.
 ///
 /// Since: Odyssey Desktop 0.7.4.
 pub fn parse_pairing_state(data: &[u8]) -> Option<u8> {
@@ -68,6 +88,8 @@ pub fn parse_pairing_state(data: &[u8]) -> Option<u8> {
     }
 }
 
+/// Output mode of the board, as written to the Mode characteristic.
+///
 /// Since: Odyssey Desktop 0.7.4.
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all))]
@@ -75,28 +97,41 @@ pub fn parse_pairing_state(data: &[u8]) -> Option<u8> {
 #[derive(odyssey_protocol_macros::PostcardSchema, Clone, Copy, Debug, Default, Eq, PartialEq)]
 #[repr(u8)]
 pub enum Mode {
+    /// The output is on while a host holds the demand lease.
+    ///
     /// Wire: unversioned BLE Mode characteristic.
     #[default]
     Auto = 0,
+    /// The output stays off.
+    ///
     /// Wire: unversioned BLE Mode characteristic.
     Off = 1,
+    /// The output stays on.
+    ///
     /// Wire: unversioned BLE Mode characteristic.
     On = 2,
 }
 
+/// Reason a write to the Demand or Mode characteristic was rejected.
+///
 /// Since: Odyssey Desktop 0.7.4.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum WriteError {
+    /// The write is not exactly one byte.
     Length,
+    /// The byte is not a recognized value.
     Value,
 }
 
 impl Mode {
-    /// Since: Odyssey Desktop 0.7.4.
+    /// Parses a write to the Mode characteristic.
     ///
     /// # Errors
     ///
-    /// Returns an error if `data` is not exactly one recognized mode byte.
+    /// Returns [`WriteError::Length`] if `data` is not exactly one byte, or
+    /// [`WriteError::Value`] if the byte is not a recognized mode.
+    ///
+    /// Since: Odyssey Desktop 0.7.4.
     pub fn parse(data: &[u8]) -> Result<Self, WriteError> {
         match data {
             [0] => Ok(Self::Auto),
@@ -108,14 +143,16 @@ impl Mode {
     }
 }
 
-/// Parses a write to the Demand characteristic, which accepts acknowledged writes only. `[0]`
-/// clears the demand and `[1]` renews the lease.
+/// Parses a write to the Demand characteristic, which accepts acknowledged writes only.
 ///
-/// Since: Odyssey Desktop 0.7.4.
+/// `[1]` renews the demand lease and `[0]` clears it.
 ///
 /// # Errors
 ///
-/// Returns an error if `data` is not exactly one recognized demand byte.
+/// Returns [`WriteError::Length`] if `data` is not exactly one byte, or [`WriteError::Value`] if
+/// the byte is not 0 or 1.
+///
+/// Since: Odyssey Desktop 0.7.4.
 pub fn parse_demand(data: &[u8]) -> Result<bool, WriteError> {
     match data {
         [0] => Ok(false),

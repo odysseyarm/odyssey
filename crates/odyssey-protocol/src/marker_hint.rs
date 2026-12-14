@@ -5,9 +5,13 @@
 //! request. The tracker firmware checks it with [`MarkerHint::validate`] in
 //! `firmware/atslite-common/src/object_mode.rs` and uses it to restrict its exposure controller to
 //! real markers, so a malformed hint is dropped and never half-applied.
+//!
+//! Since: Unreleased.
 
 use odyssey_protocol_macros::protocol_type;
 
+/// Maximum number of points in a [`MarkerHint`].
+///
 /// Since: Unreleased.
 pub const MAX_POINTS: usize = 6;
 
@@ -24,8 +28,10 @@ pub struct MarkerHint {
     pub len: u8,
 }
 
-/// Reason a hint could not have been built by [`MarkerHint::new`]. Every variant rejects the
-/// packet, and none is fatal to the link.
+/// An error returned by [`MarkerHint::validate`] for a hint that [`MarkerHint::new`] could not
+/// have built.
+///
+/// Every variant rejects the packet, and none is fatal to the link.
 ///
 /// Since: Unreleased.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -61,16 +67,19 @@ impl MarkerHint {
         hint
     }
 
+    /// Returns the points in use, without the zero padding.
+    ///
     /// Since: Unreleased.
     pub fn points(&self) -> &[[u16; 2]] {
         &self.points[..usize::from(self.len).min(MAX_POINTS)]
     }
 
-    /// Checks that the hint is one [`MarkerHint::new`] could have built.
+    /// Checks that the hint is one that [`MarkerHint::new`] could have built.
     ///
     /// # Errors
     ///
-    /// Returns [`MarkerHintError`] if the hint could not have been built by [`MarkerHint::new`].
+    /// Returns [`MarkerHintError::Count`] if `len` is greater than [`MAX_POINTS`], or
+    /// [`MarkerHintError::Padding`] if a point past `len` is not zero.
     ///
     /// Since: Unreleased.
     pub fn validate(&self) -> Result<(), MarkerHintError> {

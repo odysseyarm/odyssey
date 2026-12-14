@@ -2,7 +2,9 @@
     unsafe_code,
     reason = "C ABI pointer handling requires unsafe operations"
 )]
-//! C ABI ownership contract:
+//! C and C++ bindings for the Odyssey hub client.
+//!
+//! # Ownership contract
 //!
 //! Unless a pointer is documented as nullable, it must be non-null, aligned, and
 //! valid for the duration of the call. Free functions accept null and consume a
@@ -28,15 +30,25 @@
 //! Headers are generated with the `odyssey-hub-common` dependency parsed, so
 //! shared device layouts come from their Rust definitions, not from copies.
 //!
+/// The client handle and the calls it makes to the hub.
+///
 /// Since: FFI SDK 0.1.0 (earliest tagged release).
 pub mod client;
+/// Events and screen information passed to callbacks.
+///
 /// Since: FFI SDK 0.1.0 (earliest tagged release).
 pub mod event;
+/// Vector and matrix types used in events and calls.
+///
 /// Since: FFI SDK 0.1.0 (earliest tagged release).
 pub mod funny;
+/// A history of one device's recent tracking events.
+///
 /// Since: FFI SDK 0.1.0 (earliest tagged release).
 pub mod tracking_history;
 
+/// A runtime that runs client calls and their callbacks.
+///
 /// Since: FFI SDK 0.1.0 (earliest tagged release).
 pub struct Handle {
     tokio_rt: tokio::runtime::Runtime,
@@ -63,10 +75,13 @@ pub extern "C" fn rt_init() -> *mut Handle {
     Box::into_raw(Box::new(Handle { tokio_rt }))
 }
 
+/// Frees a runtime created by `rt_init`, cancelling its pending work.
+///
 /// # Safety
 ///
 /// `handle` must be null or an owned runtime from `rt_init` that no other call is
-/// borrowing. Pending work is cancelled. See the crate's ownership contract.
+/// borrowing. A double free may occur if the function is called twice on the same
+/// runtime. See the crate's ownership contract.
 ///
 /// Since: FFI SDK 0.1.0 (earliest tagged release).
 #[unsafe(no_mangle)]

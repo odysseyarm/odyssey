@@ -12,13 +12,16 @@ use odyssey_protocol_macros::protocol_type;
 pub struct DeviceName(pub heapless::String<32>);
 
 impl DeviceName {
+    /// Returns the name as a string slice.
+    ///
     /// Since: Odyssey Desktop 0.6.0.
     pub fn as_str(&self) -> &str {
         self.0.as_str()
     }
 
-    /// Creates a name from `s`, truncating it if it does not fit in 32 bytes. This matches how
-    /// names arrive off the wire.
+    /// Creates a name from `s`, truncated to at most 32 bytes without splitting a character.
+    ///
+    /// Names that arrive off the wire are truncated the same way.
     ///
     /// Since: Odyssey Desktop 0.6.0.
     pub fn from_str_lossy(s: &str) -> Self {

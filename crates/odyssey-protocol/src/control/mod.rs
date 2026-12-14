@@ -1,3 +1,5 @@
+/// The transport mode as firmware stores it in flash.
+///
 /// Since: Odyssey Desktop 0.6.0.
 pub mod device;
 

@@ -14,9 +14,9 @@ the device detects the recoil, in milliseconds. Users set it for each device in
 Odyssey Desktop, and your app reads it with `get_shot_delay`.
 
 <!-- steps -->
-1. Keep each device's recent tracking events. To do this, create one
-   `TrackingHistory` for each device and `push` every tracking event into it.
-   It keeps the last N events, where N is the capacity you create it with.
+1. Create one `TrackingHistory` for each device, and `push` every tracking
+   event into it. It keeps the last N events, where N is the capacity you create
+   it with.
 2. When an impact arrives, subtract the device's shot delay, converted to
    microseconds, from the impact's `timestamp`.
 3. Call `get_closest` with that time to get the closest tracking event from the

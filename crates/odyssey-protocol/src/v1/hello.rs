@@ -10,7 +10,7 @@ use crate::{FirmwareVersion, List};
 /// Since: Unreleased.
 pub const HELLO_EXTENSIONS_LEN: usize = 32;
 
-/// The protocol version of the host opening the link.
+/// The `Hello` that a host sends to open a link, carrying its protocol version.
 #[protocol_type(no_cbor)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HostHello {
@@ -19,7 +19,7 @@ pub struct HostHello {
 }
 
 impl HostHello {
-    /// Hello sent by this build.
+    /// The `Hello` that this build sends.
     pub const CURRENT: Self = Self {
         protocol: crate::DEVICE_PROTOCOL,
     };
@@ -68,7 +68,8 @@ pub struct Hello {
 }
 
 impl Hello {
-    /// Creates an identity and capability reply for this build.
+    /// Creates the `Hello` that this build sends, with unknown bootloader and network core
+    /// versions and no extensions.
     #[must_use]
     pub fn new(
         kind: DeviceKind,
@@ -99,6 +100,9 @@ impl Hello {
     }
 
     /// Compares the device's compatibility family with this build's family.
+    ///
+    /// Returns `Ordering::Equal` if they match, `Ordering::Less` if the device's family is older,
+    /// or `Ordering::Greater` if it is newer.
     #[must_use]
     pub fn protocol_compatibility(&self) -> Ordering {
         crate::version::protocol_compatibility(self.protocol)

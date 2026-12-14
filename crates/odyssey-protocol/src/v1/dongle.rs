@@ -40,7 +40,7 @@ pub struct UpdateBondName {
     pub name: DeviceName,
 }
 
-/// One control exchange, data write, or notification dequeue on a connected marker board.
+/// One OTA control exchange, data write, or notification read on a connected marker board.
 ///
 /// Since: Unreleased.
 #[protocol_type(no_cbor)]
@@ -59,7 +59,8 @@ pub struct MarkerOtaExchange {
 #[protocol_type(no_cbor)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MarkerOtaReply {
-    /// A data write returns `None` when queued. Only the later notification confirms progress.
+    /// `None` for a data write that was only queued. Only the later notification confirms
+    /// progress.
     pub status: Option<super::OtaStatus>,
     /// Largest frame, in bytes, that the marker link carries, based on the negotiated ATT MTU.
     /// It is [`crate::marker_control::MAX_OTA_WRITE`] at the default MTU.
@@ -76,28 +77,32 @@ pub struct MarkerOtaReply {
 pub enum DongleRequest {
     /// First request on every link. Answered with [`DongleResponse::Hello`].
     Hello(HostHello),
-    /// Answered with [`DongleResponse::Devices`].
+    /// Lists the connected trackers. Answered with [`DongleResponse::Devices`].
     ListDevices,
-    /// Answered with [`DongleResponse::Ok`]. After that, a [`DongleToHost::DevicesChanged`]
-    /// follows whenever a tracker connects or disconnects.
+    /// Subscribes to tracker connections. Answered with [`DongleResponse::Ok`]. After that, a
+    /// [`DongleToHost::DevicesChanged`] follows whenever a tracker connects or disconnects.
     SubscribeDevices,
-    /// Answered with [`DongleResponse::Ok`].
+    /// Ends the subscription that `SubscribeDevices` started. Answered with [`DongleResponse::Ok`].
     UnsubscribeDevices,
-    /// Answered with [`DongleResponse::Bonds`].
+    /// Lists the bonded trackers. Answered with [`DongleResponse::Bonds`].
     ListBonds,
-    /// Answered with [`DongleResponse::Ok`].
+    /// Removes every bond and stops any pairing in progress. Answered with [`DongleResponse::Ok`].
     ClearBonds,
-    /// Answered with [`DongleResponse::Ok`], or [`Error::Failed`] when the store is full.
+    /// Stores a bond. Answered with [`DongleResponse::Ok`], or [`Error::Failed`] if the store is
+    /// full.
     AddBond(BondRecord),
-    /// Answered with [`DongleResponse::Ok`], or [`Error::InvalidArgument`] for an unknown unit.
+    /// Renames a bonded tracker. Answered with [`DongleResponse::Ok`], or
+    /// [`Error::InvalidArgument`] if no bond has that uuid.
     UpdateBondName(UpdateBondName),
-    /// Answered with [`DongleResponse::Ok`] when the pairing window opens. The outcome follows
-    /// as [`DongleToHost::PairingResult`].
+    /// Opens the pairing window. Answered with [`DongleResponse::Ok`] once the window is open. The
+    /// outcome follows as [`DongleToHost::PairingResult`].
     StartPairing(PairingStart),
-    /// Answered with [`DongleResponse::Ok`].
+    /// Closes the pairing window. Answered with [`DongleResponse::Ok`]. If pairing was in
+    /// progress, [`DongleToHost::PairingResult`] follows with
+    /// [`PairingError::Cancelled`](super::PairingError::Cancelled).
     CancelPairing,
     /// Queues an accessory request. Answered with [`DongleResponse::Ok`] once queued, or
-    /// [`Error::Busy`] when the queue is full. The result follows as
+    /// [`Error::Busy`] if the queue is full. The result follows as
     /// [`DongleToHost::AccessoryCompletion`], carrying the request's own id.
     Accessory(accessory::Request),
     /// Exchanges one OTA frame with a marker board.
@@ -135,7 +140,8 @@ pub enum HostToDongle {
         /// What to do.
         body: DongleRequest,
     },
-    /// One complete tracker transfer. An update-only dongle accepts only bootstrap and OTA traffic.
+    /// One complete transfer for a tracker. An update-only dongle relays only bootstrap and OTA
+    /// traffic.
     Relay {
         /// Uuid of the tracker.
         #[cfg_attr(feature = "serde", serde(with = "serde_bytes"))]

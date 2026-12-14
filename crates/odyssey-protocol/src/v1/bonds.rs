@@ -3,7 +3,7 @@ use odyssey_protocol_macros::protocol_type;
 use super::PairingError;
 use crate::DeviceName;
 
-/// A bond to install with `AddBond`.
+/// A bond for `AddBond` to store.
 ///
 /// Since: Unreleased.
 #[protocol_type(no_cbor)]
@@ -76,7 +76,7 @@ pub struct PairingStart {
     pub timeout_ms: u32,
 }
 
-/// Unsolicited outcome of a pairing attempt.
+/// Outcome of a pairing attempt, sent unsolicited when the attempt ends.
 ///
 /// Since: Unreleased.
 #[protocol_type(no_cbor)]

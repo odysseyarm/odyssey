@@ -1,5 +1,6 @@
 //! Protocol wire family `v1`, used by protocol 0.7.0.
-//! `v1` names the format. It does not mean protocol SemVer 1.0.0.
+//!
+//! `v1` is the name of the wire format, not protocol `SemVer` 1.0.0.
 //!
 //! Transfers hold length-prefixed messages (see [`frame`]). The channel a transfer arrives on
 //! selects its decoder. [`rpc`] assigns a four-byte key to each control endpoint based on its
@@ -15,6 +16,8 @@
 //! Peers in the same compatibility family can use normal control messages and check the report
 //! schema.
 //! The OTA revision is independent of that check.
+//!
+//! Since: Unreleased.
 //!
 //! # Evolution
 //!

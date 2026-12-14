@@ -1,5 +1,7 @@
 use odyssey_hub_common as common;
 
+/// Implements `From` by converting each named field.
+///
 /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
 #[macro_export]
 macro_rules! impl_from_simple {
@@ -16,6 +18,8 @@ macro_rules! impl_from_simple {
     };
 }
 
+/// A device known to the hub.
+///
 /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
 #[derive(uniffi::Record, Clone, Debug)]
 pub struct Device {
@@ -60,6 +64,8 @@ pub struct Device {
     pub gate: common::device::DeviceGate,
 }
 
+/// An event from the hub.
+///
 /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
 #[derive(uniffi::Enum, Clone, Debug)]
 pub enum Event {
@@ -68,6 +74,8 @@ pub enum Event {
     DonglePairingResult(DonglePairingResult),
 }
 
+/// The outcome of pairing a device with a dongle.
+///
 /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
 #[derive(uniffi::Record, Clone, Debug)]
 pub struct DonglePairingResult {
@@ -78,6 +86,8 @@ pub struct DonglePairingResult {
     pub error: String,
 }
 
+/// An event from one device.
+///
 /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
 #[derive(uniffi::Record, Clone, Debug)]
 pub struct DeviceEvent {
@@ -85,6 +95,8 @@ pub struct DeviceEvent {
     kind: DeviceEventKind,
 }
 
+/// What a device event reports.
+///
 /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
 #[derive(uniffi::Enum, Clone, Debug)]
 pub enum DeviceEventKind {
@@ -101,6 +113,8 @@ pub enum DeviceEventKind {
     BatteryEvent(BatteryEvent),
 }
 
+/// The outcome of pairing a device.
+///
 /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
 #[derive(uniffi::Record, Clone, Debug)]
 pub struct PairingResult {
@@ -110,6 +124,8 @@ pub struct PairingResult {
     pub error: String,
 }
 
+/// A device's battery level and whether it is charging.
+///
 /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
 #[derive(uniffi::Record, Clone, Debug)]
 pub struct BatteryEvent {
@@ -117,6 +133,8 @@ pub struct BatteryEvent {
     pub charging: bool,
 }
 
+/// An event from an accessory.
+///
 /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
 #[derive(uniffi::Record, Clone, Debug)]
 pub struct AccessoryEvent {
@@ -124,6 +142,8 @@ pub struct AccessoryEvent {
     pub kind: AccessoryEventKind,
 }
 
+/// What an accessory event reports.
+///
 /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
 #[derive(uniffi::Enum, Clone, Debug)]
 pub enum AccessoryEventKind {
@@ -132,6 +152,8 @@ pub enum AccessoryEventKind {
     AssignmentChange(Option<u64>),
 }
 
+/// Raw motion data from a device's sensors.
+///
 /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
 #[derive(uniffi::Record, Clone, Debug)]
 pub struct AccelerometerEvent {
@@ -141,6 +163,8 @@ pub struct AccelerometerEvent {
     pub euler_angles: crate::funny::Vector3f32,
 }
 
+/// One tracking update: where a device is aimed and where it is.
+///
 /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
 #[derive(uniffi::Record, Clone, Debug)]
 pub struct TrackingEvent {
@@ -151,12 +175,16 @@ pub struct TrackingEvent {
     pub screen_id: u32,
 }
 
+/// A shot that a device or accessory detected.
+///
 /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
 #[derive(uniffi::Record, Clone, Debug)]
 pub struct ImpactEvent {
     pub timestamp: u32,
 }
 
+/// Where a device is in front of the screen and which way it points.
+///
 /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
 #[derive(uniffi::Record, Clone, Debug, Default)]
 pub struct Pose {
@@ -164,6 +192,8 @@ pub struct Pose {
     pub translation: crate::funny::Matrix3x1f32,
 }
 
+/// The corners of a calibrated screen, in meters.
+///
 /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
 #[derive(uniffi::Record, Clone, Debug)]
 pub struct ScreenInfo {
@@ -174,6 +204,8 @@ pub struct ScreenInfo {
     pub br: crate::funny::Vector2f32,
 }
 
+/// The kind of accessory.
+///
 /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
 #[derive(uniffi::Enum, Clone, Debug)]
 pub enum AccessoryType {
@@ -183,6 +215,8 @@ pub enum AccessoryType {
     MarkerControlBoard,
 }
 
+/// The radio an accessory connects through.
+///
 /// Since: Unreleased.
 #[derive(uniffi::Enum, Clone, Debug, PartialEq, Eq)]
 pub enum AccessoryRadio {
@@ -190,6 +224,8 @@ pub enum AccessoryRadio {
     Dongle { id: String },
 }
 
+/// An accessory's settings.
+///
 /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
 #[derive(uniffi::Record, Clone, Debug)]
 pub struct AccessoryInfo {
@@ -208,6 +244,8 @@ pub struct AccessoryInfo {
     pub radio: Option<AccessoryRadio>,
 }
 
+/// An accessory's settings and whether it is connected.
+///
 /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
 #[derive(uniffi::Record, Clone, Debug)]
 pub struct AccessoryStatus {
@@ -215,6 +253,8 @@ pub struct AccessoryStatus {
     pub connected: bool,
 }
 
+/// One accessory in the accessory map, keyed by its address.
+///
 /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
 #[derive(uniffi::Record, Clone, Debug)]
 pub struct AccessoryMapEntry {
@@ -222,6 +262,8 @@ pub struct AccessoryMapEntry {
     pub status: AccessoryStatus,
 }
 
+/// One accessory's settings, keyed by its address.
+///
 /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
 #[derive(uniffi::Record, Clone, Debug)]
 pub struct AccessoryInfoMapEntry {

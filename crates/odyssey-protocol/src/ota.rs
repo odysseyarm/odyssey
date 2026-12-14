@@ -17,6 +17,8 @@
 //! | 5      | [`Request::Confirm`] | none                                  | 1            |
 //!
 //! The status reply is [`STATUS_LEN`] bytes. See [`Status::encode`] for the layout.
+//!
+//! Since: Unreleased.
 
 /// Largest request frame: one opcode byte, a 4-byte offset and up to 240 data bytes.
 ///
@@ -78,7 +80,7 @@ pub enum Code {
     /// The staged image does not match the CRC-32 from `Begin`. The receiver drops its staged state.
     Checksum = 8,
     /// The staged image failed the target's validity check (reset and stack vectors). The
-    /// receiver drops its staged state.
+    /// receiver drops its staged state. The codec also returns this for an unknown image byte.
     Image = 9,
     /// The request is not valid in the receiver's current state.
     State = 10,
@@ -100,7 +102,7 @@ impl core::fmt::Display for Code {
 impl core::error::Error for Code {}
 
 const OP_QUERY: u8 = 0;
-/// Encoded status query.
+/// The encoded [`Request::Query`] frame.
 pub const QUERY_FRAME: [u8; 1] = [OP_QUERY];
 const OP_BEGIN: u8 = 1;
 const OP_DATA: u8 = 2;
@@ -119,7 +121,7 @@ pub enum Request<'a> {
     Query,
     /// Starts a transfer of `size` bytes whose CRC-32 is `crc32`.
     Begin { image: Image, size: u32, crc32: u32 },
-    /// Next chunk of the transfer. `offset` must equal the bytes received so far.
+    /// Sends the next chunk of the transfer. `offset` must equal the bytes received so far.
     Data { offset: u32, data: &'a [u8] },
     /// Activates every fully received image on the next reset.
     Commit,
@@ -133,9 +135,9 @@ impl<'a> Request<'a> {
     ///
     /// # Errors
     ///
-    /// Returns [`Code::Image`] for an unknown image, [`Code::Size`] for a data
-    /// frame over [`MAX_FRAME`], and [`Code::InvalidFrame`] for any other
-    /// malformed frame.
+    /// Returns [`Code::Image`] if the image byte is unknown, [`Code::Size`] if a data
+    /// frame is longer than [`MAX_FRAME`], or [`Code::InvalidFrame`] if the frame is
+    /// malformed in any other way.
     ///
     /// Since: Unreleased.
     pub fn decode(frame: &'a [u8]) -> Result<Self, Code> {
@@ -229,9 +231,19 @@ pub struct Status {
 }
 
 impl Status {
-    /// Encodes the protocol version, result, application slot, and state flags,
-    /// followed by the byte offset. The running firmware and net core identify
-    /// themselves in `Hello`, which every reconnect reads.
+    /// Encodes the status into [`STATUS_LEN`] bytes.
+    ///
+    /// | Byte | Field |
+    /// |------|-------|
+    /// | 0 | OTA revision ([`crate::OTA_PROTOCOL_REVISION`]) |
+    /// | 1 | [`Status::error`] code |
+    /// | 2 | [`Status::app_slot`] |
+    /// | 3 | [`Status::supported`] in bits 0 to 2, [`Status::staged`] in bits 3 to 5 |
+    /// | 4 | [`Status::receiving`]: 0 none, 1 application, 2 network core, 3 bootloader |
+    /// | 5 to 8 | [`Status::offset`], little endian |
+    ///
+    /// The status does not name the running firmware or network core. Both identify themselves in
+    /// `Hello`, which the host reads on every reconnect.
     ///
     /// Since: Unreleased.
     pub fn encode(self) -> [u8; STATUS_LEN] {
@@ -331,17 +343,23 @@ pub fn crc32(bytes: &[u8]) -> u32 {
     crc.finish()
 }
 
-/// Incremental [`crc32`]. It works bit by bit, so it needs no lookup table in firmware.
+/// An incremental [`crc32`] that takes its input in pieces.
+///
+/// It works bit by bit, so firmware needs no lookup table.
 ///
 /// Since: Unreleased.
 #[derive(Clone, Copy, Debug)]
 pub struct Crc32(u32);
 
 impl Crc32 {
+    /// Creates a CRC that has no bytes written yet.
+    ///
     /// Since: Unreleased.
     pub const fn new() -> Self {
         Self(!0)
     }
+    /// Writes `bytes` into this CRC.
+    ///
     /// Since: Unreleased.
     pub fn update(&mut self, bytes: &[u8]) {
         for byte in bytes {
@@ -352,6 +370,8 @@ impl Crc32 {
             }
         }
     }
+    /// Returns the CRC-32 of the bytes written so far.
+    ///
     /// Since: Unreleased.
     pub const fn finish(self) -> u32 {
         !self.0

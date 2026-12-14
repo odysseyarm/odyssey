@@ -5,6 +5,8 @@ use parking_lot::Mutex;
 
 use crate::event::TrackingEvent;
 
+/// A history of one device's recent tracking events, for scoring shots.
+///
 /// Since: FFI SDK 0.1.0 (earliest tagged release).
 pub struct TrackingHistory {
     inner: Arc<Mutex<TrackingHistoryInner>>,
@@ -16,6 +18,8 @@ impl std::fmt::Debug for TrackingHistory {
     }
 }
 
+/// Creates an empty history that keeps the last `capacity` events.
+///
 /// Since: FFI SDK 0.1.0 (earliest tagged release).
 #[unsafe(no_mangle)]
 pub extern "C" fn tracking_history_new(capacity: u32) -> *mut TrackingHistory {
@@ -26,6 +30,8 @@ pub extern "C" fn tracking_history_new(capacity: u32) -> *mut TrackingHistory {
     Box::into_raw(Box::new(history))
 }
 
+/// Adds `event` to the history, overwriting the oldest event when the history is full.
+///
 /// # Safety
 ///
 /// `history` must be null or a live history handle for the duration of the call.
@@ -42,6 +48,8 @@ pub unsafe extern "C" fn tracking_history_push(
     }
 }
 
+/// Copies the most recent event to `out_event`. Returns `true` if an event was copied.
+///
 /// # Safety
 ///
 /// `history` must be null or a live history handle. A non-null `out_event` must be
@@ -68,6 +76,9 @@ pub unsafe extern "C" fn tracking_history_latest(
     false
 }
 
+/// Copies the event whose timestamp is nearest to `timestamp` to `out_event`.
+/// Returns `true` if an event was copied.
+///
 /// # Safety
 ///
 /// `history` must be null or a live history handle. A non-null `out_event` must be
@@ -95,6 +106,8 @@ pub unsafe extern "C" fn tracking_history_get_closest(
     false
 }
 
+/// Frees a history created by `tracking_history_new`.
+///
 /// # Safety
 ///
 /// `history` must be null or an owned handle from `tracking_history_new` that no other

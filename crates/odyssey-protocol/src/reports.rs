@@ -3,8 +3,9 @@ use odyssey_protocol_macros::protocol_type;
 
 use crate::v1::{AccelConfig, GyroConfig};
 
-/// What the tracking sensor sees: marker positions on the sensor's report grid
-/// ([`Self::UNITS_PER_PX`] units per native pixel), with empty slots at the origin.
+/// Marker positions from the tracking sensor, one slot per marker, with empty slots at the origin.
+///
+/// Positions are on the sensor's report grid, at [`Self::UNITS_PER_PX`] units per native pixel.
 ///
 /// Since: Odyssey Desktop 0.7.5.
 #[protocol_type(no_cbor)]
@@ -17,8 +18,10 @@ pub struct MarkersReport {
 }
 
 impl MarkersReport {
-    /// Report units per native sensor pixel. The PAG7665QN reports in units of 1/64 px. The hub
-    /// passes this value to the calibration estimator, and marker hints use the same grid.
+    /// Number of report units per native sensor pixel.
+    ///
+    /// The PAG7665QN reports in units of 1/64 px. The hub passes this value to the calibration
+    /// estimator, and marker hints use the same grid.
     ///
     /// Since: Unreleased.
     pub const UNITS_PER_PX: f64 = 64.0;
@@ -44,7 +47,9 @@ pub struct SparseMarkersReport {
     pub points: crate::List<Point2<u16>, 16>,
 }
 
-/// A [`SparseMarkersReport`] whose point count differs from the number of set mask bits.
+/// An error returned when a [`SparseMarkersReport`] has a different number of points than set
+/// mask bits.
+///
 /// Its points cannot be assigned to slots, so the report is discarded.
 ///
 /// Since: Unreleased.
@@ -111,7 +116,9 @@ pub struct AccelBatch {
 }
 
 /// Motion since the previous report: mean acceleration (m/s²) and mean rotation rate (rad/s)
-/// over `duration_us` ending at `timestamp` (µs, wrapping).
+/// over `duration_us`, ending at `timestamp`.
+///
+/// Both times are in microseconds, and `timestamp` wraps.
 ///
 /// Since: Odyssey Desktop 0.6.0.
 #[protocol_type(no_cbor)]
@@ -127,6 +134,8 @@ pub struct AccelReport {
     pub duration_us: u32,
 }
 
+/// An impact the device detected at `timestamp`.
+///
 /// Since: Odyssey Desktop 0.6.0.
 #[protocol_type(no_cbor)]
 #[repr(C)]
@@ -136,6 +145,8 @@ pub struct ImpactReport {
     pub timestamp: u32,
 }
 
+/// Battery charge, in percent, and whether the battery is charging.
+///
 /// Since: Odyssey Desktop 0.6.0.
 #[protocol_type(no_cbor)]
 #[repr(C)]
@@ -147,6 +158,8 @@ pub struct BatteryReport {
 }
 
 impl AccelReport {
+    /// Returns the acceleration with the bias and scale from `accel_config` removed.
+    ///
     /// Since: Odyssey Desktop 0.6.0.
     pub fn corrected_accel(&self, accel_config: &AccelConfig) -> Vector3<f32> {
         Vector3::new(
@@ -156,6 +169,8 @@ impl AccelReport {
         )
     }
 
+    /// Returns the rotation rate with the bias from `gyro_config` removed.
+    ///
     /// Since: Odyssey Desktop 0.6.0.
     pub fn corrected_gyro(&self, gyro_config: &GyroConfig) -> Vector3<f32> {
         Vector3::new(

@@ -1,10 +1,14 @@
 //! Camera calibration types that firmware stores in flash. Their wire counterparts are
 //! [`crate::v1::CameraConfig`] and [`crate::v1::StereoConfig`].
+//!
+//! Since: Odyssey Desktop 0.6.0.
 
 use odyssey_common::ocv_types::{MinimalStereoCalibrationParams, OpenCVMatrix3, OpenCVMatrix3x1};
 use odyssey_protocol_macros::protocol_type;
 use opencv_ros_camera::RosOpenCvIntrinsicsPod;
 
+/// Intrinsics of one camera: the camera matrix and distortion coefficients.
+///
 /// Since: Odyssey Desktop 0.6.0.
 #[protocol_type]
 #[repr(C)]
@@ -43,6 +47,8 @@ impl From<RosOpenCvIntrinsicsPod<f32>> for CameraCalibrationParams {
     }
 }
 
+/// Rotation `r` and translation `t` between the two cameras of a stereo pair.
+///
 /// Since: Odyssey Desktop 0.6.0.
 #[protocol_type]
 #[repr(C)]

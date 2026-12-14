@@ -22,8 +22,8 @@ origin at the top-left corner of the screen:
 
 ![The screen lies in the XY plane with the origin at its top-left corner. +X points right, +Y up, and +Z out of the screen toward the shooter. A device in front of the screen looks along its −Z axis; where that line meets the screen is the aimpoint.](./images/coordinate-system.svg)
 
-It is the same convention as Bevy, Godot, three.js, and OpenGL. Unity flips the
-Z axis; Unreal Engine and Blender put Z up.
+Bevy, Godot, three.js, and OpenGL use the same convention. Unity flips the Z
+axis, and Unreal Engine and Blender put Z up.
 
 To check a convention, make the sign with your hand: thumb along +X, index
 finger along +Y, middle finger along +Z. Odyssey's axes fit your right hand,
@@ -106,7 +106,7 @@ corner in the pose's frame = (corner.x, -corner.y, 0)
 ```
 
 For a screen calibrated with Odyssey Desktop's automatic calibration, `tl` is
-`(0, 0)` and `br` is `(width, height)`. Don't assume this; read the corners
+`(0, 0)` and `br` is `(width, height)`. Don't rely on this. Read the corners
 instead.
 
 ## Converting to your engine

@@ -10,7 +10,7 @@ code_enum! {
 }
 
 code_enum! {
-    /// Reason a request failed. Every response uses this type.
+    /// Reason a request failed. Every refusal, from any endpoint, carries this type.
     ///
     /// Since: Unreleased.
     Error {
@@ -57,7 +57,7 @@ code_enum! {
 }
 
 code_enum! {
-    /// Radio a tracker streams over.
+    /// Link a tracker streams over.
     ///
     /// Since: Unreleased.
     TransportMode {
@@ -80,7 +80,7 @@ code_enum! {
 }
 
 code_enum! {
-    /// Report stream a [`StreamUpdate`](super::StreamUpdate) switches.
+    /// Report stream that a [`StreamUpdate`](super::StreamUpdate) enables or disables.
     ///
     /// `Markers` covers every marker report form: dense, sparse, and the legacy two-sensor form.
     ///
@@ -95,7 +95,7 @@ code_enum! {
 }
 
 code_enum! {
-    /// What a [`StreamUpdate`](super::StreamUpdate) does.
+    /// Whether a [`StreamUpdate`](super::StreamUpdate) enables or disables its stream.
     ///
     /// Since: Unreleased.
     StreamAction {

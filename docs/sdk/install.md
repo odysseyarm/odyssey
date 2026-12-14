@@ -3,9 +3,10 @@
 
 # Installation
 
-Your app talks to Odyssey Desktop, so before you add the SDK, install
+Before you add the SDK, install
 [Odyssey Desktop](https://odysseyarm.com/downloads/) on the computer your app
-runs on. Then add the SDK for your language.
+runs on. Your app gets its data from Odyssey Desktop. Then add the SDK for your
+language:
 
 <!-- tabs: lang -->
 
@@ -18,8 +19,8 @@ package from NuGet:
 dotnet add package OdysseyArm.HubClient
 ```
 
-It targets .NET Standard 2.0 and 2.1 and .NET 8, so it also works in Unity and
-in the .NET version of Godot.
+This library supports .NET Standard 2.0 and 2.1 and .NET 8, so it also works in
+Unity and in the .NET version of Godot.
 
 **Python**
 
@@ -30,7 +31,7 @@ PyPI:
 pip install odysseyhubclient
 ```
 
-Import the module as `ohc_uniffi`.
+This library supports Python 3.8 and later. Import the module as `ohc_uniffi`.
 
 **C**
 
@@ -92,5 +93,6 @@ To build them, make sure the Protocol Buffers compiler, `protoc`, is on your
 > Unity reloads its scripts, it calls back into unloaded code and crashes the
 > Editor.
 
-Next, follow the [Quickstart](./quickstart.md) to connect and print tracking
-data.
+## Next step
+
+Follow the [Quickstart](./quickstart.md) to connect and print tracking data.

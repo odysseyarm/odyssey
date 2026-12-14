@@ -13,13 +13,13 @@ use crate::{
     MarkersReport, ReadRegisterResponse, Register, SparseMarkersReport, WriteRegister,
 };
 
-/// Switches one report stream.
+/// Enables or disables one report stream, or disables all of them.
 ///
 /// Since: Unreleased.
 #[protocol_type(no_cbor)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StreamUpdate {
-    /// Stream to switch. Ignored for [`StreamAction::DisableAll`].
+    /// Stream to change. Ignored for [`StreamAction::DisableAll`].
     pub stream: Stream,
     /// Action to take on the stream.
     pub action: StreamAction,
@@ -49,43 +49,49 @@ pub enum HostMsg {
 pub enum Request {
     /// First request on every link. Answered with [`Response::Hello`].
     Hello(HostHello),
-    /// Answered with [`Response::Prop`].
+    /// Reads a property. Answered with [`Response::Prop`].
     ReadProp(PropId),
-    /// Answered with [`Response::Config`].
+    /// Reads a configuration value. Answered with [`Response::Config`].
     ReadConfig(ConfigId),
-    /// Answered with [`Response::Ok`] once the value is applied.
+    /// Writes a configuration value. Answered with [`Response::Ok`] once the value is applied. The
+    /// value is not saved until [`Request::FlashSettings`].
     WriteConfig(ConfigValue),
     /// Writes the settings to flash. Answered with [`Response::Ok`] when the write has settled.
     FlashSettings,
-    /// Answered with [`Response::Ok`].
+    /// Sets the unit's name. Answered with [`Response::Ok`].
     SetName(DeviceName),
-    /// Answered with [`Response::Bonds`].
+    /// Lists the stored bonds. Answered with [`Response::Bonds`].
     ListBonds,
-    /// Answered with [`Response::Ok`], or [`Error::Failed`] when the bond store is full.
+    /// Stores a bond. Answered with [`Response::Ok`], or [`Error::Failed`] if the bond store is
+    /// full.
     AddBond(BondRecord),
-    /// Drops the bond and its link. Answered with [`Response::Ok`], or
-    /// [`Error::InvalidArgument`] when no bond has the address.
+    /// Removes a bond and drops its link. Answered with [`Response::Ok`], or
+    /// [`Error::InvalidArgument`] if no bond has the address.
     RemoveBond(BondRef),
-    /// Answered with [`Response::Ok`].
+    /// Removes every bond. Answered with [`Response::Ok`].
     ClearBonds,
-    /// Answered with [`Response::Ok`] when the pairing window opens. The outcome follows as
-    /// [`UnitMsg::PairingResult`].
+    /// Opens the pairing window for a new host. Answered with [`Response::Ok`] once the window is
+    /// open. The outcome follows as [`UnitMsg::PairingResult`].
     StartPairing(PairingStart),
-    /// Answered with [`Response::Ok`].
+    /// Closes the pairing window. Answered with [`Response::Ok`]. If pairing was in progress,
+    /// [`UnitMsg::PairingResult`] follows with
+    /// [`PairingError::Cancelled`](super::PairingError::Cancelled).
     CancelPairing,
-    /// Answered with [`Response::TransportMode`].
+    /// Reads the transport mode. Answered with [`Response::TransportMode`].
     GetTransportMode,
-    /// Answered with [`Response::TransportMode`].
+    /// Requests a transport mode. Answered with [`Response::TransportMode`], the mode in effect,
+    /// which can differ from the one requested.
     SetTransportMode(TransportMode),
-    /// Answered with [`Response::Ok`] before the unit resets.
+    /// Restarts the unit. Answered with [`Response::Ok`] before the unit resets.
     Reboot,
+    /// Enables or disables report streams. Answered with [`Response::Ok`].
     StreamUpdate(StreamUpdate),
-    /// Answered with [`Response::Register`].
+    /// Reads a sensor register. Answered with [`Response::Register`].
     ReadRegister(Register),
-    /// Answered with [`Response::Ok`].
+    /// Writes a sensor register. Answered with [`Response::Ok`].
     WriteRegister(WriteRegister),
-    /// Answered with [`Response::Ok`]. A hint that fails `MarkerHint::validate` is dropped
-    /// without an error.
+    /// Tells the unit where the hub found the markers. Answered with [`Response::Ok`]. A hint that
+    /// fails `MarkerHint::validate` is dropped without an error.
     MarkerHint(MarkerHint),
     /// Opaque vendor message. Answered with [`Response::Ok`].
     Vendor(Vendor),
@@ -94,7 +100,7 @@ pub enum Request {
     ImageCommand(ImageCommand),
     /// One OTA step. Answered with [`Response::Ota`].
     Ota(OtaRequest),
-    /// Answered with [`Response::Ok`] before the unit resets into faux-off.
+    /// Turns the unit off. Answered with [`Response::Ok`] before the unit resets into faux-off.
     PowerOff,
 }
 

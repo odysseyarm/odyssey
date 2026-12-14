@@ -6,28 +6,6 @@
 After connecting, your app subscribes to one stream of events from the hub.
 Each event says which device it is about and what happened.
 
-## Marker illumination
-
-An active subscription also requests automatic marker illumination, called
-demand below. `subscribe_events()` requests demand for all six screens, so
-clients can track across screens without changing their calls. Only registered
-marker boards assigned to those screens receive demand. Unassigned boards stay
-off.
-
-In Rust, `subscribe_events_for_screen(screen_id)` requests demand for one screen
-(`0..=5`), and `subscribe_events_passive()` receives events without
-illuminating markers. These methods change only illumination demand. They don't
-filter events: every event type and screen ID still arrives, so filter the
-payloads yourself if you need to. Odyssey Desktop uses a passive stream in the
-background and a stream for one screen while zeroing.
-
-Demand lasts as long as the returned stream, starting before the first tracking
-event arrives. Dropping the last active stream for a screen removes that
-screen's demand, but another client's stream can keep it on. The hub renews the
-firmware's six-second lease every two seconds. A disconnect or an expired lease
-switches Auto outputs off. A board's manual On mode overrides automatic
-demand.
-
 ## Tracking event
 
 Sent continuously, many times a second, for each device that can see a
@@ -72,8 +50,8 @@ moved since. [Scoring shots](./shots.md) shows how to find where it was aimed.
 
 | Event | Meaning |
 |---|---|
-| `ZeroResult(bool)` | Reply to a [zero](./zeroing.md) or reset-zero request: whether it worked. |
-| `SaveZeroResult(bool)` | Reply to a request to save or clear a zero. |
+| `ZeroResult(bool)` | Reply to a request to [zero](./zeroing.md) a device, reset its zero, or clear it: whether it worked. |
+| `SaveZeroResult(bool)` | Reply to a request to save a zero: whether it was saved. |
 | `AccelerometerEvent` | Raw motion: `accel` in m/s² and `gyro`, in the device's sensor axes, and the device `timestamp`. `euler_angles` is not filled in. |
 | `BatteryEvent` | `percent` charged, and whether it is `charging`. |
 | `StateChanged` | A snapshot of the tracker's state after a change, such as losing or regaining its tracking connection. Replace any cached state with this snapshot. |
@@ -95,3 +73,26 @@ meters: `tl`, `tr`, `bl`, and `br` (in C, `bounds[0]` to `bounds[3]` in that
 order). They come from the screen calibration, whose y axis points **down**;
 see [Screen corners](./coordinate-systems.md#screen-corners) before using them
 with a pose.
+
+## Marker illumination
+
+Subscribing to events also asks the hub to turn on the screen markers. This
+request is called demand, and each active subscription holds it for its
+screens. `subscribe_events()` requests demand for all six screens, so clients
+can track across screens without changing their calls. Only registered
+marker boards assigned to those screens receive demand. Unassigned boards stay
+off.
+
+In Rust, `subscribe_events_for_screen(screen_id)` requests demand for one screen
+(`0..=5`), and `subscribe_events_passive()` receives events without requesting
+demand. These methods change only demand. They don't filter events: every event
+type and screen ID still arrives, so filter the payloads yourself if you need
+to. Odyssey Desktop uses a passive stream in the background and a stream for
+one screen while zeroing.
+
+Demand starts before the first tracking event arrives and lasts as long as the
+returned stream. Dropping the last active stream for a screen removes that
+screen's demand, but another client's stream can keep it on. The hub renews the
+firmware's six-second lease every two seconds. A disconnect or an expired lease
+turns off outputs in Auto mode. A board's manual On mode overrides automatic
+demand.

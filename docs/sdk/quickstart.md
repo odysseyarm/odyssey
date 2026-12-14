@@ -6,9 +6,15 @@
 In this quickstart, you run a program that connects to Odyssey Desktop and
 prints the aimpoint of every device it tracks.
 
-Before you start, [install the SDK](./install.md) for your language. Make sure
-Odyssey Desktop is running, a device is connected, and the screen is
-calibrated.
+## Prerequisites
+
+- The SDK for your language. See [Installation](./install.md).
+- Odyssey Desktop running on the same computer, with a device connected and the
+  screen calibrated.
+
+## Print each device's aimpoint
+
+Each tab has a complete program for one language:
 
 <!-- tabs: lang -->
 
@@ -212,8 +218,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-This example also needs `tokio`, with the `macros` and `rt-multi-thread`
-features, and `futures`. Add both to your dependencies.
+This example also uses `tokio` and `futures`. Add both to `Cargo.toml`, and
+make sure you enable the `macros` and `rt-multi-thread` features of the tokio
+crate.
 
 <!-- /tabs -->
 
@@ -222,10 +229,6 @@ the device's aimpoint. Move the device's aim around the screen and watch the
 numbers change: `(0, 0)` is the top-left corner of the screen, and `(1, 1)` is
 the bottom-right corner.
 
-> [!TIP]
-> If nothing prints, check that Odyssey Desktop shows the device as tracking.
-> Tracking events arrive only while a device can see a calibrated screen.
-
 These programs are based on the samples in the repository, which show more of
 the API: [Python](https://github.com/odysseyarm/odyssey/tree/master/sdk/odyssey-hub-client-uniffi/samples/py/odyhubclient),
 [C#](https://github.com/odysseyarm/odyssey/tree/master/sdk/odyssey-hub-client-uniffi/dotnet/OdysseyHubClient/OdysseyHubClient.Test),
@@ -233,7 +236,26 @@ the API: [Python](https://github.com/odysseyarm/odyssey/tree/master/sdk/odyssey-
 [C++](https://github.com/odysseyarm/odyssey/tree/master/sdk/odyssey-hub-client-ffi/samples/cpp/odyssey-hub-client)
 and [Rust](https://github.com/odysseyarm/odyssey/blob/master/crates/odyssey-hub-client/src/bin/client.rs).
 
-## See also
+## Troubleshooting
+
+When you run the quickstart program, you might encounter the following issues.
+
+### The program can't connect
+
+The C and C++ programs print `Could not connect to Odyssey Desktop`. In C#,
+Python, and Rust, the connect call fails with a connection error.
+
+This issue occurs when Odyssey Desktop is not running on the computer that runs
+the program. To resolve this issue, start Odyssey Desktop, then run the program
+again.
+
+### Nothing prints
+
+This issue occurs when no device is tracking. Tracking events arrive only while
+a device can see a calibrated screen. To resolve this issue, check that Odyssey
+Desktop shows the device as tracking.
+
+## Next steps
 
 - [Coordinate system](./coordinate-systems.md): what the aimpoint and pose mean.
 - [Tracking events](./tracking.md): every other event and field.

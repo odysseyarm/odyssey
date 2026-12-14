@@ -15,7 +15,8 @@ use super::{Channel, MAX_MESSAGE, UnitMsg};
 ///
 /// Since: Unreleased.
 pub trait Message {
-    /// Encodes a control message or a compact report without its transfer length prefix.
+    /// Encodes a control message or a compact report into `buffer`, without its transfer length
+    /// prefix, and returns the number of bytes written.
     ///
     /// # Errors
     ///
@@ -75,7 +76,7 @@ pub struct Reader<'a, M> {
 }
 
 impl<'a, M> Reader<'a, M> {
-    /// Reads `transfer`, which arrived on `channel`.
+    /// Creates a reader for `transfer`, which arrived on `channel`.
     #[must_use]
     pub const fn new(channel: Channel, transfer: &'a [u8]) -> Self {
         Self {
@@ -163,7 +164,7 @@ impl core::fmt::Display for WriteError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str(match self {
             Self::DoesNotFit => "message does not fit the transfer",
-            Self::TooLong => "message exceeds MAX_MESSAGE",
+            Self::TooLong => "message is longer than MAX_MESSAGE",
         })
     }
 }
@@ -202,13 +203,14 @@ impl<'a> Writer<'a> {
         self.used == 0
     }
 
-    /// Cuts the transfer back to its first `len` bytes, which must end at a message boundary
-    /// returned earlier by [`Writer::len`].
+    /// Shortens the transfer, keeping the first `len` bytes and dropping the rest.
+    ///
+    /// `len` must be a message boundary that [`Writer::len`] returned earlier.
     pub fn truncate(&mut self, len: usize) {
         self.used = self.used.min(len);
     }
 
-    /// Appends one message.
+    /// Appends a message to the transfer.
     ///
     /// # Errors
     ///

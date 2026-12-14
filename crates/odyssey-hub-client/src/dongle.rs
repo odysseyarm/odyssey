@@ -9,16 +9,23 @@ use odyssey_hub_server_interface as proto;
 /// Since: Odyssey Desktop 0.5.0 (earliest tagged release).
 #[derive(Clone, Debug, PartialEq)]
 pub struct DongleInfo {
+    /// The hub's ID for the dongle, as passed to [`Client::start_dongle_pairing`].
+    ///
+    /// [`Client::start_dongle_pairing`]: crate::client::Client::start_dongle_pairing
     pub id: String,
     /// Newest protocol version the dongle speaks.
     pub protocol_version: [u16; 3],
+    /// Firmware version as major, minor, and patch. It is `[0, 0, 0]` if the dongle did not
+    /// report one.
     pub firmware_version: [u32; 3],
     /// Full firmware identity. It is [`FirmwareVersion::default`] if the dongle did not report
     /// one.
     ///
     /// Since: Unreleased.
     pub firmware_identity: FirmwareVersion,
+    /// Addresses of the devices connected to the dongle.
     pub connected_devices: Vec<[u8; 6]>,
+    /// Addresses of the devices bonded to the dongle.
     pub bonded_devices: Vec<[u8; 6]>,
     /// Whether the hub talks to the dongle. A dongle that is not ready reports no versions and
     /// no devices.

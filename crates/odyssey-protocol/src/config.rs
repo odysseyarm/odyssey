@@ -3,6 +3,8 @@
 
 use odyssey_protocol_macros::protocol_type;
 
+/// Accelerometer bias, scale, and report rate as firmware stores them in flash.
+///
 /// Since: Odyssey Desktop 0.6.0.
 #[protocol_type]
 #[repr(C)]
@@ -39,6 +41,8 @@ impl Default for AccelConfig {
     }
 }
 
+/// Gyroscope bias as firmware stores it in flash.
+///
 /// Since: Odyssey Desktop 0.6.0.
 #[protocol_type]
 #[repr(C)]
