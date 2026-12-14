@@ -26,7 +26,8 @@ camera picture or the next action stands out.
 - Rounded and soft-edged: pill buttons, 10 to 14 px corners, and thin borders where
   another design would use a heavy shadow.
 - Short, plain words. Name the action ("Pair dongle"). "Pairing" names the
-  concept and tells the user nothing to do.
+  concept and tells the user nothing to do. [Writing](./writing.md) has the
+  full rules and the standard sentences.
 
 ## Logo
 
@@ -204,6 +205,9 @@ the details. The device heading does not repeat the warning, and an unknown
 installed version is not shown as `v0.0.0`.
 
 ## Writing
+
+The short version is below. [Writing](./writing.md) has the rules for each
+surface, the standard sentences, and their sources.
 
 - Say what happened and what to do next: "The dongle did not answer. Unplug it
   and plug it back in."

@@ -1,6 +1,6 @@
 # Odyssey documentation
 
-Odyssey keeps contributor instructions, development references, SDK guides, and hardware-tool manuals in separate places.
+This directory contains Odyssey's developer documentation: contributor guides, development references, SDK guides, and hardware tool manuals.
 
 ## Contribute and develop
 
@@ -16,8 +16,9 @@ Odyssey keeps contributor instructions, development references, SDK guides, and 
 | Publish Desktop or SDK releases | [Releases](development/releases.md) |
 | Change cross-component contracts or design decisions | [Specification](../spec/README.md) |
 | Change visual styling | [Style guide](design/README.md) and [tokens](design/tokens.css) |
+| Write or change app text, help pages, or docs | [Writing](design/writing.md) |
 
-## Use the tools
+## Install, integrate, and test
 
 | Task | Guide |
 |---|---|
