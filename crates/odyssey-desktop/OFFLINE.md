@@ -11,9 +11,10 @@ only.
 | What | Where | When |
 | --- | --- | --- |
 | Orbbec camera software (online installer only) | `github.com/orbbec/OrbbecSDK_v2/releases/download/` and `raw.githubusercontent.com/orbbec/OrbbecSDK_v2/` | only when you press the download button |
+| Odyssey app update notice | `https://updates.odysseyarm.com/desktop/stable.json` and, for Nightly builds, `https://updates.odysseyarm.com/desktop/nightly.json` | once per launch on Windows, AppImage, and NixOS builds that include the update check |
 
-Links in the app (for example to a newer Odyssey) open in your browser and are not shown in
-offline mode.
+The full Windows installer and development builds skip the update check. Links to release
+pages open in your browser. Offline mode hides these links.
 
 ## Turning offline mode on
 

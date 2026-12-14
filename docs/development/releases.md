@@ -10,6 +10,10 @@ Nightly uses one rolling prerelease, `odyssey-desktop-nightly`. Its version is t
 
 The release job waits for Windows installer bundling and install/uninstall smoke checks, the isolated Windows GUI result, the AppImage build and contract check, and the NixOS build and glibc check. Only after those jobs succeed does it publish the Windows installers, AppImage, and NixOS store-path asset. Stable releases also publish the matching Rust API docs. Nightly publication refreshes website downloads; stable and nightly both update public Nix channels after GitHub release publication.
 
+After GitHub publishes the release, the workflow writes `desktop/stable.json` or `desktop/nightly.json` to the `odyssey-updates` R2 bucket. Each file contains the release `version`, the UTC publication time `released_at`, and the GitHub release `url`. The workflow checks that `https://updates.odysseyarm.com` serves the same file. The Actions secrets `UPDATES_R2_ACCESS_KEY_ID` and `UPDATES_R2_SECRET_ACCESS_KEY` grant object access only to this bucket.
+
+Stable builds check the Stable manifest. Nightly builds check both manifests and offer the highest version above the installed version. Desktop accepts only the GitHub release link for the corresponding tag. A missing or invalid manifest does not prevent Desktop from checking the other channel.
+
 The public `odysseyarm/odyssey-nix` repository holds `stable` and `nightly` channel metadata. Channel updates publish the AppImage under a digest-addressed immutable URL, verify the downloaded digest, then update `channels.json`. A flake lock pins its selected channel until `nix flake update` advances it. See [NixOS installation](../install/nixos.md).
 
 The full Windows installer includes Orbbec camera software and supports installation and camera calibration without internet access. For computers that must never connect to the internet, use `OFFLINE_MODE=1`; see the [offline-mode reference](../../crates/odyssey-desktop/OFFLINE.md). The online installer and AppImage do not bundle that camera software.
