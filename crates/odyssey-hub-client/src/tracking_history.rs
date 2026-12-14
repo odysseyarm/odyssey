@@ -22,7 +22,8 @@ impl TrackingHistory {
         }
     }
 
-    /// A zero-capacity history discards events.
+    /// Adds `event` to the history, overwriting the oldest event when the buffer is full. A
+    /// zero-capacity history discards events.
     ///
     /// Since: Odyssey Desktop 0.5.0 (earliest tagged release).
     pub fn push(&mut self, event: TrackingEvent) {
@@ -45,8 +46,8 @@ impl TrackingHistory {
         self.buffer[idx]
     }
 
-    /// The stored event whose timestamp is nearest to `timestamp`. The oldest
-    /// one wins a tie.
+    /// Returns the stored event whose timestamp is nearest to `timestamp`. If two
+    /// events are equally near, returns the older one.
     ///
     /// Since: Odyssey Desktop 0.5.0 (earliest tagged release).
     pub fn get_closest(&self, timestamp: u32) -> Option<TrackingEvent> {

@@ -20,7 +20,8 @@ pub struct BondRecord {
     pub security_level: u8,
     /// Whether the slot holds a bond.
     pub bonded: bool,
-    /// Identity resolving key, plain array: `serde_bytes` does not cover an `Option`.
+    /// Identity resolving key. It is a plain array because `serde_bytes` does not cover an
+    /// `Option`.
     pub irk: Option<[u8; 16]>,
 }
 
@@ -46,11 +47,11 @@ pub struct BondSlot {
     /// Identity address of the bonded host.
     #[cfg_attr(feature = "serde", serde(with = "serde_bytes"))]
     pub addr: [u8; 6],
-    /// Whether this host holds the unit's BLE link right now.
+    /// Whether this host currently holds the unit's BLE link.
     pub connected: bool,
 }
 
-/// A paired peer: a host to a tracker, a tracker to a dongle.
+/// A paired peer. For a tracker, the peer is a host. For a dongle, the peer is a tracker.
 ///
 /// Since: Unreleased.
 #[protocol_type(no_cbor)]
@@ -81,6 +82,6 @@ pub struct PairingStart {
 #[protocol_type(no_cbor)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PairingResult {
-    /// The new bond, or why there is none.
+    /// The new bond, or the reason no bond was made.
     pub result: Result<BondedDevice, PairingError>,
 }

@@ -1,12 +1,13 @@
-//! Foreign-facing records are validated before conversion. UUIDs have six bytes,
-//! firmware versions have three components, accessory keys fit in 48 bits, and
-//! present accessory assignments are nonzero. A bad record returns
-//! `ClientError::InvalidArgument`, never a panic or a silently truncated identity.
+//! Records passed in from foreign code are validated before conversion. UUIDs must
+//! have six bytes, firmware versions must have three components, accessory keys must
+//! fit in 48 bits, and accessory assignments, when present, must be nonzero. An
+//! invalid record returns `ClientError::InvalidArgument`, never a panic or a silently
+//! truncated identity.
 //!
 //! `NotConnected` means no connection has been established. `RpcFailure` keeps
 //! the original typed gRPC status. `ConnectionFailure` keeps the typed source of
-//! local socket and transport failures. `StreamEnd` means the stream closed,
-//! which is no server error.
+//! local socket and transport failures. `StreamEnd` means the stream closed. It is
+//! not a server error.
 //!
 uniffi::setup_scaffolding!();
 

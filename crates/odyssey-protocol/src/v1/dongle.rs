@@ -6,14 +6,14 @@ use super::{
 };
 use crate::{DeviceName, List, accessory};
 
-/// Trackers a dongle holds at once.
+/// Maximum number of trackers a dongle holds at once.
 ///
 /// Since: Unreleased.
 pub const MAX_DEVICES: usize = 3;
 
 /// Which of a unit's two links a relayed transfer travels on.
 ///
-/// BLE carries the two on separate L2CAP channels so a burst of reports cannot delay a
+/// BLE carries the two links on separate L2CAP channels, so a burst of reports cannot delay a
 /// response.
 ///
 /// Since: Unreleased.
@@ -61,14 +61,14 @@ pub struct MarkerOtaExchange {
 pub struct MarkerOtaReply {
     /// A data write returns `None` when queued. Only the later notification confirms progress.
     pub status: Option<super::OtaStatus>,
-    /// Largest frame in bytes the marker link carries, from the negotiated ATT MTU. It is
-    /// [`crate::marker_control::MAX_OTA_WRITE`] at the default MTU.
+    /// Largest frame, in bytes, that the marker link carries, based on the negotiated ATT MTU.
+    /// It is [`crate::marker_control::MAX_OTA_WRITE`] at the default MTU.
     pub max_frame: u16,
     /// Firmware identity the marker reported in its `Hello` on this connection.
     pub firmware_version: crate::FirmwareVersion,
 }
 
-/// What a host asks a dongle.
+/// Request from a host to a dongle.
 ///
 /// Since: Unreleased.
 #[protocol_type(no_cbor)]
@@ -78,8 +78,8 @@ pub enum DongleRequest {
     Hello(HostHello),
     /// Answered with [`DongleResponse::Devices`].
     ListDevices,
-    /// Answered with [`DongleResponse::Ok`]; a [`DongleToHost::DevicesChanged`] follows
-    /// whenever a tracker connects or disconnects.
+    /// Answered with [`DongleResponse::Ok`]. After that, a [`DongleToHost::DevicesChanged`]
+    /// follows whenever a tracker connects or disconnects.
     SubscribeDevices,
     /// Answered with [`DongleResponse::Ok`].
     UnsubscribeDevices,
@@ -91,14 +91,14 @@ pub enum DongleRequest {
     AddBond(BondRecord),
     /// Answered with [`DongleResponse::Ok`], or [`Error::InvalidArgument`] for an unknown unit.
     UpdateBondName(UpdateBondName),
-    /// Answered with [`DongleResponse::Ok`] when the window opens; the outcome follows as
-    /// [`DongleToHost::PairingResult`].
+    /// Answered with [`DongleResponse::Ok`] when the pairing window opens. The outcome follows
+    /// as [`DongleToHost::PairingResult`].
     StartPairing(PairingStart),
     /// Answered with [`DongleResponse::Ok`].
     CancelPairing,
     /// Queues an accessory request. Answered with [`DongleResponse::Ok`] once queued, or
-    /// [`Error::Busy`] when the queue is full; the result follows as
-    /// [`DongleToHost::AccessoryCompletion`] carrying the request's own id.
+    /// [`Error::Busy`] when the queue is full. The result follows as
+    /// [`DongleToHost::AccessoryCompletion`], carrying the request's own id.
     Accessory(accessory::Request),
     /// Exchanges one OTA frame with a marker board.
     MarkerOta(MarkerOtaExchange),
@@ -122,7 +122,7 @@ pub enum DongleResponse {
     MarkerOta(MarkerOtaReply),
 }
 
-/// Host to dongle.
+/// Message from the host to the dongle.
 ///
 /// Since: Unreleased.
 #[protocol_type(no_cbor)]
@@ -130,7 +130,7 @@ pub enum DongleResponse {
 pub enum HostToDongle {
     /// A request to the dongle itself.
     Request {
-        /// Echoed by the response. Never 0.
+        /// Request id, echoed by the response. Never 0.
         id: u16,
         /// What to do.
         body: DongleRequest,
@@ -147,7 +147,7 @@ pub enum HostToDongle {
     },
 }
 
-/// Dongle to host.
+/// Message from the dongle to the host.
 ///
 /// Since: Unreleased.
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
@@ -165,7 +165,7 @@ pub enum DongleToHost {
         id: u16,
         /// Endpoint key echoed from the request, or the generic error key.
         key: super::WireKey,
-        /// The answer, or why the dongle refused.
+        /// The answer, or the reason the dongle refused the request.
         result: Result<DongleResponse, Error>,
     },
     /// The set of connected trackers changed.
@@ -181,7 +181,7 @@ pub enum DongleToHost {
         /// Uuid of the tracker.
         #[cfg_attr(feature = "serde", serde(with = "serde_bytes"))]
         unit: [u8; 6],
-        /// Link the tracker sent it on.
+        /// Link the tracker sent the transfer on.
         channel: Channel,
         /// At most [`MAX_RELAYED_TRANSFER`] bytes.
         bytes: List<u8, MAX_RELAYED_TRANSFER>,

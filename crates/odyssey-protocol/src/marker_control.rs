@@ -1,6 +1,7 @@
-//! Marker-control-board GATT protocol. Accessory registration is not BLE bonding.
+//! GATT protocol for the marker control board. Accessory registration is separate from BLE
+//! bonding.
 
-/// UUID bytes in canonical (big-endian) order. Reverse for BLE advertising data.
+/// UUID bytes in canonical (big-endian) order. Reverse them for BLE advertising data.
 ///
 /// Since: Odyssey Desktop 0.7.4.
 pub const SERVICE_UUID: [u8; 16] = 0x9b7a0001_4f4e_4f44_5953_53455941524du128.to_be_bytes();
@@ -16,8 +17,8 @@ pub const OTA_WINDOW: usize = 4;
 /// larger negotiated MTU carries frames up to [`max_ota_frame`].
 pub const MAX_OTA_WRITE: usize = 20;
 
-/// Largest OTA frame in bytes one write carries at `att_mtu`, bounded by
-/// [`crate::v1::MAX_OTA_FRAME`] and never below [`MAX_OTA_WRITE`].
+/// Returns the largest OTA frame, in bytes, that one write carries at `att_mtu`. The result is
+/// at most [`crate::v1::MAX_OTA_FRAME`] and at least [`MAX_OTA_WRITE`].
 ///
 /// Since: Unreleased.
 #[must_use]
@@ -42,9 +43,9 @@ const _: () = {
 
 /// Read/write characteristic for the negotiated `v1` `Hello` exchange.
 ///
-/// The host writes a framed `HostMsg::Request` with request id 1 and `Request::Hello`; the board
+/// The host writes a framed `HostMsg::Request` with request id 1 and `Request::Hello`. The board
 /// returns a framed `UnitMsg::Response` with the same id and `Response::Hello`.
-/// Demand, mode and OTA characteristics stay raw.
+/// The demand, mode, and OTA characteristics stay unframed.
 ///
 /// Since: Unreleased.
 pub const HELLO_UUID: [u8; 16] = 0x9b7a0005_4f4e_4f44_5953_53455941524du128.to_be_bytes();
@@ -55,7 +56,7 @@ pub const RENEW_MILLIS: u64 = 2000;
 /// Since: Odyssey Desktop 0.7.4.
 pub const ENROLLMENT_SECONDS: u8 = 180;
 
-/// Advisory physical pairing-window state from marker `ServiceData128`.
+/// Returns the advisory state of the physical pairing window from the marker's `ServiceData128`.
 ///
 /// Since: Odyssey Desktop 0.7.4.
 pub fn parse_pairing_state(data: &[u8]) -> Option<u8> {
@@ -94,7 +95,8 @@ impl Mode {
     /// Since: Odyssey Desktop 0.7.4.
     ///
     /// # Errors
-    /// Returns an error if input does not contain exactly one recognized mode byte.
+    ///
+    /// Returns an error if `data` is not exactly one recognized mode byte.
     pub fn parse(data: &[u8]) -> Result<Self, WriteError> {
         match data {
             [0] => Ok(Self::Auto),
@@ -106,12 +108,14 @@ impl Mode {
     }
 }
 
-/// Demand accepts acknowledged writes only: `[0]` clears, `[1]` renews lease.
+/// Parses a write to the Demand characteristic, which accepts acknowledged writes only. `[0]`
+/// clears the demand and `[1]` renews the lease.
 ///
 /// Since: Odyssey Desktop 0.7.4.
 ///
 /// # Errors
-/// Returns an error if input does not contain exactly one recognized demand byte.
+///
+/// Returns an error if `data` is not exactly one recognized demand byte.
 pub fn parse_demand(data: &[u8]) -> Result<bool, WriteError> {
     match data {
         [0] => Ok(false),

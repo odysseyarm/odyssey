@@ -10,28 +10,32 @@ the screen, and when it fires.
 
 ![Odyssey devices connect to Odyssey Desktop over USB, Bluetooth, or the dongle. Odyssey Desktop runs the hub, which does the tracking. Your app connects to the hub on the same computer with the client SDK.](./images/data-flow.svg)
 
-Your app never talks to a device directly. **Odyssey Desktop** runs the
-**hub**: it talks to the devices, holds the screen calibration, does the
+Your app never talks to a device directly. Odyssey Desktop runs the
+**hub**, which talks to the devices, holds the screen calibration, does the
 tracking, and applies each device's zero. Your app connects to the hub on the
 same computer and subscribes to its events.
 
 > [!IMPORTANT]
-> Before your app receives any tracking data, Odyssey Desktop must be running,
-> the device connected, and the screen calibrated in Odyssey Desktop.
+> To receive tracking data, Odyssey Desktop must be running, the device must be
+> connected, and the screen must be calibrated in Odyssey Desktop.
 
 ## What you get
 
-- **Aimpoint:** where each device is aimed, as a fraction of the screen.
-- **Pose:** where each device is in front of the screen and which way it
-  points, in meters.
-- **Shots:** an event each time a device fires, with the device's timestamp.
-- **Zeroing:** line up each device's aimpoint with where its shots land.
+For each device, your app gets:
+
+- Its aimpoint: where it is aimed, as a fraction of the screen.
+- Its pose: where it is in front of the screen and which way it points, in
+  meters.
+- A shot event each time it fires, with the device's timestamp.
+
+Your app can also zero each device, so that its aimpoint lines up with where its
+shots land.
 
 ## Languages
 
 The SDK is written in Rust, with bindings for C#, Python, C, and C++. Every
-language has the same events and fields; only the naming style changes, such
-as `screen_id` in Rust, Python, and C versus `ScreenId` in C#.
+language has the same events and fields. Only the naming style changes: for
+example, `screen_id` in Rust, Python, and C is `ScreenId` in C#.
 
 | Language | Typical use |
 |---|---|

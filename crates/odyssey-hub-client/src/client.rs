@@ -28,7 +28,7 @@ pub struct Client {
     internal: InternalClient<Channel>,
 }
 
-/// Calls addressed to one device, holding that device's wire form.
+/// Client for calls addressed to one device. It holds that device's wire form.
 ///
 /// Clones share the [`Client`]'s connection.
 ///
@@ -45,11 +45,11 @@ pub struct DeviceClient {
 /// Since: Unreleased.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Bond {
-    /// Identity address of the bonded host, little-endian as on air.
+    /// Identity address of the bonded host, in little-endian order as sent over the air.
     pub bd_addr: [u8; 6],
-    /// This host holds the unit's BLE link now.
+    /// Whether this host currently holds the unit's BLE link.
     pub connected: bool,
-    /// The bonded host is the Bluetooth adapter of the computer running the hub.
+    /// Whether the bonded host is the Bluetooth adapter of the computer running the hub.
     pub this_computer: bool,
 }
 
@@ -122,7 +122,7 @@ impl Client {
     ///
     /// # Errors
     ///
-    /// [`ClientError::Io`] if the socket name is invalid on this platform,
+    /// Returns [`ClientError::Io`] if the socket name is invalid on this platform, or
     /// [`ClientError::Transport`] if no hub accepts the connection.
     ///
     /// Since: Odyssey Desktop 0.5.0 (earliest tagged release).
@@ -161,7 +161,9 @@ impl Client {
     }
 
     /// # Errors
+    ///
     /// Returns an error if the hub RPC fails.
+    ///
     /// Since: Odyssey Desktop 0.5.0 (earliest tagged release).
     pub async fn get_device_list(&self) -> Result<Vec<common::device::Device>, ClientError> {
         let reply = self
@@ -174,7 +176,9 @@ impl Client {
     }
 
     /// # Errors
+    ///
     /// Returns an error if the hub RPC fails.
+    ///
     /// Since: Odyssey Desktop 0.5.0 (earliest tagged release).
     pub async fn bring_to_front(&self) -> Result<(), ClientError> {
         self.internal
@@ -185,7 +189,9 @@ impl Client {
     }
 
     /// # Errors
+    ///
     /// Returns an error if the subscription request fails.
+    ///
     /// Since: Odyssey Desktop 0.5.0 (earliest tagged release).
     pub async fn subscribe_device_list(
         &self,
@@ -204,7 +210,9 @@ impl Client {
     }
 
     /// # Errors
-    /// Returns an error if the hub RPC fails or reply is malformed.
+    ///
+    /// Returns an error if the hub RPC fails or the reply is malformed.
+    ///
     /// Since: Odyssey Desktop 0.5.0 (earliest tagged release).
     pub async fn get_accessory_map(&self) -> Result<common::accessory::AccessoryMap, ClientError> {
         let reply = self
@@ -217,7 +225,9 @@ impl Client {
     }
 
     /// # Errors
+    ///
     /// Returns an error if the subscription request fails.
+    ///
     /// Since: Odyssey Desktop 0.5.0 (earliest tagged release).
     pub async fn subscribe_accessory_map(
         &self,
@@ -239,7 +249,9 @@ impl Client {
     }
 
     /// # Errors
-    /// Returns an error if the hub RPC fails or reply is malformed.
+    ///
+    /// Returns an error if the hub RPC fails or the reply is malformed.
+    ///
     /// Since: Odyssey Desktop 0.7.4.
     pub async fn get_accessory_radios(
         &self,
@@ -254,7 +266,9 @@ impl Client {
     }
 
     /// # Errors
+    ///
     /// Returns an error if the subscription request fails.
+    ///
     /// Since: Odyssey Desktop 0.7.4.
     pub async fn subscribe_accessory_radios(
         &self,
@@ -275,10 +289,13 @@ impl Client {
         }))
     }
 
-    /// Securely enrolls on the selected radio, then saves this accessory without replacing others.
+    /// Enrolls the accessory securely on the selected radio, then saves it without replacing
+    /// other accessories.
     ///
     /// # Errors
+    ///
     /// Returns an error if the hub RPC fails.
+    ///
     /// Since: Odyssey Desktop 0.7.4.
     pub async fn enroll_accessory(
         &self,
@@ -300,7 +317,9 @@ impl Client {
     /// Briefly connects to a configured marker board and sets its mode back to Auto.
     ///
     /// # Errors
+    ///
     /// Returns an error if the hub RPC fails.
+    ///
     /// Since: Odyssey Desktop 0.7.4.
     pub async fn reset_marker_mode(&self, address: [u8; 6]) -> Result<(), ClientError> {
         let mut bytes = [0; 8];
@@ -313,10 +332,11 @@ impl Client {
             .await?;
         Ok(())
     }
-    /// Updates configured marker over its selected Bluetooth radio.
+    /// Updates a configured marker board over its selected Bluetooth radio.
     ///
     /// # Errors
-    /// Returns an error if update or reconnect verification fails.
+    ///
+    /// Returns an error if the update fails or the board cannot be verified after it reconnects.
     pub async fn update_marker_ota(
         &self,
         address: [u8; 6],
@@ -339,7 +359,9 @@ impl Client {
     /// Streams hub events and requests marker illumination until this stream is dropped.
     ///
     /// # Errors
+    ///
     /// Returns an error if the subscription request fails.
+    ///
     /// Since: Odyssey Desktop 0.5.0 (earliest tagged release).
     pub async fn subscribe_events(
         &self,
@@ -353,7 +375,9 @@ impl Client {
     /// Monitors hub events without requesting marker illumination.
     ///
     /// # Errors
+    ///
     /// Returns an error if the subscription request fails.
+    ///
     /// Since: Odyssey Desktop 0.7.4.
     pub async fn subscribe_events_passive(
         &self,
@@ -367,7 +391,9 @@ impl Client {
     /// Requests marker illumination for one screen. Event payloads remain unfiltered.
     ///
     /// # Errors
+    ///
     /// Returns an error if the screen ID is out of range or the subscription request fails.
+    ///
     /// Since: Odyssey Desktop 0.7.4.
     pub async fn subscribe_events_for_screen(
         &self,
@@ -405,7 +431,9 @@ impl Client {
     }
 
     /// # Errors
-    /// Returns an error if the hub RPC fails or reply is malformed.
+    ///
+    /// Returns an error if the hub RPC fails or the reply is malformed.
+    ///
     /// Since: Odyssey Desktop 0.5.0 (earliest tagged release).
     pub async fn get_screen_info_by_id(&self, id: u8) -> Result<common::ScreenInfo, ClientError> {
         let reply = self
@@ -418,7 +446,9 @@ impl Client {
     }
 
     /// # Errors
+    ///
     /// Returns an error if the hub RPC fails.
+    ///
     /// Since: Odyssey Desktop 0.5.0 (earliest tagged release).
     pub async fn update_accessory_info_map(
         &self,
@@ -432,7 +462,9 @@ impl Client {
     }
 
     /// # Errors
+    ///
     /// Returns an error if the subscription request fails.
+    ///
     /// Since: Odyssey Desktop 0.5.0 (earliest tagged release).
     pub async fn subscribe_dongle_list(
         &self,
@@ -458,7 +490,9 @@ impl Client {
     }
 
     /// # Errors
+    ///
     /// Returns an error if the hub RPC fails.
+    ///
     /// Since: Odyssey Desktop 0.5.0 (earliest tagged release).
     pub async fn start_dongle_pairing(
         &self,
@@ -476,7 +510,9 @@ impl Client {
     }
 
     /// # Errors
+    ///
     /// Returns an error if the hub RPC fails.
+    ///
     /// Since: Odyssey Desktop 0.5.0 (earliest tagged release).
     pub async fn cancel_dongle_pairing(&self, dongle_id: String) -> Result<(), ClientError> {
         self.internal
@@ -487,7 +523,9 @@ impl Client {
     }
 
     /// # Errors
+    ///
     /// Returns an error if the hub RPC fails.
+    ///
     /// Since: Odyssey Desktop 0.5.0 (earliest tagged release).
     pub async fn clear_dongle_bonds(&self, dongle_id: String) -> Result<(), ClientError> {
         self.internal
@@ -499,22 +537,25 @@ impl Client {
 }
 
 impl DeviceClient {
-    /// Stream one USB camera in native image coordinates.
+    /// Streams one USB camera in native image coordinates.
     ///
     /// Acquisition and backpressure can lower the requested FPS. Image-only firmware
-    /// supplies no object samples and pauses optical tracking. Only one consumer may
-    /// own a physical unit. Dropping this stream ends capture.
+    /// supplies no object samples and pauses optical tracking. Only one consumer can
+    /// own a physical unit at a time. Dropping this stream ends capture.
     /// Polling the stream renews the device's capture lease. A consumer that stops
     /// polling for [`IMAGE_LEASE_TIMEOUT_MS`](odyssey_protocol::image::IMAGE_LEASE_TIMEOUT_MS)
     /// loses the session. Modern devices then restore tracking on their own, while legacy
-    /// devices require reboot/reconnect.
-    /// Frames never enter the general event stream.
+    /// devices must be rebooted or reconnected.
+    /// Frames never appear in the general event stream.
     ///
     /// # Errors
+    ///
     /// Returns an error if the hub RPC fails to start the image stream.
     ///
     /// # Panics
+    ///
     /// Panics only if the newly created renewal channel cannot accept its first request.
+    ///
     /// Since: Odyssey Desktop 0.7.0.
     pub async fn stream_images(
         &self,
@@ -557,11 +598,14 @@ impl DeviceClient {
         })
     }
 
-    /// Request reset over the current USB control endpoint. An acknowledgement
-    /// does not confirm recovery: wait for a new connection and tracking reports.
+    /// Requests a reset over the current USB control endpoint. An acknowledgement
+    /// does not confirm that the device recovered. Wait for a new connection and
+    /// tracking reports.
     ///
     /// # Errors
+    ///
     /// Returns an error if the hub RPC fails.
+    ///
     /// Since: Odyssey Desktop 0.7.0.
     pub async fn reboot_device(&self) -> Result<(), ClientError> {
         self.internal
@@ -572,7 +616,9 @@ impl DeviceClient {
     }
 
     /// # Errors
+    ///
     /// Returns an error if the hub RPC fails.
+    ///
     /// Since: Odyssey Desktop 0.7.0.
     pub async fn write_vendor(&self, tag: u8, data: Vec<u8>) -> Result<(), ClientError> {
         self.rpc
@@ -592,7 +638,9 @@ impl DeviceClient {
     /// ATS Lite radio OTA runs `odyssey_hub_server::firmware::ota::send` over this call.
     ///
     /// # Errors
+    ///
     /// Returns an error if the device transport or OTA RPC fails.
+    ///
     /// Since: Unreleased.
     pub async fn exchange_ota(
         &self,
@@ -614,7 +662,10 @@ impl DeviceClient {
     }
 
     /// # Errors
-    /// Returns an error if the hub RPC fails or register reply exceeds `u8`.
+    ///
+    /// Returns an error if the hub RPC fails or the register value in the reply does not fit
+    /// in a `u8`.
+    ///
     /// Since: Odyssey Desktop 0.7.0.
     pub async fn read_register(&self, port: u8, bank: u8, address: u8) -> Result<u8, ClientError> {
         let reply = self
@@ -633,7 +684,9 @@ impl DeviceClient {
     }
 
     /// # Errors
+    ///
     /// Returns an error if the hub RPC fails.
+    ///
     /// Since: Odyssey Desktop 0.7.0.
     pub async fn write_register(
         &self,
@@ -656,7 +709,10 @@ impl DeviceClient {
     }
 
     /// # Errors
-    /// Returns an error if the hub RPC fails or config reply exceeds `u8`.
+    ///
+    /// Returns an error if the hub RPC fails or the config value in the reply does not fit in
+    /// a `u8`.
+    ///
     /// Since: Odyssey Desktop 0.7.0.
     pub async fn read_config(&self, kind: u8) -> Result<u8, ClientError> {
         let reply = self
@@ -673,7 +729,9 @@ impl DeviceClient {
     }
 
     /// # Errors
+    ///
     /// Returns an error if the hub RPC fails.
+    ///
     /// Since: Odyssey Desktop 0.7.0.
     pub async fn write_config(&self, kind: u8, value: u8) -> Result<(), ClientError> {
         self.internal
@@ -688,7 +746,9 @@ impl DeviceClient {
     }
 
     /// # Errors
+    ///
     /// Returns an error if the hub RPC fails.
+    ///
     /// Since: Odyssey Desktop 0.7.0.
     pub async fn start_pairing(&self, timeout_ms: u32) -> Result<(), ClientError> {
         self.internal
@@ -702,7 +762,9 @@ impl DeviceClient {
     }
 
     /// # Errors
+    ///
     /// Returns an error if the hub RPC fails.
+    ///
     /// Since: Odyssey Desktop 0.7.0.
     pub async fn cancel_pairing(&self) -> Result<(), ClientError> {
         self.internal
@@ -715,7 +777,9 @@ impl DeviceClient {
     }
 
     /// # Errors
+    ///
     /// Returns an error if the hub RPC fails.
+    ///
     /// Since: Odyssey Desktop 0.7.0.
     pub async fn clear_bond(&self) -> Result<(), ClientError> {
         self.internal
@@ -727,11 +791,14 @@ impl DeviceClient {
         Ok(())
     }
 
-    /// Lists the unit's stored BLE bonds. Needs a USB control link and a unit that
+    /// Lists the unit's stored BLE bonds. Requires a USB control link and a unit that
     /// supports bond management.
     ///
     /// # Errors
-    /// Returns an error if the hub RPC fails, including a unit without bond management.
+    ///
+    /// Returns an error if the hub RPC fails, including when the unit does not support bond
+    /// management.
+    ///
     /// Since: Unreleased.
     pub async fn list_bonds(&self) -> Result<Vec<Bond>, ClientError> {
         let reply = self
@@ -758,11 +825,13 @@ impl DeviceClient {
     }
 
     /// Removes the bond with identity address `bd_addr`, as listed by
-    /// [`Self::list_bonds`]. Same requirements as that call.
+    /// [`Self::list_bonds`]. Has the same requirements as that method.
     ///
     /// # Errors
+    ///
     /// Returns an error if the hub RPC fails, the unit has no such bond, or the
     /// unit does not support bond management.
+    ///
     /// Since: Unreleased.
     pub async fn remove_bond(&self, bd_addr: [u8; 6]) -> Result<(), ClientError> {
         self.internal
@@ -776,11 +845,13 @@ impl DeviceClient {
     }
 
     /// Puts the unit in pairing mode and pairs this computer's Bluetooth adapter with
-    /// it. Returns once the pairing settles, so a refusal such as a full unit is the
-    /// returned result, not an error.
+    /// it. Returns when pairing has finished, so a refusal, such as from a unit with no
+    /// free bond slot, comes back as the result rather than as an error.
     ///
     /// # Errors
+    ///
     /// Returns an error if the hub RPC fails or the adapter could not pair.
+    ///
     /// Since: Unreleased.
     pub async fn pair_system_bluetooth(
         &self,
@@ -800,11 +871,13 @@ impl DeviceClient {
     }
 
     /// Asks a device to stream over USB (`usb_mode`) or Bluetooth. The device stores the choice
-    /// and reboots. The reply is the mode it confirmed. A device with `auto_transport` ignores
+    /// and reboots. Returns the mode the device confirmed. A device with `auto_transport` ignores
     /// the request and replies with whether it currently streams over USB.
     ///
     /// # Errors
+    ///
     /// Returns an error if the hub RPC fails.
+    ///
     /// Since: Odyssey Desktop 0.7.0.
     pub async fn set_transport_mode(&self, usb_mode: bool) -> Result<bool, ClientError> {
         let reply = self
@@ -820,7 +893,9 @@ impl DeviceClient {
     }
 
     /// # Errors
+    ///
     /// Returns an error if the hub RPC fails.
+    ///
     /// Since: Odyssey Desktop 0.7.0.
     pub async fn flash_settings(&self) -> Result<(), ClientError> {
         self.rpc
@@ -833,7 +908,9 @@ impl DeviceClient {
     }
 
     /// # Errors
+    ///
     /// Returns an error if the hub RPC fails.
+    ///
     /// Since: Odyssey Desktop 0.7.0.
     pub async fn reset_zero(&self) -> Result<(), ClientError> {
         self.rpc.clone().reset_zero(self.device.clone()).await?;
@@ -841,7 +918,9 @@ impl DeviceClient {
     }
 
     /// # Errors
+    ///
     /// Returns an error if the hub RPC fails.
+    ///
     /// Since: Odyssey Desktop 0.7.0.
     pub async fn zero(
         &self,
@@ -862,7 +941,9 @@ impl DeviceClient {
     }
 
     /// # Errors
+    ///
     /// Returns an error if the hub RPC fails.
+    ///
     /// Since: Odyssey Desktop 0.7.0.
     pub async fn save_zero(&self) -> Result<(), ClientError> {
         self.rpc.clone().save_zero(self.device.clone()).await?;
@@ -870,7 +951,9 @@ impl DeviceClient {
     }
 
     /// # Errors
+    ///
     /// Returns an error if the hub RPC fails.
+    ///
     /// Since: Odyssey Desktop 0.7.0.
     pub async fn clear_zero(&self) -> Result<(), ClientError> {
         self.rpc.clone().clear_zero(self.device.clone()).await?;
@@ -878,7 +961,9 @@ impl DeviceClient {
     }
 
     /// # Errors
-    /// Returns an error if the hub RPC fails or reply exceeds `u16`.
+    ///
+    /// Returns an error if the hub RPC fails or the value in the reply does not fit in a `u16`.
+    ///
     /// Since: Odyssey Desktop 0.7.0.
     pub async fn reset_shot_delay(&self) -> Result<u16, ClientError> {
         let reply = self
@@ -892,7 +977,9 @@ impl DeviceClient {
     }
 
     /// # Errors
-    /// Returns an error if the hub RPC fails or reply exceeds `u16`.
+    ///
+    /// Returns an error if the hub RPC fails or the value in the reply does not fit in a `u16`.
+    ///
     /// Since: Odyssey Desktop 0.7.0.
     pub async fn get_shot_delay(&self) -> Result<u16, ClientError> {
         let reply = self
@@ -906,7 +993,9 @@ impl DeviceClient {
     }
 
     /// # Errors
+    ///
     /// Returns an error if the hub RPC fails.
+    ///
     /// Since: Odyssey Desktop 0.7.0.
     pub async fn set_shot_delay(&self, delay_ms: u16) -> Result<(), ClientError> {
         self.rpc
@@ -920,7 +1009,9 @@ impl DeviceClient {
     }
 
     /// # Errors
+    ///
     /// Returns an error if the subscription request fails. Stream items may contain RPC errors.
+    ///
     /// Since: Odyssey Desktop 0.7.0.
     pub async fn subscribe_shot_delay(
         &self,
@@ -942,7 +1033,9 @@ impl DeviceClient {
     }
 
     /// # Errors
+    ///
     /// Returns an error if the hub RPC fails.
+    ///
     /// Since: Odyssey Desktop 0.7.0.
     pub async fn save_shot_delay(&self) -> Result<(), ClientError> {
         self.rpc
@@ -953,7 +1046,9 @@ impl DeviceClient {
     }
 
     /// # Errors
+    ///
     /// Returns an error if the hub RPC fails.
+    ///
     /// Since: Odyssey Desktop 0.7.0.
     pub async fn set_device_name(&self, name: String) -> Result<(), ClientError> {
         self.internal

@@ -11,7 +11,8 @@ use odyssey_protocol_macros::protocol_type;
 /// Since: Unreleased.
 pub const MAX_POINTS: usize = 6;
 
-/// Sensor-report positions (1/64 native px) of the spots the hub matched to the marker pattern.
+/// Positions of the spots the hub matched to the marker pattern, in sensor-report units of 1/64
+/// native pixel.
 ///
 /// Since: Unreleased.
 #[protocol_type(no_cbor)]
@@ -23,8 +24,8 @@ pub struct MarkerHint {
     pub len: u8,
 }
 
-/// Why a hint is not one [`MarkerHint::new`] could have built. Every variant rejects the packet;
-/// none is fatal to the link.
+/// Reason a hint could not have been built by [`MarkerHint::new`]. Every variant rejects the
+/// packet, and none is fatal to the link.
 ///
 /// Since: Unreleased.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -47,7 +48,7 @@ impl core::fmt::Display for MarkerHintError {
 impl core::error::Error for MarkerHintError {}
 
 impl MarkerHint {
-    /// Keeps the first [`MAX_POINTS`] points.
+    /// Creates a hint from `points`, keeping only the first [`MAX_POINTS`] points.
     ///
     /// Since: Unreleased.
     pub fn new(points: &[[u16; 2]]) -> Self {
@@ -65,8 +66,11 @@ impl MarkerHint {
         &self.points[..usize::from(self.len).min(MAX_POINTS)]
     }
 
+    /// Checks that the hint is one [`MarkerHint::new`] could have built.
+    ///
     /// # Errors
-    /// Returns an error unless the hint is one [`MarkerHint::new`] could have built.
+    ///
+    /// Returns [`MarkerHintError`] if the hint could not have been built by [`MarkerHint::new`].
     ///
     /// Since: Unreleased.
     pub fn validate(&self) -> Result<(), MarkerHintError> {

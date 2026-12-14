@@ -22,7 +22,7 @@ use crate::image::{ImageChunk, ImageCommand, ImageObject, ImageStatus};
 use crate::marker_hint::MarkerHint;
 use crate::{DeviceName, List, ReadRegisterResponse, Register, WriteRegister, accessory};
 
-/// The wire form of a schema-derived `key`.
+/// Returns the wire form of a schema-derived `key`.
 ///
 /// Since: Unreleased.
 #[must_use]
@@ -34,7 +34,8 @@ const fn same_key(a: WireKey, b: WireKey) -> bool {
     u32::from_le_bytes(a) == u32::from_le_bytes(b)
 }
 
-/// Key of a refused request. [`Error`] encodes as a `u16` code, so added codes keep this key.
+/// Key of a refused request. [`Error`] encodes as a `u16` code, so adding codes does not change
+/// this key.
 ///
 /// Since: Unreleased.
 pub const ERROR_KEY: WireKey = wire_key(Key::for_path::<Error>("odyssey/Error"));
@@ -270,7 +271,7 @@ const UNIT_REPORTS: u16 = 7;
 const TOPIC_SEQ: VarSeq = VarSeq::Seq1(0);
 
 /// Wire form of a `Relay` in both directions. A control relay follows a header with
-/// [`RELAY_KEY`]; a data relay from the dongle is this body alone.
+/// [`RELAY_KEY`]. A data relay from the dongle is this body alone.
 #[derive(serde::Deserialize, odyssey_protocol_macros::PostcardSchema)]
 struct RelayBody {
     #[serde(with = "serde_bytes")]
@@ -379,7 +380,8 @@ fn single_header(transfer: &[u8]) -> Option<(WireKey, u16, &[u8])> {
 }
 
 /// Decodes the request of endpoint `E` from a transfer that holds exactly that one message
-/// under request ID `id`. A server that takes one endpoint links no other decoder.
+/// under request ID `id`. A server that handles only one endpoint does not link any other
+/// decoder.
 ///
 /// Since: Unreleased.
 #[must_use]
@@ -394,7 +396,7 @@ where
 }
 
 /// Decodes the reply to endpoint `E` from a transfer that holds exactly that one message under
-/// request ID `id`. `Err` is the peer's refusal.
+/// request ID `id`. An `Err` value is the peer's refusal.
 ///
 /// Since: Unreleased.
 #[must_use]
@@ -426,7 +428,8 @@ pub fn marker_host_hello(transfer: &[u8]) -> Option<HostHello> {
 /// Reads the key and the sequence number of every control message in `transfer` without
 /// decoding a payload. A message without a readable header yields `None`.
 ///
-/// A relay filters by endpoint with this, so it links no decoder of the traffic it forwards.
+/// A relay uses this to filter by endpoint, so it does not link a decoder for the traffic it
+/// forwards.
 ///
 /// Since: Unreleased.
 pub fn control_headers(transfer: &[u8]) -> impl Iterator<Item = Option<(WireKey, u16)>> + '_ {
@@ -443,7 +446,7 @@ pub fn control_headers(transfer: &[u8]) -> impl Iterator<Item = Option<(WireKey,
 }
 
 /// Decodes a reply or an event from the control channel. A key that is neither a known topic
-/// nor a reply to a pending request ID is an event a newer peer defines.
+/// nor a reply to a pending request ID is treated as an event that a newer peer defines.
 #[cfg(any(feature = "std", not(feature = "device")))]
 fn decode_control<R, M>(
     message: &[u8],

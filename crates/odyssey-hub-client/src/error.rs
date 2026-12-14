@@ -1,11 +1,11 @@
 /// Transport error with the gRPC status preserved.
 ///
-/// Renders only the message the server sent. `tonic::Status`'s own Display
-/// appends the code, details and gRPC metadata, which ends up verbatim in UI
-/// error text. `into_status` hands back the original when you need the code or
-/// metadata.
+/// Its `Display` output is only the message the server sent. The `Display` impl of
+/// `tonic::Status` appends the code, details, and gRPC metadata, which would end up
+/// verbatim in UI error text. Call `into_status` to get the original status when you
+/// need the code or metadata.
 ///
-/// The status is boxed because it is ~176 bytes, which would otherwise make
+/// The status is boxed because it is about 176 bytes, which would otherwise make
 /// every `Result<_, RpcError>` and `Result<_, ClientError>` that large.
 ///
 /// Since: Odyssey Desktop 0.6.3.
@@ -52,7 +52,7 @@ pub enum ClientError {
     Io(#[from] std::io::Error),
 }
 
-/// Lets RPC methods use `?` straight on a `tonic::Status`.
+/// Lets RPC methods use `?` directly on a `tonic::Status`.
 impl From<tonic::Status> for ClientError {
     fn from(status: tonic::Status) -> Self {
         Self::Rpc(status.into())

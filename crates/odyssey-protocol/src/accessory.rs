@@ -1,5 +1,6 @@
-//! Supported accessory profiles, relayed over the dongle's vendor USB bulk endpoints.
-//! Addresses use canonical MSB-first octets (as displayed), unlike raw HCI address bytes.
+//! Accessory profiles the dongle supports, relayed over its vendor USB bulk endpoints.
+//! Addresses are in canonical MSB-first octet order, as they are displayed, unlike raw HCI
+//! address bytes.
 use crate::List;
 
 /// Since: Odyssey Desktop 0.7.4.
@@ -90,7 +91,7 @@ pub enum Command {
     Disconnect { address: [u8; 6] },
     /// Wire baseline: mux protocol 0.4.0.
     MarkerDemand { address: [u8; 6], active: bool },
-    /// Acknowledged write of the marker board's Mode characteristic.
+    /// Writes the marker board's Mode characteristic and waits for the acknowledgement.
     ///
     /// Wire baseline: mux protocol 0.4.0.
     MarkerMode {

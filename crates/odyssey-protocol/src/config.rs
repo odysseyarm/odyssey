@@ -1,5 +1,5 @@
-//! Calibration types firmware keeps on flash. Wire counterparts are [`crate::v1::AccelConfig`]
-//! and [`crate::v1::GyroConfig`].
+//! Calibration types that firmware stores in flash. Their wire counterparts are
+//! [`crate::v1::AccelConfig`] and [`crate::v1::GyroConfig`].
 
 use odyssey_protocol_macros::protocol_type;
 

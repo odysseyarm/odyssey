@@ -1,5 +1,5 @@
 //! Protocol wire family `v1`, used by protocol 0.7.0.
-//! `v1` names the format; it does not mean protocol SemVer 1.0.0.
+//! `v1` names the format. It does not mean protocol SemVer 1.0.0.
 //!
 //! Transfers hold length-prefixed messages (see [`frame`]). The channel a transfer arrives on
 //! selects its decoder. [`rpc`] assigns a four-byte key to each control endpoint based on its
@@ -12,7 +12,8 @@
 //! payload schemas and exchanged once in `Hello`.
 //!
 //! The first request on every link is `Hello`. Each peer advertises its numeric protocol version.
-//! Peers in the same compatibility family can use normal control and check the report schema.
+//! Peers in the same compatibility family can use normal control messages and check the report
+//! schema.
 //! The OTA revision is independent of that check.
 //!
 //! # Evolution
@@ -20,7 +21,7 @@
 //! A new endpoint or event does not affect other keys. A receiver answers an unknown request key
 //! or malformed payload with `Error::Unsupported` under the request ID, and skips an event whose
 //! key it does not define. Requests with an unreadable header are skipped. Changing either
-//! payload schema changes the key before the handler runs.
+//! payload schema changes the key, so a mismatch is caught before the handler runs.
 //! Keep the `Hello`, `Error`, and baseline OTA schemas and paths stable across control breaks.
 //! Compact report tags and schemas stay compatible within a protocol family.
 //!
@@ -47,7 +48,7 @@ pub mod frame;
 #[cfg(feature = "serde")]
 pub mod rpc;
 
-/// A control key as it travels: postcard-rpc's 4-byte fold of the 8-byte schema hash.
+/// A control key as sent on the wire: postcard-rpc's 4-byte fold of the 8-byte schema hash.
 ///
 /// Since: Unreleased.
 pub type WireKey = [u8; 4];

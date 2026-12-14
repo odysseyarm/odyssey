@@ -17,8 +17,8 @@ pub struct MarkersReport {
 }
 
 impl MarkersReport {
-    /// Report units per native sensor pixel: the PAG7665QN reports 1/64 px. The hub passes it
-    /// to the calibration estimator, and marker hints use the same grid.
+    /// Report units per native sensor pixel. The PAG7665QN reports in units of 1/64 px. The hub
+    /// passes this value to the calibration estimator, and marker hints use the same grid.
     ///
     /// Since: Unreleased.
     pub const UNITS_PER_PX: f64 = 64.0;
@@ -37,9 +37,9 @@ impl MarkersReport {
 #[cfg_attr(feature = "pyo3", pyo3::pyclass)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SparseMarkersReport {
-    /// Occupied marker slots, indexed from zero.
+    /// Bitmask of occupied marker slots, with slots indexed from zero.
     pub mask: u16,
-    /// Occupied points ordered by their original slot indices.
+    /// Points from the occupied slots, in ascending order of their original slot index.
     #[postcard_type = "crate::List<[u16; 2], 16>"]
     pub points: crate::List<Point2<u16>, 16>,
 }
@@ -79,7 +79,7 @@ impl From<MarkersReport> for SparseMarkersReport {
 impl TryFrom<SparseMarkersReport> for MarkersReport {
     type Error = SparseMarkersError;
 
-    /// Returns each point to its slot and leaves the other slots at the origin.
+    /// Puts each point back in its slot and leaves the other slots at the origin.
     fn try_from(sparse: SparseMarkersReport) -> Result<Self, Self::Error> {
         if sparse.mask.count_ones() as usize != sparse.points.len() {
             return Err(SparseMarkersError);

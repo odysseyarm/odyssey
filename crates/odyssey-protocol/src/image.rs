@@ -1,12 +1,13 @@
-//! USB-only grayscale capture. Modern firmware resumes tracking without a reboot, legacy needs one.
+//! Grayscale image capture, available over USB only. Modern firmware resumes tracking
+//! afterward without a reboot. Legacy firmware needs a reboot.
 //!
-//! Start reserves one request id: its status, optional objects and pixel chunks all
-//! use that id. Object samples, when present, precede pixels and are indexed from
-//! zero. Image-only capture sends zero object count and timestamp. Every pixel chunk
-//! repeats the complete frame header. Offsets are contiguous byte offsets in a
-//! row-major, native-camera-coordinate grayscale image. Stop uses a separate
-//! request id. A stale Stop acknowledges its generation without stopping a newer
-//! capture. Generations isolate cancelled sessions, including reused request ids.
+//! Start reserves one request id. The status, the optional objects, and the pixel chunks all
+//! use that id. When object samples are present, they come before the pixels and are indexed
+//! from zero. An image-only capture sends an object count and timestamp of zero. Every pixel
+//! chunk repeats the complete frame header. Offsets are contiguous byte offsets into a
+//! row-major grayscale image in native camera coordinates. Stop uses a separate request id.
+//! A stale Stop acknowledges its own generation without stopping a newer capture. Generations
+//! keep cancelled sessions apart, including sessions that reuse a request id.
 
 use odyssey_protocol_macros::protocol_type;
 
@@ -18,18 +19,19 @@ pub const IMAGE_CHUNK_CAPACITY: usize = 192;
 pub const MAX_IMAGE_OBJECTS: usize = 16;
 /// Since: Odyssey Desktop 0.7.0.
 pub const MAX_IMAGE_PIXELS: usize = 320 * 240;
-/// Modern firmware ends capture and restores tracking when no same-generation
-/// Renew arrives within this window. Start grants the first lease.
+/// Lease length for a capture session. Modern firmware ends capture and restores tracking if
+/// no Renew with the same generation arrives within this window. Start grants the first lease.
 ///
 /// Since: Odyssey Desktop 0.7.0.
 pub const IMAGE_LEASE_TIMEOUT_MS: u64 = 5000;
-/// Viewer renewal cadence, which leaves several missed renewals before expiry.
+/// How often a viewer renews the lease. This allows several missed renewals before the lease
+/// expires.
 ///
 /// Since: Odyssey Desktop 0.7.0.
 pub const IMAGE_LEASE_RENEW_INTERVAL_MS: u64 = 1000;
 
-/// One camera at a time, requesting 1..=15 FPS. Acquisition and USB backpressure
-/// can lower the delivered rate. Not supported over BLE.
+/// Captures from one camera at a time, at a requested rate of 1..=15 FPS. Acquisition and USB
+/// backpressure can lower the delivered rate. Capture is not supported over BLE.
 ///
 /// Since: Odyssey Desktop 0.7.0.
 #[protocol_type(no_cbor)]
@@ -42,9 +44,9 @@ pub struct ImageStreamConfig {
 
 /// Diagnostics reported by the sensor, separate from the tracking acceptance criteria.
 ///
-/// Coordinates are native image pixels. The normalized tracking grid does not apply.
-/// `bounds`, when available, is [left, top, right, bottom]. A missing sensor field
-/// is None, never an invented value.
+/// Coordinates are in native image pixels. The normalized tracking grid does not apply.
+/// When available, `bounds` is `[left, top, right, bottom]`. A field the sensor did not
+/// report is `None`, never an invented value.
 ///
 /// Since: Odyssey Desktop 0.7.0.
 #[protocol_type(no_cbor)]
@@ -75,7 +77,8 @@ pub enum ImageCommand {
     },
     /// Wire baseline: device protocol 0.1.6.
     Stop { generation: u32 },
-    /// Extends the active session's lease. Never answered, and stale generations are ignored.
+    /// Extends the active session's lease. The device does not respond, and it ignores stale
+    /// generations.
     ///
     /// Wire baseline: device protocol 0.1.6.
     Renew { generation: u32 },
@@ -102,7 +105,8 @@ pub enum ImageStatusCode {
     ///
     /// Wire baseline: device protocol 0.1.6.
     Unsupported,
-    /// Pixel transfer ended, but legacy sensor image mode requires reboot/reconnect.
+    /// Pixel transfer ended, but the device must be rebooted or reconnected to leave the legacy
+    /// sensor image mode.
     ///
     /// Wire baseline: device protocol 0.1.6.
     RebootRequired,
@@ -121,8 +125,8 @@ pub struct ImageStatus {
     pub status: ImageStatusCode,
 }
 
-/// A bounded pixel payload. Only the first `len` data bytes are valid. Frames
-/// are at most 320x240, contain at most 16 objects, and never cross generations.
+/// A bounded pixel payload. Only the first `len` bytes of `data` are valid. Frames
+/// are at most 320x240, contain at most 16 objects, and never span generations.
 ///
 /// Since: Odyssey Desktop 0.7.0.
 #[protocol_type(no_cbor)]
@@ -132,7 +136,7 @@ pub struct ImageChunk {
     pub generation: u32,
     pub frame_id: u32,
     pub timestamp_us: u32,
-    /// Zero with `object_count=0` means no object sample was acquired.
+    /// Zero, with `object_count` also zero, means no object sample was acquired.
     pub objects_timestamp_us: u32,
     pub camera: Port,
     pub width: u16,
@@ -155,10 +159,9 @@ pub struct ImageObject {
     pub feature: ObjectFeature,
 }
 
-/// An owned, validated complete frame. Objects can be acquired before or after
-///
-/// the pixels: compare the wrapping device timestamps before drawing overlays.
-/// No partially received image is exposed to host consumers.
+/// An owned, validated, complete frame. Objects can be acquired before or after
+/// the pixels, so compare the wrapping device timestamps before drawing overlays.
+/// Host consumers never see a partially received image.
 ///
 /// Since: Odyssey Desktop 0.7.0.
 #[cfg(feature = "std")]

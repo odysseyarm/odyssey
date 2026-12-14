@@ -2,7 +2,7 @@ use odyssey_protocol_macros::protocol_type;
 
 /// A device name, at most 32 bytes.
 ///
-/// A newtype because pyo3 cannot convert `heapless::String`. Serializes
+/// This is a newtype because pyo3 cannot convert `heapless::String`. It serializes
 /// transparently.
 ///
 /// Since: Odyssey Desktop 0.6.0.
@@ -17,7 +17,8 @@ impl DeviceName {
         self.0.as_str()
     }
 
-    /// Truncates on overflow, matching how names arrive off the wire.
+    /// Creates a name from `s`, truncating it if it does not fit in 32 bytes. This matches how
+    /// names arrive off the wire.
     ///
     /// Since: Odyssey Desktop 0.6.0.
     pub fn from_str_lossy(s: &str) -> Self {

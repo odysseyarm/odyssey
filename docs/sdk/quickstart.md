@@ -3,9 +3,12 @@
 
 # Quickstart
 
-This program connects to Odyssey Desktop and prints the aimpoint of every
-device it tracks. Start Odyssey Desktop first, with a device connected and the
-screen calibrated.
+In this quickstart, you run a program that connects to Odyssey Desktop and
+prints the aimpoint of every device it tracks.
+
+Before you start, [install the SDK](./install.md) for your language. Make sure
+Odyssey Desktop is running, a device is connected, and the screen is
+calibrated.
 
 <!-- tabs: lang -->
 
@@ -128,8 +131,8 @@ int main(void) {
 }
 ```
 
-The SDK calls your callbacks on its own threads; hand data to your main thread
-yourself.
+The SDK calls your callbacks on its own threads. To use the data on your main
+thread, pass it there yourself.
 
 **C++**
 
@@ -185,8 +188,8 @@ int main() {
 }
 ```
 
-The SDK calls your callbacks on its own threads; hand data to your main thread
-yourself.
+The SDK calls your callbacks on its own threads. To use the data on your main
+thread, pass it there yourself.
 
 **Rust**
 
@@ -209,26 +212,28 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-This also needs `tokio` (with the `macros` and `rt-multi-thread` features) and
-`futures`.
+This example also needs `tokio`, with the `macros` and `rt-multi-thread`
+features, and `futures`. Add both to your dependencies.
 
 <!-- /tabs -->
 
-Aim a device around the screen and watch the numbers change: `(0, 0)` is the
-top-left corner of the screen and `(1, 1)` the bottom-right.
+If everything worked, the program prints a line for each tracking event, with
+the device's aimpoint. Move the device's aim around the screen and watch the
+numbers change: `(0, 0)` is the top-left corner of the screen, and `(1, 1)` is
+the bottom-right corner.
 
 > [!TIP]
-> No output? Check that Odyssey Desktop shows the device as tracking. Tracking
-> events only arrive while a device can see a calibrated screen.
+> If nothing prints, check that Odyssey Desktop shows the device as tracking.
+> Tracking events arrive only while a device can see a calibrated screen.
 
-These programs follow the samples in the repository, which show more of the
-API: [Python](https://github.com/odysseyarm/odyssey/tree/master/sdk/odyssey-hub-client-uniffi/samples/py/odyhubclient),
+These programs are based on the samples in the repository, which show more of
+the API: [Python](https://github.com/odysseyarm/odyssey/tree/master/sdk/odyssey-hub-client-uniffi/samples/py/odyhubclient),
 [C#](https://github.com/odysseyarm/odyssey/tree/master/sdk/odyssey-hub-client-uniffi/dotnet/OdysseyHubClient/OdysseyHubClient.Test),
 [C](https://github.com/odysseyarm/odyssey/tree/master/sdk/odyssey-hub-client-ffi/samples/c/odyssey-hub-client),
 [C++](https://github.com/odysseyarm/odyssey/tree/master/sdk/odyssey-hub-client-ffi/samples/cpp/odyssey-hub-client)
 and [Rust](https://github.com/odysseyarm/odyssey/blob/master/crates/odyssey-hub-client/src/bin/client.rs).
 
-## Next
+## See also
 
 - [Coordinate system](./coordinate-systems.md): what the aimpoint and pose mean.
 - [Tracking events](./tracking.md): every other event and field.

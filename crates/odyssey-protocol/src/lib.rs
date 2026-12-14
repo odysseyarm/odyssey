@@ -1,19 +1,22 @@
 //! Postcard wire family `v1` for trackers, dongles, and marker boards. The crate advertises
-//! protocol 0.7.0 as three numeric components without a development suffix. `v1` does not mean
-//! protocol `SemVer` 1.0.0. Before protocol 1.0, a minor bump may break compatibility.
+//! protocol 0.7.0 as three numeric components without a development suffix. `v1` names the wire
+//! family and does not mean protocol `SemVer` 1.0.0. Before protocol 1.0, a minor version bump
+//! may break compatibility.
 //!
 //! [`v1`] defines the wire family and [`v1::frame`] defines the framing. [`DEVICE_PROTOCOL`]
-//! versions the session and report contract. [`v1::rpc`] keys each control endpoint by its path
-//! and both payload schemas. Firmware flash storage keeps
-//! its own types ([`control`], [`wire`], [`legacy`], [`AccelConfig`], [`GyroConfig`]), converted by
-//! [`v1`]'s `From` impls, so a change to a wire type cannot corrupt stored settings.
+//! versions the session and report contract. [`v1::rpc`] identifies each control endpoint by a
+//! key built from its path and both payload schemas. Firmware flash storage uses
+//! its own types ([`control`], [`wire`], [`legacy`], [`AccelConfig`], [`GyroConfig`]). The `From`
+//! impls in [`v1`] convert them to and from wire types, so a change to a wire type cannot corrupt
+//! stored settings.
 //!
-//! `Since` dates Rust API availability by tagged Desktop release.
+//! An item's `Since` line names the tagged Desktop release that first included it in the Rust API.
 //!
 //! The [device protocol guide](https://github.com/odysseyarm/odyssey/blob/master/docs/development/protocol.md)
-//! describes message layout, command keys, session start and change rules with byte-level examples.
+//! describes message layout, command keys, and the rules for starting and changing a session, with
+//! byte-level examples.
 //! The [report streaming design](https://github.com/odysseyarm/odyssey/blob/master/docs/development/report-streaming.md)
-//! describes compact reports, USB and BLE packing and measurement timing.
+//! describes compact reports, USB and BLE packing, and measurement timing.
 // Assumes a little-endian target.
 #![no_std]
 

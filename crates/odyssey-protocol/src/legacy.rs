@@ -1,13 +1,13 @@
-//! Types of the two-sensor PAJ7025 units, which report near-field and wide-field markers
-//! together, and the sensor mode legacy firmware keeps in RAM. Current firmware reports
-//! [`MarkersReport`] instead.
+//! Types for the two-sensor PAJ7025 units, which report near-field and wide-field markers
+//! together, and for the sensor mode that legacy firmware keeps in RAM. Current firmware
+//! reports [`MarkersReport`] instead.
 
 use nalgebra::Point2;
 use odyssey_protocol_macros::protocol_type;
 
 use crate::MarkersReport;
 
-/// `Object` and `Image` date to Odyssey Desktop 0.6.0.
+/// The `Object` and `Image` variants date from Odyssey Desktop 0.6.0.
 ///
 /// Since: Odyssey Desktop 0.7.5.
 #[protocol_type]
@@ -20,7 +20,7 @@ pub enum Mode {
     Image,
 }
 
-/// Markers of the near-field and the wide-field sensor.
+/// Markers from the near-field and wide-field sensors.
 ///
 /// Since: Odyssey Desktop 0.6.0.
 #[protocol_type(no_cbor)]
@@ -44,8 +44,8 @@ impl From<MarkersReport> for CombinedMarkersReport {
 }
 
 impl CombinedMarkersReport {
-    /// Report units per native sensor pixel: the PAJ7025 spreads 98 px over 0..=4094. The hub
-    /// passes it to the calibration estimator. Legacy units get no marker hints.
+    /// Report units per native sensor pixel. The PAJ7025 spreads 98 px over 0..=4094. The hub
+    /// passes this value to the calibration estimator. Legacy units get no marker hints.
     ///
     /// Since: Unreleased.
     pub const UNITS_PER_PX: f64 = 4094.0 / 97.0;

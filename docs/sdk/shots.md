@@ -9,18 +9,18 @@ use the aimpoint from the moment the trigger broke, not the latest one.
 
 ![A timeline. Tracking events arrive about every 10 ms. The trigger breaks; the impact is detected a little later, after the shot delay. Subtract the shot delay from the impact's timestamp and use the tracking event closest to that time.](./images/shot-timing.svg)
 
-Each device has a **shot delay**: how long after the trigger breaks its recoil
-is detected, in milliseconds. Users set it per device in Odyssey Desktop; your
-app reads it with `get_shot_delay`.
+Each device has a **shot delay**: the time from the trigger break to the moment
+the device detects the recoil, in milliseconds. Users set it for each device in
+Odyssey Desktop, and your app reads it with `get_shot_delay`.
 
 <!-- steps -->
-1. Keep the recent tracking events of each device. The SDK's `TrackingHistory`
-   does this: create one per device and `push` every tracking event into it.
-   It keeps the last N events.
+1. Keep each device's recent tracking events. To do this, create one
+   `TrackingHistory` for each device and `push` every tracking event into it.
+   It keeps the last N events, where N is the capacity you create it with.
 2. When an impact arrives, subtract the device's shot delay, converted to
    microseconds, from the impact's `timestamp`.
-3. Ask the history for the event closest to that time with `get_closest`, and
-   score its `aimpoint`.
+3. Call `get_closest` with that time to get the closest tracking event from the
+   history, and score its `aimpoint`.
 <!-- /steps -->
 
 Impacts from accessories, such as Bluetooth magazines, have no device clock:
@@ -152,5 +152,5 @@ shows this in a complete program.
 > [Timestamps](./tracking.md#timestamps)). Don't push those into the history,
 > or a lookup near 0 can return one of them.
 
-Shot delays change when users adjust them in Odyssey Desktop. To keep yours
-current, subscribe to them with `subscribe_shot_delay`.
+Shot delays change when users adjust them in Odyssey Desktop. To keep your copy
+current, subscribe to changes with `subscribe_shot_delay`.

@@ -45,16 +45,16 @@ pub struct Device {
     /// Since: Unreleased.
     pub netcore_known: bool,
     /// Version of the radio controller firmware in the format of `firmware_version_string`.
-    /// Absent when unknown, which is meaningful only when `netcore_known` is true.
+    /// It is absent when unknown, but its absence is meaningful only when `netcore_known` is true.
     ///
     /// Since: Unreleased.
     pub netcore_version: Option<String>,
-    /// Version of the installed stage2 bootloader in the format of `firmware_version_string`,
-    /// absent when unknown.
+    /// Version of the installed stage2 bootloader in the format of `firmware_version_string`.
+    /// It is absent when unknown.
     ///
     /// Since: Unreleased.
     pub bootloader_version: Option<String>,
-    /// Why the hub limits service for this device.
+    /// Reason the hub limits service for this device.
     ///
     /// Since: Unreleased.
     pub gate: common::device::DeviceGate,
@@ -196,7 +196,7 @@ pub struct AccessoryInfo {
     pub name: String,
     pub ty: AccessoryType,
     pub assignment: Option<u64>,
-    /// Zero-based screen index; `None` leaves a marker board unassigned.
+    /// Zero-based screen index. `None` leaves a marker board unassigned.
     ///
     /// Since: Unreleased.
     #[uniffi(default = None)]

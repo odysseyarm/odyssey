@@ -35,7 +35,7 @@ impl std::fmt::Debug for Client {
 struct State {
     client: Option<NativeClient>,
     /// Shared by every subscription started since the last stop. `client_stop_stream`
-    /// cancels it; the next subscription replaces it (`subscription_snapshot`).
+    /// cancels it, and the next subscription replaces it (`subscription_snapshot`).
     end_token: CancellationToken,
 }
 
@@ -44,7 +44,7 @@ impl Client {
         self.inner.lock().client.clone()
     }
 
-    /// The connection and the token a new subscription ends on.
+    /// Returns the connection and the token that a new subscription ends on.
     ///
     /// A cancelled token is replaced first, so a subscription started after a stop
     /// is not cancelled on arrival, and a later stop still reaches it. Token and
@@ -87,6 +87,7 @@ pub extern "C" fn client_new() -> *mut Client {
 }
 
 /// # Safety
+///
 /// `client` must be null or an owned handle from `client_new`, not in use by another call.
 ///
 /// Since: FFI SDK 0.1.0 (earliest tagged release).
@@ -101,6 +102,7 @@ pub unsafe extern "C" fn client_free(client: *mut Client) {
 }
 
 /// # Safety
+///
 /// The pointers and callback userdata must satisfy the crate's ownership contract.
 ///
 /// Since: FFI SDK 0.1.0 (earliest tagged release).
@@ -132,8 +134,11 @@ pub unsafe extern "C" fn client_connect(
 }
 
 /// The device array is borrowed only for the duration of the callback.
-/// Copy any devices you need afterward, and do not free the array. An empty list is null.
+/// Copy any devices you need after the callback returns, and do not free the array. An empty
+/// list is passed as null.
+///
 /// # Safety
+///
 /// The pointers and callback userdata must satisfy the crate's ownership contract.
 ///
 /// Since: FFI SDK 0.1.0 (earliest tagged release).
@@ -170,10 +175,12 @@ pub unsafe extern "C" fn client_get_device_list(
     });
 }
 
-/// Starts an event subscription. A start after stop uses a fresh cancellation
-/// token. The handle's token is reset before snapshotting, which keeps later
-/// stops attached to this subscription.
+/// Starts an event subscription. A subscription started after a stop uses a new
+/// cancellation token. The handle's token is reset before the snapshot is taken, so
+/// later stops still reach this subscription.
+///
 /// # Safety
+///
 /// The pointers and callback userdata must satisfy the crate's ownership contract.
 ///
 /// Since: FFI SDK 0.1.0 (earliest tagged release).
@@ -242,8 +249,10 @@ pub unsafe extern "C" fn client_start_stream(
 }
 
 /// Requests cancellation of every active subscription. Terminal callbacks run
-/// asynchronously; consumers must wait for them before freeing callback userdata.
+/// asynchronously, so consumers must wait for them before freeing callback userdata.
+///
 /// # Safety
+///
 /// `client` must be a live handle. `_handle` is unused and may be null.
 ///
 /// Since: FFI SDK 0.1.0 (earliest tagged release).
@@ -255,6 +264,7 @@ pub unsafe extern "C" fn client_stop_stream(_handle: *const Handle, client: *mut
 }
 
 /// # Safety
+///
 /// The pointers and callback userdata must satisfy the crate's ownership contract.
 ///
 /// Since: FFI SDK 0.1.0 (earliest tagged release).
@@ -291,6 +301,7 @@ pub unsafe extern "C" fn client_read_register(
 }
 
 /// # Safety
+///
 /// The pointers and callback userdata must satisfy the crate's ownership contract.
 ///
 /// Since: FFI SDK 0.1.0 (earliest tagged release).
@@ -329,6 +340,7 @@ pub unsafe extern "C" fn client_write_register(
 }
 
 /// # Safety
+///
 /// The pointers and callback userdata must satisfy the crate's ownership contract.
 ///
 /// Since: FFI SDK 0.1.0 (earliest tagged release).
@@ -360,6 +372,7 @@ pub unsafe extern "C" fn client_flash_settings(
 }
 
 /// # Safety
+///
 /// The pointers and callback userdata must satisfy the crate's ownership contract.
 ///
 /// Since: FFI SDK 0.1.0 (earliest tagged release).
@@ -393,6 +406,7 @@ pub unsafe extern "C" fn client_reset_zero(
 }
 
 /// # Safety
+///
 /// The pointers and callback userdata must satisfy the crate's ownership contract.
 ///
 /// Since: FFI SDK 0.1.0 (earliest tagged release).
@@ -436,6 +450,7 @@ pub unsafe extern "C" fn client_zero(
 }
 
 /// # Safety
+///
 /// The pointers and callback userdata must satisfy the crate's ownership contract.
 ///
 /// Since: FFI SDK 0.1.0 (earliest tagged release).
@@ -467,6 +482,7 @@ pub unsafe extern "C" fn client_reset_shot_delay(
 }
 
 /// # Safety
+///
 /// The pointers and callback userdata must satisfy the crate's ownership contract.
 ///
 /// Since: FFI SDK 0.1.0 (earliest tagged release).
@@ -498,6 +514,7 @@ pub unsafe extern "C" fn client_get_shot_delay(
 }
 
 /// # Safety
+///
 /// The pointers and callback userdata must satisfy the crate's ownership contract.
 ///
 /// Since: FFI SDK 0.1.0 (earliest tagged release).
@@ -532,6 +549,7 @@ pub unsafe extern "C" fn client_set_shot_delay(
 }
 
 /// # Safety
+///
 /// The pointers and callback userdata must satisfy the crate's ownership contract.
 ///
 /// Since: FFI SDK 0.1.0 (earliest tagged release).
@@ -570,8 +588,11 @@ pub unsafe extern "C" fn client_get_screen_info_by_id(
 }
 
 /// Each device array is borrowed only for the duration of its callback.
-/// Copy any devices you need afterward, and do not free the array. An empty list is null.
+/// Copy any devices you need after the callback returns, and do not free the array. An empty
+/// list is passed as null.
+///
 /// # Safety
+///
 /// The pointers and callback userdata must satisfy the crate's ownership contract.
 ///
 /// Since: FFI SDK 0.1.0 (earliest tagged release).
@@ -625,6 +646,7 @@ pub unsafe extern "C" fn client_subscribe_device_list(
 }
 
 /// # Safety
+///
 /// The pointers and callback userdata must satisfy the crate's ownership contract.
 ///
 /// Since: FFI SDK 0.1.0 (earliest tagged release).

@@ -1,7 +1,10 @@
 use odyssey_hub_common::firmware_version::FirmwareVersion;
 use odyssey_hub_server_interface as proto;
 
-/// Conversion rejects malformed hardware addresses and overflowing protocol version fields.
+/// Information the hub reports about a dongle.
+///
+/// Converting from the hub's message rejects malformed hardware addresses and protocol version
+/// fields that overflow.
 ///
 /// Since: Odyssey Desktop 0.5.0 (earliest tagged release).
 #[derive(Clone, Debug, PartialEq)]
@@ -10,7 +13,8 @@ pub struct DongleInfo {
     /// Newest protocol version the dongle speaks.
     pub protocol_version: [u16; 3],
     pub firmware_version: [u32; 3],
-    /// Full firmware identity. [`FirmwareVersion::default`] when the dongle reported none.
+    /// Full firmware identity. It is [`FirmwareVersion::default`] if the dongle did not report
+    /// one.
     ///
     /// Since: Unreleased.
     pub firmware_identity: FirmwareVersion,
@@ -31,11 +35,12 @@ pub enum DongleState {
     /// The dongle answers and its devices are listed.
     #[default]
     Ready,
-    /// Firmware older than wire protocol 1. Only a bootloader update reaches it.
+    /// The dongle firmware is older than wire protocol 1 and can be updated only through the
+    /// bootloader.
     UpdateRequired,
-    /// The dongle speaks a newer protocol than this Desktop.
+    /// The dongle speaks a newer protocol than this version of Odyssey Desktop.
     DesktopUpdateRequired,
-    /// The hub reports a state this client does not recognise.
+    /// The hub reports a state this client does not recognize.
     Unknown,
 }
 
@@ -91,7 +96,7 @@ fn firmware_version_triplet(version: Option<proto::FirmwareVersion>) -> [u32; 3]
     })
 }
 
-/// Reject a malformed list rather than silently hiding a connected device.
+/// Rejects a malformed list rather than silently hiding a connected device.
 fn addresses(raw: &[Vec<u8>]) -> Result<Vec<[u8; 6]>, &'static str> {
     raw.iter()
         .map(|bytes| {

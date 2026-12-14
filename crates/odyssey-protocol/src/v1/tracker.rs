@@ -21,27 +21,27 @@ use crate::{
 pub struct StreamUpdate {
     /// Stream to switch. Ignored for [`StreamAction::DisableAll`].
     pub stream: Stream,
-    /// What to do with it.
+    /// Action to take on the stream.
     pub action: StreamAction,
 }
 
-/// Host to unit. Sent on the control channel; the unit answers a `Request` with a
-/// [`UnitMsg::Response`] carrying the same id.
+/// Message from the host to a unit, sent on the control channel. The unit answers a `Request`
+/// with a [`UnitMsg::Response`] carrying the same id.
 ///
 /// Since: Unreleased.
 #[protocol_type(no_cbor)]
 #[derive(Clone, Debug)]
 pub enum HostMsg {
-    /// One request. `id` is never 0 and is chosen by the host.
+    /// One request. The host chooses `id`, which is never 0.
     Request {
-        /// Echoed by the response.
+        /// Request id, echoed by the response.
         id: u16,
         /// What to do.
         body: Request,
     },
 }
 
-/// What a host asks a tracker.
+/// Request from a host to a tracker.
 ///
 /// Since: Unreleased.
 #[protocol_type(no_cbor)]
@@ -68,7 +68,7 @@ pub enum Request {
     RemoveBond(BondRef),
     /// Answered with [`Response::Ok`].
     ClearBonds,
-    /// Answered with [`Response::Ok`] when the window opens; the outcome follows as
+    /// Answered with [`Response::Ok`] when the pairing window opens. The outcome follows as
     /// [`UnitMsg::PairingResult`].
     StartPairing(PairingStart),
     /// Answered with [`Response::Ok`].
@@ -89,7 +89,7 @@ pub enum Request {
     MarkerHint(MarkerHint),
     /// Opaque vendor message. Answered with [`Response::Ok`].
     Vendor(Vendor),
-    /// Starts, renews or stops a capture. Answered with [`Response::Ok`]; the status follows as
+    /// Starts, renews, or stops a capture. Answered with [`Response::Ok`]. The status follows as
     /// [`UnitMsg::ImageStatus`].
     ImageCommand(ImageCommand),
     /// One OTA step. Answered with [`Response::Ota`].
@@ -110,9 +110,11 @@ pub enum Prop {
     ProductId(u16),
     /// User-assigned name.
     Name(DeviceName),
-    /// Running net-core identity, unknown when the net core reports none.
+    /// Identity of the running net-core firmware, or unknown when the net core does not report
+    /// one.
     NetCoreVersion(FirmwareVersion),
-    /// Installed stage2 bootloader identity, unknown when it predates reporting.
+    /// Identity of the installed stage2 bootloader, or unknown when the bootloader is too old to
+    /// report it.
     BootloaderVersion(FirmwareVersion),
     /// Complete firmware identity.
     FirmwareVersion(FirmwareVersion),
@@ -142,9 +144,9 @@ pub enum Response {
     Ota(OtaStatus),
 }
 
-/// Unit to host: every response, event and report on either channel.
+/// Message from a unit to the host: every response, event, and report on either channel.
 ///
-/// Stream reports come first so their tags stay one byte as the enum grows.
+/// Stream reports come first, so their tags stay one byte as the enum grows.
 /// A host decodes the data channel and the control channel with this one type.
 ///
 /// Since: Unreleased.
@@ -169,7 +171,7 @@ pub enum UnitMsg {
     ImpactReport(ImpactReport),
     /// Battery level.
     BatteryReport(BatteryReport),
-    /// Markers of the near-field and wide-field sensor of the two-sensor legacy units.
+    /// Markers from the near-field and wide-field sensors of the two-sensor legacy units.
     LegacyCombinedMarkersReport(CombinedMarkersReport),
     /// Answer to the request with the same `id`.
     Response {
@@ -177,7 +179,7 @@ pub enum UnitMsg {
         id: u16,
         /// Endpoint key echoed from the request, or the generic error key.
         key: super::WireKey,
-        /// The answer, or why the unit refused.
+        /// The answer, or the reason the unit refused the request.
         result: Result<Response, Error>,
     },
     /// Outcome of a pairing attempt.
@@ -208,8 +210,9 @@ impl From<MarkersReport> for UnitMsg {
 }
 
 impl UnitMsg {
-    /// Whether this is a streamed report. BLE carries reports on the data channel and every
-    /// other unit message on the control channel, so a burst of reports cannot delay a response.
+    /// Returns `true` if this is a streamed report. BLE carries reports on the data channel and
+    /// every other unit message on the control channel, so a burst of reports cannot delay a
+    /// response.
     ///
     /// Since: Unreleased.
     #[must_use]
@@ -234,10 +237,10 @@ impl UnitMsg {
         }
     }
 
-    /// The IMU reports of `self` followed by those of `next`, as one `AccelBatch`.
+    /// Returns the IMU reports of `self` followed by those of `next`, as one `AccelBatch`.
     ///
-    /// Returns `None` unless both carry IMU reports and the reports fit one batch. A sender
-    /// merges reports that are queued back to back this way; a receiver splits the batch into
+    /// Returns `None` unless both carry IMU reports and the reports fit in one batch. A sender
+    /// uses this to merge reports that are queued back to back. A receiver splits the batch into
     /// single reports again.
     ///
     /// Since: Unreleased.

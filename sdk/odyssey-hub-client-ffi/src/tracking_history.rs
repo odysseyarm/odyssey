@@ -27,6 +27,7 @@ pub extern "C" fn tracking_history_new(capacity: u32) -> *mut TrackingHistory {
 }
 
 /// # Safety
+///
 /// `history` must be null or a live history handle for the duration of the call.
 ///
 /// Since: FFI SDK 0.1.0 (earliest tagged release).
@@ -42,8 +43,9 @@ pub unsafe extern "C" fn tracking_history_push(
 }
 
 /// # Safety
-/// `history` must be null or live. A non-null `out_event` must be aligned and
-/// writable for one event. Null output pointers return false.
+///
+/// `history` must be null or a live history handle. A non-null `out_event` must be
+/// aligned and writable for one event. If `out_event` is null, the function returns false.
 ///
 /// Since: FFI SDK 0.1.0 (earliest tagged release).
 #[unsafe(no_mangle)]
@@ -67,8 +69,9 @@ pub unsafe extern "C" fn tracking_history_latest(
 }
 
 /// # Safety
-/// `history` must be null or live. A non-null `out_event` must be aligned and
-/// writable for one event. Null output pointers return false.
+///
+/// `history` must be null or a live history handle. A non-null `out_event` must be
+/// aligned and writable for one event. If `out_event` is null, the function returns false.
 ///
 /// Since: FFI SDK 0.1.0 (earliest tagged release).
 #[unsafe(no_mangle)]
@@ -93,7 +96,9 @@ pub unsafe extern "C" fn tracking_history_get_closest(
 }
 
 /// # Safety
-/// `history` must be null or an owned, unborrowed handle from `tracking_history_new`.
+///
+/// `history` must be null or an owned handle from `tracking_history_new` that no other
+/// call is borrowing.
 ///
 /// Since: FFI SDK 0.1.0 (earliest tagged release).
 #[unsafe(no_mangle)]
