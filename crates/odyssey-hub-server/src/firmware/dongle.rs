@@ -14,7 +14,6 @@ mod layout {
 
 use std::time::Duration;
 
-use dfu_nusb::DfuNusb;
 use futures::StreamExt as _;
 use futures::io::{AsyncReadExt as _, Cursor};
 use sha2::{Digest as _, Sha256};
@@ -192,18 +191,19 @@ async fn enter_bootloader(target: &DongleTarget) -> Result<DongleTarget, DongleU
             error => error.into(),
         })?;
         let interface = device.claim_interface(interface).await?;
-        let dfu = DfuNusb::open(device, interface, 0).map_err(super::DfuError::from)?;
-        let dfu = dfu.into_async_dfu();
-        match dfu.detach().await {
-            Ok(()) if !dfu.will_detach() => {
-                let _ = dfu.usb_reset().await;
+        let dfu = super::dfu_download::open_dfu(device, interface, 0)
+            .await
+            .map_err(super::DfuError::from)?;
+        match super::dfu_download::detach(&dfu).await {
+            Ok(()) if !super::dfu_download::will_detach(&dfu) => {
+                let _ = super::dfu_download::host_reset(dfu).await;
             }
             Ok(()) => {}
             Err(dfu_nusb::Error::Transfer(
                 nusb::transfer::TransferError::Disconnected
                 | nusb::transfer::TransferError::Stall
                 | nusb::transfer::TransferError::Fault,
-            )) if dfu.will_detach() => {}
+            )) if super::dfu_download::will_detach(&dfu) => {}
             Err(error) => return Err(super::DfuError::from(error).into()),
         }
     }
@@ -314,7 +314,9 @@ async fn flash_application(
     let interface = super::find_dfu_interface(&device)?;
     let alt = super::find_alt_for_slot(&device, interface, "APP")?;
     let interface = device.claim_interface(interface).await?;
-    let dfu = DfuNusb::open(device, interface, alt).map_err(super::DfuError::from)?;
+    let dfu = super::dfu_download::open_dfu(device, interface, alt)
+        .await
+        .map_err(super::DfuError::from)?;
     let header = firmware_image::dfu_header(
         firmware_image::Component::DongleApp,
         image.len() as u32,
@@ -331,7 +333,7 @@ async fn flash_application(
         });
     };
     let reader = super::ProgressReader::new(reader, length, Some(progress));
-    super::dfu_download::download(&dfu, reader, length as u32)
+    super::dfu_download::download(dfu, reader, length as u32)
         .await
         .map_err(super::DfuError::from)?;
     on_progress(DongleUpdateProgress::Reconnecting);

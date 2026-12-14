@@ -2,23 +2,54 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use dfu_core::DfuProtocol;
-use dfu_core::asynchronous::{DfuASync, DfuAsyncIo};
+use dfu_core::asynchronous::{DfuAsync, DfuAsyncIo};
 use dfu_core::functional_descriptor::FunctionalDescriptor;
 use futures::io::AsyncRead;
 use nusb::transfer::TransferError;
 
 const CLASS_INTERFACE_OUT: u8 = 0x21;
 const DFU_DNLOAD: u8 = 1;
+const DFU_DETACH: u8 = 0;
 const DFU_CLRSTATUS: u8 = 4;
 const DFU_GETSTATE: u8 = 5;
 const DFU_ABORT: u8 = 6;
+
+// `DfuNusb::open` holds descriptor iterators across awaits, so its future is not `Send`.
+// Drive it to completion on a blocking thread instead.
+pub(super) async fn open_dfu(
+    device: nusb::Device,
+    interface: nusb::Interface,
+    alt: u8,
+) -> Result<dfu_nusb::DfuNusb, dfu_nusb::Error> {
+    let runtime = tokio::runtime::Handle::current();
+    tokio::task::spawn_blocking(move || {
+        runtime.block_on(dfu_nusb::DfuNusb::open(device, interface, alt))
+    })
+    .await
+    .map_err(std::io::Error::other)?
+}
+
+// `DfuAsync` holds a non-`Sync` progress callback, so borrowing it across an await is not `Send`.
+pub(super) async fn detach(dfu: &dfu_nusb::DfuNusb) -> Result<(), dfu_nusb::Error> {
+    dfu.write_control(CLASS_INTERFACE_OUT, DFU_DETACH, 1000, &[])
+        .await
+        .map(drop)
+}
+
+pub(super) fn will_detach(dfu: &dfu_nusb::DfuNusb) -> bool {
+    dfu.functional_descriptor().will_detach
+}
+
+pub(super) async fn host_reset(dfu: dfu_nusb::DfuNusb) -> Result<(), dfu_nusb::Error> {
+    dfu.usb_reset().await
+}
 
 pub(super) async fn open(
     device: nusb::Device,
     interface: nusb::Interface,
     alt: u8,
 ) -> Result<dfu_nusb::DfuNusb, dfu_nusb::Error> {
-    let dfu = dfu_nusb::DfuNusb::open(device, interface.clone(), alt)?;
+    let dfu = open_dfu(device, interface.clone(), alt).await?;
     let mut state = [0];
     let got = dfu.read_control(0xa1, DFU_GETSTATE, 0, &mut state).await?;
     if got != state.len() {
@@ -37,13 +68,13 @@ pub(super) async fn open(
 }
 
 struct ManifestationIo<'a, IO> {
-    inner: &'a IO,
+    inner: IO,
     end_accepted: &'a AtomicBool,
 }
 
 impl<IO> DfuAsyncIo for ManifestationIo<'_, IO>
 where
-    IO: DfuAsyncIo<Read = usize, Write = usize, Reset = (), Error = dfu_nusb::Error> + Sync,
+    IO: DfuAsyncIo<Read = usize, Write = usize, Reset = (), Error = dfu_nusb::Error> + Send + Sync,
 {
     type Read = usize;
     type Write = usize;
@@ -80,7 +111,7 @@ where
         Ok(written)
     }
 
-    async fn usb_reset(&self) -> Result<(), Self::Error> {
+    async fn usb_reset(self) -> Result<(), Self::Error> {
         self.inner.usb_reset().await
     }
 
@@ -99,17 +130,21 @@ where
 
 // Reader progress reaches 100% before the final data block is acknowledged.
 // Only an acknowledged zero-length DNLOAD puts subsequent errors in manifestation.
-pub(super) async fn download<IO, R>(io: &IO, reader: R, length: u32) -> Result<(), dfu_nusb::Error>
+pub(super) async fn download<IO, R>(io: IO, reader: R, length: u32) -> Result<(), dfu_nusb::Error>
 where
-    IO: DfuAsyncIo<Read = usize, Write = usize, Reset = (), Error = dfu_nusb::Error> + Sync,
+    IO: DfuAsyncIo<Read = usize, Write = usize, Reset = (), Error = dfu_nusb::Error> + Send + Sync,
+    IO::MemoryLayout: Send + Sync,
     R: AsyncRead + Unpin,
 {
     let end_accepted = AtomicBool::new(false);
-    let mut dfu = DfuASync::new(ManifestationIo {
+    let descriptor = *io.functional_descriptor();
+    let result = DfuAsync::new(ManifestationIo {
         inner: io,
         end_accepted: &end_accepted,
-    });
-    let result = dfu.download(reader, length).await;
+    })
+    .download(reader, length)
+    .await
+    .map(drop);
     match result {
         Ok(()) => {}
         Err(dfu_nusb::Error::Transfer(
@@ -118,8 +153,8 @@ where
             | TransferError::Fault
             | TransferError::Disconnected,
         )) if end_accepted.load(Ordering::Relaxed)
-            && io.functional_descriptor().will_detach
-            && !io.functional_descriptor().manifestation_tolerant =>
+            && descriptor.will_detach
+            && !descriptor.manifestation_tolerant =>
         {
             tracing::info!(
                 "Device reset during DFU manifestation; image still requires verification"
@@ -198,7 +233,7 @@ mod tests {
         clippy::unused_async_trait_impl,
         reason = "dfu-core declares these methods `async fn`; the test device answers at once"
     )]
-    impl DfuAsyncIo for Device {
+    impl DfuAsyncIo for &Device {
         type Read = usize;
         type Write = usize;
         type Reset = ();
@@ -294,7 +329,7 @@ mod tests {
             Ok(buffer.len())
         }
 
-        async fn usb_reset(&self) -> Result<(), Self::Error> {
+        async fn usb_reset(self) -> Result<(), Self::Error> {
             assert!(
                 !self.descriptor.will_detach,
                 "self-detaching device must not receive USB reset"
