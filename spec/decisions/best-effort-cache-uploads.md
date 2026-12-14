@@ -6,8 +6,8 @@
 
 - A binary cache changes how long a build takes and never what it produces. A missing entry is rebuilt.
 - The local push entrypoint builds the host graph and its lint for each outgoing revision, registers what may be published, and uploads it.
-- Unresolvable queue entries and unreadable archives each blocked publishing a commit when an upload failure stopped the push. Neither was a failure of the outgoing code.
-- CI builds and checks every commit whatever the workstation uploaded.
+- When an upload failure stopped the push, unresolvable queue entries and unreadable archives each kept a commit from being published. Neither was a problem in the code being pushed.
+- CI builds and checks every commit, regardless of what the workstation uploaded.
 
 ## Decision
 
@@ -23,4 +23,4 @@
 ## Rejected
 
 - *Upload before push, failing closed:* it made an optimisation a precondition of publishing code.
-- *Dropping the workstation's uploads and publishing from CI alone:* the workstation's builds then warm nothing. This becomes the better choice once CI jobs run on the workstation ([workstation-runners](workstation-runners.md)).
+- *Dropping the workstation's uploads and publishing from CI alone:* the workstation's builds would then add nothing to the cache. This becomes the better choice once CI jobs run on the workstation ([workstation-runners](workstation-runners.md)).

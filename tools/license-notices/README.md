@@ -1,14 +1,14 @@
 # Supplementary license notices
 
 `collect-cv-notices.py` reads license files from the exact sources resolved by
-Cargo. This directory supplies text for crates whose resolved source omits a
+Cargo. This directory supplies the text for crates whose resolved source has no
 license file.
 
 `eskf-MIT.txt` supplies the MIT permission text and credits Jørgen Nordmoen and
 contributors. The fork's manifest and the
 [upstream manifest](https://github.com/nordmoen/eskf-rs/blob/master/Cargo.toml)
 declare `MIT OR Apache-2.0` and name Jørgen Nordmoen as the author. The original
-source contains no copyright year, so this notice does not invent one. Odyssey
+source has no copyright year, so this notice does not give one. Odyssey
 uses the MIT option for redistribution. The fork also carries this notice in
 `third_party/eskf/LICENSE-MIT` in the private repository.
 
@@ -21,12 +21,15 @@ It does not copy the dated notice from a different upstream revision.
 
 ## Update the bundled notices
 
-Save the output of `cargo metadata --locked --format-version 1` from the public
-workspace, `firmware/lite1`, `firmware/legacy-atslite`, and the private
-`odyssey-cv` workspace. Run `tools/collect-cv-notices.py` with those four JSON
-paths and redirect its output to `THIRD_PARTY_NOTICES.txt`. Keep the public and
-private copies of the generated notice identical. Cargo's source cache must
-contain the resolved dependencies.
+Before you start, make sure Cargo's source cache contains the resolved
+dependencies.
+
+1. Save the output of `cargo metadata --locked --format-version 1` from each of
+   these workspaces: the public workspace, `firmware/lite1`,
+   `firmware/legacy-atslite`, and the private `odyssey-cv` workspace.
+2. Run `tools/collect-cv-notices.py` with those four JSON paths, and redirect its
+   output to `THIRD_PARTY_NOTICES.txt`.
+3. Make sure the public and private copies of the generated notice are identical.
 
 The collector follows normal dependency edges, including target-specific edges
 and procedural macros. It excludes development and build-script-only edges.
@@ -35,10 +38,10 @@ copyright notices, and the additional Unicode license. It stops when a license
 expression or a missing notice needs review.
 
 `lambda-twist` uses MPL-2.0. Its notice identifies the public source download for
-the exact version. The resolved source must match that download. Any local
-changes to MPL-covered files require publishing those changed files under the
-MPL and updating the source location before distributing the binary. This does
-not require publishing unrelated private Odyssey code.
+the exact version, and the resolved source must match that download. If you
+change any MPL-covered file locally, publish the changed files under the MPL and
+update the source location before you distribute the binary. Unrelated private
+Odyssey code does not have to be published.
 
 This notice collection covers the `odyssey-cv` dependency tree. Other Odyssey
 dependencies and separately packaged native libraries have their own notice

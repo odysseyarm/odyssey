@@ -1,10 +1,10 @@
-# First-Stage Bootloader for ATSlite (nRF5340)
+# First-stage bootloader for ATSlite (nRF5340)
 
-This is the first-stage bootloader. It implements the A/B DirectXIP (eXecute-In-Place) boot logic for the ATSlite board.
+This is the first-stage (stage 1) bootloader for the ATSlite board. It implements the A/B DirectXIP (eXecute-In-Place) boot logic.
 
-## Architecture Overview
+## Flash layout
 
-The ATSlite boots through a two-stage bootloader architecture in A/B DirectXIP mode:
+The ATSlite boots through two bootloader stages in A/B DirectXIP mode. The application core's flash is laid out as follows:
 
 ```
 ┌─────────────────────────────────────────────────────────┐
@@ -21,39 +21,43 @@ The ATSlite boots through a two-stage bootloader architecture in A/B DirectXIP m
 
 ## What is A/B DirectXIP?
 
-A/B DirectXIP is two features put together. DirectXIP (eXecute-In-Place) means applications run directly from flash, with no copy to RAM or to another slot. A/B slots means there are two firmware slots, and each can boot independently.
+A/B DirectXIP combines two features. DirectXIP (eXecute-In-Place) means applications run directly from flash, without being copied to RAM or to another slot. A/B slots means there are two firmware slots, and each can boot on its own.
 
-### The Two Slots:
+### The two slots
+
 - Slot A (0x00007000, 340K) is the primary application slot.
-- Slot B (0x0005C000, 344K) is the update/alternate slot.
+- Slot B (0x0005C000, 344K) is the update or alternate slot.
 
-### How It Works:
-1. Firmware is downloaded to the inactive slot. It has to be built for that slot's address.
-2. Boot state is updated to try the new slot.
+### How it works
+
+1. Firmware is downloaded to the inactive slot. It must be built for that slot's address.
+2. The boot state is updated to try the new slot.
 3. The device resets and boots from the new slot.
-4. If the app confirms boot, the update was successful and the new slot becomes active.
-5. If the app doesn't confirm, the bootloader rolls back to the previous slot automatically after 1 failed boot.
+4. If the application confirms the boot, the update succeeded and the new slot becomes active.
+5. If the application doesn't confirm the boot, the bootloader automatically rolls back to the previous slot after 1 failed boot.
 
-### Benefits:
-Boot is fast. There is nothing to copy, so the bootloader validates and jumps. Updates are safe because new firmware that fails gets rolled back automatically, and since the previous firmware stays intact during an update the device is always bootable. Flash wear stays low with no swap operations.
+### Benefits
 
-### Trade-offs:
-Two builds are required, because firmware must be built for both slot addresses. Flash usage is larger as well. Both slots need space.
+Boot is fast: there is nothing to copy, so the bootloader validates the image and jumps to it. Updates are safe because a new image that fails is rolled back automatically. The previous image stays intact during an update, so the device is always bootable. Flash wear stays low because nothing is swapped.
 
-## Boot Process
+### Trade-offs
 
-The first-stage bootloader does the following on every boot:
+Every release needs two builds, because firmware must be built for both slot addresses. Flash usage is also larger, because both slots need space.
 
-1. Read boot state from flash (0x00006000). It records which slot is active, whether a pending update is waiting to be tried, and how many boot attempts there have been.
-2. Try the pending slot, if it is different from the active one. This is a trial boot from the pending slot, and it increments the boot counter.
-3. Check the boot counter. If boot_counter >= 2, roll back to the other slot. This prevents infinite boot loops.
-4. Try the active slot. This is the normal boot, from the last confirmed working slot.
-5. Fall back to the other slot. The alternate slot is tried if the active one fails.
-6. Fall back to Stage 2. The second-stage bootloader boots for recovery/DFU.
+## Boot process
 
-## Boot State Tracking
+On every boot, the first-stage bootloader does the following:
 
-The bootloader maintains state in the BOOTLOADER_STATE partition (0x00006000):
+1. Reads the boot state from flash (0x00006000). The boot state records which slot is active, whether a pending update is waiting to be tried, and how many boot attempts there have been.
+2. Tries the pending slot, if it differs from the active slot. This is a trial boot, and it increments the boot counter.
+3. Checks the boot counter. If `boot_counter >= 2`, it rolls back to the other slot. This prevents infinite boot loops.
+4. Tries the active slot. This is the normal boot, from the last confirmed working slot.
+5. Falls back to the other slot if the active slot fails.
+6. Falls back to stage 2. The second-stage bootloader boots for recovery or DFU.
+
+## Boot state tracking
+
+The bootloader keeps its state in the BOOTLOADER_STATE partition (0x00006000):
 
 ```rust
 struct BootState {
@@ -65,18 +69,25 @@ struct BootState {
 }
 ```
 
-### Boot Counter Rollback:
-- `boot_counter == 0`: fresh boot or confirmed boot
-- `boot_counter == 1`: first boot attempt (normal)
-- `boot_counter >= 2`: the app failed to confirm, so the bootloader rolls back
+### Boot counter rollback
 
-## Image Validation
+| `boot_counter` | Meaning |
+|---|---|
+| `0` | Fresh boot or confirmed boot |
+| `1` | First boot attempt (normal) |
+| `>= 2` | The application failed to confirm, so the bootloader rolls back |
 
-Validation starts with the magic number (`0x77c2_95f3`), which is compatible with embassy-boot. Images marked `BOOT_FLAG_BAD` are skipped. The vector table has to be valid too: stack pointer in RAM, thumb bit on the reset vector.
+## Image validation
 
-## Application Integration
+The bootloader boots an image only if it passes these checks:
 
-Your application must call `BootConfirmation::confirm_boot()` after successful initialization:
+- The magic number is `0x77c2_95f3`, which is compatible with embassy-boot.
+- The image is not marked `BOOT_FLAG_BAD`. Marked images are skipped.
+- The vector table is valid: the stack pointer is in RAM and the reset vector has the Thumb bit set.
+
+## Application integration
+
+Your application must call `BootConfirmation::confirm_boot()` after it initializes successfully:
 
 ```rust
 use atslite_boot_api::BootConfirmation;
@@ -94,7 +105,9 @@ async fn main(_spawner: Spawner) {
 }
 ```
 
-### Firmware Update Process:
+### Firmware update process
+
+To install an update, the application writes the new image to the update slot, marks that slot for boot, and resets the device:
 
 ```rust
 // 1. Get the update slot address
@@ -110,9 +123,9 @@ BootConfirmation::mark_other_slot_for_boot(nvmc).unwrap();
 cortex_m::peripheral::SCB::sys_reset();
 ```
 
-## Building Firmware for Both Slots
+## Building firmware for both slots
 
-Every firmware release needs two builds:
+Every firmware release needs two builds, one for each slot:
 
 ```bash
 # Build for Slot A (0x00007000)
@@ -126,9 +139,19 @@ mv target/release/app app-v1.0.0-slotB.bin
 
 Your linker script should use `$SLOT_ADDR` to set the correct flash origin.
 
+## Network core updates
+
+DirectXIP mode rules out the traditional swap mechanism for net core updates, so the application firmware updates the network core. Updates are sent over IPC (Inter-Process Communication) through shared memory regions. The application can write directly to net core flash or use RAM boot.
+
+For reference on network core IPC update mechanisms, see the Zephyr MCUboot documentation.
+
+## Size constraints
+
+The first-stage bootloader must fit in 8KB (0x2000 bytes). It fits today with LTO enabled (`lto = 'fat'`), size optimization (`opt-level = 'z'`), and minimal dependencies. It has no USB and no DFU protocol.
+
 ## Building
 
-From the repository root:
+From the repository root, run:
 
 ```bash
 cargo xtask firmware legacy-atslite build-stage1
@@ -136,28 +159,18 @@ cargo xtask firmware legacy-atslite build-stage1
 
 ## Flashing
 
-Flash to address 0x00000000:
+Flash the bootloader to address 0x00000000:
 
 ```bash
 probe-rs download --chip nRF5340_xxAA --format Bin firmware/legacy-atslite-stage1-bootloader/target/thumbv8m.main-none-eabihf/release/legacy-atslite-stage1-bootloader 0x00000000
 ```
 
-Or use:
+Or use `cargo flash`:
 ```bash
 cargo flash --release --chip nRF5340_xxAA
 ```
 
-## Network Core Updates
+## See also
 
-DirectXIP mode rules out the traditional swap mechanism for NetCore updates. The application firmware is responsible for updating NetCore. Updates are transferred via IPC (Inter-Process Communication) using shared memory regions, and the application can write directly to NetCore flash or use RAM boot.
-
-See the Zephyr MCUboot documentation for reference on network core IPC update mechanisms.
-
-## Size Constraints
-
-The first-stage bootloader must fit in 8KB (0x2000 bytes). It gets there today with LTO enabled (`lto = 'fat'`), size optimization (`opt-level = 'z'`), and minimal dependencies. No USB. No DFU protocol.
-
-## See Also
-
-- `firmware/legacy-atslite-bootloader/` is the second-stage bootloader, with the DFU functionality.
-- `firmware/memory/memory-atslite.kdl` is the complete memory layout specification.
+- [`firmware/legacy-atslite-bootloader/`](../legacy-atslite-bootloader/README.md): the second-stage bootloader, with the DFU functionality.
+- [`firmware/memory/memory-atslite.kdl`](../memory/memory-atslite.kdl): the complete memory layout specification.

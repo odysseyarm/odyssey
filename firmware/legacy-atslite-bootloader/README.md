@@ -1,68 +1,62 @@
-# Second-Stage Bootloader for ATSlite (nRF5340)
+# Second-stage bootloader for ATSlite (nRF5340)
 
-This is the second-stage bootloader for the ATSlite board. It provides DFU (Device Firmware Update) over USB, using `embassy-boot` to interact with flash and `embassy-usb-dfu` for the USB DFU protocol.
+This is the second-stage (stage 2) bootloader for the ATSlite board. It updates firmware over USB DFU (Device Firmware Update). It uses `embassy-boot` to access flash and `embassy-usb-dfu` for the USB DFU protocol.
 
-## Two-Stage Boot Architecture
+## Flash layout
 
-This bootloader is stage 2 of a two-stage system. Flash is divided like this:
+This bootloader is stage 2 of a two-stage boot system. Flash is divided as follows:
 
-- Stage 1 (8K @ 0x00000000) validates and boots images using DirectXIP.
-- Stage 2 (16K @ 0x00002000) is this bootloader. It handles USB DFU updates.
-- Application (340K @ 0x00007000) is the main application firmware.
-- DFU Slot (344K @ 0x0005C000) is the download slot for new firmware.
+| Region | Size | Start | Contents |
+|---|---|---|---|
+| Stage 1 | 8K | `0x00000000` | Validates and boots images using DirectXIP. |
+| Stage 2 | 16K | `0x00002000` | This bootloader. It handles USB DFU updates. |
+| Application | 340K | `0x00007000` | The main application firmware. |
+| DFU slot | 344K | `0x0005C000` | Where new firmware is downloaded. |
 
-## DirectXIP Mode
+## Supported features
 
-The system uses DirectXIP (eXecute-In-Place). Images run directly from their flash slot, with no swap or copy operations between slots, which is where it departs from a traditional bootloader. The first-stage bootloader handles boot selection. This stage mostly manages DFU download and validation.
+The bootloader is compatible with USB DFU 1.1 and exposes three alt interfaces:
 
-## Usage
+| Alt | Target | Used for |
+|---|---|---|
+| 0 | Inactive app bank | Application updates |
+| 1 | Network core | Net core updates |
+| 2 | Bootloader | Bootloader self-updates by swap |
 
-### Building
+On Windows, the WinUSB driver is assigned automatically. Each DFU transfer begins with the firmware-image integrity header (component, payload length, and SHA-256). The bootloader verifies the payload hash before it marks the image for boot. The header detects corruption but does not authenticate the publisher. The bootloader updates itself by swap with rollback protection, and it calls `mark_booted()` after a successful boot to prevent rollback.
 
-From the repository root:
+## DirectXIP mode
 
-```bash
-cargo xtask firmware legacy-atslite build-bootloader
-```
+The system uses DirectXIP (eXecute-In-Place): each image runs directly from its flash slot. Unlike a traditional bootloader, nothing is swapped or copied between slots. The first-stage bootloader selects which image to boot. This stage mostly downloads and validates DFU images.
 
-### Flashing
+This stage2 is version 0.0.6, the first with the integrity-header format. Legacy ATS Lite's flash layout did not change from earlier stage2 releases (`0.0.1` to `0.0.5`), so there is no factory-update boundary and units update over USB.
 
-Flash to address 0x00002000:
+## DFU mode
 
-```bash
-probe-rs download --chip nRF5340_xxAA --format Bin firmware/legacy-atslite-bootloader/target/thumbv8m.main-none-eabihf/release/legacy-atslite-bootloader 0x00002000
-```
+The bootloader enters DFU mode in two cases:
 
-Or use:
-```bash
-cargo flash --release --chip nRF5340_xxAA
-```
+- The application calls `embassy_boot::FirmwareUpdater::mark_dfu()` and resets.
+- No valid application image exists to boot.
 
-The first-stage bootloader has to be flashed as well, at 0x00000000.
+In DFU mode, the bootloader exposes a USB DFU interface, downloads new firmware to the DFU slot, and marks the image for boot. It then resets, and stage 1 boots the new firmware.
 
-## DFU Mode
+## Network core updates
 
-The bootloader enters DFU mode when the application calls `embassy_boot::FirmwareUpdater::mark_dfu()` and resets. It also ends up there when no valid application image exists to boot.
+The application updates the network core, not the bootloader, because of DirectXIP constraints. The application downloads net core firmware through its normal update mechanism and sends the image over IPC to the network core. The network core can then be updated by RAM boot or by a direct flash write.
 
-Once in DFU mode it exposes a USB DFU interface, downloads new firmware to the DFU slot, and marks the image for boot. Then it resets, and stage 1 boots the new firmware.
+For net core update procedures, see the main application documentation.
 
-## Network Core Updates
+## Watchdog
 
-Network core updates are the application's job. DirectXIP constraints keep them out of the bootloader. The application downloads NetCore firmware through its normal update mechanism and transfers the image over IPC to the network core, which can then be updated via RAM boot or a direct flash write.
+Stage 2 starts the hardware watchdog (WDT0) with a 60-second timeout. Once started, the watchdog can't be stopped, and it keeps running after the bootloader hands over to the application.
 
-See the main application documentation for NetCore update procedures.
+Stage 1 could start the watchdog instead. Starting it in stage 2 means a stage2 bootloader update can change the watchdog configuration, which leaves more room for future changes.
 
-## Watchdog Requirements
+### Application requirements
 
-Stage 2 starts a hardware watchdog (WDT0) with a **60-second timeout**. Once started it **cannot be stopped**, and it keeps running after the bootloader hands over to the application.
+Your application must feed the watchdog, or the system resets. The watchdog is already running when the application starts, so the application only needs a handle to it.
 
-Stage 1 could have started it. Starting it in stage2 means the watchdog configuration can be changed through a stage2 bootloader update, which leaves more room for future changes.
-
-### Application Requirements
-
-Your application **must** feed the watchdog, or the system resets. The stage2 bootloader already started it, so what you need is a handle to the running watchdog.
-
-Option 1 is to get a WatchdogHandle from the already-running watchdog:
+To get a `WatchdogHandle` from the running watchdog:
 
 ```rust
 // The watchdog is already running (started by bootloader)
@@ -81,7 +75,7 @@ let (_wdt, [wdt_handle]) = Watchdog::try_new(p.WDT0, wdt_config)
 wdt_handle.pet();
 ```
 
-Option 2 is a background task. This is the recommended one:
+The recommended approach is to feed the watchdog from a background task:
 
 ```rust
 #[embassy_executor::task]
@@ -100,38 +94,46 @@ let (_wdt, [wdt_handle]) = Watchdog::try_new(p.WDT0, wdt_config)
 spawner.spawn(watchdog_feeder(wdt_handle).expect("Failed to spawn watchdog feeder"));
 ```
 
-The stage2 bootloader feeds the watchdog on its own while it runs. Your app takes over after boot.
+The stage2 bootloader feeds the watchdog while it runs. Your application takes over after boot.
 
-## Features
+## Version record
 
-The bootloader is USB DFU 1.1 compatible and exposes 3 alt interfaces:
+The last 60 bytes of the stage2 region hold the bootloader's `bootloader_info::BootloaderInfo` record:
 
-- Alt 0: Inactive App Bank (for app updates)
-- Alt 1: Network Core (for netcore updates)
-- Alt 2: Bootloader (for bootloader self-updates via swap)
+| Field | Content |
+|---|---|
+| Magic | `OBLS` (`0x4F424C53`) |
+| Length | One byte |
+| Version | The full version text (`ODYSSEY_COMPONENT_VERSION`), at most 52 UTF-8 bytes, zero-padded |
 
-On Windows the WinUSB driver is assigned automatically. DFU transfers begin with
-the firmware-image integrity header (component, payload length and
-SHA-256); the bootloader verifies payload hash before marking image for boot.
-The header detects corruption but does not authenticate publisher. This stage2
-is version 0.0.6, the first of the integrity-header format. Legacy ATS Lite's
-flash layout did not change from earlier stage2 releases (`0.0.1` to `0.0.5`),
-so there is no factory-update boundary and units update over USB. The bootloader updates itself by
-swap with rollback protection, and it calls `mark_booted()` on successful boot
-to prevent rollback.
+`build.rs` stamps the version text with `component_version_for`. A published build reports the plain Cargo version. A local or Nightly build reports a `-dev` or `-nightly` identity. `build.rs` also places the `.bootloader_info` section at the record address with a linker script, so the `.bin` image is padded to the full region.
 
-## See Also
+The application reads the record and answers `PropKind::BootloaderVersion` with it. The answer is empty when the magic is missing, which means the bootloader has no record. The same text is the USB DFU firmware version.
 
-- `firmware/legacy-atslite-stage1-bootloader/` holds the first-stage bootloader with the DirectXIP logic.
-- `firmware/memory/memory-atslite.kdl` is the complete memory layout specification.
+## Building
 
-## Version Record
+From the repository root, run:
 
-The last 60 bytes of the stage2 region hold the bootloader's `bootloader_info::BootloaderInfo`: the magic
-`OBLS` (`0x4F424C53`), one length byte, and the full version text (`ODYSSEY_COMPONENT_VERSION`, at most 52 UTF-8
-bytes) zero-padded. `build.rs` stamps that text with `component_version_for`: a published build reports the plain
-Cargo version, a local or Nightly build a `-dev`/`-nightly` identity. It also places the `.bootloader_info` section
-at the record address with a linker script, so the `.bin` image is padded to the full region. The application reads
-the record and answers `PropKind::BootloaderVersion` with it, empty when the magic is missing (a bootloader without
-the record). The same text is the USB DFU firmware version.
+```bash
+cargo xtask firmware legacy-atslite build-bootloader
+```
 
+## Flashing
+
+Flash the bootloader to address 0x00002000:
+
+```bash
+probe-rs download --chip nRF5340_xxAA --format Bin firmware/legacy-atslite-bootloader/target/thumbv8m.main-none-eabihf/release/legacy-atslite-bootloader 0x00002000
+```
+
+Or use `cargo flash`:
+```bash
+cargo flash --release --chip nRF5340_xxAA
+```
+
+The first-stage bootloader must also be flashed, at 0x00000000.
+
+## See also
+
+- [`firmware/legacy-atslite-stage1-bootloader/`](../legacy-atslite-stage1-bootloader/README.md): the first-stage bootloader, with the DirectXIP logic.
+- [`firmware/memory/memory-atslite.kdl`](../memory/memory-atslite.kdl): the complete memory layout specification.

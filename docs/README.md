@@ -26,7 +26,7 @@ Odyssey keeps contributor instructions, development references, SDK guides, and 
 | Install the Desktop binary on NixOS | [NixOS installation](install/nixos.md) |
 | Build an integration with the client SDK | [SDK guide](sdk/index.md) |
 
-The [website](https://odysseyarm.com/) owns Desktop user instructions. It also publishes the SDK pages from `docs/sdk/` and the [Rust API reference](https://odysseyarm.com/api/latest/).
+Desktop user instructions are on the [website](https://odysseyarm.com/). The website also publishes the SDK pages from `docs/sdk/` and the [Rust API reference](https://odysseyarm.com/api/latest/).
 
 ## Component references
 
@@ -35,4 +35,4 @@ The [website](https://odysseyarm.com/) owns Desktop user instructions. It also p
 - [Autocalibration markers](../crates/odyssey-autocalib/MARKERS.md) and the [calibration board](../crates/odyssey-autocalib/tools/BOARD.md) describe calibration geometry and measurements.
 - [Odyssey Stage](../crates/odyssey-stage-app/README.md) describes scene authoring for tracking experiments.
 
-Tracking implementation details live alongside the code in the private `odyssey-cv` repository. Private lab provisioning and operator access belong in the infrastructure repository.
+Tracking implementation details are documented beside the code in the private `odyssey-cv` repository. Private lab provisioning and operator access belong in the infrastructure repository.

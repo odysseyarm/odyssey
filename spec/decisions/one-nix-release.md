@@ -8,7 +8,7 @@
 - Nix 2.35 stores those records in a different cache directory and format from 2.34, and gives some content-addressed outputs different store paths.
 - With 2.34 on the workstation and 2.35 on CI, neither could use what the other uploaded.
 - Some queued builds made under Nix 2.34 have valid output paths but no output mapping that Nix 2.35 can resolve. The outputs remain in the store.
-- Nix 2.35.3 does not verify the signatures on those records when it downloads them. A store that trusted only an unrelated key accepted a record, tested once.
+- Nix 2.35.3 does not verify the signatures on those records when it downloads them. In one test, a store that trusted only an unrelated key accepted a record.
 
 ## Decision
 
@@ -18,10 +18,10 @@
 ## Accepted
 
 - **An upgrade that changes content-addressed cache formats can make the next builds cold.** Compatibility is checked before the pins change.
-- **Unresolvable upload queue entries require explicit recovery or removal.** An upgrade does not authorise discarding valid queued outputs.
+- **Unresolvable upload queue entries require explicit recovery or removal.** An upgrade is not a reason to discard valid queued outputs.
 - **Who can write to the cache buckets is the security boundary** for content-addressed outputs until Nix verifies record signatures.
 
 ## Rejected
 
 - *The setup action's default Nix on CI:* it follows upstream releases, so the two sides drift apart without a change in the repository.
-- *The newest release on CI and the distribution's on the workstation:* they met only by accident.
+- *The newest release on CI and the distribution's on the workstation:* they matched only by chance.

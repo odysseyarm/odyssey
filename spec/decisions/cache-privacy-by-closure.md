@@ -7,7 +7,7 @@
 - The `odyssey-cv` source is private, and so is everything compiled from it except the reviewed desktop binary.
 - Nix records every store path an output refers to, and every input of the derivation that built it. A closure query answers whether a path depends on the private source.
 - A scanner that opened every file and archive in an upload, looking for the private source's bytes, refused the whole upload on any format it could not read. A symlinked zstd archive and an lzip file inside a nixpkgs source tarball each blocked every push until the scanner was patched.
-- That scanner read every source tarball in the closure. A dry run over the workstation's queue took about 12 minutes, measured once.
+- That scanner read every source tarball in the closure. In one measurement, a dry run over the workstation's queue took about 12 minutes.
 
 ## Decision
 
@@ -23,5 +23,5 @@
 
 ## Rejected
 
-- *Scanning payload contents for the private source's bytes:* every archive format needs a reader that is kept working, an unreadable file blocks all uploads, and the case it adds over the closure check is the one review already covers.
-- *Scanning only Odyssey's own outputs:* the format failures came from third-party paths, so this would have removed most of them, but it keeps a second mechanism for the same reviewed case.
+- *Scanning payload contents for the private source's bytes:* every archive format needs a reader that is kept working, an unreadable file blocks all uploads, and the only case it catches that the closure check misses is one that review already covers.
+- *Scanning only Odyssey's own outputs:* the format failures came from third-party paths, so this would have removed most of them, but it still keeps a second mechanism for a case that review already covers.

@@ -4,7 +4,7 @@ Odyssey publishes SDK guides on its website and keeps contributor, development, 
 
 ## Page placement
 
-The [documentation index](../README.md) links the supported entrypoints.
+The [documentation index](../README.md) links the supported entry points.
 Contribution workflow belongs in the root [CONTRIBUTING.md](../../CONTRIBUTING.md).
 Development guides describe how to change and verify the system. Tool guides
 describe commands and hardware operations. Architecture contracts and their
@@ -20,27 +20,29 @@ Delete obsolete instructions rather than preserving them as migration history.
 
 The website serves public `odyssey-protocol` and `odyssey-hub-client` rustdoc at
 `/api/master/` and `/api/<Desktop version>/`. `/api/latest/` links to the highest
-documented stable Desktop version. Master is unreleased.
+documented stable Desktop version. `/api/master/` documents unreleased code.
 
 The [Rustdoc workflow](../../.github/workflows/rustdoc.yml) builds from the
 standalone FFI workspace without resolving the private tracking dependency.
-The website imports its master Actions artifact and versioned Desktop release
-archives. To publish documentation for an existing stable release, dispatch the
-workflow with its version and matching `odyssey-desktop-vX.Y.Z` tag.
-This publishes documentation without republishing application or firmware binaries.
+The website imports the workflow's master Actions artifact and the versioned
+Desktop release archives. To publish documentation for an existing stable
+release, run the workflow manually with the release's version and its matching
+`odyssey-desktop-vX.Y.Z` tag. This publishes only the documentation; application
+and firmware binaries are not republished.
 
-For local documentation, enter the development shell and run:
+To build the documentation locally, enter the development shell and run:
 
 ```sh
 cargo doc --locked --offline --manifest-path sdk/odyssey-hub-client-ffi/Cargo.toml \
   --no-deps -p odyssey-protocol -p odyssey-hub-client --open
 ```
 
-The workflow checks FFI and UniFFI for repeated `Since` labels on pull requests
-and pushes to `master` that touch either SDK or its dependencies, and on weekly
-builds. Pull requests run a read-only check. On `master`, the workflow copies the
-public Rust docs before building the SDK pages to keep them out of the website
-archive. Release builds check only the two published Rust crates.
+The workflow checks the FFI and UniFFI docs for repeated `Since` labels on
+weekly builds, and on pull requests and pushes to `master` that touch either SDK
+or its dependencies. On pull requests the check is read-only. On `master`, the
+workflow copies the public Rust docs before building the SDK pages to keep them
+out of the website archive. Release builds check only the two published Rust
+crates.
 
 To check both SDKs locally, run these commands from the repository root:
 
@@ -84,16 +86,16 @@ a full GitHub URL.
 Keep raw HTML, curly braces, and `<` out of prose, because the site compiles
 pages as MDX. Put them in backticks.
 
-API details belong in doc comments, where they are defined, which leaves these
-pages to explain concepts and show how the pieces fit.
+Put API details in doc comments, next to the items they describe. These pages
+explain concepts and show how the pieces fit together.
 
 ## Diagrams
 
 The SVGs in `sdk/images/` come out of
-[`sdk/images/generate.py`](../sdk/images/generate.py). Edit the script and rerun
-it, and leave the SVGs themselves alone. Its header says what it needs. The
-colors come from CSS variables
-(`--oa-dg-fg`, `--oa-dg-accent`, …) so the site can theme them, and when GitHub
-shows a diagram as a plain image it falls back to light or dark colors by
-`prefers-color-scheme`. New diagrams keep that pattern: no external fonts, no
-`id` attributes, and one root `class="odg"`.
+[`sdk/images/generate.py`](../sdk/images/generate.py). To change a diagram,
+edit the script and rerun it. Do not edit the SVGs directly. The script's header lists
+what it needs. The colors come from CSS variables
+(`--oa-dg-fg`, `--oa-dg-accent`, …) so the site can theme them. When GitHub
+shows a diagram as a plain image, it falls back to light or dark colors by
+`prefers-color-scheme`. New diagrams follow the same pattern: no external fonts,
+no `id` attributes, and one root `class="odg"`.
