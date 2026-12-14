@@ -24,9 +24,32 @@ services.odyssey = {
 
 The module writes `/etc/odyssey/policy.json` and installs scoped udev rules for
 Odyssey trackers, marker boards, dongles, and their USB update modes. Access is
-granted to the active local session through `uaccess`. Headless services need
-separate device permissions. Rebuild the system and reconnect connected devices
-to apply the rules.
+granted to the active local session through `uaccess`. For a headless service,
+set `services.odyssey.headless = true;` and add only its service account to the
+`odyssey` group. Group members can open devices even without a local session.
+The module does not grant access to J-Link probes or YKUSH hubs.
+
+Run `sudo nixos-rebuild switch` with your usual flake arguments, then unplug
+and reconnect the devices. Restart any service whose group membership changed.
+
+### Check USB access
+
+Run `lsusb -d 1915:` from a terminal in the active desktop session. An ATS Lite
+reports `1915:5211` in application mode and `1915:5221` in DFU mode. The legacy
+model uses `1915:5210` and `1915:5220`, respectively.
+
+For `Bus 003 Device 097`, check that you can open the USB node for reading and
+writing without `sudo`:
+
+```sh
+(exec 3<>/dev/bus/usb/003/097)
+```
+
+Use the bus and device numbers from your own output. A successful open exits
+silently. Repeat the check in DFU mode with the new device number. Listing a
+device alone does not prove that Desktop can open it.
+
+### Offline mode
 
 For an offline deployment, add the machine policy to the same module:
 
