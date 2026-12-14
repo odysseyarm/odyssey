@@ -11,6 +11,7 @@ use crate::power;
 
 pub static SOC_PERCENT: AtomicU8 = AtomicU8::new(0);
 pub static VBUS_PRESENT: AtomicBool = AtomicBool::new(false);
+pub static CHARGE_COMPLETE: AtomicBool = AtomicBool::new(false);
 
 /// Re-derives the LED state from the last battery reading and the BLE connection. Call it when
 /// the BLE connection changes so the LED reacts without waiting for the next battery tick.
@@ -19,7 +20,9 @@ pub async fn update_led_for_ble_state() {
     let soc = SOC_PERCENT.load(Ordering::Relaxed) as f32;
     let ble_connected = crate::pmic_leds::is_ble_connected();
 
-    let led_state = crate::pmic_leds::LedState::from_battery(vbus_present, soc, ble_connected);
+    let charged = CHARGE_COMPLETE.load(Ordering::Relaxed);
+    let led_state =
+        crate::pmic_leds::LedState::from_battery(vbus_present, charged, soc, ble_connected);
     crate::pmic_leds::set_state_seamless_global(led_state).await;
 }
 
@@ -170,6 +173,18 @@ pub async fn power_state_task(
             }
         };
 
+        // A failed read leaves the light on plain charging; the fuel gauge sample is still valid.
+        let charged = match pmic.lock().await.get_charger_status().await {
+            Ok(status) => status.is_charging_complete,
+            Err(error) => {
+                defmt::error!(
+                    "[fg] charger status read failed: {:?}",
+                    defmt::Debug2Format(&error)
+                );
+                false
+            }
+        };
+
         let soc = match gauge.update(v, i, t, dt, vbus_present) {
             Ok(soc) => soc,
             Err(error) => {
@@ -182,11 +197,13 @@ pub async fn power_state_task(
 
         SOC_PERCENT.store(soc as u8, Ordering::Relaxed);
         VBUS_PRESENT.store(vbus_present, Ordering::Relaxed);
+        CHARGE_COMPLETE.store(charged, Ordering::Relaxed);
 
         defmt::trace!("[fg] soc={} %  vbus={}", soc, vbus_present);
 
         let ble_connected = crate::pmic_leds::is_ble_connected();
-        let led_state = crate::pmic_leds::LedState::from_battery(vbus_present, soc, ble_connected);
+        let led_state =
+            crate::pmic_leds::LedState::from_battery(vbus_present, charged, soc, ble_connected);
         leds.set_state_seamless(led_state).await;
     }
 }

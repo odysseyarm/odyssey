@@ -34,6 +34,7 @@ pub enum LedState {
 
     // Battery level, BLE disconnected.
     BattCharging,
+    BattCharged,
     BattShutoff,
     BattLow,
     BattMed,
@@ -41,6 +42,7 @@ pub enum LedState {
 
     // Battery level, BLE connected.
     BleBattCharging,
+    BleBattCharged,
     BleBattShutoff,
     BleBattLow,
     BleBattMed,
@@ -57,21 +59,32 @@ impl LedState {
             LedState::BattLow
             | LedState::BattMed
             | LedState::BattHigh
+            | LedState::BleBattCharged
             | LedState::BleBattShutoff
             | LedState::BleBattLow
             | LedState::BleBattMed
             | LedState::BleBattHigh => (1000, 4000),
 
             // Solid: re-applied every 250 ms.
-            LedState::Off | LedState::ProgramError | LedState::BattShutoff => (250, 0),
+            LedState::Off
+            | LedState::ProgramError
+            | LedState::BattShutoff
+            | LedState::BattCharged => (250, 0),
 
             LedState::BattCharging | LedState::BleBattCharging => (1000, 4000),
         }
     }
 
     /// Picks the battery state for `soc` in percent: charging wins, then 0 / ≤25 / ≤65 / above.
-    pub fn from_battery(charging: bool, soc: f32, ble_connected: bool) -> Self {
-        if charging {
+    /// `charged` is the charger's own full-charge flag and only matters while `charging`.
+    pub fn from_battery(charging: bool, charged: bool, soc: f32, ble_connected: bool) -> Self {
+        if charging && charged {
+            if ble_connected {
+                LedState::BleBattCharged
+            } else {
+                LedState::BattCharged
+            }
+        } else if charging {
             if ble_connected {
                 LedState::BleBattCharging
             } else {
@@ -216,6 +229,7 @@ fn color_for(state: LedState, frame_idx: u8) -> (bool, bool, bool) {
             }
         }
         LedState::BattCharging => RGB_RED,
+        LedState::BattCharged => RGB_GRN,
         LedState::BattShutoff => RGB_RED,
         LedState::BattLow => {
             if frame_idx == 0 {
@@ -236,6 +250,13 @@ fn color_for(state: LedState, frame_idx: u8) -> (bool, bool, bool) {
                 RGB_GRN
             } else {
                 RGB_OFF
+            }
+        }
+        LedState::BleBattCharged => {
+            if frame_idx == 0 {
+                RGB_BLU
+            } else {
+                RGB_GRN
             }
         }
         LedState::BleBattCharging => {
