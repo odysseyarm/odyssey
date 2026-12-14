@@ -358,6 +358,14 @@ pub(crate) fn show_home(cx: &mut App) {
     });
 }
 
+pub(crate) fn calibrating(cx: &App) -> bool {
+    cx.global::<MainWindow>()
+        .shell
+        .read(cx)
+        .calibration
+        .is_some()
+}
+
 pub(crate) fn activate_main(cx: &mut App) {
     let window = cx.global::<MainWindow>().window;
     cx.activate(true);
@@ -441,6 +449,7 @@ pub(crate) fn launch(cx: &mut App) {
         window,
         shell: shell.clone(),
     });
+    crate::remote::init(cx);
     let cancel = CancellationToken::new();
     let corruption = shell.read(cx).corruption.clone();
     tray::start(cancel.clone(), window, cx);

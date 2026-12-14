@@ -9,6 +9,14 @@ Odyssey Desktop combines the GPUI application with the local hub client and devi
 - [Offline Desktop](../../crates/odyssey-desktop/OFFLINE.md) documents offline policy, firmware packs, and network behavior.
 - [Tracking regression tests](../tools/tracking-regression.md).
 
+## Remote control
+
+On the TV, open Settings → Remote control and choose a trusted private network. Desktop listens on the selected IPv4 address on TCP port 8765 until you disable remote control or quit. The browser uses Dioxus pages served by Desktop, not the local Hub socket. No SDK update or internet connection is required.
+
+Scan the QR code or enter the HTTPS address in a browser on the same network. Desktop generates a self-signed certificate for each address. Compare the browser's SHA-256 fingerprint with the one on the TV before accepting a certificate warning. If the browser can't show the fingerprint or your network requires a trusted certificate, set `ODYSSEY_REMOTE_CERT` and `ODYSSEY_REMOTE_KEY` to PEM file paths before starting Desktop. The certificate must cover the selected IP address. Don't share the generated PEM file: it includes the private key.
+
+Enter the two-minute pairing code and approve the request on the TV. Desktop remembers approved browsers. Revoke individual browsers in Settings when access is no longer needed. You can select a display and tracker from the browser and start calibration or Zero. Finish those workflows on the TV.
+
 ## Simulator checks
 
 Simulator support requires the `sim` feature at build time and `--sim` or `ODYSSEY_SIM=1` at runtime. The `--no-discovery` option leaves physical devices, dongles, and Bluetooth discovery untouched. GUI automation uses simulator mode with discovery disabled, isolated temporary configuration, and private runtime directories.
