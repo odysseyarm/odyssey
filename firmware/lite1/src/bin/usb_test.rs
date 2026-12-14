@@ -76,8 +76,10 @@ async fn main(spawner: Spawner) {
     ));
     let mut interface = function.interface();
     let mut alt = interface.alt_setting(0xFF, 0, 0, None);
-    let _ep_out = alt.endpoint_bulk_out(None, 64);
-    let _ep_in = alt.endpoint_bulk_in(None, 64);
+    let mut options = embassy_usb::EndpointOptions::new();
+    options.max_packet_size = Some(64);
+    let _ep_out = alt.endpoint_bulk_out(None, options);
+    let _ep_in = alt.endpoint_bulk_in(None, options);
     drop(function);
 
     let mut usb = builder.build();

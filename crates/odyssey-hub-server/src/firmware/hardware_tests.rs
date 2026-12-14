@@ -16,24 +16,51 @@ const PID: u16 = 0x5211;
 #[tokio::test]
 #[ignore = "flashes an assigned unsigned Lite1; requires ODYSSEY_HIL_UUID and ODYSSEY_HIL_IMAGES"]
 async fn usb_dfu_activates_the_inactive_bank() -> eros::Result<()> {
+    check_bank_switch(PID, "ODYSSEY_HIL_UUID", "ODYSSEY_HIL_IMAGES").await
+}
+
+#[tokio::test]
+#[ignore = "writes both banks of an assigned legacy tracker; requires ODYSSEY_LEGACY_HIL_UUID and ODYSSEY_LEGACY_HIL_IMAGES"]
+async fn legacy_usb_dfu_resumes_interrupted_download() -> eros::Result<()> {
+    check_bank_switch(
+        0x5210,
+        "ODYSSEY_LEGACY_HIL_UUID",
+        "ODYSSEY_LEGACY_HIL_IMAGES",
+    )
+    .await
+}
+
+async fn check_bank_switch(pid: u16, serial: &str, directory: &str) -> eros::Result<()> {
     let mut uuid = [0; 6];
-    hex::decode_to_slice(env::var("ODYSSEY_HIL_UUID")?, &mut uuid)?;
-    let images = PathBuf::from(env::var("ODYSSEY_HIL_IMAGES")?);
+    hex::decode_to_slice(env::var(serial)?, &mut uuid)?;
+    let images = PathBuf::from(env::var(directory)?);
     let app_a = std::fs::read(images.join("app-a.bin"))?;
     let app_b = std::fs::read(images.join("app-b.bin"))?;
-    let before = application_version(&uuid).await?;
+    let component = if pid == PID {
+        DfuComponent::Lite1SecureApp
+    } else {
+        for image in [&app_a, &app_b] {
+            eros::ensure!(
+                image.windows(14).any(|bytes| bytes == b"ATS USB Legacy"),
+                "not a legacy ATS Lite application"
+            );
+        }
+        DfuComponent::LegacyAtsliteApp
+    };
+    let before = application_version(&uuid, pid).await?;
     let mut report = String::new();
 
     let result: eros::Result<()> = async {
-        enter_dfu_after_ack(&uuid, &mut report).await?;
-        let state = reject_bootloader_detach(&uuid).await?;
+        enter_dfu_after_ack(&uuid, pid, &mut report).await?;
+        let state = reject_bootloader_detach(&uuid, pid).await?;
         writeln!(report, "bootloader state after rejected DETACH: {state}")?;
-        let slot = install_inactive(&uuid, &app_a, &app_b).await?;
-        let after = application_version(&uuid).await?;
+        interrupt_app_download(&uuid, pid, component, &app_a, &app_b).await?;
+        let slot = install_inactive(&uuid, pid, component, &app_a, &app_b).await?;
+        let after = application_version(&uuid, pid).await?;
 
-        send_dfu_detach(&uuid, VID, PID).await?;
-        wait_for_dfu_device(&uuid, VID, PID, Duration::from_secs(10)).await?;
-        let (next_slot, _, _) = determine_target_slot_for_device(&uuid, VID, PID)?;
+        send_dfu_detach(&uuid, VID, pid).await?;
+        wait_for_dfu_device(&uuid, VID, pid, Duration::from_secs(10)).await?;
+        let (next_slot, _, _) = determine_target_slot_for_device(&uuid, VID, pid)?;
         writeln!(report, "inactive slot changed: {}", next_slot != slot)?;
         writeln!(report, "firmware version preserved: {}", after == before)?;
         Ok(())
@@ -41,8 +68,8 @@ async fn usb_dfu_activates_the_inactive_bank() -> eros::Result<()> {
     .await;
 
     // A second update restores the original bank without treating DETACH as a DFU exit.
-    if is_device_in_dfu_mode(&uuid, VID, PID) {
-        let restore = install_inactive(&uuid, &app_a, &app_b).await;
+    if is_device_in_dfu_mode(&uuid, VID, pid) {
+        let restore = install_inactive(&uuid, pid, component, &app_a, &app_b).await;
         if let Err(error) = restore {
             return Err(error).with_context(|| {
                 format!("could not return the unit to application mode; test result: {result:?}")
@@ -50,7 +77,7 @@ async fn usb_dfu_activates_the_inactive_bank() -> eros::Result<()> {
         }
     }
     result?;
-    let final_version = application_version(&uuid).await?;
+    let final_version = application_version(&uuid, pid).await?;
     writeln!(
         report,
         "application responds after inspection: {}",
@@ -109,7 +136,7 @@ async fn removed_bond_stays_removed_after_reboot() -> eros::Result<()> {
             .context("rebooting after bond addition")?;
         tokio::time::timeout(Duration::from_secs(10), device.closed()).await?;
         wait_for_reboot_disconnect(&uuid).await?;
-        wait_for_application(&uuid).await?;
+        wait_for_application(&uuid, PID).await?;
         device = VmDevice::connect_usb_any_mode(find_device_by_uuid(&uuid, VID, PID)?)
             .await?
             .into_device()?;
@@ -127,7 +154,7 @@ async fn removed_bond_stays_removed_after_reboot() -> eros::Result<()> {
             .context("rebooting after bond removal")?;
         tokio::time::timeout(Duration::from_secs(10), device.closed()).await?;
         wait_for_reboot_disconnect(&uuid).await?;
-        wait_for_application(&uuid).await?;
+        wait_for_application(&uuid, PID).await?;
         device = VmDevice::connect_usb_any_mode(find_device_by_uuid(&uuid, VID, PID)?)
             .await?
             .into_device()?;
@@ -158,8 +185,8 @@ async fn wait_for_reboot_disconnect(uuid: &[u8; 6]) -> eros::Result<()> {
     Ok(())
 }
 
-async fn enter_dfu_after_ack(uuid: &[u8; 6], report: &mut String) -> eros::Result<()> {
-    let device = find_device_by_uuid(uuid, VID, PID)?.open().wait()?;
+async fn enter_dfu_after_ack(uuid: &[u8; 6], pid: u16, report: &mut String) -> eros::Result<()> {
+    let device = find_device_by_uuid(uuid, VID, pid)?.open().wait()?;
     let interface_num = find_dfu_interface(&device)?;
     let interface = device.claim_interface(interface_num).wait()?;
     let dfu = DfuNusb::open(device, interface, 0)?.into_async_dfu();
@@ -171,13 +198,13 @@ async fn enter_dfu_after_ack(uuid: &[u8; 6], report: &mut String) -> eros::Resul
     writeln!(report, "runtime DETACH: {response:?}")?;
     response?;
     drop(dfu);
-    wait_for_dfu_device(uuid, VID, PID, Duration::from_secs(10)).await?;
+    wait_for_dfu_device(uuid, VID, pid, Duration::from_secs(10)).await?;
     Ok(())
 }
 
-async fn reject_bootloader_detach(uuid: &[u8; 6]) -> eros::Result<u8> {
-    let (_, _, alt) = determine_target_slot_for_device(uuid, VID, PID)?;
-    let device = find_bootloader_by_uuid(uuid, VID, PID)?.open().wait()?;
+async fn reject_bootloader_detach(uuid: &[u8; 6], pid: u16) -> eros::Result<u8> {
+    let (_, _, alt) = determine_target_slot_for_device(uuid, VID, pid)?;
+    let device = find_bootloader_by_uuid(uuid, VID, pid)?.open().wait()?;
     let interface = find_dfu_interface(&device)?;
     let dfu = DfuNusb::open(
         device.clone(),
@@ -205,16 +232,49 @@ async fn reject_bootloader_detach(uuid: &[u8; 6]) -> eros::Result<u8> {
     Ok(status[4])
 }
 
-async fn application_version(uuid: &[u8; 6]) -> eros::Result<[u32; 3]> {
-    let info = find_device_by_uuid(uuid, VID, PID)?;
-    let device = VmDevice::connect_usb_any_mode(info).await?.into_device()?;
-    Ok(device.hello().firmware_core())
+async fn interrupt_app_download(
+    uuid: &[u8; 6],
+    pid: u16,
+    component: DfuComponent,
+    app_a: &[u8],
+    app_b: &[u8],
+) -> eros::Result<()> {
+    let (slot, _, alt) = determine_target_slot_for_device(uuid, VID, pid)?;
+    let app = match slot {
+        "APP_A" => app_a,
+        "APP_B" => app_b,
+        _ => eros::bail!("expected a dual-bank Lite1, found slot {slot}"),
+    };
+    let header = dfu_header(
+        component,
+        u32::try_from(app.len())?,
+        &Sha256::digest(app).into(),
+    );
+    let device = find_bootloader_by_uuid(uuid, VID, pid)?.open().await?;
+    let interface = device.claim_interface(find_dfu_interface(&device)?).await?;
+    let dfu = DfuNusb::open(device, interface, alt)?;
+    dfu.write_control(0x21, 1, 0, &header).await?;
+    let mut status = [0; 6];
+    let count = dfu.read_control(0xa1, 3, 0, &mut status).await?;
+    eros::ensure!(
+        count == 6 && dfu_core::State::from(status[4]) == dfu_core::State::DfuDnloadIdle,
+        "the bootloader did not accept the first block"
+    );
+    Ok(())
 }
 
-async fn wait_for_application(uuid: &[u8; 6]) -> eros::Result<()> {
+async fn application_version(uuid: &[u8; 6], pid: u16) -> eros::Result<[u32; 3]> {
+    let info = find_device_by_uuid(uuid, VID, pid)?;
+    let device = VmDevice::connect_usb_any_mode(info).await?.into_device()?;
+    let version = device.hello().firmware_core();
+    ota::hardware_tests::wait_for_confirmation(*uuid, device).await?;
+    Ok(version)
+}
+
+async fn wait_for_application(uuid: &[u8; 6], pid: u16) -> eros::Result<()> {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     loop {
-        if is_device_in_app_mode(uuid, VID, PID) {
+        if is_device_in_app_mode(uuid, VID, pid) {
             return Ok(());
         }
         eros::ensure!(
@@ -227,27 +287,29 @@ async fn wait_for_application(uuid: &[u8; 6]) -> eros::Result<()> {
 
 async fn install_inactive(
     uuid: &[u8; 6],
+    pid: u16,
+    component: DfuComponent,
     app_a: &[u8],
     app_b: &[u8],
 ) -> eros::Result<&'static str> {
-    let release = read_bootloader_release_for_device(uuid, VID, PID)
+    let release = read_bootloader_release_for_device(uuid, VID, pid)
         .await?
         .ok_or_else(|| eros::error!("bootloader must report its integrity-header release"))?;
     let metadata = DfuMetadata {
-        component: DfuComponent::Lite1SecureApp,
+        component,
         requires_bootloader: semver::Version::new(0, 0, 6),
     };
     eros::ensure!(
         uses_header(metadata.component, &release),
         "this hardware test requires a bootloader of 0.0.6 or newer, found {release}"
     );
-    let (slot, _, alt) = determine_target_slot_for_device(uuid, VID, PID)?;
+    let (slot, _, alt) = determine_target_slot_for_device(uuid, VID, pid)?;
     let payload = match slot {
         "APP_A" => app_a,
         "APP_B" => app_b,
         _ => eros::bail!("expected a dual-bank Lite1, found slot {slot}"),
     };
-    flash_firmware(uuid, VID, PID, slot, alt, payload, &metadata).await?;
-    wait_for_application(uuid).await?;
+    flash_firmware(uuid, VID, pid, slot, alt, payload, &metadata).await?;
+    wait_for_application(uuid, pid).await?;
     Ok(slot)
 }

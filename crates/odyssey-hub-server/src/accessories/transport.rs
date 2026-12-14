@@ -7,10 +7,8 @@
 //! radio; [`Link`] is the connected end of that choice, and each method matches
 //! on it, so callers such as `accessories/ota.rs` never see which radio it is.
 //!
-//! For marker OTA, [`Link::marker_ota_exchange`] writes the frame to the OTA
-//! GATT characteristic on the native radio, or calls the dongle's `MarkerOta`
-//! endpoint. ATS Lite OTA frames go through the hub's vendor-packet RPC
-//! (see `firmware/ota.rs`).
+//! Marker OTA uses [`Link::marker_ota_exchange`] for control and [`MarkerWindow`] for
+//! image data on both radios. ATS Lite uses the hub's vendor-packet RPC instead.
 
 use std::collections::HashMap;
 use std::pin::Pin;
@@ -30,7 +28,7 @@ use odyssey_protocol::v1::{
     Channel, DeviceKind, HostHello, HostMsg, MAX_HELLO_TRANSFER, MarkerOtaExchange, Request,
     Response, UnitMsg,
 };
-use odyssey_protocol::{FirmwareVersionString, List, ota};
+use odyssey_protocol::{FirmwareVersion, List, ota};
 use tokio::sync::{broadcast, mpsc, watch};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -41,7 +39,7 @@ use crate::dongle_list::DongleList;
 const CONNECT_ATTEMPTS: usize = 4;
 /// Pairing, and the secure write that follows it, while enrolling a marker.
 const ENROLL_TIMEOUT: Duration = Duration::from_secs(28);
-/// One acknowledged OTA write, or one OTA status read.
+/// Timeout for a single marker OTA operation.
 const OTA_IO_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Which radio an accessory session talks through.
@@ -62,7 +60,7 @@ pub(super) enum Link {
         /// Largest OTA frame in bytes the board's Hello reported for this connection.
         ota_frame: usize,
         /// Firmware identity in the board's last Hello on this connection.
-        firmware_version: FirmwareVersionString,
+        firmware_version: FirmwareVersion,
     },
     Dongle {
         list: DongleList,
@@ -72,7 +70,20 @@ pub(super) enum Link {
         /// Largest OTA frame in bytes the dongle reported for this board's link.
         ota_frame: usize,
         /// Firmware identity the dongle relayed with the last OTA reply.
-        firmware_version: FirmwareVersionString,
+        firmware_version: FirmwareVersion,
+    },
+}
+
+pub(super) enum MarkerWindow {
+    Native {
+        peripheral: Peripheral,
+        characteristic: Characteristic,
+        notifications: Pin<Box<dyn Stream<Item = ValueNotification> + Send>>,
+    },
+    Dongle {
+        list: DongleList,
+        id: String,
+        address: [u8; 6],
     },
 }
 
@@ -109,7 +120,7 @@ impl RadioBackend {
                                 characteristic: None,
                                 notifications: None,
                                 ota_frame: marker_control::MAX_OTA_WRITE,
-                                firmware_version: FirmwareVersionString::default(),
+                                firmware_version: FirmwareVersion::Unknown,
                             });
                         }
                         nearby.changed().await.map_err(|e| e.to_string())?;
@@ -125,7 +136,7 @@ impl RadioBackend {
                 address,
                 events: list.subscribe_accessory_events(id).await?,
                 ota_frame: marker_control::MAX_OTA_WRITE,
-                firmware_version: FirmwareVersionString::default(),
+                firmware_version: FirmwareVersion::Unknown,
             }),
         }
     }
@@ -275,9 +286,55 @@ impl Link {
         }
     }
 
-    /// Sends one OTA request frame and returns the marker's status reply.
-    ///
-    /// Each radio performs an acknowledged write followed by a status read.
+    pub(super) async fn marker_window(&self) -> Result<MarkerWindow, String> {
+        match self {
+            Self::Native { peripheral, .. } => {
+                let uuid = Uuid::from_bytes(marker_control::OTA_UUID);
+                let characteristic = peripheral
+                    .characteristics()
+                    .into_iter()
+                    .find(|c| {
+                        c.uuid == uuid
+                            && c.service_uuid == Uuid::from_bytes(marker_control::SERVICE_UUID)
+                    })
+                    .ok_or_else(|| format!("Marker OTA characteristic {uuid} unavailable"))?;
+                if !characteristic.properties.contains(
+                    btleplug::api::CharPropFlags::WRITE_WITHOUT_RESPONSE
+                        | btleplug::api::CharPropFlags::NOTIFY,
+                ) {
+                    return Err(
+                        "Marker OTA characteristic lacks write-without-response/notify support"
+                            .into(),
+                    );
+                }
+                tokio::time::timeout(OTA_IO_TIMEOUT, peripheral.subscribe(&characteristic))
+                    .await
+                    .map_err(|_elapsed| {
+                        "Marker OTA notification subscription timed out".to_string()
+                    })?
+                    .map_err(|error| error.to_string())?;
+                let notifications =
+                    tokio::time::timeout(OTA_IO_TIMEOUT, peripheral.notifications())
+                        .await
+                        .map_err(|_elapsed| "Marker OTA notification stream timed out".to_string())?
+                        .map_err(|error| error.to_string())?;
+                Ok(MarkerWindow::Native {
+                    peripheral: peripheral.clone(),
+                    characteristic,
+                    notifications,
+                })
+            }
+            Self::Dongle {
+                list, id, address, ..
+            } => Ok(MarkerWindow::Dongle {
+                list: list.clone(),
+                id: id.clone(),
+                address: *address,
+            }),
+        }
+    }
+
+    /// Sends a control request with an acknowledged write followed by a status read.
     pub(super) async fn marker_ota_exchange(
         &mut self,
         frame: &[u8],
@@ -341,7 +398,9 @@ impl Link {
                     .await?;
                 *ota_frame = clamp_ota_frame(reply.max_frame);
                 *firmware_version = reply.firmware_version;
-                Ok(reply.status)
+                reply
+                    .status
+                    .ok_or_else(|| "Marker OTA control status missing".into())
             }
         }
     }
@@ -354,16 +413,15 @@ impl Link {
         }
     }
 
-    /// Firmware identity the board reported on this connection: from its Hello on a native
-    /// link, or relayed with the last OTA reply through a dongle. Empty until then.
-    pub(super) fn marker_firmware_version(&self) -> &str {
+    /// Firmware identity the board reported on this connection, or `Unknown` before then.
+    pub(super) fn marker_firmware_version(&self) -> FirmwareVersion {
         match self {
             Self::Native {
                 firmware_version, ..
             }
             | Self::Dongle {
                 firmware_version, ..
-            } => firmware_version,
+            } => *firmware_version,
         }
     }
 
@@ -500,12 +558,100 @@ impl Link {
     }
 }
 
+impl MarkerWindow {
+    pub(super) async fn send(&mut self, frame: &[u8]) -> Result<(), String> {
+        match self {
+            Self::Native {
+                peripheral,
+                characteristic,
+                ..
+            } => tokio::time::timeout(
+                OTA_IO_TIMEOUT,
+                peripheral.write(characteristic, frame, WriteType::WithoutResponse),
+            )
+            .await
+            .map_err(|_elapsed| "Marker OTA window write timed out".to_string())?
+            .map_err(|error| error.to_string()),
+            Self::Dongle {
+                list, id, address, ..
+            } => {
+                let mut data = List::default();
+                data.0
+                    .extend_from_slice(frame)
+                    .map_err(|_capacity| "Marker OTA frame exceeds transport capacity")?;
+                let reply = tokio::time::timeout(
+                    OTA_IO_TIMEOUT,
+                    list.marker_ota_exchange(
+                        id,
+                        MarkerOtaExchange {
+                            address: *address,
+                            frame: data,
+                        },
+                    ),
+                )
+                .await
+                .map_err(|_elapsed| "Marker OTA window write timed out".to_string())??;
+                if reply.status.is_some() {
+                    return Err("Marker OTA data write returned unexpected status".into());
+                }
+                Ok(())
+            }
+        }
+    }
+
+    pub(super) async fn receive(&mut self) -> Result<[u8; ota::STATUS_LEN], String> {
+        match self {
+            Self::Native {
+                characteristic,
+                notifications,
+                ..
+            } => {
+                let notification = tokio::time::timeout(OTA_IO_TIMEOUT, async {
+                    loop {
+                        let notification = notifications
+                            .next()
+                            .await
+                            .ok_or("Marker OTA notifications ended")?;
+                        if notification.uuid == characteristic.uuid {
+                            return Ok::<_, String>(notification);
+                        }
+                    }
+                })
+                .await
+                .map_err(|_elapsed| "Marker OTA notification timed out".to_string())??;
+                notification.value.try_into().map_err(|_length_error| {
+                    "Marker OTA returned status with invalid length".to_string()
+                })
+            }
+            Self::Dongle {
+                list, id, address, ..
+            } => {
+                let reply = tokio::time::timeout(
+                    OTA_IO_TIMEOUT,
+                    list.marker_ota_exchange(
+                        id,
+                        MarkerOtaExchange {
+                            address: *address,
+                            frame: List::default(),
+                        },
+                    ),
+                )
+                .await
+                .map_err(|_elapsed| "Marker OTA window status timed out".to_string())??;
+                reply
+                    .status
+                    .ok_or_else(|| "Marker OTA status reply unavailable".to_string())
+            }
+        }
+    }
+}
+
 async fn negotiate_marker(
     peripheral: &Peripheral,
     characteristic: &Characteristic,
     timeout: Duration,
     update_only: bool,
-) -> Result<(usize, FirmwareVersionString), String> {
+) -> Result<(usize, FirmwareVersion), String> {
     let mut request = [0; MAX_HELLO_TRANSFER];
     let mut writer = Writer::new(&mut request, MAX_HELLO_TRANSFER);
     writer
@@ -544,7 +690,7 @@ const fn clamp_ota_frame(reported: u16) -> usize {
 fn check_marker_hello(
     response: &[u8],
     update_only: bool,
-) -> Result<(usize, FirmwareVersionString), String> {
+) -> Result<(usize, FirmwareVersion), String> {
     let mut reader = Reader::<UnitMsg>::new(Channel::Control, response);
     let hello = match reader.next() {
         Some(Item::Message(UnitMsg::Response {
@@ -725,14 +871,14 @@ mod tests {
     fn marker_agreement_checks_identity_and_protocol_but_not_the_tracker_schema() {
         use odyssey_protocol::v1::{Capabilities, Hello};
 
-        let identity: FirmwareVersionString = "0.1.4-nightly.20261210.t103752.gf6829a8826cc"
+        let identity: FirmwareVersion = "0.1.4-nightly.20261210.t103752.gf6829a8826cc"
             .parse()
             .unwrap();
         let hello = Hello::new(
             DeviceKind::MarkerBoard,
             0,
             [0; 6],
-            identity.clone(),
+            identity,
             Capabilities::default(),
             MAX_HELLO_TRANSFER as u16,
         );
@@ -842,10 +988,10 @@ mod tests {
     fn pairing_deadlines_reject_invalid_values_and_never_renew_identical_seconds() {
         let mut windows = PairingWindows::default();
         let address = [1; 6];
-        assert_eq!(windows.update(address, 31, 1000), None);
-        assert_eq!(windows.update(address, 30, 1000), Some(31_000));
-        for now in [2000, 31_000, u64::MAX] {
-            assert_eq!(windows.update(address, 30, now), Some(31_000));
+        assert_eq!(windows.update(address, 181, 1000), None);
+        assert_eq!(windows.update(address, 180, 1000), Some(181_000));
+        for now in [2000, 181_000, u64::MAX] {
+            assert_eq!(windows.update(address, 180, now), Some(181_000));
         }
         assert_eq!(windows.update(address, 29, 3000), Some(32_000));
         assert_eq!(windows.update(address, 30, 4000), Some(34_000));

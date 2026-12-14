@@ -6,9 +6,6 @@
 #![no_std]
 
 use core::cell::RefCell;
-use core::convert::Infallible;
-use core::future::pending;
-use core::pin::pin;
 
 use atslite_common::startup_diagnostics::{self, Phase};
 use better_dfu::application::DfuMarker;
@@ -18,16 +15,15 @@ use defmt_rtt as _;
 use embassy_embedded_hal::adapter::BlockingAsync;
 use embassy_executor::Spawner;
 use embassy_futures::join::join;
-use embassy_futures::select::{Either, select};
+use embassy_futures::select::select;
 use embassy_nrf::gpio::{self, Input, Pin};
 use embassy_nrf::mode::Async;
 use embassy_nrf::nvmc::Nvmc;
 use embassy_nrf::twim::{self, Twim};
 use embassy_nrf::{pac, peripherals};
 use embassy_sync::blocking_mutex::Mutex;
-use embassy_sync::blocking_mutex::raw::{CriticalSectionRawMutex, NoopRawMutex};
+use embassy_sync::blocking_mutex::raw::NoopRawMutex;
 use embassy_sync::mutex::Mutex as AsyncMutex;
-use embassy_sync::signal::Signal;
 use embassy_time::{Delay, Timer};
 use embassy_usb::msos;
 use legacy_atslite::l2cap::AtsliteL2capChannels;
@@ -49,10 +45,6 @@ const DFU_INTERFACE_GUID: &str = "{72DC6483-1013-4BC3-B1CF-6A02DDAEFCE5}";
 
 const FIRMWARE_VERSION: [u32; 3] = odyssey_version::cargo_version!();
 const FIRMWARE_VERSION_STRING: &str = odyssey_version::cargo_semver!();
-
-// Leave time for startup crashes in USB, BLE, or tracking to roll back the trial image.
-const BOOT_CONFIRM_DELAY_SECS: u64 = 10;
-static BLE_STARTED: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 
 unsafe extern "C" {
     static __bootloader_state_start: u32;
@@ -128,6 +120,9 @@ fn ota_flash_slots(
         static __bootloader_dfu_end: u32;
         static __bootloader_state_start: u32;
         static __bootloader_journal_start: u32;
+        static __stage2_bootloader_start: u32;
+        static __stage2_bootloader_end: u32;
+        static __stage1_state_start: u32;
         static __netcore_primary_start: u32;
         static __netcore_primary_end: u32;
         static __ota_app_ram_start: u32;
@@ -163,6 +158,9 @@ fn ota_flash_slots(
         netcore_stage: stage,
         netcore_active: netcore,
         netcore_ram,
+        stage2: addr(&raw const __stage2_bootloader_start)
+            ..addr(&raw const __stage2_bootloader_end),
+        stage1_state: addr(&raw const __stage1_state_start),
         boot_state,
         boot_journal: &raw const __bootloader_journal_start as u32,
         product: atslite_common::ota::Product::LegacyAtslite,
@@ -202,7 +200,9 @@ async fn main(spawner: Spawner) {
     defmt::info!("NVMC initialized");
     BootConfirmation::cache_boot_state();
     log_boot_state("at startup");
-    spawner.spawn(atslite_common::ota::task(ota_flash_slots(nvmc)).unwrap());
+    spawner.spawn(
+        atslite_common::ota::task(ota_flash_slots(nvmc), BootConfirmation::mark_booted).unwrap(),
+    );
 
     defmt::info!("Splitting board peripherals...");
     let board: Board = split_board!(p);
@@ -522,10 +522,11 @@ async fn main(spawner: Spawner) {
 
     defmt::info!("Initialization complete; entering object mode");
     Phase::Tracking.publish();
-    let mut confirmation = pin!(confirm_after_grace(nvmc));
-    let handoff = match select(object_mode(0x5210, ctx), confirmation.as_mut()).await {
-        Either::First(Ok(handoff)) => handoff,
-        Either::First(Err(e)) => {
+    atslite_common::ota::TRACKING_STARTED.signal(());
+    let handoff = match object_mode(0x5210, ctx).await {
+        Ok(handoff) => handoff,
+        Err(e) => {
+            atslite_common::ota::BOOT_FAILED.signal(());
             Phase::TrackingError.publish();
             defmt::error!(
                 "object_mode exited with error: {:?}",
@@ -535,12 +536,11 @@ async fn main(spawner: Spawner) {
                 Timer::after_secs(1).await;
             }
         }
-        Either::Second(never) => match never {},
     };
     // The sensors hold the register SPI borrows; dropping them frees the buses for image mode.
     drop(paj_r2_mutex);
     drop(paj_r3_mutex);
-    let image_mode = legacy_common::image_mode::run::<AtslitePlatform>(handoff, move |camera| {
+    legacy_common::image_mode::run::<AtslitePlatform>(handoff, move |camera| {
         let mut config = embassy_nrf::spis::Config::default();
         config.mode = embassy_nrf::spis::MODE_3;
         if camera == odyssey_protocol::Port::Nf {
@@ -550,20 +550,8 @@ async fn main(spawner: Spawner) {
             let (serial, sck, mosi, _miso, cs) = r3_bus;
             embassy_nrf::spis::Spis::new_rxonly(serial, sck, mosi, cs, Irqs, config)
         }
-    });
-    match select(image_mode, confirmation).await {
-        Either::First(never) => never,
-        Either::Second(never) => match never {},
-    }
-}
-
-async fn confirm_after_grace(flash: &Mutex<NoopRawMutex, RefCell<Nvmc<'static>>>) -> Infallible {
-    BLE_STARTED.wait().await;
-    Timer::after_secs(BOOT_CONFIRM_DELAY_SECS).await;
-    flash.lock(|cell| {
-        BootConfirmation::mark_booted(&mut cell.borrow_mut()).expect("Failed to mark boot");
-    });
-    pending().await
+    })
+    .await
 }
 
 #[embassy_executor::task]
@@ -651,11 +639,7 @@ async fn power_button_task(
 
 #[embassy_executor::task]
 async fn ble_task(controller: ble::host::BleController, seed: [u8; 32]) {
-    join(
-        ble::peripheral::run(controller, seed, "ATS USB", b"ATS"),
-        async { BLE_STARTED.signal(()) },
-    )
-    .await;
+    ble::peripheral::run(controller, seed, "ATS USB", b"ATS").await;
 }
 
 #[embassy_executor::task]

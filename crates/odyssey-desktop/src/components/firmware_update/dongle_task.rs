@@ -3,6 +3,7 @@ use std::time::{Duration, Instant};
 
 use eros::Context as _;
 use futures::FutureExt as _;
+use odyssey_hub_client::client::DongleState;
 use odyssey_hub_common::firmware_version::FirmwareVersion;
 use odyssey_hub_server::firmware::FirmwareEntry;
 use odyssey_hub_server::firmware::dongle::{
@@ -171,7 +172,9 @@ async fn wait_for_version(
                 let snapshot = versions.borrow_and_update();
                 if snapshot.observed_at >= transferred_at
                     && snapshot.dongles.iter().any(|info| {
-                        info.id.eq_ignore_ascii_case(id) && info.firmware_identity == expected
+                        info.state == DongleState::Ready
+                            && info.id.eq_ignore_ascii_case(id)
+                            && info.firmware_identity == expected
                     })
                 {
                     return Ok(());
@@ -189,7 +192,7 @@ async fn wait_for_version(
 
 #[cfg(test)]
 mod tests {
-    use odyssey_hub_client::client::{DongleInfo, DongleState};
+    use odyssey_hub_client::client::DongleInfo;
 
     use super::*;
 
@@ -224,6 +227,10 @@ mod tests {
         tokio::pin!(wait);
         assert!(futures::poll!(&mut wait).is_pending());
         for dongle in [
+            DongleInfo {
+                state: DongleState::UpdateRequired,
+                ..info("0011223344556677", new)
+            },
             info("8899223344556677", new),
             info("0011223344556677", "0.1.12"),
             info("0011223344556677", old),

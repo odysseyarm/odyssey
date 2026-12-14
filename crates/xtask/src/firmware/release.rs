@@ -280,7 +280,13 @@ pub(super) fn local_pack(board: &Board, out: &Path, images: &Path) -> eros::Resu
             "requires_netcore": NO_NETCORE_FLOOR,
             "files": { "app": {} },
         });
-        return manifest::write_local_pack(out, images, board.name, entry, &[]);
+        return manifest::write_local_pack(
+            out,
+            images,
+            board.name,
+            entry,
+            &board.oldest_updatable_bootloader,
+        );
     }
     let dual = board.dual_core()?;
     let stage2 = image_identity(&board.bootloader)?;
@@ -303,13 +309,13 @@ pub(super) fn local_pack(board: &Board, out: &Path, images: &Path) -> eros::Resu
             "stage2-bootloader": { "version": stage2.to_string() },
         },
     });
-    // Lite1's flash layout changed at the first integrity-header stage2.
-    let factory_update_at = if board.name == "lite1" {
-        vec![super::ATS_OTA_MIN_BOOTLOADER]
-    } else {
-        Vec::new()
-    };
-    manifest::write_local_pack(out, images, dual.device, entry, &factory_update_at)
+    manifest::write_local_pack(
+        out,
+        images,
+        dual.device,
+        entry,
+        &board.oldest_updatable_bootloader,
+    )
 }
 
 fn read_digest(board: &Board, name: &str) -> eros::Result<FileDigest> {

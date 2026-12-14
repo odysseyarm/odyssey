@@ -67,10 +67,11 @@ pub async fn run<C>(
     let runner = stack.runner();
     let server = Server::new_with_config(GapConfig::Peripheral(PeripheralConfig {
         name: device_name,
-        appearance: &appearance::power_device::GENERIC_POWER_DEVICE,
+        appearance: &appearance::sensor::MOTION_SENSOR,
     }))
     .unwrap();
 
+    crate::ota::BLE_STARTED.signal(());
     let _ = join3(ble_task(runner), super::netcore::query(&stack), async {
         loop {
             // Each cycle rebuilds the bond table and the advertising data from current state, so
@@ -315,33 +316,25 @@ async fn advertise<'values, 'server, C: Controller>(
     const COMPANY_ID: u16 = 0x068A; // Raytac
 
     let pairing_on = is_pairing_active();
-    // A valid 32-byte device name does not fit in a legacy 31-byte advertisement. Include
-    // only complete UTF-8 characters and reserve space for flags and pairing manufacturer data.
-    let manufacturer_len = if pairing_on { 4 + prod_prefix.len() } else { 0 };
-    let adv_name = shortened_name(device_name, 31usize.saturating_sub(5 + manufacturer_len));
+    let mut service = [0; 17];
+    service[..16].copy_from_slice(&odyssey_protocol::control::TRACKER_SERVICE_UUID.to_le_bytes());
+    service[16] = u8::from(pairing_on);
+    let fields = [
+        AdStructure::Flags(LE_GENERAL_DISCOVERABLE | BR_EDR_NOT_SUPPORTED),
+        AdStructure::Unknown {
+            ty: 0x21,
+            data: &service,
+        },
+        AdStructure::ManufacturerSpecificData {
+            company_identifier: COMPANY_ID,
+            payload: prod_prefix,
+        },
+    ];
+    let adv_len = AdStructure::encode_slice(
+        if pairing_on { &fields } else { &fields[..2] },
+        &mut advertiser_data,
+    )?;
     let scan_name = shortened_name(device_name, 29);
-    let adv_len = if pairing_on {
-        AdStructure::encode_slice(
-            &[
-                AdStructure::Flags(LE_GENERAL_DISCOVERABLE | BR_EDR_NOT_SUPPORTED),
-                AdStructure::ManufacturerSpecificData {
-                    company_identifier: COMPANY_ID,
-                    payload: prod_prefix,
-                },
-                AdStructure::ShortenedLocalName(adv_name.as_bytes()),
-            ],
-            &mut advertiser_data[..],
-        )?
-    } else {
-        AdStructure::encode_slice(
-            &[
-                AdStructure::Flags(LE_GENERAL_DISCOVERABLE | BR_EDR_NOT_SUPPORTED),
-                AdStructure::ShortenedLocalName(adv_name.as_bytes()),
-            ],
-            &mut advertiser_data[..],
-        )?
-    };
-
     let scan_len = AdStructure::encode_slice(
         &[AdStructure::ShortenedLocalName(scan_name.as_bytes())],
         &mut scan_rsp_data[..],

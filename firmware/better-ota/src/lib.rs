@@ -4,11 +4,11 @@
 //! # End-to-end flow
 //!
 //! 1. **Host sender.** `crates/odyssey-hub-server/src/firmware/ota.rs` reads the status, picks the
-//!    images that apply (net core first, then application), and sends `Begin`, `Data` chunks and
+//!    images that apply (bootloader or net core first, then application), and sends `Begin`, `Data` chunks and
 //!    `Commit` through its `OtaTransport`. Chunks are sized to the link: 240 bytes on the packet
 //!    link, 12 bytes on the marker GATT link. After `Commit` it waits for the device to
-//!    reconnect with the new versions.
-//! 2. **Wire format.** Frames and the 22-byte status are defined in
+//!    reconnect with the new versions and requests confirmation of an application trial.
+//! 2. **Wire format.** Frames and the 9-byte status are defined in
 //!    `crates/odyssey-protocol/src/ota.rs`. Every request gets one status reply.
 //! 3. **Transport.** Three routes reach a device. All of them carry one frame per exchange and
 //!    never overlap two exchanges:
@@ -33,7 +33,8 @@
 //!    it does not authenticate firmware, and the radio protocol (version 1) carries no signature.
 //! 5. **[`Slots`] backends.** One per board, each owning the flash layout:
 //!    - `FlashSlots` in `firmware/atslite-common/src/ota.rs` (lite1 and legacy-atslite). It writes
-//!      the application into the inactive bank and the net core into a staging region.
+//!      the application into the inactive bank and the net core or the bootloader into the DFU
+//!      staging region, which only one of them can occupy per session.
 //!      `ota-channel` owns the `Receiver` and request/reply channels independently of that
 //!      nRF5340 backend.
 //!    - `MarkerSlots` in `firmware/marker-control-board/src/ble.rs`. It writes the application
@@ -41,7 +42,8 @@
 //! 6. **Commit.** `Slots::commit` records the activation in flash. On trackers
 //!    `better_boot::write_ota_state` (`firmware/better-boot/src/lib.rs`) rewrites the boot-state
 //!    page: the pending application slot, the net core record the bootloader installs from, and
-//!    the boot magic. The marker board instead asks the task
+//!    the boot magic. A staged bootloader also gets the stage1 swap magic, so stage1 swaps it in
+//!    on trial and reverts if it never confirms. The marker board instead asks the task
 //!    in `firmware/marker-control-board/src/main.rs` to call embassy-boot's `mark_updated`.
 //! 7. **Reset and bootloader.** `Receiver::handle` returns [`Action::Reset`] only after a
 //!    successful commit. The transport sends the status reply first and then resets the device.
@@ -59,4 +61,19 @@ extern crate std;
 
 mod receiver;
 
-pub use receiver::{Action, Receiver, Slots};
+pub use receiver::{Action, Receiver, Slots, Staged};
+
+/// Time allowed for the updater to reconnect and approve an application trial.
+pub const HOST_CONFIRM_TIMEOUT_SECS: u64 = 90;
+
+const TRIAL_TAG: u32 = u32::from_le_bytes(*b"HOST");
+
+/// Whether OTA installed this image. Only meaningful while the bootloader reports a trial.
+#[cfg(target_os = "none")]
+pub fn host_trial() -> bool {
+    unsafe extern "C" {
+        static __ota_trial: u32;
+    }
+    // SAFETY: trial.x reserves this aligned flash word immediately after the image.
+    unsafe { core::ptr::read_volatile(&raw const __ota_trial) == TRIAL_TAG }
+}

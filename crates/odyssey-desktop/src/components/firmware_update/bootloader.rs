@@ -1,9 +1,10 @@
 use std::time::Duration;
 
 use eros::Context as _;
+use odyssey_hub_common::config::UpdateImage;
 use odyssey_hub_server::firmware;
 
-use super::dfu_session::DfuSession;
+use super::dfu_session::{DfuSession, Flashed};
 use super::downloads::BootloaderImage;
 use super::update_state::FirmwareUpdateState;
 
@@ -23,11 +24,16 @@ impl DfuSession<'_> {
     /// bootloader is the thing enumerating, which is both why its release is
     /// readable and why it can be written at all. Calling it again once the
     /// bootloader is current changes nothing.
+    ///
+    /// Stage2 refuses the write while stage1 has not confirmed the running stage2. The
+    /// result is then [`Flashed::Refused`], the unit stays in DFU mode on the bootloader it
+    /// has, and the caller carries on without it. That is an error only when the running
+    /// bootloader is below what the application requires.
     pub(super) async fn ensure_bootloader(
         &self,
         bootloader_image: Option<&BootloaderImage>,
         requires_bootloader: &semver::Version,
-    ) -> eros::Result<()> {
+    ) -> eros::Result<Flashed> {
         self.enter_dfu().await?;
 
         let running = firmware::read_bootloader_release_for_device(&self.uuid, self.vid, self.pid)
@@ -40,7 +46,7 @@ impl DfuSession<'_> {
         )?;
         let Some(image) = bootloader_image.filter(|_| flash_bootloader) else {
             tracing::info!("Bootloader {:?} stays as it is", running);
-            return Ok(());
+            return Ok(Flashed::Written);
         };
 
         let alt = firmware::find_bootloader_alt_for_device(&self.uuid, self.vid, self.pid)
@@ -51,15 +57,21 @@ impl DfuSession<'_> {
             image.version,
             alt
         );
-        self.flash_with_progress(
-            "BOOTLOADER",
-            alt,
-            &image.data,
-            &image.metadata,
-            "Update mode installation",
-            |progress, total| FirmwareUpdateState::Flashing { progress, total },
-        )
-        .await?;
+        let flashed = self
+            .flash_staged(
+                "BOOTLOADER",
+                alt,
+                &image.data,
+                &image.metadata,
+                "Update mode installation",
+                |progress, total| FirmwareUpdateState::Flashing { progress, total },
+            )
+            .await?;
+        if flashed == Flashed::Refused {
+            // The unit keeps the stage2 it runs, which must still meet the application's floor.
+            firmware::plan_bootloader(running.as_ref(), None, requires_bootloader)?;
+            return Ok(Flashed::Refused);
+        }
 
         // The write resets the device and the new bootloader boots the
         // application, so the unit comes back running it, not in DFU. Wait
@@ -91,6 +103,7 @@ impl DfuSession<'_> {
             );
         }
         tracing::info!("Bootloader now reports {:?}", now);
-        Ok(())
+        self.mark_written(UpdateImage::Bootloader);
+        Ok(Flashed::Written)
     }
 }

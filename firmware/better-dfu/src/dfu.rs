@@ -134,6 +134,7 @@ pub struct Control<'d, WRITER: FirmwareWriter, RST: Reset, const BLOCK_SIZE: usi
     bootloader_label: &'static str,
     firmware_version: Option<&'static str>,
     firmware_version_string: Option<(StringIndex, &'static str)>,
+    diagnostics: [Option<(u8, &'d str)>; 2],
     download_started_flag: Option<&'d Cell<bool>>,
     interface: Option<InterfaceNumber>,
     #[cfg(feature = "integrity")]
@@ -175,6 +176,7 @@ impl<'d, WRITER: FirmwareWriter, RST: Reset, const BLOCK_SIZE: usize>
             bootloader_label: "BOOTLOADER",
             firmware_version: None,
             firmware_version_string: None,
+            diagnostics: [None; 2],
             download_started_flag: None,
             interface: None,
             #[cfg(feature = "integrity")]
@@ -239,6 +241,13 @@ impl<'d, WRITER: FirmwareWriter, RST: Reset, const BLOCK_SIZE: usize>
     /// Exposes full software `SemVer` through a USB string descriptor.
     pub fn set_firmware_version(&mut self, version: &'static str) {
         self.firmware_version = Some(version);
+    }
+
+    /// Serves two extra string descriptors at fixed indices. [`usb_dfu`] allocates them after the
+    /// interface strings and panics if the builder hands out different indices, since hosts
+    /// read them by number.
+    pub fn set_diagnostic_strings(&mut self, strings: [(u8, &'d str); 2]) {
+        self.diagnostics = strings.map(Some);
     }
 
     /// Sets a sticky flag on any addressed DNLOAD request when `CAN_DOWNLOAD` is enabled,
@@ -435,6 +444,11 @@ impl<WRITER: FirmwareWriter, RST: Reset, const BLOCK_SIZE: usize> Handler
     fn get_string(&mut self, index: StringIndex, _lang_id: u16) -> Option<&str> {
         if let Some(version) = firmware_version_string(index, self.firmware_version_string) {
             return Some(version);
+        }
+        for (expected, text) in self.diagnostics.iter().flatten() {
+            if *expected == u8::from(index) {
+                return Some(*text);
+            }
         }
         if let Some(app_idx) = self.app_string
             && index == app_idx
@@ -697,6 +711,11 @@ pub fn usb_dfu<'d, D: Driver<'d>, WRITER: FirmwareWriter, RST: Reset, const BLOC
     } else {
         Some((builder.string(), builder.string()))
     };
+
+    for (expected, _) in handler.diagnostics.iter().flatten() {
+        let index = builder.string();
+        assert_eq!(u8::from(index), *expected, "diagnostic string index moved");
+    }
 
     let mut func = builder.function(
         USB_CLASS_APPN_SPEC,

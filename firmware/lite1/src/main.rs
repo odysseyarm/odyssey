@@ -35,6 +35,7 @@ use lite1::pmic_leds::{LedIdx, LedState, PmicLedAnimator, PmicLedsHandle};
 use lite1::{
     Irqs, ble, imu, object_mode, power, power_button, power_state, sensors, split_board, utils,
 };
+use lite1_boot_api::BootConfirmation;
 use npm1300_rs::NPM1300;
 use odyssey_protocol::control::device::TransportMode;
 use pag7665qn::{Pag7665Qn, mode};
@@ -55,7 +56,7 @@ impl<'a> DfuMarker for AppDfuMarker<'a> {
         defmt::info!("DFU Detach");
         let result = self.flash.lock(|flash_cell| {
             let mut flash = flash_cell.borrow_mut();
-            lite1_boot_api::BootConfirmation::request_dfu_with(&mut *flash)
+            BootConfirmation::request_dfu_with(&mut *flash)
         });
         match result {
             Ok(()) => defmt::info!("DFU requested - SUCCESS"),
@@ -76,6 +77,9 @@ fn ota_flash_slots(
         static __bootloader_dfu_end: u32;
         static __bootloader_state_start: u32;
         static __bootloader_journal_start: u32;
+        static __stage2_bootloader_start: u32;
+        static __stage2_bootloader_end: u32;
+        static __stage1_state_start: u32;
         static __netcore_primary_start: u32;
         static __netcore_primary_end: u32;
         static __ota_app_ram_start: u32;
@@ -111,6 +115,9 @@ fn ota_flash_slots(
         netcore_stage: stage,
         netcore_active: netcore,
         netcore_ram,
+        stage2: addr(&raw const __stage2_bootloader_start)
+            ..addr(&raw const __stage2_bootloader_end),
+        stage1_state: addr(&raw const __stage1_state_start),
         boot_state,
         boot_journal: &raw const __bootloader_journal_start as u32,
         product: atslite_common::ota::Product::Lite1,
@@ -260,7 +267,10 @@ async fn main(spawner: Spawner) {
     static NVMC: StaticCell<Mutex<NoopRawMutex, RefCell<Nvmc<'static>>>> = StaticCell::new();
     let nvmc = NVMC.init_with(|| Mutex::new(RefCell::new(Nvmc::new(p.NVMC))));
     defmt::info!("NVMC initialized");
-    spawner.spawn(atslite_common::ota::task(ota_flash_slots(nvmc)).unwrap());
+    BootConfirmation::cache_boot_state();
+    spawner.spawn(
+        atslite_common::ota::task(ota_flash_slots(nvmc), BootConfirmation::mark_booted).unwrap(),
+    );
 
     Phase::Settings.publish();
     // Settings come up before the PAG so its saved configuration can be applied.
@@ -356,7 +366,7 @@ async fn main(spawner: Spawner) {
     };
 
     defmt::info!("Initializing IMU...");
-    let (imu_sensor, imu_int) = match imu::init(
+    let imu_result = imu::init(
         p.SERIAL0,
         p.SERIAL1,
         board.icm42688p,
@@ -365,22 +375,24 @@ async fn main(spawner: Spawner) {
         p.PPI_CH0,
         p.GPIOTE_CH0,
     )
-    .await
-    {
-        Ok(imu) => imu,
+    .await;
+
+    // Without the IMU the unit still brings up USB and the OTA channel, which answers
+    // `SensorFailed` and, on a trial boot, resets so the bootloaders roll back. Nothing is
+    // confirmed, so stage1 and stage2 keep the trial open.
+    let imu_ok = imu_result.is_ok();
+    let (imu_sensor, imu_int) = match imu_result {
+        Ok((imu, interrupt)) => (
+            sensors::ImuSlot::Present(imu),
+            sensors::ImuIrq::Present(interrupt),
+        ),
         Err(error) => {
             Phase::ImuError.publish();
             defmt::error!("IMU initialization failed: {:?}", error);
-            return;
+            atslite_common::ota::BOOT_FAILED.signal(());
+            (sensors::ImuSlot::Absent, sensors::ImuIrq::Absent)
         }
     };
-
-    // boot-api caches the boot state here so later DFU requests can read it.
-    nvmc.lock(|flash_cell| {
-        let mut flash = flash_cell.borrow_mut();
-        lite1_boot_api::BootConfirmation::mark_booted(&mut *flash).expect("Failed to mark boot");
-    });
-    defmt::info!("Boot confirmed");
 
     static DFU_STATE: StaticCell<Control<AppDfuMarker<'static>, ResetDeferred>> = StaticCell::new();
     let dfu_state = DFU_STATE.init(Control::new(
@@ -487,7 +499,10 @@ async fn main(spawner: Spawner) {
         ota: ota_channel::OtaHandle,
     };
 
-    Phase::Tracking.publish();
+    if imu_ok {
+        Phase::Tracking.publish();
+        atslite_common::ota::TRACKING_STARTED.signal(());
+    }
     object_mode::run(ctx).await;
 }
 

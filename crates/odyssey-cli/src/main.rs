@@ -21,10 +21,6 @@ mod devices {
     pub(super) fn run() -> eros::Result<()> {
         eros::bail!("devices requires Linux")
     }
-
-    pub(super) fn set_ykush_power(_: &str, _: u8, _: bool) -> eros::Result<()> {
-        eros::bail!("devices requires Linux")
-    }
 }
 mod mux;
 mod usb_discovery;
@@ -101,9 +97,12 @@ async fn main() -> ExitCode {
         Commands::Bond(args) => bond::handle_bond(args).await,
         Commands::Accessory { command } => accessory::handle_command(command).await,
         Commands::Devices { command: None } => devices::run(),
+        #[cfg(target_os = "linux")]
         Commands::Devices {
             command: Some(DevicesCommands::Power { ykush, port, state }),
-        } => devices::set_ykush_power(&ykush, port, state == PowerState::On),
+        } => odyssey_usb_power::ykush3::set_power(&ykush, None, port, state == PowerState::On),
+        #[cfg(not(target_os = "linux"))]
+        Commands::Devices { command: Some(_) } => devices::run(),
     };
 
     match result {

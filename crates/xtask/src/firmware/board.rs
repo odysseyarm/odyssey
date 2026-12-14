@@ -39,6 +39,9 @@ impl Crate {
     }
 }
 
+/// `oldest_updatable_bootloader` of a board whose every unit can be updated.
+pub(crate) const EVERY_BOOTLOADER: semver::Version = semver::Version::new(0, 0, 0);
+
 pub(super) struct Board {
     pub(super) name: &'static str,
     /// Relative to the repository root. `build/`, `dist-bootloader/` and
@@ -47,6 +50,9 @@ pub(super) struct Board {
     pub(super) chip: &'static str,
     pub(super) app: Crate,
     pub(super) bootloader: Crate,
+    /// Written to the pack manifest: units below it cannot be updated over USB
+    /// or Bluetooth.
+    pub(super) oldest_updatable_bootloader: semver::Version,
     pub(super) cores: Cores,
     pub(super) flash: Flash,
     /// Crates `clean` empties, the board itself included.
@@ -159,6 +165,9 @@ pub(super) const LITE1: Board = Board {
     chip: NRF5340,
     app: LITE1_APP,
     bootloader: LITE1_BOOTLOADER,
+    // Lite1's flash layout changed at the first integrity-header stage2; older
+    // units need a factory update over SWD.
+    oldest_updatable_bootloader: semver::Version::new(0, 0, 6),
     cores: Cores::Dual(&DualCore {
         stage1: LITE1_STAGE1,
         netcore_bootloader: LITE1_NETCORE_BOOTLOADER,
@@ -209,6 +218,7 @@ pub(super) const LEGACY_ATSLITE: Board = Board {
     chip: NRF5340,
     app: LEGACY_ATSLITE_APP,
     bootloader: LEGACY_ATSLITE_BOOTLOADER,
+    oldest_updatable_bootloader: EVERY_BOOTLOADER,
     cores: Cores::Dual(&DualCore {
         stage1: app_core(
             "firmware/legacy-atslite-stage1-bootloader",
@@ -263,6 +273,7 @@ pub(super) const LEGACY_VM: Board = Board {
     chip: NRF52840,
     app: LEGACY_VM_APP,
     bootloader: LEGACY_VM_BOOTLOADER,
+    oldest_updatable_bootloader: EVERY_BOOTLOADER,
     cores: Cores::Single,
     flash: Flash::Merged,
     clean: &[&LEGACY_VM_APP, &LEGACY_VM_BOOTLOADER],
@@ -288,6 +299,7 @@ pub(super) const MARKER_CONTROL_BOARD: Board = Board {
     chip: "nRF52833_xxAA",
     app: MARKER_APP,
     bootloader: MARKER_BOOTLOADER,
+    oldest_updatable_bootloader: EVERY_BOOTLOADER,
     cores: Cores::Single,
     flash: Flash::Merged,
     clean: &[&MARKER_APP, &MARKER_BOOTLOADER],

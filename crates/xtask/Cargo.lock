@@ -419,6 +419,7 @@ version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "793a046ee72b724bb63d880d3e14598711e036a27d6a78a858bef8a52d495fc0"
 dependencies = [
+ "anyhow",
  "eros-macros",
 ]
 
@@ -997,6 +998,14 @@ dependencies = [
  "odyssey-version",
  "semver",
  "serde",
+]
+
+[[package]]
+name = "odyssey-usb-power"
+version = "0.0.0"
+dependencies = [
+ "eros",
+ "nusb",
 ]
 
 [[package]]
@@ -1817,6 +1826,7 @@ dependencies = [
  "hex",
  "memory-spec",
  "odyssey-firmware-manifest",
+ "odyssey-usb-power",
  "odyssey-version",
  "probe-rs",
  "pure-release",

@@ -22,7 +22,7 @@ fn marker_writes_follow_frozen_gatt_layout() {
         _ => Err(WriteError::Length),
     };
     assert_eq!(marker_control::parse_demand(data), demand);
-    let pairing = if len == 2 && bytes[0] == 1 && bytes[1] <= 30 {
+    let pairing = if len == 2 && bytes[0] == 1 && bytes[1] <= 180 {
         Some(bytes[1])
     } else {
         None
@@ -48,7 +48,10 @@ fn ota_decode_never_accepts_noncanonical_frames_or_out_of_bounds_data() {
         assert_eq!(length, 10);
     }
     if let Ok(
-        crate::ota::Request::Query | crate::ota::Request::Commit | crate::ota::Request::Abort,
+        crate::ota::Request::Query
+        | crate::ota::Request::Commit
+        | crate::ota::Request::Abort
+        | crate::ota::Request::Confirm,
     ) = result
     {
         assert_eq!(length, 1);
@@ -78,7 +81,7 @@ fn ota_status_accepts_only_protocol_version() {
     );
 }
 
-/// Pins the status layout: supported 3, staged 2, receiving application.
+/// Pins the status layout: supported 7, staged 2, receiving application.
 #[cfg(kani)]
 #[kani::proof]
 #[kani::unwind(4)]
@@ -87,7 +90,7 @@ fn ota_status_keeps_frozen_flags_and_little_endian_fields() {
     let status = crate::ota::Status {
         error: crate::ota::Code::Ok,
         app_slot: 2,
-        supported: 3,
+        supported: 7,
         staged: 2,
         receiving: Some(crate::ota::Image::Application),
         offset,
@@ -96,11 +99,12 @@ fn ota_status_keeps_frozen_flags_and_little_endian_fields() {
     assert_eq!(bytes[0], crate::OTA_PROTOCOL_REVISION);
     assert_eq!(bytes[1], 0);
     assert_eq!(bytes[2], 2);
-    assert_eq!(bytes[3], 0b01_1011);
-    assert_eq!(bytes[4], offset as u8);
-    assert_eq!(bytes[5], (offset >> 8) as u8);
-    assert_eq!(bytes[6], (offset >> 16) as u8);
-    assert_eq!(bytes[7], (offset >> 24) as u8);
+    assert_eq!(bytes[3], 0b00_010_111);
+    assert_eq!(bytes[4], 1);
+    assert_eq!(bytes[5], offset as u8);
+    assert_eq!(bytes[6], (offset >> 8) as u8);
+    assert_eq!(bytes[7], (offset >> 16) as u8);
+    assert_eq!(bytes[8], (offset >> 24) as u8);
     assert_eq!(bytes.len(), crate::ota::STATUS_LEN);
     let decoded = crate::ota::Status::decode(&bytes);
     assert!(decoded.is_ok());

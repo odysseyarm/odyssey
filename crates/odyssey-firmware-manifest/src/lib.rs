@@ -24,10 +24,9 @@ pub struct FirmwareManifest {
 #[derive(Debug, Clone, Deserialize)]
 pub struct DeviceManifest {
     pub firmwares: Vec<FirmwareEntry>,
-    /// Stage2 versions a unit cannot cross by an ordinary update: crossing one
-    /// needs a factory update over SWD. See [`installable_without_factory_update`].
-    #[serde(default)]
-    pub factory_update_at: Vec<semver::Version>,
+    /// Oldest bootloader a unit can run and still be updated over USB or
+    /// Bluetooth; `0.0.0` means every unit can. See [`installable_by_update`].
+    pub oldest_updatable_bootloader: semver::Version,
 }
 
 /// One firmware release and what a unit needs before it can install it.
@@ -64,27 +63,22 @@ pub struct FileEntry {
     pub version: Option<semver::Version>,
 }
 
-/// Whether `entry` may install on a unit reporting `actual_bootloader`, given
-/// the device type's factory-update boundaries.
+/// Whether `entry` may install on a unit reporting `actual_bootloader` by an
+/// ordinary update over USB or Bluetooth.
 ///
-/// A boundary `b` blocks the install when
-/// `min(actual, req) < b <= max(actual, req)`, where `req` is the entry's
-/// `requires_bootloader` and an unknown `actual` counts as `0.0.0`. Crossing a
-/// boundary in either direction needs a factory update over SWD.
-pub fn installable_without_factory_update(
-    factory_update_at: &[semver::Version],
+/// Both the unit's bootloader and the entry's `requires_bootloader` must be at
+/// least `oldest_updatable_bootloader`: a unit below it needs a factory update
+/// over SWD, and an entry below it targets a layout units no longer have. An
+/// unknown `actual_bootloader` counts as `0.0.0`.
+pub fn installable_by_update(
+    oldest_updatable_bootloader: &semver::Version,
     entry: &FirmwareEntry,
     actual_bootloader: Option<&semver::Version>,
 ) -> bool {
     let zero = semver::Version::new(0, 0, 0);
     let actual = actual_bootloader.unwrap_or(&zero);
-    let req = &entry.requires_bootloader;
-    let (low, high) = if actual <= req {
-        (actual, req)
-    } else {
-        (req, actual)
-    };
-    !factory_update_at.iter().any(|b| low < b && b <= high)
+    actual >= oldest_updatable_bootloader
+        && entry.requires_bootloader >= *oldest_updatable_bootloader
 }
 
 impl FirmwareEntry {
@@ -199,8 +193,7 @@ fn legacy_parts(version: &semver::Version) -> Option<[u32; 3]> {
 #[cfg(test)]
 mod tests {
     use super::{
-        FirmwareEntry, FirmwareManifest, ReleaseSource, asset_filename,
-        installable_without_factory_update,
+        FirmwareEntry, FirmwareManifest, ReleaseSource, asset_filename, installable_by_update,
     };
 
     fn release(requires_bootloader: &str) -> FirmwareEntry {
@@ -215,26 +208,26 @@ mod tests {
     }
 
     #[test]
-    fn factory_update_boundary_rule() {
+    fn oldest_updatable_bootloader_rule() {
         let v = |s: &str| semver::Version::parse(s).expect("valid version");
-        let b = [v("0.0.6")];
-        // (boundaries, required, actual, installable)
-        let cases: [(&[semver::Version], &str, Option<&str>, bool); 8] = [
-            (&b, "0.0.5", Some("0.0.3"), true),  // both below
-            (&b, "0.0.6", Some("0.0.6"), true),  // at boundary, same side
-            (&b, "0.0.6", Some("0.0.7"), true),  // both at or above
-            (&b, "0.0.6", Some("0.0.5"), false), // upward across
-            (&b, "0.0.5", Some("0.0.6"), false), // downward across
-            (&b, "0.0.6", None, false),          // unknown actual is 0.0.0
-            (&b, "0.0.0", None, true),
-            (&[], "0.0.6", Some("0.0.1"), true), // no boundaries
+        let oldest = v("0.0.6");
+        // (oldest, required, actual, installable)
+        let cases: [(&semver::Version, &str, Option<&str>, bool); 8] = [
+            (&oldest, "0.0.6", Some("0.0.6"), true),
+            (&oldest, "0.0.7", Some("0.0.6"), true), // newer stage2 installs by update
+            (&oldest, "0.0.6", Some("0.1.0"), true),
+            (&oldest, "0.0.6", Some("0.0.5"), false), // unit on the old layout
+            (&oldest, "0.0.5", Some("0.0.6"), false), // entry for the old layout
+            (&oldest, "0.0.5", Some("0.0.3"), false),
+            (&oldest, "0.0.6", None, false), // unknown actual is 0.0.0
+            (&v("0.0.0"), "0.0.6", None, true),
         ];
-        for (boundaries, req, actual, ok) in cases {
+        for (oldest, req, actual, ok) in cases {
             let actual = actual.map(v);
             assert_eq!(
-                installable_without_factory_update(boundaries, &release(req), actual.as_ref()),
+                installable_by_update(oldest, &release(req), actual.as_ref()),
                 ok,
-                "req {req} actual {actual:?}"
+                "oldest {oldest} req {req} actual {actual:?}"
             );
         }
     }
@@ -244,7 +237,7 @@ mod tests {
         let manifest: FirmwareManifest = serde_json::from_value(serde_json::json!({
             "version": 2,
             "future_metadata": true,
-            "devices": { "unit": { "firmwares": [{
+            "devices": { "unit": { "oldest_updatable_bootloader": "0.0.0", "firmwares": [{
                 "version": "1.2.3",
                 "requires_bootloader": "0.0.0",
                 "requires_netcore": "0.0.0",

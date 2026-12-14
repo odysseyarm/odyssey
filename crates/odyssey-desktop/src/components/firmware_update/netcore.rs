@@ -3,10 +3,11 @@ use std::time::Duration;
 
 use backon::Retryable as _;
 use eros::Context as _;
+use odyssey_hub_common::config::UpdateImage;
 use odyssey_hub_common::device::Device;
 use odyssey_hub_server::firmware;
 
-use super::dfu_session::DfuSession;
+use super::dfu_session::{DfuSession, Flashed};
 use super::downloads::ReleaseImage;
 use super::poll_window::{NotYet, poll_window};
 use super::update_manager::{FirmwareUpdateManager, semver_of};
@@ -95,7 +96,10 @@ impl DfuSession<'_> {
     /// The caller continues in that same DFU session without detaching again. Nothing
     /// reports the net core while the device is in the bootloader, so whether the
     /// copy took is only readable once the new application runs.
-    pub(super) async fn flash_netcore(&self, image: &ReleaseImage) -> eros::Result<()> {
+    ///
+    /// Stage2 refuses the write while stage1 has not confirmed the running stage2. The
+    /// result is then [`Flashed::Refused`] and the device stays in DFU mode untouched.
+    pub(super) async fn flash_netcore(&self, image: &ReleaseImage) -> eros::Result<Flashed> {
         self.enter_dfu().await?;
 
         let alt = firmware::find_netcore_alt_for_device(&self.uuid, self.vid, self.pid)
@@ -105,15 +109,19 @@ impl DfuSession<'_> {
             image.version,
             alt
         );
-        self.flash_with_progress(
-            "NET",
-            alt,
-            &image.data,
-            &image.metadata,
-            "Bluetooth firmware installation",
-            |progress, total| FirmwareUpdateState::FlashingNetCore { progress, total },
-        )
-        .await?;
+        let flashed = self
+            .flash_staged(
+                "NET",
+                alt,
+                &image.data,
+                &image.metadata,
+                "Bluetooth firmware installation",
+                |progress, total| FirmwareUpdateState::FlashingNetCore { progress, total },
+            )
+            .await?;
+        if flashed == Flashed::Refused {
+            return Ok(Flashed::Refused);
+        }
 
         self.set_state(FirmwareUpdateState::InstallingNetCore);
         tracing::info!(
@@ -139,6 +147,7 @@ impl DfuSession<'_> {
                 )
             })?;
         tracing::info!("Device is back in DFU mode");
-        Ok(())
+        self.mark_written(UpdateImage::NetCore);
+        Ok(Flashed::Written)
     }
 }

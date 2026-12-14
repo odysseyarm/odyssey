@@ -4,7 +4,7 @@ Odyssey Desktop installs the firmware built from its own source commit and offer
 
 ## Firmware version identity
 
-Firmware reports its application version in USB string descriptor 4, and the dongle also reports it in `Hello`. The hub accepts three forms and turns them into `FirmwareVersion` (`odyssey-hub-common`), a fixed-size value that crosses the C ABI without a string buffer and orders by SemVer precedence:
+Firmware reports its application version as a build-stamp string in USB string descriptor 4. The dongle reports its application version in `Hello` as `FirmwareVersion`, a compact enum parsed from that stamp. The hub accepts three stamp forms and turns them into its own `FirmwareVersion` (`odyssey-hub-common`), a fixed-size value that crosses the C ABI without a string buffer and orders by SemVer precedence:
 
 | Form | Built from |
 |---|---|
@@ -16,7 +16,7 @@ Firmware reports its application version in USB string descriptor 4, and the don
 
 Anything else reads as "no version reported". That includes other build metadata and other pre-release tags.
 
-The stage2 bootloader and the net core report the same kinds of identity as complete version strings, not numbers: the bootloader in USB descriptor 4 and `Hello`, the net core over HCI and `Hello`. A Stable build reports the component's own Cargo version. A Nightly or dev build stamps the component with its own next patch and the same stamp suffix, for example `0.1.1-nightly.20261210.t103752.gf6829a8826cc`, so a test build never reports a published version. A local pack lists these exact identities in `files.stage2-bootloader.version` and `files.net-core.version`. The pack's stage2 floor check uses SemVer ordering, where a prerelease sorts below its release. A stage2 built from package `0.0.5` reports `0.0.6-dev…` and does not meet the `0.0.6` floor, while a modified `0.0.6` reports `0.0.7-dev…` and does.
+The stage2 bootloader and net core report the same kinds of identity as complete version stamps, not numbers: the bootloader in USB descriptor 4 and `Hello`, the net core over HCI as text and in `Hello` as `FirmwareVersion`. Invalid or unreadable text becomes `Unknown` in `Hello`. A Stable build reports the component's own Cargo version. A Nightly or dev build stamps the component with its own next patch and the same stamp suffix, for example `0.1.1-nightly.20261210.t103752.gf6829a8826cc`, so a test build never reports a published version. A local pack lists these exact identities in `files.stage2-bootloader.version` and `files.net-core.version`. The pack's stage2 floor check uses SemVer ordering, where a prerelease sorts below its release. A stage2 built from package `0.0.5` reports `0.0.6-dev…` and does not meet the `0.0.6` floor, while a modified `0.0.6` reports `0.0.7-dev…` and does.
 
 ## Releasing everything that changed
 
@@ -90,6 +90,8 @@ Versions `0.0.1` through `0.0.3` are reserved aliases for the historical counter
 
 The net core reports its version over HCI, and the application relays it in `Hello`, so the host can verify the copy after the application boots. Stage2 cannot report the running net core. A missing or unsupported reading remains unknown.
 
+The net core has no second copy, so nothing rolls it back. When an update installs a new net core and the new application then fails its trial, the unit returns to its previous application with the new net core still installed. Every application release must therefore run with any newer net core. The updater has no way to stop an older application from running with a newer net core, so a net-core change that breaks older applications cannot ship.
+
 Do not delete a published net-core release. Factory images are assembled from it.
 
 ## ATS Lite application assets
@@ -106,9 +108,9 @@ Initial installation requires SWD when the device has no compatible USB DFU load
 
 The [image format](firmware-image/README.md) records image role, payload size, and SHA-256. SHA-256 detects corruption, not publisher identity.
 
-The [firmware guide](README.md#lite1-provisioning-and-image-integrity) describes the physical provisioning boundary of the Lite1 layout change at stage2 `0.0.6` (the `factory_update_at` rule below). Never update a bootloader independently of an incompatible application layout. Stage1 remains immutable during updates. Bootloader replacement is not atomic.
+The [firmware guide](README.md#lite1-provisioning-and-image-integrity) describes the physical provisioning boundary of the Lite1 layout change at stage2 `0.0.6` (the `oldest_updatable_bootloader` rule below). Never update a bootloader independently of an incompatible application layout. Stage1 remains immutable during updates. Stage1 swaps a new stage2 in on trial through embassy-boot, records copy progress so a power cut resumes the swap, and reverts if the new stage2 never confirms.
 
-Physical image assembly verifies header roles, bounds, and slot layouts. Radio OTA validates the staged readback before activation; incompatible OTA versions are rejected before transfer. Neither hashes nor unsigned OTA can install a trusted verifier.
+Physical image assembly verifies header roles, bounds, and slot layouts. OTA, over Bluetooth or USB, validates the staged readback before activation; incompatible OTA versions are rejected before transfer. Neither hashes nor unsigned OTA can install a trusted verifier. The [firmware guide](README.md#update-paths) describes the update paths, including recovery from stage2 USB DFU.
 
 The factory Fanstel and Laird bootloaders require vendor-signed bridge and stage packages. Those packages use vendor compatibility keys, not Odyssey release keys.
 
@@ -120,5 +122,5 @@ The factory Fanstel and Laird bootloaders require vendor-signed bridge and stage
 - `requires_bootloader` is the lowest stage2 SemVer the application runs on, and `0.0.0` means no floor. ATS Lite entries require stage2 `0.0.6` or later, the first stage2 of the integrity-header image format. Marker entries require `1.0.0` or later.
 - `requires_netcore` is the lowest net-core SemVer a unit must already run before the entry installs, and `0.0.0` means no floor. Pack entries set `0.0.0` and carry their own net core. In a pack, `files.net-core.version` and `files.stage2-bootloader.version` are the exact identities the images report, so a locally packed test build lists a `-dev` or `-nightly` version.
 - `min_desktop` is the oldest Desktop that may install the entry. The pack writer sets it to the Desktop package version, so it matters only for a pack supplied through the `firmware_pack_dir` policy.
-- `factory_update_at` (optional, per device type) lists stage2 versions a unit cannot cross by an ordinary update. Only `atslite1` lists one, `0.0.6`: Lite1's flash layout changed there, so a unit on `0.0.5` or older needs a factory update over SWD. An entry is installable only if no boundary `b` satisfies `min(actual, req) < b <= max(actual, req)`, where `actual` is the unit's reported stage2 (unknown counts as `0.0.0`) and `req` is the entry's `requires_bootloader`.
+- `oldest_updatable_bootloader` (required, per device type) is the oldest bootloader a unit can run and still be updated over USB or Bluetooth. The pack writer takes it from the board table in [`board.rs`](../crates/xtask/src/firmware/board.rs). Only `atslite1` sets one, `0.0.6`: Lite1's flash layout changed there, so a unit on `0.0.5` or older needs a factory update over SWD. Every other device sets `0.0.0`. An entry is installable only when both the unit's reported bootloader (unknown counts as `0.0.0`) and the entry's `requires_bootloader` are at least this version.
 - A change that older hosts must not act on needs a bump of the manifest's top-level `version`, which hosts refuse to read when they do not support it.

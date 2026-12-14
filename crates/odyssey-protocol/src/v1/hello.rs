@@ -3,7 +3,7 @@ use core::cmp::Ordering;
 use odyssey_protocol_macros::protocol_type;
 
 use super::{Capabilities, DeviceKind};
-use crate::{FirmwareVersionString, List};
+use crate::{FirmwareVersion, List};
 
 /// Capacity of [`Hello::extensions`] in bytes.
 ///
@@ -46,7 +46,7 @@ pub struct Hello {
     #[cfg_attr(feature = "serde", serde(with = "serde_bytes"))]
     pub serial: [u8; 6],
     /// Complete firmware identity, including build channel and dirty state.
-    pub firmware_version: FirmwareVersionString,
+    pub firmware_version: FirmwareVersion,
     /// Numeric wire protocol version of the device.
     pub protocol: [u16; 3],
     /// [`crate::DATA_SCHEMA_HASH`] of the sender's build.
@@ -56,10 +56,10 @@ pub struct Hello {
     pub capabilities: Capabilities,
     /// OTA revision available on this link, or zero when the link does not support OTA.
     pub ota_revision: u8,
-    /// Installed stage2 bootloader identity, empty when unavailable.
-    pub bootloader_version: FirmwareVersionString,
-    /// Running network-core identity, empty when unavailable.
-    pub netcore_version: FirmwareVersionString,
+    /// Installed stage2 bootloader identity, unknown when unavailable.
+    pub bootloader_version: FirmwareVersion,
+    /// Running network-core identity, unknown when unavailable.
+    pub netcore_version: FirmwareVersion,
     /// Largest transfer in bytes the sender accepts on this link. A host never sends more.
     pub max_message: u16,
     /// Records of `tag u8, length u8, value` that later builds add. A receiver skips a tag it
@@ -74,7 +74,7 @@ impl Hello {
         kind: DeviceKind,
         product_id: u16,
         serial: [u8; 6],
-        firmware_version: FirmwareVersionString,
+        firmware_version: FirmwareVersion,
         capabilities: Capabilities,
         max_message: u16,
     ) -> Self {
@@ -91,8 +91,8 @@ impl Hello {
             } else {
                 0
             },
-            bootloader_version: FirmwareVersionString::default(),
-            netcore_version: FirmwareVersionString::default(),
+            bootloader_version: FirmwareVersion::Unknown,
+            netcore_version: FirmwareVersion::Unknown,
             max_message,
             extensions: List::default(),
         }
@@ -104,20 +104,10 @@ impl Hello {
         crate::version::protocol_compatibility(self.protocol)
     }
 
-    /// The `[major, minor, patch]` that leads [`Self::firmware_version`], or zeros
-    /// when it does not start with three dot-separated numbers.
+    /// The `[major, minor, patch]` of [`Self::firmware_version`], or zeros when unknown.
     #[must_use]
     pub fn firmware_core(&self) -> [u32; 3] {
-        let core = self
-            .firmware_version
-            .split(['-', '+'])
-            .next()
-            .unwrap_or_default();
-        let mut parts = core.split('.').map(str::parse::<u32>);
-        match (parts.next(), parts.next(), parts.next(), parts.next()) {
-            (Some(Ok(major)), Some(Ok(minor)), Some(Ok(patch)), None) => [major, minor, patch],
-            _ => [0; 3],
-        }
+        self.firmware_version.core()
     }
 
     /// The `(tag, value)` records of [`Self::extensions`], ending at the first record whose

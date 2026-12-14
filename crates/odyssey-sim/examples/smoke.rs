@@ -439,7 +439,7 @@ async fn descriptor_gates(sim: &Simulator) -> eros::Result<()> {
     handle
         .execute_on(on_fielded, Command::UnitUsb { plugged: true })
         .await?;
-    for protocol in [0, 1] {
+    for protocol in 0..USB_INTERFACE_PROTOCOL {
         handle
             .execute_on(on_fielded, Command::UnitInterfaceProtocol { protocol })
             .await?;

@@ -82,6 +82,7 @@ clap = { version = "4.5", features = ["derive", "env"] }
 semver = "1"
 odyssey-version = { path = "../odyssey-version", features = ["std"] }
 odyssey-firmware-manifest = { path = "../odyssey-firmware-manifest" }
+odyssey-usb-power = { path = "../odyssey-usb-power" }
 eros = "0.8"
 hex = "0.4"
 firmware-image = { path = "../../firmware/firmware-image", features = ["provisioning"] }

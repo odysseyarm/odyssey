@@ -11,7 +11,7 @@ use odyssey_protocol::v1::{
     Capabilities, ConfigId, ConfigValue, DeviceKind, Error, Hello, PairingError, PairingResult,
     Prop, PropId, Request, Response, TransportMode as WireTransportMode, UnitMsg,
 };
-use odyssey_protocol::{DeviceName, FirmwareVersionString};
+use odyssey_protocol::{DeviceName, FirmwareVersion};
 
 use crate::ble::{l2cap_bridge, peripheral};
 use crate::device_control::{self, Command, Origin};
@@ -138,16 +138,12 @@ fn hello(origin: Origin, product_id: u16, firmware_version_string: &str) -> Hell
         serial,
         firmware_version_string
             .parse()
-            .expect("validated firmware version fits protocol identity"),
+            .unwrap_or(FirmwareVersion::Unknown),
         CAPABILITIES,
         origin.max_message(),
     );
-    if matches!(origin, Origin::Ble { .. }) {
-        hello.bootloader_version = crate::bootloader_version::bootloader_version();
-        hello.netcore_version = crate::ble::netcore::netcore_version();
-    } else {
-        hello.ota_revision = 0;
-    }
+    hello.bootloader_version = crate::bootloader_version::bootloader_version();
+    hello.netcore_version = crate::ble::netcore::netcore_version();
     hello
 }
 
@@ -193,8 +189,8 @@ async fn handle_request(
                 }
                 PropId::FirmwareVersion => Prop::FirmwareVersion(
                     firmware_version_string
-                        .parse::<FirmwareVersionString>()
-                        .expect("validated firmware version fits protocol identity"),
+                        .parse()
+                        .unwrap_or(FirmwareVersion::Unknown),
                 ),
                 PropId::Unknown(_) => {
                     respond(origin, id, key, Err(Error::Unsupported), false).await;

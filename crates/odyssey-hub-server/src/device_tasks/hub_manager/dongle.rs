@@ -25,15 +25,14 @@ impl DongleIdentity {
     pub(super) fn from_hello(hub: &MuxDevice, serial: &str) -> Self {
         let hello = hub.hello();
         info!(
-            "Dongle protocol {:?} firmware {:?}",
-            hello.protocol,
-            hello.firmware_version.as_str()
+            "Dongle protocol {:?} firmware {}",
+            hello.protocol, hello.firmware_version
         );
         Self {
             id: serial.to_owned(),
             protocol_version: hello.protocol,
-            firmware_version: hello.firmware_core(),
-            firmware_identity: hello.firmware_version.parse().unwrap_or_default(),
+            firmware_version: hello.firmware_version.core(),
+            firmware_identity: hello.firmware_version.into(),
             state: if hello.protocol_compatibility().is_eq() {
                 DongleState::Ready
             } else {

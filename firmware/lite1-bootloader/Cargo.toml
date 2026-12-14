@@ -70,6 +70,7 @@ cortex-m-rt = "0.7.5"
 cfg-if = "1.0.0"
 better-dfu = { path = "../better-dfu", features = ["dfu", "integrity", "cortex-m"] }
 better-boot = { path = "../better-boot" }
+odyssey-protocol = { path = "../../crates/odyssey-protocol", default-features = false }
 bootloader-info = { path = "../bootloader-info" }
 firmware-image = { path = "../firmware-image", features = ["oberon"] }
 lite1-boot = { path = "../lite1-boot" }

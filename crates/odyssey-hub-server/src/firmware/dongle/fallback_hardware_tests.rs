@@ -78,11 +78,12 @@ async fn three_failed_app_trials_fall_back_then_recover() -> eros::Result<()> {
         .ok_or_else(|| std::io::Error::other("application lost after recovery deadline"))?;
     let device = MuxDevice::connect_usb(info).await?.into_device()?;
     let hello = device.hello();
+    let expected = entry.version.parse::<odyssey_protocol::FirmwareVersion>()?;
     eros::ensure!(
-        hello.firmware_version.as_str() == entry.version,
+        hello.firmware_version == expected,
         "Hello reported {} instead of {}",
-        hello.firmware_version.as_str(),
-        entry.version
+        hello.firmware_version,
+        expected
     );
     println!("recovered: Hello {hello:?}");
     Ok(())

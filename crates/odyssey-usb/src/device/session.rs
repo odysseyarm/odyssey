@@ -111,7 +111,7 @@ pub fn schema_mismatch(hello: &Hello) -> Option<SchemaMismatch> {
 #[cfg(test)]
 mod tests {
     use odyssey_protocol::v1::{Capabilities, DeviceKind};
-    use odyssey_protocol::{DEVICE_PROTOCOL, FirmwareVersionString};
+    use odyssey_protocol::{DEVICE_PROTOCOL, FirmwareVersion};
 
     use super::*;
 
@@ -120,13 +120,13 @@ mod tests {
             kind: DeviceKind::Tracker,
             product_id: 0x5210,
             serial: [0; 6],
-            firmware_version: FirmwareVersionString::default(),
+            firmware_version: FirmwareVersion::default(),
             protocol,
             data_schema_hash: hash,
             capabilities: Capabilities::default(),
             ota_revision: 0,
-            bootloader_version: FirmwareVersionString::default(),
-            netcore_version: FirmwareVersionString::default(),
+            bootloader_version: FirmwareVersion::default(),
+            netcore_version: FirmwareVersion::default(),
             max_message: 512,
             extensions: odyssey_protocol::List::default(),
         }

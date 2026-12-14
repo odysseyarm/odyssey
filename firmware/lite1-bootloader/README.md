@@ -17,7 +17,7 @@ The system uses DirectXIP (eXecute-In-Place). Images run directly from their fla
 
 Firmware image headers carry SHA-256 integrity metadata only. Hash checks detect corruption; they do not authenticate firmware or its publisher. A signed stage1 requires physical provisioning of a different immutable stage1.
 
-This stage2 is version 0.0.6, the first of the integrity-header image format. Earlier stage2 releases (`0.0.1` to `0.0.5`) use the old flash layout (stage1 8K, stage2 44K at `0x2000`), so crossing from `0.0.5` or older to `0.0.6` needs a factory update over SWD. The manifest records this as `factory_update_at: ["0.0.6"]`. The application requires `0.0.6` or newer. Hash validation detects corruption, not publisher identity.
+This stage2 is version 0.0.6, the first of the integrity-header image format. Earlier stage2 releases (`0.0.1` to `0.0.5`) use the old flash layout (stage1 8K, stage2 44K at `0x2000`), so crossing from `0.0.5` or older to `0.0.6` needs a factory update over SWD. The manifest records this as `oldest_updatable_bootloader: "0.0.6"`. The application requires `0.0.6` or newer. Hash validation detects corruption, not publisher identity.
 
 ## Usage
 

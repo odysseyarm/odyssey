@@ -1,11 +1,8 @@
 //! Marker control board application: marker outputs and status LED, the BLE peripheral in
 //! `ble.rs`, and USB DFU.
 //!
-//! After the boot confirmation at startup, the `detach` future in `main` is the only code that
-//! writes embassy-boot's state. A USB DFU detach and a BLE OTA commit both end there, so they never
-//! write it concurrently: the commit flags below make a DFU request that arrives mid-commit wait
-//! for the commit's outcome.
-//! `firmware/better-ota/src/lib.rs` describes the whole OTA flow.
+//! Startup handles ordinary boot confirmation. `detach` serializes USB DFU, BLE OTA activation,
+//! and host trial confirmation through the asynchronous updater.
 
 #![no_std]
 #![no_main]
@@ -23,10 +20,11 @@ use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use better_dfu::consts::DfuAttributes;
 use better_dfu::{Reset, application};
 use embassy_boot::{
-    AlignedBuffer, BlockingFirmwareUpdater, FirmwareUpdater, FirmwareUpdaterConfig,
+    AlignedBuffer, BlockingFirmwareUpdater, FirmwareUpdater, FirmwareUpdaterConfig, State,
 };
 use embassy_embedded_hal::flash::partition::Partition;
 use embassy_executor::Spawner;
+use embassy_futures::select::{Either3, select3};
 use embassy_nrf::config::{HfclkSource, LfclkSource};
 use embassy_nrf::interrupt::Priority;
 use embassy_nrf::interrupt::typelevel::Interrupt;
@@ -88,24 +86,17 @@ impl embassy_usb::Handler for Diagnostics {
 
 struct SafeDfuMarker;
 struct DeferredDfuReset;
-/// A DFU detach or an OTA commit is under way. The outputs task keeps the markers off.
+/// A DFU detach, OTA commit, or unconfirmed host trial keeps marker outputs off.
 pub(crate) static DFU_PENDING: AtomicBool = AtomicBool::new(false);
-/// USB DFU detach asked for a reset into the bootloader. Handled by the `detach` future.
 static DFU_REQUEST: Signal<CriticalSectionRawMutex, ()> = Signal::new();
-/// A BLE session has an OTA transfer in flight or an image staged. Keeps the markers off, and
-/// is cleared when the session ends.
 pub(crate) static OTA_ACTIVE: AtomicBool = AtomicBool::new(false);
-/// The OTA commit has been requested and has not finished. Set by `MarkerSlots::commit` before it
-/// signals, so a DFU request that races the commit already sees it.
 pub(crate) static OTA_COMMITTING: AtomicBool = AtomicBool::new(false);
-/// A DFU request arrived during a commit. Replayed if the commit fails; if it succeeds, the
-/// reset boots the new image instead.
 static DFU_DEFERRED: AtomicBool = AtomicBool::new(false);
-/// BLE session to `detach`: write the embassy-boot update marker.
+pub(crate) static OTA_TRIAL: AtomicBool = AtomicBool::new(false);
 pub(crate) static OTA_COMMIT_REQUEST: Signal<CriticalSectionRawMutex, ()> = Signal::new();
-/// `detach` to the BLE session: whether the marker was written.
 pub(crate) static OTA_COMMIT_RESULT: Signal<CriticalSectionRawMutex, bool> = Signal::new();
-/// BLE session to `detach`: the commit's write response has been sent, reset now.
+pub(crate) static OTA_CONFIRM_REQUEST: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+pub(crate) static OTA_CONFIRMED: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 pub(crate) static OTA_RESET_REQUEST: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 
 impl Reset for DeferredDfuReset {
@@ -175,8 +166,10 @@ async fn main(spawner: Spawner) {
         let fw_config = FirmwareUpdaterConfig::from_linkerfile_blocking(&flash, &flash);
         let mut aligned = AlignedBuffer([0; 4]);
         let mut updater = BlockingFirmwareUpdater::new(fw_config, &mut aligned.0);
-        // Confirm before MPSL starts and only after safe current-driver initialization.
-        if hardware_ready && updater.mark_booted().is_err() {
+        let state = updater.get_state().unwrap_or_else(|_| reset_safe());
+        let trial = state == State::Swap && better_ota::host_trial();
+        OTA_TRIAL.store(trial, Ordering::Release);
+        if hardware_ready && !trial && updater.mark_booted().is_err() {
             reset_safe();
         }
     }
@@ -314,10 +307,14 @@ async fn main(spawner: Spawner) {
         };
         let detach = async {
             loop {
-                match embassy_futures::select::select(DFU_REQUEST.wait(), OTA_COMMIT_REQUEST.wait())
-                    .await
+                match select3(
+                    DFU_REQUEST.wait(),
+                    OTA_COMMIT_REQUEST.wait(),
+                    OTA_CONFIRM_REQUEST.wait(),
+                )
+                .await
                 {
-                    embassy_futures::select::Either::First(()) => {
+                    Either3::First(()) => {
                         if OTA_COMMITTING.load(Ordering::Acquire) {
                             DFU_DEFERRED.store(true, Ordering::Release);
                             continue;
@@ -331,7 +328,7 @@ async fn main(spawner: Spawner) {
                         Timer::after_millis(u64::from(better_dfu::USB_STATUS_GRACE_MS)).await;
                         reset_safe();
                     }
-                    embassy_futures::select::Either::Second(()) => {
+                    Either3::Second(()) => {
                         OTA_COMMITTING.store(true, Ordering::Release);
                         DFU_PENDING.store(true, Ordering::Release);
                         force_markers_off();
@@ -350,10 +347,26 @@ async fn main(spawner: Spawner) {
                             reset_safe();
                         }
                     }
+                    Either3::Third(()) => {
+                        if updater.lock().await.mark_booted().await.is_err() {
+                            reset_safe();
+                        }
+                        OTA_TRIAL.store(false, Ordering::Release);
+                        OTA_CONFIRMED.signal(());
+                        ble::CHANGED.signal(());
+                    }
                 }
             }
         };
-        embassy_futures::join::join(radio, detach).await;
+        let timeout = async {
+            if OTA_TRIAL.load(Ordering::Acquire) {
+                Timer::after_secs(better_ota::HOST_CONFIRM_TIMEOUT_SECS).await;
+                if OTA_TRIAL.load(Ordering::Acquire) {
+                    reset_safe();
+                }
+            }
+        };
+        embassy_futures::join::join3(radio, detach, timeout).await;
     };
     embassy_futures::join::join(usb.run(), automatic).await;
     reset_safe();

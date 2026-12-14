@@ -19,6 +19,15 @@ pub(super) enum FirmwareUpdateState {
         net_core_blocked: Option<NetCoreBlocked>,
         format_blocked: Option<String>,
     },
+    /// The unit sits in its stage2 bootloader instead of running its application. Recovery
+    /// installs the bundled release over USB.
+    Recover {
+        current: [u32; 3],
+        available: String,
+        device_type: String,
+        vid: u16,
+        pid: u16,
+    },
     /// A newer firmware exists but this desktop is too old to install any of it.
     NeedsNewerDesktop(HeldBack),
     /// A newer firmware exists but the unit's net core is too old to take any of it.
@@ -47,6 +56,8 @@ pub(super) enum FirmwareUpdateState {
     /// Waiting for the net core bootloader to copy the staged net core image and
     /// the device to return to DFU mode.
     InstallingNetCore,
+    /// The application runs, and the net core that update mode refused goes over OTA.
+    FinishingNetCore,
     /// Waiting for the device to reboot after flashing.
     Rebooting,
     /// Reading back the firmware version the device came back with.
@@ -79,6 +90,7 @@ impl FirmwareUpdateState {
                 | Self::NeedsNewerDesktop(_)
                 | Self::NetCoreBlockedNoPath(_)
                 | Self::BootloaderUnknown
+                | Self::Recover { .. }
                 | Self::IncompatibleBootloader
         )
     }
@@ -104,6 +116,7 @@ impl FirmwareUpdateState {
             Self::BootloaderUnknown => "Checking update mode…",
             Self::IncompatibleBootloader => "Needs a factory update",
             Self::Available { .. } => "Update available",
+            Self::Recover { .. } => "In update mode",
             Self::Downloading => "Getting the update… Leave the USB cable or dongle plugged in.",
             Self::Detaching => "Preparing to update… Leave it plugged in.",
             Self::WaitingForDfu => "Starting update mode… Leave it plugged in.",
@@ -117,6 +130,9 @@ impl FirmwareUpdateState {
             Self::FlashingNetCore { .. } => "Sending Bluetooth firmware…",
             Self::VerifyingNetCore => "Checking Bluetooth firmware… Leave it plugged in.",
             Self::InstallingNetCore => "Installing Bluetooth firmware… Leave it plugged in.",
+            Self::FinishingNetCore => {
+                "Finishing the update. The tracker restarts again to install its Bluetooth firmware… Leave it plugged in."
+            }
             Self::Rebooting => "Waiting for restart… Leave it plugged in.",
             Self::Verifying => "Checking the update… Leave it plugged in.",
             Self::Complete => "Update complete",

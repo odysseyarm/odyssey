@@ -4,7 +4,7 @@
 //! without that command forwards the opcode to the SoftDevice Controller, which answers Command
 //! Complete with status 0x01 (unknown command). The host then asks the older counter command
 //! `0xFFF0`; a counter `N >= 1` means version `0.0.N`. A net core that answers neither is
-//! reported as unknown (empty).
+//! reported as unknown.
 
 // The bt-hci macros test their own `defmt` feature name, which this crate does not declare.
 #![expect(
@@ -12,17 +12,18 @@
     reason = "bt-hci macros test undeclared defmt feature cfgs in this crate"
 )]
 
-use core::cell::RefCell;
+use core::cell::Cell;
 use core::fmt::Write as _;
 
 use backon::{EmbassySleeper, ExponentialBuilder, Retryable};
+use better_boot::NetcoreVersionRecord;
 use bt_hci::cmd;
 use bt_hci::cmd::SyncCmd;
 use bt_hci::controller::ControllerCmdSync;
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_time::{Duration, Timer, with_timeout};
-use odyssey_protocol::{FIRMWARE_VERSION_LEN, FirmwareVersionString};
+use odyssey_protocol::{FIRMWARE_VERSION_LEN, FirmwareVersion};
 use trouble_host::prelude::{Controller, PacketPool, Stack};
 
 cmd! {
@@ -46,14 +47,17 @@ cmd! {
     }
 }
 
-/// Version reported by the net core; empty means unknown.
-static NETCORE_VERSION: Mutex<CriticalSectionRawMutex, RefCell<FirmwareVersionString>> =
-    Mutex::new(RefCell::new(FirmwareVersionString(heapless::String::new())));
+static NETCORE_VERSION: Mutex<CriticalSectionRawMutex, Cell<FirmwareVersion>> =
+    Mutex::new(Cell::new(FirmwareVersion::Unknown));
 
-/// Version of the net-core firmware, empty when the net core did not report one (or not queried
-/// yet).
-pub fn netcore_version() -> FirmwareVersionString {
-    NETCORE_VERSION.lock(|v| v.borrow().clone())
+pub(crate) static VERSION_RECORD: embassy_sync::signal::Signal<
+    CriticalSectionRawMutex,
+    NetcoreVersionRecord,
+> = embassy_sync::signal::Signal::new();
+
+/// Version of the net-core firmware, unknown when not reported (or not queried yet).
+pub fn netcore_version() -> FirmwareVersion {
+    NETCORE_VERSION.lock(Cell::get)
 }
 
 /// Pause before the first query, so the net core has a moment to start answering.
@@ -115,9 +119,16 @@ where
     .await
 }
 
-fn store(version: FirmwareVersionString) {
-    defmt::info!("[ble] net-core version {=str}", version.as_str());
-    NETCORE_VERSION.lock(|v| *v.borrow_mut() = version);
+fn store(text: &str) {
+    let Ok(version) = text.parse() else {
+        defmt::warn!("[ble] unrecognized net-core version");
+        return;
+    };
+    NETCORE_VERSION.lock(|v| v.set(version));
+    if let Some(record) = NetcoreVersionRecord::new(text) {
+        defmt::info!("[ble] net-core version {}", text);
+        VERSION_RECORD.signal(record);
+    }
 }
 
 /// Query the net-core version once the host runner is being polled, and store it for
@@ -130,11 +141,13 @@ where
     Timer::after_millis(INITIAL_DELAY_MS).await;
     match send(stack, ReadNetCoreVersion::new()).await {
         Ok(ret) => {
-            let (len, text) = (ret.len, ret.text);
-            let text = text.get(..usize::from(len)).unwrap_or(&text);
-            match core::str::from_utf8(text).map(str::parse::<FirmwareVersionString>) {
-                Ok(Ok(version)) => store(version),
-                _ => defmt::warn!("[ble] net-core version reply is not valid text"),
+            let text = ret.text;
+            match text
+                .get(..usize::from(ret.len))
+                .and_then(|s| core::str::from_utf8(s).ok())
+            {
+                Some(stamp) => store(stamp),
+                None => defmt::warn!("[ble] invalid net-core version reply"),
             }
         }
         Err(QueryError::Unavailable(e)) => {
@@ -145,8 +158,8 @@ where
             let release = { ret.release };
             if release >= 1 {
                 let mut text = heapless::String::<FIRMWARE_VERSION_LEN>::new();
-                let _ = write!(text, "0.0.{release}");
-                store(FirmwareVersionString(text));
+                write!(text, "0.0.{release}").expect("a u16 patch fits the version buffer");
+                store(&text);
             }
         }
         Err(QueryError::Transient) => {}

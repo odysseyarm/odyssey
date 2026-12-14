@@ -14,6 +14,7 @@
 //! | 2      | [`Request::Data`]   | offset `u32`, then image bytes         | 6 to 245     |
 //! | 3      | [`Request::Commit`] | none                                   | 1            |
 //! | 4      | [`Request::Abort`]  | none                                   | 1            |
+//! | 5      | [`Request::Confirm`] | none                                  | 1            |
 //!
 //! The status reply is [`STATUS_LEN`] bytes. See [`Status::encode`] for the layout.
 
@@ -27,7 +28,7 @@ pub const MAX_FRAME: usize = 245;
 /// Length of an encoded [`Status`].
 ///
 /// Since: Unreleased.
-pub const STATUS_LEN: usize = 8;
+pub const STATUS_LEN: usize = 9;
 
 /// Image a transfer targets.
 ///
@@ -39,6 +40,8 @@ pub enum Image {
     Application = 0,
     /// The nRF5340 network core firmware.
     NetCore = 1,
+    /// The device's updatable bootloader (stage2 on ATS Lite).
+    Bootloader = 2,
 }
 
 impl Image {
@@ -79,6 +82,14 @@ pub enum Code {
     Image = 9,
     /// The request is not valid in the receiver's current state.
     State = 10,
+    /// The application has not confirmed its boot yet, so it stages nothing; the bootloader still
+    /// treats the running images as on trial. Ask again once the application has started.
+    Starting = 11,
+    /// The application started but its motion sensor failed to initialise, so it stages nothing.
+    /// A trial boot rolls back shortly after this answer.
+    SensorFailed = 12,
+    /// Local checks passed. The host must verify the trial identity and send `Confirm`.
+    AwaitingConfirmation = 13,
 }
 impl core::fmt::Display for Code {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
@@ -95,6 +106,7 @@ const OP_BEGIN: u8 = 1;
 const OP_DATA: u8 = 2;
 const OP_COMMIT: u8 = 3;
 const OP_ABORT: u8 = 4;
+const OP_CONFIRM: u8 = 5;
 const BEGIN_LEN: usize = 10;
 pub(crate) const DATA_HEADER_LEN: usize = 5;
 
@@ -113,6 +125,8 @@ pub enum Request<'a> {
     Commit,
     /// Drops the transfer in progress and everything staged.
     Abort,
+    /// Approves the running application trial after a successful reconnect.
+    Confirm,
 }
 impl<'a> Request<'a> {
     /// Decodes one request frame.
@@ -140,6 +154,7 @@ impl<'a> Request<'a> {
             }
             Some(&OP_COMMIT) if frame.len() == 1 => Ok(Self::Commit),
             Some(&OP_ABORT) if frame.len() == 1 => Ok(Self::Abort),
+            Some(&OP_CONFIRM) if frame.len() == 1 => Ok(Self::Confirm),
             // A data frame with no payload is malformed; one over MAX_FRAME is only too big.
             Some(&OP_DATA) if frame.len() <= DATA_HEADER_LEN => Err(Code::InvalidFrame),
             Some(&OP_DATA) => Err(Code::Size),
@@ -157,7 +172,7 @@ impl<'a> Request<'a> {
     /// Since: Unreleased.
     pub fn encode(&self, output: &mut [u8]) -> Result<usize, Code> {
         let length = match self {
-            Self::Query | Self::Commit | Self::Abort => 1,
+            Self::Query | Self::Commit | Self::Abort | Self::Confirm => 1,
             Self::Begin { .. } => BEGIN_LEN,
             Self::Data { data, .. }
                 if !data.is_empty() && data.len() <= MAX_FRAME - DATA_HEADER_LEN =>
@@ -184,6 +199,7 @@ impl<'a> Request<'a> {
             }
             Self::Commit => output[0] = OP_COMMIT,
             Self::Abort => output[0] = OP_ABORT,
+            Self::Confirm => output[0] = OP_CONFIRM,
         }
         Ok(length)
     }
@@ -220,13 +236,15 @@ impl Status {
             None => 0,
             Some(Image::Application) => 1,
             Some(Image::NetCore) => 2,
+            Some(Image::Bootloader) => 3,
         };
         let mut output = [0; STATUS_LEN];
         output[0] = crate::OTA_PROTOCOL_REVISION;
         output[1] = self.error as u8;
         output[2] = self.app_slot;
-        output[3] = (self.supported & 3) | ((self.staged & 3) << 2) | (receiving << 4);
-        output[4..8].copy_from_slice(&self.offset.to_le_bytes());
+        output[3] = (self.supported & 7) | ((self.staged & 7) << 3);
+        output[4] = receiving;
+        output[5..9].copy_from_slice(&self.offset.to_le_bytes());
         output
     }
 
@@ -244,10 +262,11 @@ impl Status {
         }
         let error = code_from_byte(input[1]).ok_or(Code::InvalidFrame)?;
         let flags = input[3];
-        let receiving = match (flags >> 4) & 3 {
+        let receiving = match input[4] {
             0 => None,
             1 => Some(Image::Application),
             2 => Some(Image::NetCore),
+            3 => Some(Image::Bootloader),
             _ => return Err(Code::InvalidFrame),
         };
         if input[2] > 2 || flags & 0xc0 != 0 {
@@ -256,10 +275,10 @@ impl Status {
         Ok(Self {
             error,
             app_slot: input[2],
-            supported: flags & 3,
-            staged: (flags >> 2) & 3,
+            supported: flags & 7,
+            staged: (flags >> 3) & 7,
             receiving,
-            offset: le_u32(&input[4..8])?,
+            offset: le_u32(&input[5..9])?,
         })
     }
 }
@@ -268,6 +287,7 @@ fn image_from_byte(value: u8) -> Result<Image, Code> {
     match value {
         0 => Ok(Image::Application),
         1 => Ok(Image::NetCore),
+        2 => Ok(Image::Bootloader),
         _ => Err(Code::Image),
     }
 }
@@ -292,6 +312,9 @@ fn code_from_byte(value: u8) -> Option<Code> {
         8 => Code::Checksum,
         9 => Code::Image,
         10 => Code::State,
+        11 => Code::Starting,
+        12 => Code::SensorFailed,
+        13 => Code::AwaitingConfirmation,
         _ => return None,
     })
 }
@@ -354,7 +377,7 @@ mod tests {
     #[test]
     fn request_codec_enforces_exact_lengths_and_frame_bounds() {
         let begin = Request::Begin {
-            image: Image::NetCore,
+            image: Image::Bootloader,
             size: 0x1234_5678,
             crc32: 0x90ab_cdef,
         };
@@ -362,13 +385,15 @@ mod tests {
         assert_eq!(begin.encode(&mut frame), Ok(10));
         assert_eq!(
             &frame[..10],
-            &[1, 1, 0x78, 0x56, 0x34, 0x12, 0xef, 0xcd, 0xab, 0x90]
+            &[1, 2, 0x78, 0x56, 0x34, 0x12, 0xef, 0xcd, 0xab, 0x90]
         );
         assert_eq!(Request::decode(&frame[..10]), Ok(begin));
         assert_eq!(Request::decode(&[0]), Ok(Request::Query));
         assert_eq!(Request::decode(&[0, 0]), Err(Code::InvalidFrame));
+        assert_eq!(Request::decode(&[5]), Ok(Request::Confirm));
+        assert_eq!(Request::decode(&[5, 0]), Err(Code::InvalidFrame));
         assert_eq!(
-            Request::decode(&[1, 2, 0, 0, 0, 0, 0, 0, 0, 0]),
+            Request::decode(&[1, 3, 0, 0, 0, 0, 0, 0, 0, 0]),
             Err(Code::Image)
         );
         assert_eq!(Request::decode(&[2, 0, 0, 0, 0]), Err(Code::InvalidFrame));
@@ -405,15 +430,41 @@ mod tests {
         let status = Status {
             error: Code::Checksum,
             app_slot: 2,
-            supported: 3,
-            staged: 1,
-            receiving: Some(Image::NetCore),
+            supported: 7,
+            staged: 5,
+            receiving: Some(Image::Bootloader),
             offset: 0x1234_5678,
         };
         let bytes = status.encode();
-        assert_eq!(bytes, [3, 8, 2, 0x27, 0x78, 0x56, 0x34, 0x12]);
+        assert_eq!(
+            bytes,
+            [
+                crate::OTA_PROTOCOL_REVISION,
+                8,
+                2,
+                0x2f,
+                3,
+                0x78,
+                0x56,
+                0x34,
+                0x12
+            ]
+        );
         assert_eq!(Status::decode(&bytes), Ok(status));
-        for (index, value) in [(1, 12), (2, 3), (3, 0x30 | 0x27), (3, 0x67), (3, 0xa7)] {
+
+        let failed = Status {
+            error: Code::SensorFailed,
+            ..status
+        };
+        assert_eq!(Status::decode(&failed.encode()), Ok(failed));
+        for (index, value) in [
+            (1, 14),
+            (2, 3),
+            (3, 0x40 | 0x2f),
+            (3, 0x80 | 0x2f),
+            (4, 4),
+            (4, 0xff),
+        ] {
             let mut invalid = bytes;
             invalid[index] = value;
             assert_eq!(
@@ -422,7 +473,7 @@ mod tests {
                 "{index} {value}"
             );
         }
-        for version in [0, 1, 2] {
+        for version in (0..=u8::MAX).filter(|v| *v != crate::OTA_PROTOCOL_REVISION) {
             let mut other = bytes;
             other[0] = version;
             assert_eq!(
@@ -431,6 +482,6 @@ mod tests {
                 "version {version}"
             );
         }
-        assert_eq!(Status::decode(&bytes[..7]), Err(Code::InvalidFrame));
+        assert_eq!(Status::decode(&bytes[..8]), Err(Code::InvalidFrame));
     }
 }

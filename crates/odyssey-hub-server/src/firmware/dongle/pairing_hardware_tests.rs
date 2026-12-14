@@ -96,10 +96,7 @@ async fn lite1_pairing_relay_and_dongle_update_preserve_bond() -> eros::Result<(
     eros::ensure!(hello.serial == tracker_uuid, "relayed Hello UUID mismatch");
     let firmware = target.read_firmware_version().await?;
     println!(
-        "relayed Hello {:?}; firmware status {}; tracker bonds before {:?}",
-        hello,
-        firmware.as_str(),
-        unit_bonds
+        "relayed Hello {hello:?}; firmware status {firmware}; tracker bonds before {unit_bonds:?}"
     );
     drop(target);
 

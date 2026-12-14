@@ -36,14 +36,50 @@ fn running_slot() -> u8 {
     u8::from(running_slot as *const () as usize >= &raw const __bootloader_app_b_start as usize)
 }
 
+/// Confirms the stage2 bootloader to stage1. A failure is not fatal: stage1 then reverts stage2
+/// at the next reset, which is the safe outcome.
+fn confirm_stage1(nvmc: &mut Nvmc<'_>) {
+    static DONE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+    if DONE.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    unsafe extern "C" {
+        static __stage1_state_start: u32;
+        static __bootloader_state_start: u32;
+    }
+    let result = better_boot::confirm_stage1(
+        &raw const __stage1_state_start as u32,
+        &raw const __bootloader_state_start as u32,
+        nvmc,
+        PAGE_SIZE,
+    );
+    match result {
+        #[cfg(feature = "defmt")]
+        Ok(true) => defmt::info!("[boot-api] confirmed stage2 to stage1"),
+        #[cfg(feature = "defmt")]
+        Err(_) => defmt::warn!("[boot-api] failed to confirm stage2 to stage1"),
+        _ => {}
+    }
+}
+
 #[derive(Debug)]
 pub struct BootConfirmation;
 
 impl BootConfirmation {
+    /// Caches the boot state [`Self::request_dfu_with`] writes back, without confirming
+    /// anything. An application that skips [`Self::mark_booted`] still needs it, or a DFU
+    /// request would overwrite the slots with zeros.
+    pub fn cache_boot_state() {
+        let state = boot_state_manager().read();
+        CACHED_ACTIVE_SLOT.store(state.active_slot, Ordering::Release);
+        CACHED_PENDING_SLOT.store(state.pending_slot, Ordering::Release);
+    }
+
     /// Marks the current boot as successful in flash and caches the resulting
     /// slots for [`Self::request_dfu_with`]. The application calls this once it
     /// has booted.
     pub fn mark_booted(nvmc: &mut Nvmc<'_>) -> Result<(), ()> {
+        confirm_stage1(nvmc);
         let manager = boot_state_manager();
 
         #[cfg(feature = "defmt")]
@@ -61,17 +97,18 @@ impl BootConfirmation {
             .mark_running_booted(nvmc, running_slot(), PAGE_SIZE)
             .map_err(|_| ())?;
 
-        let state = manager.read();
-        CACHED_ACTIVE_SLOT.store(state.active_slot, Ordering::Release);
-        CACHED_PENDING_SLOT.store(state.pending_slot, Ordering::Release);
+        Self::cache_boot_state();
 
         #[cfg(feature = "defmt")]
-        defmt::info!(
-            "[boot-api] mark_booted: after - active={}, pending={}, boot_counter={} (cached)",
-            state.active_slot,
-            state.pending_slot,
-            state.boot_counter
-        );
+        {
+            let state = manager.read();
+            defmt::info!(
+                "[boot-api] mark_booted: after - active={}, pending={}, boot_counter={} (cached)",
+                state.active_slot,
+                state.pending_slot,
+                state.boot_counter
+            );
+        }
 
         Ok(())
     }

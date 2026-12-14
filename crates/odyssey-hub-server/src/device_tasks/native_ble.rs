@@ -14,13 +14,9 @@ mod bluez {
         MacAddress,
     };
     use futures::StreamExt as _;
-    use odyssey_protocol::marker_control;
     use uuid::Uuid;
 
-    /// Appearance of a unit's GAP service: the firmware sets
-    /// `appearance::power_device::GENERIC_POWER_DEVICE`, category 0x1E, sub-category 0, so
-    /// `0x1E << 6`.
-    const UNIT_APPEARANCE: u16 = 0x1E << 6;
+    const TRACKER_SERVICE: Uuid = Uuid::from_u128(odyssey_protocol::control::TRACKER_SERVICE_UUID);
 
     const BLUEZ_CALL_TIMEOUT: Duration = Duration::from_secs(8);
     /// The unit advertises in pairing mode for as long as the user left it, so this only
@@ -49,6 +45,41 @@ mod bluez {
             Ok(Ok(value)) => Ok(value),
             Ok(Err(e)) => Err(eros::error!("{what}: {e}")),
             Err(_elapsed) => Err(eros::error!("{what}: timed out")),
+        }
+    }
+
+    /// Starts discovery, clearing a stale session when `BlueZ` answers `InProgress`.
+    ///
+    /// FIXME: `BlueZ` can stop scanning without telling anyone and then refuses every new
+    /// `StartDiscovery`, until discovery is stopped or the adapter restarts. Remove this
+    /// once <https://github.com/bluez/bluez/issues/1554> is fixed.
+    ///
+    /// We could not reproduce the wedge on demand, so this recovery is untested.
+    /// Stopping discovery may not clear it; restarting the adapter might.
+    async fn start_discovery(session: &BluetoothSession) -> eros::Result<()> {
+        let first = call(
+            "BlueZ discovery",
+            BLUEZ_CALL_TIMEOUT,
+            session.start_discovery(),
+        )
+        .await;
+        match first {
+            Err(e) if e.to_string().to_ascii_lowercase().contains("in progress") => {
+                tracing::warn!("BlueZ reports discovery in progress; restarting it");
+                let _ = call(
+                    "BlueZ stop discovery",
+                    BLUEZ_CALL_TIMEOUT,
+                    session.stop_discovery(),
+                )
+                .await;
+                call(
+                    "BlueZ discovery",
+                    BLUEZ_CALL_TIMEOUT,
+                    session.start_discovery(),
+                )
+                .await
+            }
+            other => other,
         }
     }
 
@@ -92,12 +123,7 @@ mod bluez {
             .await
             .map_err(|e| eros::error!("BlueZ events: {e}"))?;
         let mut events = pin!(events);
-        call(
-            "BlueZ discovery",
-            BLUEZ_CALL_TIMEOUT,
-            session.start_discovery(),
-        )
-        .await?;
+        start_discovery(&session).await?;
         let known = call(
             "BlueZ device list",
             BLUEZ_CALL_TIMEOUT,
@@ -151,17 +177,12 @@ mod bluez {
             .map(|adapter| unit_address(adapter.mac_address))
     }
 
-    /// Whether `BlueZ` knows `device` as a unit this host is bonded to.
-    ///
-    /// Trackers and marker boards share a GAP appearance. Only the accessory manager
-    /// should connect to a marker, which accepts just one central.
-    fn is_bonded_unit(device: &DeviceInfo) -> bool {
-        let marker = Uuid::from_bytes(marker_control::SERVICE_UUID);
-        device.paired
-            && device.address_type == AddressType::Random
-            && device.appearance == Some(UNIT_APPEARANCE)
-            && !device.services.contains(&marker)
-            && !device.service_data.contains_key(&marker)
+    fn is_tracker(
+        paired: bool,
+        address_type: AddressType,
+        services: &std::collections::HashMap<Uuid, Vec<u8>>,
+    ) -> bool {
+        paired && address_type == AddressType::Random && services.contains_key(&TRACKER_SERVICE)
     }
 
     /// A `BlueZ` session that lists the units bonded to this host.
@@ -180,8 +201,7 @@ mod bluez {
 
         /// Bonded units whose advertisement `BlueZ` has seen or that it holds a link to.
         ///
-        /// Starts discovery the first time a bonded unit exists, so users with none do not
-        /// pay for a permanent scan.
+        /// Service data may not be available until discovery starts.
         pub(crate) async fn in_reach(&mut self) -> eros::Result<Vec<[u8; 6]>> {
             let devices = call(
                 "BlueZ device list",
@@ -189,21 +209,19 @@ mod bluez {
                 self.session.get_devices(),
             )
             .await?;
-            let units: Vec<_> = devices
-                .iter()
-                .filter(|device| is_bonded_unit(device))
-                .collect();
-            if !units.is_empty() && !self.discovering {
-                call(
-                    "BlueZ discovery",
-                    BLUEZ_CALL_TIMEOUT,
-                    self.session.start_discovery(),
-                )
-                .await?;
+            if !self.discovering
+                && devices
+                    .iter()
+                    .any(|device| device.paired && device.address_type == AddressType::Random)
+            {
+                start_discovery(&self.session).await?;
                 self.discovering = true;
             }
-            Ok(units
-                .into_iter()
+            Ok(devices
+                .iter()
+                .filter(|device| {
+                    is_tracker(device.paired, device.address_type, &device.service_data)
+                })
                 .filter(|device| device.connected || device.rssi.is_some())
                 .map(|device| unit_address(device.mac_address))
                 .collect())
@@ -223,8 +241,13 @@ mod bluez {
         }
 
         #[test]
-        fn appearance_is_the_generic_power_device() {
-            assert_eq!(UNIT_APPEARANCE, 0x0780);
+        fn marker_advertisements_do_not_select_tracker_transport() {
+            let marker = Uuid::from_bytes(odyssey_protocol::marker_control::SERVICE_UUID);
+            let mut services = std::collections::HashMap::from([(marker, vec![1, 0])]);
+            assert!(!is_tracker(true, AddressType::Random, &services));
+            services.insert(TRACKER_SERVICE, vec![0]);
+            assert!(is_tracker(true, AddressType::Random, &services));
+            assert!(!is_tracker(false, AddressType::Random, &services));
         }
     }
 }

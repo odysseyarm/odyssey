@@ -175,7 +175,7 @@ async fn cmd_list_devices() -> eros::Result<()> {
 
 fn cmd_version(device: &VmDevice) {
     let hello = device.hello();
-    println!("Firmware version: {}", hello.firmware_version.as_str());
+    println!("Firmware version: {}", hello.firmware_version);
     let [major, minor, patch] = hello.protocol;
     println!("Protocol version: {major}.{minor}.{patch}");
 }

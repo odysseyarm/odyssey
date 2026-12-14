@@ -85,14 +85,15 @@ fn finish_pack(out: &Path, have: &BTreeMap<String, (String, u64)>) -> eros::Resu
 /// pack in `out`, replacing that device's earlier release and keeping other
 /// devices. `entry` names each file with its component fields; this adds the
 /// hashes and sizes. The application must carry `entry`'s version string,
-/// which is what the host compares after the update. `factory_update_at` lists
-/// the stage2 versions a unit cannot cross without SWD.
+/// which is what the host compares after the update.
+/// `oldest_updatable_bootloader` is the oldest bootloader a unit can run and
+/// still take this release without SWD.
 pub(crate) fn write_local_pack(
     out: &Path,
     images: &Path,
     device: &str,
     mut entry: Value,
-    factory_update_at: &[semver::Version],
+    oldest_updatable_bootloader: &semver::Version,
 ) -> eros::Result<()> {
     let version = entry["version"].as_str().unwrap_or_default().to_owned();
     validate_layout(&entry).with_context(|| format!("{device} {version}"))?;
@@ -126,10 +127,12 @@ pub(crate) fn write_local_pack(
         file["size"] = digest.size.into();
     }
     entry["min_desktop"] = cmd::package_version("crates/odyssey-desktop")?.into();
-    let boundaries: Vec<String> = factory_update_at.iter().map(ToString::to_string).collect();
     let single = serde_json::json!({
         "version": 2,
-        "devices": { device: { "factory_update_at": boundaries, "firmwares": [entry] } },
+        "devices": { device: {
+            "oldest_updatable_bootloader": oldest_updatable_bootloader.to_string(),
+            "firmwares": [entry],
+        } },
     });
     validate(&single)?;
     let typed: FirmwareManifest =
@@ -256,7 +259,7 @@ mod tests {
             "original"
         );
 
-        let mut valid = json!({ "version": 2, "devices": { "atslite1": { "firmwares": [{
+        let mut valid = json!({ "version": 2, "devices": { "atslite1": { "oldest_updatable_bootloader": "0.0.0", "firmwares": [{
             "version": "1.2.3",
             "requires_bootloader": "0.0.0",
             "requires_netcore": "0.0.0",
@@ -298,7 +301,7 @@ mod tests {
         let file = json!({"sha256": "digest", "size": 1});
         let manifest = serde_json::from_value(json!({
             "version": 2,
-            "devices": {"dongle": {"firmwares": [{
+            "devices": {"dongle": {"oldest_updatable_bootloader": "0.0.0", "firmwares": [{
                 "version": "0.1.16",
                 "requires_bootloader": "1.0.0",
                 "requires_netcore": "0.0.0",

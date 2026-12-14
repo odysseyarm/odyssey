@@ -10,11 +10,13 @@ pub const DEMAND_UUID: [u8; 16] = 0x9b7a0002_4f4e_4f44_5953_53455941524du128.to_
 pub const MODE_UUID: [u8; 16] = 0x9b7a0003_4f4e_4f44_5953_53455941524du128.to_be_bytes();
 /// Since: Unreleased.
 pub const OTA_UUID: [u8; 16] = 0x9b7a0004_4f4e_4f44_5953_53455941524du128.to_be_bytes();
+/// Maximum number of unconfirmed data writes, bounded by the dongle's notification queue.
+pub const OTA_WINDOW: usize = 4;
 /// Largest OTA write at the default 23-byte ATT MTU, excluding the 3-byte header. A link with a
 /// larger negotiated MTU carries frames up to [`max_ota_frame`].
 pub const MAX_OTA_WRITE: usize = 20;
 
-/// Largest OTA frame in bytes one acknowledged write carries at `att_mtu`, bounded by
+/// Largest OTA frame in bytes one write carries at `att_mtu`, bounded by
 /// [`crate::v1::MAX_OTA_FRAME`] and never below [`MAX_OTA_WRITE`].
 ///
 /// Since: Unreleased.
@@ -51,7 +53,7 @@ pub const LEASE_MILLIS: u64 = 6000;
 /// Since: Odyssey Desktop 0.7.4.
 pub const RENEW_MILLIS: u64 = 2000;
 /// Since: Odyssey Desktop 0.7.4.
-pub const ENROLLMENT_SECONDS: u8 = 30;
+pub const ENROLLMENT_SECONDS: u8 = 180;
 
 /// Advisory physical pairing-window state from marker `ServiceData128`.
 ///

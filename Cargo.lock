@@ -9361,6 +9361,7 @@ dependencies = [
  "odyssey-hub-server",
  "odyssey-protocol",
  "odyssey-usb",
+ "odyssey-usb-power",
  "rand 0.8.8",
  "ratatui",
  "serde",
@@ -9498,6 +9499,7 @@ dependencies = [
  "json5",
  "nalgebra 0.35.0",
  "odyssey-common",
+ "odyssey-protocol",
  "serde",
  "serde_json",
  "tempfile",
@@ -9545,6 +9547,7 @@ dependencies = [
  "odyssey-protocol",
  "odyssey-sim",
  "odyssey-usb",
+ "odyssey-usb-power",
  "odyssey-version",
  "opencv-ros-camera",
  "parking_lot",
@@ -9716,6 +9719,14 @@ dependencies = [
  "serde_json",
  "serialport",
  "tokio",
+]
+
+[[package]]
+name = "odyssey-usb-power"
+version = "0.0.0"
+dependencies = [
+ "eros",
+ "nusb",
 ]
 
 [[package]]

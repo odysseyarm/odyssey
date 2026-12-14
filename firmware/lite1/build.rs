@@ -109,6 +109,8 @@ ERROR: the ICMSG_TX and ICMSG_RX regions are overlapping\");
     println!("cargo:rustc-link-search={}", out_dir.display());
     println!("cargo:rustc-link-arg-bins=--nmagic");
     println!("cargo:rustc-link-arg-bins=-Tlink.x");
+    println!("cargo:rerun-if-changed=../better-ota/trial.x");
+    println!("cargo:rustc-link-arg-bins=-T../better-ota/trial.x");
     println!("cargo:rustc-link-arg-bins=-Tdefmt.x");
     let app_a = &regions["flash"]["app_bank_a"];
     let app_b = &regions["flash"]["app_bank_b"];

@@ -163,7 +163,7 @@ async fn cmd_list(device: &MuxDevice) -> Result<()> {
 
 fn cmd_version(device: &MuxDevice) {
     let hello = device.hello();
-    println!("Firmware version: {}", hello.firmware_version.as_str());
+    println!("Firmware version: {}", hello.firmware_version);
     let [major, minor, patch] = hello.protocol;
     println!("Protocol version: {major}.{minor}.{patch}");
 }

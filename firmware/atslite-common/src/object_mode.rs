@@ -674,17 +674,13 @@ async fn recv_loop<P: PagSensor, const Q: usize, const R: usize>(
 
                 // OTA needs the image-state abort and the reset after the reply, so object mode
                 // serves it.
-                Request::Ota(step) => Some(if request_transport == TransportMode::Ble {
-                    ota.step(&step).await.map(|(status, reset)| {
-                        reset_after_reply = reset;
-                        if reset {
-                            image_state.abort.signal(());
-                        }
-                        Response::Ota(status)
-                    })
-                } else {
-                    Err(Error::Unsupported)
-                }),
+                Request::Ota(step) => Some(ota.step(&step).await.map(|(status, reset)| {
+                    reset_after_reply = reset;
+                    if reset {
+                        image_state.abort.signal(());
+                    }
+                    Response::Ota(status)
+                })),
 
                 // FlashSettings needs the PAG registers, so object mode serves it; device control
                 // serves every other request.

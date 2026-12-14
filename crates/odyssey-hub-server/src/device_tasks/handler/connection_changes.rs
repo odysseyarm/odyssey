@@ -10,10 +10,10 @@
 use std::ops::ControlFlow;
 use std::sync::Arc;
 
-use odyssey_hub_common::device::{DeviceGate, DfuMode, EventsTransport, Transport};
+use odyssey_hub_common::device::{Device, DeviceGate, DfuMode, EventsTransport, Transport};
 use odyssey_hub_common::events::DeviceEventKind;
 use odyssey_hub_common::firmware_version::FirmwareVersion;
-use odyssey_protocol::v1::TransportMode;
+use odyssey_protocol::v1::{Hello, TransportMode};
 use odyssey_usb::device::{MuxDevice, VmDevice};
 use tracing::{info, warn};
 
@@ -24,6 +24,12 @@ use crate::device_tasks::netcore_probe::spawn_packet_probes;
 use crate::device_tasks::sensor_streams::SensorStreams;
 use crate::device_tasks::tracking::CameraModels;
 use crate::device_tasks::transport_selection::TransportSelection;
+
+fn adopt_components(device: &mut Device, hello: &Hello) {
+    device.bootloader_version = hello.bootloader_version.into();
+    device.netcore_version = hello.netcore_version.into();
+    device.netcore_known = hello.netcore_version.known().is_some();
+}
 
 impl DeviceHandler {
     pub(super) async fn on_add_events_device(
@@ -37,11 +43,7 @@ impl DeviceHandler {
         self.hub_device = Some((hub, address));
         if !events_device.control_ready() {
             if self.connections.control_device.is_none() {
-                let hello = events_device.hello();
-                self.device.bootloader_version =
-                    hello.bootloader_version.parse().unwrap_or_default();
-                self.device.netcore_version = hello.netcore_version.parse().unwrap_or_default();
-                self.device.netcore_known = self.device.netcore_version.known().is_some();
+                adopt_components(&mut self.device, events_device.hello());
                 self.connections.events_device = Some(events_device);
                 self.events_owner = Some(owner);
                 self.device.gate = DeviceGate::UpdateRequired;
@@ -105,6 +107,9 @@ impl DeviceHandler {
         }
 
         info!("AddEventsDevice - adding BLE mux events device for {uuid:02x?}");
+        if self.connections.control_device.is_none() {
+            adopt_components(&mut self.device, events_device.hello());
+        }
         self.connections.events_device = Some(events_device.clone());
         self.events_owner = Some(owner);
         self.stream_timers.paused = false;
@@ -299,20 +304,20 @@ impl DeviceHandler {
     fn adopt_hello(&mut self, control_device: &VmDevice) {
         let uuid = self.device.uuid;
         let hello = control_device.hello();
-        if self.device.firmware_version == hello.firmware_core() {
+        if self.device.firmware_version == hello.firmware_version.core() {
             info!(
-                "Firmware version of {uuid:02x?} from USB control: {:?}",
-                hello.firmware_version.as_str()
+                "Firmware version of {uuid:02x?} from USB control: {}",
+                hello.firmware_version
             );
         } else {
             info!(
-                "Updating firmware version for {uuid:02x?}: {:?} -> {:?}",
-                self.device.firmware_version,
-                hello.firmware_version.as_str()
+                "Updating firmware version for {uuid:02x?}: {:?} -> {}",
+                self.device.firmware_version, hello.firmware_version
             );
         }
-        self.device.firmware_version = hello.firmware_core();
-        if let Some(identity) = firmware_identity(uuid, hello) {
+        self.device.firmware_version = hello.firmware_version.core();
+        adopt_components(&mut self.device, hello);
+        if let Some(identity) = firmware_identity(hello) {
             self.device.firmware_identity = identity;
         }
         self.device.gate = if streams_refused(hello) {
@@ -389,10 +394,7 @@ impl DeviceHandler {
 
         self.device.transport = Transport::UsbMux;
         if let Some(events) = &self.connections.events_device {
-            let hello = events.hello();
-            self.device.netcore_version = hello.netcore_version.parse().unwrap_or_default();
-            self.device.netcore_known = self.device.netcore_version.known().is_some();
-            self.device.bootloader_version = hello.bootloader_version.parse().unwrap_or_default();
+            adopt_components(&mut self.device, events.hello());
             if events.control_ready() {
                 spawn_packet_probes(&self.self_tx, events);
             }

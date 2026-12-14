@@ -90,13 +90,21 @@ fn status_and_action(status: Div, action: Button) -> Div {
 
 impl HomeView {
     pub(super) fn screen_actions(&self, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
+        let column = |card: Div| card.flex_basis(px(380.0)).flex_grow(1.0).min_w_0();
         div()
             .flex()
-            .flex_col()
+            .flex_wrap()
+            .items_start()
             .gap_4()
-            .child(self.display_card(p, cx))
-            .child(self.tracker_card(p, cx))
-            .child(self.zero_card(p, cx))
+            .child(column(self.display_card(p, cx)))
+            .child(
+                column(div())
+                    .flex()
+                    .flex_col()
+                    .gap_4()
+                    .child(self.tracker_card(p, cx))
+                    .child(self.zero_card(p, cx)),
+            )
             .into_any_element()
     }
 
@@ -168,7 +176,7 @@ impl HomeView {
             selected.filter(|uuid| !hub.devices.iter().any(|device| device.uuid == *uuid));
 
         let mut card = ui::card(p)
-            .gap_4()
+            .gap_3()
             .child(ui::card_title(p, "2. Choose a tracker"));
         if hub.devices.is_empty() && selected_offline.is_none() {
             card = card.child(
@@ -276,7 +284,7 @@ impl HomeView {
             .items_center()
             .gap_3()
             .px_3()
-            .py_2p5()
+            .py_2()
             .rounded(px(RADIUS))
             .border_1()
             .border_color(if selected { p.accent } else { p.line })
@@ -320,7 +328,7 @@ impl HomeView {
             },
         };
         ui::card(p)
-            .gap_4()
+            .gap_3()
             .child(ui::card_title(p, "3. Zero the tracker"))
             .child(status_and_action(
                 status(color, zero),

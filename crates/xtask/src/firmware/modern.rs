@@ -142,16 +142,17 @@ pub(super) fn assemble_release_lite1(
     if stage2_version < semver::Version::new(0, 0, 6) {
         eros::bail!("integrity-header Lite1 images require stage2 0.0.6 or newer");
     }
-    for (key, image, component) in [
+    let images = [
         (
             "stage2-bootloader",
             stage2,
             Component::Lite1SecureBootloader,
         ),
-        ("app-a", &app_a, Component::Lite1SecureApp),
-        ("app-b", &app_b, Component::Lite1SecureApp),
+        ("app-a", &*app_a, Component::Lite1SecureApp),
+        ("app-b", &*app_b, Component::Lite1SecureApp),
         ("net-core", net_core, Component::Lite1SecureNetCore),
-    ] {
+    ];
+    for (key, image, _) in images {
         let digest = super::FileDigest::of(image);
         let file = &entry["files"][key];
         if file["sha256"].as_str() != Some(digest.sha256.as_str())
@@ -159,28 +160,66 @@ pub(super) fn assemble_release_lite1(
         {
             eros::bail!("{key} bytes differ from manifest SHA-256 or size");
         }
-        let mut hash = [0; 32];
-        hex::decode_to_slice(&digest.sha256, &mut hash).context("invalid manifest SHA-256")?;
+    }
+    assemble_lite1_containers(build_dir, "release", images)
+}
+
+/// Writes `build/merged.hex` from this checkout's build, wrapping each `.bin` in
+/// an unsigned integrity-header container like a release does.
+pub(super) fn assemble_local_lite1(build_dir: &Path) -> eros::Result<()> {
+    let read = |name: &str| {
+        fs::read(build_dir.join(name)).with_context(|| format!("could not read build/{name}"))
+    };
+    let (stage2, app_a, app_b, net_core) = (
+        read("stage2-bootloader.bin")?,
+        read("app-a.bin")?,
+        read("app-b.bin")?,
+        read("net-core.bin")?,
+    );
+    assemble_lite1_containers(
+        build_dir,
+        "local",
+        [
+            (
+                "stage2-bootloader",
+                &*stage2,
+                Component::Lite1SecureBootloader,
+            ),
+            ("app-a", &app_a, Component::Lite1SecureApp),
+            ("app-b", &app_b, Component::Lite1SecureApp),
+            ("net-core", &net_core, Component::Lite1SecureNetCore),
+        ],
+    )
+}
+
+/// Writes `<prefix>-<key>.dfu` containers for the four Lite1 images and merges them
+/// with stage1 and the net-core bootloader into `merged.hex`.
+fn assemble_lite1_containers(
+    build_dir: &Path,
+    prefix: &str,
+    images: [(&str, &[u8], Component); 4],
+) -> eros::Result<()> {
+    for (key, image, component) in images {
         let header = dfu_header(
             component,
             u32::try_from(image.len()).context("image exceeds DFU size field")?,
-            &hash,
+            &Sha256::digest(image).into(),
         );
         let mut container = Vec::with_capacity(DFU_HEADER_LEN + image.len());
         container.extend_from_slice(&header);
         container.extend_from_slice(image);
-        let name = format!("release-{key}.dfu");
-        fs::write(build_dir.join(name), container)
+        fs::write(build_dir.join(format!("{prefix}-{key}.dfu")), container)
             .context("could not write unsigned image container")?;
     }
+    let dfu = |key: &str| build_dir.join(format!("{prefix}-{key}.dfu"));
     assemble_lite1(&AssembleLite1Args {
         stage1: build_dir.join("stage1-bootloader.hex"),
         stage1_netboot_hash: build_dir.join("stage1-netcore-bootloader.sha256"),
         netboot: build_dir.join("netcore-bootloader.bin"),
-        stage2: build_dir.join("release-stage2-bootloader.dfu"),
-        app_a: build_dir.join("release-app-a.dfu"),
-        app_b: build_dir.join("release-app-b.dfu"),
-        net_core: build_dir.join("release-net-core.dfu"),
+        stage2: dfu("stage2-bootloader"),
+        app_a: dfu("app-a"),
+        app_b: dfu("app-b"),
+        net_core: dfu("net-core"),
         output: build_dir.join("merged.hex"),
         trace: build_dir.join("merged.trace"),
     })

@@ -168,6 +168,7 @@ odyssey-hub-server-interface = { path = "crates/odyssey-hub-server-interface" }
 odyssey-protocol = { path = "crates/odyssey-protocol" }
 odyssey-firmware-manifest = { path = "crates/odyssey-firmware-manifest" }
 odyssey-usb = { path = "crates/odyssey-usb" }
+odyssey-usb-power = { path = "crates/odyssey-usb-power" }
 parking_lot = "0.12.1"
 pin-project = "1.1.5"
 postcard = "1.1.3"

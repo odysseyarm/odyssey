@@ -87,6 +87,13 @@ the previous version. The pinhole returns the dongle to the factory
 bootloader; select **Set up dongle** again from there. Neither recovery path
 requires SWD or a command-line DFU tool.
 
+Trackers update from the same pack. A tracker that runs its application takes
+the release over USB or Bluetooth. A tracker in update mode shows **Recover
+tracker** and installs the release over USB. If you close Odyssey during
+recovery, reopen it with the same firmware pack and the tracker connected.
+Odyssey restarts the interrupted image from the beginning when it finds the
+tracker in update mode.
+
 Odyssey reads the pack from the first of these that is set: `ODYSSEY_FIRMWARE_PACK_DIR`, the
 registry value `FirmwarePackDir`, `firmware_pack_dir` in the policy file, then the folder
 installed with the application:

@@ -95,7 +95,12 @@ fn schema_verdict(hello: &Hello, desktop_is_dev: bool) -> SchemaVerdict {
     let Some(mismatch) = schema_mismatch(hello) else {
         return SchemaVerdict::Compatible;
     };
-    if desktop_is_dev || is_dev_build(&hello.firmware_version) {
+    if desktop_is_dev
+        || matches!(
+            hello.firmware_version,
+            odyssey_protocol::FirmwareVersion::Dev { .. }
+        )
+    {
         SchemaVerdict::Tolerated(mismatch)
     } else {
         SchemaVerdict::Refused(mismatch)
@@ -142,29 +147,23 @@ pub(super) fn schema_gate(uuid: [u8; 6], hello: &Hello) -> DeviceGate {
     }
 }
 
-/// The unit's full firmware identity from its `Hello`. `None` for an empty or malformed one.
-pub(super) fn firmware_identity(uuid: [u8; 6], hello: &Hello) -> Option<FirmwareVersion> {
-    if hello.firmware_version.is_empty() {
-        return None;
-    }
-    match FirmwareVersion::from_str(&hello.firmware_version) {
-        Ok(version) => Some(version),
-        Err(e) => {
-            warn!("Device {uuid:02x?} reported malformed firmware identity: {e}");
-            None
-        }
-    }
+/// The unit's full firmware identity from its `Hello`. Unknown identities stay unknown.
+pub(super) fn firmware_identity(hello: &Hello) -> Option<FirmwareVersion> {
+    hello.firmware_version.known().map(Into::into)
 }
 
 #[cfg(test)]
 mod tests {
-    use odyssey_protocol::FirmwareVersionString;
     use odyssey_protocol::v1::{Capabilities, DeviceKind};
 
     use super::*;
 
     fn hello(firmware: &str, hash: [u8; 8]) -> Hello {
-        let firmware_version: FirmwareVersionString = firmware.parse().expect("short enough");
+        let firmware_version: odyssey_protocol::FirmwareVersion = if firmware.is_empty() {
+            odyssey_protocol::FirmwareVersion::Unknown
+        } else {
+            firmware.parse().expect("valid test firmware identity")
+        };
         let mut hello = Hello::new(
             DeviceKind::Tracker,
             0x5211,
@@ -225,8 +224,8 @@ mod tests {
 
     #[test]
     fn firmware_identity_skips_an_empty_stamp() {
-        assert_eq!(firmware_identity([0; 6], &hello("", [0; 8])), None);
-        assert!(firmware_identity([0; 6], &hello("1.2.3", [0; 8])).is_some());
+        assert_eq!(firmware_identity(&hello("", [0; 8])), None);
+        assert!(firmware_identity(&hello("1.2.3", [0; 8])).is_some());
     }
 
     #[test]

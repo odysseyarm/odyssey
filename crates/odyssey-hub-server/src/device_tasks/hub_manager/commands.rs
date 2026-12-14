@@ -98,13 +98,13 @@ fn dispatch_accessory<T: Send + 'static>(
 
 #[cfg(all(test, feature = "sim"))]
 mod tests {
+    use odyssey_protocol::USB_INTERFACE_PROTOCOL;
     use odyssey_protocol::accessory::{Command, Completion, Error};
     use odyssey_protocol::v1::frame::{Item, Reader, Writer};
     use odyssey_protocol::v1::{
         Capabilities, Channel, DeviceKind, DongleRequest, DongleResponse, DongleToHost, Hello,
         HostToDongle,
     };
-    use odyssey_protocol::{FirmwareVersionString, USB_INTERFACE_PROTOCOL};
     use odyssey_usb::device::Session;
     use tokio::sync::oneshot;
 
@@ -146,7 +146,7 @@ mod tests {
             DeviceKind::Dongle,
             0x5212,
             [9; 6],
-            FirmwareVersionString::default(),
+            odyssey_protocol::FirmwareVersion::Unknown,
             Capabilities::default(),
             512,
         );

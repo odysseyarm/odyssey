@@ -1,23 +1,23 @@
-//! BLE peripheral of the marker board: advertising and owner pairing, the demand and mode
-//! characteristics that switch the markers, and the OTA characteristic.
+//! BLE peripheral of the marker board: advertising and owner pairing, demand and mode
+//! characteristics, and OTA control and data.
 //!
-//! OTA: the hub (directly or through the dongle's `MarkerOta` relay in
-//! `firmware/dongle-fw/src/ble/accessories.rs`) writes one `odyssey_protocol::ota` request frame
-//! to the OTA characteristic with a write-with-response and reads the status back. [`session`]
-//! feeds each write to a `better_ota::Receiver` whose `Slots` backend is [`MarkerSlots`]. A
-//! commit is delegated to the task in `main.rs`, which marks the image for embassy-boot; the
-//! reset comes after the write response has been sent. `firmware/better-ota/src/lib.rs` describes
-//! the whole flow.
+//! The hub sends OTA control requests with write-with-response and reads status from the OTA
+//! characteristic. It sends Data requests with write-without-response and receives status
+//! notifications. [`session`] feeds each request to a `better_ota::Receiver` whose `Slots`
+//! backend is [`MarkerSlots`]. A commit is delegated to the task in `main.rs`, which marks the
+//! image for embassy-boot; reset comes after the write response. `firmware/better-ota/src/lib.rs`
+//! describes the whole flow.
 //!
-//! Only the bonded owner may touch the OTA characteristic: reads and writes need an encrypted
-//! link and an owner check, like demand and mode writes. Any connection can write one framed
-//! `v1` Hello request and read the matching framed response before pairing for updates.
+//! Only the bonded owner may touch OTA control or data: reads and writes need an encrypted link
+//! and an owner check, like demand and mode writes. Data writes omit the ATT response; each
+//! accepted Data command reports the current OTA status by notification. Any connection can write
+//! one framed `v1` Hello request and read the matching framed response before pairing for updates.
 //! While an update is staged or in flight [`crate::OTA_ACTIVE`] keeps marker outputs off.
 
 use core::cell::RefCell;
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use better_ota::{Action, Receiver, Slots};
+use better_ota::{Action, Receiver, Slots, Staged};
 use embassy_embedded_hal::flash::partition::Partition;
 use embassy_futures::select::{Either, select};
 use embassy_nrf::gpio::Input;
@@ -35,7 +35,7 @@ use odyssey_protocol::marker_control::{
     DEMAND_UUID, HELLO_UUID, MODE_UUID, Mode, OTA_UUID, SERVICE_UUID, WriteError, max_ota_frame,
     parse_demand,
 };
-use odyssey_protocol::ota::{Code, Image, STATUS_LEN, Status};
+use odyssey_protocol::ota::{Code, Image, Request, STATUS_LEN, Status};
 use odyssey_protocol::v1::frame::Writer;
 use odyssey_protocol::v1::rpc::{HELLO_KEY, marker_host_hello as host_hello};
 use odyssey_protocol::v1::{
@@ -164,7 +164,14 @@ struct MarkerService {
     demand: u8,
     #[characteristic(uuid = u128::from_be_bytes(MODE_UUID), read, write, value = 0)]
     mode: u8,
-    #[characteristic(uuid = u128::from_be_bytes(OTA_UUID), read, write, value = [0; STATUS_LEN])]
+    #[characteristic(
+        uuid = u128::from_be_bytes(OTA_UUID),
+        read,
+        write,
+        write_without_response,
+        notify,
+        value = [0; STATUS_LEN]
+    )]
     ota: [u8; STATUS_LEN],
     #[characteristic(
         uuid = u128::from_be_bytes(HELLO_UUID),
@@ -203,9 +210,7 @@ fn hello_transfer(
         DeviceKind::MarkerBoard,
         NO_PRODUCT_ID,
         device_serial(),
-        odyssey_version::cargo_semver!()
-            .parse()
-            .expect("build stamp fits the 80-byte firmware version string"),
+        odyssey_version::cargo_semver!().parse().unwrap_or_default(),
         Capabilities::OTA,
         max_frame,
     );
@@ -225,10 +230,12 @@ fn hello_transfer(
     )
 }
 
-/// Status reported to the hub. The board has one update slot (0), accepts only application
-/// images, and has no net core.
 fn ota_status(receiver: &Receiver) -> Status {
-    receiver.status(0, Image::Application.bit())
+    let mut status = receiver.status(0, Image::Application.bit());
+    if crate::OTA_TRIAL.load(Ordering::Acquire) {
+        status.error = Code::AwaitingConfirmation;
+    }
+    status
 }
 
 /// Application image staged in the DFU partition for embassy-boot to swap in.
@@ -242,7 +249,7 @@ impl Slots for MarkerSlots<'_, '_> {
     fn capacity(&self, image: Image) -> u32 {
         match image {
             Image::Application => APP_CAPACITY,
-            Image::NetCore => 0,
+            Image::NetCore | Image::Bootloader => 0,
         }
     }
 
@@ -297,12 +304,8 @@ impl Slots for MarkerSlots<'_, '_> {
         }
     }
 
-    async fn commit(
-        &mut self,
-        app_size: Option<u32>,
-        netcore_size: Option<u32>,
-    ) -> Result<(), Code> {
-        if app_size.is_none() || netcore_size.is_some() {
+    async fn commit(&mut self, staged: Staged) -> Result<(), Code> {
+        if staged.app.is_none() || staged.netcore.is_some() || staged.bootloader.is_some() {
             return Err(Code::Unsupported);
         }
         crate::OTA_COMMITTING.store(true, Ordering::Release);
@@ -329,8 +332,9 @@ pub(crate) async fn outputs(mut markers: Markers<'_>) {
     loop {
         let now = Instant::now().as_millis();
         let pairing = enrollment_active();
-        let inhibited =
-            crate::DFU_PENDING.load(Ordering::Acquire) || crate::OTA_ACTIVE.load(Ordering::Acquire);
+        let inhibited = crate::DFU_PENDING.load(Ordering::Acquire)
+            || crate::OTA_ACTIVE.load(Ordering::Acquire)
+            || crate::OTA_TRIAL.load(Ordering::Acquire);
         let (on, lease, led) = state(|s| {
             (
                 s.on() && !inhibited,
@@ -446,7 +450,7 @@ pub(crate) async fn run<C: Controller, F: NorFlash>(
     let mut runner = stack.runner();
     let Ok(server) = Server::new_with_config(GapConfig::Peripheral(PeripheralConfig {
         name: "Odyssey Markers",
-        appearance: &appearance::power_device::GENERIC_POWER_DEVICE,
+        appearance: &appearance::control_device::GENERIC_CONTROL_DEVICE,
     })) else {
         reset_safe();
     };
@@ -499,7 +503,15 @@ pub(crate) async fn run<C: Controller, F: NorFlash>(
                 CHANGED.signal(());
                 state(OutputState::disconnect);
                 CHANGED.signal(());
-                conn.raw().disconnect();
+                if conn.raw().is_connected() {
+                    // The controller needs the only connection slot free before advertising again.
+                    conn.raw().disconnect();
+                    loop {
+                        if matches!(conn.next().await, GattConnectionEvent::Disconnected { .. }) {
+                            break;
+                        }
+                    }
+                }
                 while let Some(identity) = stack.with_bond_information(|bond_information| {
                     bond_information.first().map(|bond| bond.identity)
                 }) {
@@ -538,7 +550,7 @@ async fn advertise<'values, 'server, C: Controller>(
         &[AdStructure::CompleteLocalName(b"Odyssey Markers")],
         &mut scan_data,
     )?;
-    loop {
+    let mut countdown = |data: &mut [u8; 31]| {
         ENROLLMENT_CHANGED.reset();
         let (remaining, next_change) = ENROLLMENT.lock(|window| {
             let window = window.borrow();
@@ -546,7 +558,6 @@ async fn advertise<'values, 'server, C: Controller>(
             (window.remaining_seconds(now), window.next_change_at(now))
         });
         service_data[17] = remaining;
-        let mut data = [0; 31];
         let len = AdStructure::encode_slice(
             &[
                 AdStructure::Flags(LE_GENERAL_DISCOVERABLE | BR_EDR_NOT_SUPPORTED),
@@ -556,32 +567,35 @@ async fn advertise<'values, 'server, C: Controller>(
                     data: &service_data,
                 },
             ],
-            &mut data,
+            data,
         )?;
-        let connection = async {
-            Ok(peripheral
-                .advertise(
-                    &Default::default(),
-                    Advertisement::ConnectableScannableUndirected {
-                        adv_data: &data[..len],
-                        scan_data: &scan_data[..scan_len],
-                    },
-                )
-                .await?
-                .accept()
-                .await?
-                .with_attribute_server(server)?)
-        };
+        Ok::<_, Error>((len, next_change))
+    };
+    let mut data = [0; 31];
+    let (len, mut next_change) = countdown(&mut data)?;
+    let advertiser = peripheral
+        .advertise(
+            &Default::default(),
+            Advertisement::ConnectableScannableUndirected {
+                adv_data: &data[..len],
+                scan_data: &scan_data[..scan_len],
+            },
+        )
+        .await?;
+    // Keep the same accept future across ticks so a countdown update can't cancel a connection.
+    let mut connection = core::pin::pin!(advertiser.accept());
+    loop {
         let expiry = async {
             match next_change {
                 Some(deadline) => Timer::at(Instant::from_millis(deadline)).await,
                 None => core::future::pending::<()>().await,
             }
         };
-        // Dropping Advertiser/advertise cancels through trouble-host's command state.
         let interrupts = select(ENROLLMENT_CHANGED.wait(), select(expiry, CLEAR_WAKE.wait()));
-        match select(connection, interrupts).await {
-            Either::First(connection) => return connection.map(Some),
+        match select(connection.as_mut(), interrupts).await {
+            Either::First(connection) => {
+                return Ok(Some(connection?.with_attribute_server(server)?));
+            }
             Either::Second(Either::Second(Either::Second(()))) => return Ok(None),
             Either::Second(Either::Second(Either::First(()))) => {
                 if !enrollment_active() {
@@ -590,6 +604,14 @@ async fn advertise<'values, 'server, C: Controller>(
             }
             Either::Second(Either::First(())) => {}
         }
+        let (len, next) = countdown(&mut data)?;
+        next_change = next;
+        peripheral
+            .update_adv_data(Advertisement::ConnectableScannableUndirected {
+                adv_data: &data[..len],
+                scan_data: &[],
+            })
+            .await?;
     }
 }
 
@@ -672,6 +694,8 @@ async fn session<F: NorFlash>(
                 let mut update = None;
                 let mut ota_action = Action::Continue;
                 let mut ota_write = false;
+                let mut ota_data_command = false;
+                let mut notification = None;
                 let error = match &event {
                     GattEvent::Read(read) if read.handle() == server.markers.ota.handle => {
                         if !ota_negotiated {
@@ -687,7 +711,6 @@ async fn session<F: NorFlash>(
                             {
                                 Some(AttErrorCode::INSUFFICIENT_AUTHORISATION)
                             } else {
-                                server.set(&server.markers.ota, &ota_status(&receiver).encode())?;
                                 None
                             }
                         }
@@ -718,7 +741,20 @@ async fn session<F: NorFlash>(
                         let encrypted = conn.raw().security_level()?.encrypted();
                         let current = current_bond();
                         let is_ota = write.handle() == server.markers.ota.handle;
-                        if !(if is_ota { ota_negotiated } else { negotiated }) {
+                        let is_ota_cccd = server.markers.ota.cccd_handle == Some(write.handle());
+                        let is_command = matches!(
+                            write.payload().incoming(),
+                            AttClient::Command(AttCmd::Write { .. })
+                        );
+                        let is_data = is_ota
+                            && write.with_data(|_, data| {
+                                matches!(Request::decode(data), Ok(Request::Data { .. }))
+                            });
+                        if !(if is_ota || is_ota_cccd {
+                            ota_negotiated
+                        } else {
+                            negotiated
+                        }) {
                             Some(AttErrorCode::VALUE_NOT_ALLOWED)
                         } else if !encrypted {
                             Some(AttErrorCode::INSUFFICIENT_ENCRYPTION)
@@ -727,16 +763,22 @@ async fn session<F: NorFlash>(
                             .is_some_and(|owner| owner.permits(encrypted, current.as_ref()))
                         {
                             Some(AttErrorCode::INSUFFICIENT_AUTHORISATION)
-                        } else if !matches!(
-                            write.payload().incoming(),
-                            AttClient::Request(AttReq::Write { .. })
-                        ) {
+                        } else if is_command != is_data
+                            || (!is_command
+                                && !matches!(
+                                    write.payload().incoming(),
+                                    AttClient::Request(AttReq::Write { .. })
+                                ))
+                        {
                             Some(AttErrorCode::WRITE_NOT_PERMITTED)
-                        } else if write.handle() == server.markers.ota.handle {
+                        } else if is_ota_cccd {
+                            None
+                        } else if is_ota {
                             if write.with_data(|_, data| data.len()) > MAX_OTA_FRAME {
                                 Some(AttErrorCode::INVALID_ATTRIBUTE_VALUE_LENGTH)
                             } else {
                                 ota_write = true;
+                                ota_data_command = is_command;
                                 None
                             }
                         } else if write.handle() == server.markers.demand.handle
@@ -768,15 +810,6 @@ async fn session<F: NorFlash>(
                     GattEvent::Other(other)
                         if matches!(
                             other.payload().incoming(),
-                            AttClient::Command(AttCmd::Write { handle, .. })
-                                if handle == server.markers.ota.handle
-                        ) =>
-                    {
-                        Some(AttErrorCode::WRITE_NOT_PERMITTED)
-                    }
-                    GattEvent::Other(other)
-                        if matches!(
-                            other.payload().incoming(),
                             AttClient::Request(
                                 AttReq::PrepareWrite { .. } | AttReq::ExecuteWrite { .. }
                             )
@@ -788,22 +821,31 @@ async fn session<F: NorFlash>(
                 };
                 if error.is_none() && ota_write {
                     if let GattEvent::Write(write) = &event {
-                        // The length was checked against MAX_OTA_FRAME above.
                         let mut data = [0; MAX_OTA_FRAME];
                         let len = write.with_data(|_, written| {
                             data[..written.len()].copy_from_slice(written);
                             written.len()
                         });
-                        ota_action = receiver
-                            .handle(&mut slots, &data[..len])
-                            .await
-                            .unwrap_or(Action::Continue);
+                        if crate::OTA_TRIAL.load(Ordering::Acquire) {
+                            if Request::decode(&data[..len]) == Ok(Request::Confirm) {
+                                crate::OTA_CONFIRM_REQUEST.signal(());
+                                crate::OTA_CONFIRMED.wait().await;
+                            }
+                        } else {
+                            ota_action = receiver
+                                .handle(&mut slots, &data[..len])
+                                .await
+                                .unwrap_or(Action::Continue);
+                        }
                     }
                     let status = ota_status(&receiver);
-                    server.set(&server.markers.ota, &status.encode())?;
                     let active = status.staged != 0 || status.receiving.is_some();
                     crate::OTA_ACTIVE.store(active, Ordering::Release);
+                    if !ota_data_command {
+                        server.set(&server.markers.ota, &status.encode())?;
+                    }
                     CHANGED.signal(());
+                    notification = ota_data_command.then(|| status.encode());
                 }
                 let (mode, demand) = state(|s| (s.mode() as u8, u8::from(s.deadline().is_some())));
                 server.set(&server.markers.mode, &mode)?;
@@ -831,6 +873,9 @@ async fn session<F: NorFlash>(
                     CHANGED.signal(());
                 }
                 reply.send().await;
+                if let Some(status) = notification {
+                    server.markers.ota.notify(conn, &status, true).await?;
+                }
                 // The reset waits for the write response, so the hub sees the commit acknowledged.
                 if ota_write && ota_action == Action::Reset {
                     crate::OTA_RESET_REQUEST.signal(());

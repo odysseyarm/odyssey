@@ -4,41 +4,47 @@
 //! `update_task.rs` runs updates on tokio and writes progress here; the views
 //! (`device_firmware_update.rs`) read it and redraw when the ticker fires.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use gpui::{App, AppContext as _, Entity, Global};
+use odyssey_hub_client::client::Client;
+use odyssey_hub_common::config;
 use odyssey_hub_common::device::Device;
 use odyssey_hub_common::firmware_version::FirmwareVersion;
+use odyssey_hub_server::firmware;
 use parking_lot::Mutex;
 
+use super::update_record::UpdateRecords;
 use super::update_state::FirmwareUpdateState;
+use super::update_task::resume_firmware_update;
 use crate::hub::HubHandle;
 use crate::runtime;
+use crate::ui_state::UiStateWriter;
 
-/// Lowest ATS Lite stage2 bootloader that Bluetooth (radio) OTA may rely on: `0.0.3`.
+/// Lowest ATS Lite stage2 bootloader that OTA, over Bluetooth or USB, may rely on: `0.0.3`.
 ///
 /// The released stage2 bootloaders `0.0.1` and `0.0.2` do not bound their net-core
-/// install retries. A net-core update that goes wrong over Bluetooth can leave
+/// install retries. A net-core update that goes wrong over OTA can leave
 /// such a unit retrying in the bootloader with only USB left to recover it. `0.0.3`
-/// bounds the retries, so every Bluetooth update of an ATS Lite is allowed only
+/// bounds the retries, so every OTA update of an ATS Lite is allowed only
 /// for a unit that reports `0.0.3` or newer.
 ///
 /// The unit reports its bootloader through the device's `BootloaderVersion`
 /// property (`Device::bootloader_version`), read from the record the bootloader
 /// leaves in flash. A bootloader that predates the record reports nothing, so
-/// such a unit is updated over USB, which can rewrite the bootloader, until it
+/// such a unit is updated over USB DFU, which can rewrite the bootloader, until it
 /// runs one that carries the record. [`radio_ota_bootloader_version`] turns the
 /// reading into the version the gates use:
 ///
 /// - `ats_ble_update_needs_usb` in `update_check.rs` shows "Plug in USB"
 ///   instead of an update button when there is none.
-/// - `run_radio_ota` in `update_task.rs` refuses to start without one.
+/// - `run_ota` in `update_task.rs` refuses to start without one.
 /// - `firmware::ota::send` in odyssey-hub-server receives it as
-///   `known_bootloader_floor` and refuses a release whose `requires_bootloader`
-///   is above it.
+///   `known_bootloader_floor`. A release whose `requires_bootloader` is above it
+///   stages the release's stage2 bootloader first, or is refused when it carries none.
 ///
 /// The marker has no stage2 and is not subject to this gate.
 pub(super) const RADIO_OTA_MIN_BOOTLOADER: semver::Version = semver::Version::new(0, 0, 3);
@@ -73,18 +79,18 @@ impl Default for DeviceUpdate {
 struct BootloaderCache {
     epochs: HashMap<[u8; 6], u64>,
     pending: HashMap<[u8; 6], u64>,
-    versions: HashMap<[u8; 6], Option<semver::Version>>,
+    reports: HashMap<[u8; 6], Option<firmware::DfuReport>>,
 }
 
 impl BootloaderCache {
     fn invalidate(&mut self, uuid: [u8; 6]) {
         *self.epochs.entry(uuid).or_default() += 1;
         self.pending.remove(&uuid);
-        self.versions.remove(&uuid);
+        self.reports.remove(&uuid);
     }
 
     fn begin(&mut self, uuid: [u8; 6]) -> Option<u64> {
-        if self.versions.contains_key(&uuid) || self.pending.contains_key(&uuid) {
+        if self.reports.contains_key(&uuid) || self.pending.contains_key(&uuid) {
             return None;
         }
         let epoch = *self.epochs.entry(uuid).or_default();
@@ -92,12 +98,12 @@ impl BootloaderCache {
         Some(epoch)
     }
 
-    fn finish(&mut self, uuid: [u8; 6], epoch: u64, version: Option<semver::Version>) {
+    fn finish(&mut self, uuid: [u8; 6], epoch: u64, report: Option<firmware::DfuReport>) {
         if self.epochs.get(&uuid).copied().unwrap_or_default() == epoch
             && self.pending.get(&uuid) == Some(&epoch)
         {
             self.pending.remove(&uuid);
-            self.versions.insert(uuid, version);
+            self.reports.insert(uuid, report);
         }
     }
 }
@@ -111,6 +117,9 @@ pub(crate) struct FirmwareUpdateManager {
     generation: Arc<AtomicU64>,
     bootloader_cache: Arc<Mutex<BootloaderCache>>,
     bootloader_sessions: Arc<Mutex<HashMap<[u8; 6], bool>>>,
+    records: UpdateRecords,
+    resume_attempted: Arc<Mutex<HashSet<[u8; 6]>>>,
+    client: Arc<Mutex<Option<Client>>>,
     pub(super) dongles: Arc<Mutex<super::dongle_update::DongleUpdates>>,
 }
 
@@ -156,6 +165,9 @@ impl FirmwareUpdateManager {
             generation: Arc::new(AtomicU64::new(0)),
             bootloader_cache: Arc::new(Mutex::new(BootloaderCache::default())),
             bootloader_sessions: Arc::new(Mutex::new(HashMap::new())),
+            records: UpdateRecords::default(),
+            resume_attempted: Arc::new(Mutex::new(HashSet::new())),
+            client: Arc::new(Mutex::new(None)),
             dongles: Arc::new(Mutex::new(super::dongle_update::DongleUpdates::default())),
         }
     }
@@ -168,13 +180,26 @@ impl FirmwareUpdateManager {
             return (handle.manager.clone(), handle.ticker.clone());
         }
         let manager = Self::new();
+        if let Some(writer) = cx.try_global::<UiStateWriter>() {
+            manager.records.set_writer(writer.clone());
+        }
+        let loading = manager.clone();
+        runtime::spawn(async move {
+            let saved = config::ui_state_async().await.into_value();
+            loading.records.load(saved.firmware_updates);
+            loading.records.load_failed(saved.failed_firmware);
+            loading.bump();
+            loading.resume_interrupted();
+        });
         let ticker = cx.new(|_| UpdateTicker);
         let hub = cx.global::<HubHandle>().0.clone();
+        manager.set_client(hub.read(cx).client());
         manager.set_devices(hub.read(cx).devices.clone());
         manager.set_dongle_versions(hub.read(cx).dongles.clone());
         super::dongle_update::watch_dongles(manager.clone());
         let mirror = manager.clone();
         cx.observe(&hub, move |hub, cx| {
+            mirror.set_client(hub.read(cx).client());
             mirror.set_devices(hub.read(cx).devices.clone());
             mirror.set_dongle_versions(hub.read(cx).dongles.clone());
         })
@@ -222,8 +247,11 @@ impl FirmwareUpdateManager {
         *sessions = next;
         drop(cache);
         drop(sessions);
+        self.records
+            .clear_finished(&devices, |uuid| self.is_updating(uuid));
         *self.devices.lock() = devices;
         self.bump();
+        self.resume_interrupted();
     }
 
     pub(super) fn devices(&self) -> Vec<Device> {
@@ -246,6 +274,35 @@ impl FirmwareUpdateManager {
         self.bump();
     }
 
+    /// What stage2 reports for a device that sits in DFU mode. `None` until the first read
+    /// ends, and for a device that is not in DFU mode or whose bootloader cannot be read.
+    pub(super) fn dfu_report(
+        &self,
+        device: &Device,
+        vid: u16,
+        pid: u16,
+    ) -> Option<firmware::DfuReport> {
+        if !super::update_check::is_in_bootloader(device) {
+            return None;
+        }
+        let uuid = device.uuid;
+        let mut cache = self.bootloader_cache.lock();
+        if let Some(report) = cache.reports.get(&uuid) {
+            return report.clone();
+        }
+        let epoch = cache.begin(uuid)?;
+        drop(cache);
+        let manager = self.clone();
+        runtime::spawn(async move {
+            let report = firmware::read_dfu_report_for_device(&uuid, vid, pid)
+                .await
+                .ok();
+            manager.bootloader_cache.lock().finish(uuid, epoch, report);
+            manager.bump();
+        });
+        None
+    }
+
     pub(super) fn actual_bootloader_version(
         &self,
         device: &Device,
@@ -253,27 +310,56 @@ impl FirmwareUpdateManager {
         pid: u16,
     ) -> Option<semver::Version> {
         if super::update_check::is_in_bootloader(device) {
-            let uuid = device.uuid;
-            let mut cache = self.bootloader_cache.lock();
-            if let Some(version) = cache.versions.get(&uuid) {
-                return version.clone();
-            }
-            let epoch = cache.begin(uuid)?;
-            drop(cache);
-            let manager = self.clone();
-            runtime::spawn(async move {
-                let version = odyssey_hub_server::firmware::read_bootloader_release_for_device(
-                    &uuid, vid, pid,
-                )
-                .await
-                .ok()
-                .flatten();
-                manager.bootloader_cache.lock().finish(uuid, epoch, version);
-                manager.bump();
-            });
-            return None;
+            return self.dfu_report(device, vid, pid)?.bootloader;
         }
         semver_of(device.bootloader_version)
+    }
+
+    pub(super) fn records(&self) -> &UpdateRecords {
+        &self.records
+    }
+
+    /// The hub client as of the last device-list change. An update that no click started,
+    /// such as a resume, reaches the hub through it.
+    pub(super) fn client(&self) -> Option<Client> {
+        self.client.lock().clone()
+    }
+
+    fn set_client(&self, client: Option<Client>) {
+        *self.client.lock() = client;
+    }
+
+    /// The units to continue now, without a click: those in stage2 DFU mode with a record
+    /// whose update is not running or finished. Each time a unit enters DFU mode it is
+    /// returned once; after that only the user's click starts it again.
+    fn units_to_resume(&self) -> Vec<Device> {
+        let devices = self.devices();
+        let in_dfu: HashSet<_> = devices
+            .iter()
+            .filter(|device| super::update_check::is_in_bootloader(device))
+            .map(|device| device.uuid)
+            .collect();
+        let mut attempted = self.resume_attempted.lock();
+        attempted.retain(|uuid| in_dfu.contains(uuid));
+        devices
+            .into_iter()
+            .filter(|device| in_dfu.contains(&device.uuid))
+            .filter(|device| {
+                self.records.get(device.uuid).is_some()
+                    && self.get_state(device.uuid).is_before_update()
+                    && attempted.insert(device.uuid)
+            })
+            .collect()
+    }
+
+    pub(super) fn resume_interrupted(&self) {
+        for device in self.units_to_resume() {
+            let Some((vid, pid, device_type)) = firmware::device_info_from_pid(device.product_id)
+            else {
+                continue;
+            };
+            resume_firmware_update(self.clone(), device, device_type.to_owned(), vid, pid);
+        }
     }
 
     /// Availability is computed during render and may already be stale when it
@@ -513,12 +599,70 @@ mod tests {
             .begin(uuid)
             .expect("new DFU session starts a fresh read");
 
-        cache.finish(uuid, old_epoch, Some(semver::Version::new(1, 0, 0)));
-        assert_eq!(cache.versions.get(&uuid), None);
-        cache.finish(uuid, new_epoch, Some(semver::Version::new(0, 0, 6)));
+        let report = |bootloader| firmware::DfuReport {
+            bootloader: Some(bootloader),
+            ..firmware::DfuReport::default()
+        };
+        cache.finish(uuid, old_epoch, Some(report(semver::Version::new(1, 0, 0))));
+        assert_eq!(cache.reports.get(&uuid), None);
+        cache.finish(uuid, new_epoch, Some(report(semver::Version::new(0, 0, 6))));
         assert_eq!(
-            cache.versions.get(&uuid),
-            Some(&Some(semver::Version::new(0, 0, 6)))
+            cache.reports.get(&uuid),
+            Some(&Some(report(semver::Version::new(0, 0, 6))))
         );
+    }
+
+    fn dfu_device(uuid: u8) -> Device {
+        Device {
+            dfu: DfuMode::Bootloader,
+            ..device_reporting_with_uuid(uuid)
+        }
+    }
+
+    fn device_reporting_with_uuid(uuid: u8) -> Device {
+        Device {
+            uuid: [uuid; 6],
+            transport: Transport::Usb,
+            ..device_reporting("")
+        }
+    }
+
+    #[test]
+    fn a_unit_in_dfu_with_a_record_resumes_once_per_appearance() {
+        let manager = FirmwareUpdateManager::new();
+        manager.records().begin([1; 6], "0.3.0");
+        manager.devices.lock().extend([
+            dfu_device(1),
+            dfu_device(2),
+            device_reporting_with_uuid(3),
+        ]);
+        manager.records().begin([3; 6], "0.3.0");
+
+        let resumed = |manager: &FirmwareUpdateManager| -> Vec<[u8; 6]> {
+            manager.units_to_resume().iter().map(|d| d.uuid).collect()
+        };
+        // Unit 2 has no record and unit 3 runs its application.
+        assert_eq!(resumed(&manager), vec![[1; 6]]);
+        assert_eq!(resumed(&manager), Vec::<[u8; 6]>::new());
+
+        // Leaving DFU mode and coming back is a new appearance.
+        manager
+            .devices
+            .lock()
+            .retain(|device| device.uuid != [1; 6]);
+        assert_eq!(resumed(&manager), Vec::<[u8; 6]>::new());
+        manager.devices.lock().push(dfu_device(1));
+        assert_eq!(resumed(&manager), vec![[1; 6]]);
+    }
+
+    #[test]
+    fn a_unit_whose_update_failed_or_runs_waits_for_the_user() {
+        let manager = FirmwareUpdateManager::new();
+        manager.records().begin([1; 6], "0.3.0");
+        manager.devices.lock().push(dfu_device(1));
+        manager.set_state([1; 6], FirmwareUpdateState::Failed("USB lost".into()));
+        assert_eq!(manager.units_to_resume(), Vec::<Device>::new());
+        manager.retry_failed([1; 6]);
+        assert_eq!(manager.units_to_resume().len(), 1);
     }
 }

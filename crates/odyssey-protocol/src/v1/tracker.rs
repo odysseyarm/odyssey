@@ -9,7 +9,7 @@ use crate::image::{ImageChunk, ImageCommand, ImageObject, ImageStatus};
 use crate::legacy::CombinedMarkersReport;
 use crate::marker_hint::MarkerHint;
 use crate::{
-    AccelBatch, AccelReport, BatteryReport, DeviceName, FirmwareVersionString, ImpactReport, List,
+    AccelBatch, AccelReport, BatteryReport, DeviceName, FirmwareVersion, ImpactReport, List,
     MarkersReport, ReadRegisterResponse, Register, SparseMarkersReport, WriteRegister,
 };
 
@@ -110,12 +110,12 @@ pub enum Prop {
     ProductId(u16),
     /// User-assigned name.
     Name(DeviceName),
-    /// Running net-core identity, empty when the net core reports none.
-    NetCoreVersion(FirmwareVersionString),
-    /// Installed stage2 bootloader identity, empty when it predates reporting.
-    BootloaderVersion(FirmwareVersionString),
+    /// Running net-core identity, unknown when the net core reports none.
+    NetCoreVersion(FirmwareVersion),
+    /// Installed stage2 bootloader identity, unknown when it predates reporting.
+    BootloaderVersion(FirmwareVersion),
     /// Complete firmware identity.
-    FirmwareVersion(FirmwareVersionString),
+    FirmwareVersion(FirmwareVersion),
 }
 
 /// Successful answer to a [`Request`].

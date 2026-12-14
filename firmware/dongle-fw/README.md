@@ -164,7 +164,7 @@ Configured for nRF52840 with nrf-sdc (SoftDevice Controller):
 
 ## Host protocol
 
-The dongle speaks numeric wire protocol `0.7.0`. The vendor interface has class 0xFF, subclass 0, and `bInterfaceProtocol` = `odyssey_protocol::USB_INTERFACE_PROTOCOL`, the postcard format-generation byte `2`. This byte remains independent of wire semver. Each transfer carries one length-prefixed postcard message (`odyssey_protocol::v1::frame`). The `v1` module defines the postcard wire format.
+The dongle speaks numeric wire protocol `0.7.0`. The vendor interface has class 0xFF, subclass 0, and `bInterfaceProtocol` = `odyssey_protocol::USB_INTERFACE_PROTOCOL`, the postcard format-generation byte `1`. This byte remains independent of wire semver. Each transfer carries one length-prefixed postcard message (`odyssey_protocol::v1::frame`). The `v1` module defines the postcard wire format.
 
 Two links carry `HostToDongle`:
 
@@ -179,7 +179,7 @@ A `Response` goes back on the link its request arrived on. Everything the dongle
 - `ListBonds`, `ClearBonds`, `AddBond`, `UpdateBondName`
 - `StartPairing`, `CancelPairing`
 - `Accessory(request)`: answered `Ok` once queued or `Busy` when the queue is full. The result follows as `AccessoryCompletion` carrying the request's own id.
-- `MarkerOta(request)`: writes one marker OTA frame over GATT. The keyed response holds the status read from the same characteristic and the largest frame in bytes the marker link carries. A frame above that limit is answered `InvalidArgument`.
+- `MarkerOta(request)`: sends a marker control frame and reads its status, queues a data write without response, or waits for the next data notification when the frame is empty. The host can queue up to four data writes before collecting receipts. The reply includes the negotiated frame limit. Larger frames return `InvalidArgument`.
 
 An undecodable request, such as one a newer host defines, is answered `Error::Unsupported`.
 

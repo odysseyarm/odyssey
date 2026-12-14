@@ -41,11 +41,12 @@ async fn recovery_then_runtime_detach_reaches_hello() -> eros::Result<()> {
             })
             .ok_or_else(|| std::io::Error::other("application lost after trial deadline"))?;
         let device = MuxDevice::connect_usb(info).await?.into_device()?;
+        let expected = entry.version.parse::<odyssey_protocol::FirmwareVersion>()?;
         eros::ensure!(
-            device.hello().firmware_version.as_str() == entry.version,
+            device.hello().firmware_version == expected,
             "Hello reported {} instead of {}",
-            device.hello().firmware_version.as_str(),
-            entry.version
+            device.hello().firmware_version,
+            expected
         );
         println!(
             "pass {pass}: Hello {:?}; bonds {:?}",

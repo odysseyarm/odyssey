@@ -12,6 +12,7 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+pub(crate) use board::EVERY_BOOTLOADER;
 use board::{Board, Cores, Crate, Flash, LEGACY_ATSLITE, LEGACY_VM, LITE1, MARKER_CONTROL_BOARD};
 use eros::Context as _;
 pub(crate) use manifest::write_local_pack;
@@ -76,11 +77,10 @@ pub(crate) enum Cmd {
     LockDebugLite1(provision::LockArgs),
     /// Power a Lite1 on a test rig on through its YKUSH3 port, then pulse its
     /// probe's nRESET line so it boots past the charging wait. Needs
-    /// `odyssey-cli` on `PATH` and a probe with nRESET wired to the unit.
+    /// `probe-rs` on `PATH` and a probe with nRESET wired to the unit.
     WakeLite1(rig::RigArgs),
     /// Power a Lite1 on a test rig off: switch its YKUSH3 port off, then set
-    /// ship mode through its probe and reset it. Needs `odyssey-cli` and
-    /// `probe-rs` on `PATH`.
+    /// ship mode through its probe and reset it. Needs `probe-rs` on `PATH`.
     OffLite1(rig::RigArgs),
 }
 
@@ -514,7 +514,11 @@ fn build_full(board: &Board) -> eros::Result<()> {
         board,
         &images,
         (board.name != "lite1").then_some(Images::Full.merged()),
-    )
+    )?;
+    if board.name == "lite1" {
+        modern::assemble_local_lite1(&board.path(OUTPUT_DIR))?;
+    }
+    Ok(())
 }
 
 fn build_dual_bank(board: &Board) -> eros::Result<()> {
@@ -816,6 +820,22 @@ fn flash(board: &Board, images: Images, erase: Erase) -> eros::Result<()> {
     if !matches!(board.flash, Flash::Merged) {
         erase_pages(board, erase)?;
     }
+    if matches!(board.cores, Cores::Dual(_)) {
+        // nrfjprog writes both cores from one merged hex; probe-rs times out resetting an
+        // nRF5340 whose net core stage1 holds in reset.
+        let erase_flag = if matches!(erase, Erase::Chip) {
+            "--chiperase"
+        } else {
+            "--sectorerase"
+        };
+        cmd::run(
+            cmd::at(board.dir, "nrfjprog")
+                .args(["-f", "NRF53", "--program"])
+                .arg(&image)
+                .args([erase_flag, "--verify"]),
+        )?;
+        return cmd::run(cmd::at(board.dir, "nrfjprog").args(["-f", "NRF53", "--reset"]));
+    }
     let mut command = cmd::at(board.dir, "probe-rs");
     command.args([
         "download",
@@ -833,24 +853,11 @@ fn flash(board: &Board, images: Images, erase: Erase) -> eros::Result<()> {
     cmd::run(&mut command)
 }
 
+/// Erases through nrfjprog: probe-rs cannot attach while stage1 holds the net core in reset
+/// (see `provision.rs`), and nrfjprog attaches anyway.
 fn erase_pages(board: &Board, erase: Erase) -> eros::Result<()> {
-    let blank = output("erased-page.bin");
-    fs::write(board.path(&blank), [0xff; 4096]).context("could not write erased flash page")?;
     for page in erase.pages(board) {
-        cmd::run(
-            cmd::at(board.dir, "probe-rs")
-                .args([
-                    "download",
-                    "--chip",
-                    board.chip,
-                    "--binary-format",
-                    "bin",
-                    "--base-address",
-                    page,
-                    "--verify",
-                ])
-                .arg(&blank),
-        )?;
+        cmd::run(cmd::at(board.dir, "nrfjprog").args(["-f", "NRF53", "--erasepage", page]))?;
     }
     Ok(())
 }

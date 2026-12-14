@@ -355,7 +355,7 @@ mod tests {
         let firmwares: Vec<_> = entries.iter().map(|(version, min_desktop)| {
             serde_json::json!({ "version": version, "requires_bootloader": "0.0.0", "requires_netcore": "0.0.0", "min_desktop": min_desktop, "files": {} })
         }).collect();
-        serde_json::from_value(serde_json::json!({ "version": 2, "devices": { "dongle": { "firmwares": firmwares } } })).unwrap()
+        serde_json::from_value(serde_json::json!({ "version": 2, "devices": { "dongle": { "oldest_updatable_bootloader": "0.0.0", "firmwares": firmwares } } })).unwrap()
     }
 
     #[test]

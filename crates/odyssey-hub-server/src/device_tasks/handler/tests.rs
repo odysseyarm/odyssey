@@ -69,7 +69,7 @@ fn hello(capabilities: Capabilities, identity: &str) -> Hello {
         DeviceKind::Tracker,
         0x5211,
         UUID,
-        identity.parse().expect("short enough"),
+        identity.parse().expect("valid firmware identity"),
         capabilities,
         512,
     )
@@ -341,7 +341,7 @@ fn is_ota(request: &Request) -> bool {
 }
 
 #[tokio::test]
-async fn radio_update_frames_stay_on_bluetooth_after_the_cable_goes_in() {
+async fn ota_uses_usb_instead_of_standby_bluetooth_after_the_cable_goes_in() {
     let mut ble = FakeLink::new();
     let mut usb = FakeLink::new();
     let harness = start_auto_unit_over_ble(&ble);
@@ -355,13 +355,15 @@ async fn radio_update_frames_stay_on_bluetooth_after_the_cable_goes_in() {
             reply,
         })
         .await;
-    let _ = tokio::time::timeout(WAIT, answer)
+    tokio::time::timeout(WAIT, answer)
         .await
-        .expect("handler answers without waiting out a USB timeout");
+        .expect("handler answers without waiting out a USB timeout")
+        .expect("handler is running")
+        .expect("OTA query succeeds");
 
-    assert!(ble.receives(is_ota).await);
-    for request in usb.requests() {
-        assert!(!is_ota(&request), "the frame went over USB");
+    assert!(usb.receives(is_ota).await);
+    for request in ble.requests() {
+        assert!(!is_ota(&request), "the frame went over standby Bluetooth");
     }
 }
 
@@ -867,7 +869,9 @@ async fn a_hello_without_an_identity_keeps_the_known_identity() {
     let mut connected = device(false);
     connected.events_connected = true;
     connected.firmware_identity = IDENTITY.parse().unwrap();
-    let usb = FakeLink::with_hello(false, hello(ALL_CAPABILITIES, ""));
+    let mut unidentified = hello(ALL_CAPABILITIES, IDENTITY);
+    unidentified.firmware_version = odyssey_protocol::FirmwareVersion::Unknown;
+    let usb = FakeLink::with_hello(false, unidentified);
     let mut harness =
         start_handler_with_links(connected.clone(), None, None, Some(FakeLink::new().device));
     harness.plug_usb(&usb, TransportSelection::Automatic).await;

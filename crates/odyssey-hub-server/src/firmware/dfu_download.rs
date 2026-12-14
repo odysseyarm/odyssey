@@ -9,6 +9,32 @@ use nusb::transfer::TransferError;
 
 const CLASS_INTERFACE_OUT: u8 = 0x21;
 const DFU_DNLOAD: u8 = 1;
+const DFU_CLRSTATUS: u8 = 4;
+const DFU_GETSTATE: u8 = 5;
+const DFU_ABORT: u8 = 6;
+
+pub(super) async fn open(
+    device: nusb::Device,
+    interface: nusb::Interface,
+    alt: u8,
+) -> Result<dfu_nusb::DfuNusb, dfu_nusb::Error> {
+    let dfu = dfu_nusb::DfuNusb::open(device, interface.clone(), alt)?;
+    let mut state = [0];
+    let got = dfu.read_control(0xa1, DFU_GETSTATE, 0, &mut state).await?;
+    if got != state.len() {
+        return Err(dfu_core::Error::ResponseTooShort { got, expected: 1 }.into());
+    }
+    let request = match dfu_core::State::from(state[0]) {
+        dfu_core::State::DfuDnloadSync | dfu_core::State::DfuDnloadIdle => DFU_ABORT,
+        dfu_core::State::DfuError => DFU_CLRSTATUS,
+        _ => return Ok(dfu),
+    };
+    dfu.write_control(CLASS_INTERFACE_OUT, request, 0, &[])
+        .await?;
+    // Stage2 resets the target to the application on both ABORT and CLRSTATUS.
+    interface.set_alt_setting(alt).await?;
+    Ok(dfu)
+}
 
 struct ManifestationIo<'a, IO> {
     inner: &'a IO,

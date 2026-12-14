@@ -221,7 +221,7 @@ mod tests {
             b"boot".len()
         );
         format!(
-            r#"{{ "version": 2, "devices": {{ "atslite1": {{ "firmwares": [ {{
+            r#"{{ "version": 2, "devices": {{ "atslite1": {{ "oldest_updatable_bootloader": "0.0.0", "firmwares": [ {{
                 "version": "{version}", "requires_bootloader": "0.0.0", "requires_netcore": "0.0.0",
                 "min_desktop": "0.6.0",
                 "files": {{ "app-a": {}, "app-b": {}, "net-core": {}, "stage2-bootloader": {} }}
@@ -270,7 +270,7 @@ mod tests {
         let file = serde_json::json!({ "sha256": sha(b"data"), "size": 4 });
         let manifest = serde_json::json!({
             "version": 2,
-            "devices": { "dongle": { "firmwares": [{
+            "devices": { "dongle": { "oldest_updatable_bootloader": "0.0.0", "firmwares": [{
                 "version": "0.1.16", "requires_bootloader": "1.0.0", "requires_netcore": "0.0.0",
                 "min_desktop": "0.7.5",
                 "files": {
@@ -303,7 +303,7 @@ mod tests {
         let image = b"single application";
         let manifest = serde_json::json!({
             "version": 2,
-            "devices": { "marker-control-board": { "firmwares": [{
+            "devices": { "marker-control-board": { "oldest_updatable_bootloader": "0.0.0", "firmwares": [{
                 "version": "0.1.0", "requires_bootloader": "0.0.0", "requires_netcore": "0.0.0",
                 "min_desktop": "0.7.3",
                 "files": { "app": { "sha256": sha(image), "size": image.len() } }
@@ -336,7 +336,7 @@ mod tests {
         let bytes = b"dongle application";
         let file = serde_json::json!({"size": bytes.len(), "sha256": sha(bytes)});
         let manifest = serde_json::json!({
-            "version": 2, "devices": {"dongle": {"firmwares": [{
+            "version": 2, "devices": {"dongle": {"oldest_updatable_bootloader": "0.0.0", "firmwares": [{
                 "version": "0.1.16", "requires_bootloader": "1.0.0", "requires_netcore": "0.0.0",
                 "min_desktop": "0.7.5", "files": {"app": file}
             }]}}

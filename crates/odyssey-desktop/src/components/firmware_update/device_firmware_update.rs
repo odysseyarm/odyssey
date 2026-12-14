@@ -10,6 +10,7 @@ use odyssey_hub_client::client::Client;
 use odyssey_hub_common::device::{Device, DeviceGate};
 use odyssey_hub_server::firmware::FirmwareManifest;
 
+use super::recover_device::recover_device;
 use super::update_available::{Offer, update_available};
 use super::update_check::{check_for_update_with_bootloader, format_version};
 use super::update_manager::FirmwareUpdateManager;
@@ -105,6 +106,29 @@ pub(crate) fn device_firmware_update(
         FirmwareUpdateState::NetCoreBlockedNoPath(blocked) => {
             net_core_blocked_note(blocked, None, p)
         }
+        FirmwareUpdateState::Recover {
+            current,
+            available,
+            device_type,
+            vid,
+            pid,
+        } => recover_device(
+            device,
+            manifest,
+            manager,
+            client,
+            &Offer {
+                current: *current,
+                available,
+                device_type,
+                vid: *vid,
+                pid: *pid,
+                held_back: None,
+                net_core_blocked: None,
+                format_blocked: None,
+            },
+            p,
+        ),
         FirmwareUpdateState::Available {
             current,
             available,
@@ -143,6 +167,7 @@ pub(crate) fn device_firmware_update(
         | FirmwareUpdateState::DongleSetupRequired
         | FirmwareUpdateState::VerifyingNetCore
         | FirmwareUpdateState::InstallingNetCore
+        | FirmwareUpdateState::FinishingNetCore
         | FirmwareUpdateState::Rebooting
         | FirmwareUpdateState::Verifying => div()
             .text_xs()

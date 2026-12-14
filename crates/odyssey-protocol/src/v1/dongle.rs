@@ -40,7 +40,7 @@ pub struct UpdateBondName {
     pub name: DeviceName,
 }
 
-/// One acknowledged write followed by a status read on a connected marker board.
+/// One control exchange, data write, or notification dequeue on a connected marker board.
 ///
 /// Since: Unreleased.
 #[protocol_type(no_cbor)]
@@ -48,8 +48,8 @@ pub struct UpdateBondName {
 pub struct MarkerOtaExchange {
     /// Marker board address in display order.
     pub address: [u8; 6],
-    /// Raw frame for the marker board's OTA characteristic. The marker link accepts at most
-    /// [`MarkerOtaReply::max_frame`] bytes of it.
+    /// A frame of at most [`MarkerOtaReply::max_frame`] bytes, or empty to wait for the
+    /// oldest outstanding data notification.
     pub frame: super::OtaRequest,
 }
 
@@ -59,13 +59,13 @@ pub struct MarkerOtaExchange {
 #[protocol_type(no_cbor)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MarkerOtaReply {
-    /// Raw status from the marker board's OTA characteristic.
-    pub status: super::OtaStatus,
+    /// A data write returns `None` when queued. Only the later notification confirms progress.
+    pub status: Option<super::OtaStatus>,
     /// Largest frame in bytes the marker link carries, from the negotiated ATT MTU. It is
     /// [`crate::marker_control::MAX_OTA_WRITE`] at the default MTU.
     pub max_frame: u16,
     /// Firmware identity the marker reported in its `Hello` on this connection.
-    pub firmware_version: crate::FirmwareVersionString,
+    pub firmware_version: crate::FirmwareVersion,
 }
 
 /// What a host asks a dongle.

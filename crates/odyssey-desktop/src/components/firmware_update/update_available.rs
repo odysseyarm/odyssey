@@ -3,10 +3,11 @@ use gpui::{
     Styled as _, TestSupportExt as _, div,
 };
 use odyssey_hub_client::client::Client;
+use odyssey_hub_common::config::FirmwareFailure;
 use odyssey_hub_common::device::{Device, DeviceGate};
 use odyssey_hub_server::firmware::FirmwareManifest;
 
-use super::update_check::{format_version, is_in_bootloader};
+use super::update_check::format_version;
 use super::update_manager::FirmwareUpdateManager;
 use super::update_notes::{HeldBack, NetCoreBlocked, held_back_note, net_core_blocked_note};
 use super::update_task::start_firmware_update;
@@ -35,8 +36,9 @@ pub(super) fn update_available(
 ) -> AnyElement {
     let available = offer.available;
     let required = device.gate == DeviceGate::UpdateRequired;
-    let title = if is_in_bootloader(device) {
-        "Ready to install firmware"
+    let failure = manager.records().failure(device.uuid, available);
+    let title = if failure.is_some() {
+        "This firmware didn't start"
     } else if required {
         "Firmware update needed"
     } else {
@@ -80,6 +82,16 @@ pub(super) fn update_available(
                 .child("Install the update with the USB cable plugged in."),
         );
     }
+    if let Some(failure) = failure {
+        details = details.child(
+            div()
+                .id("firmware-offer-failure")
+                .test_support()
+                .text_xs()
+                .text_color(p.warning_ink)
+                .child(failure_note(failure, available)),
+        );
+    }
     if let Some(held_back) = offer.held_back {
         details = details.child(held_back_note(held_back, p));
     }
@@ -113,7 +125,11 @@ pub(super) fn update_available(
         // this branch stops being rendered.
         button(
             format!("update-{:02x?}", device.uuid),
-            "Install update",
+            if failure.is_some() {
+                "Try again"
+            } else {
+                "Install update"
+            },
             ButtonKind::Primary,
             p,
         )
@@ -132,6 +148,15 @@ pub(super) fn update_available(
         }),
     )
     .into_any_element()
+}
+
+/// Plain words for why a release that installed did not run.
+fn failure_note(failure: FirmwareFailure, version: &str) -> String {
+    match failure {
+        FirmwareFailure::MotionSensor => format!(
+            "Version {version} installed but couldn't start the motion sensor. It won't be offered again by itself. A newer version will show up here when it's out."
+        ),
+    }
 }
 
 #[cfg(all(test, feature = "ui-automation"))]
