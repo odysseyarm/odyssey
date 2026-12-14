@@ -196,7 +196,7 @@ fn banner(p: &Palette, wizard: &Wizard) -> AnyElement {
         // measurement started on a passing glimpse.
         let mut hold = screen_hint(Hint::ScreenNotFound);
         hold.icon = Icon::Camera;
-        hold.title = "Almost there".into();
+        hold.title = "Checking that the camera is still…".into();
         hold.detail = "Keep the camera still for a moment.".into();
         hold
     } else {

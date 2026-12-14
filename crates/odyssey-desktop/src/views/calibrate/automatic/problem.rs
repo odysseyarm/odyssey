@@ -28,7 +28,7 @@ pub(super) fn problem_step(
         .into_any_element();
     step_page(
         p,
-        "That didn't work",
+        "Calibration stopped",
         None,
         vec![
             status_banner(p, message.tone, message.icon, message.title, message.detail)

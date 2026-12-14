@@ -80,8 +80,8 @@ pub(super) fn flat_size(
             .flex()
             .flex_col()
             .gap_1()
-            .child(div().font_weight(FontWeight::SEMIBOLD).child("Before you start:"))
-            .child("set the TV to Game or PC mode, or turn on Just Scan, so it doesn't crop the picture."),
+            .child(div().font_weight(FontWeight::SEMIBOLD).child("Before you begin:"))
+            .child("Set the TV to Game or PC mode, or turn on Just Scan, so the TV shows the whole picture."),
     ))
     .child(plain_details("flat-details", p, "Details", lines, details_open, cx))
 }
@@ -168,7 +168,7 @@ fn prefer_camera_toggle(p: &Palette, wizard: &Entity<Wizard>, cx: &App) -> Div {
                     div()
                         .text_sm()
                         .text_color(p.fg_muted)
-                        .child("This setting is saved for all screens. If you enter a size, Odyssey uses that size instead."),
+                        .child("Odyssey uses the camera's measurement instead of the size the TV reports, for every screen. A size you enter or measure by hand still comes first."),
                 ),
         )
 }

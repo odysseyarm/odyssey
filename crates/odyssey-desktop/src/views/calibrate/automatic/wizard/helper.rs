@@ -85,8 +85,7 @@ impl Wizard {
     pub(crate) fn open_helper(&mut self, method: Method, cx: &mut Context<Self>) {
         self.helper_problem = None;
         let Some(key) = self.selected.clone() else {
-            self.helper_problem =
-                Some("First, choose the screen you're measuring in step 2.".into());
+            self.helper_problem = Some("First, choose a display in step 2.".into());
             cx.notify();
             return;
         };
@@ -105,7 +104,7 @@ impl Wizard {
         };
         self.close_pattern(cx);
         if !covers && !self.open_pattern(helper.mode(&key), cx) {
-            self.helper_problem = Some("Couldn't show the picture on that display. Check your choice in step 2 and try again.".into());
+            self.helper_problem = Some("Couldn't show the line or frame on the chosen display. Check the display in step 2, then try again.".into());
             cx.notify();
             return;
         }
@@ -123,7 +122,7 @@ impl Wizard {
         };
         self.helper_problem = None;
         if !self.open_pattern(helper.mode(&key), cx) {
-            self.helper_problem = Some("Couldn't show the picture on that display. Check your choice in step 2 and try again.".into());
+            self.helper_problem = Some("Couldn't show the line or frame on the chosen display. Check the display in step 2, then try again.".into());
         }
         cx.notify();
     }

@@ -176,7 +176,7 @@ impl SensorSettings {
                 button(
                     "save",
                     "Save tracker settings",
-                    "The tracker keeps these settings after you switch it off.",
+                    "The tracker keeps these settings after you turn it off.",
                 )
                 .primary()
                 .disabled(busy || has_invalid)
@@ -188,7 +188,7 @@ impl SensorSettings {
                 button(
                     "try",
                     "Try without saving",
-                    "The tracker uses these settings until you switch it off.",
+                    "The tracker uses these settings until you turn it off.",
                 )
                 .outline()
                 .disabled(busy || has_invalid)
@@ -200,7 +200,7 @@ impl SensorSettings {
                 button(
                     "reload",
                     "Reload settings",
-                    "Discards your edits and shows the current settings.",
+                    "Discards your changes and shows the settings the tracker is using.",
                 )
                 .outline()
                 .disabled(busy)
@@ -210,7 +210,7 @@ impl SensorSettings {
                 button(
                     "restore",
                     "Fill in defaults",
-                    "Replaces your edits with the original settings. To use them, select Try without saving or Save tracker settings.",
+                    "Replaces your changes with the default settings. To use them, select Try without saving or Save tracker settings.",
                 )
                 .outline()
                 .disabled(busy)

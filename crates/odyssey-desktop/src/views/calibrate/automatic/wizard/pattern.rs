@@ -102,7 +102,7 @@ impl Wizard {
         if !covers_wizard {
             self.cancel_helper(cx);
             self.note(
-                "The measuring screen closed. Start the measurement again.".into(),
+                "The line or frame was closed, so the measurement stopped. Start it again.".into(),
                 cx,
             );
             return;
@@ -124,7 +124,7 @@ impl Wizard {
         self.note(
             match loss {
                 PatternLoss::Closed => {
-                    "Calibration stopped because the pattern window closed. Start calibration again."
+                    "Calibration stopped because the pattern window was closed. To start again, select Next."
                         .into()
                 }
                 PatternLoss::WrongMonitor => WRONG_MONITOR_ADVICE.into(),

@@ -57,7 +57,7 @@ pub(crate) fn device_firmware_update(
         return div()
             .text_xs()
             .text_color(p.accent_ink)
-            .child("Firmware update available. Open Advanced settings to update.")
+            .child("Firmware update available. To install it, select Advanced settings.")
             .into_any_element();
     }
     let update_required = device.gate == DeviceGate::UpdateRequired;
@@ -186,7 +186,7 @@ pub(crate) fn device_firmware_update(
                             "ack-firmware-{}",
                             hex::encode(device_uuid)
                         )),
-                        "Dismiss result",
+                        "Done",
                         ui::ButtonKind::Secondary,
                         p,
                     )
@@ -205,10 +205,10 @@ pub(crate) fn device_firmware_update(
                 .text_color(p.danger_ink)
                 .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(state.status_text()))
                 .child(error.clone())
-                .child("If the device is in update mode, plug that same device in with its USB cable. Then select Check for update.")
+                .child("If the device is in update mode, connect it to this computer using the USB cable. Then select Check for updates.")
                 .child(ui::button(
                     gpui::SharedString::from(format!("retry-firmware-{}", hex::encode(device_uuid))),
-                    "Check for update",
+                    "Check for updates",
                     ui::ButtonKind::Secondary,
                     p,
                 ).small().on_click(move |_, _, _| manager.retry_failed(device_uuid)))

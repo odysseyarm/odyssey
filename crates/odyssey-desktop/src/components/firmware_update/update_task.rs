@@ -161,7 +161,7 @@ fn spawn_claimed(
         let result = AssertUnwindSafe(job)
             .catch_unwind()
             .await
-            .unwrap_or_else(|_| Err(eros::error!("The update stopped unexpectedly. Try again.")));
+            .unwrap_or_else(|_| Err(eros::error!("An unknown error occurred.")));
 
         if let Err(e) = result {
             tracing::error!("Firmware update failed: {e:?}");
@@ -176,7 +176,7 @@ fn spawn_claimed(
             manager.set_state(
                 device_uuid,
                 FirmwareUpdateState::Failed(format!(
-                    "Couldn't finish the firmware update. Follow the steps below. ({})",
+                    "The update stopped before it could be completed. ({})",
                     crate::error_message(&e)
                 )),
             );
@@ -262,7 +262,7 @@ async fn run_firmware_update(
         Some(
             firmware::read_dfu_report_for_device(&device.uuid, vid, pid)
                 .await
-                .map_err(|error| eros::error!("Couldn't read the version of update mode. Check the USB cable is pushed in firmly, then try again. ({error})"))?,
+                .map_err(|error| eros::error!("Couldn't read the version of update mode. Make sure the USB cable is pushed in firmly, then try again. ({error})"))?,
         )
     } else {
         None
@@ -517,7 +517,7 @@ async fn run_ota(
 ) -> eros::Result<()> {
     let known_bootloader_floor = radio_ota_bootloader_version(&device).ok_or_else(|| {
         eros::error!(
-            "This tracker needs a USB update before it can update over Bluetooth. Plug in the USB cable and try again."
+            "This tracker needs a USB update before it can update over Bluetooth. Connect it to this computer using the USB cable, then try again."
         )
     })?;
     let app_version: FirmwareVersion = entry.version.parse().map_err(|_unreadable| {

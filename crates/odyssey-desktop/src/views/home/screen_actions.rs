@@ -114,10 +114,7 @@ impl HomeView {
         let (color, calibration) = if workspace.calibration_loading {
             (p.fg_faint, "Checking calibration…".to_owned())
         } else if workspace.calibration_error.is_some() {
-            (
-                p.warning,
-                "There's a problem with the saved calibration".to_owned(),
-            )
+            (p.warning, "Couldn't read the saved calibration".to_owned())
         } else if let Some(id) = selected
             .as_ref()
             .and_then(|key| workspace.calibrations.get(key))
@@ -184,7 +181,7 @@ impl HomeView {
                     .text_sm()
                     .text_color(p.fg_muted)
                     .child(if hub_connected {
-                        "No trackers found. Plug one in with its USB cable, or select Pair tracker."
+                        "No trackers found. Connect a tracker to this computer using its USB cable, or select Pair tracker."
                     } else {
                         "Starting Odyssey…"
                     }),
@@ -208,7 +205,7 @@ impl HomeView {
         }
         if selected_offline.is_some() && hub_connected {
             card = card.child(div().text_sm().text_color(p.warning_ink).child(
-                "The selected tracker is offline. Plug it in or switch it on, or choose another.",
+                "The selected tracker is offline. Turn it on or plug it in, or choose another tracker.",
             ));
         }
         card.child(

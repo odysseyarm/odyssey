@@ -155,7 +155,7 @@ impl Finding {
         match self.kind {
             FindingKind::Found(_) => None,
             _ => Some(
-                "For a more accurate result, enter the size printed on the box or the sticker. Leave it blank to use the camera's measurement.",
+                "For a more accurate result, enter the size printed on the box or the sticker. Leave it blank to have the camera measure it.",
             ),
         }
     }

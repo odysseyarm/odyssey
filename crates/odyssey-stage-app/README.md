@@ -53,8 +53,8 @@ a simulated tracker stay in memory unless the hub runs on `--temp-config`.
 reports and replays them through the production tracker. This is the same replay
 the regression suite uses. To see what a wavy screen costs a tracker that assumes
 a plane, run it twice: once with the tracker knowing the display's shape and once
-without. The limits are engineering regression limits. They say nothing about
-measured hardware accuracy.
+without. The limits are regression limits, not hardware accuracy
+specifications.
 
 ## Blender and Rerun
 
@@ -62,8 +62,8 @@ measured hardware accuracy.
 Build a `.blend` from it, edit the display mesh and marker positions in Blender,
 export, and import the result back. The stage then uses that display.
 
-Use Rerun to inspect a run afterwards, by running `rerun_export.py` on the scene
-or on the replay's trace and capture. Rerun has no input widgets, so live control
+To inspect a run afterwards, run `rerun_export.py` on the scene or on the
+replay's trace and capture, then open the result in Rerun. Rerun has no input widgets, so live control
 stays in the page. The page lists the exact commands.
 
 Stage files carry the patterns, so Blender and CI scenes can reuse them without

@@ -202,7 +202,7 @@ impl Render for TransportModePanel {
                     .child(div().text_xs().text_color(palette.fg_muted).child(if pending_usb {
                         "Selecting Use Bluetooth restarts the tracker. Make sure it's paired with the Odyssey dongle first."
                     } else {
-                        "Selecting Use USB restarts the tracker. Plug it directly into this computer first."
+                        "Selecting Use USB restarts the tracker. Connect it directly to this computer using the USB cable first."
                     }))
             )
             })

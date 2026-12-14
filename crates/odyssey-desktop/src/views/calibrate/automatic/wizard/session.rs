@@ -77,7 +77,7 @@ impl Wizard {
             self.problem(
                 Failure {
                     kind: FailureKind::Internal,
-                    details: "Couldn't open the pattern on the chosen display. Go back to Setup and check which display is selected.".into(),
+                    details: "Couldn't open the pattern on the chosen display. Select Back to Setup, then check the display in step 2.".into(),
                     camera_open: false,
                     size_origin: None,
                 },

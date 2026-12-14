@@ -151,11 +151,11 @@ impl Render for SetupStep {
         step_page(
             p,
             "Calibrate a screen",
-            Some("Choose a display and camera, then select Continue.".into()),
+            Some("Answer each question, then select Next.".into()),
             content,
             vec![
                 div().into_any_element(),
-                button("continue", "Continue", ButtonKind::Primary, p)
+                button("continue", "Next", ButtonKind::Primary, p)
                     .disabled(!can_continue)
                     .on_click(act(&wizard, Wizard::begin_position))
                     .into_any_element(),

@@ -16,7 +16,7 @@ impl Wizard {
         let Err(error) = self.worker.send(command) else {
             return;
         };
-        let details = "Camera controls stopped working. Restart Odyssey and try again.".to_string();
+        let details = "The camera stopped responding. Restart Odyssey, then try again.".to_string();
         match error.0 {
             Command::Close => {}
             Command::ListCameras => {

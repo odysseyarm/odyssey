@@ -106,17 +106,15 @@ impl DeviceControls {
             self.connected = connected;
             self.ready = false;
             self.state
-                .cancel("The tracker went offline. Stopped waiting for a shot.");
+                .cancel("The tracker disconnected. Stopped waiting for a shot.");
             if connected {
                 self.disconnected = CancellationToken::new();
                 self.load_shot_delay(cx);
             } else {
                 self.disconnected.cancel();
                 self.delay_loaded = false;
-                self.delay_error = Some(
-                    "The tracker went offline. Reconnect it, then select Reload shot delay."
-                        .to_owned(),
-                );
+                self.delay_error =
+                    Some("The tracker disconnected. Reconnect it to continue.".to_owned());
             }
             cx.notify();
         }
@@ -126,7 +124,7 @@ impl DeviceControls {
         let client = self.hub.read(cx).client().filter(|_| self.connected);
         if client.is_none() {
             self.state.error = Some(
-                "The tracker is offline. Plug it in or switch it on, then try again.".to_owned(),
+                "The tracker isn't connected. Turn it on or plug it in, then try again.".to_owned(),
             );
             cx.notify();
         }
@@ -166,7 +164,7 @@ impl DeviceControls {
             let result = reply.await.unwrap_or_else(|error| {
                 Err(Failure {
                     message: format!(
-                        "The change didn't finish, so the zero may be wrong. Zero again. ({error})"
+                        "An unknown error occurred, so the zero may be wrong. Zero again. ({error})"
                     ),
                     unknown: true,
                 })
@@ -220,7 +218,7 @@ impl Render for DeviceControls {
         }
         if self.state.unsaved {
             body = body.child(alert(AlertKind::Warning, p, div().child(if self.state.unknown {
-                "The tracker didn't answer, so the zero may be wrong. Zero again before you save."
+                "Odyssey couldn't confirm the last change, so the zero may be wrong. Zero again before you save."
             } else {
                 "The zero has changed but isn't saved yet. To keep it, select Save zero."
             })));
@@ -236,7 +234,7 @@ impl Render for DeviceControls {
             body = body.child(div().text_sm().text_color(p.fg_muted).child(notice));
         }
         if self.state.armed {
-            body = body.child(alert(AlertKind::Info, p, div().child("Waiting for your next shot… To zero now, press the Z key. To stop waiting, press Escape.")))
+            body = body.child(alert(AlertKind::Info, p, div().child("Waiting for your shot… Fire at the center of the target. To zero now instead, press the Z key. To stop waiting, press Escape.")))
                 .child(button("zero-cancel-shot", "Stop waiting", ButtonKind::Secondary, p)
                     .on_click(cx.listener(|controls, _, _, cx| {
                         controls.state.cancel("Stopped waiting for a shot. The zero is unchanged.");
@@ -291,7 +289,7 @@ impl Render for DeviceControls {
             })),
         );
         if self.advanced {
-            body = body.child(div().text_sm().text_color(p.fg_muted).child("To zero with a shot, select Zero on next shot. Then aim at the center of the target and fire."))
+            body = body.child(div().text_sm().text_color(p.fg_muted).child("To zero from a shot instead of the Z key, select Zero on next shot, then fire at the center of the target."))
                 .child(button("zero-arm-shot", "Zero on next shot", ButtonKind::Secondary, p)
                     .disabled(busy || !self.ready || self.state.armed)
                     .on_click(cx.listener(|controls, _, _, cx| {
@@ -318,14 +316,14 @@ impl Render for DeviceControls {
         if let Some(operation) = self.confirmation {
             let (question, confirm, keep) = match operation {
                 Operation::Reset => (
-                    "Go back to the zero you last saved?",
+                    "Undo unsaved changes? The tracker goes back to the zero you last saved.",
                     "Undo changes",
-                    "Keep changes",
+                    "Cancel",
                 ),
                 _ => (
                     "Remove this tracker's zero? To keep it removed, select Save zero afterward.",
                     "Remove zero",
-                    "Keep zero",
+                    "Cancel",
                 ),
             };
             body = body.child(alert(

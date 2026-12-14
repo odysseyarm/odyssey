@@ -145,7 +145,7 @@ mod online {
                 .pt_2()
                 .max_w(px(576.0))
                 .child(div().text_sm().text_color(p.fg_muted).child(format!(
-                    "Orbbec camera software version {} (about {megabytes} megabytes). \
+                    "Orbbec camera software version {} (about {megabytes} MB). \
                      Read and accept Orbbec's licence to download it.",
                     pin.version
                 )))

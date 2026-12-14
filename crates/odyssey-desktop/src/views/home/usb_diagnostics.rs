@@ -96,7 +96,7 @@ impl Render for UsbDiagnostics {
             .rounded_md()
             .bg(p.surface)
             .text_color(p.fg)
-            .child("Plug a tracker, dongle or marker board directly into this computer by USB. To check how it started, select Refresh report.")
+            .child("Connect a tracker, dongle or marker board directly to this computer using a USB cable, then select Refresh report. The report shows how each device started.")
             .child(
                 div()
                     .id("usb-diagnostics-report")
@@ -146,7 +146,7 @@ impl Render for UsbDiagnostics {
 
 async fn read_diagnostics() -> String {
     let Ok(Ok(devices)) = timeout(USB_TIMEOUT, nusb::list_devices()).await else {
-        return "Couldn't check what's plugged in by USB. To try again, select Refresh report. If it still doesn't work, contact Odyssey support.".into();
+        return "Couldn't check USB devices. To try again, select Refresh report. If you still can't check USB devices, contact Odyssey support.".into();
     };
     let mut report = String::new();
     for info in devices {
@@ -184,7 +184,7 @@ async fn read_diagnostics() -> String {
                     .serial_number()
                     .is_none_or(|expected| expected.eq_ignore_ascii_case(serial))
         }) else {
-            report.push_str("Couldn't check the serial number. Unplug the USB cable and plug it back in. Then select Refresh report.");
+            report.push_str("Couldn't check the serial number. Unplug the USB cable, then plug it back in and select Refresh report.");
             continue;
         };
         let version = read_string(
@@ -223,7 +223,7 @@ async fn read_diagnostics() -> String {
         );
     }
     if report.is_empty() {
-        "No Odyssey USB devices found. Plug a tracker, dongle or marker board directly into this computer by USB. If it's in update mode, finish the update first. Then select Refresh report.".into()
+        "No Odyssey USB devices found. Connect a tracker, dongle or marker board directly to this computer using a USB cable, then select Refresh report. If it's in update mode, finish the update first.".into()
     } else {
         report
     }

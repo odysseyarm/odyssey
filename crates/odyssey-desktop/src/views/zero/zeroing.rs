@@ -40,7 +40,7 @@ pub(super) async fn run_operation(
         }.map_err(|error| error.to_string())?;
         loop {
             tokio::select! {
-                () = disconnected.cancelled() => return Err("The tracker went offline before it answered, so the zero may be wrong. Reconnect it and zero again.".to_owned()),
+                () = disconnected.cancelled() => return Err("The tracker disconnected before it answered, so the zero may be wrong. Reconnect it, then zero again.".to_owned()),
                 event = events.next() => {
                     let event = event.ok_or("Odyssey lost its connection to the tracker, so the zero may be wrong. Zero again.".to_owned())?
                         .map_err(|error| error.to_string())?;
@@ -67,7 +67,7 @@ pub(super) async fn run_operation(
         }),
         Ok(Err(message)) => Err(Failure { message, unknown: dispatched }),
         Err(_) => Err(Failure {
-            message: "The tracker didn't answer within 10 seconds, so the zero may be wrong. Make sure it's switched on and nearby, then zero again.".to_owned(),
+            message: "The tracker didn't answer within 10 seconds, so the zero may be wrong. Make sure it's turned on and nearby, then zero again.".to_owned(),
             unknown: dispatched,
         }),
     }

@@ -179,27 +179,27 @@ impl Quality {
     /// What to do next, in words for the person holding the camera.
     pub(crate) fn advice(&self) -> &'static str {
         match self.verdict {
-            Verdict::Good => "The measurement is accurate. Save it to start using this screen.",
+            Verdict::Good => "Select Save calibration to start using this screen.",
             Verdict::Fair => match self.weakest().label {
                 "Depth accuracy" => {
-                    "Usable. For a more accurate result, redo it with the camera a little closer and away from reflections."
+                    "For a more accurate result, select Recalibrate and hold the camera a little closer, away from reflections."
                 }
                 SIZE_LABEL => {
                     "The screen sizes don't match. Check the difference below before saving."
                 }
                 "Dots recognised" => {
-                    "Usable. For a more accurate result, redo it with the whole screen in view and less glare."
+                    "For a more accurate result, select Recalibrate and keep the whole screen in view with less glare on it."
                 }
-                _ => "Usable. Redo it if you can.",
+                _ => "For a more accurate result, select Recalibrate.",
             },
             Verdict::Poor => match self.weakest().label {
                 "Depth accuracy" => {
-                    "The depth reading was too noisy. Redo it with the camera closer, held steady, and out of direct sunlight and reflections."
+                    "The depth reading was too noisy. Select Recalibrate and hold the camera closer. Keep it still and out of direct sunlight and reflections."
                 }
                 "Dots recognised" => {
-                    "Too many dots were hidden. Redo it with the whole screen in view and no glare on the screen."
+                    "Too many dots were hidden. Select Recalibrate and keep the whole screen in view with no glare on it."
                 }
-                _ => "The measurement isn't reliable. Redo it.",
+                _ => "Select Recalibrate to measure the screen again.",
             },
         }
     }

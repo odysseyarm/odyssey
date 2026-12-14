@@ -170,7 +170,10 @@ impl Render for MarkersStep {
         step_page(
             p,
             "Turn on the tracker markers",
-            Some("The screen is now dark. Turn on all six markers and keep the camera where it is. Select Measure when you're ready.".into()),
+            Some(
+                "The screen is now dark. Turn on all six markers and keep the camera where it is."
+                    .into(),
+            ),
             content,
             footer,
         )

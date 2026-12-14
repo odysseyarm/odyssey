@@ -41,7 +41,7 @@ pub(super) fn transport_name(transport: Transport) -> &'static str {
 fn transport_suffix(device: &Device) -> &'static str {
     match (device.transport, device.events_transport) {
         (Transport::Usb, EventsTransport::Bluetooth) => " (aim data over Bluetooth)",
-        (Transport::UsbMux, _) if device.control => " (also plugged in by USB)",
+        (Transport::UsbMux, _) if device.control => " (also connected by USB)",
         _ => "",
     }
 }
@@ -276,7 +276,7 @@ impl ConnectedDeviceRow {
                     .text_xs()
                     .italic()
                     .text_color(p.warning_ink)
-                    .child("The new name shows after the device restarts"),
+                    .child("The new name appears after the device restarts"),
             );
         }
         if let Some(error) = &self.rename_error {
@@ -400,7 +400,7 @@ impl Render for ConnectedDeviceRow {
                 div()
                     .text_xs()
                     .text_color(p.fg_muted)
-                    .child("For troubleshooting. Changing how the tracker connects restarts it."),
+                    .child("These settings are for troubleshooting. Changing how the tracker connects restarts it."),
             );
             if device.dfu != DfuMode::Application || device.control {
                 details = details.child(self.image_viewer.clone());

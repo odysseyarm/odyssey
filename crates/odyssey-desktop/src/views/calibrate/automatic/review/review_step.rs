@@ -34,8 +34,8 @@ fn tone(verdict: Verdict) -> Tone {
 fn headline(verdict: Verdict) -> (Icon, &'static str) {
     match verdict {
         Verdict::Good => (Icon::Check, "Calibration looks good"),
-        Verdict::Fair => (Icon::Warning, "Usable, but it could be better"),
-        Verdict::Poor => (Icon::Cross, "This measurement isn't reliable"),
+        Verdict::Fair => (Icon::Warning, "Calibration could be more accurate"),
+        Verdict::Poor => (Icon::Cross, "Calibration isn't reliable"),
     }
 }
 
@@ -58,13 +58,13 @@ fn review_footer(
     } else if poor {
         "Save anyway"
     } else {
-        "Save"
+        "Save calibration"
     };
     let save_button = button("save", save_label, save_kind, p)
         .disabled(saving || confirming)
         .on_click(act(wizard, |w, cx| w.save(false, cx)))
         .into_any_element();
-    let redo_button = button("redo", "Redo", redo_kind, p)
+    let redo_button = button("redo", "Recalibrate", redo_kind, p)
         .disabled(saving)
         .on_click(act(wizard, Wizard::begin_position))
         .into_any_element();

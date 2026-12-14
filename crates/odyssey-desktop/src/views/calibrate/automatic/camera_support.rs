@@ -34,7 +34,7 @@ pub(super) fn notice(status: &RuntimeStatus) -> Option<Notice> {
             ));
             Some(Notice {
                 title: "Camera software isn't installed".to_string(),
-                detail: "Install Orbbec's free camera software to use this camera.".to_string(),
+                detail: "To use this camera, install Orbbec's free camera software.".to_string(),
                 details,
                 offer_download: true,
             })
@@ -42,7 +42,7 @@ pub(super) fn notice(status: &RuntimeStatus) -> Option<Notice> {
         RuntimeStatus::LoadFailed { library, error } => Some(Notice {
             title: "Camera software couldn't start".to_string(),
             detail:
-                "Restart Odyssey. If the camera software still won't start, restart the computer."
+                "Restart Odyssey. If the camera software still won't start, restart your computer."
                     .to_string(),
             details: vec![format!("Library: {library}"), format!("Error: {error}")],
             offer_download: false,

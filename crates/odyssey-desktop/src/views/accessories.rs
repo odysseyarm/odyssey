@@ -185,11 +185,11 @@ fn pairing_hint(expires_at_ms: Option<u64>, p: &Palette) -> gpui::Div {
             p.success,
         ),
         PairingWindow::Closed => (
-            "To get the marker board ready to pair, press and hold its power button for 3 seconds.".into(),
+            "Press and hold the power button on the marker board for 3 seconds, until its light turns blue.".into(),
             p.fg_muted,
         ),
         PairingWindow::Unknown => (
-            "Odyssey can't tell if the marker board is ready to pair. Switch it on and keep it nearby. If this keeps happening, check for firmware updates.".into(),
+            "Odyssey can't tell if the marker board is ready to pair. Make sure it's turned on and within range. If this keeps happening, check for firmware updates.".into(),
             p.warning_ink,
         ),
     };
@@ -657,7 +657,7 @@ impl AccessoriesView {
                     if self.enrolling == Some(id) {
                         "Pairing…"
                     } else {
-                        "Pair accessory"
+                        "Pair"
                     },
                     ButtonKind::Secondary,
                     p,
@@ -735,8 +735,8 @@ impl Render for AccessoriesView {
         let mut groups = vec![
             card(p)
                 .child(card_title(p, "Pair accessories"))
-                .child(empty("Choose this computer's Bluetooth or an Odyssey dongle. For a marker board, press and hold its power button for 3 seconds, then wait for 'Ready to pair'. Keep the accessory nearby until pairing finishes."))
-                .child(empty("Each Bluetooth connection's status and limits are on the Devices page."))
+                .child(empty("Find the accessory under Nearby, choose this computer's Bluetooth or an Odyssey dongle, then select Pair. For a marker board, first press and hold its power button for 3 seconds, until its light turns blue and Ready to pair appears. Keep the accessory within range until pairing finishes."))
+                .child(empty("To see the status and limits of each Bluetooth connection, open Devices."))
                 .into_any_element(),
         ];
         if let Some(error) = &self.hub.read(cx).accessory_radio_error {
@@ -773,7 +773,7 @@ impl Render for AccessoriesView {
                         .mt_4()
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(p.fg_strong)
-                        .child("Added accessories"),
+                        .child("Paired accessories"),
                 );
             let mut added_ids: Vec<_> = self
                 .infos
@@ -784,7 +784,7 @@ impl Render for AccessoriesView {
             added_ids.sort_by_key(|id| (!self.is_connected(*id), *id));
             if added_ids.is_empty() {
                 group = group.child(empty(
-                    "No accessories added. Look under Nearby to pair one.",
+                    "No paired accessories. To pair one, find it under Nearby.",
                 ));
             } else {
                 let rows: Vec<_> = added_ids
@@ -807,7 +807,7 @@ impl Render for AccessoriesView {
                 .collect();
             if addable.is_empty() {
                 group = group.child(empty(
-                    "No new accessories found. Switch one on and keep it nearby.",
+                    "No new accessories found. Make sure the accessory is turned on and ready to pair.",
                 ));
             } else {
                 let rows: Vec<_> = addable

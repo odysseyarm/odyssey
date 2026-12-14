@@ -25,7 +25,7 @@ pub(super) fn camera_picker(
     let chosen = state.camera();
 
     match &state.cameras {
-        CameraList::Searching => working_row(p, "Looking for cameras…").into_any_element(),
+        CameraList::Searching => working_row(p, "Searching for cameras…").into_any_element(),
         CameraList::Failed(error) => no_camera(
             p,
             "Couldn't search for cameras".into(),

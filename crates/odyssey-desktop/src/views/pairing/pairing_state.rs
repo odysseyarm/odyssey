@@ -29,7 +29,7 @@ pub(super) fn result_status(
 ) -> String {
     if !success {
         return format!(
-            "Pairing didn't finish. Keep the tracker near the dongle, then select Pair again. ({error})"
+            "Couldn't pair. Make sure the tracker is within range of the dongle, then select Pair again. ({error})"
         );
     }
     let label = if paired_name.is_empty() {
@@ -37,19 +37,20 @@ pub(super) fn result_status(
     } else {
         format!("{paired_name} ({})", format_address(paired_address))
     };
-    format!("Paired with {label}. Unplug the dongle and plug it back in.")
+    format!("Paired with {label}. Unplug the dongle, then plug it back in.")
 }
 
 impl PairingState {
     pub(super) fn started(&mut self) {
         self.pairing = true;
         self.status =
-            "Pairing tracker and dongle… Keep them nearby. This can take up to 2 minutes.".into();
+            "Pairing… Keep the tracker within range of the dongle. This can take up to 2 minutes."
+                .into();
     }
 
     pub(super) fn start_failed(&mut self, error: impl std::fmt::Display) {
         self.error(format_args!(
-            "Couldn't start pairing. Make sure the tracker is switched on and the dongle is plugged in, then select Pair again. ({error})"
+            "Couldn't start pairing. Make sure the tracker is turned on and the dongle is plugged in, then select Pair again. ({error})"
         ));
         self.pairing = false;
     }
@@ -113,10 +114,10 @@ impl PairTarget {
     pub(super) fn clear_prompt(&self) -> &'static str {
         match self {
             Self::Dongle(_) => {
-                "Forget every tracker paired with this dongle? You'll need to pair them again."
+                "Forget all trackers paired with this dongle? After this, you'll need to pair any tracker you want to use with this dongle."
             }
             Self::Device(_) => {
-                "Forget every computer and dongle paired with this tracker? You'll need to pair them again."
+                "Forget all computers and dongles paired with this tracker? After this, you'll need to pair the tracker again to use it with any of them."
             }
         }
     }

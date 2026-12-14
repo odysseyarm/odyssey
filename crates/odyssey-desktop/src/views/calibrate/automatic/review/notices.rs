@@ -114,7 +114,7 @@ pub(super) fn disagreement_notice(
 pub(super) fn overscan_notice(p: &Palette) -> AnyElement {
     info_note(
         p,
-        div().child("This screen hides the edges of its picture. The size above, and the calibration, cover the whole picture the computer draws, including the part you can't see. To make the whole picture visible, turn off overscan in the TV's picture settings ('Just Scan' or 'PC mode'). Odyssey can then use the TV's own size."),
+        div().child("This screen cuts off the edges of its picture. The size above, and the calibration, cover the whole picture the computer sends, including the part you can't see. To show the whole picture, turn on 'Just Scan', 'Screen Fit' or 'PC mode' in the TV's picture settings. Odyssey can then use the TV's own size."),
     )
 }
 
@@ -170,22 +170,20 @@ pub(super) fn replace_confirmation(
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(format!("{screen} already has a calibration")),
             )
-            .child(
-                div()
-                    .text_base()
-                    .child("Saving replaces it. You can't restore the old calibration."),
-            )
+            .child(div().text_base().child(
+                "Do you want to replace it? You won't be able to recover the old calibration.",
+            ))
             .child(
                 div()
                     .flex()
                     .gap_3()
                     .child(
-                        button("replace", "Replace it", ButtonKind::Primary, p)
+                        button("replace", "Replace", ButtonKind::Primary, p)
                             .disabled(saving)
                             .on_click(act(wizard, |w, cx| w.save(true, cx))),
                     )
                     .child(
-                        button("keep-old", "Keep the old one", ButtonKind::Secondary, p)
+                        button("keep-old", "Cancel", ButtonKind::Secondary, p)
                             .disabled(saving)
                             .on_click(act(wizard, |w, cx| {
                                 w.confirm_replace = false;

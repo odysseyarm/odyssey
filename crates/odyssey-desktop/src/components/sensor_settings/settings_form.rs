@@ -408,7 +408,7 @@ async fn try_write(job: WriteJob) -> Result<OpStatus, OpStatus> {
     // must only run once every write above has succeeded.
     if !job.persist {
         return Ok(OpStatus::Done(
-            "Trying new settings. To go back to the saved settings, switch the tracker off and back on.".into(),
+            "Trying new settings. To go back to the saved settings, turn the tracker off and back on.".into(),
         ));
     }
     client

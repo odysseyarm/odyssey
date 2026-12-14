@@ -77,7 +77,7 @@ pub(crate) fn save_and_open(board: Board) -> Result<PathBuf, String> {
     })?;
     open(&path).map_err(|e| {
         format!(
-            "Couldn't open the print file. Open it yourself from {}. ({e})",
+            "Couldn't open the print file. To print it, open it from {}. ({e})",
             path.display()
         )
     })?;

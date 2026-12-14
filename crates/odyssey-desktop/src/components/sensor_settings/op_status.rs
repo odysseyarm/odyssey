@@ -35,7 +35,7 @@ pub(super) fn rpc_failure(context: &str, err: &dyn std::fmt::Display) -> OpStatu
     } else if raw.contains("not connected to the hub") || raw.contains("transport error") {
         "Odyssey isn't ready yet. Wait a moment and try again.".to_string()
     } else if raw.contains("device not found") {
-        "Odyssey lost its connection to the tracker. Make sure it's switched on, then try again."
+        "Odyssey lost its connection to the tracker. Make sure it's turned on, then try again."
             .to_string()
     } else {
         format!("Couldn't {context}. Try again.")

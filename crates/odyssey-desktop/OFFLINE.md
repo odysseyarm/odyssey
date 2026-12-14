@@ -1,6 +1,6 @@
 # Odyssey Desktop in offline mode
 
-Offline mode is for machines that must not reach the internet. When it is on, Odyssey Desktop
+Offline mode is for computers that must not connect to the internet. When it is on, Odyssey Desktop
 opens no connection to the internet: it does not download the camera software, and it hides
 links to the web. Firmware updates come from the firmware installed with Odyssey,
 whether offline mode is on or off. Traffic between the app and the hub stays on this machine
@@ -10,16 +10,16 @@ whether offline mode is on or off. Traffic between the app and the hub stays on 
 
 | What | Where | When |
 | --- | --- | --- |
-| Orbbec camera software (online installer only) | `github.com/orbbec/OrbbecSDK_v2/releases/download/` and `raw.githubusercontent.com/orbbec/OrbbecSDK_v2/` | only when you press the download button |
+| Orbbec camera software (online installer only) | `github.com/orbbec/OrbbecSDK_v2/releases/download/` and `raw.githubusercontent.com/orbbec/OrbbecSDK_v2/` | only when you select **Get camera software** |
 
 Links in the app, such as the link to a newer Odyssey, open in your browser. Offline mode hides
 them.
 
-## Turning offline mode on
+## Turn on offline mode
 
-Any one of the settings below turns offline mode on, and none of them can turn it off. A stale
+Any one of the settings below turns on offline mode, and none of them can turn it off. A stale
 policy file cannot undo the registry setting, and the registry cannot undo the policy file. A
-policy file that Odyssey cannot read or parse also turns offline mode on, and the home screen
+policy file that Odyssey cannot read or parse also turns on offline mode, and the **Setup** page
 says why.
 
 Changes take effect the next time Odyssey starts.
@@ -37,8 +37,8 @@ nothing needs to be downloaded, and the app it installs has no downloader. The s
 installer also accepts `OFFLINE_MODE=1`. Without that property, neither installer turns offline
 mode on.
 
-The installer writes `HKLM\SOFTWARE\OdysseyArm\Odyssey\OfflineMode`. Uninstalling removes that
-value, because the installer owns it, and leaves the separate Group Policy setting in place.
+The installer writes `HKLM\SOFTWARE\OdysseyArm\Odyssey\OfflineMode`. Uninstalling Odyssey removes
+that value. The separate Group Policy setting isn't removed.
 
 ### Registry (Windows, Group Policy or Intune)
 
@@ -67,10 +67,11 @@ Set `ODYSSEY_OFFLINE=1`. The environment variable can only turn offline mode on.
 
 ## What the app shows
 
-When offline mode is on, **Settings** > **About** shows it as a status line. The setup screen
-shows no banner for it. If the firmware pack is missing or unreadable, the **Devices** page
-explains why, because firmware updates are offered there. A policy file that Odyssey cannot read
-or parse forces offline mode, so it still shows a warning on the setup screen.
+When offline mode is on, **Settings** > **About** shows that it is on and which firmware pack
+folder Odyssey uses. The **Setup** page shows no banner for it. If the firmware pack is missing or
+can't be read, the **Devices** page says why, because that is where firmware updates are offered.
+A policy file that Odyssey cannot read or parse turns on offline mode, so the **Setup** page still
+shows a warning for it.
 
 ## The firmware pack
 

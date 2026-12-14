@@ -75,12 +75,9 @@ pub(super) fn update_available(
                 .child(version),
         );
     if required {
-        details = details.child(
-            div()
-                .text_xs()
-                .text_color(p.fg)
-                .child("Install the update with the USB cable plugged in."),
-        );
+        details = details.child(div().text_xs().text_color(p.fg).child(
+            "Connect the device to this computer using the USB cable, then install the update.",
+        ));
     }
     if let Some(failure) = failure {
         details = details.child(

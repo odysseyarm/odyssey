@@ -32,7 +32,7 @@ fn recover_label(device_type: &str) -> &'static str {
 /// `reason` is the token the bootloader reports. A token this build does not know is shown as reported.
 fn dfu_reason_text(reason: Option<&str>) -> String {
     let Some(token) = reason else {
-        return "It is in update mode and isn't running its firmware.".into();
+        return "It's in update mode and needs to be updated.".into();
     };
     match DfuReason::parse(token) {
         Some(DfuReason::Detach) => {
@@ -51,7 +51,7 @@ fn dfu_reason_text(reason: Option<&str>) -> String {
         Some(DfuReason::NetcoreFailed) => {
             "Installing the Bluetooth firmware didn't finish after several attempts.".into()
         }
-        None => format!("It is in update mode. Reason reported: {token}."),
+        None => format!("It's in update mode. Reason reported: {token}."),
     }
 }
 
@@ -97,7 +97,7 @@ pub(super) fn recover_device(
             div()
                 .text_xs()
                 .text_color(p.fg_muted)
-                .child("Leave it plugged in with the USB cable until recovery finishes."),
+                .child("Keep it connected with the USB cable until recovery is complete."),
         );
 
     let (manager, manifest, device) = (manager.clone(), manifest.cloned(), device.clone());

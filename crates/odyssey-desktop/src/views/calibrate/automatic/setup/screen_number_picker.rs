@@ -69,7 +69,7 @@ pub(super) fn screen_number_picker(p: &Palette, wizard: &Entity<Wizard>, cx: &Ap
                 .text_base()
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(p.fg_muted)
-                .child("Save the result as:"),
+                .child("Save as:"),
         )
         .child(grid);
     if saved[usize::from(chosen)] {

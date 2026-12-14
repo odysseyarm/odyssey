@@ -25,7 +25,7 @@ pub(super) struct SizeBox {
 
 impl SizeBox {
     pub(super) fn new(wizard: Entity<Wizard>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Camera will measure"));
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Optional"));
         let subscriptions = vec![
             cx.observe(&wizard, |_, _, cx| cx.notify()),
             cx.subscribe(&input, |this, input, event: &InputEvent, cx| match event {
@@ -63,7 +63,7 @@ impl Render for SizeBox {
             (DisplayKind::Flat, _) if wizard.finding.as_ref().is_some_and(Finding::is_found) => {
                 "Screen size (diagonal)"
             }
-            (DisplayKind::Flat, _) => "Size printed on the box (optional)",
+            (DisplayKind::Flat, _) => "Size printed on the box",
             (DisplayKind::Projector, SizeField::Diagonal) => "Picture size (diagonal)",
             (DisplayKind::Projector, SizeField::Width) => "Picture width",
         };
@@ -75,11 +75,15 @@ impl Render for SizeBox {
         let (unit, range) = match field {
             SizeField::Diagonal => (
                 "inches",
-                format!("{}–{}", DIAGONAL_RANGE_IN.start(), DIAGONAL_RANGE_IN.end()),
+                format!(
+                    "{} to {}",
+                    DIAGONAL_RANGE_IN.start(),
+                    DIAGONAL_RANGE_IN.end()
+                ),
             ),
             SizeField::Width => (
                 "cm",
-                format!("{}–{}", WIDTH_RANGE_CM.start(), WIDTH_RANGE_CM.end()),
+                format!("{} to {}", WIDTH_RANGE_CM.start(), WIDTH_RANGE_CM.end()),
             ),
         };
         if self.synced_text.as_deref() != Some(wizard.size_text.as_str()) {

@@ -125,10 +125,10 @@ async fn stream_images(
                 }
             }
             Some(Err(cause)) => {
-                break format!("The camera preview stopped. Check the USB cable. ({cause})");
+                break format!("The camera preview stopped. Check the USB connection. ({cause})");
             }
             None => {
-                break "The camera preview stopped. Check the USB cable and make sure the tracker is switched on.".to_owned();
+                break "The camera preview stopped. Make sure the tracker is turned on and its USB cable is connected.".to_owned();
             }
         }
     };

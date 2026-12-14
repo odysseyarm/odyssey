@@ -36,19 +36,19 @@ pub(crate) fn screen_hint(hint: Hint) -> Message {
             Good,
             Icon::Check,
             "Looks good",
-            "Hold the camera steady and select Next.",
+            "Hold the camera still and select Next.",
         ),
         Hint::ScreenNotFound => message(
             Attention,
             Icon::Viewfinder,
             "The camera can't see the screen yet",
-            "Point the camera at the screen so the whole dot pattern is in view.",
+            "Point the camera at the screen so the entire dot pattern is visible.",
         ),
         Hint::ScreenPartlyVisible => message(
             Attention,
             Icon::MoveAway,
-            "Part of the screen is cut off",
-            "Move the camera back a little, or aim it so the whole screen fits in the picture.",
+            "The dot pattern isn't fully visible",
+            "Move the camera back a little, or aim it so the entire screen is visible and centered in the picture.",
         ),
         Hint::TooDark => message(
             Attention,
@@ -60,13 +60,13 @@ pub(crate) fn screen_hint(hint: Hint) -> Message {
             Attention,
             Icon::Sun,
             "The picture is too bright",
-            "Move the Brightness slider down, or reduce glare from windows and lamps.",
+            "Move the Brightness slider down. If sunlight or a lamp shines on the screen, close the curtains or turn the lamp off.",
         ),
         Hint::TooClose => message(
             Attention,
             Icon::MoveAway,
             "Move the camera back a little",
-            "The camera is too close to the screen to measure it.",
+            "The camera is too close to the screen to measure it. Keep it at least 2 feet (0.6 m) from the screen.",
         ),
         Hint::TooFar => message(
             Attention,
@@ -78,7 +78,7 @@ pub(crate) fn screen_hint(hint: Hint) -> Message {
             Attention,
             Icon::Cube,
             "The camera can't read the screen well",
-            "Keep the camera still and out of direct sunlight and shiny reflections. If that doesn't help, move the camera slightly.",
+            "Keep the camera still and out of direct sunlight, and make sure there are no reflections on the screen. If that doesn't help, move the camera slightly.",
         ),
         Hint::CameraTiltedTooMuch => message(
             Attention,
@@ -90,13 +90,13 @@ pub(crate) fn screen_hint(hint: Hint) -> Message {
             Attention,
             Icon::Crop,
             "The TV is cutting off the edges of the picture",
-            "Turn off overscan in the TV's picture settings (look for 'Just Scan', 'Screen Fit' or 'PC mode') so the whole picture shows.",
+            "In the TV's picture settings, turn on 'Just Scan', 'Screen Fit' or 'PC mode' so the whole picture shows.",
         ),
         Hint::ScreenTooOblique => message(
             Attention,
             Icon::FaceOn,
             "Face the screen more directly",
-            "The camera is too far to the side of the screen. Move it in front of the screen.",
+            "The camera is too far to the side. Move it so it's directly in front of the screen.",
         ),
     }
 }
@@ -114,20 +114,20 @@ pub(crate) fn marker_hint(hint: MarkerHint) -> Message {
         MarkerHint::NoMarkers => message(
             Attention,
             Icon::Bulb,
-            "Turn on the tracker markers",
-            "The camera can't see any markers. Turn them on and make sure nothing blocks the camera's view of them.",
+            "No markers found",
+            "The camera can't see any markers. Turn them on, and make sure nothing is between the camera and the markers.",
         ),
         MarkerHint::TooFewMarkers { found } => message(
             Attention,
             Icon::Bulb,
-            &format!("Only {found} of 6 markers visible"),
-            "Make sure all six markers are on and in the camera's view.",
+            &format!("Only {found} of 6 markers found"),
+            "Make sure all six markers are turned on and in the camera's view.",
         ),
         MarkerHint::WrongCount { near_screen } if near_screen > 6 => message(
             Attention,
             Icon::Warning,
             &format!("{near_screen} bright spots on or near the screen instead of 6"),
-            "Something besides the markers shows up as a bright spot on or next to the screen. Cover it, or lower Marker brightness until only the six markers show.",
+            "Something other than a marker shows up as a bright spot. Make sure there are no bright lights or reflections, including sunlight, on or near the screen, or lower Marker brightness until only the six markers show.",
         ),
         MarkerHint::WrongCount { near_screen } => message(
             Attention,
@@ -149,8 +149,8 @@ pub(crate) fn failure_message(kind: FailureKind, size_origin: Option<SizeOrigin>
     let (icon, title, detail): (Icon, &str, String) = match kind {
         FailureKind::CameraOpen => (
             Icon::Camera,
-            "The camera didn't start",
-            "Unplug the camera's USB cable, plug it back in, and try again. A USB 3 port directly on the computer works best.".into(),
+            "Couldn't start the camera",
+            "Unplug the camera, plug it back in, then try again. If it still doesn't start, plug it into a different USB 3 port directly on the computer.".into(),
         ),
         FailureKind::CameraLost => (
             Icon::Camera,
@@ -160,12 +160,12 @@ pub(crate) fn failure_message(kind: FailureKind, size_origin: Option<SizeOrigin>
         FailureKind::ScreenDots => (
             Icon::Viewfinder,
             "The camera couldn't see the dot pattern",
-            "Keep the camera still with the whole screen in view, then try again.".into(),
+            "Keep the camera still with the entire screen in view, and make sure nothing blocks the screen. Then try again.".into(),
         ),
         FailureKind::ScreenDepth => (
             Icon::Cube,
             "The camera couldn't read the screen",
-            "Keep the camera steady and away from direct sunlight and reflections on the screen, then try again.".into(),
+            "Keep the camera still and out of direct sunlight, and make sure there are no reflections on the screen. Then try again.".into(),
         ),
         FailureKind::ScreenGeometry => (
             Icon::FaceOn,
@@ -175,7 +175,7 @@ pub(crate) fn failure_message(kind: FailureKind, size_origin: Option<SizeOrigin>
         FailureKind::Markers => (
             Icon::Bulb,
             "The markers weren't where Odyssey expected",
-            "Turn on all six tracker markers, make sure they are mounted on this screen, and try again.".into(),
+            "Make sure all six markers are turned on and placed on or just around this screen, then try again.".into(),
         ),
         FailureKind::EdgesCropped(sides) => (
             Icon::Crop,
@@ -205,7 +205,7 @@ pub(crate) fn failure_message(kind: FailureKind, size_origin: Option<SizeOrigin>
         FailureKind::Internal => (
             Icon::Warning,
             "Something went wrong",
-            "Go back and start again. If this keeps happening, copy the Details and send them to support.".into(),
+            "Go back and start again. If this keeps happening, select Save details for support and send the file to Odyssey support.".into(),
         ),
     };
     message(Tone::Bad, icon, title, &detail)
@@ -282,7 +282,7 @@ pub(crate) fn circle_text(circle: &Circle) -> String {
 pub(crate) const MARKER_RULES: [(&str, &str); 6] = [
     (
         "Where they can go",
-        "On the screen, along its edge, or behind a projector screen. Odyssey finds them anywhere on or just around the screen.",
+        "Markers can be placed on the screen, along its edge, or behind a projector screen. Odyssey finds them anywhere on or just around the screen.",
     ),
     (
         "All six, all at once",
@@ -323,7 +323,7 @@ pub(crate) fn progress(step: Step, what: &str) -> Progress {
             fraction: 0.85 * frame as f32 / total.max(1) as f32,
         },
         Step::Solving => Progress {
-            text: format!("Working out {what}…"),
+            text: format!("Analyzing {what}…"),
             fraction: 0.9,
         },
         Step::Done => Progress {

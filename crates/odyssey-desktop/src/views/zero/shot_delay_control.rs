@@ -64,8 +64,8 @@ impl DeviceControls {
         let disconnected = self.disconnected.clone();
         let done = runtime::spawn(async move {
             tokio::select! {
-                () = disconnected.cancelled() => Err("The tracker went offline. Reconnect it, then select Reload shot delay.".to_owned()),
-                result = tokio::time::timeout(Duration::from_secs(10), command) => result.unwrap_or_else(|_| Err("Odyssey didn't answer in time. Select Reload shot delay.".to_owned())),
+                () = disconnected.cancelled() => Err("The tracker disconnected. Reconnect it to continue.".to_owned()),
+                result = tokio::time::timeout(Duration::from_secs(10), command) => result.unwrap_or_else(|_| Err("The tracker didn't answer within 10 seconds. Make sure it's turned on and nearby, then select Reload shot delay.".to_owned())),
             }
         });
         let controls = cx.entity();
@@ -103,7 +103,7 @@ impl DeviceControls {
                     .get_shot_delay()
                     .await
                     .map_err(|error| {
-                        format!("Couldn't read the shot delay. Select Reload shot delay. ({error})")
+                        format!("Couldn't read the shot delay. To try again, select Reload shot delay. ({error})")
                     })
             },
             move |controls, delay_ms, _| {

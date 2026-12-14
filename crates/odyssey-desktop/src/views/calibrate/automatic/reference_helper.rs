@@ -183,7 +183,7 @@ fn agreement_note(panel_size_m: Option<[f64; 2]>, size_m: [f64; 2]) -> Option<(S
         ),
         Agreement::FarOff => (
             format!(
-                "{percent:.0}% from what the TV reports. If the TV shows the whole picture, check whether you chose inches, centimeters or millimeters. Check where you measured from."
+                "{percent:.0}% from what the TV reports. If the TV shows the whole picture, check the unit (in, cm or mm) and where you measured from."
             ),
             true,
         ),
@@ -230,18 +230,18 @@ fn prompt(p: &Palette, wizard: &Entity<Wizard>, projected: bool, found: bool) ->
     let silent = projected || !found;
     let (title, detail) = if projected {
         (
-            "Know the picture's size exactly?",
-            "For a more exact size, measure it with a tape measure or credit card. It takes about 1 minute.",
+            "Measure the picture by hand",
+            "For a more accurate size, measure the picture with a tape measure or a credit card. It takes about a minute.",
         )
     } else if silent {
         (
-            "For the best result, measure the size by hand",
-            "The TV didn't give a size Odyssey could use. Measure the screen with a tape measure or credit card for a more exact size. It takes about 1 minute.",
+            "Measure the screen by hand",
+            "The TV didn't report a size Odyssey can use. For a more accurate result, measure the screen with a tape measure or a credit card. It takes about a minute.",
         )
     } else {
         (
-            "Want to be sure of the size?",
-            "Check the TV's size with a tape measure or credit card. It takes about 1 minute.",
+            "Check the size by hand",
+            "To make sure the TV's size is right, measure the screen with a tape measure or a credit card. It takes about a minute.",
         )
     };
     let (border, bg) = if silent {
@@ -436,7 +436,7 @@ impl ReferenceHelper {
                     div()
                         .text_base()
                         .text_color(p.fg)
-                        .child(format!("That makes the picture {width}.")),
+                        .child(format!("The picture is {width}.")),
                 )
                 .children(note.map(|(text, warn)| {
                     let line = div().child(text);
@@ -499,7 +499,7 @@ impl ReferenceHelper {
             ]
         } else {
             vec![
-                "Look at the screen: it shows a line with a tick at each end.",
+                "The display you chose shows a line with a tick at each end.",
                 "Lay the tape along the line and read the length from the middle of one tick to the middle of the other.",
                 "Enter the length you read.",
             ]
@@ -560,13 +560,13 @@ impl ReferenceHelper {
             vec![
                 "Take any bank card, driver's licence or ID card.",
                 "Select Show the frame. A white frame fills this window.",
-                "Hold the card flat against the glass and look straight at it. Use the arrow keys to fit the frame around the card. Page Up and Page Down resize it in bigger steps. Press Enter to return.",
+                "Hold the card flat against the screen and look straight at it. Use the arrow keys to resize the frame until it matches the card. Page Up and Page Down resize it in bigger steps. Press Enter to return.",
             ]
         } else {
             vec![
                 "Take any bank card, driver's licence or ID card.",
-                "Hold it flat against the glass inside the white frame on the screen, and look straight at it.",
-                "Adjust the frame until it fits the card exactly, with no dark gap and none of the frame covered.",
+                "Hold it flat against the screen inside the white frame, and look straight at it.",
+                "Move the slider until the frame matches the card exactly, with no dark gap and none of the frame covered.",
             ]
         };
         let width = div()

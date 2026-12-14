@@ -183,7 +183,7 @@ impl PairingControls {
                 match outcome {
                     Ok(()) => this.state.cancelled(),
                     Err(error) => this.state.error(format_args!(
-                        "Couldn't cancel pairing. Select Cancel pairing again. ({error})"
+                        "Couldn't cancel pairing. To try again, select Cancel pairing. ({error})"
                     )),
                 }
                 this.release(cx);
@@ -217,7 +217,7 @@ impl PairingControls {
                     tracing::error!("Failed to cancel {noun} before clearing {bonds}: {error}");
                     let _ = this.update(cx, |this, cx| {
                         this.state.error(format_args!(
-                            "Couldn't stop pairing. Select Cancel pairing, then try again. ({error})"
+                            "Couldn't forget the pairings while pairing is running. Select Cancel pairing, then try again. ({error})"
                         ));
                         this.release(cx);
                     });
@@ -275,17 +275,12 @@ impl Render for PairingControls {
                         })),
                 )
                 .child(
-                    button(
-                        ("keep-bond", id),
-                        "Keep all pairings",
-                        ButtonKind::Secondary,
-                        p,
-                    )
-                    .small()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.confirming_clear = false;
-                        cx.notify();
-                    })),
+                    button(("keep-bond", id), "Cancel", ButtonKind::Secondary, p)
+                        .small()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.confirming_clear = false;
+                            cx.notify();
+                        })),
                 );
         }
 

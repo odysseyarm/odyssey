@@ -76,14 +76,14 @@ pub(crate) fn updating_device_row(
         let manager = manager.clone();
         row = row
             .child(div().text_xs().text_color(p.fg_muted).child(if is_error {
-                "Plug it in with the USB cable. To try again, find it in Devices."
+                "Connect it to this computer using the USB cable. When it appears in the list, select Check for updates."
             } else {
-                "If it hasn't come back, plug it in with the USB cable."
+                "If it doesn't appear in the list, connect it to this computer using the USB cable."
             }))
             .child(
                 ui::button(
                     gpui::SharedString::from(format!("dismiss-update-{}", hex::encode(uuid))),
-                    "Dismiss result",
+                    "Close",
                     ui::ButtonKind::Secondary,
                     p,
                 )

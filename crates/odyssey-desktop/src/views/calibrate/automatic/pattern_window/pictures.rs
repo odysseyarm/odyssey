@@ -172,13 +172,13 @@ pub(super) fn card_picture(
         .child(inside)
         .child(scale.hint(
             hint_base + CARD_HINT_OFFSET,
-            "Hold a card flat against the glass, inside the frame",
+            "Hold a card flat against the screen, inside the frame",
             hint_color,
         ))
         .when(covers_wizard, |picture| {
             picture.child(scale.hint(
                 hint_base + CARD_BACK_HINT_OFFSET,
-                "Use the arrow keys to resize the frame (Page Up and Page Down for bigger steps). Press Enter when it fits.",
+                "Use the arrow keys to resize the frame until it matches the card (Page Up and Page Down for bigger steps). Then press Enter.",
                 hint_color,
             ))
         })
@@ -206,7 +206,7 @@ pub(super) fn countdown(seconds: u32) -> AnyElement {
             div()
                 .text_size(px(24.0))
                 .opacity(0.8)
-                .child("Hold the camera steady"),
+                .child("Keep the camera still"),
         )
         .into_any_element()
 }

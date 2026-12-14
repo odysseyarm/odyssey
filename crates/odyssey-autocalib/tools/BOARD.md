@@ -85,7 +85,7 @@ A tablet or monitor can show the board instead of a print, and its screen is alr
 rigid and flat. Make a page the size of its screen, render it at the screen's exact
 resolution, and show it at 1:1 with no zoom, fit, or stretch. The physical size of such a
 page comes from the screen's nominal diagonal, so it is only as accurate as that
-diagonal. Always do the scale check below. A reflective screen with no backlight (e-ink)
+diagonal. Always [check the scale](#check-the-scale). A reflective screen with no backlight (e-ink)
 needs room light on it. A screen version is not one of the official files, so keep the
 settings for a particular screen in a local script.
 
@@ -125,7 +125,7 @@ prototype is for.
   plane, the board gives a metric scale from the camera's own picture, independent of
   depth and the EDID. Today the probe only compares the board's distance with depth.
 - A Setup step that uses the board in the wizard. The app has an explanation window
-  (Setup, "Scale board (optional, prototype)", "About the scale board") that lists the
+  (Setup, "Scale board (optional)", "About the scale board (experimental)") that lists the
   four PDFs. Each has "Open to print", which opens it in the system's PDF viewer, and
   "Save a copy…", which opens a Save As dialog. The window is information only. The PDFs
   it carries are the ones in `tools/artwork`, so regenerate the artwork and rebuild the

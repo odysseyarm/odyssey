@@ -73,8 +73,8 @@ Earlier versions of the wizard looked for markers at `[0.18, 0.29], [0.15, 0.82]
 the pattern of the original autocalib. In that order, with the camera orientation the tests assume
 (see [Open questions](#open-questions)), the tracker identified the markers in none of the 45
 views. A calibration saved by an earlier version of the wizard stores its markers in that order,
-so by this test it would not track. Redo it with this version, and if it was ever used, check it
-with the hub.
+so by this test it would not track. Recalibrate with this version. If the old calibration was used,
+check it with the hub.
 
 ## Open questions
 
