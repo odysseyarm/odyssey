@@ -1,8 +1,9 @@
 use odyssey_protocol_macros::protocol_type;
 
-/// Feature bits in [`Hello::capabilities`](super::Hello::capabilities). A host decides whether to
-/// use a feature by checking its bit, never by comparing versions. Bits that a newer peer defines
-/// are kept through a decode and re-encode.
+/// Feature bits in [`Hello::capabilities`](super::Hello::capabilities).
+///
+/// A host decides whether to use a feature by checking its bit, never by comparing versions. Bits
+/// that a newer peer defines are kept through a decode and re-encode.
 ///
 /// Since: Unreleased.
 #[protocol_type(no_cbor)]

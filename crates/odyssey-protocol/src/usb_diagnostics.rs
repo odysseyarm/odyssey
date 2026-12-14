@@ -25,8 +25,9 @@ pub const STARTUP_INDEX: u8 = 5;
 pub const STARTUP_PREFIX: &str = "odyssey-startup-v1:";
 
 /// USB string descriptor containing the optional serial number from the product label, on Lite1
-/// and marker boards. The USB `iSerialNumber` remains the hardware identifier used for device
-/// discovery and pairing.
+/// and marker boards.
+///
+/// The USB `iSerialNumber` remains the hardware identifier used for device discovery and pairing.
 ///
 /// Since: Unreleased.
 pub const PRODUCT_SERIAL_INDEX: u8 = 6;

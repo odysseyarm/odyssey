@@ -845,7 +845,9 @@ impl DeviceClient {
     }
 
     /// Puts the unit in pairing mode and pairs this computer's Bluetooth adapter with
-    /// it. Returns when pairing has finished, so a refusal, such as from a unit with no
+    /// it.
+    ///
+    /// Returns when pairing has finished, so a refusal, such as from a unit with no
     /// free bond slot, comes back as the result rather than as an error.
     ///
     /// # Errors

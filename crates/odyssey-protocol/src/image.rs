@@ -159,9 +159,11 @@ pub struct ImageObject {
     pub feature: ObjectFeature,
 }
 
-/// An owned, validated, complete frame. Objects can be acquired before or after
-/// the pixels, so compare the wrapping device timestamps before drawing overlays.
-/// Host consumers never see a partially received image.
+/// An owned, validated, complete frame.
+///
+/// Objects can be acquired before or after the pixels, so compare the wrapping
+/// device timestamps before drawing overlays. Host consumers never see a
+/// partially received image.
 ///
 /// Since: Odyssey Desktop 0.7.0.
 #[cfg(feature = "std")]

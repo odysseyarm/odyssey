@@ -1,5 +1,6 @@
-//! Records passed in from foreign code are validated before conversion. UUIDs must
-//! have six bytes, firmware versions must have three components, accessory keys must
+//! Records passed in from foreign code are validated before conversion.
+//!
+//! UUIDs must have six bytes, firmware versions must have three components, accessory keys must
 //! fit in 48 bits, and accessory assignments, when present, must be nonzero. An
 //! invalid record returns `ClientError::InvalidArgument`, never a panic or a silently
 //! truncated identity.
