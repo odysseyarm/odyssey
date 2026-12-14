@@ -302,7 +302,7 @@ On a dongle link, `MarkerOta` returns no status when it queues a data write.
 An empty frame asks for the oldest outstanding notification. A missing or
 unexpected receipt fails the transfer. The host never commits on queueing alone.
 
-The status is 9 bytes: OTA revision (currently 6), error code, application slot, a flag byte
+The status is 9 bytes: OTA revision (currently 1), error code, application slot, a flag byte
 (supported images in bits 0-2, staged images in bits 3-5), the image being received (0 none,
 1 application, 2 net core, 3 bootloader),
 and the little-endian byte offset. It does not name the running firmware or net core. The

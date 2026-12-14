@@ -436,7 +436,20 @@ mod tests {
             offset: 0x1234_5678,
         };
         let bytes = status.encode();
-        assert_eq!(bytes, [6, 8, 2, 0x2f, 3, 0x78, 0x56, 0x34, 0x12]);
+        assert_eq!(
+            bytes,
+            [
+                crate::OTA_PROTOCOL_REVISION,
+                8,
+                2,
+                0x2f,
+                3,
+                0x78,
+                0x56,
+                0x34,
+                0x12
+            ]
+        );
         assert_eq!(Status::decode(&bytes), Ok(status));
 
         let failed = Status {
@@ -460,7 +473,7 @@ mod tests {
                 "{index} {value}"
             );
         }
-        for version in [0, 1, 2, 3, 4] {
+        for version in (0..=u8::MAX).filter(|v| *v != crate::OTA_PROTOCOL_REVISION) {
             let mut other = bytes;
             other[0] = version;
             assert_eq!(

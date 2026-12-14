@@ -613,11 +613,10 @@ adapter once it is paired from Desktop ("Pair this computer"); the dongle
 relays packets and is not an OTA receiver. The transfer library is shared by
 the marker and ATS Lite applications.
 
-OTA revision 6 keeps revision 5's host approval and adds windowed marker
-transfers on both Bluetooth routes. Tracker L2CAP and USB framing are unchanged.
-Use a revision 6 dongle for Bluetooth relay. On units with a compatible bootloader
-but an older OTA revision, install the application once through USB DFU.
-The bootloader format stays the same.
+OTA revision 1 includes host approval and windowed marker transfers on both
+Bluetooth routes. Tracker L2CAP and USB framing carry the same frames. Use a
+dongle that reports the same OTA revision for Bluetooth relay. A unit that
+reports a different revision, or none, is updated once through USB DFU.
 
 If BlueZ still lists only `read` and `write` on a bench marker's OTA
 characteristic, remove that marker from Bluetooth settings and enroll it again.
