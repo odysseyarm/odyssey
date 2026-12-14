@@ -98,12 +98,14 @@ impl DeviceState {
                 self.unsaved = matches!(operation, Operation::Apply | Operation::Clear);
                 self.notice = Some(match operation {
                     Operation::Apply => {
-                        "Zero set. Aim at the center again. If the red crosshair sits on it, press Save zero."
+                        "Zero set. Aim at the center of the target again. If the red crosshair is on the center, select Save zero."
                     }
                     Operation::Save => "Zero saved.",
-                    Operation::Reset => "Changes undone. The zero is the one you last saved.",
+                    Operation::Reset => {
+                        "Changes undone. The tracker is back to the zero you last saved."
+                    }
                     Operation::Clear => {
-                        "Zero removed. Press Save zero to keep it removed, or zero again."
+                        "Zero removed. Select Save zero to keep it removed, or zero again."
                     }
                 });
             }

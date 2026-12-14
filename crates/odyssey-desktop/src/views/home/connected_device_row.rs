@@ -174,7 +174,7 @@ impl ConnectedDeviceRow {
         cx.spawn(async move |this, cx| {
             let outcome = rename
                 .await
-                .unwrap_or_else(|e| Err(format!("Couldn't rename it. Try again. ({e})")));
+                .unwrap_or_else(|e| Err(format!("Couldn't rename the device. Try again. ({e})")));
             let _ = this.update(cx, |this, cx| {
                 match outcome {
                     Ok(()) => this.renamed = true,

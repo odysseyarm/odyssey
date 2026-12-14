@@ -159,7 +159,7 @@ impl Render for MarkersStep {
                     &self.exposure,
                     "Marker brightness",
                     format!("{ir} µs"),
-                    Some("Only the six markers should show up as bright dots. Lower it if other lights appear, raise it if a marker is missing."),
+                    Some("Only the six markers should show up as bright dots. Lower it if other lights appear. Raise it if a marker is missing."),
                 ))
                 .into_any_element(),
             details("marker-details", p, "Details", facts, &details_open, cx).into_any_element(),
@@ -170,7 +170,7 @@ impl Render for MarkersStep {
         step_page(
             p,
             "Turn on the tracker markers",
-            Some("The screen is dark now. Switch on all six markers and keep the camera where it is. Press Measure when you're ready.".into()),
+            Some("The screen is now dark. Turn on all six markers and keep the camera where it is. Select Measure when you're ready.".into()),
             content,
             footer,
         )

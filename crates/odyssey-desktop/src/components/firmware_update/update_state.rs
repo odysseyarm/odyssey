@@ -112,7 +112,7 @@ impl FirmwareUpdateState {
             Self::Idle => "No update shown",
             Self::NeedsUsbConnection { .. } => "Plug in the USB cable to update",
             Self::NeedsNewerDesktop(_) => "Update the Odyssey app",
-            Self::NetCoreBlockedNoPath(_) => "No update fits. Contact Odyssey support.",
+            Self::NetCoreBlockedNoPath(_) => "No compatible update. Contact Odyssey support.",
             Self::BootloaderUnknown => "Checking update mode…",
             Self::IncompatibleBootloader => "Needs a factory update",
             Self::Available { .. } => "Update available",
@@ -121,7 +121,7 @@ impl FirmwareUpdateState {
             Self::Detaching => "Preparing to update… Leave it plugged in.",
             Self::WaitingForDfu => "Starting update mode… Leave it plugged in.",
             Self::WaitingForDongleButton => {
-                "For Laird, leave the dongle plugged in and press and release its pinhole button. For Fanstel, hold the update button while plugging the dongle back into the same USB port. Then leave it plugged in."
+                "For a Laird dongle, leave it plugged in and press and release its pinhole button. For a Fanstel dongle, unplug it, then press and hold its update button while you plug it back into the same USB port. Then leave it plugged in."
             }
             Self::InstallingDongleBootloader => {
                 "Setting up update mode… Leave the dongle plugged in."
@@ -131,14 +131,14 @@ impl FirmwareUpdateState {
             Self::VerifyingNetCore => "Checking Bluetooth firmware… Leave it plugged in.",
             Self::InstallingNetCore => "Installing Bluetooth firmware… Leave it plugged in.",
             Self::FinishingNetCore => {
-                "Finishing the update. The tracker restarts again to install its Bluetooth firmware… Leave it plugged in."
+                "Finishing the update… The tracker restarts again to install its Bluetooth firmware. Leave it plugged in."
             }
             Self::Rebooting => "Waiting for restart… Leave it plugged in.",
             Self::Verifying => "Checking the update… Leave it plugged in.",
             Self::Complete => "Update complete",
             Self::Failed(_) => "Update failed",
             Self::DongleSetupRequired => {
-                "For Laird, leave the dongle plugged in and press and release its pinhole button. For Fanstel, hold the update button while plugging the dongle back into the same USB port. Leave it plugged in and choose Set up dongle."
+                "For a Laird dongle, leave it plugged in and press and release its pinhole button. For a Fanstel dongle, unplug it, then press and hold its update button while you plug it back into the same USB port. Leave it plugged in and select Set up dongle."
             }
         }
     }

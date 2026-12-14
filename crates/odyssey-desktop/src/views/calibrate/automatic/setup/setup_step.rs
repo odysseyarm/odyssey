@@ -151,7 +151,7 @@ impl Render for SetupStep {
         step_page(
             p,
             "Calibrate a screen",
-            Some("Choose a display and camera, then press Continue.".into()),
+            Some("Choose a display and camera, then select Continue.".into()),
             content,
             vec![
                 div().into_any_element(),

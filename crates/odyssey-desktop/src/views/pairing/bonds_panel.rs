@@ -42,16 +42,16 @@ fn pairing_notice(outcome: Result<SystemPairingResult, String>) -> Notice {
         Ok(SystemPairingResult::Paired) => Notice::Text("Paired with this computer".into()),
         Ok(SystemPairingResult::BondsFull) => Notice::Full,
         Ok(SystemPairingResult::Timeout) => Notice::Text(
-            "The tracker didn't answer. Check it is switched on and nearby, then press Pair this computer again."
+            "The tracker didn't answer. Make sure it's switched on and nearby, then select Pair this computer again."
                 .into(),
         ),
         Ok(SystemPairingResult::Cancelled) => Notice::Text("Pairing cancelled".into()),
         Ok(SystemPairingResult::NotBleMode) => Notice::Text(
-            "The tracker isn't set to use Bluetooth. In Devices, open Advanced settings, then Connection settings. Press Use Bluetooth, then try pairing again."
+            "The tracker isn't set to use Bluetooth. In Devices, open Advanced settings, then Connection settings, and select Use Bluetooth. Then try pairing again."
                 .into(),
         ),
         Err(error) => Notice::Text(format!(
-            "Couldn't pair with this computer. Check this computer's Bluetooth is on, then press Pair this computer again. ({error})"
+            "Couldn't pair with this computer. Make sure this computer's Bluetooth is on, then select Pair this computer again. ({error})"
         )),
     }
 }
@@ -118,7 +118,7 @@ impl BondsPanel {
                 .await
                 .map_err(|error| {
                     format!(
-                        "Couldn't load paired computers and dongles. Check the tracker is switched on, then open Pair tracker again. ({error})"
+                        "Couldn't load paired computers and dongles. Make sure the tracker is switched on, then open Pair tracker again. ({error})"
                     )
                 });
             let _ = this.update(cx, |this, cx| {
@@ -147,7 +147,8 @@ impl BondsPanel {
         };
         self.busy = true;
         self.notice = Notice::Text(
-            "Pairing with this computer… Keep the tracker nearby. Wait up to 2 minutes.".into(),
+            "Pairing with this computer… Keep the tracker nearby. This can take up to 2 minutes."
+                .into(),
         );
         cx.notify();
         let device = self.device.clone();
@@ -195,7 +196,7 @@ impl BondsPanel {
                 this.notice = match outcome {
                     Ok(()) => Notice::Text("Pairing forgotten".into()),
                     Err(error) => Notice::Text(format!(
-                        "Couldn't forget this pairing. Press Forget pairing to try again. ({error})"
+                        "Couldn't forget this pairing. To try again, select Forget pairing. ({error})"
                     )),
                 };
                 this.refresh(cx);
@@ -320,7 +321,7 @@ impl Render for BondsPanel {
             Notice::Full => section.child(alert(
                 AlertKind::Warning,
                 p,
-                "This tracker can't pair with another computer or dongle yet. Press Forget pairing next to one you no longer use.",
+                "This tracker can't pair with another computer or dongle yet. Select Forget pairing next to one you no longer use.",
             )),
             Notice::Text(text) => section.child(muted(text.clone())),
         }

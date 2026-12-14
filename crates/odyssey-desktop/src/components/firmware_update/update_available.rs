@@ -154,7 +154,7 @@ pub(super) fn update_available(
 fn failure_note(failure: FirmwareFailure, version: &str) -> String {
     match failure {
         FirmwareFailure::MotionSensor => format!(
-            "Version {version} installed but couldn't start the motion sensor. It won't be offered again by itself. A newer version will show up here when it's out."
+            "Version {version} installed, but it couldn't start the motion sensor. Odyssey won't offer this version again automatically. When a newer version is available, it shows up here."
         ),
     }
 }

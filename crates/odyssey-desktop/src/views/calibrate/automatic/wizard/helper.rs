@@ -86,7 +86,7 @@ impl Wizard {
         self.helper_problem = None;
         let Some(key) = self.selected.clone() else {
             self.helper_problem =
-                Some("Choose the screen you're measuring in step 2 first.".into());
+                Some("First, choose the screen you're measuring in step 2.".into());
             cx.notify();
             return;
         };

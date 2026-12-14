@@ -103,7 +103,7 @@ impl Render for PositionStep {
             .show(state.preview.as_ref().map(|f| &f.image), window);
 
         let subtitle = if same_monitor {
-            "Aim the camera at the screen, then press Start. After the countdown, the dot pattern covers this window."
+            "Aim the camera at the screen, then select Start. After the countdown, the dot pattern fills this window."
         } else {
             "Hold the camera in front of the screen so the whole dot pattern is in view."
         };
@@ -139,7 +139,7 @@ impl Render for PositionStep {
                     &self.exposure,
                     "Brightness",
                     value_text,
-                    Some("Adjust Brightness until the dots are clear and white on black."),
+                    Some("Adjust Brightness until the dots show clearly as white on black."),
                 ))
                 .into_any_element(),
             position_details(p, state, camera, exposure, &details_open, cx),

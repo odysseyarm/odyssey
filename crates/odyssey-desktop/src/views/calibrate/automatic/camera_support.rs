@@ -30,7 +30,7 @@ pub(super) fn notice(status: &RuntimeStatus) -> Option<Notice> {
             details.extend(tried.iter().cloned());
             details.push(format!(
                 "To use an install in another location, set the environment variable {SDK_DIR_ENV} to the \
-                 folder that contains {LIBRARY_NAME}, then restart the app."
+                 folder that contains {LIBRARY_NAME}, then restart Odyssey."
             ));
             Some(Notice {
                 title: "Camera software isn't installed".to_string(),
@@ -48,7 +48,7 @@ pub(super) fn notice(status: &RuntimeStatus) -> Option<Notice> {
             offer_download: false,
         }),
         RuntimeStatus::UnsupportedVersion { found, supported } => Some(Notice {
-            title: "The camera software is the wrong version".to_string(),
+            title: "This version of the camera software isn't supported".to_string(),
             detail: format!(
                 "Orbbec camera software {found} is installed. Install version {supported}."
             ),

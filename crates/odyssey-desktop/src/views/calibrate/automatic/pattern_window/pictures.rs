@@ -131,7 +131,7 @@ pub(super) fn ruler_picture(
         .when(covers_wizard, |picture| {
             picture.child(scale.hint(
                 y + RULER_BACK_HINT_OFFSET,
-                "Press Escape or Enter to come back and type what you read",
+                "Press Escape or Enter to return, then enter the length you read",
                 hint_color,
             ))
         })
@@ -178,7 +178,7 @@ pub(super) fn card_picture(
         .when(covers_wizard, |picture| {
             picture.child(scale.hint(
                 hint_base + CARD_BACK_HINT_OFFSET,
-                "Arrow keys resize the frame (Page Up and Page Down in bigger steps). Press Enter when it fits.",
+                "Use the arrow keys to resize the frame (Page Up and Page Down for bigger steps). Press Enter when it fits.",
                 hint_color,
             ))
         })

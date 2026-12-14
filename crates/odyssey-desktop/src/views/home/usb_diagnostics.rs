@@ -70,7 +70,7 @@ impl UsbDiagnostics {
         let read = runtime::spawn(read_diagnostics());
         cx.spawn(async move |this, cx| {
             let report = read.await.unwrap_or_else(|_| {
-                "Couldn't finish the USB check. Press Refresh report to try again.".into()
+                "Couldn't finish the USB check. To try again, select Refresh report.".into()
             });
             let _ = this.update(cx, |this, cx| {
                 this.report = Some(report);
@@ -96,7 +96,7 @@ impl Render for UsbDiagnostics {
             .rounded_md()
             .bg(p.surface)
             .text_color(p.fg)
-            .child("Plug a tracker, dongle or marker board directly into this computer by USB. Press Refresh report to check how it started.")
+            .child("Plug a tracker, dongle or marker board directly into this computer by USB. To check how it started, select Refresh report.")
             .child(
                 div()
                     .id("usb-diagnostics-report")
@@ -146,7 +146,7 @@ impl Render for UsbDiagnostics {
 
 async fn read_diagnostics() -> String {
     let Ok(Ok(devices)) = timeout(USB_TIMEOUT, nusb::list_devices()).await else {
-        return "Couldn't check what's plugged in by USB. Press Refresh report to try again. If it still fails, ask support for help.".into();
+        return "Couldn't check what's plugged in by USB. To try again, select Refresh report. If it still doesn't work, contact Odyssey support.".into();
     };
     let mut report = String::new();
     for info in devices {
@@ -163,13 +163,13 @@ async fn read_diagnostics() -> String {
         }
         let _ = writeln!(report, "{name} (USB {VID:04x}:{pid:04x})");
         let Ok(Ok(device)) = timeout(USB_TIMEOUT, info.open()).await else {
-            report.push_str("Odyssey couldn't read this device. Press Refresh report to try again. If it still fails, ask support to check USB permissions.");
+            report.push_str("Odyssey couldn't read this device. To try again, select Refresh report. If it still doesn't work, ask Odyssey support to check USB permissions.");
             continue;
         };
         let descriptor = device.device_descriptor();
         if descriptor.vendor_id() != VID || descriptor.product_id() != pid {
             report.push_str(
-                "The device changed during the check. Press Refresh report to check again.",
+                "The device changed during the check. To check again, select Refresh report.",
             );
             continue;
         }
@@ -184,7 +184,7 @@ async fn read_diagnostics() -> String {
                     .serial_number()
                     .is_none_or(|expected| expected.eq_ignore_ascii_case(serial))
         }) else {
-            report.push_str("Couldn't check the serial number. Unplug the USB cable and plug it back in. Then press Refresh report.");
+            report.push_str("Couldn't check the serial number. Unplug the USB cable and plug it back in. Then select Refresh report.");
             continue;
         };
         let version = read_string(
@@ -223,7 +223,7 @@ async fn read_diagnostics() -> String {
         );
     }
     if report.is_empty() {
-        "No Odyssey USB devices found. Plug a tracker, dongle or marker board directly into this computer by USB. If it's in update mode, finish the update first. Then press Refresh report.".into()
+        "No Odyssey USB devices found. Plug a tracker, dongle or marker board directly into this computer by USB. If it's in update mode, finish the update first. Then select Refresh report.".into()
     } else {
         report
     }

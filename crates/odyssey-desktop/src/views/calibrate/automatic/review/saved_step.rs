@@ -44,7 +44,7 @@ pub(in crate::views::calibrate::automatic) fn saved_step(
                     .child(
                         div()
                             .text_base()
-                            .child("Odyssey starts using the new calibration in up to 2 seconds."),
+                            .child("Odyssey starts using the new calibration within 2 seconds."),
                     ),
             )
             .into_any_element(),

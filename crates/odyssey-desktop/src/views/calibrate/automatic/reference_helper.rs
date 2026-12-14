@@ -231,11 +231,11 @@ fn prompt(p: &Palette, wizard: &Entity<Wizard>, projected: bool, found: bool) ->
     let (title, detail) = if projected {
         (
             "Know the picture's size exactly?",
-            "Use a tape measure or credit card for a more exact size. It takes about 1 minute.",
+            "For a more exact size, measure it with a tape measure or credit card. It takes about 1 minute.",
         )
     } else if silent {
         (
-            "Measure the size by hand for the best result",
+            "For the best result, measure the size by hand",
             "The TV didn't give a size Odyssey could use. Measure the screen with a tape measure or credit card for a more exact size. It takes about 1 minute.",
         )
     } else {
@@ -493,15 +493,15 @@ impl ReferenceHelper {
         let unit = helper.tape_unit;
         let list = if helper.covers {
             vec![
-                "Press Show the line. A line with a mark at each end covers this window.",
-                "Lay the tape along the line. Read from the middle of one mark to the middle of the other. Press Escape to come back.",
-                "Type what you read.",
+                "Select Show the line. A line with a tick at each end fills this window.",
+                "Lay the tape along the line and read the length from the middle of one tick to the middle of the other. Press Escape to return.",
+                "Enter the length you read.",
             ]
         } else {
             vec![
                 "Look at the screen: it shows a line with a tick at each end.",
                 "Lay the tape along the line and read the length from the middle of one tick to the middle of the other.",
-                "Type what you read.",
+                "Enter the length you read.",
             ]
         };
         let units = segmented(
@@ -559,14 +559,14 @@ impl ReferenceHelper {
         let list = if helper.covers {
             vec![
                 "Take any bank card, driver's licence or ID card.",
-                "Press Show the frame. A white frame covers this window.",
-                "Hold the card flat against the glass and look straight at it. Use the arrow keys to fit the frame around the card. Page Up and Page Down move it faster. Press Enter to come back.",
+                "Select Show the frame. A white frame fills this window.",
+                "Hold the card flat against the glass and look straight at it. Use the arrow keys to fit the frame around the card. Page Up and Page Down resize it in bigger steps. Press Enter to return.",
             ]
         } else {
             vec![
                 "Take any bank card, driver's licence or ID card.",
                 "Hold it flat against the glass inside the white frame on the screen, and look straight at it.",
-                "Nudge the frame until it hugs the card: no dark gap, and none of the frame covered.",
+                "Adjust the frame until it fits the card exactly, with no dark gap and none of the frame covered.",
             ]
         };
         let width = div()

@@ -176,7 +176,7 @@ impl Wizard {
                     let count = this.monitors.read(cx).monitors().len();
                     if number == 0 || number > count {
                         this.note(
-                            format!("Display {number} wasn't found. Choose a display below."),
+                            format!("Couldn't find Display {number}. Choose a display below."),
                             cx,
                         );
                         this.auto_start = false;

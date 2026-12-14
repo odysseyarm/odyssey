@@ -29,7 +29,7 @@ pub(super) fn result_status(
 ) -> String {
     if !success {
         return format!(
-            "Pairing didn't finish. Keep the tracker near the dongle, then press Pair again. ({error})"
+            "Pairing didn't finish. Keep the tracker near the dongle, then select Pair again. ({error})"
         );
     }
     let label = if paired_name.is_empty() {
@@ -43,12 +43,13 @@ pub(super) fn result_status(
 impl PairingState {
     pub(super) fn started(&mut self) {
         self.pairing = true;
-        self.status = "Pairing tracker and dongle… Keep them nearby. Wait up to 2 minutes.".into();
+        self.status =
+            "Pairing tracker and dongle… Keep them nearby. This can take up to 2 minutes.".into();
     }
 
     pub(super) fn start_failed(&mut self, error: impl std::fmt::Display) {
         self.error(format_args!(
-            "Couldn't start pairing. Check the tracker is switched on and the dongle is plugged in, then press Pair again. ({error})"
+            "Couldn't start pairing. Make sure the tracker is switched on and the dongle is plugged in, then select Pair again. ({error})"
         ));
         self.pairing = false;
     }

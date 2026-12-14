@@ -168,7 +168,7 @@ fn prefer_camera_toggle(p: &Palette, wizard: &Entity<Wizard>, cx: &App) -> Div {
                     div()
                         .text_sm()
                         .text_color(p.fg_muted)
-                        .child("This setting is saved for all screens. If you enter a size, Odyssey uses that size."),
+                        .child("This setting is saved for all screens. If you enter a size, Odyssey uses that size instead."),
                 ),
         )
 }

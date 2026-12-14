@@ -263,7 +263,7 @@ impl Render for ZeroView {
             .w(px(320.)).overflow_y_scroll().p_4().flex().flex_col().gap_3()
             .bg(p.surface).text_color(p.fg)
             .child(card_title(p, "Zero tracker"))
-            .child(div().text_sm().text_color(p.fg_muted).child("Aim at the center of the target and press the Z key. Check that the red crosshair follows your aim, then press Save zero."))
+            .child(div().text_sm().text_color(p.fg_muted).child("Aim at the center of the target and press the Z key. Make sure the red crosshair follows your aim, then select Save zero."))
             .child(button("zero-return", "Back to Setup", ButtonKind::Ghost, p).small()
                 .on_click(cx.listener(|zero, _, window, cx| zero.request_close(window, cx))));
         for device in self.devices.iter().filter(|device| device.events_connected) {

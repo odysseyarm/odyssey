@@ -95,7 +95,7 @@ pub(super) fn watch_dongles(manager: FirmwareUpdateManager) {
         if let Err(error) = discovery {
             tracing::warn!("Dongle updater USB discovery failed: {error}");
             manager.dongles.lock().discovery_error = Some(format!(
-                "Couldn't look for dongles. Check the USB plug, then close and reopen Odyssey. ({error})"
+                "Couldn't search for dongles. Check the USB connection, then close and reopen Odyssey. ({error})"
             ));
             manager.bump();
         }
@@ -272,11 +272,11 @@ pub(crate) fn dongle_update_cards(
                             .child(if missing_setup {
                                 "Leave the dongle plugged into the same USB port. Ask Odyssey support for the setup files."
                             } else if target.factory_bootloader {
-                                "Leave the dongle plugged into the same USB port. Choose Set up dongle again."
+                                "Leave the dongle plugged into the same USB port. Select Set up dongle again."
                             } else if target.in_bootloader {
-                                "Leave the dongle plugged into the same USB port. Choose Recover dongle."
+                                "Leave the dongle plugged into the same USB port. Select Recover dongle."
                             } else {
-                                "Leave the dongle plugged into the same USB port and choose Retry update. If you need to start setup again, press the pinhole button and choose Set up dongle."
+                                "Leave the dongle plugged into the same USB port and select Retry update. To start setup again, press the pinhole button on the dongle, then select Set up dongle."
                             }),
                     );
             }
@@ -292,7 +292,7 @@ pub(crate) fn dongle_update_cards(
             None if setup => {
                 content = content.child(
                     div().text_sm().text_color(p.fg_muted).child(
-                        "Leave the dongle plugged in and follow the steps on screen. Its original update mode will still be there if you need it.",
+                        "Leave the dongle plugged in and follow the steps on screen. Its original update mode stays in place if you need it.",
                     ),
                 );
             }
@@ -304,7 +304,7 @@ pub(crate) fn dongle_update_cards(
                 );
             }
             None => {
-                content = content.child(div().text_sm().text_color(p.fg_muted).child("Trackers and accessories will stop responding during the update. Leave the dongle plugged in until Odyssey says the update is complete."));
+                content = content.child(div().text_sm().text_color(p.fg_muted).child("Trackers and accessories stop responding during the update. Do not unplug the dongle until Odyssey shows that the update is complete."));
             }
         }
         let setup_required = matches!(state, Some(FirmwareUpdateState::DongleSetupRequired));

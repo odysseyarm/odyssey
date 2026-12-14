@@ -184,7 +184,7 @@ impl HomeView {
                     .text_sm()
                     .text_color(p.fg_muted)
                     .child(if hub_connected {
-                        "No trackers found. Plug one in with its USB cable, or press Pair tracker."
+                        "No trackers found. Plug one in with its USB cable, or select Pair tracker."
                     } else {
                         "Starting Odyssey…"
                     }),

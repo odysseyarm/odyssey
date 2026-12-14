@@ -65,7 +65,7 @@ pub(crate) fn device_firmware_update(
         FirmwareUpdateState::Idle if update_required => div()
             .text_xs()
             .text_color(p.warning_ink)
-            .child("An update is needed before use. No update fits. Contact Odyssey support.")
+            .child("This device needs a firmware update before you can use it, but no compatible update is available. Contact Odyssey support.")
             .into_any_element(),
         FirmwareUpdateState::Idle => div().into_any_element(),
         FirmwareUpdateState::NeedsUsbConnection { current, available } => div()
@@ -205,7 +205,7 @@ pub(crate) fn device_firmware_update(
                 .text_color(p.danger_ink)
                 .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(state.status_text()))
                 .child(error.clone())
-                .child("If you see update mode, plug the same device in with its USB cable. Then choose Check for update.")
+                .child("If the device is in update mode, plug that same device in with its USB cable. Then select Check for update.")
                 .child(ui::button(
                     gpui::SharedString::from(format!("retry-firmware-{}", hex::encode(device_uuid))),
                     "Check for update",

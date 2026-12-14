@@ -30,7 +30,7 @@ pub(super) fn save_attempt(p: &Palette, wizard: &Entity<Wizard>, state: &Wizard)
             div()
                 .text_sm()
                 .text_color(p.danger_ink)
-                .child(format!("Couldn't save the details. Press Save details for support and choose another folder. ({error})")),
+                .child(format!("Couldn't save the file. Select Save details for support and choose another folder. ({error})")),
         ),
         None => None,
     };
@@ -47,7 +47,7 @@ pub(super) fn save_attempt(p: &Palette, wizard: &Entity<Wizard>, state: &Wizard)
         )
         .child(
             div().text_sm().text_color(p.fg_muted).child(
-                "The file includes camera pictures that show the room, the camera's serial number, and calibration settings and logs. It takes up tens of megabytes. Odyssey doesn't send it. Send it to support if you want help.",
+                "The file contains camera pictures of the room, the camera's serial number, and calibration settings and logs. It's usually tens of megabytes. Odyssey doesn't send it anywhere. If you want help, send the file to support.",
             ),
         )
         .children(status)

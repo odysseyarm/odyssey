@@ -64,8 +64,8 @@ impl DeviceControls {
         let disconnected = self.disconnected.clone();
         let done = runtime::spawn(async move {
             tokio::select! {
-                () = disconnected.cancelled() => Err("The tracker went offline. Reconnect it, then press Reload shot delay.".to_owned()),
-                result = tokio::time::timeout(Duration::from_secs(10), command) => result.unwrap_or_else(|_| Err("Odyssey didn't answer in time. Press Reload shot delay.".to_owned())),
+                () = disconnected.cancelled() => Err("The tracker went offline. Reconnect it, then select Reload shot delay.".to_owned()),
+                result = tokio::time::timeout(Duration::from_secs(10), command) => result.unwrap_or_else(|_| Err("Odyssey didn't answer in time. Select Reload shot delay.".to_owned())),
             }
         });
         let controls = cx.entity();
@@ -103,7 +103,7 @@ impl DeviceControls {
                     .get_shot_delay()
                     .await
                     .map_err(|error| {
-                        format!("Couldn't read the shot delay. Press Reload shot delay. ({error})")
+                        format!("Couldn't read the shot delay. Select Reload shot delay. ({error})")
                     })
             },
             move |controls, delay_ms, _| {
@@ -131,12 +131,12 @@ impl DeviceControls {
                     .device(device)
                     .set_shot_delay(delay_ms)
                     .await
-                    .map_err(|error| format!("Couldn't change the shot delay. Press Reload shot delay, then try again. ({error})"))
+                    .map_err(|error| format!("Couldn't change the shot delay. Select Reload shot delay, then try again. ({error})"))
             },
             |controls, (), _| {
                 controls.delay_loaded = true;
                 controls.delay_notice =
-                    Some("Shot delay changed until you close Odyssey. Press Save delay to keep it.");
+                    Some("Shot delay changed until you close Odyssey. To keep it, select Save delay.");
             },
             cx,
         );
@@ -157,11 +157,11 @@ impl DeviceControls {
                     .device(device)
                     .reset_shot_delay()
                     .await
-                    .map_err(|error| format!("Couldn't restore the default shot delay. Press Reload shot delay, then try again. ({error})"))
+                    .map_err(|error| format!("Couldn't restore the default shot delay. Select Reload shot delay, then try again. ({error})"))
             },
             move |controls, delay_ms, _| {
                 controls.delay_loaded = true;
-                controls.delay_notice = Some("Default shot delay restored. Press Save delay to keep it.");
+                controls.delay_notice = Some("Default shot delay restored. To keep it, select Save delay.");
                 if controls.state.shot_delay_revision() == revision {
                     controls.state.set_shot_delay_ms(delay_ms);
                 }
@@ -183,10 +183,10 @@ impl DeviceControls {
             async move {
                 let client = client.device(device);
                 client.set_shot_delay(delay_ms).await.map_err(|error| {
-                    format!("Couldn't save the shot delay. Press Reload shot delay, then try again. ({error})")
+                    format!("Couldn't save the shot delay. Select Reload shot delay, then try again. ({error})")
                 })?;
                 client.save_shot_delay().await.map_err(|error| {
-                    format!("Shot delay changed, but it couldn't be saved. Press Reload shot delay, then press Save delay again. ({error})")
+                    format!("Shot delay changed, but Odyssey couldn't save it. Select Reload shot delay, then select Save delay again. ({error})")
                 })
             },
             |controls, (), _| {

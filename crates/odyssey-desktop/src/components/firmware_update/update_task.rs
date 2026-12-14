@@ -255,7 +255,7 @@ async fn run_firmware_update(
         && device.firmware_identity.known().is_none()
     {
         eros::bail!(
-            "Couldn't read the installed firmware version. Check the USB cable is pushed in firmly, then try again."
+            "Couldn't read the installed firmware version. Make sure the USB cable is pushed in firmly, then try again."
         );
     }
     let dfu_report = if in_bootloader {
@@ -316,7 +316,7 @@ async fn run_firmware_update(
         )
     {
         eros::bail!(
-            "This device runs newer firmware than this Odyssey app carries. Update the Odyssey app instead."
+            "This device has newer firmware than this version of the Odyssey app includes. Update the Odyssey app instead."
         );
     }
     let records = manager.records();

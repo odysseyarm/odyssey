@@ -146,7 +146,7 @@ impl Wizard {
             self.auto_start = false;
             let name = self.camera_choice.take().unwrap_or_default();
             self.note(
-                format!("Camera '{name}' wasn't found. Pick a camera below."),
+                format!("Couldn't find camera '{name}'. Choose a camera below."),
                 cx,
             );
         }

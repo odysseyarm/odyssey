@@ -113,7 +113,7 @@ impl Workspace {
                     }
                     Err(error) => {
                         this.calibration_error = Some(format!(
-                            "Couldn't read the saved calibrations. Press Check again. ({error})"
+                            "Couldn't read the saved calibrations. Select Check again. ({error})"
                         ));
                     }
                 }

@@ -183,7 +183,7 @@ impl PairingControls {
                 match outcome {
                     Ok(()) => this.state.cancelled(),
                     Err(error) => this.state.error(format_args!(
-                        "Couldn't cancel pairing. Press Cancel pairing again. ({error})"
+                        "Couldn't cancel pairing. Select Cancel pairing again. ({error})"
                     )),
                 }
                 this.release(cx);
@@ -217,7 +217,7 @@ impl PairingControls {
                     tracing::error!("Failed to cancel {noun} before clearing {bonds}: {error}");
                     let _ = this.update(cx, |this, cx| {
                         this.state.error(format_args!(
-                            "Couldn't stop pairing. Press Cancel pairing before trying again. ({error})"
+                            "Couldn't stop pairing. Select Cancel pairing, then try again. ({error})"
                         ));
                         this.release(cx);
                     });

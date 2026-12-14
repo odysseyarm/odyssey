@@ -167,7 +167,7 @@ impl Render for ConfigCorruptionModal {
                             .gap_1()
                             .text_sm()
                             .child("You can keep using Odyssey with the standard settings.")
-                            .child("To stop seeing this message, press Delete files. Odyssey then starts fresh. This can't be undone."),
+                            .child("To stop seeing this message, select Delete files. Odyssey then starts fresh. You can't undo this."),
                     )),
             );
         if self.delete_failed {
@@ -177,7 +177,7 @@ impl Render for ConfigCorruptionModal {
                     .py_3()
                     .text_sm()
                     .text_color(palette.danger_ink)
-                    .child("Some files couldn't be deleted. Try again, or press Continue with standard settings."),
+                    .child("Odyssey couldn't delete some files. Try again, or select Continue with standard settings."),
             );
         }
         let card = card.child(

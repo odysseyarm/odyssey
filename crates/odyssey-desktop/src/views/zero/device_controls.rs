@@ -114,7 +114,7 @@ impl DeviceControls {
                 self.disconnected.cancel();
                 self.delay_loaded = false;
                 self.delay_error = Some(
-                    "The tracker went offline. Reconnect it, then press Reload shot delay."
+                    "The tracker went offline. Reconnect it, then select Reload shot delay."
                         .to_owned(),
                 );
             }
@@ -166,7 +166,7 @@ impl DeviceControls {
             let result = reply.await.unwrap_or_else(|error| {
                 Err(Failure {
                     message: format!(
-                        "Something went wrong, so the zero may be wrong. Zero again. ({error})"
+                        "The change didn't finish, so the zero may be wrong. Zero again. ({error})"
                     ),
                     unknown: true,
                 })
@@ -222,7 +222,7 @@ impl Render for DeviceControls {
             body = body.child(alert(AlertKind::Warning, p, div().child(if self.state.unknown {
                 "The tracker didn't answer, so the zero may be wrong. Zero again before you save."
             } else {
-                "The zero has changed and isn't saved yet. Press Save zero to keep it."
+                "The zero has changed but isn't saved yet. To keep it, select Save zero."
             })));
             body = body.child(
                 button("zero-save", "Save zero", ButtonKind::Primary, p)
@@ -236,7 +236,7 @@ impl Render for DeviceControls {
             body = body.child(div().text_sm().text_color(p.fg_muted).child(notice));
         }
         if self.state.armed {
-            body = body.child(alert(AlertKind::Info, p, div().child("Waiting for your next shot. Press the Z key to zero now, or Escape to stop waiting.")))
+            body = body.child(alert(AlertKind::Info, p, div().child("Waiting for your next shot… To zero now, press the Z key. To stop waiting, press Escape.")))
                 .child(button("zero-cancel-shot", "Stop waiting", ButtonKind::Secondary, p)
                     .on_click(cx.listener(|controls, _, _, cx| {
                         controls.state.cancel("Stopped waiting for a shot. The zero is unchanged.");
@@ -291,7 +291,7 @@ impl Render for DeviceControls {
             })),
         );
         if self.advanced {
-            body = body.child(div().text_sm().text_color(p.fg_muted).child("To zero with a shot, press Zero on next shot. Then aim at the center of the target and fire."))
+            body = body.child(div().text_sm().text_color(p.fg_muted).child("To zero with a shot, select Zero on next shot. Then aim at the center of the target and fire."))
                 .child(button("zero-arm-shot", "Zero on next shot", ButtonKind::Secondary, p)
                     .disabled(busy || !self.ready || self.state.armed)
                     .on_click(cx.listener(|controls, _, _, cx| {
@@ -323,7 +323,7 @@ impl Render for DeviceControls {
                     "Keep changes",
                 ),
                 _ => (
-                    "Remove this tracker's zero? Press Save zero afterwards to keep it removed.",
+                    "Remove this tracker's zero? To keep it removed, select Save zero afterward.",
                     "Remove zero",
                     "Keep zero",
                 ),

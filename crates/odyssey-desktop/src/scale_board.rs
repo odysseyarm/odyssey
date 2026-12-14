@@ -73,7 +73,7 @@ pub(crate) fn save(board: Board, dir: &Path) -> io::Result<PathBuf> {
 /// hand.
 pub(crate) fn save_and_open(board: Board) -> Result<PathBuf, String> {
     let path = save(board, &print_dir()).map_err(|e| {
-        format!("Couldn't save the print file. Try Save a copy and choose a folder. ({e})")
+        format!("Couldn't save the print file. Select Save a copy and choose a folder. ({e})")
     })?;
     open(&path).map_err(|e| {
         format!(
@@ -96,7 +96,7 @@ pub(crate) async fn save_copy(board: Board) -> Result<Option<PathBuf>, String> {
         return Ok(None);
     };
     target.write(board.bytes()).await.map_err(|e| {
-        format!("Couldn't save the print file. Try Save a copy and choose another folder. ({e})")
+        format!("Couldn't save the print file. Select Save a copy and choose another folder. ({e})")
     })?;
     Ok(Some(target.path().to_path_buf()))
 }

@@ -185,11 +185,11 @@ fn pairing_hint(expires_at_ms: Option<u64>, p: &Palette) -> gpui::Div {
             p.success,
         ),
         PairingWindow::Closed => (
-            "Hold the marker board's power button for 3 seconds to get it ready to pair.".into(),
+            "To get the marker board ready to pair, press and hold its power button for 3 seconds.".into(),
             p.fg_muted,
         ),
         PairingWindow::Unknown => (
-            "Can't check if the marker board is ready to pair. Switch it on and keep it nearby. If this keeps happening, check for firmware updates.".into(),
+            "Odyssey can't tell if the marker board is ready to pair. Switch it on and keep it nearby. If this keeps happening, check for firmware updates.".into(),
             p.warning_ink,
         ),
     };
@@ -555,7 +555,7 @@ impl AccessoriesView {
                         })
                         .child(match result {
                             Ok(message) => message.clone(),
-                            Err(error) => format!("Marker update failed: {error}"),
+                            Err(error) => format!("Couldn't update the marker board: {error}"),
                         }),
                 );
             }
@@ -563,7 +563,7 @@ impl AccessoriesView {
                 div()
                     .text_xs()
                     .text_color(p.fg_muted)
-                    .child("Press Reset automatic mode if the markers stay on when you're done using the screen."),
+                    .child("If the markers stay on after you're done using the screen, select Reset automatic mode."),
             );
         }
 
@@ -735,7 +735,7 @@ impl Render for AccessoriesView {
         let mut groups = vec![
             card(p)
                 .child(card_title(p, "Pair accessories"))
-                .child(empty("Choose this computer's Bluetooth or an Odyssey dongle. For a marker board, hold its power button for 3 seconds and wait for 'Ready to pair'. Keep the accessory nearby until pairing finishes."))
+                .child(empty("Choose this computer's Bluetooth or an Odyssey dongle. For a marker board, press and hold its power button for 3 seconds, then wait for 'Ready to pair'. Keep the accessory nearby until pairing finishes."))
                 .child(empty("Each Bluetooth connection's status and limits are on the Devices page."))
                 .into_any_element(),
         ];

@@ -119,7 +119,7 @@ async fn stream_images(
                     }
                     Err(cause) => {
                         break format!(
-                            "Couldn't show the picture. Ask support if this keeps happening. ({cause})"
+                            "Couldn't show the picture. If this keeps happening, contact Odyssey support. ({cause})"
                         );
                     }
                 }

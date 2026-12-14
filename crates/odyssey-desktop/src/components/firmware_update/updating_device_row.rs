@@ -76,7 +76,7 @@ pub(crate) fn updating_device_row(
         let manager = manager.clone();
         row = row
             .child(div().text_xs().text_color(p.fg_muted).child(if is_error {
-                "Plug it in with the USB cable. Look for it in Devices to try again."
+                "Plug it in with the USB cable. To try again, find it in Devices."
             } else {
                 "If it hasn't come back, plug it in with the USB cable."
             }))

@@ -33,7 +33,7 @@ fn tone(verdict: Verdict) -> Tone {
 
 fn headline(verdict: Verdict) -> (Icon, &'static str) {
     match verdict {
-        Verdict::Good => (Icon::Check, "Calibration looks great"),
+        Verdict::Good => (Icon::Check, "Calibration looks good"),
         Verdict::Fair => (Icon::Warning, "Usable, but it could be better"),
         Verdict::Poor => (Icon::Cross, "This measurement isn't reliable"),
     }
@@ -224,7 +224,7 @@ pub(in crate::views::calibrate::automatic) fn review_step(
         if outcome.gravity_aligned {
             "yes"
         } else {
-            "no (camera couldn't tell which way was up)"
+            "no (the camera couldn't tell which way is up)"
         },
     ));
     if let Some(circle) = outcome.seed_circle {

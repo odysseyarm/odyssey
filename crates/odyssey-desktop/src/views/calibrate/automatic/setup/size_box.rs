@@ -25,7 +25,7 @@ pub(super) struct SizeBox {
 
 impl SizeBox {
     pub(super) fn new(wizard: Entity<Wizard>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Measure it for me"));
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Camera will measure"));
         let subscriptions = vec![
             cx.observe(&wizard, |_, _, cx| cx.notify()),
             cx.subscribe(&input, |this, input, event: &InputEvent, cx| match event {
