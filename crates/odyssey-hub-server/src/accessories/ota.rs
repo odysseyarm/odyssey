@@ -151,6 +151,7 @@ impl OtaTransport for MarkerOtaTransport<'_> {
             .await
             .map_err(OtaError::Transport)?;
         let mut sent = 0;
+        let mut last_tenth = 0;
         let mut confirmed = 0;
         let mut frame = [0; ota::MAX_FRAME];
         while confirmed < bytes.len() {
@@ -174,6 +175,16 @@ impl OtaTransport for MarkerOtaTransport<'_> {
             let status = check_status(Status::decode(&receipt).map_err(OtaError::Status)?)?;
             confirmed = (confirmed + chunk_size).min(bytes.len());
             check_receipt(status, image, confirmed, bytes.len())?;
+            let tenth = confirmed * 10 / bytes.len();
+            if tenth > last_tenth {
+                last_tenth = tenth;
+                tracing::info!(
+                    percent = tenth * 10,
+                    confirmed,
+                    total = bytes.len(),
+                    "Marker OTA transfer"
+                );
+            }
         }
         Ok(())
     }
