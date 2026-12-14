@@ -125,12 +125,12 @@ the compact SHA-256 software backend, which is about 6.7 KiB smaller per image
 
 ## Board flashing
 
-For legacy boards and the marker control board, `cargo xtask firmware <board> flash`
-runs `probe-rs download` with read-back verification and a reset. Probe-rs picks
-the flash algorithm for each nRF5340 core from the addresses in the merged HEX.
-A normal flash erases the sectors it touches, and on dual-core boards it also
-clears the boot-state pages. Those pages are cleared with `nrfjprog --erasepage`
-because probe-rs cannot connect to an nRF5340 whose network core is held in reset.
+`cargo xtask firmware <board> flash` programs the merged HEX and verifies it
+before resetting the board. On ATS Lite1 and legacy ATS Lite, `nrfjprog` checks
+network-core access before clearing boot-state pages, then programs both cores
+and pulses nRESET. It can access a network core held in reset without a recovery
+erase. If the access check fails, normal flashing stops before erasing anything.
+Single-core boards use `probe-rs` for programming.
 
 The other commands go further or do less. `flash-chiperase` erases the whole
 chip. `flash-recover` explicitly permits erasing protected memory, which
