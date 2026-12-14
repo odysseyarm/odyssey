@@ -35,7 +35,7 @@ pub const DATA_SCHEMA_HASH: [u8; 8] =
 /// control traffic. It advances only when the framing or bootstrap format changes.
 ///
 /// Since: Unreleased.
-pub const USB_INTERFACE_PROTOCOL: u8 = 3;
+pub const USB_INTERFACE_PROTOCOL: u8 = 1;
 
 /// Peers must agree on the OTA frame layout. Zero in `Hello` means the link has no updater.
 pub const OTA_PROTOCOL_REVISION: u8 = 1;

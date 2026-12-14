@@ -263,7 +263,7 @@ maturity.
 
 | Check | Required behavior |
 |---|---|
-| USB format generation | Keyed control with structured firmware identities uses format byte 3. For older formats, Desktop skips `Hello` and routes the device to USB update or provisioning. A newer format requires a Desktop update. |
+| USB format generation | Keyed control with structured firmware identities uses format byte 1. For format 0, Desktop skips `Hello` and routes the device to USB update or provisioning. A newer format requires a Desktop update. |
 | Same compatibility family | Allow normal control. Check the report schema hash on tracker streams only. |
 | Different compatibility family | An older device can enter `UpdateOnly` when the link offers a supported OTA revision. Otherwise the host reports `UpdateRequired`. Newer tracker firmware reports `DesktopUpdateRequired`. |
 | Missing relayed or BLE `Hello` | Use USB DFU rather than guessing the protocol. This includes marker boards without the Hello characteristic. |
