@@ -6,12 +6,14 @@
 
 use std::io::Write as _;
 
+mod app_update;
 mod cli;
 mod components;
 mod config_corruption;
 mod hub;
 mod logging;
 mod paths;
+mod remote;
 mod runtime;
 mod scale_board;
 mod sdk_install;

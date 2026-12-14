@@ -414,6 +414,28 @@ jobs:
           GH_TOKEN: ${{ secrets.SITE_DISPATCH_TOKEN }}
         run: gh api repos/odysseyarm/odysseyarm.github.io/dispatches -f event_type=odyssey-release
 
+  desktop-manifest:
+    name: Publish Desktop update manifest
+    runs-on: ubuntu-latest
+    needs: [check-version, github-release]
+    steps:
+      - name: Publish the channel pointer to R2
+        env:
+          VERSION: ${{ needs.check-version.outputs.version }}
+          CHANNEL: ${{ needs.check-version.outputs.release_type }}
+          RELEASE_TAG: ${{ needs.check-version.outputs.release_tag }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.UPDATES_R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.UPDATES_R2_SECRET_ACCESS_KEY }}
+        run: |
+          key="desktop/$CHANNEL.json"
+          jq -n --arg version "$VERSION" \
+            --arg url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$RELEASE_TAG" \
+            '{version: $version, released_at: (now | todateiso8601), url: $url}' > manifest.json
+          aws s3 cp manifest.json "s3://odyssey-updates/$key" \
+            --endpoint-url https://a3499d8c0c6b0de52bda690ab62c8ded.r2.cloudflarestorage.com \
+            --region auto --content-type application/json --cache-control no-store
+          curl --fail --silent --show-error "https://updates.odysseyarm.com/$key" | cmp manifest.json -
+
   nix-channels:
     name: Publish Nix channels
     runs-on: ubuntu-latest

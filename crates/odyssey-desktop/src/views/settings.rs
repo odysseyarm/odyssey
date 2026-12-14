@@ -38,8 +38,14 @@ impl Render for SettingsView {
             );
         }
 
-        page(p, "Settings", None, [about.into_any_element()])
-            .id("settings")
-            .test_support()
+        let remote = cx.global::<crate::remote::RemoteHandle>().0.clone();
+        page(
+            p,
+            "Settings",
+            None,
+            [remote.into_any_element(), about.into_any_element()],
+        )
+        .id("settings")
+        .test_support()
     }
 }

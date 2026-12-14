@@ -4,3 +4,7 @@ This file records user-visible changes in each release. The format follows [Keep
 
 <!-- next-header -->
 ## Unreleased - ReleaseDate
+
+### Changed
+
+- The status light turns green instead of red while USB is connected and the battery charger reports a full charge.
