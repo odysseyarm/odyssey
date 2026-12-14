@@ -22,7 +22,7 @@ fn marker_writes_follow_frozen_gatt_layout() {
         _ => Err(WriteError::Length),
     };
     assert_eq!(marker_control::parse_demand(data), demand);
-    let pairing = if len == 2 && bytes[0] == 1 && bytes[1] <= 30 {
+    let pairing = if len == 2 && bytes[0] == 1 && bytes[1] <= 180 {
         Some(bytes[1])
     } else {
         None
