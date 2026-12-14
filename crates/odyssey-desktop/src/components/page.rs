@@ -23,5 +23,11 @@ pub(crate) fn page(
         .test_support()
         .size_full()
         .overflow_y_scroll()
-        .child(ui::page_with_width(p, title, description, children, max_width))
+        .child(ui::page_with_width(
+            p,
+            title,
+            description,
+            children,
+            max_width,
+        ))
 }
