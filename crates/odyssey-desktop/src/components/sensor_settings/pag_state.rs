@@ -134,14 +134,15 @@ pub(super) fn exposure_hint(raw: &str) -> String {
     format!("{:.1} milliseconds", exposure_us / 1000.0)
 }
 
+/// The Lite1 firmware's own defaults (`PagSettings::default` in `atslite-common/src/settings.rs`).
 pub(super) fn pag_load_defaults() -> PagState {
     PagState {
         fps: "180".into(),
         exposure_us: "2000".into(),
-        gain: "2".into(),
+        gain: "3".into(),
         light_threshold: "120".into(),
         area_lower: "10".into(),
-        area_upper: "65535".into(),
+        area_upper: "500".into(),
     }
 }
 
