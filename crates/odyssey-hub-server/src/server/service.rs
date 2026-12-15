@@ -6,7 +6,7 @@ use odyssey_hub_server_interface::service_server::Service;
 use odyssey_hub_server_interface::{
     AccessoryInfoMap, AccessoryMapReply, AccessoryMapRequest, Device, DeviceListReply,
     DeviceListRequest, EmptyReply, Event, FlashSettingsRequest, GetShotDelayReply,
-    ReadRegisterReply, ReadRegisterRequest, ResetShotDelayReply, ScreenBounds,
+    HoldMarkersRequest, ReadRegisterReply, ReadRegisterRequest, ResetShotDelayReply, ScreenBounds,
     ScreenInfoByIdRequest, ScreenInfoReply, SetShotDelayRequest, SubscribeAccessoryMapRequest,
     SubscribeDeviceListRequest, SubscribeEventsRequest, SubscribeShotDelayRequest, Vector2,
     WriteRegisterRequest, WriteVendorRequest, ZeroRequest, device_event,
@@ -89,6 +89,7 @@ impl Service for HubServer {
     type SubscribeDeviceListStream = ReceiverStream<Result<DeviceListReply, Status>>;
     type SubscribeAccessoryMapStream = ReceiverStream<Result<AccessoryMapReply, Status>>;
     type SubscribeEventsStream = EventSubscription;
+    type HoldMarkersStream = ReceiverStream<Result<EmptyReply, Status>>;
     type SubscribeShotDelayStream = ReceiverStream<Result<GetShotDelayReply, Status>>;
     async fn get_device_list(
         &self,
@@ -344,6 +345,27 @@ impl Service for HubServer {
             events: ReceiverStream::new(out),
             _demand: demand,
         }))
+    }
+
+    async fn hold_markers(
+        &self,
+        request: tonic::Request<HoldMarkersRequest>,
+    ) -> Result<Response<Self::HoldMarkersStream>, Status> {
+        let screen_id = request_byte(
+            request.into_inner().screen_id,
+            odyssey_common::MAX_SCREEN_ID,
+            "screen id",
+        )?;
+        let demand = self.marker_demand.acquire(Some(screen_id));
+        tracing::info!(screen_id, "Marker demand acquired");
+        let (tx, out) = mpsc::channel(1);
+        // Detached on purpose: ends by itself when the client goes away.
+        tokio::spawn(async move {
+            tx.closed().await;
+            drop(demand);
+            tracing::info!(screen_id, "Marker demand released");
+        });
+        Ok(Response::new(ReceiverStream::new(out)))
     }
 
     async fn write_vendor(

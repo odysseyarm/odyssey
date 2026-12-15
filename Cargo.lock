@@ -9926,6 +9926,8 @@ dependencies = [
  "btleplug",
  "cam-geom",
  "crc32fast",
+ "dbus",
+ "dbus-tokio",
  "dfu-core",
  "dfu-nusb",
  "eros",

@@ -40,6 +40,15 @@ pub struct DeviceClient {
     device: proto::Device,
 }
 
+/// Keeps a screen's markers lit while it lives. See [`Client::hold_markers`].
+///
+/// Since: Unreleased.
+#[derive(Debug)]
+pub struct MarkerHold(
+    #[expect(dead_code, reason = "dropping the stream ends the hold")]
+    tonic::Streaming<proto::EmptyReply>,
+);
+
 /// One stored BLE bond of a unit.
 ///
 /// Since: Unreleased.
@@ -381,6 +390,23 @@ impl Client {
         }
         self.subscribe_events_with_demand(false, Some(screen_id))
             .await
+    }
+
+    /// Keeps the markers of one screen lit until the returned hold is dropped.
+    ///
+    /// # Errors
+    /// Returns an error if the screen ID is out of range or the hub RPC fails.
+    /// Since: Unreleased.
+    pub async fn hold_markers(&self, screen_id: u8) -> Result<MarkerHold, ClientError> {
+        let stream = self
+            .rpc
+            .clone()
+            .hold_markers(proto::HoldMarkersRequest {
+                screen_id: u32::from(screen_id),
+            })
+            .await?
+            .into_inner();
+        Ok(MarkerHold(stream))
     }
 
     async fn subscribe_events_with_demand(

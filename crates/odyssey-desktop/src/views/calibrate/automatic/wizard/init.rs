@@ -58,8 +58,11 @@ impl Wizard {
             .detach();
         // Auto-start waits for the hub to connect, which follows server start.
         let hub = cx.global::<HubHandle>().0.clone();
-        cx.observe(&hub, |this, _, cx| this.maybe_auto_start(cx))
-            .detach();
+        cx.observe(&hub, |this, _, cx| {
+            this.maybe_auto_start(cx);
+            this.sync_marker_light(cx);
+        })
+        .detach();
         cx.observe_window_bounds(window, |this, window, cx| {
             this.host_bounds = window.bounds();
             this.host_display = window.display(cx).map(|display| display.id());
@@ -132,6 +135,7 @@ impl Wizard {
             hidden: false,
             flow: None,
             camera_poll: Some(Self::poll_cameras(cx)),
+            marker_light: None,
             finding_task,
             save_task: None,
             _tasks: tasks,
