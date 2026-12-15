@@ -1,6 +1,8 @@
 //! The main window: sidebar, current page, and the app-wide services that live
 //! as long as it does (hub server, hub connection, tray, UI-state writer).
 
+use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
@@ -13,6 +15,7 @@ use odyssey_hub_common::config::ConfigCorruptionEvent;
 use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
+use crate::components::status_strip::{self, Open};
 use crate::components::ui::{self, ButtonKind, button};
 use crate::config_corruption::ConfigCorruptionModal;
 use crate::hub::{Hub, HubHandle};
@@ -52,6 +55,8 @@ struct Shell {
     calibration: Option<Entity<CalibrateAutomaticView>>,
     pending_page: Option<Page>,
     _appearance: Subscription,
+    /// Width the context bar leaves the status strip, as the strip last measured it.
+    strip_width: Rc<Cell<f32>>,
     _context: Vec<Subscription>,
 }
 
@@ -74,6 +79,7 @@ impl Shell {
             wizard: None,
             calibration: None,
             pending_page: None,
+            strip_width: Rc::default(),
             _context: context,
             _appearance: window.observe_window_appearance(apply_appearance),
         }
@@ -262,6 +268,17 @@ impl Render for Shell {
                     .map_or_else(|| "Tracker offline".to_owned(), views::device_label)
             },
         );
+        let shell = cx.entity().downgrade();
+        let open: Open = Rc::new(move |kind, window, cx| {
+            let page = if kind.on_accessories_page() {
+                Page::Accessories
+            } else {
+                Page::Devices
+            };
+            let _ = shell.update(cx, |this, cx| this.navigate(page, window, cx));
+        });
+        let strip =
+            status_strip::render(status_strip::items(hub), &self.strip_width, palette, &open);
         let context_bar = div()
             .flex()
             .flex_wrap()
@@ -275,12 +292,12 @@ impl Render for Shell {
             .py_3()
             .child(
                 div()
-                    .min_w_0()
-                    .flex_1()
+                    .flex_none()
                     .text_sm()
                     .text_color(palette.fg_muted)
                     .child(format!("{display_label} · {tracker_label}")),
             )
+            .child(strip)
             .child(
                 button(
                     "change-context",

@@ -9,7 +9,7 @@ use futures::{Stream, StreamExt as _, stream};
 use futures_concurrency::stream::Merge as _;
 use gpui::{Context, Entity, Global};
 use odyssey_hub_client::client::{Client, DongleInfo, RpcError};
-use odyssey_hub_common::accessory::AccessoryRadioInfo;
+use odyssey_hub_common::accessory::{AccessoryMap, AccessoryRadioInfo};
 use odyssey_hub_common::device::Device;
 use odyssey_hub_common::events as oe;
 use tokio::sync::{broadcast, mpsc, watch};
@@ -31,6 +31,8 @@ pub(crate) struct Hub {
     pub devices: Vec<Device>,
     pub dongles: Vec<DongleInfo>,
     pub accessory_radios: Vec<AccessoryRadioInfo>,
+    /// Configured accessories with their names and types.
+    pub accessories: AccessoryMap,
     pub accessory_radio_error: Option<String>,
     /// Most recent battery state (percent, charging) per device UUID.
     pub battery_states: HashMap<[u8; 6], (u8, bool)>,
@@ -51,6 +53,7 @@ enum StreamKind {
     DeviceList,
     DongleList,
     AccessoryRadios,
+    AccessoryMap,
     Events,
 }
 
@@ -60,6 +63,7 @@ impl fmt::Display for StreamKind {
             Self::DeviceList => "device list",
             Self::DongleList => "dongle list",
             Self::AccessoryRadios => "accessory radios",
+            Self::AccessoryMap => "accessory map",
             Self::Events => "event",
         })
     }
@@ -70,6 +74,7 @@ impl fmt::Display for StreamKind {
 enum HubUpdate {
     Devices(Result<Vec<Device>, RpcError>),
     Dongles(Result<Vec<DongleInfo>, RpcError>),
+    Accessories(Result<AccessoryMap, RpcError>),
     AccessoryRadios(Result<Vec<AccessoryRadioInfo>, RpcError>),
     Event(Result<Box<oe::Event>, RpcError>),
     /// A stream ran dry. `Merge` keeps polling the others after one ends, so
@@ -101,6 +106,7 @@ enum Change {
     Disconnected,
     Devices(Vec<Device>),
     Dongles(Vec<DongleInfo>),
+    Accessories(AccessoryMap),
     AccessoryRadios(Vec<AccessoryRadioInfo>),
     /// The only device event that changes model state. The rest go over the
     /// broadcast channels so the UI is not woken at IMU rate.
@@ -128,6 +134,7 @@ fn merged_updates(
     devices: impl Stream<Item = Result<Vec<Device>, RpcError>>,
     dongles: impl Stream<Item = Result<Vec<DongleInfo>, RpcError>>,
     radios: impl Stream<Item = Result<Vec<AccessoryRadioInfo>, RpcError>>,
+    accessories: impl Stream<Item = Result<AccessoryMap, RpcError>>,
     events: impl Stream<Item = Result<oe::Event, RpcError>>,
 ) -> impl Stream<Item = HubUpdate> {
     (
@@ -137,6 +144,11 @@ fn merged_updates(
             radios,
             StreamKind::AccessoryRadios,
             HubUpdate::AccessoryRadios,
+        ),
+        tagged(
+            accessories,
+            StreamKind::AccessoryMap,
+            HubUpdate::Accessories,
         ),
         tagged(events, StreamKind::Events, |event| {
             HubUpdate::Event(event.map(Box::new))
@@ -166,6 +178,10 @@ async fn connect() -> eros::Result<(Client, Subscriptions<impl Stream<Item = Hub
         client.subscribe_accessory_radios().await,
         "Failed to subscribe to accessory radios",
     )?;
+    let accessories = eros::Context::context(
+        client.subscribe_accessory_map().await,
+        "Failed to subscribe to accessory map",
+    )?;
     let events = eros::Context::context(
         client.subscribe_events_passive().await,
         "Failed to subscribe to events",
@@ -175,7 +191,7 @@ async fn connect() -> eros::Result<(Client, Subscriptions<impl Stream<Item = Hub
         client,
         Subscriptions {
             initial_devices,
-            updates: merged_updates(devices, dongles, radios, events),
+            updates: merged_updates(devices, dongles, radios, accessories, events),
         },
     ))
 }
@@ -268,6 +284,9 @@ impl Follower {
                 HubUpdate::AccessoryRadios(Ok(list)) => {
                     let _ = self.changes.send(Change::AccessoryRadios(list));
                 }
+                HubUpdate::Accessories(Ok(map)) => {
+                    let _ = self.changes.send(Change::Accessories(map));
+                }
                 HubUpdate::Event(Ok(event)) => self.handle_event(&event),
                 HubUpdate::Devices(Err(error)) => {
                     return SessionEnd::StreamFailed(StreamKind::DeviceList, error);
@@ -277,6 +296,9 @@ impl Follower {
                 }
                 HubUpdate::AccessoryRadios(Err(error)) => {
                     return SessionEnd::StreamFailed(StreamKind::AccessoryRadios, error);
+                }
+                HubUpdate::Accessories(Err(error)) => {
+                    return SessionEnd::StreamFailed(StreamKind::AccessoryMap, error);
                 }
                 HubUpdate::Event(Err(error)) => {
                     return SessionEnd::StreamFailed(StreamKind::Events, error);
@@ -348,6 +370,7 @@ impl Hub {
             devices: Vec::new(),
             dongles: Vec::new(),
             accessory_radios: Vec::new(),
+            accessories: AccessoryMap::new(),
             accessory_radio_error: None,
             battery_states: HashMap::new(),
             impact_events,
@@ -370,6 +393,7 @@ impl Hub {
                 self.accessory_radios = list;
                 self.accessory_radio_error = None;
             }
+            Change::Accessories(map) => self.accessories = map,
             Change::Battery {
                 uuid,
                 percent,
@@ -419,9 +443,10 @@ mod tests {
         let devices = stream::iter([Ok::<Vec<Device>, RpcError>(Vec::new())]);
         let dongles = stream::pending::<Result<Vec<DongleInfo>, RpcError>>();
         let radios = stream::pending::<Result<Vec<AccessoryRadioInfo>, RpcError>>();
+        let accessories = stream::pending::<Result<AccessoryMap, RpcError>>();
         let events = stream::pending::<Result<oe::Event, RpcError>>();
 
-        let updates: Vec<HubUpdate> = merged_updates(devices, dongles, radios, events)
+        let updates: Vec<HubUpdate> = merged_updates(devices, dongles, radios, accessories, events)
             .take(2)
             .collect()
             .await;

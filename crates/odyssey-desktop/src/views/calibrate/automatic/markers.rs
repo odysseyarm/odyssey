@@ -1,6 +1,6 @@
-//! Step 4: the screen is black and the tech turns on the tracker markers. The
-//! infrared view shows what the camera sees. Measuring starts when the tech presses
-//! Measure, never by itself.
+//! Step 4: the screen is black and the tracker markers come on, by themselves when the
+//! screen has a marker board in automatic mode, or by hand. The infrared view shows what the
+//! camera sees. Measuring starts when the tech presses Measure, never by itself.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -10,6 +10,8 @@ use gpui::{
     AnyElement, AppContext as _, Context, Entity, FontWeight, IntoElement, ParentElement as _,
     Render, Styled as _, Subscription, Window, div,
 };
+use odyssey_autocalib::session::MarkerHint;
+use odyssey_hub_common::accessory::{AccessoryConnectionState, AccessoryType};
 
 use super::hints::{MARKER_RULES, marker_hint};
 use super::settings::{IR_EXPOSURE_RANGE_US, IR_EXPOSURE_STEP_US};
@@ -19,7 +21,40 @@ use crate::components::ui::{ButtonKind, button, card};
 use crate::components::wizard::{
     FrameSlot, Icon, Tone, overlay_image, overlay_label, slider, status_banner,
 };
+use crate::hub::{Hub, HubHandle};
 use crate::theme::{Palette, palette};
+
+/// Where the marker board assigned to the screen being calibrated stands.
+enum Board {
+    /// No board is assigned to this screen, so the markers are switched on by hand.
+    None,
+    Connecting,
+    /// Connected and asked to light. A board switched off by its button stays dark anyway,
+    /// so only the camera can confirm the markers are on.
+    Connected,
+    Unreachable(Option<String>),
+}
+
+fn screen_board(hub: &Hub, screen: u8) -> Board {
+    let Some(address) = hub.accessories.iter().find_map(|(address, (info, _))| {
+        (info.ty == AccessoryType::MarkerControlBoard && info.screen_id == Some(screen))
+            .then_some(*address)
+    }) else {
+        return Board::None;
+    };
+    let connection = hub
+        .accessory_radios
+        .iter()
+        .flat_map(|radio| &radio.connections)
+        .find(|connection| connection.address == address);
+    match connection.map(|connection| connection.state) {
+        Some(AccessoryConnectionState::Connected) => Board::Connected,
+        Some(AccessoryConnectionState::Failed | AccessoryConnectionState::RadioUnavailable) => {
+            Board::Unreachable(connection.and_then(|connection| connection.error.clone()))
+        }
+        _ => Board::Connecting,
+    }
+}
 
 /// How long the marker brightness slider rests before the camera follows it.
 const EXPOSURE_DEBOUNCE: Duration = Duration::from_millis(200);
@@ -41,8 +76,10 @@ impl MarkersStep {
                 .min(*IR_EXPOSURE_RANGE_US.start() as f32)
                 .step(IR_EXPOSURE_STEP_US as f32)
         });
+        let hub = cx.global::<HubHandle>().0.clone();
         let subscriptions = vec![
             cx.observe(&wizard, |_, _, cx| cx.notify()),
+            cx.observe(&hub, |_, _, cx| cx.notify()),
             cx.subscribe(&exposure, |this, _, event: &SliderEvent, cx| {
                 let SliderEvent::Change(SliderValue::Single(value)) = event else {
                     return;
@@ -86,6 +123,7 @@ impl Render for MarkersStep {
                 .update(cx, |slider, cx| slider.set_value(target, window, cx));
         }
         let state = wizard.read(cx);
+        let board = screen_board(cx.global::<HubHandle>().0.read(cx), state.screen_id());
         self.frame
             .show(state.markers.as_ref().map(|f| &f.image), window);
         let ir = state.ir_exposure;
@@ -113,7 +151,7 @@ impl Render for MarkersStep {
                                 .on_click(act(&wizard, Wizard::measure_markers)),
                         ),
                 )
-                .child(marker_banner(p, state))
+                .child(marker_banner(p, state, &board))
                 .into_any_element(),
         ];
 
@@ -167,17 +205,32 @@ impl Render for MarkersStep {
                 .into_any_element(),
         ];
 
-        step_page(
-            p,
-            "Turn on the tracker markers",
-            Some("The screen is dark now. Switch on all six markers and keep the camera where it is. Press Measure when you're ready.".into()),
-            content,
-            footer,
-        )
+        let (title, subtitle) = match &board {
+            Board::None => (
+                "Turn on the tracker markers",
+                "The screen is dark now. Switch on all six markers and keep the camera where it is. Press Measure when you're ready.".to_owned(),
+            ),
+            Board::Connecting => (
+                "Connecting to the marker board",
+                "The screen is dark now. Odyssey is connecting to this screen's marker board to turn on its markers. Keep the camera where it is.".to_owned(),
+            ),
+            Board::Connected => (
+                "Marker board connected",
+                "The screen is dark now. Keep the camera where it is. Press Measure when all six markers are found.".to_owned(),
+            ),
+            Board::Unreachable(error) => (
+                "Turn on the tracker markers",
+                format!(
+                    "Odyssey couldn't reach this screen's marker board{}. Press the button on the board until its light turns yellow, which switches the markers on, or check the board on the Accessories page.",
+                    error.as_ref().map_or_default(|error| format!(" ({error})"))
+                ),
+            ),
+        };
+        step_page(p, title, Some(subtitle.into()), content, footer)
     }
 }
 
-fn marker_banner(p: &Palette, wizard: &Wizard) -> AnyElement {
+fn marker_banner(p: &Palette, wizard: &Wizard, board: &Board) -> AnyElement {
     let Some(frame) = wizard.markers.as_ref() else {
         return status_banner(
             p,
@@ -188,6 +241,25 @@ fn marker_banner(p: &Palette, wizard: &Wizard) -> AnyElement {
         )
         .into_any_element();
     };
+    if frame.hint == MarkerHint::NoMarkers {
+        let detail = match board {
+            Board::Connecting => Some("Odyssey is connecting to the marker board."),
+            Board::Connected => Some(
+                "The marker board is connected, but the camera sees no markers. If the board's light is magenta, its markers are switched off: press its button once.",
+            ),
+            Board::None | Board::Unreachable(_) => None,
+        };
+        if let Some(detail) = detail {
+            return status_banner(
+                p,
+                Tone::Attention,
+                Icon::Bulb,
+                "Waiting for the markers",
+                detail,
+            )
+            .into_any_element();
+        }
+    }
     let message = marker_hint(frame.hint);
     status_banner(p, message.tone, message.icon, message.title, message.detail).into_any_element()
 }
