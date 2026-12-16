@@ -168,7 +168,48 @@ let
   sysrootFor = import ./sysroot.nix { inherit pkgs toolchain; };
   rustPlatform = common.rustPlatformFor toolchain;
 
-  # One firmware crate. The two bank variants build from same source and dependencies.
+  # Rust stores string lengths in code and in the bootloader record. Only replace
+  # equal-width strings in flash, before xtask converts, hashes, or signs the ELF.
+  stampElf =
+    variant: path: linked: replacements:
+    if replacements == { } then
+      linked
+    else
+      pkgs.runCommand "${variant}-stamped"
+        {
+          nativeBuildInputs = [ (pkgs.python3.withPackages (ps: [ ps.pyelftools ])) ];
+          stamps = builtins.toJSON replacements;
+        }
+        ''
+          install -Dm644 ${linked}/${path} "$out/${path}"
+          python - "$out/${path}" <<'PY'
+          import json
+          import os
+          import sys
+
+          from elftools.elf.elffile import ELFFile
+
+          with open(sys.argv[1], "r+b") as image:
+              elf = ELFFile(image)
+              stamps = json.loads(os.environ["stamps"])
+              sections = [elf.get_section_by_name(".rodata")]
+              if record := elf.get_section_by_name(".bootloader_info"):
+                  sections.append(record)
+              for section in sections:
+                  data = section.data()
+                  for old, new in stamps.items():
+                      old, new = old.encode("ascii"), new.encode("ascii")
+                      if len(old) != len(new):
+                          sys.exit(f"firmware stamp changed width: {old!r} -> {new!r}")
+                      if old not in data:
+                          sys.exit(f"missing {old!r} in {section.name}")
+                      data = data.replace(old, new)
+                  image.seek(section["sh_offset"])
+                  image.write(data)
+          PY
+        '';
+
+  # The two bank variants build from the same source and dependencies.
   mkCrate =
     {
       dir,
@@ -177,15 +218,16 @@ let
       features ? null,
       buildStd ? false,
       app ? false,
+      versioned ? true,
       files ? [ ],
       extraArgs ? "",
       buildEnv ? { },
     }:
     let
       name = lib.removePrefix "firmware/" dir;
-      buildVersionEnv = {
-        ODYSSEY_BUILD_VERSION = common.firmwareVersionFor (tomlOf dir).package.version;
-      };
+      packageVersion = (tomlOf dir).package.version;
+      version = common.firmwareVersionFor packageVersion;
+      template = common.firmwareTemplateFor packageVersion;
       configPath = readable + "/${dir}/.cargo/config.toml";
       configuredFlags = lib.concatMap (table: table.rustflags or [ ]) (
         lib.attrValues ((builtins.fromTOML (builtins.readFile configPath)).target or { })
@@ -268,24 +310,31 @@ let
         {
           variant ? name,
           bank ? null,
-          extraEnv ? { },
+          describe ? false,
           targetDir ? (if bank == null then "target" else "target-bank-${bank}"),
         }:
-        rustPlatform.buildRustPackage (
-          args
-          // extraEnv
-          // buildVersionEnv
-          // lib.optionalAttrs (bank != null) {
-            # Read by the app's build script to pick the bank's memory layout.
-            APP_BANK = "bank_${bank}";
-          }
-          // {
-            pname = variant;
-            installPhase = ''
-              install -Dm444 target/${target}/release/${bin} \
-                $out/${dir}/${targetDir}/${target}/release/${bin}
-            '';
-          }
+        let
+          path = "${dir}/${targetDir}/${target}/release/${bin}";
+          logTemplate = lib.fixedWidthString (builtins.stringLength gitRev) "_" "ODY";
+          linked = rustPlatform.buildRustPackage (
+            args
+            // lib.optionalAttrs versioned { ODYSSEY_BUILD_VERSION = template; }
+            // lib.optionalAttrs describe { GIT_DESCRIBE = logTemplate; }
+            // lib.optionalAttrs (bank != null) {
+              # Read by the app's build script to pick the bank's memory layout.
+              APP_BANK = "bank_${bank}";
+            }
+            // {
+              pname = variant;
+              installPhase = ''
+                install -Dm444 target/${target}/release/${bin} $out/${path}
+              '';
+            }
+          );
+        in
+        stampElf variant path linked (
+          lib.optionalAttrs (versioned && template != version) { ${template} = version; }
+          // lib.optionalAttrs describe { ${logTemplate} = gitRev; }
         );
     };
 
@@ -375,6 +424,7 @@ let
     };
     stage1 = mkCrate {
       dir = "firmware/lite1-stage1-bootloader";
+      versioned = false;
       bin = "lite1-stage1-bootloader";
       target = triple.appCore;
       buildStd = true;
@@ -390,6 +440,7 @@ let
     };
     netcoreBootloader = mkCrate {
       dir = "firmware/lite1-netcore-bootloader";
+      versioned = false;
       bin = "lite1-netcore-bootloader";
       target = triple.netCore;
     };
@@ -418,11 +469,13 @@ let
     };
     stage1 = mkCrate {
       dir = "firmware/legacy-atslite-stage1-bootloader";
+      versioned = false;
       bin = "legacy-atslite-stage1-bootloader";
       target = triple.appCore;
     };
     netcoreBootloader = mkCrate {
       dir = "firmware/legacy-atslite-netcore-bootloader";
+      versioned = false;
       bin = "legacy-atslite-netcore-bootloader";
       target = triple.netCore;
     };
@@ -440,6 +493,7 @@ let
     };
     bootloader = mkCrate {
       dir = "firmware/legacy-vm-bootloader";
+      versioned = false;
       bin = "legacy-vm-bootloader";
       target = triple.nrf52;
     };
@@ -497,9 +551,7 @@ let
   # The commit the dongle reports in its boot log. A checkout would ask git.
   dongle = dongleCrate.elf {
     variant = "dongle-fw";
-    extraEnv = {
-      GIT_DESCRIBE = gitRev;
-    };
+    describe = true;
   };
 
   # `cargo xtask firmware <board> build` and `build-dual-bank`. Lite1 packaging checks the
