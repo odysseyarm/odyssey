@@ -113,12 +113,12 @@ probe-rs-tools = { version = "0.27.0", locked = true, bins = ["probe-rs"] }
 minicbor = { git = "https://github.com/a6b6f64a/minicbor" }
 minicbor-derive = { git = "https://github.com/a6b6f64a/minicbor" }
 minicbor-serde = { git = "https://github.com/a6b6f64a/minicbor" }
-embassy-nrf = { git = "https://github.com/a6b6f64a/embassy", rev = "6956f911079b240f5928c7c367f2cb1bb2d6271f" }
-embassy-executor = { git = "https://github.com/a6b6f64a/embassy", rev = "6956f911079b240f5928c7c367f2cb1bb2d6271f" }
-embassy-time = { git = "https://github.com/a6b6f64a/embassy", rev = "6956f911079b240f5928c7c367f2cb1bb2d6271f" }
-embassy-time-driver = { git = "https://github.com/a6b6f64a/embassy", rev = "6956f911079b240f5928c7c367f2cb1bb2d6271f" }
-embassy-usb = { git = "https://github.com/a6b6f64a/embassy", rev = "6956f911079b240f5928c7c367f2cb1bb2d6271f" }
-embassy-usb-driver = { git = "https://github.com/a6b6f64a/embassy", rev = "6956f911079b240f5928c7c367f2cb1bb2d6271f" }
-embassy-sync = { git = "https://github.com/a6b6f64a/embassy", rev = "6956f911079b240f5928c7c367f2cb1bb2d6271f" }
-embassy-futures = { git = "https://github.com/a6b6f64a/embassy", rev = "6956f911079b240f5928c7c367f2cb1bb2d6271f" }
-embassy-embedded-hal = { git = "https://github.com/a6b6f64a/embassy", rev = "6956f911079b240f5928c7c367f2cb1bb2d6271f" }
+embassy-nrf = { git = "https://github.com/a6b6f64a/embassy", rev = "71081eb31c0c185c8af712dc739f2f79bf84e0d0" }
+embassy-executor = { git = "https://github.com/a6b6f64a/embassy", rev = "71081eb31c0c185c8af712dc739f2f79bf84e0d0" }
+embassy-time = { git = "https://github.com/a6b6f64a/embassy", rev = "71081eb31c0c185c8af712dc739f2f79bf84e0d0" }
+embassy-time-driver = { git = "https://github.com/a6b6f64a/embassy", rev = "71081eb31c0c185c8af712dc739f2f79bf84e0d0" }
+embassy-usb = { git = "https://github.com/a6b6f64a/embassy", rev = "71081eb31c0c185c8af712dc739f2f79bf84e0d0" }
+embassy-usb-driver = { git = "https://github.com/a6b6f64a/embassy", rev = "71081eb31c0c185c8af712dc739f2f79bf84e0d0" }
+embassy-sync = { git = "https://github.com/a6b6f64a/embassy", rev = "71081eb31c0c185c8af712dc739f2f79bf84e0d0" }
+embassy-futures = { git = "https://github.com/a6b6f64a/embassy", rev = "71081eb31c0c185c8af712dc739f2f79bf84e0d0" }
+embassy-embedded-hal = { git = "https://github.com/a6b6f64a/embassy", rev = "71081eb31c0c185c8af712dc739f2f79bf84e0d0" }
