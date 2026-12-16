@@ -108,22 +108,50 @@ impl BootStateManager {
     ///
     /// # Errors
     ///
-    /// Returns `NoValidImage` when neither bank validates, or state/flash errors.
+    /// Returns `NoValidImage` if no eligible bank validates, or state/flash errors.
     pub fn prepare_boot<F: NorFlash>(
         &self,
         flash: &mut F,
         valid: [bool; 2],
         page_size: u32,
     ) -> Result<u8, DirectXipError> {
+        self.prepare_verified_boot(flash, valid, page_size, |_| true)
+    }
+
+    /// Checks the selected image after vector-based selection and before publishing boot state.
+    /// A failed trial immediately returns to the confirmed bank.
+    ///
+    /// # Errors
+    ///
+    /// Returns `NoValidImage` if no eligible bank validates, or state/flash errors.
+    pub fn prepare_verified_boot<F: NorFlash>(
+        &self,
+        flash: &mut F,
+        vectors: [bool; 2],
+        page_size: u32,
+        mut verify: impl FnMut(usize) -> bool,
+    ) -> Result<u8, DirectXipError> {
         let mut buffer = AlignedBuffer([0; 32]);
         let (chosen, active) = {
             let mut journal = self.journal(flash, &mut buffer.0)?;
-            let chosen = journal.prepare_boot(valid)?;
+            let mut chosen = journal.prepare_boot(vectors)?;
             let active = if journal.is_booted(Slot::A)? {
                 Slot::A
             } else {
                 Slot::B
             };
+            if !verify(chosen.index()) {
+                if chosen == active {
+                    return Err(DirectXipError::NoValidImage);
+                }
+                // The journal has recorded the trial. A second selection expires it.
+                let mut remaining = vectors;
+                remaining[chosen.index()] = false;
+                chosen = journal.prepare_boot(remaining)?;
+                if !verify(chosen.index()) {
+                    return Err(DirectXipError::NoValidImage);
+                }
+            }
             (chosen.index() as u8, active.index() as u8)
         };
         let state = BootState {
@@ -278,11 +306,38 @@ mod tests {
         assert_eq!(manager.prepare_boot(&mut flash, [true, true], 256), Ok(1));
         assert_eq!(manager.mark_running_booted(&mut flash, 1, 256), Ok(()));
         assert_eq!(manager.prepare_boot(&mut flash, [true, true], 256), Ok(1));
-        assert_eq!(manager.prepare_boot(&mut flash, [true, false], 256), Ok(0));
+        assert_eq!(
+            manager.prepare_boot(&mut flash, [true, false], 256),
+            Err(DirectXipError::NoValidImage)
+        );
         assert_eq!(
             manager.prepare_boot(&mut flash, [false, false], 256),
             Err(DirectXipError::NoValidImage)
         );
+    }
+
+    #[test]
+    fn only_a_corrupt_trial_requires_a_second_hash() {
+        let mut flash = Flash {
+            bytes: [0xff; 768],
+            interrupt_write: false,
+        };
+        let manager = BootStateManager::new(0, 256);
+        manager.mark_bank_updated(&mut flash, 1, 256).unwrap();
+        let mut checks = [1, 0].into_iter();
+        let chosen = manager.prepare_verified_boot(&mut flash, [true; 2], 256, |bank| {
+            assert_eq!(checks.next(), Some(bank));
+            bank == 0
+        });
+        assert_eq!(chosen, Ok(0));
+        assert_eq!(manager.update_slot(&mut flash), Ok(1));
+        let mut checks = 0;
+        let chosen = manager.prepare_verified_boot(&mut flash, [true; 2], 256, |bank| {
+            checks += 1;
+            bank == 1
+        });
+        assert_eq!(chosen, Err(DirectXipError::NoValidImage));
+        assert_eq!(checks, 1);
     }
 
     #[test]
@@ -292,7 +347,9 @@ mod tests {
             interrupt_write: false,
         };
         let manager = BootStateManager::new(0, 256);
+        manager.mark_bank_updated(&mut flash, 1, 256).unwrap();
         assert_eq!(manager.prepare_boot(&mut flash, [false, true], 256), Ok(1));
+        manager.mark_running_booted(&mut flash, 1, 256).unwrap();
         flash.interrupt_write = true;
         assert!(manager.mark_bank_updated(&mut flash, 0, 256).is_err());
         assert_eq!(manager.prepare_boot(&mut flash, [true, true], 256), Ok(1));

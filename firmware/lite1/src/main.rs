@@ -123,66 +123,8 @@ fn ota_flash_slots(
         product: atslite_common::ota::Product::Lite1,
     })
 }
-fn verify_boot_slots() {
-    unsafe extern "C" {
-        static __ota_app_a_slot_start: u32;
-        static __ota_app_a_slot_end: u32;
-        static __ota_app_b_slot_start: u32;
-        static __ota_app_b_slot_end: u32;
-        static __stage2_bootloader_start: u32;
-        static __stage2_bootloader_end: u32;
-    }
-    let addr = |symbol: *const u32| symbol as u32;
-    let (app_a, app_b, stage2_start, stage2_end) = {
-        (
-            addr(&raw const __ota_app_a_slot_start)..addr(&raw const __ota_app_a_slot_end),
-            addr(&raw const __ota_app_b_slot_start)..addr(&raw const __ota_app_b_slot_end),
-            addr(&raw const __stage2_bootloader_start),
-            addr(&raw const __stage2_bootloader_end),
-        )
-    };
-    let current = verify_boot_slots as *const () as usize as u32;
-    let app_start = if app_a.contains(&current) {
-        app_a.start
-    } else if app_b.contains(&current) {
-        app_b.start
-    } else {
-        panic!("running app outside configured slots")
-    };
-    let stage2_len = stage2_end - stage2_start;
-    let stage2 =
-        unsafe { core::slice::from_raw_parts(stage2_start as *const u8, stage2_len as usize) };
-    lite1_boot::verify_slot(
-        stage2,
-        stage2_start,
-        firmware_image::Component::Lite1SecureBootloader,
-    )
-    .expect("stage2 integrity check failed");
-    let mut stage2_version = [0; 3];
-    for (version, bytes) in stage2_version
-        .iter_mut()
-        .zip(stage2[23..35].chunks_exact(4))
-    {
-        *version = u32::from_le_bytes(bytes.try_into().expect("four-byte version word"));
-    }
-    assert!(
-        stage2_version >= [3, 0, 0],
-        "stage2 version older than 3.0.0"
-    );
-    let app_len = if app_start == app_a.start {
-        app_a.end - app_start
-    } else {
-        app_b.end - app_start
-    };
-    let app = unsafe { core::slice::from_raw_parts(app_start as *const u8, app_len as usize) };
-    lite1_boot::verify_slot(app, app_start, firmware_image::Component::Lite1SecureApp)
-        .expect("application integrity check failed");
-    // Network flash is unreadable from this core; the network bootloader locks its slot.
-}
-
 #[embassy_executor::main]
 async fn main(spawner: Spawner) {
-    verify_boot_slots();
     defmt::info!("Lite1 board initialization starting...");
 
     defmt::info!("Calling nrf5340_init::init()...");

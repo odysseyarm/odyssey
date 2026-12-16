@@ -5,8 +5,8 @@ edition = "2024"
 
 [dependencies]
 critical-section = "1.2"
-embassy-crypto = { git = "https://github.com/a6b6f64a/embassy", rev = "6956f911079b240f5928c7c367f2cb1bb2d6271f" }
-embassy-crypto-rustcrypto = { git = "https://github.com/a6b6f64a/embassy", rev = "6956f911079b240f5928c7c367f2cb1bb2d6271f", optional = true, features = ["embassy-crypto-aes128-ecb", "embassy-crypto-aes128-cmac", "embassy-crypto-p256-ecdh"] }
+embassy-crypto = { git = "https://github.com/a6b6f64a/embassy", rev = "71081eb31c0c185c8af712dc739f2f79bf84e0d0" }
+embassy-crypto-rustcrypto = { git = "https://github.com/a6b6f64a/embassy", rev = "71081eb31c0c185c8af712dc739f2f79bf84e0d0", optional = true, features = ["embassy-crypto-aes128-ecb", "embassy-crypto-aes128-cmac", "embassy-crypto-p256-ecdh"] }
 nrfxlib-sys = { git = "https://github.com/a6b6f64a/nrfxlib-sys", features = ["nrf5340"], optional = true }
 rand_chacha = { version = "0.3", default-features = false }
 rand_core = { version = "0.6", default-features = false }

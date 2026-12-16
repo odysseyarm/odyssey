@@ -77,4 +77,4 @@ direct-xip = ["dep:embassy-boot"]
 defmt = ["dep:defmt"]
 
 [patch.crates-io]
-embassy-boot = { git = "https://github.com/a6b6f64a/embassy", rev = "6956f911079b240f5928c7c367f2cb1bb2d6271f" }
+embassy-boot = { git = "https://github.com/a6b6f64a/embassy", rev = "71081eb31c0c185c8af712dc739f2f79bf84e0d0" }

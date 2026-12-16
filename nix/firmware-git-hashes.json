@@ -4,7 +4,7 @@
   "git+https://github.com/0e4ef622/sqpnp.git?branch=f32#1eac65c2df70802227bd79a989b23ba6bbe7e63b": "sha256-4R9J1ivtZXTPPaF+ph8c2+eKigcFYqcM0rtuEaTu0CA=",
   "git+https://github.com/a6b6f64a/aprilgrid-rs.git#8459e7d245f5c672a3bc316e2205985fae068b25": "sha256-F681NE6fZG4IiX2w8OtGyfWmrMoeTWPJ2bOHNzx+j+4=",
   "git+https://github.com/a6b6f64a/bmi2?branch=async#7c54df8575c9db97875e2dd6b37044f2cd3f2395": "sha256-SpIWCD3zqdwXmRUT4VmYBDloxcNkFj7BW3xbOa913AU=",
-  "git+https://github.com/a6b6f64a/embassy?rev=6956f911079b240f5928c7c367f2cb1bb2d6271f#6956f911079b240f5928c7c367f2cb1bb2d6271f": "sha256-vxAoQEHhNF/G1LiAZ3lpFQhPmzr1B4hPDbe1XmR/sGU=",
+  "git+https://github.com/a6b6f64a/embassy?rev=71081eb31c0c185c8af712dc739f2f79bf84e0d0#71081eb31c0c185c8af712dc739f2f79bf84e0d0": "sha256-9aH8jRHh+8dfp2MUClhic+ryh6t+bCCFgVFWTe0EXVA=",
   "git+https://github.com/a6b6f64a/gpui-goo#2ea3573c128186b678c0bd86a55125434e23e9b9": "sha256-gY/sTJO0c4DUwJNcoSFPBx7DwcFPEt6p96hGrvy3qT0=",
   "git+https://github.com/a6b6f64a/icm426xx#87e036392c4cec727cb6e81356f82322629529cc": "sha256-wSjwj4fdGnDkgjjhNoqIIhI8lFalq6+Wp12kTHl7few=",
   "git+https://github.com/a6b6f64a/kdl-rs?rev=bb49e5a671f4186046a2acb2df0342e4c0a498ab#bb49e5a671f4186046a2acb2df0342e4c0a498ab": "sha256-+utT2xiXWR5kYEcb/a0WK9UabFnw33yQXwM7/+ChdvA=",
