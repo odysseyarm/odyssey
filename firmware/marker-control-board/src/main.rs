@@ -1,8 +1,5 @@
-//! Marker control board application: marker outputs and status LED, the BLE peripheral in
-//! `ble.rs`, and USB DFU.
-//!
-//! Startup handles ordinary boot confirmation. `detach` serializes USB DFU, BLE OTA activation,
-//! and host trial confirmation through the asynchronous updater.
+//! Standalone boards use the button to switch the markers on and off.
+//! Both builds support USB DFU. Only the developer build includes Bluetooth.
 
 #![no_std]
 #![no_main]
@@ -11,19 +8,24 @@
     reason = "Cortex-M exception entrypoints require unsafe signatures"
 )]
 
+#[cfg(any(
+    all(feature = "standalone", feature = "dev-ble"),
+    not(any(feature = "standalone", feature = "dev-ble"))
+))]
+compile_error!("Select exactly one marker firmware: standalone or dev-ble");
+
+#[cfg(feature = "dev-ble")]
 mod ble;
 mod hardware;
 
 use core::cell::RefCell;
-use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use core::sync::atomic::{AtomicU8, Ordering};
 
 use better_dfu::consts::DfuAttributes;
 use better_dfu::{Reset, application};
-use embassy_boot::{
-    AlignedBuffer, BlockingFirmwareUpdater, FirmwareUpdater, FirmwareUpdaterConfig, State,
-};
-use embassy_embedded_hal::flash::partition::Partition;
+use embassy_boot::{AlignedBuffer, BlockingFirmwareUpdater, FirmwareUpdaterConfig};
 use embassy_executor::Spawner;
+#[cfg(feature = "dev-ble")]
 use embassy_futures::select::{Either3, select3};
 use embassy_nrf::config::{HfclkSource, LfclkSource};
 use embassy_nrf::interrupt::Priority;
@@ -32,21 +34,23 @@ use embassy_nrf::nvmc::Nvmc;
 use embassy_nrf::usb::Driver;
 use embassy_nrf::usb::vbus_detect::HardwareVbusDetect;
 use embassy_sync::blocking_mutex::Mutex;
-use embassy_sync::blocking_mutex::raw::{CriticalSectionRawMutex, NoopRawMutex};
-use embassy_sync::mutex::Mutex as AsyncMutex;
+use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Timer};
 use embassy_usb::types::StringIndex;
 use embassy_usb::{Builder, msos};
 use firmware_image::manufacturing::{Product, usb_serial_from_flash};
 use hardware::{DEVICE_INTERFACE_GUIDS, Irqs, Markers, force_markers_off, reset_safe};
+#[cfg(feature = "dev-ble")]
 use nrf_sdc::{self as sdc, mpsl};
 use odyssey_protocol::usb_diagnostics::{
     PRODUCT_SERIAL_INDEX, STARTUP_INDEX, STARTUP_PREFIX, VERSION_INDEX,
 };
+#[cfg(feature = "dev-ble")]
 use static_cell::StaticCell;
 
 const FIRMWARE_VERSION: [u32; 3] = odyssey_version::cargo_version!();
+#[cfg(feature = "dev-ble")]
 include!(concat!(env!("OUT_DIR"), "/owner_bonds.rs"));
 const FIRMWARE_BCD_DEVICE: u16 = odyssey_version::firmware_bcd_device(FIRMWARE_VERSION[0]);
 
@@ -75,9 +79,14 @@ impl embassy_usb::Handler for Diagnostics {
         self.text
             .push_str(match STARTUP.load(Ordering::Relaxed) {
                 1 => "Marker output initialization failed",
+                #[cfg(feature = "dev-ble")]
                 2 => "Initializing Bluetooth controller",
+                #[cfg(feature = "dev-ble")]
                 3 => "Starting Bluetooth and output services",
+                #[cfg(feature = "dev-ble")]
                 _ => "Initializing radio scheduler",
+                #[cfg(not(feature = "dev-ble"))]
+                _ => "Manual control (Bluetooth disabled)",
             })
             .ok()?;
         Some(self.text.as_str())
@@ -86,18 +95,32 @@ impl embassy_usb::Handler for Diagnostics {
 
 struct SafeDfuMarker;
 struct DeferredDfuReset;
-/// A DFU detach, OTA commit, or unconfirmed host trial keeps marker outputs off.
-pub(crate) static DFU_PENDING: AtomicBool = AtomicBool::new(false);
 static DFU_REQUEST: Signal<CriticalSectionRawMutex, ()> = Signal::new();
-pub(crate) static OTA_ACTIVE: AtomicBool = AtomicBool::new(false);
-pub(crate) static OTA_COMMITTING: AtomicBool = AtomicBool::new(false);
-static DFU_DEFERRED: AtomicBool = AtomicBool::new(false);
-pub(crate) static OTA_TRIAL: AtomicBool = AtomicBool::new(false);
-pub(crate) static OTA_COMMIT_REQUEST: Signal<CriticalSectionRawMutex, ()> = Signal::new();
-pub(crate) static OTA_COMMIT_RESULT: Signal<CriticalSectionRawMutex, bool> = Signal::new();
-pub(crate) static OTA_CONFIRM_REQUEST: Signal<CriticalSectionRawMutex, ()> = Signal::new();
-pub(crate) static OTA_CONFIRMED: Signal<CriticalSectionRawMutex, ()> = Signal::new();
-pub(crate) static OTA_RESET_REQUEST: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+
+#[cfg(feature = "dev-ble")]
+use wireless::{
+    DFU_DEFERRED, DFU_PENDING, OTA_ACTIVE, OTA_COMMIT_REQUEST, OTA_COMMIT_RESULT, OTA_COMMITTING,
+    OTA_CONFIRM_REQUEST, OTA_CONFIRMED, OTA_RESET_REQUEST, OTA_TRIAL,
+};
+
+#[cfg(feature = "dev-ble")]
+mod wireless {
+    use core::sync::atomic::AtomicBool;
+
+    use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
+    use embassy_sync::signal::Signal;
+
+    pub(crate) static DFU_PENDING: AtomicBool = AtomicBool::new(false);
+    pub(crate) static OTA_ACTIVE: AtomicBool = AtomicBool::new(false);
+    pub(crate) static OTA_COMMITTING: AtomicBool = AtomicBool::new(false);
+    pub(crate) static DFU_DEFERRED: AtomicBool = AtomicBool::new(false);
+    pub(crate) static OTA_TRIAL: AtomicBool = AtomicBool::new(false);
+    pub(crate) static OTA_COMMIT_REQUEST: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+    pub(crate) static OTA_COMMIT_RESULT: Signal<CriticalSectionRawMutex, bool> = Signal::new();
+    pub(crate) static OTA_CONFIRM_REQUEST: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+    pub(crate) static OTA_CONFIRMED: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+    pub(crate) static OTA_RESET_REQUEST: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+}
 
 impl Reset for DeferredDfuReset {
     fn sys_reset(&self) {
@@ -107,13 +130,20 @@ impl Reset for DeferredDfuReset {
 
 impl application::DfuMarker for SafeDfuMarker {
     fn mark_dfu(&mut self) {
+        #[cfg(feature = "dev-ble")]
         DFU_PENDING.store(true, Ordering::Relaxed);
         force_markers_off();
-        // Expander-driven current source and status LED only clear from the outputs task.
+        #[cfg(feature = "dev-ble")]
         ble::CHANGED.signal(());
     }
 }
 
+#[cfg(not(feature = "dev-ble"))]
+embassy_nrf::bind_interrupts!(struct VbusIrqs {
+    CLOCK_POWER => embassy_nrf::usb::vbus_detect::InterruptHandler;
+});
+
+#[cfg(feature = "dev-ble")]
 embassy_nrf::bind_interrupts!(struct RadioIrqs {
     CLOCK_POWER => mpsl::ClockInterruptHandler, embassy_nrf::usb::vbus_detect::InterruptHandler;
     EGU0_SWI0 => mpsl::LowPrioInterruptHandler;
@@ -122,6 +152,7 @@ embassy_nrf::bind_interrupts!(struct RadioIrqs {
     RTC0 => mpsl::HighPrioInterruptHandler;
 });
 
+#[cfg(feature = "dev-ble")]
 #[embassy_executor::task]
 async fn mpsl_task(mpsl: &'static mpsl::MultiprotocolServiceLayer<'static>) -> ! {
     mpsl.run().await
@@ -154,8 +185,7 @@ async fn main(spawner: Spawner) {
     );
     let button = embassy_nrf::gpio::Input::new(p.P0_11, embassy_nrf::gpio::Pull::Up);
     let (usbd, mut nvmc) = (p.USBD, p.NVMC);
-    // A single NAK here would leave the image unconfirmed and the radio parked,
-    // so the bus gets a few attempts before the board gives up on it.
+    // A transient NAK at startup needn't cause a trial rollback.
     let hardware_ready = (0..3).any(|_| markers.configure_off().is_ok());
     if !hardware_ready {
         STARTUP.store(1, Ordering::Relaxed);
@@ -166,9 +196,15 @@ async fn main(spawner: Spawner) {
         let fw_config = FirmwareUpdaterConfig::from_linkerfile_blocking(&flash, &flash);
         let mut aligned = AlignedBuffer([0; 4]);
         let mut updater = BlockingFirmwareUpdater::new(fw_config, &mut aligned.0);
-        let state = updater.get_state().unwrap_or_else(|_| reset_safe());
-        let trial = state == State::Swap && better_ota::host_trial();
-        OTA_TRIAL.store(trial, Ordering::Release);
+        #[cfg(feature = "dev-ble")]
+        let trial = {
+            let state = updater.get_state().unwrap_or_else(|_| reset_safe());
+            let trial = state == embassy_boot::State::Swap && better_ota::host_trial();
+            OTA_TRIAL.store(trial, Ordering::Release);
+            trial
+        };
+        #[cfg(not(feature = "dev-ble"))]
+        let trial = false;
         if hardware_ready && !trial && updater.mark_booted().is_err() {
             reset_safe();
         }
@@ -184,7 +220,11 @@ async fn main(spawner: Spawner) {
     config.serial_number = Some(serial);
     config.device_release = FIRMWARE_BCD_DEVICE;
     config.max_packet_size_0 = 64;
-    let driver = Driver::new(usbd, Irqs, HardwareVbusDetect::new(RadioIrqs));
+    #[cfg(feature = "dev-ble")]
+    let vbus = HardwareVbusDetect::new(RadioIrqs);
+    #[cfg(not(feature = "dev-ble"))]
+    let vbus = HardwareVbusDetect::new(VbusIrqs);
+    let driver = Driver::new(usbd, Irqs, vbus);
     let mut config_descriptor = [0; 256];
     let mut bos_descriptor = [0; 256];
     let mut msos_descriptor = [0; 512];
@@ -233,7 +273,56 @@ async fn main(spawner: Spawner) {
         },
     );
     let mut usb = builder.build();
-    let automatic = async {
+    #[cfg(not(feature = "dev-ble"))]
+    let services = async {
+        use embassy_futures::select::select;
+        use embassy_time::Instant;
+        use marker_control_board::{ButtonAction, Led, PowerButton};
+
+        let _ = spawner;
+        let controls = async {
+            if !hardware_ready {
+                core::future::pending::<()>().await;
+            }
+            let mut clicks = PowerButton::default();
+            let mut on = false;
+            let _ = markers.set_led(Led::manual(on).bits());
+            loop {
+                let low = button.is_low();
+                Timer::after_millis(30).await;
+                if low == button.is_low()
+                    && clicks.observe(low, Instant::now().as_millis()) == Some(ButtonAction::Click)
+                {
+                    on = !on;
+                    if markers.set(on).is_err() {
+                        reset_safe();
+                    }
+                    let _ = markers.set_led(Led::manual(on).bits());
+                }
+            }
+        };
+        select(DFU_REQUEST.wait(), controls).await;
+        if hardware_ready {
+            let _ = markers.set(false);
+            let _ = markers.set_led(Led::White.bits());
+        }
+        let flash = Mutex::new(RefCell::new(Nvmc::new(nvmc)));
+        let fw_config = FirmwareUpdaterConfig::from_linkerfile_blocking(&flash, &flash);
+        let mut aligned = AlignedBuffer([0; 4]);
+        let mut updater = BlockingFirmwareUpdater::new(fw_config, &mut aligned.0);
+        if updater.mark_dfu().is_err() {
+            reset_safe();
+        }
+        Timer::after_millis(u64::from(better_dfu::USB_STATUS_GRACE_MS)).await;
+        reset_safe();
+    };
+    #[cfg(feature = "dev-ble")]
+    let services = async {
+        use embassy_boot::FirmwareUpdater;
+        use embassy_embedded_hal::flash::partition::Partition;
+        use embassy_sync::blocking_mutex::raw::NoopRawMutex;
+        use embassy_sync::mutex::Mutex as AsyncMutex;
+
         let mpsl_p =
             mpsl::Peripherals::new(p.RTC0, p.TIMER0, p.TEMP, p.PPI_CH19, p.PPI_CH30, p.PPI_CH31);
         let lfclk_cfg = mpsl::raw::mpsl_clock_lfclk_cfg_t {
@@ -368,7 +457,7 @@ async fn main(spawner: Spawner) {
         };
         embassy_futures::join::join3(radio, detach, timeout).await;
     };
-    embassy_futures::join::join(usb.run(), automatic).await;
+    embassy_futures::join::join(usb.run(), services).await;
     reset_safe();
 }
 

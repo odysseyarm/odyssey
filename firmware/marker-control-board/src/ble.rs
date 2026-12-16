@@ -335,16 +335,17 @@ pub(crate) async fn outputs(mut markers: Markers<'_>) {
         let inhibited = crate::DFU_PENDING.load(Ordering::Acquire)
             || crate::OTA_ACTIVE.load(Ordering::Acquire)
             || crate::OTA_TRIAL.load(Ordering::Acquire);
-        let (on, lease, led) = state(|s| {
+        let (on, lease, (led, edge)) = state(|s| {
             (
                 s.on() && !inhibited,
                 s.deadline(),
                 if inhibited {
-                    Led::Off
+                    Led::White.blink(now)
                 } else {
                     LED_OVERRIDE
                         .lock(|cell| *cell.borrow())
-                        .unwrap_or_else(|| s.led(pairing))
+                        .map(|led| (led, None))
+                        .unwrap_or_else(|| s.led(pairing, now))
                 },
             )
         });
@@ -358,7 +359,7 @@ pub(crate) async fn outputs(mut markers: Markers<'_>) {
         if led != previous_led && markers.set_led(led.bits()).is_ok() {
             previous_led = led;
         }
-        let deadline = [lease, enrollment_deadline(now)]
+        let deadline = [lease, enrollment_deadline(now), edge]
             .into_iter()
             .flatten()
             .min();

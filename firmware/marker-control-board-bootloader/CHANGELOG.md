@@ -4,3 +4,7 @@ This file records user-visible changes in each release. The format follows [Keep
 
 <!-- next-header -->
 ## Unreleased - ReleaseDate
+
+### Changed
+
+- The status LED blinks white in USB DFU mode.

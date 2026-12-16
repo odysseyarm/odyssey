@@ -125,6 +125,11 @@ pub(crate) fn items(hub: &Hub) -> Vec<Item> {
     let mut accessories: Vec<_> = hub.accessories.iter().collect();
     accessories.sort_by_key(|(address, _)| **address);
     for (address, (info, _)) in accessories {
+        if info.ty == AccessoryType::MarkerControlBoard
+            && !crate::hub::marker_present(&hub.accessory_radios, *address)
+        {
+            continue;
+        }
         let connection = hub
             .accessory_radios
             .iter()

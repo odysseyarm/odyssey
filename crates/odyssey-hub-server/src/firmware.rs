@@ -108,6 +108,8 @@ pub enum FirmwareSourceError {
     HashMismatch { expected: String, actual: String },
     #[error("firmware size mismatch: expected {expected} bytes, received {actual}")]
     ImageSize { expected: u64, actual: u64 },
+    #[error("This marker firmware requires a USB connection.")]
+    MarkerUsbOnly,
     #[error(
         "There is no firmware pack in {dir}: {manifest} is missing. Unpack the Odyssey offline firmware pack into that folder."
     )]
@@ -343,6 +345,28 @@ pub fn read_firmware(
         expected_sha256,
         expected_size,
     )
+}
+
+/// Reads a verified marker image with room for the Bluetooth trial tag.
+///
+/// # Errors
+/// Returns pack errors or [`FirmwareSourceError::MarkerUsbOnly`] if the image
+/// lacks the aligned footer required by the OTA receiver.
+pub fn read_marker_ota(version: &str, file: &FileEntry) -> Result<Vec<u8>, FirmwareSourceError> {
+    if file.size % 8 != 4 {
+        return Err(FirmwareSourceError::MarkerUsbOnly);
+    }
+    let app = read_firmware(
+        "marker-control-board",
+        ReleaseSource::Application { version },
+        "app",
+        &file.sha256,
+        file.size,
+    )?;
+    if !app.ends_with(b"OTA5") {
+        return Err(FirmwareSourceError::MarkerUsbOnly);
+    }
+    Ok(app)
 }
 
 /// The VID/PID of the connected known device whose USB serial is `uuid` (its BLE MAC).

@@ -75,17 +75,22 @@ impl OutputState {
         self.deadline = None;
     }
 
-    /// Pairing wins over the output mode so a button hold is always acknowledged.
-    pub fn led(&self, pairing: bool) -> Led {
+    pub fn led(&self, pairing: bool, now: u64) -> (Led, Option<u64>) {
         if pairing {
-            return Led::Blue;
+            return Led::Blue.blink(now);
         }
-        match self.mode {
-            Mode::On => Led::Yellow,
-            Mode::Off => Led::Magenta,
-            Mode::Auto if self.on() => Led::Green,
-            Mode::Auto => Led::Off,
+        if self.mode != Mode::Auto {
+            return (Led::manual(self.on()), None);
         }
+        let phase = now % 3000;
+        let pulse = phase < 50;
+        let next = now - phase + if pulse { 50 } else { 3000 };
+        let led = if self.on() == pulse {
+            Led::Off
+        } else {
+            Led::Green
+        };
+        (led, Some(next))
     }
 }
 
@@ -98,19 +103,30 @@ pub enum Led {
     Green,
     Blue,
     Yellow,
-    Magenta,
     Red,
     White,
 }
 
 impl Led {
+    pub const fn manual(on: bool) -> Self {
+        if on { Self::Green } else { Self::Yellow }
+    }
+
+    pub fn blink(self, now: u64) -> (Self, Option<u64>) {
+        let phase = now % 1000;
+        if phase < 500 {
+            (self, Some(now - phase + 500))
+        } else {
+            (Self::Off, Some(now - phase + 1000))
+        }
+    }
+
     pub const fn bits(self) -> u8 {
         match self {
             Self::Off => 0,
             Self::Green => 0x40,
             Self::Blue => 0x80,
             Self::Yellow => 0x60,
-            Self::Magenta => 0xA0,
             Self::Red => 0x20,
             Self::White => 0xE0,
         }
@@ -122,17 +138,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn led_shows_pairing_first_then_manual_mode_then_demand() {
+    fn auto_inverts_the_heartbeat_while_demand_is_active() {
         let mut state = OutputState::default();
-        assert_eq!(state.led(false), Led::Off);
-        state.write_demand(&[1], 0).unwrap();
-        assert_eq!(state.led(false), Led::Green);
-        assert_eq!(state.led(true), Led::Blue);
+        assert_eq!(state.led(false, 49), (Led::Green, Some(50)));
+        assert_eq!(state.led(false, 50), (Led::Off, Some(3000)));
+        state.write_demand(&[1], 100).unwrap();
+        assert_eq!(state.led(false, 2999), (Led::Green, Some(3000)));
+        assert_eq!(state.led(false, 3000), (Led::Off, Some(3050)));
         state.click();
-        assert_eq!(state.led(false), Led::Yellow);
+        assert_eq!(state.led(false, 3000), (Led::Green, None));
         state.click();
-        assert_eq!(state.led(false), Led::Magenta);
-        assert_eq!(state.led(true), Led::Blue);
+        assert_eq!(state.led(false, 3000), (Led::Yellow, None));
+        assert_eq!(state.led(true, 3000), (Led::Blue, Some(3500)));
+        assert_eq!(state.led(true, 3500), (Led::Off, Some(4000)));
     }
 
     #[test]

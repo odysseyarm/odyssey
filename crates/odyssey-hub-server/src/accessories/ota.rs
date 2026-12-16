@@ -82,16 +82,8 @@ pub(super) async fn update(
         .files
         .get("app")
         .ok_or_else(|| "Marker manifest is missing app image".to_string())?;
-    let app = firmware::read_firmware(
-        "marker-control-board",
-        firmware::ReleaseSource::Application {
-            version: &entry.version,
-        },
-        "app",
-        &app_file.sha256,
-        app_file.size,
-    )
-    .map_err(|error| format!("Could not read verified marker app: {error}"))?;
+    let app = firmware::read_marker_ota(&entry.version, app_file)
+        .map_err(|error| format!("Could not read verified marker app: {error}"))?;
 
     let app_version = bundled;
     let app_image = firmware::ota::VerifiedImage {
