@@ -26,7 +26,7 @@ impl Wizard {
             .selected
             .as_ref()
             .and_then(|key| self.ui_state.calibration_screen(key));
-        default_screen(remembered, self.saved)
+        default_screen(remembered)
     }
 
     /// The camera Setup shows as chosen: the picked one if it is attached, or

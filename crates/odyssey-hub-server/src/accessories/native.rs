@@ -183,6 +183,56 @@ fn advertised_pairing_window(service_data: &HashMap<Uuid, Vec<u8>>) -> Option<u8
         .and_then(|data| marker_control::parse_pairing_state(data))
 }
 
+/// A board that dropped its bond answers "PIN or Key Missing" to the key `BlueZ` still holds, and
+/// `BlueZ` never re-pairs on its own. Enrolling therefore starts from a device without a bond.
+#[cfg(target_os = "linux")]
+pub(super) async fn forget_bond(peripheral: &Peripheral) -> Result<(), String> {
+    let (_, session) = bluez_async::BluetoothSession::new()
+        .await
+        .map_err(|e| e.to_string())?;
+    let path = peripheral.id().to_string();
+    let present = || async {
+        Ok::<_, String>(
+            io(session.get_devices())
+                .await?
+                .into_iter()
+                .find(|device| device.id.to_string() == path),
+        )
+    };
+    if !present().await?.is_some_and(|device| device.paired) {
+        return Ok(());
+    }
+    let adapter = path
+        .rsplit_once('/')
+        .map(|(adapter, _)| adapter.to_owned())
+        .ok_or_else(|| format!("Unexpected BlueZ device path {path}"))?;
+    let (resource, connection) =
+        dbus_tokio::connection::new_system_sync().map_err(|e| e.to_string())?;
+    let resource = tokio::spawn(resource);
+    let removed =
+        dbus::nonblock::Proxy::new("org.bluez", adapter, Duration::from_secs(5), connection)
+            .method_call::<(), _, _, _>(
+                "org.bluez.Adapter1",
+                "RemoveDevice",
+                (dbus::Path::new(path.as_str())?,),
+            )
+            .await
+            .map_err(|e| e.to_string());
+    resource.abort();
+    removed?;
+    // The marker advertises during enrollment, so scanning recreates the device object.
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while present().await?.is_none() {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        Ok::<_, String>(())
+    })
+    .await
+    .map_err(|_elapsed| {
+        "Bluetooth did not find the marker again after removing its old pairing".to_string()
+    })?
+}
+
 /// Linux needs an explicit `BlueZ` `Pair` request, btleplug exposes no bonding API.
 #[cfg(target_os = "linux")]
 pub(super) async fn pair(peripheral: &Peripheral) -> Result<(), String> {

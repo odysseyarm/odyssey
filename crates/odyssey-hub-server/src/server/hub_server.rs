@@ -527,9 +527,9 @@ mod tests {
 
     #[tokio::test]
     async fn event_rpc_demand_aggregates_screens_and_releases_idle_disconnected_clients() {
-        use odyssey_hub_server_interface::SubscribeEventsRequest;
         use odyssey_hub_server_interface::service_client::ServiceClient;
         use odyssey_hub_server_interface::service_server::ServiceServer;
+        use odyssey_hub_server_interface::{HoldMarkersRequest, SubscribeEventsRequest};
         use tokio_stream::wrappers::TcpListenerStream;
         use tokio_util::sync::CancellationToken;
 
@@ -609,6 +609,16 @@ mod tests {
         expected[usize::from(last_screen)] = 1;
         expect_counts(&mut demand, expected).await;
         drop(scoped);
+        expect_counts(&mut demand, [0; 6]).await;
+        let hold = client
+            .hold_markers(HoldMarkersRequest { screen_id: 0 })
+            .await
+            .unwrap()
+            .into_inner();
+        let mut held = [0; 6];
+        held[0] = 1;
+        expect_counts(&mut demand, held).await;
+        drop(hold);
         expect_counts(&mut demand, [0; 6]).await;
         drop(passive);
         drop(client);

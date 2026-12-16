@@ -83,7 +83,10 @@ impl Wizard {
                 self.preview = Some(*frame);
             }
             SessionEvent::Markers(frame) => self.markers = Some(*frame),
-            SessionEvent::Progress(step) => self.progress = Some(step),
+            SessionEvent::Progress(step) => {
+                self.progress = Some(step);
+                self.sync_marker_light(cx);
+            }
             SessionEvent::ScreenMeasured => {
                 self.restore_window(cx);
                 self.enter_markers(cx);

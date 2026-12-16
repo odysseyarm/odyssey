@@ -157,6 +157,8 @@ pub(crate) struct Wizard {
     /// The countdown flow. Dropping it cancels the flow.
     flow: Option<Task<()>>,
     camera_poll: Option<Task<()>>,
+    /// Keeps the markers of the chosen screen lit while the camera looks at it.
+    marker_light: Option<tokio_util::task::AbortOnDropHandle<()>>,
     finding_task: Option<Task<()>>,
     save_task: Option<Task<()>>,
     /// Event pumps and one-shot loaders that live as long as the wizard.
