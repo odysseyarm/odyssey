@@ -17,6 +17,8 @@ use embedded_storage::nor_flash::NorFlash;
 
 #[cfg(feature = "direct-xip")]
 mod journal;
+#[cfg(feature = "direct-xip")]
+pub use embassy_boot::DirectXipError;
 
 pub mod single_slot;
 
@@ -235,7 +237,7 @@ pub fn write_ota_state<F: NorFlash>(
     pending_slot: Option<u8>,
     netcore: Option<(u32, u32)>,
     page_size: u32,
-) -> Result<(), embassy_boot::DirectXipError> {
+) -> Result<(), DirectXipError> {
     let manager = BootStateManager::new(state_addr, journal_addr);
     let state = manager.read();
     write_ota_state_page(state_addr, flash, state, pending_slot, netcore, page_size)?;
