@@ -806,6 +806,9 @@ fn flash(board: &Board, images: Images, erase: Erase) -> eros::Result<()> {
     }
     let image = output(images.merged());
     provision::validate_developer_image(board, &board.path(&image))?;
+    if matches!(board.cores, Cores::Dual(_)) {
+        return flash_dual_core(board, &image, erase);
+    }
     if matches!(erase, Erase::Recover) {
         cmd::run(cmd::at(board.dir, "probe-rs").args([
             "erase",
@@ -816,25 +819,6 @@ fn flash(board: &Board, images: Images, erase: Erase) -> eros::Result<()> {
     }
     if board.name == "marker-control-board" && matches!(erase, Erase::Sector) {
         erase_marker_state(board)?;
-    }
-    if !matches!(board.flash, Flash::Merged) {
-        erase_pages(board, erase)?;
-    }
-    if matches!(board.cores, Cores::Dual(_)) {
-        // nrfjprog writes both cores from one merged hex; probe-rs times out resetting an
-        // nRF5340 whose net core stage1 holds in reset.
-        let erase_flag = if matches!(erase, Erase::Chip) {
-            "--chiperase"
-        } else {
-            "--sectorerase"
-        };
-        cmd::run(
-            cmd::at(board.dir, "nrfjprog")
-                .args(["-f", "NRF53", "--program"])
-                .arg(&image)
-                .args([erase_flag, "--verify"]),
-        )?;
-        return cmd::run(cmd::at(board.dir, "nrfjprog").args(["-f", "NRF53", "--reset"]));
     }
     let mut command = cmd::at(board.dir, "probe-rs");
     command.args([
@@ -851,6 +835,38 @@ fn flash(board: &Board, images: Images, erase: Erase) -> eros::Result<()> {
     }
     command.arg(image);
     cmd::run(&mut command)
+}
+
+fn flash_dual_core(board: &Board, image: &str, erase: Erase) -> eros::Result<()> {
+    let nordic = || {
+        let mut command = cmd::at(board.dir, "nrfjprog");
+        command.args(["-f", "NRF53"]);
+        command
+    };
+    if matches!(erase, Erase::Recover) {
+        cmd::run(nordic().args(["--coprocessor", "CP_NETWORK", "--recover"]))?;
+        cmd::run(nordic().args(["--coprocessor", "CP_APPLICATION", "--recover"]))?;
+    } else {
+        cmd::run(nordic().args([
+            "--coprocessor",
+            "CP_NETWORK",
+            "--memrd",
+            "0x01000000",
+            "--n",
+            "4",
+        ]))
+        .context("Cannot read the network core. Check SWD and power. If debug protection is enabled, use flash-recover only if erasing both cores and settings is acceptable.")?;
+    }
+    if !matches!(board.flash, Flash::Merged) {
+        erase_pages(board, erase)?;
+    }
+    let erase_flag = if matches!(erase, Erase::Chip) {
+        "--chiperase"
+    } else {
+        "--sectorerase"
+    };
+    cmd::run(nordic().args(["--program", image, erase_flag, "--verify"]))?;
+    cmd::run(nordic().arg("--pinreset"))
 }
 
 /// Erases through nrfjprog: probe-rs cannot attach while stage1 holds the net core in reset
