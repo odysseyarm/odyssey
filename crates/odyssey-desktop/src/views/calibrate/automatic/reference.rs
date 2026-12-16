@@ -69,7 +69,7 @@ impl std::fmt::Display for ReferenceError {
         f.write_str(match self {
             Self::NotALength => "Enter the length as a number, like 47.5 or 47 5/8.",
             Self::Implausible => {
-                "That length doesn't fit the line on the screen. Check the unit, and measure from the middle of one tick to the middle of the other."
+                "That length doesn't match the line on the screen. Check the unit, then measure again from the middle of one tick to the middle of the other."
             }
         })
     }

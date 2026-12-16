@@ -1,35 +1,57 @@
-//! USB-only grayscale capture. Modern firmware resumes tracking without a reboot, legacy needs one.
+//! Grayscale image capture from a tracker's camera, over USB only.
 //!
-//! Start reserves one request id: its status, optional objects and pixel chunks all
-//! use that id. Object samples, when present, precede pixels and are indexed from
-//! zero. Image-only capture sends zero object count and timestamp. Every pixel chunk
-//! repeats the complete frame header. Offsets are contiguous byte offsets in a
-//! row-major, native-camera-coordinate grayscale image. Stop uses a separate
-//! request id. A stale Stop acknowledges its generation without stopping a newer
-//! capture. Generations isolate cancelled sessions, including reused request ids.
+//! After a capture, modern firmware resumes tracking without a reboot. Legacy firmware needs a
+//! reboot.
+//!
+//! A capture runs as follows:
+//!
+//! 1. `Start` reserves a request id. The status, any object samples, and the pixel chunks all
+//!    use that id.
+//! 2. Object samples, if any, come before the pixels and are indexed from zero. An image-only
+//!    capture sends an object count and timestamp of zero.
+//! 3. Each pixel chunk repeats the complete frame header. Chunk offsets are contiguous byte
+//!    offsets into a row-major grayscale image in native camera coordinates.
+//! 4. `Stop` uses a request id of its own.
+//!
+//! Each capture has a generation. A `Stop` for an older generation is acknowledged without
+//! stopping a newer capture. Generations keep cancelled sessions apart, even when they reuse a
+//! request id.
+//!
+//! Since: Odyssey Desktop 0.7.0.
 
 use odyssey_protocol_macros::protocol_type;
 
 use crate::Port;
 
+/// Largest number of pixel bytes in one [`ImageChunk`].
+///
 /// Since: Odyssey Desktop 0.7.0.
 pub const IMAGE_CHUNK_CAPACITY: usize = 192;
+/// Maximum number of object samples in one frame.
+///
 /// Since: Odyssey Desktop 0.7.0.
 pub const MAX_IMAGE_OBJECTS: usize = 16;
+/// Maximum number of pixels in one frame: 320 by 240.
+///
 /// Since: Odyssey Desktop 0.7.0.
 pub const MAX_IMAGE_PIXELS: usize = 320 * 240;
-/// Modern firmware ends capture and restores tracking when no same-generation
-/// Renew arrives within this window. Start grants the first lease.
+/// How long a capture lease lasts, in milliseconds.
+///
+/// Modern firmware ends the capture and restores tracking if no `Renew` with the same generation
+/// arrives in time. `Start` grants the first lease.
 ///
 /// Since: Odyssey Desktop 0.7.0.
 pub const IMAGE_LEASE_TIMEOUT_MS: u64 = 5000;
-/// Viewer renewal cadence, which leaves several missed renewals before expiry.
+/// How often a viewer renews the lease, in milliseconds. A few renewals can be missed before the
+/// lease expires.
 ///
 /// Since: Odyssey Desktop 0.7.0.
 pub const IMAGE_LEASE_RENEW_INTERVAL_MS: u64 = 1000;
 
-/// One camera at a time, requesting 1..=15 FPS. Acquisition and USB backpressure
-/// can lower the delivered rate. Not supported over BLE.
+/// Camera and frame rate for a capture.
+///
+/// The requested rate is 1 to 15 FPS. Acquisition and USB backpressure can lower the delivered
+/// rate. Only one camera captures at a time, and only over USB.
 ///
 /// Since: Odyssey Desktop 0.7.0.
 #[protocol_type(no_cbor)]
@@ -40,11 +62,11 @@ pub struct ImageStreamConfig {
     pub fps: u8,
 }
 
-/// Diagnostics reported by the sensor, separate from the tracking acceptance criteria.
+/// Object diagnostics from the sensor, separate from the tracking acceptance criteria.
 ///
-/// Coordinates are native image pixels. The normalized tracking grid does not apply.
-/// `bounds`, when available, is [left, top, right, bottom]. A missing sensor field
-/// is None, never an invented value.
+/// Coordinates are in native image pixels, not the normalized tracking grid. `bounds` is
+/// `[left, top, right, bottom]`. A field that the sensor did not report is `None`, never an
+/// invented value.
 ///
 /// Since: Odyssey Desktop 0.7.0.
 #[protocol_type(no_cbor)]
@@ -63,24 +85,33 @@ pub struct ObjectFeature {
     pub is_circle: Option<bool>,
 }
 
+/// Command that starts, renews, or stops a capture.
+///
 /// Since: Odyssey Desktop 0.7.0.
 #[protocol_type(no_cbor)]
 #[cfg_attr(feature = "pyo3", pyo3::pyclass)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ImageCommand {
+    /// Starts a capture under `generation`.
+    ///
     /// Wire baseline: device protocol 0.1.6.
     Start {
         generation: u32,
         config: ImageStreamConfig,
     },
+    /// Stops the capture of `generation`.
+    ///
     /// Wire baseline: device protocol 0.1.6.
     Stop { generation: u32 },
-    /// Extends the active session's lease. Never answered, and stale generations are ignored.
+    /// Extends the lease of the active capture. The device does not answer, and it ignores a
+    /// `Renew` for an older generation.
     ///
     /// Wire baseline: device protocol 0.1.6.
     Renew { generation: u32 },
 }
 
+/// State of a capture, reported in [`ImageStatus`].
+///
 /// Since: Odyssey Desktop 0.7.0.
 #[protocol_type(no_cbor)]
 #[cfg_attr(feature = "pyo3", pyo3::pyclass(eq, eq_int))]
@@ -90,28 +121,40 @@ pub enum ImageStatusCode {
     Started,
     /// Wire baseline: device protocol 0.1.6.
     Stopped,
+    /// The device cannot capture from the requested camera.
+    ///
     /// Wire baseline: device protocol 0.1.6.
     UnsupportedCamera,
+    /// Capture needs a USB link.
+    ///
     /// Wire baseline: device protocol 0.1.6.
     UsbRequired,
+    /// The device is busy. Try again later.
+    ///
     /// Wire baseline: device protocol 0.1.6.
     Busy,
+    /// The capture could not run, for example because of an unsupported frame rate or a sensor
+    /// error.
+    ///
     /// Wire baseline: device protocol 0.1.6.
     CaptureError,
     /// Firmware does not implement image capture.
     ///
     /// Wire baseline: device protocol 0.1.6.
     Unsupported,
-    /// Pixel transfer ended, but legacy sensor image mode requires reboot/reconnect.
+    /// The pixel transfer ended, but the device must be rebooted or reconnected to leave the legacy
+    /// sensor image mode.
     ///
     /// Wire baseline: device protocol 0.1.6.
     RebootRequired,
-    /// No Renew arrived in time, so modern firmware restored tracking.
+    /// No `Renew` arrived in time, so modern firmware restored tracking.
     ///
     /// Wire baseline: device protocol 0.1.6.
     LeaseExpired,
 }
 
+/// Status of the capture of `generation`.
+///
 /// Since: Odyssey Desktop 0.7.0.
 #[protocol_type(no_cbor)]
 #[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all))]
@@ -121,8 +164,9 @@ pub struct ImageStatus {
     pub status: ImageStatusCode,
 }
 
-/// A bounded pixel payload. Only the first `len` data bytes are valid. Frames
-/// are at most 320x240, contain at most 16 objects, and never cross generations.
+/// A bounded pixel payload. Only the first `len` bytes of `data` are valid.
+///
+/// A frame is at most 320 by 240 pixels, holds at most 16 objects, and never spans generations.
 ///
 /// Since: Odyssey Desktop 0.7.0.
 #[protocol_type(no_cbor)]
@@ -132,7 +176,7 @@ pub struct ImageChunk {
     pub generation: u32,
     pub frame_id: u32,
     pub timestamp_us: u32,
-    /// Zero with `object_count=0` means no object sample was acquired.
+    /// Zero, with `object_count` also zero, means no object sample was acquired.
     pub objects_timestamp_us: u32,
     pub camera: Port,
     pub width: u16,
@@ -144,6 +188,8 @@ pub struct ImageChunk {
     pub data: [u8; IMAGE_CHUNK_CAPACITY],
 }
 
+/// One object sample of a captured frame.
+///
 /// Since: Odyssey Desktop 0.7.0.
 #[protocol_type(no_cbor)]
 #[cfg_attr(feature = "pyo3", pyo3::pyclass(get_all))]
@@ -155,10 +201,10 @@ pub struct ImageObject {
     pub feature: ObjectFeature,
 }
 
-/// An owned, validated complete frame. Objects can be acquired before or after
+/// A complete, validated frame that owns its data.
 ///
-/// the pixels: compare the wrapping device timestamps before drawing overlays.
-/// No partially received image is exposed to host consumers.
+/// Objects can be acquired before or after the pixels, so compare the wrapping device timestamps
+/// before drawing overlays. Host code never sees a partially received image.
 ///
 /// Since: Odyssey Desktop 0.7.0.
 #[cfg(feature = "std")]

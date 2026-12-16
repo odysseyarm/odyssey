@@ -100,7 +100,7 @@ impl Workspace {
             let saved_calibration_ids: Vec<_> =
                 saved.calibrations.iter().map(|(id, _)| *id).collect();
             let calibrations = calibration_assignments(state, &saved_calibration_ids);
-            (calibrations, saved_calibration_ids, error.or_else(|| corrupt.then(|| "A saved screen calibration couldn't be read. Calibrate the screen again.".to_owned())))
+            (calibrations, saved_calibration_ids, error.or_else(|| corrupt.then(|| "Couldn't read one of the saved screen calibrations. Calibrate the screen again.".to_owned())))
         });
         self.calibration_task = Some(cx.spawn(async move |this, cx| {
             let result = load.await;
@@ -113,7 +113,7 @@ impl Workspace {
                     }
                     Err(error) => {
                         this.calibration_error = Some(format!(
-                            "Couldn't read the saved calibrations. Press Check again. ({error})"
+                            "Couldn't read the saved calibrations. To try again, select Check again. ({error})"
                         ));
                     }
                 }

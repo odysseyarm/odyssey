@@ -2,9 +2,9 @@ use core::cmp::Ordering;
 
 /// Wire protocol version as three numeric components: `[major, minor, patch]`.
 ///
-/// Versions have no development suffix. Before protocol 1.0, a minor bump may break compatibility,
-/// as may a patch bump for 0.0.x. Peers in the same compatibility family use the same session
-/// and report formats. Individual control endpoints carry their own schema keys.
+/// Versions have no development suffix. Before protocol 1.0, a minor version bump may break
+/// compatibility, and so may a patch bump for 0.0.x. Peers in the same compatibility family use
+/// the same session and report formats. Individual control endpoints carry their own schema keys.
 ///
 /// Since: Unreleased.
 pub const DEVICE_PROTOCOL: [u16; 3] = [0, 7, 0];
@@ -37,7 +37,8 @@ pub const DATA_SCHEMA_HASH: [u8; 8] =
 /// Since: Unreleased.
 pub const USB_INTERFACE_PROTOCOL: u8 = 1;
 
-/// Peers must agree on the OTA frame layout. Zero in `Hello` means the link has no updater.
+/// Revision of the OTA frame layout, which peers must agree on. Zero in `Hello` means the link
+/// has no updater.
 pub const OTA_PROTOCOL_REVISION: u8 = 1;
 
 /// Wire revision of the marker pairing-window advertisement.

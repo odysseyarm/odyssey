@@ -47,7 +47,7 @@ pub(super) fn disagreement_notice(
                         div()
                             .text_lg()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child("The camera and the screen's size don't agree"),
+                            .child("The camera's measurement doesn't match the screen size"),
                     )
                     .child(
                         div()
@@ -62,7 +62,7 @@ pub(super) fn disagreement_notice(
                 div().child(
                     button(
                         "use-measured",
-                        "Use the camera's measurement instead",
+                        "Use the camera's measurement",
                         ButtonKind::Secondary,
                         p,
                     )
@@ -76,8 +76,8 @@ pub(super) fn disagreement_notice(
             .child(plain_details(
                 "review-difference",
                 p,
-                "What's the difference?",
-                vec![div().child("Use the size from the TV or the box if the whole picture is visible. If the TV cuts off the edges, use the camera's measurement.").into_any_element()],
+                "Which size should I use?",
+                vec![div().child("If the whole picture is visible, use the size from the TV or the box. If the TV cuts off the edges, use the camera's measurement.").into_any_element()],
                 difference_open,
                 cx,
             ));
@@ -93,7 +93,7 @@ pub(super) fn disagreement_notice(
                     if size_origin == Some(SizeOrigin::Reference) {
                         "Measure by hand again"
                     } else {
-                        "Settle it with a tape measure or credit card"
+                        "Measure with a tape measure or credit card"
                     },
                     ButtonKind::Secondary,
                     p,
@@ -104,7 +104,7 @@ pub(super) fn disagreement_notice(
             .child(
                 div()
                     .text_sm()
-                    .child("This takes you back to Setup and takes about 1 minute."),
+                    .child("This returns you to Setup. It takes about 1 minute."),
             ),
     );
     alert(AlertKind::Warning, p, body).into_any_element()
@@ -114,7 +114,7 @@ pub(super) fn disagreement_notice(
 pub(super) fn overscan_notice(p: &Palette) -> AnyElement {
     info_note(
         p,
-        div().child("This screen hides the edge of its picture. The size above is the whole picture the computer draws, including the part you can't see, and the calibration is for that picture. Turning off overscan in the TV's picture settings ('Just Scan' or 'PC mode') makes all of it visible, which also lets the TV's own size be used."),
+        div().child("This screen cuts off the edges of its picture. The size above, and the calibration, cover the whole picture the computer sends, including the part you can't see. To show the whole picture, turn on 'Just Scan', 'Screen Fit' or 'PC mode' in the TV's picture settings. Odyssey can then use the TV's own size."),
     )
 }
 
@@ -170,22 +170,20 @@ pub(super) fn replace_confirmation(
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(format!("{screen} already has a calibration")),
             )
-            .child(
-                div()
-                    .text_base()
-                    .child("Saving replaces it. The old calibration can't be brought back."),
-            )
+            .child(div().text_base().child(
+                "Do you want to replace it? You won't be able to recover the old calibration.",
+            ))
             .child(
                 div()
                     .flex()
                     .gap_3()
                     .child(
-                        button("replace", "Replace it", ButtonKind::Primary, p)
+                        button("replace", "Replace", ButtonKind::Primary, p)
                             .disabled(saving)
                             .on_click(act(wizard, |w, cx| w.save(true, cx))),
                     )
                     .child(
-                        button("keep-old", "Keep the old one", ButtonKind::Secondary, p)
+                        button("keep-old", "Cancel", ButtonKind::Secondary, p)
                             .disabled(saving)
                             .on_click(act(wizard, |w, cx| {
                                 w.confirm_replace = false;
@@ -202,7 +200,7 @@ pub(super) fn save_error(p: &Palette, error: &str) -> Div {
         AlertKind::Danger,
         p,
         div().text_base().child(format!(
-            "Couldn't save the calibration. Try saving it again. ({error})"
+            "Couldn't save the calibration. Try again. ({error})"
         )),
     ))
 }

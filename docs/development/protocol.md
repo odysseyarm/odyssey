@@ -6,13 +6,13 @@ use a shared OTA protocol that can run without a compatible control version.
 
 ## Protocol at a glance
 
-| Protocol detail | Rule |
+| Topic | Rule |
 |---|---|
-| Session start | The host sends [`Hello`](#session-start) first. Each peer advertises its protocol version. The host checks the device's compatibility family and checks the report layout on tracker streams. |
-| Control traffic | Each request and successful reply carries the same endpoint key and request ID in a postcard-rpc header. An event carries the key of its topic. A device answers an unsupported request with `Error::Unsupported` if it can read the request ID. |
-| Report traffic | Trackers stream measurements on a separate data channel with a one-byte tag and no RPC header. |
-| Wireless update | `Hello` advertises the OTA revision. An authorized link can carry OTA even when the peers belong to different compatibility families. |
-| Transfer | One USB transfer, one BLE SDU, or one relayed buffer carries one length-prefixed message. A compact IMU batch is one message. |
+| Session start | The host sends [`Hello`](#session-start) first, and each peer advertises its protocol version. The host checks the device's compatibility family and, on tracker streams, the report layout. |
+| Control traffic | A request and its successful reply carry the same endpoint key and request ID in a postcard-rpc header. An event carries the key of its topic. If a device can read the request ID of a request that it does not support, it answers with `Error::Unsupported`. |
+| Report traffic | Trackers stream measurements on a separate data channel. Each report has a one-byte tag and no RPC header. |
+| Wireless update | `Hello` advertises the OTA revision. An authorized link can carry OTA even when the peers are in different compatibility families. |
+| Transfer | One USB transfer, one BLE SDU, or one relayed buffer carries exactly one length-prefixed message. A compact IMU batch counts as one message. |
 | Encoding | [Postcard](https://postcard.jamesmunns.com/wire-format) encodes lengths, report tags, and message bodies. The postcard-rpc header has its own fixed layout. |
 | Version | Protocol 0.7.0 uses the `v1` wire family. |
 
@@ -28,8 +28,9 @@ data message:     tag (1 byte) │ measurement
 ```
 
 The length is a postcard `u16`. It occupies one byte below 128 and two bytes from
-128 upward. It counts the message. Readers validate that boundary and can also
-skip individual frames in concatenated input.
+128 upward. It counts the bytes of the message that follows. Readers check that
+the message ends inside the transfer, and can skip single messages in
+concatenated input.
 
 The channel that a transfer arrives on selects its decoder. No byte of a message
 says whether it is a control message or a report. [Links](#links) lists the
@@ -123,13 +124,12 @@ control transfer has the same body after a header that carries the key of
 
 ## Command keys
 
-An endpoint key is an 8-byte hash computed at compile time, and a message
-carries its 4-byte postcard-rpc `Key4` form, which XORs each pair of hash bytes.
-The hash inputs are a
-path, such as `odyssey/Request/ReadProp`, and the postcard-schema tuple of the
-request and success payloads. `ReadProp` hashes `(PropId, Prop)`, and a command
-with no input or output uses `()` for that side. The tuple defines the key, not
-the bytes sent. Each message carries only its own payload.
+An endpoint key is an 8-byte hash computed at compile time. A message carries
+its 4-byte postcard-rpc `Key4` form, which XORs each pair of hash bytes. The
+hash covers a path, such as `odyssey/Request/ReadProp`, and the postcard-schema
+tuple of the request and success payloads. `ReadProp` hashes `(PropId, Prop)`,
+and a command with no input or output uses `()` for that side. The tuple defines
+the key, not the bytes sent. Each message carries only its own payload.
 
 The receiver looks up the key before decoding the payload. Neither the Rust
 command enum's tag nor a `Result` or response enum tag goes on the wire. A
@@ -209,7 +209,7 @@ length, as the [encoded byte budgets](report-streaming.md#encoded-byte-budgets) 
 | BLE | Control L2CAP channel | Data L2CAP channel |
 | Dongle relay | `Relay` with `Channel::Control` on the dongle's control channel | `Relay` with `Channel::Data` on the dongle's data channel |
 
-The BLE channels prevent queued reports from occupying the control queue.
+BLE uses two channels so that queued reports cannot fill the control queue.
 Trackers and the dongle use a separate writer for each USB bulk IN endpoint.
 If the host stops reading reports, the control writer can still send replies.
 Legacy trackers discard queued USB replies when the connection ends.
@@ -225,39 +225,44 @@ Every link uses the shared [frame reader and writer](../../crates/odyssey-protoc
 
 ## Session start
 
-`Hello` is the first exchange on each link.
+`Hello` is the first exchange on each link. It runs as follows:
 
 1. On USB, the host reads the interface format generation before it sends
    protocol bytes.
 2. The host sends `Request::Hello` with its numeric `[major, minor, patch]` version.
 3. The device replies with `Response::Hello`.
-4. The host validates the reply and enters `Ready`, keeps an update-only link,
-   or reports why the link cannot be used.
+4. The host checks the reply. It then enters `Ready`, keeps the link for
+   updates only, or reports why the link cannot be used.
 
 | `Hello` reply field | Content |
 |---|---|
-| `kind` | Tracker, dongle, or marker board. |
+| `kind` | Device type: tracker, dongle, or marker board. |
 | `product_id`, `serial` | USB product ID and hardware UUID. |
-| `firmware_version` | The running firmware identity, including its release channel and build details. |
+| `firmware_version` | Identity of the running firmware, including its release channel and build details. |
 | `protocol` | Numeric wire protocol version that the device advertises. |
 | `data_schema_hash` | `DATA_SCHEMA_HASH` of the device build. |
 | `capabilities` | One bit per optional feature. |
-| `ota_revision` | OTA wire revision available on the link, or zero when unavailable. A dongle advertises its relay revision support. |
-| `bootloader_version`, `netcore_version` | The host uses the installed stage2 and network core identities to select update images even on an update-only link. |
+| `ota_revision` | OTA wire revision available on the link, or zero when OTA is unavailable. A dongle advertises the revision that its relay supports. |
+| `bootloader_version`, `netcore_version` | Identities of the installed stage2 bootloader and network core. The host uses them to select update images, including on an update-only link. |
 | `max_message` | Largest transfer in bytes that the device accepts on this link. |
 | `extensions` | Records of one tag byte, one length byte, and the value, at most 32 bytes in total. A receiver skips a tag that it does not define. Data that a release adds to `Hello` goes here, so the `Hello` key stays the same. |
 
 [`FirmwareVersion`](../../crates/odyssey-protocol/src/firmware_version.rs) encodes
-each identity in `Hello` and `ReadProp`. The first byte identifies the channel.
-`Unknown` (0) has no payload. Stable (1), Nightly (2), and Dev (3) carry major,
-minor, and patch as three unsigned Postcard varints. For example, `1.2.3`
-encodes as `01 01 02 03`.
+each firmware identity in `Hello` and `ReadProp`. The first byte identifies the
+release channel, and the fields after it depend on the channel. Major, minor,
+and patch are three unsigned Postcard varints.
 
-A Nightly build such as `0.1.26-nightly.20261210.t103752.gf6829a8826cc`
-also carries its UTC date and time as integers and its commit as six bytes.
-A Dev build carries an optional six-byte commit and a dirty flag.
+| First byte | Channel | Fields after the first byte |
+|---|---|---|
+| 0 | `Unknown` | None |
+| 1 | Stable | Major, minor, and patch |
+| 2 | Nightly | Major, minor, and patch, then the UTC build date and time as integers and the commit as six bytes |
+| 3 | Dev | Major, minor, and patch, then an optional six-byte commit and a dirty flag |
 
-Each peer compares the other's version with its own compatibility family. `v1`
+For example, Stable `1.2.3` encodes as `01 01 02 03`. A Nightly identity looks
+like `0.1.26-nightly.20261210.t103752.gf6829a8826cc`.
+
+Each peer checks the other's version against its own compatibility family. `v1`
 names the wire format. It does not mean protocol SemVer 1.0.0 or implementation
 maturity.
 
@@ -268,16 +273,16 @@ maturity.
 | Different compatibility family | An older device can enter `UpdateOnly` when the link offers a supported OTA revision. Otherwise the host reports `UpdateRequired`. Newer tracker firmware reports `DesktopUpdateRequired`. |
 | Missing relayed or BLE `Hello` | Use USB DFU rather than guessing the protocol. This includes marker boards without the Hello characteristic. |
 | Capability bits | Gate optional features even when the versions are compatible. |
-| Same-family data-schema mismatch | Refuse report streams on released builds while keeping control available. Development builds warn and continue. |
-| Peer message limit | Never send a transfer larger than the peer advertises. |
+| Same-family data-schema mismatch | Released builds refuse report streams and keep control available. Development builds warn and continue. |
+| Peer message limit | Never send a transfer larger than the limit that the peer advertises. |
 
 `DATA_SCHEMA_HASH` is a compile-time postcard-schema key over the seven report
 payloads in wire-tag order. It guards the reports, which carry no key of their own.
 `Hello` has its own key, so changes to other commands do not change it.
 
 [Protocol constants](../../crates/odyssey-protocol/src/version.rs) define the
-numeric wire version independently from firmware identity. Firmware identities
-may include development suffixes. Wire versions do not.
+numeric wire version separately from the firmware identity. A firmware identity
+can include a development suffix. A wire version cannot.
 
 ### Version pairs
 
@@ -294,7 +299,8 @@ three components must match.
 
 The hub exposes compatibility outcomes through `Device.gate` and the
 `control`, `dfu`, and `events_connected` fields. SDK clients must preserve those
-gates and treat unrecognized gate values as requiring a client update.
+gates and treat an unrecognized gate value as a sign that the client needs an
+update.
 Firmware pack requirements such as bootloader floors are separate
 [update checks](../../firmware/releases.md#pack-manifest-schema).
 
@@ -312,11 +318,19 @@ On a dongle link, `MarkerOta` returns no status when it queues a data write.
 An empty frame asks for the oldest outstanding notification. A missing or
 unexpected receipt fails the transfer. The host never commits on queueing alone.
 
-The status is 9 bytes: OTA revision (currently 1), error code, application slot, a flag byte
-(supported images in bits 0-2, staged images in bits 3-5), the image being received (0 none,
-1 application, 2 net core, 3 bootloader),
-and the little-endian byte offset. It does not name the running firmware or net core. The
-host reads those from `Hello`, which it repeats on every reconnect, or from
+The status is 9 bytes:
+
+| Byte | Field |
+|---|---|
+| 0 | OTA revision, currently 1 |
+| 1 | Error code |
+| 2 | Application slot |
+| 3 | Supported images in bits 0 to 2, staged images in bits 3 to 5 |
+| 4 | Image being received: 0 none, 1 application, 2 network core, 3 bootloader |
+| 5 to 8 | Byte offset, little endian |
+
+The status does not name the running firmware or network core. The host reads
+those from `Hello`, which it repeats on every reconnect, or from
 `ReadProp(NetCoreVersion)`.
 
 Trackers take at most 220 data bytes per frame. A marker link takes one GATT
@@ -359,44 +373,49 @@ broken length loses the rest of the transfer.
 
 ## Change the protocol
 
-Enum order does not affect endpoint keys, event keys, or payload bytes. The
-report tags follow the order of the first seven variants of `UnitMsg`.
+Enum order does not affect endpoint keys, event keys, or payload bytes. The one
+exception is the report tags, which follow the order of the first seven
+variants of `UnitMsg`.
 
 | Goal | Change | Effect on a peer built without it |
 |---|---|---|
 | Add a command | Add its variant and list the endpoint in the [RPC module](../../crates/odyssey-protocol/src/v1/rpc.rs). | The device answers `Error::Unsupported` for that command. Other commands are unaffected. |
 | Change a request or success payload | Update the endpoint schema. Keep the existing endpoint alongside its replacement only if deployed peers still need it. | The old key cannot invoke a handler that expects a different request or reply schema. |
-| Add a dataful variant inside an existing command | Treat it as a schema change for every endpoint that uses that type. | The enclosing endpoint key changes even for requests that do not use the new variant. |
+| Add a variant that carries data to an enum inside an existing command | Treat it as a schema change for every endpoint that uses that type. | The enclosing endpoint key changes even for requests that do not use the new variant. |
 | Change meaning without changing layout | Use a different endpoint path, or bump the compatibility family if normal traffic must stop. | The old keys cannot invoke the incompatible endpoint. |
-| Retire a command | Remove its endpoint entry and handler. | The device returns `Error::Unsupported`. No other endpoint changes. |
+| Retire a command | Remove its endpoint entry and handler. | The device answers `Error::Unsupported` for that command. No other endpoint changes. |
 | Add a value to a code enum such as `Error` or `PropId` | Add the code. | The peer decodes it as `Unknown`. No key changes. |
 | Add an event | Add its variant and list the topic in the [RPC module](../../crates/odyssey-protocol/src/v1/rpc.rs). | The peer skips the unknown key. |
 | Change an event payload | Update the topic schema. | The peer skips the event under its changed key. |
 | Add an optional feature | Add a capability bit and gate the feature on it. | The host leaves the feature off. |
-| Change a report incompatibly | Bump the compatibility family. | Normal traffic stops between those families. If a build skips the version change for a changed report, `DATA_SCHEMA_HASH` still guards report streams. |
+| Change a report incompatibly | Bump the compatibility family. | Normal traffic stops between those families. If a build changes a report without the version change, `DATA_SCHEMA_HASH` still guards report streams. |
 | Change the bootstrap incompatibly | Change the USB format generation. | The host rejects the device before decoding. |
 
 A compatible patch bump in `0.x` (except `0.0.x`), or a compatible minor or
-patch bump after 1.0, does not force a peer update. An incompatible change to
-one keyed endpoint need not block a connection if the peers can continue
-without that operation.
+patch bump after 1.0, does not require a peer update. An incompatible change to
+one keyed endpoint does not have to block a connection if the peers can
+continue without that operation.
 
 The schema hash does not encode the capacity of a bounded sequence. Sending
 more entries than a released receiver can store is an incompatible change even
 if the key or report hash stays the same. This includes the eight-report wire
 limit of `AccelBatch`.
 
-Data that decides whether a device gets an update belongs in `Hello`, because
-the `ReadProp` key hashes the whole `Prop` enum and a device from another
-compatibility family refuses it. Once a release ships `Hello`, its fields stay
-fixed, and such data goes into a new tag in `extensions`. A tag never changes
-its meaning or value layout, and the 32-byte capacity stays fixed because the
-key does not encode it. Other device data becomes a property that the host
-reads with `ReadProp`. An older device refuses an unknown `PropId`, and the host
-treats that refusal as "not available". `ota_revision` changes only when the
-OTA wire format changes. The host offers an update only to a device whose
-`ota_revision` equals its own `OTA_PROTOCOL_REVISION`, so a new revision
-requires a host that accepts both revisions or a USB update for older devices.
+Put data that decides whether a device gets an update in `Hello`. The
+`ReadProp` key hashes the whole `Prop` enum, so a device from another
+compatibility family refuses `ReadProp`. Once a release ships `Hello`, its
+fields stay fixed, and new data of this kind goes into a new tag in
+`extensions`. A tag never changes its meaning or value layout. The 32-byte
+capacity also stays fixed, because the key does not encode it.
+
+Put other device data in a property that the host reads with `ReadProp`. An
+older device refuses an unknown `PropId`, and the host treats that refusal as
+"not available".
+
+Change `ota_revision` only when the OTA wire format changes. The host offers an
+update only to a device whose `ota_revision` equals its own
+`OTA_PROTOCOL_REVISION`. A new revision therefore requires a host that accepts
+both revisions, or a USB update for older devices.
 
 Keep the `Hello`, `Error`, and baseline OTA layouts and keys stable across
 control breaks. The dongle relay envelope must still carry the update
@@ -415,13 +434,14 @@ cargo test --locked --offline -p odyssey-protocol --features schema --test schem
 ```
 
 The [schema evolution test](../../crates/odyssey-protocol/tests/schema_evolution.rs)
-checks that a changed control schema cannot dispatch as an existing command. Host tests cover decoding,
-encoding, reconstruction, ordering, and packing bounds. They do not exercise
-firmware loops or establish radio latency, USB throughput, or update recovery.
+checks that a changed control schema cannot dispatch as an existing command.
+Host tests cover decoding, encoding, reconstruction, ordering, and packing
+bounds. They do not run firmware loops, and they do not establish radio
+latency, USB throughput, or update recovery.
 
-Tracking recordings bind their header to the protocol version and data-schema
-hash. A reader rejects a missing or mismatched header. Protocol changes must
-account for that recording boundary as well.
+A tracking recording's header records the protocol version and data-schema
+hash. A reader rejects a recording whose header is missing or does not match.
+A protocol change must account for existing recordings as well.
 
 ## Size limits
 

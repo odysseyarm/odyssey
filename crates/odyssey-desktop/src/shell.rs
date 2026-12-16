@@ -177,10 +177,10 @@ impl Shell {
             .is_some_and(|wizard| wizard.read(cx).saving);
         div().absolute().size_full().flex().items_center().justify_center().bg(gpui::black().opacity(0.55))
             .child(ui::card(p).w_full().max_w(px(480.0)).m_6().gap_4()
-                .child(ui::card_title(p, if saving { "Saving calibration" } else { "Leave calibration?" }))
-                .child(div().text_sm().child(if saving { "Wait a moment. Your calibration is being saved." } else { "This stops the camera and throws away the unfinished calibration. Calibrations you already saved are kept." }))
+                .child(ui::card_title(p, if saving { "Saving calibration…" } else { "Leave calibration?" }))
+                .child(div().text_sm().child(if saving { "Wait while Odyssey saves your calibration." } else { "If you leave, Odyssey stops the camera and discards this calibration. Calibrations you already saved are kept." }))
                 .child(div().flex().flex_wrap().gap_3()
-                    .child(button("keep-calibrating", "Stay", ButtonKind::Primary, p)
+                    .child(button("keep-calibrating", "Cancel", ButtonKind::Primary, p)
                         .on_click(cx.listener(|this, _, _, cx| { this.pending_page = None; cx.notify(); })))
                     .child(button("leave-calibration", "Leave without saving", ButtonKind::Danger, p).disabled(saving)
                         .on_click(cx.listener(|this, _, window, cx| {

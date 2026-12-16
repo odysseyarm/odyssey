@@ -186,7 +186,7 @@ impl CalibrateAutomaticView {
                 wizard.read(cx),
                 "Measuring the screen",
                 "the screen",
-                "Keep the camera still. This takes a few seconds.",
+                "Keep the camera still, and don't walk in front of the screen. This takes a few seconds.",
             )
             .into_any_element(),
             Stage::Markers => self.markers.clone().into_any_element(),
@@ -196,7 +196,7 @@ impl CalibrateAutomaticView {
                 wizard.read(cx),
                 "Measuring the markers",
                 "the markers",
-                "Keep the camera still and the markers on.",
+                "Keep the camera still and leave the markers turned on.",
             )
             .into_any_element(),
             Stage::Review => {
@@ -235,7 +235,7 @@ fn header(p: &Palette, wizard: &Entity<Wizard>, demo: bool) -> impl IntoElement 
                 .child("Demo · simulated camera")
                 .tooltip(|window, cx| {
                     Tooltip::new(
-                        "A simulated camera and screen are used. Nothing real is measured.",
+                        "Odyssey is using a simulated camera and screen. Nothing real is measured.",
                     )
                     .build(window, cx)
                 }),

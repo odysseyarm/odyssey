@@ -1,5 +1,5 @@
 code_enum! {
-    /// What a [`Hello`](super::Hello) sender is.
+    /// Kind of device that sends a [`Hello`](super::Hello).
     ///
     /// Since: Unreleased.
     DeviceKind {
@@ -10,18 +10,19 @@ code_enum! {
 }
 
 code_enum! {
-    /// Why a request failed. Shared by every response.
+    /// Reason a request failed. Every refusal, from any endpoint, carries this type.
     ///
     /// Since: Unreleased.
     Error {
-        /// The receiver does not implement the request. Answer for every request a newer peer
-        /// defines that the reader could not decode.
+        /// The receiver does not implement the request. The receiver also returns this for any
+        /// request, defined by a newer peer, that it could not decode.
         Unsupported = 0,
-        /// The request decoded but a value is out of range or names nothing.
+        /// The request was decoded, but a value is out of range or does not refer to anything.
         InvalidArgument = 1,
-        /// The receiver is occupied; retry later.
+        /// The receiver is busy. Try again later.
         Busy = 2,
-        /// The receiver tried and failed: a flash write, a full bond store.
+        /// The receiver tried the request and could not complete it, for example because a flash
+        /// write failed or the bond store is full.
         Failed = 3,
     }
 }
@@ -56,7 +57,7 @@ code_enum! {
 }
 
 code_enum! {
-    /// Radio a tracker streams over.
+    /// Link a tracker streams over.
     ///
     /// Since: Unreleased.
     TransportMode {
@@ -66,41 +67,41 @@ code_enum! {
 }
 
 code_enum! {
-    /// Why pairing ended without a bond.
+    /// Reason pairing ended without a bond.
     ///
     /// Since: Unreleased.
     PairingError {
         Timeout = 0,
         Cancelled = 1,
         NotBleMode = 2,
-        /// Every bond slot is in use; remove a bond before pairing another host.
+        /// Every bond slot is in use. Remove a bond before pairing another host.
         BondsFull = 3,
     }
 }
 
 code_enum! {
-    /// Report stream a [`StreamUpdate`](super::StreamUpdate) switches.
+    /// Report stream that a [`StreamUpdate`](super::StreamUpdate) enables or disables.
     ///
-    /// `Markers` covers every marker report form: dense, sparse and the legacy two-sensor one.
+    /// `Markers` covers every marker report form: dense, sparse, and the legacy two-sensor form.
     ///
     /// Since: Unreleased.
     Stream {
         Markers = 0,
         Accel = 1,
         Impact = 2,
-        /// A battery report once a second while enabled.
+        /// One battery report per second while the stream is enabled.
         Battery = 3,
     }
 }
 
 code_enum! {
-    /// What a [`StreamUpdate`](super::StreamUpdate) does.
+    /// Whether a [`StreamUpdate`](super::StreamUpdate) enables or disables its stream.
     ///
     /// Since: Unreleased.
     StreamAction {
         Enable = 0,
         Disable = 1,
-        /// Disables every stream; the update's `stream` is ignored.
+        /// Disables every stream. The update's `stream` is ignored.
         DisableAll = 2,
     }
 }

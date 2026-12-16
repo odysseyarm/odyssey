@@ -263,7 +263,7 @@ impl Render for ZeroView {
             .w(px(320.)).overflow_y_scroll().p_4().flex().flex_col().gap_3()
             .bg(p.surface).text_color(p.fg)
             .child(card_title(p, "Zero tracker"))
-            .child(div().text_sm().text_color(p.fg_muted).child("Aim at the center of the target and press the Z key. Check that the red crosshair follows your aim, then press Save zero."))
+            .child(div().text_sm().text_color(p.fg_muted).child("Use a stable shooting position. Aim at the center of the target and press the Z key. Then aim at the center again. If the red crosshair is on the center, select Save zero."))
             .child(button("zero-return", "Back to Setup", ButtonKind::Ghost, p).small()
                 .on_click(cx.listener(|zero, _, window, cx| zero.request_close(window, cx))));
         for device in self.devices.iter().filter(|device| device.events_connected) {
@@ -345,7 +345,7 @@ impl Render for ZeroView {
         {
             let controls = controls.clone();
             sidebar = sidebar
-                .child(div().text_sm().text_color(p.fg_muted).child("If the tracker's aim is far off, its zero may be the cause. Remove the zero, then zero again."))
+                .child(div().text_sm().text_color(p.fg_muted).child("If this message stays while the tracker points at the screen, the tracker's zero may be the cause. Remove the zero, then zero again."))
                 .child(button("zero-remove-hint", "Remove zero…", ButtonKind::Secondary, p).small()
                     .disabled(busy)
                     .on_click(move |_, _, cx| controls.update(cx, DeviceControls::ask_to_remove)));
@@ -436,9 +436,9 @@ impl Render for ZeroView {
             surface = surface.child(div().absolute().size_full().flex().items_center().justify_center()
                 .bg(gpui::black().opacity(0.75))
                 .child(div().w(px(480.)).p_5().rounded_xl().bg(p.surface).text_color(p.fg).flex().flex_col().gap_3()
-                    .child(card_title(p, "Leave before saving?"))
-                    .child("The zero isn't saved yet, or Odyssey is still working on it. An unsaved zero is lost when you close Odyssey.")
-                    .child(button("zero-stay", "Stay", ButtonKind::Primary, p)
+                    .child(card_title(p, "Leave without saving?"))
+                    .child("Changes you made to the zero may not be saved. An unsaved zero is lost when you close Odyssey.")
+                    .child(button("zero-stay", "Cancel", ButtonKind::Primary, p)
                         .on_click(cx.listener(|zero, _, window, cx| { zero.exit_confirmation = false; zero.focus.focus(window, cx); cx.notify(); })))
                     .child(button("zero-leave", "Leave without saving", ButtonKind::Danger, p)
                         .on_click(cx.listener(|zero, _, window, cx| zero.leave(window, cx))))));

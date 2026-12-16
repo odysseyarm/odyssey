@@ -124,14 +124,14 @@ mod online {
                     div()
                         .text_sm()
                         .text_color(p.fg)
-                        .child("Downloaded. Restart Odyssey to switch to it.")
+                        .child("Download complete. Restart Odyssey to use the new camera software.")
                         .into_any_element(),
                 ),
                 State::Failed(error) => Some(
                     div()
                         .text_sm()
                         .text_color(p.danger_ink)
-                        .child(format!("Couldn't install the camera software. Try Download camera software again. ({error})"))
+                        .child(format!("Couldn't install the camera software. Select Download camera software to try again. ({error})"))
                         .into_any_element(),
                 ),
                 State::Ready => None,
@@ -145,7 +145,7 @@ mod online {
                 .pt_2()
                 .max_w(px(576.0))
                 .child(div().text_sm().text_color(p.fg_muted).child(format!(
-                    "Orbbec camera software version {} (about {megabytes} megabytes). \
+                    "Orbbec camera software version {} (about {megabytes} MB). \
                      Read and accept Orbbec's licence to download it.",
                     pin.version
                 )))
@@ -305,7 +305,7 @@ impl DownloadedSdkRow {
             // Either way the row redraws: gone, or marked as pending.
             Ok(Removal::Removed | Removal::AfterRestart) => None,
             Err(e) => Some(format!(
-                "Couldn't remove the camera software. Restart Odyssey and try Remove camera software again. ({e})"
+                "Couldn't remove the camera software. Restart Odyssey, then select Remove camera software again. ({e})"
             )),
         };
         self.wizard.update(cx, Wizard::request_camera_list);
@@ -327,11 +327,13 @@ impl Render for DownloadedSdkRow {
             .text_sm()
             .text_color(p.fg_muted);
         if sdk_install::removal_pending() {
-            row = row.child("The camera software Odyssey downloaded will be removed the next time Odyssey starts.");
+            row = row.child(
+                "Odyssey will remove the camera software it downloaded the next time it starts.",
+            );
         } else {
             row = row
                 .child(if sdk_install::update_pending() {
-                    "Camera software downloaded by Odyssey. A newer copy takes over the next time Odyssey starts."
+                    "Camera software downloaded by Odyssey. A newer version will be used the next time Odyssey starts."
                 } else {
                     "Camera software downloaded by Odyssey."
                 })

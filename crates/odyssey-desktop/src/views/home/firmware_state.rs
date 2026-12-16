@@ -29,7 +29,7 @@ impl FirmwareManifestModel {
                     Err(error) => {
                         tracing::warn!("Could not load the firmware pack: {error}");
                         this.error = Some(format!(
-                            "Odyssey couldn't read the firmware it was installed with. Reinstall Odyssey. ({error})"
+                            "Odyssey couldn't read the firmware files that came with it. Reinstall Odyssey. ({error})"
                         ));
                     }
                 }

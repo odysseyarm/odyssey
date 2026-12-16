@@ -1,7 +1,7 @@
 //! Wire format of the radio OTA protocol: request frames, the status reply, and the CRC-32 that
 //! guards each staged image.
 //!
-//! The device side is `Receiver` in `firmware/better-ota/src/receiver.rs`; the host side is
+//! The device side is `Receiver` in `firmware/better-ota/src/receiver.rs`. The host side is
 //! `crates/odyssey-hub-server/src/firmware/ota.rs`. Both only see byte frames, so the same codec
 //! serves every transport. `firmware/better-ota/src/lib.rs` describes the whole flow.
 //!
@@ -17,11 +17,13 @@
 //! | 5      | [`Request::Confirm`] | none                                  | 1            |
 //!
 //! The status reply is [`STATUS_LEN`] bytes. See [`Status::encode`] for the layout.
+//!
+//! Since: Unreleased.
 
 /// Largest request frame: one opcode byte, a 4-byte offset and up to 240 data bytes.
 ///
-/// A marker board takes one frame per GATT write, so this bounds only the frame codec; the
-/// control channel carries chunks of at most [`crate::v1::MAX_OTA_DATA`].
+/// A marker board takes one frame per GATT write, so this limit applies only to the frame
+/// codec. The control channel carries chunks of at most [`crate::v1::MAX_OTA_DATA`].
 ///
 /// Since: Unreleased.
 pub const MAX_FRAME: usize = 245;
@@ -45,7 +47,7 @@ pub enum Image {
 }
 
 impl Image {
-    /// Bit of this image in [`Status::supported`] and [`Status::staged`].
+    /// Returns the bit that represents this image in [`Status::supported`] and [`Status::staged`].
     ///
     /// Since: Unreleased.
     pub const fn bit(self) -> u8 {
@@ -53,7 +55,7 @@ impl Image {
     }
 }
 
-/// Result code in a [`Status`], also the error type of the request codec and the receiver.
+/// Result code in a [`Status`]. It is also the error type of the request codec and the receiver.
 ///
 /// Since: Unreleased.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -78,15 +80,15 @@ pub enum Code {
     /// The staged image does not match the CRC-32 from `Begin`. The receiver drops its staged state.
     Checksum = 8,
     /// The staged image failed the target's validity check (reset and stack vectors). The
-    /// receiver drops its staged state.
+    /// receiver drops its staged state. The codec also returns this for an unknown image byte.
     Image = 9,
     /// The request is not valid in the receiver's current state.
     State = 10,
-    /// The application has not confirmed its boot yet, so it stages nothing; the bootloader still
-    /// treats the running images as on trial. Ask again once the application has started.
+    /// The application has not confirmed its boot yet, so it stages nothing. The bootloader still
+    /// treats the running images as on trial. Ask again after the application has started.
     Starting = 11,
-    /// The application started but its motion sensor failed to initialise, so it stages nothing.
-    /// A trial boot rolls back shortly after this answer.
+    /// The application started, but its motion sensor did not initialize, so it stages nothing.
+    /// A trial boot rolls back shortly after this response.
     SensorFailed = 12,
     /// Local checks passed. The host must verify the trial identity and send `Confirm`.
     AwaitingConfirmation = 13,
@@ -100,7 +102,7 @@ impl core::fmt::Display for Code {
 impl core::error::Error for Code {}
 
 const OP_QUERY: u8 = 0;
-/// Encoded status query.
+/// The encoded [`Request::Query`] frame.
 pub const QUERY_FRAME: [u8; 1] = [OP_QUERY];
 const OP_BEGIN: u8 = 1;
 const OP_DATA: u8 = 2;
@@ -119,7 +121,7 @@ pub enum Request<'a> {
     Query,
     /// Starts a transfer of `size` bytes whose CRC-32 is `crc32`.
     Begin { image: Image, size: u32, crc32: u32 },
-    /// Next chunk of the transfer. `offset` must equal the bytes received so far.
+    /// Sends the next chunk of the transfer. `offset` must equal the bytes received so far.
     Data { offset: u32, data: &'a [u8] },
     /// Activates every fully received image on the next reset.
     Commit,
@@ -133,9 +135,9 @@ impl<'a> Request<'a> {
     ///
     /// # Errors
     ///
-    /// Returns [`Code::Image`] for an unknown image, [`Code::Size`] for a data
-    /// frame over [`MAX_FRAME`], and [`Code::InvalidFrame`] for any other
-    /// malformed frame.
+    /// Returns [`Code::Image`] if the image byte is unknown, [`Code::Size`] if a data
+    /// frame is longer than [`MAX_FRAME`], or [`Code::InvalidFrame`] if the frame is
+    /// malformed in any other way.
     ///
     /// Since: Unreleased.
     pub fn decode(frame: &'a [u8]) -> Result<Self, Code> {
@@ -212,23 +214,36 @@ impl<'a> Request<'a> {
 pub struct Status {
     /// Result of the last request. Cleared by the next successful request.
     pub error: Code,
-    /// Application slot an update would be written to: 0 for a device with a single update slot
-    /// (marker board), 1 for bank A, 2 for bank B. The host picks the matching manifest image.
+    /// Application slot that an update would be written to: 0 for a device with a single update
+    /// slot (marker board), 1 for bank A, or 2 for bank B. The host picks the matching manifest
+    /// image.
     pub app_slot: u8,
     /// Bitmask of [`Image::bit`] for the images the device can receive.
     pub supported: u8,
-    /// Bitmask of [`Image::bit`] for images fully received and verified, awaiting `Commit`.
+    /// Bitmask of [`Image::bit`] for images that are fully received and verified and are waiting
+    /// for `Commit`.
     pub staged: u8,
     /// Image of the transfer in progress.
     pub receiving: Option<Image>,
-    /// Bytes of the transfer in progress already written. The next `Data` offset.
+    /// Number of bytes of the transfer in progress already written. This is the offset of the
+    /// next `Data` frame.
     pub offset: u32,
 }
 
 impl Status {
-    /// Encodes the protocol version, result, application slot and state flags,
-    /// followed by the byte offset. The running firmware and net core identify
-    /// themselves in `Hello`, which every reconnect reads.
+    /// Encodes the status into [`STATUS_LEN`] bytes.
+    ///
+    /// | Byte | Field |
+    /// |------|-------|
+    /// | 0 | OTA revision ([`crate::OTA_PROTOCOL_REVISION`]) |
+    /// | 1 | [`Status::error`] code |
+    /// | 2 | [`Status::app_slot`] |
+    /// | 3 | [`Status::supported`] in bits 0 to 2, [`Status::staged`] in bits 3 to 5 |
+    /// | 4 | [`Status::receiving`]: 0 none, 1 application, 2 network core, 3 bootloader |
+    /// | 5 to 8 | [`Status::offset`], little endian |
+    ///
+    /// The status does not name the running firmware or network core. Both identify themselves in
+    /// `Hello`, which the host reads on every reconnect.
     ///
     /// Since: Unreleased.
     pub fn encode(self) -> [u8; STATUS_LEN] {
@@ -252,7 +267,7 @@ impl Status {
     ///
     /// # Errors
     ///
-    /// Returns [`Code::InvalidFrame`] if the length, version, slot, flags or
+    /// Returns [`Code::InvalidFrame`] if the length, version, slot, flags, or
     /// error code is invalid.
     ///
     /// Since: Unreleased.
@@ -319,7 +334,7 @@ fn code_from_byte(value: u8) -> Option<Code> {
     })
 }
 
-/// CRC-32/ISO-HDLC (the zlib and Ethernet CRC) of `bytes`.
+/// Returns the CRC-32/ISO-HDLC (the zlib and Ethernet CRC) of `bytes`.
 ///
 /// Since: Unreleased.
 pub fn crc32(bytes: &[u8]) -> u32 {
@@ -328,17 +343,23 @@ pub fn crc32(bytes: &[u8]) -> u32 {
     crc.finish()
 }
 
-/// Incremental [`crc32`], bitwise so it needs no lookup table in firmware.
+/// An incremental [`crc32`] that takes its input in pieces.
+///
+/// It works bit by bit, so firmware needs no lookup table.
 ///
 /// Since: Unreleased.
 #[derive(Clone, Copy, Debug)]
 pub struct Crc32(u32);
 
 impl Crc32 {
+    /// Creates a CRC that has no bytes written yet.
+    ///
     /// Since: Unreleased.
     pub const fn new() -> Self {
         Self(!0)
     }
+    /// Writes `bytes` into this CRC.
+    ///
     /// Since: Unreleased.
     pub fn update(&mut self, bytes: &[u8]) {
         for byte in bytes {
@@ -349,6 +370,8 @@ impl Crc32 {
             }
         }
     }
+    /// Returns the CRC-32 of the bytes written so far.
+    ///
     /// Since: Unreleased.
     pub const fn finish(self) -> u32 {
         !self.0

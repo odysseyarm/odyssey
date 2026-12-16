@@ -1,6 +1,6 @@
 # Decisions
 
-Each file records one choice between real alternatives: the facts that forced it, what was decided, what was accepted, and what was rejected and why. The rules themselves live in [Engineering](../engineering.md) and the code. A decision says why they are what they are. Read one before changing the rule it explains.
+Each file records one choice between real alternatives: the facts that forced it, what was decided, what was accepted, and what was rejected and why. The rules themselves are in [Engineering](../engineering.md) and the code; a decision explains why a rule is what it is. Read the decision before you change the rule it explains.
 
 | Decision | Title | Areas |
 |---|---|---|
@@ -14,8 +14,8 @@ Each file records one choice between real alternatives: the facts that forced it
 
 ## Adding or changing a decision
 
-- A new decision gets a short name of its own, in lowercase words joined by hyphens, as `one-nix-release.md`: what was decided, in a few words. Its title, the file's heading, says it in full. A name is never given to another decision, so `spec/decisions/one-nix-release.md` is a valid citation in code.
+- Give a new decision a short file name that says what was decided, in lowercase words joined by hyphens, such as `one-nix-release.md`. The file's heading is its title and states the decision in full. A name is never reused for another decision, so `spec/decisions/one-nix-release.md` stays valid as a citation in code.
 - Add a row to the table above, where its name falls in alphabetical order.
-- Use the shape of the files here: areas, facts, decision, accepted, rejected. No dates or history: version control has those. Past experience belongs in only as an argument ("CI measured …").
+- Use the same sections as the existing files: Areas, Facts, Decision, Accepted, and Rejected. Leave out dates and history, which version control already records. Include past experience only as an argument ("CI measured …"). Keep the Facts value-neutral: they describe the situation, and the other sections argue.
 - Keep it to the reasons. A number belongs in a decision only when the argument is about it.
-- When a decision replaces another, fold what still argues for the current design (usually the rejected option and why) into the new one, and delete the old file.
+- When a decision replaces another, move whatever still argues for the current design (usually the rejected option and why) into the new file, then delete the old file. This differs from [Nygard's decision records](https://cognitect.com/blog/2011/11/15/documenting-architecture-decisions), which keep a reversed decision and mark it as superseded. Version control keeps the old file.

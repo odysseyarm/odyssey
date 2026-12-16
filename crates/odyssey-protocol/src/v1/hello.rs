@@ -10,7 +10,7 @@ use crate::{FirmwareVersion, List};
 /// Since: Unreleased.
 pub const HELLO_EXTENSIONS_LEN: usize = 32;
 
-/// The protocol version of the host opening the link.
+/// The `Hello` that a host sends to open a link, carrying its protocol version.
 #[protocol_type(no_cbor)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HostHello {
@@ -19,26 +19,26 @@ pub struct HostHello {
 }
 
 impl HostHello {
-    /// Hello sent by this build.
+    /// The `Hello` that this build sends.
     pub const CURRENT: Self = Self {
         protocol: crate::DEVICE_PROTOCOL,
     };
 
-    /// Whether the host can use this build's normal control and sensor streams.
+    /// Returns `true` if the host can use this build's normal control and sensor streams.
     #[must_use]
     pub fn is_compatible(&self) -> bool {
         crate::version::protocol_compatibility(self.protocol).is_eq()
     }
 }
 
-/// Identity and limits of a unit, dongle or marker board, answering [`HostHello`].
+/// Identity and limits of a unit, dongle, or marker board, sent in answer to [`HostHello`].
 ///
-/// The schema stays fixed so hosts can discover the updater on older firmware. Data added
+/// The schema stays fixed, so hosts can discover the updater on older firmware. Data added
 /// after a release goes into [`Self::extensions`], which keeps the key unchanged.
 #[protocol_type(no_cbor)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Hello {
-    /// What the sender is.
+    /// Kind of device the sender is.
     pub kind: DeviceKind,
     /// USB product id, as in [`crate::ProductId`].
     pub product_id: u16,
@@ -56,11 +56,11 @@ pub struct Hello {
     pub capabilities: Capabilities,
     /// OTA revision available on this link, or zero when the link does not support OTA.
     pub ota_revision: u8,
-    /// Installed stage2 bootloader identity, unknown when unavailable.
+    /// Identity of the installed stage2 bootloader, or unknown when it is not available.
     pub bootloader_version: FirmwareVersion,
-    /// Running network-core identity, unknown when unavailable.
+    /// Identity of the running network-core firmware, or unknown when it is not available.
     pub netcore_version: FirmwareVersion,
-    /// Largest transfer in bytes the sender accepts on this link. A host never sends more.
+    /// Largest transfer, in bytes, that the sender accepts on this link. A host never sends more.
     pub max_message: u16,
     /// Records of `tag u8, length u8, value` that later builds add. A receiver skips a tag it
     /// does not define. Tags are defined in this module.
@@ -68,7 +68,8 @@ pub struct Hello {
 }
 
 impl Hello {
-    /// An identity and capability reply for this build.
+    /// Creates the `Hello` that this build sends, with unknown bootloader and network core
+    /// versions and no extensions.
     #[must_use]
     pub fn new(
         kind: DeviceKind,
@@ -98,20 +99,24 @@ impl Hello {
         }
     }
 
-    /// Compares the device's compatibility family with this build's.
+    /// Compares the device's compatibility family with this build's family.
+    ///
+    /// Returns `Ordering::Equal` if they match, `Ordering::Less` if the device's family is older,
+    /// or `Ordering::Greater` if it is newer.
     #[must_use]
     pub fn protocol_compatibility(&self) -> Ordering {
         crate::version::protocol_compatibility(self.protocol)
     }
 
-    /// The `[major, minor, patch]` of [`Self::firmware_version`], or zeros when unknown.
+    /// Returns the `[major, minor, patch]` of [`Self::firmware_version`], or zeros when it is
+    /// unknown.
     #[must_use]
     pub fn firmware_core(&self) -> [u32; 3] {
         self.firmware_version.core()
     }
 
-    /// The `(tag, value)` records of [`Self::extensions`], ending at the first record whose
-    /// length runs past the area.
+    /// Returns an iterator over the `(tag, value)` records in [`Self::extensions`]. Iteration
+    /// stops at the first record whose length runs past the end of the area.
     pub fn extension_records(&self) -> impl Iterator<Item = (u8, &[u8])> {
         let mut rest: &[u8] = &self.extensions;
         core::iter::from_fn(move || {

@@ -39,7 +39,7 @@ impl AccessoriesView {
             ) != PairingWindow::Open
         {
             self.edit_error = Some(
-                "The marker board isn't ready to pair. Hold its power button for 3 seconds and wait for 'Ready to pair'. Then try again.".into(),
+                "The marker board isn't ready to pair. Press and hold its power button for 3 seconds, until its light turns blue, then try again.".into(),
             );
             cx.notify();
             return;
@@ -69,9 +69,9 @@ impl AccessoriesView {
                     }
                     Err(error) => {
                         let hint = if info.ty == AccessoryType::MarkerControlBoard {
-                            " Hold the marker board's power button for 3 seconds. Wait for 'Ready to pair' and try again."
+                            " Press and hold the marker board's power button for 3 seconds, until its light turns blue, then try again."
                         } else {
-                            " Check that the accessory is on and nearby, then try again."
+                            " Make sure the accessory is turned on and within range, then try again."
                         };
                         this.edit_error = Some(format!(
                             "Couldn't pair the accessory. Its saved Bluetooth connection hasn't changed.{hint} ({error})"
@@ -114,7 +114,7 @@ impl AccessoriesView {
             let _ = this.update(cx, |this, cx| {
                 if let Err(error) = outcome {
                     this.edit_error = Some(format!(
-                        "Couldn't reset automatic mode. Check that the marker board is on and nearby. Then press Reset automatic mode again. ({error})"
+                        "Couldn't reset automatic mode. Make sure the marker board is turned on and within range, then select Reset automatic mode again. ({error})"
                     ));
                 }
                 this.edit_pending = false;
@@ -130,7 +130,10 @@ impl AccessoriesView {
             return;
         }
         let Some(client) = self.hub.read(cx).client() else {
-            self.marker_ota_result = Some((id, Err("Odyssey isn't ready yet.".into())));
+            self.marker_ota_result = Some((
+                id,
+                Err("Odyssey isn't ready yet. Wait a moment and try again.".into()),
+            ));
             cx.notify();
             return;
         };

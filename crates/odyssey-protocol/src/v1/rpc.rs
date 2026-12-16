@@ -22,7 +22,7 @@ use crate::image::{ImageChunk, ImageCommand, ImageObject, ImageStatus};
 use crate::marker_hint::MarkerHint;
 use crate::{DeviceName, List, ReadRegisterResponse, Register, WriteRegister, accessory};
 
-/// The wire form of a schema-derived `key`.
+/// Returns the wire form of a schema-derived `key`.
 ///
 /// Since: Unreleased.
 #[must_use]
@@ -34,16 +34,18 @@ const fn same_key(a: WireKey, b: WireKey) -> bool {
     u32::from_le_bytes(a) == u32::from_le_bytes(b)
 }
 
-/// Key of a refused request. [`Error`] encodes as a `u16` code, so added codes keep this key.
+/// Key that every refusal carries in place of its endpoint key.
+///
+/// [`Error`] encodes as a `u16` code, so adding codes does not change this key.
 ///
 /// Since: Unreleased.
 pub const ERROR_KEY: WireKey = wire_key(Key::for_path::<Error>("odyssey/Error"));
 
-/// Tracker identity and update discovery endpoint.
+/// Key of the tracker `Hello` endpoint, used for identity and update discovery.
 pub const HELLO_KEY: WireKey = wire_key(Request::HELLO);
-/// Dongle identity and update discovery endpoint.
+/// Key of the dongle `Hello` endpoint, used for identity and update discovery.
 pub const DONGLE_HELLO_KEY: WireKey = wire_key(DongleRequest::HELLO);
-/// Tracker update endpoint.
+/// Key of the tracker OTA endpoint.
 pub const OTA_KEY: WireKey = wire_key(Request::OTA);
 
 macro_rules! payload_type {
@@ -111,7 +113,7 @@ macro_rules! endpoints {
                 const $key: Key = <$ep_mod::$marker as postcard_rpc::Endpoint>::REQ_KEY;
             )*
 
-            /// Key derived from this endpoint's path, request schema, and reply schema.
+            /// Returns the key derived from this endpoint's path, request schema, and reply schema.
             #[must_use]
             pub fn key(&self) -> WireKey {
                 wire_key(self.endpoint_key())
@@ -270,7 +272,7 @@ const UNIT_REPORTS: u16 = 7;
 const TOPIC_SEQ: VarSeq = VarSeq::Seq1(0);
 
 /// Wire form of a `Relay` in both directions. A control relay follows a header with
-/// [`RELAY_KEY`]; a data relay from the dongle is this body alone.
+/// [`RELAY_KEY`]. A data relay from the dongle is this body alone.
 #[derive(serde::Deserialize, odyssey_protocol_macros::PostcardSchema)]
 struct RelayBody {
     #[serde(with = "serde_bytes")]
@@ -378,8 +380,10 @@ fn single_header(transfer: &[u8]) -> Option<(WireKey, u16, &[u8])> {
     decode_header(message)
 }
 
-/// Decodes the request of endpoint `E` from a transfer that holds exactly that one message
-/// under request ID `id`. A server that takes one endpoint links no other decoder.
+/// Returns the request of endpoint `E` in `transfer`, or `None` if the transfer does not hold
+/// exactly one such request under request ID `id`.
+///
+/// A server that handles only one endpoint does not link any other decoder.
 ///
 /// Since: Unreleased.
 #[must_use]
@@ -393,8 +397,10 @@ where
         .flatten()
 }
 
-/// Decodes the reply to endpoint `E` from a transfer that holds exactly that one message under
-/// request ID `id`. `Err` is the peer's refusal.
+/// Returns the reply to endpoint `E` in `transfer`, or `None` if the transfer does not hold
+/// exactly one such reply or refusal under request ID `id`.
+///
+/// A refusal comes back as `Err`.
 ///
 /// Since: Unreleased.
 #[must_use]
@@ -415,9 +421,10 @@ where
         .map(Ok)
 }
 
-/// Decodes the one request accepted on the marker board's Hello characteristic.
+/// Returns the host's `Hello` written to the marker board's Hello characteristic, or `None` if
+/// `transfer` is not one `Hello` request with request ID 1.
 ///
-/// Other tracker endpoints are not part of this characteristic's decoder.
+/// The characteristic decodes no other tracker endpoint.
 #[must_use]
 pub fn marker_host_hello(transfer: &[u8]) -> Option<HostHello> {
     single_request::<tracker_endpoints::HelloEp>(transfer, 1)
@@ -426,7 +433,8 @@ pub fn marker_host_hello(transfer: &[u8]) -> Option<HostHello> {
 /// Reads the key and the sequence number of every control message in `transfer` without
 /// decoding a payload. A message without a readable header yields `None`.
 ///
-/// A relay filters by endpoint with this, so it links no decoder of the traffic it forwards.
+/// A relay uses this to filter by endpoint, so it does not link a decoder for the traffic it
+/// forwards.
 ///
 /// Since: Unreleased.
 pub fn control_headers(transfer: &[u8]) -> impl Iterator<Item = Option<(WireKey, u16)>> + '_ {
@@ -443,7 +451,7 @@ pub fn control_headers(transfer: &[u8]) -> impl Iterator<Item = Option<(WireKey,
 }
 
 /// Decodes a reply or an event from the control channel. A key that is neither a known topic
-/// nor a reply to a pending request ID is an event a newer peer defines.
+/// nor a reply to a pending request ID is treated as an event that a newer peer defines.
 #[cfg(any(feature = "std", not(feature = "device")))]
 fn decode_control<R, M>(
     message: &[u8],

@@ -23,15 +23,15 @@ const CAMERA_OPTIONS: [&str; 2] = ["Near-field camera", "Wide-field camera"];
 
 fn unavailable(device: &Device, is_updating: bool) -> Option<&'static str> {
     if is_updating {
-        Some("Wait for the firmware update to finish before starting the preview.")
+        Some("Wait until the firmware update is complete, then start the preview.")
     } else if device.dfu != DfuMode::None && !device.control {
-        Some("The tracker is in update mode. Finish the update before starting the preview.")
+        Some("The tracker is in update mode. Finish the update, then start the preview.")
     } else if !device.control
         || !device.events_connected
         || device.events_transport != EventsTransport::Wired
     {
         Some(
-            "Plug the tracker directly into this computer by USB. If you see Connection settings, open it and press Use USB.",
+            "Connect the tracker directly to this computer using the USB cable. If you see Connection settings, open it and select Use USB.",
         )
     } else {
         None
@@ -211,13 +211,13 @@ impl ImageDialog {
                 if legacy {
                     "Preview is on. Restart the tracker when you're ready to track again."
                 } else {
-                    "Preview is on. Press Stop preview or Close to track again."
+                    "Preview is on. To track again, select Stop preview or Close."
                 }
                 .clone_into(&mut self.status);
             }
             SessionEvent::StartFailed(cause) => {
                 self.error = Some(format!(
-                    "Couldn't start the camera preview. Check the USB cable, then try again. ({cause})"
+                    "Couldn't start the camera preview. Check the USB connection and try again. ({cause})"
                 ));
                 if legacy {
                     "Tracking may have stopped. Restart the tracker before trying again."
@@ -284,7 +284,7 @@ impl ImageDialog {
         self.running = false;
         self.session = None;
         self.rebooting = true;
-        "Asking tracker to restart…".clone_into(&mut self.status);
+        "Restarting the tracker…".clone_into(&mut self.status);
         cx.notify();
         let device = self.device.clone();
         let client = cx.global::<HubHandle>().0.read(cx).client();
@@ -303,8 +303,8 @@ impl ImageDialog {
             .unwrap_or_else(|cause| Err(cause.to_string()));
             let _ = this.update(cx, |this, cx| {
                 match result {
-                    Ok(()) => "Wait for the tracker to reconnect by USB before checking whether tracking works again.".clone_into(&mut this.status),
-                    Err(cause) => this.error = Some(format!("Couldn't restart the tracker. Switch it off and back on. Then plug it in by USB. ({cause})")),
+                    Ok(()) => "Wait for the tracker to reconnect by USB, then check that tracking works again.".clone_into(&mut this.status),
+                    Err(cause) => this.error = Some(format!("Couldn't restart the tracker. Turn it off, wait a few seconds, then turn it back on and connect it by USB. ({cause})")),
                 }
                 this.rebooting = false;
                 cx.notify();
@@ -387,9 +387,9 @@ impl Render for ImageDialog {
                     ),
             )
             .child(help(if legacy {
-                "The PAJ7025 shows pictures 98 pixels wide and 98 pixels tall. Starting the preview stops tracking and motion readings. Restart the tracker and wait for it to reconnect by USB before tracking again or switching cameras. Saved settings stay the same. You'll lose any unsaved camera settings when you restart."
+                "This tracker's camera (PAJ7025) shows pictures 98 pixels wide and 98 pixels tall. Starting the preview stops tracking and motion readings. Before you track again or switch cameras, restart the tracker and wait for it to reconnect by USB. Restarting keeps your saved settings, but you'll lose any unsaved camera settings."
             } else {
-                "The preview pauses tracking. The tracker still reports motion and responds to settings changes. Press Stop preview or Close to track again."
+                "The preview pauses tracking. The tracker still reports motion and responds to settings changes. To track again, select Stop preview or Close."
             }.into()))
             .children(reason.map(|reason| {
                 div().text_sm().text_color(palette.danger_ink).child(reason)
@@ -423,7 +423,7 @@ impl Render for ImageDialog {
                     div()
                         .text_sm()
                         .text_color(palette.warning_ink)
-                        .child("Press Restart tracker to stop the preview and restart the tracker. Wait for it to reconnect by USB before tracking or changing settings. If Restart tracker is unavailable or doesn't work, switch the tracker off and back on. Unplugging the USB cable can leave it running on battery power.")
+                        .child("To stop the preview and restart the tracker, select Restart tracker. Wait for it to reconnect by USB before you track or change settings. If Restart tracker is unavailable or doesn't work, turn the tracker off and back on. Unplugging the USB cable can leave it running on battery power.")
                 )
                 .child(
                     div().child(

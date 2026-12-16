@@ -18,7 +18,7 @@ macro_rules! code_enum {
         }
 
         impl $name {
-            /// Numeric wire code.
+            /// Returns the numeric wire code.
             #[must_use]
             pub const fn code(self) -> u16 {
                 match self {
@@ -27,7 +27,7 @@ macro_rules! code_enum {
                 }
             }
 
-            /// Variant for a wire code; unlisted codes become `Unknown`.
+            /// Returns the variant for a wire code. Unlisted codes become `Unknown`.
             #[must_use]
             pub const fn from_code(code: u16) -> Self {
                 match code {

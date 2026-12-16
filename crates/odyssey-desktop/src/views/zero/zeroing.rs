@@ -40,9 +40,9 @@ pub(super) async fn run_operation(
         }.map_err(|error| error.to_string())?;
         loop {
             tokio::select! {
-                () = disconnected.cancelled() => return Err("The tracker went offline before it answered, so the zero may be wrong. Reconnect it and zero again.".to_owned()),
+                () = disconnected.cancelled() => return Err("The tracker disconnected before it answered, so the zero may be wrong. Reconnect it, then zero again.".to_owned()),
                 event = events.next() => {
-                    let event = event.ok_or("Odyssey lost touch with the tracker, so the zero may be wrong. Zero again.".to_owned())?
+                    let event = event.ok_or("Odyssey lost its connection to the tracker, so the zero may be wrong. Zero again.".to_owned())?
                         .map_err(|error| error.to_string())?;
                     if let Event::DeviceEvent(DeviceEvent(source, kind)) = event
                         && source.uuid == device.uuid
@@ -58,16 +58,16 @@ pub(super) async fn run_operation(
         Ok(Ok(true)) => Ok(()),
         Ok(Ok(false)) => Err(Failure {
             message: match operation {
-                Operation::Apply => "Couldn't zero. Check the tracker can see the screen's markers, then zero again.",
-                Operation::Save => "Couldn't save the zero. Stay on this screen and press Try again.",
-                Operation::Reset => "Couldn't undo the changes. Check the tracker is connected, then press Try again.",
-                Operation::Clear => "Couldn't remove the zero. Check the tracker is connected, then press Try again.",
+                Operation::Apply => "Couldn't zero. Make sure the tracker can see the screen's markers, then zero again.",
+                Operation::Save => "Couldn't save the zero. Stay on this screen and select Try again.",
+                Operation::Reset => "Couldn't undo the changes. Make sure the tracker is connected, then select Try again.",
+                Operation::Clear => "Couldn't remove the zero. Make sure the tracker is connected, then select Try again.",
             }.to_owned(),
             unknown: false,
         }),
         Ok(Err(message)) => Err(Failure { message, unknown: dispatched }),
         Err(_) => Err(Failure {
-            message: "The tracker didn't answer within 10 seconds, so the zero may be wrong. Check it is switched on and nearby, then zero again.".to_owned(),
+            message: "The tracker didn't answer within 10 seconds, so the zero may be wrong. Make sure it's turned on and nearby, then zero again.".to_owned(),
             unknown: dispatched,
         }),
     }

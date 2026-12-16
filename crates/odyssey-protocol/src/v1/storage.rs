@@ -1,6 +1,6 @@
 //! Conversions between wire types and the types firmware keeps on flash.
 //!
-//! The two sets are separate on purpose: a change to one cannot corrupt the other.
+//! The two sets are kept separate so that a change to one cannot corrupt the other.
 
 use nalgebra::Isometry3;
 use opencv_ros_camera::RosOpenCvIntrinsicsPod;

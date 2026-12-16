@@ -4,8 +4,8 @@ use super::device_controls::DeviceControls;
 use super::{TRACKING_MAX_AGE, ZeroView};
 
 const DIFFERENT_SCREEN: &str =
-    "The tracker is looking at a different screen. Point it at this one.";
-const NO_MARKERS: &str = "The tracker can't see this screen's markers yet. Check the markers are on, then point the tracker at the center.";
+    "The tracker is pointed at a different screen. Point it at this screen.";
+const NO_MARKERS: &str = "The tracker can't see this screen's markers yet. Make sure the markers are turned on, then point the tracker at the center of the target.";
 
 impl ZeroView {
     pub(super) fn sync_devices(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -123,16 +123,16 @@ impl ZeroView {
     pub(super) fn readiness_message(&self, cx: &App) -> &'static str {
         let Some(uuid) = self.selected_device else {
             return if self.devices.iter().any(|device| device.events_connected) {
-                "Choose a tracker above."
+                "Select a tracker above."
             } else {
-                "Plug in or switch on a tracker to begin."
+                "No trackers connected. Turn on a tracker or plug it in."
             };
         };
         let Some(device) = self.devices.iter().find(|device| device.uuid == uuid) else {
-            return "The tracker is offline. Plug it in or switch it on, or choose another tracker above.";
+            return "The tracker isn't connected. Turn it on or plug it in, or select another tracker above.";
         };
         if !device.events_connected {
-            return "This device isn't sending its aim. Check it is a tracker and switched on, or choose another above.";
+            return "This device isn't sending its aim. Make sure it's a tracker and it's turned on, or select another device above.";
         }
         let workspace = self.workspace.read(cx);
         if workspace.calibration_loading {
@@ -140,9 +140,9 @@ impl ZeroView {
         }
         let Some(screen) = workspace.calibrations.get(&self.monitor) else {
             return if workspace.saved_calibration_ids.is_empty() {
-                "This screen isn't calibrated yet. Go back to Setup and press Calibrate screen."
+                "This display isn't calibrated yet. Go back to Setup and select Calibrate screen."
             } else {
-                "This display has no calibration. Go back to Setup, then calibrate it or choose the display you calibrated."
+                "This display isn't calibrated yet. Go back to Setup, then calibrate it or choose the display you calibrated."
             };
         };
         if let Some(controls) = self.controls.get(&uuid) {
@@ -151,10 +151,10 @@ impl ZeroView {
                 return "Getting ready…";
             }
             if !controls.delay_loaded {
-                return "Couldn't read the shot delay. Press Reload shot delay below.";
+                return "Couldn't read the shot delay. Select Reload shot delay below.";
             }
             if controls.state.pending.is_some() {
-                return "Working. Wait a moment.";
+                return "Working…";
             }
             if controls.ready {
                 return "Ready. Aim at the center of the target and press the Z key. If nothing happens, click the target once and try again.";

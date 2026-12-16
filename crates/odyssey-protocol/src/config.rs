@@ -1,8 +1,10 @@
-//! Calibration types firmware keeps on flash. Wire counterparts are [`crate::v1::AccelConfig`]
-//! and [`crate::v1::GyroConfig`].
+//! Calibration types that firmware stores in flash. Their wire counterparts are
+//! [`crate::v1::AccelConfig`] and [`crate::v1::GyroConfig`].
 
 use odyssey_protocol_macros::protocol_type;
 
+/// Accelerometer bias, scale, and report rate as firmware stores them in flash.
+///
 /// Since: Odyssey Desktop 0.6.0.
 #[protocol_type]
 #[repr(C)]
@@ -39,6 +41,8 @@ impl Default for AccelConfig {
     }
 }
 
+/// Gyroscope bias as firmware stores it in flash.
+///
 /// Since: Odyssey Desktop 0.6.0.
 #[protocol_type]
 #[repr(C)]
