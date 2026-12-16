@@ -13,4 +13,5 @@ This file records user-visible changes in each release. The format follows [Keep
 
 ### Fixed
 
+- Load defaults in an ATS Lite1's sensor settings sets gain 3 and a maximum spot area of 500, matching the tracker's firmware, instead of gain 2 and no area limit.
 - On wide windows, Setup now shows the display picker beside the tracker controls so you can reach Zero tracker without scrolling past the display diagram.
