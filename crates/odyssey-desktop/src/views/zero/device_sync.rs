@@ -157,7 +157,11 @@ impl ZeroView {
                 return "Working…";
             }
             if controls.ready {
-                return "Ready. Aim at the center of the target and press the Z key. If nothing happens, click the target once and try again.";
+                return if self.zero_on_each_shot {
+                    "Ready. Aim at the center of the target and fire. To zero without firing, press the Z key. If the Z key does nothing, click the target once, then try again."
+                } else {
+                    "Ready. Aim at the center of the target and press the Z key. If nothing happens, click the target once, then try again."
+                };
             }
         }
         if self.tracking.get(&uuid).is_some_and(|(event, received)| {

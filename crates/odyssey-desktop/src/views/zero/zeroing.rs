@@ -111,10 +111,21 @@ impl ZeroView {
         });
     }
 
-    fn zero_if_armed(&mut self, device: &Device, impact_timestamp: u32, cx: &mut Context<Self>) {
-        if self.selected_device == Some(device.uuid) {
-            self.capture_selected(Some(impact_timestamp), cx);
+    /// While Keep zeroing on each shot is checked, every shot zeroes the selected
+    /// tracker and replaces its unsaved zero. Otherwise only an armed tracker zeroes.
+    fn zero_on_shot(&mut self, device: &Device, impact_timestamp: u32, cx: &mut Context<Self>) {
+        if self.selected_device != Some(device.uuid) || self.exit_confirmation {
+            return;
         }
+        if self.zero_on_each_shot
+            && let Some(controls) = self.controls.get(&device.uuid).cloned()
+        {
+            controls.update(cx, |controls, cx| {
+                controls.state.arm(controls.ready && !controls.pending);
+                cx.notify();
+            });
+        }
+        self.capture_selected(Some(impact_timestamp), cx);
     }
 }
 
@@ -126,7 +137,7 @@ pub(super) fn zero_on_impact(hub: &Entity<Hub>, cx: &mut Context<ZeroView>) -> T
                 Ok((device, impact)) => {
                     if this
                         .update(cx, |zero, cx| {
-                            zero.zero_if_armed(&device, impact.timestamp, cx);
+                            zero.zero_on_shot(&device, impact.timestamp, cx);
                         })
                         .is_err()
                     {

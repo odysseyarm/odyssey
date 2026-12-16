@@ -5,6 +5,10 @@ This file records user-visible changes in each release. The format follows [Keep
 <!-- next-header -->
 ## Unreleased - ReleaseDate
 
+### Changed
+
+- Zero tracker zeroes on each shot while Keep zeroing on each shot is checked: aim at the center of the target and fire as often as you need, then select Save zero. Uncheck the box to fire without changing the zero. It is checked each time Zero tracker opens and is not saved. The Z key still zeroes without a shot. Zero on next shot is no longer under Advanced settings.
+
 ### Added
 
 - Enable Remote control in Settings to select a display and tracker from a phone or laptop on the same private network and start calibration or Zero on the TV.

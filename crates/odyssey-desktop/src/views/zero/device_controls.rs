@@ -194,8 +194,7 @@ impl DeviceControls {
             Some(Operation::Apply) => {
                 self.state.error = None;
                 self.state.retry = None;
-                self.state.notice =
-                    Some("Aim at the center of the target and press the Z key again.");
+                self.state.notice = Some("Aim at the center of the target and zero again.");
             }
             Some(operation @ (Operation::Reset | Operation::Clear)) => {
                 self.confirmation = Some(operation);
@@ -289,25 +288,40 @@ impl Render for DeviceControls {
             })),
         );
         if self.advanced {
-            body = body.child(div().text_sm().text_color(p.fg_muted).child("To zero from a shot instead of the Z key, select Zero on next shot, then fire at the center of the target."))
-                .child(button("zero-arm-shot", "Zero on next shot", ButtonKind::Secondary, p)
-                    .disabled(busy || !self.ready || self.state.armed)
-                    .on_click(cx.listener(|controls, _, _, cx| {
-                        controls.state.arm(controls.ready);
-                        cx.notify();
-                    })))
-                .child(div().text_sm().text_color(p.fg_muted).child("Odyssey reads your aim this many milliseconds before each shot."))
+            body = body
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(p.fg_muted)
+                        .child("Odyssey reads your aim this many milliseconds before each shot."),
+                )
                 .child(self.shot_delay_row(p, cx))
                 .child({
                     let mut actions = div().flex().flex_wrap().gap_2();
                     if self.state.unsaved {
-                        actions = actions.child(button("zero-reset", "Undo unsaved changes…", ButtonKind::Secondary, p).small()
+                        actions = actions.child(
+                            button(
+                                "zero-reset",
+                                "Undo unsaved changes…",
+                                ButtonKind::Secondary,
+                                p,
+                            )
+                            .small()
                             .disabled(busy || !self.connected || self.state.armed)
-                            .on_click(cx.listener(|controls, _, _, cx| { controls.confirmation = Some(Operation::Reset); cx.notify(); })));
+                            .on_click(cx.listener(
+                                |controls, _, _, cx| {
+                                    controls.confirmation = Some(Operation::Reset);
+                                    cx.notify();
+                                },
+                            )),
+                        );
                     }
-                    actions.child(button("zero-clear", "Remove zero…", ButtonKind::Secondary, p).small()
-                        .disabled(busy || !self.connected || self.state.armed)
-                        .on_click(cx.listener(|controls, _, _, cx| controls.ask_to_remove(cx))))
+                    actions.child(
+                        button("zero-clear", "Remove zero…", ButtonKind::Secondary, p)
+                            .small()
+                            .disabled(busy || !self.connected || self.state.armed)
+                            .on_click(cx.listener(|controls, _, _, cx| controls.ask_to_remove(cx))),
+                    )
                 });
             if let Some(notice) = self.delay_notice {
                 body = body.child(div().text_sm().text_color(p.fg_muted).child(notice));
