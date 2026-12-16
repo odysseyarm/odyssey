@@ -140,9 +140,17 @@ fn main() -> ! {
         ));
     });
     let mut usb = builder.build();
-    embassy_futures::block_on(embassy_futures::join::join(
+    let indicator = async {
+        let mut white = true;
+        while hardware_ready && markers.set_led(if white { 0xE0 } else { 0 }).is_ok() {
+            white = !white;
+            embassy_time::Timer::after_millis(500).await;
+        }
+    };
+    embassy_futures::block_on(embassy_futures::join::join3(
         usb.run(),
         better_dfu::run_reset(),
+        indicator,
     ))
     .1
 }

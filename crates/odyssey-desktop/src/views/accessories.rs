@@ -29,7 +29,7 @@ use odyssey_hub_server::firmware;
 use status_chip::status_chip;
 
 use crate::components::ui::{ButtonKind, button, card, card_title, page};
-use crate::hub::{Hub, HubHandle};
+use crate::hub::{Hub, HubHandle, marker_present};
 use crate::runtime;
 use crate::theme::{Palette, palette};
 use crate::views::calibrate::automatic::screens::{SCREEN_COUNT, screen_label};
@@ -455,6 +455,26 @@ impl AccessoriesView {
         let row_id =
             |part: &'static str| -> ElementId { (ElementId::from(mac.clone()), part).into() };
 
+        let forget = button(
+            row_id("remove"),
+            "Forget accessory",
+            ButtonKind::Secondary,
+            p,
+        )
+        .small()
+        .disabled(self.edit_pending)
+        .on_click(cx.listener(move |this, _, _, cx| this.remove(id, cx)));
+        if info.ty == AccessoryType::MarkerControlBoard && !marker_present(radios, id) {
+            return div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .py_3()
+                .child(format!("{} ({mac}) · Not within range", info.name))
+                .child(forget)
+                .into_any_element();
+        }
+
         let mut badges =
             div()
                 .flex()
@@ -506,17 +526,7 @@ impl AccessoriesView {
             );
         }
         let marker = info.ty == AccessoryType::MarkerControlBoard;
-        let mut actions = div().flex().items_center().gap_2().child(
-            button(
-                row_id("remove"),
-                "Forget accessory",
-                ButtonKind::Secondary,
-                p,
-            )
-            .small()
-            .disabled(self.edit_pending)
-            .on_click(cx.listener(move |this, _, _, cx| this.remove(id, cx))),
-        );
+        let mut actions = div().flex().items_center().gap_2().child(forget);
         let installed = connection
             .and_then(|connection| connection.firmware_version.as_deref())
             .and_then(|version| version.parse::<FirmwareVersion>().ok());
@@ -767,11 +777,23 @@ impl Render for AccessoriesView {
                 .text_color(p.fg_muted)
                 .child(text.to_string())
         };
+        let marker_available = nearby
+            .iter()
+            .any(|entry| entry.accessory.ty == AccessoryType::MarkerControlBoard);
+        let pair_help = if marker_available {
+            "Find the accessory under Nearby, choose this computer's Bluetooth or an Odyssey dongle, then select Pair. For a marker board, first press and hold its power button for 3 seconds, until its light turns blue and Ready to pair appears. Keep the accessory within range until pairing finishes."
+        } else {
+            "Find the accessory under Nearby, choose this computer's Bluetooth or an Odyssey dongle, then select Pair. Keep the accessory within range until pairing finishes."
+        };
         let mut groups = vec![
             card(p)
                 .child(card_title(p, "Pair accessories"))
-                .child(empty("Find the accessory under Nearby, choose this computer's Bluetooth or an Odyssey dongle, then select Pair. For a marker board, first press and hold its power button for 3 seconds, until its light turns blue and Ready to pair appears. Keep the accessory within range until pairing finishes."))
-                .child(empty("To see the status and limits of each Bluetooth connection, open Devices."))
+                .child(empty(pair_help))
+                .when(marker_available, |card| {
+                    card.child(empty(
+                        "To see the status and limits of each Bluetooth connection, open Devices.",
+                    ))
+                })
                 .into_any_element(),
         ];
         if let Some(error) = &self.hub.read(cx).accessory_radio_error {
@@ -794,15 +816,24 @@ impl Render for AccessoriesView {
             );
         }
         for (first_party, title) in [(true, "Odyssey"), (false, "Other brands")] {
+            if first_party
+                && !marker_available
+                && !self.infos.values().any(|info| info.ty.is_first_party())
+            {
+                continue;
+            }
             let supported = AccessoryType::ALL
                 .iter()
                 .filter(|ty| ty.is_first_party() == first_party)
+                .filter(|ty| **ty != AccessoryType::MarkerControlBoard || marker_available)
                 .map(|ty| ty.name())
                 .collect::<Vec<_>>()
                 .join(", ");
             let mut group = card(p)
                 .child(card_title(p, title))
-                .child(empty(&format!("Works with: {supported}")))
+                .when(!supported.is_empty(), |card| {
+                    card.child(empty(&format!("Works with: {supported}")))
+                })
                 .child(
                     div()
                         .mt_4()
@@ -841,9 +872,7 @@ impl Render for AccessoriesView {
                 .filter(|entry| entry.accessory.ty.is_first_party() == first_party)
                 .collect();
             if addable.is_empty() {
-                group = group.child(empty(
-                    "No new accessories found. Make sure the accessory is turned on and ready to pair.",
-                ));
+                group = group.child(empty("No new accessories found."));
             } else {
                 let rows: Vec<_> = addable
                     .into_iter()
@@ -858,7 +887,7 @@ impl Render for AccessoriesView {
         page(
             p,
             "Accessories",
-            Some("Pair marker boards and other Bluetooth accessories.".into()),
+            Some("Manage saved accessories and pair new ones.".into()),
             groups,
         )
     }
@@ -868,16 +897,15 @@ impl Render for AccessoriesView {
 fn marker_bundled_version() -> Option<FirmwareVersion> {
     let manifest = firmware::load_manifest().ok()?;
     let desktop = semver::Version::parse(env!("ODYSSEY_BUILD_VERSION")).ok()?;
-    firmware::select_firmware(
+    let entry = firmware::select_firmware(
         &manifest,
         "marker-control-board",
         &desktop,
         &semver::Version::new(0, 0, 0),
     )
-    .offered?
-    .version
-    .parse()
-    .ok()
+    .offered?;
+    firmware::read_marker_ota(&entry.version, entry.files.get("app")?).ok()?;
+    entry.version.parse().ok()
 }
 #[cfg(test)]
 mod tests {
@@ -904,6 +932,28 @@ mod tests {
             }],
             error: None,
         }
+    }
+
+    #[test]
+    fn a_saved_board_needs_a_live_advertisement_or_connection() {
+        let mut radio = discovered_radio("usb", "Odyssey Markers");
+        let address = [1; 6];
+        assert!(marker_present(std::slice::from_ref(&radio), address));
+        assert!(!marker_present(std::slice::from_ref(&radio), [2; 6]));
+        radio.nearby.clear();
+        radio
+            .connections
+            .push(odyssey_hub_common::accessory::AccessoryConnectionInfo {
+                address,
+                state: AccessoryConnectionState::Idle,
+                error: None,
+                firmware_version: Some("0.1.3".into()),
+            });
+        assert!(!marker_present(std::slice::from_ref(&radio), address));
+        radio.connections[0].state = AccessoryConnectionState::Connected;
+        assert!(marker_present(std::slice::from_ref(&radio), address));
+        radio.available = false;
+        assert!(!marker_present(&[radio], address));
     }
 
     #[test]

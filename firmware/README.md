@@ -389,13 +389,35 @@ one USB DFU bootloader, with no network core and no staged bootloader. The sourc
 and the GPIO mapping and PCAL6408A current selection match that revision.
 
 Cold start, reset, DFU entry, and the fault handlers all force the four IR
-outputs low. Cold start selects **Auto** with outputs off. A complete debounced
-click of the power button cycles **Auto → On → Off → Auto**, and a button that
-is already held at boot is ignored until it is released. Manual On overrides
-automatic demand. Going back to Auto discards old demand, so the outputs stay
-off until a fresh lease arrives. The radio stays available in Auto and Off, even
-without USB power, because these modes do not enter System OFF. USB DFU runtime
-stays available whenever USB is attached.
+outputs low. The standard firmware starts with the markers **Off** and the
+status LED **yellow**. Press and release the button to turn the markers **On**
+and the LED **green**. Press it again to turn them off. The application ignores
+a button held through startup until you release it.
+
+The standard build leaves out Bluetooth. No button sequence enables it. Desktop
+shows the board on Devices for USB diagnostics and firmware updates. During
+calibration, turn the markers on by hand. The USB DFU bootloader blinks white.
+
+### Bluetooth development boards
+
+For authorized radio testing, build the application separately from the
+standard release images:
+
+```sh
+cd firmware/marker-control-board
+cargo build --release -Zbuild-std -Zbuild-std-features=optimize_for_size \
+  --no-default-features --features dev-ble --target-dir target/dev-ble
+```
+
+The development image is `target/dev-ble/thumbv7em-none-eabihf/release/app`.
+Keep it out of release packs. Installing the standard application over USB
+restores manual operation. USB DFU checks the image hash but does not
+authenticate the publisher.
+
+The development build starts in **Auto**. Each short click advances through
+**Auto → On → Off → Auto**. Returning to Auto discards the previous demand.
+Bluetooth stays available in all three modes, even without USB power. Desktop
+shows wireless controls when it sees the board advertising or connected.
 
 The board advertises **Odyssey Markers** with a stable FICR-derived static-random
 address and accepts one GATT central.
@@ -435,9 +457,9 @@ ODYSSEY_HIL_MARKER=C0:48:4D:00:00:01 cargo test -p odyssey-cli bonded_marker_acc
 To clear the owner bond (in flash and in the BLE host's table) and open a
 fresh enrollment window, press and hold the power button for 10 seconds, until
 the LED flashes white four times. The LED is red from the 3-second mark until
-the clear, and blue after the white flashes. If you release the button before 10
-seconds, the bond is kept, and the enrollment window from the 3-second mark
-stays open.
+the clear, and blinks blue after the white flashes. If you release the button
+between 3 and 10 seconds, the bond is kept, and the enrollment window stays
+open.
 
 Locked boards remain discoverable. The advertisement carries 128-bit service
 data (AD type `0x21`) for the marker service UUID: version `1`, followed by one
@@ -447,21 +469,11 @@ service data in place when enrollment opens or closes and on each countdown
 tick, without stopping advertising. Desktop enrollment goes by the deadline
 the selected radio reports. Discovering a board is not enough.
 
-The RGB status LED (PCAL6408A P5 red, P6 green, P7 blue, per schematic 117-27606
-rev B) shows the board state. Blue and red take priority over the other colors.
-
-| LED | Board state |
-|---|---|
-| Blue | Enrollment window open |
-| Red | Button held toward a bond clear |
-| Green | Outputs on from hub demand |
-| Yellow | Manual On |
-| Magenta | Manual Off |
-| Dark | Idle Auto |
-
-The expander has no PWM, so colors are on/off mixes. If the markers stay lit or
-dark while the hub shows Idle, check the LED. Yellow or magenta means a short
-button click left the board in manual On or Off.
+In Auto, the green LED flashes for 50 ms every 3 seconds while idle. When the
+hub turns the markers on, the LED stays green except for a 50 ms gap every
+3 seconds. A steady green or yellow light means the button has taken control.
+The LED blinks white during a wireless update. The PCAL6408A drives red on
+P5, green on P6, and blue on P7 without PWM (schematic 117-27606 rev B).
 
 Pairing is LE Secure Connections Just Works. The link is encrypted and bonded,
 but it does not keep out an active attacker who races the three-minute window.
@@ -470,7 +482,9 @@ bond when a board is enrolled elsewhere, so forget the board in the OS before
 you enroll it again. Desktop connects to a board only while its screen has demand or
 during enrollment, and it disconnects after acknowledging OFF.
 
-To build without writing to hardware, run:
+### Standard builds and USB updates
+
+To build without writing to hardware, run this from the repository root:
 
 ```sh
 cargo xtask firmware marker-control-board check
@@ -518,7 +532,7 @@ full-chip erase loses both the label record and the owner. After one, restore
 the record from the production log and re-enroll the board.
 
 Interrupted swaps resume. The board checks the outputs and current driver
-before it confirms a trial. For Bluetooth updates, the bonded owner must also
+before it confirms a trial. For a Bluetooth trial on a development board, the bonded owner must also
 reconnect and approve the new application within 90 seconds. Until then, the
 outputs stay off and the board refuses further staging. A timeout resets the
 board and reverts the swap. USB DFU recovery needs no Bluetooth connection.
@@ -671,8 +685,8 @@ Odyssey Desktop reads the app images, and for ATS Lite also the net-core and
 stage2 bootloader images, from the firmware pack it was installed with. It
 verifies their size and SHA-256, then stages them over an encrypted,
 owner-authorized BLE link. For an ATS Lite plugged in over USB, it stages them
-over the USB control link instead. Marker control boards accept a system
-Bluetooth controller or an Odyssey dongle. ATS Lite boards use an Odyssey
+over the USB control link instead. Marker boards running `dev-ble` accept a
+system Bluetooth controller or an Odyssey dongle. ATS Lite boards use an Odyssey
 dongle or, on Linux, the computer's own Bluetooth adapter once it is paired
 from Desktop ("Pair this computer"). The dongle relays packets and is not an
 OTA receiver. The marker and ATS Lite applications share the transfer library.
@@ -687,9 +701,11 @@ characteristic, BlueZ has cached an old layout that lacks the notification
 descriptor and points at the wrong Hello handle. To resolve this issue, remove
 the marker from Bluetooth settings and enroll it again.
 
-The application binary ends with `OTA5` followed in flash by a reserved word
-on the same erase page. USB DFU leaves that word erased. OTA writes `HOST`
-there before activation. The application checks it only during a trial.
+An OTA-capable application binary ends with `OTA5` followed in flash by a
+reserved word on the same erase page. USB DFU leaves that word erased. OTA
+writes `HOST` there before activation. The application checks it only during a
+trial. The standard marker application has no OTA footer, so Desktop offers
+it only over USB.
 
 ATS Lite stores multiple owner bonds and refuses another host when its bond
 table is full. [`slot-table`](slot-table/src/lib.rs) implements slot selection.
