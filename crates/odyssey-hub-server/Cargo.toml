@@ -55,7 +55,7 @@ btleplug = { workspace = true }
 uuid = { workspace = true }
 heapless = { workspace = true }
 eros = { workspace = true }
-dfu-core = { version = "0.8", features = ["std", "async"] }
+dfu-core = { version = "0.11", features = ["std", "async"] }
 dfu-nusb = { workspace = true, features = ["tokio"] }
 sha2 = { workspace = true }
 hex = { workspace = true }

@@ -30,7 +30,7 @@ mod transport;
 use std::collections::HashMap;
 use std::fmt::Display;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use btleplug::platform::Peripheral;
 use odyssey_hub_common::accessory::{
@@ -54,6 +54,7 @@ use crate::dongle_list::DongleList;
 const MANTIS_SHOT_MARKER: u8 = wire::MANTIS_SHOT_MARKER;
 const ACCESSORY_IMPACT_TIMESTAMP: u32 = u32::MAX;
 const MARKER_RENEW_INTERVAL: Duration = Duration::from_millis(marker_control::RENEW_MILLIS);
+const PROBE_RETRY: Duration = Duration::from_secs(10);
 pub(crate) type MarkerDemandCounts = [usize; (odyssey_common::MAX_SCREEN_ID + 1) as usize];
 
 #[derive(Clone)]
@@ -102,6 +103,8 @@ impl Drop for MarkerDemandGuard {
 enum OneShotAction {
     Enroll,
     ResetMarkerMode,
+    /// Reads the firmware version a marker reports, so Desktop can tell whether an update applies.
+    MarkerVersion,
     /// The marker update reports its outcome message through its own channel;
     /// the one-shot reply only carries the radio the operation ran on.
     MarkerOta {
@@ -253,6 +256,10 @@ enum RadioEvent {
         error: Option<String>,
         physical: bool,
     },
+    MarkerVersion {
+        address: [u8; 6],
+        version: String,
+    },
 }
 
 struct RadioWorker {
@@ -309,6 +316,8 @@ struct AccessoryManager {
     stop: CancellationToken,
     retired: Vec<JoinHandle<()>>,
     native_error: Option<String>,
+    versions: HashMap<[u8; 6], String>,
+    next_probe: HashMap<[u8; 6], Instant>,
 }
 
 #[expect(
@@ -389,6 +398,8 @@ pub(crate) async fn accessory_manager(
         stop,
         retired: Vec::new(),
         native_error: None,
+        versions: HashMap::new(),
+        next_probe: HashMap::new(),
     };
     manager.run().await;
     enumerator.abort();
@@ -576,6 +587,9 @@ impl AccessoryManager {
                     });
                 }
             }
+            RadioEvent::MarkerVersion { address, version } => {
+                self.versions.insert(address, version);
+            }
         }
     }
 
@@ -652,7 +666,42 @@ impl AccessoryManager {
                 .states
                 .get(&address)
                 .is_some_and(|state| state.session.is_some() || state.pending_one_shot.is_some());
-            if !active {
+            let radio_ready = self
+                .route(&info.radio)
+                .and_then(|radio| self.radios.get(&radio))
+                .is_some_and(|worker| worker.info.available && worker.info.accessory_supported);
+            let probe = info.ty == AccessoryType::MarkerControlBoard
+                && radio_ready
+                && !self.versions.contains_key(&address)
+                && self
+                    .next_probe
+                    .get(&address)
+                    .is_none_or(|due| *due <= Instant::now())
+                && !marker_active(address, &self.info.borrow(), &self.demand.borrow());
+            if probe {
+                self.next_probe
+                    .insert(address, Instant::now() + PROBE_RETRY);
+                let (reply, _unused) = oneshot::channel();
+                // A parked command stops an idle session, then runs once the address is free.
+                if active {
+                    let state = self.states.entry(address).or_default();
+                    if state.pending_one_shot.is_none()
+                        && state
+                            .session
+                            .as_ref()
+                            .is_some_and(|session| !session.one_shot)
+                    {
+                        state.pending_one_shot = Some(OneShotCommand {
+                            address,
+                            info,
+                            action: OneShotAction::MarkerVersion,
+                            reply,
+                        });
+                    }
+                } else {
+                    self.spawn(address, info, Some((OneShotAction::MarkerVersion, reply)));
+                }
+            } else if !active {
                 self.spawn(address, info, None);
             }
         }
@@ -710,6 +759,7 @@ impl AccessoryManager {
                 let result = match action {
                     OneShotAction::Enroll => context.enroll().await,
                     OneShotAction::ResetMarkerMode => context.reset_marker_mode().await,
+                    OneShotAction::MarkerVersion => context.marker_version().await,
                     OneShotAction::MarkerOta {
                         desktop_version,
                         result,
@@ -822,6 +872,7 @@ impl AccessoryManager {
                 address,
                 state,
                 error,
+                firmware_version: self.versions.get(&address).cloned(),
             });
             if let Some(persisted) = self.info.borrow().get(&address) {
                 let connected = state == AccessoryConnectionState::Connected
@@ -918,6 +969,9 @@ impl SessionContext {
             ));
         }
         let result = ota::update(&mut link, &self.info, desktop_version).await;
+        if result.is_ok() {
+            self.report_version(&link).await;
+        }
         let disconnected = link.disconnect(false).await;
         match (result, disconnected) {
             (Ok(message), Ok(())) => Ok(message),
@@ -925,6 +979,37 @@ impl SessionContext {
             (_, Err(error)) => Err(format!(
                 "Marker update finished but disconnect failed: {error}"
             )),
+        }
+    }
+
+    /// Connects once, reads the marker's Hello version through an OTA query and disconnects.
+    async fn marker_version(mut self) -> Result<(), String> {
+        let mut link = tokio::select! {
+            () = self.stop.cancelled() => return Err("Marker version read canceled".into()),
+            link = self.backend.link(self.address, &mut self.nearby) => link?,
+        };
+        let result = async {
+            link.connect_for_update(&self.info).await?;
+            ota::read_status(&mut link).await.map(|_status| ())
+        }
+        .await;
+        if result.is_ok() {
+            self.report_version(&link).await;
+        }
+        let _ = link.disconnect(false).await;
+        result
+    }
+
+    async fn report_version(&self, link: &Link) {
+        if let Some(version) = link.marker_firmware_version().known() {
+            let version = odyssey_hub_common::firmware_version::FirmwareVersion::from(version);
+            let _ = self
+                .updates
+                .send(RadioEvent::MarkerVersion {
+                    address: self.address,
+                    version: version.to_string(),
+                })
+                .await;
         }
     }
     async fn enroll(mut self) -> Result<(), String> {
@@ -960,6 +1045,9 @@ impl SessionContext {
                 link.marker_mode(marker_control::Mode::Auto).await
             } => result,
         };
+        if connected {
+            self.report_version(&link).await;
+        }
         let disconnected = link.disconnect(connected).await;
         result.and(disconnected)
     }
@@ -1200,6 +1288,8 @@ mod tests {
                 stop: CancellationToken::new(),
                 retired: Vec::new(),
                 native_error: None,
+                versions: HashMap::new(),
+                next_probe: HashMap::new(),
             },
             info_sender,
             demand,

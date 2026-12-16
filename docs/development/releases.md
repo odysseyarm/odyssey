@@ -10,6 +10,12 @@ Nightly uses one rolling prerelease, `odyssey-desktop-nightly`. Its version is t
 
 The release job waits for Windows installer bundling and install/uninstall smoke checks, the isolated Windows GUI result, the AppImage build and contract check, and the NixOS build and glibc check. When all of those jobs succeed, it publishes the Windows installers, AppImage, and NixOS store-path asset. Stable releases also publish the matching Rust API docs. Publishing a Nightly refreshes the website's downloads. Both Stable and Nightly update the public Nix channels after the GitHub release is published.
 
+The rolling Nightly release includes `Odyssey-<version>-swd.zip`. It contains a full SWD HEX image for each of ATS Lite1, legacy ATS Lite, and the marker control board. Flash only the image for the connected board. Full-image flashing replaces the bootloader and can erase settings or bonds. Use Desktop for routine updates on provisioned units and the versioned firmware releases for factory images. See [board flashing](../../firmware/README.md#board-flashing).
+
+After GitHub publishes the release, the workflow writes `desktop/stable.json` or `desktop/nightly.json` to the `odyssey-updates` R2 bucket. Each file contains the release `version`, the UTC publication time `released_at`, and the GitHub release `url`. The workflow checks that `https://updates.odysseyarm.com` serves the same file. The Actions secrets `UPDATES_R2_ACCESS_KEY_ID` and `UPDATES_R2_SECRET_ACCESS_KEY` grant object access only to this bucket.
+
+Stable builds check the Stable manifest. Nightly builds check both manifests and offer the highest version above the installed version. Desktop accepts only the GitHub release link for the corresponding tag. A missing or invalid manifest does not prevent Desktop from checking the other channel.
+
 The public `odysseyarm/odyssey-nix` repository holds `stable` and `nightly` channel metadata. A channel update publishes the AppImage at an immutable URL addressed by its digest, verifies the downloaded digest, and then updates `channels.json`. A flake lock pins its selected channel until `nix flake update` advances it. See [NixOS installation](../install/nixos.md).
 
 The full Windows installer includes Orbbec camera software, so you can install and calibrate without an internet connection. For computers that must never connect to the internet, install with `OFFLINE_MODE=1`. See the [offline-mode reference](../../crates/odyssey-desktop/OFFLINE.md). The online installer and AppImage do not bundle that camera software.

@@ -45,17 +45,18 @@ parking_lot = { workspace = true }
 rfd = { version = "0.17", default-features = false, features = ["xdg-portal"] }
 serde = { version = "1.0.197", features = ["derive"] }
 serde_json = { workspace = true }
-# The online build's SDK downloader (see the sdk-download feature).
+# The SDK downloader and the new-version notice (see the sdk-download and update-check features).
 reqwest = { workspace = true, optional = true }
 sha2 = { workspace = true }
 zip = { version = "8.6", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [features]
-default = ["sdk-download"]
+default = ["sdk-download", "update-check"]
 # Lets the app download the Orbbec camera SDK itself. The full installer is built
 # without it (--no-default-features): it carries the SDK instead and never opens a
 # network connection for it, for customers who may only run offline software.
 sdk-download = ["dep:reqwest"]
+update-check = ["dep:reqwest"]
 sim = ["odyssey-hub-server/sim", "dep:odyssey-sim"]
 ui-automation = ["dep:gpui-goo"]
 

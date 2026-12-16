@@ -64,6 +64,9 @@ pkgs.defaultCrateOverrides
   # Cargo always sets this for build scripts; buildRustCrate does not, and these unwrap it.
   av-scenechange = _: { CARGO_ENCODED_RUSTFLAGS = ""; };
   rav1e = _: { CARGO_ENCODED_RUSTFLAGS = ""; };
+  # const-random-macro draws build-time randomness for ahash. Unseeded, every rebuild has a
+  # different crate hash, and cached dependents then fail to find their dependencies.
+  const-random-macro = _: { CONST_RANDOM_SEED = "odyssey"; };
   # buildRustCrate keys DEP_* metadata by crate name, not `links`, and points it into
   # the build sandbox; publish the icons from the store under the `links` name.
   gpui-kit-assets = _: {

@@ -330,6 +330,24 @@ jobs:
           name: odyssey-desktop-nixos-store-path
           path: odyssey-desktop-nixos-store-path.txt
           if-no-files-found: error
+      - name: Build Nightly SWD images
+        if: needs.check-version.outputs.release_type == 'nightly'
+        run: |
+          set -euo pipefail
+          mkdir swd
+          for board in lite1 legacy-atslite marker-control-board; do
+            out=$(nix build --impure -L --no-link --print-out-paths ".#firmware-$board-images")
+            test -s "$out/merged.hex"
+            cp "$out/merged.hex" "swd/$board-merged.hex"
+          done
+          zip -j "Odyssey-$VERSION-swd.zip" swd/*.hex
+          unzip -t "Odyssey-$VERSION-swd.zip"
+      - uses: actions/upload-artifact@v6
+        if: needs.check-version.outputs.release_type == 'nightly'
+        with:
+          name: odyssey-desktop-swd
+          path: Odyssey-${{ env.VERSION }}-swd.zip
+          if-no-files-found: error
 
   github-release:
     name: Create GitHub Release
@@ -354,19 +372,33 @@ jobs:
       - uses: actions/download-artifact@v6
         with:
           name: odyssey-desktop-nixos-store-path
+      - uses: actions/download-artifact@v6
+        if: env.RELEASE_TYPE == 'nightly'
+        with:
+          name: odyssey-desktop-swd
       - name: Prepare release notes
         env:
           VERSION: ${{ needs.check-version.outputs.version }}
           RELEASE_TYPE: ${{ needs.check-version.outputs.release_type }}
-          NOTES: Windows installers, Linux AppImage, and a NixOS prebuilt package. Full Windows installer includes Orbbec camera software, so installing and calibrating need no internet connection. For computers that must never connect to the internet, install with OFFLINE_MODE=1 (see crates/odyssey-desktop/OFFLINE.md).
+          NOTES: Windows installers, a Linux AppImage, and a NixOS prebuilt package.
         run: |
           if [ "$RELEASE_TYPE" = nightly ]; then
             python3 .github/scripts/release-notes.py crates/odyssey-desktop/CHANGELOG.md Unreleased > changelog-notes.md
-            printf 'Nightly build %s — %s\n\n' "$VERSION" "$NOTES" > release-notes.md
+            printf 'Nightly build %s includes %s\n\n' "$VERSION" "$NOTES" > release-notes.md
+            printf '%s\n\n' 'The SWD ZIP holds full images for ATS Lite1, legacy ATS Lite, and the marker control board. Flash only the one for your board. It replaces the bootloader and can wipe settings and bonds, so units that are already provisioned should update through Desktop instead.' >> release-notes.md
           else
             python3 .github/scripts/release-notes.py crates/odyssey-desktop/CHANGELOG.md "$VERSION" > changelog-notes.md
-            printf 'Odyssey %s — %s\n\n' "$VERSION" "$NOTES" > release-notes.md
+            printf 'Odyssey %s includes %s\n\n' "$VERSION" "$NOTES" > release-notes.md
           fi
+          cat >> release-notes.md <<'WINDOWS'
+          ### Windows installers
+
+          - **Standard** (`-win-x64.msi`): right for most PCs. Setup downloads the Orbbec camera software when you need it.
+          - **Full** (`-win-x64-full.msi`): bundles the Orbbec camera software, so you can install and calibrate with no internet. Keep "Orbbec camera support" ticked in the wizard. It never checks for Desktop updates.
+
+          Neither MSI turns offline mode on. To keep a PC off the internet, install the Full MSI from a terminal with `msiexec /i "Odyssey-<version>-win-x64-full.msi" OFFLINE_MODE=1`, using the filename you downloaded. Other platforms are covered on [odysseyarm.com/downloads](https://odysseyarm.com/downloads/).
+
+          WINDOWS
           cat changelog-notes.md >> release-notes.md
       - name: Publish release
         env:
@@ -380,6 +412,7 @@ jobs:
             "odyssey-desktop-nixos-store-path.txt"
           )
           if [ "$RELEASE_TYPE" = nightly ]; then
+            assets+=("Odyssey-$VERSION-swd.zip")
             if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' > previous-assets; then
               gh release upload "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --clobber "${assets[@]}"
               gh api --method PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/$RELEASE_TAG" \
@@ -413,6 +446,28 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.SITE_DISPATCH_TOKEN }}
         run: gh api repos/odysseyarm/odysseyarm.github.io/dispatches -f event_type=odyssey-release
+
+  desktop-manifest:
+    name: Publish Desktop update manifest
+    runs-on: ubuntu-latest
+    needs: [check-version, github-release]
+    steps:
+      - name: Publish the channel pointer to R2
+        env:
+          VERSION: ${{ needs.check-version.outputs.version }}
+          CHANNEL: ${{ needs.check-version.outputs.release_type }}
+          RELEASE_TAG: ${{ needs.check-version.outputs.release_tag }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.UPDATES_R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.UPDATES_R2_SECRET_ACCESS_KEY }}
+        run: |
+          key="desktop/$CHANNEL.json"
+          jq -n --arg version "$VERSION" \
+            --arg url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$RELEASE_TAG" \
+            '{version: $version, released_at: (now | todateiso8601), url: $url}' > manifest.json
+          aws s3 cp manifest.json "s3://odyssey-updates/$key" \
+            --endpoint-url https://a3499d8c0c6b0de52bda690ab62c8ded.r2.cloudflarestorage.com \
+            --region auto --content-type application/json --cache-control no-store
+          curl --fail --silent --show-error "https://updates.odysseyarm.com/$key" | cmp manifest.json -
 
   nix-channels:
     name: Publish Nix channels

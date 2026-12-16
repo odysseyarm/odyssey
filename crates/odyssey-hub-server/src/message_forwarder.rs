@@ -1,4 +1,4 @@
-use odyssey_hub_common::device::Device;
+use odyssey_hub_common::device::{Device, DeviceGate, Transport};
 use tokio::sync::{broadcast, mpsc};
 
 use crate::device_list::DeviceList;
@@ -35,6 +35,9 @@ impl MessageForwarder {
     }
 
     fn device_connected(&self, device: Device, commands: Option<mpsc::Sender<DeviceTaskMessage>>) {
+        if self.radio_warning_shadows_usb(&device) {
+            return;
+        }
         let uuid = device.uuid;
         tracing::info!("Processing connect for device {uuid:02x?}");
         self.device_list.upsert(device, commands);
@@ -45,6 +48,9 @@ impl MessageForwarder {
     }
 
     fn device_disconnected(&self, device: &Device) {
+        if self.radio_warning_shadows_usb(device) {
+            return;
+        }
         tracing::info!("Processing disconnect for device {:02x?}", device.uuid);
         self.device_list.remove(device.uuid);
         tracing::info!(
@@ -52,6 +58,16 @@ impl MessageForwarder {
             device.uuid
         );
         let _ = self.device_list_changed.send(());
+    }
+
+    fn radio_warning_shadows_usb(&self, device: &Device) -> bool {
+        device.transport == Transport::UsbMux
+            && !device.control
+            && device.gate != DeviceGate::None
+            && self
+                .device_list
+                .find(device.uuid)
+                .is_some_and(|listed| listed.transport == Transport::Usb && listed.control)
     }
 
     fn device_updated(&self, device: Device) {

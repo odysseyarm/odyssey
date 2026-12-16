@@ -1,5 +1,6 @@
 //! Setup workspace and connected device details, sharing display and tracker selection.
 
+mod app_update_notice;
 mod connected_device_row;
 mod connected_devices;
 mod connections;
@@ -15,6 +16,7 @@ use gpui::{
 };
 use odyssey_hub_common::accessory::AccessoryRadio;
 
+use self::app_update_notice::AppUpdateModel;
 use self::connected_device_row::ConnectedDeviceRow;
 use self::firmware_state::FirmwareManifestModel;
 use self::offline_notice::offline_notice;
@@ -42,6 +44,7 @@ pub(crate) struct HomeView {
     hub: Entity<Hub>,
     manager: FirmwareUpdateManager,
     manifest: Entity<FirmwareManifestModel>,
+    app_update: Entity<AppUpdateModel>,
     /// One row per connected device on the Devices page, kept across renders so
     /// each row's text field and settings panels keep their state.
     rows: HashMap<[u8; 6], Entity<ConnectedDeviceRow>>,
@@ -66,6 +69,7 @@ impl HomeView {
         let hub = cx.global::<HubHandle>().0.clone();
         let (manager, ticker) = FirmwareUpdateManager::global(cx);
         let manifest = cx.new(FirmwareManifestModel::new);
+        let app_update = cx.new(AppUpdateModel::new);
         let workspace = cx.global::<WorkspaceHandle>().0.clone();
         let selection = workspace.read(cx).monitors.clone();
         let picker = cx.new(|cx| ScreenPicker::new(selection.clone(), window, cx));
@@ -76,6 +80,7 @@ impl HomeView {
             }),
             cx.observe(&ticker, |_, _, cx| cx.notify()),
             cx.observe(&manifest, |_, _, cx| cx.notify()),
+            cx.observe(&app_update, |_, _, cx| cx.notify()),
             cx.observe(&selection, |_, _, cx| cx.notify()),
             cx.observe(&workspace, |_, _, cx| cx.notify()),
         ];
@@ -85,6 +90,7 @@ impl HomeView {
             hub,
             manager,
             manifest,
+            app_update,
             rows: HashMap::new(),
             selection,
             picker,
@@ -157,6 +163,7 @@ impl Render for HomeView {
             )
             .into_any_element();
         }
+        children.extend(self.app_update.read(cx).notice(p));
         children.push(self.screen_actions(p, cx));
         page(
             "home",

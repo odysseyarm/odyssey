@@ -366,6 +366,7 @@ mod tests {
             address: [7; 6],
             state: AccessoryConnectionState::RadioUnavailable,
             error: Some("org.bluez.Error.NotReady: adapter powered off".into()),
+            firmware_version: None,
         });
         snapshots.send_replace(vec![native.clone()]);
         let decoded: Vec<AccessoryRadioInfo> =
