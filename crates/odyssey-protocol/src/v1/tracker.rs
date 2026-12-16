@@ -13,35 +13,35 @@ use crate::{
     MarkersReport, ReadRegisterResponse, Register, SparseMarkersReport, WriteRegister,
 };
 
-/// Switches one report stream.
+/// Enables or disables one report stream, or disables all of them.
 ///
 /// Since: Unreleased.
 #[protocol_type(no_cbor)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StreamUpdate {
-    /// Stream to switch. Ignored for [`StreamAction::DisableAll`].
+    /// Stream to change. Ignored for [`StreamAction::DisableAll`].
     pub stream: Stream,
-    /// What to do with it.
+    /// Action to take on the stream.
     pub action: StreamAction,
 }
 
-/// Host to unit. Sent on the control channel; the unit answers a `Request` with a
-/// [`UnitMsg::Response`] carrying the same id.
+/// Message from the host to a unit, sent on the control channel. The unit answers a `Request`
+/// with a [`UnitMsg::Response`] carrying the same id.
 ///
 /// Since: Unreleased.
 #[protocol_type(no_cbor)]
 #[derive(Clone, Debug)]
 pub enum HostMsg {
-    /// One request. `id` is never 0 and is chosen by the host.
+    /// One request. The host chooses `id`, which is never 0.
     Request {
-        /// Echoed by the response.
+        /// Request id, echoed by the response.
         id: u16,
         /// What to do.
         body: Request,
     },
 }
 
-/// What a host asks a tracker.
+/// Request from a host to a tracker.
 ///
 /// Since: Unreleased.
 #[protocol_type(no_cbor)]
@@ -49,52 +49,58 @@ pub enum HostMsg {
 pub enum Request {
     /// First request on every link. Answered with [`Response::Hello`].
     Hello(HostHello),
-    /// Answered with [`Response::Prop`].
+    /// Reads a property. Answered with [`Response::Prop`].
     ReadProp(PropId),
-    /// Answered with [`Response::Config`].
+    /// Reads a configuration value. Answered with [`Response::Config`].
     ReadConfig(ConfigId),
-    /// Answered with [`Response::Ok`] once the value is applied.
+    /// Writes a configuration value. Answered with [`Response::Ok`] once the value is applied. The
+    /// value is not saved until [`Request::FlashSettings`].
     WriteConfig(ConfigValue),
     /// Writes the settings to flash. Answered with [`Response::Ok`] when the write has settled.
     FlashSettings,
-    /// Answered with [`Response::Ok`].
+    /// Sets the unit's name. Answered with [`Response::Ok`].
     SetName(DeviceName),
-    /// Answered with [`Response::Bonds`].
+    /// Lists the stored bonds. Answered with [`Response::Bonds`].
     ListBonds,
-    /// Answered with [`Response::Ok`], or [`Error::Failed`] when the bond store is full.
+    /// Stores a bond. Answered with [`Response::Ok`], or [`Error::Failed`] if the bond store is
+    /// full.
     AddBond(BondRecord),
-    /// Drops the bond and its link. Answered with [`Response::Ok`], or
-    /// [`Error::InvalidArgument`] when no bond has the address.
+    /// Removes a bond and drops its link. Answered with [`Response::Ok`], or
+    /// [`Error::InvalidArgument`] if no bond has the address.
     RemoveBond(BondRef),
-    /// Answered with [`Response::Ok`].
+    /// Removes every bond. Answered with [`Response::Ok`].
     ClearBonds,
-    /// Answered with [`Response::Ok`] when the window opens; the outcome follows as
-    /// [`UnitMsg::PairingResult`].
+    /// Opens the pairing window for a new host. Answered with [`Response::Ok`] once the window is
+    /// open. The outcome follows as [`UnitMsg::PairingResult`].
     StartPairing(PairingStart),
-    /// Answered with [`Response::Ok`].
+    /// Closes the pairing window. Answered with [`Response::Ok`]. If pairing was in progress,
+    /// [`UnitMsg::PairingResult`] follows with
+    /// [`PairingError::Cancelled`](super::PairingError::Cancelled).
     CancelPairing,
-    /// Answered with [`Response::TransportMode`].
+    /// Reads the transport mode. Answered with [`Response::TransportMode`].
     GetTransportMode,
-    /// Answered with [`Response::TransportMode`].
+    /// Requests a transport mode. Answered with [`Response::TransportMode`], the mode in effect,
+    /// which can differ from the one requested.
     SetTransportMode(TransportMode),
-    /// Answered with [`Response::Ok`] before the unit resets.
+    /// Restarts the unit. Answered with [`Response::Ok`] before the unit resets.
     Reboot,
+    /// Enables or disables report streams. Answered with [`Response::Ok`].
     StreamUpdate(StreamUpdate),
-    /// Answered with [`Response::Register`].
+    /// Reads a sensor register. Answered with [`Response::Register`].
     ReadRegister(Register),
-    /// Answered with [`Response::Ok`].
+    /// Writes a sensor register. Answered with [`Response::Ok`].
     WriteRegister(WriteRegister),
-    /// Answered with [`Response::Ok`]. A hint that fails `MarkerHint::validate` is dropped
-    /// without an error.
+    /// Tells the unit where the hub found the markers. Answered with [`Response::Ok`]. A hint that
+    /// fails `MarkerHint::validate` is dropped without an error.
     MarkerHint(MarkerHint),
     /// Opaque vendor message. Answered with [`Response::Ok`].
     Vendor(Vendor),
-    /// Starts, renews or stops a capture. Answered with [`Response::Ok`]; the status follows as
+    /// Starts, renews, or stops a capture. Answered with [`Response::Ok`]. The status follows as
     /// [`UnitMsg::ImageStatus`].
     ImageCommand(ImageCommand),
     /// One OTA step. Answered with [`Response::Ota`].
     Ota(OtaRequest),
-    /// Answered with [`Response::Ok`] before the unit resets into faux-off.
+    /// Turns the unit off. Answered with [`Response::Ok`] before the unit resets into faux-off.
     PowerOff,
 }
 
@@ -110,9 +116,11 @@ pub enum Prop {
     ProductId(u16),
     /// User-assigned name.
     Name(DeviceName),
-    /// Running net-core identity, unknown when the net core reports none.
+    /// Identity of the running net-core firmware, or unknown when the net core does not report
+    /// one.
     NetCoreVersion(FirmwareVersion),
-    /// Installed stage2 bootloader identity, unknown when it predates reporting.
+    /// Identity of the installed stage2 bootloader, or unknown when the bootloader is too old to
+    /// report it.
     BootloaderVersion(FirmwareVersion),
     /// Complete firmware identity.
     FirmwareVersion(FirmwareVersion),
@@ -142,9 +150,9 @@ pub enum Response {
     Ota(OtaStatus),
 }
 
-/// Unit to host: every response, event and report on either channel.
+/// Message from a unit to the host: every response, event, and report on either channel.
 ///
-/// Stream reports come first so their tags stay one byte as the enum grows.
+/// Stream reports come first, so their tags stay one byte as the enum grows.
 /// A host decodes the data channel and the control channel with this one type.
 ///
 /// Since: Unreleased.
@@ -169,7 +177,7 @@ pub enum UnitMsg {
     ImpactReport(ImpactReport),
     /// Battery level.
     BatteryReport(BatteryReport),
-    /// Markers of the near-field and wide-field sensor of the two-sensor legacy units.
+    /// Markers from the near-field and wide-field sensors of the two-sensor legacy units.
     LegacyCombinedMarkersReport(CombinedMarkersReport),
     /// Answer to the request with the same `id`.
     Response {
@@ -177,7 +185,7 @@ pub enum UnitMsg {
         id: u16,
         /// Endpoint key echoed from the request, or the generic error key.
         key: super::WireKey,
-        /// The answer, or why the unit refused.
+        /// The answer, or the reason the unit refused the request.
         result: Result<Response, Error>,
     },
     /// Outcome of a pairing attempt.
@@ -208,8 +216,9 @@ impl From<MarkersReport> for UnitMsg {
 }
 
 impl UnitMsg {
-    /// Whether this is a streamed report. BLE carries reports on the data channel and every
-    /// other unit message on the control channel, so a burst of reports cannot delay a response.
+    /// Returns `true` if this is a streamed report. BLE carries reports on the data channel and
+    /// every other unit message on the control channel, so a burst of reports cannot delay a
+    /// response.
     ///
     /// Since: Unreleased.
     #[must_use]
@@ -234,10 +243,10 @@ impl UnitMsg {
         }
     }
 
-    /// The IMU reports of `self` followed by those of `next`, as one `AccelBatch`.
+    /// Returns the IMU reports of `self` followed by those of `next`, as one `AccelBatch`.
     ///
-    /// Returns `None` unless both carry IMU reports and the reports fit one batch. A sender
-    /// merges reports that are queued back to back this way; a receiver splits the batch into
+    /// Returns `None` unless both carry IMU reports and the reports fit in one batch. A sender
+    /// uses this to merge reports that are queued back to back. A receiver splits the batch into
     /// single reports again.
     ///
     /// Since: Unreleased.

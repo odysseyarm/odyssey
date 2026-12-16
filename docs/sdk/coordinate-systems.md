@@ -5,25 +5,25 @@
 
 Odyssey describes a device in two ways:
 
-- **In 3D**, the **pose**: where the device is in front of the screen and which
-  way it points, in meters.
-- **In 2D**, the **aimpoint**: where on the screen it is aimed, as a fraction of
-  the screen.
+- In 3D, the pose: where the device is in front of the screen and which way it
+  points, in meters.
+- In 2D, the aimpoint: where on the screen it is aimed, as a fraction of the
+  screen.
 
 ## 3D: right-handed, Y up
 
-Odyssey uses a **right-handed, Y-up** coordinate system, in **meters**, with
-its origin at the **top-left corner of the screen**:
+Odyssey uses a right-handed, Y-up coordinate system, in meters, with its
+origin at the top-left corner of the screen:
 
-- **+X** points right, along the top edge of the screen.
-- **+Y** points up.
-- **+Z** points out of the screen, toward the shooter. A device therefore
-  looks along **−Z**, into the screen.
+- +X points right, along the top edge of the screen.
+- +Y points up.
+- +Z points out of the screen, toward the shooter. A device therefore looks
+  along −Z, into the screen.
 
 ![The screen lies in the XY plane with the origin at its top-left corner. +X points right, +Y up, and +Z out of the screen toward the shooter. A device in front of the screen looks along its −Z axis; where that line meets the screen is the aimpoint.](./images/coordinate-system.svg)
 
-It is the same convention as Bevy, Godot, three.js, and OpenGL. Unity flips the
-Z axis; Unreal Engine and Blender put Z up.
+Bevy, Godot, three.js, and OpenGL use the same convention. Unity flips the Z
+axis, and Unreal Engine and Blender put Z up.
 
 To check a convention, make the sign with your hand: thumb along +X, index
 finger along +Y, middle finger along +Z. Odyssey's axes fit your right hand,
@@ -33,12 +33,12 @@ with the middle finger pointing at you; Unity's fit your left hand.
 
 What this means in practice:
 
-- A shooter in front of the screen has a **positive `translation.z`**: their
-  distance from the plane of the screen.
-- Anywhere below the top edge has a **negative `translation.y`**. The middle of
+- A shooter in front of the screen has a positive `translation.z`, which is
+  their distance from the plane of the screen.
+- Any position below the top edge has a negative `translation.y`. The middle of
   a 1.6 m × 0.9 m screen is at `(0.8, -0.45, 0)`.
-- **Up is the screen's up.** On a tilted screen, Y tilts with it.
-- **Each screen has its own origin.** When `screen_id` changes, positions are
+- Up is the screen's up. On a tilted screen, Y tilts with it.
+- Each screen has its own origin. When `screen_id` changes, positions are
   measured from the new screen's top-left corner.
 
 ### Position
@@ -54,7 +54,7 @@ frame, and its columns are the device's own axes:
 
 ![A pistol with the Odyssey tracker under its barrel, and its own axes starting at the tracker's camera: +X to the device's right, +Y up out of its top, +Z back toward the shooter. Its line of sight is −Z. The columns of pose.rotation are these axes.](./images/device-axes.svg)
 
-The device's line of sight, the way its tracker looks, is its −Z axis:
+The device's line of sight (the direction its tracker looks) is its −Z axis:
 
 ```text
 line of sight = (-m13, -m23, -m33)
@@ -76,16 +76,16 @@ screen, so it does not depend on resolution.
 
 ![The aimpoint is a fraction of the screen. (0, 0) is the top-left corner, (1, 1) the bottom-right corner, and (0.5, 0.5) the center. x grows to the right and y grows downward. Values outside 0 to 1 mean the device is aimed past an edge.](./images/aimpoint.svg)
 
-To get a pixel, multiply by the size of what is being shot at. Where the
-pixel origin is the top-left, as in Unreal Engine, Godot, Bevy, and most 2D and
-UI APIs:
+To get pixel coordinates, multiply the aimpoint by the width and height of
+what is being shot at. Where the pixel origin is the top-left, as in Unreal
+Engine, Godot, Bevy, and most 2D and UI APIs, use:
 
 ```text
 pixel = (aimpoint.x * width, aimpoint.y * height)
 ```
 
-Where it is the bottom-left, as in Unity's `Screen` coordinates and OpenGL,
-flip y:
+Where the pixel origin is the bottom-left, as in Unity's `Screen` coordinates
+and OpenGL, flip y:
 
 ```text
 pixel = (aimpoint.x * width, (1 - aimpoint.y) * height)
@@ -106,13 +106,13 @@ corner in the pose's frame = (corner.x, -corner.y, 0)
 ```
 
 For a screen calibrated with Odyssey Desktop's automatic calibration, `tl` is
-`(0, 0)` and `br` is `(width, height)`. Read the corners rather than assuming
-this.
+`(0, 0)` and `br` is `(width, height)`. Don't rely on this. Read the corners
+instead.
 
 ## Converting to your engine
 
-Positions are relative to the screen's top-left corner. Place an object at your
-scene's screen corner and parent tracked objects to it.
+Positions are relative to the screen's top-left corner. In your scene, place an
+object at the top-left corner of the screen and parent tracked objects to it.
 
 | Odyssey | Unity | Unreal Engine | Godot, Bevy |
 |---|---|---|---|
@@ -213,8 +213,8 @@ fn odyssey_transform(pose: &Pose) -> Transform {
 
 <!-- /tabs -->
 
-In Godot and Bevy, a camera or node looks along −Z, just like the device, so a
-camera given this transform looks where the device looks.
+In Godot and Bevy, a camera or node looks along −Z, like the device, so a
+camera with this transform looks where the device looks.
 
 ## Quick reference
 

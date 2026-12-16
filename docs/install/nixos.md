@@ -1,6 +1,6 @@
 # Install on NixOS
 
-Odyssey Desktop is available as a prebuilt NixOS package and as an AppImage-backed channel package. Both avoid access to private source repositories. The public [odyssey-nix flake](https://github.com/odysseyarm/odyssey-nix) currently supports `x86_64-linux` and marks its AppImage packages unfree.
+You can install Odyssey Desktop on NixOS from a release channel, which uses an AppImage-backed package, or as a prebuilt native NixOS package. Neither way needs access to private source repositories. The public [odyssey-nix flake](https://github.com/odysseyarm/odyssey-nix) supports `x86_64-linux` and marks its AppImage packages unfree.
 
 ## Add a release channel
 
@@ -10,7 +10,7 @@ Add the public flake to your system flake inputs:
 inputs.odyssey.url = "github:odysseyarm/odyssey-nix";
 ```
 
-Import the NixOS module to install Desktop with its device permissions:
+To install Odyssey Desktop with its device permissions, add the following to your configuration:
 
 ```nix
 imports = [ inputs.odyssey.nixosModules.default ];
@@ -22,56 +22,61 @@ services.odyssey = {
 };
 ```
 
-The module writes `/etc/odyssey/policy.json` and installs scoped udev rules for
-Odyssey trackers, marker boards, dongles, and their USB update modes. Access is
-granted to the active local session through `uaccess`. For a headless service,
-set `services.odyssey.headless = true;` and add only its service account to the
-`odyssey` group. Group members can open devices even without a local session.
-The module does not grant access to J-Link probes or YKUSH hubs.
+To let Desktop open Odyssey trackers, marker boards, and dongles over USB, the
+module installs scoped udev rules for them and their USB update modes. The rules
+give access to the active local session through `uaccess`. The module also
+writes `/etc/odyssey/policy.json`. For a headless service, set
+`services.odyssey.headless = true;` and add only its service account to the
+`odyssey` group. The `odyssey` group lets its members open devices even
+without a local session. The module does not grant access to J-Link probes or
+YKUSH hubs.
 
-Run `sudo nixos-rebuild switch` with your usual flake arguments, then unplug
-and reconnect the devices. Restart any service whose group membership changed.
+Run `sudo nixos-rebuild switch` with your usual flake arguments. Afterwards,
+disconnect and reconnect your devices. Restart any service whose group
+membership changed, so that its group membership is re-evaluated.
 
 ### Check USB access
 
-Run `lsusb -d 1915:` from a terminal in the active desktop session. An ATS Lite
-reports `1915:5211` in application mode and `1915:5221` in DFU mode. The legacy
-model uses `1915:5210` and `1915:5220`, respectively.
+To check that Desktop can open your devices, run `lsusb -d 1915:` from a
+terminal in the active desktop session. An ATS Lite reports `1915:5211` in
+application mode and `1915:5221` in DFU mode. The legacy model uses `1915:5210`
+and `1915:5220`, respectively.
 
-For `Bus 003 Device 097`, check that you can open the USB node for reading and
-writing without `sudo`:
+Then check that you can open the device's USB node for reading and writing
+without `sudo`. For example, for `Bus 003 Device 097`:
 
 ```sh
 (exec 3<>/dev/bus/usb/003/097)
 ```
 
-Use the bus and device numbers from your own output. A successful open exits
-silently. Repeat the check in DFU mode with the new device number. Listing a
-device alone does not prove that Desktop can open it.
+Use the bus and device numbers from your own output. If the command prints
+nothing, the check passed. Repeat the check in DFU mode with the new device
+number. `lsusb` can list a device that Desktop still can't open.
 
 ### Offline mode
 
-For an offline deployment, add the machine policy to the same module:
+To turn on offline mode, add this line to the same module:
 
 ```nix
 services.odyssey.offline = true;
 ```
 
-Offline mode defaults to `false`. Desktop updates devices from the firmware
-installed with the package in either mode. Set `firmwarePackDir` only to test
-another firmware pack; the configured path must be absolute. Changing the
-policy takes effect when Desktop restarts. See
-[offline deployment](../../crates/odyssey-desktop/OFFLINE.md) for pack contents
-and policy precedence.
+Offline mode is turned off by default. In both modes, Desktop updates devices
+with the firmware that is installed with the package. Set `firmwarePackDir`
+only to test a different firmware pack, and give it an absolute path. Policy
+changes take effect the next time Desktop starts. For what a firmware pack
+contains and which policy settings take precedence, see
+[offline deployment](../../crates/odyssey-desktop/OFFLINE.md).
 
-The flake lock pins the selected channel. Run `nix flake update` to advance the
-input and then rebuild the system. To install only the package without policy or
-device rules, use `inputs.odyssey.packages.${pkgs.system}.stable` in
-`environment.systemPackages`.
+Your flake lock pins the channel you selected. To move to the channel's latest
+release, run `nix flake update`, then rebuild the system. To install only the
+package, without the policy or device rules, add
+`inputs.odyssey.packages.${pkgs.system}.stable` to `environment.systemPackages`.
+Without the device rules, Desktop may not be able to open your devices.
 
-## Install the native NixOS store output
+## Install the prebuilt native package
 
-Desktop releases attach `odyssey-desktop-nixos-store-path.txt`, which names the prebuilt native NixOS output. Add the public cache and signing key to NixOS configuration:
+Desktop releases include `odyssey-desktop-nixos-store-path.txt`, a file that names the store path of the prebuilt native NixOS package. Before you install it, add the public cache and its signing key to your NixOS configuration:
 
 ```nix
 nix.settings.substituters = [ "https://cache.odysseyarm.com" ];
@@ -80,7 +85,7 @@ nix.settings.trusted-public-keys = [
 ];
 ```
 
-Rebuild the system so the Nix daemon trusts the cache, then fetch and install the output named by a release asset:
+Rebuild the system so the Nix daemon trusts the cache. To download and install the package that a release names, set `release` to the release you want and run the following commands. You must have an internet connection to complete this step:
 
 ```sh
 release=odyssey-desktop-vX.Y.Z # Or odyssey-desktop-nightly.
@@ -89,4 +94,4 @@ nix copy --from https://cache.odysseyarm.com "$store_path"
 nix profile install "$store_path"
 ```
 
-Use a release that includes the store-path asset. The output is cached as an approved finished package; its private build dependencies are not published in the public cache. Desktop release builds verify the NixOS package's glibc interpreter before publication. See [release gates](../development/releases.md#desktop-channels) and [`nix/desktop-nixos.nix`](../../nix/desktop-nixos.nix).
+Use a release that includes `odyssey-desktop-nixos-store-path.txt`. The public cache holds the finished, approved package, but not its private build dependencies. Before a release is published, its build checks the glibc interpreter of the NixOS package. For details, see [release gates](../development/releases.md#desktop-channels) and [`nix/desktop-nixos.nix`](../../nix/desktop-nixos.nix).

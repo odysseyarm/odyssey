@@ -13,6 +13,8 @@ service Service {
   rpc GetScreenInfoById(ScreenInfoByIdRequest) returns (ScreenInfoReply) {}
 
   rpc SubscribeEvents(SubscribeEventsRequest) returns (stream Event) {}
+  // Keeps the markers of one screen lit until the client drops the stream. The stream carries no messages.
+  rpc HoldMarkers(HoldMarkersRequest) returns (stream EmptyReply) {}
 
   rpc WriteVendor(WriteVendorRequest) returns (EmptyReply) {}
   rpc ReadRegister(ReadRegisterRequest) returns (ReadRegisterReply) {}
@@ -529,6 +531,9 @@ message SubscribeEventsRequest {
   // keep active tracking demand by leaving this false.
   bool passive_tracking = 1;
   optional uint32 screen_id = 2; // Omitted requests all screens. Event payloads remain unfiltered.
+}
+message HoldMarkersRequest {
+  uint32 screen_id = 1;
 }
 message EmptyRequest {}
 message EmptyReply {}

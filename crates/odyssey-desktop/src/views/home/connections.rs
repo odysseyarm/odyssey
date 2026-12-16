@@ -171,7 +171,7 @@ impl HomeView {
                     }));
                 } else if is_dongle && info.available {
                     row = row.child(warning(
-                        "Update this dongle's firmware before pairing accessories with it.".into(),
+                        "To pair accessories with this dongle, update its firmware first.".into(),
                     ));
                 }
                 if let Some(error) = &info.error {

@@ -42,7 +42,7 @@ pub(super) fn held_back_note(held_back: &HeldBack, p: &Palette) -> AnyElement {
                 .underline()
                 .text_color(p.accent_ink)
                 .on_click(|_, _, cx| cx.open_url(DESKTOP_RELEASES_URL))
-                .child("Get the Odyssey app"),
+                .child("Download the newest version"),
         )
     };
     note.into_any_element()

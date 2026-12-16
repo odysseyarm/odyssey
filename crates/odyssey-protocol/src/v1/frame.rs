@@ -1,9 +1,9 @@
-//! Transfers retain length-prefixed messages for USB, BLE and relays. Control messages start
-//! with a postcard-rpc header; data messages are compact reports with one-byte tags.
+//! Transfers hold length-prefixed messages for USB, BLE, and relays. Control messages start
+//! with a postcard-rpc header. Data messages are compact reports with one-byte tags.
 //!
 //! The channel a transfer arrives on selects the decoder, so no byte of a message says which
-//! kind it is. Each message is decoded within its declared length. Truncated or trailing
-//! payload bytes are rejected instead of supplying missing fields.
+//! kind it is. Each message is decoded within its declared length. A payload that is truncated
+//! or has trailing bytes is rejected, rather than having its missing fields filled in.
 
 use core::marker::PhantomData;
 
@@ -15,11 +15,12 @@ use super::{Channel, MAX_MESSAGE, UnitMsg};
 ///
 /// Since: Unreleased.
 pub trait Message {
-    /// Encodes a control message or a compact report without its transfer length prefix.
+    /// Encodes a control message or a compact report into `buffer`, without its transfer length
+    /// prefix, and returns the number of bytes written.
     ///
     /// # Errors
     ///
-    /// Returns postcard serialization errors, including insufficient buffer capacity.
+    /// Returns a postcard serialization error, including when `buffer` is too small.
     fn encode(&self, buffer: &mut [u8]) -> Result<usize, postcard::Error>;
 }
 
@@ -31,7 +32,7 @@ pub trait Decode: Sized {
     fn decode(channel: Channel, message: &[u8]) -> Item<Self>;
 }
 
-/// Why a message could not be read.
+/// Reason a message could not be read.
 ///
 /// Since: Unreleased.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,7 +42,7 @@ pub enum Malformed {
     Length,
     /// The message is longer than [`MAX_MESSAGE`]. It is skipped.
     TooLong,
-    /// A known variant whose payload does not decode. The message is skipped.
+    /// The variant is known, but its payload does not decode. The message is skipped.
     Message,
 }
 
@@ -52,10 +53,11 @@ pub enum Malformed {
 pub enum Item<M> {
     /// A decoded message.
     Message(M),
-    /// A report variant or a topic a newer peer defines.
+    /// A report variant or topic that a newer peer defines.
     Unknown(u16),
-    /// A control message with a readable request ID but an unknown key or invalid payload.
-    /// A device answers an undecodable request with [`Error::Unsupported`](super::Error::Unsupported).
+    /// A control message with a readable request ID but an unknown key or invalid payload. A
+    /// device answers an undecodable request with
+    /// [`Error::Unsupported`](super::Error::Unsupported).
     Undecodable(u16),
     /// A message that is not readable.
     Malformed(Malformed),
@@ -74,7 +76,7 @@ pub struct Reader<'a, M> {
 }
 
 impl<'a, M> Reader<'a, M> {
-    /// Reads `transfer`, which arrived on `channel`.
+    /// Creates a reader for `transfer`, which arrived on `channel`.
     #[must_use]
     pub const fn new(channel: Channel, transfer: &'a [u8]) -> Self {
         Self {
@@ -121,8 +123,8 @@ impl<M: Decode> Iterator for Reader<'_, M> {
     }
 }
 
-/// Decodes a compact report whose enum knows `variants` report tags. A tag at or above it is
-/// an [`Item::Unknown`].
+/// Decodes a compact report whose enum defines `variants` report tags. A tag equal to or greater
+/// than `variants` decodes as an [`Item::Unknown`].
 #[cfg(any(feature = "std", not(feature = "device")))]
 pub(crate) fn decode_compact<M: DeserializeOwned>(message: &[u8], variants: u16) -> Item<M> {
     let Ok((tag, _)) = postcard::take_from_bytes::<u32>(message) else {
@@ -138,7 +140,8 @@ pub(crate) fn decode_compact<M: DeserializeOwned>(message: &[u8], variants: u16)
     exact(message).map_or(Item::Malformed(Malformed::Message), Item::Message)
 }
 
-/// Decodes `bytes` as one `T` that fills them; `postcard::from_bytes` ignores leftover bytes.
+/// Decodes `bytes` as exactly one `T` that uses every byte. `postcard::from_bytes` on its own
+/// ignores leftover bytes.
 pub(crate) fn exact<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, postcard::Error> {
     match postcard::take_from_bytes(bytes)? {
         (value, []) => Ok(value),
@@ -146,7 +149,7 @@ pub(crate) fn exact<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, postcard::Er
     }
 }
 
-/// Why a message was not written.
+/// Reason a message was not written.
 ///
 /// Since: Unreleased.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -161,7 +164,7 @@ impl core::fmt::Display for WriteError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str(match self {
             Self::DoesNotFit => "message does not fit the transfer",
-            Self::TooLong => "message exceeds MAX_MESSAGE",
+            Self::TooLong => "message is longer than MAX_MESSAGE",
         })
     }
 }
@@ -178,7 +181,7 @@ pub struct Writer<'a> {
 }
 
 impl<'a> Writer<'a> {
-    /// A writer that fills at most `limit` bytes of `buf`.
+    /// Creates a writer that fills at most `limit` bytes of `buf`.
     #[must_use]
     pub fn new(buf: &'a mut [u8], limit: usize) -> Self {
         let limit = limit.min(buf.len());
@@ -188,30 +191,32 @@ impl<'a> Writer<'a> {
         }
     }
 
-    /// Bytes written so far.
+    /// Returns the number of bytes written so far.
     #[must_use]
     pub const fn len(&self) -> usize {
         self.used
     }
 
-    /// Whether no message was written.
+    /// Returns `true` if no message has been written.
     #[must_use]
     pub const fn is_empty(&self) -> bool {
         self.used == 0
     }
 
-    /// Cuts the transfer back to its first `len` bytes, which must end at a message boundary
-    /// returned earlier by [`Writer::len`].
+    /// Shortens the transfer, keeping the first `len` bytes and dropping the rest.
+    ///
+    /// `len` must be a message boundary that [`Writer::len`] returned earlier.
     pub fn truncate(&mut self, len: usize) {
         self.used = self.used.min(len);
     }
 
-    /// Appends one message.
+    /// Appends a message to the transfer.
     ///
     /// # Errors
     ///
-    /// [`WriteError::DoesNotFit`] when it does not fit the limit, [`WriteError::TooLong`] when
-    /// it exceeds [`MAX_MESSAGE`]. The transfer is unchanged in both cases.
+    /// Returns [`WriteError::DoesNotFit`] if the message does not fit within the limit, or
+    /// [`WriteError::TooLong`] if it is longer than [`MAX_MESSAGE`]. The transfer is unchanged
+    /// in both cases.
     pub fn push<M: Message>(&mut self, message: &M) -> Result<(), WriteError> {
         let start = self.used;
         let body = start + 1;
@@ -241,7 +246,7 @@ impl<'a> Writer<'a> {
         Ok(())
     }
 
-    /// The transfer written so far.
+    /// Consumes the writer and returns the transfer written so far.
     #[must_use]
     pub fn finish(self) -> &'a [u8] {
         let buf: &'a [u8] = self.buf;
@@ -253,7 +258,7 @@ impl<'a> Writer<'a> {
 ///
 /// Since: Unreleased.
 pub trait Batch: Sized {
-    /// `self` followed by `next` as one message, or `None` when they do not merge.
+    /// Returns `self` followed by `next` as one message, or `None` if they do not merge.
     fn join(&self, next: &Self) -> Option<Self>;
 }
 
@@ -266,7 +271,7 @@ impl Batch for UnitMsg {
 /// Encodes one message per transfer, merging adjacent reports that [`Batch::join`] accepts.
 ///
 /// Returns the bytes used and the first item that does not join or fit. That item starts the
-/// next transfer so queue order is preserved.
+/// next transfer, so queue order is preserved.
 ///
 /// # Errors
 ///

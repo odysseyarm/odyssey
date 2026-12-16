@@ -1,6 +1,6 @@
 use odyssey_protocol_macros::protocol_type;
 
-/// The transport mode firmware keeps on flash. The wire counterpart is
+/// The transport mode that firmware stores in flash. The wire counterpart is
 /// [`crate::v1::TransportMode`].
 ///
 /// Since: Odyssey Desktop 0.6.0.

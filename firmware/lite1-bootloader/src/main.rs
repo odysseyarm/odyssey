@@ -399,40 +399,22 @@ fn stored_boot_state() -> BootState {
     unsafe { core::ptr::read_volatile(address as *const BootState) }
 }
 
-fn valid_app_slot(start: usize, end: usize) -> bool {
-    if end <= start {
+fn valid_app_vectors(bank: &[u8]) -> bool {
+    let Some(image) = bank.get(lite1_boot::SLOT_HEADER_LEN..) else {
         return false;
-    }
-    // SAFETY: linker-defined app bank is readable mapped flash.
-    let slot = unsafe { core::slice::from_raw_parts(start as *const u8, end - start) };
-    lite1_boot::verify_slot(
-        slot,
-        start as u32,
-        firmware_image::Component::Lite1SecureApp,
+    };
+    let Some(words) = image.first_chunk::<8>() else {
+        return false;
+    };
+    let (stack, reset) = words.split_at(4);
+    let start = image.as_ptr() as usize;
+    better_boot::valid_vectors(
+        start..start + image.len(),
+        u32::from_le_bytes(stack.try_into().expect("four-byte stack pointer")),
+        u32::from_le_bytes(reset.try_into().expect("four-byte reset vector")),
     )
-    .is_ok()
 }
 
-fn valid_resume_slot(slot: u8) -> bool {
-    unsafe extern "C" {
-        static __bootloader_app_a_start: u32;
-        static __bootloader_app_a_end: u32;
-        static __bootloader_app_b_start: u32;
-        static __bootloader_app_b_end: u32;
-    }
-    let bank = match slot {
-        SLOT_A => {
-            (&raw const __bootloader_app_a_start as usize)
-                ..(&raw const __bootloader_app_a_end as usize)
-        }
-        SLOT_B => {
-            (&raw const __bootloader_app_b_start as usize)
-                ..(&raw const __bootloader_app_b_end as usize)
-        }
-        _ => return false,
-    };
-    valid_app_slot(bank.start, bank.end)
-}
 fn valid_staged_netcore(address: u32, size: u32) -> bool {
     unsafe extern "C" {
         static __bootloader_dfu_region_start: u32;
@@ -474,45 +456,49 @@ fn select_boot_bank(
     let bank_a_end = &raw const __bootloader_app_a_end as usize;
     let bank_b_start = &raw const __bootloader_app_b_start as usize;
     let bank_b_end = &raw const __bootloader_app_b_end as usize;
-    let bank_a_valid = valid_app_slot(bank_a_start, bank_a_end);
-    let bank_b_valid = valid_app_slot(bank_b_start, bank_b_end);
-
-    defmt::debug!(
-        "Bank A: addr={:#x}, integrity-valid={}",
-        bank_a_start,
-        bank_a_valid
-    );
-    defmt::debug!(
-        "Bank B: addr={:#x}, integrity-valid={}",
-        bank_b_start,
-        bank_b_valid
-    );
-
+    let banks = [
+        // SAFETY: The linker bounds each readable app bank outside the writable journal.
+        unsafe {
+            core::slice::from_raw_parts(bank_a_start as *const u8, bank_a_end - bank_a_start)
+        },
+        // SAFETY: Bank B has the same linker guarantees as bank A.
+        unsafe {
+            core::slice::from_raw_parts(bank_b_start as *const u8, bank_b_end - bank_b_start)
+        },
+    ];
     let result = flash.lock(|flash_cell| {
         let mut flash = flash_cell.borrow_mut();
-        get_boot_state_manager().prepare_boot(
+        get_boot_state_manager().prepare_verified_boot(
             &mut *flash,
-            [bank_a_valid, bank_b_valid],
+            banks.map(valid_app_vectors),
             PAGE_SIZE as u32,
+            |index| {
+                let bank = banks[index];
+                lite1_boot::verify_slot(
+                    bank,
+                    bank.as_ptr() as u32,
+                    firmware_image::Component::Lite1SecureApp,
+                )
+                .is_ok()
+            },
         )
     });
     let mut failure = None;
     let slot = match result {
         Ok(slot) => Some(slot),
-        Err(_) => {
+        Err(error) => {
             defmt::error!("Failed to prepare boot; entering DFU recovery");
-            failure = Some(if bank_a_valid || bank_b_valid {
-                DfuReason::BootState
-            } else {
-                DfuReason::NoApp
+            failure = Some(match error {
+                better_boot::DirectXipError::NoValidImage => DfuReason::NoApp,
+                _ => DfuReason::BootState,
             });
             None
         }
     };
     let state = read_boot_state(flash);
     let (offset, name) = match slot {
-        Some(SLOT_A) => (Some(bank_a_start + 512), "Bank A"),
-        Some(SLOT_B) => (Some(bank_b_start + 512), "Bank B"),
+        Some(SLOT_A) => (Some(bank_a_start + lite1_boot::SLOT_HEADER_LEN), "Bank A"),
+        Some(SLOT_B) => (Some(bank_b_start + lite1_boot::SLOT_HEADER_LEN), "Bank B"),
         Some(_) => unreachable!(),
         None => {
             defmt::warn!("No bootable bank; entering DFU recovery");
@@ -1049,13 +1035,14 @@ async fn main(spawner: Spawner) -> ! {
         && entry_state.active_slot == entry_state.pending_slot
         && entry_state.boot_counter == 0
         && matches!(entry_state.active_slot, SLOT_A | SLOT_B);
+    let (boot_offset, boot_bank_name, selected, boot_failure) = select_boot_bank(&flash);
     let resume_after_timeout = should_enter_dfu
         && confirmed_application
         && !netcore_was_pending
         && !netcore_gave_up
-        && valid_resume_slot(entry_state.active_slot);
-
-    let (boot_offset, boot_bank_name, _, boot_failure) = select_boot_bank(&flash);
+        && boot_offset.is_some()
+        && selected.active_slot == entry_state.active_slot
+        && selected.pending_slot == entry_state.active_slot;
     if boot_offset.is_none() {
         should_enter_dfu = true;
     }

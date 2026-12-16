@@ -6,7 +6,7 @@ Desktop, the SDK docs, firmware-facing tools, and the games. The values live in
 
 | Surface | Where the tokens come in |
 |---|---|
-| Odyssey Desktop | `crates/odyssey-desktop/src/theme.rs` mirrors the `tokens.css` values by hand as GPUI colours; change it with `tokens.css` |
+| Odyssey Desktop | `crates/odyssey-desktop/src/theme.rs` mirrors the `tokens.css` values by hand as GPUI colours; update it whenever `tokens.css` changes |
 | Website and docs ([odysseyarm.github.io](https://github.com/odysseyarm/odysseyarm.github.io)) | `src/styles/tokens.css` and `site.css` carry the same values; copy changes there |
 | SDK diagrams (`docs/sdk/images/`) | The `--oa-dg-*` variables in the site's `docs.css` use the same palette |
 | Unity games and demos | Copy the values into a USS variables file or a C# palette, see [Games](#games) |
@@ -15,18 +15,19 @@ Change a value in `tokens.css` first, then in the copies, in the same week.
 
 ## Character
 
-Precise, calm, warm. Odyssey is aiming hardware, so the brand borrows from it.
-There is a reticle in the emblem, a dark backdrop like a range, and one hot
+Precise, calm, warm. Odyssey is hardware for aiming, and the brand borrows from
+that. There is a reticle in the emblem, a dark backdrop like a range, and one hot
 orange for the thing to look at. Screens stay quiet so that the target, the
 camera picture or the next action stands out.
 
 - Backgrounds are warm charcoal. Never blue-gray, never pure black.
 - Orange marks the one thing to do or look at. Spread it over a whole screen and
   it stops pointing at anything.
-- Rounded and soft-edged: pill buttons, 10–14 px corners, and thin borders where
+- Rounded and soft-edged: pill buttons, 10 to 14 px corners, and thin borders where
   another design would use a heavy shadow.
 - Short, plain words. Name the action ("Pair dongle"). "Pairing" names the
-  concept and tells the user nothing to do.
+  concept and tells the user nothing to do. [Writing](./writing.md) has the
+  full rules and the standard sentences.
 
 ## Logo
 
@@ -44,8 +45,8 @@ the website repository, `src/assets/images/`:
 - Never put the emblem on orange, because the ochre ring disappears.
 - Below 24 px, use the emblem alone, without the wordmark.
 - In running text and UI chrome, the product is "Odyssey" and the company is
-  "Odyssey Arm". Never "ODYSSEY" or "OdysseyArm" (the second only in
-  identifiers such as `com.odysseyarm.odyssey`).
+  "Odyssey Arm". Never write "ODYSSEY" or "OdysseyArm". The second form is only
+  for identifiers such as `com.odysseyarm.odyssey`.
 
 ## Colour
 
@@ -81,8 +82,8 @@ Use roles, never raw values. Every role has a light and a dark value, and
 | `accent-ink` | `#994a00` | `#ffa44f` | Orange text, links, icons, focus outline |
 | `accent-soft` | `#ffe4c9` | `#3d2510` | Tint behind the current or selected item |
 
-Text on orange is near-black. White on `#ffa44f` comes out at 2.0:1 and fails,
-where `#111111` reaches 9.6:1.
+Text on orange is near-black. White on `#ffa44f` has a contrast ratio of 2.0:1
+and fails WCAG AA. `#111111` on the same orange reaches 9.6:1.
 
 ### Status
 
@@ -123,13 +124,13 @@ shipping it.
   need to install a font. The platform supplies fallback glyphs for characters
   Inter does not cover. Fixed-width text uses the platform monospace font.
 - Headings: bold, tracking `-0.03em`, balanced wrapping, `fg-strong`.
-- Body: 15–17 px, line height 1.5–1.6. Desktop UI text is 14 px with 12 px for
+- Body: 15 to 17 px, line height 1.5 to 1.6. Desktop UI text is 14 px with 12 px for
   captions and badges.
 - Numbers that update live (battery, distances, counters) use tabular figures
   so they do not jitter, where the toolkit offers them.
 - Small uppercase labels ("eyebrows") are 12 px, semibold, letter-spaced, `fg-muted`.
-- Sentence case everywhere, buttons included. Write "Save zero". "Save Zero" is
-  wrong.
+- Sentence case everywhere, buttons included. Write "Save zero", not
+  "Save Zero".
 
 ## Shape, space and depth
 
@@ -141,19 +142,19 @@ shipping it.
 | `--oa-radius-xl` | 22 px | Hero panels, large media |
 | (pill) | 999 px | Buttons, badges, status dots |
 
-- Space in steps of 4 px. Cards pad 20 px, pages 24–32 px.
+- Space in steps of 4 px. Cards pad 20 px, pages 24 to 32 px.
 - Separate with a 1 px `line` border before reaching for a shadow. Cards get at
   most a small shadow, and only dialogs float.
-- Dialog backdrops: black at 60 %.
+- Dialog backdrops: black at 60%.
 
 ## Motion
 
 - Ease `--oa-ease-out` (`cubic-bezier(0.22, 1, 0.36, 1)`), 150 ms for colour
-  and hover, 200–300 ms for movement, up to 1 s for reveal-on-scroll.
+  and hover, 200 to 300 ms for movement, up to 1 s for reveal-on-scroll.
 - Buttons with a fill lift by 1 px on hover.
 - Honour reduced motion: no lifts, reveals, or looping animations when the
-  system asks for less motion. Status pulses are the exception only when they
-  are the sole sign that something is live.
+  system asks for less motion. The one exception is a status pulse that is the
+  only sign that something is live.
 - Live detection messages must not move sliders or action buttons. Changes in
   detection readiness must not take keyboard focus from the active control.
 
@@ -181,8 +182,8 @@ the colours in `crates/odyssey-desktop/src/theme.rs`, and the website's
 | Focus | (global) | 2 px `accent-ink` outline, 2 px offset, on every focusable element. Never remove it |
 | Navigation | sidebar | `surface-alt`; current page in `accent-soft` with `accent-ink` text |
 
-The desktop app takes every colour from `theme.rs`, so a view should never spell
-one out. To find stray colours:
+The desktop app takes every colour from `theme.rs`, so a view should never
+spell one out. To find colours written outside `theme.rs`, run:
 
 ```sh
 cd crates/odyssey-desktop/src
@@ -196,13 +197,17 @@ the zero target are unbranded too.
 ### Firmware updates
 
 An installable firmware update appears in one panel inside the device card.
-Its heading carries the update status, with version details and a short instruction
-below it. The Update button stays inside the panel while long versions wrap.
+Its heading shows the update status, with version details and a short
+instruction below it. The Update button stays inside the panel even when long
+version strings wrap.
 Required updates use `warning-ink` for the heading and ordinary text colours for
 the details. The device heading does not repeat the warning, and an unknown
-installed version is not presented as `v0.0.0`.
+installed version is not shown as `v0.0.0`.
 
 ## Writing
+
+The short version is below. [Writing](./writing.md) has the rules for each
+surface, the standard sentences, and their sources.
 
 - Say what happened and what to do next: "The dongle did not answer. Unplug it
   and plug it back in."
@@ -235,7 +240,7 @@ variables from every stylesheet:
 - Menus default to the dark theme, since play usually happens in a dim room in
   front of a projector. A game's art direction may choose light menus, and a
   light or high-contrast option for accessibility is welcome.
-- HUD text over the scene always sits on a dark backing (`canvas` at 70–80%
+- HUD text over the scene always sits on a dark backing (`canvas` at 70 to 80%
   opacity) or carries a dark outline, so it reads over any background.
 - Orange is for the player's own reticle, score, and the next action. Status
   colours keep their meaning (hit: success, miss: danger).

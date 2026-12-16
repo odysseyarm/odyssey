@@ -58,7 +58,7 @@ impl ScaleBoardInfo {
             let result = match saving.await {
                 Ok(result) => result,
                 Err(error) => Err(format!(
-                    "Couldn't save the print file. Try Save a copy again. ({error})"
+                    "Couldn't save the print file. Select Save a copy to try again. ({error})"
                 )),
             };
             let _ = this.update(cx, |this, cx| {
@@ -119,7 +119,7 @@ impl Render for ScaleBoardInfo {
         let status = match &self.status {
             Some(Ok(Done::Opened(path))) => {
                 Some(div().text_sm().text_color(p.fg_muted).child(format!(
-                    "Opened {}. Use the print button in the window that opened.",
+                    "Opened {}. Print it from the window that opened.",
                     path.display()
                 )))
             }
@@ -226,7 +226,7 @@ impl Render for ScaleBoardInfo {
                     .flex_col()
                     .gap_3()
                     .child(heading(p, "1. Choose a board"))
-                    .child(body(p, "Start with US Letter or A4: print it on paper and glue it flat on foam board. For the best result, have a print shop print the 12 \u{d7} 8.5 in file onto rigid board. The 24 \u{d7} 17 in one is only for when the test tool says the dots look too small at your distance."))
+                    .child(body(p, "Start with US Letter or A4. Print it on paper and glue it flat on foam board. For the best result, have a print shop print the 12 \u{d7} 8.5 in file onto rigid board. Use the 24 \u{d7} 17 in file only if the test tool says the dots look too small at your distance."))
                     .child(boards)
                     .children(status),
             )
@@ -241,13 +241,13 @@ impl Render for ScaleBoardInfo {
                             .flex()
                             .flex_col()
                             .gap_1()
-                            .child(bullet(p, "Set the scale to Actual size or 100%. Never Fit, Shrink to printable area or Fit to page: that changes the size of everything."))
+                            .child(bullet(p, "Set the scale to Actual size or 100%. Don't use Fit, Shrink to printable area or Fit to page, because they change the size of everything."))
                             .child(bullet(p, "Print in landscape on the paper size you chose above. Black and white is fine. Use the best print quality."))
-                            .child(bullet(p, "Plain white matte paper. No gloss and no lamination: glare washes the dots out."))
+                            .child(bullet(p, "Use plain white matte paper. Don't use glossy paper or lamination, because glare washes the dots out."))
                             .child(bullet(p, "At a print shop, ask for one copy at 100%, no scaling, and ask whether they mount prints on foam board."))
-                            .child(bullet(p, "Glue it flat on 3/16 in foam board with spray adhesive or full-sheet double-sided tape, working from the middle out. Leave it flat under a weight for an hour. A wavy sheet spoils the measurement.")),
+                            .child(bullet(p, "Glue it flat on 3/16 in foam board with spray adhesive or full-sheet double-sided tape, working from the middle out. Leave it flat under a weight for an hour. A wavy sheet makes the measurement inaccurate.")),
                     )
-                    .child(body(p, "For a rigid print, a shop such as foamcoreprint.com (Gator Board Printing) can print the 12 \u{d7} 8.5 in file directly: custom size, 3/16 in thick, one side, no holes. Check their proof shows exactly that size, black dots on white, nothing cropped or scaled."))
+                    .child(body(p, "For a rigid print, a shop such as foamcoreprint.com (Gator Board Printing) can print the 12 \u{d7} 8.5 in file directly: custom size, 3/16 in thick, one side, no holes. Make sure their proof shows exactly that size, with black dots on white and nothing cropped or scaled."))
             )
             .child(
                 div()

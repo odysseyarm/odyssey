@@ -16,3 +16,5 @@ This file records user-visible changes in each release. The format follows [Keep
 
 - Load defaults in an ATS Lite1's sensor settings sets gain 3 and a maximum spot area of 500, matching the tracker's firmware, instead of gain 2 and no area limit.
 - On wide windows, Setup now shows the display picker beside the tracker controls so you can reach Zero tracker without scrolling past the display diagram.
+- Screen calibration asks the marker board of the screen being calibrated to turn its markers on while the camera looks for them, and says whether the board is connecting, connected or can't be reached. Calibration preselects Screen 1 unless the display was last calibrated as another screen.
+- Moving a marker board back to this computer's Bluetooth on Linux works after it was paired with a dongle.

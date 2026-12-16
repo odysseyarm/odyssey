@@ -144,7 +144,7 @@ impl Render for DongleRow {
                                 .child(label),
                         )
                         .child(div().text_xs().text_color(p.fg_muted).child(if connected {
-                            "Connected to dongle"
+                            "Connected"
                         } else {
                             "Not connected"
                         })),

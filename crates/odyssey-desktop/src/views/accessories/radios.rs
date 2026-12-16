@@ -59,8 +59,7 @@ fn radio_label(radios: &[AccessoryRadioInfo], selected: &AccessoryRadio) -> Stri
     }
 }
 
-const BLUETOOTH_OFF_SUMMARY: &str =
-    "Can't use this computer's Bluetooth. Check that it's turned on in your computer's settings.";
+const BLUETOOTH_OFF_SUMMARY: &str = "Odyssey can't use this computer's Bluetooth. Make sure Bluetooth is turned on in your computer's settings.";
 
 /// Platform Bluetooth errors name the OS API, not what the user should do.
 pub(crate) fn radio_error_summary<'a>(
@@ -81,9 +80,9 @@ pub(crate) fn radio_error_summary<'a>(
         return BLUETOOTH_OFF_SUMMARY.into();
     }
     let advice = if is_dongle {
-        "This dongle didn't work. Unplug it and plug it back in."
+        "Odyssey couldn't use this dongle. Unplug it, then plug it back in."
     } else {
-        "This computer's Bluetooth didn't work. Check that it's turned on."
+        "Odyssey couldn't use this computer's Bluetooth. Turn Bluetooth off, then turn it back on."
     };
     let first = error.lines().next().unwrap_or_default();
     match first.char_indices().nth(120) {
@@ -301,11 +300,11 @@ mod tests {
         assert!(!summary.contains("second"));
         assert_eq!(
             radio_error_summary(&native, "scan timed out"),
-            "This computer's Bluetooth didn't work. Check that it's turned on. (scan timed out)",
+            "Odyssey couldn't use this computer's Bluetooth. Turn Bluetooth off, then turn it back on. (scan timed out)",
         );
         assert_eq!(
             radio_error_summary(&AccessoryRadio::Dongle { id: "A".into() }, "no adapter"),
-            "This dongle didn't work. Unplug it and plug it back in. (no adapter)",
+            "Odyssey couldn't use this dongle. Unplug it, then plug it back in. (no adapter)",
         );
     }
 

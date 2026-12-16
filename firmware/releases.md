@@ -20,7 +20,7 @@ The stage2 bootloader and net core report the same kinds of identity as complete
 
 ## Releasing everything that changed
 
-Three commands cover Desktop, the SDKs, the dongle, the marker board, and both ATS Lites with their net cores and bootloaders.
+Three commands cover Desktop, the SDKs, the dongle, the marker board, and both ATS Lites with their net cores and bootloaders:
 
 ```
 cargo xtask release plan      # what changed since each tag; reads only
@@ -28,13 +28,23 @@ cargo xtask release bump      # prepare patch versions for apps, bootloaders, an
 cargo xtask release publish   # tag merged master commits and publish
 ```
 
-**Changed** means a file differs between the component's newest tag and HEAD in its crate, a path dependency it builds with, its lock file, or its memory map. That errs toward bumping. A comment in a shared crate counts.
+A component counts as changed when a file differs between its newest tag and HEAD in its crate, a path dependency it builds with, its lock file, or its memory map. This rule errs toward bumping: a comment in a shared crate counts.
 
-`bump` uses `cargo-release` to patch-bump apps, net cores, and bootloaders. It stops when any selected component has an empty `## Unreleased - ReleaseDate` section in its `CHANGELOG.md`. Then it renames that section to the new version and date and adds an empty Unreleased section. A raised net core also raises the application that carries it, and a raised firmware application raises Desktop, which installs it. Bootloaders are raised only by name (`cargo xtask release bump atslite1-bootloader`), because a bootloader release reflashes every unit's bootloader. Name components to bump only those. Commit the changes on a release branch, open a pull request, get it reviewed, pass the required checks, and squash-merge before publishing.
+`bump` uses `cargo-release` to patch-bump apps, net cores, and bootloaders. It stops if any selected component has an empty `## Unreleased - ReleaseDate` section in its `CHANGELOG.md`. Otherwise it renames that section to the new version and date and adds an empty Unreleased section.
+
+A raised net core also raises the application that carries it, and a raised firmware application raises Desktop, which installs it. Bootloaders are raised only when named (`cargo xtask release bump atslite1-bootloader`), because a bootloader release reflashes every unit's bootloader. To bump only some components, name them.
+
+Before publishing, merge the bump:
+
+1. Commit the changes on a release branch.
+2. Open a pull request and get it reviewed.
+3. Pass the required checks, then squash-merge the pull request.
 
 Every release uses its component's dated changelog section as GitHub release notes. An ATS Lite application release also includes the sections for the net core and stage2 bootloader published with it. Release workflows and `cargo xtask` call the same [`release-notes.py`](../.github/scripts/release-notes.py), which rejects a missing or empty section.
 
-`publish` needs a clean tree and validates its commit against remote `master` through GitHub. After the PR is squash-merged, fetch master and publish from its merged SHA. Release tags point to merged `master` SHAs, never to pre-squash branch SHAs. It tags net cores and bootloaders and waits for their workflows, then builds and publishes ATS Lite application assets, then tags the dongle, the marker board, Desktop, and the SDKs. Name components to publish only those, and `--dry-run` prints the tags.
+After the pull request is squash-merged, fetch `master` and run `publish` from its merged SHA. `publish` needs a clean tree and validates its commit against remote `master` through GitHub. Release tags point to merged `master` SHAs, never to pre-squash branch SHAs.
+
+`publish` tags net cores and bootloaders and waits for their workflows. It then builds and publishes the ATS Lite application assets. Last, it tags the dongle, the marker board, Desktop, and the SDKs. To publish only some components, name them. `--dry-run` prints the tags.
 
 ## Components and tags
 
@@ -56,7 +66,7 @@ Each image is released under its own tag. The GitHub release assets serve factor
 
 The dongle pack entry lists five assets. The `app` key resolves to `app.bin` in `dongle-v<semver>`. The `bridge-laird`, `bridge-fanstel`, `bootloader-laird`, and `bootloader-fanstel` keys resolve to their vendor ZIPs in `dongle-bootloader-v<semver>`, using the entry's `requires_bootloader` version.
 
-`requires_bootloader` pins the required Odyssey update stage release, and `requires_netcore` is `0.0.0`. **Set up dongle** uses the factory bootloader to install the Odyssey stage as a Nordic application. The factory bootloader stays in place. The pinhole returns to factory DFU, where setup can be run again over USB.
+`requires_bootloader` pins the required Odyssey update stage release, and `requires_netcore` is `0.0.0`. **Set up dongle** uses the factory bootloader to install the Odyssey stage as a Nordic application. The factory bootloader stays in place. The pinhole button returns the dongle to factory DFU, where setup can run again over USB.
 
 Routine dongle updates use `app.bin`. The host verifies the complete image before requesting buttonless Odyssey DFU, follows the USB device through the update, and checks the reported application version after reconnection. The stage writes a single application slot. If the image fails to install or confirm, the stage waits in Odyssey DFU for **Recover dongle**. It does not return to the previous application version, and USB recovery does not need SWD.
 
@@ -64,14 +74,14 @@ A bootloader's firmware version comes from its Cargo package SemVer and is repor
 
 Bootloader major versions mark breaking update-interface changes, minor versions add compatible features, and patch versions fix bugs. SemVer alone does not prove flash-layout compatibility, or that a bootloader can install the next release. A pack entry's stage2 bootloader is installed when it is newer than the one a unit reports, so change a bootloader's image only together with its version.
 
-Both ATS Lite stage2 bootloaders validate each bank's initial stack pointer and Thumb reset vector before jumping. Pending banks get two boot attempts before rollback. If neither bank is valid, the bootloader enters USB DFU recovery; it never jumps into invalid flash.
+Both ATS Lite stage2 bootloaders validate each bank's initial stack pointer and Thumb reset vector before jumping. Pending banks get two boot attempts before rollback. If neither bank is valid, the bootloader enters USB DFU recovery instead of jumping into invalid flash.
 
 ## Release a bootloader
 
 1. Patch-bump `firmware/<board>-bootloader/Cargo.toml` and merge to `master`. `cargo xtask release bump <component>` does this for selected bootloaders.
-2. Publish it, either way:
-   - **Locally:** `cargo xtask firmware <board> release-bootloader` (`DRY_RUN=1` runs the checks and stops). It builds, and it refuses a dirty tree, a commit that is not on `origin/master`, or an existing tag. Then it creates the release as a draft and publishes it last.
-   - **CI:** push `<device>-bootloader-v<semver>`. The workflow checks the complete tag version against Cargo.toml, builds with `cargo xtask firmware <board> dist-bootloader`, then publishes. An existing release is left untouched.
+2. Publish the release in one of two ways:
+   - To publish locally, run `cargo xtask firmware <board> release-bootloader`. With `DRY_RUN=1`, it runs the checks and stops. The command builds the bootloader and refuses a dirty tree, a commit that is not on `origin/master`, or an existing tag. It creates the release as a draft and publishes it last.
+   - To publish from CI, push the tag `<device>-bootloader-v<semver>`. The workflow checks the complete tag version against Cargo.toml, builds with `cargo xtask firmware <board> dist-bootloader`, then publishes. It leaves an existing release untouched.
 
 Do not delete a published bootloader release. Factory images are assembled from it.
 
@@ -80,9 +90,9 @@ Do not delete a published bootloader release. Factory images are assembled from 
 The net core (the nRF5340 BLE controller) is released on its own under `<device>-netcore-v<semver>`, with assets `net-core.{bin,hex,elf}`. Its version is the `version` in `firmware/<board>-net-core/Cargo.toml`.
 
 1. Patch-bump the net core's Cargo version and merge to `master`. `cargo xtask release bump <component>` does this with `cargo-release`, like any other component.
-2. Publish it, either way:
-   - **Locally:** `cargo xtask firmware <board> release-netcore` (`DRY_RUN=1` runs the checks and stops). It has the same checks and draft-then-publish order as `release-bootloader`.
-   - **CI:** push the tag `<device>-netcore-v<semver>`. The *Net Core Release* workflow checks the complete tag version against Cargo.toml, builds with the same `cargo xtask firmware <board> dist-netcore`, and publishes. It stands down if a release for the tag already exists.
+2. Publish the release in one of two ways:
+   - To publish locally, run `cargo xtask firmware <board> release-netcore`. With `DRY_RUN=1`, it runs the checks and stops. It has the same checks and draft-then-publish order as `release-bootloader`.
+   - To publish from CI, push the tag `<device>-netcore-v<semver>`. The *Net Core Release* workflow checks the complete tag version against Cargo.toml, builds with the same `cargo xtask firmware <board> dist-netcore`, and publishes. It stops if a release for the tag already exists.
 
 Every publishing path builds with `ODYSSEY_BUILD_VERSION` set to the component's Cargo version, so a published net core reports exactly that plain `X.Y.Z`. Test builds report a stamped identity instead, as described in [Firmware version identity](#firmware-version-identity).
 
@@ -100,7 +110,7 @@ Do not delete a published net-core release. Factory images are assembled from it
 
 ## Marker control board
 
-Initial installation requires SWD when the device has no compatible USB DFU loader. Build and flashing commands, memory bounds, and owner-bond preservation requirements are in [the firmware guide](README.md#marker-control-board).
+Initial installation requires SWD when the device has no compatible USB DFU loader. For build and flashing commands, memory bounds, and how to keep the owner bond, see [the firmware guide](README.md#marker-control-board).
 
 *Marker Control Board Release* builds application and factory images on a `marker-control-board-v<semver>` tag and publishes immutable GitHub assets. A manual dispatch builds and uploads artifacts only. The factory bootloader release uses the *Bootloader Release* workflow with `marker-control-board-bootloader-v1.0.0`. Factory images install through SWD only.
 
@@ -108,9 +118,9 @@ Initial installation requires SWD when the device has no compatible USB DFU load
 
 The [image format](firmware-image/README.md) records image role, payload size, and SHA-256. SHA-256 detects corruption, not publisher identity.
 
-The [firmware guide](README.md#lite1-provisioning-and-image-integrity) describes the physical provisioning boundary of the Lite1 layout change at stage2 `0.0.6` (the `oldest_updatable_bootloader` rule below). Never update a bootloader independently of an incompatible application layout. Stage1 remains immutable during updates. Stage1 swaps a new stage2 in on trial through embassy-boot, records copy progress so a power cut resumes the swap, and reverts if the new stage2 never confirms.
+The [firmware guide](README.md#lite1-provisioning-and-image-integrity) describes the physical provisioning boundary of the Lite1 layout change at stage2 `0.0.6` (the `oldest_updatable_bootloader` rule below). When a bootloader's application layout is incompatible with the installed application, do not update the bootloader on its own. Stage1 remains immutable during updates. It swaps a new stage2 in on trial through embassy-boot, records copy progress so a power cut resumes the swap, and reverts if the new stage2 never confirms.
 
-Physical image assembly verifies header roles, bounds, and slot layouts. OTA, over Bluetooth or USB, validates the staged readback before activation; incompatible OTA versions are rejected before transfer. Neither hashes nor unsigned OTA can install a trusted verifier. The [firmware guide](README.md#update-paths) describes the update paths, including recovery from stage2 USB DFU.
+Physical image assembly verifies header roles, bounds, and slot layouts. OTA, over Bluetooth or USB, validates the staged readback before activation. Incompatible OTA versions are rejected before transfer. Neither hashes nor unsigned OTA can install a trusted verifier. The [firmware guide](README.md#update-paths) describes the update paths, including recovery from stage2 USB DFU.
 
 The factory Fanstel and Laird bootloaders require vendor-signed bridge and stage packages. Those packages use vendor compatibility keys, not Odyssey release keys.
 
@@ -123,4 +133,4 @@ The factory Fanstel and Laird bootloaders require vendor-signed bridge and stage
 - `requires_netcore` is the lowest net-core SemVer a unit must already run before the entry installs, and `0.0.0` means no floor. Pack entries set `0.0.0` and carry their own net core. In a pack, `files.net-core.version` and `files.stage2-bootloader.version` are the exact identities the images report, so a locally packed test build lists a `-dev` or `-nightly` version.
 - `min_desktop` is the oldest Desktop that may install the entry. The pack writer sets it to the Desktop package version, so it matters only for a pack supplied through the `firmware_pack_dir` policy.
 - `oldest_updatable_bootloader` (required, per device type) is the oldest bootloader a unit can run and still be updated over USB or Bluetooth. The pack writer takes it from the board table in [`board.rs`](../crates/xtask/src/firmware/board.rs). Only `atslite1` sets one, `0.0.6`: Lite1's flash layout changed there, so a unit on `0.0.5` or older needs a factory update over SWD. Every other device sets `0.0.0`. An entry is installable only when both the unit's reported bootloader (unknown counts as `0.0.0`) and the entry's `requires_bootloader` are at least this version.
-- A change that older hosts must not act on needs a bump of the manifest's top-level `version`, which hosts refuse to read when they do not support it.
+- If older hosts must not act on a change, bump the manifest's top-level `version`. A host refuses to read a version it does not support.

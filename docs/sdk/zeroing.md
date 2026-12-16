@@ -7,12 +7,12 @@ The Odyssey tracker sits below or beside the bore, and it is never exactly
 parallel to it. **Zeroing** measures that difference once, so that a device's
 [aimpoint](./coordinate-systems.md#2d-the-aimpoint) lands where its shots do.
 
-![Side view. The Odyssey tracker sits below the bore and its line of sight is not parallel to it, so before zeroing the aimpoint misses the target. Zeroing records the offset from the tracker to the sight line and the angle that makes that line pass through the target.](./images/zeroing.svg)
+![Side view. The Odyssey tracker sits below the bore and its line of sight is not parallel to it, so before zeroing, the aimpoint misses the target. Zeroing records the offset from the tracker to the sight line and the angle that makes that line pass through the target.](./images/zeroing.svg)
 
-When a device is zeroed, the hub stores two things for it:
+When a device is zeroed, the hub stores two values for it:
 
-- **an offset:** where the sight line starts, relative to the tracker;
-- **an angle:** the rotation that makes the sight line pass through the target.
+- An offset: where the sight line starts, relative to the tracker.
+- An angle: the rotation that makes the sight line pass through the target.
 
 From then on, that device's `aimpoint` and `distance` are measured along the
 sight line. Its `pose` does not change: it always describes the tracker.
@@ -22,27 +22,31 @@ app and survives restarts.
 
 ## Zeroing in Odyssey Desktop
 
-Most users zero on the **Zero** page of Odyssey Desktop:
+Most users zero in Odyssey Desktop:
 
 <!-- steps -->
-1. Aim carefully at the target in the center of the screen.
-2. Press **Z**, or fire with shot detection on.
-3. Press **Save zero**.
+1. Select **Zero tracker**.
+2. Aim at the center of the target and press **Z**.
+3. Aim at the center again. If the red crosshair is on the center, select
+   **Save zero**. If not, zero again.
 <!-- /steps -->
 
-If your app leaves zeroing to Odyssey Desktop, it needs no code for it.
+To zero from a shot instead of the Z key, select **Advanced settings** >
+**Zero on next shot**, then fire at the center of the target.
+
+If your app leaves zeroing to Odyssey Desktop, it needs no zeroing code.
 
 ## Zeroing from your app
 
 | Call | Effect |
 |---|---|
 | `zero(device, translation, target)` | Zero `device` against `target`, using its current tracking. The hub answers with a `ZeroResult` event. |
-| `reset_zero(device)` | Remove the device's zero. The hub answers with `ZeroResult`. |
+| `reset_zero(device)` | Undo any zero set since the last save: restore the device's saved zero, or remove its zero if none is saved. The hub answers with `ZeroResult`. |
 
-- **`target`** is the point being aimed at, in aimpoint coordinates:
+- `target` is the point being aimed at, in aimpoint coordinates:
   `(0.5, 0.5)` is the center of the screen.
-- **`translation`** is where the sight line starts relative to the tracker, in
-  meters, in the **tracker's own sensor axes**. These are not the pose's axes:
+- `translation` is where the sight line starts relative to the tracker, in
+  meters, in the tracker's own sensor axes. These are not the pose's axes:
 
   | Axis | Direction on the device |
   |---|---|
@@ -50,12 +54,12 @@ If your app leaves zeroing to Odyssey Desktop, it needs no code for it.
   | +Y | **down** |
   | +Z | **forward**, along the bore |
 
-  A bore 6.35 cm above the tracker is therefore `(0, -0.0635, 0)`, which is
-  what Odyssey Desktop always sends. Pass `(0, 0, 0)` if the offset doesn't
-  matter for your setup.
+  For example, a bore 6.35 cm above the tracker is `(0, -0.0635, 0)`. Odyssey
+  Desktop always sends this value. If the offset doesn't matter for your setup,
+  pass `(0, 0, 0)`.
 
-The device must be tracking a screen when you call `zero`; otherwise the
-`ZeroResult` is `false`.
+If the device isn't tracking a screen when you call `zero`, the `ZeroResult` is
+`false`.
 
 <!-- tabs: lang -->
 
@@ -126,6 +130,6 @@ client
 
 > [!NOTE]
 > A zero set from your app lasts until Odyssey Desktop restarts. To keep it,
-> the user saves it on Odyssey Desktop's Zero page. Rust apps can also save it
-> themselves with `save_zero`, which the hub answers with a `SaveZeroResult`
-> event; the C#, Python, C, and C++ bindings can't save a zero.
+> the user must select **Save zero** in Odyssey Desktop. Rust apps can
+> also save it with `save_zero`, and the hub replies with a `SaveZeroResult`
+> event. The C#, Python, C, and C++ bindings can't save a zero.

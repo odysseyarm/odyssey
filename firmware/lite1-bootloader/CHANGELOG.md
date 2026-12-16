@@ -4,3 +4,7 @@ This file records user-visible changes in each release. The format follows [Keep
 
 <!-- next-header -->
 ## Unreleased - ReleaseDate
+
+### Changed
+
+- Stage 2 checks both vector tables but hashes only the selected application on a normal boot. If a trial fails verification, it verifies the confirmed application before rollback. If the confirmed application fails verification, the device enters USB recovery.

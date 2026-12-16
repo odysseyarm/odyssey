@@ -1,11 +1,12 @@
 //! Transfer and message size limits. A transfer is one USB bulk transfer, one BLE SDU, one EP0
 //! vendor-request payload or one relayed buffer.
 
-/// BLE L2CAP SDU. The unit closes the channel on anything larger, whatever MTU it announces.
+/// Largest BLE L2CAP SDU. The unit closes the channel if it receives anything larger, whatever
+/// MTU it announces.
 ///
 /// Since: Unreleased.
 pub const BLE_SDU: usize = 251;
-/// EP0 vendor-request payload.
+/// Largest EP0 vendor-request payload.
 ///
 /// Since: Unreleased.
 pub const EP0_TRANSFER: usize = 256;
@@ -27,8 +28,8 @@ pub const DONGLE_TX: usize = MAX_RELAYED_TRANSFER + RELAY_OVERHEAD;
 pub const MAX_MESSAGE: usize = 264;
 /// Largest framed transfer holding one [`super::Hello`].
 ///
-/// Every field is at its widest, each version is a Nightly of 32 bytes and the extension
-/// area is full. Sized for buffers that store a ready-made Hello, such as the
+/// This assumes every field is at its widest, each version is a 32-byte Nightly, and the
+/// extension area is full. Use it to size buffers that store a ready-made Hello, such as the
 /// marker board's Hello characteristic. A tracker behind a dongle sends its Hello in one relayed
 /// transfer.
 ///

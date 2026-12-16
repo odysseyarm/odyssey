@@ -9,6 +9,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::Handle;
 
+/// Caller data passed back unchanged to a callback.
+///
 /// Since: FFI SDK 0.1.0 (earliest tagged release).
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
@@ -16,8 +18,10 @@ pub struct UserObj {
     pub ptr: *const c_void,
 }
 
-/// Opaque, thread-safe client handle. Calls borrow the handle only until they
-/// return. Asynchronous work owns its connection snapshot.
+/// An opaque, thread-safe client handle.
+///
+/// Calls borrow the handle only until they return. Asynchronous work owns its connection
+/// snapshot.
 ///
 /// Since: FFI SDK 0.1.0 (earliest tagged release).
 #[derive(Default)]
@@ -35,7 +39,7 @@ impl std::fmt::Debug for Client {
 struct State {
     client: Option<NativeClient>,
     /// Shared by every subscription started since the last stop. `client_stop_stream`
-    /// cancels it; the next subscription replaces it (`subscription_snapshot`).
+    /// cancels it, and the next subscription replaces it (`subscription_snapshot`).
     end_token: CancellationToken,
 }
 
@@ -44,7 +48,7 @@ impl Client {
         self.inner.lock().client.clone()
     }
 
-    /// The connection and the token a new subscription ends on.
+    /// Returns the connection and the token that a new subscription ends on.
     ///
     /// A cancelled token is replaced first, so a subscription started after a stop
     /// is not cancelled on arrival, and a later stop still reaches it. Token and
@@ -66,10 +70,16 @@ unsafe impl Send for UserObj {}
 #[repr(C)]
 #[derive(Debug, PartialEq, Eq)]
 pub enum ClientError {
+    /// The call succeeded.
     None,
+    /// The client has not connected.
     NotConnected,
+    /// A stream closed without an error.
     StreamEnd,
+    /// Connecting to the hub failed.
     ConnectFailure,
+    /// A request or stream failed.
+    ///
     /// Since: FFI SDK 0.1.1.
     RpcFailure,
 }
@@ -80,13 +90,18 @@ impl From<odyssey_hub_client::client::ClientError> for ClientError {
     }
 }
 
+/// Creates a client that is not connected yet.
+///
 /// Since: FFI SDK 0.1.0 (earliest tagged release).
 #[unsafe(no_mangle)]
 pub extern "C" fn client_new() -> *mut Client {
     Box::into_raw(Box::new(Client::default()))
 }
 
+/// Frees a client created by `client_new`.
+///
 /// # Safety
+///
 /// `client` must be null or an owned handle from `client_new`, not in use by another call.
 ///
 /// Since: FFI SDK 0.1.0 (earliest tagged release).
@@ -100,8 +115,15 @@ pub unsafe extern "C" fn client_free(client: *mut Client) {
     }
 }
 
+/// Connects the client to the hub on this computer and passes the result to `callback`.
+///
 /// # Safety
-/// The pointers and callback userdata must satisfy the crate's ownership contract.
+///
+/// * `handle` must be a live runtime from `rt_init`.
+/// * `client` must be a live client from `client_new`.
+/// * `userdata` must be thread-safe and stay valid until the operation's final callback.
+///
+/// See the crate's ownership contract for the full rules.
 ///
 /// Since: FFI SDK 0.1.0 (earliest tagged release).
 #[unsafe(no_mangle)]
@@ -131,10 +153,19 @@ pub unsafe extern "C" fn client_connect(
     });
 }
 
+/// Gets the devices connected to the hub and passes them to `callback`.
+///
 /// The device array is borrowed only for the duration of the callback.
-/// Copy any devices you need afterward, and do not free the array. An empty list is null.
+/// To keep any devices, copy them before the callback returns. Do not free the array. An empty
+/// list is passed as null.
+///
 /// # Safety
-/// The pointers and callback userdata must satisfy the crate's ownership contract.
+///
+/// * `handle` must be a live runtime from `rt_init`.
+/// * `client` must be a live client from `client_new`.
+/// * `userdata` must be thread-safe and stay valid until the operation's final callback.
+///
+/// See the crate's ownership contract for the full rules.
 ///
 /// Since: FFI SDK 0.1.0 (earliest tagged release).
 #[unsafe(no_mangle)]
@@ -170,11 +201,19 @@ pub unsafe extern "C" fn client_get_device_list(
     });
 }
 
-/// Starts an event subscription. A start after stop uses a fresh cancellation
-/// token. The handle's token is reset before snapshotting, which keeps later
-/// stops attached to this subscription.
+/// Starts an event subscription.
+///
+/// `callback` runs once for each event, then once more with an error when the stream ends.
+/// A subscription started after a stop uses a new cancellation token. The handle's token is
+/// reset before the snapshot is taken, so later stops still reach this subscription.
+///
 /// # Safety
-/// The pointers and callback userdata must satisfy the crate's ownership contract.
+///
+/// * `handle` must be a live runtime from `rt_init`.
+/// * `client` must be a live client from `client_new`.
+/// * `userdata` must be thread-safe and stay valid until the operation's final callback.
+///
+/// See the crate's ownership contract for the full rules.
 ///
 /// Since: FFI SDK 0.1.0 (earliest tagged release).
 #[unsafe(no_mangle)]
@@ -241,9 +280,13 @@ pub unsafe extern "C" fn client_start_stream(
     });
 }
 
-/// Requests cancellation of every active subscription. Terminal callbacks run
-/// asynchronously; consumers must wait for them before freeing callback userdata.
+/// Requests cancellation of every active subscription.
+///
+/// Terminal callbacks run asynchronously, so consumers must wait for them before freeing
+/// callback userdata.
+///
 /// # Safety
+///
 /// `client` must be a live handle. `_handle` is unused and may be null.
 ///
 /// Since: FFI SDK 0.1.0 (earliest tagged release).
@@ -254,8 +297,15 @@ pub unsafe extern "C" fn client_stop_stream(_handle: *const Handle, client: *mut
     client.inner.lock().end_token.cancel();
 }
 
+/// Reads one sensor register on `device` and passes its value to `callback`.
+///
 /// # Safety
-/// The pointers and callback userdata must satisfy the crate's ownership contract.
+///
+/// * `handle` must be a live runtime from `rt_init`.
+/// * `client` must be a live client from `client_new`.
+/// * `userdata` must be thread-safe and stay valid until the operation's final callback.
+///
+/// See the crate's ownership contract for the full rules.
 ///
 /// Since: FFI SDK 0.1.0 (earliest tagged release).
 #[unsafe(no_mangle)]
@@ -290,8 +340,15 @@ pub unsafe extern "C" fn client_read_register(
     });
 }
 
+/// Writes one sensor register on `device`.
+///
 /// # Safety
-/// The pointers and callback userdata must satisfy the crate's ownership contract.
+///
+/// * `handle` must be a live runtime from `rt_init`.
+/// * `client` must be a live client from `client_new`.
+/// * `userdata` must be thread-safe and stay valid until the operation's final callback.
+///
+/// See the crate's ownership contract for the full rules.
 ///
 /// Since: FFI SDK 0.1.0 (earliest tagged release).
 #[unsafe(no_mangle)]
@@ -328,8 +385,15 @@ pub unsafe extern "C" fn client_write_register(
     });
 }
 
+/// Saves the current settings of `device` to its flash memory.
+///
 /// # Safety
-/// The pointers and callback userdata must satisfy the crate's ownership contract.
+///
+/// * `handle` must be a live runtime from `rt_init`.
+/// * `client` must be a live client from `client_new`.
+/// * `userdata` must be thread-safe and stay valid until the operation's final callback.
+///
+/// See the crate's ownership contract for the full rules.
 ///
 /// Since: FFI SDK 0.1.0 (earliest tagged release).
 #[unsafe(no_mangle)]
@@ -359,8 +423,18 @@ pub unsafe extern "C" fn client_flash_settings(
     });
 }
 
+/// Restores the saved zero of `device`, or removes its zero if none is saved.
+///
+/// `callback` reports only whether the hub accepted the request. The outcome arrives as a
+/// `ZeroResult` device event.
+///
 /// # Safety
-/// The pointers and callback userdata must satisfy the crate's ownership contract.
+///
+/// * `handle` must be a live runtime from `rt_init`.
+/// * `client` must be a live client from `client_new`.
+/// * `userdata` must be thread-safe and stay valid until the operation's final callback.
+///
+/// See the crate's ownership contract for the full rules.
 ///
 /// Since: FFI SDK 0.1.0 (earliest tagged release).
 #[unsafe(no_mangle)]
@@ -392,8 +466,19 @@ pub unsafe extern "C" fn client_reset_zero(
     });
 }
 
+/// Zeroes `device` so that its aimpoint lands on `target`.
+///
+/// `translation` is where the sight line starts relative to the tracker, in meters.
+/// `callback` reports only whether the hub accepted the request. The outcome arrives as a
+/// `ZeroResult` device event.
+///
 /// # Safety
-/// The pointers and callback userdata must satisfy the crate's ownership contract.
+///
+/// * `handle` must be a live runtime from `rt_init`.
+/// * `client` must be a live client from `client_new`.
+/// * `userdata` must be thread-safe and stay valid until the operation's final callback.
+///
+/// See the crate's ownership contract for the full rules.
 ///
 /// Since: FFI SDK 0.1.0 (earliest tagged release).
 #[unsafe(no_mangle)]
@@ -435,8 +520,16 @@ pub unsafe extern "C" fn client_zero(
     });
 }
 
+/// Sets the shot delay of `device` back to the default and passes it, in milliseconds, to
+/// `callback`.
+///
 /// # Safety
-/// The pointers and callback userdata must satisfy the crate's ownership contract.
+///
+/// * `handle` must be a live runtime from `rt_init`.
+/// * `client` must be a live client from `client_new`.
+/// * `userdata` must be thread-safe and stay valid until the operation's final callback.
+///
+/// See the crate's ownership contract for the full rules.
 ///
 /// Since: FFI SDK 0.1.0 (earliest tagged release).
 #[unsafe(no_mangle)]
@@ -466,8 +559,15 @@ pub unsafe extern "C" fn client_reset_shot_delay(
     });
 }
 
+/// Passes the shot delay of `device`, in milliseconds, to `callback`.
+///
 /// # Safety
-/// The pointers and callback userdata must satisfy the crate's ownership contract.
+///
+/// * `handle` must be a live runtime from `rt_init`.
+/// * `client` must be a live client from `client_new`.
+/// * `userdata` must be thread-safe and stay valid until the operation's final callback.
+///
+/// See the crate's ownership contract for the full rules.
 ///
 /// Since: FFI SDK 0.1.0 (earliest tagged release).
 #[unsafe(no_mangle)]
@@ -497,8 +597,15 @@ pub unsafe extern "C" fn client_get_shot_delay(
     });
 }
 
+/// Sets the shot delay of `device` to `delay_ms` milliseconds.
+///
 /// # Safety
-/// The pointers and callback userdata must satisfy the crate's ownership contract.
+///
+/// * `handle` must be a live runtime from `rt_init`.
+/// * `client` must be a live client from `client_new`.
+/// * `userdata` must be thread-safe and stay valid until the operation's final callback.
+///
+/// See the crate's ownership contract for the full rules.
 ///
 /// Since: FFI SDK 0.1.0 (earliest tagged release).
 #[unsafe(no_mangle)]
@@ -531,8 +638,15 @@ pub unsafe extern "C" fn client_set_shot_delay(
     });
 }
 
+/// Passes the corners of screen `screen_id`, in meters, to `callback`.
+///
 /// # Safety
-/// The pointers and callback userdata must satisfy the crate's ownership contract.
+///
+/// * `handle` must be a live runtime from `rt_init`.
+/// * `client` must be a live client from `client_new`.
+/// * `userdata` must be thread-safe and stay valid until the operation's final callback.
+///
+/// See the crate's ownership contract for the full rules.
 ///
 /// Since: FFI SDK 0.1.0 (earliest tagged release).
 #[unsafe(no_mangle)]
@@ -569,10 +683,19 @@ pub unsafe extern "C" fn client_get_screen_info_by_id(
     });
 }
 
+/// Streams the device list to `callback`, once at the start and again after every change.
+///
 /// Each device array is borrowed only for the duration of its callback.
-/// Copy any devices you need afterward, and do not free the array. An empty list is null.
+/// To keep any devices, copy them before the callback returns. Do not free the array. An empty
+/// list is passed as null.
+///
 /// # Safety
-/// The pointers and callback userdata must satisfy the crate's ownership contract.
+///
+/// * `handle` must be a live runtime from `rt_init`.
+/// * `client` must be a live client from `client_new`.
+/// * `userdata` must be thread-safe and stay valid until the operation's final callback.
+///
+/// See the crate's ownership contract for the full rules.
 ///
 /// Since: FFI SDK 0.1.0 (earliest tagged release).
 #[unsafe(no_mangle)]
@@ -624,8 +747,16 @@ pub unsafe extern "C" fn client_subscribe_device_list(
     });
 }
 
+/// Streams the shot delay of `device` to `callback`, once at the start and again after every
+/// change.
+///
 /// # Safety
-/// The pointers and callback userdata must satisfy the crate's ownership contract.
+///
+/// * `handle` must be a live runtime from `rt_init`.
+/// * `client` must be a live client from `client_new`.
+/// * `userdata` must be thread-safe and stay valid until the operation's final callback.
+///
+/// See the crate's ownership contract for the full rules.
 ///
 /// Since: FFI SDK 0.1.0 (earliest tagged release).
 #[unsafe(no_mangle)]

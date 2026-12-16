@@ -171,6 +171,10 @@ impl Link {
                 ota_frame,
                 firmware_version,
             } => {
+                #[cfg(target_os = "linux")]
+                if enroll && info.ty == AccessoryType::MarkerControlBoard {
+                    native::forget_bond(peripheral).await?;
+                }
                 // Dropping a pending BlueZ Connect leaves it running. Retry completed
                 // failures (e.g. HCI 0x3E), not an in-flight connection.
                 tokio::time::timeout(Duration::from_secs(30), async {

@@ -440,12 +440,11 @@ fn select_boot_bank(
     let mut failure = None;
     let slot = match result {
         Ok(slot) => Some(slot),
-        Err(_) => {
+        Err(error) => {
             defmt::error!("Failed to prepare boot; entering DFU recovery");
-            failure = Some(if bank_a_valid || bank_b_valid {
-                DfuReason::BootState
-            } else {
-                DfuReason::NoApp
+            failure = Some(match error {
+                better_boot::DirectXipError::NoValidImage => DfuReason::NoApp,
+                _ => DfuReason::BootState,
             });
             None
         }

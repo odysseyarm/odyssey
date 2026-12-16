@@ -75,7 +75,7 @@ fn source_words(source: &LookupSource) -> String {
         LookupSource::WindowsRegistry(_) => {
             "Display information from the Windows display registry".into()
         }
-        LookupSource::Unavailable => "No display information was available".into(),
+        LookupSource::Unavailable => "No display information available".into(),
     }
 }
 
@@ -143,7 +143,7 @@ impl Finding {
                 }
             }
             FindingKind::Doubtful { .. } => {
-                "This display reports a size, but it doesn't look right".into()
+                "This display reports a size that doesn't look right".into()
             }
             FindingKind::NoSize => "This display doesn't report its size".into(),
             FindingKind::Missing(_) => "Couldn't read the display size".into(),
@@ -155,7 +155,7 @@ impl Finding {
         match self.kind {
             FindingKind::Found(_) => None,
             _ => Some(
-                "Enter the size printed on the box or the sticker for a more accurate result. Leave it blank to use the camera's measurement.",
+                "For a more accurate result, enter the size printed on the box or the sticker. Leave it blank to have the camera measure it.",
             ),
         }
     }
@@ -193,7 +193,7 @@ impl Finding {
                 lines.push(format!("Not used because {}", suspect_words(*reason)));
             }
             FindingKind::NoSize => {
-                lines.push("The display's information holds no physical size.".into());
+                lines.push("The display's information doesn't include a physical size.".into());
             }
             FindingKind::Missing(note) => {
                 lines.push(format!("Not used because {}", note_words(note)));

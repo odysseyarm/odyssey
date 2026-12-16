@@ -15,7 +15,7 @@ const KINDS: [DisplayKind; 2] = [DisplayKind::Flat, DisplayKind::Projector];
 
 fn kind_title(kind: DisplayKind) -> &'static str {
     match kind {
-        DisplayKind::Flat => "TV or computer display",
+        DisplayKind::Flat => "TV or monitor",
         DisplayKind::Projector => "Projector",
     }
 }
@@ -23,7 +23,7 @@ fn kind_title(kind: DisplayKind) -> &'static str {
 fn kind_blurb(kind: DisplayKind) -> &'static str {
     match kind {
         DisplayKind::Flat => "A flat screen with a fixed size",
-        DisplayKind::Projector => "A picture thrown onto a wall or screen",
+        DisplayKind::Projector => "A picture projected onto a wall or screen",
     }
 }
 

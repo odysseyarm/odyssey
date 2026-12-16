@@ -1,8 +1,12 @@
 //! Moving between stages: back, retry, failure, exit.
 
 use gpui::Context;
+use odyssey_autocalib::session::Step;
+use tokio_util::task::AbortOnDropHandle;
 
 use super::{Stage, Wizard};
+use crate::hub::HubHandle;
+use crate::runtime;
 use crate::views::calibrate::automatic::pattern_window::PatternMode;
 use crate::views::calibrate::automatic::worker::{Command, Failure, FailureKind};
 
@@ -18,7 +22,45 @@ impl Wizard {
         if stage != Stage::Problem {
             self.step = stage.step();
         }
+        self.sync_marker_light(cx);
         cx.notify();
+    }
+
+    /// The hub lights a screen's markers only on request, so the wizard holds one for the screen
+    /// chosen in Setup. It starts once the color frames are captured and the screen is being
+    /// solved, so the markers have that time to connect and their light never lands in the
+    /// capture. Runs again when the hub connects, in case a stage began before it.
+    pub(super) fn sync_marker_light(&mut self, cx: &mut Context<Self>) {
+        let wanted = !self.demo
+            && match self.stage {
+                Stage::Measuring => self.progress == Some(Step::Solving),
+                Stage::Markers | Stage::MeasuringMarkers => true,
+                _ => false,
+            };
+        if !wanted {
+            self.marker_light = None;
+            return;
+        }
+        if self
+            .marker_light
+            .as_ref()
+            .is_some_and(|hold| !hold.is_finished())
+        {
+            return;
+        }
+        let Some(client) = cx.global::<HubHandle>().0.read(cx).client() else {
+            tracing::warn!("Markers not requested yet: the hub client is not connected");
+            return;
+        };
+        let screen = self.screen_id();
+        self.marker_light = Some(AbortOnDropHandle::new(runtime::spawn(async move {
+            match client.hold_markers(screen).await {
+                Ok(_hold) => std::future::pending::<()>().await,
+                Err(error) => {
+                    tracing::warn!(screen, %error, "Could not ask the hub to light the markers");
+                }
+            }
+        })));
     }
 
     /// Stops the camera and takes the pattern down.

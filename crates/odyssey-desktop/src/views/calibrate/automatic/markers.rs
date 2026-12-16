@@ -197,7 +197,7 @@ impl Render for MarkersStep {
                     &self.exposure,
                     "Marker brightness",
                     format!("{ir} µs"),
-                    Some("Only the six markers should show up as bright dots. Lower it if other lights appear, raise it if a marker is missing."),
+                    Some("Only the six markers should show up as bright dots. Lower it if other lights appear. Raise it if a marker is missing."),
                 ))
                 .into_any_element(),
             details("marker-details", p, "Details", facts, &details_open, cx).into_any_element(),
@@ -208,15 +208,15 @@ impl Render for MarkersStep {
         let (title, subtitle) = match &board {
             Board::None => (
                 "Turn on the tracker markers",
-                "The screen is dark now. Switch on all six markers and keep the camera where it is. Press Measure when you're ready.".to_owned(),
+                "The screen is now dark. Turn on all six markers and keep the camera where it is.".to_owned(),
             ),
             Board::Connecting => (
                 "Connecting to the marker board",
-                "The screen is dark now. Odyssey is connecting to this screen's marker board to turn on its markers. Keep the camera where it is.".to_owned(),
+                "The screen is now dark. Odyssey is connecting to this screen's marker board to turn on its markers. Keep the camera where it is.".to_owned(),
             ),
             Board::Connected => (
                 "Marker board connected",
-                "The screen is dark now. Keep the camera where it is. Press Measure when all six markers are found.".to_owned(),
+                "The screen is now dark. Keep the camera where it is. Press Measure when all six markers are found.".to_owned(),
             ),
             Board::Unreachable(error) => (
                 "Turn on the tracker markers",

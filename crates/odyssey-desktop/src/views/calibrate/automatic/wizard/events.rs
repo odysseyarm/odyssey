@@ -16,7 +16,7 @@ impl Wizard {
         let Err(error) = self.worker.send(command) else {
             return;
         };
-        let details = "Camera controls stopped working. Restart Odyssey and try again.".to_string();
+        let details = "The camera stopped responding. Restart Odyssey, then try again.".to_string();
         match error.0 {
             Command::Close => {}
             Command::ListCameras => {
@@ -83,7 +83,10 @@ impl Wizard {
                 self.preview = Some(*frame);
             }
             SessionEvent::Markers(frame) => self.markers = Some(*frame),
-            SessionEvent::Progress(step) => self.progress = Some(step),
+            SessionEvent::Progress(step) => {
+                self.progress = Some(step);
+                self.sync_marker_light(cx);
+            }
             SessionEvent::ScreenMeasured => {
                 self.restore_window(cx);
                 self.enter_markers(cx);
@@ -146,7 +149,7 @@ impl Wizard {
             self.auto_start = false;
             let name = self.camera_choice.take().unwrap_or_default();
             self.note(
-                format!("Camera '{name}' wasn't found. Pick a camera below."),
+                format!("Couldn't find camera '{name}'. Choose a camera below."),
                 cx,
             );
         }

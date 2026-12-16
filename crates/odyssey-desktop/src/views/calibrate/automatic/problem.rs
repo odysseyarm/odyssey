@@ -28,7 +28,7 @@ pub(super) fn problem_step(
         .into_any_element();
     step_page(
         p,
-        "That didn't work",
+        "Calibration stopped",
         None,
         vec![
             status_banner(p, message.tone, message.icon, message.title, message.detail)
@@ -38,14 +38,9 @@ pub(super) fn problem_step(
             save_attempt(p, wizard, state).into_any_element(),
         ],
         vec![
-            button(
-                "back-to-setup",
-                "Back to the Setup step",
-                ButtonKind::Secondary,
-                p,
-            )
-            .on_click(act(wizard, Wizard::back_to_setup))
-            .into_any_element(),
+            button("back-to-setup", "Back to Setup", ButtonKind::Secondary, p)
+                .on_click(act(wizard, Wizard::back_to_setup))
+                .into_any_element(),
             button("retry", retry_label(failure.kind), ButtonKind::Primary, p)
                 .on_click(act(wizard, Wizard::retry))
                 .into_any_element(),

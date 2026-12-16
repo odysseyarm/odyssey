@@ -43,7 +43,7 @@ impl HomeView {
                         .gap_1()
                         .text_sm()
                         .text_color(p.fg_muted)
-                        .child("Plug a device in with its USB cable, or")
+                        .child("Connect a device to this computer using its USB cable, or")
                         .child(
                             div()
                                 .flex()
