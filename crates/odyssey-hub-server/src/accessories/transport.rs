@@ -37,6 +37,8 @@ use super::{RadioEvent, io, native};
 use crate::dongle_list::DongleList;
 
 const CONNECT_ATTEMPTS: usize = 4;
+/// Wait between dongle connect attempts. The board only advertises again once its previous link has closed.
+const DONGLE_CONNECT_RETRY: Duration = Duration::from_millis(1500);
 /// Pairing, and the secure write that follows it, while enrolling a marker.
 const ENROLL_TIMEOUT: Duration = Duration::from_secs(28);
 /// Timeout for a single marker OTA operation.
@@ -260,16 +262,27 @@ impl Link {
             Self::Dongle {
                 list, id, address, ..
             } => {
-                done(
-                    list,
-                    id,
-                    Command::Connect {
-                        address: *address,
-                        profile: profile(info.ty),
-                        enroll,
-                    },
-                )
-                .await?;
+                let connect = Command::Connect {
+                    address: *address,
+                    profile: profile(info.ty),
+                    enroll,
+                };
+                let mut attempt = 1;
+                loop {
+                    match done(list, id, connect).await {
+                        Err(error)
+                            if !enroll
+                                && attempt < CONNECT_ATTEMPTS
+                                && (error.contains("accessory disconnected")
+                                    || error.contains("not discovered")) =>
+                        {
+                            tracing::info!(%error, attempt, "Retrying dongle connect");
+                            attempt += 1;
+                            tokio::time::sleep(DONGLE_CONNECT_RETRY).await;
+                        }
+                        other => break other?,
+                    }
+                }
                 if info.ty == AccessoryType::MarkerControlBoard && !update_only {
                     done(
                         list,
