@@ -14,20 +14,20 @@ let
   # Clean committed sources get a commit-time nightly stamp, so the same commit always
   # yields the same version and later master commits sort higher.
   commitVersionFor =
-    packageVersion:
+    template: packageVersion:
     let
       dirtyRevision = if src ? dirtyRev && src.dirtyRev != null then src.dirtyRev else "";
       sourceRevision = if (src.rev or null) != null then src.rev else dirtyRevision;
       revision = lib.toLower (lib.removeSuffix "-dirty" sourceRevision);
       hasRevision = builtins.match "[0-9a-f]{12,}" revision != null;
-      short = builtins.substring 0 12 revision;
+      short = if template then "decafbadcafe" else builtins.substring 0 12 revision;
       dirty = dirtyRevision != "";
-      date = src.lastModifiedDate or "";
+      date = if template then "20000101000000" else src.lastModifiedDate or "";
       parts = lib.splitString "." packageVersion;
       nextPatch = toString (lib.toInt (builtins.elemAt parts 2) + 1);
       core = "${builtins.elemAt parts 0}.${builtins.elemAt parts 1}.${nextPatch}";
     in
-    if hasRevision && !dirty && builtins.stringLength date == 14 then
+    if hasRevision && !dirty && builtins.stringLength (src.lastModifiedDate or "") == 14 then
       "${core}-nightly.${builtins.substring 0 8 date}.t${builtins.substring 8 6 date}.g${short}"
     else
       "${core}-dev${lib.optionalString hasRevision "+g${short}"}${
@@ -41,15 +41,17 @@ let
       else
         throw "invalid ODYSSEY_BUILD_VERSION: ${explicitVersion}"
     else
-      commitVersionFor packageVersion;
+      commitVersionFor false packageVersion;
   # A Stable Desktop build ships each board's package version. Any other build stamps
   # firmware from the commit, never with Desktop's own version.
-  firmwareVersionFor =
-    packageVersion:
+  firmwareVersion =
+    template: packageVersion:
     if builtins.match "[0-9]+\\.[0-9]+\\.[0-9]+" explicitVersion != null then
       packageVersion
     else
-      commitVersionFor packageVersion;
+      commitVersionFor template packageVersion;
+  firmwareVersionFor = firmwareVersion false;
+  firmwareTemplateFor = firmwareVersion true;
 
   source = lib.cleanSourceWith {
     src = src;
@@ -174,6 +176,7 @@ in
   inherit
     buildVersionFor
     firmwareVersionFor
+    firmwareTemplateFor
     source
     vendor
     cargoArgs
