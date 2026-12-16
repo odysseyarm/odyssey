@@ -1,6 +1,6 @@
-//! Python conversions for the payload types pyo3 cannot derive: a `#[pyclass]`
-//! complex enum needs every variant field convertible, and the orphan rule
-//! blocks that for `heapless` types and `Result`.
+//! Python conversions for the payload types that pyo3 cannot derive. A `#[pyclass]`
+//! complex enum needs every variant field to be convertible, and the orphan rule
+//! prevents that for `heapless` types and `Result`.
 
 use std::string::ToString as _;
 
@@ -93,7 +93,7 @@ where
     }
 }
 
-/// Completion uses `(id, reply, error)` because Python has no Rust `Result`.
+/// Converts a `Completion` to an `(id, reply, error)` tuple, because Python has no Rust `Result`.
 impl<'py> IntoPyObject<'py> for crate::accessory::Completion {
     type Target = pyo3::types::PyTuple;
     type Output = Bound<'py, Self::Target>;

@@ -106,17 +106,15 @@ impl DeviceControls {
             self.connected = connected;
             self.ready = false;
             self.state
-                .cancel("The tracker went offline. Stopped waiting for a shot.");
+                .cancel("The tracker disconnected. Stopped waiting for a shot.");
             if connected {
                 self.disconnected = CancellationToken::new();
                 self.load_shot_delay(cx);
             } else {
                 self.disconnected.cancel();
                 self.delay_loaded = false;
-                self.delay_error = Some(
-                    "The tracker went offline. Reconnect it, then press Reload shot delay."
-                        .to_owned(),
-                );
+                self.delay_error =
+                    Some("The tracker disconnected. Reconnect it to continue.".to_owned());
             }
             cx.notify();
         }
@@ -126,7 +124,7 @@ impl DeviceControls {
         let client = self.hub.read(cx).client().filter(|_| self.connected);
         if client.is_none() {
             self.state.error = Some(
-                "The tracker is offline. Plug it in or switch it on, then try again.".to_owned(),
+                "The tracker isn't connected. Turn it on or plug it in, then try again.".to_owned(),
             );
             cx.notify();
         }
@@ -166,7 +164,7 @@ impl DeviceControls {
             let result = reply.await.unwrap_or_else(|error| {
                 Err(Failure {
                     message: format!(
-                        "Something went wrong, so the zero may be wrong. Zero again. ({error})"
+                        "An unknown error occurred, so the zero may be wrong. Zero again. ({error})"
                     ),
                     unknown: true,
                 })
@@ -196,9 +194,7 @@ impl DeviceControls {
             Some(Operation::Apply) => {
                 self.state.error = None;
                 self.state.retry = None;
-                self.state.notice = Some(
-                    "Press Zero on next shot, aim at the center of the target and fire again. Or aim and press the Z key.",
-                );
+                self.state.notice = Some("Aim at the center of the target and zero again.");
             }
             Some(operation @ (Operation::Reset | Operation::Clear)) => {
                 self.confirmation = Some(operation);
@@ -221,9 +217,9 @@ impl Render for DeviceControls {
         }
         if self.state.unsaved {
             body = body.child(alert(AlertKind::Warning, p, div().child(if self.state.unknown {
-                "The tracker didn't answer, so the zero may be wrong. Zero again before you save."
+                "Odyssey couldn't confirm the last change, so the zero may be wrong. Zero again before you save."
             } else {
-                "The zero has changed and isn't saved yet. Press Save zero to keep it."
+                "The zero has changed but isn't saved yet. To keep it, select Save zero."
             })));
             body = body.child(
                 button("zero-save", "Save zero", ButtonKind::Primary, p)
@@ -237,7 +233,7 @@ impl Render for DeviceControls {
             body = body.child(div().text_sm().text_color(p.fg_muted).child(notice));
         }
         if self.state.armed {
-            body = body.child(alert(AlertKind::Info, p, div().child("Waiting for your next shot. Aim at the center of the target and fire. Press the Z key to zero without a shot, or Escape to stop waiting.")))
+            body = body.child(alert(AlertKind::Info, p, div().child("Waiting for your shot… Fire at the center of the target. To zero now instead, press the Z key. To stop waiting, press Escape.")))
                 .child(button("zero-cancel-shot", "Stop waiting", ButtonKind::Secondary, p)
                     .on_click(cx.listener(|controls, _, _, cx| {
                         controls.state.cancel("Stopped waiting for a shot. The zero is unchanged.");
@@ -334,14 +330,14 @@ impl Render for DeviceControls {
         if let Some(operation) = self.confirmation {
             let (question, confirm, keep) = match operation {
                 Operation::Reset => (
-                    "Go back to the zero you last saved?",
+                    "Undo unsaved changes? The tracker goes back to the zero you last saved.",
                     "Undo changes",
-                    "Keep changes",
+                    "Cancel",
                 ),
                 _ => (
-                    "Remove this tracker's zero? Press Save zero afterwards to keep it removed.",
+                    "Remove this tracker's zero? To keep it removed, select Save zero afterward.",
                     "Remove zero",
-                    "Keep zero",
+                    "Cancel",
                 ),
             };
             body = body.child(alert(

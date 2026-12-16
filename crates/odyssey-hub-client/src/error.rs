@@ -1,11 +1,11 @@
-/// Transport error with the gRPC status preserved.
+/// An error from a hub call, with its gRPC status kept.
 ///
-/// Renders only the message the server sent. `tonic::Status`'s own Display
-/// appends the code, details and gRPC metadata, which ends up verbatim in UI
-/// error text. `into_status` hands back the original when you need the code or
-/// metadata.
+/// Its `Display` output is only the message the server sent. The `Display` impl of
+/// `tonic::Status` appends the code, details, and gRPC metadata, which would end up
+/// verbatim in UI error text. Call `into_status` to get the original status when you
+/// need the code or metadata.
 ///
-/// The status is boxed because it is ~176 bytes, which would otherwise make
+/// The status is boxed because it is about 176 bytes, which would otherwise make
 /// every `Result<_, RpcError>` and `Result<_, ClientError>` that large.
 ///
 /// Since: Odyssey Desktop 0.6.3.
@@ -14,6 +14,8 @@
 pub struct RpcError(Box<tonic::Status>);
 
 impl RpcError {
+    /// Consumes the error, returning its gRPC status.
+    ///
     /// Since: Odyssey Desktop 0.6.3.
     pub fn into_status(self) -> tonic::Status {
         *self.0
@@ -41,18 +43,26 @@ fn rpc_message(status: &tonic::Status) -> String {
     }
 }
 
+/// The error type for [`Client`] and [`DeviceClient`] calls.
+///
 /// Since: Odyssey Desktop 0.6.3.
+///
+/// [`Client`]: crate::client::Client
+/// [`DeviceClient`]: crate::client::DeviceClient
 #[derive(Debug, thiserror::Error)]
 pub enum ClientError {
+    /// A hub call failed. The error holds its gRPC status.
     #[error(transparent)]
     Rpc(#[from] RpcError),
+    /// The connection to the hub failed.
     #[error(transparent)]
     Transport(#[from] tonic::transport::Error),
+    /// A local I/O error, such as a socket name that is invalid on this platform.
     #[error(transparent)]
     Io(#[from] std::io::Error),
 }
 
-/// Lets RPC methods use `?` straight on a `tonic::Status`.
+/// Lets RPC methods use `?` directly on a `tonic::Status`.
 impl From<tonic::Status> for ClientError {
     fn from(status: tonic::Status) -> Self {
         Self::Rpc(status.into())

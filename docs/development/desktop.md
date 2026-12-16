@@ -1,55 +1,70 @@
 # Desktop development
 
-Odyssey Desktop combines the GPUI application with the local hub client and device workflows. Keep simulator and GUI checks isolated from physical-device claims.
+Odyssey Desktop combines the GPUI application with the local hub client and device workflows. Simulator and GUI checks say nothing about physical devices, so don't cite them as hardware test results.
 
 ## Code locations
 
 - `crates/odyssey-desktop/src/` contains the application, views, and simulator control client.
 - [GUI smoke tests](../../crates/odyssey-desktop/tests/gui_smoke.rs) exercise real application widgets through semantic automation.
 - [Offline Desktop](../../crates/odyssey-desktop/OFFLINE.md) documents offline policy, firmware packs, and network behavior.
-- [Tracking regression tests](../tools/tracking-regression.md).
+- [Tracking regression tests](../tools/tracking-regression.md) are covered in the tool guides.
 
 ## Remote control
 
-On the TV, open Settings → Remote control and choose a trusted private network. Desktop listens on the selected IPv4 address on TCP port 8765 until you disable remote control or quit. The browser uses Dioxus pages served by Desktop, not the local Hub socket. No SDK update or internet connection is required.
+Remote control lets a browser on a phone or laptop select a display and tracker and start calibration or Zero. Those workflows finish on the TV. The browser uses Dioxus pages served by Desktop, not the local hub socket, so it needs no SDK update and no internet connection.
 
-Scan the QR code or enter the HTTPS address in a browser on the same network. Desktop generates a self-signed certificate for each address. Compare the browser's SHA-256 fingerprint with the one on the TV before accepting a certificate warning. If the browser can't show the fingerprint or your network requires a trusted certificate, set `ODYSSEY_REMOTE_CERT` and `ODYSSEY_REMOTE_KEY` to PEM file paths before starting Desktop. The certificate must cover the selected IP address. Don't share the generated PEM file: it includes the private key.
+To connect a browser:
 
-Enter the two-minute pairing code and approve the request on the TV. Desktop remembers approved browsers. Revoke individual browsers in Settings when access is no longer needed. You can select a display and tracker from the browser and start calibration or Zero. Finish those workflows on the TV.
+1. On the TV, select **Settings** > **Remote control**, then choose a trusted private network. Desktop listens on that network's IPv4 address, on TCP port 8765, until you turn off remote control or quit.
+2. In a browser on the same network, scan the QR code or enter the HTTPS address.
+3. Desktop generates a self-signed certificate for each address. Before you accept the browser's certificate warning, check that its SHA-256 fingerprint matches the one on the TV.
+4. Enter the pairing code shown on the TV. The code is valid for two minutes.
+5. Approve the request on the TV.
+
+Desktop remembers approved browsers. To remove a browser's access, revoke it in **Settings** > **Remote control**.
+
+To use your own certificate, for example when the browser can't show the fingerprint or your network requires a trusted certificate, set `ODYSSEY_REMOTE_CERT` and `ODYSSEY_REMOTE_KEY` to PEM file paths before you start Desktop. The certificate must cover the selected IP address. Don't share the generated PEM file, because it contains the private key.
 
 ## Simulator checks
 
 Simulator support requires the `sim` feature at build time and `--sim` or `ODYSSEY_SIM=1` at runtime. The `--no-discovery` option leaves physical devices, dongles, and Bluetooth discovery untouched. GUI automation uses simulator mode with discovery disabled, isolated temporary configuration, and private runtime directories.
 
-Run simulator compile and lint checks from repository root:
+To compile and lint the simulator code, run these commands from the repository root:
 
 ```sh
 cargo check --locked --offline -p odyssey-vision-tool --features sim --all-targets
 cargo clippy --locked --offline -p odyssey-desktop --features sim --bin odyssey-sim-control --tests
 ```
 
-The simulator-control binary communicates with a running simulator-enabled hub; it does not create its own simulator. Its usage text in `crates/odyssey-desktop/src/bin/odyssey-sim-control.rs` defines snapshot and scenario commands.
+The simulator-control binary connects to a running hub that has the simulator enabled; it does not start a simulator of its own. The snapshot and scenario commands are defined in its usage text in `crates/odyssey-desktop/src/bin/odyssey-sim-control.rs`.
 
 ## GUI smoke test
 
-The ignored native GUI smoke test starts its own desktop process with `--sim --no-discovery --temp-config calibrate --demo --diagonal 55`. It requires a native display and no other Odyssey hub. The test drives real text inputs, dialogs, and sidebar navigation, and checks widget semantics rather than screen coordinates.
+The ignored native GUI smoke test starts its own desktop process with `--sim --no-discovery --temp-config calibrate --demo --diagonal 55`. It needs a native display, and no other Odyssey hub can be running. The test drives real text inputs, dialogs, and sidebar navigation, and checks widget semantics rather than screen coordinates.
 
-Run it with `cargo nextest` from repository root:
+Run it with `cargo nextest` from the repository root:
 
 ```sh
 cargo nextest run --offline --locked -p odyssey-desktop \
   --features ui-automation,sim --test gui_smoke --profile gui --run-ignored only
 ```
 
-To simulate a 4K TV at 300% scaling on Linux, start a private X11 display with Xvfb at `3840x2160x24` and `-noreset`. Point `DISPLAY` at that server, unset `WAYLAND_DISPLAY`, and run `printf 'Xft.dpi: 288\n' | xrdb -merge` before starting the test. Setup should show a 1280 × 720 display. The test checks that the entire Zero tracker button fits in the Setup viewport without scrolling.
+To simulate a 4K TV at 300% scaling on Linux:
 
-The test writes evidence to `target/gui-smoke/<PID-nonce>/` by default. Set `ODYSSEY_GUI_ARTIFACTS` to choose another artifact root, or `ODYSSEY_GUI_EXECUTABLE` to run a separately packaged instrumented app. Evidence includes screenshots, widget snapshots, and logs; failure handling attempts `failure.png` and `failure.json`. Screenshots support manual review and are not pixel baselines.
+1. Start a private X11 display with Xvfb at `3840x2160x24` and `-noreset`.
+2. Point `DISPLAY` at that server, and unset `WAYLAND_DISPLAY`.
+3. Run `printf 'Xft.dpi: 288\n' | xrdb -merge`.
+4. Start the test.
 
-The Windows release workflow runs hosted MSI install/uninstall checks and waits for a separate isolated GUI result. The GUI package and runner exercise simulator scenarios; these checks make no USB, Bluetooth, or DFU claims. Physical hardware coverage requires separately enrolled devices and exclusive device leases. See [desktop release workflow](../../.github/workflows/desktop-release.yml).
+Setup should show a 1280 × 720 display. The test checks that the entire Zero tracker button fits in the Setup viewport without scrolling.
+
+The test writes evidence to `target/gui-smoke/<PID-nonce>/` by default. Set `ODYSSEY_GUI_ARTIFACTS` to choose another artifact root, or `ODYSSEY_GUI_EXECUTABLE` to run a separately packaged instrumented app. Evidence includes screenshots, widget snapshots, and logs. When the test fails, it tries to write `failure.png` and `failure.json`. Screenshots are for manual review, not pixel baselines.
+
+The Windows release workflow runs hosted MSI install/uninstall checks and waits for a separate isolated GUI result. The GUI package and runner exercise simulator scenarios; these checks do not test USB, Bluetooth, or DFU. Testing physical hardware requires separately enrolled devices and exclusive device leases. See the [desktop release workflow](../../.github/workflows/desktop-release.yml).
 
 ## Calibration regression
 
-The headless save regression uses simulator storage and covers screen replacement, remembered display settings, and preservation after invalid input:
+The headless save regression test uses simulator storage. It covers replacing a screen, remembering display settings, and keeping the saved calibration after invalid input:
 
 ```sh
 cargo nextest run -p odyssey-desktop --features sim \
@@ -58,4 +73,4 @@ cargo nextest run -p odyssey-desktop --features sim \
 
 Zeroing subscribes to tracking for the selected display's valid saved calibration. Changing screens replaces that request and clears tracking history; leaving Zero drops its request. Independent client subscriptions keep their requested screens active until their streams close.
 
-CLI calibration initialization runs on the foreground executor, outside platform callbacks that may hold an X11 display borrow. Calibration saves remain owned by the wizard task: a failed write must leave review available for retry, and Back or Escape must not reset the accepted result while saving.
+CLI calibration initialization runs on the foreground executor, outside platform callbacks that may hold an X11 display borrow. Calibration saves stay owned by the wizard task. If a write fails, review must stay available so the save can be retried, and Back or Escape must not reset the accepted result while a save is in progress.

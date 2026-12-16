@@ -6,24 +6,6 @@
 After connecting, your app subscribes to one stream of events from the hub.
 Each event says which device it is about and what happened.
 
-An active subscription also requests automatic marker illumination. The existing
-`subscribe_events()` API requests all six screens so clients can track across
-screens without changing their calls. Only registered marker boards assigned to
-those screens receive demand; unassigned boards stay off.
-
-Rust clients can use `subscribe_events_for_screen(screen_id)` for one screen
-(`0..=5`), or `subscribe_events_passive()` to observe events without illuminating
-markers. These methods change illumination demand, **not event filtering**:
-all event types and screen IDs still arrive, so filter payloads when needed.
-The desktop uses a passive background stream and a screen-scoped stream while
-zeroing.
-
-Demand lasts for the returned stream's lifetime, even before the first tracking
-event. Dropping the last active stream for a screen removes its demand; another
-client's stream can keep it on. The hub renews the firmware's six-second lease
-every two seconds. Disconnect or lease expiry switches Auto outputs off; the
-board's manual On mode overrides automatic demand.
-
 ## Tracking event
 
 Sent continuously, many times a second, for each device that can see a
@@ -43,14 +25,14 @@ calibrated screen.
 
 A few more details:
 
-- **`aimpoint` `(0, 0)` with `distance` 0** means the device was tracked but no
-  aim could be worked out for that update. Treat it as "no aim".
-- **Zeroing moves the aimpoint, not the pose.** A device's
-  [zero](./zeroing.md) changes `aimpoint` and `distance`; `pose` always
-  describes the device itself.
-- **With more than one screen**, aiming well past the left or right edge of the
-  current screen makes the hub look for the device on the other screens.
-  Tracking events pause briefly and `screen_id` may change.
+- An `aimpoint` of `(0, 0)` with a `distance` of 0 means the device was tracked
+  but no aim could be calculated for that update. Treat it as "no aim".
+- Zeroing moves the aimpoint, not the pose. A device's [zero](./zeroing.md)
+  changes `aimpoint` and `distance`, and `pose` always describes the device
+  itself.
+- With more than one screen, when a device is aimed well past the left or right
+  edge of the current screen, the hub looks for it on the other screens.
+  Tracking events pause briefly, and `screen_id` may change.
 
 ## Impact event
 
@@ -68,11 +50,11 @@ moved since. [Scoring shots](./shots.md) shows how to find where it was aimed.
 
 | Event | Meaning |
 |---|---|
-| `ZeroResult(bool)` | Answer to a [zero](./zeroing.md) or reset-zero request: whether it worked. |
-| `SaveZeroResult(bool)` | Answer to saving or clearing a zero. |
+| `ZeroResult(bool)` | Reply to a request to [zero](./zeroing.md) a device, reset its zero, or clear it: whether it worked. |
+| `SaveZeroResult(bool)` | Reply to a request to save a zero: whether it was saved. |
 | `AccelerometerEvent` | Raw motion: `accel` in m/s² and `gyro`, in the device's sensor axes, and the device `timestamp`. `euler_angles` is not filled in. |
 | `BatteryEvent` | `percent` charged, and whether it is `charging`. |
-| `StateChanged` | The event carries the tracker snapshot after a change, such as loss or recovery of its tracking connection. Replace any cached state with the event's snapshot. |
+| `StateChanged` | A snapshot of the tracker's state after a change, such as losing or regaining its tracking connection. Replace any cached state with this snapshot. |
 
 ## Timestamps
 
@@ -91,3 +73,26 @@ meters: `tl`, `tr`, `bl`, and `br` (in C, `bounds[0]` to `bounds[3]` in that
 order). They come from the screen calibration, whose y axis points **down**;
 see [Screen corners](./coordinate-systems.md#screen-corners) before using them
 with a pose.
+
+## Marker illumination
+
+Subscribing to events also asks the hub to turn on the screen markers. This
+request is called demand, and each active subscription holds it for its
+screens. `subscribe_events()` requests demand for all six screens, so clients
+can track across screens without changing their calls. Only registered
+marker boards assigned to those screens receive demand. Unassigned boards stay
+off.
+
+In Rust, `subscribe_events_for_screen(screen_id)` requests demand for one screen
+(`0..=5`), and `subscribe_events_passive()` receives events without requesting
+demand. These methods change only demand. They don't filter events: every event
+type and screen ID still arrives, so filter the payloads yourself if you need
+to. Odyssey Desktop uses a passive stream in the background and a stream for
+one screen while zeroing.
+
+Demand starts before the first tracking event arrives and lasts as long as the
+returned stream. Dropping the last active stream for a screen removes that
+screen's demand, but another client's stream can keep it on. The hub renews the
+firmware's six-second lease every two seconds. A disconnect or an expired lease
+turns off outputs in Auto mode. A board's manual On mode overrides automatic
+demand.

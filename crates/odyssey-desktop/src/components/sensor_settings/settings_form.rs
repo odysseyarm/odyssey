@@ -181,7 +181,7 @@ impl SettingsForm {
         }
         self.hydrated = true;
         self.status = OpStatus::Done(
-            "Defaults filled in. Press Try without saving or Save tracker settings to use them."
+            "Defaults filled in. To use them, select Try without saving or Save tracker settings."
                 .into(),
         );
     }
@@ -408,7 +408,7 @@ async fn try_write(job: WriteJob) -> Result<OpStatus, OpStatus> {
     // must only run once every write above has succeeded.
     if !job.persist {
         return Ok(OpStatus::Done(
-            "Trying new settings. Switch the tracker off and back on to get its saved settings back.".into(),
+            "Trying new settings. To go back to the saved settings, turn the tracker off and back on.".into(),
         ));
     }
     client

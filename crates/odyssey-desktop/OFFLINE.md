@@ -1,62 +1,84 @@
 # Odyssey Desktop in offline mode
 
-For machines that must not reach the internet. With offline mode on, Odyssey Desktop opens
-**no** connection to the internet: the camera software is not downloaded, and links to the web
-are hidden. Firmware updates come from the firmware installed with Odyssey whether offline
-mode is on or off. Its own traffic between the app and the hub is on this machine (localhost)
-only.
+Offline mode is for computers that must not connect to the internet. When it is on, Odyssey Desktop
+opens no connection to the internet: it does not download the camera software, and it hides
+links to the web. Firmware updates come from the firmware installed with Odyssey,
+whether offline mode is on or off. Traffic between the app and the hub stays on this machine
+(localhost).
 
 ## What Odyssey connects to when offline mode is off
 
 | What | Where | When |
 | --- | --- | --- |
-| Orbbec camera software (online installer only) | `github.com/orbbec/OrbbecSDK_v2/releases/download/` and `raw.githubusercontent.com/orbbec/OrbbecSDK_v2/` | only when you press the download button |
+| Orbbec camera software (online installer only) | `github.com/orbbec/OrbbecSDK_v2/releases/download/` and `raw.githubusercontent.com/orbbec/OrbbecSDK_v2/` | only when you select **Get camera software** |
 | Odyssey app update notice | `https://updates.odysseyarm.com/desktop/stable.json` and, for Nightly builds, `https://updates.odysseyarm.com/desktop/nightly.json` | once per launch on Windows, AppImage, and NixOS builds that include the update check |
 
 The full Windows installer and development builds skip the update check. Links to release
 pages open in your browser. Offline mode hides these links.
 
-## Turning offline mode on
+## Turn on offline mode
 
-Any one of these turns it on, and **nothing turns it off**: a stale file cannot undo a registry
-setting, and the other way round. A policy file that cannot be read or understood also turns it
-on (and the home screen says why).
-
-* **At install time (Windows).** `msiexec /i Odyssey-<version>-win-x64-full.msi OFFLINE_MODE=1`.
-  Use the full installer (`...-win-x64-full.msi`): it carries Orbbec's camera software, so nothing
-  needs downloading, and its app has no downloader at all. The standard installer accepts
-  `OFFLINE_MODE=1` too. Neither turns offline mode on without it.
-  MSI writes `HKLM\SOFTWARE\OdysseyArm\Odyssey\OfflineMode`; uninstall removes that
-  installer-owned value, not the separate Group Policy setting.
-* **Registry (Windows; Group Policy or Intune).** `HKLM\SOFTWARE\Policies\OdysseyArm\Odyssey`
-  or `HKLM\SOFTWARE\OdysseyArm\Odyssey`: `OfflineMode` (DWORD) = `1`.
-* **Policy file (every platform).** `policy.json` in the machine-wide folder; it may contain
-  comments:
-
-  ```json
-  { "offline": true }
-  ```
-
-  | OS | Path |
-  | --- | --- |
-  | Windows | `%ProgramData%\OdysseyArm\Odyssey\policy.json` |
-  | macOS | `/Library/Application Support/OdysseyArm/Odyssey/policy.json` |
-  | Linux | `/etc/odyssey/policy.json` |
-
-* **Environment.** `ODYSSEY_OFFLINE=1`. The environment can only turn offline mode on.
+Any one of the settings below turns on offline mode, and none of them can turn it off. A stale
+policy file cannot undo the registry setting, and the registry cannot undo the policy file. A
+policy file that Odyssey cannot read or parse also turns on offline mode, and the **Setup** page
+says why.
 
 Changes take effect the next time Odyssey starts.
 
-Offline mode appears as a quiet status in **Settings → About**. It does not add a
-banner to the setup screen. Missing or unreadable firmware packs are explained on
-**Devices**, where firmware updates are offered. A policy file that cannot be read
-or understood still shows a warning on the setup screen because it forces offline
-mode.
+### At install time (Windows)
+
+Run the full installer with `OFFLINE_MODE=1`:
+
+```
+msiexec /i Odyssey-<version>-win-x64-full.msi OFFLINE_MODE=1
+```
+
+Use the full installer (`...-win-x64-full.msi`). It includes Orbbec's camera software, so
+nothing needs to be downloaded, and the app it installs has no downloader. The standard
+installer also accepts `OFFLINE_MODE=1`. Without that property, neither installer turns offline
+mode on.
+
+The installer writes `HKLM\SOFTWARE\OdysseyArm\Odyssey\OfflineMode`. Uninstalling Odyssey removes
+that value. The separate Group Policy setting isn't removed.
+
+### Registry (Windows, Group Policy or Intune)
+
+Set `OfflineMode` (DWORD) to `1` under either of these keys:
+
+* `HKLM\SOFTWARE\Policies\OdysseyArm\Odyssey`
+* `HKLM\SOFTWARE\OdysseyArm\Odyssey`
+
+### Policy file (every platform)
+
+Put a `policy.json` file in the machine-wide folder for the OS. The file may contain comments.
+
+```json
+{ "offline": true }
+```
+
+| OS | Path |
+| --- | --- |
+| Windows | `%ProgramData%\OdysseyArm\Odyssey\policy.json` |
+| macOS | `/Library/Application Support/OdysseyArm/Odyssey/policy.json` |
+| Linux | `/etc/odyssey/policy.json` |
+
+### Environment
+
+Set `ODYSSEY_OFFLINE=1`. The environment variable can only turn offline mode on.
+
+## What the app shows
+
+When offline mode is on, **Settings** > **About** shows that it is on and which firmware pack
+folder Odyssey uses. The **Setup** page shows no banner for it. If the firmware pack is missing or
+can't be read, the **Devices** page says why, because that is where firmware updates are offered.
+A policy file that Odyssey cannot read or parse turns on offline mode, so the **Setup** page still
+shows a warning for it.
 
 ## The firmware pack
 
-Odyssey installs the firmware built from its own source commit in a **firmware pack** beside
-the application. Desktop offers the releases in that pack and never downloads firmware.
+Odyssey installs a **firmware pack** beside the application. The pack holds the firmware built
+from the same source commit as the app. Desktop offers the releases in that pack and never
+downloads firmware. The pack has this layout:
 
 ```
 releases.json                                 the manifest
@@ -71,39 +93,42 @@ dongle-bootloader-v<stage-version>/bootloader-fanstel.zip
 dongle-bootloader-v<stage-version>/bootloader-laird.zip
 ```
 
-Odyssey offers a firmware release only when **every file it lists is in the folder at its listed
-size, both application slots included** (an update writes whichever slot the device is not
-running). A missing or half-copied file means that release is left out, and the log says which
-file; it never starts an update that cannot finish. Each file is also checked against its
-hash when it is used.
+Odyssey offers a firmware release only when every file the release lists is in the folder at
+its listed size, including both application slots. Both are needed because an update writes
+whichever slot the device is not running. If a file is missing or only partly copied, Odyssey
+leaves that release out and logs which file it is, so it never starts an update that cannot
+finish. Odyssey also checks each file against its hash when it uses the file.
 
-**Update dongle**, **Set up dongle**, and **Recover dongle** work offline with
-the same firmware pack. Setup installs the Odyssey update stage without
-replacing the factory bootloader. Desktop detects the vendor and selects its
-packages.
+**Update dongle**, **Set up dongle**, and **Recover dongle** also work offline and use
+the same firmware pack. **Set up dongle** installs the Odyssey update stage and
+leaves the factory bootloader in place. Desktop detects the dongle's vendor and
+selects the matching packages.
 
-If an application update fails or does not confirm, the dongle stays in Odyssey
-DFU. Select **Recover dongle** to retry over USB. The dongle does not return to
-the previous version. The pinhole returns the dongle to the factory
-bootloader; select **Set up dongle** again from there. Neither recovery path
-requires SWD or a command-line DFU tool.
+If a dongle application update fails or is not confirmed, the dongle stays in
+Odyssey DFU and does not return to the previous version. To retry over USB,
+select **Recover dongle**. To start over, use the pinhole to return the dongle to
+the factory bootloader, then select **Set up dongle** again. Neither recovery
+path needs SWD or a command-line DFU tool.
 
-Trackers update from the same pack. A tracker that runs its application takes
-the release over USB or Bluetooth. A tracker in update mode shows **Recover
-tracker** and installs the release over USB. If you close Odyssey during
-recovery, reopen it with the same firmware pack and the tracker connected.
-Odyssey restarts the interrupted image from the beginning when it finds the
-tracker in update mode.
+Trackers update from the same pack. A tracker that is running its application
+receives the release over USB or Bluetooth. For a tracker in update mode, Odyssey
+shows **Recover tracker**, which installs the release over USB. If you close
+Odyssey during recovery, reopen it with the same firmware pack and the tracker
+connected. When Odyssey finds the tracker in update mode, it restarts the
+interrupted image from the beginning.
 
-Odyssey reads the pack from the first of these that is set: `ODYSSEY_FIRMWARE_PACK_DIR`, the
-registry value `FirmwarePackDir`, `firmware_pack_dir` in the policy file, then the folder
-installed with the application:
+Odyssey reads the pack from the first of these locations that is set:
+
+1. The `ODYSSEY_FIRMWARE_PACK_DIR` environment variable.
+2. The registry value `FirmwarePackDir`.
+3. `firmware_pack_dir` in the policy file.
+4. The folder installed with the application:
 
 | Package | Installed folder |
 | --- | --- |
 | Windows installer | `firmware` in the installation folder |
 | AppImage and NixOS | `share/odyssey/firmware` beside the `bin` folder |
 
-A different pack replaces the installed firmware entirely, for example to test a firmware build
-with `cargo xtask firmware <board> local-pack <folder>`. Each release in such a pack still names
-the oldest Desktop it needs in `min_desktop`.
+A pack set this way replaces the installed firmware entirely. You can use one, for example, to
+test a firmware build with `cargo xtask firmware <board> local-pack <folder>`. Each release in
+such a pack still names the oldest Desktop version it needs in `min_desktop`.

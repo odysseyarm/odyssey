@@ -7,7 +7,7 @@ This file records user-visible changes in each release. The format follows [Keep
 
 ### Changed
 
-- Zero tracker leads with Zero on next shot: press it, aim at the center of the target and fire. Pressing the Z key still zeroes without a shot. Zero on next shot is no longer under Advanced settings.
+- Zero tracker zeroes on each shot while Keep zeroing on each shot is checked: aim at the center of the target and fire as often as you need, then select Save zero. Uncheck the box to fire without changing the zero. It is checked each time Zero tracker opens and is not saved. The Z key still zeroes without a shot. Zero on next shot is no longer under Advanced settings.
 
 ### Added
 

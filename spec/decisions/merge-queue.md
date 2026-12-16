@@ -21,5 +21,5 @@
 
 ## Rejected
 
-- *Up-to-date branches without a queue:* each merge sends every other pull request back through CI by hand.
-- *No requirement:* `master` breaks on changes that each passed alone.
+- *Up-to-date branches without a queue:* after each merge, every other pull request has to be updated and sent back through CI by hand.
+- *Neither a queue nor up-to-date branches:* `master` breaks on changes that each passed alone.

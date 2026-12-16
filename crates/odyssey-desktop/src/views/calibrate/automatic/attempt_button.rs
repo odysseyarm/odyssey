@@ -22,7 +22,7 @@ pub(super) fn save_attempt(p: &Palette, wizard: &Entity<Wizard>, state: &Wizard)
     };
     let status = match &state.attempt_status {
         Some(Ok(saved)) => Some(div().text_sm().text_color(p.fg).child(format!(
-            "Saved {} ({}).",
+            "Saved to {} ({}).",
             saved.path.display(),
             megabytes(saved.bytes)
         ))),
@@ -30,7 +30,7 @@ pub(super) fn save_attempt(p: &Palette, wizard: &Entity<Wizard>, state: &Wizard)
             div()
                 .text_sm()
                 .text_color(p.danger_ink)
-                .child(format!("Couldn't save the details. Press Save details for support and choose another folder. ({error})")),
+                .child(format!("Couldn't save the file. Select Save details for support and choose another folder. ({error})")),
         ),
         None => None,
     };
@@ -47,7 +47,7 @@ pub(super) fn save_attempt(p: &Palette, wizard: &Entity<Wizard>, state: &Wizard)
         )
         .child(
             div().text_sm().text_color(p.fg_muted).child(
-                "The file includes camera pictures that show the room, the camera's serial number, and calibration settings and logs. It takes up tens of megabytes. Odyssey doesn't send it. Send it to support if you want help.",
+                "If you need help with calibration, save this file and send it to Odyssey support. It contains camera pictures of the room, the camera's serial number, and calibration settings and logs, and is usually tens of megabytes. Odyssey doesn't send it anywhere.",
             ),
         )
         .children(status)

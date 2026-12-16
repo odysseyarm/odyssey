@@ -130,10 +130,10 @@ impl Render for PairingView {
             "Pair tracker",
             Some(
                 "1. Plug the dongle and tracker into this computer.\n\
-                 2. Press Start pairing next to the dongle.\n\
-                 3. Press the button on the tracker or press Start pairing next to the tracker.\n\
-                 4. Keep the tracker near the dongle. Wait up to 2 minutes.\n\
-                 5. If pairing fails, press Pair again. When finished, press Back to Setup."
+                 2. Select Start pairing next to the dongle.\n\
+                 3. Press the button on the tracker, or select Start pairing next to the tracker.\n\
+                 4. Keep the tracker near the dongle. Pairing can take up to 2 minutes.\n\
+                 5. If pairing fails, select Pair again. When you're done, select Back to Setup."
                     .into(),
             ),
             sections,

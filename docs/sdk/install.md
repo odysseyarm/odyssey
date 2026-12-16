@@ -3,9 +3,10 @@
 
 # Installation
 
-Your app talks to Odyssey Desktop, so first install
+Before you add the SDK, install
 [Odyssey Desktop](https://odysseyarm.com/downloads/) on the computer your app
-runs on. Then add the SDK for your language.
+runs on. Your app gets its data from Odyssey Desktop. Then add the SDK for your
+language:
 
 <!-- tabs: lang -->
 
@@ -18,8 +19,8 @@ package from NuGet:
 dotnet add package OdysseyArm.HubClient
 ```
 
-It targets .NET Standard 2.0 and 2.1 and .NET 8, so it also works in Unity and
-in the .NET version of Godot.
+This library supports .NET Standard 2.0 and 2.1 and .NET 8, so it also works in
+Unity and in the .NET version of Godot.
 
 **Python**
 
@@ -30,46 +31,49 @@ PyPI:
 pip install odysseyhubclient
 ```
 
-The module is imported as `ohc_uniffi`.
+This library supports Python 3.8 and later. Import the module as `ohc_uniffi`.
 
 **C**
 
-With vcpkg: add `https://github.com/odysseyarm/vcpkg-registry` to your
+If you use vcpkg, add `https://github.com/odysseyarm/vcpkg-registry` to your
 project's `vcpkg-configuration.json` as a registry for the `odyssey-hub-client`
-port, and add `odyssey-hub-client` to your `vcpkg.json`. Without vcpkg:
-download `odyssey-hub-client.zip` from the latest
+port, and add `odyssey-hub-client` to your `vcpkg.json`. Otherwise, download
+`odyssey-hub-client.zip` from the latest
 [`odyssey-hub-client-ffi` release](https://github.com/odysseyarm/odyssey/releases?q=odyssey-hub-client-ffi).
 
-Either way the package provides a CMake config and an `ohc` target:
+Either way, the package provides a CMake config and an `ohc` target. To use
+them, add the following to your CMake project:
 
 ```cmake
 find_package(odyssey_hub_client CONFIG REQUIRED)
 target_link_libraries(your_app PRIVATE ohc)
 ```
 
-Include `ohc.h`.
+Then include `ohc.h` in your code.
 
 **C++**
 
-With vcpkg: add `https://github.com/odysseyarm/vcpkg-registry` to your
+If you use vcpkg, add `https://github.com/odysseyarm/vcpkg-registry` to your
 project's `vcpkg-configuration.json` as a registry for the `odyssey-hub-client`
-port, and add `odyssey-hub-client` to your `vcpkg.json`. Without vcpkg:
-download `odyssey-hub-client.zip` from the latest
+port, and add `odyssey-hub-client` to your `vcpkg.json`. Otherwise, download
+`odyssey-hub-client.zip` from the latest
 [`odyssey-hub-client-ffi` release](https://github.com/odysseyarm/odyssey/releases?q=odyssey-hub-client-ffi).
 
-Either way the package provides a CMake config and an `ohc` target:
+Either way, the package provides a CMake config and an `ohc` target. To use
+them, add the following to your CMake project:
 
 ```cmake
 find_package(odyssey_hub_client CONFIG REQUIRED)
 target_link_libraries(your_app PRIVATE ohc)
 ```
 
-Include `ohc.hpp`, and `ohc_extras.hpp` for the `TrackingHistory`
-wrapper.
+Then include `ohc.hpp` in your code. For the `TrackingHistory` wrapper, also
+include `ohc_extras.hpp`.
 
 **Rust**
 
-The crates are not on crates.io yet. Depend on them from git:
+The crates are not on crates.io. Add them to `Cargo.toml` as git
+dependencies:
 
 ```toml
 [dependencies]
@@ -79,12 +83,16 @@ odyssey-hub-common = { git = "https://github.com/odysseyarm/odyssey" }
 odyssey-hub-server-interface = { git = "https://github.com/odysseyarm/odyssey" }
 ```
 
-Building them needs the Protocol Buffers compiler, `protoc`, on your `PATH`.
+To build them, make sure the Protocol Buffers compiler, `protoc`, is on your
+`PATH`.
 
 <!-- /tabs -->
 
 > [!WARNING]
-> **Unity:** dispose the client in `OnDestroy`. A call still running when Unity
-> reloads its scripts calls back into unloaded code and crashes the Editor.
+> In Unity, dispose the client in `OnDestroy`. If a call is still running when
+> Unity reloads its scripts, it calls back into unloaded code and crashes the
+> Editor.
 
-Next, connect and print some tracking data: [Quickstart](./quickstart.md).
+## Next step
+
+Follow the [Quickstart](./quickstart.md) to connect and print tracking data.

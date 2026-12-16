@@ -1,12 +1,15 @@
+/// The transport mode as firmware stores it in flash.
+///
 /// Since: Odyssey Desktop 0.6.0.
 pub mod device;
 
 use odyssey_protocol_macros::protocol_type;
 
-/// Tracker discovery UUID in Bluetooth service data. Control and data use L2CAP.
+/// UUID that identifies a tracker in Bluetooth service data during discovery. Control and data
+/// traffic use L2CAP.
 pub const TRACKER_SERVICE_UUID: u128 = 0x9b7a1001_4f4e_4f44_5953_53455941524d;
 
-/// A BLE bond as firmware keeps it on flash. The wire counterpart is [`crate::v1::BondRecord`].
+/// A BLE bond as firmware stores it in flash. The wire counterpart is [`crate::v1::BondRecord`].
 ///
 /// Since: Odyssey Desktop 0.6.0.
 #[protocol_type]
@@ -26,16 +29,18 @@ pub struct BondEntry {
     pub irk: Option<[u8; 16]>,
 }
 
-/// Most BLE bonds a tracker stores. Pairing another host while all are in use fails
-/// with [`PairingError::BondsFull`](crate::v1::PairingError::BondsFull); remove one first.
+/// Maximum number of BLE bonds a tracker stores. Pairing another host while all of them are in
+/// use fails with [`PairingError::BondsFull`](crate::v1::PairingError::BondsFull). Remove a bond
+/// first.
 ///
 /// Since: Unreleased.
 pub const MAX_BONDS: usize = 4;
 
-/// BLE address a unit advertises with, derived from its uuid (least significant byte first).
+/// Returns the BLE address a unit advertises with, derived from its uuid (least significant
+/// byte first).
 ///
-/// The top two bits are forced to `11`: the Linux kernel only stores bonds for a random
-/// address that is static, so a unit whose uuid ends in another pattern could not bond with
+/// The top two bits are forced to `11` because the Linux kernel only stores bonds for a static
+/// random address. Without this, a unit whose uuid ends in another pattern could not bond with
 /// `BlueZ`.
 ///
 /// Since: Unreleased.

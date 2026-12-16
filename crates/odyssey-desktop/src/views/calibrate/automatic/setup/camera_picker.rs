@@ -25,10 +25,10 @@ pub(super) fn camera_picker(
     let chosen = state.camera();
 
     match &state.cameras {
-        CameraList::Searching => working_row(p, "Looking for cameras…").into_any_element(),
+        CameraList::Searching => working_row(p, "Searching for cameras…").into_any_element(),
         CameraList::Failed(error) => no_camera(
             p,
-            "Couldn't look for cameras".into(),
+            "Couldn't search for cameras".into(),
             "Unplug the camera and plug it back in. If this keeps happening, restart Odyssey."
                 .into(),
             vec![error.clone()],
@@ -189,12 +189,12 @@ fn camera_support_notice(
             Delivery::Download => actions.child(download.clone()),
             Delivery::Installer => actions.child(
                 div().max_w(px(576.0)).text_sm().text_color(p.fg_muted).child(
-                    "Run the Odyssey installer again. Choose Change and tick \"Orbbec camera support\".",
+                    "Run the Odyssey installer again, choose Change, and select \"Orbbec camera support\".",
                 ),
             ),
             Delivery::Offline => actions.child(
                 div().max_w(px(576.0)).text_sm().text_color(p.fg_muted).child(
-                    "Offline mode is on. Run the full Odyssey installer and choose \"Orbbec camera support\", or ask your administrator.",
+                    "Offline mode is on. Run the full Odyssey installer and select \"Orbbec camera support\", or ask your administrator.",
                 ),
             ),
         };

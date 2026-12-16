@@ -40,9 +40,9 @@ pub(super) async fn run_operation(
         }.map_err(|error| error.to_string())?;
         loop {
             tokio::select! {
-                () = disconnected.cancelled() => return Err("The tracker went offline before it answered, so the zero may be wrong. Reconnect it and zero again.".to_owned()),
+                () = disconnected.cancelled() => return Err("The tracker disconnected before it answered, so the zero may be wrong. Reconnect it, then zero again.".to_owned()),
                 event = events.next() => {
-                    let event = event.ok_or("Odyssey lost touch with the tracker, so the zero may be wrong. Zero again.".to_owned())?
+                    let event = event.ok_or("Odyssey lost its connection to the tracker, so the zero may be wrong. Zero again.".to_owned())?
                         .map_err(|error| error.to_string())?;
                     if let Event::DeviceEvent(DeviceEvent(source, kind)) = event
                         && source.uuid == device.uuid
@@ -58,16 +58,16 @@ pub(super) async fn run_operation(
         Ok(Ok(true)) => Ok(()),
         Ok(Ok(false)) => Err(Failure {
             message: match operation {
-                Operation::Apply => "Couldn't zero. Check the tracker can see the screen's markers, then zero again.",
-                Operation::Save => "Couldn't save the zero. Stay on this screen and press Try again.",
-                Operation::Reset => "Couldn't undo the changes. Check the tracker is connected, then press Try again.",
-                Operation::Clear => "Couldn't remove the zero. Check the tracker is connected, then press Try again.",
+                Operation::Apply => "Couldn't zero. Make sure the tracker can see the screen's markers, then zero again.",
+                Operation::Save => "Couldn't save the zero. Stay on this screen and select Try again.",
+                Operation::Reset => "Couldn't undo the changes. Make sure the tracker is connected, then select Try again.",
+                Operation::Clear => "Couldn't remove the zero. Make sure the tracker is connected, then select Try again.",
             }.to_owned(),
             unknown: false,
         }),
         Ok(Err(message)) => Err(Failure { message, unknown: dispatched }),
         Err(_) => Err(Failure {
-            message: "The tracker didn't answer within 10 seconds, so the zero may be wrong. Check it is switched on and nearby, then zero again.".to_owned(),
+            message: "The tracker didn't answer within 10 seconds, so the zero may be wrong. Make sure it's turned on and nearby, then zero again.".to_owned(),
             unknown: dispatched,
         }),
     }
@@ -111,10 +111,21 @@ impl ZeroView {
         });
     }
 
-    fn zero_if_armed(&mut self, device: &Device, impact_timestamp: u32, cx: &mut Context<Self>) {
-        if self.selected_device == Some(device.uuid) {
-            self.capture_selected(Some(impact_timestamp), cx);
+    /// While Keep zeroing on each shot is checked, every shot zeroes the selected
+    /// tracker and replaces its unsaved zero. Otherwise only an armed tracker zeroes.
+    fn zero_on_shot(&mut self, device: &Device, impact_timestamp: u32, cx: &mut Context<Self>) {
+        if self.selected_device != Some(device.uuid) || self.exit_confirmation {
+            return;
         }
+        if self.zero_on_each_shot
+            && let Some(controls) = self.controls.get(&device.uuid).cloned()
+        {
+            controls.update(cx, |controls, cx| {
+                controls.state.arm(controls.ready && !controls.pending);
+                cx.notify();
+            });
+        }
+        self.capture_selected(Some(impact_timestamp), cx);
     }
 }
 
@@ -126,7 +137,7 @@ pub(super) fn zero_on_impact(hub: &Entity<Hub>, cx: &mut Context<ZeroView>) -> T
                 Ok((device, impact)) => {
                     if this
                         .update(cx, |zero, cx| {
-                            zero.zero_if_armed(&device, impact.timestamp, cx);
+                            zero.zero_on_shot(&device, impact.timestamp, cx);
                         })
                         .is_err()
                     {

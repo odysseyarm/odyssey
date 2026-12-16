@@ -36,49 +36,49 @@ pub(crate) fn screen_hint(hint: Hint) -> Message {
             Good,
             Icon::Check,
             "Looks good",
-            "Hold the camera steady and press Next.",
+            "Hold the camera still and select Next.",
         ),
         Hint::ScreenNotFound => message(
             Attention,
             Icon::Viewfinder,
-            "I can't see the screen yet",
-            "Point the camera at the screen so the whole dot pattern is in view.",
+            "The camera can't see the screen yet",
+            "Point the camera at the screen so the entire dot pattern is visible.",
         ),
         Hint::ScreenPartlyVisible => message(
             Attention,
             Icon::MoveAway,
-            "Part of the screen is cut off",
-            "Move the camera back a little, or aim it so the whole screen fits in the picture.",
+            "The dot pattern isn't fully visible",
+            "Move the camera back a little, or aim it so the entire screen is visible and centered in the picture.",
         ),
         Hint::TooDark => message(
             Attention,
             Icon::Moon,
             "The picture is too dark",
-            "Move the Brightness slider up, or switch on a light in the room.",
+            "Move the Brightness slider up, or turn on a light in the room.",
         ),
         Hint::TooBright => message(
             Attention,
             Icon::Sun,
             "The picture is too bright",
-            "Move the Brightness slider down, or cut glare from windows and lamps.",
+            "Move the Brightness slider down. If sunlight or a lamp shines on the screen, close the curtains or turn the lamp off.",
         ),
         Hint::TooClose => message(
             Attention,
             Icon::MoveAway,
             "Move the camera back a little",
-            "The camera is too close to the screen to measure it.",
+            "The camera is too close to the screen to measure it. Keep it at least 2 feet (0.6 m) from the screen.",
         ),
         Hint::TooFar => message(
             Attention,
             Icon::MoveCloser,
             "Move the camera closer",
-            "The screen is too far away for the dots to be seen clearly.",
+            "The camera is too far from the screen to see the dots clearly.",
         ),
         Hint::DepthPoor => message(
             Attention,
             Icon::Cube,
             "The camera can't read the screen well",
-            "Keep the camera still and away from direct sunlight and shiny reflections, then try nudging it a little.",
+            "Keep the camera still and out of direct sunlight, and make sure there are no reflections on the screen. If that doesn't help, move the camera slightly.",
         ),
         Hint::CameraTiltedTooMuch => message(
             Attention,
@@ -90,13 +90,13 @@ pub(crate) fn screen_hint(hint: Hint) -> Message {
             Attention,
             Icon::Crop,
             "The TV is cutting off the edges of the picture",
-            "Turn off overscan in the TV's picture settings (look for 'Just Scan', 'Screen Fit' or 'PC mode') so the whole picture shows.",
+            "In the TV's picture settings, turn on 'Just Scan', 'Screen Fit' or 'PC mode' so the whole picture shows.",
         ),
         Hint::ScreenTooOblique => message(
             Attention,
             Icon::FaceOn,
             "Face the screen more directly",
-            "The camera is looking at the screen from too far to the side. Move it in front of the screen.",
+            "The camera is too far to the side. Move it so it's directly in front of the screen.",
         ),
     }
 }
@@ -109,37 +109,37 @@ pub(crate) fn marker_hint(hint: MarkerHint) -> Message {
             Good,
             Icon::Check,
             "All 6 markers found",
-            "Press Measure when you're ready.",
+            "Select Measure when you're ready.",
         ),
         MarkerHint::NoMarkers => message(
             Attention,
             Icon::Bulb,
-            "Turn on the tracker markers",
-            "No markers are visible. Switch them on and make sure nothing blocks the camera's view of them.",
+            "No markers found",
+            "The camera can't see any markers. Turn them on, and make sure nothing is between the camera and the markers.",
         ),
         MarkerHint::TooFewMarkers { found } => message(
             Attention,
             Icon::Bulb,
-            &format!("Only {found} of 6 markers visible"),
-            "Make sure all six markers are on and in the camera's view.",
+            &format!("Only {found} of 6 markers found"),
+            "Make sure all six markers are turned on and in the camera's view.",
         ),
         MarkerHint::WrongCount { near_screen } if near_screen > 6 => message(
             Attention,
             Icon::Warning,
-            &format!("{near_screen} bright spots on or near the screen, need 6"),
-            "Something other than the markers is bright on or next to the screen. Cover it, or lower the marker brightness until only the six markers show.",
+            &format!("{near_screen} bright spots on or near the screen instead of 6"),
+            "Something other than a marker shows up as a bright spot. Make sure there are no bright lights or reflections, including sunlight, on or near the screen, or lower Marker brightness until only the six markers show.",
         ),
         MarkerHint::WrongCount { near_screen } => message(
             Attention,
             Icon::Warning,
-            &format!("Only {near_screen} bright spots on or near the screen, need 6"),
-            "Make sure all six markers are on and are on or just around the screen. Markers far from the screen's edge are not counted.",
+            &format!("Only {near_screen} bright spots on or near the screen instead of 6"),
+            "Make sure all six markers are turned on and placed on or just around the screen. Markers far from the screen's edge aren't counted.",
         ),
         MarkerHint::NoRow => message(
             Attention,
             Icon::Warning,
             "The markers can't be told apart",
-            "Three of the six must lie in a nearly straight row, with one clearly between the other two and another marker lower than the row's left end. \"Where the markers can go\" below has the rules.",
+            "Place three of the six markers in a nearly straight row, with one clearly between the other two, and place another marker lower than the left end of the row. For the full rules, see \"Where the markers can go\" below.",
         ),
     }
 }
@@ -149,39 +149,39 @@ pub(crate) fn failure_message(kind: FailureKind, size_origin: Option<SizeOrigin>
     let (icon, title, detail): (Icon, &str, String) = match kind {
         FailureKind::CameraOpen => (
             Icon::Camera,
-            "The camera didn't start",
-            "Unplug the camera's USB cable and plug it back in (a USB 3 port directly on the computer works best), then try again.".into(),
+            "Couldn't start the camera",
+            "Unplug the camera, plug it back in, then try again. If it still doesn't start, plug it into a different USB 3 port directly on the computer.".into(),
         ),
         FailureKind::CameraLost => (
             Icon::Camera,
             "The camera stopped sending pictures",
-            "Check the USB cable is pushed in firmly, then try again.".into(),
+            "Make sure the USB cable is pushed in firmly, then try again.".into(),
         ),
         FailureKind::ScreenDots => (
             Icon::Viewfinder,
             "The camera couldn't see the dot pattern",
-            "Keep the camera still with the whole screen in view, then try again.".into(),
+            "Keep the camera still with the entire screen in view, and make sure nothing blocks the screen. Then try again.".into(),
         ),
         FailureKind::ScreenDepth => (
             Icon::Cube,
             "The camera couldn't read the screen",
-            "Keep the camera steady and away from direct sunlight and reflections on the screen, then try again.".into(),
+            "Keep the camera still and out of direct sunlight, and make sure there are no reflections on the screen. Then try again.".into(),
         ),
         FailureKind::ScreenGeometry => (
             Icon::FaceOn,
-            "That doesn't look like a flat, front-facing screen",
+            "The screen doesn't look flat or isn't facing the camera",
             "Make sure the camera faces the front of the screen, the screen is flat, and the dot pattern isn't stretched or covered, then try again.".into(),
         ),
         FailureKind::Markers => (
             Icon::Bulb,
-            "The markers weren't where they should be",
-            "Turn on all six tracker markers and check they are mounted on this screen, then try again.".into(),
+            "The markers weren't where Odyssey expected",
+            "Make sure all six markers are turned on and placed on or just around this screen, then try again.".into(),
         ),
         FailureKind::EdgesCropped(sides) => (
             Icon::Crop,
             "The TV is cutting off the picture",
             format!(
-                "The TV is cutting off the {}. In the TV's picture settings, look for 'Just Scan', 'Screen Fit' or 'PC mode'. Turn it on and try again. If you can't show the whole picture, go back and clear any size you entered. If the TV gave Odyssey a size, tick \"Measure the size with the camera\".",
+                "The TV is cutting off the {}. In the TV's picture settings, turn on 'Just Scan', 'Screen Fit' or 'PC mode', then try again. If the TV can't show the whole picture, go back and clear any size you entered. If the TV gave Odyssey a size, select \"Measure the size with the camera\".",
                 sides_words(sides)
             ),
         ),
@@ -199,13 +199,13 @@ pub(crate) fn failure_message(kind: FailureKind, size_origin: Option<SizeOrigin>
             _ => (
                 Icon::FaceOn,
                 "The size you entered doesn't match the shape of the screen",
-                "A screen with that size would have a different shape than the picture. Go back and check the size, or leave it empty and let the camera measure it.".into(),
+                "A screen of that size would be a different shape from the picture. Go back and check the size, or leave it empty and let the camera measure it.".into(),
             ),
         },
         FailureKind::Internal => (
             Icon::Warning,
             "Something went wrong",
-            "Go back and start again. If it keeps happening, copy the Details and send them to support.".into(),
+            "Go back and start again. If this keeps happening, select Save details for support and send the file to Odyssey support.".into(),
         ),
     };
     message(Tone::Bad, icon, title, &detail)
@@ -246,20 +246,20 @@ pub(crate) fn retry_label(kind: FailureKind) -> &'static str {
 pub(crate) const OVERSCAN_HELP: [(&str, &str); 5] = [
     (
         "Any TV",
-        "Look in the picture settings for Picture Size, Aspect Ratio or Screen Fit. Choose 'Just Scan', 'Screen Fit', 'Full Pixel', 'Unscaled' or switch 'Overscan' off. Game mode or PC mode often does this for you.",
+        "In the picture settings, look for Picture Size, Aspect Ratio or Screen Fit. Choose 'Just Scan', 'Screen Fit', 'Full Pixel' or 'Unscaled', or turn 'Overscan' off. Game mode or PC mode often does this for you.",
     ),
     (
         "Samsung",
-        "Picture → Picture Size Settings → Picture Size: Screen Fit, or switch to Game mode.",
+        "Select Picture > Picture Size Settings > Picture Size > Screen Fit, or switch to Game mode.",
     ),
     (
         "LG",
-        "Picture → Aspect Ratio → Just Scan (or use the Game picture mode).",
+        "Select Picture > Aspect Ratio > Just Scan, or use the Game picture mode.",
     ),
-    ("Sony", "Display Area → Full Pixel."),
+    ("Sony", "Select Display Area > Full Pixel."),
     (
         "The computer",
-        "In the graphics driver's settings (NVIDIA, AMD or Intel) turn scaling off and set overscan to 0 %.",
+        "In the graphics driver's settings (NVIDIA, AMD or Intel), turn scaling off and set overscan to 0%.",
     ),
 ];
 
@@ -282,15 +282,15 @@ pub(crate) fn circle_text(circle: &Circle) -> String {
 pub(crate) const MARKER_RULES: [(&str, &str); 6] = [
     (
         "Where they can go",
-        "On the screen, along its edge, or behind a projector screen. The wizard finds them wherever they are, as long as they are on or just around the screen.",
+        "Markers can be placed on the screen, along its edge, or behind a projector screen. Odyssey finds them anywhere on or just around the screen.",
     ),
     (
         "All six, all at once",
-        "All six markers must be on and in the camera's view at the same time. Tracking does not start until it sees all six.",
+        "All six markers must be on and in the camera's view at the same time. Tracking doesn't start until all six are seen.",
     ),
     (
         "Nothing else bright",
-        "Exactly six bright spots may be on or just around the screen. A lamp, a window or a reflection there counts as a seventh and the wizard can't tell it from a marker: cover it, or lower the marker brightness until only the six markers show. Lights far from the screen are ignored.",
+        "There must be exactly six bright spots on or just around the screen. A lamp, window or reflection there counts as a seventh, and Odyssey can't tell it from a marker. Cover it, or lower Marker brightness until only the six markers show. Lights far from the screen are ignored.",
     ),
     (
         "A straight row of three",
@@ -298,11 +298,11 @@ pub(crate) const MARKER_RULES: [(&str, &str); 6] = [
     ),
     (
         "Not too close together",
-        "Markers so close that they look like one spot in the camera are counted as one. Keep the first three markers (the row's two ends and the one below) well spread out: a small or nearly flat triangle makes the start of tracking unreliable.",
+        "Markers so close together that the camera sees one spot are counted as one marker. Keep the first three markers (the two ends of the row and the one below it) well spread out. If they form a small or nearly flat triangle, tracking may not start reliably.",
     ),
     (
         "Where the controller stands",
-        "The tracker starts from markers 1, 2 and 3. A controller whose position, straight in front of the screen, falls on the circle through those three markers (a cylinder through that circle, pointing out from the screen) makes that first estimate ambiguous. It is a weak spot, not a limit: the tracker checks the estimate against all six markers, so it usually still locks on. The review lists the circle's centre and radius.",
+        "The tracker makes its first estimate from markers 1, 2 and 3. That estimate is ambiguous when the controller is straight in front of a point on the circle through those three markers, that is, anywhere on the cylinder that runs out from the screen along that circle. This is a weak spot, not a limit: the tracker checks the estimate against all six markers, so it usually still locks on. The review step shows the circle's centre and radius.",
     ),
 ];
 
@@ -323,7 +323,7 @@ pub(crate) fn progress(step: Step, what: &str) -> Progress {
             fraction: 0.85 * frame as f32 / total.max(1) as f32,
         },
         Step::Solving => Progress {
-            text: format!("Working out {what}…"),
+            text: format!("Analyzing {what}…"),
             fraction: 0.9,
         },
         Step::Done => Progress {

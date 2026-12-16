@@ -2,38 +2,53 @@
     unsafe_code,
     reason = "C ABI pointer handling requires unsafe operations"
 )]
-//! C ABI ownership contract:
+//! C and C++ bindings for the Odyssey hub client.
 //!
-//! Unless explicitly documented as nullable, pointers must be non-null, aligned,
-//! and valid for the duration of the call. Free functions accept null and consume
-//! non-null handles exactly once. Do not free a handle concurrently with a call
-//! borrowing it. Client calls may otherwise run concurrently.
+//! # Ownership contract
 //!
-//! Asynchronous operations retain their own client state, so the client handle
+//! Unless a pointer is documented as nullable, it must be non-null, aligned, and
+//! valid for the duration of the call. Free functions accept null and consume a
+//! non-null handle exactly once. Do not free a handle while another call is
+//! borrowing it. Otherwise, client calls may run concurrently.
+//!
+//! Asynchronous operations keep their own client state, so the client handle
 //! may be freed after scheduling them. Callbacks run on runtime worker threads.
-//! Userdata must be thread-safe and remain valid until the operation's final
+//! Userdata must be thread-safe and must remain valid until the operation's final
 //! callback. Keep the runtime alive until all required callbacks have completed.
 //! Freeing it cancels pending work, so terminal callbacks can be lost.
-//! Already-running callbacks may finish after `rt_free` returns.
+//! Callbacks that are already running may finish after `rt_free` returns.
+//!
 //! Event callback payloads are initialized only when the error is `None`.
 //! `NotConnected` means no connection has been established. `RpcFailure` means
 //! a request or stream failed. `StreamEnd` means a stream closed without an error.
+//!
 //! A client's connection runs on the runtime passed to `client_connect`. After
-//! that runtime is freed, calls on the client fail with `RpcFailure` until it
-//! connects again on a live runtime.
+//! that runtime is freed, calls on the client fail with `RpcFailure` until the
+//! client connects again on a live runtime.
 //! The C event ABI omits event kinds it cannot represent.
+//!
 //! Headers are generated with the `odyssey-hub-common` dependency parsed, so
 //! shared device layouts come from their Rust definitions, not from copies.
 //!
+/// The client handle and the calls it makes to the hub.
+///
 /// Since: FFI SDK 0.1.0 (earliest tagged release).
 pub mod client;
+/// Events and screen information passed to callbacks.
+///
 /// Since: FFI SDK 0.1.0 (earliest tagged release).
 pub mod event;
+/// Vector and matrix types used in events and calls.
+///
 /// Since: FFI SDK 0.1.0 (earliest tagged release).
 pub mod funny;
+/// A history of one device's recent tracking events.
+///
 /// Since: FFI SDK 0.1.0 (earliest tagged release).
 pub mod tracking_history;
 
+/// A runtime that runs client calls and their callbacks.
+///
 /// Since: FFI SDK 0.1.0 (earliest tagged release).
 pub struct Handle {
     tokio_rt: tokio::runtime::Runtime,
@@ -45,7 +60,7 @@ impl std::fmt::Debug for Handle {
     }
 }
 
-/// Creates a runtime, returning null if worker threads cannot be started.
+/// Creates a runtime. Returns null if the worker threads cannot be started.
 ///
 /// Since: FFI SDK 0.1.0 (earliest tagged release).
 #[unsafe(no_mangle)]
@@ -60,9 +75,13 @@ pub extern "C" fn rt_init() -> *mut Handle {
     Box::into_raw(Box::new(Handle { tokio_rt }))
 }
 
+/// Frees a runtime created by `rt_init`, cancelling its pending work.
+///
 /// # Safety
-/// `handle` must be null or an owned runtime from `rt_init`, not borrowed by
-/// another call. Pending work is cancelled. See the crate's ownership contract.
+///
+/// `handle` must be null or an owned runtime from `rt_init` that no other call is
+/// borrowing. A double free may occur if the function is called twice on the same
+/// runtime. See the crate's ownership contract.
 ///
 /// Since: FFI SDK 0.1.0 (earliest tagged release).
 #[unsafe(no_mangle)]

@@ -12,6 +12,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use device_controls::DeviceControls;
+use gpui::component::checkbox::Checkbox;
 use gpui::{
     App, AppContext as _, Context, Entity, FocusHandle, Global, Image, ImageFormat,
     InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render,
@@ -84,6 +85,9 @@ struct ZeroView {
     target: Arc<Image>,
     focus: FocusHandle,
     exit_confirmation: bool,
+    /// Keep zeroing on each shot. Only lasts while this window is open, so a later
+    /// session never moves a saved zero by surprise.
+    zero_on_each_shot: bool,
     _hub_changed: Subscription,
     _workspace_changed: Subscription,
     control_changes: Vec<Subscription>,
@@ -147,6 +151,7 @@ impl ZeroView {
             target: Arc::new(Image::from_bytes(ImageFormat::Png, TARGET_IMAGE.to_vec())),
             focus,
             exit_confirmation: false,
+            zero_on_each_shot: true,
             _hub_changed: hub_changed,
             _workspace_changed: workspace_changed,
             control_changes: Vec::new(),
@@ -251,23 +256,19 @@ impl Render for ZeroView {
             .selected_device
             .and_then(|uuid| self.controls.get(&uuid))
             .cloned();
-        let (ready, busy, changed, armed) =
-            selected
-                .as_ref()
-                .map_or((false, false, false, false), |controls| {
-                    let controls = controls.read(cx);
-                    (
-                        controls.ready,
-                        controls.pending || controls.state.pending.is_some(),
-                        controls.state.unsaved,
-                        controls.state.armed,
-                    )
-                });
+        let (ready, busy, changed) = selected.as_ref().map_or((false, false, false), |controls| {
+            let controls = controls.read(cx);
+            (
+                controls.ready,
+                controls.pending || controls.state.pending.is_some(),
+                controls.state.unsaved,
+            )
+        });
         let mut sidebar = div().id("zero-sidebar").absolute().top_0().left_0().h_full()
             .w(px(320.)).overflow_y_scroll().p_4().flex().flex_col().gap_3()
             .bg(p.surface).text_color(p.fg)
             .child(card_title(p, "Zero tracker"))
-            .child(div().text_sm().text_color(p.fg_muted).child("Press Zero on next shot, aim at the center of the target and fire. Check that the red crosshair follows your aim, then press Save zero. To zero without firing, aim and press the Z key instead."))
+            .child(div().text_sm().text_color(p.fg_muted).child("Use a stable shooting position. Aim at the center of the target and fire. Each shot zeroes the tracker while Keep zeroing on each shot is checked. When the red crosshair stays on the center, select Save zero."))
             .child(button("zero-return", "Back to Setup", ButtonKind::Ghost, p).small()
                 .on_click(cx.listener(|zero, _, window, cx| zero.request_close(window, cx))));
         for device in self.devices.iter().filter(|device| device.events_connected) {
@@ -349,38 +350,51 @@ impl Render for ZeroView {
         {
             let controls = controls.clone();
             sidebar = sidebar
-                .child(div().text_sm().text_color(p.fg_muted).child("If the tracker's aim is far off, its zero may be the cause. Remove the zero, then zero again."))
+                .child(div().text_sm().text_color(p.fg_muted).child("If this message stays while the tracker points at the screen, the tracker's zero may be the cause. Remove the zero, then zero again."))
                 .child(button("zero-remove-hint", "Remove zero…", ButtonKind::Secondary, p).small()
                     .disabled(busy)
                     .on_click(move |_, _, cx| controls.update(cx, DeviceControls::ask_to_remove)));
         }
         if let Some(controls) = selected {
-            let arm = controls.clone();
-            sidebar = sidebar
-                .child(
-                    button(
-                        "zero-arm-shot",
-                        if changed {
-                            "Zero again on next shot"
-                        } else {
-                            "Zero on next shot"
-                        },
-                        if changed {
-                            ButtonKind::Secondary
-                        } else {
-                            ButtonKind::Primary
-                        },
-                        p,
+            let each_shot = self.zero_on_each_shot;
+            sidebar = sidebar.child(
+                div()
+                    .flex()
+                    .items_start()
+                    .gap_3()
+                    .child(
+                        Checkbox::new("zero-each-shot")
+                            .checked(each_shot)
+                            .on_click(cx.listener(|zero, checked: &bool, window, cx| {
+                                zero.zero_on_each_shot = *checked;
+                                if !*checked
+                                    && let Some(controls) = zero
+                                        .selected_device
+                                        .and_then(|uuid| zero.controls.get(&uuid))
+                                        .cloned()
+                                {
+                                    controls.update(cx, |controls, cx| {
+                                        controls.state.cancel("Stopped waiting for a shot.");
+                                        cx.notify();
+                                    });
+                                }
+                                zero.focus.focus(window, cx);
+                                cx.notify();
+                            })),
                     )
-                    .disabled(!ready || busy || armed || self.exit_confirmation)
-                    .on_click(cx.listener(move |zero, _, window, cx| {
-                        zero.focus.focus(window, cx);
-                        arm.update(cx, |controls, cx| {
-                            controls.state.arm(controls.ready && !controls.pending);
-                            cx.notify();
-                        });
-                    })),
-                )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child("Keep zeroing on each shot")
+                            .child(div().text_sm().text_color(p.fg_muted).child(
+                                "Each shot replaces the unsaved zero. Uncheck to fire without changing the zero.",
+                            )),
+                    ),
+            );
+            sidebar = sidebar
                 .child(
                     button(
                         "zero-capture",
@@ -389,7 +403,11 @@ impl Render for ZeroView {
                         } else {
                             "Zero without a shot (Z key)"
                         },
-                        ButtonKind::Ghost,
+                        if each_shot || changed {
+                            ButtonKind::Secondary
+                        } else {
+                            ButtonKind::Primary
+                        },
                         p,
                     )
                     .disabled(!ready || busy || self.exit_confirmation)
@@ -461,9 +479,9 @@ impl Render for ZeroView {
             surface = surface.child(div().absolute().size_full().flex().items_center().justify_center()
                 .bg(gpui::black().opacity(0.75))
                 .child(div().w(px(480.)).p_5().rounded_xl().bg(p.surface).text_color(p.fg).flex().flex_col().gap_3()
-                    .child(card_title(p, "Leave before saving?"))
-                    .child("The zero isn't saved yet, or Odyssey is still working on it. An unsaved zero is lost when you close Odyssey.")
-                    .child(button("zero-stay", "Stay", ButtonKind::Primary, p)
+                    .child(card_title(p, "Leave without saving?"))
+                    .child("Changes you made to the zero may not be saved. An unsaved zero is lost when you close Odyssey.")
+                    .child(button("zero-stay", "Cancel", ButtonKind::Primary, p)
                         .on_click(cx.listener(|zero, _, window, cx| { zero.exit_confirmation = false; zero.focus.focus(window, cx); cx.notify(); })))
                     .child(button("zero-leave", "Leave without saving", ButtonKind::Danger, p)
                         .on_click(cx.listener(|zero, _, window, cx| zero.leave(window, cx))))));

@@ -10,7 +10,7 @@ use crate::views::calibrate::automatic::pattern_window::{
 
 /// What to tell someone when the pattern window did not land on the monitor
 /// they chose.
-const WRONG_MONITOR_ADVICE: &str = "The picture opened on the wrong display. In your window settings, allow \"Calibration pattern\" to open full screen on the display you chose. Then try again.";
+const WRONG_MONITOR_ADVICE: &str = "The pattern opened on the wrong display. In your window settings, allow \"Calibration pattern\" to open full screen on the display you chose, then try again.";
 
 impl Wizard {
     /// Whether a fullscreen picture on the selected monitor would cover (part
@@ -102,7 +102,7 @@ impl Wizard {
         if !covers_wizard {
             self.cancel_helper(cx);
             self.note(
-                "The measuring screen closed. Start the measurement again.".into(),
+                "The line or frame was closed, so the measurement stopped. Start it again.".into(),
                 cx,
             );
             return;
@@ -124,7 +124,7 @@ impl Wizard {
         self.note(
             match loss {
                 PatternLoss::Closed => {
-                    "Calibration stopped because the pattern closed. Start calibration again."
+                    "Calibration stopped because the pattern window was closed. To start again, select Next."
                         .into()
                 }
                 PatternLoss::WrongMonitor => WRONG_MONITOR_ADVICE.into(),

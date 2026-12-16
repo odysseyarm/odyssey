@@ -32,8 +32,7 @@ impl Drop for Claim {
                     | FirmwareUpdateState::DongleSetupRequired
             ) {
                 job.state = FirmwareUpdateState::Failed(
-                    "The dongle update stopped. Leave it plugged in and follow the steps below."
-                        .into(),
+                    "The dongle update stopped before it could be completed.".into(),
                 );
             }
         }
@@ -87,7 +86,7 @@ pub(super) fn start_update(
         ))
         .catch_unwind()
         .await
-        .unwrap_or_else(|_| Err(eros::error!("The update stopped unexpectedly")));
+        .unwrap_or_else(|_| Err(eros::error!("An unknown error occurred.")));
         match result {
             Ok(state) => manager.set_dongle_state(&id, state),
             Err(error) => {
@@ -95,7 +94,7 @@ pub(super) fn start_update(
                 manager.set_dongle_state(
                     &id,
                     FirmwareUpdateState::Failed(format!(
-                        "Couldn't finish the dongle update. Follow the steps below. ({})",
+                        "The dongle update stopped before it could be completed. ({})",
                         crate::error_message(&error)
                     )),
                 );
@@ -151,11 +150,7 @@ async fn run_update(
         .jobs
         .get(id)
         .and_then(|job| job.transferred_at)
-        .ok_or_else(|| {
-            eros::error!(
-                "Couldn't finish sending the update to the dongle. Follow the steps below."
-            )
-        })?;
+        .ok_or_else(|| eros::error!("Couldn't finish sending the update to the dongle."))?;
     wait_for_version(versions, &returned_id, expected, transferred_at).await?;
     Ok(FirmwareUpdateState::Complete)
 }

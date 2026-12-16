@@ -75,12 +75,9 @@ pub(super) fn update_available(
                 .child(version),
         );
     if required {
-        details = details.child(
-            div()
-                .text_xs()
-                .text_color(p.fg)
-                .child("Install the update with the USB cable plugged in."),
-        );
+        details = details.child(div().text_xs().text_color(p.fg).child(
+            "Connect the device to this computer using the USB cable, then install the update.",
+        ));
     }
     if let Some(failure) = failure {
         details = details.child(
@@ -154,7 +151,7 @@ pub(super) fn update_available(
 fn failure_note(failure: FirmwareFailure, version: &str) -> String {
     match failure {
         FirmwareFailure::MotionSensor => format!(
-            "Version {version} installed but couldn't start the motion sensor. It won't be offered again by itself. A newer version will show up here when it's out."
+            "Version {version} installed, but it couldn't start the motion sensor. Odyssey won't offer this version again automatically. When a newer version is available, it shows up here."
         ),
     }
 }

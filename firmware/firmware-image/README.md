@@ -3,7 +3,7 @@
 `firmware-image` defines the integrity header that bootloaders and host tools
 share, and the streaming check that verifies a payload against it. The header
 detects damaged, truncated, and wrong-role images. It does not authenticate the
-publisher: these images carry no signature.
+publisher, because these images carry no signature.
 
 ## Header
 
@@ -23,16 +23,19 @@ mismatch.
 
 ## Where the header lives
 
-- **USB DFU:** the host sends the header and then the payload. The bootloader
-  verifies the payload before it activates the image.
-- **Radio OTA:** the host sends the payload alone. The device hashes the staged
-  flash read-back and builds the header itself.
-- **Lite1 slots:** the header is stored at the start of the slot, followed by
-  erased padding up to offset 512. The payload starts at offset 512, and the
-  program is linked for that address. Stage1 checks the stage2 slot and stage2
-  checks the application slots on every boot.
-- **Legacy ATS Lite and marker slots:** the slot stores the payload alone. The
-  header is checked during the USB download.
+For a USB DFU download, the host sends the header and then the payload. The
+bootloader verifies the payload before it activates the image.
+
+For a radio OTA transfer, the host sends the payload alone. The device hashes
+the staged flash read-back and builds the header itself.
+
+A Lite1 slot stores the header at its start, followed by erased padding up to
+offset 512. The payload starts at offset 512, and the program is linked for
+that address. On every boot, stage1 checks the stage2 slot and stage2 checks
+the application slots.
+
+Legacy ATS Lite and marker slots store the payload alone. Their header is
+checked during the USB download.
 
 ## Manufacturing record
 
@@ -84,26 +87,27 @@ neither signature verification nor policy updates. Installing a verifier
 requires physical stage1 reprovisioning; OTA cannot add one to unsigned units.
 The [provisioning documentation](../README.md#lite1-provisioning-and-image-integrity)
 describes the reserved regions and delegated policy-management requirements.
-These choices remain open:
+Three choices remain open: where the signature goes, which algorithm signs,
+and how the key policy is represented.
 
-- **Where the signature goes.** One option is a trailer at the end of the
-  payload, which the header's size and SHA-256 cover, so units without a
-  verifier and both transfer paths carry it unchanged. The other is a Lite1
-  prefix larger than 512 bytes, reserved and erased on unsigned images. Today's
-  verifiers require the bytes after the header to be erased, so a reserved
-  prefix needs that check relaxed first. Either keeps one binary per release
-  for units with and without a verifier.
-- **The signature algorithm.** ML-DSA signatures are 2,420, 3,309, and 4,627
-  bytes for parameter sets 44, 65, and 87 (FIPS 204), and the signed digest must
-  be at least as strong as the signature. A second, classical signature is
-  optional.
-- **The policy representation.** Root public keys in stage1 authorize delegation
-  to replaceable policy-management keys, so the root private keys need not
-  remain available for subsequent policy changes. Firmware-signing keys have
-  no implicit management authority. The policy can list signing keys in full,
-  or list their hashes with each image carrying its key. Its persistent format,
-  thresholds, rollback protection, and power-safe update protocol remain to be
-  designed.
+The signature can go in a trailer at the end of the payload. The header's size
+and SHA-256 cover the trailer, so units without a verifier and both transfer
+paths carry it unchanged. It can also go in a Lite1 prefix larger than 512
+bytes, reserved and erased on unsigned images. Today's verifiers require the
+bytes after the header to be erased, so a reserved prefix needs that check
+relaxed first. Either option keeps one binary per release for units with and
+without a verifier.
+
+ML-DSA signatures are 2,420, 3,309, and 4,627 bytes for parameter sets 44, 65,
+and 87 (FIPS 204). The signed digest must be at least as strong as the
+signature. A second, classical signature is optional.
+
+Root public keys in stage1 authorize delegation to replaceable
+policy-management keys, so the root private keys need not stay available for
+later policy changes. Firmware-signing keys have no implicit management
+authority. The policy can list signing keys in full, or list their hashes and
+have each image carry its key. The policy's persistent format, thresholds,
+rollback protection, and power-safe update protocol are not designed yet.
 
 The room left in each slot has not been measured against these sizes. Legacy
 ATS Lite and marker slots store no header, so a verifier for those boards also

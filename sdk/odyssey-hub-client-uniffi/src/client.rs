@@ -7,7 +7,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::ffi_common::{Device, Event, ScreenInfo};
 
-/// A gRPC failure with the original typed status retained as its error source.
+/// A gRPC failure, with the original typed status kept as its error source.
 ///
 /// Since: UniFFI SDK 0.3.0.
 #[derive(uniffi::Object, Debug, thiserror::Error)]
@@ -19,18 +19,22 @@ pub struct RpcFailure {
 
 #[uniffi::export]
 impl RpcFailure {
+    /// Returns the status message.
+    ///
     /// Since: UniFFI SDK 0.3.0.
     pub fn message(&self) -> String {
         self.source.message().to_string()
     }
 
+    /// Returns the gRPC status code.
+    ///
     /// Since: UniFFI SDK 0.3.0.
     pub fn code(&self) -> u32 {
         self.source.code() as u32
     }
 }
 
-/// A local socket or transport failure, retaining the typed native error.
+/// A local socket or transport failure, with the typed native error kept.
 ///
 /// Since: UniFFI SDK 0.3.0.
 #[derive(uniffi::Object, Debug, thiserror::Error)]
@@ -42,31 +46,43 @@ pub struct ConnectionFailure {
 
 #[uniffi::export]
 impl ConnectionFailure {
+    /// Returns the error message.
+    ///
     /// Since: UniFFI SDK 0.3.0.
     pub fn message(&self) -> String {
         self.to_string()
     }
 }
 
+/// The error type for client calls and streams.
+///
 /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
 #[derive(uniffi::Enum, Debug, thiserror::Error)]
 pub enum ClientError {
-    #[error("Not connected to the server")]
+    /// The client has not connected, or it is closed.
+    #[error("not connected")]
     NotConnected,
-    #[error("Stream ended unexpectedly")]
+    /// The stream closed. It is not a server error.
+    #[error("stream ended")]
     StreamEnd,
+    /// A request or stream failed with a gRPC status.
+    ///
     /// Since: UniFFI SDK 0.3.0.
     #[error("{source}")]
     RpcFailure {
         #[source]
         source: Arc<RpcFailure>,
     },
+    /// A local socket or transport failure.
+    ///
     /// Since: UniFFI SDK 0.3.0.
     #[error("{source}")]
     ConnectionFailure {
         #[source]
         source: Arc<ConnectionFailure>,
     },
+    /// A record passed in is invalid.
+    ///
     /// Since: UniFFI SDK 0.3.0.
     #[error("{message}")]
     InvalidArgument { message: String },
@@ -93,6 +109,8 @@ impl From<RpcError> for ClientError {
     }
 }
 
+/// A client for the Odyssey hub. Call `connect` before any other method.
+///
 /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
 #[derive(uniffi::Object, Default)]
 pub struct Client {
@@ -149,6 +167,8 @@ async fn next_until_closed<T>(
 /// Since: UniFFI SDK 0.3.0.
 pub type SharedStream<T> = Arc<Mutex<futures::stream::BoxStream<'static, Result<T, RpcError>>>>;
 
+/// A stream of hub events from `subscribe_events`.
+///
 /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
 #[derive(uniffi::Object)]
 pub struct EventStream {
@@ -156,6 +176,8 @@ pub struct EventStream {
     closed: CancellationToken,
 }
 
+/// A stream of device lists from `subscribe_device_list`.
+///
 /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
 #[derive(uniffi::Object)]
 pub struct DeviceListStream {
@@ -163,6 +185,8 @@ pub struct DeviceListStream {
     closed: CancellationToken,
 }
 
+/// A stream of shot delays, in milliseconds, from `subscribe_shot_delay`.
+///
 /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
 #[derive(uniffi::Object)]
 pub struct ShotDelayStream {
@@ -170,6 +194,8 @@ pub struct ShotDelayStream {
     closed: CancellationToken,
 }
 
+/// A stream of accessory maps from `subscribe_accessory_map`.
+///
 /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
 #[derive(uniffi::Object)]
 pub struct AccessoryMapStream {
@@ -209,9 +235,13 @@ impl std::fmt::Debug for AccessoryMapStream {
 
 #[uniffi::export(async_runtime = "tokio")]
 impl EventStream {
+    /// Returns the next event, waiting until one arrives.
+    ///
     /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
+    ///
     /// # Errors
-    /// Returns `StreamEnd` when stream closes, or a typed RPC or connection failure.
+    ///
+    /// Returns `StreamEnd` when the stream closes, or a typed RPC or connection failure.
     #[uniffi::method]
     pub async fn next(&self) -> Result<Event, ClientError> {
         match next_until_closed(&self.closed, &self.inner).await {
@@ -224,9 +254,13 @@ impl EventStream {
 
 #[uniffi::export(async_runtime = "tokio")]
 impl DeviceListStream {
+    /// Returns the next device list, waiting until one arrives.
+    ///
     /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
+    ///
     /// # Errors
-    /// Returns `StreamEnd` when stream closes, or a typed RPC or connection failure.
+    ///
+    /// Returns `StreamEnd` when the stream closes, or a typed RPC or connection failure.
     #[uniffi::method]
     pub async fn next(&self) -> Result<Vec<Device>, ClientError> {
         match next_until_closed(&self.closed, &self.inner).await {
@@ -241,9 +275,13 @@ impl DeviceListStream {
 
 #[uniffi::export(async_runtime = "tokio")]
 impl ShotDelayStream {
+    /// Returns the next shot delay, in milliseconds, waiting until one arrives.
+    ///
     /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
+    ///
     /// # Errors
-    /// Returns `StreamEnd` when stream closes, or a typed RPC or connection failure.
+    ///
+    /// Returns `StreamEnd` when the stream closes, or a typed RPC or connection failure.
     #[uniffi::method]
     pub async fn next(&self) -> Result<u16, ClientError> {
         match next_until_closed(&self.closed, &self.inner).await {
@@ -258,9 +296,13 @@ impl ShotDelayStream {
 
 #[uniffi::export(async_runtime = "tokio")]
 impl AccessoryMapStream {
+    /// Returns the next accessory map, waiting until one arrives.
+    ///
     /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
+    ///
     /// # Errors
-    /// Returns `StreamEnd` when stream closes, or a typed RPC or connection failure.
+    ///
+    /// Returns `StreamEnd` when the stream closes, or a typed RPC or connection failure.
     #[uniffi::method]
     pub async fn next(&self) -> Result<Vec<crate::ffi_common::AccessoryMapEntry>, ClientError> {
         match next_until_closed(&self.closed, &self.inner).await {
@@ -292,17 +334,22 @@ impl AccessoryMapStream {
 
 #[uniffi::export(async_runtime = "tokio")]
 impl Client {
+    /// Creates a client that is not connected yet.
+    ///
     /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
     #[uniffi::constructor]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Ends every stream created by this client with `StreamEnd` and makes every pending and
-    /// later call fail with `NotConnected`. Terminal and idempotent.
+    /// Closes the client, ending every stream and failing every pending and later call.
     ///
-    /// Call it before the host unloads the code that awaits these calls (e.g. Unity domain
-    /// reload, interpreter shutdown): a call still pending afterwards calls back into unloaded code.
+    /// Streams end with `StreamEnd`, and calls fail with `NotConnected`. This cannot be undone,
+    /// and calling it again has no effect.
+    ///
+    /// Call it before the host unloads the code that awaits these calls, for example during a
+    /// Unity domain reload or interpreter shutdown. Otherwise, a call that is still pending
+    /// afterward calls back into unloaded code.
     ///
     /// Since: UniFFI SDK 0.3.0.
     #[uniffi::method]
@@ -310,9 +357,13 @@ impl Client {
         self.closed.cancel();
     }
 
+    /// Connects to the hub on this computer.
+    ///
     /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
+    ///
     /// # Errors
-    /// Returns `NotConnected` if closed, or a typed connection failure.
+    ///
+    /// Returns `NotConnected` if the client is closed, or a typed connection failure.
     #[uniffi::method]
     pub async fn connect(&self) -> Result<(), ClientError> {
         self.until_closed(async {
@@ -327,9 +378,14 @@ impl Client {
         .await
     }
 
+    /// Returns the devices connected to the hub.
+    ///
     /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
+    ///
     /// # Errors
-    /// Returns `NotConnected` if not connected or closed, or a typed RPC or connection failure.
+    ///
+    /// Returns `NotConnected` if the client is not connected or is closed, or a typed RPC or
+    /// connection failure.
     #[uniffi::method]
     pub async fn get_device_list(&self) -> Result<Vec<Device>, ClientError> {
         self.until_closed(self.client().await?.get_device_list())
@@ -337,9 +393,15 @@ impl Client {
             .map(|dl| dl.into_iter().map(Into::into).collect())
     }
 
+    /// Subscribes to the device list, which arrives once at the start and again after every
+    /// change.
+    ///
     /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
+    ///
     /// # Errors
-    /// Returns `NotConnected` if not connected or closed, or a typed RPC or connection failure.
+    ///
+    /// Returns `NotConnected` if the client is not connected or is closed, or a typed RPC or
+    /// connection failure.
     #[uniffi::method]
     pub async fn subscribe_device_list(&self) -> Result<DeviceListStream, ClientError> {
         let client = self.client().await?;
@@ -353,9 +415,14 @@ impl Client {
         }
     }
 
+    /// Returns every configured accessory with its settings and whether it is connected.
+    ///
     /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
+    ///
     /// # Errors
-    /// Returns `NotConnected` if not connected or closed, or a typed RPC or connection failure.
+    ///
+    /// Returns `NotConnected` if the client is not connected or is closed, or a typed RPC or
+    /// connection failure.
     #[uniffi::method]
     pub async fn get_accessory_map(
         &self,
@@ -380,8 +447,14 @@ impl Client {
             })
     }
 
+    /// Subscribes to the accessory map, which arrives once at the start and again after every
+    /// change.
+    ///
     /// # Errors
-    /// Returns `NotConnected` if not connected or closed, or a typed RPC or connection failure.
+    ///
+    /// Returns `NotConnected` if the client is not connected or is closed, or a typed RPC or
+    /// connection failure.
+    ///
     /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
     #[uniffi::method]
     pub async fn subscribe_accessory_map(&self) -> Result<AccessoryMapStream, ClientError> {
@@ -396,8 +469,13 @@ impl Client {
         }
     }
 
+    /// Subscribes to hub events and requests marker illumination for all screens.
+    ///
     /// # Errors
-    /// Returns `NotConnected` if not connected or closed, or a typed RPC or connection failure.
+    ///
+    /// Returns `NotConnected` if the client is not connected or is closed, or a typed RPC or
+    /// connection failure.
+    ///
     /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
     #[uniffi::method]
     pub async fn subscribe_events(&self) -> Result<EventStream, ClientError> {
@@ -412,8 +490,14 @@ impl Client {
         }
     }
 
+    /// Subscribes to the shot delay of `device`, which arrives once at the start and again after
+    /// every change.
+    ///
     /// # Errors
-    /// Returns `NotConnected` if closed or the device data is invalid, or a typed RPC or connection failure.
+    ///
+    /// Returns `InvalidArgument` if the device data is invalid, `NotConnected` if the client is
+    /// closed, or a typed RPC or connection failure.
+    ///
     /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
     #[uniffi::method]
     pub async fn subscribe_shot_delay(
@@ -429,8 +513,13 @@ impl Client {
             Err(error) => Err(error),
         }
     }
+    /// Sends `data` to `device` under vendor tag `tag`.
+    ///
     /// # Errors
-    /// Returns `NotConnected` if closed or the device data is invalid, or a typed RPC or connection failure.
+    ///
+    /// Returns `InvalidArgument` if the device data is invalid, `NotConnected` if the client is
+    /// closed, or a typed RPC or connection failure.
+    ///
     /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
     #[uniffi::method]
     pub async fn write_vendor(
@@ -443,8 +532,15 @@ impl Client {
             .await
     }
 
+    /// Restores the saved zero of `device`, or removes its zero if none is saved.
+    ///
+    /// The outcome arrives as a `ZeroResult` device event.
+    ///
     /// # Errors
-    /// Returns `NotConnected` if closed or the device data is invalid, or a typed RPC or connection failure.
+    ///
+    /// Returns `InvalidArgument` if the device data is invalid, `NotConnected` if the client is
+    /// closed, or a typed RPC or connection failure.
+    ///
     /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
     #[uniffi::method]
     pub async fn reset_zero(&self, device: Device) -> Result<(), ClientError> {
@@ -452,8 +548,16 @@ impl Client {
             .await
     }
 
+    /// Zeroes `device` so that its aimpoint lands on `target`.
+    ///
+    /// `translation` is where the sight line starts relative to the tracker, in meters. The
+    /// outcome arrives as a `ZeroResult` device event.
+    ///
     /// # Errors
-    /// Returns `NotConnected` if closed or device data is invalid, or a typed RPC or connection failure.
+    ///
+    /// Returns `InvalidArgument` if the device data is invalid, `NotConnected` if the client is
+    /// closed, or a typed RPC or connection failure.
+    ///
     /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
     #[uniffi::method]
     pub async fn zero(
@@ -475,8 +579,13 @@ impl Client {
         self.until_closed(self.device(device).await?.zero(translation, target, None))
             .await
     }
+    /// Sets the shot delay of `device` back to the default and returns it, in milliseconds.
+    ///
     /// # Errors
-    /// Returns `NotConnected` if closed or device data is invalid, or a typed RPC or connection failure.
+    ///
+    /// Returns `InvalidArgument` if the device data is invalid, `NotConnected` if the client is
+    /// closed, or a typed RPC or connection failure.
+    ///
     /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
     #[uniffi::method]
     pub async fn reset_shot_delay(&self, device: Device) -> Result<u16, ClientError> {
@@ -484,8 +593,13 @@ impl Client {
             .await
     }
 
+    /// Returns the shot delay of `device`, in milliseconds.
+    ///
     /// # Errors
-    /// Returns `NotConnected` if closed or device data is invalid, or a typed RPC or connection failure.
+    ///
+    /// Returns `InvalidArgument` if the device data is invalid, `NotConnected` if the client is
+    /// closed, or a typed RPC or connection failure.
+    ///
     /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
     #[uniffi::method]
     pub async fn get_shot_delay(&self, device: Device) -> Result<u16, ClientError> {
@@ -493,8 +607,15 @@ impl Client {
             .await
     }
 
+    /// Sets the shot delay of `device` to `delay_ms` milliseconds.
+    ///
+    /// To keep it after a restart, call `save_shot_delay`.
+    ///
     /// # Errors
-    /// Returns `NotConnected` if closed or device data is invalid, or a typed RPC or connection failure.
+    ///
+    /// Returns `InvalidArgument` if the device data is invalid, `NotConnected` if the client is
+    /// closed, or a typed RPC or connection failure.
+    ///
     /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
     #[uniffi::method]
     pub async fn set_shot_delay(&self, device: Device, delay_ms: u16) -> Result<(), ClientError> {
@@ -502,8 +623,13 @@ impl Client {
             .await
     }
 
+    /// Saves the current shot delay of `device` so that it survives restarts.
+    ///
     /// # Errors
-    /// Returns `NotConnected` if closed or device data is invalid, or a typed RPC or connection failure.
+    ///
+    /// Returns `InvalidArgument` if the device data is invalid, `NotConnected` if the client is
+    /// closed, or a typed RPC or connection failure.
+    ///
     /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
     #[uniffi::method]
     pub async fn save_shot_delay(&self, device: Device) -> Result<(), ClientError> {
@@ -511,8 +637,13 @@ impl Client {
             .await
     }
 
+    /// Returns the corners of screen `screen_id`, in meters, from its calibration.
+    ///
     /// # Errors
-    /// Returns `NotConnected` if not connected or closed, or a typed RPC or connection failure.
+    ///
+    /// Returns `NotConnected` if the client is not connected or is closed, or a typed RPC or
+    /// connection failure.
+    ///
     /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
     #[uniffi::method]
     pub async fn get_screen_info_by_id(&self, screen_id: u8) -> Result<ScreenInfo, ClientError> {
@@ -521,8 +652,13 @@ impl Client {
             .map(Into::into)
     }
 
+    /// Reads one sensor register on `device`.
+    ///
     /// # Errors
-    /// Returns `NotConnected` if closed or device data is invalid, or a typed RPC or connection failure.
+    ///
+    /// Returns `InvalidArgument` if the device data is invalid, `NotConnected` if the client is
+    /// closed, or a typed RPC or connection failure.
+    ///
     /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
     #[uniffi::method]
     pub async fn read_register(
@@ -540,8 +676,13 @@ impl Client {
         .await
     }
 
+    /// Writes one sensor register on `device`.
+    ///
     /// # Errors
-    /// Returns `NotConnected` if closed or device data is invalid, or a typed RPC or connection failure.
+    ///
+    /// Returns `InvalidArgument` if the device data is invalid, `NotConnected` if the client is
+    /// closed, or a typed RPC or connection failure.
+    ///
     /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
     #[uniffi::method]
     pub async fn write_register(
@@ -560,8 +701,13 @@ impl Client {
         .await
     }
 
+    /// Saves the current settings of `device` to its flash memory.
+    ///
     /// # Errors
-    /// Returns `NotConnected` if closed or device data is invalid, or a typed RPC or connection failure.
+    ///
+    /// Returns `InvalidArgument` if the device data is invalid, `NotConnected` if the client is
+    /// closed, or a typed RPC or connection failure.
+    ///
     /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
     #[uniffi::method]
     pub async fn flash_settings(&self, device: Device) -> Result<(), ClientError> {
@@ -569,9 +715,12 @@ impl Client {
             .await
     }
 
+    /// Replaces the saved accessory settings with `entries` and applies them.
+    ///
     /// # Errors
-    /// Returns `NotConnected` if closed or device data is invalid, or a typed RPC or connection failure.
-    /// Returns `InvalidArgument` for invalid accessory data, `NotConnected` if closed, or typed RPC/connection failures.
+    ///
+    /// Returns `InvalidArgument` if the accessory data is invalid, `NotConnected` if the client is
+    /// closed, or a typed RPC or connection failure.
     #[uniffi::method]
     pub async fn update_accessory_info_map(
         &self,

@@ -183,7 +183,7 @@ fn agreement_note(panel_size_m: Option<[f64; 2]>, size_m: [f64; 2]) -> Option<(S
         ),
         Agreement::FarOff => (
             format!(
-                "{percent:.0}% from what the TV reports. If the TV shows the whole picture, check whether you chose inches, centimeters or millimeters. Check where you measured from."
+                "{percent:.0}% from what the TV reports. If the TV shows the whole picture, check the unit (in, cm or mm) and where you measured from."
             ),
             true,
         ),
@@ -230,18 +230,18 @@ fn prompt(p: &Palette, wizard: &Entity<Wizard>, projected: bool, found: bool) ->
     let silent = projected || !found;
     let (title, detail) = if projected {
         (
-            "Know the picture's size exactly?",
-            "Use a tape measure or credit card for a more exact size. It takes about 1 minute.",
+            "Measure the picture by hand",
+            "For a more accurate size, measure the picture with a tape measure or a credit card. It takes about a minute.",
         )
     } else if silent {
         (
-            "Measure the size by hand for the best result",
-            "The TV didn't give a size Odyssey could use. Measure the screen with a tape measure or credit card for a more exact size. It takes about 1 minute.",
+            "Measure the screen by hand",
+            "The TV didn't report a size Odyssey can use. For a more accurate result, measure the screen with a tape measure or a credit card. It takes about a minute.",
         )
     } else {
         (
-            "Want to be sure of the size?",
-            "Check the TV's size with a tape measure or credit card. It takes about 1 minute.",
+            "Check the size by hand",
+            "To make sure the TV's size is right, measure the screen with a tape measure or a credit card. It takes about a minute.",
         )
     };
     let (border, bg) = if silent {
@@ -436,7 +436,7 @@ impl ReferenceHelper {
                     div()
                         .text_base()
                         .text_color(p.fg)
-                        .child(format!("That makes the picture {width}.")),
+                        .child(format!("The picture is {width}.")),
                 )
                 .children(note.map(|(text, warn)| {
                     let line = div().child(text);
@@ -493,15 +493,15 @@ impl ReferenceHelper {
         let unit = helper.tape_unit;
         let list = if helper.covers {
             vec![
-                "Press Show the line. A line with a mark at each end covers this window.",
-                "Lay the tape along the line. Read from the middle of one mark to the middle of the other. Press Escape to come back.",
-                "Type what you read.",
+                "Select Show the line. A line with a tick at each end fills this window.",
+                "Lay the tape along the line and read the length from the middle of one tick to the middle of the other. Press Escape to return.",
+                "Enter the length you read.",
             ]
         } else {
             vec![
-                "Look at the screen: it shows a line with a tick at each end.",
+                "The display you chose shows a line with a tick at each end.",
                 "Lay the tape along the line and read the length from the middle of one tick to the middle of the other.",
-                "Type what you read.",
+                "Enter the length you read.",
             ]
         };
         let units = segmented(
@@ -559,14 +559,14 @@ impl ReferenceHelper {
         let list = if helper.covers {
             vec![
                 "Take any bank card, driver's licence or ID card.",
-                "Press Show the frame. A white frame covers this window.",
-                "Hold the card flat against the glass and look straight at it. Use the arrow keys to fit the frame around the card. Page Up and Page Down move it faster. Press Enter to come back.",
+                "Select Show the frame. A white frame fills this window.",
+                "Hold the card flat against the screen and look straight at it. Use the arrow keys to resize the frame until it matches the card. Page Up and Page Down resize it in bigger steps. Press Enter to return.",
             ]
         } else {
             vec![
                 "Take any bank card, driver's licence or ID card.",
-                "Hold it flat against the glass inside the white frame on the screen, and look straight at it.",
-                "Nudge the frame until it hugs the card: no dark gap, and none of the frame covered.",
+                "Hold it flat against the screen inside the white frame, and look straight at it.",
+                "Move the slider until the frame matches the card exactly, with no dark gap and none of the frame covered.",
             ]
         };
         let width = div()
