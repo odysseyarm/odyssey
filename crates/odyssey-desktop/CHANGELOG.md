@@ -5,6 +5,10 @@ This file records user-visible changes in each release. The format follows [Keep
 <!-- next-header -->
 ## Unreleased - ReleaseDate
 
+### Changed
+
+- Zero tracker leads with Zero on next shot: press it, aim at the center of the target and fire. Pressing the Z key still zeroes without a shot. Zero on next shot is no longer under Advanced settings.
+
 ### Added
 
 - Enable Remote control in Settings to select a display and tracker from a phone or laptop on the same private network and start calibration or Zero on the TV.

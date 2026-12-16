@@ -251,19 +251,23 @@ impl Render for ZeroView {
             .selected_device
             .and_then(|uuid| self.controls.get(&uuid))
             .cloned();
-        let (ready, busy, changed) = selected.as_ref().map_or((false, false, false), |controls| {
-            let controls = controls.read(cx);
-            (
-                controls.ready,
-                controls.pending || controls.state.pending.is_some(),
-                controls.state.unsaved,
-            )
-        });
+        let (ready, busy, changed, armed) =
+            selected
+                .as_ref()
+                .map_or((false, false, false, false), |controls| {
+                    let controls = controls.read(cx);
+                    (
+                        controls.ready,
+                        controls.pending || controls.state.pending.is_some(),
+                        controls.state.unsaved,
+                        controls.state.armed,
+                    )
+                });
         let mut sidebar = div().id("zero-sidebar").absolute().top_0().left_0().h_full()
             .w(px(320.)).overflow_y_scroll().p_4().flex().flex_col().gap_3()
             .bg(p.surface).text_color(p.fg)
             .child(card_title(p, "Zero tracker"))
-            .child(div().text_sm().text_color(p.fg_muted).child("Aim at the center of the target and press the Z key. Check that the red crosshair follows your aim, then press Save zero."))
+            .child(div().text_sm().text_color(p.fg_muted).child("Press Zero on next shot, aim at the center of the target and fire. Check that the red crosshair follows your aim, then press Save zero. To zero without firing, aim and press the Z key instead."))
             .child(button("zero-return", "Back to Setup", ButtonKind::Ghost, p).small()
                 .on_click(cx.listener(|zero, _, window, cx| zero.request_close(window, cx))));
         for device in self.devices.iter().filter(|device| device.events_connected) {
@@ -351,20 +355,41 @@ impl Render for ZeroView {
                     .on_click(move |_, _, cx| controls.update(cx, DeviceControls::ask_to_remove)));
         }
         if let Some(controls) = selected {
+            let arm = controls.clone();
             sidebar = sidebar
                 .child(
                     button(
-                        "zero-capture",
+                        "zero-arm-shot",
                         if changed {
-                            "Zero again (Z key)"
+                            "Zero again on next shot"
                         } else {
-                            "Zero now (Z key)"
+                            "Zero on next shot"
                         },
                         if changed {
                             ButtonKind::Secondary
                         } else {
                             ButtonKind::Primary
                         },
+                        p,
+                    )
+                    .disabled(!ready || busy || armed || self.exit_confirmation)
+                    .on_click(cx.listener(move |zero, _, window, cx| {
+                        zero.focus.focus(window, cx);
+                        arm.update(cx, |controls, cx| {
+                            controls.state.arm(controls.ready && !controls.pending);
+                            cx.notify();
+                        });
+                    })),
+                )
+                .child(
+                    button(
+                        "zero-capture",
+                        if changed {
+                            "Zero again without a shot (Z key)"
+                        } else {
+                            "Zero without a shot (Z key)"
+                        },
+                        ButtonKind::Ghost,
                         p,
                     )
                     .disabled(!ready || busy || self.exit_confirmation)

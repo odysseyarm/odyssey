@@ -25,10 +25,13 @@ app and survives restarts.
 Most users zero on the **Zero** page of Odyssey Desktop:
 
 <!-- steps -->
-1. Aim carefully at the target in the center of the screen.
-2. Press **Z**, or fire with shot detection on.
-3. Press **Save zero**.
+1. Press **Zero on next shot**.
+2. Aim carefully at the target in the center of the screen and fire.
+3. Check that the red crosshair follows your aim, then press **Save zero**.
 <!-- /steps -->
+
+To zero without firing, aim at the target and press **Z** in place of steps 1
+and 2.
 
 If your app leaves zeroing to Odyssey Desktop, it needs no code for it.
 
