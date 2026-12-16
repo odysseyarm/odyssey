@@ -8,7 +8,7 @@
 use std::f64::consts::{PI, TAU};
 
 use nalgebra::Point2;
-use odyssey_cv::exposure::{ExposureController, Limits, Spot};
+use odyssey_cv::exposure::{ExposureController, Limits, Setting, Spot};
 use odyssey_protocol::MarkersReport;
 
 use super::SensorModel;
@@ -17,6 +17,7 @@ use super::world::Marker;
 
 const EXPOSURE: (u8, u8) = (0, 0x67);
 const GAIN: (u8, u8) = (0, 0x68);
+const FRAME_RATE: (u8, u8) = (0, 0x13);
 const LIGHT_THRESHOLD: (u8, u8) = (0, 0x6d);
 const AREA_MIN: [(u8, u8); 2] = [(0, 0x6e), (0, 0x6f)];
 const AREA_MAX: [(u8, u8); 2] = [(0, 0x70), (0, 0x71)];
@@ -33,8 +34,11 @@ const UNITS_PER_PX: f64 = MarkersReport::UNITS_PER_PX;
 /// Datasheet gain the brightness below is stated for.
 const BASE_GAIN: f64 = 3.0;
 /// Peak pixel value of a unit-intensity LED at 1 m per exposure unit (100 µs) at
-/// `BASE_GAIN`. Puts the default exposure of 20 at 200 counts from 2 m.
-const PEAK_AT_1M: f64 = 40.0;
+/// `BASE_GAIN`, for the two-wire markers on their fixed 20 mA path (marker board schematic,
+/// ISET table). Measured on a Lite1 at about 2.8 m: 2000 µs at gain 3 left the markers at the
+/// 120 light threshold (47), and 3200 µs at gain 4 settled the brightest near 200 (37). The
+/// three-wire markers run 210 mA to 580 mA and are roughly 10x to 25x brighter.
+const PEAK_AT_1M: f64 = 42.0;
 const SATURATION: f64 = 255.0;
 /// Past this many times full scale the circle test fails on the bloomed blob.
 const HEAVY_SATURATION: f64 = 3.0;
@@ -107,6 +111,7 @@ impl Frame {
 struct Settings {
     exposure: u8,
     gain: u8,
+    frame_rate: u8,
     light_threshold: u8,
     area_min: u32,
     area_max: u32,
@@ -116,12 +121,25 @@ impl Settings {
     fn read(registers: &Registers) -> Self {
         let get = |register: (u8, u8)| registers.get(&register).copied().unwrap_or(0);
         let pair = |[low, high]: [(u8, u8); 2]| u32::from(get(low)) | u32::from(get(high)) << 8;
+        // The chip exposes 1000 µs for a register value of 0, the same as for 10.
+        let exposure = match get(EXPOSURE) & EXPOSURE_MASK {
+            0 => 10,
+            units => units,
+        };
         Self {
-            exposure: (get(EXPOSURE) & EXPOSURE_MASK).max(1),
+            exposure,
             gain: get(GAIN),
+            frame_rate: get(FRAME_RATE),
             light_threshold: get(LIGHT_THRESHOLD),
             area_min: pair(AREA_MIN),
             area_max: pair(AREA_MAX),
+        }
+    }
+
+    fn controlled(&self) -> Setting {
+        Setting {
+            exposure: self.exposure,
+            gain: self.gain,
         }
     }
 
@@ -186,7 +204,7 @@ pub(crate) struct Sensor {
     /// Whether the exposure controller runs. When false, the exposure the registers
     /// hold stays fixed: the evaluation's baseline.
     adaptive: bool,
-    /// Created on the first frame, and again whenever the host writes register 0x67.
+    /// Created on the first frame, and again whenever the host writes register 0x67 or 0x68.
     controller: Option<ExposureController>,
     blind_until_ms: u64,
 }
@@ -227,12 +245,13 @@ impl Sensor {
         if self.adaptive
             && self
                 .controller
-                .is_none_or(|controller| controller.exposure() != settings.exposure)
+                .is_none_or(|controller| controller.setting() != settings.controlled())
         {
-            // The host wrote the register: its value is the new starting point.
+            // The host wrote a register: its values are the new starting point.
+            let user = settings.controlled();
             self.controller = Some(ExposureController::new(
-                settings.exposure,
-                Limits::around(settings.exposure),
+                user,
+                Limits::new(user, settings.frame_rate),
             ));
         }
 
@@ -276,6 +295,9 @@ impl Sensor {
             spots.extend(self.measure(&settings, now_ms, &blob));
         }
 
+        let mut spots = merge_overlapping(spots);
+        // The chip drops objects outside its area bounds, a merged pair included.
+        spots.retain(|spot| (settings.area_min..=settings.area_max).contains(&spot.spot.area));
         // Exposure sees only spots the chip can include in its report.
         spots.retain(|spot| {
             let [u, v] = spot.px;
@@ -287,7 +309,8 @@ impl Sensor {
             let seen: Vec<Spot> = spots.iter().map(|spot| spot.spot).collect();
             if let Some(next) = controller.update(&seen, now_ms as u32) {
                 let led = registers.get(&EXPOSURE).copied().unwrap_or(0) & LED_ALWAYS_ON;
-                registers.insert(EXPOSURE, led | next);
+                registers.insert(EXPOSURE, led | next.exposure);
+                registers.insert(GAIN, next.gain);
                 self.blind_until_ms = now_ms + FRAME_GAP_MS;
             }
         }
@@ -314,9 +337,6 @@ impl Sensor {
             blob.area
         };
         let area = area.round() as u32;
-        if !(settings.area_min..=settings.area_max).contains(&area) {
-            return None;
-        }
         let mut px = blob.px;
         if !self.ideal {
             let sigma = UNITS_PER_PX * CENTROID_NOISE_PX * (100.0 / peak.min(SATURATION)).sqrt();
@@ -340,6 +360,49 @@ impl Sensor {
             peak,
         })
     }
+}
+
+/// The chip segments one object wherever lit pixels touch, so blobs whose discs overlap come
+/// out as a single spot: the brighter blob's source, the summed area, an area-weighted
+/// centroid and no circle flag. Overlap is judged on discs of each spot's area.
+fn merge_overlapping(mut spots: Vec<PlantSpot>) -> Vec<PlantSpot> {
+    let radius = |spot: &PlantSpot| (f64::from(spot.spot.area) / PI).sqrt();
+    let mut merged: Vec<PlantSpot> = Vec::with_capacity(spots.len());
+    while let Some(mut spot) = spots.pop() {
+        let mut index = 0;
+        while index < spots.len() {
+            let other = &spots[index];
+            let distance_px =
+                ((spot.px[0] - other.px[0]).powi(2) + (spot.px[1] - other.px[1]).powi(2)).sqrt()
+                    / UNITS_PER_PX;
+            if distance_px >= radius(&spot) + radius(other) {
+                index += 1;
+                continue;
+            }
+            let other = spots.swap_remove(index);
+            let (a, b) = (f64::from(spot.spot.area), f64::from(other.spot.area));
+            let px = [
+                (spot.px[0] * a + other.px[0] * b) / (a + b),
+                (spot.px[1] * a + other.px[1] * b) / (a + b),
+            ];
+            let bright = if other.peak > spot.peak { other } else { spot };
+            spot = PlantSpot {
+                spot: Spot {
+                    x: px[0].round().clamp(0.0, GRID[0]) as u16,
+                    y: px[1].round().clamp(0.0, GRID[1]) as u16,
+                    area: (a + b).round() as u32,
+                    is_circle: false,
+                    ..bright.spot
+                },
+                px,
+                ..bright
+            };
+            index = 0;
+        }
+        merged.push(spot);
+    }
+    merged.reverse();
+    merged
 }
 
 #[cfg(test)]

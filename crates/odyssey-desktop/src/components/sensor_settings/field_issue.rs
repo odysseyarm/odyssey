@@ -78,6 +78,23 @@ impl FieldChecker {
         u8::try_from(self.check(field, raw, u32::from(max))?).ok()
     }
 
+    pub(super) fn check_u8_in(
+        &mut self,
+        field: &'static str,
+        raw: &str,
+        range: core::ops::RangeInclusive<u8>,
+    ) -> Option<u8> {
+        let value = self.check_u8_up_to(field, raw, *range.end())?;
+        if value < *range.start() {
+            self.issues.push(FieldIssue {
+                field,
+                message: format!("Enter a number from {} to {}.", range.start(), range.end()),
+            });
+            return None;
+        }
+        Some(value)
+    }
+
     pub(super) fn check_u16(&mut self, field: &'static str, raw: &str) -> Option<u16> {
         self.check_u16_up_to(field, raw, u16::MAX)
     }

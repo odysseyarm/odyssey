@@ -11,8 +11,11 @@ use crate::simulator::SensorModel;
 
 const FRAME_MS: u64 = 10;
 const HINT_PERIOD_MS: u64 = 100;
-/// With the stock 120 the exposure window around the stored 20 cannot reach 6 m.
-const LIGHT_THRESHOLD: u8 = 60;
+/// The firmware's stock light threshold.
+const LIGHT_THRESHOLD: u8 = 120;
+/// The two-wire markers' reliable range at the tracker's brightest setting (5.5 ms, 32x).
+/// They reach the stock 120 light threshold near 7.2 m, where noise makes detection flicker.
+const FAR_M: f64 = 7.0;
 const GRID: [u32; 2] = SensorModel::Pag7665qn.report_grid();
 const WINDOW: Distractor = Distractor::Window {
     px: [1920.0, 14080.0],
@@ -93,7 +96,10 @@ fn camera() -> CameraConfig {
 }
 
 fn simulate(mode: Mode, distractors: &[Distractor], phases: &[Phase]) -> Run {
-    let world = World::synthetic();
+    simulate_in(&World::synthetic(), mode, distractors, phases)
+}
+
+fn simulate_in(world: &World, mode: Mode, distractors: &[Distractor], phases: &[Phase]) -> Run {
     let camera = camera();
     let base = world.aim_pose([0.5, 0.5]).unwrap();
     let mut registers = reset_registers(SensorModel::Pag7665qn);
@@ -159,18 +165,22 @@ fn simulate(mode: Mode, distractors: &[Distractor], phases: &[Phase]) -> Run {
     run
 }
 
+/// From an arm's length (3 ft) out to the markers' range.
 fn sweep() -> Vec<Phase> {
-    let mut phases = vec![Phase::hold("1 m", 1.0, 1.0, 5000, 3000)];
-    for metres in 2..=6 {
+    let mut phases = vec![Phase::hold("0.9 m", 0.9, 1.0, 5000, 3000)];
+    let stops = [1.5, 2.5, 3.5, 4.5, 5.5, 6.5, FAR_M];
+    let mut from_m = 0.9;
+    for to_m in stops {
         phases.push(Phase {
-            name: format!("{metres} m"),
-            from_m: f64::from(metres - 1),
-            to_m: f64::from(metres),
+            name: format!("{to_m} m"),
+            from_m,
+            to_m,
             intensity: 1.0,
             ms: 7000,
             move_ms: 2000,
             measure_from_ms: 5000,
         });
+        from_m = to_m;
     }
     phases
 }
@@ -197,82 +207,150 @@ fn print(scenario: &str, phases: &[Phase], runs: &[(Mode, &Run)]) {
     }
 }
 
-#[test]
-fn adaptive_exposure_holds_detection_across_a_distance_sweep() {
-    let phases = sweep();
-    let fixed = simulate(Mode::Fixed, &[], &phases);
-    let adaptive = simulate(Mode::Adaptive, &[], &phases);
-    let hinted = simulate(Mode::Hinted, &[], &phases);
-    print(
-        "distance sweep, 1 to 6 m",
-        &phases,
-        &[
-            (Mode::Fixed, &fixed),
-            (Mode::Adaptive, &adaptive),
-            (Mode::Hinted, &hinted),
-        ],
-    );
-
-    for (index, phase) in phases.iter().enumerate() {
-        let floor = fixed.phases[index].detection();
-        for (mode, run) in [(Mode::Adaptive, &adaptive), (Mode::Hinted, &hinted)] {
-            assert!(
-                run.phases[index].detection() >= floor,
-                "{mode:?} at {}: {} < fixed {floor}",
-                phase.name,
-                run.phases[index].detection()
-            );
-        }
+/// Hinted runs of the sweep with every marker at `intensity` times the two-wire brightness.
+fn hinted_sweep(intensity: f64) -> (Vec<Phase>, Run) {
+    let mut phases = sweep();
+    for phase in &mut phases {
+        phase.intensity = intensity;
     }
-    let mean =
-        |run: &Run| run.phases.iter().map(Metrics::detection).sum::<f64>() / phases.len() as f64;
-    assert!(
-        mean(&adaptive) > mean(&fixed) + 0.2,
-        "{} vs {}",
-        mean(&adaptive),
-        mean(&fixed)
-    );
-    assert!(mean(&adaptive) >= 0.95, "{}", mean(&adaptive));
+    let run = simulate(Mode::Hinted, &[], &phases);
+    (phases, run)
+}
 
-    let (near_fixed, near_adaptive) = (&fixed.phases[0], &adaptive.phases[0]);
-    assert!(near_fixed.saturation() > 0.9, "{}", near_fixed.saturation());
-    assert!(near_adaptive.saturation() < near_fixed.saturation());
+fn assert_tracks(phases: &[Phase], run: &Run, through_m: f64) {
+    for (phase, m) in phases.iter().zip(&run.phases) {
+        if phase.to_m > through_m {
+            continue;
+        }
+        assert!(
+            m.detection() >= 0.95,
+            "{}: detect {}",
+            phase.name,
+            m.detection()
+        );
+        assert!(
+            m.saturation() < 0.05,
+            "{}: saturated {}",
+            phase.name,
+            m.saturation()
+        );
+    }
+}
+
+#[test]
+fn two_wire_markers_track_from_3_ft_to_max_range_unsaturated() {
+    let (phases, hinted) = hinted_sweep(1.0);
+    let fixed = simulate(Mode::Fixed, &[], &phases);
+    print(
+        "distance sweep, 3 ft to 7 m",
+        &phases,
+        &[(Mode::Fixed, &fixed), (Mode::Hinted, &hinted)],
+    );
+    assert_tracks(&phases, &hinted, FAR_M);
     assert!(
-        near_adaptive.saturation() < 0.05,
-        "{}",
-        near_adaptive.saturation()
+        fixed.phases[0].saturation() > 0.9,
+        "the stock setting clips at 3 ft"
     );
     // A blown-out blob's centroid is biased as well as noisy.
-    assert!(near_adaptive.rms_px() < near_fixed.rms_px());
+    assert!(hinted.phases[0].rms_px() < fixed.phases[0].rms_px());
 
-    let again = simulate(Mode::Adaptive, &[], &phases);
+    let (_, again) = hinted_sweep(1.0);
     assert_eq!(
-        adaptive.exposures, again.exposures,
+        hinted.exposures, again.exposures,
         "the same seed must give the same run"
     );
 }
 
 #[test]
-fn adaptive_exposure_follows_led_intensity() {
+fn two_wire_markers_drop_out_past_max_range() {
+    let mut phases = sweep();
+    phases.push(Phase::hold("7.62 m", 7.62, 1.0, 7000, 5000));
+    let run = simulate(Mode::Hinted, &[], &phases);
+    assert!(run.phases.last().unwrap().detection() < 0.05);
+}
+
+/// A desk monitor an arm's length away: the stock setting blooms every marker past the
+/// chip's 500 px area limit, so nothing is reported until the search comes down from the top.
+#[test]
+fn monitors_at_0_6_m_track_unsaturated() {
+    for (size, width, height) in [
+        ("24 in", 0.531, 0.299),
+        ("27 in", 0.598, 0.336),
+        ("32 in", 0.708, 0.398),
+    ] {
+        let world = World::sized(width, height);
+        let phases = [Phase::hold(size, 0.6, 1.0, 12000, 9000)];
+        let fixed = simulate_in(&world, Mode::Fixed, &[], &phases);
+        let hinted = simulate_in(&world, Mode::Hinted, &[], &phases);
+        print(
+            "monitor at 0.6 m",
+            &phases,
+            &[(Mode::Fixed, &fixed), (Mode::Hinted, &hinted)],
+        );
+        assert!(
+            fixed.phases[0].detection() < 0.05,
+            "{size}: stock setting bloomed out"
+        );
+        assert_tracks(&phases, &hinted, 0.6);
+    }
+}
+
+#[test]
+fn overlapping_blooms_merge_into_one_unround_spot() {
+    let spot = |index, x: f64, area, peak: f64| super::PlantSpot {
+        spot: odyssey_cv::exposure::Spot {
+            x: x as u16,
+            y: 1000,
+            area,
+            avg: peak.min(255.0) as u8,
+            is_circle: true,
+        },
+        source: Source::Marker(index),
+        px: [x, 1000.0],
+        peak,
+    };
+    // Radius 10 px each: centres 19 px apart touch, 21 px apart do not.
+    let area = (std::f64::consts::PI * 100.0).round() as u32;
+    let merged = super::merge_overlapping(vec![
+        spot(0, 1000.0, area, 300.0),
+        spot(1, 1000.0 + 19.0 * 64.0, area, 900.0),
+    ]);
+    assert_eq!(merged.len(), 1);
+    assert_eq!(
+        merged[0].source,
+        Source::Marker(1),
+        "the brighter blob names the merge"
+    );
+    assert_eq!(merged[0].spot.area, 2 * area);
+    assert!(!merged[0].spot.is_circle);
+    let apart = super::merge_overlapping(vec![
+        spot(0, 1000.0, area, 300.0),
+        spot(1, 1000.0 + 21.0 * 64.0, area, 900.0),
+    ]);
+    assert_eq!(apart.len(), 2);
+}
+
+#[test]
+fn hinted_exposure_follows_led_intensity() {
     let phases = [
         Phase::hold("I x1", 3.0, 1.0, 5000, 3000),
-        Phase::hold("I x0.5", 3.0, 0.5, 6000, 4000),
+        Phase::hold("I x0.25", 3.0, 0.25, 8000, 6000),
         Phase::hold("I x4", 3.0, 4.0, 8000, 6000),
     ];
     let fixed = simulate(Mode::Fixed, &[], &phases);
-    let adaptive = simulate(Mode::Adaptive, &[], &phases);
+    let hinted = simulate(Mode::Hinted, &[], &phases);
     print(
         "LED intensity change at 3 m",
         &phases,
-        &[(Mode::Fixed, &fixed), (Mode::Adaptive, &adaptive)],
+        &[(Mode::Fixed, &fixed), (Mode::Hinted, &hinted)],
     );
 
     for index in 0..phases.len() {
-        assert!(adaptive.phases[index].detection() >= fixed.phases[index].detection());
+        assert!(hinted.phases[index].detection() >= fixed.phases[index].detection());
     }
-    assert!(adaptive.phases[1].detection() > fixed.phases[1].detection());
-    assert!(adaptive.phases[2].saturation() < fixed.phases[2].saturation());
-    assert!(adaptive.phases[2].exposure < adaptive.phases[1].exposure);
+    assert!(hinted.phases[1].detection() > fixed.phases[1].detection());
+    assert!(hinted.phases[2].saturation() < fixed.phases[2].saturation());
+    assert!(hinted.phases[2].exposure < hinted.phases[1].exposure);
 }
 
 #[test]
@@ -298,7 +376,7 @@ fn a_window_is_in_the_frame_but_never_measured() {
 }
 
 #[test]
-fn a_round_lamp_is_measured_without_the_hint_and_excluded_with_it() {
+fn a_round_lamp_never_starves_the_markers() {
     let phases = [Phase::hold("lamp", 3.0, 1.0, 8000, 5000)];
     let fixed = simulate(Mode::Fixed, &[LAMP], &phases);
     let adaptive = simulate(Mode::Adaptive, &[LAMP], &phases);
@@ -313,19 +391,14 @@ fn a_round_lamp_is_measured_without_the_hint_and_excluded_with_it() {
         ],
     );
 
-    // Chasing the lamp starves the markers.
-    assert!(adaptive.phases[0].exposure < hinted.phases[0].exposure);
-    assert!(
-        adaptive.phases[0].detection() < 0.5,
-        "{}",
-        adaptive.phases[0].detection()
-    );
-    assert!(
-        hinted.phases[0].detection() >= 0.95,
-        "{}",
-        hinted.phases[0].detection()
-    );
-    assert!(hinted.phases[0].detection() >= fixed.phases[0].detection());
+    for run in [&adaptive, &hinted] {
+        assert!(
+            run.phases[0].detection() >= 0.95,
+            "{}",
+            run.phases[0].detection()
+        );
+        assert!(run.phases[0].detection() >= fixed.phases[0].detection());
+    }
 }
 
 #[test]
@@ -356,18 +429,21 @@ fn an_exposure_write_blinds_the_sensor_for_a_frame_gap() {
     let world = World::synthetic();
     let markers = world.targets(&world.aim_pose([0.5, 0.5]).unwrap(), &camera(), GRID);
     let mut registers = reset_registers(SensorModel::Pag7665qn);
-    registers.insert((0, 0x68), 6);
+    // Gain 1 at 500 µs leaves the markers under the light threshold, so after a second with
+    // nothing reported the search asks for more exposure.
+    registers.insert((0, 0x67), 0x80 | 5);
+    registers.insert((0, 0x68), 1);
     let mut sensor = Sensor::new(true);
-    // Twice the stock brightness: the first frame asks for less exposure.
     assert!(sensor.frame(&mut registers, 1000, &markers).is_some());
+    assert!(sensor.frame(&mut registers, 2000, &markers).is_some());
     assert_eq!(
         registers[&(0, 0x67)] & 0x80,
         0x80,
         "LED always-on survives the write"
     );
-    assert!(registers[&(0, 0x67)] & 0x7f < 20);
-    assert!(sensor.frame(&mut registers, 1010, &markers).is_none());
-    assert!(sensor.frame(&mut registers, 1020, &markers).is_some());
+    assert!(registers[&(0, 0x67)] & 0x7f > 5);
+    assert!(sensor.frame(&mut registers, 2010, &markers).is_none());
+    assert!(sensor.frame(&mut registers, 2020, &markers).is_some());
 }
 
 #[test]

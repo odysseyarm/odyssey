@@ -581,9 +581,10 @@ pub struct PagSettings {
 impl Default for PagSettings {
     fn default() -> Self {
         Self {
-            // From Xavier's recommendations and poc-fw.
-            exposure: 0x80 | 20, // 2000 µs, LED always on
-            gain: 3,             // Xavier: never below 3
+            // Exposure and gain start bright enough to find markers across rooms; the adaptive
+            // controller darkens from here. Xavier (poc-fw): gain never below 3.
+            exposure: 0x80 | 0x28, // 4000 µs, LED always on
+            gain: 4,               // 16x
             light_threshold: 120,
             area_min: 10,
             area_max: 500,

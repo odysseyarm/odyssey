@@ -7,6 +7,9 @@ use super::registers::{NEAR_FIELD_PORT, Register, RegisterRun, Registers};
 const FPS: Register = Register::new(0x00, 0x13);
 const EXPOSURE: Register = Register::new(0x00, 0x67);
 const GAIN: Register = Register::new(0x00, 0x68);
+/// Register 0x68 accepts 1 to 8, and the sensor amplifies by 4x the value (PixArt, by email).
+pub(super) const PAG_GAIN_RANGE: core::ops::RangeInclusive<u8> = 1..=8;
+const GAIN_MULTIPLIER_PER_STEP: u8 = 4;
 const LIGHT_THRESHOLD: Register = Register::new(0x00, 0x6D);
 const AREA_LOWER: RegisterRun<2> = RegisterRun::new(0x00, [0x6E, 0x6F]);
 const AREA_UPPER: RegisterRun<2> = RegisterRun::new(0x00, [0x70, 0x71]);
@@ -31,14 +34,21 @@ pub(super) struct PagState {
     pub(super) area_upper: String,
 }
 
+/// The sensor exposes 1000 µs for a register value of 0, the same as for 10 (PixArt, by email).
+const EXPOSURE_ZERO_US: u16 = 1000;
+
 fn decode_exposure_us(raw: u8) -> u16 {
-    u16::from(raw & EXPOSURE_UNITS_MASK) * EXPOSURE_UNIT_US
+    match raw & EXPOSURE_UNITS_MASK {
+        0 => EXPOSURE_ZERO_US,
+        units => u16::from(units) * EXPOSURE_UNIT_US,
+    }
 }
 
-/// Exposure register value for `exposure_us`, with the LED forced on.
+/// Exposure register value for `exposure_us`, with the LED forced on. Below 100 µs it writes
+/// the shortest exposure, 100 µs, because the register's 0 means 1000 µs.
 fn encode_exposure(exposure_us: u16) -> u8 {
     // Validation caps `exposure_us` at PAG_MAX_EXPOSURE_US, which fits the mask.
-    let units = (exposure_us / EXPOSURE_UNIT_US) as u8;
+    let units = (exposure_us / EXPOSURE_UNIT_US).max(1) as u8;
     units | LED_ALWAYS_ON_FLAG
 }
 
@@ -76,7 +86,7 @@ pub(super) fn pag_validate(state: &PagState) -> Result<PagValues, Vec<FieldIssue
     let mut check = FieldChecker::default();
     let fps = check.check_u8(PAG_FPS, &state.fps);
     let exposure_us = check.check_u16_up_to(PAG_EXPOSURE, &state.exposure_us, PAG_MAX_EXPOSURE_US);
-    let gain = check.check_u8(PAG_GAIN, &state.gain);
+    let gain = check.check_u8_in(PAG_GAIN, &state.gain, PAG_GAIN_RANGE);
     let light_threshold = check.check_u8(PAG_LIGHT, &state.light_threshold);
     let area_lower = check.check_u16(PAG_AREA_MIN, &state.area_lower);
     let area_upper = check.check_u16(PAG_AREA_MAX, &state.area_upper);
@@ -138,8 +148,8 @@ pub(super) fn exposure_hint(raw: &str) -> String {
 pub(super) fn pag_load_defaults() -> PagState {
     PagState {
         fps: "180".into(),
-        exposure_us: "2000".into(),
-        gain: "3".into(),
+        exposure_us: "4000".into(),
+        gain: "4".into(),
         light_threshold: "120".into(),
         area_lower: "10".into(),
         area_upper: "500".into(),
@@ -149,6 +159,16 @@ pub(super) fn pag_load_defaults() -> PagState {
 pub(super) const PAG_FPS: &str = "Frame rate";
 pub(super) const PAG_EXPOSURE: &str = "Exposure";
 pub(super) const PAG_GAIN: &str = "Gain";
+
+/// The amplification a gain register value gives, for display next to the field.
+pub(super) fn gain_hint(raw: &str) -> String {
+    match raw.trim().parse::<u8>() {
+        Ok(value) if PAG_GAIN_RANGE.contains(&value) => {
+            format!("1 to 8 ({}x)", value * GAIN_MULTIPLIER_PER_STEP)
+        }
+        _ => "1 to 8 (4x to 32x)".into(),
+    }
+}
 pub(super) const PAG_LIGHT: &str = "Light threshold";
 pub(super) const PAG_AREA_MIN: &str = "Area threshold min";
 pub(super) const PAG_AREA_MAX: &str = "Area threshold max";
@@ -162,8 +182,8 @@ mod tests {
     fn pag_exposure_is_bounded_and_encoded_in_100us_units() {
         let mut state = pag_load_defaults();
         for (exposure_us, encoded, decoded_us) in [
-            (0, 0x80, 0),
-            (99, 0x80, 0),
+            (0, 0x81, 100),
+            (99, 0x81, 100),
             (100, 0x81, 100),
             (12_700, 0xFF, 12_700),
         ] {
@@ -175,6 +195,7 @@ mod tests {
         }
         state.exposure_us = "12701".into();
         assert_eq!(issues(pag_validate(&state))[0].field, PAG_EXPOSURE);
+        assert_eq!(decode_exposure_us(0x80), 1000, "register 0 exposes 1000 µs");
     }
 
     #[test]
