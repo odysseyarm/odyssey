@@ -1,13 +1,15 @@
 //! The slot a finished calibration is saved under.
 
+use chrono::Local;
 use gpui::{
     App, Div, Entity, FontWeight, InteractiveElement as _, ParentElement as _,
     StatefulInteractiveElement as _, Styled as _, div, px,
 };
 use odyssey_common::MAX_SCREEN_ID;
 
+use crate::components::ui::{ButtonKind, button};
 use crate::theme::{Palette, RADIUS};
-use crate::views::calibrate::automatic::screens::screen_label;
+use crate::views::calibrate::automatic::screens::{correction_note, date_label, screen_label};
 use crate::views::calibrate::automatic::wizard::Wizard;
 
 pub(super) fn screen_number_picker(p: &Palette, wizard: &Entity<Wizard>, cx: &App) -> Div {
@@ -77,6 +79,68 @@ pub(super) fn screen_number_picker(p: &Palette, wizard: &Entity<Wizard>, cx: &Ap
             "{} already has a calibration. Odyssey asks before replacing it.",
             screen_label(chosen)
         )));
+    }
+    for id in 0..=MAX_SCREEN_ID {
+        if let Some(newest) = state.corrections[usize::from(id)].first() {
+            col = col.child(div().text_sm().text_color(p.fg_muted).child(format!(
+                "{}: {}",
+                screen_label(id),
+                correction_note(newest, &Local)
+            )));
+        }
+    }
+    let history = &state.corrections[usize::from(chosen)];
+    if !history.is_empty() {
+        let open = state.earlier_open;
+        let toggle = wizard.clone();
+        col = col.child(
+            div().child(
+                button(
+                    "earlier-versions",
+                    if open {
+                        "Hide earlier versions"
+                    } else {
+                        "Earlier versions"
+                    },
+                    ButtonKind::Ghost,
+                    p,
+                )
+                .small()
+                .on_click(move |_, _, cx| {
+                    toggle.update(cx, |w, cx| {
+                        w.earlier_open = !w.earlier_open;
+                        cx.notify();
+                    });
+                }),
+            ),
+        );
+        if open {
+            for (i, correction) in history.iter().take(5).enumerate() {
+                let restore = wizard.clone();
+                let target = correction.clone();
+                col = col.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .text_sm()
+                        .text_color(p.fg)
+                        .child(format!(
+                            "Version from before {}",
+                            date_label(correction.at_unix_ms, &Local)
+                        ))
+                        .child(
+                            button(("restore-version", i), "Restore", ButtonKind::Secondary, p)
+                                .small()
+                                .on_click(move |_, _, cx| {
+                                    restore.update(cx, |_, cx| {
+                                        Wizard::restore_correction(target.clone(), cx);
+                                    });
+                                }),
+                        ),
+                );
+            }
+        }
     }
     col
 }

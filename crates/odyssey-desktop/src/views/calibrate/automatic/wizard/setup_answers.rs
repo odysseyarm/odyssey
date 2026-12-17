@@ -2,13 +2,14 @@
 
 use gpui::{Context, Task};
 use odyssey_autocalib::camera::CameraInfo;
-use odyssey_hub_common::config::MonitorKey;
+use odyssey_autocalib::session::{Correction, restore};
+use odyssey_hub_common::config::{self, MonitorKey};
 
-use super::init::read_saved_screens;
+use super::init::{read_corrections, read_saved_screens};
 use super::{CAMERA_POLL_INTERVAL, CameraList, Wizard};
 use crate::runtime;
 use crate::views::calibrate::automatic::kind::{self, DisplayKind, SizePlan};
-use crate::views::calibrate::automatic::screens::default_screen;
+use crate::views::calibrate::automatic::screens::{SCREEN_COUNT, default_screen};
 use crate::views::calibrate::automatic::settings::{Entered, SizeError, SizeField, parse_entered};
 use crate::views::calibrate::automatic::worker::Command;
 
@@ -128,7 +129,43 @@ impl Wizard {
             && self.finding.is_some()
     }
 
+    pub(super) fn refresh_corrections(cx: &mut Context<Self>) {
+        let read = runtime::spawn(read_corrections());
+        cx.spawn(async move |this, cx| {
+            let Ok(found) = read.await else { return };
+            let _ = this.update(cx, |this, cx| {
+                if found.len() == SCREEN_COUNT {
+                    this.corrections = found;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Puts an earlier calibration back. The hub reloads the file on its own.
+    pub(crate) fn restore_correction(correction: Correction, cx: &mut Context<Self>) {
+        let done = runtime::spawn(async move {
+            tokio::task::spawn_blocking(move || {
+                let dir = config::screens_dir().map_err(std::io::Error::other)?;
+                restore(&dir, &correction)
+            })
+            .await
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Err(e))) = done.await {
+                tracing::warn!("could not restore the calibration: {e}");
+            }
+            let _ = this.update(cx, |_, cx| {
+                Self::refresh_saved_screens(cx);
+                Self::refresh_corrections(cx);
+            });
+        })
+        .detach();
+    }
+
     pub(super) fn refresh_saved_screens(cx: &mut Context<Self>) {
+        Self::refresh_corrections(cx);
         let read = runtime::spawn(read_saved_screens());
         cx.spawn(async move |this, cx| {
             let found = read.await.ok().flatten().unwrap_or_default();
