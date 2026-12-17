@@ -47,8 +47,8 @@ enum Trajectory {
         live_optics: bool,
     },
     OffAxis,
-    /// True gravity is [`GRAVITY_TILT_RAD`] off the stored screen tilt. The tracker faces the screen,
-    /// turns to the side, holds, and then meets the event.
+    /// The tracker stands 15 ft back, turns across the screen, holds, and then meets the event.
+    /// In the gravity events, true gravity is [`GRAVITY_TILT_RAD`] off the stored screen tilt.
     GravityMismatch(GravityEvent),
 }
 
@@ -59,7 +59,22 @@ enum GravityEvent {
     Blackout,
     /// One IMU report clips, as from recoil, and the tracker resets its filter.
     Recoil,
+    /// Gravity matches the stored tilt, and the accelerometer reads [`ACCEL_BIAS`] off.
+    AccelBias,
+    /// Gravity matches the stored tilt, and the IMU sits [`IMU_MISALIGN_RAD`] off the camera's
+    /// axes. The tracker starts pitched [`START_PITCH_RAD`] up or down, then levels before the
+    /// turn, so scenes that differ only in `start_high` end at the same pose.
+    Misaligned {
+        start_high: bool,
+    },
 }
+
+/// Accelerometer offset on the wire axes, in m/s². MEMS accelerometers start a few tens of mg
+/// off; 0.1 m/s² is about 10 mg.
+const ACCEL_BIAS: [f32; 3] = [0.1, 0.0, 0.1];
+/// IMU mounting error against the camera, about an axis between the camera's x and z axes.
+const IMU_MISALIGN_RAD: f64 = 1.0 * core::f64::consts::PI / 180.0;
+const START_PITCH_RAD: f64 = 4.0 * core::f64::consts::PI / 180.0;
 
 /// Fixed-seed raw observations projected from independent camera poses and scene geometry.
 /// Limits guard engineering regressions only and assert no physical performance.
@@ -118,6 +133,18 @@ pub fn builtin_scenarios() -> Vec<Trace> {
         (
             "gravity-mismatch-recoil",
             Trajectory::GravityMismatch(GravityEvent::Recoil),
+        ),
+        (
+            "imu-accel-bias",
+            Trajectory::GravityMismatch(GravityEvent::AccelBias),
+        ),
+        (
+            "imu-misaligned-start-high",
+            Trajectory::GravityMismatch(GravityEvent::Misaligned { start_high: true }),
+        ),
+        (
+            "imu-misaligned-start-low",
+            Trajectory::GravityMismatch(GravityEvent::Misaligned { start_high: false }),
         ),
     ]
     .into_iter()
@@ -251,11 +278,20 @@ fn generate(name: &str, trajectory: Trajectory) -> Trace {
         Trajectory::GravityMismatch(event) => Some(event),
         _ => None,
     };
-    let gravity = if gravity_event.is_some() {
-        UnitQuaternion::from_axis_angle(&Vector3::x_axis(), GRAVITY_TILT_RAD)
-            * Vector3::new(0.0, 9.81, 0.0)
+    let gravity = match gravity_event {
+        Some(GravityEvent::None | GravityEvent::Blackout | GravityEvent::Recoil) => {
+            UnitQuaternion::from_axis_angle(&Vector3::x_axis(), GRAVITY_TILT_RAD)
+                * Vector3::new(0.0, 9.81, 0.0)
+        }
+        _ => Vector3::new(0.0, 9.81, 0.0),
+    };
+    let camera_from_imu = if matches!(gravity_event, Some(GravityEvent::Misaligned { .. })) {
+        UnitQuaternion::from_axis_angle(
+            &nalgebra::Unit::new_normalize(Vector3::new(1.0, 0.0, 1.0)),
+            IMU_MISALIGN_RAD,
+        )
     } else {
-        Vector3::new(0.0, 9.81, 0.0)
+        UnitQuaternion::identity()
     };
     let frame_count = if gravity_event.is_some() {
         GRAVITY_FRAME_COUNT
@@ -314,8 +350,9 @@ fn generate(name: &str, trajectory: Trajectory) -> Trace {
             .map(|(id, _)| id.clone())
             .collect();
         // Wire axes become negated xzy. Rotate proper acceleration into camera coordinates first.
-        let proper_acceleration =
-            orientation(&pose).inverse_transform_vector(&(Vector3::from(acceleration) - gravity));
+        let proper_acceleration = camera_from_imu.inverse_transform_vector(
+            &orientation(&pose).inverse_transform_vector(&(Vector3::from(acceleration) - gravity)),
+        );
         let mut accel = [
             -proper_acceleration.x as f32,
             -proper_acceleration.z as f32,
@@ -328,7 +365,9 @@ fn generate(name: &str, trajectory: Trajectory) -> Trace {
         {
             let (previous_pose, _) = camera_pose(trajectory, previous_elapsed_us);
             let rotation = orientation(&previous_pose).inverse() * orientation(&pose);
-            let rate = rotation.scaled_axis() / ((elapsed_us - previous_elapsed_us) as f64 * 1e-6);
+            let rate = camera_from_imu.inverse_transform_vector(
+                &(rotation.scaled_axis() / ((elapsed_us - previous_elapsed_us) as f64 * 1e-6)),
+            );
             [-rate.x as f32, -rate.z as f32, -rate.y as f32]
         } else {
             [0.0; 3]
@@ -388,6 +427,11 @@ fn generate(name: &str, trajectory: Trajectory) -> Trace {
         }
         if recoil {
             accel[1] = 20.0 * 9.81;
+        }
+        if gravity_event == Some(GravityEvent::AccelBias) {
+            for (value, bias) in accel.iter_mut().zip(ACCEL_BIAS) {
+                *value += bias;
+            }
         }
         // The 100 ms fixture exceeds the existing 10-degree attitude uncertainty gate.
         let confidence_restart = missing_frames == 10 && index == 70;
@@ -531,7 +575,24 @@ fn camera_pose(trajectory: Trajectory, elapsed_us: u64) -> (ScenePose, [f64; 3])
             .cos()
             .mul_add(-0.5, 0.5);
         let half_turn = 0.5 * GRAVITY_TURN_RAD * 2.0f64.mul_add(progress, -1.0);
-        pose.orientation_xyzw = [0.0, half_turn.sin(), 0.0, half_turn.cos()];
+        let yaw = UnitQuaternion::from_axis_angle(&Vector3::y_axis(), half_turn * 2.0);
+        let pitch = match trajectory {
+            Trajectory::GravityMismatch(GravityEvent::Misaligned { start_high }) => {
+                // Levels from the start pitch between 0.5 s and 1.5 s.
+                let level = ((elapsed_us as f64 / 1e6 - 0.5).clamp(0.0, 1.0)
+                    * core::f64::consts::PI)
+                    .cos()
+                    .mul_add(0.5, 0.5);
+                let sign = if start_high { -1.0 } else { 1.0 };
+                sign * START_PITCH_RAD * level
+            }
+            _ => 0.0,
+        };
+        let [x, y, z, w] = {
+            let q = yaw * UnitQuaternion::from_axis_angle(&Vector3::x_axis(), pitch);
+            [q.i, q.j, q.k, q.w]
+        };
+        pose.orientation_xyzw = [x, y, z, w];
     }
     (pose, acceleration)
 }

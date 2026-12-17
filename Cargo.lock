@@ -4447,7 +4447,7 @@ checksum = "0b5343afd4a8365a643ac588dab4cf234a190c7f6c88c9f6dd6ffe00837661b7"
 [[package]]
 name = "eskf"
 version = "0.3.0"
-source = "git+ssh://git@github.com/odysseyarm/odyssey-cv.git#8fd658d70385b1858a1c23c9afe34626d66ef4aa"
+source = "git+ssh://git@github.com/odysseyarm/odyssey-cv.git#4a2df15a03d6e141724ba219f056d7465a041a30"
 dependencies = [
  "nalgebra 0.35.0",
 ]
@@ -9781,7 +9781,7 @@ dependencies = [
 [[package]]
 name = "odyssey-cv"
 version = "0.1.0"
-source = "git+ssh://git@github.com/odysseyarm/odyssey-cv.git#8fd658d70385b1858a1c23c9afe34626d66ef4aa"
+source = "git+ssh://git@github.com/odysseyarm/odyssey-cv.git#4a2df15a03d6e141724ba219f056d7465a041a30"
 dependencies = [
  "arrayvec 0.7.8",
  "cam-geom",
