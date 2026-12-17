@@ -95,8 +95,6 @@ pub(crate) struct Wizard {
     pub saved: [bool; SCREEN_COUNT],
     /// Automatic corrections the hub saved per screen id, newest first.
     pub corrections: Vec<Vec<Correction>>,
-    /// Whether the chosen screen lists its earlier versions.
-    pub earlier_open: bool,
     ui_state: UiState,
     ui_state_writer: UiStateWriter,
     pub cameras: CameraList,

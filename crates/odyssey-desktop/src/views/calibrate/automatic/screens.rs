@@ -8,9 +8,12 @@
 use std::path::Path;
 
 use chrono::{DateTime, TimeZone};
+use gpui::{Div, Styled as _};
 use odyssey_autocalib::session::Correction;
 use odyssey_common::MAX_SCREEN_ID;
 use odyssey_hub_common::config::screen_file_name;
+
+use crate::theme::Palette;
 
 pub(crate) const SCREEN_COUNT: usize = MAX_SCREEN_ID as usize + 1;
 
@@ -80,6 +83,90 @@ where
         join_list(&marker_numbers(correction)),
         join_list(&distances),
     )
+}
+
+/// Picture size of the correction diagram, in its own pixels.
+const DIAGRAM: (u32, u32) = (320, 200);
+const DIAGRAM_MARGIN: f32 = 28.0;
+/// Shortest drawn marker shift, in diagram pixels.
+const DIAGRAM_MIN_SHIFT_PX: f32 = 18.0;
+
+/// The stored marker pattern with each marker numbered from 1, and a line from where each
+/// moved marker was toward where the correction put it, so "marker 5" in the note has a place.
+pub(crate) fn correction_diagram(p: &Palette, correction: &Correction) -> Div {
+    let previous = correction.previous.object_points.map(|q| [q.x, q.y]);
+    let (min_x, max_x, min_y, max_y) = previous.iter().fold(
+        (f32::MAX, f32::MIN, f32::MAX, f32::MIN),
+        |(a, b, c, d), q| (a.min(q[0]), b.max(q[0]), c.min(q[1]), d.max(q[1])),
+    );
+    let (w, h) = (DIAGRAM.0 as f32, DIAGRAM.1 as f32);
+    let inset = DIAGRAM_MARGIN + DIAGRAM_MIN_SHIFT_PX;
+    let scale = ((w - 2.0 * inset) / (max_x - min_x).max(1e-3))
+        .min((h - 2.0 * inset) / (max_y - min_y).max(1e-3));
+    let left = (w - (max_x - min_x) * scale) / 2.0;
+    let top = (h - (max_y - min_y) * scale) / 2.0;
+    let to_px = move |q: [f32; 2]| [left + (q[0] - min_x) * scale, top + (q[1] - min_y) * scale];
+    let was = previous.map(to_px);
+    // Centimeter shifts on a meter-wide screen would be a few pixels long, so each drawn shift
+    // keeps its direction but is stretched to a readable length; the note states the distance.
+    let mut now = was;
+    for m in &correction.moved {
+        let [dx, dy] = m.shift_m;
+        let length = dx.hypot(dy);
+        if let Some(point) = now.get_mut(m.marker)
+            && length > 0.0
+        {
+            let drawn = (length * scale).max(DIAGRAM_MIN_SHIFT_PX);
+            point[0] += dx / length * drawn;
+            point[1] += dy / length * drawn;
+        }
+    }
+    let moved_ids: Vec<usize> = correction.moved.iter().map(|m| m.marker).collect();
+    let (muted, accent, line) = (p.fg_muted, p.accent, p.line);
+    let edge = DIAGRAM_MARGIN / 2.0;
+    let outline = [
+        [edge, edge],
+        [DIAGRAM.0 as f32 - edge, edge],
+        [DIAGRAM.0 as f32 - edge, DIAGRAM.1 as f32 - edge],
+        [edge, DIAGRAM.1 as f32 - edge],
+    ];
+    let labels = now
+        .iter()
+        .enumerate()
+        .map(|(i, q)| {
+            let color = if moved_ids.contains(&i) {
+                accent
+            } else {
+                muted
+            };
+            gpui_label(q[0] + 8.0, q[1] - 18.0, color, (i + 1).to_string())
+        })
+        .collect();
+    crate::components::wizard::overlay_image(
+        None,
+        DIAGRAM.0,
+        DIAGRAM.1,
+        move |canvas, window| {
+            canvas.stroke_path(window, &outline, true, 1.5, line);
+            for (i, (from, to)) in was.iter().zip(&now).enumerate() {
+                if moved_ids.contains(&i) {
+                    canvas.stroke_circle(window, *from, 4.0, 1.0, muted);
+                    canvas.stroke_path(window, &[*from, *to], false, 1.5, accent);
+                    canvas.stroke_circle(window, *to, 6.0, 2.0, accent);
+                } else {
+                    canvas.stroke_circle(window, *to, 5.0, 1.5, muted);
+                }
+            }
+        },
+        labels,
+    )
+    .bg(p.surface)
+    .border_1()
+    .border_color(p.line)
+}
+
+fn gpui_label(x: f32, y: f32, color: gpui::Rgba, text: String) -> gpui::AnyElement {
+    crate::components::wizard::overlay_label(x, y, DIAGRAM.0, DIAGRAM.1, color, text)
 }
 
 /// The screen id to preselect: the one last calibrated for this monitor, else the first. Most

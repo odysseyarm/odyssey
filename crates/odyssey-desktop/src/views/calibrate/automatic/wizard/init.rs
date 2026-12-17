@@ -96,7 +96,6 @@ impl Wizard {
             screen_choice: args.screen_id,
             saved: [false; SCREEN_COUNT],
             corrections: vec![Vec::new(); SCREEN_COUNT],
-            earlier_open: false,
             ui_state: UiState::default(),
             ui_state_writer: cx.global::<UiStateWriter>().clone(),
             cameras: CameraList::Searching,

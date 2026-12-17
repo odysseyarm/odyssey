@@ -1,9 +1,9 @@
 use std::time::Duration;
 
 use gpui::{
-    Context, Entity, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, px,
-    relative,
+    Context, Div, Entity, FontWeight, Hsla, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
+    Window, div, px, relative,
 };
 
 use super::identify_overlay::{IDENTIFY_DURATION, identify_monitors};
@@ -23,6 +23,7 @@ const IDENTIFY_COOLDOWN: Duration = Duration::from_millis(400);
 
 pub(crate) struct ScreenPicker {
     selection: Entity<MonitorSelection>,
+    heading: fn(&Palette) -> Div,
     identifying: bool,
     identify_reset: Option<Task<()>>,
     _selection_changed: Subscription,
@@ -31,12 +32,13 @@ pub(crate) struct ScreenPicker {
 impl ScreenPicker {
     pub(crate) fn new(
         selection: Entity<MonitorSelection>,
-        _window: &mut Window,
+        heading: fn(&Palette) -> Div,
         cx: &mut Context<Self>,
     ) -> Self {
         let selection_changed = cx.observe(&selection, |_, _, cx| cx.notify());
         Self {
             selection,
+            heading,
             identifying: false,
             identify_reset: None,
             _selection_changed: selection_changed,
@@ -74,13 +76,7 @@ impl Render for ScreenPicker {
             .flex_row()
             .items_center()
             .justify_between()
-            .child(
-                div()
-                    .text_base()
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(p.fg_muted)
-                    .child("Choose a display"),
-            )
+            .child((self.heading)(p))
             .child(
                 button("identify-monitors", "Identify", ButtonKind::Secondary, p)
                     .small()
@@ -201,10 +197,10 @@ fn monitor_tile(
     let number = index + 1;
     let (bg, border, fg, hover_bg, hover_border) = if selected {
         (
+            p.accent_soft,
             p.accent,
-            p.accent_strong,
-            p.on_accent,
-            p.accent_strong,
+            p.accent_ink,
+            p.accent_soft,
             p.accent_strong,
         )
     } else {
@@ -217,7 +213,7 @@ fn monitor_tile(
         )
     };
     let badge_bg: Hsla = if selected {
-        gpui::black().opacity(0.15)
+        p.accent.into()
     } else {
         p.surface_alt.into()
     };

@@ -52,7 +52,8 @@ impl SetupStep {
     ) -> Self {
         let monitors = wizard.read(cx).monitors.clone();
         Self {
-            screen_picker: cx.new(|cx| ScreenPicker::new(monitors, window, cx)),
+            screen_picker: cx
+                .new(|cx| ScreenPicker::new(monitors, |p| heading(p, "2. Which display?"), cx)),
             size_box: cx.new(|cx| SizeBox::new(wizard.clone(), window, cx)),
             helper: cx.new(|cx| ReferenceHelper::new(wizard.clone(), window, cx)),
             scale_board: cx.new(ScaleBoardInfo::new),
@@ -104,7 +105,8 @@ impl Render for SetupStep {
                 .into_any_element(),
         );
         content.push(
-            Self::section(p, "2. Which display?", true)
+            card(p)
+                .gap_4()
                 .child(self.screen_picker.clone())
                 .child(screen_number_picker(p, &wizard, cx))
                 .into_any_element(),

@@ -2,8 +2,7 @@
 
 use gpui::{Context, Task};
 use odyssey_autocalib::camera::CameraInfo;
-use odyssey_autocalib::session::{Correction, restore};
-use odyssey_hub_common::config::{self, MonitorKey};
+use odyssey_hub_common::config::MonitorKey;
 
 use super::init::{read_corrections, read_saved_screens};
 use super::{CAMERA_POLL_INTERVAL, CameraList, Wizard};
@@ -138,27 +137,6 @@ impl Wizard {
                     this.corrections = found;
                     cx.notify();
                 }
-            });
-        })
-        .detach();
-    }
-
-    /// Puts an earlier calibration back. The hub reloads the file on its own.
-    pub(crate) fn restore_correction(correction: Correction, cx: &mut Context<Self>) {
-        let done = runtime::spawn(async move {
-            tokio::task::spawn_blocking(move || {
-                let dir = config::screens_dir().map_err(std::io::Error::other)?;
-                restore(&dir, &correction)
-            })
-            .await
-        });
-        cx.spawn(async move |this, cx| {
-            if let Ok(Ok(Err(e))) = done.await {
-                tracing::warn!("could not restore the calibration: {e}");
-            }
-            let _ = this.update(cx, |_, cx| {
-                Self::refresh_saved_screens(cx);
-                Self::refresh_corrections(cx);
             });
         })
         .detach();
