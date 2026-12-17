@@ -7,7 +7,7 @@ This file records user-visible changes in each release. The format follows [Keep
 
 ### Added
 
-- Setup notes when the hub corrected a screen's calibration on its own, which it saves automatically when two checks agree that markers moved, and lists earlier versions of that calibration with a Restore button.
+- Setup notes when the hub corrected a screen's calibration on its own, which it saves automatically when two independent checks from different views agree that markers moved, and lists earlier versions of that calibration with a Restore button.
 - Enable Remote control in Settings to select a display and tracker from a phone or laptop on the same private network and start calibration or Zero on the TV.
 - Setup links to the release page when a newer Odyssey app is available. Stable builds check Stable releases. Nightly builds check both channels. Offline mode and the full Windows installer skip the check.
 - Desktop shows Bluetooth controls for marker boards it detects over Bluetooth. Standard boards use USB for diagnostics and firmware updates.

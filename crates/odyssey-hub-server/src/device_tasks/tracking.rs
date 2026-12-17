@@ -16,14 +16,15 @@
 //! `MarkersReport::UNITS_PER_PX` (1/64 px, lite1) and `CombinedMarkersReport::UNITS_PER_PX`
 //! (PAJ7025) provide. Hint positions are in report units as received, not converted.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ahrs::Ahrs as _;
 use arrayvec::ArrayVec;
 use nalgebra::{
-    Isometry3, Matrix3, Matrix3x1, Point2, Point3, Rotation3, Translation3, UnitQuaternion,
-    UnitVector3, Vector2, Vector3,
+    Isometry3, Matrix2, Matrix3, Matrix3x1, Point2, Point3, Rotation3, Translation3,
+    UnitQuaternion, UnitVector3, Vector2, Vector3,
 };
 use odyssey_autocalib::session::{Correction, MovedMarker, save_correction};
 use odyssey_common::ros_opencv_intrinsics_type_convert;
@@ -126,29 +127,61 @@ struct ZeroAnchor {
 }
 
 /// What this connection has learned about its near-field camera and the marker pattern.
-/// The optics are never persisted. A marker shift that two accepted solves agree on is saved
-/// to the screen calibration, which reloads the server's list and starts this state afresh.
+/// The optics are never persisted. A marker shift that two independent accepted solves confirm
+/// is saved to the screen calibration, which reloads the server's list and starts this state
+/// afresh. The solves are independent because every accepted solve drops its estimator, so the
+/// next one starts with an empty frame set. They confirm a shift when each pins the marker to
+/// [`SAVE_MAX_SD_M`], their shifts pass a χ² test against the sum of their covariances, and the
+/// second solve took a share of its frames from viewing directions the first never saw.
 #[derive(Debug, Default)]
 struct NearFieldRefinement {
     /// The server's list this state was built against, compared by pointer.
     source: Option<Arc<ScreenCalibrationList>>,
     /// `source` with the accepted marker positions. `None` until an estimate is accepted.
     calibrations: Option<Arc<ScreenCalibrationList>>,
-    /// Collects frames until it can solve. Cleared after each accepted refinement and replaced
+    /// Collects frames until it can solve. Dropped after each accepted refinement and replaced
     /// when the tracked screen changes.
     estimator: Option<Box<ScreenEstimator>>,
-    /// Shift from the stored pattern of each marker one accepted solve found moved, waiting
-    /// for a second solve to confirm it.
-    sightings: [Option<Vector2<f64>>; MARKERS],
+    /// What the latest accepted solve found for each marker it flagged as moved, waiting for a
+    /// later solve to confirm it.
+    sightings: [Option<Sighting>; MARKERS],
     /// A confirmed correction for the async caller to write.
     pending_save: Option<(odyssey_common::ScreenCalibration<f32>, Correction)>,
+}
+
+/// One accepted solve's finding about a marker: its shift from the stored pattern, the
+/// covariance of that shift, and the viewing-direction bins its frames covered.
+#[derive(Debug)]
+struct Sighting {
+    shift: Vector2<f64>,
+    covariance: Matrix2<f64>,
+    views: HashSet<(i32, i32)>,
 }
 
 /// Largest marker shift saved automatically. A larger one means the screen or a marker really
 /// moved, and the calibration wizard is the right fix.
 const SAVE_MAX_SHIFT_M: f64 = 0.03;
-/// Two solves confirm a shift when they place the marker this close together.
-const SAVE_AGREEMENT_M: f64 = 0.001;
+/// Each solve must pin the marker's offset to this sd along its worst axis.
+const SAVE_MAX_SD_M: f64 = 0.001;
+/// 99% point of χ² with 2 degrees of freedom: the shifts of two solves are consistent when
+/// their difference is within it, measured against the summed covariances.
+const SAVE_CHI2_99: f64 = 9.21;
+/// Share of the later solve's frames that must lie in viewing-direction bins the earlier solve
+/// has no frames in.
+const SAVE_NEW_VIEW_SHARE: f64 = 0.2;
+/// Width of a viewing-direction bin in azimuth and in elevation.
+const VIEW_BIN_RAD: f64 = 2.0 * std::f64::consts::PI / 180.0;
+
+/// The bin of a viewing direction (screen coordinates, the screen normal along z): its
+/// azimuth and elevation in [`VIEW_BIN_RAD`] steps.
+fn view_bin(direction: &Vector3<f64>) -> (i32, i32) {
+    let azimuth = direction.x.atan2(direction.z);
+    let elevation = direction.y.clamp(-1.0, 1.0).asin();
+    (
+        (azimuth / VIEW_BIN_RAD).floor() as i32,
+        (elevation / VIEW_BIN_RAD).floor() as i32,
+    )
+}
 
 /// A calibration estimator and the screen whose pattern it models.
 #[derive(Debug)]
@@ -672,6 +705,7 @@ impl DeviceTracker {
         refinement: &Refinement,
         calibrations: &ScreenCalibrationList,
     ) {
+        self.refinement.estimator = None;
         let Some(near_field) = refined_near_field(&self.cameras.near_field, &refinement.intrinsics)
         else {
             return;
@@ -704,12 +738,14 @@ impl DeviceTracker {
         }
         self.cameras.near_field = near_field;
         self.refinement.calibrations = Some(Arc::new(refined));
-        self.refinement.estimator = None;
     }
 
-    /// Records the markers an accepted solve found moved. A marker whose shift from the stored
-    /// pattern matches the previous solve's within [`SAVE_AGREEMENT_M`], and stays within
-    /// [`SAVE_MAX_SHIFT_M`], is queued for saving with every other confirmed marker.
+    /// Records the markers an accepted solve found moved. A marker is queued for saving, with
+    /// every other confirmed marker, when the solve and the previous one that flagged it both
+    /// pin it to [`SAVE_MAX_SD_M`], the two shifts are consistent within [`SAVE_CHI2_99`], the
+    /// later solve saw at least [`SAVE_NEW_VIEW_SHARE`] of its frames from directions the earlier
+    /// one never did, and the shift stays within [`SAVE_MAX_SHIFT_M`]. A solve that passes the
+    /// shift cap and the sd limit becomes the sighting the next solve is checked against.
     fn note_moved_markers(&mut self, screen_id: u8, refinement: &Refinement) {
         let Some(stored) = self
             .refinement
@@ -724,11 +760,38 @@ impl DeviceTracker {
             let shift = (refinement.markers[marker].coords
                 - stored.object_points[marker].coords.cast::<f64>())
             .xy();
-            let previous = self.refinement.sightings[marker].replace(shift);
+            let covariance = refinement.marker_covariance[marker];
             if shift.norm() > SAVE_MAX_SHIFT_M {
                 self.refinement.sightings[marker] = None;
-            } else if previous.is_some_and(|previous| (previous - shift).norm() <= SAVE_AGREEMENT_M)
-            {
+                continue;
+            }
+            // A NaN covariance is not determined, so compare in the passing direction.
+            let determined = covariance.symmetric_eigenvalues().max() < SAVE_MAX_SD_M.powi(2);
+            if !determined {
+                continue;
+            }
+            let directions = &refinement.view_directions;
+            let sighting = Sighting {
+                shift,
+                covariance,
+                views: directions.iter().map(view_bin).collect(),
+            };
+            let independent = |earlier: &Sighting| {
+                let new_views = directions
+                    .iter()
+                    .filter(|d| !earlier.views.contains(&view_bin(d)))
+                    .count();
+                !directions.is_empty()
+                    && new_views as f64 >= SAVE_NEW_VIEW_SHARE * directions.len() as f64
+            };
+            let consistent = |earlier: &Sighting| {
+                let gap = shift - earlier.shift;
+                (earlier.covariance + covariance)
+                    .try_inverse()
+                    .is_some_and(|inverse| (gap.transpose() * inverse * gap)[0] <= SAVE_CHI2_99)
+            };
+            let earlier = self.refinement.sightings[marker].replace(sighting);
+            if earlier.is_some_and(|earlier| independent(&earlier) && consistent(&earlier)) {
                 confirmed.push(MovedMarker {
                     marker,
                     shift_m: [shift.x as f32, shift.y as f32],
@@ -1092,10 +1155,27 @@ mod tests {
         assert_eq!(got, expected);
     }
 
-    fn refinement_moving_marker_4(stored: &ScreenCalibrationList, shift: [f32; 2]) -> Refinement {
+    /// An sd that passes the limit with room to spare.
+    const GOOD_SD: f64 = 0.0005;
+
+    /// A direction at the center of a 2° azimuth and elevation bin.
+    fn view_in_bin(azimuth: i32, elevation: i32) -> Vector3<f64> {
+        let az = (f64::from(azimuth) + 0.5) * VIEW_BIN_RAD;
+        let el = (f64::from(elevation) + 0.5) * VIEW_BIN_RAD;
+        Vector3::new(az.sin() * el.cos(), el.sin(), az.cos() * el.cos())
+    }
+
+    /// One solve that moves marker 4 by `shift_x` and pins it to `sd_m`, from frames in the
+    /// given azimuth bins.
+    struct Solve {
+        shift_x: f32,
+        sd_m: f64,
+        azimuths: std::ops::Range<i32>,
+    }
+
+    fn refinement_moving_marker_4(stored: &ScreenCalibrationList, solve: &Solve) -> Refinement {
         let mut markers = stored[0].1.object_points;
-        markers[4].x += shift[0];
-        markers[4].y += shift[1];
+        markers[4].x += solve.shift_x;
         Refinement {
             intrinsics: Intrinsics {
                 fx: 12645.0,
@@ -1108,36 +1188,69 @@ mod tests {
             rms_before: 1.0,
             rms_after: 0.1,
             moved_markers: vec![4],
+            marker_covariance: [Matrix2::identity() * solve.sd_m.powi(2); MARKERS],
+            view_directions: solve
+                .azimuths
+                .clone()
+                .map(|azimuth| view_in_bin(azimuth, 0))
+                .collect(),
         }
     }
 
     #[test]
-    fn a_marker_shift_is_saved_only_when_two_solves_agree_within_the_cap() {
+    fn a_marker_shift_is_saved_only_when_two_independent_solves_fit_within_the_cap() {
         let stored = edge_calibrations();
-        let saved_after = |shifts: &[[f32; 2]]| {
+        let saved_after = |solves: &[Solve]| {
             let mut tracker = lite1_tracker();
             tracker.refinement.source = Some(Arc::clone(&stored));
-            for &shift in shifts {
-                tracker.apply_refinement(0, &refinement_moving_marker_4(&stored, shift), &stored);
+            for solve in solves {
+                tracker.apply_refinement(0, &refinement_moving_marker_4(&stored, solve), &stored);
+                assert!(tracker.refinement.estimator.is_none());
             }
             tracker.refinement.pending_save.take()
         };
+        let solve = |shift_x, sd_m, azimuths| Solve {
+            shift_x,
+            sd_m,
+            azimuths,
+        };
 
         assert!(
-            saved_after(&[[0.02, 0.0]]).is_none(),
+            saved_after(&[solve(0.02, GOOD_SD, 0..10)]).is_none(),
             "one solve is not enough"
         );
         assert!(
-            saved_after(&[[0.02, 0.0], [0.0225, 0.0]]).is_none(),
-            "solves 2.5 mm apart do not agree"
+            saved_after(&[solve(0.02, GOOD_SD, 0..10), solve(0.02, GOOD_SD, 0..10)]).is_none(),
+            "the second solve saw nothing the first did not"
         );
         assert!(
-            saved_after(&[[0.04, 0.0], [0.04, 0.0]]).is_none(),
+            saved_after(&[solve(0.02, GOOD_SD, 0..10), solve(0.0205, GOOD_SD, 1..11)]).is_none(),
+            "one new bin in ten is under the share"
+        );
+        assert!(
+            saved_after(&[solve(0.02, 0.0015, 0..10), solve(0.0205, GOOD_SD, 10..20)]).is_none(),
+            "the first solve leaves the marker 1.5 mm uncertain"
+        );
+        assert!(
+            saved_after(&[solve(0.02, GOOD_SD, 0..10), solve(0.0205, 0.0015, 10..20)]).is_none(),
+            "the second solve leaves the marker 1.5 mm uncertain"
+        );
+        assert!(
+            saved_after(&[solve(0.02, GOOD_SD, 0..10), solve(0.0225, GOOD_SD, 10..20)]).is_none(),
+            "2.5 mm apart is 12.5 against the 9.21 limit"
+        );
+        assert!(
+            saved_after(&[solve(0.04, GOOD_SD, 0..10), solve(0.04, GOOD_SD, 10..20)]).is_none(),
             "4 cm is past the cap"
+        );
+        assert!(
+            saved_after(&[solve(0.02, GOOD_SD, 0..10), solve(0.0205, GOOD_SD, 2..12)]).is_some(),
+            "two new bins in ten meet the share"
         );
 
         let (corrected, correction) =
-            saved_after(&[[0.02, 0.0], [0.0205, 0.0]]).expect("two agreeing solves save");
+            saved_after(&[solve(0.02, GOOD_SD, 0..10), solve(0.0205, GOOD_SD, 10..20)])
+                .expect("two independent consistent solves save");
         assert_eq!(correction.screen_id, 0);
         assert_eq!(correction.previous, stored[0].1);
         assert_eq!(correction.moved.len(), 1);
@@ -1196,6 +1309,8 @@ mod tests {
             rms_before: 1.0,
             rms_after: 0.1,
             moved_markers: vec![4],
+            marker_covariance: [Matrix2::zeros(); MARKERS],
+            view_directions: Vec::new(),
         };
         tracker.apply_refinement(0, &refinement, &stored);
         let followed = tracker.pending_zero.expect("zero recomputed");
