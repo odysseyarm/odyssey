@@ -83,6 +83,9 @@ pub(crate) async fn device_tasks(
         event_sender,
         direct_usb_handler_uuids: Arc::new(Mutex::new(HashSet::new())),
         bond_names: Arc::new(Mutex::new(HashMap::new())),
+        screens_dir: odyssey_hub_common::config::screens_dir()
+            .ok()
+            .map(Arc::from),
     };
     let manager = UsbDeviceManager::new(context);
     #[cfg(feature = "sim")]

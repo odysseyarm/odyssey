@@ -573,6 +573,7 @@ pub async fn replay(trace: &Trace) -> Result<Report, Error> {
         event_sender,
         direct_usb_handler_uuids: Arc::new(Mutex::new(HashSet::new())),
         bond_names: Arc::new(Mutex::new(HashMap::new())),
+        screens_dir: None,
     };
     let mut trackers = HashMap::new();
     let sources: HashMap<_, _> = trace.sources.iter().map(|s| (s.id.as_str(), s)).collect();

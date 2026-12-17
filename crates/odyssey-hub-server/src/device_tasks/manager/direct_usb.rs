@@ -594,6 +594,7 @@ mod tests {
                 event_sender: broadcast::channel(16).0,
                 direct_usb_handler_uuids: Arc::new(Mutex::new(HashSet::default())),
                 bond_names: Arc::new(Mutex::new(HashMap::default())),
+                screens_dir: None,
             };
             let mut manager = UsbDeviceManager::new(context);
             tokio::time::timeout(

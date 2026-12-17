@@ -25,6 +25,7 @@ use nalgebra::{
     Isometry3, Matrix3, Matrix3x1, Point2, Point3, Rotation3, Translation3, UnitQuaternion,
     UnitVector3, Vector2, Vector3,
 };
+use odyssey_autocalib::session::{Correction, MovedMarker, save_correction};
 use odyssey_common::ros_opencv_intrinsics_type_convert;
 use odyssey_cv::dynamic_calibration::{CalibrationEstimator, Intrinsics, MARKERS, Refinement};
 use odyssey_cv::foveated::{FoveatedAimpointState, GapNoise, Marker, MarkerMatching};
@@ -125,7 +126,8 @@ struct ZeroAnchor {
 }
 
 /// What this connection has learned about its near-field camera and the marker pattern.
-/// Never persisted: it ends with the connection or when the server swaps the calibrations.
+/// The optics are never persisted. A marker shift that two accepted solves agree on is saved
+/// to the screen calibration, which reloads the server's list and starts this state afresh.
 #[derive(Debug, Default)]
 struct NearFieldRefinement {
     /// The server's list this state was built against, compared by pointer.
@@ -135,7 +137,18 @@ struct NearFieldRefinement {
     /// Collects frames until it can solve. Cleared after each accepted refinement and replaced
     /// when the tracked screen changes.
     estimator: Option<Box<ScreenEstimator>>,
+    /// Shift from the stored pattern of each marker one accepted solve found moved, waiting
+    /// for a second solve to confirm it.
+    sightings: [Option<Vector2<f64>>; MARKERS],
+    /// A confirmed correction for the async caller to write.
+    pending_save: Option<(odyssey_common::ScreenCalibration<f32>, Correction)>,
 }
+
+/// Largest marker shift saved automatically. A larger one means the screen or a marker really
+/// moved, and the calibration wizard is the right fix.
+const SAVE_MAX_SHIFT_M: f64 = 0.03;
+/// Two solves confirm a shift when they place the marker this close together.
+const SAVE_AGREEMENT_M: f64 = 0.001;
 
 /// A calibration estimator and the screen whose pattern it models.
 #[derive(Debug)]
@@ -375,6 +388,7 @@ impl DeviceTracker {
             CombinedMarkersReport::UNITS_PER_PX,
             context,
         );
+        self.save_pending_correction(context);
         let solution = self.raycast(device, context).await;
         Self::publish_marker_solution(device, solution, context);
     }
@@ -387,6 +401,7 @@ impl DeviceTracker {
     ) {
         let near_points = detected_points(&report.points);
         let matched = self.observe_markers(&near_points, &[], MarkersReport::UNITS_PER_PX, context);
+        self.save_pending_correction(context);
         // Only a tracking filter yields enough matched points; otherwise the sender holds back
         // and the firmware's hint expires on its own.
         self.hints.send(Instant::now(), &matched);
@@ -407,6 +422,31 @@ impl DeviceTracker {
     ) -> ArrayVec<[u16; 2], MARKERS> {
         let calibrations = self.calibrations_for_frame(context);
         self.observe_with(near_points, wide_markers, units_per_px, &calibrations)
+    }
+
+    /// Writes a confirmed marker correction off the device task. The hub's screen watcher
+    /// reloads the file, so every tracker on that screen picks it up.
+    fn save_pending_correction(&mut self, context: &DeviceTaskContext) {
+        let Some((corrected, correction)) = self.refinement.pending_save.take() else {
+            return;
+        };
+        let Some(dir) = context.screens_dir.clone() else {
+            return;
+        };
+        tokio::task::spawn_blocking(
+            move || match save_correction(&dir, &corrected, &correction) {
+                Ok(path) => info!(
+                    "Saved marker correction for screen {}: {:?} to {}",
+                    correction.screen_id,
+                    correction.moved,
+                    path.display()
+                ),
+                Err(error) => tracing::warn!(
+                    "Could not save marker correction for screen {}: {error}",
+                    correction.screen_id
+                ),
+            },
+        );
     }
 
     /// [`Self::observe_markers`] against calibrations the caller already chose.
@@ -579,8 +619,10 @@ impl DeviceTracker {
             .as_ref()
             .is_none_or(|current| current.screen_id != screen_id)
         {
-            let Some(calibration) = ats_helpers::get_screen_calibration(calibrations, screen_id)
-            else {
+            // Each estimator starts from the stored pattern, so a later solve checks an
+            // earlier correction against the file instead of against itself.
+            let stored = self.refinement.source.as_deref().unwrap_or(calibrations);
+            let Some(calibration) = ats_helpers::get_screen_calibration(stored, screen_id) else {
                 return;
             };
             // The camera model is stated in report units, so the estimator's intrinsics and
@@ -640,6 +682,7 @@ impl DeviceTracker {
                 calibration.object_points = refinement.markers.map(nalgebra::OPoint::cast);
             }
         }
+        self.note_moved_markers(screen_id, refinement);
         info!(
             "Refined near-field optics for screen {screen_id}: focal x{:.4} (sd {:.4}), held-out RMS {:.2} -> {:.2}",
             refinement.intrinsics.fx / f64::from(self.cameras.near_field.p.m11),
@@ -662,6 +705,55 @@ impl DeviceTracker {
         self.cameras.near_field = near_field;
         self.refinement.calibrations = Some(Arc::new(refined));
         self.refinement.estimator = None;
+    }
+
+    /// Records the markers an accepted solve found moved. A marker whose shift from the stored
+    /// pattern matches the previous solve's within [`SAVE_AGREEMENT_M`], and stays within
+    /// [`SAVE_MAX_SHIFT_M`], is queued for saving with every other confirmed marker.
+    fn note_moved_markers(&mut self, screen_id: u8, refinement: &Refinement) {
+        let Some(stored) = self
+            .refinement
+            .source
+            .as_deref()
+            .and_then(|list| ats_helpers::get_screen_calibration(list, screen_id))
+        else {
+            return;
+        };
+        let mut confirmed = Vec::new();
+        for &marker in &refinement.moved_markers {
+            let shift = (refinement.markers[marker].coords
+                - stored.object_points[marker].coords.cast::<f64>())
+            .xy();
+            let previous = self.refinement.sightings[marker].replace(shift);
+            if shift.norm() > SAVE_MAX_SHIFT_M {
+                self.refinement.sightings[marker] = None;
+            } else if previous.is_some_and(|previous| (previous - shift).norm() <= SAVE_AGREEMENT_M)
+            {
+                confirmed.push(MovedMarker {
+                    marker,
+                    shift_m: [shift.x as f32, shift.y as f32],
+                });
+            }
+        }
+        if confirmed.is_empty() {
+            return;
+        }
+        let mut corrected = stored.clone();
+        for moved in &confirmed {
+            corrected.object_points[moved.marker] = refinement.markers[moved.marker].cast();
+        }
+        let at_unix_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_millis() as u64);
+        self.refinement.pending_save = Some((
+            corrected,
+            Correction {
+                screen_id,
+                at_unix_ms,
+                moved: confirmed,
+                previous: stored.clone(),
+            },
+        ));
     }
 }
 
@@ -998,6 +1090,68 @@ mod tests {
         expected.sort_unstable();
         got.sort_unstable();
         assert_eq!(got, expected);
+    }
+
+    fn refinement_moving_marker_4(stored: &ScreenCalibrationList, shift: [f32; 2]) -> Refinement {
+        let mut markers = stored[0].1.object_points;
+        markers[4].x += shift[0];
+        markers[4].y += shift[1];
+        Refinement {
+            intrinsics: Intrinsics {
+                fx: 12645.0,
+                fy: 12645.0,
+                cx: 10240.0,
+                cy: 7680.0,
+            },
+            markers: markers.map(nalgebra::OPoint::cast),
+            focal_sd: 0.0,
+            rms_before: 1.0,
+            rms_after: 0.1,
+            moved_markers: vec![4],
+        }
+    }
+
+    #[test]
+    fn a_marker_shift_is_saved_only_when_two_solves_agree_within_the_cap() {
+        let stored = edge_calibrations();
+        let saved_after = |shifts: &[[f32; 2]]| {
+            let mut tracker = lite1_tracker();
+            tracker.refinement.source = Some(Arc::clone(&stored));
+            for &shift in shifts {
+                tracker.apply_refinement(0, &refinement_moving_marker_4(&stored, shift), &stored);
+            }
+            tracker.refinement.pending_save.take()
+        };
+
+        assert!(
+            saved_after(&[[0.02, 0.0]]).is_none(),
+            "one solve is not enough"
+        );
+        assert!(
+            saved_after(&[[0.02, 0.0], [0.0225, 0.0]]).is_none(),
+            "solves 2.5 mm apart do not agree"
+        );
+        assert!(
+            saved_after(&[[0.04, 0.0], [0.04, 0.0]]).is_none(),
+            "4 cm is past the cap"
+        );
+
+        let (corrected, correction) =
+            saved_after(&[[0.02, 0.0], [0.0205, 0.0]]).expect("two agreeing solves save");
+        assert_eq!(correction.screen_id, 0);
+        assert_eq!(correction.previous, stored[0].1);
+        assert_eq!(correction.moved.len(), 1);
+        assert_eq!(correction.moved[0].marker, 4);
+        assert!((correction.moved[0].shift_m[0] - 0.0205).abs() < 1e-6);
+        for (k, (new, old)) in corrected
+            .object_points
+            .iter()
+            .zip(&stored[0].1.object_points)
+            .enumerate()
+        {
+            let expected = if k == 4 { 0.0205 } else { 0.0 };
+            assert!((new.x - old.x - expected).abs() < 1e-6, "marker {k}");
+        }
     }
 
     /// Marker 4 sits 3 cm from where the stored pattern says. A zero taken with the stored

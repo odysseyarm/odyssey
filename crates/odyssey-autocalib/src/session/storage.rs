@@ -89,6 +89,104 @@ pub fn load_calibration(screens_dir: &Path, id: u8) -> io::Result<ScreenCalibrat
     calibration_from_json(&json).map_err(io::Error::other)
 }
 
+/// Subdirectory of the screens directory that keeps the calibrations automatic corrections
+/// replaced. The hub watches only `screen_<id>.json`, so writes here do not reload anything.
+pub const HISTORY_DIR: &str = "history";
+/// Automatic corrections kept per screen; older ones are deleted.
+const HISTORY_KEEP: usize = 5;
+
+/// A marker the hub's dynamic calibration found moved, and how far it moved in the pattern's
+/// plane, in meters.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MovedMarker {
+    pub marker: usize,
+    pub shift_m: [f32; 2],
+}
+
+/// One automatic correction of a screen calibration, with the calibration it replaced.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Correction {
+    pub screen_id: u8,
+    /// When it was saved, in milliseconds since the Unix epoch.
+    pub at_unix_ms: u64,
+    pub moved: Vec<MovedMarker>,
+    pub previous: ScreenCalibration<f32>,
+}
+
+fn history_path(screens_dir: &Path, id: u8, at_unix_ms: u64) -> PathBuf {
+    screens_dir
+        .join(HISTORY_DIR)
+        .join(format!("screen_{id}_{at_unix_ms}.json"))
+}
+
+/// Saves `corrected` as screen `id`'s calibration and keeps the one it replaces.
+///
+/// The history keeps the newest [`HISTORY_KEEP`] entries. The history entry is written
+/// first, so a failure never leaves a replaced calibration without its backup.
+/// # Errors
+///
+/// Returns an I/O error when writing fails.
+pub fn save_correction(
+    screens_dir: &Path,
+    corrected: &ScreenCalibration<f32>,
+    correction: &Correction,
+) -> io::Result<PathBuf> {
+    let id = correction.screen_id;
+    check_id(id)?;
+    let history = screens_dir.join(HISTORY_DIR);
+    std::fs::create_dir_all(&history)?;
+    let json = serde_json::to_string(correction).map_err(io::Error::other)?;
+    let mut temp = tempfile::NamedTempFile::new_in(&history)?;
+    temp.write_all(json.as_bytes())?;
+    temp.as_file().sync_all()?;
+    temp.persist(history_path(screens_dir, id, correction.at_unix_ms))
+        .map_err(|error| error.error)?;
+    let path = save_calibration(screens_dir, id, corrected)?;
+    for stale in corrections(screens_dir, id)?.iter().skip(HISTORY_KEEP) {
+        std::fs::remove_file(history_path(screens_dir, id, stale.at_unix_ms))?;
+    }
+    Ok(path)
+}
+
+/// Screen `id`'s automatic corrections, newest first. Unreadable entries are skipped.
+/// # Errors
+///
+/// Returns an I/O error when the history directory exists but cannot be listed.
+pub fn corrections(screens_dir: &Path, id: u8) -> io::Result<Vec<Correction>> {
+    let prefix = format!("screen_{id}_");
+    let entries = match std::fs::read_dir(screens_dir.join(HISTORY_DIR)) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    };
+    let mut found: Vec<Correction> = entries
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with(&prefix))
+        .filter_map(|entry| std::fs::read_to_string(entry.path()).ok())
+        .filter_map(|json| serde_json::from_str::<Correction>(&json).ok())
+        .filter(|correction| correction.screen_id == id)
+        .collect();
+    found.sort_by_key(|correction| std::cmp::Reverse(correction.at_unix_ms));
+    Ok(found)
+}
+
+/// Puts back the calibration `correction` replaced, and forgets it and every newer
+/// correction of that screen, since those built on it.
+/// # Errors
+///
+/// Returns an I/O error when writing the calibration or removing history fails.
+pub fn restore(screens_dir: &Path, correction: &Correction) -> io::Result<PathBuf> {
+    let id = correction.screen_id;
+    let path = save_calibration(screens_dir, id, &correction.previous)?;
+    for newer in corrections(screens_dir, id)?
+        .iter()
+        .filter(|c| c.at_unix_ms >= correction.at_unix_ms)
+    {
+        std::fs::remove_file(history_path(screens_dir, id, newer.at_unix_ms))?;
+    }
+    Ok(path)
+}
+
 #[cfg(test)]
 mod tests {
     use nalgebra::{Matrix3, Point2, Point3, UnitQuaternion};
@@ -170,5 +268,47 @@ mod tests {
         calibration_to_json(&calibration).unwrap_err();
         let invalid_json = serde_json::to_string(&calibration).unwrap();
         calibration_from_json(&invalid_json).unwrap_err();
+    }
+
+    #[test]
+    fn corrections_keep_backups_and_restore_puts_one_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let screens = dir.path();
+        let original = sample();
+        save_calibration(screens, 1, &original).unwrap();
+        let mut current = original.clone();
+        for at in 1..=7u64 {
+            let mut corrected = current.clone();
+            corrected.object_points[4].x += 0.01;
+            let correction = Correction {
+                screen_id: 1,
+                at_unix_ms: at,
+                moved: vec![MovedMarker {
+                    marker: 4,
+                    shift_m: [0.01, 0.0],
+                }],
+                previous: current.clone(),
+            };
+            save_correction(screens, &corrected, &correction).unwrap();
+            current = corrected;
+        }
+        assert_eq!(load_calibration(screens, 1).unwrap(), current);
+        let kept = corrections(screens, 1).unwrap();
+        assert_eq!(
+            kept.iter().map(|c| c.at_unix_ms).collect::<Vec<_>>(),
+            [7, 6, 5, 4, 3]
+        );
+        assert_eq!(corrections(screens, 2).unwrap(), Vec::new());
+
+        restore(screens, &kept[2]).unwrap();
+        assert_eq!(load_calibration(screens, 1).unwrap(), kept[2].previous);
+        assert_eq!(
+            corrections(screens, 1)
+                .unwrap()
+                .iter()
+                .map(|c| c.at_unix_ms)
+                .collect::<Vec<_>>(),
+            [4, 3]
+        );
     }
 }
