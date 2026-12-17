@@ -18,6 +18,7 @@ impl DeviceHandler {
             None => offsets.remove(&self.device.uuid),
         };
         drop(offsets);
+        self.tracker.forget_zero();
         self.context
             .emit_device_event(&self.device, DeviceEventKind::ZeroResult(true));
     }
@@ -32,6 +33,7 @@ impl DeviceHandler {
             .lock()
             .await
             .remove(&self.device.uuid);
+        self.tracker.forget_zero();
         self.context
             .emit_device_event(&self.device, DeviceEventKind::ZeroResult(true));
     }
@@ -80,6 +82,7 @@ impl DeviceHandler {
             .lock()
             .await
             .insert(uuid, offset);
+        self.tracker.record_zero(translation, target);
         self.context
             .emit_device_event(&self.device, DeviceEventKind::ZeroResult(true));
     }
