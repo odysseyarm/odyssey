@@ -247,6 +247,7 @@ impl DeviceHandler {
                     | DeviceTaskMessage::WriteConfig { .. }
                     | DeviceTaskMessage::FlashSettings { .. }
                     | DeviceTaskMessage::OtaExchange { .. }
+                    | DeviceTaskMessage::WriteOtaObject { .. }
                     | DeviceTaskMessage::SetTransportMode { .. }
                     | DeviceTaskMessage::AddControlDevice { .. }
                     | DeviceTaskMessage::RemoveControlDevice
@@ -317,6 +318,18 @@ impl DeviceHandler {
             DeviceTaskMessage::MarkerHint(hint) => self.on_marker_hint(hint).await,
             DeviceTaskMessage::OtaExchange { frame, reply } => {
                 let result = self.on_ota_exchange(&frame).await;
+                let _ = reply.send(result);
+            }
+            DeviceTaskMessage::WriteOtaObject {
+                total,
+                offset,
+                bytes,
+                crc,
+                reply,
+            } => {
+                let result = self
+                    .on_write_ota_object(total as usize, offset, &bytes, crc)
+                    .await;
                 let _ = reply.send(result);
             }
             DeviceTaskMessage::ReadRegister {

@@ -474,6 +474,7 @@ impl TryFrom<Device> for common::device::Device {
             netcore_known: device.netcore_known,
             netcore_version: parse_version(device.netcore_version.as_deref())?,
             bootloader_version: parse_version(device.bootloader_version.as_deref())?,
+            availability: common::device::DeviceAvailability::default(),
             gate: device.gate,
         })
     }

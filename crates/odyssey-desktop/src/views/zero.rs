@@ -288,7 +288,7 @@ impl Render for ZeroView {
                         } else {
                             "Switch to "
                         },
-                        crate::views::device_label(device)
+                        crate::views::device_label_in(device, &self.devices)
                     ),
                     if self.selected_device == Some(uuid) {
                         ButtonKind::Secondary
@@ -319,7 +319,7 @@ impl Render for ZeroView {
                         ),
                         format!(
                             "Not saved yet: {}",
-                            crate::views::device_label(&controls.read(cx).device)
+                            crate::views::device_label_in(&controls.read(cx).device, &self.devices)
                         ),
                         ButtonKind::Secondary,
                         p,

@@ -75,6 +75,8 @@ pub struct MarkerOtaReply {
 #[protocol_type(no_cbor)]
 #[derive(Clone, Debug)]
 pub enum DongleRequest {
+    /// Lists endpoint keys implemented by this firmware.
+    SupportedEndpoints,
     /// First request on every link. Answered with [`DongleResponse::Hello`].
     Hello(HostHello),
     /// Lists the connected trackers. Answered with [`DongleResponse::Devices`].
@@ -117,6 +119,8 @@ pub enum DongleRequest {
 pub enum DongleResponse {
     /// The request succeeded and returns nothing.
     Ok,
+    /// Answers [`DongleRequest::SupportedEndpoints`].
+    SupportedEndpoints(List<super::WireKey, { super::MAX_SUPPORTED_ENDPOINTS }>),
     /// Answers [`DongleRequest::Hello`].
     Hello(Hello),
     /// Answers [`DongleRequest::ListDevices`]: uuids of the connected trackers.

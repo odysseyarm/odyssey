@@ -6,7 +6,7 @@ use nusb::DeviceInfo;
 use odyssey_protocol::legacy::CombinedMarkersReport;
 use odyssey_protocol::v1::{
     Hello, HostHello, HostMsg, PairingResult, Request, Response, StreamAction, StreamUpdate,
-    TransportMode, UnitMsg,
+    TransportMode, UnitMsg, WireKey,
 };
 use odyssey_protocol::{AccelReport, BatteryReport, ImpactReport, MarkersReport};
 use parking_lot::Mutex;
@@ -56,6 +56,8 @@ pub(super) struct Core {
     pub(super) requests: Arc<super::request_table::RequestTable<Response>>,
     pub(super) tx: TransferTx,
     pub(super) hello: OnceLock<Hello>,
+    report_support: OnceLock<[bool; 7]>,
+    endpoints: OnceLock<Option<Vec<WireKey>>>,
     relay_only: bool,
     streams: streams::Streams,
     /// Where the dispatcher sends image messages while a capture session runs.
@@ -114,7 +116,7 @@ impl Core {
     fn check_request(&self, request: &Request) -> Result<()> {
         if self.hello.get().is_some_and(|hello| {
             (self.relay_only || !hello.protocol_compatibility().is_eq())
-                && !matches!(request, Request::Ota(_))
+                && !matches!(request, Request::Ota(_) | Request::NrfDfu(_))
         }) {
             return Err(Error::UpdateRequired);
         }
@@ -142,6 +144,10 @@ impl Core {
     }
 }
 
+fn report_support(hello: &Hello) -> [bool; 7] {
+    std::array::from_fn(|tag| hello.supports_report(tag as u8))
+}
+
 #[derive(Clone, Debug)]
 pub struct VmDevice {
     core: Arc<Core>,
@@ -167,6 +173,8 @@ impl VmDevice {
             requests: Arc::new(super::request_table::RequestTable::new()),
             tx: TransferTx { writer, limit },
             hello: OnceLock::new(),
+            report_support: OnceLock::new(),
+            endpoints: OnceLock::new(),
             relay_only,
             streams: streams::Streams::default(),
             images: Mutex::new(None),
@@ -228,6 +236,7 @@ impl VmDevice {
         };
         // Once only: `open` is the sole writer, before any clone exists.
         let _ = device.core.hello.set(hello.clone());
+        let _ = device.core.report_support.set(report_support(&hello));
         Ok(judge(device, hello, radio))
     }
 
@@ -262,6 +271,7 @@ impl VmDevice {
         incoming: mpsc::Receiver<(odyssey_protocol::v1::Channel, Vec<u8>)>,
     ) -> Self {
         let device = Self::start(Transport::from_channels(outgoing, incoming), false);
+        let _ = device.core.report_support.set(report_support(&hello));
         let _ = device.core.hello.set(hello);
         device
     }
@@ -382,6 +392,12 @@ impl VmDevice {
             .expect("a VmDevice is returned only after the unit answered Hello")
     }
 
+    /// Whether this link supports the compact report variant at `tag`.
+    #[must_use]
+    pub fn supports_report(&self, tag: u8) -> bool {
+        self.hello().supports_report(tag)
+    }
+
     /// Whether the link can carry normal control and report traffic.
     #[must_use]
     pub fn control_ready(&self) -> bool {
@@ -408,6 +424,49 @@ impl VmDevice {
     /// Returns transport-closed, timeout, request-slot, or [`Error::Device`] errors.
     pub async fn request(&self, body: Request) -> Result<Response> {
         self.core.request(body).await
+    }
+
+    /// Queries endpoint keys supported by the connected firmware.
+    ///
+    /// Returns `None` when firmware predates endpoint discovery.
+    ///
+    /// # Errors
+    /// Returns errors from the request transport or an unexpected reply.
+    pub async fn supported_endpoints(&self) -> Result<Option<&[WireKey]>> {
+        if self.core.endpoints.get().is_none() {
+            let keys = match self.request(Request::SupportedEndpoints).await {
+                Ok(Response::SupportedEndpoints(keys)) => Some(keys.0.into_iter().collect()),
+                Err(Error::Device(odyssey_protocol::v1::Error::Unsupported)) => None,
+                Ok(other) => return Err(Error::unexpected(&other)),
+                Err(error) => return Err(error),
+            };
+            let _ = self.core.endpoints.set(keys);
+        }
+        Ok(self.known_endpoints())
+    }
+    /// Reports whether firmware advertises Nordic Secure DFU support.
+    ///
+    /// Returns `false` when endpoint discovery is unsupported or DFU endpoint is absent.
+    ///
+    /// # Errors
+    /// Returns transport or unexpected-reply errors from endpoint discovery.
+    pub async fn supports_nrf_dfu(&self) -> Result<bool> {
+        if !self.control_ready() {
+            return Ok(false);
+        }
+        let dfu_key = odyssey_protocol::v1::rpc::endpoint_key::<
+            odyssey_protocol::v1::rpc::tracker_endpoints::NrfDfuEp,
+        >();
+        Ok(self
+            .supported_endpoints()
+            .await?
+            .is_some_and(|keys| keys.contains(&dfu_key)))
+    }
+
+    /// Returns the endpoint list already discovered on this link, without sending a request.
+    #[must_use]
+    pub fn known_endpoints(&self) -> Option<&[WireKey]> {
+        self.core.endpoints.get().and_then(Option::as_deref)
     }
 
     /// Like [`Self::request`], but re-sends when no reply arrives within `timeout`, up to
@@ -622,7 +681,8 @@ async fn run_dispatcher(
                 None => break,
             },
         };
-        for item in messages::<UnitMsg>(channel, &transfer, "unit") {
+        let report_support = *core.report_support.get().unwrap_or(&[false; 7]);
+        for item in messages::<UnitMsg>(channel, &transfer, "unit", Some(report_support)) {
             let message = match item {
                 Ok(message) => message,
                 Err(id) => {

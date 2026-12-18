@@ -6,9 +6,9 @@ use nusb::DeviceInfo;
 use odyssey_protocol::accessory::{Command, Event, Profile as AccessoryProfile, Reply};
 use odyssey_protocol::v1::frame::{Item, Reader};
 use odyssey_protocol::v1::{
-    BondRecord, BondedDevice, Channel, DongleRequest, DongleResponse, DongleToHost, Hello,
-    HostHello, HostMsg, HostToDongle, MAX_DEVICES, MAX_RELAYED_TRANSFER, MarkerOtaExchange,
-    MarkerOtaReply, PairingError, PairingStart, Request as TrackerRequest, UpdateBondName,
+    BondRecord, BondedDevice, Channel, DONGLE_TX, DongleRequest, DongleResponse, DongleToHost,
+    Hello, HostHello, HostMsg, HostToDongle, MAX_DEVICES, MAX_RELAYED_TRANSFER, MarkerOtaExchange,
+    MarkerOtaReply, PairingError, PairingStart, Request as TrackerRequest, UpdateBondName, WireKey,
 };
 use odyssey_protocol::{DeviceName, List};
 use tokio::sync::{broadcast, mpsc};
@@ -20,7 +20,7 @@ use super::mux_accessory::AccessoryDispatcher;
 use super::mux_transport::{MuxTransport, UnitRoutes, lock_routes};
 use super::request_table::RequestTable;
 use super::session::{InterfaceGeneration, Session, interface_generation, judge};
-use super::transport::{Incoming, Interest, TransferTx, encode, messages};
+use super::transport::{Incoming, Interest, TransferTx, Transport, encode, messages};
 use super::usb_bulk_io::find_vendor_interface;
 use crate::{Error, Result};
 
@@ -37,6 +37,9 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 /// Pairing results and device-list changes queued for their waiters.
 const EVENT_BUFFER: usize = 4;
 const CHANGES_BUFFER: usize = 16;
+const MAX_RELAY_DEPTH: usize = 4;
+const RELAY_OVERHEAD: usize = DONGLE_TX - MAX_RELAYED_TRANSFER;
+type Ancestors = heapless::Vec<[u8; 6], { MAX_RELAY_DEPTH - 1 }>;
 
 /// Device addresses the dongle reports.
 pub type DeviceSnapshot = heapless::Vec<[u8; 6], MAX_DEVICES>;
@@ -53,6 +56,7 @@ struct MuxCore {
     pairing: tokio::sync::Mutex<mpsc::Receiver<odyssey_protocol::v1::PairingResult>>,
     hello: OnceLock<Hello>,
     cancel: CancellationToken,
+    ancestors: Ancestors,
 }
 
 /// A dongle: its requests and events, and the relay that reaches the units behind it.
@@ -75,7 +79,8 @@ fn update_only_hello(hello: &Hello) -> bool {
 
 fn update_only_request(request: &DongleRequest) -> bool {
     match request {
-        DongleRequest::ListDevices
+        DongleRequest::SupportedEndpoints
+        | DongleRequest::ListDevices
         | DongleRequest::SubscribeDevices
         | DongleRequest::UnsubscribeDevices
         | DongleRequest::MarkerOta(_) => true,
@@ -125,7 +130,7 @@ impl MuxDevice {
         }
         let device = info.open().await?;
         let iface = device.claim_interface(vendor.number).await?;
-        Self::open(MuxTransport::usb(iface)?).await
+        Self::open(MuxTransport::usb(iface)?, Ancestors::new()).await
     }
 
     /// Opens a simulated dongle over in-process channels of whole transfers, with the
@@ -146,10 +151,58 @@ impl MuxDevice {
             }
             InterfaceGeneration::Current => {}
         }
-        Self::open(MuxTransport::from_channels(outgoing, incoming)).await
+        Self::open(
+            MuxTransport::from_channels(outgoing, incoming),
+            Ancestors::new(),
+        )
+        .await
     }
 
-    async fn open(transport: MuxTransport) -> Result<Session<Self>> {
+    /// Opens a downstream relay by link address. Reuse the returned handle for all its children.
+    ///
+    /// # Errors
+    /// Rejects loops, excessive depth, incompatible parents, and peers that are not dongles.
+    pub async fn open_relay(&self, address: [u8; 6]) -> Result<Session<Self>> {
+        if !self.hello().protocol_compatibility().is_eq() {
+            return Err(Error::UpdateRequired);
+        }
+        let mut ancestors = self.core.ancestors.clone();
+        ancestors
+            .push(self.hello().serial)
+            .map_err(|_full| Error::InvalidArgument("relay depth exceeded"))?;
+        if ancestors.contains(&address) {
+            return Err(Error::InvalidArgument("relay loop"));
+        }
+        let link = Transport::relay(self.clone(), address);
+        let transport = MuxTransport {
+            control: link.writer.clone(),
+            control_limit: link.limit,
+            bulk: link.writer,
+            bulk_limit: link.limit,
+            incoming: link.incoming,
+            interest: None,
+            cancel: link.cancel,
+        };
+        Self::open(transport, ancestors).await
+    }
+
+    pub(super) fn relay_limit(&self) -> usize {
+        self.relay_tx_limit()
+            .saturating_sub(RELAY_OVERHEAD)
+            .min(MAX_RELAYED_TRANSFER)
+    }
+
+    /// A root dongle states the limit of the link that carried its `Hello`, EP0 on USB, while
+    /// relays leave on bulk. A nested dongle answers on the same relayed link its relays use.
+    fn relay_tx_limit(&self) -> usize {
+        if self.core.ancestors.is_empty() {
+            self.core.relay_tx.limit
+        } else {
+            self.core.relay_tx.limit.min(self.peer_limit())
+        }
+    }
+
+    async fn open(transport: MuxTransport, ancestors: Ancestors) -> Result<Session<Self>> {
         let MuxTransport {
             control,
             control_limit,
@@ -181,6 +234,7 @@ impl MuxDevice {
             pairing: tokio::sync::Mutex::new(pairing),
             hello: OnceLock::new(),
             cancel: cancel.clone(),
+            ancestors,
         });
         tokio::spawn(dispatch(
             incoming,
@@ -202,6 +256,11 @@ impl MuxDevice {
             DongleResponse::Hello(hello) => hello,
             other => return Err(Error::unexpected(&other)),
         };
+        if hello.kind != odyssey_protocol::v1::DeviceKind::Dongle
+            || device.core.ancestors.contains(&hello.serial)
+        {
+            return Err(Error::InvalidArgument("invalid relay identity"));
+        }
         // Once only: `open` is the sole writer, before any clone exists.
         let _ = device.core.hello.set(hello.clone());
         Ok(judge(device, hello, true))
@@ -233,6 +292,22 @@ impl MuxDevice {
 
     pub(super) fn routes(&self) -> &Arc<UnitRoutes> {
         &self.core.routes
+    }
+
+    /// Queries the current dongle session. Older firmware returns `None`.
+    ///
+    /// # Errors
+    /// Returns transport errors and unexpected replies.
+    pub async fn supported_endpoints(&self) -> Result<Option<Vec<WireKey>>> {
+        match self
+            .request_within(DongleRequest::SupportedEndpoints, REPLY_TIMEOUT)
+            .await
+        {
+            Ok(DongleResponse::SupportedEndpoints(keys)) => Ok(Some(keys.0.into_iter().collect())),
+            Err(Error::Device(odyssey_protocol::v1::Error::Unsupported)) => Ok(None),
+            Ok(other) => Err(Error::unexpected(&other)),
+            Err(error) => Err(error),
+        }
     }
 
     /// Sends `body` and waits for its response.
@@ -285,7 +360,7 @@ impl MuxDevice {
                 channel: Channel::Control,
                 bytes: List(bytes),
             },
-            self.core.relay_tx.limit,
+            self.relay_tx_limit(),
         )?;
         let permit = self
             .core
@@ -493,7 +568,7 @@ async fn dispatch(
                 None => break,
             },
         };
-        for item in messages::<DongleToHost>(channel, &transfer, "mux") {
+        for item in messages::<DongleToHost>(channel, &transfer, "mux", None) {
             let message = match item {
                 Ok(message) => message,
                 Err(id) => {
@@ -564,7 +639,7 @@ pub(super) mod test_dongle {
     pub(in crate::device) struct Dongle {
         pub(in crate::device) requests: mpsc::Receiver<Vec<u8>>,
         pub(in crate::device) replies: mpsc::Sender<(Channel, Vec<u8>)>,
-        pub(super) keys: HashMap<u16, odyssey_protocol::v1::rpc::WireKey>,
+        pub(super) keys: HashMap<u16, WireKey>,
     }
 
     pub(in crate::device) fn dongle_hello() -> Hello {

@@ -1,7 +1,7 @@
 //! Messages and framing for the protocol between a host and Odyssey trackers, dongles, and
 //! marker boards.
 //!
-//! This version of the crate speaks protocol 0.7.0 in the Postcard wire family `v1`. A protocol
+//! This version of the crate speaks protocol 0.7.1 in the Postcard wire family `v1`. A protocol
 //! version has three numeric components and no development suffix. `v1` is the name of the wire
 //! family, not protocol `SemVer` 1.0.0. Before protocol 1.0, a minor version bump may break
 //! compatibility.

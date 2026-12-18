@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use eros::Context as _;
 use nusb::MaybeFuture as _;
 use odyssey_protocol::control::ble_address;
-use odyssey_usb::device::{MuxDevice, VmDevice};
+use odyssey_usb::device::MuxDevice;
 use odyssey_usb_power::topology::{device_location_parent, format_location};
 use odyssey_usb_power::ykush3;
 use tokio::time::{sleep, timeout};
@@ -87,6 +87,26 @@ impl Tracker {
 }
 
 impl OtaTransport for Tracker {
+    async fn send_data(
+        &mut self,
+        _image: Image,
+        bytes: &[u8],
+        _chunk_size: usize,
+    ) -> Result<(), OtaError> {
+        for (offset, data, crc) in ota::nrf_dfu::objects(bytes) {
+            write_ota_object(
+                self.connected(),
+                bytes.len(),
+                u32::try_from(offset).map_err(|_overflow| OtaError::InvalidImage("image"))?,
+                data,
+                crc,
+            )
+            .await
+            .map_err(OtaError::Transport)?;
+        }
+        Ok(())
+    }
+
     async fn exchange(&mut self, frame: &[u8]) -> Result<[u8; ota::STATUS_LEN], String> {
         self.connected()
             .ota_exchange(frame)
@@ -129,12 +149,6 @@ async fn usb_ota_confirms_release() -> eros::Result<()> {
 #[ignore = "flashes a different application on ODYSSEY_HIL_UUID and lets approval time out"]
 async fn usb_ota_reverts_unconfirmed_application() -> eros::Result<()> {
     update(Route::Usb, Scenario::TrialTimeout).await
-}
-
-#[tokio::test]
-#[ignore = "flashes ODYSSEY_HIL_UUID through a paired dongle from ODYSSEY_FIRMWARE_PACK_DIR"]
-async fn bluetooth_ota_confirms_release() -> eros::Result<()> {
-    update(Route::Bluetooth, Scenario::Release).await
 }
 
 #[tokio::test(flavor = "multi_thread")]

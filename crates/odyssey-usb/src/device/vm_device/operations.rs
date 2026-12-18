@@ -359,21 +359,138 @@ impl VmDevice {
     /// Returns [`Error::InvalidArgument`] for a malformed or oversized frame, plus transport,
     /// timeout, and device-refusal errors.
     pub async fn ota_exchange(&self, frame: &[u8]) -> Result<[u8; ota::STATUS_LEN]> {
+        let Response::Ota(status) = self
+            .core
+            .request_within(self.ota_request(frame)?, FLASH_WRITE_REPLY_TIMEOUT)
+            .await?
+        else {
+            return Err(Error::InvalidArgument("unexpected OTA response"));
+        };
+        Ok(status)
+    }
+
+    /// Writes and executes one Nordic Secure DFU data object.
+    ///
+    /// # Errors
+    /// Returns transport, timeout, and receipt-validation errors.
+    pub async fn write_nrf_dfu_object(&self, offset: u32, bytes: &[u8], crc: u32) -> Result<()> {
+        use odyssey_protocol::ota::nrf_dfu;
+
+        if bytes.is_empty() || bytes.len() > nrf_dfu::OBJECT_SIZE {
+            return Err(Error::InvalidArgument(
+                "DFU object size is outside 1..=4096",
+            ));
+        }
+        let length = u32::try_from(bytes.len())
+            .map_err(|_too_large| Error::InvalidArgument("DFU object too large"))?;
+        let end = offset
+            .checked_add(length)
+            .ok_or(Error::InvalidArgument("DFU offset overflow"))?;
+
+        if offset == 0 {
+            self.nrf_dfu_control(&nrf_dfu::set_prn(nrf_dfu::PRN))
+                .await?;
+        }
+        let initial_crc = match *self.nrf_dfu_control(&nrf_dfu::select()).await? {
+            [
+                nrf_dfu::RESPONSE,
+                nrf_dfu::SELECT,
+                nrf_dfu::SUCCESS,
+                m0,
+                m1,
+                m2,
+                m3,
+                o0,
+                o1,
+                o2,
+                o3,
+                c0,
+                c1,
+                c2,
+                c3,
+            ] => {
+                let max = u32::from_le_bytes([m0, m1, m2, m3]);
+                let selected_offset = u32::from_le_bytes([o0, o1, o2, o3]);
+                let selected_crc = u32::from_le_bytes([c0, c1, c2, c3]);
+                if max as usize != nrf_dfu::OBJECT_SIZE || selected_offset != offset {
+                    return Err(Error::InvalidArgument("unexpected DFU Select receipt"));
+                }
+                if offset == 0 && selected_crc != 0 {
+                    return Err(Error::InvalidArgument("unexpected DFU Select CRC"));
+                }
+                selected_crc
+            }
+            _ => return Err(Error::InvalidArgument("unexpected DFU Select response")),
+        };
+        let mut running_crc = ota::Crc32::from_crc(initial_crc);
+        self.nrf_dfu_control(&nrf_dfu::create(length)).await?;
+
+        let mut sent = offset;
+        for (index, chunk) in bytes.chunks(odyssey_protocol::v1::MAX_OTA_DATA).enumerate() {
+            running_crc.update(chunk);
+            sent += chunk.len() as u32;
+            let mut payload = heapless::Vec::new();
+            let _ = payload.push(nrf_dfu::PACKET);
+            let _ = payload.extend_from_slice(chunk);
+            let request = Request::NrfDfu(payload.into());
+            if (index + 1) % usize::from(nrf_dfu::PRN) == 0 {
+                let Response::NrfDfu(reply) = self
+                    .core
+                    .request_within(request, FLASH_WRITE_REPLY_TIMEOUT)
+                    .await?
+                else {
+                    return Err(Error::InvalidArgument("unexpected DFU packet response"));
+                };
+                if reply != nrf_dfu::checksum(sent, running_crc.finish()) {
+                    return Err(Error::InvalidArgument("bad DFU packet receipt"));
+                }
+            } else {
+                self.core.send_detached(request).await?;
+            }
+        }
+        let checksum = self.nrf_dfu_control(&nrf_dfu::CHECKSUM).await?;
+        if checksum != nrf_dfu::checksum(end, crc) || running_crc.finish() != crc {
+            return Err(Error::InvalidArgument("bad DFU object checksum"));
+        }
+        self.nrf_dfu_control(&nrf_dfu::EXECUTE).await?;
+        Ok(())
+    }
+
+    async fn nrf_dfu_control(&self, command: &[u8]) -> Result<ota::nrf_dfu::Reply> {
+        use odyssey_protocol::ota::nrf_dfu;
+
+        let mut payload = heapless::Vec::new();
+        payload
+            .push(nrf_dfu::CONTROL)
+            .map_err(|_full| Error::InvalidArgument("DFU command too long"))?;
+        payload
+            .extend_from_slice(command)
+            .map_err(|_full| Error::InvalidArgument("DFU command too long"))?;
+        match self
+            .core
+            .request_within(Request::NrfDfu(payload.into()), FLASH_WRITE_REPLY_TIMEOUT)
+            .await?
+        {
+            Response::NrfDfu(reply)
+                if reply.first() == Some(&nrf_dfu::RESPONSE)
+                    && reply.get(1) == command.first()
+                    && reply.get(2) == Some(&nrf_dfu::SUCCESS) =>
+            {
+                Ok(reply)
+            }
+            Response::NrfDfu(_) => Err(Error::InvalidArgument("DFU control command failed")),
+            other => Err(Error::unexpected(&other)),
+        }
+    }
+
+    fn ota_request(&self, frame: &[u8]) -> Result<Request> {
         if self.hello().ota_revision != odyssey_protocol::OTA_PROTOCOL_REVISION {
             return Err(Error::Device(odyssey_protocol::v1::Error::Unsupported));
         }
         ota::Request::decode(frame)
             .map_err(|_code| Error::InvalidArgument("malformed OTA frame"))?;
         let request = heapless::Vec::from_slice(frame)
-            .map_err(|_overlong| Error::InvalidArgument("OTA frame too long"))?
-            .into();
-        let Response::Ota(status) = self
-            .core
-            .request_within(Request::Ota(request), FLASH_WRITE_REPLY_TIMEOUT)
-            .await?
-        else {
-            return Err(Error::InvalidArgument("unexpected OTA response"));
-        };
-        Ok(status)
+            .map_err(|_overlong| Error::InvalidArgument("OTA frame too long"))?;
+        Ok(Request::Ota(request.into()))
     }
 }

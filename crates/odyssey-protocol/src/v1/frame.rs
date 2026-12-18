@@ -73,6 +73,7 @@ pub struct Reader<'a, M> {
     rest: &'a [u8],
     channel: Channel,
     message: PhantomData<fn() -> M>,
+    report_support: Option<[bool; 7]>,
 }
 
 impl<'a, M> Reader<'a, M> {
@@ -83,7 +84,15 @@ impl<'a, M> Reader<'a, M> {
             rest: transfer,
             channel,
             message: PhantomData,
+            report_support: None,
         }
+    }
+
+    /// Creates a reader that skips unsupported compact-report tags before decoding payloads.
+    #[must_use]
+    pub const fn with_report_support(mut self, report_support: [bool; 7]) -> Self {
+        self.report_support = Some(report_support);
+        self
     }
 
     pub(crate) fn single_message(mut self) -> Option<&'a [u8]> {
@@ -117,8 +126,18 @@ impl<M: Decode> Iterator for Reader<'_, M> {
 
     fn next(&mut self) -> Option<Item<M>> {
         let channel = self.channel;
+        let report_support = self.report_support;
         self.take_message().map(|message| {
-            message.map_or_else(Item::Malformed, |message| M::decode(channel, message))
+            message.map_or_else(Item::Malformed, |message| {
+                if channel == Channel::Data
+                    && let Some(support) = report_support
+                    && let Some(&tag) = message.first()
+                    && support.get(usize::from(tag)) == Some(&false)
+                {
+                    return Item::Unknown(u16::from(tag));
+                }
+                M::decode(channel, message)
+            })
         })
     }
 }

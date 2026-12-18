@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use odyssey_protocol::control::BondEntry;
 use odyssey_protocol::v1::{
     BondedDevice, Capabilities, Channel, DONGLE_RX, DONGLE_TX, DeviceKind, DongleRequest,
-    DongleResponse, DongleToHost, Error, Hello, MAX_DEVICES, PairingError, PairingResult,
+    DongleResponse, DongleToHost, Error, Hello, MAX_DEVICES, PairingError, PairingResult, rpc,
 };
 use odyssey_protocol::{
     DeviceName, FirmwareVersion, List, ProductId, USB_INTERFACE_PROTOCOL, accessory,
@@ -174,6 +174,16 @@ impl Dongle {
         }
         let mut follow_up = None;
         let result = match request {
+            DongleRequest::SupportedEndpoints => {
+                let unsupported = rpc::endpoint_key::<rpc::dongle_endpoints::MarkerOtaEp>();
+                let mut supported = List::default();
+                for endpoint in rpc::DONGLE_ENDPOINT_KEYS {
+                    if *endpoint != unsupported {
+                        let _ = supported.0.push(*endpoint);
+                    }
+                }
+                Ok(DongleResponse::SupportedEndpoints(supported))
+            }
             DongleRequest::Hello(host) => {
                 self.negotiated = host.is_compatible();
                 Ok(DongleResponse::Hello(self.hello()))

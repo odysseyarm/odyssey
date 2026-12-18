@@ -1,7 +1,7 @@
 //! The ways to build a [`Transport`].
 
 use nusb::Interface;
-use odyssey_protocol::v1::{Channel, MAX_RELAYED_TRANSFER, UNIT_USB_RX};
+use odyssey_protocol::v1::{Channel, UNIT_USB_RX};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, error, trace};
@@ -73,6 +73,7 @@ impl Transport {
         use rand::Rng as _;
         let transport_id: u32 = rand::thread_rng().r#gen();
         let address = HexAddress(unit);
+        let limit = mux.relay_limit();
         debug!("relay [ID:{transport_id}] opened for unit {address}");
         let (writer, mut writer_rx) = mpsc::channel::<Vec<u8>>(OUTGOING_CAPACITY);
         let (incoming_tx, incoming) = mpsc::channel::<Incoming>(INCOMING_CAPACITY);
@@ -129,7 +130,7 @@ impl Transport {
             incoming,
             cancel,
             kind: LinkKind::Relayed,
-            limit: MAX_RELAYED_TRANSFER,
+            limit,
         }
     }
 

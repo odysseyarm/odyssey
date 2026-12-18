@@ -20,6 +20,8 @@
 //!
 //! Since: Unreleased.
 
+pub mod nrf_dfu;
+
 /// Largest request frame: one opcode byte, a 4-byte offset and up to 240 data bytes.
 ///
 /// A marker board takes one frame per GATT write, so this limit applies only to the frame
@@ -358,6 +360,14 @@ impl Crc32 {
     pub const fn new() -> Self {
         Self(!0)
     }
+
+    /// Continues an image from the CRC-32 reported by Select.
+    ///
+    /// Since: Unreleased.
+    pub const fn from_crc(finished_crc: u32) -> Self {
+        Self(!finished_crc)
+    }
+
     /// Writes `bytes` into this CRC.
     ///
     /// Since: Unreleased.
@@ -393,6 +403,7 @@ mod tests {
         assert_eq!(crc32(b"123456789"), 0xcbf4_3926);
         let mut crc = Crc32::new();
         crc.update(b"1234");
+        let mut crc = Crc32::from_crc(crc.finish());
         crc.update(b"56789");
         assert_eq!(crc.finish(), crc32(b"123456789"));
     }

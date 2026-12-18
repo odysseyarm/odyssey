@@ -599,6 +599,7 @@ pub async fn replay(trace: &Trace) -> Result<Report, Error> {
             netcore_version: FirmwareVersion::default(),
             bootloader_version: FirmwareVersion::default(),
             gate: DeviceGate::None,
+            availability: odyssey_hub_common::device::DeviceAvailability::default(),
         };
         let event = match &sample.input {
             Input::Imu {

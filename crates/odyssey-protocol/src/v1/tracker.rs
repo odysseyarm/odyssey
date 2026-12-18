@@ -47,6 +47,8 @@ pub enum HostMsg {
 #[protocol_type(no_cbor)]
 #[derive(Clone, Debug)]
 pub enum Request {
+    /// Lists endpoint keys implemented by this firmware.
+    SupportedEndpoints,
     /// First request on every link. Answered with [`Response::Hello`].
     Hello(HostHello),
     /// Reads a property. Answered with [`Response::Prop`].
@@ -102,6 +104,8 @@ pub enum Request {
     Ota(OtaRequest),
     /// Turns the unit off. Answered with [`Response::Ok`] before the unit resets into faux-off.
     PowerOff,
+    /// Carries a DFU control point write or a packet write. Only receipt packets get replies.
+    NrfDfu(OtaRequest),
 }
 
 /// Property value answering [`Request::ReadProp`]. Variants follow [`PropId`].
@@ -134,6 +138,8 @@ pub enum Prop {
 pub enum Response {
     /// The request succeeded and returns nothing.
     Ok,
+    /// Answers [`Request::SupportedEndpoints`].
+    SupportedEndpoints(List<super::WireKey, { super::MAX_SUPPORTED_ENDPOINTS }>),
     /// Answers [`Request::Hello`].
     Hello(Hello),
     /// Answers [`Request::ReadProp`].
@@ -148,6 +154,8 @@ pub enum Response {
     Register(ReadRegisterResponse),
     /// Answers [`Request::Ota`].
     Ota(OtaStatus),
+    /// Carries a DFU control point notification.
+    NrfDfu(crate::ota::nrf_dfu::Reply),
 }
 
 /// Message from a unit to the host: every response, event, and report on either channel.

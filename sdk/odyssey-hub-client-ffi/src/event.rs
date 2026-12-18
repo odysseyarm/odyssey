@@ -13,7 +13,7 @@ pub enum Event {
 #[repr(C)]
 #[derive(Debug, Clone)]
 pub struct DeviceEvent {
-    pub device: common::device::Device,
+    pub device: crate::device::Device,
     pub kind: DeviceEventKind,
 }
 
@@ -173,7 +173,10 @@ impl TryFrom<common::events::Event> for Event {
                     common::events::DeviceEventKind::PairingResult { .. }
                     | common::events::DeviceEventKind::BatteryEvent(_) => return Err(()),
                 };
-                Ok(Self::DeviceEvent(DeviceEvent { device, kind }))
+                Ok(Self::DeviceEvent(DeviceEvent {
+                    device: device.into(),
+                    kind,
+                }))
             }
             common::events::Event::DonglePairingResult { .. } => Err(()),
         }

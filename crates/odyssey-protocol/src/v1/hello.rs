@@ -5,6 +5,10 @@ use odyssey_protocol_macros::protocol_type;
 use super::{Capabilities, DeviceKind};
 use crate::{FirmwareVersion, List};
 
+const REPORT_SCHEMA_EXTENSION_TAG: u8 = 1;
+const REPORT_SCHEMA_COUNT: usize = 7;
+const REPORT_SCHEMA_EXTENSION_LEN: usize = REPORT_SCHEMA_COUNT * 4;
+
 /// Capacity of [`Hello::extensions`] in bytes.
 ///
 /// Since: Unreleased.
@@ -68,8 +72,7 @@ pub struct Hello {
 }
 
 impl Hello {
-    /// Creates the `Hello` that this build sends, with unknown bootloader and network core
-    /// versions and no extensions.
+    /// Creates this build's `Hello`, with unknown bootloader and network-core versions.
     #[must_use]
     pub fn new(
         kind: DeviceKind,
@@ -95,8 +98,34 @@ impl Hello {
             bootloader_version: FirmwareVersion::Unknown,
             netcore_version: FirmwareVersion::Unknown,
             max_message,
-            extensions: List::default(),
+            extensions: if kind == DeviceKind::Tracker {
+                Self::report_schema_extension()
+            } else {
+                List::default()
+            },
         }
+    }
+
+    /// Returns whether the peer's compact-report schema matches `tag`.
+    #[must_use]
+    pub fn supports_report(&self, tag: u8) -> bool {
+        if self.kind != DeviceKind::Tracker || tag >= REPORT_SCHEMA_COUNT as u8 {
+            return false;
+        }
+        if self.data_schema_hash == crate::DATA_SCHEMA_HASH {
+            return true;
+        }
+        let Some(value) = self.extension_records().find_map(|(extension_tag, value)| {
+            (extension_tag == REPORT_SCHEMA_EXTENSION_TAG).then_some(value)
+        }) else {
+            return false;
+        };
+        if value.len() != REPORT_SCHEMA_EXTENSION_LEN {
+            return false;
+        }
+        let start = usize::from(tag) * 4;
+        crate::schema::report_schema_fingerprint(tag)
+            .is_some_and(|expected| value[start..start + 4] == expected)
     }
 
     /// Compares the device's compatibility family with this build's family.
@@ -127,5 +156,48 @@ impl Hello {
             rest = &tail[value.len()..];
             Some((*tag, value))
         })
+    }
+
+    fn report_schema_extension() -> List<u8, HELLO_EXTENSIONS_LEN> {
+        let mut extensions = List::default();
+        let _ = extensions.0.push(REPORT_SCHEMA_EXTENSION_TAG);
+        let _ = extensions.0.push(REPORT_SCHEMA_EXTENSION_LEN as u8);
+        for tag in 0..REPORT_SCHEMA_COUNT as u8 {
+            let fingerprint = crate::schema::report_schema_fingerprint(tag)
+                .expect("report schema tag is in range");
+            for byte in fingerprint {
+                let _ = extensions.0.push(byte);
+            }
+        }
+        extensions
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn changed_report_does_not_disable_compatible_neighbors() {
+        let mut peer = Hello::new(
+            DeviceKind::Tracker,
+            0,
+            [0; 6],
+            FirmwareVersion::Unknown,
+            Capabilities::default(),
+            512,
+        );
+        peer.data_schema_hash[0] ^= 1;
+        peer.extensions.0[2 + 4] ^= 1;
+        assert!(peer.supports_report(0));
+        assert!(!peer.supports_report(1));
+        assert!(peer.supports_report(2));
+        assert!(!peer.supports_report(7));
+        peer.extensions.0.pop();
+        assert!(!peer.supports_report(0));
+        peer.extensions.0.clear();
+        assert!(!peer.supports_report(0));
+        peer.data_schema_hash = crate::DATA_SCHEMA_HASH;
+        assert!(peer.supports_report(0));
     }
 }

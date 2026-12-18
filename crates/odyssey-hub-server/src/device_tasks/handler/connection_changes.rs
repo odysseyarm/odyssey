@@ -18,7 +18,7 @@ use odyssey_usb::device::{MuxDevice, VmDevice};
 use tracing::{info, warn};
 
 use super::{CALL_TIMEOUT, DeviceHandler, SLOW_CALL_TIMEOUT, StandbyLink};
-use crate::device_tasks::connection::{firmware_identity, streams_refused};
+use crate::device_tasks::connection::{firmware_identity, gate, streams_refused};
 use crate::device_tasks::messages::Message;
 use crate::device_tasks::netcore_probe::spawn_packet_probes;
 use crate::device_tasks::sensor_streams::SensorStreams;
@@ -58,11 +58,7 @@ impl DeviceHandler {
             return;
         }
         let previous_gate = self.device.gate;
-        self.device.gate = if streams_refused(events_device.hello()) {
-            DeviceGate::SchemaMismatch
-        } else {
-            DeviceGate::None
-        };
+        self.device.gate = gate(events_device.hello());
         let gate_changed = self.device.gate != previous_gate;
         if TransportSelection::for_hello(events_device.hello()) == TransportSelection::Automatic {
             self.set_transport_selection(TransportSelection::Automatic);
@@ -320,11 +316,7 @@ impl DeviceHandler {
         if let Some(identity) = firmware_identity(hello) {
             self.device.firmware_identity = identity;
         }
-        self.device.gate = if streams_refused(hello) {
-            DeviceGate::SchemaMismatch
-        } else {
-            DeviceGate::None
-        };
+        self.device.gate = gate(hello);
     }
 
     /// Make `events_transport` / `events_connected` reflect the firmware's current mode.
@@ -467,7 +459,21 @@ impl DeviceHandler {
 
     /// Published state must not advertise streams the schema gate refuses.
     fn settle_schema_state(&mut self) {
-        if self.device.gate == DeviceGate::SchemaMismatch {
+        use crate::device_tasks::availability::cached;
+        let control = self.connections.control_device.as_ref();
+        let events = self.connections.events_device.as_ref();
+        if let Some(link) = control.or(events) {
+            self.device.availability = cached(link);
+        }
+        if let (Some(_), Some(link)) = (control, events)
+            && self.device.events_transport == EventsTransport::Bluetooth
+        {
+            let reports = cached(link);
+            self.device.availability.tracking = reports.tracking;
+            self.device.availability.alignment = reports.alignment;
+            self.device.availability.battery = reports.battery;
+        }
+        if events.is_some_and(|link| streams_refused(link.hello())) {
             self.device.events_connected = false;
         }
     }

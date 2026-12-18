@@ -1,3 +1,4 @@
+mod availability;
 mod connection;
 mod context;
 mod handler;

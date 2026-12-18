@@ -1,4 +1,4 @@
-//! Protocol wire family `v1`, used by protocol 0.7.0.
+//! Protocol wire family `v1`, used by protocol 0.7.1.
 //!
 //! `v1` is the name of the wire format, not protocol `SemVer` 1.0.0.
 //!
@@ -50,6 +50,9 @@ pub mod frame;
 
 #[cfg(feature = "serde")]
 pub mod rpc;
+
+/// Maximum number of endpoint keys in one supported-endpoints response.
+pub const MAX_SUPPORTED_ENDPOINTS: usize = 32;
 
 /// A control key as sent on the wire: postcard-rpc's 4-byte fold of the 8-byte schema hash.
 ///

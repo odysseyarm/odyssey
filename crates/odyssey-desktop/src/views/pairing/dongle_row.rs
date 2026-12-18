@@ -11,7 +11,7 @@ use super::pairing_state::PairTarget;
 use crate::hub::Hub;
 use crate::theme::{RADIUS, palette};
 use crate::views::device_label::format_address;
-use crate::views::{device_label, dongle_message};
+use crate::views::{device_label_in, dongle_message};
 
 /// The firmware version shown for a dongle until it reports its own.
 const UNKNOWN_FIRMWARE_VERSION: [u32; 3] = [0, 0, 0];
@@ -122,7 +122,10 @@ impl Render for DongleRow {
                         device.uuid == *address
                             || odyssey_protocol::control::ble_address(device.uuid) == *address
                     })
-                    .map_or_else(|| format_address(*address), device_label);
+                    .map_or_else(
+                        || format_address(*address),
+                        |device| device_label_in(device, &hub.devices),
+                    );
                 list = list.child(
                     div()
                         .flex()

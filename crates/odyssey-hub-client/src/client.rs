@@ -723,6 +723,35 @@ impl DeviceClient {
             .map_err(|_wrong_length| invalid_reply("OTA status has invalid length"))?)
     }
 
+    /// Writes one nRF DFU data object of a USB tracker's image. `crc` covers the image from
+    /// its first byte through this object. `total` is the image size sent in `Begin`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the object is out of bounds, the tracker lacks nRF DFU, a receipt
+    /// does not match, or the hub RPC fails.
+    ///
+    /// Since: Unreleased.
+    pub async fn write_ota_object(
+        &self,
+        total: u32,
+        offset: u32,
+        bytes: Vec<u8>,
+        crc: u32,
+    ) -> Result<(), ClientError> {
+        self.internal
+            .clone()
+            .write_ota_object(proto::WriteOtaObjectRequest {
+                device: Some(self.device.clone()),
+                total,
+                offset,
+                bytes,
+                crc,
+            })
+            .await?;
+        Ok(())
+    }
+
     /// Reads one sensor register on the device.
     ///
     /// # Errors

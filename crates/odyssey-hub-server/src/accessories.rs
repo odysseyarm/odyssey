@@ -1761,6 +1761,7 @@ mod tests {
             netcore_version: FirmwareVersion::default(),
             bootloader_version: FirmwareVersion::default(),
             gate: DeviceGate::None,
+            availability: odyssey_hub_common::device::DeviceAvailability::default(),
         };
         let device_list = DeviceList::default();
         device_list.upsert(device, None);

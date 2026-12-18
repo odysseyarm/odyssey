@@ -210,6 +210,23 @@ impl Internal for HubServer {
         }))
     }
 
+    async fn write_ota_object(
+        &self,
+        request: tonic::Request<odyssey_hub_server_interface::WriteOtaObjectRequest>,
+    ) -> Result<Response<EmptyReply>, Status> {
+        let request = request.into_inner();
+        let task = self.device_task("write_ota_object", requested_uuid(request.device)?)?;
+        task.request(|reply| DeviceTaskMessage::WriteOtaObject {
+            total: request.total,
+            offset: request.offset,
+            bytes: request.bytes,
+            crc: request.crc,
+            reply,
+        })
+        .await?;
+        Ok(ok_empty())
+    }
+
     async fn read_config(
         &self,
         request: tonic::Request<ReadConfigRequest>,

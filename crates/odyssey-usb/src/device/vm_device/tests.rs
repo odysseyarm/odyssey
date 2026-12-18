@@ -416,3 +416,97 @@ async fn a_radio_unit_without_a_hello_answer_must_update_over_usb() {
         Err(Error::ConnectOverUsb)
     ));
 }
+#[tokio::test]
+async fn dfu_object_transfer_checks_packet_receipts_and_final_checksum() {
+    use odyssey_protocol::ota::nrf_dfu;
+
+    for bad_receipt in [false, true] {
+        let (device, mut peer) = link();
+        let bytes = vec![0x5a; 8 * odyssey_protocol::v1::MAX_OTA_DATA];
+        let crc = odyssey_protocol::ota::crc32(&bytes);
+        let transfer_bytes = bytes.clone();
+        let transfer =
+            tokio::spawn(async move { device.write_nrf_dfu_object(0, &transfer_bytes, crc).await });
+
+        let (id, request) = peer.request().await;
+        assert!(
+            matches!(&request, Request::NrfDfu(payload) if payload.0 == [nrf_dfu::CONTROL, nrf_dfu::SET_PRN, 8, 0])
+        );
+        peer.answer(
+            id,
+            Ok(Response::NrfDfu(nrf_dfu::response(
+                nrf_dfu::SET_PRN,
+                nrf_dfu::SUCCESS,
+            ))),
+        )
+        .await;
+        let (id, request) = peer.request().await;
+        assert!(
+            matches!(&request, Request::NrfDfu(payload) if payload.0 == [nrf_dfu::CONTROL, nrf_dfu::SELECT, nrf_dfu::DATA])
+        );
+        peer.answer(id, Ok(Response::NrfDfu(nrf_dfu::selected(0, 0))))
+            .await;
+        let (id, request) = peer.request().await;
+        assert!(
+            matches!(&request, Request::NrfDfu(payload) if payload.0 == [nrf_dfu::CONTROL, nrf_dfu::CREATE, nrf_dfu::DATA, 0xe0, 0x06, 0, 0])
+        );
+        peer.answer(
+            id,
+            Ok(Response::NrfDfu(nrf_dfu::response(
+                nrf_dfu::CREATE,
+                nrf_dfu::SUCCESS,
+            ))),
+        )
+        .await;
+
+        for packet_index in 0..8 {
+            let (id, request) = peer.request().await;
+            assert_ne!(id, 0);
+            assert!(
+                matches!(&request, Request::NrfDfu(payload) if payload.0.len() == odyssey_protocol::v1::MAX_OTA_DATA + 1 && payload.0[0] == nrf_dfu::PACKET && payload.0[1..] == bytes[packet_index * odyssey_protocol::v1::MAX_OTA_DATA..(packet_index + 1) * odyssey_protocol::v1::MAX_OTA_DATA])
+            );
+            if packet_index == 7 {
+                let receipt_crc = if bad_receipt { crc ^ 1 } else { crc };
+                peer.answer(
+                    id,
+                    Ok(Response::NrfDfu(nrf_dfu::checksum(
+                        bytes.len() as u32,
+                        receipt_crc,
+                    ))),
+                )
+                .await;
+            }
+        }
+
+        if bad_receipt {
+            assert!(matches!(
+                transfer.await.unwrap(),
+                Err(Error::InvalidArgument("bad DFU packet receipt"))
+            ));
+            continue;
+        }
+
+        let (id, request) = peer.request().await;
+        assert!(
+            matches!(&request, Request::NrfDfu(payload) if payload.0 == [nrf_dfu::CONTROL, nrf_dfu::CHECKSUM[0]])
+        );
+        peer.answer(
+            id,
+            Ok(Response::NrfDfu(nrf_dfu::checksum(bytes.len() as u32, crc))),
+        )
+        .await;
+        let (id, request) = peer.request().await;
+        assert!(
+            matches!(&request, Request::NrfDfu(payload) if payload.0 == [nrf_dfu::CONTROL, nrf_dfu::EXECUTE[0]])
+        );
+        peer.answer(
+            id,
+            Ok(Response::NrfDfu(nrf_dfu::response(
+                nrf_dfu::EXECUTE[0],
+                nrf_dfu::SUCCESS,
+            ))),
+        )
+        .await;
+        transfer.await.unwrap().unwrap();
+    }
+}

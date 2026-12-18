@@ -302,7 +302,7 @@ fn state(cx: &App) -> Setup {
         .iter()
         .map(|device| Choice {
             id: hex::encode(device.uuid),
-            label: views::device_label(device),
+            label: views::device_label_in(device, &hub.devices),
             selected: workspace.selected_device == Some(device.uuid),
         })
         .collect();

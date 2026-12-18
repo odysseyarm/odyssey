@@ -15,7 +15,7 @@ use odyssey_hub_common::device::DfuMode;
 
 use crate::hub::Hub;
 use crate::theme::Palette;
-use crate::views::{device_label, dongle_message, gate_message};
+use crate::views::{device_label_in, dongle_message, gate_message};
 
 /// Width one mark takes in the strip: 16 px plus the 4 px gap.
 const MARK_WIDTH: f32 = 20.0;
@@ -103,7 +103,7 @@ pub(crate) fn items(hub: &Hub) -> Vec<Item> {
             };
             Item {
                 kind: Kind::Tracker,
-                label: device_label(device),
+                label: device_label_in(device, &hub.devices),
                 health,
                 detail,
             }

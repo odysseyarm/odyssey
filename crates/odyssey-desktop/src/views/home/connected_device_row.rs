@@ -11,7 +11,9 @@ use gpui::{
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled, Subscription, Window, div, pulsating_between, px,
 };
-use odyssey_hub_common::device::{Device, DeviceGate, DfuMode, EventsTransport, Transport};
+use odyssey_hub_common::device::{
+    Availability, Device, DeviceGate, DfuMode, EventsTransport, Transport,
+};
 
 use super::firmware_state::FirmwareManifestModel;
 use crate::components::firmware_update::{
@@ -23,7 +25,7 @@ use crate::components::ui::{ButtonKind, button};
 use crate::hub::Hub;
 use crate::runtime;
 use crate::theme::{self, Palette, RADIUS};
-use crate::views::device_label::{device_type, format_address, gate_message};
+use crate::views::device_label::{format_address, gate_message};
 
 /// The firmware version shown for a device until it reports its own.
 const UNKNOWN_FIRMWARE_VERSION: [u32; 3] = [0, 0, 0];
@@ -239,21 +241,17 @@ impl ConnectedDeviceRow {
                 .into_any_element();
         }
 
-        let label = if self.device.gate == DeviceGate::UpdateRequired {
-            format!(
-                "{} ({})",
-                device_type(&self.device),
-                format_address(self.device.uuid)
-            )
-        } else {
-            crate::views::device_label(&self.device)
-        };
+        let hub = self.hub.read(cx);
+        let label = crate::views::device_label_in(&self.device, &hub.devices);
         let mut name = div()
             .flex()
             .items_center()
             .gap_3()
             .child(div().text_sm().text_color(p.fg).child(label));
-        if self.device.gate != DeviceGate::Unknown && self.device.control {
+        if self.device.gate != DeviceGate::Unknown
+            && self.device.control
+            && self.device.availability.rename != Availability::Unavailable
+        {
             let pending = self.rename_pending;
             let mut pencil = div()
                 .id("rename")
@@ -269,6 +267,13 @@ impl ConnectedDeviceRow {
                     .on_click(cx.listener(|this, _, window, cx| this.start_rename(window, cx)))
             };
             name = name.child(pencil);
+        } else if self.device.availability.rename == Availability::Unavailable {
+            name = name.child(
+                div()
+                    .text_xs()
+                    .text_color(p.warning_ink)
+                    .child("This firmware doesn’t support renaming."),
+            );
         }
         if self.renamed {
             name = name.child(
@@ -373,6 +378,13 @@ impl Render for ConnectedDeviceRow {
                             .child(if charging { "Charging" } else { "Not charging" }),
                     ),
             );
+        } else if device.availability.battery == Availability::Unavailable {
+            row = row.child(
+                div()
+                    .text_xs()
+                    .text_color(p.fg_muted)
+                    .child("This tracker can’t report its battery level to this app."),
+            );
         }
         row = row.child(update);
         if device.gate != DeviceGate::None {
@@ -402,14 +414,28 @@ impl Render for ConnectedDeviceRow {
                     .text_color(p.fg_muted)
                     .child("These settings are for troubleshooting. Changing how the tracker connects restarts it."),
             );
+            details = details.child(
+                div()
+                    .text_xs()
+                    .text_color(p.fg_muted)
+                    .child(format!("Address: {}", format_address(device.uuid))),
+            );
             if device.dfu != DfuMode::Application || device.control {
                 details = details.child(self.image_viewer.clone());
             }
-            row = row.child(
-                details
-                    .child(self.transport_panel.clone())
-                    .child(self.sensor_settings.clone()),
-            );
+            row = row.child(details.child(self.transport_panel.clone()).child(
+                if device.availability.camera_settings == Availability::Unavailable {
+                    div()
+                        .text_sm()
+                        .text_color(p.warning_ink)
+                        .child(
+                            "This firmware doesn’t support changing camera settings in this app.",
+                        )
+                        .into_any_element()
+                } else {
+                    self.sensor_settings.clone().into_any_element()
+                },
+            ));
         }
         row
     }

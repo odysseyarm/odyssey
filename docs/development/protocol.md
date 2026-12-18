@@ -14,7 +14,7 @@ use a shared OTA protocol that can run without a compatible control version.
 | Wireless update | `Hello` advertises the OTA revision. An authorized link can carry OTA even when the peers are in different compatibility families. |
 | Transfer | One USB transfer, one BLE SDU, or one relayed buffer carries exactly one length-prefixed message. A compact IMU batch counts as one message. |
 | Encoding | [Postcard](https://postcard.jamesmunns.com/wire-format) encodes lengths, report tags, and message bodies. The postcard-rpc header has its own fixed layout. |
-| Version | Protocol 0.7.0 uses the `v1` wire family. |
+| Version | Protocol 0.7.1 uses the `v1` wire family. |
 
 The [protocol module](../../crates/odyssey-protocol/src/v1/mod.rs) defines the types.
 
@@ -144,6 +144,27 @@ against the request ID and the expected endpoint key.
 Keys cannot detect a change of meaning that leaves the schema intact. Use a new
 endpoint path or compatibility family for an incompatible change of meaning.
 
+### Endpoint discovery
+
+After `Hello`, a host can ask a tracker or dongle for `SupportedEndpoints`.
+The reply lists the four-byte command keys that the firmware implements.
+The host compares each key with its own before offering the operation.
+A missing key means the command is absent or its schema differs. The list
+does not grant permission or replace the hardware capability checks.
+
+If the device answers `Error::Unsupported` to discovery itself, the host
+does not know which commands it supports. It uses the capability bits and
+handles refusals on individual requests. Discovery is not a prerequisite
+for recovery or OTA.
+
+The hub caches a tracker's reply for the life of the link. When USB carries
+commands and Bluetooth carries reports, Desktop uses the USB link for
+renaming and camera settings, and the Bluetooth link for calibration, Zero,
+and battery status. A report key describes a layout, not a tracker. Desktop
+uses the serial from `Hello` to distinguish trackers with the same name.
+
+### Event and endpoint keys
+
 An event key hashes its topic path, such as `odyssey/UnitMsg/PairingResult`,
 and the schema of its payload. A receiver skips an event whose key it does not
 define.
@@ -223,6 +244,29 @@ The [dongle protocol](../../crates/odyssey-protocol/src/v1/dongle.rs) defines th
 Every link uses the shared [frame reader and writer](../../crates/odyssey-protocol/src/v1/frame.rs).
 [Report streaming](report-streaming.md) describes relay sizing and report packing.
 
+### Routes through multiple relays
+
+The host opens each downstream relay with `MuxDevice::open_relay` and
+checks its `Hello` before addressing its children. Each relay unwraps one
+`Relay` addressed to its next link. A reply or report travels back inside
+one envelope per hop on its original channel. Each parent has a separate
+routing table, so a child address is local to its parent.
+
+The host accepts up to four relays, including the USB root. It rejects a
+repeated relay serial. Each nested control envelope costs up to 18 bytes
+of the parent's transfer budget. The host rejects requests that do not
+fit instead of fragmenting them. A downstream sender must also fit its
+replies and reports within the return path's limits.
+
+Only a node that serves the dongle protocol can act as a relay. A tracker
+cannot forward messages. The USB dongle firmware operates as a BLE central,
+so two of these dongles cannot form a wireless chain.
+
+`VmConnectionInfo::open` accepts an optional hardware UUID. The hub can
+discover the UUID from `Hello` or check it against a known identity without
+changing stream subscriptions. A Bluetooth link address can differ from
+the UUID that identifies the tracker across connections.
+
 ## Session start
 
 `Hello` is the first exchange on each link. It runs as follows:
@@ -273,11 +317,19 @@ maturity.
 | Different compatibility family | An older device can enter `UpdateOnly` when the link offers a supported OTA revision. Otherwise the host reports `UpdateRequired`. Newer tracker firmware reports `DesktopUpdateRequired`. |
 | Missing relayed or BLE `Hello` | Use USB DFU rather than guessing the protocol. This includes marker boards without the Hello characteristic. |
 | Capability bits | Gate optional features even when the versions are compatible. |
-| Same-family data-schema mismatch | Released builds refuse report streams and keep control available. Development builds warn and continue. |
+| Same-family data-schema mismatch | Check individual report keys before decoding reports. Control stays available. |
 | Peer message limit | Never send a transfer larger than the limit that the peer advertises. |
 
 `DATA_SCHEMA_HASH` is a compile-time postcard-schema key over the seven report
-payloads in wire-tag order. It guards the reports, which carry no key of their own.
+payloads in wire-tag order. When the hash matches, all seven layouts agree.
+Otherwise the host checks the tracker's `Hello` extension with tag 1. Its
+28-byte value contains seven four-byte report keys in wire-tag order. A
+missing or invalid extension cannot establish compatibility. The receiver
+skips incompatible reports before decoding their payloads. The hub sets
+`DeviceGate::SchemaMismatch` when any marker report that the tracker's product
+sends is incompatible. ATS Lite1 sends tags 0 and 1, choosing the shorter form
+for each frame. ATS VM and ATS Lite send tag 6. Other compatible reports keep
+streaming under that gate.
 `Hello` has its own key, so changes to other commands do not change it.
 
 [Protocol constants](../../crates/odyssey-protocol/src/version.rs) define the
@@ -304,7 +356,7 @@ update.
 Firmware pack requirements such as bootloader floors are separate
 [update checks](../../firmware/releases.md#pack-manifest-schema).
 
-## Wireless updates
+## Firmware updates
 
 The [OTA codec](../../crates/odyssey-protocol/src/ota.rs) defines the request and
 status bytes for trackers and marker boards. Trackers carry those bytes in
@@ -313,6 +365,12 @@ them over their OTA GATT characteristic. Control requests use an acknowledged
 write followed by a status read. For image data, the host keeps up to four
 writes without response in flight. The marker sends a status notification for
 each chunk. The host checks each offset in order before it sends another chunk.
+
+Desktop updates trackers only over USB. A tracker whose application advertises
+`NrfDfu` receives image data as [nRF DFU data objects](#nrf-dfu-data-objects).
+Any other tracker, including one reached through a dongle or running firmware
+without `NrfDfu`, updates through USB DFU recovery. The hub still answers
+`Data` frames, which marker boards use.
 
 On a dongle link, `MarkerOta` returns no status when it queues a data write.
 An empty frame asks for the oldest outstanding notification. A missing or
@@ -350,6 +408,50 @@ independent endpoints instead of adding variants to the baseline command.
 Desktop can then update older firmware without decoding its settings or sensor
 reports. USB remains the recovery path and is required for dongle firmware and
 tracker bootloader updates.
+
+### nRF DFU data objects
+
+Desktop sends one object per hub call. The hub uses the
+[nRF DFU data object format](https://github.com/NordicSemiconductor/Android-DFU-Library/blob/main/lib/dfu/src/main/java/no/nordicsemi/android/dfu/SecureDfuImpl.java)
+between Odyssey `Begin` and `Commit`. This endpoint runs in the application
+over USB bulk. It does not use the USB DFU class or change the recovery path.
+Nordic calls the protocol Secure DFU when an init packet signs the image. This
+endpoint carries no init packet yet.
+
+The first byte of `Request::NrfDfu` selects the control point (`0`) or packet
+(`1`). The remaining bytes are the characteristic value. `Response::NrfDfu`
+carries a control point notification with the ID of the write that caused it.
+
+1. The hub sets the packet receipt interval to eight at the start of each image.
+2. The hub selects the data object type and checks the offset. It creates an
+   object of up to 4096 bytes, the size of one nRF5340 flash page.
+3. The hub writes packets of up to 220 bytes without an offset header. The
+   tracker counts packets from each Create and returns a receipt every eight
+   packets. Each receipt covers the byte count and CRC-32 from the start of
+   the image, including earlier objects.
+4. The hub requests a checksum at the end of each object, even when the final
+   packet triggered a receipt. It executes the object only if both the offset
+   and CRC match. A failed check stops the update.
+5. After the last Execute, the host checks the staged image with `Query`
+   before it can commit the update.
+
+The [codec](../../crates/odyssey-protocol/src/ota/nrf_dfu.rs) defines the
+packet and object limits. The receipt interval is a host choice. USB throughput
+has not been measured on hardware.
+
+The receiver accepts separate control point and packet writes without a USB
+header. A BLE service could pass characteristic values to those same handlers.
+Nordic phone apps also require a DFU service, a compatible ZIP package, and
+command object handling for the init packet. Odyssey uses its own manifest,
+image selection, and trial confirmation. CRC-32 detects corruption but does
+not authenticate firmware.
+
+Signed images fit the same exchange. The host would send a signed init packet
+as a command object (type `1`) before the data objects. The receiver answers
+that type with `INVALID_OBJECT` today. The receiver already hashes the staged
+image with SHA-256 from flash readback, so `Commit` could compare that digest
+with the one in the verified init packet. A signature larger than 220 bytes
+spans several packets of one command object.
 
 ## Receiver behavior
 
@@ -440,8 +542,9 @@ bounds. They do not run firmware loops, and they do not establish radio
 latency, USB throughput, or update recovery.
 
 A tracking recording's header records the protocol version and data-schema
-hash. A reader rejects a recording whose header is missing or does not match.
-A protocol change must account for existing recordings as well.
+hash. The 0.7.1 reader also accepts 0.7.0 recordings because the recorded
+settings and reports have the same layout. The complete data-schema hash
+must match in either case.
 
 ## Size limits
 

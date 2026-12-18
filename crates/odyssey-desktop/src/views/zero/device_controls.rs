@@ -4,7 +4,7 @@ use gpui::{
     Subscription, Window, div,
 };
 use odyssey_hub_client::client::Client;
-use odyssey_hub_common::device::Device;
+use odyssey_hub_common::device::{Availability, Device};
 use odyssey_hub_common::events::TrackingEvent;
 use tokio_util::sync::CancellationToken;
 
@@ -137,7 +137,11 @@ impl DeviceControls {
         sample: Option<TrackingEvent>,
         cx: &mut Context<Self>,
     ) {
-        if self.pending || self.state.pending.is_some() || !self.connected {
+        if self.pending
+            || self.state.pending.is_some()
+            || !self.connected
+            || self.device.availability.alignment == Availability::Unavailable
+        {
             return;
         }
         if operation == Operation::Apply && !self.ready {
@@ -211,7 +215,15 @@ impl Render for DeviceControls {
         let p = &palette(cx);
         self.show_shot_delay(window, cx);
         let busy = self.pending || self.state.pending.is_some();
+        let alignment_unavailable = self.device.availability.alignment == Availability::Unavailable;
         let mut body = div().flex().flex_col().gap_3();
+        if alignment_unavailable {
+            body = body.child(alert(
+                AlertKind::Warning,
+                p,
+                div().child("Zero needs compatible marker and motion data. Choose another tracker or check for updates in Devices."),
+            ));
+        }
         if let Some(operation) = self.state.pending {
             body = body.child(alert(AlertKind::Info, p, div().child(operation.label())));
         }
@@ -223,7 +235,13 @@ impl Render for DeviceControls {
             })));
             body = body.child(
                 button("zero-save", "Save zero", ButtonKind::Primary, p)
-                    .disabled(busy || !self.connected || self.state.unknown || self.state.armed)
+                    .disabled(
+                        alignment_unavailable
+                            || busy
+                            || !self.connected
+                            || self.state.unknown
+                            || self.state.armed,
+                    )
                     .on_click(cx.listener(|controls, _, _, cx| {
                         controls.start_operation(Operation::Save, None, cx);
                     })),
@@ -246,7 +264,7 @@ impl Render for DeviceControls {
                 content = content.child(
                     button("zero-retry", "Try again", ButtonKind::Secondary, p)
                         .small()
-                        .disabled(busy || !self.connected)
+                        .disabled(alignment_unavailable || busy || !self.connected)
                         .on_click(cx.listener(|controls, _, _, cx| controls.retry(cx))),
                 );
             }
@@ -307,7 +325,12 @@ impl Render for DeviceControls {
                                 p,
                             )
                             .small()
-                            .disabled(busy || !self.connected || self.state.armed)
+                            .disabled(
+                                alignment_unavailable
+                                    || busy
+                                    || !self.connected
+                                    || self.state.armed,
+                            )
                             .on_click(cx.listener(
                                 |controls, _, _, cx| {
                                     controls.confirmation = Some(Operation::Reset);
@@ -319,7 +342,12 @@ impl Render for DeviceControls {
                     actions.child(
                         button("zero-clear", "Remove zero…", ButtonKind::Secondary, p)
                             .small()
-                            .disabled(busy || !self.connected || self.state.armed)
+                            .disabled(
+                                alignment_unavailable
+                                    || busy
+                                    || !self.connected
+                                    || self.state.armed,
+                            )
                             .on_click(cx.listener(|controls, _, _, cx| controls.ask_to_remove(cx))),
                     )
                 });

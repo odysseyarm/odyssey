@@ -12,16 +12,21 @@ use super::pair_buttons::{BondsChanged, PairingControls};
 use super::pairing_state::PairTarget;
 use crate::hub::Hub;
 use crate::theme::{RADIUS, palette};
-use crate::views::device_label;
 
 pub(super) struct DeviceRow {
     device: Device,
+    label: String,
     controls: Entity<PairingControls>,
     bonds: Entity<BondsPanel>,
 }
 
 impl DeviceRow {
-    pub(super) fn new(hub: Entity<Hub>, device: Device, cx: &mut Context<'_, Self>) -> Self {
+    pub(super) fn new(
+        hub: Entity<Hub>,
+        device: Device,
+        label: String,
+        cx: &mut Context<'_, Self>,
+    ) -> Self {
         let target = PairTarget::Device(device.clone());
         let controls = cx.new(|cx| PairingControls::new(hub.clone(), target, cx));
         cx.observe(&controls, |_, _, cx| cx.notify()).detach();
@@ -32,6 +37,7 @@ impl DeviceRow {
         .detach();
         Self {
             device,
+            label,
             controls,
             bonds,
         }
@@ -39,16 +45,20 @@ impl DeviceRow {
 
     /// Follows the hub's latest view of the device, so commands address it as
     /// it is now.
-    pub(super) fn set_device(&mut self, device: Device, cx: &mut Context<'_, Self>) {
-        if self.device == device {
+    pub(super) fn set_device(&mut self, device: Device, label: String, cx: &mut Context<'_, Self>) {
+        if self.device == device && self.label == label {
             return;
         }
-        let target = PairTarget::Device(device.clone());
-        self.device = device.clone();
-        self.controls
-            .update(cx, |controls, _| controls.retarget(target));
-        self.bonds
-            .update(cx, |bonds, cx| bonds.set_device(device, cx));
+        let changed_device = self.device != device;
+        self.label = label;
+        if changed_device {
+            let target = PairTarget::Device(device.clone());
+            self.device = device.clone();
+            self.controls
+                .update(cx, |controls, _| controls.retarget(target));
+            self.bonds
+                .update(cx, |bonds, cx| bonds.set_device(device, cx));
+        }
         cx.notify();
     }
 }
@@ -62,7 +72,7 @@ impl Render for DeviceRow {
                 .text_sm()
                 .font_family(MONO_FONT)
                 .text_color(p.fg)
-                .child(device_label(&self.device)),
+                .child(self.label.clone()),
         );
         if !status.is_empty() {
             label = label.child(

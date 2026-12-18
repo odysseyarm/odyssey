@@ -118,6 +118,7 @@ impl UsbDeviceManager {
             netcore_version: FirmwareVersion::default(),
             bootloader_version: FirmwareVersion::default(),
             gate: DeviceGate::None,
+            availability: odyssey_hub_common::device::DeviceAvailability::default(),
         };
         self.dfu_devices
             .insert(direct_usb_id.to_owned(), entry.clone());

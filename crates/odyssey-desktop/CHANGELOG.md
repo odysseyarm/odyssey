@@ -11,6 +11,8 @@ This file records user-visible changes in each release. The format follows [Keep
 
 ### Added
 
+- Desktop shows the name you gave each tracker. If you haven't named it, look for its model and the last four digits of its address. Open device details to see the full address.
+- When a tracker reports that it can't use a feature, Desktop explains why the control is unavailable.
 - Setup shows when Odyssey last adjusted the selected display's calibration automatically. Open Calibration history to see which markers moved, how far they moved, and which earlier calibrations you can restore.
 - Enable Remote control in Settings to select a display and tracker from a phone or laptop on the same private network and start calibration or Zero on the TV.
 - Setup links to the release page when a newer Odyssey app is available. Stable builds check Stable releases. Nightly builds check both channels. Offline mode and the full Windows installer skip the check.
@@ -24,3 +26,5 @@ This file records user-visible changes in each release. The format follows [Keep
 - On wide windows, Setup now shows the display picker beside the tracker controls so you can reach Zero tracker without scrolling past the display diagram.
 - Screen calibration asks the marker board of the screen being calibrated to turn its markers on while the camera looks for them, and says whether the board is connecting, connected or can't be reached. Calibration preselects Screen 1 unless the display was last calibrated as another screen.
 - Moving a marker board back to this computer's Bluetooth on Linux works after it was paired with a dongle.
+- Trackers update only over USB. A tracker behind a dongle shows Plug in USB. When the tracker's firmware supports nRF DFU data objects, Desktop checks progress every eight packets and at the end of each object instead of waiting for every packet. Other trackers update in update mode.
+- A tracker whose marker reports this Desktop can't read is flagged as needing an update, even when its other reports still work.

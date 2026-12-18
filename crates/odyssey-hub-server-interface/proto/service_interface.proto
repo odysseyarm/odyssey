@@ -50,6 +50,7 @@ service Internal {
   rpc RebootDevice(Device) returns (EmptyReply) {}
 
   rpc ExchangeOta(ExchangeOtaRequest) returns (ExchangeOtaReply) {}
+  rpc WriteOtaObject(WriteOtaObjectRequest) returns (EmptyReply) {}
   rpc ReadConfig(ReadConfigRequest) returns (ReadConfigReply) {}
   rpc WriteConfig(WriteConfigRequest) returns (EmptyReply) {}
 
@@ -135,6 +136,13 @@ enum DfuMode {
   DFU_MODE_APPLICATION = 2;
 }
 
+enum Availability {
+  AVAILABILITY_UNKNOWN = 0;
+  AVAILABILITY_AVAILABLE = 1;
+  AVAILABILITY_UNAVAILABLE = 2;
+}
+
+
 message Device {
   bytes uuid = 1;
   Transport transport = 2;
@@ -164,6 +172,12 @@ message Device {
   optional string netcore_version = 17;
   // The installed stage2 bootloader version is absent when the device cannot report it.
   optional string bootloader_version = 18;
+  Availability tracking = 19;
+  Availability alignment = 20;
+  Availability rename = 21;
+  Availability camera_settings = 22;
+  Availability battery = 23;
+  Availability firmware_update = 24;
 }
 
 // Only the first message's fields are read; later messages are lease renewals.
@@ -429,6 +443,15 @@ message ExchangeOtaRequest {
 }
 message ExchangeOtaReply {
   bytes data = 1;
+}
+// One nRF DFU data object of a tracker image. The hub rejects trackers without the endpoint.
+message WriteOtaObjectRequest {
+  Device device = 1;
+  reserved 2;
+  uint32 total = 3;
+  uint32 offset = 4;
+  bytes bytes = 5;
+  uint32 crc = 6;
 }
 
 message ZeroRequest {
