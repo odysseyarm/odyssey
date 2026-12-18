@@ -301,6 +301,7 @@ fn start_handler_with_links(
         event_sender,
         direct_usb_handler_uuids: Arc::new(Mutex::new(HashSet::new())),
         bond_names: Arc::new(Mutex::new(HashMap::new())),
+        screens_dir: None,
     };
     let (commands, control_rx) = mpsc::channel(16);
     let init = DeviceHandlerInit {

@@ -31,11 +31,15 @@ const MAX_SCREENS: usize = odyssey_common::MAX_SCREEN_ID as usize + 1;
 /// Screen ID 0 of a simulator nobody has given screens. No user calibration files
 /// should be overwritten. `Aim` views its physical XY plane from two meters away.
 pub fn synthetic_screen_calibration() -> ScreenCalibration<f32> {
+    screen_calibration(WIDTH, HEIGHT)
+}
+
+fn screen_calibration(width: f32, height: f32) -> ScreenCalibration<f32> {
     ScreenCalibration {
         surface: None,
         rotation: UnitQuaternion::identity(),
-        homography: Matrix3::new(1.0 / WIDTH, 0.0, 0.0, 0.0, 1.0 / HEIGHT, 0.0, 0.0, 0.0, 1.0),
-        object_points: MARKERS.map(|[x, y]| Point3::new(x * WIDTH, y * HEIGHT, 0.0)),
+        homography: Matrix3::new(1.0 / width, 0.0, 0.0, 0.0, 1.0 / height, 0.0, 0.0, 0.0, 1.0),
+        object_points: MARKERS.map(|[x, y]| Point3::new(x * width, y * height, 0.0)),
     }
 }
 
@@ -79,6 +83,16 @@ impl World {
             synthetic_screen_calibration(),
         )])
         .expect("the synthetic screen is a valid calibration")
+    }
+
+    /// One screen `width` by `height` meters with the synthetic marker layout.
+    #[cfg(test)]
+    pub(crate) fn sized(width: f32, height: f32) -> Self {
+        Self::new(vec![SceneScreen::from_calibration(
+            0,
+            screen_calibration(width, height),
+        )])
+        .expect("a positive screen size is a valid calibration")
     }
 
     /// The camera pose squarely in front of `uv` on the first screen.

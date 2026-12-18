@@ -43,6 +43,7 @@ odyssey-firmware-manifest = { workspace = true }
 nalgebra = "0.35"
 cam-geom = { workspace = true }
 opencv-ros-camera = { git = "https://github.com/a6b6f64a/opencv-ros-camera", branch = "pod-minicbor-repro" }
+odyssey-autocalib = { workspace = true }
 odyssey-cv = { workspace = true }
 odyssey-common = { path = "../odyssey-common" }
 socket2 = "0.5.7"
@@ -83,6 +84,6 @@ winres = "0.1.12"
 expect-test = "1.5"
 odyssey-usb = { workspace = true, features = ["sim"] }
 odyssey-usb-power = { workspace = true }
-odyssey-autocalib = { workspace = true }
+
 postcard = { workspace = true, features = ["use-std"] }
 better-ota = { path = "../../firmware/better-ota" }

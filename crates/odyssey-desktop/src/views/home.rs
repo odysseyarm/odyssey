@@ -51,6 +51,8 @@ pub(crate) struct HomeView {
     selection: Entity<MonitorSelection>,
     picker: Entity<ScreenPicker>,
     usb_diagnostics: Option<Entity<usb_diagnostics::UsbDiagnostics>>,
+    correction_details_open: bool,
+    confirming_restore: Option<(u8, u64)>,
     /// Connections on the Devices page whose details are open.
     expanded_connections: HashSet<AccessoryRadio>,
     _subscriptions: Vec<Subscription>,
@@ -72,7 +74,13 @@ impl HomeView {
         let app_update = cx.new(AppUpdateModel::new);
         let workspace = cx.global::<WorkspaceHandle>().0.clone();
         let selection = workspace.read(cx).monitors.clone();
-        let picker = cx.new(|cx| ScreenPicker::new(selection.clone(), window, cx));
+        let picker = cx.new(|cx| {
+            ScreenPicker::new(
+                selection.clone(),
+                |p| crate::components::ui::card_title(p, "1. Choose a display"),
+                cx,
+            )
+        });
 
         let subscriptions = vec![
             cx.observe_in(&hub, window, |this, _, window, cx| {
@@ -81,7 +89,11 @@ impl HomeView {
             cx.observe(&ticker, |_, _, cx| cx.notify()),
             cx.observe(&manifest, |_, _, cx| cx.notify()),
             cx.observe(&app_update, |_, _, cx| cx.notify()),
-            cx.observe(&selection, |_, _, cx| cx.notify()),
+            cx.observe(&selection, |this, _, cx| {
+                this.correction_details_open = false;
+                this.confirming_restore = None;
+                cx.notify();
+            }),
             cx.observe(&workspace, |_, _, cx| cx.notify()),
         ];
         let mut this = Self {
@@ -95,6 +107,8 @@ impl HomeView {
             selection,
             picker,
             usb_diagnostics: None,
+            correction_details_open: false,
+            confirming_restore: None,
             expanded_connections: HashSet::new(),
             _subscriptions: subscriptions,
         };
@@ -170,7 +184,7 @@ impl Render for HomeView {
             1088.0,
             p,
             "Setup",
-            Some("Do these three steps in order.".into()),
+            Some("Choose where to aim and which tracker to use.".into()),
             children,
         )
         .into_any_element()

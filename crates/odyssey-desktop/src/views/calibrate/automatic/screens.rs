@@ -7,8 +7,13 @@
 
 use std::path::Path;
 
+use chrono::{DateTime, TimeZone};
+use gpui::{Div, Styled as _};
+use odyssey_autocalib::session::Correction;
 use odyssey_common::MAX_SCREEN_ID;
 use odyssey_hub_common::config::screen_file_name;
+
+use crate::theme::Palette;
 
 pub(crate) const SCREEN_COUNT: usize = MAX_SCREEN_ID as usize + 1;
 
@@ -20,6 +25,148 @@ pub(crate) fn screen_label(id: u8) -> String {
 /// For each screen id, whether a calibration file is saved in `screens_dir`.
 pub(crate) fn saved_screens(screens_dir: &Path) -> [bool; SCREEN_COUNT] {
     std::array::from_fn(|id| screens_dir.join(screen_file_name(id as u8)).is_file())
+}
+
+/// `Dec 16`, the day `at_unix_ms` falls on in `tz`.
+pub(crate) fn date_label<Tz>(at_unix_ms: u64, tz: &Tz) -> String
+where
+    Tz: TimeZone,
+    Tz::Offset: std::fmt::Display,
+{
+    let at = i64::try_from(at_unix_ms).unwrap_or(i64::MAX);
+    DateTime::from_timestamp_millis(at).map_or_else(String::new, |t| {
+        t.with_timezone(tz).format("%b %-d").to_string()
+    })
+}
+
+/// Items joined the way a sentence lists them, with an Oxford comma.
+fn join_list(items: &[String]) -> String {
+    match items {
+        [] => String::new(),
+        [one] => one.clone(),
+        [a, b] => format!("{a} and {b}"),
+        [rest @ .., last] => format!("{}, and {last}", rest.join(", ")),
+    }
+}
+
+/// Markers are 0-based in the file and 1-based on screen.
+fn marker_numbers(correction: &Correction) -> Vec<String> {
+    correction
+        .moved
+        .iter()
+        .map(|m| (m.marker + 1).to_string())
+        .collect()
+}
+
+/// The quiet line under a screen the hub corrected on its own.
+pub(crate) fn correction_note<Tz>(correction: &Correction, tz: &Tz) -> String
+where
+    Tz: TimeZone,
+    Tz::Offset: std::fmt::Display,
+{
+    let date = date_label(correction.at_unix_ms, tz);
+    let moved = &correction.moved;
+    if moved.is_empty() {
+        return format!("Calibration updated automatically on {date}.");
+    }
+    let plural = if moved.len() == 1 {
+        "Marker"
+    } else {
+        "Markers"
+    };
+    let distances: Vec<String> = moved
+        .iter()
+        .map(|m| format!("{:.1} cm", m.shift_m[0].hypot(m.shift_m[1]) * 100.0))
+        .collect();
+    format!(
+        "Calibration updated automatically on {date}. {plural} {} had moved {}.",
+        join_list(&marker_numbers(correction)),
+        join_list(&distances),
+    )
+}
+
+/// Picture size of the correction diagram, in its own pixels.
+const DIAGRAM: (u32, u32) = (320, 200);
+const DIAGRAM_MARGIN: f32 = 28.0;
+/// Shortest drawn marker shift, in diagram pixels.
+const DIAGRAM_MIN_SHIFT_PX: f32 = 18.0;
+
+/// The stored marker pattern with each marker numbered from 1, and a line from where each
+/// moved marker was toward where the correction put it, so "marker 5" in the note has a place.
+pub(crate) fn correction_diagram(p: &Palette, correction: &Correction) -> Div {
+    let previous = correction.previous.object_points.map(|q| [q.x, q.y]);
+    let (min_x, max_x, min_y, max_y) = previous.iter().fold(
+        (f32::MAX, f32::MIN, f32::MAX, f32::MIN),
+        |(a, b, c, d), q| (a.min(q[0]), b.max(q[0]), c.min(q[1]), d.max(q[1])),
+    );
+    let (w, h) = (DIAGRAM.0 as f32, DIAGRAM.1 as f32);
+    let inset = DIAGRAM_MARGIN + DIAGRAM_MIN_SHIFT_PX;
+    let scale = ((w - 2.0 * inset) / (max_x - min_x).max(1e-3))
+        .min((h - 2.0 * inset) / (max_y - min_y).max(1e-3));
+    let left = (w - (max_x - min_x) * scale) / 2.0;
+    let top = (h - (max_y - min_y) * scale) / 2.0;
+    let to_px = move |q: [f32; 2]| [left + (q[0] - min_x) * scale, top + (q[1] - min_y) * scale];
+    let was = previous.map(to_px);
+    // Centimeter shifts on a meter-wide screen would be a few pixels long, so each drawn shift
+    // keeps its direction but is stretched to a readable length; the note states the distance.
+    let mut now = was;
+    for m in &correction.moved {
+        let [dx, dy] = m.shift_m;
+        let length = dx.hypot(dy);
+        if let Some(point) = now.get_mut(m.marker)
+            && length > 0.0
+        {
+            let drawn = (length * scale).max(DIAGRAM_MIN_SHIFT_PX);
+            point[0] += dx / length * drawn;
+            point[1] += dy / length * drawn;
+        }
+    }
+    let moved_ids: Vec<usize> = correction.moved.iter().map(|m| m.marker).collect();
+    let (muted, accent, line) = (p.fg_muted, p.accent, p.line);
+    let edge = DIAGRAM_MARGIN / 2.0;
+    let outline = [
+        [edge, edge],
+        [DIAGRAM.0 as f32 - edge, edge],
+        [DIAGRAM.0 as f32 - edge, DIAGRAM.1 as f32 - edge],
+        [edge, DIAGRAM.1 as f32 - edge],
+    ];
+    let labels = now
+        .iter()
+        .enumerate()
+        .map(|(i, q)| {
+            let color = if moved_ids.contains(&i) {
+                accent
+            } else {
+                muted
+            };
+            gpui_label(q[0] + 8.0, q[1] - 18.0, color, (i + 1).to_string())
+        })
+        .collect();
+    crate::components::wizard::overlay_image(
+        None,
+        DIAGRAM.0,
+        DIAGRAM.1,
+        move |canvas, window| {
+            canvas.stroke_path(window, &outline, true, 1.5, line);
+            for (i, (from, to)) in was.iter().zip(&now).enumerate() {
+                if moved_ids.contains(&i) {
+                    canvas.stroke_circle(window, *from, 4.0, 1.0, muted);
+                    canvas.stroke_path(window, &[*from, *to], false, 1.5, accent);
+                    canvas.stroke_circle(window, *to, 6.0, 2.0, accent);
+                } else {
+                    canvas.stroke_circle(window, *to, 5.0, 1.5, muted);
+                }
+            }
+        },
+        labels,
+    )
+    .bg(p.surface)
+    .border_1()
+    .border_color(p.line)
+}
+
+fn gpui_label(x: f32, y: f32, color: gpui::Rgba, text: String) -> gpui::AnyElement {
+    crate::components::wizard::overlay_label(x, y, DIAGRAM.0, DIAGRAM.1, color, text)
 }
 
 /// The screen id to preselect: the one last calibrated for this monitor, else the first. Most
@@ -38,6 +185,48 @@ mod tests {
 
     fn saved(ids: &[usize]) -> [bool; SCREEN_COUNT] {
         std::array::from_fn(|i| ids.contains(&i))
+    }
+
+    fn correction(at_unix_ms: u64, moved: &[(usize, [f32; 2])]) -> Correction {
+        Correction {
+            screen_id: 0,
+            at_unix_ms,
+            moved: moved
+                .iter()
+                .map(
+                    |&(marker, shift_m)| odyssey_autocalib::session::MovedMarker {
+                        marker,
+                        shift_m,
+                    },
+                )
+                .collect(),
+            previous: odyssey_common::ScreenCalibration {
+                surface: None,
+                rotation: nalgebra::UnitQuaternion::identity(),
+                homography: nalgebra::Matrix3::identity(),
+                object_points: std::array::from_fn(|_| nalgebra::Point3::origin()),
+            },
+        }
+    }
+
+    // 2026-12-16 12:00 UTC.
+    const DEC_16: u64 = 1_797_422_400_000;
+
+    #[test]
+    fn correction_note_names_markers_from_one_rounds_cm_and_gives_the_date() {
+        let one = correction(DEC_16, &[(4, [0.021, 0.0])]);
+        assert_eq!(
+            correction_note(&one, &chrono::Utc),
+            "Calibration updated automatically on Dec 16. Marker 5 had moved 2.1 cm."
+        );
+        let many = correction(
+            DEC_16,
+            &[(1, [0.0, 0.012]), (4, [0.021, 0.0]), (5, [0.003, 0.004])],
+        );
+        assert_eq!(
+            correction_note(&many, &chrono::Utc),
+            "Calibration updated automatically on Dec 16. Markers 2, 5, and 6 had moved 1.2 cm, 2.1 cm, and 0.5 cm."
+        );
     }
 
     #[test]

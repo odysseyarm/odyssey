@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
 use gpui::{AppContext as _, Context, Entity, Global, Subscription, Task};
+use odyssey_autocalib::session::{Correction, corrections, restore};
 use odyssey_hub_common::config::{self, MonitorKey};
 
 use crate::components::screen_picker::MonitorSelection;
@@ -20,6 +21,8 @@ pub(crate) struct Workspace {
     pub(crate) selected_device: Option<[u8; 6]>,
     pub(crate) calibrations: HashMap<MonitorKey, u8>,
     pub(crate) saved_calibration_ids: Vec<u8>,
+    /// The hub's automatic corrections per calibrated screen id, newest first.
+    pub(crate) corrections: HashMap<u8, Vec<Correction>>,
     pub(crate) calibration_loading: bool,
     pub(crate) calibration_error: Option<String>,
     calibration_task: Option<Task<()>>,
@@ -54,6 +57,7 @@ impl Workspace {
             selected_device,
             calibrations: HashMap::new(),
             saved_calibration_ids: Vec::new(),
+            corrections: HashMap::new(),
             calibration_loading: true,
             calibration_error: None,
             calibration_task: None,
@@ -100,18 +104,40 @@ impl Workspace {
             let saved_calibration_ids: Vec<_> =
                 saved.calibrations.iter().map(|(id, _)| *id).collect();
             let calibrations = calibration_assignments(state, &saved_calibration_ids);
-            (calibrations, saved_calibration_ids, error.or_else(|| corrupt.then(|| "Couldn't read one of the saved screen calibrations. Calibrate the screen again.".to_owned())))
+            let (saved_calibration_ids, found) = tokio::task::spawn_blocking(move || {
+                let found = config::screens_dir().map_or_else(
+                    |_| HashMap::new(),
+                    |dir| {
+                        saved_calibration_ids
+                            .iter()
+                            .copied()
+                            .filter_map(|id| Some((id, corrections(&dir, id).ok()?)))
+                            .filter(|(_, list)| !list.is_empty())
+                            .collect()
+                    },
+                );
+                (saved_calibration_ids, found)
+            })
+            .await?;
+            let error = error.or_else(|| {
+                corrupt.then(|| {
+                    "Couldn't read one of the saved screen calibrations. Calibrate the screen again."
+                        .to_owned()
+                })
+            });
+            Ok::<_, tokio::task::JoinError>((calibrations, saved_calibration_ids, found, error))
         });
         self.calibration_task = Some(cx.spawn(async move |this, cx| {
             let result = load.await;
             let _ = this.update(cx, |this, cx| {
                 match result {
-                    Ok((calibrations, saved_calibration_ids, error)) => {
+                    Ok(Ok((calibrations, saved_calibration_ids, found, error))) => {
                         this.calibrations = calibrations;
                         this.saved_calibration_ids = saved_calibration_ids;
+                        this.corrections = found;
                         this.calibration_error = error;
                     }
-                    Err(error) => {
+                    Err(error) | Ok(Err(error)) => {
                         this.calibration_error = Some(format!(
                             "Couldn't read the saved calibrations. To try again, select Check again. ({error})"
                         ));
@@ -121,6 +147,43 @@ impl Workspace {
                 cx.notify();
             });
         }));
+    }
+
+    /// Puts an earlier calibration back, then rereads the calibrations. The hub reloads the
+    /// file on its own.
+    pub(crate) fn restore_correction(&mut self, id: u8, at_unix_ms: u64, cx: &mut Context<Self>) {
+        let Some(correction) = self
+            .corrections
+            .get(&id)
+            .and_then(|history| history.iter().find(|c| c.at_unix_ms == at_unix_ms))
+            .cloned()
+        else {
+            return;
+        };
+        self.calibration_loading = true;
+        cx.notify();
+        let done = runtime::spawn(async move {
+            tokio::task::spawn_blocking(move || {
+                let dir = config::screens_dir().map_err(std::io::Error::other)?;
+                restore(&dir, &correction)
+            })
+            .await
+            .map_err(std::io::Error::other)?
+        });
+        cx.spawn(async move |this, cx| {
+            let result = done.await.map_err(std::io::Error::other).and_then(|result| result);
+            let _ = this.update(cx, |this, cx| match result {
+                Ok(_) => this.refresh_calibrations(cx),
+                Err(error) => {
+                    this.calibration_loading = false;
+                    this.calibration_error = Some(format!(
+                        "Couldn't finish restoring the calibration. Select Check again to see the saved calibration. ({error})"
+                    ));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 }
 

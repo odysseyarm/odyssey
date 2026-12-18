@@ -7,7 +7,7 @@ use super::field_issue::visible_issue;
 use super::number_field::{bind_text, number_row, push_text};
 use super::pag_state::{
     PAG_AREA_MAX, PAG_AREA_MIN, PAG_EXPOSURE, PAG_FPS, PAG_GAIN, PAG_LIGHT, PagState,
-    exposure_hint, pag_validate,
+    exposure_hint, gain_hint, pag_validate,
 };
 use super::settings_panel::SensorSettings;
 use crate::theme::Palette;
@@ -91,7 +91,7 @@ impl PagPanel {
                     .child(number_row(
                         PAG_GAIN,
                         &self.gain,
-                        None,
+                        Some(gain_hint(&state.gain)),
                         issue(PAG_GAIN),
                         palette,
                     ))

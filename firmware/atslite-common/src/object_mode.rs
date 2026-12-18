@@ -21,7 +21,7 @@ use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Instant, Timer, with_timeout};
 use embassy_usb::driver::{Endpoint as _, EndpointError, EndpointIn as _, EndpointOut as _};
 use nalgebra::Vector3;
-use odyssey_cv::exposure::{ExposureController, Limits, Spot};
+use odyssey_cv::exposure::{ExposureController, Limits, Setting, Spot};
 use odyssey_protocol::control::device::TransportMode;
 use odyssey_protocol::image::{
     IMAGE_CHUNK_CAPACITY, IMAGE_LEASE_TIMEOUT_MS, ImageChunk, ImageCommand, ImageStatus,
@@ -81,11 +81,18 @@ const IMAGE_SAVED_REGISTERS: [u8; 18] = [
 /// PAG exposure register (bank 0): bit 7 is LED_Always_ON, bits 6:0 are exposure in 100 µs.
 const EXPOSURE_REGISTER: u8 = 0x67;
 const EXPOSURE_LED_ALWAYS_ON: u8 = 0x80;
+/// PAG analog gain register (bank 0).
+const GAIN_REGISTER: u8 = 0x68;
+/// PAG frame rate register (bank 0), in frames per second.
+const FRAME_RATE_REGISTER: u8 = 0x13;
 
-/// Latest register 0x67 value the user configured (stored settings, then host writes). The
-/// adaptive controller drifts the live register away from it, so FlashSettings persists this
-/// value instead of reading the register back.
+/// Latest register 0x67 and 0x68 values the user configured (stored settings, then host
+/// writes). The adaptive controller drifts the live registers away from them, so FlashSettings
+/// persists these values instead of reading the registers back.
 static USER_EXPOSURE: AtomicU8 = AtomicU8::new(0);
+static USER_GAIN: AtomicU8 = AtomicU8::new(0);
+/// Latest frame rate the user configured. It caps the exposure the controller may climb to.
+static USER_FRAME_RATE: AtomicU8 = AtomicU8::new(0);
 
 /// Newest hub hint with the time it arrived. Hints are only useful fresh, so a newer one simply
 /// replaces an unread older one. The tracking loop hands it to the exposure controller with the
@@ -359,10 +366,11 @@ where
         (&USB_REQUESTS, &USB_REPLIES, &IMAGE_REQUESTS, &IMAGE_DATA);
     let image_state = ImageState::new();
     let stream_infos = StreamInfos::new();
-    USER_EXPOSURE.store(
-        crate::settings::with_settings(|s| s.pag.exposure),
-        Ordering::Relaxed,
-    );
+    let (exposure, gain, frame_rate) =
+        crate::settings::with_settings(|s| (s.pag.exposure, s.pag.gain, s.pag.frame_rate));
+    USER_EXPOSURE.store(exposure, Ordering::Relaxed);
+    USER_GAIN.store(gain, Ordering::Relaxed);
+    USER_FRAME_RATE.store(frame_rate, Ordering::Relaxed);
 
     let l2cap = l2cap_bridge::channels();
 
@@ -593,8 +601,14 @@ async fn recv_loop<P: PagSensor, const Q: usize, const R: usize>(
                             .await
                         {
                             Ok(()) => {
-                                if register.bank == 0 && register.address == EXPOSURE_REGISTER {
-                                    USER_EXPOSURE.store(register.data, Ordering::Relaxed);
+                                let user = match (register.bank, register.address) {
+                                    (0, EXPOSURE_REGISTER) => Some(&USER_EXPOSURE),
+                                    (0, GAIN_REGISTER) => Some(&USER_GAIN),
+                                    (0, FRAME_RATE_REGISTER) => Some(&USER_FRAME_RATE),
+                                    _ => None,
+                                };
+                                if let Some(user) = user {
+                                    user.store(register.data, Ordering::Relaxed);
                                 }
                                 Some(Ok(Response::Ok))
                             }
@@ -696,6 +710,7 @@ async fn recv_loop<P: PagSensor, const Q: usize, const R: usize>(
                     crate::settings::with_settings(|settings| {
                         if let Ok(mut pag_settings) = pag_settings {
                             pag_settings.exposure = USER_EXPOSURE.load(Ordering::Relaxed);
+                            pag_settings.gain = USER_GAIN.load(Ordering::Relaxed);
                             settings.pag = pag_settings;
                             settings.pag_write();
                         } else {
@@ -1048,8 +1063,9 @@ async fn obj_loop<P: PagSensor, PI: PagInterrupt, const N: usize>(
     let mut frame_id = 0u32;
     let mut restore_pending = false;
     let mut saved_image_settings = [0; IMAGE_SAVED_REGISTERS.len()];
-    let mut user_exposure = USER_EXPOSURE.load(Ordering::Relaxed);
-    let mut exposure = exposure_controller(user_exposure);
+    let mut user = user_setting();
+    let mut exposure = exposure_controller(user);
+    let mut last_summary_ms = 0u32;
 
     loop {
         if restore_pending {
@@ -1179,9 +1195,9 @@ async fn obj_loop<P: PagSensor, PI: PagInterrupt, const N: usize>(
         if !stream_infos.marker.enabled() || restore_pending {
             continue;
         }
-        let user = USER_EXPOSURE.load(Ordering::Relaxed);
-        if user != user_exposure {
-            user_exposure = user;
+        let latest = user_setting();
+        if latest != user {
+            user = latest;
             exposure = exposure_controller(user);
         }
         // The guard must be gone before the exposure write locks the sensor again.
@@ -1204,12 +1220,29 @@ async fn obj_loop<P: PagSensor, PI: PagInterrupt, const N: usize>(
                 if let Some((hint, at_ms)) = MARKER_HINT.try_take() {
                     exposure.set_hint(hint.points(), at_ms);
                 }
-                if let Some(new) = exposure.update(&spots[..count], now_ms()) {
-                    match write_exposure(pag, new).await {
+                let now = now_ms();
+                if now.wrapping_sub(last_summary_ms) >= SPOT_SUMMARY_MS {
+                    last_summary_ms = now;
+                    let seen = &spots[..count];
+                    let setting = exposure.setting();
+                    defmt::debug!(
+                        "[obj_loop] {} spots, avg {}..{}, largest area {}, exposure {} gain {}",
+                        count,
+                        seen.iter().map(|s| s.avg).min().unwrap_or(0),
+                        seen.iter().map(|s| s.avg).max().unwrap_or(0),
+                        seen.iter().map(|s| s.area).max().unwrap_or(0),
+                        setting.exposure,
+                        setting.gain
+                    );
+                }
+                if let Some(new) = exposure.update(&spots[..count], now) {
+                    match write_setting(pag, new).await {
                         Ok(()) => defmt::info!(
-                            "[obj_loop] Exposure now {} x 100 us (user setting {})",
-                            new,
-                            user_exposure & 0x7f
+                            "[obj_loop] Exposure now {} x 100 us, gain {} (user setting {}, {})",
+                            new.exposure,
+                            new.gain,
+                            user.0 & !EXPOSURE_LED_ALWAYS_ON,
+                            user.1
                         ),
                         Err(e) => defmt::error!("[obj_loop] Exposure write failed: {:?}", e),
                     }
@@ -1220,6 +1253,9 @@ async fn obj_loop<P: PagSensor, PI: PagInterrupt, const N: usize>(
         }
     }
 }
+
+/// How often the tracking loop logs its spot summary; every frame would flood RTT at 180 fps.
+const SPOT_SUMMARY_MS: u32 = 500;
 
 const NO_SPOT: Spot = Spot {
     x: 0,
@@ -1233,17 +1269,28 @@ fn now_ms() -> u32 {
     Instant::now().as_millis() as u32
 }
 
-/// Exposure may wander a factor of eight either side of the user's setting.
-fn exposure_controller(register: u8) -> ExposureController {
-    let start = register & !EXPOSURE_LED_ALWAYS_ON;
-    ExposureController::new(start, Limits::around(start))
+/// The user's exposure register, gain and frame rate.
+fn user_setting() -> (u8, u8, u8) {
+    (
+        USER_EXPOSURE.load(Ordering::Relaxed),
+        USER_GAIN.load(Ordering::Relaxed),
+        USER_FRAME_RATE.load(Ordering::Relaxed),
+    )
+}
+
+fn exposure_controller((exposure, gain, frame_rate): (u8, u8, u8)) -> ExposureController {
+    let start = Setting {
+        exposure: exposure & !EXPOSURE_LED_ALWAYS_ON,
+        gain,
+    };
+    ExposureController::new(start, Limits::new(start, frame_rate))
 }
 
 /// Registers only accept writes in Idle, so this costs the sensor a frame gap. The Object
-/// restore runs even when the write fails.
-async fn write_exposure<P: PagSensor>(
+/// restore runs even when a write fails.
+async fn write_setting<P: PagSensor>(
     pag: &AsyncMutex<NoopRawMutex, P>,
-    exposure: u8,
+    setting: Setting,
 ) -> Result<(), P::Error> {
     let mut sensor = pag.lock().await;
     let write = async {
@@ -1253,9 +1300,10 @@ async fn write_exposure<P: PagSensor>(
             .write_register(
                 0,
                 EXPOSURE_REGISTER,
-                (live & EXPOSURE_LED_ALWAYS_ON) | exposure,
+                (live & EXPOSURE_LED_ALWAYS_ON) | setting.exposure,
             )
-            .await
+            .await?;
+        sensor.write_register(0, GAIN_REGISTER, setting.gain).await
     }
     .await;
     let object = sensor.restore_object().await;

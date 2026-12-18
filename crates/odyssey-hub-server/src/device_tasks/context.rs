@@ -51,6 +51,9 @@ pub(super) struct DeviceTaskContext {
     pub(super) event_sender: broadcast::Sender<Event>,
     pub(super) direct_usb_handler_uuids: DirectUsbHandlerUuids,
     pub(super) bond_names: BondNames,
+    /// Where marker corrections are saved. `None` leaves stored calibrations alone, as tests
+    /// and the tracking regression must.
+    pub(super) screens_dir: Option<Arc<std::path::Path>>,
 }
 
 /// A running per-device handler task and the channel that reaches it.

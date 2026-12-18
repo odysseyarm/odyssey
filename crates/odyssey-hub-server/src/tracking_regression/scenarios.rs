@@ -15,6 +15,23 @@ const HEIGHT_M: f64 = 0.675;
 const SOURCE_ID: &str = "synthetic-unit-0";
 const CAMERA_ID: &str = "synthetic-unit-0-nf";
 const FRAME_COUNT: usize = 140;
+/// Gravity-mismatch scenes run long enough for the filter to settle before and after the turn.
+const GRAVITY_FRAME_COUNT: usize = 800;
+/// How far true gravity is from the screen calibration's stored tilt in the gravity-mismatch
+/// scenes. A depth camera's accelerometer measures that tilt to a few tenths of a degree; 2°
+/// stands for a screen moved since calibration, and is large enough to separate the trackers.
+const GRAVITY_TILT_RAD: f64 = 2.0 * core::f64::consts::PI / 180.0;
+/// The shooter aims this far left of center for 2 s, then turns across to as far right: about
+/// the screen's whole width from 15 ft.
+const GRAVITY_TURN_RAD: f64 = 7.0 * core::f64::consts::PI / 180.0;
+/// The gravity-mismatch scenes stand 15 ft back and see through the ATS Lite1's PAG7665QN:
+/// 320 by 240 pixels with a 197 px focal length, reported in 1/64 px units.
+const GRAVITY_DISTANCE_M: f64 = 4.57;
+const PAG_GRID: [u32; 2] = [320 * 64, 240 * 64];
+const PAG_FOCAL: f64 = 197.4 * 64.0;
+/// Marker centroid noise on each axis, as the half-width of a uniform draw in report units:
+/// 0.11 px standard deviation, from a measured calibration's 0.157 px reprojection error.
+const PAG_CENTROID_NOISE: f64 = 0.11 * 64.0 * 1.732;
 
 #[derive(Clone, Copy)]
 enum Trajectory {
@@ -30,7 +47,34 @@ enum Trajectory {
         live_optics: bool,
     },
     OffAxis,
+    /// The tracker stands 15 ft back, turns across the screen, holds, and then meets the event.
+    /// In the gravity events, true gravity is [`GRAVITY_TILT_RAD`] off the stored screen tilt.
+    GravityMismatch(GravityEvent),
 }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GravityEvent {
+    None,
+    /// The markers are lost for 1.5 s while the IMU keeps reporting.
+    Blackout,
+    /// One IMU report clips, as from recoil, and the tracker resets its filter.
+    Recoil,
+    /// Gravity matches the stored tilt, and the accelerometer reads [`ACCEL_BIAS`] off.
+    AccelBias,
+    /// Gravity matches the stored tilt, and the IMU sits [`IMU_MISALIGN_RAD`] off the camera's
+    /// axes. The tracker starts pitched [`START_PITCH_RAD`] up or down, then levels before the
+    /// turn, so scenes that differ only in `start_high` end at the same pose.
+    Misaligned {
+        start_high: bool,
+    },
+}
+
+/// Accelerometer offset on the wire axes, in m/s². MEMS accelerometers start a few tens of mg
+/// off; 0.1 m/s² is about 10 mg.
+const ACCEL_BIAS: [f32; 3] = [0.1, 0.0, 0.1];
+/// IMU mounting error against the camera, about an axis between the camera's x and z axes.
+const IMU_MISALIGN_RAD: f64 = 1.0 * core::f64::consts::PI / 180.0;
+const START_PITCH_RAD: f64 = 4.0 * core::f64::consts::PI / 180.0;
 
 /// Fixed-seed raw observations projected from independent camera poses and scene geometry.
 /// Limits guard engineering regressions only and assert no physical performance.
@@ -77,6 +121,30 @@ pub fn builtin_scenarios() -> Vec<Trace> {
                 missing_frames: 10,
                 live_optics: true,
             },
+        ),
+        (
+            "gravity-mismatch-turn",
+            Trajectory::GravityMismatch(GravityEvent::None),
+        ),
+        (
+            "gravity-mismatch-blackout",
+            Trajectory::GravityMismatch(GravityEvent::Blackout),
+        ),
+        (
+            "gravity-mismatch-recoil",
+            Trajectory::GravityMismatch(GravityEvent::Recoil),
+        ),
+        (
+            "imu-accel-bias",
+            Trajectory::GravityMismatch(GravityEvent::AccelBias),
+        ),
+        (
+            "imu-misaligned-start-high",
+            Trajectory::GravityMismatch(GravityEvent::Misaligned { start_high: true }),
+        ),
+        (
+            "imu-misaligned-start-low",
+            Trajectory::GravityMismatch(GravityEvent::Misaligned { start_high: false }),
         ),
     ]
     .into_iter()
@@ -206,22 +274,53 @@ fn generate(name: &str, trajectory: Trajectory) -> Trace {
     };
     apply_display(name, &mut screen);
     let calibration = screen.calibration.clone();
+    let gravity_event = match trajectory {
+        Trajectory::GravityMismatch(event) => Some(event),
+        _ => None,
+    };
+    let gravity = match gravity_event {
+        Some(GravityEvent::None | GravityEvent::Blackout | GravityEvent::Recoil) => {
+            UnitQuaternion::from_axis_angle(&Vector3::x_axis(), GRAVITY_TILT_RAD)
+                * Vector3::new(0.0, 9.81, 0.0)
+        }
+        _ => Vector3::new(0.0, 9.81, 0.0),
+    };
+    let camera_from_imu = if matches!(gravity_event, Some(GravityEvent::Misaligned { .. })) {
+        UnitQuaternion::from_axis_angle(
+            &nalgebra::Unit::new_normalize(Vector3::new(1.0, 0.0, 1.0)),
+            IMU_MISALIGN_RAD,
+        )
+    } else {
+        UnitQuaternion::identity()
+    };
+    let frame_count = if gravity_event.is_some() {
+        GRAVITY_FRAME_COUNT
+    } else {
+        FRAME_COUNT
+    };
+    let (grid, focal) = if gravity_event.is_some() {
+        (PAG_GRID, PAG_FOCAL)
+    } else {
+        ([640, 480], 500.0)
+    };
+    let (cx, cy) = (f64::from(grid[0]) / 2.0, f64::from(grid[1]) / 2.0);
     let camera = SceneCamera {
         id: CAMERA_ID.into(),
         source_id: SOURCE_ID.into(),
-        image_size_px: [640, 480],
-        intrinsics: [[500.0, 0.0, 320.0], [0.0, 500.0, 240.0], [0.0, 0.0, 1.0]],
+        image_size_px: grid,
+        intrinsics: [[focal, 0.0, cx], [0.0, focal, cy], [0.0, 0.0, 1.0]],
         distortion: [0.0; 5],
         sensor: None,
     };
-    let optics = RosOpenCvIntrinsics::from_params(500.0, 0.0, 500.0, 320.0, 240.0);
+    let optics =
+        RosOpenCvIntrinsics::from_params(focal as f32, 0.0, focal as f32, cx as f32, cy as f32);
     let settings = GeneralSettings {
         camera_model_nf: optics.clone(),
         camera_model_wf: optics,
         ..GeneralSettings::default()
     };
-    let mut frames = Vec::with_capacity(FRAME_COUNT);
-    let mut samples = Vec::with_capacity(FRAME_COUNT * 2);
+    let mut frames = Vec::with_capacity(frame_count);
+    let mut samples = Vec::with_capacity(frame_count * 2);
     let mut elapsed_us = 0_u64;
     let mut previous_elapsed_us = 0;
     let mut noise = Perturbation(0x0d15_ea5e_1234_5678);
@@ -232,7 +331,7 @@ fn generate(name: &str, trajectory: Trajectory) -> Trace {
         } => (missing_frames, live_optics),
         _ => (0, false),
     };
-    for index in 0..FRAME_COUNT {
+    for index in 0..frame_count {
         if index != 0 {
             elapsed_us += if matches!(trajectory, Trajectory::IrregularNoise) {
                 [7_000, 13_000, 9_000, 11_000, 0, 17_000, 6_000, 10_000][index % 8]
@@ -251,20 +350,24 @@ fn generate(name: &str, trajectory: Trajectory) -> Trace {
             .map(|(id, _)| id.clone())
             .collect();
         // Wire axes become negated xzy. Rotate proper acceleration into camera coordinates first.
-        let proper_acceleration = orientation(&pose).inverse_transform_vector(
-            &(Vector3::from(acceleration) - Vector3::new(0.0, 9.81, 0.0)),
+        let proper_acceleration = camera_from_imu.inverse_transform_vector(
+            &orientation(&pose).inverse_transform_vector(&(Vector3::from(acceleration) - gravity)),
         );
         let mut accel = [
             -proper_acceleration.x as f32,
             -proper_acceleration.z as f32,
             -proper_acceleration.y as f32,
         ];
-        let gyro = if matches!(trajectory, Trajectory::ImuGap { .. })
-            && elapsed_us > previous_elapsed_us
+        let gyro = if matches!(
+            trajectory,
+            Trajectory::ImuGap { .. } | Trajectory::GravityMismatch(_)
+        ) && elapsed_us > previous_elapsed_us
         {
             let (previous_pose, _) = camera_pose(trajectory, previous_elapsed_us);
             let rotation = orientation(&previous_pose).inverse() * orientation(&pose);
-            let rate = rotation.scaled_axis() / ((elapsed_us - previous_elapsed_us) as f64 * 1e-6);
+            let rate = camera_from_imu.inverse_transform_vector(
+                &(rotation.scaled_axis() / ((elapsed_us - previous_elapsed_us) as f64 * 1e-6)),
+            );
             [-rate.x as f32, -rate.z as f32, -rate.y as f32]
         } else {
             [0.0; 3]
@@ -288,9 +391,19 @@ fn generate(name: &str, trajectory: Trajectory) -> Trace {
         let reset_recovery = matches!(trajectory, Trajectory::ResetRecovery);
         let initial_blackout = is_loss && index < 20;
         let reset_blackout = reset_recovery && (40..50).contains(&index);
+        let gravity_blackout =
+            gravity_event == Some(GravityEvent::Blackout) && (500..650).contains(&index);
+        let recoil = gravity_event == Some(GravityEvent::Recoil) && index == 500;
         let unavailable = initial_blackout || reset_blackout;
-        let dropped = unavailable || (is_loss && (60..80).contains(&index));
-        let score = is_loss || index >= 20;
+        let dropped = unavailable || gravity_blackout || (is_loss && (60..80).contains(&index));
+        // Coasting through a long blackout and the frame of a recoil reset are not what the
+        // gravity scenes measure.
+        let unjudged = gravity_blackout || recoil;
+        let score = if gravity_event.is_some() {
+            index >= 100
+        } else {
+            is_loss || index >= 20
+        };
         if reset_recovery && index == 40 {
             samples.push(Sample {
                 elapsed_us,
@@ -312,6 +425,14 @@ fn generate(name: &str, trajectory: Trajectory) -> Trace {
                 *value += (noise.next() * 0.002) as f32;
             }
         }
+        if recoil {
+            accel[1] = 20.0 * 9.81;
+        }
+        if gravity_event == Some(GravityEvent::AccelBias) {
+            for (value, bias) in accel.iter_mut().zip(ACCEL_BIAS) {
+                *value += bias;
+            }
+        }
         // The 100 ms fixture exceeds the existing 10-degree attitude uncertainty gate.
         let confidence_restart = missing_frames == 10 && index == 70;
         let imu_valid = !(unavailable
@@ -328,8 +449,8 @@ fn generate(name: &str, trajectory: Trajectory) -> Trace {
                     accel,
                     gyro,
                 },
-                truth: imu_valid.then(|| truth.clone()),
-                expectation: Some(imu_valid),
+                truth: (imu_valid && !unjudged).then(|| truth.clone()),
+                expectation: (!unjudged).then_some(imu_valid),
                 score,
                 image_artifacts: Vec::new(),
             });
@@ -343,6 +464,10 @@ fn generate(name: &str, trajectory: Trajectory) -> Trace {
                         pixel[0] += noise.next() * 0.6;
                         pixel[1] += noise.next() * 0.6;
                     }
+                    if gravity_event.is_some() {
+                        pixel[0] += noise.next() * PAG_CENTROID_NOISE;
+                        pixel[1] += noise.next() * PAG_CENTROID_NOISE;
+                    }
                     *output = [pixel[0].round() as u16, pixel[1].round() as u16];
                 }
             }
@@ -351,8 +476,8 @@ fn generate(name: &str, trajectory: Trajectory) -> Trace {
             elapsed_us,
             source_id: SOURCE_ID.into(),
             input: Input::Markers { points },
-            truth: (!unavailable).then_some(truth),
-            expectation: Some(!unavailable),
+            truth: (!unavailable && !unjudged).then_some(truth),
+            expectation: (!unjudged).then_some(!unavailable),
             score,
             image_artifacts: Vec::new(),
         });
@@ -380,13 +505,27 @@ fn generate(name: &str, trajectory: Trajectory) -> Trace {
         }],
         screens: vec![Screen { id: 0, calibration }],
         samples,
-        thresholds: Thresholds {
-            min_availability: 0.99,
-            min_truth_matches: 200,
-            max_aim_rmse: Some(0.02),
-            max_position_rmse_m: Some(0.04),
-            max_jump: Some(0.03),
-            max_reacquisition_us: Some(10_000),
+        // From 15 ft, marker noise alone gives 43 to 46 mm position RMSE and a 0.015 jump. A
+        // tracker whose gravity stays at the stored tilt coasts off through the blackout and
+        // jumps 0.027 when the markers return.
+        thresholds: if gravity_event.is_some() {
+            Thresholds {
+                min_availability: 0.99,
+                min_truth_matches: 200,
+                max_aim_rmse: Some(0.003),
+                max_position_rmse_m: Some(0.055),
+                max_jump: Some(0.02),
+                max_reacquisition_us: Some(10_000),
+            }
+        } else {
+            Thresholds {
+                min_availability: 0.99,
+                min_truth_matches: 200,
+                max_aim_rmse: Some(0.02),
+                max_position_rmse_m: Some(0.04),
+                max_jump: Some(0.03),
+                max_reacquisition_us: Some(10_000),
+            }
         },
     }
 }
@@ -396,7 +535,11 @@ fn camera_pose(trajectory: Trajectory, elapsed_us: u64) -> (ScenePose, [f64; 3])
         Trajectory::Stationary(aim) => aim,
         _ => [0.5, 0.5],
     };
-    let mut z = -2.0;
+    let mut z = if matches!(trajectory, Trajectory::GravityMismatch(_)) {
+        -GRAVITY_DISTANCE_M
+    } else {
+        -2.0
+    };
     let mut acceleration = [0.0; 3];
     let time = elapsed_us.saturating_sub(200_000) as f64 / 1_000_000.0;
     if matches!(trajectory, Trajectory::Motion | Trajectory::ImuGap { .. }) {
@@ -425,6 +568,31 @@ fn camera_pose(trajectory: Trajectory, elapsed_us: u64) -> (ScenePose, [f64; 3])
     if matches!(trajectory, Trajectory::OffAxis) {
         pose.position_m = [0.18, HEIGHT_M * 0.37, -2.0];
         pose.orientation_xyzw = [0.0, 0.09_f64.sin(), 0.0, 0.09_f64.cos()];
+    }
+    if matches!(trajectory, Trajectory::GravityMismatch(_)) {
+        // Turns in place over one second, from 2 s to 3 s, with a smooth start and stop.
+        let progress = ((elapsed_us as f64 / 1e6 - 2.0).clamp(0.0, 1.0) * core::f64::consts::PI)
+            .cos()
+            .mul_add(-0.5, 0.5);
+        let half_turn = 0.5 * GRAVITY_TURN_RAD * 2.0f64.mul_add(progress, -1.0);
+        let yaw = UnitQuaternion::from_axis_angle(&Vector3::y_axis(), half_turn * 2.0);
+        let pitch = match trajectory {
+            Trajectory::GravityMismatch(GravityEvent::Misaligned { start_high }) => {
+                // Levels from the start pitch between 0.5 s and 1.5 s.
+                let level = ((elapsed_us as f64 / 1e6 - 0.5).clamp(0.0, 1.0)
+                    * core::f64::consts::PI)
+                    .cos()
+                    .mul_add(0.5, 0.5);
+                let sign = if start_high { -1.0 } else { 1.0 };
+                sign * START_PITCH_RAD * level
+            }
+            _ => 0.0,
+        };
+        let [x, y, z, w] = {
+            let q = yaw * UnitQuaternion::from_axis_angle(&Vector3::x_axis(), pitch);
+            [q.i, q.j, q.k, q.w]
+        };
+        pose.orientation_xyzw = [x, y, z, w];
     }
     (pose, acceleration)
 }

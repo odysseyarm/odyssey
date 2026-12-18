@@ -459,6 +459,7 @@ mod tests {
             event_sender: broadcast::channel(8).0,
             direct_usb_handler_uuids: Arc::new(Mutex::new(HashSet::new())),
             bond_names: Arc::new(Mutex::new(HashMap::new())),
+            screens_dir: None,
         };
         let (shutdown, shutdown_rx) = oneshot::channel();
         let task = spawn_unserved_dongle(

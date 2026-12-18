@@ -16,18 +16,20 @@
 //! `MarkersReport::UNITS_PER_PX` (1/64 px, lite1) and `CombinedMarkersReport::UNITS_PER_PX`
 //! (PAJ7025) provide. Hint positions are in report units as received, not converted.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ahrs::Ahrs as _;
 use arrayvec::ArrayVec;
 use nalgebra::{
-    Isometry3, Matrix3, Matrix3x1, Point2, Point3, Rotation3, Translation3, UnitQuaternion,
-    UnitVector3, Vector2, Vector3,
+    Isometry3, Matrix2, Matrix3, Matrix3x1, Point2, Point3, Rotation3, Translation3,
+    UnitQuaternion, UnitVector3, Vector2, Vector3,
 };
+use odyssey_autocalib::session::{Correction, MovedMarker, save_correction};
 use odyssey_common::ros_opencv_intrinsics_type_convert;
 use odyssey_cv::dynamic_calibration::{CalibrationEstimator, Intrinsics, MARKERS, Refinement};
-use odyssey_cv::foveated::{FoveatedAimpointState, GapNoise, Marker};
+use odyssey_cv::foveated::{FoveatedAimpointState, GapNoise, Marker, MarkerMatching};
 use odyssey_cv::{helpers as ats_helpers, to_normalized_image_coordinates, undistort_points};
 use odyssey_hub_common::device::Device;
 use odyssey_hub_common::events::{
@@ -97,19 +99,88 @@ pub(super) struct DeviceTracker {
     configured_near_field: RosOpenCvIntrinsics<f32>,
     refinement: NearFieldRefinement,
     hints: MarkerHintSender,
+    /// The latest matched near-field frame, kept so a zero can record what the camera saw.
+    last_frame: Option<SeenFrame>,
+    zero_anchor: Option<ZeroAnchor>,
+    /// Zero rotation recomputed after a refinement, written to the offsets on the next raycast.
+    pending_zero: Option<UnitQuaternion<f32>>,
+}
+
+/// One near-field frame as reported, with the filter's match and the gravity direction.
+#[derive(Debug, Clone)]
+struct SeenFrame {
+    near_points: Vec<Point2<f32>>,
+    matched: [Option<usize>; MARKERS],
+    gravity: UnitVector3<f32>,
+}
+
+/// What the camera saw when the user zeroed. A refinement of the optics or marker pattern
+/// re-solves this frame both ways, and the zero follows the change in pose, so the zero point
+/// stays on target without zeroing again.
+#[derive(Debug)]
+struct ZeroAnchor {
+    screen_id: u8,
+    frame: SeenFrame,
+    pose: Isometry3<f32>,
+    translation: Translation3<f32>,
+    target: Point2<f32>,
 }
 
 /// What this connection has learned about its near-field camera and the marker pattern.
-/// Never persisted: it ends with the connection or when the server swaps the calibrations.
+/// The optics are never persisted. A marker shift that two independent accepted solves confirm
+/// is saved to the screen calibration, which reloads the server's list and starts this state
+/// afresh. The solves are independent because every accepted solve drops its estimator, so the
+/// next one starts with an empty frame set. They confirm a shift when each pins the marker to
+/// [`SAVE_MAX_SD_M`], their shifts pass a χ² test against the sum of their covariances, and the
+/// second solve took a share of its frames from viewing directions the first never saw.
 #[derive(Debug, Default)]
 struct NearFieldRefinement {
     /// The server's list this state was built against, compared by pointer.
     source: Option<Arc<ScreenCalibrationList>>,
     /// `source` with the accepted marker positions. `None` until an estimate is accepted.
     calibrations: Option<Arc<ScreenCalibrationList>>,
-    /// Collects frames until it can solve. Cleared after each accepted refinement and replaced
+    /// Collects frames until it can solve. Dropped after each accepted refinement and replaced
     /// when the tracked screen changes.
     estimator: Option<Box<ScreenEstimator>>,
+    /// What the latest accepted solve found for each marker it flagged as moved, waiting for a
+    /// later solve to confirm it.
+    sightings: [Option<Sighting>; MARKERS],
+    /// A confirmed correction for the async caller to write.
+    pending_save: Option<(odyssey_common::ScreenCalibration<f32>, Correction)>,
+}
+
+/// One accepted solve's finding about a marker: its shift from the stored pattern, the
+/// covariance of that shift, and the viewing-direction bins its frames covered.
+#[derive(Debug)]
+struct Sighting {
+    shift: Vector2<f64>,
+    covariance: Matrix2<f64>,
+    views: HashSet<(i32, i32)>,
+}
+
+/// Largest marker shift saved automatically. A larger one means the screen or a marker really
+/// moved, and the calibration wizard is the right fix.
+const SAVE_MAX_SHIFT_M: f64 = 0.03;
+/// Each solve must pin the marker's offset to this sd along its worst axis.
+const SAVE_MAX_SD_M: f64 = 0.001;
+/// 99% point of χ² with 2 degrees of freedom: the shifts of two solves are consistent when
+/// their difference is within it, measured against the summed covariances.
+const SAVE_CHI2_99: f64 = 9.21;
+/// Share of the later solve's frames that must lie in viewing-direction bins the earlier solve
+/// has no frames in.
+const SAVE_NEW_VIEW_SHARE: f64 = 0.2;
+/// Width of a viewing-direction bin in azimuth and in elevation.
+const VIEW_BIN_RAD: f64 = 2.0 * std::f64::consts::PI / 180.0;
+
+/// The bin of a viewing direction (screen coordinates, the screen normal along z): its
+/// azimuth and elevation in [`VIEW_BIN_RAD`] steps.
+fn view_bin(direction: &Vector3<f64>) -> (i32, i32) {
+    let azimuth = direction.x.atan2(direction.z);
+    let elevation = direction.y.clamp(-1.0, 1.0).asin();
+    (
+        (azimuth / VIEW_BIN_RAD).floor() as i32,
+        (elevation / VIEW_BIN_RAD).floor() as i32,
+    )
 }
 
 /// A calibration estimator and the screen whose pattern it models.
@@ -145,12 +216,36 @@ impl DeviceTracker {
             cameras,
             refinement: NearFieldRefinement::default(),
             hints: MarkerHintSender::default(),
+            last_frame: None,
+            zero_anchor: None,
+            pending_zero: None,
         }
     }
 
     /// Where marker hints go. Without one the tracker only tracks.
     pub(super) fn set_hint_sink(&mut self, sink: mpsc::WeakSender<DeviceTaskMessage>) {
         self.hints.set_sink(sink);
+    }
+
+    /// Remember the frame behind a zero just taken at `target` with `translation`.
+    pub(super) fn record_zero(&mut self, translation: Translation3<f32>, target: Point2<f32>) {
+        self.pending_zero = None;
+        self.zero_anchor = self.last_frame.clone().map(|frame| ZeroAnchor {
+            screen_id: self.foveated.screen_id,
+            frame,
+            pose: Isometry3::from_parts(
+                self.foveated.filter.position.coords.into(),
+                self.foveated.filter.orientation,
+            ),
+            translation,
+            target,
+        });
+    }
+
+    /// The zero was cleared or replaced by a saved one, so no refinement may adjust it.
+    pub(super) fn forget_zero(&mut self) {
+        self.zero_anchor = None;
+        self.pending_zero = None;
     }
 
     pub(super) fn set_cameras(&mut self, cameras: CameraModels) {
@@ -326,6 +421,7 @@ impl DeviceTracker {
             CombinedMarkersReport::UNITS_PER_PX,
             context,
         );
+        self.save_pending_correction(context);
         let solution = self.raycast(device, context).await;
         Self::publish_marker_solution(device, solution, context);
     }
@@ -338,6 +434,7 @@ impl DeviceTracker {
     ) {
         let near_points = detected_points(&report.points);
         let matched = self.observe_markers(&near_points, &[], MarkersReport::UNITS_PER_PX, context);
+        self.save_pending_correction(context);
         // Only a tracking filter yields enough matched points; otherwise the sender holds back
         // and the firmware's hint expires on its own.
         self.hints.send(Instant::now(), &matched);
@@ -358,6 +455,31 @@ impl DeviceTracker {
     ) -> ArrayVec<[u16; 2], MARKERS> {
         let calibrations = self.calibrations_for_frame(context);
         self.observe_with(near_points, wide_markers, units_per_px, &calibrations)
+    }
+
+    /// Writes a confirmed marker correction off the device task. The hub's screen watcher
+    /// reloads the file, so every tracker on that screen picks it up.
+    fn save_pending_correction(&mut self, context: &DeviceTaskContext) {
+        let Some((corrected, correction)) = self.refinement.pending_save.take() else {
+            return;
+        };
+        let Some(dir) = context.screens_dir.clone() else {
+            return;
+        };
+        tokio::task::spawn_blocking(
+            move || match save_correction(&dir, &corrected, &correction) {
+                Ok(path) => info!(
+                    "Saved marker correction for screen {}: {:?} to {}",
+                    correction.screen_id,
+                    correction.moved,
+                    path.display()
+                ),
+                Err(error) => tracing::warn!(
+                    "Could not save marker correction for screen {}: {error}",
+                    correction.screen_id
+                ),
+            },
+        );
     }
 
     /// [`Self::observe_markers`] against calibrations the caller already chose.
@@ -386,6 +508,11 @@ impl DeviceTracker {
             .foveated
             .match_markers_from_eskf(&near_markers, &[], &calibration.object_points)
             .nf;
+        self.last_frame = Some(SeenFrame {
+            near_points: near_points.to_vec(),
+            matched,
+            gravity: gravity_in_sensor_frame(&self.orientation),
+        });
         self.feed_estimator(
             screen_id,
             &matched,
@@ -399,12 +526,19 @@ impl DeviceTracker {
     /// Solve pose and aimpoint from the current foveated state, applying the device's stored
     /// zero offset if it has one.
     async fn raycast(&mut self, device: &Device, context: &DeviceTaskContext) -> RaycastSolution {
-        let offset = context
-            .device_offsets
-            .lock()
-            .await
-            .get(&device.uuid)
-            .copied();
+        let mut offsets = context.device_offsets.lock().await;
+        if let Some(rotation) = self.pending_zero.take()
+            && let Some(offset) = offsets.get_mut(&device.uuid)
+        {
+            info!(
+                "Zero for {:02x?} follows the refined calibration: moved {:.4} deg",
+                device.uuid,
+                offset.rotation.angle_to(&rotation).to_degrees()
+            );
+            offset.rotation = rotation;
+        }
+        let offset = offsets.get(&device.uuid).copied();
+        drop(offsets);
         let screen_calibrations = context.screen_calibrations.load();
         let (pose, aimpoint_and_distance) =
             ats_helpers::raycast_update(&screen_calibrations, &mut self.foveated, offset);
@@ -518,8 +652,10 @@ impl DeviceTracker {
             .as_ref()
             .is_none_or(|current| current.screen_id != screen_id)
         {
-            let Some(calibration) = ats_helpers::get_screen_calibration(calibrations, screen_id)
-            else {
+            // Each estimator starts from the stored pattern, so a later solve checks an
+            // earlier correction against the file instead of against itself.
+            let stored = self.refinement.source.as_deref().unwrap_or(calibrations);
+            let Some(calibration) = ats_helpers::get_screen_calibration(stored, screen_id) else {
                 return;
             };
             // The camera model is stated in report units, so the estimator's intrinsics and
@@ -569,6 +705,7 @@ impl DeviceTracker {
         refinement: &Refinement,
         calibrations: &ScreenCalibrationList,
     ) {
+        self.refinement.estimator = None;
         let Some(near_field) = refined_near_field(&self.cameras.near_field, &refinement.intrinsics)
         else {
             return;
@@ -579,6 +716,7 @@ impl DeviceTracker {
                 calibration.object_points = refinement.markers.map(nalgebra::OPoint::cast);
             }
         }
+        self.note_moved_markers(screen_id, refinement);
         info!(
             "Refined near-field optics for screen {screen_id}: focal x{:.4} (sd {:.4}), held-out RMS {:.2} -> {:.2}",
             refinement.intrinsics.fx / f64::from(self.cameras.near_field.p.m11),
@@ -586,9 +724,132 @@ impl DeviceTracker {
             refinement.rms_before,
             refinement.rms_after
         );
+        if let Some(anchor) = self
+            .zero_anchor
+            .as_ref()
+            .filter(|a| a.screen_id == screen_id)
+        {
+            self.pending_zero = anchor.rezero(
+                &self.cameras.near_field,
+                calibrations,
+                &near_field,
+                &refined,
+            );
+        }
         self.cameras.near_field = near_field;
         self.refinement.calibrations = Some(Arc::new(refined));
-        self.refinement.estimator = None;
+    }
+
+    /// Records the markers an accepted solve found moved. A marker is queued for saving, with
+    /// every other confirmed marker, when the solve and the previous one that flagged it both
+    /// pin it to [`SAVE_MAX_SD_M`], the two shifts are consistent within [`SAVE_CHI2_99`], the
+    /// later solve saw at least [`SAVE_NEW_VIEW_SHARE`] of its frames from directions the earlier
+    /// one never did, and the shift stays within [`SAVE_MAX_SHIFT_M`]. A solve that passes the
+    /// shift cap and the sd limit becomes the sighting the next solve is checked against.
+    fn note_moved_markers(&mut self, screen_id: u8, refinement: &Refinement) {
+        let Some(stored) = self
+            .refinement
+            .source
+            .as_deref()
+            .and_then(|list| ats_helpers::get_screen_calibration(list, screen_id))
+        else {
+            return;
+        };
+        let mut confirmed = Vec::new();
+        for &marker in &refinement.moved_markers {
+            let shift = (refinement.markers[marker].coords
+                - stored.object_points[marker].coords.cast::<f64>())
+            .xy();
+            let covariance = refinement.marker_covariance[marker];
+            if shift.norm() > SAVE_MAX_SHIFT_M {
+                self.refinement.sightings[marker] = None;
+                continue;
+            }
+            // A NaN covariance is not determined, so compare in the passing direction.
+            let determined = covariance.symmetric_eigenvalues().max() < SAVE_MAX_SD_M.powi(2);
+            if !determined {
+                continue;
+            }
+            let directions = &refinement.view_directions;
+            let sighting = Sighting {
+                shift,
+                covariance,
+                views: directions.iter().map(view_bin).collect(),
+            };
+            let independent = |earlier: &Sighting| {
+                let new_views = directions
+                    .iter()
+                    .filter(|d| !earlier.views.contains(&view_bin(d)))
+                    .count();
+                !directions.is_empty()
+                    && new_views as f64 >= SAVE_NEW_VIEW_SHARE * directions.len() as f64
+            };
+            let consistent = |earlier: &Sighting| {
+                let gap = shift - earlier.shift;
+                (earlier.covariance + covariance)
+                    .try_inverse()
+                    .is_some_and(|inverse| (gap.transpose() * inverse * gap)[0] <= SAVE_CHI2_99)
+            };
+            let earlier = self.refinement.sightings[marker].replace(sighting);
+            if earlier.is_some_and(|earlier| independent(&earlier) && consistent(&earlier)) {
+                confirmed.push(MovedMarker {
+                    marker,
+                    shift_m: [shift.x as f32, shift.y as f32],
+                });
+            }
+        }
+        if confirmed.is_empty() {
+            return;
+        }
+        let mut corrected = stored.clone();
+        for moved in &confirmed {
+            corrected.object_points[moved.marker] = refinement.markers[moved.marker].cast();
+        }
+        let at_unix_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_millis() as u64);
+        self.refinement.pending_save = Some((
+            corrected,
+            Correction {
+                screen_id,
+                at_unix_ms,
+                moved: confirmed,
+                previous: stored.clone(),
+            },
+        ));
+    }
+}
+
+impl ZeroAnchor {
+    /// The zero rotation that keeps the zero point on target after the optics or the marker
+    /// pattern changed. The anchor frame is solved with both; the difference moves the pose
+    /// the zero was taken at.
+    fn rezero(
+        &self,
+        old_camera: &RosOpenCvIntrinsics<f32>,
+        old: &ScreenCalibrationList,
+        new_camera: &RosOpenCvIntrinsics<f32>,
+        new: &ScreenCalibrationList,
+    ) -> Option<UnitQuaternion<f32>> {
+        let solve = |camera, list| {
+            let calibration = ats_helpers::get_screen_calibration(list, self.screen_id)?;
+            let markers = build_markers_from_points(&self.frame.near_points, camera, None);
+            odyssey_cv::foveated::do_pnp(
+                MarkerMatching {
+                    nf: self.frame.matched,
+                    wf: [None; MARKERS],
+                },
+                &markers,
+                &[],
+                self.frame.gravity,
+                &calibration.object_points,
+            )
+        };
+        let before = solve(old_camera, old)?;
+        let after = solve(new_camera, new)?;
+        let pose = after * before.inverse() * self.pose;
+        let calibration = ats_helpers::get_screen_calibration(new, self.screen_id)?;
+        zero_rotation_for_pose(&pose, calibration, self.translation, self.target)
     }
 }
 
@@ -648,21 +909,33 @@ pub(super) fn calculate_zero_offset_from_tracking_event(
         Vector3::new(raw_translation.x, raw_translation.y, raw_translation.z);
 
     let screen_calibration = ats_helpers::get_screen_calibration(screen_calibrations, screen_id)?;
-    let zero_target_3d = screen_calibration.point_at_uv(zero_target_in_screen_space)?;
-    let iso = Isometry3::from_parts(position.into(), orientation);
-    let zero_position = iso * Point3::from(zero_translation.vector);
+    zero_rotation_for_pose(
+        &Isometry3::from_parts(position.into(), orientation),
+        screen_calibration,
+        zero_translation,
+        zero_target_in_screen_space,
+    )
+}
 
-    let desired_direction = orientation.inverse_transform_vector(&{
-        let v = zero_target_3d - zero_position;
+/// The rotation that turns the unit's forward axis, from `translation` on a unit at `pose`,
+/// toward `target` on the screen.
+fn zero_rotation_for_pose(
+    pose: &Isometry3<f32>,
+    calibration: &odyssey_common::ScreenCalibration<f32>,
+    translation: Translation3<f32>,
+    target: Point2<f32>,
+) -> Option<UnitQuaternion<f32>> {
+    let target_3d = calibration.point_at_uv(target)?;
+    let zero_position = pose * Point3::from(translation.vector);
+    let desired_direction = pose.rotation.inverse_transform_vector(&{
+        let v = target_3d - zero_position;
         let norm = v.norm();
         if norm.abs() < f32::EPSILON {
             return None;
         }
         v / norm
     });
-
-    let current_forward = Vector3::z();
-    UnitQuaternion::rotation_between(&current_forward, &desired_direction)
+    UnitQuaternion::rotation_between(&Vector3::z(), &desired_direction)
 }
 
 fn build_markers_from_points(
@@ -880,6 +1153,175 @@ mod tests {
         expected.sort_unstable();
         got.sort_unstable();
         assert_eq!(got, expected);
+    }
+
+    /// An sd that passes the limit with room to spare.
+    const GOOD_SD: f64 = 0.0005;
+
+    /// A direction at the center of a 2° azimuth and elevation bin.
+    fn view_in_bin(azimuth: i32, elevation: i32) -> Vector3<f64> {
+        let az = (f64::from(azimuth) + 0.5) * VIEW_BIN_RAD;
+        let el = (f64::from(elevation) + 0.5) * VIEW_BIN_RAD;
+        Vector3::new(az.sin() * el.cos(), el.sin(), az.cos() * el.cos())
+    }
+
+    /// One solve that moves marker 4 by `shift_x` and pins it to `sd_m`, from frames in the
+    /// given azimuth bins.
+    struct Solve {
+        shift_x: f32,
+        sd_m: f64,
+        azimuths: std::ops::Range<i32>,
+    }
+
+    fn refinement_moving_marker_4(stored: &ScreenCalibrationList, solve: &Solve) -> Refinement {
+        let mut markers = stored[0].1.object_points;
+        markers[4].x += solve.shift_x;
+        Refinement {
+            intrinsics: Intrinsics {
+                fx: 12645.0,
+                fy: 12645.0,
+                cx: 10240.0,
+                cy: 7680.0,
+            },
+            markers: markers.map(nalgebra::OPoint::cast),
+            focal_sd: 0.0,
+            rms_before: 1.0,
+            rms_after: 0.1,
+            moved_markers: vec![4],
+            marker_covariance: [Matrix2::identity() * solve.sd_m.powi(2); MARKERS],
+            view_directions: solve
+                .azimuths
+                .clone()
+                .map(|azimuth| view_in_bin(azimuth, 0))
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn a_marker_shift_is_saved_only_when_two_independent_solves_fit_within_the_cap() {
+        let stored = edge_calibrations();
+        let saved_after = |solves: &[Solve]| {
+            let mut tracker = lite1_tracker();
+            tracker.refinement.source = Some(Arc::clone(&stored));
+            for solve in solves {
+                tracker.apply_refinement(0, &refinement_moving_marker_4(&stored, solve), &stored);
+                assert!(tracker.refinement.estimator.is_none());
+            }
+            tracker.refinement.pending_save.take()
+        };
+        let solve = |shift_x, sd_m, azimuths| Solve {
+            shift_x,
+            sd_m,
+            azimuths,
+        };
+
+        assert!(
+            saved_after(&[solve(0.02, GOOD_SD, 0..10)]).is_none(),
+            "one solve is not enough"
+        );
+        assert!(
+            saved_after(&[solve(0.02, GOOD_SD, 0..10), solve(0.02, GOOD_SD, 0..10)]).is_none(),
+            "the second solve saw nothing the first did not"
+        );
+        assert!(
+            saved_after(&[solve(0.02, GOOD_SD, 0..10), solve(0.0205, GOOD_SD, 1..11)]).is_none(),
+            "one new bin in ten is under the share"
+        );
+        assert!(
+            saved_after(&[solve(0.02, 0.0015, 0..10), solve(0.0205, GOOD_SD, 10..20)]).is_none(),
+            "the first solve leaves the marker 1.5 mm uncertain"
+        );
+        assert!(
+            saved_after(&[solve(0.02, GOOD_SD, 0..10), solve(0.0205, 0.0015, 10..20)]).is_none(),
+            "the second solve leaves the marker 1.5 mm uncertain"
+        );
+        assert!(
+            saved_after(&[solve(0.02, GOOD_SD, 0..10), solve(0.0225, GOOD_SD, 10..20)]).is_none(),
+            "2.5 mm apart is 12.5 against the 9.21 limit"
+        );
+        assert!(
+            saved_after(&[solve(0.04, GOOD_SD, 0..10), solve(0.04, GOOD_SD, 10..20)]).is_none(),
+            "4 cm is past the cap"
+        );
+        assert!(
+            saved_after(&[solve(0.02, GOOD_SD, 0..10), solve(0.0205, GOOD_SD, 2..12)]).is_some(),
+            "two new bins in ten meet the share"
+        );
+
+        let (corrected, correction) =
+            saved_after(&[solve(0.02, GOOD_SD, 0..10), solve(0.0205, GOOD_SD, 10..20)])
+                .expect("two independent consistent solves save");
+        assert_eq!(correction.screen_id, 0);
+        assert_eq!(correction.previous, stored[0].1);
+        assert_eq!(correction.moved.len(), 1);
+        assert_eq!(correction.moved[0].marker, 4);
+        assert!((correction.moved[0].shift_m[0] - 0.0205).abs() < 1e-6);
+        for (k, (new, old)) in corrected
+            .object_points
+            .iter()
+            .zip(&stored[0].1.object_points)
+            .enumerate()
+        {
+            let expected = if k == 4 { 0.0205 } else { 0.0 };
+            assert!((new.x - old.x - expected).abs() < 1e-6, "marker {k}");
+        }
+    }
+
+    /// Marker 4 sits 3 cm from where the stored pattern says. A zero taken with the stored
+    /// pattern absorbs part of that error; once a refinement corrects the marker, the zero must
+    /// follow, or the zero point drifts off target.
+    #[test]
+    fn a_refinement_keeps_the_zero_point_on_target() {
+        let stored = edge_calibrations();
+        let mut truth = (*stored).clone();
+        truth[0].1.object_points[4].x += 0.03;
+        let seen = seen_from_front(&truth);
+        let target = Point2::new(0.3, 0.2);
+        let translation = Translation3::identity();
+        let aim = |tracker: &DeviceTracker, rotation| {
+            let offset = Isometry3::from_parts(translation, rotation);
+            ats_helpers::get_raycast_aimpoint(&tracker.foveated, &truth[0].1, Some(offset))
+                .2
+                .expect("aims at the screen")
+                .0
+        };
+
+        let mut tracker = lite1_tracker();
+        tracker.observe_with(&seen, &[], MarkersReport::UNITS_PER_PX, &stored);
+        let stored_zero = ats_helpers::calculate_zero_offset_quat(
+            translation,
+            target,
+            &stored,
+            &tracker.foveated,
+        )
+        .expect("zero");
+        tracker.record_zero(translation, target);
+
+        let refinement = Refinement {
+            intrinsics: Intrinsics {
+                fx: 12645.0,
+                fy: 12645.0,
+                cx: 10240.0,
+                cy: 7680.0,
+            },
+            markers: truth[0].1.object_points.map(nalgebra::OPoint::cast),
+            focal_sd: 0.0,
+            rms_before: 1.0,
+            rms_after: 0.1,
+            moved_markers: vec![4],
+            marker_covariance: [Matrix2::zeros(); MARKERS],
+            view_directions: Vec::new(),
+        };
+        tracker.apply_refinement(0, &refinement, &stored);
+        let followed = tracker.pending_zero.expect("zero recomputed");
+
+        // A fresh solve with the corrected pattern stands in for the filter catching up.
+        tracker.foveated.reset();
+        tracker.observe_with(&seen, &[], MarkersReport::UNITS_PER_PX, &truth);
+        let stale = (aim(&tracker, stored_zero) - target).norm();
+        let kept = (aim(&tracker, followed) - target).norm();
+        assert!(kept < 1e-3, "followed zero misses by {kept}");
+        assert!(stale > 5.0 * kept, "stale zero misses by only {stale}");
     }
 
     #[test]

@@ -63,8 +63,8 @@ pub(crate) fn reset_registers(sensor_model: SensorModel) -> Registers {
     }
     // Bank-zero PAG settings loaded by Lite firmware at startup.
     [
-        (0x67, 0x94),
-        (0x68, 3),
+        (0x67, 0x80 | 0x28), // 4000 µs, LED always on
+        (0x68, 4),
         (0x6d, 120),
         (0x6e, 10),
         (0x6f, 0),
@@ -1151,13 +1151,10 @@ mod tests {
     }
 
     #[test]
-    fn a_hint_request_keeps_the_unit_from_chasing_a_lamp() {
+    fn a_lamp_without_a_hint_never_drives_the_exposure_down() {
         let stock = exposure(&Model::new(broadcast::channel(1).0, SensorModel::Pag7665qn));
-        let chased = exposure(&model_beside_a_lamp(false, broadcast::channel(16).0, 3000));
-        let hinted = exposure(&model_beside_a_lamp(true, broadcast::channel(16).0, 3000));
-        assert!(chased < stock, "{chased} vs {stock}");
-        // The first frame precedes any hint, so one step down is allowed.
-        assert!(hinted >= stock * 4 / 5, "{hinted} vs {stock}");
+        let unhinted = exposure(&model_beside_a_lamp(false, broadcast::channel(16).0, 3000));
+        assert!(unhinted >= stock, "{unhinted} vs {stock}");
     }
 
     #[test]

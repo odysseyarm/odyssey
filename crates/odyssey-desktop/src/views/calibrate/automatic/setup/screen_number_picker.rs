@@ -1,5 +1,6 @@
 //! The slot a finished calibration is saved under.
 
+use chrono::Local;
 use gpui::{
     App, Div, Entity, FontWeight, InteractiveElement as _, ParentElement as _,
     StatefulInteractiveElement as _, Styled as _, div, px,
@@ -7,7 +8,7 @@ use gpui::{
 use odyssey_common::MAX_SCREEN_ID;
 
 use crate::theme::{Palette, RADIUS};
-use crate::views::calibrate::automatic::screens::screen_label;
+use crate::views::calibrate::automatic::screens::{date_label, screen_label};
 use crate::views::calibrate::automatic::wizard::Wizard;
 
 pub(super) fn screen_number_picker(p: &Palette, wizard: &Entity<Wizard>, cx: &App) -> Div {
@@ -73,10 +74,21 @@ pub(super) fn screen_number_picker(p: &Palette, wizard: &Entity<Wizard>, cx: &Ap
         )
         .child(grid);
     if saved[usize::from(chosen)] {
-        col = col.child(div().text_sm().text_color(p.warning_ink).child(format!(
-            "{} already has a calibration. Odyssey asks before replacing it.",
-            screen_label(chosen)
-        )));
+        let label = screen_label(chosen);
+        let note = if let Some(newest) = state.corrections[usize::from(chosen)].first() {
+            format!(
+                "{label} was updated automatically on {}.",
+                date_label(newest.at_unix_ms, &Local)
+            )
+        } else {
+            format!("{label} already has a calibration.")
+        };
+        col = col.child(
+            div()
+                .text_sm()
+                .text_color(p.fg_muted)
+                .child(format!("{note} Odyssey asks before replacing it.")),
+        );
     }
     col
 }

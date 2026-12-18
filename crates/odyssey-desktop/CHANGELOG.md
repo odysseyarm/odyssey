@@ -11,6 +11,7 @@ This file records user-visible changes in each release. The format follows [Keep
 
 ### Added
 
+- Setup shows when Odyssey last adjusted the selected display's calibration automatically. Open Calibration history to see which markers moved, how far they moved, and which earlier calibrations you can restore.
 - Enable Remote control in Settings to select a display and tracker from a phone or laptop on the same private network and start calibration or Zero on the TV.
 - Setup links to the release page when a newer Odyssey app is available. Stable builds check Stable releases. Nightly builds check both channels. Offline mode and the full Windows installer skip the check.
 - Desktop shows Bluetooth controls for marker boards it detects over Bluetooth. Standard boards use USB for diagnostics and firmware updates.
@@ -18,7 +19,8 @@ This file records user-visible changes in each release. The format follows [Keep
 
 ### Fixed
 
-- Load defaults in an ATS Lite1's sensor settings sets gain 3 and a maximum spot area of 500, matching the tracker's firmware, instead of gain 2 and no area limit.
+- Load defaults in an ATS Lite1's sensor settings sets 4000 µs exposure, gain 4 and a maximum spot area of 500, matching the tracker's firmware, instead of 2000 µs, gain 2 and no area limit.
+- An ATS Lite1's sensor settings accept gain 1 to 8 and show the amplification each gives, 4x to 32x. Exposure below 100 µs is written as 100 µs, because the sensor exposes 1000 µs for a register value of 0.
 - On wide windows, Setup now shows the display picker beside the tracker controls so you can reach Zero tracker without scrolling past the display diagram.
 - Screen calibration asks the marker board of the screen being calibrated to turn its markers on while the camera looks for them, and says whether the board is connecting, connected or can't be reached. Calibration preselects Screen 1 unless the display was last calibrated as another screen.
 - Moving a marker board back to this computer's Bluetooth on Linux works after it was paired with a dongle.

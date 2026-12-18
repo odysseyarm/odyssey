@@ -1,19 +1,24 @@
 //! The Setup page: display, tracker and aim, each a card with one status and
 //! one action.
 
+use chrono::{DateTime, Local};
 use gpui::{
-    AnyElement, Context, Div, InteractiveElement as _, IntoElement as _, ParentElement as _, Rgba,
-    Role, SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Toggled,
-    div, px,
+    AnyElement, Context, Div, FontWeight, InteractiveElement as _, IntoElement as _,
+    ParentElement as _, Rgba, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
+    TestSupportExt as _, Toggled, div, px,
 };
+use odyssey_autocalib::session::Correction;
 use odyssey_hub_common::device::{Device, DeviceGate, DfuMode};
 
 use super::connected_device_row::transport_name;
 use super::{HomeEvent, HomeView};
 use crate::components::ui::{self, AlertKind, Button, ButtonKind, button};
 use crate::theme::{Palette, RADIUS};
+use crate::views::calibrate::automatic::screens::{
+    correction_diagram, correction_note, date_label, screen_label,
+};
 use crate::views::device_label::format_address;
-use crate::workspace::Alignment;
+use crate::workspace::{Alignment, Workspace};
 
 /// What the tracker list says about one tracker.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -111,41 +116,99 @@ impl HomeView {
     fn display_card(&self, p: &Palette, cx: &mut Context<Self>) -> Div {
         let selected = self.selection.read(cx).selected_key();
         let workspace = self.workspace.read(cx);
+        let screen = selected
+            .as_ref()
+            .and_then(|key| workspace.calibrations.get(key));
+        let history = screen.and_then(|id| workspace.corrections.get(id));
         let (color, calibration) = if workspace.calibration_loading {
             (p.fg_faint, "Checking calibration…".to_owned())
         } else if workspace.calibration_error.is_some() {
             (p.warning, "Couldn't read the saved calibration".to_owned())
-        } else if let Some(id) = selected
-            .as_ref()
-            .and_then(|key| workspace.calibrations.get(key))
-        {
-            (
-                p.success,
-                format!("Calibrated · Screen {}", u32::from(*id) + 1),
-            )
+        } else if let Some(id) = screen {
+            (p.success, format!("Calibrated · {}", screen_label(*id)))
         } else if selected.is_some() {
             (p.warning, "This display isn't calibrated yet".to_owned())
         } else {
             (p.fg_faint, "Choose a display".to_owned())
         };
+        let needs_calibration = selected.is_some()
+            && screen.is_none()
+            && !workspace.calibration_loading
+            && workspace.calibration_error.is_none();
         let mut card = ui::card(p)
             .gap_4()
-            .child(ui::card_title(p, "1. Calibrate the screen"))
             .child(self.picker.clone())
             .child(status_and_action(
                 status(color, calibration),
                 button(
                     "calibrate-screen",
-                    "Calibrate screen",
-                    ButtonKind::Secondary,
+                    if screen.is_some() {
+                        "Calibrate again"
+                    } else {
+                        "Calibrate screen"
+                    },
+                    if needs_calibration {
+                        ButtonKind::Primary
+                    } else {
+                        ButtonKind::Secondary
+                    },
                     p,
                 )
                 .disabled(selected.is_none())
                 .on_click(|_, _, cx| crate::views::calibrate::automatic::open(None, cx)),
             ));
-        if let Some(error) = workspace.calibration_error.clone() {
+        if let Some(history) = history
+            && let Some(newest) = history.first()
+            && !workspace.calibration_loading
+            && workspace.calibration_error.is_none()
+        {
+            let open = self.correction_details_open;
+            card = card.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .border_t_1()
+                    .border_color(p.line)
+                    .pt_3()
+                    .text_sm()
+                    .text_color(p.fg_muted)
+                    .child(if open {
+                        "Calibration history".to_owned()
+                    } else {
+                        format!(
+                            "Updated automatically on {}",
+                            date_label(newest.at_unix_ms, &Local)
+                        )
+                    })
+                    .child(
+                        button(
+                            "correction-details",
+                            if open {
+                                "Hide history"
+                            } else {
+                                "Calibration history"
+                            },
+                            ButtonKind::Ghost,
+                            p,
+                        )
+                        .small()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.correction_details_open = !this.correction_details_open;
+                            this.confirming_restore = None;
+                            cx.notify();
+                        })),
+                    ),
+            );
+            if open {
+                card = card.child(self.correction_details(history, p, cx));
+            }
+        }
+        if let Some(error) = &workspace.calibration_error {
             card = card
-                .child(ui::alert(AlertKind::Warning, p, div().child(error)))
+                .child(ui::alert(AlertKind::Warning, p, div().child(error.clone())))
                 .child(
                     button(
                         "retry-calibrations",
@@ -155,12 +218,99 @@ impl HomeView {
                     )
                     .small()
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.workspace
-                            .update(cx, crate::workspace::Workspace::refresh_calibrations);
+                        this.workspace.update(cx, Workspace::refresh_calibrations);
                     })),
                 );
         }
         card
+    }
+
+    /// The newest automatic correction in words and a picture, and the versions it replaced.
+    fn correction_details(&self, history: &[Correction], p: &Palette, cx: &Context<Self>) -> Div {
+        let mut details = div().flex().flex_col().gap_2().child(
+            div()
+                .text_sm()
+                .text_color(p.fg_muted)
+                .child(correction_note(&history[0], &Local)),
+        );
+        details = details.child(
+            div()
+                .max_w(px(320.0))
+                .child(correction_diagram(p, &history[0])),
+        );
+        details = details.child(
+            div()
+                .text_sm()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(p.fg)
+                .child("Earlier calibrations"),
+        );
+        for correction in history.iter().take(5) {
+            let key = (correction.screen_id, correction.at_unix_ms);
+            let Some(at) = i64::try_from(key.1)
+                .ok()
+                .and_then(DateTime::from_timestamp_millis)
+            else {
+                continue;
+            };
+            let before = at
+                .with_timezone(&Local)
+                .format("%b %-d, %Y at %H:%M:%S")
+                .to_string();
+            let mut row = div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .text_sm()
+                .text_color(p.fg);
+            if self.confirming_restore == Some(key) {
+                let (id, at_unix_ms) = key;
+                row = row
+                    .child(div().w_full().child(format!(
+                        "Restore the calibration from before {before}? This replaces the current calibration and removes this adjustment and all later ones."
+                    )))
+                    .child(
+                        button("confirm-restore", "Restore calibration", ButtonKind::Danger, p)
+                            .small()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.confirming_restore = None;
+                                this.correction_details_open = false;
+                                this.workspace.update(cx, |workspace, cx| {
+                                    workspace.restore_correction(id, at_unix_ms, cx);
+                                });
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        button("cancel-restore", "Cancel", ButtonKind::Secondary, p)
+                            .small()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.confirming_restore = None;
+                                cx.notify();
+                            })),
+                    );
+            } else {
+                row = row
+                    .justify_between()
+                    .child(format!("Before {before}"))
+                    .child(
+                        button(
+                            ("restore-version", key.1),
+                            "Restore",
+                            ButtonKind::Secondary,
+                            p,
+                        )
+                        .small()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.confirming_restore = Some(key);
+                            cx.notify();
+                        })),
+                    );
+            }
+            details = details.child(row);
+        }
+        details
     }
 
     /// Every tracker the hub lists, plus the selected one when it has dropped
@@ -208,15 +358,31 @@ impl HomeView {
                 "The selected tracker is offline. Turn it on or plug it in, or choose another tracker.",
             ));
         }
+        let pair_next = hub_connected
+            && hub.devices.is_empty()
+            && self
+                .selection
+                .read(cx)
+                .selected_key()
+                .is_some_and(|key| self.workspace.read(cx).calibrations.contains_key(&key));
         card.child(
             div()
                 .flex()
                 .flex_wrap()
                 .gap_3()
                 .child(
-                    button("pair-tracker", "Pair tracker", ButtonKind::Secondary, p)
-                        .small()
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(HomeEvent::OpenPairing))),
+                    button(
+                        "pair-tracker",
+                        "Pair tracker",
+                        if pair_next {
+                            ButtonKind::Primary
+                        } else {
+                            ButtonKind::Secondary
+                        },
+                        p,
+                    )
+                    .small()
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(HomeEvent::OpenPairing))),
                 )
                 .child(
                     button("manage-devices", "Manage devices", ButtonKind::Ghost, p)
@@ -315,6 +481,14 @@ impl HomeView {
     fn zero_card(&self, p: &Palette, cx: &mut Context<Self>) -> Div {
         let display = self.selection.read(cx).selected_key();
         let workspace = self.workspace.read(cx);
+        let hub = self.hub.read(cx);
+        let tracker = workspace
+            .selected_device
+            .and_then(|uuid| hub.devices.iter().find(|device| device.uuid == uuid));
+        let ready = TrackerStatus::of(tracker, hub.client.is_some()) == TrackerStatus::Ready;
+        let calibrated = display
+            .as_ref()
+            .is_some_and(|key| workspace.calibrations.contains_key(key));
         let (color, zero) = match (&display, workspace.selected_device) {
             (None, _) => (p.fg_faint, "Choose a display first"),
             (_, None) => (p.fg_faint, "Choose a tracker first"),
@@ -326,16 +500,25 @@ impl HomeView {
         };
         ui::card(p)
             .gap_3()
-            .child(ui::card_title(p, "3. Zero the tracker"))
+            .child(ui::card_title(p, "3. Check your aim"))
             .child(status_and_action(
                 status(color, zero),
-                button("zero", "Zero tracker", ButtonKind::Primary, p)
-                    .disabled(display.is_none())
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(monitor) = this.selection.read(cx).selected_key() {
-                            crate::views::zero::open(monitor, cx);
-                        }
-                    })),
+                button(
+                    "zero",
+                    "Zero tracker",
+                    if calibrated && ready {
+                        ButtonKind::Primary
+                    } else {
+                        ButtonKind::Secondary
+                    },
+                    p,
+                )
+                .disabled(display.is_none())
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if let Some(monitor) = this.selection.read(cx).selected_key() {
+                        crate::views::zero::open(monitor, cx);
+                    }
+                })),
             ))
             .child(
                 div()

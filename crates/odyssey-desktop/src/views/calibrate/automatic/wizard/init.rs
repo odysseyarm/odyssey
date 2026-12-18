@@ -5,7 +5,7 @@ use std::rc::Rc;
 use gpui::{Context, Task, Window};
 use odyssey_autocalib::camera::CaptureSettings;
 use odyssey_autocalib::display::{self, DisplayLookup, LookupNote, LookupSource};
-use odyssey_autocalib::session::SessionOptions;
+use odyssey_autocalib::session::{Correction, SessionOptions, corrections};
 use odyssey_hub_common::config::{self, MonitorKey, UiState};
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
@@ -95,6 +95,7 @@ impl Wizard {
             selected,
             screen_choice: args.screen_id,
             saved: [false; SCREEN_COUNT],
+            corrections: vec![Vec::new(); SCREEN_COUNT],
             ui_state: UiState::default(),
             ui_state_writer: cx.global::<UiStateWriter>().clone(),
             cameras: CameraList::Searching,
@@ -202,6 +203,7 @@ impl Wizard {
                 this.ui_state = state;
                 this.saved = saved.unwrap_or([false; SCREEN_COUNT]);
                 this.setup_ready = true;
+                Self::refresh_corrections(cx);
                 cx.notify();
                 this.maybe_auto_start(cx);
             });
@@ -253,6 +255,22 @@ pub(super) async fn read_saved_screens() -> Option<[bool; SCREEN_COUNT]> {
     })
     .await
     .ok()
+}
+
+/// The hub's automatic corrections for every screen that has a calibration file.
+pub(super) async fn read_corrections() -> Vec<Vec<Correction>> {
+    tokio::task::spawn_blocking(|| {
+        let dir = config::screens_dir().ok();
+        (0..SCREEN_COUNT)
+            .map(|id| {
+                dir.as_deref()
+                    .and_then(|dir| corrections(dir, id as u8).ok())
+                    .unwrap_or_default()
+            })
+            .collect()
+    })
+    .await
+    .unwrap_or_default()
 }
 
 async fn read_finding(key: MonitorKey, demo: bool) -> Finding {

@@ -37,7 +37,7 @@ use gpui::{AnyWindowHandle, Bounds, DisplayId, Entity, Pixels, Task};
 pub(crate) use helper::Helper;
 use odyssey_autocalib::camera::CameraInfo;
 use odyssey_autocalib::orbbec::RuntimeStatus;
-use odyssey_autocalib::session::Step;
+use odyssey_autocalib::session::{Correction, Step};
 use odyssey_hub_common::config::{MonitorKey, UiState};
 pub(crate) use stage::Stage;
 use tokio::sync::mpsc::UnboundedSender;
@@ -93,6 +93,8 @@ pub(crate) struct Wizard {
 
     pub screen_choice: Option<u8>,
     pub saved: [bool; SCREEN_COUNT],
+    /// Automatic corrections the hub saved per screen id, newest first.
+    pub corrections: Vec<Vec<Correction>>,
     ui_state: UiState,
     ui_state_writer: UiStateWriter,
     pub cameras: CameraList,
