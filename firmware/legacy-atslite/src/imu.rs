@@ -7,7 +7,7 @@ use embassy_nrf::timer::{self, Timer};
 use embassy_nrf::{Peri, interrupt, spim};
 use embassy_time::{Delay, Instant};
 use embedded_hal_bus::spi::ExclusiveDevice;
-use icm426xx::{ICM42688, Ready};
+use icm426xx::{ICM42688, Icm42688, InterruptPolarity, OutputDataRate, Pin9Function, Ready};
 
 /// FIFO read header word, then room for 16 packets of 20 bytes.
 const FIFO_WORDS: usize = 1 + 16 * 5;
@@ -17,7 +17,11 @@ const FIFO_WORDS: usize = 1 + 16 * 5;
     reason = "fields are embassy or driver types without Debug"
 )]
 pub struct AtsliteImu {
-    inner: ICM42688<ExclusiveDevice<spim::Spim<'static, Async>, Output<'static>, Delay>, Ready>,
+    inner: ICM42688<
+        ExclusiveDevice<spim::Spim<'static, Async>, Output<'static>, Delay>,
+        Ready,
+        Icm42688,
+    >,
     buffer: [u32; FIFO_WORDS],
     packet_count: usize,
     next_packet: usize,
@@ -63,7 +67,7 @@ impl legacy_common::platform::Imu for AtsliteImu {
                     .ll()
                     .bank::<0>()
                     .signal_path_reset()
-                    .async_modify(|w| w.fifo_flush(1))
+                    .async_modify(|_, w| w.fifo_flush(1))
                     .await
                     .map_err(|_| ImuError)?;
                 self.ts_micros = self.recovery.flushed(Instant::now().as_micros());
@@ -92,7 +96,7 @@ impl legacy_common::platform::Imu for AtsliteImu {
 
             // The FIFO timestamp is the delta since the last sample in CLKIN
             // ticks (32 kHz): µs = ticks * 1000 / 32.
-            let timestamp_delta = 1000 * (pkt.timestamp() as u32) / 32;
+            let timestamp_delta = 1000 * (pkt.timestamp_raw() as u32) / 32;
             self.ts_micros = self.ts_micros.wrapping_add(timestamp_delta);
             self.recovery
                 .sampled(self.ts_micros, Instant::now().as_micros());
@@ -138,31 +142,14 @@ impl legacy_common::platform::ImuReporter for AtsliteImuReporter {
     }
 }
 
-const VALID_ODRS_ICM42688: &[(u16, icm426xx::config::AccelOdr)] = {
-    use icm426xx::config::AccelOdr;
-    &[
-        (2, AccelOdr::_1_5625Hz),
-        (3, AccelOdr::_3_125Hz),
-        (6, AccelOdr::_6_25Hz),
-        (13, AccelOdr::_12_5Hz),
-        (25, AccelOdr::_25Hz),
-        (50, AccelOdr::_50Hz),
-        (100, AccelOdr::_100Hz),
-        (200, AccelOdr::_200Hz),
-        (500, AccelOdr::_500Hz),
-        (1000, AccelOdr::_1kHz),
-        (2000, AccelOdr::_2kHz),
-        (4000, AccelOdr::_4kHz),
-        (8000, AccelOdr::_8kHz),
-        (16000, AccelOdr::_16kHz),
-        (32000, AccelOdr::_32kHz),
-    ]
-};
+const VALID_ODRS_ICM42688: &[u16] = &[
+    2, 3, 6, 13, 25, 50, 100, 200, 500, 1000, 2000, 4000, 8000, 16000, 32000,
+];
 
 fn nearest_odr_index(hz: u16) -> usize {
     let mut best = 0;
-    for (i, &(val, _)) in VALID_ODRS_ICM42688.iter().enumerate() {
-        let curr_diff = (hz as i32 - VALID_ODRS_ICM42688[best].0 as i32).unsigned_abs();
+    for (i, &val) in VALID_ODRS_ICM42688.iter().enumerate() {
+        let curr_diff = (hz as i32 - VALID_ODRS_ICM42688[best] as i32).unsigned_abs();
         let new_diff = (hz as i32 - val as i32).unsigned_abs();
         if new_diff < curr_diff {
             best = i;
@@ -172,7 +159,7 @@ fn nearest_odr_index(hz: u16) -> usize {
 }
 
 pub fn round_report_hz(hz: u16) -> u16 {
-    VALID_ODRS_ICM42688[nearest_odr_index(hz)].0
+    VALID_ODRS_ICM42688[nearest_odr_index(hz)]
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -224,22 +211,19 @@ where
     let spim = spim::Spim::new(spim_instance, sck, mosi, miso, crate::Irqs, spim_config);
 
     let Ok(spi_device) = ExclusiveDevice::new(spim, cs, Delay);
-    let imu = ICM42688::new(spi_device);
-    let mut imu_config = icm426xx::Config::default();
-    {
-        use icm426xx::config::{AccelMode, Drive, GyroOdr, Pin9Function, Polarity};
-        // Sampled faster than reported; object mode sums the samples into each report.
-        imu_config.gyro.odr = GyroOdr::_1kHz;
-        imu_config.accel.odr = icm426xx::config::AccelOdr::_1kHz;
-        imu_config.accel.mode = AccelMode::LowNoise;
-        imu_config.int1.drive = Drive::PushPull;
-        imu_config.int1.polarity = Polarity::ActiveLow;
-        imu_config.pin9.function = Pin9Function::CLKIN;
-        imu_config.fifo_watermark = 1;
-    }
+    let imu = ICM42688::<_, _, Icm42688>::new(spi_device);
+    // Sampled faster than reported; object mode sums the samples into each report.
+    let imu_config = icm426xx::Config {
+        rate: OutputDataRate::Hz1000,
+        int1_polarity: InterruptPolarity::ActiveLow,
+        pin9_function: Pin9Function::Clkin,
+        // Interrupt on every packet.
+        fifo_watermark: 1,
+        ..icm426xx::Config::default()
+    };
     let imu = imu.initialize(Delay, imu_config).await.unwrap();
 
-    defmt::info!("ICM42688 initialized");
+    defmt::info!("ICM42688 initialized (WHO_AM_I {=u8:#x})", imu.who_am_i());
 
     (
         AtsliteImu {

@@ -83,7 +83,7 @@ odyssey-protocol = { path = "../../crates/odyssey-protocol", default-features = 
 odyssey-version = { path = "../../crates/odyssey-version" }
 
 # ATSlite-specific: ICM42688 IMU
-icm426xx = { git = "https://github.com/a6b6f64a/icm426xx", default-features = false, features = ["async"] }
+icm426xx = { git = "https://github.com/a6b6f64a/icm426xx", branch = "integration", default-features = false, features = ["async"] }
 
 # ATSlite-specific: Power management
 npm1300-rs = { git = "https://github.com/a6b6f64a/npm1300-rs" }

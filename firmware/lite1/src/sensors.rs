@@ -248,7 +248,7 @@ impl ImuSensor for Icm42688Sensor {
                 .ll()
                 .bank::<0>()
                 .signal_path_reset()
-                .async_modify(|w| w.fifo_flush(1))
+                .async_modify(|_, w| w.fifo_flush(1))
                 .await
                 .map_err(|_| SensorError::Spi)?;
             self.ts_micros = self.recovery.flushed(Instant::now().as_micros());
@@ -263,7 +263,7 @@ impl ImuSensor for Icm42688Sensor {
         let pkt = from_bytes::<FifoPacket4>(&cast_slice(self.buffer)[start..start + 20]);
         self.next_packet += 1;
         (self.ts_micros, self.ts_quarters) =
-            advance_icm_timestamp(self.ts_micros, self.ts_quarters, pkt.timestamp());
+            advance_icm_timestamp(self.ts_micros, self.ts_quarters, pkt.timestamp_raw());
         self.recovery
             .sampled(self.ts_micros, Instant::now().as_micros());
         icm_data(pkt, self.ts_micros)
