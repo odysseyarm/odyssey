@@ -8,7 +8,9 @@ use gpui::{
     px,
 };
 use nalgebra::Point2;
+use odyssey_autocalib::display;
 use odyssey_autocalib::manual::{self, Fit};
+use odyssey_autocalib::session::KnownSize;
 use odyssey_hub_common::config::{self, MonitorKey};
 use odyssey_hub_common::device::Device;
 use tokio::sync::{mpsc, watch};
@@ -18,21 +20,33 @@ use self::hold::{Hold, MAX_GAP};
 use crate::components::screen_picker::ScreenPicker;
 use crate::components::sight_offset::sight_offset;
 use crate::components::ui::{AlertKind, ButtonKind, alert, button, card, card_title, page};
+use crate::components::wizard::{Icon, icon};
 use crate::hub::{Hub, HubHandle};
 use crate::runtime;
 use crate::theme::{MOTION_FEEDBACK, palette};
 use crate::ui_state::UiStateWriter;
+use crate::views::calibrate::automatic::hand_measure::{
+    HandMeasure, HandMeasureEvent, Target, prompt,
+};
+use crate::views::calibrate::automatic::kind::Finding;
 use crate::views::calibrate::automatic::pattern_window::{
     self, PatternDisplay, PatternEvent, PatternLoss, PatternMode,
 };
+use crate::views::calibrate::automatic::reference::{self, Method, Unit};
 use crate::views::calibrate::automatic::screens::{SCREEN_COUNT, screen_label};
 use crate::views::device_label_in;
 use crate::workspace::{Alignment, Workspace, WorkspaceHandle};
 
+/// Screen diagonal assumed when the size is left empty, a typical TV.
+const NOMINAL_DIAGONAL_MM: f64 = 1651.0;
+/// Smallest saved sight offset the scale can be recovered from.
+const MIN_SCALE_OFFSET_M: f64 = 0.03;
 struct Session {
     device: Device,
     display: MonitorKey,
     size_m: [f64; 2],
+    /// The size was guessed, so the fit is rescaled to the tracker's saved sight offset.
+    guessed: bool,
     index: usize,
     fit: Option<Fit>,
 }
@@ -41,7 +55,14 @@ pub(crate) struct ManualView {
     hub: Entity<Hub>,
     workspace: Entity<Workspace>,
     picker: Entity<ScreenPicker>,
-    width: Entity<InputState>,
+    size: Entity<InputState>,
+    /// The by-hand size measurement, for a display that reports no size or a wrong one.
+    measure: Entity<HandMeasure>,
+    /// The display whose EDID size was last read.
+    size_source: Option<MonitorKey>,
+    size_read: Option<Task<()>>,
+    /// The prefilled field text and the exact size in meters it was rounded from.
+    size_exact: Option<(String, [f64; 2])>,
     screen_id: u8,
     session: Option<Session>,
     pattern: Option<PatternDisplay>,
@@ -62,19 +83,38 @@ impl ManualView {
         let monitors = workspace.read(cx).monitors.clone();
         let picker =
             cx.new(|cx| ScreenPicker::new(monitors.clone(), |p| card_title(p, "Display"), cx));
-        let width = cx.new(|cx| InputState::new(window, cx).placeholder("Width in mm"));
+        let size = cx.new(|cx| InputState::new(window, cx).placeholder("65"));
+        let measure = cx.new(|cx| HandMeasure::new(monitors.clone(), window, cx));
+        cx.subscribe_in(&measure, window, |this, _, event, window, cx| match event {
+            HandMeasureEvent::Applied(key, reading) => {
+                let [width_m, height_m] = reading.size_m(key.width, key.height);
+                let text = format!("{:.1}", width_m.hypot(height_m) / 0.0254);
+                this.size
+                    .update(cx, |input, cx| input.set_value(text, window, cx));
+            }
+            HandMeasureEvent::Stopped => {
+                this.error = Some(
+                    "The line or frame was closed, so the measurement stopped. Start it again."
+                        .into(),
+                );
+                cx.notify();
+            }
+        })
+        .detach();
+        cx.observe(&measure, |_, _, cx| cx.notify()).detach();
         let screen_id = monitors
             .read(cx)
             .selected_key()
             .and_then(|key| workspace.read(cx).calibrations.get(&key).copied())
             .unwrap_or(0);
-        cx.observe(&monitors, |this, monitors, cx| {
+        cx.observe_in(&monitors, window, |this, monitors, window, cx| {
             if this.session.is_none() {
                 this.screen_id = monitors
                     .read(cx)
                     .selected_key()
                     .and_then(|key| this.workspace.read(cx).calibrations.get(&key).copied())
                     .unwrap_or(0);
+                this.read_size(window, cx);
                 cx.notify();
             }
         })
@@ -82,11 +122,15 @@ impl ManualView {
         cx.observe(&workspace, |_, _, cx| cx.notify()).detach();
         cx.observe(&hub, |_, _, cx| cx.notify()).detach();
         cx.on_release(Self::close_pattern).detach();
-        Self {
+        let mut view = Self {
             hub,
             workspace,
             picker,
-            width,
+            size,
+            measure,
+            size_source: None,
+            size_read: None,
+            size_exact: None,
             screen_id,
             session: None,
             pattern: None,
@@ -97,7 +141,62 @@ impl ManualView {
             marker_light: None,
             capture: None,
             events: None,
+        };
+        view.read_size(window, cx);
+        view
+    }
+
+    /// Fills the diagonal from the display's saved calibration, else its EDID, unless the player typed one first.
+    fn read_size(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let key = self.workspace.read(cx).monitors.read(cx).selected_key();
+        if self.sight_only || key == self.size_source {
+            return;
         }
+        // A size entered for the previous display would be wrong for this one.
+        self.size
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.size_source.clone_from(&key);
+        self.size_exact = None;
+        let Some(key) = key else { return };
+        let saved = self.workspace.read(cx).calibrations.get(&key).copied();
+        let read = runtime::spawn(async move {
+            if let Some(id) = saved {
+                let screens = config::screen_calibrations_async().await;
+                let size = screens
+                    .calibrations
+                    .iter()
+                    .find(|(found, _)| *found == id)
+                    .and_then(|(_, screen)| manual::screen_size_m(screen));
+                if let Some([width_m, height_m]) = size {
+                    return Some([width_m, height_m]);
+                }
+            }
+            let finding = tokio::task::spawn_blocking(move || {
+                Finding::from_lookup(&display::lookup(
+                    key.name.as_deref(),
+                    (key.width, key.height),
+                ))
+            })
+            .await
+            .ok()?;
+            match finding.known_size()? {
+                KnownSize::Dimensions { width_m, height_m } => Some([width_m, height_m]),
+                KnownSize::Diagonal { .. } => None,
+            }
+        });
+        self.size_read = Some(cx.spawn_in(window, async move |this, cx| {
+            let Ok(Some(size_m)) = read.await else {
+                return;
+            };
+            let text = format!("{:.1}", size_m[0].hypot(size_m[1]) / 0.0254);
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.size.read(cx).value().trim().is_empty() {
+                    this.size_exact = Some((text.clone(), size_m));
+                    this.size
+                        .update(cx, |input, cx| input.set_value(text, window, cx));
+                }
+            });
+        }));
     }
 
     fn selected<'a>(&self, cx: &'a App) -> Option<&'a Device> {
@@ -119,6 +218,8 @@ impl ManualView {
             self.error = Some("Reconnect the tracker and try again.".into());
             return;
         };
+        // Only one picture may be up on the display at a time.
+        self.measure.update(cx, HandMeasure::cancel);
         let monitors = self.workspace.read(cx).monitors.read(cx);
         let (Some(key), Some(display)) = (monitors.selected_key(), monitors.selected_display(cx))
         else {
@@ -126,6 +227,7 @@ impl ManualView {
             return;
         };
         let aspect = f64::from(key.width) / f64::from(key.height);
+        let mut guessed = false;
         let size_m = if self.sight_only {
             let Some(&id) = self.workspace.read(cx).calibrations.get(&key) else {
                 self.error = Some("Calibrate this display first.".into());
@@ -134,14 +236,25 @@ impl ManualView {
             self.screen_id = id;
             [0.0; 2]
         } else {
-            let width = self.width.read(cx).value().trim().parse::<f64>().ok();
-            let Some(width) = width.filter(|w| (100.0..=10_000.0).contains(w)) else {
-                self.error = Some(
-                    "Enter the visible picture width in millimeters, from 100 to 10,000.".into(),
-                );
-                return;
-            };
-            [width * 0.001, width * 0.001 / aspect]
+            let typed = self.size.read(cx).value().trim().to_owned();
+            if typed.is_empty() {
+                guessed = true;
+                let width_mm = NOMINAL_DIAGONAL_MM * aspect / aspect.hypot(1.0);
+                [width_mm * 0.001, width_mm * 0.001 / aspect]
+            } else if let Some((text, exact)) = &self.size_exact
+                && *text == typed
+            {
+                *exact
+            } else {
+                let diagonal_mm = reference::parse_length_mm(&typed, Unit::Inches).ok();
+                let Some(diagonal_mm) = diagonal_mm.filter(|d| (254.0..=10_160.0).contains(d))
+                else {
+                    self.error = Some("Enter the screen size in inches, from 10 to 400.".into());
+                    return;
+                };
+                let width_mm = diagonal_mm * aspect / aspect.hypot(1.0);
+                [width_mm * 0.001, width_mm * 0.001 / aspect]
+            }
         };
         let (tx, mut rx) = mpsc::unbounded_channel();
         let Some(pattern) = pattern_window::open(
@@ -194,12 +307,25 @@ impl ManualView {
             device,
             display: key,
             size_m,
+            guessed,
             index: 0,
             fit: None,
         });
         if self.sight_only {
             self.start_aiming(cx);
         }
+    }
+
+    fn open_measure(&mut self, method: Method, cx: &mut Context<Self>) {
+        let Some(key) = self.workspace.read(cx).monitors.read(cx).selected_key() else {
+            self.error = Some("Select a connected display.".into());
+            cx.notify();
+            return;
+        };
+        self.error = None;
+        self.measure.update(cx, |measure, cx| {
+            measure.open(method, key, Target::default(), cx);
+        });
     }
 
     fn start_aiming(&mut self, cx: &mut Context<Self>) {
@@ -226,7 +352,12 @@ impl ManualView {
             return;
         };
         let tracker = client.device(session.device.clone());
-        let (sight_only, id, size_m) = (self.sight_only, self.screen_id, session.size_m);
+        let (sight_only, id, size_m, guessed) = (
+            self.sight_only,
+            self.screen_id,
+            session.size_m,
+            session.guessed,
+        );
         let (tx, mut rx) = watch::channel((0, "Aim at the dot", 0.0));
         let pending = AbortOnDropHandle::new(runtime::spawn(async move {
             let screen = if sight_only {
@@ -238,6 +369,18 @@ impl ManualView {
                         .find_map(|(saved, screen)| (saved == id).then_some(screen))
                         .ok_or("Calibrate this display first.")?,
                 )
+            } else {
+                None
+            };
+            let saved = if guessed {
+                let origin = tracker
+                    .sight_offset()
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .map(|[x, y]| f64::from(x.hypot(y)))
+                    .filter(|d| *d >= MIN_SCALE_OFFSET_M)
+                    .ok_or("Enter the screen size in inches. Leaving it empty needs a saved sight offset of at least 3 cm.")?;
+                Some(origin)
             } else {
                 None
             };
@@ -280,11 +423,23 @@ impl ManualView {
             }
             drop(frames);
             drop(tx);
-            match screen {
+            let fit = match screen {
                 Some(screen) => manual::solve_sight(&screen, &samples),
                 None => manual::solve(size_m, ticks, &samples),
             }
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string())?;
+            match saved {
+                Some(saved) => {
+                    let fitted = f64::from(fit.zero.translation.vector.xy().norm());
+                    if fitted < 1e-3 {
+                        return Err(
+                            "Could not tell the screen size. Enter it in inches.".to_owned()
+                        );
+                    }
+                    Ok(fit.rescaled((saved / fitted) as f32))
+                }
+                None => Ok(fit),
+            }
         }));
         self.capture = Some(cx.spawn(async move |this, cx| {
             while rx.changed().await.is_ok() {
@@ -533,11 +688,32 @@ impl Render for ManualView {
             }
             body = body.child(self.picker.clone());
             if !self.sight_only {
-                body = body.child(card(p).gap_3()
-                    .child(card_title(p, "Screen and visible width"))
-                    .child(div().flex().flex_wrap().gap_2().children(screens))
-                    .child("Measure the lit picture from left to right, excluding the bezel. Use a flat, upright display.")
-                    .child(div().w(px(200.)).child(Input::new(&self.width))));
+                body = body
+                    .child(card(p).gap_3()
+                        .child(card_title(p, "Screen"))
+                        .child(div().flex().flex_wrap().gap_2().children(screens)))
+                    .child(card(p).gap_3()
+                        .child(card_title(p, "Screen size"))
+                        .child(div().flex().items_center().gap_4()
+                            .child(icon(Icon::ScreenSize, 64.0, p.fg_muted))
+                            .child(div().flex_1().min_w_0().flex().flex_col().gap_2()
+                                .child("Inches, corner to corner, as listed on the box. If the display reports its size, Desktop fills it in. You can leave it empty once the tracker has a saved sight offset. Use a flat, upright display.")
+                                .child(div().w(px(200.)).child(Input::new(&self.size)))))
+                        .children(
+                            (!self.measure.read(cx).is_open()).then(|| {
+                                let view = cx.entity();
+                                prompt(
+                                    p,
+                                    "Measure the size by hand",
+                                    "Use this when the display reports no size or the number looks wrong. Measure the screen with a tape measure or a credit card. It takes about a minute.",
+                                    false,
+                                    move |method, cx| {
+                                        view.update(cx, |this, cx| this.open_measure(method, cx));
+                                    },
+                                )
+                            }),
+                        )
+                        .children(self.measure.read(cx).is_shown().then(|| self.measure.clone())));
             }
             let workspace = self.workspace.read(cx);
             let calibrated = workspace

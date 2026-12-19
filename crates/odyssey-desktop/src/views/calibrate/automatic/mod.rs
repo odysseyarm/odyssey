@@ -9,6 +9,7 @@ mod attempt_bundle;
 mod attempt_button;
 mod calibrate_automatic;
 mod camera_support;
+pub(crate) mod hand_measure;
 pub(crate) mod hints;
 mod illustrations;
 pub(crate) mod kind;

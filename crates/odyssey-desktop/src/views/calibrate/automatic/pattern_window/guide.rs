@@ -10,10 +10,11 @@ use odyssey_autocalib::manual::TICKS;
 use odyssey_autocalib::placement::tracker_order;
 use tokio::sync::mpsc::UnboundedSender;
 
-use super::marker_art::marker;
+use super::marker_art::{HEIGHT_RATIO, marker};
 use super::mode::PatternEvent;
 use super::screen::PatternView;
 use crate::components::ui::{ButtonKind, button};
+use crate::components::wizard::with_alpha;
 use crate::theme::{MOTION_MOVEMENT, Palette, RADIUS_LG};
 
 type Layout = [[f64; 2]; 6];
@@ -26,6 +27,7 @@ const SIDES: Layout = [
     [1.0, 0.72],
 ];
 const HANDLE: f32 = 76.0;
+const EDGES: [u8; 6] = [1, 2, 3, 4, 1, 2];
 
 #[derive(Clone, Copy, PartialEq)]
 enum Choice {
@@ -37,6 +39,8 @@ enum Choice {
 pub(super) struct Guide {
     choice: Choice,
     ticks: Layout,
+    /// The numbered edge of each marker that sits against the picture.
+    edges: [u8; 6],
     from: Layout,
     changed: Instant,
     selected: usize,
@@ -48,7 +52,8 @@ fn viewport(window: &Window) -> [f32; 2] {
     [size.width.into(), size.height.into()]
 }
 
-fn problem(ticks: &Layout, [w, h]: [f32; 2]) -> Option<&'static str> {
+fn problem(ticks: &Layout, edges: [u8; 6], size: [f32; 2]) -> Option<&'static str> {
+    let [w, h] = size;
     let points = ticks.map(|[u, v]| Point2::new(u * f64::from(w), v * f64::from(h)));
     for (i, a) in points.iter().enumerate() {
         if points[..i]
@@ -58,24 +63,34 @@ fn problem(ticks: &Layout, [w, h]: [f32; 2]) -> Option<&'static str> {
             return Some("Move the markers farther apart.");
         }
     }
+    for i in 0..6 {
+        if (0..i).any(|j| edges[i] == edges[j] && side(ticks[i], size) == side(ticks[j], size)) {
+            return Some(
+                "Turn the markers so no two along one edge have the same number against it.",
+            );
+        }
+    }
     tracker_order(&points)
         .err()
         .map(|_| "Line up three markers across the top. Keep the others below them.")
 }
 
-// The front reads clockwise from edge 1. The edge facing the picture depends on the bezel.
-fn orientation([u, v]: [f64; 2], [w, h]: [f32; 2], index: usize) -> (u8, u8) {
+/// The screen side nearest `tick`: 0 top, 1 right, 2 bottom, 3 left.
+fn side([u, v]: [f64; 2], [w, h]: [f32; 2]) -> u8 {
     let distances = [
         v * f64::from(h),
         (1.0 - u) * f64::from(w),
         (1.0 - v) * f64::from(h),
         u * f64::from(w),
     ];
-    let side = (0..4)
+    (0..4)
         .min_by(|&a, &b| distances[a].total_cmp(&distances[b]))
-        .unwrap_or(0) as u8;
-    let edge = [1, 2, 3, 4, 1, 2][index];
-    ((side + 7 - edge) % 4, edge)
+        .unwrap_or(0) as u8
+}
+
+// The front reads clockwise from edge 1, so this turn puts `edge` toward the picture.
+fn turn_for(tick: [f64; 2], size: [f32; 2], edge: u8) -> u8 {
+    (side(tick, size) + 7 - edge) % 4
 }
 
 impl Guide {
@@ -83,6 +98,7 @@ impl Guide {
         Self {
             choice: Choice::Standard,
             ticks: TICKS,
+            edges: EDGES,
             from: TICKS,
             changed: Instant::now(),
             selected: 0,
@@ -91,7 +107,8 @@ impl Guide {
     }
 
     pub(super) fn positions(&self, window: &Window) -> Option<Layout> {
-        (!self.dragging && problem(&self.ticks, viewport(window)).is_none()).then_some(self.ticks)
+        (!self.dragging && problem(&self.ticks, self.edges, viewport(window)).is_none())
+            .then_some(self.ticks)
     }
 
     fn choose(&mut self, choice: Choice) {
@@ -99,11 +116,19 @@ impl Guide {
         self.changed = Instant::now();
         self.choice = choice;
         self.dragging = false;
-        self.ticks = match choice {
-            Choice::Standard => TICKS,
-            Choice::Sides => SIDES,
-            Choice::Freeform => self.ticks,
+        (self.ticks, self.edges) = match choice {
+            Choice::Standard => (TICKS, EDGES),
+            Choice::Sides => (SIDES, EDGES),
+            Choice::Freeform => (self.ticks, self.edges),
         };
+    }
+
+    fn rotate(&mut self, index: usize) {
+        if self.choice != Choice::Freeform {
+            self.choose(Choice::Freeform);
+        }
+        self.selected = index;
+        self.edges[index] = self.edges[index] % 4 + 1;
     }
 
     fn drag(&mut self, event: &MouseMoveEvent, window: &Window) {
@@ -146,6 +171,7 @@ impl Guide {
             "t" => self.choose(Choice::Standard),
             "s" => self.choose(Choice::Sides),
             "f" => self.choose(Choice::Freeform),
+            "r" => self.rotate(self.selected),
             "space" if self.choice == Choice::Freeform => self.selected = (self.selected + 1) % 6,
             "up" | "right" | "down" | "left" if self.choice == Choice::Freeform => {
                 let axis = usize::from(matches!(key, "up" | "down"));
@@ -172,7 +198,7 @@ impl Guide {
     ) -> AnyElement {
         let p = Palette::for_appearance(WindowAppearance::Dark);
         let size = viewport(window);
-        let error = problem(&self.ticks, size);
+        let error = problem(&self.ticks, self.edges, size);
         let phase = if cx.reduce_motion() || self.dragging {
             3.0
         } else {
@@ -211,10 +237,12 @@ impl Guide {
                 "Keep the top three in place. Move one to the left and two to the right."
             }
             Choice::Freeform => {
-                "Drag a guide, or press Space to select one and the arrow keys to move it."
+                "Drag a guide to move it. Right-click it or press R to turn it. Space selects the next one."
             }
         };
-        let (turn, edge) = orientation(self.ticks[self.selected], size, self.selected);
+        let edge = self.edges[self.selected];
+        let turn = turn_for(self.ticks[self.selected], size, edge);
+        let facing = (turn + edge - 1) % 4;
         let mut panel = div()
             .flex()
             .flex_col()
@@ -230,14 +258,70 @@ impl Guide {
             )
             .child(choices)
             .child(div().text_color(p.fg_muted).child(hint));
+        if self.choice == Choice::Freeform {
+            panel = panel.child(
+                button(
+                    "turn-marker",
+                    "Turn selected marker",
+                    ButtonKind::Secondary,
+                    &p,
+                )
+                .on_click(cx.listener(|view, _, _, cx| {
+                    if let Some(guide) = &mut view.guide {
+                        guide.rotate(guide.selected);
+                        cx.notify();
+                    }
+                })),
+            );
+        }
         if size[1] >= 650.0 && size[0] >= 690.0 {
-            let example = |progress| {
+            let example = |progress, picture: bool| {
+                let (bw, bh) = (188.0, 184.0);
+                let (w, h) = if turn.is_multiple_of(2) {
+                    (116.0, 116.0 * HEIGHT_RATIO)
+                } else {
+                    (116.0 * HEIGHT_RATIO, 116.0)
+                };
+                let (left, top, width, height) = match facing {
+                    0 => (0.0, 0.0, bw, (bh - h) / 2.0),
+                    1 => (f32::midpoint(bw, w), 0.0, (bw - w) / 2.0, bh),
+                    2 => (0.0, f32::midpoint(bh, h), bw, (bh - h) / 2.0),
+                    _ => (0.0, 0.0, (bw - w) / 2.0, bh),
+                };
+                let edge_line = |s: gpui::Div| match facing {
+                    0 => s.border_b_2(),
+                    1 => s.border_l_2(),
+                    2 => s.border_t_2(),
+                    _ => s.border_r_2(),
+                };
                 div()
-                    .w(px(188.0))
-                    .h(px(184.0))
+                    .relative()
+                    .w(px(bw))
+                    .h(px(bh))
                     .flex()
                     .items_center()
                     .justify_center()
+                    .children(picture.then(|| {
+                        edge_line(
+                            div()
+                                .absolute()
+                                .left(px(left))
+                                .top(px(top))
+                                .w(px(width))
+                                .h(px(height))
+                                .bg(p.surface)
+                                .border_color(p.accent),
+                        )
+                        .child(
+                            div()
+                                .absolute()
+                                .right(px(6.0))
+                                .bottom(px(4.0))
+                                .text_xs()
+                                .text_color(p.fg_muted)
+                                .child("Picture"),
+                        )
+                    }))
                     .child(marker(turn, edge, 116.0, progress, &p))
             };
             panel = panel.child(
@@ -245,19 +329,19 @@ impl Guide {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(example(1.0))
+                    .child(example(1.0, false))
                     .child(
                         div()
                             .text_sm()
                             .text_color(p.fg_muted)
                             .child("Back  →  Front"),
                     )
-                    .child(example(flip)),
+                    .child(example(flip, true)),
             );
         }
-        panel = panel.child(div().text_color(if error.is_some() { p.warning_ink } else { p.fg }).child(error.unwrap_or("Check the numbers on the back. Point each highlighted edge toward the picture.")))
+        panel = panel.child(div().text_color(if error.is_some() { p.warning_ink } else { p.fg }).child(error.unwrap_or("Place each marker just outside the picture, with its highlighted number against the picture's edge.")))
             .child(button("start-aim", "Start aiming", ButtonKind::Primary, &p).disabled(error.is_some() || self.dragging).on_click(move |_, _, _| { let _ = events.send(PatternEvent::Capture); }))
-            .child(div().text_xs().text_color(p.fg_muted).child("T / S / F  ·  Layout      Enter  ·  Start      Esc  ·  Cancel"));
+            .child(div().text_xs().text_color(p.fg_muted).child("T / S / F  ·  Layout      R  ·  Turn      Enter  ·  Start      Esc  ·  Cancel"));
         let mut root = div()
             .relative()
             .size_full()
@@ -268,6 +352,15 @@ impl Guide {
             .flex_col()
             .items_center()
             .justify_center()
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .border_2()
+                    .border_color(with_alpha(p.accent, 0.55)),
+            )
             .child(panel)
             .on_mouse_move(cx.listener(|view, event: &MouseMoveEvent, window, cx| {
                 if let Some(guide) = &mut view.guide
@@ -292,39 +385,62 @@ impl Guide {
             .filter(|&i| i != self.selected)
             .chain([self.selected])
         {
-            let tick = self.ticks[i];
-            let (turn, edge) = orientation(tick, size, i);
-            let offset = |axis: usize| {
+            let edge = self.edges[i];
+            let at = [0, 1].map(|axis| {
                 let start = self.from[i][axis] as f32;
-                let value = start + (tick[axis] as f32 - start) * travel;
-                px((value * size[axis] - HANDLE / 2.0).clamp(0.0, (size[axis] - HANDLE).max(0.0)))
+                start + (self.ticks[i][axis] as f32 - start) * travel
+            });
+            let turn = turn_for(at.map(f64::from), size, edge);
+            let offset = |axis: usize| {
+                px((at[axis] * size[axis] - HANDLE / 2.0).clamp(0.0, size[axis] - HANDLE))
             };
+            let gap = |nearest: u8| match nearest {
+                0 => at[1] * size[1],
+                1 => (1.0 - at[0]) * size[0],
+                2 => (1.0 - at[1]) * size[1],
+                _ => at[0] * size[0],
+            };
+            let nearest = side(at.map(f64::from), size);
+            let flush = (gap(nearest) < HANDLE / 2.0).then_some(nearest);
             let selected = self.choice == Choice::Freeform && i == self.selected;
             root = root.child(
-                div()
-                    .absolute()
-                    .left(offset(0))
-                    .top(offset(1))
-                    .size(px(HANDLE))
-                    .rounded(px(RADIUS_LG))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .bg(if selected { p.accent_soft } else { p.canvas })
-                    .hover(move |s| s.bg(p.surface_hover))
-                    .child(marker(turn, edge, 64.0, 0.0, &p))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |view, _: &MouseDownEvent, _, cx| {
-                            if let Some(guide) = &mut view.guide {
-                                guide.choose(Choice::Freeform);
-                                guide.selected = i;
-                                guide.dragging = true;
-                                cx.notify();
-                            }
-                        }),
-                    ),
+                match flush {
+                    Some(0) => div().items_start().justify_center(),
+                    Some(1) => div().items_center().justify_end(),
+                    Some(2) => div().items_end().justify_center(),
+                    Some(_) => div().items_center().justify_start(),
+                    None => div().items_center().justify_center(),
+                }
+                .absolute()
+                .left(offset(0))
+                .top(offset(1))
+                .size(px(HANDLE))
+                .rounded(px(RADIUS_LG))
+                .flex()
+                .cursor_pointer()
+                .bg(if selected { p.accent_soft } else { p.canvas })
+                .hover(move |s| s.bg(p.surface_hover))
+                .child(marker(turn, edge, 64.0, 0.0, &p))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |view, _: &MouseDownEvent, _, cx| {
+                        if let Some(guide) = &mut view.guide {
+                            guide.choose(Choice::Freeform);
+                            guide.selected = i;
+                            guide.dragging = true;
+                            cx.notify();
+                        }
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |view, _: &MouseDownEvent, _, cx| {
+                        if let Some(guide) = &mut view.guide {
+                            guide.rotate(i);
+                            cx.notify();
+                        }
+                    }),
+                ),
             );
         }
         root.into_any_element()
@@ -333,25 +449,23 @@ impl Guide {
 
 #[cfg(test)]
 mod tests {
-    use super::{SIDES, TICKS, orientation, problem};
+    use super::{EDGES, SIDES, TICKS, problem, side, turn_for};
 
     #[test]
-    fn presets_keep_distinct_edges_in_each_row_and_reject_overlap() {
+    fn presets_face_the_picture_and_reject_overlap_or_repeated_edges() {
         let size = [1920.0, 1080.0];
-        for (ticks, sides) in [(TICKS, [2, 2, 2, 0, 0, 0]), (SIDES, [2, 2, 2, 1, 3, 3])] {
-            assert_eq!(problem(&ticks, size), None);
-            for (i, tick) in ticks.into_iter().enumerate() {
-                let (turn, edge) = orientation(tick, size, i);
-                assert_eq!((turn + edge - 1) % 4, sides[i]);
-                for (j, other) in ticks[..i].iter().enumerate() {
-                    if sides[i] == sides[j] {
-                        assert_ne!(edge, orientation(*other, size, j).1);
-                    }
-                }
+        for ticks in [TICKS, SIDES] {
+            assert_eq!(problem(&ticks, EDGES, size), None);
+            for (tick, edge) in ticks.into_iter().zip(EDGES) {
+                let facing = (turn_for(tick, size, edge) + edge - 1) % 4;
+                assert_eq!(facing, (side(tick, size) + 2) % 4);
             }
         }
-        let mut bad = SIDES;
-        bad[4] = bad[5];
-        assert!(problem(&bad, size).is_some());
+        let mut overlap = SIDES;
+        overlap[4] = overlap[5];
+        assert!(problem(&overlap, EDGES, size).is_some());
+        let mut repeated = EDGES;
+        repeated[1] = repeated[0];
+        assert!(problem(&TICKS, repeated, size).is_some());
     }
 }

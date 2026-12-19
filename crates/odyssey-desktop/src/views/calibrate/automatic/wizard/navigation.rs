@@ -7,6 +7,7 @@ use tokio_util::task::AbortOnDropHandle;
 use super::{Stage, Wizard};
 use crate::hub::HubHandle;
 use crate::runtime;
+use crate::views::calibrate::automatic::hand_measure::HandMeasure;
 use crate::views::calibrate::automatic::pattern_window::PatternMode;
 use crate::views::calibrate::automatic::worker::{Command, Failure, FailureKind};
 
@@ -14,7 +15,7 @@ impl Wizard {
     pub(crate) fn set_stage(&mut self, stage: Stage, cx: &mut Context<Self>) {
         self.stage = stage;
         if stage != Stage::Setup {
-            self.cancel_helper(cx);
+            self.measure.update(cx, HandMeasure::cancel);
             self.camera_poll = None;
         } else if self.camera_poll.is_none() {
             self.camera_poll = Some(Self::poll_cameras(cx));

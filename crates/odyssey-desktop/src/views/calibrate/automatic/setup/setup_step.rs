@@ -55,7 +55,7 @@ impl SetupStep {
             screen_picker: cx
                 .new(|cx| ScreenPicker::new(monitors, |p| heading(p, "2. Which display?"), cx)),
             size_box: cx.new(|cx| SizeBox::new(wizard.clone(), window, cx)),
-            helper: cx.new(|cx| ReferenceHelper::new(wizard.clone(), window, cx)),
+            helper: cx.new(|cx| ReferenceHelper::new(wizard.clone(), cx)),
             scale_board: cx.new(ScaleBoardInfo::new),
             sdk_note: cx.new(|cx| SdkVersionNote::new(wizard.clone(), cx)),
             sdk_row: cx.new(|cx| DownloadedSdkRow::new(wizard.clone(), cx)),

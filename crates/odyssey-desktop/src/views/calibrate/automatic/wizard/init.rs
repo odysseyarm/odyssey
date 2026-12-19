@@ -2,7 +2,7 @@
 
 use std::rc::Rc;
 
-use gpui::{Context, Task, Window};
+use gpui::{AppContext as _, Context, Task, Window};
 use odyssey_autocalib::camera::CaptureSettings;
 use odyssey_autocalib::display::{self, DisplayLookup, LookupNote, LookupSource};
 use odyssey_autocalib::session::{Correction, SessionOptions, corrections};
@@ -14,6 +14,7 @@ use crate::cli::CalibrateArgs;
 use crate::hub::HubHandle;
 use crate::runtime;
 use crate::ui_state::UiStateWriter;
+use crate::views::calibrate::automatic::hand_measure::{HandMeasure, HandMeasureEvent};
 use crate::views::calibrate::automatic::kind::Finding;
 use crate::views::calibrate::automatic::pattern_window::PatternEvent;
 use crate::views::calibrate::automatic::screens::{SCREEN_COUNT, saved_screens};
@@ -54,6 +55,11 @@ impl Wizard {
             .clone()
             .map(|key| Self::finding_task(key, demo, cx));
 
+        let measure = cx.new(|cx| HandMeasure::new(monitors.clone(), window, cx));
+        cx.subscribe(&measure, |this, _, event: &HandMeasureEvent, cx| {
+            this.on_measure_event(event, cx);
+        })
+        .detach();
         cx.observe(&monitors, |this, _, cx| this.sync_selection(cx))
             .detach();
         // Auto-start waits for the hub to connect, which follows server start.
@@ -106,8 +112,7 @@ impl Wizard {
             finding: None,
             manual_size: args.diagonal_in.is_some(),
             reference: None,
-            helper: None,
-            helper_problem: None,
+            measure,
             use_measured: false,
             notes: Vec::new(),
             list_pending: false,
@@ -227,8 +232,7 @@ impl Wizard {
         })
     }
 
-    /// Follows the monitor choice: a new monitor needs its own size read and
-    /// closes a helper whose picture is on the old one. A list refresh that
+    /// Follows the monitor choice: a new monitor needs its own size read. A list refresh that
     /// leaves the choice alone changes nothing.
     pub(super) fn sync_selection(&mut self, cx: &mut Context<Self>) {
         let key = self.monitors.read(cx).selected_key();
@@ -237,13 +241,6 @@ impl Wizard {
             return;
         }
         self.selected.clone_from(&key);
-        let moved = self
-            .helper
-            .as_ref()
-            .is_some_and(|helper| Some(&helper.monitor) != key.as_ref());
-        if moved {
-            self.cancel_helper(cx);
-        }
         self.finding = None;
         self.finding_task = key.map(|key| Self::finding_task(key, self.demo, cx));
     }

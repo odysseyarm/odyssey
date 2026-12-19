@@ -2,7 +2,7 @@ use gpui::{AnyElement, FontWeight, IntoElement as _, ParentElement as _, Styled 
 
 use crate::theme::Palette;
 
-const HEIGHT_RATIO: f32 = 41.0 / 56.0;
+pub(super) const HEIGHT_RATIO: f32 = 41.0 / 56.0;
 const APERTURE_X: f32 = 21.77 / 56.0;
 const APERTURE_Y: f32 = 13.5 / 41.0;
 
