@@ -221,7 +221,9 @@ where
         fifo_watermark: 1,
         ..icm426xx::Config::default()
     };
-    let imu = imu.initialize(Delay, imu_config).await.unwrap();
+    let mut imu = imu.initialize(Delay, imu_config).await.unwrap();
+    embassy_time::Timer::after(atslite_common::icm_fifo::GYRO_START_UP).await;
+    imu.reset_fifo().await.unwrap();
 
     defmt::info!("ICM42688 initialized (WHO_AM_I {=u8:#x})", imu.who_am_i());
 

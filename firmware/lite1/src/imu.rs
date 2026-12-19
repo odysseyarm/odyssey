@@ -152,12 +152,14 @@ pub async fn init<T: timer::Instance, C: gpiote::Channel>(
             fifo_watermark: 1,
             ..icm426xx::Config::default()
         };
-        if let Ok(Ok(driver)) = with_timeout(
-            Duration::from_millis(250),
-            ICM42688::new(icm_spi).initialize(Delay, imu_config),
-        )
-        .await
-        {
+        let started = with_timeout(Duration::from_millis(250), async {
+            let mut driver = ICM42688::new(icm_spi).initialize(Delay, imu_config).await?;
+            embassy_time::Timer::after(atslite_common::icm_fifo::GYRO_START_UP).await;
+            driver.reset_fifo().await?;
+            Ok::<_, icm426xx::Error<_>>(driver)
+        })
+        .await;
+        if let Ok(Ok(driver)) = started {
             match lsm::Lsm6dsv320xSensor::standby(&mut lsm_spi) {
                 Ok(()) | Err(lsm::LsmError::WrongWhoAmI) => {}
                 Err(error) => return Err(InitError::Lsm(error)),
