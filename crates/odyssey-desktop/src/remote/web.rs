@@ -20,10 +20,10 @@ pub(super) struct Choice {
 fn choices(title: &str, action: &str, options: &[Choice], busy: bool) -> Element {
     rsx! {
         section {
-            h2 { "{title}" }
+            h2 { {title} }
             if options.is_empty() { p { "None connected" } }
             form { action: "/action", method: "post",
-                input { r#type: "hidden", name: "action", value: "{action}" }
+                input { r#type: "hidden", name: "action", value: action }
                 for item in options {
                     button { name: "id", value: "{item.id}", disabled: busy, aria_pressed: "{item.selected}",
                         "{item.label}"
@@ -73,7 +73,7 @@ pub(super) fn page(reply: &Reply) -> Response {
         }
         Reply::State(state) => controls(state),
         Reply::Error(message) => {
-            rsx! { section { p { "{message}" } a { href: "/", "Return to Remote" } } }
+            rsx! { section { p { {message.as_str()} } a { href: "/", "Return to Remote" } } }
         }
         Reply::Done => unreachable!(),
     };
