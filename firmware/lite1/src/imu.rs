@@ -10,7 +10,9 @@ use embassy_nrf::timer::{self, Timer};
 use embassy_time::{Delay, Duration, with_timeout};
 use embedded_hal_async::spi::SpiDevice;
 use embedded_hal_bus::spi::ExclusiveDevice;
-use icm426xx::{ICM42688, Ready};
+use icm426xx::{
+    Device, ICM42688, Icm42688, InterruptPolarity, OutputDataRate, Pin9Function, Ready,
+};
 
 use crate::pins::{Icm42688p, Lsm6dsv320x};
 use crate::sensors::{Imu, SensorInterrupt};
@@ -20,6 +22,7 @@ use crate::{Irqs, lsm};
 pub type IcmDriver = ICM42688<
     ExclusiveDevice<Spim<'static, embassy_nrf::mode::Async>, Output<'static>, Delay>,
     Ready,
+    Icm42688,
 >;
 
 /// IMU startup failed before a usable motion stream was available.
@@ -29,31 +32,14 @@ pub enum InitError {
     Lsm(lsm::LsmError),
 }
 
-const VALID_ODRS_ICM42688: &[(u16, icm426xx::config::AccelOdr)] = {
-    use icm426xx::config::AccelOdr;
-    &[
-        (2, AccelOdr::_1_5625Hz),
-        (3, AccelOdr::_3_125Hz),
-        (6, AccelOdr::_6_25Hz),
-        (13, AccelOdr::_12_5Hz),
-        (25, AccelOdr::_25Hz),
-        (50, AccelOdr::_50Hz),
-        (100, AccelOdr::_100Hz),
-        (200, AccelOdr::_200Hz),
-        (500, AccelOdr::_500Hz),
-        (1000, AccelOdr::_1kHz),
-        (2000, AccelOdr::_2kHz),
-        (4000, AccelOdr::_4kHz),
-        (8000, AccelOdr::_8kHz),
-        (16000, AccelOdr::_16kHz),
-        (32000, AccelOdr::_32kHz),
-    ]
-};
+const VALID_ODRS_ICM42688: &[u16] = &[
+    2, 3, 6, 13, 25, 50, 100, 200, 500, 1000, 2000, 4000, 8000, 16000, 32000,
+];
 
 fn nearest_odr_index(hz: u16) -> usize {
     let mut best = 0;
-    for (i, &(val, _)) in VALID_ODRS_ICM42688.iter().enumerate() {
-        let curr_diff = (hz as i32 - VALID_ODRS_ICM42688[best].0 as i32).unsigned_abs();
+    for (i, &val) in VALID_ODRS_ICM42688.iter().enumerate() {
+        let curr_diff = (hz as i32 - VALID_ODRS_ICM42688[best] as i32).unsigned_abs();
         let new_diff = (hz as i32 - val as i32).unsigned_abs();
         if new_diff < curr_diff {
             best = i;
@@ -64,7 +50,7 @@ fn nearest_odr_index(hz: u16) -> usize {
 
 /// Rounds `hz` to the nearest report rate the ICM-42688-P supports.
 pub fn round_report_hz(hz: u16) -> u16 {
-    VALID_ODRS_ICM42688[nearest_odr_index(hz)].0
+    VALID_ODRS_ICM42688[nearest_odr_index(hz)]
 }
 
 /// Selects ICM when its identity matches, otherwise initializes the LSM.
@@ -139,8 +125,7 @@ pub async fn init<T: timer::Instance, C: gpiote::Channel>(
         .transfer_in_place(&mut identity)
         .await
         .map_err(|_| InitError::Spi)?;
-    // Match the WHO_AM_I value accepted by the locked icm426xx driver.
-    if identity[1] == 0xdb {
+    if Icm42688::WHO_AM_I.contains(&identity[1]) {
         let clkin_ch = gpiote::OutputChannel::new(
             clkin_gpiote_ch,
             icm_pins.clkin,
@@ -158,18 +143,15 @@ pub async fn init<T: timer::Instance, C: gpiote::Channel>(
         ppi_ch.enable();
         timer.start();
 
-        let mut imu_config = icm426xx::Config::default();
-        {
-            use icm426xx::config::{AccelMode, Drive, GyroOdr, Pin9Function, Polarity};
-            // Sampled faster than reported; object mode sums the samples into each report.
-            imu_config.gyro.odr = GyroOdr::_1kHz;
-            imu_config.accel.odr = icm426xx::config::AccelOdr::_1kHz;
-            imu_config.accel.mode = AccelMode::LowNoise;
-            imu_config.int1.drive = Drive::PushPull;
-            imu_config.int1.polarity = Polarity::ActiveLow;
-            imu_config.pin9.function = Pin9Function::CLKIN;
-            imu_config.fifo_watermark = 1;
-        }
+        // Sampled faster than reported; object mode sums the samples into each report.
+        let imu_config = icm426xx::Config {
+            rate: OutputDataRate::Hz1000,
+            int1_polarity: InterruptPolarity::ActiveLow,
+            pin9_function: Pin9Function::Clkin,
+            // Interrupt on every packet.
+            fifo_watermark: 1,
+            ..icm426xx::Config::default()
+        };
         if let Ok(Ok(driver)) = with_timeout(
             Duration::from_millis(250),
             ICM42688::new(icm_spi).initialize(Delay, imu_config),
@@ -183,7 +165,7 @@ pub async fn init<T: timer::Instance, C: gpiote::Channel>(
             timer.persist();
             ppi_ch.persist();
             clkin_ch.persist();
-            defmt::info!("ICM42688 selected");
+            defmt::info!("ICM42688 selected (WHO_AM_I {=u8:#x})", driver.who_am_i());
             return Ok((
                 Imu::Icm(crate::sensors::Icm42688Sensor::new(driver)),
                 SensorInterrupt { int1: icm_int },

@@ -94,7 +94,7 @@ nrf-fuel-gauge = { git = "https://github.com/a6b6f64a/nrf-fuel-gauge" }
 nrfxlib-sys = { git = "https://github.com/a6b6f64a/nrfxlib-sys", features = ["nrf_fuel_gauge", "nrf5340"] }
 
 # IMU
-icm426xx = { git = "https://github.com/a6b6f64a/icm426xx", default-features = false, features = ["async"] }
+icm426xx = { git = "https://github.com/a6b6f64a/icm426xx", branch = "integration", default-features = false, features = ["async"] }
 
 # Vision sensor
 pag7665qn = { path = "../pag7665qn" }
