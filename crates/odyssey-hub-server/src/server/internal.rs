@@ -1,13 +1,14 @@
+use nalgebra::{Isometry3, Matrix3, Point2, Point3, Translation3, UnitQuaternion, Vector3};
 use odyssey_hub_common as common;
 use odyssey_hub_server_interface::internal_server::Internal;
 use odyssey_hub_server_interface::{
-    Bond, CancelDonglePairingRequest, CancelPairingRequest, ClearBondRequest,
-    ClearDongleBondsRequest, Device, DongleListReply, EmptyReply, EmptyRequest, ExchangeOtaReply,
-    ExchangeOtaRequest, ListBondsReply, ListBondsRequest, MarkerOtaReply, MarkerOtaRequest,
-    PairSystemBluetoothReply, PairSystemBluetoothRequest, ReadConfigReply, ReadConfigRequest,
-    RemoveBondRequest, SetDeviceNameRequest, SetTransportModeRequest, StartDonglePairingRequest,
-    StartPairingRequest, SubscribeDongleListRequest, SystemPairingResult, TransportModeReply,
-    WriteConfigRequest,
+    AimCalibrationRequest, AimFrame, Bond, CancelDonglePairingRequest, CancelPairingRequest,
+    ClearBondRequest, ClearDongleBondsRequest, Device, DongleListReply, EmptyReply, EmptyRequest,
+    ExchangeOtaReply, ExchangeOtaRequest, ListBondsReply, ListBondsRequest, MarkerOtaReply,
+    MarkerOtaRequest, PairSystemBluetoothReply, PairSystemBluetoothRequest, ReadConfigReply,
+    ReadConfigRequest, RemoveBondRequest, SetDeviceNameRequest, SetTransportModeRequest,
+    SightOffsetReply, StartDonglePairingRequest, StartPairingRequest, SubscribeDongleListRequest,
+    SystemPairingResult, TransportModeReply, Vector2, WriteConfigRequest, ZeroRequest,
 };
 use tokio::sync::mpsc;
 use tokio_stream::StreamExt as _;
@@ -18,7 +19,7 @@ use super::HubServer;
 use super::device_uuid::{requested_uuid, uuid_from_bytes};
 use super::hub_server::SUBSCRIPTION_BUFFER;
 use super::rpc_error::RpcError;
-use super::service::{ok_empty, request_byte};
+use super::service::{ok_empty, request_byte, tracking_event_from_proto};
 use crate::accessories::ResetMarkerModeError;
 use crate::device_tasks::{DeviceTaskMessage, DongleTaskMessage, SystemPairingOutcome};
 
@@ -28,6 +29,133 @@ impl Internal for HubServer {
         ReceiverStream<Result<odyssey_hub_server_interface::AccessoryRadiosReply, Status>>;
     type SubscribeDongleListStream = ReceiverStream<Result<DongleListReply, Status>>;
     type StreamImagesStream = crate::device_tasks::image_stream::ImageResponseStream;
+    type SubscribeAimsStream = futures::stream::BoxStream<'static, Result<AimFrame, Status>>;
+
+    async fn rezero(
+        &self,
+        request: tonic::Request<ZeroRequest>,
+    ) -> Result<Response<EmptyReply>, Status> {
+        let request = request.into_inner();
+        let task = self.device_task("rezero", requested_uuid(request.device)?)?;
+        let target = request.target.ok_or(RpcError::MissingField("target"))?;
+        let event = request
+            .tracking_event
+            .map(tracking_event_from_proto)
+            .transpose()?;
+        task.send_now(DeviceTaskMessage::Zero(
+            None,
+            Point2::new(target.x, target.y),
+            event,
+        ))?;
+        Ok(ok_empty())
+    }
+
+    async fn subscribe_aims(
+        &self,
+        request: tonic::Request<Device>,
+    ) -> Result<Response<Self::SubscribeAimsStream>, Status> {
+        let task = self.device_task(
+            "subscribe_aims",
+            requested_uuid(Some(request.into_inner()))?,
+        )?;
+        let frames = task.request(DeviceTaskMessage::SubscribeAims).await?;
+        let stream = futures::stream::unfold(frames, |mut frames| async move {
+            frames.changed().await.ok()?;
+            let points = *frames.borrow_and_update();
+            let rays = points
+                .into_iter()
+                .flatten()
+                .map(|p| p.coords.into())
+                .collect();
+            Some((Ok(AimFrame { rays }), frames))
+        });
+        Ok(Response::new(Box::pin(stream)))
+    }
+
+    async fn save_aim_calibration(
+        &self,
+        request: tonic::Request<AimCalibrationRequest>,
+    ) -> Result<Response<EmptyReply>, Status> {
+        let request = request.into_inner();
+        let task = self.device_task("save_aim_calibration", requested_uuid(request.device)?)?;
+        let screen_id = request_byte(
+            request.screen_id,
+            odyssey_common::MAX_SCREEN_ID,
+            "screen_id",
+        )?;
+        let origin = request
+            .sight_origin_m
+            .ok_or(RpcError::MissingField("sight_origin_m"))?;
+        let direction: Vector3<f32> = request
+            .sight_direction
+            .ok_or(RpcError::MissingField("sight_direction"))?
+            .into();
+        if !(origin.x.hypot(origin.y) <= 1.0
+            && direction.z > 0.0
+            && (direction.norm() - 1.0).abs() < 1e-4)
+        {
+            return Err(RpcError::InvalidField("sight line").into());
+        }
+        let screen = if request.sight_only {
+            None
+        } else {
+            let size = request.size_m.ok_or(RpcError::MissingField("size_m"))?;
+            if ![size.x, size.y].iter().all(|d| (0.01..=100.0).contains(d))
+                || request.markers_m.len() != 6
+                || !request
+                    .markers_m
+                    .iter()
+                    .all(|m| m.x.abs() <= 2.0 * size.x && m.y.abs() <= 2.0 * size.y)
+            {
+                return Err(RpcError::InvalidField("screen geometry").into());
+            }
+            let points = std::array::from_fn(|i| {
+                let p = &request.markers_m[i];
+                Point2::new(f64::from(p.x), f64::from(p.y))
+            });
+            let layout = odyssey_autocalib::placement::tracker_order(&points)
+                .map_err(|_error| RpcError::InvalidField("marker placement"))?;
+            Some(Box::new(odyssey_common::ScreenCalibration {
+                rotation: UnitQuaternion::identity(),
+                surface: None,
+                homography: Matrix3::from_diagonal(&Vector3::new(
+                    size.x.recip(),
+                    size.y.recip(),
+                    1.0,
+                )),
+                object_points: layout
+                    .order
+                    .map(|i| Point3::from(points[i].coords.cast::<f32>().push(0.0))),
+            }))
+        };
+        let zero = Isometry3::from_parts(
+            Translation3::new(origin.x, origin.y, 0.0),
+            UnitQuaternion::rotation_between(&Vector3::z(), &direction)
+                .ok_or(RpcError::InvalidField("sight_direction"))?,
+        );
+        task.request(|reply| DeviceTaskMessage::SaveAimCalibration {
+            screen_id,
+            screen,
+            zero,
+            reply,
+        })
+        .await?;
+        Ok(ok_empty())
+    }
+
+    async fn get_sight_offset(
+        &self,
+        request: tonic::Request<Device>,
+    ) -> Result<Response<SightOffsetReply>, Status> {
+        let task = self.device_task(
+            "get_sight_offset",
+            requested_uuid(Some(request.into_inner()))?,
+        )?;
+        let origin = task.request(DeviceTaskMessage::GetSightOffset).await?;
+        Ok(Response::new(SightOffsetReply {
+            origin_m: origin.map(|[x, y]| Vector2 { x, y }),
+        }))
+    }
 
     async fn get_accessory_radios(
         &self,

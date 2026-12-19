@@ -2,6 +2,7 @@
 
 use nalgebra::{Isometry3, Point2, Translation3, UnitQuaternion};
 use odyssey_cv::helpers as ats_helpers;
+use odyssey_hub_common::config::DEFAULT_SIGHT_ORIGIN;
 use odyssey_hub_common::events::{DeviceEventKind, TrackingEvent};
 use tracing::{debug, info, warn};
 
@@ -38,6 +39,61 @@ impl DeviceHandler {
             .emit_device_event(&self.device, DeviceEventKind::ZeroResult(true));
     }
 
+    pub(super) async fn on_save_aim_calibration(
+        &mut self,
+        screen_id: u8,
+        screen: Option<Box<odyssey_common::ScreenCalibration<f32>>>,
+        zero: Isometry3<f32>,
+    ) -> Result<(), String> {
+        #[cfg(feature = "sim")]
+        if !crate::sim::persists(self.device.uuid) {
+            return Err("Use --temp-config to calibrate a simulated tracker.".into());
+        }
+
+        let _write_guard = crate::screen_watch::CALIBRATION_WRITE_LOCK.lock().await;
+        let mut offsets = self.context.device_offsets.lock().await;
+        let mut calibrations = (**self.context.screen_calibrations.load()).clone();
+        match &screen {
+            Some(screen) => {
+                if let Some((_, active)) = calibrations.iter_mut().find(|(id, _)| *id == screen_id)
+                {
+                    active.clone_from(screen);
+                } else {
+                    calibrations
+                        .try_push((screen_id, (**screen).clone()))
+                        .map_err(|_full| "screen calibration list is full".to_owned())?;
+                    calibrations.sort_unstable_by_key(|(id, _)| *id);
+                }
+            }
+            None if calibrations.iter().all(|(id, _)| *id != screen_id) => {
+                return Err("screen is not calibrated".into());
+            }
+            None => {}
+        }
+        odyssey_hub_common::config::aim_calibration_save_async(
+            self.device.uuid,
+            zero,
+            screen_id,
+            screen.as_deref(),
+        )
+        .await
+        .map_err(|error| format!("Could not save the calibration: {error:?}"))?;
+        self.context
+            .screen_calibrations
+            .store(std::sync::Arc::new(calibrations));
+
+        offsets.insert(self.device.uuid, zero);
+        self.tracker.reset_after_calibration();
+        Ok(())
+    }
+
+    /// The live sight origin; `None` while it is the assumed default.
+    pub(super) async fn on_get_sight_offset(&mut self) -> Option<[f32; 2]> {
+        let offsets = self.context.device_offsets.lock().await;
+        let origin = offsets.get(&self.device.uuid)?.translation.vector;
+        (origin != DEFAULT_SIGHT_ORIGIN).then_some([origin.x, origin.y])
+    }
+
     pub(super) async fn on_save_zero(&mut self) {
         debug!("SaveZero requested for {:02x?}", self.device.uuid);
         // Keep the guard through the write: concurrent saves must not persist an
@@ -57,11 +113,24 @@ impl DeviceHandler {
 
     pub(super) async fn on_zero(
         &mut self,
-        translation: Translation3<f32>,
+        translation: Option<Translation3<f32>>,
         target: Point2<f32>,
         tracking_event: Option<TrackingEvent>,
     ) {
         let uuid = self.device.uuid;
+        let translation = match translation {
+            Some(translation) => translation,
+            None => self
+                .context
+                .device_offsets
+                .lock()
+                .await
+                .get(&uuid)
+                .map_or_else(
+                    || Translation3::from(DEFAULT_SIGHT_ORIGIN),
+                    |offset| offset.translation,
+                ),
+        };
         info!(
             "Zero received for {uuid:02x?}, translation: {:?}, target: {:?}, has_tracking_event: {}",
             translation.vector,

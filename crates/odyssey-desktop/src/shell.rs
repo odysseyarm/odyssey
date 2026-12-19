@@ -24,6 +24,7 @@ use crate::theme::{self, ActivePalette, Palette, RADIUS};
 use crate::ui_state::UiStateWriter;
 use crate::views::calibrate::automatic::CalibrateAutomaticView;
 use crate::views::calibrate::automatic::wizard::{Stage, Wizard};
+use crate::views::calibrate::manual::ManualView;
 use crate::workspace::{Workspace, WorkspaceHandle};
 use crate::{cli, runtime, tray, views};
 
@@ -52,7 +53,7 @@ struct Shell {
     view: AnyView,
     corruption: Entity<ConfigCorruptionModal>,
     wizard: Option<Entity<Wizard>>,
-    calibration: Option<Entity<CalibrateAutomaticView>>,
+    calibration: Option<AnyView>,
     pending_page: Option<Page>,
     _appearance: Subscription,
     /// Width the context bar leaves the status strip, as the strip last measured it.
@@ -153,7 +154,8 @@ impl Shell {
     fn finish_calibration(&mut self, cx: &mut Context<Self>) {
         if let Some(wizard) = self.wizard.take() {
             wizard.update(cx, Wizard::back_to_setup);
-            self.calibration = None;
+        }
+        if self.calibration.take().is_some() {
             let workspace = cx.global::<WorkspaceHandle>().0.clone();
             workspace.update(cx, Workspace::refresh_calibrations);
         }
@@ -170,9 +172,26 @@ impl Shell {
         }
         let wizard = cx.new(|cx| Wizard::new(args, window, cx));
         cx.observe(&wizard, |_, _, cx| cx.notify()).detach();
-        self.calibration =
-            Some(cx.new(|cx| CalibrateAutomaticView::new(wizard.clone(), window, cx)));
+        self.calibration = Some(
+            cx.new(|cx| CalibrateAutomaticView::new(wizard.clone(), window, cx))
+                .into(),
+        );
         self.wizard = Some(wizard);
+        cx.notify();
+    }
+
+    fn begin_manual_calibration(
+        &mut self,
+        sight_only: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.calibration.is_some() {
+            return;
+        }
+        self.wizard = None;
+        let manual = cx.new(|cx| ManualView::new(sight_only, window, cx));
+        self.calibration = Some(manual.into());
         cx.notify();
     }
 
@@ -181,7 +200,7 @@ impl Shell {
             .wizard
             .as_ref()
             .is_some_and(|wizard| wizard.read(cx).saving);
-        div().absolute().size_full().flex().items_center().justify_center().bg(gpui::black().opacity(0.55))
+        div().absolute().size_full().flex().items_center().justify_center().bg(gpui::black().opacity(0.6))
             .child(ui::card(p).w_full().max_w(px(480.0)).m_6().gap_4()
                 .child(ui::card_title(p, if saving { "Saving calibration…" } else { "Leave calibration?" }))
                 .child(div().text_sm().child(if saving { "Wait while Odyssey saves your calibration." } else { "If you leave, Odyssey stops the camera and discards this calibration. Calibrations you already saved are kept." }))
@@ -247,10 +266,7 @@ impl Render for Shell {
                 )
             },
         );
-        let content: AnyView = self
-            .calibration
-            .as_ref()
-            .map_or_else(|| self.view.clone(), |view| view.clone().into());
+        let content = self.calibration.as_ref().unwrap_or(&self.view).clone();
         let leave_prompt = self.pending_page.map(|_| self.leave_prompt(palette, cx));
         let workspace = cx.global::<WorkspaceHandle>().0.read(cx);
         let monitors = workspace.monitors.read(cx);
@@ -404,6 +420,21 @@ pub(crate) fn show_calibration(args: Option<cli::CalibrateArgs>, cx: &mut App) {
     })
     .detach();
 }
+/// Opens manual calibration: the screen and one tracker, or with `sight_only` just the tracker's
+/// sight offset on a display that is already calibrated.
+pub(crate) fn show_manual_calibration(sight_only: bool, cx: &mut App) {
+    let main = cx.global::<MainWindow>();
+    let (window, shell) = (main.window, main.shell.clone());
+    cx.spawn(async move |cx| {
+        let _ = window.update(cx, |_, window, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.begin_manual_calibration(sight_only, window, cx);
+            });
+            window.activate_window();
+        });
+    })
+    .detach();
+}
 
 pub(crate) fn finish_calibration(cx: &mut App) {
     let main = cx.global::<MainWindow>();
@@ -422,6 +453,19 @@ pub(crate) fn launch(cx: &mut App) {
         cx.window_appearance(),
     )));
     cx.set_global(UiStateWriter::start());
+    cx.spawn(async |cx| {
+        let preference = runtime::spawn(async {
+            odyssey_hub_common::config::ui_state_async()
+                .await
+                .into_value()
+                .reduce_motion
+        })
+        .await;
+        if let Ok(Some(preference)) = preference {
+            cx.update(|cx| cx.set_reduce_motion(preference));
+        }
+    })
+    .detach();
 
     let (server_ready_tx, server_ready) = watch::channel(false);
     let hub = cx.new(|cx| Hub::new(server_ready, cx));

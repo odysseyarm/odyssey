@@ -35,6 +35,11 @@ service Service {
 // RPCs for the Odyssey app and support tools. They carry no compatibility promise and
 // can change or disappear in any release.
 service Internal {
+  rpc SubscribeAims(Device) returns (stream AimFrame) {}
+  rpc SaveAimCalibration(AimCalibrationRequest) returns (EmptyReply) {}
+  rpc GetSightOffset(Device) returns (SightOffsetReply) {}
+  // Keeps the active sight translation. Desktop supplies only a target and optional pose.
+  rpc Rezero(ZeroRequest) returns (EmptyReply) {}
   rpc GetAccessoryRadios(EmptyRequest) returns (AccessoryRadiosReply) {}
   rpc SubscribeAccessoryRadios(EmptyRequest) returns (stream AccessoryRadiosReply) {}
   rpc EnrollAccessory(EnrollAccessoryRequest) returns (EmptyReply) {}
@@ -452,6 +457,27 @@ message WriteOtaObjectRequest {
   uint32 offset = 4;
   bytes bytes = 5;
   uint32 crc = 6;
+}
+
+message AimFrame {
+  // Six undistorted camera rays divided by z, or none when the view is incomplete.
+  repeated Vector2 rays = 1;
+}
+
+message AimCalibrationRequest {
+  Device device = 1;
+  uint32 screen_id = 2;
+  Vector2 size_m = 3;
+  repeated Vector2 markers_m = 4;
+  Vector2 sight_origin_m = 5;
+  Vector3 sight_direction = 6;
+  // Store only the sight line for the already-calibrated screen_id; size_m and markers_m are ignored.
+  bool sight_only = 7;
+}
+
+message SightOffsetReply {
+  // Unset while the hub assumes the default sight origin.
+  Vector2 origin_m = 1;
 }
 
 message ZeroRequest {

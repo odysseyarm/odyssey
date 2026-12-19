@@ -1035,6 +1035,141 @@ impl DeviceClient {
         Ok(())
     }
 
+    /// Streams unordered near-field rays before screen calibration. A missing view yields `None`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the subscription fails or a frame is malformed.
+    ///
+    /// Since: Unreleased.
+    pub async fn subscribe_aims(
+        &self,
+    ) -> Result<
+        impl futures::Stream<Item = Result<Option<[[f64; 2]; 6]>, RpcError>> + Unpin + use<>,
+        RpcError,
+    > {
+        let stream = self
+            .internal
+            .clone()
+            .subscribe_aims(self.device.clone())
+            .await?
+            .into_inner();
+        Ok(stream.map(|frame| {
+            let rays = frame?.rays;
+            if rays.is_empty() {
+                return Ok(None);
+            }
+            let rays: [proto::Vector2; 6] = rays
+                .try_into()
+                .map_err(|_rays| invalid_reply("expected six marker rays"))?;
+            Ok(Some(rays.map(|p| [f64::from(p.x), f64::from(p.y)])))
+        }))
+    }
+
+    /// Saves a flat, upright screen and this tracker's fitted sight line together.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the hub rejects the geometry or cannot save the pair.
+    ///
+    /// Since: Unreleased.
+    pub async fn save_aim_calibration(
+        &self,
+        screen_id: u8,
+        screen: &odyssey_common::ScreenCalibration<f32>,
+        zero: &nalgebra::Isometry3<f32>,
+    ) -> Result<(), RpcError> {
+        let h = &screen.homography;
+        self.internal
+            .clone()
+            .save_aim_calibration(proto::AimCalibrationRequest {
+                device: Some(self.device.clone()),
+                screen_id: screen_id.into(),
+                size_m: Some(proto::Vector2 {
+                    x: h.m11.recip(),
+                    y: h.m22.recip(),
+                }),
+                markers_m: screen
+                    .object_points
+                    .iter()
+                    .map(|p| p.coords.xy().into())
+                    .collect(),
+                sight_origin_m: Some(zero.translation.vector.xy().into()),
+                sight_direction: Some((zero.rotation * nalgebra::Vector3::z()).into()),
+                sight_only: false,
+            })
+            .await?;
+        Ok(())
+    }
+
+    /// Saves only this tracker's sight line for `screen_id`, which must already be calibrated.
+    /// The screen is never written.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the hub rejects the sight line, the screen is unknown, or the save fails.
+    ///
+    /// Since: Unreleased.
+    pub async fn save_sight_offset(
+        &self,
+        screen_id: u8,
+        zero: &nalgebra::Isometry3<f32>,
+    ) -> Result<(), RpcError> {
+        self.internal
+            .clone()
+            .save_aim_calibration(proto::AimCalibrationRequest {
+                device: Some(self.device.clone()),
+                screen_id: screen_id.into(),
+                sight_origin_m: Some(zero.translation.vector.xy().into()),
+                sight_direction: Some((zero.rotation * nalgebra::Vector3::z()).into()),
+                sight_only: true,
+                ..Default::default()
+            })
+            .await?;
+        Ok(())
+    }
+
+    /// Returns the live sight origin in meters, or `None` while the hub assumes the default.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the hub RPC fails.
+    ///
+    /// Since: Unreleased.
+    pub async fn sight_offset(&self) -> Result<Option<[f32; 2]>, RpcError> {
+        let reply = self
+            .internal
+            .clone()
+            .get_sight_offset(self.device.clone())
+            .await?
+            .into_inner();
+        Ok(reply.origin_m.map(|p| [p.x, p.y]))
+    }
+
+    /// Aims at `target` without replacing the tracker's fitted sight origin.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the hub cannot queue the request. Listen for `ZeroResult` for the outcome.
+    ///
+    /// Since: Unreleased.
+    pub async fn rezero(
+        &self,
+        target: proto::Vector2,
+        tracking_event: Option<common::events::TrackingEvent>,
+    ) -> Result<(), ClientError> {
+        self.internal
+            .clone()
+            .rezero(proto::ZeroRequest {
+                device: Some(self.device.clone()),
+                translation: None,
+                target: Some(target),
+                tracking_event: tracking_event.map(Into::into),
+            })
+            .await?;
+        Ok(())
+    }
+
     /// Zeroes the device so that its aimpoint lands on `target`.
     ///
     /// `translation` is where the sight line starts relative to the tracker, in meters. With

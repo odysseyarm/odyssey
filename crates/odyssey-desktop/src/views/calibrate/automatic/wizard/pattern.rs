@@ -81,6 +81,7 @@ impl Wizard {
     /// nothing valid for the camera to look at, so the calibration stops.
     pub(super) fn on_pattern_event(&mut self, event: PatternEvent, cx: &mut Context<Self>) {
         let loss = match event {
+            PatternEvent::Capture => return,
             PatternEvent::Nudge(steps) => return self.nudge_card(steps, cx),
             PatternEvent::Lost(loss) => loss,
         };

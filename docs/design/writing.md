@@ -178,6 +178,16 @@ Settings
   weapon's, and to zero in Odyssey rather than move the sights.
   ([SIRT](https://shop.actiontarget.com/images/NLT%20SIRT%20110%20Pro%20Training%20Manual.pdf))
 
+For [guided holds](README.md#instructional-graphics), give one instruction
+at a time. “Hold steady until the ring fills” tells the player when to move.
+If the tracker loses sight of the markers, say “Keep all six markers in view”.
+Do not ask the player to fire or press a key for each target.
+
+Call the last three of the 15 screen aims **checks**. For the sight offset,
+only the last of the five aims is a check. Report the error in millimeters
+before asking the player to save. Keep quick zero separate: it adjusts the
+point of aim without changing the saved sight offset.
+
 ### Help pages and install guides
 
 - Open with one sentence of context, then numbered steps, one action each. Put

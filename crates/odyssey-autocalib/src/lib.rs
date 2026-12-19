@@ -1,4 +1,5 @@
-//! Automatic screen calibration from a depth camera.
+//! [`manual`] fits a flat screen and a tracker's sight line from guided aims.
+//! Automatic calibration measures the screen with a depth camera.
 //!
 //! A camera looks at the screen while the screen shows a known dot pattern.
 //!
@@ -16,6 +17,7 @@ pub mod board;
 pub mod camera;
 pub mod display;
 pub mod imu;
+pub mod manual;
 pub mod markers;
 #[expect(
     unsafe_code,

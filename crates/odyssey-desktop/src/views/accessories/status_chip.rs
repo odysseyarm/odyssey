@@ -1,21 +1,19 @@
 //! Accessory lifecycle status, including intentional idle marker links.
 
-use std::f32::consts::PI;
-use std::time::Duration;
-
 use gpui::{
     Animation, AnimationExt as _, ElementId, FontWeight, IntoElement, ParentElement as _, Styled,
-    div,
+    div, pulsating_between,
 };
 use odyssey_hub_common::accessory::AccessoryConnectionState;
 
-use crate::theme::Palette;
+use crate::theme::{MOTION_STATUS_PULSE, Palette};
 
 /// A connected accessory pulses its dot, like the stylesheet's `animate-pulse`.
 pub(super) fn status_chip(
     id: impl Into<ElementId>,
     state: &AccessoryConnectionState,
     p: &Palette,
+    reduce_motion: bool,
 ) -> impl IntoElement {
     let connected = *state == AccessoryConnectionState::Connected;
     let (label, bg, ink) = match state {
@@ -33,12 +31,12 @@ pub(super) fn status_chip(
         .size_2()
         .rounded_full()
         .bg(if connected { p.success } else { p.fg_faint });
-    let dot = if connected {
+    let dot = if connected && !reduce_motion {
         dot.with_animation(
             id,
-            Animation::new(Duration::from_secs(2))
+            Animation::new(MOTION_STATUS_PULSE)
                 .repeat()
-                .with_easing(|t| 1.0 - 0.5 * (t * PI).sin()),
+                .with_easing(pulsating_between(0.4, 1.0)),
             Styled::opacity,
         )
         .into_any_element()

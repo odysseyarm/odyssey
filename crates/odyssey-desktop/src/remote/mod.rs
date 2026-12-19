@@ -355,7 +355,7 @@ fn perform(action: &str, id: Option<&str>, cx: &mut App) -> Reply {
                 return invalid();
             };
             if action == "calibrate" {
-                views::calibrate::automatic::open(None, cx);
+                shell::show_manual_calibration(false, cx);
             } else {
                 views::zero::open(key, cx);
                 if !views::zero::is_open(cx) {

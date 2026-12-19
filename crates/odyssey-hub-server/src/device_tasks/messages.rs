@@ -5,7 +5,7 @@ use odyssey_hub_common::device::Device;
 use odyssey_hub_common::events::TrackingEvent;
 use odyssey_hub_common::firmware_version::FirmwareVersion;
 use odyssey_usb::device::{MuxDevice, VmDevice};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 
 use super::transport_selection::TransportSelection;
 
@@ -58,6 +58,16 @@ pub(crate) enum DeviceTaskMessage {
         reply: Reply<()>,
     },
     SaveZero,
+    SubscribeAims(Reply<watch::Receiver<Option<[Point2<f32>; 6]>>>),
+    SaveAimCalibration {
+        screen_id: u8,
+        /// `None` stores only `zero`, for a screen that is already calibrated.
+        screen: Option<Box<odyssey_common::ScreenCalibration<f32>>>,
+        zero: nalgebra::Isometry3<f32>,
+        reply: Reply<()>,
+    },
+    /// The live sight origin in meters, `None` while the default is assumed.
+    GetSightOffset(Reply<Option<[f32; 2]>>),
     /// Send a vendor packet. The USB layer rejects invalid tags and payloads over
     /// `VendorData::CAPACITY` bytes.
     WriteVendor(u8, Vec<u8>),
@@ -78,7 +88,11 @@ pub(crate) enum DeviceTaskMessage {
     },
     /// Shot delay in milliseconds, applied live to the running handler.
     SetShotDelay(u16),
-    Zero(Translation3<f32>, Point2<f32>, Option<TrackingEvent>),
+    Zero(
+        Option<Translation3<f32>>,
+        Point2<f32>,
+        Option<TrackingEvent>,
+    ),
     ClearZero,
     /// Read a sensor register.
     ReadRegister {

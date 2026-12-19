@@ -282,7 +282,7 @@ pub(super) fn segmented(
         .border_color(p.line_strong);
     for (i, (label, selected, on_click)) in items.into_iter().enumerate() {
         let (bg, fg) = if selected {
-            (p.accent, p.on_accent)
+            (p.accent_soft, p.accent_ink)
         } else {
             (p.surface, p.fg)
         };

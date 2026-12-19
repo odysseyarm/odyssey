@@ -1,17 +1,18 @@
 //! Small shared GPUI building blocks: `card`, `button`, `badge`, `alert`, `progress`.
 
 use gpui::{
-    AnyElement, App, ClickEvent, CursorStyle, Div, ElementId, FontWeight, InteractiveElement as _,
-    IntoElement, ParentElement as _, RenderOnce, SharedString, StatefulInteractiveElement as _,
-    Styled as _, TestSupportExt as _, Window, div, px, relative,
+    AnyElement, App, BoxShadow, ClickEvent, CursorStyle, Div, ElementId, FontWeight,
+    InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, SharedString,
+    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div, px, relative,
 };
 
-use crate::theme::{Palette, RADIUS_LG, RADIUS_XL};
+use crate::theme::{Palette, RADIUS_LG};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ButtonKind {
     Primary,
     Secondary,
+    Selected,
     Danger,
     Ghost,
 }
@@ -82,6 +83,7 @@ impl RenderOnce for Button {
         let (bg, fg, border, hover) = match self.kind {
             ButtonKind::Primary => (p.accent, p.on_accent, p.accent, p.accent_strong),
             ButtonKind::Secondary => (p.surface, p.fg, p.line_strong, p.surface_hover),
+            ButtonKind::Selected => (p.accent_soft, p.accent_ink, p.accent_soft, p.surface_hover),
             ButtonKind::Danger => (p.danger, p.on_danger, p.danger, p.danger),
             ButtonKind::Ghost => (p.surface, p.fg_muted, p.surface, p.surface_hover),
         };
@@ -112,7 +114,17 @@ impl RenderOnce for Button {
         if self.disabled {
             return el.opacity(0.5).cursor(CursorStyle::OperationNotAllowed);
         }
-        el = el.cursor_pointer().hover(move |s| s.bg(hover));
+        el = el
+            .cursor_pointer()
+            .tab_index(0)
+            .focus_visible(move |style| {
+                style.shadow(vec![
+                    BoxShadow::new(px(0.), px(0.), p.surface.into()).spread_radius(px(2.)),
+                    BoxShadow::new(px(0.), px(0.), p.accent_ink.into()).spread_radius(px(4.)),
+                ])
+            })
+            .hover(move |s| s.bg(hover))
+            .active(|s| s.opacity(0.8));
         match self.on_click {
             Some(handler) => el.on_click(move |event, window, cx| handler(event, window, cx)),
             None => el,
@@ -145,7 +157,7 @@ pub(crate) fn card_title(p: &Palette, text: impl Into<SharedString>) -> Div {
 pub(crate) fn alert(kind: AlertKind, p: &Palette, content: impl IntoElement) -> impl IntoElement {
     let (bg, ink) = tint(kind, p);
     div()
-        .rounded(px(RADIUS_XL))
+        .rounded(px(RADIUS_LG))
         .border_1()
         .border_color(ink)
         .bg(bg)

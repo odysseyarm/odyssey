@@ -25,6 +25,13 @@ pub(crate) struct PatternDisplay {
 }
 
 impl PatternDisplay {
+    pub(crate) fn marker_positions(&self, cx: &mut App) -> Option<[[f64; 2]; 6]> {
+        self.window
+            .update(cx, |view, window, _| view.guide.as_ref()?.positions(window))
+            .ok()
+            .flatten()
+    }
+
     pub(crate) fn show(&self, mode: PatternMode, cx: &mut App) {
         let _ = self.window.update(cx, |view, _, cx| {
             view.set_mode(mode);
@@ -92,7 +99,13 @@ pub(crate) fn open(
         }
         let landed = cx.update(|cx| {
             window
-                .update(cx, |_, window, cx| window.display(cx).map(|d| d.id()))
+                .update(cx, |_, window, cx| {
+                    let landed = window.display(cx)?.id();
+                    if landed == display && !window.is_fullscreen() {
+                        window.toggle_fullscreen();
+                    }
+                    Some(landed)
+                })
                 .ok()
                 .flatten()
         });

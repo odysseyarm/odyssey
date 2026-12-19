@@ -309,6 +309,21 @@ impl DeviceHandler {
             }
             DeviceTaskMessage::ResetZero => self.on_reset_zero().await,
             DeviceTaskMessage::SaveZero => self.on_save_zero().await,
+            DeviceTaskMessage::SubscribeAims(reply) => {
+                let _ = reply.send(Ok(self.tracker.subscribe_aims()));
+            }
+            DeviceTaskMessage::SaveAimCalibration {
+                screen_id,
+                screen,
+                zero,
+                reply,
+            } => {
+                let result = self.on_save_aim_calibration(screen_id, screen, zero).await;
+                let _ = reply.send(result);
+            }
+            DeviceTaskMessage::GetSightOffset(reply) => {
+                let _ = reply.send(Ok(self.on_get_sight_offset().await));
+            }
             DeviceTaskMessage::Zero(translation, target, tracking_event) => {
                 self.on_zero(translation, target, tracking_event).await;
             }

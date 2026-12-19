@@ -39,7 +39,7 @@ use odyssey_protocol::legacy::CombinedMarkersReport;
 use odyssey_protocol::{AccelReport, MarkersReport};
 use odyssey_usb::device::GeneralSettings;
 use opencv_ros_camera::RosOpenCvIntrinsics;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tracing::{info, trace};
 
 use super::context::{DeviceTaskContext, ScreenCalibrationList};
@@ -99,12 +99,16 @@ pub(super) struct DeviceTracker {
     configured_near_field: RosOpenCvIntrinsics<f32>,
     refinement: NearFieldRefinement,
     hints: MarkerHintSender,
+    aim_frames: watch::Sender<Option<[Point2<f32>; MARKERS]>>,
     /// The latest matched near-field frame, kept so a zero can record what the camera saw.
     last_frame: Option<SeenFrame>,
     zero_anchor: Option<ZeroAnchor>,
     /// Zero rotation recomputed after a refinement, written to the offsets on the next raycast.
     pending_zero: Option<UnitQuaternion<f32>>,
 }
+
+#[cfg(all(test, feature = "sim"))]
+mod manual_tests;
 
 /// One near-field frame as reported, with the filter's match and the gravity direction.
 #[derive(Debug, Clone)]
@@ -216,6 +220,7 @@ impl DeviceTracker {
             cameras,
             refinement: NearFieldRefinement::default(),
             hints: MarkerHintSender::default(),
+            aim_frames: watch::Sender::new(None),
             last_frame: None,
             zero_anchor: None,
             pending_zero: None,
@@ -249,8 +254,42 @@ impl DeviceTracker {
     }
 
     pub(super) fn set_cameras(&mut self, cameras: CameraModels) {
+        let _ = self.aim_frames.send(None);
         self.configured_near_field = cameras.near_field.clone();
         self.cameras = cameras;
+        self.refinement = NearFieldRefinement::default();
+    }
+
+    pub(super) fn subscribe_aims(&self) -> watch::Receiver<Option<[Point2<f32>; MARKERS]>> {
+        self.aim_frames.subscribe()
+    }
+
+    fn publish_aim(&self, points: &[Point2<f32>], near: &[Marker]) {
+        let camera = &self.configured_near_field;
+        let focal = camera.p.m11.min(camera.p.m22);
+        let frame = if points.len() == MARKERS && focal.is_finite() && focal > 1.0 {
+            let unrefined;
+            let rays = if self.cameras.near_field.k == camera.k {
+                near
+            } else {
+                unrefined = build_markers_from_points(points, camera, None);
+                &unrefined
+            };
+            (rays.len() == MARKERS
+                && rays
+                    .iter()
+                    .all(|r| r.position.iter().all(|v| v.is_finite())))
+            .then(|| std::array::from_fn(|i| rays[i].position))
+        } else {
+            None
+        };
+        let _ = self.aim_frames.send(frame);
+    }
+
+    pub(super) fn reset_after_calibration(&mut self) {
+        self.forget_zero();
+        self.last_frame = None;
+        self.foveated.reset();
         self.refinement = NearFieldRefinement::default();
     }
 
@@ -466,8 +505,15 @@ impl DeviceTracker {
         let Some(dir) = context.screens_dir.clone() else {
             return;
         };
-        tokio::task::spawn_blocking(
-            move || match save_correction(&dir, &corrected, &correction) {
+        let screens = Arc::clone(&context.screen_calibrations);
+        tokio::task::spawn_blocking(move || {
+            let _guard = crate::screen_watch::CALIBRATION_WRITE_LOCK.blocking_lock();
+            if ats_helpers::get_screen_calibration(&screens.load(), correction.screen_id)
+                != Some(&correction.previous)
+            {
+                return;
+            }
+            match save_correction(&dir, &corrected, &correction) {
                 Ok(path) => info!(
                     "Saved marker correction for screen {}: {:?} to {}",
                     correction.screen_id,
@@ -478,8 +524,8 @@ impl DeviceTracker {
                     "Could not save marker correction for screen {}: {error}",
                     correction.screen_id
                 ),
-            },
-        );
+            }
+        });
     }
 
     /// [`Self::observe_markers`] against calibrations the caller already chose.
@@ -491,6 +537,9 @@ impl DeviceTracker {
         calibrations: &ScreenCalibrationList,
     ) -> ArrayVec<[u16; 2], MARKERS> {
         let near_markers = build_markers_from_points(near_points, &self.cameras.near_field, None);
+        if !self.aim_frames.is_closed() {
+            self.publish_aim(near_points, &near_markers);
+        }
         let _observed = self.foveated.observe_markers(
             &near_markers,
             wide_markers,
@@ -538,8 +587,8 @@ impl DeviceTracker {
             offset.rotation = rotation;
         }
         let offset = offsets.get(&device.uuid).copied();
-        drop(offsets);
         let screen_calibrations = context.screen_calibrations.load();
+        drop(offsets);
         let (pose, aimpoint_and_distance) =
             ats_helpers::raycast_update(&screen_calibrations, &mut self.foveated, offset);
 

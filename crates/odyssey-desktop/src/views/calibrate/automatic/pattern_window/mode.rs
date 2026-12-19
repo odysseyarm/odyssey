@@ -1,7 +1,7 @@
 //! What the pattern window shows and what it tells the wizard.
 
 /// What the pattern window shows.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum PatternMode {
     /// The dot pattern, white on black.
     Pattern,
@@ -13,11 +13,24 @@ pub(crate) enum PatternMode {
     /// measure. Drawn in screen pixels, not in the pattern's unit space.
     /// `covers_wizard` is set when this picture is covering the wizard's window, so it
     /// also says how to come back.
-    Ruler { line_px: u32, covers_wizard: bool },
+    Ruler {
+        line_px: u32,
+        covers_wizard: bool,
+    },
     /// A frame whose inside is a credit card `width_px` pixels wide, for
     /// holding a real card against. Drawn in screen pixels. `covers_wizard` as for
     /// the ruler, and it also says the arrow keys resize the frame.
-    Card { width_px: f64, covers_wizard: bool },
+    Card {
+        width_px: f64,
+        covers_wizard: bool,
+    },
+    ManualPlacement,
+    ManualAim {
+        index: usize,
+        sight_only: bool,
+        status: gpui::SharedString,
+        progress: f32,
+    },
 }
 
 /// Why the pattern window cannot do its job any more.
@@ -39,6 +52,7 @@ pub(crate) enum PatternEvent {
     /// Sent from the keyboard, which resizes the frame while this window hides
     /// the wizard's own.
     Nudge(i32),
+    Capture,
 }
 
 /// How many steps Page Up and Page Down move the card frame.

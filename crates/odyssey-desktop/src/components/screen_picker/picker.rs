@@ -272,7 +272,7 @@ fn monitor_tile(
             div()
                 .max_w_full()
                 .truncate()
-                .text_size(px(11.0))
+                .text_size(px(12.0))
                 .opacity(0.8)
                 .child(monitor.resolution()),
         );
@@ -283,7 +283,7 @@ fn monitor_tile(
                 div()
                     .rounded_full()
                     .px_1p5()
-                    .text_size(px(10.0))
+                    .text_size(px(12.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .bg(fg_hsla.opacity(0.15))
                     .child("PRIMARY"),

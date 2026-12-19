@@ -31,6 +31,9 @@ pub(super) struct DeviceControls {
     advanced: bool,
     confirmation: Option<Operation>,
     pub(super) disconnected: CancellationToken,
+    /// The hub's sight origin, or `None` while it is assumed. Meaningless until `sight_loaded`.
+    pub(super) sight_offset: Option<[f32; 2]>,
+    pub(super) sight_loaded: bool,
     input_events: Subscription,
 }
 
@@ -60,9 +63,12 @@ impl DeviceControls {
             advanced: false,
             confirmation: None,
             disconnected: CancellationToken::new(),
+            sight_offset: None,
+            sight_loaded: false,
             input_events,
         };
         controls.load_shot_delay(cx);
+        controls.load_sight_offset(cx);
         controls
     }
 
@@ -94,6 +100,7 @@ impl DeviceControls {
         self.confirmation = None;
         if self.connected {
             self.load_shot_delay(cx);
+            self.load_sight_offset(cx);
         }
     }
 
@@ -110,6 +117,7 @@ impl DeviceControls {
             if connected {
                 self.disconnected = CancellationToken::new();
                 self.load_shot_delay(cx);
+                self.load_sight_offset(cx);
             } else {
                 self.disconnected.cancel();
                 self.delay_loaded = false;
@@ -118,6 +126,26 @@ impl DeviceControls {
             }
             cx.notify();
         }
+    }
+
+    fn load_sight_offset(&mut self, cx: &mut Context<Self>) {
+        let Some(client) = self.hub.read(cx).client().filter(|_| self.connected) else {
+            return;
+        };
+        let tracker = client.device(self.device.clone());
+        let reply = runtime::spawn(async move { tracker.sight_offset().await });
+        cx.spawn(async move |this, cx| match reply.await {
+            Ok(Ok(origin)) => {
+                let _ = this.update(cx, |controls, cx| {
+                    controls.sight_offset = origin;
+                    controls.sight_loaded = true;
+                    cx.notify();
+                });
+            }
+            Ok(Err(error)) => tracing::warn!("Couldn't read the sight offset: {error}"),
+            Err(error) => tracing::warn!("Couldn't read the sight offset: {error}"),
+        })
+        .detach();
     }
 
     pub(super) fn client(&mut self, cx: &mut Context<Self>) -> Option<Client> {
@@ -182,6 +210,7 @@ impl DeviceControls {
                         workspace.set_alignment(controls.device.uuid, controls.state.alignment, cx);
                     });
                 }
+                controls.load_sight_offset(cx);
                 cx.notify();
             });
         })

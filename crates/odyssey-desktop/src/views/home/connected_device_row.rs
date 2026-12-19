@@ -3,8 +3,6 @@
 //! An entity of its own so the rename field and the settings panels keep their
 //! state while the device list around them changes.
 
-use std::time::Duration;
-
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::{
     Animation, AnimationExt as _, AnyElement, AppContext as _, Context, Entity,
@@ -24,7 +22,7 @@ use crate::components::sensor_settings::{SensorSettings, TransportModePanel};
 use crate::components::ui::{ButtonKind, button};
 use crate::hub::Hub;
 use crate::runtime;
-use crate::theme::{self, Palette, RADIUS};
+use crate::theme::{self, MOTION_STATUS_PULSE, Palette, RADIUS};
 use crate::views::device_label::{format_address, gate_message};
 
 /// The firmware version shown for a device until it reports its own.
@@ -190,22 +188,28 @@ impl ConnectedDeviceRow {
         cx.notify();
     }
 
-    fn status_dot(&self, p: &Palette) -> AnyElement {
+    fn status_dot(&self, p: &Palette, reduce_motion: bool) -> AnyElement {
         let dot = || div().size_2().rounded_full();
         let id = SharedString::from(format!("dot-{:02x?}", self.device.uuid));
         let pulse = |color| {
-            dot().id(id.clone()).bg(color).with_animation(
-                id.clone(),
-                Animation::new(Duration::from_secs(2))
-                    .repeat()
-                    .with_easing(pulsating_between(0.4, 1.0)),
-                Styled::opacity,
-            )
+            let dot = dot().id(id.clone()).bg(color);
+            if reduce_motion {
+                dot.into_any_element()
+            } else {
+                dot.with_animation(
+                    id.clone(),
+                    Animation::new(MOTION_STATUS_PULSE)
+                        .repeat()
+                        .with_easing(pulsating_between(0.4, 1.0)),
+                    Styled::opacity,
+                )
+                .into_any_element()
+            }
         };
         if self.is_updating {
-            pulse(p.accent).into_any_element()
+            pulse(p.accent)
         } else if self.device.dfu == DfuMode::Bootloader || self.device.gate != DeviceGate::None {
-            pulse(p.warning).into_any_element()
+            pulse(p.warning)
         } else {
             dot().bg(p.success).into_any_element()
         }
@@ -348,7 +352,7 @@ impl Render for ConnectedDeviceRow {
                             .flex()
                             .items_center()
                             .gap_3()
-                            .child(self.status_dot(p))
+                            .child(self.status_dot(p, cx.reduce_motion()))
                             .child(self.device_name(p, cx)),
                     )
                     .child(div().text_xs().text_color(p.fg_muted).child(format!(

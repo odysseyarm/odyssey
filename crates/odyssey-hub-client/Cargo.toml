@@ -11,6 +11,7 @@ workspace = true
 
 [dependencies]
 eros = { workspace = true }
+nalgebra = "0.35"
 odyssey-hub-server-interface = { workspace = true }
 odyssey-hub-common = { workspace = true }
 odyssey-common = { path = "../odyssey-common" }

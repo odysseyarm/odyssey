@@ -6,6 +6,8 @@
 //! [`PatternDisplay::close`]; dropping the display does not close it.
 
 mod display;
+mod guide;
+mod marker_art;
 mod mode;
 mod pictures;
 mod placement;
