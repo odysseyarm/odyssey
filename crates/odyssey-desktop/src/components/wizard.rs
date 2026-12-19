@@ -4,7 +4,6 @@
 //! does.
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use gpui::component::slider::{Slider as SliderWidget, SliderState};
 use gpui::{
@@ -14,7 +13,7 @@ use gpui::{
     percentage, px, relative, svg,
 };
 
-use crate::theme::{Palette, RADIUS_LG};
+use crate::theme::{MOTION_SPINNER, Palette, RADIUS_LG};
 
 macro_rules! icons {
     ($($name:ident => $path:literal,)*) => {
@@ -243,7 +242,7 @@ pub(crate) fn spinner(size: f32, color: Rgba) -> impl IntoElement {
         .text_color(color)
         .with_animation(
             "spinner",
-            Animation::new(Duration::from_millis(900)).repeat(),
+            Animation::new(MOTION_SPINNER).repeat(),
             |s, delta| s.with_transformation(Transformation::rotate(percentage(delta))),
         )
 }

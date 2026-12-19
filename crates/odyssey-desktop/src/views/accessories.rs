@@ -474,12 +474,12 @@ impl AccessoriesView {
                 .into_any_element();
         }
 
-        let mut badges =
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(status_chip(row_id("status"), state, p));
+        let mut badges = div().flex().items_center().gap_2().child(status_chip(
+            row_id("status"),
+            state,
+            p,
+            cx.reduce_motion(),
+        ));
         if info.ty != AccessoryType::MarkerControlBoard {
             badges = badges.child(
                 div()

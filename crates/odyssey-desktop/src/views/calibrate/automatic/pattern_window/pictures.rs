@@ -7,14 +7,22 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, Bounds, Corners, IntoElement as _, ParentElement as _, Pixels, Rgba, Styled as _,
-    canvas, div, fill, point, px, size, white,
+    Animation, AnimationExt as _, AnyElement, Bounds, Corners, FontWeight, IntoElement as _,
+    ParentElement as _, PathBuilder, Pixels, Rgba, Styled as _, Transformation, WindowAppearance,
+    canvas, div, fill, point, px, radians, size, svg, white,
 };
 use odyssey_autocalib::pattern::Pattern;
 
+use crate::theme::{MOTION_FEEDBACK, Palette, RADIUS_LG};
 use crate::views::calibrate::automatic::reference;
 
 const HINT_FONT_SIZE: f32 = 28.0;
+
+const TRACKER: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" fill="none" stroke="black" stroke-width="3" stroke-linejoin="round">
+    <rect x="8" y="17" width="32" height="21" rx="6"/>
+    <path d="M18 17V9h12v8M13 27h4m14 0h4"/>
+    <circle cx="24" cy="27" r="4"/>
+</svg>"#;
 
 /// Half the height of the tick at each end of the ruler's line, in pixels.
 const RULER_TICK_HALF_HEIGHT: f64 = 40.0;
@@ -104,6 +112,212 @@ pub(super) fn pattern_picture(pattern: Rc<Pattern>) -> AnyElement {
     )
     .size_full()
     .into_any_element()
+}
+
+pub(super) fn manual_aim_picture(
+    scale: Scale,
+    index: usize,
+    sight_only: bool,
+    status: gpui::SharedString,
+    progress: f32,
+) -> AnyElement {
+    let palette = Palette::for_appearance(WindowAppearance::Dark);
+    let aim = crate::views::calibrate::manual::aim(sight_only, index);
+    let x = scale.px_x(aim.target[0] * scale.width);
+    let y = scale.px_y(aim.target[1] * scale.height);
+    let fraction = progress.clamp(0.0, 1.0);
+    let color = if fraction >= 1.0 {
+        palette.success_ink
+    } else {
+        palette.accent
+    };
+    let complete = fraction >= 1.0;
+    let canvas = canvas(
+        move |_, _, _| (),
+        move |bounds: Bounds<Pixels>, (), window, _| {
+            let center = point(bounds.origin.x + x, bounds.origin.y + y);
+            for (radius, shade) in [(35.0, palette.line_strong), (19.0, palette.fg_faint)] {
+                let radius = px(radius);
+                let top = point(center.x, center.y - radius);
+                let bottom = point(center.x, center.y + radius);
+                let mut builder = PathBuilder::stroke(px(1.0));
+                builder.move_to(top);
+                builder.arc_to(point(radius, radius), px(0.0), false, true, bottom);
+                builder.arc_to(point(radius, radius), px(0.0), false, true, top);
+                if let Ok(path) = builder.build() {
+                    window.paint_path(path, shade);
+                }
+            }
+            if fraction > 0.0 {
+                let radius = px(29.0);
+                let start = point(center.x, center.y - radius);
+                let mut builder = PathBuilder::stroke(px(3.0));
+                builder.move_to(start);
+                if fraction >= 1.0 {
+                    let opposite = point(center.x, center.y + radius);
+                    builder.arc_to(point(radius, radius), px(0.0), false, true, opposite);
+                    builder.arc_to(point(radius, radius), px(0.0), false, true, start);
+                } else {
+                    let angle = std::f32::consts::TAU * fraction - std::f32::consts::FRAC_PI_2;
+                    let end = point(
+                        center.x + px(29.0 * angle.cos()),
+                        center.y + px(29.0 * angle.sin()),
+                    );
+                    builder.arc_to(point(radius, radius), px(0.0), fraction > 0.5, true, end);
+                }
+                if let Ok(path) = builder.build() {
+                    window.paint_path(path, color);
+                }
+            }
+            let pip = px(4.0);
+            window.paint_quad(
+                fill(
+                    Bounds::new(
+                        point(center.x - pip, center.y - pip),
+                        size(pip * 2.0, pip * 2.0),
+                    ),
+                    palette.fg_strong,
+                )
+                .corner_radii(Corners::all(pip)),
+            );
+        },
+    )
+    .size_full();
+    let top_prompt = aim.target[1] >= 0.5;
+    let distance_step = match aim.distance {
+        "Near" => 0,
+        "Midway" => 1,
+        _ => 2,
+    };
+    let tilt = match aim.tilt {
+        -25 => "Tilt 25° left",
+        25 => "Tilt 25° right",
+        _ => "Keep level",
+    };
+    let tracker = svg()
+        .data(TRACKER)
+        .size(px(48.))
+        .text_color(palette.accent)
+        .with_animation(
+            ("tilt", index),
+            Animation::new(MOTION_FEEDBACK).with_easing(gpui::ease_out_quint()),
+            move |icon, t| {
+                icon.with_transformation(Transformation::rotate(radians(
+                    t * f32::from(aim.tilt).to_radians(),
+                )))
+            },
+        );
+    let directions = div()
+        .flex()
+        .items_center()
+        .gap_3()
+        .px_5()
+        .py_2()
+        .rounded(px(RADIUS_LG))
+        .bg(palette.surface)
+        .border_1()
+        .border_color(palette.line)
+        .text_xl()
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .child(
+                    div()
+                        .w(px(4.))
+                        .h(px(28.))
+                        .rounded_full()
+                        .bg(palette.fg_muted),
+                )
+                .children((0..3).map(|i| {
+                    let active = i == distance_step;
+                    div()
+                        .size(px(12.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            div()
+                                .rounded_full()
+                                .size(px(if active { 12. } else { 6. }))
+                                .bg(if active {
+                                    palette.accent
+                                } else {
+                                    palette.fg_faint
+                                }),
+                        )
+                })),
+        )
+        .child(aim.distance)
+        .child(div().w(px(1.)).h(px(32.)).bg(palette.line_strong))
+        .child(aim.position)
+        .child(div().w(px(1.)).h(px(32.)).bg(palette.line_strong))
+        .child(tracker)
+        .child(tilt);
+    let progress = div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .child(div().mr_2().text_color(palette.fg_muted).child(format!(
+            "{} {} of {}",
+            if aim.check { "Check aim" } else { "Aim" },
+            index + 1,
+            aim.total
+        )))
+        .children((0..aim.total).map(|step| {
+            let done = step < index || (step == index && complete);
+            let current = step == index && !done;
+            div()
+                .h(px(10.))
+                .w(px(if current { 24. } else { 10. }))
+                .rounded_full()
+                .bg(if done {
+                    palette.success
+                } else if current {
+                    palette.accent
+                } else {
+                    palette.line_strong
+                })
+        }));
+    div()
+        .font_family("Inter")
+        .relative()
+        .size_full()
+        .bg(palette.canvas)
+        .text_color(palette.fg)
+        .child(canvas)
+        .child(
+            div()
+                .absolute()
+                .left(px(0.0))
+                .w_full()
+                .when(top_prompt, |el| el.top(px(32.)))
+                .when(!top_prompt, |el| el.bottom(px(32.)))
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap_2()
+                .child(progress)
+                .child(directions)
+                .child(
+                    div()
+                        .text_2xl()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(color)
+                        .child(status),
+                ),
+        )
+        .child(
+            div()
+                .absolute()
+                .bottom(px(20.))
+                .right(px(24.))
+                .text_color(palette.fg_muted)
+                .child("Esc to cancel"),
+        )
+        .into_any_element()
 }
 
 pub(super) fn ruler_picture(
@@ -199,7 +413,7 @@ pub(super) fn countdown(seconds: u32) -> AnyElement {
             div()
                 .text_size(px(224.0))
                 .line_height(px(224.0))
-                .font_weight(gpui::FontWeight::BOLD)
+                .font_weight(FontWeight::BOLD)
                 .child(seconds.to_string()),
         )
         .child(

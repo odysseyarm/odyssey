@@ -27,9 +27,11 @@
 	--oa-radius-xl: 22px;
 
 	--oa-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
-	--oa-duration-fast: 150ms;
-	--oa-duration: 200ms;
-
+	--oa-duration-hover: 150ms;
+	--oa-duration-feedback: 200ms;
+	--oa-duration-movement: 300ms;
+	--oa-duration-pulse: 2s;
+	--oa-duration-spinner: 900ms;
 	--oa-data-x: #ff7b72;
 	--oa-data-y: #4ac26b;
 	--oa-data-z: #6cb6ff;

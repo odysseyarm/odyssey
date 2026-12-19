@@ -5,6 +5,7 @@ pub(crate) mod image_viewer;
 pub(crate) mod page;
 pub(crate) mod screen_picker;
 pub(crate) mod sensor_settings;
+pub(crate) mod sight_offset;
 pub(crate) mod status_strip;
 pub(crate) mod ui;
 pub(crate) mod wizard;

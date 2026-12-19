@@ -143,8 +143,10 @@ pub struct UiState {
     pub prefer_camera_size: bool,
     /// Firmware updates that have started and not yet been seen to finish, one per unit.
     pub firmware_updates: Vec<FirmwareUpdateRecord>,
-    /// Application versions that failed to start on a unit after an update, one per unit.
+    /// Application versions that failed to start on a unit after an update.
     pub failed_firmware: Vec<FailedFirmware>,
+    /// Overrides the default motion setting. `None` leaves the app's preference unchanged.
+    pub reduce_motion: Option<bool>,
 }
 
 /// What a display is, as far as calibration cares: a flat panel has a known
@@ -365,6 +367,13 @@ async fn load_ui_state_from(path: PathBuf) -> ConfigLoadResult<UiState> {
 }
 
 fn save_ui_state_to(path: &Path, state: &UiState) -> std::io::Result<()> {
+    stage_file(path, &serde_json::to_vec_pretty(state)?)?
+        .persist(path)
+        .map_err(|error| error.error)?;
+    Ok(())
+}
+
+fn stage_file(path: &Path, contents: &[u8]) -> std::io::Result<tempfile::NamedTempFile> {
     use std::io::Write as _;
 
     let parent = path
@@ -372,12 +381,10 @@ fn save_ui_state_to(path: &Path, state: &UiState) -> std::io::Result<()> {
         .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
     std::fs::create_dir_all(parent)?;
-    let contents = serde_json::to_vec_pretty(state)?;
     let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
-    temporary.write_all(&contents)?;
+    temporary.write_all(contents)?;
     temporary.as_file_mut().sync_all()?;
-    temporary.persist(path).map_err(|error| error.error)?;
-    Ok(())
+    Ok(temporary)
 }
 
 pub async fn device_shot_delays_async() -> ConfigLoadResult<HashMap<[u8; 6], u16>> {
@@ -455,6 +462,9 @@ pub async fn device_shot_delay_save_async(uuid: [u8; 6], delay: u16) -> Result<(
     device_shot_delays_save_async(&map).await
 }
 
+/// Sight origin in tracker coordinates, in meters, when the mount has not been measured.
+pub const DEFAULT_SIGHT_ORIGIN: nalgebra::Vector3<f32> = nalgebra::Vector3::new(0.0, -0.0635, 0.0);
+
 pub async fn device_offsets_async() -> ConfigLoadResult<HashMap<[u8; 6], nalgebra::Isometry3<f32>>>
 {
     let config_dir = match config_root() {
@@ -522,6 +532,93 @@ pub async fn device_offsets_save_async(
     let wrapped = HexKeyMapN(device_offsets.clone());
     let contents = json5::to_string(&wrapped)?;
     fs::write(&path, contents).await?;
+    Ok(())
+}
+
+/// Saves a screen (when given) and one tracker's zero, leaving other saved zeros alone.
+/// With no screen only the zero is written. If replacing the screen fails, the writer rolls back the offsets file.
+///
+/// # Errors
+/// Returns an error if validation, encoding, or either file replacement fails.
+pub async fn aim_calibration_save_async(
+    uuid: [u8; 6],
+    zero: nalgebra::Isometry3<f32>,
+    screen_id: u8,
+    screen: Option<&ScreenCalibration<f32>>,
+) -> Result<(), ConfigError> {
+    if screen_id > odyssey_common::MAX_SCREEN_ID {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "screen id is out of range",
+        )
+        .into());
+    }
+    let screen = screen
+        .map(|screen| {
+            screen.validate().map_err(|error| {
+                std::io::Error::new(std::io::ErrorKind::InvalidInput, error.to_string())
+            })?;
+            serde_json::to_vec(screen).map_err(std::io::Error::other)
+        })
+        .transpose()?;
+    let config_dir = config_root()?;
+    tokio::task::spawn_blocking(move || {
+        replace_calibration_pair(
+            &config_dir.join("device_offsets.json"),
+            &config_dir.join("screens").join(screen_file_name(screen_id)),
+            uuid,
+            zero,
+            screen.as_deref(),
+        )
+    })
+    .await??;
+    Ok(())
+}
+
+fn replace_calibration_pair(
+    offsets_path: &Path,
+    screen_path: &Path,
+    uuid: [u8; 6],
+    zero: nalgebra::Isometry3<f32>,
+    screen: Option<&[u8]>,
+) -> std::io::Result<()> {
+    let old_offsets = match std::fs::read(offsets_path) {
+        Ok(contents) => Some(contents),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
+    let mut saved = match &old_offsets {
+        Some(bytes) => json5::from_str::<HexKeyMapN<nalgebra::Isometry3<f32>, 6>>(
+            std::str::from_utf8(bytes).map_err(std::io::Error::other)?,
+        )
+        .map_err(std::io::Error::other)?,
+        None => HexKeyMapN(HashMap::new()),
+    };
+    saved.0.insert(uuid, zero);
+    let new_offsets = stage_file(offsets_path, &serde_json::to_vec(&saved)?)?;
+    let new_screen = screen
+        .map(|screen| stage_file(screen_path, screen))
+        .transpose()?;
+    new_offsets
+        .persist(offsets_path)
+        .map_err(|error| error.error)?;
+    let Some(new_screen) = new_screen else {
+        return Ok(());
+    };
+    if let Err(error) = new_screen.persist(screen_path) {
+        let rollback = match old_offsets {
+            Some(contents) => stage_file(offsets_path, &contents)
+                .and_then(|file| file.persist(offsets_path).map(|_| ()).map_err(|e| e.error)),
+            None => std::fs::remove_file(offsets_path),
+        };
+        return match rollback {
+            Ok(()) => Err(error.error),
+            Err(rollback_error) => Err(std::io::Error::other(format!(
+                "screen replacement failed: {}; offset rollback failed: {rollback_error}",
+                error.error
+            ))),
+        };
+    }
     Ok(())
 }
 
@@ -690,6 +787,32 @@ pub async fn accessory_map_save_async(
 mod tests {
     use super::*;
 
+    #[test]
+    fn paired_calibration_write_restores_offsets_when_screen_replace_fails() {
+        let directory = tempfile::tempdir().unwrap();
+        let offsets_path = directory.path().join("device_offsets.json");
+        let screen_dir = directory.path().join("screens");
+        std::fs::create_dir(&screen_dir).unwrap();
+        let screen_path = screen_dir.join("screen_2.json");
+        std::fs::create_dir(&screen_path).unwrap();
+        let original_offsets = b"{}";
+        std::fs::write(&offsets_path, original_offsets).unwrap();
+
+        assert!(
+            replace_calibration_pair(
+                &offsets_path,
+                &screen_path,
+                [1; 6],
+                nalgebra::Isometry3::identity(),
+                Some(b"{new screen}"),
+            )
+            .is_err()
+        );
+
+        assert_eq!(std::fs::read(&offsets_path).unwrap(), original_offsets);
+        assert!(screen_path.is_dir());
+    }
+
     fn block_on<F: Future>(f: F) -> F::Output {
         tokio::runtime::Builder::new_current_thread()
             .build()
@@ -722,6 +845,7 @@ mod tests {
                 kind: DisplayKind::Projector,
             }],
             prefer_camera_size: true,
+            reduce_motion: Some(true),
             firmware_updates: vec![FirmwareUpdateRecord {
                 uuid: [7; 6],
                 app_version: "0.1.2".into(),

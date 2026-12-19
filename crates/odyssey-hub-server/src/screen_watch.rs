@@ -14,7 +14,10 @@ use odyssey_common::ScreenCalibration;
 use odyssey_hub_common::config::{
     ScreenCalibrationsResult, screen_calibrations_from_dir_async, screen_file_name,
 };
+use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
+
+pub(crate) static CALIBRATION_WRITE_LOCK: Mutex<()> = Mutex::const_new(());
 
 const SLOTS: usize = odyssey_common::MAX_SCREEN_ID as usize + 1;
 
@@ -93,6 +96,7 @@ impl ScreenCalibrationWatcher {
     /// file. A file that is still unreadable after that never replaces a good
     /// calibration: the previous one stays active until the file parses.
     async fn poll_once(&mut self, target: &ArcSwap<Calibrations>) -> Option<Reload> {
+        let _write_guard = CALIBRATION_WRITE_LOCK.lock().await;
         let current = scan(&self.dir).await;
         if current == self.applied {
             self.pending = None;

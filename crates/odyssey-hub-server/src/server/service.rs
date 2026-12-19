@@ -56,7 +56,7 @@ pub(super) fn request_byte(value: u32, maximum: u8, field: &'static str) -> Resu
         .ok_or(RpcError::InvalidField(field))
 }
 
-fn tracking_event_from_proto(
+pub(super) fn tracking_event_from_proto(
     event: device_event::TrackingEvent,
 ) -> Result<common::events::TrackingEvent, RpcError> {
     let pose = event
@@ -492,7 +492,7 @@ impl Service for HubServer {
 
         let task = self.device_task("zero", uuid)?;
         task.send_now(DeviceTaskMessage::Zero(
-            nalgebra::Translation3::from(translation),
+            Some(nalgebra::Translation3::from(translation)),
             nalgebra::Point2::from(target),
             tracking_event,
         ))?;

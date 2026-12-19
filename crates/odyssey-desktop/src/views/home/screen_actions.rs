@@ -155,11 +155,7 @@ impl HomeView {
                 status(color, calibration),
                 button(
                     "calibrate-screen",
-                    if screen.is_some() {
-                        "Calibrate again"
-                    } else {
-                        "Calibrate screen"
-                    },
+                    "Calibrate manually",
                     if needs_calibration {
                         ButtonKind::Primary
                     } else {
@@ -168,8 +164,35 @@ impl HomeView {
                     p,
                 )
                 .disabled(selected.is_none() || tracking_unavailable)
-                .on_click(|_, _, cx| crate::views::calibrate::automatic::open(None, cx)),
-            ));
+                .on_click(|_, _, cx| crate::shell::show_manual_calibration(false, cx)),
+            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_start()
+                    .gap_2()
+                    .child(
+                        div()
+                            .w_full()
+                            .text_sm()
+                            .text_color(p.fg_muted)
+                            .child("Manual uses your tracker. Automatic requires a special depth camera, usually operated by a technician."),
+                    )
+                    .child(
+                        button(
+                            "open-automatic-calibration",
+                            "Automatic calibration",
+                            ButtonKind::Ghost,
+                            p,
+                        )
+                        .small()
+                        .disabled(selected.is_none() || tracking_unavailable)
+                        .on_click(|_, _, cx| {
+                            crate::views::calibrate::automatic::open(None, cx);
+                        }),
+                    ),
+            );
         if tracking_unavailable {
             card = card.child(
                 div()

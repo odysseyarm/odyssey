@@ -15,8 +15,6 @@ use super::history::closest_sample;
 use super::{ZERO_TARGET, ZeroView};
 use crate::hub::Hub;
 
-/// Keep the physical translation and target unchanged.
-const ZERO_TRANSLATION_M: nalgebra::Vector3<f32> = nalgebra::Vector3::new(0., -0.0635, 0.);
 const ZERO_RESULT_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub(super) async fn run_operation(
@@ -33,7 +31,7 @@ pub(super) async fn run_operation(
         // RPC success only means queued. Subscribe first so a fast result cannot be lost.
         dispatched = true;
         match operation {
-            Operation::Apply => tracker.zero(ZERO_TRANSLATION_M.into(), ZERO_TARGET.into(), sample).await,
+            Operation::Apply => tracker.rezero(ZERO_TARGET.into(), sample).await,
             Operation::Save => tracker.save_zero().await,
             Operation::Reset => tracker.reset_zero().await,
             Operation::Clear => tracker.clear_zero().await,

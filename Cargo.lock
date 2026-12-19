@@ -9883,6 +9883,7 @@ dependencies = [
  "eros",
  "futures",
  "interprocess",
+ "nalgebra 0.35.0",
  "odyssey-common",
  "odyssey-hub-common",
  "odyssey-hub-server-interface",

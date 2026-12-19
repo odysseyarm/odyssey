@@ -149,14 +149,48 @@ shipping it.
 
 ## Motion
 
-- Ease `--oa-ease-out` (`cubic-bezier(0.22, 1, 0.36, 1)`), 150 ms for colour
-  and hover, 200 to 300 ms for movement, up to 1 s for reveal-on-scroll.
-- Buttons with a fill lift by 1 px on hover.
-- Honour reduced motion: no lifts, reveals, or looping animations when the
-  system asks for less motion. The one exception is a status pulse that is the
-  only sign that something is live.
-- Live detection messages must not move sliders or action buttons. Changes in
-  detection readiness must not take keyboard focus from the active control.
+Use the timings in [`tokens.css`](tokens.css). Use `--oa-ease-out` for
+feedback and movement. Start feedback on input, not after a transition.
+
+| Token | Duration | Use |
+|---|---|---|
+| `--oa-duration-hover` | 150 ms | Change the fill on hover. Filled buttons may lift by 1 px. |
+| `--oa-duration-feedback` | 200 ms | Confirm a completed step where the person is looking. |
+| `--oa-duration-movement` | 300 ms | Move an illustration between two poses. |
+| `--oa-duration-pulse` | 2 s | Pulse a connecting indicator. |
+| `--oa-duration-spinner` | 900 ms | Turn a spinner once while waiting for work of unknown duration. |
+
+With reduced motion, show the final pose immediately and freeze repeating
+animations. Keep the status label and measured progress visible. Reserve space
+for live messages so they never move controls or take keyboard focus.
+
+## Instructional graphics
+
+Show the next action from the player's point of view. Draw the screen and
+tracker with the same silhouettes and line weight from step to step. Pair the
+picture with a short instruction. For a left tilt, show the top of the tracker
+leaning left and label it “25° left”. Keep the label visible at the end of
+the animation so the player can look away and come back.
+
+Use the dark palette for full-screen manual calibration. Put the instructions
+opposite the target. Keep the center dot and measurement lines fixed. Never
+animate the black-and-white pattern the depth camera reads.
+
+On the placement screen, use numbers for the edges printed on the back of
+each marker. Show the same edge on the front view beside the off-center light.
+Flip the example once and leave both views visible. When the player switches
+from **Top and bottom** to **Top and sides**, keep the top guides still and
+move the other three to their destinations. Keep **Freeform** visible beside
+both presets so the player can adjust either layout.
+
+The ring shows how long the tracker has stayed steady. Reset the ring on
+movement or marker loss, but keep the dots for completed holds. Confirm each
+hold at the target before showing the next one. A check measures error.
+Only **Save** writes the result.
+
+Check the first and last targets from across the room. Try a wrong tilt,
+cover a marker halfway through a hold, and repeat with reduced motion.
+The player should see what to correct without returning to the computer.
 
 ## Components
 

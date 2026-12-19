@@ -1,0 +1,371 @@
+use odyssey_autocalib::manual::{
+    Fit, FitError, SIGHT_AIMS, Sample, TARGETS, TICKS, solve, solve_sight,
+};
+use odyssey_sim::dataset::{ScenePose, project_world};
+
+use super::*;
+
+const SIZE: [f64; 2] = [1.2, 0.675];
+const CAMERA: [[f64; 3]; 3] = [
+    [12645.0, 0.0, 10240.0],
+    [0.0, 12645.0, 7680.0],
+    [0.0, 0.0, 1.0],
+];
+
+fn sight() -> Isometry3<f64> {
+    Isometry3::from_parts(
+        Translation3::new(0.019, -0.081, 0.0),
+        UnitQuaternion::from_scaled_axis(Vector3::new(0.018, 0.012, 0.0)),
+    )
+}
+
+fn display() -> odyssey_common::ScreenCalibration<f32> {
+    let mut screen = odyssey_sim::synthetic_screen_calibration();
+    for (point, [x, y]) in screen.object_points.iter_mut().zip([
+        [-12., 9.],
+        [15., -8.],
+        [-17., -10.],
+        [5., -7.],
+        [9., 13.],
+        [-3., 16.],
+    ]) {
+        *point += Vector3::new(x, y, 0.0) * 0.001;
+    }
+    screen
+}
+
+fn camera_tracker() -> DeviceTracker {
+    let mut tracker = DeviceTracker::new(None);
+    tracker.set_cameras(CameraModels {
+        near_field: RosOpenCvIntrinsics::from_params(12645.0, 0.0, 12645.0, 10240.0, 7680.0),
+        ..CameraModels::placeholder()
+    });
+    tracker
+}
+
+/// Aims `sight` at `uv` from `depth` meters and returns the camera's unordered rays.
+fn capture(
+    tracker: &mut DeviceTracker,
+    sight: &Isometry3<f64>,
+    [u, v]: [f64; 2],
+    depth: f64,
+    rotation: UnitQuaternion<f64>,
+) -> Sample {
+    let markers = display().object_points;
+    capture_with_markers(tracker, sight, [u, v], depth, rotation, &markers)
+}
+
+fn capture_with_markers(
+    tracker: &mut DeviceTracker,
+    sight: &Isometry3<f64>,
+    [u, v]: [f64; 2],
+    depth: f64,
+    rotation: UnitQuaternion<f64>,
+    markers: &[Point3<f32>; 6],
+) -> Sample {
+    let target = Vector3::new(u * SIZE[0], v * SIZE[1], 0.0);
+    let position = target - rotation * (sight * Point3::new(0., 0., depth)).coords;
+    let pose = ScenePose {
+        position_m: position.into(),
+        orientation_xyzw: rotation.coords.into(),
+    };
+    let report = [3, 5, 1, 0, 2, 4].map(|index| {
+        let world = markers[index].coords.cast::<f64>().into();
+        let [x, y] = project_world([20480, 15360], &CAMERA, &[0.; 5], &pose, world)
+            .expect("the pose keeps all six markers in view");
+        Point2::new(x.round() as f32, y.round() as f32)
+    });
+    let mut frames = tracker.subscribe_aims();
+    tracker.observe_with(
+        &report,
+        &[],
+        MarkersReport::UNITS_PER_PX,
+        &ScreenCalibrationList::new(),
+    );
+    assert!(frames.has_changed().expect("tracker is connected"));
+    Sample {
+        target: Point2::new(u, v),
+        markers: frames
+            .borrow_and_update()
+            .expect("all six markers are visible")
+            .map(nalgebra::OPoint::cast),
+    }
+}
+
+fn observations(roll: bool, vary_depth: bool) -> Vec<Sample> {
+    observations_for(&display().object_points, roll, vary_depth)
+}
+
+fn observations_for(markers: &[Point3<f32>; 6], roll: bool, vary_depth: bool) -> Vec<Sample> {
+    let mut tracker = camera_tracker();
+    let mut samples = Vec::new();
+    let ranges = [
+        2.0, 2.7, 3.4, 3.4, 2.0, 2.7, 2.0, 3.4, 2.7, 3.4, 2.0, 2.7, 3.4, 2.0, 2.7,
+    ];
+    let cants = [
+        -1., 1., 0., 1., -1., 1., 0., -1., 0., -1., 1., -1., 1., -1., 0.,
+    ];
+    for (i, uv) in TARGETS.into_iter().enumerate() {
+        let depth = if vary_depth { ranges[i] } else { 2.5 };
+        let cant = if roll {
+            cants[i] * 25_f64.to_radians()
+        } else {
+            0.0
+        };
+        let rotation = UnitQuaternion::from_euler_angles(
+            [0.12, -0.03, -0.16][i % 3],
+            [-0.16, 0.03, 0.15][(i / 3) % 3],
+            cant,
+        );
+        samples.push(capture_with_markers(
+            &mut tracker,
+            &sight(),
+            uv,
+            depth,
+            rotation,
+            markers,
+        ));
+    }
+    assert!(!tracker.foveated.init());
+    samples
+}
+
+/// Near level, far level, midway tilted 25° each way, midway level check, all at the center.
+const SIGHT_DEPTHS: [f64; SIGHT_AIMS] = [2.0, 3.4, 2.7, 2.7, 2.7];
+const SIGHT_CANTS_DEG: [f64; SIGHT_AIMS] = [0.0, 0.0, -25.0, 25.0, 0.0];
+
+fn sight_observations(
+    truth: &Isometry3<f64>,
+    depths: [f64; SIGHT_AIMS],
+    cants_deg: [f64; SIGHT_AIMS],
+) -> Vec<Sample> {
+    let mut tracker = camera_tracker();
+    let samples = (0..SIGHT_AIMS)
+        .map(|i| {
+            let rotation = UnitQuaternion::from_euler_angles(
+                [0.10, -0.04, 0.08, -0.12, 0.02][i],
+                [-0.14, 0.10, 0.05, -0.08, 0.12][i],
+                cants_deg[i].to_radians(),
+            );
+            capture(&mut tracker, truth, [0.5, 0.5], depths[i], rotation)
+        })
+        .collect();
+    assert!(!tracker.foveated.init());
+    samples
+}
+
+fn assert_sight_matches(fit: &Fit, truth: &Isometry3<f64>, tolerance_m: f64) {
+    let recovered = fit.zero.cast::<f64>();
+    for depth in [1.8, 3.8] {
+        let at = Point3::new(0., 0., depth);
+        let miss = (recovered * at - truth * at).norm();
+        assert!(miss < tolerance_m, "{miss} m at {depth} m");
+    }
+    for axis in 0..2 {
+        let truth_direction = truth.rotation * Vector3::z();
+        let direction = recovered.rotation * Vector3::z();
+        assert_eq!(
+            direction[axis].signum(),
+            truth_direction[axis].signum(),
+            "direction axis {axis}"
+        );
+        assert_eq!(
+            recovered.translation.vector[axis].signum(),
+            truth.translation.vector[axis].signum(),
+            "origin axis {axis}"
+        );
+    }
+}
+
+#[test]
+fn manual_calibration_recovers_sight_and_screen_before_tracking() {
+    let samples = observations(true, true);
+    let fit = solve(SIZE, TICKS.map(Point2::from), &samples).unwrap();
+    let expected = sight().cast::<f32>();
+    let origin_error = (fit.zero.translation.vector - expected.translation.vector).norm();
+    let angle = fit.zero.rotation.angle_to(&expected.rotation);
+    assert!(origin_error < 0.002);
+    assert!(angle < 0.001);
+    assert!(fit.validation_mm < 1.0);
+    for marker in display().object_points {
+        assert!(
+            fit.screen
+                .object_points
+                .iter()
+                .any(|p| (marker - p).norm() < 0.002)
+        );
+    }
+}
+
+#[test]
+fn manual_fit_uses_supplied_top_and_sides_ticks_with_emitter_offsets() {
+    let ticks = [
+        [0.2, 0.0],
+        [0.5, 0.0],
+        [0.8, 0.0],
+        [0.0, 0.5],
+        [1.0, 0.28],
+        [1.0, 0.72],
+    ];
+    let offsets = [
+        [6., -14.],
+        [7., -22.],
+        [-6., -27.],
+        [-34., 7.],
+        [14., 6.],
+        [22., -7.],
+    ];
+    let markers = std::array::from_fn(|i| {
+        Point3::new(
+            (ticks[i][0] * SIZE[0] + offsets[i][0] * 0.001) as f32,
+            (ticks[i][1] * SIZE[1] + offsets[i][1] * 0.001) as f32,
+            0.0,
+        )
+    });
+    let samples = observations_for(&markers, true, true);
+    let fit = solve(SIZE, ticks.map(Point2::from), &samples).unwrap();
+    let expected = sight().cast::<f32>();
+    assert!((fit.zero.translation.vector - expected.translation.vector).norm() < 0.002);
+    assert!(fit.zero.rotation.angle_to(&expected.rotation) < 0.001);
+    for marker in markers {
+        assert!(
+            fit.screen
+                .object_points
+                .iter()
+                .any(|point| (marker - point).norm() < 0.002)
+        );
+    }
+}
+
+#[test]
+fn sight_fit_recovers_offset_signs_on_a_known_screen() {
+    for (sx, sy) in [(1., 1.), (-1., 1.), (1., -1.), (-1., -1.)] {
+        let truth = Isometry3::from_parts(
+            Translation3::new(0.03 * sx, 0.05 * sy, 0.0),
+            UnitQuaternion::from_scaled_axis(Vector3::new(0.02 * sy, 0.015 * sx, 0.0)),
+        );
+        let samples = sight_observations(&truth, SIGHT_DEPTHS, SIGHT_CANTS_DEG);
+        let fit = solve_sight(&display(), &samples).unwrap();
+        assert_sight_matches(&fit, &truth, 0.005);
+        assert!(fit.validation_mm < 2.0, "{}", fit.validation_mm);
+        assert_eq!(fit.screen, display());
+    }
+}
+
+#[test]
+fn sight_fit_check_error_tracks_small_aim_and_marker_noise() {
+    let mut samples = sight_observations(&sight(), SIGHT_DEPTHS, SIGHT_CANTS_DEG);
+    for (i, sample) in samples.iter_mut().enumerate() {
+        let phase = 1.73 * i as f64;
+        sample.target += Vector2::new(0.002 * phase.sin(), 0.003 * phase.cos());
+        for (j, ray) in sample.markers.iter_mut().enumerate() {
+            let phase = phase + 2.2 * j as f64;
+            *ray += Vector2::new(phase.cos(), phase.sin()) * 0.0003;
+        }
+    }
+    let fit = solve_sight(&display(), &samples).unwrap();
+    assert!(
+        (0.2..10.0).contains(&fit.validation_mm),
+        "{}",
+        fit.validation_mm
+    );
+    assert_sight_matches(&fit, &sight(), 0.02);
+}
+
+#[test]
+fn sight_fit_rejects_missing_motion_and_inconsistent_aims() {
+    let screen = display();
+    let no_tilt = sight_observations(&sight(), SIGHT_DEPTHS, [0.0; SIGHT_AIMS]);
+    assert_eq!(solve_sight(&screen, &no_tilt), Err(FitError::Motion));
+    let no_range = sight_observations(&sight(), [2.5; SIGHT_AIMS], SIGHT_CANTS_DEG);
+    assert_eq!(solve_sight(&screen, &no_range), Err(FitError::Motion));
+
+    let samples = sight_observations(&sight(), SIGHT_DEPTHS, SIGHT_CANTS_DEG);
+    let mut missed = samples.clone();
+    missed[4].target.x += 0.1;
+    assert!(matches!(
+        solve_sight(&screen, &missed),
+        Err(FitError::Validation(_))
+    ));
+    let mut off_line = samples.clone();
+    off_line[2].target.x += 0.1;
+    assert_eq!(solve_sight(&screen, &off_line), Err(FitError::Inconsistent));
+
+    assert_eq!(
+        solve_sight(&screen, &samples[..SIGHT_AIMS - 1]),
+        Err(FitError::Input)
+    );
+    let mut outside = samples;
+    outside[0].target.x = 1.5;
+    assert_eq!(solve_sight(&screen, &outside), Err(FitError::Input));
+}
+
+#[test]
+fn manual_check_error_tracks_small_aim_and_marker_noise() {
+    let mut samples = observations(true, true);
+    for (i, sample) in samples.iter_mut().enumerate() {
+        let phase = 1.73 * i as f64;
+        sample.target += Vector2::new(0.002 * phase.sin(), 0.003 * phase.cos());
+        for (j, ray) in sample.markers.iter_mut().enumerate() {
+            let phase = phase + 2.2 * j as f64;
+            *ray += Vector2::new(phase.cos(), phase.sin()) * 0.0003;
+        }
+    }
+    let fit = solve(SIZE, TICKS.map(Point2::from), &samples).unwrap();
+    assert!(
+        (0.5..8.0).contains(&fit.validation_mm),
+        "{}",
+        fit.validation_mm
+    );
+    let recovered = fit.zero.cast::<f64>();
+    for depth in [1.8, 3.8] {
+        let at = Point3::new(0., 0., depth);
+        assert!((recovered * at - sight() * at).norm() < 0.01);
+    }
+}
+
+#[test]
+fn manual_calibration_rejects_unobservable_sight_and_missed_checks() {
+    for samples in [observations(false, true), observations(true, false)] {
+        assert_eq!(
+            solve(SIZE, TICKS.map(Point2::from), &samples),
+            Err(FitError::Motion)
+        );
+    }
+    let mut samples = observations(true, true);
+    samples[14].target.x += 0.1;
+    assert!(matches!(
+        solve(SIZE, TICKS.map(Point2::from), &samples),
+        Err(FitError::Validation(_))
+    ));
+}
+
+#[test]
+fn manual_zero_from_client_pose_rotates_the_sight_origin_with_the_tracker() {
+    let mut screens = ScreenCalibrationList::new();
+    screens.push((0, display()));
+    let mut tracker = DeviceTracker::new(None);
+    let target = Point2::new(0.7, 0.4);
+    let zero = sight().cast::<f32>();
+    for roll in [-0.55, 0.0, 0.55] {
+        let orientation = UnitQuaternion::from_euler_angles(0.15, -0.1, roll);
+        let position = screens[0].1.point_at_uv(target).unwrap()
+            - orientation * (zero * Point3::new(0., 0., 2.5)).coords;
+        tracker.foveated.filter.orientation = orientation;
+        tracker.foveated.filter.position = position;
+        let (rotation, translation, aim) =
+            ats_helpers::get_raycast_aimpoint(&tracker.foveated, &screens[0].1, Some(zero));
+        assert!((aim.unwrap().0 - target).norm() < 1e-5);
+        let event = TrackingEvent {
+            timestamp: 0,
+            screen_id: 0,
+            pose: transform_pose_for_client(*rotation.matrix(), translation.vector),
+            distance: 2.5,
+            aimpoint: target.coords,
+        };
+        let fitted =
+            calculate_zero_offset_from_tracking_event(zero.translation, target, &screens, &event)
+                .unwrap();
+        assert!(fitted.angle_to(&zero.rotation) < 1e-5);
+    }
+}

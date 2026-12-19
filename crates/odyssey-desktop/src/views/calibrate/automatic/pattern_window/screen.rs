@@ -10,8 +10,11 @@ use gpui::{
 use odyssey_autocalib::pattern::Pattern;
 use tokio::sync::mpsc::UnboundedSender;
 
+use super::guide::Guide;
 use super::mode::{CARD_BIG_STEPS, PatternEvent, PatternLoss, PatternMode};
-use super::pictures::{Scale, card_picture, countdown, pattern_picture, ruler_picture};
+use super::pictures::{
+    Scale, card_picture, countdown, manual_aim_picture, pattern_picture, ruler_picture,
+};
 use crate::theme;
 
 pub(crate) struct PatternView {
@@ -23,6 +26,7 @@ pub(crate) struct PatternView {
     /// Set by the wizard when it closes this window, so that is not reported.
     wizard_closed: Rc<Cell<bool>>,
     focus: FocusHandle,
+    pub(super) guide: Option<Box<Guide>>,
 }
 
 impl PatternView {
@@ -47,6 +51,7 @@ impl PatternView {
             pattern: Rc::new(pattern),
             pixels,
             mode,
+            guide: None,
             events,
             wizard_closed,
             focus,
@@ -57,21 +62,26 @@ impl PatternView {
         self.mode = mode;
     }
 
-    /// Escape closes the window. Enter does too, but only on a helper picture,
-    /// where it is the way back to the wizard. The arrow and page keys resize the card.
-    fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, _: &mut Context<Self>) {
+    /// Escape closes the window. Enter dismisses helpers or starts aiming after placement.
+    fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let helper_picture = matches!(
             self.mode,
             PatternMode::Ruler { .. } | PatternMode::Card { .. }
         );
+        if matches!(self.mode, PatternMode::ManualPlacement) && event.keystroke.key != "escape" {
+            if let Some(guide) = self.guide.as_mut()
+                && guide.key(event, window, cx)
+            {
+                let _ = self.events.send(PatternEvent::Capture);
+            }
+            return;
+        }
         let card = matches!(self.mode, PatternMode::Card { .. });
         let nudge = |steps: i32| {
             let _ = self.events.send(PatternEvent::Nudge(steps));
         };
         match event.keystroke.key.as_str() {
             "escape" => window.remove_window(),
-            // Coming back from a helper picture. On the calibration pattern
-            // Enter must not end it.
             "enter" if helper_picture => window.remove_window(),
             "up" | "right" if card => nudge(1),
             "down" | "left" if card => nudge(-1),
@@ -96,6 +106,16 @@ impl Render for PatternView {
         let hint = theme::palette(cx).fg_faint;
         let picture = match self.mode {
             PatternMode::Pattern => pattern_picture(Rc::clone(&self.pattern)),
+            PatternMode::ManualPlacement => self
+                .guide
+                .get_or_insert_with(|| Box::new(Guide::new()))
+                .render(window, cx, self.events.clone()),
+            PatternMode::ManualAim {
+                index,
+                sight_only,
+                ref status,
+                progress,
+            } => manual_aim_picture(scale, index, sight_only, status.clone(), progress),
             PatternMode::Black => div().into_any_element(),
             PatternMode::Ruler {
                 line_px,

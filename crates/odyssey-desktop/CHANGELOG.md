@@ -13,6 +13,10 @@ This file records user-visible changes in each release. The format follows [Keep
 
 - Desktop shows the name you gave each tracker. If you haven't named it, look for its model and the last four digits of its address. Open device details to see the full address.
 - When a tracker reports that it can't use a feature, Desktop explains why the control is unavailable.
+- Setup offers manual screen calibration without a depth camera. Measure the visible width of a flat display and match the six markers to the guides. Choose **Top and sides** if the bottom edge is blocked or reflections interfere. Drag any guide to adjust the layout in **Freeform**. The highlighted numbers match the edges on the back of each marker.
+- Hold your aim on each target until the ring fills. You don’t need to fire. Odyssey uses 12 holds to calibrate the screen and zero the tracker, then checks three more aims. You can save both results together or start over.
+- Zero tracker shows where Odyssey estimates your ATS sits relative to your sights. If the picture looks wrong or you move the mount, select Calibrate sight offset. Hold on the center target from five positions. The last hold checks the result before you save. Quick zero keeps the saved sight offset.
+- Turn on reduced motion in Settings to skip transitions and pause repeating animations. The calibration ring still shows how long you have held steady.
 - Setup shows when Odyssey last adjusted the selected display's calibration automatically. Open Calibration history to see which markers moved, how far they moved, and which earlier calibrations you can restore.
 - Enable Remote control in Settings to select a display and tracker from a phone or laptop on the same private network and start calibration or Zero on the TV.
 - Setup links to the release page when a newer Odyssey app is available. Stable builds check Stable releases. Nightly builds check both channels. Offline mode and the full Windows installer skip the check.

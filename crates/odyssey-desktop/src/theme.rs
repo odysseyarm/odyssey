@@ -77,6 +77,11 @@ pub(crate) const RADIUS_SM: f32 = 6.0;
 pub(crate) const RADIUS: f32 = 10.0;
 pub(crate) const RADIUS_LG: f32 = 14.0;
 pub(crate) const RADIUS_XL: f32 = 22.0;
+/// Duration for brief interaction feedback, in milliseconds.
+pub(crate) const MOTION_FEEDBACK: std::time::Duration = std::time::Duration::from_millis(200);
+pub(crate) const MOTION_MOVEMENT: std::time::Duration = std::time::Duration::from_millis(300);
+pub(crate) const MOTION_STATUS_PULSE: std::time::Duration = std::time::Duration::from_secs(2);
+pub(crate) const MOTION_SPINNER: std::time::Duration = std::time::Duration::from_millis(900);
 
 impl Palette {
     const LIGHT: Self = Self {

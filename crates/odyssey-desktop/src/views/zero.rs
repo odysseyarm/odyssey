@@ -25,6 +25,7 @@ use odyssey_hub_common::device::Device;
 use odyssey_hub_common::events::TrackingEvent;
 
 use crate::components::screen_picker::{display_for_key, fullscreen_options};
+use crate::components::sight_offset::sight_offset;
 use crate::components::ui::{AlertKind, ButtonKind, alert, button, card_title};
 use crate::hub::{Hub, HubHandle};
 use crate::theme::palette;
@@ -268,7 +269,7 @@ impl Render for ZeroView {
             .w(px(320.)).overflow_y_scroll().p_4().flex().flex_col().gap_3()
             .bg(p.surface).text_color(p.fg)
             .child(card_title(p, "Zero tracker"))
-            .child(div().text_sm().text_color(p.fg_muted).child("Use a stable shooting position. Aim at the center of the target and fire. Each shot zeroes the tracker while Keep zeroing on each shot is checked. When the red crosshair stays on the center, select Save zero."))
+            .child(div().text_sm().text_color(p.fg_muted).child("Aim at the center and press Z to zero without firing. You can also fire while Keep zeroing on each shot is checked. When the red crosshair stays on the center, select Save zero."))
             .child(button("zero-return", "Back to Setup", ButtonKind::Ghost, p).small()
                 .on_click(cx.listener(|zero, _, window, cx| zero.request_close(window, cx))));
         for device in self.devices.iter().filter(|device| device.events_connected) {
@@ -394,6 +395,23 @@ impl Render for ZeroView {
                             )),
                     ),
             );
+            if controls.read(cx).sight_loaded {
+                sidebar = sidebar.child(sight_offset(p, controls.read(cx).sight_offset));
+            }
+            sidebar = sidebar.child(
+                button(
+                    "zero-calibrate-sight",
+                    "Calibrate sight offset",
+                    ButtonKind::Secondary,
+                    p,
+                )
+                .small()
+                .disabled(busy || changed || self.exit_confirmation)
+                .on_click(cx.listener(|zero, _, window, cx| {
+                    zero.leave(window, cx);
+                    crate::shell::show_manual_calibration(true, cx);
+                })),
+            );
             sidebar = sidebar
                 .child(
                     button(
@@ -477,10 +495,10 @@ impl Render for ZeroView {
         surface = surface.child(sidebar);
         if self.exit_confirmation {
             surface = surface.child(div().absolute().size_full().flex().items_center().justify_center()
-                .bg(gpui::black().opacity(0.75))
-                .child(div().w(px(480.)).p_5().rounded_xl().bg(p.surface).text_color(p.fg).flex().flex_col().gap_3()
-                    .child(card_title(p, "Leave without saving?"))
-                    .child("Changes you made to the zero may not be saved. An unsaved zero is lost when you close Odyssey.")
+                .bg(gpui::black().opacity(0.6))
+                .child(div().w(px(480.)).p_5().rounded(px(crate::theme::RADIUS_LG)).bg(p.surface).text_color(p.fg).flex().flex_col().gap_3()
+                    .child(card_title(p, "Unsaved zero"))
+                    .child("If you leave without saving, Odyssey forgets this zero when you close the app.")
                     .child(button("zero-stay", "Cancel", ButtonKind::Primary, p)
                         .on_click(cx.listener(|zero, _, window, cx| { zero.exit_confirmation = false; zero.focus.focus(window, cx); cx.notify(); })))
                     .child(button("zero-leave", "Leave without saving", ButtonKind::Danger, p)

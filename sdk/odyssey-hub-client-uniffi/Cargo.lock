@@ -1074,6 +1074,7 @@ dependencies = [
  "eros",
  "futures",
  "interprocess",
+ "nalgebra",
  "odyssey-common",
  "odyssey-hub-common",
  "odyssey-hub-server-interface",
