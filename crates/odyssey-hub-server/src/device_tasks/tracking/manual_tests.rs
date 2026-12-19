@@ -1,5 +1,5 @@
 use odyssey_autocalib::manual::{
-    Fit, FitError, SIGHT_AIMS, Sample, TARGETS, TICKS, solve, solve_sight,
+    Fit, FitError, SIGHT_AIMS, Sample, TARGETS, TICKS, screen_size_m, solve, solve_sight,
 };
 use odyssey_sim::dataset::{ScenePose, project_world};
 
@@ -187,6 +187,8 @@ fn manual_calibration_recovers_sight_and_screen_before_tracking() {
     assert!(origin_error < 0.002);
     assert!(angle < 0.001);
     assert!(fit.validation_mm < 1.0);
+    let size = screen_size_m(&fit.screen).unwrap();
+    assert!((size[0] - SIZE[0]).abs() < 1e-4 && (size[1] - SIZE[1]).abs() < 1e-4);
     for marker in display().object_points {
         assert!(
             fit.screen
@@ -194,6 +196,24 @@ fn manual_calibration_recovers_sight_and_screen_before_tracking() {
                 .iter()
                 .any(|p| (marker - p).norm() < 0.002)
         );
+    }
+}
+
+#[test]
+fn a_guessed_size_is_corrected_by_the_saved_sight_offset() {
+    let samples = observations(true, true);
+    for ratio in [0.5, 0.8, 1.1, 2.0, 4.0] {
+        let guess = [SIZE[0] * ratio, SIZE[1] * ratio];
+        let fit = solve(guess, TICKS.map(Point2::from), &samples)
+            .unwrap_or_else(|e| panic!("ratio {ratio}: {e}"));
+        let saved = sight().translation.vector.xy().norm();
+        let fitted = f64::from(fit.zero.translation.vector.xy().norm());
+        let fit = fit.rescaled((saved / fitted) as f32);
+        let size = screen_size_m(&fit.screen).unwrap();
+        assert!((size[0] - SIZE[0]).abs() < 0.01, "ratio {ratio}: {size:?}");
+        let expected = sight().cast::<f32>();
+        let miss = (fit.zero.translation.vector - expected.translation.vector).norm();
+        assert!(miss < 0.002, "ratio {ratio}: {miss}");
     }
 }
 

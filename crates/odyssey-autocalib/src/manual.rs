@@ -53,6 +53,20 @@ pub struct Fit {
     pub validation_mm: f64,
 }
 
+impl Fit {
+    /// Scales the screen and sight offset by `k`, for a fit made with a guessed screen size.
+    #[must_use]
+    pub fn rescaled(mut self, k: f32) -> Self {
+        self.screen.homography[(0, 0)] /= k;
+        self.screen.homography[(1, 1)] /= k;
+        for p in &mut self.screen.object_points {
+            p.coords *= k;
+        }
+        self.zero.translation.vector *= k;
+        self
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, thiserror::Error)]
 pub enum FitError {
     #[error("Use a flat display and hold steady at each target.")]
@@ -322,7 +336,9 @@ pub fn solve(size_m: [f64; 2], ticks: Points, samples: &[Sample]) -> Result<Fit,
         return Err(FitError::Motion);
     }
     refine(&mut geometry, &mut views)?;
-    if geometry.origin.norm() > 0.35
+    // A guessed size scales every length, so the limits grow with a screen wider than the 1.2 m they were set on.
+    let scale = (size_m[0] / 1.2).max(1.0);
+    if geometry.origin.norm() > 0.35 * scale
         || geometry.direction.xy().norm() > 0.35
         || geometry
             .markers
@@ -343,7 +359,7 @@ pub fn solve(size_m: [f64; 2], ticks: Points, samples: &[Sample]) -> Result<Fit,
         squared += (view.hit - meters(sample.target)).norm_squared();
     }
     let validation_mm = 1000.0 * (squared / 3.0).sqrt();
-    if !validation_mm.is_finite() || validation_mm > 15.0 {
+    if !validation_mm.is_finite() || validation_mm > 15.0 * scale {
         return Err(FitError::Validation(validation_mm));
     }
     let layout =
@@ -477,4 +493,16 @@ pub fn solve_sight(screen: &ScreenCalibration<f32>, samples: &[Sample]) -> Resul
         zero: Isometry3::from_parts(Translation3::from(geometry.origin), rotation).cast(),
         validation_mm,
     })
+}
+
+/// Width and height in meters of the lit area a saved screen calibration describes.
+#[must_use]
+pub fn screen_size_m(screen: &ScreenCalibration<f32>) -> Option<[f64; 2]> {
+    let to_meters = screen.homography.cast::<f64>().try_inverse()?;
+    let origin = to_meters.transform_point(&Point2::origin());
+    let far = to_meters.transform_point(&Point2::new(1.0, 1.0));
+    let size = [(far.x - origin.x).abs(), (far.y - origin.y).abs()];
+    size.iter()
+        .all(|d| (0.01..=100.0).contains(d))
+        .then_some(size)
 }

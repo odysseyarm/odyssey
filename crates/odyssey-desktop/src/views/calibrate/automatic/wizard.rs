@@ -34,7 +34,6 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{AnyWindowHandle, Bounds, DisplayId, Entity, Pixels, Task};
-pub(crate) use helper::Helper;
 use odyssey_autocalib::camera::CameraInfo;
 use odyssey_autocalib::orbbec::RuntimeStatus;
 use odyssey_autocalib::session::{Correction, Step};
@@ -42,6 +41,7 @@ use odyssey_hub_common::config::{MonitorKey, UiState};
 pub(crate) use stage::Stage;
 use tokio::sync::mpsc::UnboundedSender;
 
+use super::hand_measure::HandMeasure;
 use super::kind::{DisplayKind, Finding};
 use super::pattern_window::{PatternDisplay, PatternEvent};
 use super::reference::Reference;
@@ -115,11 +115,8 @@ pub(crate) struct Wizard {
     /// A size the tech measured by hand with the tape or card, and the
     /// monitor it describes.
     pub reference: Option<(MonitorKey, Reference)>,
-    /// The tape and card helper, while it is open.
-    pub helper: Option<Helper>,
-    /// Why the helper would not open, shown beside its buttons: the page-top
-    /// notes are out of sight by the time someone is down at the size section.
-    pub helper_problem: Option<String>,
+    /// The tape and card helper, which owns its own picture window.
+    pub measure: Entity<HandMeasure>,
     /// Show the camera's own measurement on the review instead of the declared
     /// size.
     pub use_measured: bool,
