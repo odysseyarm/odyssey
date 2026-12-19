@@ -51,12 +51,18 @@ struct ZeroWindow(
 );
 impl Global for ZeroWindow {}
 
+struct OpeningZero;
+impl Global for OpeningZero {}
+
 pub(crate) fn is_open(cx: &App) -> bool {
     cx.try_global::<ZeroWindow>()
         .is_some_and(|state| state.0.is_some())
 }
 
 pub(crate) fn open(monitor: MonitorKey, cx: &mut App) {
+    if cx.has_global::<OpeningZero>() {
+        return;
+    }
     if let Some(existing) = cx.try_global::<ZeroWindow>().and_then(|state| state.0)
         && existing
             .update(cx, |_, window, _| window.activate_window())
@@ -69,12 +75,21 @@ pub(crate) fn open(monitor: MonitorKey, cx: &mut App) {
         return;
     };
     let options = fullscreen_options(display.as_ref(), WindowKind::Normal);
-    match cx.open_window(options, |window, cx| {
+    cx.set_global(OpeningZero);
+    let opening = cx.open_window(options, move |window, cx| {
         cx.new(|cx| ZeroView::new(monitor, window, cx))
-    }) {
-        Ok(window) => cx.set_global(ZeroWindow(Some(window), HashMap::new())),
-        Err(error) => tracing::error!("Failed to open the Zero window: {error}"),
-    }
+    });
+    cx.spawn(async move |cx| {
+        let result = opening.await;
+        cx.update(|cx| {
+            cx.remove_global::<OpeningZero>();
+            match result {
+                Ok(window) => cx.set_global(ZeroWindow(Some(window), HashMap::new())),
+                Err(error) => tracing::error!("Failed to open the Zero window: {error}"),
+            }
+        });
+    })
+    .detach();
 }
 
 struct ZeroView {

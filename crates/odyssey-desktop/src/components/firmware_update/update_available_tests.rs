@@ -61,7 +61,7 @@ impl Render for OfferPreview {
 }
 
 #[gpui::test]
-fn long_firmware_versions_keep_update_action_inside_card(cx: &mut TestAppContext) {
+async fn long_firmware_versions_keep_update_action_inside_card(cx: &mut TestAppContext) {
     cx.update(gpui::init);
     for width in [360.0, 640.0, 1000.0] {
         for (current, gate) in [
@@ -79,9 +79,10 @@ fn long_firmware_versions_keep_update_action_inside_card(cx: &mut TestAppContext
                             ..Default::default()
                         },
                         cx,
-                        |_, cx| cx.new(|_| OfferPreview { current, gate }),
+                        move |_, cx| cx.new(|_| OfferPreview { current, gate }),
                     )
                 })
+                .await
                 .expect("layout fixture opens");
             cx.update_window(window, |_, window, cx| {
                 window.render_frame(cx);

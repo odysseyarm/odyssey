@@ -71,59 +71,24 @@ let
     export WINEDLLOVERRIDES="mscoree,mshtml,winex11.drv,winewayland.drv=d;d3dcompiler_47=n"
     unset DISPLAY WAYLAND_DISPLAY XDG_RUNTIME_DIR
   '';
-  # gpui's build script runs this as `fxc /T … /E … /Fh <out> /Vn … /O3 <hlsl>`.
-  # Absolute Unix paths become Z: paths. Switches (/T, /Fh, /O3, …) have no second slash.
-  fxcUnderWine = pkgs.writeShellScript "fxc-under-wine" ''
-    : "''${WINEPREFIX:?fxcPrefix has not run}"
-    ${wineEnv}
-    args=()
-    for arg in "$@"; do
-      case "$arg" in
-        /*/*) arg="Z:''${arg//\//\\}" ;;
-      esac
-      args+=("$arg")
-    done
-    exec ${wine}/bin/wine ${fxc}/lib/fxc.exe "''${args[@]}"
-  '';
-  fxcPrefix = ''
+  gpuiVendor = common.vendor "." { };
+  gpuiShaders = pkgs.runCommand "gpui-d3d11-shaders" { } ''
     export WINEPREFIX="$TMPDIR/wine-prefix"
-    (
-      ${wineEnv}
-      ${wine}/bin/wineboot --init
-      ${wine}/bin/wineserver --wait
-    )
+    ${wineEnv}
+    ${wine}/bin/wineboot --init
+    ${wine}/bin/wineserver --wait
+    renderer=$(find -L ${gpuiVendor}/sources -mindepth 2 -maxdepth 2 -name gpui_renderer_d3d11-0.3.0)
+    cp "$renderer/src/shaders.hlsl" .
+    mkdir "$out"
+    for module in quad opaque_quad shadow path_tile underline monochrome_sprite subpixel_sprite polychrome_sprite; do
+      for stage in vertex fragment; do
+        if [[ $stage == vertex ]]; then profile=vs; else profile=ps; fi
+        ${wine}/bin/wine ${fxc}/lib/fxc.exe /nologo /T "''${profile}_4_1" \
+          /E "''${module}_$stage" /Fo "''${module}_$profile.cso" /O3 shaders.hlsl
+      done
+    done
+    mv *.cso "$out/"
   '';
-
-  # gpui-pre-windows 0.3.12 only compiles its shaders when the *host* is
-  # Windows. The patch moves that decision to the target and keeps the rest of
-  # upstream's build.rs. It is tied to this version and refuses any other.
-  gpuiVendorBase = common.vendor "." { };
-  gpuiVendor =
-    # The vendor config names `cargo-vendor-dir`; the setup hook copies to the derivation name.
-    pkgs.runCommand "cargo-vendor-dir"
-      {
-        nativeBuildInputs = [
-          pkgs.patch
-          pkgs.coreutils
-        ];
-      }
-      ''
-        mkdir -p "$out"
-        cp -R --no-preserve=mode ${gpuiVendorBase}/. "$out/"
-        gpui=$(find -L "$out/sources" -mindepth 2 -maxdepth 2 -name gpui-pre-windows-0.3.12)
-        test -n "$gpui"
-        group=$(dirname "$gpui")
-        source=$(realpath "$group")
-        rm "$group"
-        cp -R --no-preserve=mode "$source" "$group"
-        if [ -L "$gpui" ]; then
-          source=$(realpath "$gpui")
-          rm "$gpui"
-          cp -R "$source" "$gpui"
-        fi
-        chmod -R u+w "$gpui"
-        patch -p1 -d "$gpui" < ${./patches/gpui-pre-windows-0.3.12-cross-build.patch}
-      '';
 
   # ---- the app -------------------------------------------------------------------
   appCommon = common.cargoArgs {
@@ -140,19 +105,16 @@ let
         pkgs.jq
       ]
       ++ xwin.tools;
-    GPUI_FXC_PATH = "${fxcUnderWine}";
+    GPUI_SHADERS_DIR = gpuiShaders;
     # Build scripts record absolute paths, so the dependency layer and the app must build in the same directory.
     postUnpack = appCommon.postUnpack + ''
       mv "$sourceRoot" odyssey-source
       sourceRoot=odyssey-source
     '';
     # The Cargo setup hook copies vendor files with fresh mtimes; Crane restores timestamps at epoch + 1.
-    preBuild =
-      sandbox
-      + fxcPrefix
-      + ''
-        find ../cargo-vendor-dir -exec touch -h -m -d @1 {} +
-      '';
+    preBuild = sandbox + ''
+      find ../cargo-vendor-dir -exec touch -h -m -d @1 {} +
+    '';
     doCheck = false;
   };
   guiTest = "cargo xwin test --release --locked --offline --target ${target} -p odyssey-desktop --no-default-features --features ui-automation,sim --test gui_smoke --no-run";

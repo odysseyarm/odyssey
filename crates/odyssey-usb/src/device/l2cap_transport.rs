@@ -12,12 +12,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use odyssey_protocol::v1::Channel;
-use tokio::io::Interest;
-use tokio::io::unix::AsyncFd;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, error, info, warn};
 
+use self::sys::Socket;
 use crate::{Error, Result};
 
 /// PSM of the control channel: commands and their responses
@@ -97,7 +96,13 @@ mod sys {
     use std::io;
     use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
 
-    use super::{BT_SECURITY, BT_SECURITY_MEDIUM, BTPROTO_L2CAP, SockAddrL2};
+    use tokio::io::Interest;
+    use tokio::io::unix::AsyncFd;
+
+    use super::{
+        BDADDR_ANY, BDADDR_LE_PUBLIC, BDADDR_LE_RANDOM, BT_SECURITY, BT_SECURITY_MEDIUM,
+        BTPROTO_L2CAP, Channel, SockAddrL2, psm,
+    };
 
     fn check(ret: libc::c_int) -> io::Result<libc::c_int> {
         if ret == -1 {
@@ -107,7 +112,7 @@ mod sys {
         }
     }
 
-    pub(super) fn socket() -> io::Result<OwnedFd> {
+    fn socket() -> io::Result<OwnedFd> {
         // SAFETY: socket(2) with constant arguments touches no Rust memory.
         let fd = check(unsafe {
             libc::socket(
@@ -121,7 +126,7 @@ mod sys {
     }
 
     /// Must run before `connect`: the kernel evaluates the level while connecting.
-    pub(super) fn require_medium_security(fd: &OwnedFd) -> io::Result<()> {
+    fn require_medium_security(fd: &OwnedFd) -> io::Result<()> {
         /// `struct bt_security`.
         #[repr(C)]
         struct BtSecurity {
@@ -145,7 +150,7 @@ mod sys {
         .map(drop)
     }
 
-    pub(super) fn bind(fd: &OwnedFd, address: &SockAddrL2) -> io::Result<()> {
+    fn bind(fd: &OwnedFd, address: &SockAddrL2) -> io::Result<()> {
         // SAFETY: the pointer and length describe `address`, which outlives the call.
         check(unsafe {
             libc::bind(
@@ -158,7 +163,7 @@ mod sys {
     }
 
     /// `EINPROGRESS` is the normal result on a non-blocking socket.
-    pub(super) fn connect(fd: &OwnedFd, address: &SockAddrL2) -> io::Result<()> {
+    fn connect(fd: &OwnedFd, address: &SockAddrL2) -> io::Result<()> {
         // SAFETY: the pointer and length describe `address`, which outlives the call.
         check(unsafe {
             libc::connect(
@@ -171,7 +176,7 @@ mod sys {
     }
 
     /// The asynchronous result of a connect that returned `EINPROGRESS`.
-    pub(super) fn take_error(fd: &OwnedFd) -> io::Result<Option<io::Error>> {
+    fn take_error(fd: &OwnedFd) -> io::Result<Option<io::Error>> {
         let mut error: libc::c_int = 0;
         let mut length = size_of::<libc::c_int>() as libc::socklen_t;
         // SAFETY: `error` and `length` are valid for writes of the sizes passed.
@@ -187,14 +192,14 @@ mod sys {
         Ok((error != 0).then(|| io::Error::from_raw_os_error(error)))
     }
 
-    pub(super) fn recv(fd: &OwnedFd, buffer: &mut [u8]) -> io::Result<usize> {
+    fn recv(fd: &OwnedFd, buffer: &mut [u8]) -> io::Result<usize> {
         // SAFETY: the pointer and length describe `buffer`, which is valid for writes.
         let received =
             unsafe { libc::recv(fd.as_raw_fd(), buffer.as_mut_ptr().cast(), buffer.len(), 0) };
         usize::try_from(received).map_err(|_negative| io::Error::last_os_error())
     }
 
-    pub(super) fn send(fd: &OwnedFd, buffer: &[u8]) -> io::Result<usize> {
+    fn send(fd: &OwnedFd, buffer: &[u8]) -> io::Result<usize> {
         // SAFETY: the pointer and length describe `buffer`, which is valid for reads.
         let sent = unsafe {
             libc::send(
@@ -206,44 +211,44 @@ mod sys {
         };
         usize::try_from(sent).map_err(|_negative| io::Error::last_os_error())
     }
-}
 
-/// One connected L2CAP channel. Dropping the last reference closes it.
-#[derive(Debug)]
-struct Socket(AsyncFd<std::os::fd::OwnedFd>);
+    /// One connected L2CAP channel. Dropping the last reference closes it.
+    #[derive(Debug)]
+    pub(super) struct Socket(AsyncFd<OwnedFd>);
 
-impl Socket {
-    async fn connect(address: [u8; 6], channel: Channel) -> io::Result<Self> {
-        let fd = sys::socket()?;
-        sys::bind(&fd, &SockAddrL2::new(0, BDADDR_ANY, BDADDR_LE_PUBLIC))?;
-        sys::require_medium_security(&fd)?;
-        let socket = AsyncFd::with_interest(fd, Interest::READABLE | Interest::WRITABLE)?;
-        let peer = SockAddrL2::new(psm(channel), address, BDADDR_LE_RANDOM);
-        match sys::connect(socket.get_ref(), &peer) {
-            Ok(()) => {}
-            Err(e) if e.raw_os_error() == Some(libc::EINPROGRESS) => {
-                // Writable once the channel is open or the attempt failed. The guard
-                // is dropped without clearing, so the first send does not wait again.
-                drop(socket.writable().await?);
-                if let Some(e) = sys::take_error(socket.get_ref())? {
-                    return Err(e);
+    impl Socket {
+        pub(super) async fn connect(address: [u8; 6], channel: Channel) -> io::Result<Self> {
+            let fd = socket()?;
+            bind(&fd, &SockAddrL2::new(0, BDADDR_ANY, BDADDR_LE_PUBLIC))?;
+            require_medium_security(&fd)?;
+            // SAFETY: The private field owns the fd and never exposes mutable access to it.
+            let socket = unsafe { AsyncFd::register(fd) }?;
+            let peer = SockAddrL2::new(psm(channel), address, BDADDR_LE_RANDOM);
+            match connect(socket.get_ref(), &peer) {
+                Ok(()) => {}
+                Err(e) if e.raw_os_error() == Some(libc::EINPROGRESS) => {
+                    // Preserve write readiness for the first send.
+                    drop(socket.writable().await?);
+                    if let Some(e) = take_error(socket.get_ref())? {
+                        return Err(e);
+                    }
                 }
+                Err(e) => return Err(e),
             }
-            Err(e) => return Err(e),
+            Ok(Self(socket))
         }
-        Ok(Self(socket))
-    }
 
-    async fn recv(&self, buffer: &mut [u8]) -> io::Result<usize> {
-        self.0
-            .async_io(Interest::READABLE, |fd| sys::recv(fd, buffer))
-            .await
-    }
+        pub(super) async fn recv(&self, buffer: &mut [u8]) -> io::Result<usize> {
+            self.0
+                .async_io(Interest::READABLE, |fd| recv(fd, buffer))
+                .await
+        }
 
-    async fn send(&self, sdu: &[u8]) -> io::Result<usize> {
-        self.0
-            .async_io(Interest::WRITABLE, |fd| sys::send(fd, sdu))
-            .await
+        pub(super) async fn send(&self, sdu: &[u8]) -> io::Result<usize> {
+            self.0
+                .async_io(Interest::WRITABLE, |fd| send(fd, sdu))
+                .await
+        }
     }
 }
 

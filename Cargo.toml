@@ -176,7 +176,7 @@ reqwest = "0.12"
 serde_json = "1.0.128"
 serialport = "4.3.0"
 sha2 = "0.10"
-tokio = "1.48.0"
+tokio = "1.54.2"
 tokio-stream = "0.1.15"
 tokio-util = "0.7.15"
 tonic = "0.11.0"
@@ -213,4 +213,15 @@ odyssey-common = { path = "crates/odyssey-common" }
 # odyssey-cv still names the fork's former owner; delete once its lockfile uses a6b6f64a.
 [patch."https://github.com/Abrahamh08/opencv-ros-camera"]
 opencv-ros-camera = { git = "https://github.com/a6b6f64a/opencv-ros-camera", branch = "pod-minicbor-repro" }
+
+[patch.crates-io]
+# GPUI #567 relaxes the unicode-properties pin that conflicts with epaint.
+gpui_platform_web = { git = "https://github.com/zed-industries/gpui", rev = "caca30157250c60601844cf71fe7319fc75059d8" }
+
+[patch."https://github.com/zed-industries/gpui"]
+gpui = "=0.3.0"
+gpui_http_client = "=0.3.0"
+gpui_renderer_wgpu = "=0.3.0"
+gpui_scheduler = "=0.3.0"
+gpui_util = "=0.3.0"
 

@@ -20,20 +20,26 @@ const PLACEMENT_CHECK_DELAY: Duration = Duration::from_millis(800);
 /// An open pattern window. [`PatternDisplay::close`] closes it; a window the
 /// wizard did not close reports itself lost through the wizard's event channel.
 pub(crate) struct PatternDisplay {
-    window: WindowHandle<PatternView>,
+    window: Rc<Cell<Option<WindowHandle<PatternView>>>>,
+    pending: Rc<Cell<Option<PatternMode>>>,
     wizard_closed: Rc<Cell<bool>>,
 }
 
 impl PatternDisplay {
     pub(crate) fn marker_positions(&self, cx: &mut App) -> Option<[[f64; 2]; 6]> {
         self.window
+            .get()?
             .update(cx, |view, window, _| view.guide.as_ref()?.positions(window))
             .ok()
             .flatten()
     }
 
     pub(crate) fn show(&self, mode: PatternMode, cx: &mut App) {
-        let _ = self.window.update(cx, |view, _, cx| {
+        let Some(window) = self.window.get() else {
+            self.pending.set(Some(mode));
+            return;
+        };
+        let _ = window.update(cx, |view, _, cx| {
             view.set_mode(mode);
             cx.notify();
         });
@@ -42,9 +48,9 @@ impl PatternDisplay {
     /// Closes the window without reporting it lost.
     pub(crate) fn close(self, cx: &mut App) {
         self.wizard_closed.set(true);
-        let _ = self
-            .window
-            .update(cx, |_, window, _| window.remove_window());
+        if let Some(window) = self.window.get() {
+            let _ = window.update(cx, |_, window, _| window.remove_window());
+        }
     }
 }
 
@@ -71,7 +77,7 @@ pub(crate) fn open(
         display_id: Some(display),
         ..Default::default()
     };
-    let window = cx.open_window(options, {
+    let opening = cx.open_window(options, {
         let events = events.clone();
         let wizard_closed = Rc::clone(&wizard_closed);
         move |window, cx| {
@@ -80,19 +86,37 @@ pub(crate) fn open(
             })
         }
     });
-    let window = match window {
-        Ok(window) => window,
-        Err(error) => {
-            tracing::error!("could not open the pattern window: {error:#}");
-            return None;
-        }
-    };
+    let window = Rc::new(Cell::new(None));
+    let pending = Rc::new(Cell::new(None));
+    let handle = Rc::clone(&window);
+    let mode = Rc::clone(&pending);
 
     // Fullscreen is a request. If the window manager put the window on
     // another display anyway, the wizard must not go on with the camera
     // looking at the wrong screen.
     let closed = Rc::clone(&wizard_closed);
     cx.spawn(async move |cx| {
+        let window = match opening.await {
+            Ok(window) => window,
+            Err(error) => {
+                tracing::error!("could not open the pattern window: {error:#}");
+                if !closed.get() {
+                    let _ = events.send(PatternEvent::Lost(PatternLoss::Closed));
+                }
+                return;
+            }
+        };
+        if closed.get() {
+            let _ = window.update(cx, |_, window, _| window.remove_window());
+            return;
+        }
+        handle.set(Some(window));
+        if let Some(mode) = mode.take() {
+            let _ = window.update(cx, |view, _, cx| {
+                view.set_mode(mode);
+                cx.notify();
+            });
+        }
         cx.background_executor().timer(PLACEMENT_CHECK_DELAY).await;
         if closed.get() {
             return;
@@ -117,6 +141,7 @@ pub(crate) fn open(
 
     Some(PatternDisplay {
         window,
+        pending,
         wizard_closed,
     })
 }

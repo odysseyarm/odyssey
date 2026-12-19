@@ -67,6 +67,16 @@ pkgs.defaultCrateOverrides
   # const-random-macro draws build-time randomness for ahash. Unseeded, every rebuild has a
   # different crate hash, and cached dependents then fail to find their dependencies.
   const-random-macro = _: { CONST_RANDOM_SEED = "odyssey"; };
+  # TODO: remove once khronos_api releases the fix from https://github.com/rust-windowing/gl-rs/pull/517.
+  khronos_api = _: {
+    postPatch = ''
+      substituteInPlace build.rs \
+        --replace-fail 'for entry in root.read_dir().unwrap() {' \
+          'let mut entries = root.read_dir().unwrap().collect::<Vec<_>>();
+           entries.sort_by_key(|entry| entry.as_ref().unwrap().file_name());
+           for entry in entries {'
+    '';
+  };
   # buildRustCrate keys DEP_* metadata by crate name, not `links`, and points it into
   # the build sandbox; publish the icons from the store under the `links` name.
   gpui-kit-assets = _: {
