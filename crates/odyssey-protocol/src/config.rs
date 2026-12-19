@@ -1,18 +1,17 @@
-//! Calibration types that firmware stores in flash. Their wire counterparts are
-//! [`crate::v1::AccelConfig`] and [`crate::v1::GyroConfig`].
+//! Calibration and report-rate types that firmware stores in flash. Their wire counterparts are
+//! [`crate::v1::AccelConfig`], [`crate::v1::GyroConfig`], and [`crate::v1::ImuConfig`].
 
 use odyssey_protocol_macros::protocol_type;
 
-/// Accelerometer bias, scale, and report rate as firmware stores them in flash.
+/// Accelerometer bias and scale as firmware stores them in flash.
 ///
 /// Since: Odyssey Desktop 0.6.0.
 #[protocol_type]
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AccelConfig {
-    /// How often the unit sends an `AccelReport`, in Hz. The sensor may sample faster.
-    #[cfg_attr(feature = "minicbor", n(0))]
-    pub accel_odr: u16,
+    // CBOR index 0 held the report rate in settings saved by earlier firmware. It stays unused so
+    // that decoding skips it and the other indices keep their meaning.
     #[cfg_attr(feature = "minicbor", n(1))]
     pub b_x: f32,
     #[cfg_attr(feature = "minicbor", n(2))]
@@ -30,7 +29,6 @@ pub struct AccelConfig {
 impl Default for AccelConfig {
     fn default() -> Self {
         Self {
-            accel_odr: 100,
             b_x: 0.0,
             b_y: 0.0,
             b_z: 0.0,
@@ -38,6 +36,24 @@ impl Default for AccelConfig {
             s_y: 1.0,
             s_z: 1.0,
         }
+    }
+}
+
+/// How often the unit reports IMU data, as firmware stores it in flash.
+///
+/// Since: Unreleased.
+#[protocol_type]
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ImuConfig {
+    /// How often the unit sends an `ImuReport`, in Hz. The sensor samples faster.
+    #[cfg_attr(feature = "minicbor", n(0))]
+    pub report_hz: u16,
+}
+
+impl Default for ImuConfig {
+    fn default() -> Self {
+        Self { report_hz: 100 }
     }
 }
 

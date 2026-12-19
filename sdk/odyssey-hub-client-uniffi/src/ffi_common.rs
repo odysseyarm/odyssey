@@ -100,7 +100,7 @@ pub struct DeviceEvent {
 /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
 #[derive(uniffi::Enum, Clone, Debug)]
 pub enum DeviceEventKind {
-    AccelerometerEvent(AccelerometerEvent),
+    ImuEvent(ImuEvent),
     TrackingEvent(TrackingEvent),
     ImpactEvent(ImpactEvent),
     ZeroResult(bool),
@@ -156,7 +156,7 @@ pub enum AccessoryEventKind {
 ///
 /// Since: UniFFI SDK 0.2.1 (earliest tagged release).
 #[derive(uniffi::Record, Clone, Debug)]
-pub struct AccelerometerEvent {
+pub struct ImuEvent {
     pub timestamp: u32,
     pub accel: crate::funny::Vector3f32,
     pub gyro: crate::funny::Vector3f32,
@@ -271,7 +271,7 @@ pub struct AccessoryInfoMapEntry {
     pub info: AccessoryInfo,
 }
 
-impl_from_simple!(common::events::AccelerometerEvent => AccelerometerEvent, timestamp, accel, gyro, euler_angles);
+impl_from_simple!(common::events::ImuEvent => ImuEvent, timestamp, accel, gyro, euler_angles);
 impl_from_simple!(common::events::ImpactEvent => ImpactEvent, timestamp);
 impl_from_simple!(common::events::Pose => Pose, rotation, translation);
 impl_from_simple!(Pose => common::events::Pose, rotation, translation);
@@ -499,8 +499,8 @@ impl From<common::events::Event> for Event {
                 Self::DeviceEvent(DeviceEvent {
                     device: d.into(),
                     kind: match evt {
-                        common::events::DeviceEventKind::AccelerometerEvent(e) => {
-                            DeviceEventKind::AccelerometerEvent(e.into())
+                        common::events::DeviceEventKind::ImuEvent(e) => {
+                            DeviceEventKind::ImuEvent(e.into())
                         }
                         common::events::DeviceEventKind::TrackingEvent(e) => {
                             DeviceEventKind::TrackingEvent(TrackingEvent {

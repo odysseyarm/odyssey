@@ -578,9 +578,9 @@ mod tests {
             let keys = tracker.supported_endpoints().await.unwrap().unwrap();
             assert!(keys.contains(&Request::Reboot.key()));
             assert!(!keys.contains(&Request::PowerOff.key()));
-            let mut accel = tracker.stream_accel().await.unwrap();
+            let mut imu = tracker.stream_imu().await.unwrap();
             assert_eq!(tracker.read_uuid().await.unwrap(), UNIT_UUID);
-            assert!(accel.next().await.unwrap().timestamp > 0);
+            assert!(imu.next().await.unwrap().timestamp > 0);
         };
         tokio::select! {
             () = client => {}
@@ -617,7 +617,7 @@ mod tests {
     fn dongle_advertises_its_family_but_refuses_control_until_compatible() {
         let mut model = model();
         let mut transfers = plugged_dongle(&mut model);
-        for protocol in [[0, 6, 9], [0, 8, 0]] {
+        for protocol in [[0, 7, 9], [0, 9, 0]] {
             let request = DongleRequest::Hello(HostHello { protocol });
             model.mux_transfer(DONGLE_UUID, &dongle_request(1, request));
             assert!(matches!(
@@ -895,7 +895,7 @@ mod tests {
         assert_eq!(status.status, ImageStatusCode::UsbRequired);
 
         let enable = Request::StreamUpdate(StreamUpdate {
-            stream: Stream::Accel,
+            stream: Stream::Imu,
             action: StreamAction::Enable,
         });
         model.mux_transfer(DONGLE_UUID, &relay_to_unit(3, enable));
@@ -905,7 +905,7 @@ mod tests {
         assert!(
             messages
                 .iter()
-                .any(|message| matches!(message, (Channel::Data, UnitMsg::AccelReport(_)))),
+                .any(|message| matches!(message, (Channel::Data, UnitMsg::ImuReport(_)))),
             "{messages:?}"
         );
         assert!(
@@ -1009,7 +1009,7 @@ mod tests {
         model.units.get_mut(&UNIT_UUID).unwrap().usb = Some(sender);
         model.unit_transfer(UNIT_UUID, &encode_request(1, Request::Hello(host_hello())));
         let enable = Request::StreamUpdate(StreamUpdate {
-            stream: Stream::Accel,
+            stream: Stream::Imu,
             action: StreamAction::Enable,
         });
         model.unit_transfer(UNIT_UUID, &encode_request(2, enable));
@@ -1036,7 +1036,7 @@ mod tests {
             let mut sum = 0.0;
             while let Ok(transfer) = transfers.try_recv() {
                 for message in read_all::<UnitMsg>(&transfer) {
-                    if let UnitMsg::AccelReport(report) = message {
+                    if let UnitMsg::ImuReport(report) = message {
                         if let Some(at) = previous {
                             sum +=
                                 f64::from(report.gyro.z) * f64::from(report.timestamp - at) / 1e6;

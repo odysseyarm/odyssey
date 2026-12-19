@@ -9,7 +9,7 @@ use crate::image::{ImageChunk, ImageCommand, ImageObject, ImageStatus};
 use crate::legacy::CombinedMarkersReport;
 use crate::marker_hint::MarkerHint;
 use crate::{
-    AccelBatch, AccelReport, BatteryReport, DeviceName, FirmwareVersion, ImpactReport, List,
+    BatteryReport, DeviceName, FirmwareVersion, ImpactReport, ImuBatch, ImuReport, List,
     MarkersReport, ReadRegisterResponse, Register, SparseMarkersReport, WriteRegister,
 };
 
@@ -178,9 +178,9 @@ pub enum UnitMsg {
     /// Marker positions without the empty slots.
     SparseMarkersReport(SparseMarkersReport),
     /// One IMU report.
-    AccelReport(AccelReport),
+    ImuReport(ImuReport),
     /// IMU reports that were queued together.
-    AccelBatch(AccelBatch),
+    ImuBatch(ImuBatch),
     /// An impact was detected.
     ImpactReport(ImpactReport),
     /// Battery level.
@@ -235,23 +235,23 @@ impl UnitMsg {
             self,
             Self::MarkersReport(_)
                 | Self::SparseMarkersReport(_)
-                | Self::AccelReport(_)
-                | Self::AccelBatch(_)
+                | Self::ImuReport(_)
+                | Self::ImuBatch(_)
                 | Self::ImpactReport(_)
                 | Self::BatteryReport(_)
                 | Self::LegacyCombinedMarkersReport(_)
         )
     }
 
-    pub(crate) fn accel_reports(&self) -> Option<&[AccelReport]> {
+    pub(crate) fn imu_reports(&self) -> Option<&[ImuReport]> {
         match self {
-            Self::AccelReport(report) => Some(core::slice::from_ref(report)),
-            Self::AccelBatch(batch) => Some(&batch.reports),
+            Self::ImuReport(report) => Some(core::slice::from_ref(report)),
+            Self::ImuBatch(batch) => Some(&batch.reports),
             _ => None,
         }
     }
 
-    /// Returns the IMU reports of `self` followed by those of `next`, as one `AccelBatch`.
+    /// Returns the IMU reports of `self` followed by those of `next`, as one `ImuBatch`.
     ///
     /// Returns `None` unless both carry IMU reports and the reports fit in one batch. A sender
     /// uses this to merge reports that are queued back to back. A receiver splits the batch into
@@ -259,11 +259,11 @@ impl UnitMsg {
     ///
     /// Since: Unreleased.
     #[must_use]
-    pub fn join_accel(&self, next: &Self) -> Option<Self> {
+    pub fn join_imu(&self, next: &Self) -> Option<Self> {
         let mut reports = heapless::Vec::new();
-        reports.extend_from_slice(self.accel_reports()?).ok()?;
-        reports.extend_from_slice(next.accel_reports()?).ok()?;
-        Some(Self::AccelBatch(AccelBatch {
+        reports.extend_from_slice(self.imu_reports()?).ok()?;
+        reports.extend_from_slice(next.imu_reports()?).ok()?;
+        Some(Self::ImuBatch(ImuBatch {
             reports: reports.into(),
         }))
     }

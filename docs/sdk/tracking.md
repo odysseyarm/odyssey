@@ -52,7 +52,7 @@ moved since. [Scoring shots](./shots.md) shows how to find where it was aimed.
 |---|---|
 | `ZeroResult(bool)` | Reply to a request to [zero](./zeroing.md) a device, reset its zero, or clear it: whether it worked. |
 | `SaveZeroResult(bool)` | Reply to a request to save a zero: whether it was saved. |
-| `AccelerometerEvent` | Raw motion: `accel` in m/s² and `gyro`, in the device's sensor axes, and the device `timestamp`. `euler_angles` is not filled in. |
+| `ImuEvent` | Raw motion: `accel` in m/s² and `gyro`, in the device's sensor axes, and the device `timestamp`. `euler_angles` is not filled in. |
 | `BatteryEvent` | `percent` charged, and whether it is `charging`. |
 | `StateChanged` | A snapshot of the tracker's state after a change, such as losing or regaining its tracking connection. Replace any cached state with this snapshot. |
 

@@ -27,15 +27,13 @@ impl From<common::events::Event> for Event {
             common::events::Event::DeviceEvent(common::events::DeviceEvent(device, kind)) => {
                 let device_pb: Device = device.into();
                 let oneof = match kind {
-                    common::events::DeviceEventKind::AccelerometerEvent(e) => {
-                        device_event::DeviceEventOneof::Accelerometer(
-                            device_event::AccelerometerEvent {
-                                timestamp: e.timestamp,
-                                acceleration: Some(Vector3::from(e.accel)),
-                                angular_velocity: Some(Vector3::from(e.gyro)),
-                                euler_angles: Some(Vector3::from(e.euler_angles)),
-                            },
-                        )
+                    common::events::DeviceEventKind::ImuEvent(e) => {
+                        device_event::DeviceEventOneof::Imu(device_event::ImuEvent {
+                            timestamp: e.timestamp,
+                            acceleration: Some(Vector3::from(e.accel)),
+                            angular_velocity: Some(Vector3::from(e.gyro)),
+                            euler_angles: Some(Vector3::from(e.euler_angles)),
+                        })
                     }
                     common::events::DeviceEventKind::TrackingEvent(e) => {
                         device_event::DeviceEventOneof::Tracking(e.into())
@@ -128,15 +126,13 @@ impl TryFrom<Event> for common::events::Event {
                     .try_into()
                     .map_err(|_conversion_error| ())?;
                 let kind = match d.device_event_oneof.ok_or(())? {
-                    device_event::DeviceEventOneof::Accelerometer(e) => {
-                        common::events::DeviceEventKind::AccelerometerEvent(
-                            common::events::AccelerometerEvent {
-                                timestamp: e.timestamp,
-                                accel: e.acceleration.ok_or(())?.into(),
-                                gyro: e.angular_velocity.ok_or(())?.into(),
-                                euler_angles: e.euler_angles.ok_or(())?.into(),
-                            },
-                        )
+                    device_event::DeviceEventOneof::Imu(e) => {
+                        common::events::DeviceEventKind::ImuEvent(common::events::ImuEvent {
+                            timestamp: e.timestamp,
+                            accel: e.acceleration.ok_or(())?.into(),
+                            gyro: e.angular_velocity.ok_or(())?.into(),
+                            euler_angles: e.euler_angles.ok_or(())?.into(),
+                        })
                     }
                     device_event::DeviceEventOneof::Tracking(e) => {
                         common::events::DeviceEventKind::TrackingEvent(
@@ -227,13 +223,13 @@ mod tests {
     }
 
     #[test]
-    fn incomplete_accelerometer_event_is_an_error() {
-        let event = wire_event(device_event::DeviceEventOneof::Accelerometer(
-            device_event::AccelerometerEvent {
+    fn incomplete_imu_event_is_an_error() {
+        let event = wire_event(device_event::DeviceEventOneof::Imu(
+            device_event::ImuEvent {
                 acceleration: Some(Vector3::default()),
                 angular_velocity: None,
                 euler_angles: Some(Vector3::default()),
-                ..device_event::AccelerometerEvent::default()
+                ..device_event::ImuEvent::default()
             },
         ));
         common::events::Event::try_from(event)

@@ -227,6 +227,7 @@ async fn handle_request(
                     }
                     ConfigId::SuppressMs => Some(ConfigValue::SuppressMs(g.suppress_ms)),
                     ConfigId::Accel => Some(ConfigValue::Accel(g.accel_config.into())),
+                    ConfigId::Imu => Some(ConfigValue::Imu(g.imu_config.into())),
                     ConfigId::Gyro => Some(ConfigValue::Gyro(g.gyro_config.into())),
                     ConfigId::CameraNf => {
                         Some(ConfigValue::CameraNf(g.camera_model_nf.clone().into()))

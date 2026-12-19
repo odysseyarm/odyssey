@@ -146,9 +146,9 @@ pub(crate) async fn calculate_and_save_bias_scale(
         wait_for_enter(&mut input).await?;
 
         let mut samples = device
-            .stream_accel()
+            .stream_imu()
             .await
-            .context("Failed to start accel stream")?;
+            .context("Failed to start IMU stream")?;
         for _ in 0..num_samples {
             let sample = samples.next().await.ok_or_else(|| {
                 eros::error!("Accel stream ended before all samples were collected")
@@ -214,9 +214,9 @@ pub(crate) async fn calculate_and_save_gyro_bias(
     wait_for_enter(&mut BufReader::new(tokio::io::stdin())).await?;
 
     let mut samples = device
-        .stream_accel()
+        .stream_imu()
         .await
-        .context("Failed to start accel stream")?;
+        .context("Failed to start IMU stream")?;
 
     let gyro_bias = collect_gyro_bias(&mut samples, num_samples).await?;
 
@@ -234,7 +234,7 @@ pub(crate) async fn calculate_and_save_gyro_bias(
 /// Require every requested sample: dividing a short stream by the requested
 /// count would underestimate the bias.
 async fn collect_gyro_bias(
-    samples: &mut (impl futures::Stream<Item = odyssey_usb::vm::AccelReport> + Unpin),
+    samples: &mut (impl futures::Stream<Item = odyssey_usb::vm::ImuReport> + Unpin),
     num_samples: usize,
 ) -> eros::Result<Vector3<f64>> {
     validate_sample_count(num_samples)?;
@@ -254,7 +254,7 @@ async fn collect_gyro_bias(
 
 #[cfg(test)]
 mod tests {
-    use odyssey_usb::vm::AccelReport;
+    use odyssey_usb::vm::ImuReport;
 
     use super::*;
 
@@ -268,15 +268,15 @@ mod tests {
 
     #[tokio::test]
     async fn gyro_bias_requires_complete_finite_samples() {
-        let first = AccelReport {
+        let first = ImuReport {
             gyro: Vector3::new(1.0, -2.0, 3.0),
             duration_us: 10_000,
-            ..AccelReport::default()
+            ..ImuReport::default()
         };
-        let second = AccelReport {
+        let second = ImuReport {
             gyro: Vector3::new(3.0, -4.0, 5.0),
             duration_us: 10_000,
-            ..AccelReport::default()
+            ..ImuReport::default()
         };
         let mut complete = futures::stream::iter([first, second]);
         assert_eq!(
@@ -287,10 +287,10 @@ mod tests {
         collect_gyro_bias(&mut short, 2).await.unwrap_err();
         let mut empty = futures::stream::empty();
         collect_gyro_bias(&mut empty, 0).await.unwrap_err();
-        let invalid = AccelReport {
+        let invalid = ImuReport {
             gyro: Vector3::new(f32::INFINITY, 0.0, 0.0),
             duration_us: 10_000,
-            ..AccelReport::default()
+            ..ImuReport::default()
         };
         let mut non_finite = futures::stream::iter([invalid]);
         collect_gyro_bias(&mut non_finite, 1).await.unwrap_err();

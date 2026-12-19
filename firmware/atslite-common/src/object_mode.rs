@@ -204,7 +204,7 @@ impl StreamInfos {
         };
         let stream = match update.stream {
             Stream::Markers => &self.marker,
-            Stream::Accel => &self.imu,
+            Stream::Imu => &self.imu,
             Stream::Impact => &self.impact,
             Stream::Battery => &self.battery,
             Stream::Unknown(_) => return Err(Error::Unsupported),
@@ -901,7 +901,7 @@ async fn report_loop<const N: usize>(
                 if !device_control::is_negotiated(Origin::UsbBulk { generation }) {
                     continue;
                 }
-                let merge = matches!(&pkt, UnitMsg::AccelReport(_) | UnitMsg::AccelBatch(_));
+                let merge = matches!(&pkt, UnitMsg::ImuReport(_) | UnitMsg::ImuBatch(_));
                 held_report = write_usb(
                     pkt,
                     || merge.then(|| reports.try_receive().ok()).flatten(),
@@ -1005,11 +1005,11 @@ async fn imu_loop<I: ImuSensor, II: ImuInterrupt, const N: usize>(
         let gyro = Vector3::from(imu_data.gyro);
         let ts_micros = imu_data.timestamp_micros;
 
-        let report_hz = crate::settings::with_settings(|s| s.general.accel_config.accel_odr);
+        let report_hz = crate::settings::with_settings(|s| s.general.imu_config.report_hz);
         if let Some(motion) = integrator.push(ts_micros, accel, gyro, report_hz)
             && stream_infos.imu.enabled()
         {
-            let msg = UnitMsg::AccelReport(odyssey_protocol::AccelReport {
+            let msg = UnitMsg::ImuReport(odyssey_protocol::ImuReport {
                 timestamp: ts_micros,
                 duration_us: motion.duration_us,
                 accel: motion.accel,

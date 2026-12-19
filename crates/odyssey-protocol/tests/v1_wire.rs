@@ -16,7 +16,7 @@ use odyssey_protocol::v1::{
     MAX_OTA_DATA, MAX_RELAYED_TRANSFER, PropId, Request, Response, UnitMsg,
 };
 use odyssey_protocol::{
-    AccelReport, BatteryReport, FirmwareVersion, ImpactReport, List, MarkersReport,
+    BatteryReport, FirmwareVersion, ImpactReport, ImuReport, List, MarkersReport,
 };
 use postcard_rpc::header::{VarHeader, VarKey, VarSeq};
 
@@ -78,7 +78,7 @@ fn hello_encoding_is_pinned() {
         0x90, 0xa4, 0x01,             // product_id 0x5210 = 21008 = 0x10 + 0x24 * 128 + 1 * 16384
         0x06, 1, 2, 3, 4, 5, 6,       // serial: serde_bytes, length 6
         1, 1, 2, 3,                   // firmware_version: Stable { core: [1, 2, 3] }
-        0, 7, 1,                      // protocol version
+        0, 8, 0,                      // protocol version
         0x08, 0xde, 0xad, 0xbe, 0xef, 1, 2, 3, 4, // data_schema_hash: serde_bytes, length 8
         0xff, 0x07,                   // capabilities 0x3ff = 127 + 7 * 128
         1, 0, 0,                      // OTA revision, unknown bootloader and net-core versions
@@ -426,7 +426,7 @@ fn marker_bootstrap_requires_exactly_one_hello_at_sequence_one() {
     assert!(marker_host_hello(&hello[..hello.len() - 1]).is_none());
     assert!(marker_host_hello(&[hello, hello].concat()).is_none());
     for other in [
-        rpc_request(HELLO_KEY, 2, &[0, 7, 1]),
+        rpc_request(HELLO_KEY, 2, &[0, 8, 0]),
         rpc_request(Request::Reboot.key(), 1, &[]),
     ] {
         assert!(marker_host_hello(&other).is_none());
@@ -557,8 +557,8 @@ fn a_message_that_does_not_fit_leaves_the_transfer_untouched() {
 }
 
 /// A timestamp above 2^28 takes the longest varint, which makes a report 31 payload bytes.
-fn accel(n: u32) -> UnitMsg {
-    UnitMsg::AccelReport(AccelReport {
+fn imu(n: u32) -> UnitMsg {
+    UnitMsg::ImuReport(ImuReport {
         timestamp: u32::MAX - n,
         accel: nalgebra::Vector3::new(1.0, 2.0, 3.0),
         gyro: nalgebra::Vector3::new(4.0, 5.0, 6.0),
@@ -596,9 +596,9 @@ fn decode(transfer: &[u8]) -> Vec<Vec<u32>> {
             let Item::Message(message) = item else {
                 panic!("{item:?}");
             };
-            let reports: &[AccelReport] = match &message {
-                UnitMsg::AccelReport(report) => std::slice::from_ref(report),
-                UnitMsg::AccelBatch(batch) => &batch.reports,
+            let reports: &[ImuReport] = match &message {
+                UnitMsg::ImuReport(report) => std::slice::from_ref(report),
+                UnitMsg::ImuBatch(batch) => &batch.reports,
                 _ => &[],
             };
             reports.iter().map(|r| u32::MAX - r.timestamp).collect()
@@ -609,13 +609,13 @@ fn decode(transfer: &[u8]) -> Vec<Vec<u32>> {
 #[cfg(any(feature = "std", not(feature = "device")))]
 #[test]
 fn eight_queued_imu_reports_fit_seven_and_the_eighth_waits() {
-    let (transfer, unsent, left) = pack(std::array::from_fn::<_, 9, _>(|n| accel(n as u32)));
+    let (transfer, unsent, left) = pack(std::array::from_fn::<_, 9, _>(|n| imu(n as u32)));
     // Tag, list length and seven 31-byte reports, behind a two-byte prefix.
     assert_eq!(transfer.len(), 2 + 2 + 7 * 31);
     assert_eq!(decode(&transfer), [[0, 1, 2, 3, 4, 5, 6]]);
     let unsent = unsent.expect("the eighth report starts the next transfer");
     assert_eq!(left, 1);
-    let UnitMsg::AccelReport(report) = unsent else {
+    let UnitMsg::ImuReport(report) = unsent else {
         panic!("a single report");
     };
     assert_eq!(u32::MAX - report.timestamp, 7);
@@ -624,7 +624,7 @@ fn eight_queued_imu_reports_fit_seven_and_the_eighth_waits() {
 #[cfg(any(feature = "std", not(feature = "device")))]
 #[test]
 fn a_marker_does_not_take_imu_reports_from_its_next_transfer() {
-    let (transfer, unsent, left) = pack([markers(), accel(0), accel(1)]);
+    let (transfer, unsent, left) = pack([markers(), imu(0), imu(1)]);
     assert_eq!(transfer.len(), 98);
     assert!(matches!(
         Reader::<UnitMsg>::new(Channel::Data, &transfer).next(),
@@ -632,7 +632,7 @@ fn a_marker_does_not_take_imu_reports_from_its_next_transfer() {
     ));
     assert!(matches!(
         unsent,
-        Some(UnitMsg::AccelReport(AccelReport {
+        Some(UnitMsg::ImuReport(ImuReport {
             timestamp: u32::MAX,
             ..
         }))
@@ -643,7 +643,7 @@ fn a_marker_does_not_take_imu_reports_from_its_next_transfer() {
 #[cfg(any(feature = "std", not(feature = "device")))]
 #[test]
 fn an_imu_batch_stops_at_a_marker_without_consuming_following_imu() {
-    let (transfer, unsent, left) = pack([accel(0), accel(1), markers(), accel(2)]);
+    let (transfer, unsent, left) = pack([imu(0), imu(1), markers(), imu(2)]);
     assert_eq!(decode(&transfer), [vec![0, 1]]);
     assert!(matches!(unsent, Some(UnitMsg::MarkersReport(_))));
     assert_eq!(left, 1);
@@ -652,7 +652,7 @@ fn an_imu_batch_stops_at_a_marker_without_consuming_following_imu() {
 #[test]
 fn a_first_message_at_the_limit_takes_nothing_from_the_queue() {
     let mut buffer = [0; 64];
-    let message = accel(0);
+    let message = imu(0);
     let length = postcard::to_stdvec(&message).expect("encodes").len() + 1;
     let packed = pack_queued(
         message.clone(),
@@ -670,8 +670,8 @@ fn a_first_message_at_the_limit_takes_nothing_from_the_queue() {
 
 #[test]
 fn only_imu_messages_join() {
-    assert!(accel(0).join(&markers()).is_none());
-    assert!(accel(0).join(&accel(1)).is_some());
+    assert!(imu(0).join(&markers()).is_none());
+    assert!(imu(0).join(&imu(1)).is_some());
 }
 
 #[cfg(any(feature = "std", not(feature = "device")))]
@@ -820,8 +820,8 @@ fn hello_report_schema_extension_is_pinned() {
         512,
     );
     let expected: &[u8] = &[
-        1, 28, 196, 43, 219, 187, 34, 250, 18, 54, 64, 22, 235, 217, 101, 7, 40, 85, 40, 122, 174,
-        151, 188, 253, 66, 189, 237, 106, 220, 198,
+        1, 28, 196, 43, 219, 187, 34, 250, 18, 54, 11, 197, 214, 246, 184, 46, 136, 196, 40, 122,
+        174, 151, 188, 253, 66, 189, 237, 106, 220, 198,
     ];
     assert_eq!(&*hello.extensions.0, expected);
 }

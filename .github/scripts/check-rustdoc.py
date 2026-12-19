@@ -21,7 +21,7 @@ class AvailabilityParser(HTMLParser):
 
     >>> AvailabilityParser(Path("report.html")).feed(
     ...     '<div class="docblock"><h2>Since</h2>'
-    ...     '<ul><li>AccelReport: 0.6.0.</li><li>MarkersReport: 0.7.5.</li></ul></div>'
+    ...     '<ul><li>ImuReport: 0.6.0.</li><li>MarkersReport: 0.7.5.</li></ul></div>'
     ... )
     Traceback (most recent call last):
         ...

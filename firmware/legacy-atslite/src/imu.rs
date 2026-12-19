@@ -116,7 +116,7 @@ impl legacy_common::platform::ImuInterrupt for AtsliteImuInterrupt {
     }
 }
 
-/// Sums the 1 kHz samples into one report per `accel_odr`.
+/// Sums the 1 kHz samples into one report per `report_hz`.
 #[derive(Default, Debug)]
 pub struct AtsliteImuReporter(odyssey_cv::imu::Integrator);
 
@@ -127,9 +127,9 @@ impl legacy_common::platform::ImuReporter for AtsliteImuReporter {
         accel: nalgebra::Vector3<f32>,
         gyro: nalgebra::Vector3<f32>,
         report_hz: u16,
-    ) -> Option<odyssey_protocol::AccelReport> {
+    ) -> Option<odyssey_protocol::ImuReport> {
         let motion = self.0.push(timestamp, accel, gyro, report_hz)?;
-        Some(odyssey_protocol::AccelReport {
+        Some(odyssey_protocol::ImuReport {
             timestamp,
             duration_us: motion.duration_us,
             accel: motion.accel,
@@ -171,7 +171,7 @@ fn nearest_odr_index(hz: u16) -> usize {
     best
 }
 
-pub fn round_accel_odr_hz(hz: u16) -> u16 {
+pub fn round_report_hz(hz: u16) -> u16 {
     VALID_ODRS_ICM42688[nearest_odr_index(hz)].0
 }
 

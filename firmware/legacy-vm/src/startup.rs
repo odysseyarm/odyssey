@@ -137,7 +137,7 @@ pub async fn run(spawner: Spawner) -> ! {
         board.bmi270.miso,
         board.bmi270.cs,
         board.bmi270.irq,
-        settings::accel_odr(),
+        settings::imu_report_hz(),
     )
     .await
     .unwrap();
@@ -150,8 +150,8 @@ pub async fn run(spawner: Spawner) -> ! {
     )
     .await
     .unwrap();
-    settings_ref.general.accel_config.accel_odr =
-        imu::round_accel_odr_hz(settings_ref.general.accel_config.accel_odr);
+    settings_ref.general.imu_config.report_hz =
+        imu::round_report_hz(settings_ref.general.imu_config.report_hz);
     let ctx = ObjectModeContext::<VmPlatform> {
         paj7025r2: &paj_r2_mutex,
         paj7025r3: &paj_r3_mutex,

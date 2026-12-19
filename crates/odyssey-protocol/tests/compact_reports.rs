@@ -6,11 +6,11 @@ use odyssey_protocol::v1::frame::Writer;
 use odyssey_protocol::v1::{
     BLE_SDU, Channel, DONGLE_TX, DongleToHost, MAX_RELAYED_TRANSFER, UnitMsg,
 };
-use odyssey_protocol::{AccelBatch, AccelReport, List, MarkersReport, SparseMarkersReport};
+use odyssey_protocol::{ImuBatch, ImuReport, List, MarkersReport, SparseMarkersReport};
 use serde::Serialize;
 
-fn report(timestamp: u32) -> AccelReport {
-    AccelReport {
+fn report(timestamp: u32) -> ImuReport {
+    ImuReport {
         timestamp,
         accel: Vector3::new(1.0, -2.0, 0.5),
         gyro: Vector3::new(-1.0, 2.0, -0.5),
@@ -27,7 +27,7 @@ fn compact_sensor_payload_budgets_stay_within_ble_sdu() {
     let imu = report(1_000_000);
     assert_eq!(encoded_len(&imu), 29);
 
-    let full_batch = AccelBatch {
+    let full_batch = ImuBatch {
         reports: List(
             heapless::Vec::from_slice(&[
                 report(1_000_000),
@@ -72,7 +72,7 @@ fn compact_sensor_payload_budgets_stay_within_ble_sdu() {
 
 #[test]
 fn sensor_frame_budget_keeps_one_full_batch_on_ble_and_relay_links() {
-    let full_batch = AccelBatch {
+    let full_batch = ImuBatch {
         reports: List(
             heapless::Vec::from_slice(&[
                 report(1_000_000),
@@ -87,7 +87,7 @@ fn sensor_frame_budget_keeps_one_full_batch_on_ble_and_relay_links() {
             .expect("eight reports fit"),
         ),
     };
-    let message = UnitMsg::AccelBatch(full_batch);
+    let message = UnitMsg::ImuBatch(full_batch);
     let mut buffer = [0; BLE_SDU];
     let mut writer = Writer::new(&mut buffer, MAX_RELAYED_TRANSFER);
     writer.push(&message).expect("full batch fits a relay");
@@ -99,7 +99,7 @@ fn sensor_frame_budget_keeps_one_full_batch_on_ble_and_relay_links() {
 #[test]
 fn individual_sensor_frame_and_relay_outer_envelope_have_separate_budgets() {
     let messages = [
-        (UnitMsg::AccelReport(report(1_000_000)), 31, 41),
+        (UnitMsg::ImuReport(report(1_000_000)), 31, 41),
         (
             UnitMsg::MarkersReport(MarkersReport {
                 points: std::array::from_fn(|i| Point2::new(100 + i as u16, 200 + i as u16)),

@@ -283,7 +283,7 @@ pub trait Batch: Sized {
 
 impl Batch for UnitMsg {
     fn join(&self, next: &Self) -> Option<Self> {
-        self.join_accel(next)
+        self.join_imu(next)
     }
 }
 

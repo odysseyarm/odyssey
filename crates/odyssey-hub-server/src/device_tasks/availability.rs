@@ -37,7 +37,7 @@ fn resolve(hello: &Hello, endpoints: Option<&[WireKey]>) -> DeviceAvailability {
     };
     let markers = super::connection::markers_supported(hello);
     // Both firmware families merge queued IMU samples into a batch, so either tag can arrive.
-    let accel = hello.supports_report(2) && hello.supports_report(3);
+    let imu = hello.supports_report(2) && hello.supports_report(3);
     let streams = endpoint_state(&[key::<ep::StreamUpdateEp>()]);
     DeviceAvailability {
         tracking: if markers {
@@ -45,7 +45,7 @@ fn resolve(hello: &Hello, endpoints: Option<&[WireKey]>) -> DeviceAvailability {
         } else {
             Availability::Unavailable
         },
-        alignment: if markers && accel {
+        alignment: if markers && imu {
             streams
         } else {
             Availability::Unavailable

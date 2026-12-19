@@ -66,10 +66,10 @@ async fn main() -> eros::Result<()> {
     assert_eq!(dongle.list_bonds().await?[0].addr, UNIT_UUID);
     assert_eq!(dongle.request_devices().await?.as_slice(), &[UNIT_UUID]);
 
-    let mut accel = usb.stream_accel().await?;
-    let report = tokio::time::timeout(Duration::from_secs(2), accel.next())
+    let mut imu = usb.stream_imu().await?;
+    let report = tokio::time::timeout(Duration::from_secs(2), imu.next())
         .await?
-        .context("USB accelerometer stream closed")?;
+        .context("USB IMU stream closed")?;
     assert_eq!(report.accel.z, 9.80665);
     let mut markers = usb.stream_markers().await?;
     let before = tokio::time::timeout(Duration::from_secs(2), markers.next())
@@ -131,7 +131,7 @@ async fn main() -> eros::Result<()> {
         ConfigValue::ImpactThreshold(73)
     );
     loop {
-        let sample = tokio::time::timeout(Duration::from_secs(1), accel.next())
+        let sample = tokio::time::timeout(Duration::from_secs(1), imu.next())
             .await?
             .context("IMU stream closed during capture")?;
         if sample.timestamp >= next_image.timestamp_us {
@@ -230,7 +230,7 @@ async fn main() -> eros::Result<()> {
         .await?
         .context("impact stream closed")?;
     assert!(shot.timestamp > 0);
-    drop(accel);
+    drop(imu);
     drop(markers);
     drop(impact);
     usb.clear_all_streams().await?;

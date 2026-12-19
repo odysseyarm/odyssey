@@ -889,7 +889,7 @@ mod tests {
         ));
         let (id, _) = dongle.request().await;
         let mut newer = dongle_hello();
-        newer.protocol = [0, 8, 0];
+        newer.protocol = [0, 9, 0];
         dongle.answer(id, Ok(DongleResponse::Hello(newer))).await;
         assert!(matches!(
             connecting.await.unwrap(),

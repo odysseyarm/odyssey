@@ -104,8 +104,7 @@ pub fn decode_recording(data: &[u8]) -> Result<Recording, Error> {
         .split_first_chunk::<PROTOCOL_LEN>()
         .ok_or(Error::Truncated)?;
     let found = [0, 2, 4].map(|at| u16::from_le_bytes([protocol[at], protocol[at + 1]]));
-    // Protocol 0.7.1 adds discovery without changing recorded settings or reports.
-    if found != DEVICE_PROTOCOL && (found, DEVICE_PROTOCOL) != ([0, 7, 0], [0, 7, 1]) {
+    if found != DEVICE_PROTOCOL {
         return Err(Error::ProtocolMismatch {
             found,
             expected: DEVICE_PROTOCOL,
@@ -153,7 +152,7 @@ pub fn read_file(path: &Path) -> Result<Recording, Error> {
 #[cfg(test)]
 mod tests {
     use nalgebra::Vector3;
-    use odyssey_protocol::{AccelReport, ImpactReport};
+    use odyssey_protocol::{ImpactReport, ImuReport};
 
     use super::*;
 
@@ -169,7 +168,7 @@ mod tests {
         vec![
             (
                 u128::MAX,
-                UnitMsg::AccelReport(AccelReport {
+                UnitMsg::ImuReport(ImuReport {
                     timestamp: 5,
                     accel: Vector3::new(1.0, 2.0, 3.0),
                     gyro: Vector3::new(4.0, 5.0, 6.0),
@@ -190,12 +189,12 @@ mod tests {
         );
         match read_reports.as_slice() {
             [
-                (u128::MAX, UnitMsg::AccelReport(accel)),
+                (u128::MAX, UnitMsg::ImuReport(imu)),
                 (0, UnitMsg::ImpactReport(ImpactReport { timestamp: 9 })),
             ] => {
-                assert_eq!(accel.timestamp, 5);
-                assert_eq!(accel.accel, Vector3::new(1.0, 2.0, 3.0));
-                assert_eq!(accel.gyro, Vector3::new(4.0, 5.0, 6.0));
+                assert_eq!(imu.timestamp, 5);
+                assert_eq!(imu.accel, Vector3::new(1.0, 2.0, 3.0));
+                assert_eq!(imu.gyro, Vector3::new(4.0, 5.0, 6.0));
             }
             other => panic!("unexpected reports: {other:?}"),
         }
@@ -210,22 +209,6 @@ mod tests {
             Err(Error::MissingMagic)
         ));
         assert!(matches!(decode_recording(&[]), Err(Error::MissingMagic)));
-    }
-
-    #[test]
-    fn discovery_does_not_invalidate_recordings() {
-        let mut bytes = encode_recording(&settings(), &reports()).unwrap();
-        bytes[MAGIC.len()..MAGIC.len() + PROTOCOL_LEN].copy_from_slice(&[0, 0, 7, 0, 0, 0]);
-        let (_, decoded) = decode_recording(&bytes).unwrap();
-        assert!(matches!(
-            decoded[1],
-            (0, UnitMsg::ImpactReport(ImpactReport { timestamp: 9 }))
-        ));
-        bytes[MAGIC.len() + PROTOCOL_LEN] ^= 1;
-        assert!(matches!(
-            decode_recording(&bytes),
-            Err(Error::SchemaMismatch { .. })
-        ));
     }
 
     #[test]

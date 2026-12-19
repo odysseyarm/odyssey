@@ -55,8 +55,8 @@ pub fn import_recording(path: &Path, template: RecordingTemplate) -> Result<Trac
             .and_then(|value| u64::try_from(value).ok())
             .ok_or_else(|| Error::Invalid("recording timestamp overflow".into()))?;
         let inputs = match report {
-            UnitMsg::AccelReport(report) => vec![imu(&report)],
-            UnitMsg::AccelBatch(batch) => batch.reports.iter().map(imu).collect(),
+            UnitMsg::ImuReport(report) => vec![imu(&report)],
+            UnitMsg::ImuBatch(batch) => batch.reports.iter().map(imu).collect(),
             UnitMsg::MarkersReport(report) => vec![markers(&report)],
             UnitMsg::SparseMarkersReport(sparse) => vec![markers(
                 &MarkersReport::try_from(sparse)
@@ -103,7 +103,7 @@ pub fn import_recording(path: &Path, template: RecordingTemplate) -> Result<Trac
     Ok(trace)
 }
 
-fn imu(report: &odyssey_protocol::AccelReport) -> Input {
+fn imu(report: &odyssey_protocol::ImuReport) -> Input {
     Input::Imu {
         timestamp: report.timestamp,
         duration_us: report.duration_us,
@@ -122,7 +122,7 @@ fn markers(report: &MarkersReport) -> Input {
 mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    use odyssey_protocol::{AccelBatch, AccelReport};
+    use odyssey_protocol::{ImuBatch, ImuReport};
     use odyssey_usb::device::GeneralSettings;
 
     use super::*;
@@ -169,22 +169,22 @@ mod tests {
     }
 
     #[test]
-    fn import_expands_accel_batch_into_samples() {
-        let accel = AccelReport {
+    fn import_expands_imu_batch_into_samples() {
+        let imu = ImuReport {
             timestamp: 1,
             accel: nalgebra::Vector3::zeros(),
             gyro: nalgebra::Vector3::zeros(),
             duration_us: 5,
         };
-        let mut batch = AccelBatch {
+        let mut batch = ImuBatch {
             reports: odyssey_protocol::List::default(),
         };
-        batch.reports.0.push(accel).expect("fits");
-        batch.reports.0.push(accel).expect("fits");
+        batch.reports.0.push(imu).expect("fits");
+        batch.reports.0.push(imu).expect("fits");
         let path = fixture(
             &odyssey_playback::encode_recording(
                 &GeneralSettings::default(),
-                &[(5, UnitMsg::AccelBatch(batch))],
+                &[(5, UnitMsg::ImuBatch(batch))],
             )
             .expect("recording encodes"),
         );

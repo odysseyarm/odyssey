@@ -1,7 +1,7 @@
 //! Messages and framing for the protocol between a host and Odyssey trackers, dongles, and
 //! marker boards.
 //!
-//! This version of the crate speaks protocol 0.7.1 in the Postcard wire family `v1`. A protocol
+//! This version of the crate speaks protocol 0.8.0 in the Postcard wire family `v1`. A protocol
 //! version has three numeric components and no development suffix. `v1` is the name of the wire
 //! family, not protocol `SemVer` 1.0.0. Before protocol 1.0, a minor version bump may break
 //! compatibility.
@@ -9,9 +9,9 @@
 //! - [`v1`] defines the wire family, [`v1::frame`] the framing, and [`v1::rpc`] the key that
 //!   identifies each control endpoint by its path and both payload schemas.
 //! - [`DEVICE_PROTOCOL`] is the version of the session and report contract.
-//! - [`control`], [`wire`], [`legacy`], [`AccelConfig`], and [`GyroConfig`] are the types that
-//!   firmware stores in flash. The `From` impls in [`v1`] convert them to and from wire types, so
-//!   a change to a wire type cannot corrupt stored settings.
+//! - [`control`], [`wire`], [`legacy`], [`AccelConfig`], [`GyroConfig`], and [`ImuConfig`] are the
+//!   types that firmware stores in flash. The `From` impls in [`v1`] convert them to and from
+//!   wire types, so a change to a wire type cannot corrupt stored settings.
 //!
 //! An item's `Since` line names the tagged Desktop release that first included it in the Rust API.
 //!
@@ -58,14 +58,14 @@ pub mod usb_diagnostics;
 pub mod v1;
 pub mod wire;
 
-pub use config::{AccelConfig, GyroConfig};
+pub use config::{AccelConfig, GyroConfig, ImuConfig};
 pub use device_name::DeviceName;
 pub use firmware_version::{FIRMWARE_VERSION_LEN, FirmwareVersion, ParseFirmwareVersionError};
 pub use list::List;
 pub use product_id::ProductId;
 pub use register::{Port, ReadRegisterResponse, Register, WriteRegister};
 pub use reports::{
-    AccelBatch, AccelReport, BatteryReport, ImpactReport, MarkersReport, SparseMarkersError,
+    BatteryReport, ImpactReport, ImuBatch, ImuReport, MarkersReport, SparseMarkersError,
     SparseMarkersReport,
 };
 pub use version::{

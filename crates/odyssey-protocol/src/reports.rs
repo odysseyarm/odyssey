@@ -110,9 +110,9 @@ impl TryFrom<SparseMarkersReport> for MarkersReport {
 #[repr(C)]
 #[cfg_attr(feature = "pyo3", pyo3::pyclass)]
 #[derive(Clone, Debug)]
-pub struct AccelBatch {
+pub struct ImuBatch {
     /// Reports in measurement-time order.
-    pub reports: crate::List<AccelReport, 8>,
+    pub reports: crate::List<ImuReport, 8>,
 }
 
 /// Motion since the previous report: mean acceleration (m/s²) and mean rotation rate (rad/s)
@@ -125,7 +125,7 @@ pub struct AccelBatch {
 #[repr(C)]
 #[cfg_attr(feature = "pyo3", pyo3::pyclass)]
 #[derive(Clone, Copy, Debug, Default)]
-pub struct AccelReport {
+pub struct ImuReport {
     pub timestamp: u32,
     #[postcard_type = "[f32; 3]"]
     pub accel: Vector3<f32>,
@@ -157,7 +157,7 @@ pub struct BatteryReport {
     pub charging: bool,
 }
 
-impl AccelReport {
+impl ImuReport {
     /// Returns the acceleration with the bias and scale from `accel_config` removed.
     ///
     /// Since: Odyssey Desktop 0.6.0.
@@ -183,7 +183,7 @@ impl AccelReport {
 
 #[cfg(feature = "pyo3")]
 #[pyo3::pymethods]
-impl AccelReport {
+impl ImuReport {
     #[getter]
     fn timestamp(&self) -> u32 {
         self.timestamp
@@ -194,12 +194,12 @@ impl AccelReport {
 mod tests {
     use nalgebra::{Point2, Vector3};
 
-    use super::{AccelReport, MarkersReport, SparseMarkersError, SparseMarkersReport};
+    use super::{ImuReport, MarkersReport, SparseMarkersError, SparseMarkersReport};
     use crate::List;
     use crate::v1::UnitMsg;
 
-    fn accel_report(timestamp: u32) -> AccelReport {
-        AccelReport {
+    fn imu_report(timestamp: u32) -> ImuReport {
+        ImuReport {
             timestamp,
             accel: Vector3::new(-0.0, f32::from_bits(0x7fc0_1234), 1.0),
             gyro: Vector3::new(2.0, 3.0, 4.0),
@@ -276,14 +276,14 @@ mod tests {
     }
 
     #[test]
-    fn queued_accel_reports_join_in_order_up_to_one_full_batch() {
-        let mut joined = UnitMsg::AccelReport(accel_report(0));
+    fn queued_imu_reports_join_in_order_up_to_one_full_batch() {
+        let mut joined = UnitMsg::ImuReport(imu_report(0));
         for timestamp in 1..8 {
             joined = joined
-                .join_accel(&UnitMsg::AccelReport(accel_report(timestamp)))
+                .join_imu(&UnitMsg::ImuReport(imu_report(timestamp)))
                 .expect("eight reports share a batch");
         }
-        let UnitMsg::AccelBatch(batch) = &joined else {
+        let UnitMsg::ImuBatch(batch) = &joined else {
             panic!("joined reports form a batch");
         };
         let timestamps: heapless::Vec<u32, 8> = batch
@@ -295,7 +295,7 @@ mod tests {
 
         assert!(
             joined
-                .join_accel(&UnitMsg::AccelReport(accel_report(8)))
+                .join_imu(&UnitMsg::ImuReport(imu_report(8)))
                 .is_none(),
             "ninth"
         );
@@ -303,28 +303,28 @@ mod tests {
             percent: 50,
             charging: false,
         });
-        let accel = UnitMsg::AccelReport(accel_report(0));
-        assert!(accel.join_accel(&battery).is_none(), "not IMU");
-        assert!(battery.join_accel(&accel).is_none(), "not IMU");
+        let imu = UnitMsg::ImuReport(imu_report(0));
+        assert!(imu.join_imu(&battery).is_none(), "not IMU");
+        assert!(battery.join_imu(&imu).is_none(), "not IMU");
     }
 
     #[cfg(all(feature = "serde", any(feature = "std", not(feature = "device"))))]
     #[test]
     fn postcard_roundtrip_preserves_report_float_bits() {
-        let report = AccelReport {
+        let report = ImuReport {
             timestamp: 0xdead_beef,
             accel: Vector3::new(f32::from_bits(0x7fc0_1234), -0.0, f32::from_bits(1)),
             gyro: Vector3::new(f32::from_bits(0xffc0_5678), 3.0, 4.0),
             duration_us: u32::MAX,
         };
-        let batch = super::AccelBatch {
+        let batch = super::ImuBatch {
             reports: heapless::Vec::from_slice(&[report])
                 .expect("one report fits")
                 .into(),
         };
-        let bytes = postcard::to_stdvec(&UnitMsg::AccelBatch(batch)).expect("serialize message");
+        let bytes = postcard::to_stdvec(&UnitMsg::ImuBatch(batch)).expect("serialize message");
         let decoded: UnitMsg = postcard::from_bytes(&bytes).expect("deserialize message");
-        let UnitMsg::AccelBatch(decoded) = decoded else {
+        let UnitMsg::ImuBatch(decoded) = decoded else {
             panic!("batch variant preserved");
         };
         let report = decoded.reports.first().expect("batch has report");
@@ -339,20 +339,20 @@ mod tests {
     #[cfg(all(feature = "serde", any(feature = "std", not(feature = "device"))))]
     #[test]
     fn batch_roundtrips_max_durations_and_rejects_a_ninth_report() {
-        let report = AccelReport {
+        let report = ImuReport {
             duration_us: u32::MAX,
-            ..accel_report(u32::MAX)
+            ..imu_report(u32::MAX)
         };
         let mut reports = heapless::Vec::new();
         for n in 0..8 {
             reports
-                .push(AccelReport {
+                .push(ImuReport {
                     timestamp: report.timestamp.wrapping_sub(n),
                     ..report
                 })
                 .expect("eight reports fit");
         }
-        let message = UnitMsg::AccelBatch(super::AccelBatch {
+        let message = UnitMsg::ImuBatch(super::ImuBatch {
             reports: reports.into(),
         });
         let encoded = postcard::to_stdvec(&message).expect("batch encodes");
@@ -361,7 +361,7 @@ mod tests {
             postcard::to_stdvec(&decoded).expect("batch reencodes"),
             encoded
         );
-        let UnitMsg::AccelBatch(decoded) = decoded else {
+        let UnitMsg::ImuBatch(decoded) = decoded else {
             panic!("batch variant preserved");
         };
         for (n, decoded) in decoded.reports.iter().enumerate() {
@@ -375,7 +375,7 @@ mod tests {
         for _ in 0..9 {
             overfull.extend(postcard::to_stdvec(&report).expect("report encodes"));
         }
-        postcard::from_bytes::<super::AccelBatch>(&overfull)
+        postcard::from_bytes::<super::ImuBatch>(&overfull)
             .expect_err("nine reports exceed the bound");
     }
 }

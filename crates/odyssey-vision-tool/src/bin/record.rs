@@ -86,11 +86,11 @@ async fn record_reports(
     device: &VmDevice,
     stdin_line: &mut mpsc::Receiver<()>,
 ) -> Result<Vec<(u128, UnitMsg)>> {
-    let accel_stream = device
-        .stream_accel()
+    let imu_stream = device
+        .stream_imu()
         .await
-        .context("failed to start accel stream")?
-        .map(UnitMsg::AccelReport);
+        .context("failed to start IMU stream")?
+        .map(UnitMsg::ImuReport);
     let markers_stream = device
         .stream_marker_reports()
         .await
@@ -104,7 +104,7 @@ async fn record_reports(
         .await
         .context("failed to start impact stream")?
         .map(UnitMsg::ImpactReport);
-    let mut merged_stream = accel_stream.merge(markers_stream).merge(impact_stream);
+    let mut merged_stream = imu_stream.merge(markers_stream).merge(impact_stream);
 
     let mut reports = vec![];
     loop {

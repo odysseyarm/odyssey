@@ -46,8 +46,8 @@ impl legacy_common::platform::Platform for AtslitePlatform {
         [raw[0], -raw[1], -raw[2]]
     }
 
-    fn round_accel_odr(hz: u16) -> u16 {
-        crate::imu::round_accel_odr_hz(hz)
+    fn round_report_hz(hz: u16) -> u16 {
+        crate::imu::round_report_hz(hz)
     }
 
     fn device_id() -> [u8; 8] {
