@@ -117,7 +117,7 @@ pub async fn object_mode<'a, P: Platform>(
         &mut control,
         &ctx.l2cap_channels,
         &impact_settings,
-        P::round_accel_odr,
+        P::round_report_hz,
     );
     let b = usb_snd_loop(
         &mut ctx.usb_snd,
@@ -180,7 +180,7 @@ async fn usb_rcv_loop<'d, P: Platform>(
     control: &mut Control,
     l2cap_channels: &P::L2capChannels,
     impact_settings: &ImpactSettings,
-    round_accel_odr: fn(u16) -> u16,
+    round_report_hz: fn(u16) -> u16,
 ) -> Result<ImageStart, Paj7025Error<DeviceError<Error, Infallible>>> {
     // A cancelled USB read loses the packets the driver already copied, so the reader runs for
     // the whole loop and hands requests over through `inbox`, with the connection they arrived in.
@@ -322,10 +322,10 @@ async fn usb_rcv_loop<'d, P: Platform>(
                                 Ok(Response::Ok)
                             }
                             Request::WriteConfig(mut value) => {
-                                // Round accel_odr to the nearest rate this platform's sensor
-                                // supports.
-                                if let ConfigValue::Accel(accel) = &mut value {
-                                    accel.odr = round_accel_odr(accel.odr);
+                                // Round the report rate to the nearest rate this platform's
+                                // sensor supports.
+                                if let ConfigValue::Imu(imu) = &mut value {
+                                    imu.report_hz = round_report_hz(imu.report_hz);
                                 }
                                 control.settings.general.set_general_config(&value);
                                 // imu_loop reads the impact settings through atomics.
@@ -430,7 +430,7 @@ async fn usb_snd_loop<L: L2capChannels>(
             };
             match transport::queued_transport(&msg, data_mode(), usb::is_active()) {
                 Some(TransportMode::Usb) => {
-                    let merge = matches!(&msg, UnitMsg::AccelReport(_) | UnitMsg::AccelBatch(_));
+                    let merge = matches!(&msg, UnitMsg::ImuReport(_) | UnitMsg::ImuBatch(_));
                     let queued = || merge.then(|| reports.try_receive().ok()).flatten();
                     let (used, unsent) =
                         match pack_queued(msg, queued, &mut buf, MAX_RELAYED_TRANSFER) {
@@ -544,10 +544,11 @@ async fn imu_loop<P: Platform>(
         let gz = (gyr_transformed[2] as f32 / P::GYRO_LSB_PER_DPS) * DEG_TO_RAD;
 
         let gyro = Vector3::new(gx, gy, gz);
-        if let Some(report) = reporter.push(ts_micros, accel, gyro, crate::settings::accel_odr())
+        if let Some(report) =
+            reporter.push(ts_micros, accel, gyro, crate::settings::imu_report_hz())
             && stream_infos.imu.enabled()
         {
-            if pkt_snd.try_send(UnitMsg::AccelReport(report)).is_err() {
+            if pkt_snd.try_send(UnitMsg::ImuReport(report)).is_err() {
                 defmt::warn!("Failed to send IMU data due to full channel");
             }
         }
@@ -770,7 +771,7 @@ impl StreamInfos {
         };
         let stream = match update.stream {
             Stream::Markers => &self.marker,
-            Stream::Accel => &self.imu,
+            Stream::Imu => &self.imu,
             Stream::Impact => &self.impact,
             Stream::Battery => &self.battery,
             Stream::Unknown(_) => return Err(ControlError::Unsupported),

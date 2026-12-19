@@ -18,7 +18,7 @@ pub struct DeviceEvent(pub crate::device::Device, pub DeviceEventKind);
 #[repr(C)]
 #[derive(Clone, Debug)]
 pub enum DeviceEventKind {
-    AccelerometerEvent(AccelerometerEvent),
+    ImuEvent(ImuEvent),
     TrackingEvent(TrackingEvent),
     ImpactEvent(ImpactEvent),
     ZeroResult(bool),
@@ -43,7 +43,7 @@ pub struct Pose {
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
-pub struct AccelerometerEvent {
+pub struct ImuEvent {
     pub timestamp: u32,
     pub accel: nalgebra::Vector3<f32>,
     pub gyro: nalgebra::Vector3<f32>,

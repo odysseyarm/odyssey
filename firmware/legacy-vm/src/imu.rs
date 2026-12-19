@@ -121,7 +121,7 @@ fn round_odr_bmi270(hz: u16) -> bmi2::types::Odr {
     VALID_ODRS_BMI270.into_iter().nth(idx).unwrap().1
 }
 
-pub fn round_accel_odr_hz(hz: u16) -> u16 {
+pub fn round_report_hz(hz: u16) -> u16 {
     VALID_ODRS_BMI270[nearest_odr_index(hz)].0
 }
 
@@ -133,7 +133,7 @@ pub async fn init<SPI, IRQ, SCK, MOSI, MISO, CS, IrqPin, const N: usize, const M
     miso: Peri<'static, MISO>,
     cs: Peri<'static, CS>,
     irq: Peri<'static, IrqPin>,
-    accel_odr: u16,
+    report_hz: u16,
 ) -> Result<(VmImu<N>, VmImuInterrupt), Error<DeviceError<spim::Error, Infallible>>>
 where
     SPI: spim::Instance,
@@ -168,7 +168,7 @@ where
     let acc_conf = {
         use bmi2::types::{AccBwp, AccConf, PerfMode};
         AccConf {
-            odr: round_odr_bmi270(accel_odr),
+            odr: round_odr_bmi270(report_hz),
             bwp: AccBwp::Osr4Avg1,
             filter_perf: PerfMode::Perf,
         }

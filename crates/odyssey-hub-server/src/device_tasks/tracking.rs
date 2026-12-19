@@ -33,10 +33,10 @@ use odyssey_cv::foveated::{FoveatedAimpointState, GapNoise, Marker, MarkerMatchi
 use odyssey_cv::{helpers as ats_helpers, to_normalized_image_coordinates, undistort_points};
 use odyssey_hub_common::device::Device;
 use odyssey_hub_common::events::{
-    AccelerometerEvent, BatteryEvent, DeviceEventKind, ImpactEvent, Pose, TrackingEvent,
+    BatteryEvent, DeviceEventKind, ImpactEvent, ImuEvent, Pose, TrackingEvent,
 };
 use odyssey_protocol::legacy::CombinedMarkersReport;
-use odyssey_protocol::{AccelReport, MarkersReport};
+use odyssey_protocol::{ImuReport, MarkersReport};
 use odyssey_usb::device::GeneralSettings;
 use opencv_ros_camera::RosOpenCvIntrinsics;
 use tokio::sync::{mpsc, watch};
@@ -90,7 +90,7 @@ impl CameraModels {
 /// so the filter state lives exactly as long as the connection does.
 pub(super) struct DeviceTracker {
     pub(super) foveated: FoveatedAimpointState,
-    prev_accel_timestamp: Option<u32>,
+    prev_imu_timestamp: Option<u32>,
     previous_gyro: Vector3<f32>,
     madgwick: ahrs::Madgwick<f32>,
     orientation: Rotation3<f32>,
@@ -212,7 +212,7 @@ impl DeviceTracker {
         let cameras = settings.map_or_else(CameraModels::placeholder, CameraModels::from_settings);
         Self {
             foveated: FoveatedAimpointState::new(),
-            prev_accel_timestamp: None,
+            prev_imu_timestamp: None,
             previous_gyro: Vector3::zeros(),
             madgwick: ahrs::Madgwick::<f32>::new(MADGWICK_INITIAL_SAMPLE_PERIOD_S, MADGWICK_BETA),
             orientation: Rotation3::identity(),
@@ -306,7 +306,7 @@ impl DeviceTracker {
             event.name()
         );
         match event {
-            DeviceStreamEvent::Accel(report) => self.on_accel(device, &report, context).await,
+            DeviceStreamEvent::Imu(report) => self.on_imu(device, &report, context).await,
             DeviceStreamEvent::Impact(report) => {
                 context.emit_device_event(
                     device,
@@ -338,7 +338,7 @@ impl DeviceTracker {
         }
     }
 
-    fn predict_report(&mut self, report: &AccelReport) -> bool {
+    fn predict_report(&mut self, report: &ImuReport) -> bool {
         if report.duration_us >= 1 << 31
             || !report
                 .accel
@@ -348,7 +348,7 @@ impl DeviceTracker {
         {
             return false;
         }
-        let gap_us = match self.prev_accel_timestamp {
+        let gap_us = match self.prev_imu_timestamp {
             Some(previous) => {
                 let elapsed = report.timestamp.wrapping_sub(previous);
                 elapsed
@@ -365,7 +365,7 @@ impl DeviceTracker {
                 "IMU timeline discontinuity; restarting tracking"
             );
             self.foveated.reset();
-            self.prev_accel_timestamp = Some(report.timestamp);
+            self.prev_imu_timestamp = Some(report.timestamp);
             self.previous_gyro = report.gyro;
             return true;
         }
@@ -377,7 +377,7 @@ impl DeviceTracker {
             *self.madgwick.sample_period_mut() = dt.as_secs_f32();
             let _ = self.madgwick.update_imu(&report.gyro, &report.accel);
         }
-        self.prev_accel_timestamp = Some(report.timestamp);
+        self.prev_imu_timestamp = Some(report.timestamp);
         self.previous_gyro = report.gyro;
         self.orientation = self.madgwick.quat.to_rotation_matrix();
         true
@@ -397,19 +397,14 @@ impl DeviceTracker {
         true
     }
 
-    async fn on_accel(
-        &mut self,
-        device: &Device,
-        report: &AccelReport,
-        context: &DeviceTaskContext,
-    ) {
+    async fn on_imu(&mut self, device: &Device, report: &ImuReport, context: &DeviceTaskContext) {
         if !self.predict_report(report) {
             return;
         }
 
         context.emit_device_event(
             device,
-            DeviceEventKind::AccelerometerEvent(AccelerometerEvent {
+            DeviceEventKind::ImuEvent(ImuEvent {
                 timestamp: report.timestamp,
                 accel: report.accel,
                 gyro: report.gyro,
@@ -1429,13 +1424,13 @@ mod tests {
     #[test]
     fn first_recovered_report_uses_its_own_motion_duration() {
         let mut tracker = DeviceTracker::new(None);
-        assert!(tracker.predict_report(&AccelReport {
+        assert!(tracker.predict_report(&ImuReport {
             timestamp: 1_000,
             duration_us: 1_000,
             accel: Vector3::z(),
             gyro: Vector3::z(),
         }));
-        assert!(tracker.predict_report(&AccelReport {
+        assert!(tracker.predict_report(&ImuReport {
             timestamp: 91_000,
             duration_us: 10_000,
             accel: Vector3::z(),
@@ -1479,7 +1474,7 @@ mod tests {
     #[test]
     fn non_finite_reports_are_dropped_and_clock_jumps_reanchor() {
         let mut tracker = DeviceTracker::new(None);
-        let mut report = AccelReport {
+        let mut report = ImuReport {
             timestamp: u32::MAX - 999,
             duration_us: 1_000,
             accel: Vector3::z(),
@@ -1501,7 +1496,7 @@ mod tests {
             tracker.predict_report(&report),
             "overlap re-anchors instead of stalling"
         );
-        assert_eq!(tracker.prev_accel_timestamp, Some(500));
+        assert_eq!(tracker.prev_imu_timestamp, Some(500));
         assert_eq!(tracker.madgwick.quat, anchored);
         report.timestamp = 500 + (1 << 31);
         assert!(

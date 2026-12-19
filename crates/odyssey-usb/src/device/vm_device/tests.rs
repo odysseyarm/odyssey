@@ -77,7 +77,7 @@ async fn a_hello_that_only_speaks_a_newer_minor_needs_a_desktop_update() {
     ));
     let (id, _) = peer.request().await;
     let mut newer = hello(512);
-    newer.protocol = [0, 8, 0];
+    newer.protocol = [0, 9, 0];
     peer.answer(id, Ok(Response::Hello(newer))).await;
     assert!(matches!(
         connecting.await.unwrap(),
@@ -287,34 +287,34 @@ async fn reports_reach_their_subscriber_with_compact_forms_expanded() {
     let (device, mut peer) = link();
     let opening = tokio::spawn({
         let device = device.clone();
-        async move { device.stream_accel().await }
+        async move { device.stream_imu().await }
     });
     let (id, body) = peer.request().await;
     assert!(matches!(
         body,
         Request::StreamUpdate(update)
-            if update.stream == Stream::Accel && update.action == StreamAction::Enable
+            if update.stream == Stream::Imu && update.action == StreamAction::Enable
     ));
     peer.ok(id).await;
-    let mut accel = Box::pin(opening.await.unwrap().unwrap());
-    let report = |timestamp| AccelReport {
+    let mut imu = Box::pin(opening.await.unwrap().unwrap());
+    let report = |timestamp| ImuReport {
         timestamp,
         accel: [0.0; 3].into(),
         gyro: [0.0; 3].into(),
         duration_us: 1,
     };
-    let batch = UnitMsg::AccelReport(report(1))
-        .join_accel(&UnitMsg::AccelReport(report(2)))
+    let batch = UnitMsg::ImuReport(report(1))
+        .join_imu(&UnitMsg::ImuReport(report(2)))
         .expect("two reports join");
-    let mut transfer = encode(&UnitMsg::AccelReport(report(0)), 512).unwrap();
+    let mut transfer = encode(&UnitMsg::ImuReport(report(0)), 512).unwrap();
     transfer.extend(encode(&batch, 512).unwrap());
     peer.send_transfer(Channel::Data, transfer).await;
     for expected in 0..3 {
-        assert_eq!(accel.next().await.unwrap().timestamp, expected);
+        assert_eq!(imu.next().await.unwrap().timestamp, expected);
     }
     assert!(matches!(
-        device.stream_accel().await,
-        Err(Error::StreamOpen(StreamKind::Accel))
+        device.stream_imu().await,
+        Err(Error::StreamOpen(StreamKind::Imu))
     ));
 }
 
@@ -371,7 +371,7 @@ async fn forgotten_streams_send_no_disable() {
     let (device, mut peer) = link();
     let opening = tokio::spawn({
         let device = device.clone();
-        async move { device.stream_accel().await }
+        async move { device.stream_imu().await }
     });
     let (id, _) = peer.request().await;
     peer.ok(id).await;

@@ -11,7 +11,7 @@ use odyssey_hub_common::device::{Device, DeviceGate, DfuMode, EventsTransport, T
 use odyssey_hub_common::events::{DeviceEvent, DeviceEventKind, Event, TrackingEvent};
 use odyssey_hub_common::firmware_version::FirmwareVersion;
 use odyssey_protocol::legacy::CombinedMarkersReport;
-use odyssey_protocol::{AccelReport, MarkersReport};
+use odyssey_protocol::{ImuReport, MarkersReport};
 use odyssey_sim::dataset::SceneDescription;
 pub use odyssey_sim::dataset::SceneTruth as Truth;
 use odyssey_usb::device::GeneralSettings;
@@ -607,7 +607,7 @@ pub async fn replay(trace: &Trace) -> Result<Report, Error> {
                 duration_us,
                 accel,
                 gyro,
-            } => Some(DeviceStreamEvent::Accel(AccelReport {
+            } => Some(DeviceStreamEvent::Imu(ImuReport {
                 timestamp: *timestamp,
                 duration_us: *duration_us,
                 accel: Vector3::from(*accel),

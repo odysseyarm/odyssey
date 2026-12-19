@@ -20,7 +20,7 @@ pub struct DeviceEvent {
 /// Since: FFI SDK 0.1.0 (earliest tagged release).
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
-pub struct AccelerometerEvent {
+pub struct ImuEvent {
     pub timestamp: u32,
     pub accel: Vector3f32,
     pub gyro: Vector3f32,
@@ -65,7 +65,7 @@ pub struct ScreenInfo {
 #[repr(C)]
 #[derive(Debug, Clone)]
 pub enum DeviceEventKind {
-    AccelerometerEvent(AccelerometerEvent),
+    ImuEvent(ImuEvent),
     TrackingEvent(TrackingEvent),
     ImpactEvent(ImpactEvent),
     ZeroResult(bool),
@@ -76,8 +76,8 @@ pub enum DeviceEventKind {
     StateChanged,
 }
 
-impl From<common::events::AccelerometerEvent> for AccelerometerEvent {
-    fn from(e: common::events::AccelerometerEvent) -> Self {
+impl From<common::events::ImuEvent> for ImuEvent {
+    fn from(e: common::events::ImuEvent) -> Self {
         Self {
             timestamp: e.timestamp,
             accel: e.accel.into(),
@@ -154,8 +154,8 @@ impl TryFrom<common::events::Event> for Event {
         match event {
             common::events::Event::DeviceEvent(common::events::DeviceEvent(device, kind)) => {
                 let kind = match kind {
-                    common::events::DeviceEventKind::AccelerometerEvent(e) => {
-                        DeviceEventKind::AccelerometerEvent(e.into())
+                    common::events::DeviceEventKind::ImuEvent(e) => {
+                        DeviceEventKind::ImuEvent(e.into())
                     }
                     common::events::DeviceEventKind::TrackingEvent(e) => {
                         DeviceEventKind::TrackingEvent(e.into())

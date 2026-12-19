@@ -62,8 +62,8 @@ fn nearest_odr_index(hz: u16) -> usize {
     best
 }
 
-/// Rounds `hz` to the nearest accelerometer ODR the ICM-42688-P supports.
-pub fn round_accel_odr_hz(hz: u16) -> u16 {
+/// Rounds `hz` to the nearest report rate the ICM-42688-P supports.
+pub fn round_report_hz(hz: u16) -> u16 {
     VALID_ODRS_ICM42688[nearest_odr_index(hz)].0
 }
 

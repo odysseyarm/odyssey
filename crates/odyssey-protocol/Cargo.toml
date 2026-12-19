@@ -45,6 +45,7 @@ defmt = ["dep:defmt", "nalgebra/defmt", "heapless/defmt"]
 [dev-dependencies]
 postcard = { workspace = true, features = ["use-std"] }
 serde_json = { workspace = true }
+minicbor = { workspace = true, features = ["derive", "std"] }
 
 [[test]]
 name = "schema_evolution"

@@ -1,4 +1,4 @@
-//! Protocol wire family `v1`, used by protocol 0.7.1.
+//! Protocol wire family `v1`, used by protocol 0.8.0.
 //!
 //! `v1` is the name of the wire format, not protocol `SemVer` 1.0.0.
 //!
@@ -64,7 +64,7 @@ pub use capabilities::Capabilities;
 pub use codes::{
     ConfigId, DeviceKind, Error, PairingError, PropId, Stream, StreamAction, TransportMode,
 };
-pub use config::{AccelConfig, CameraConfig, ConfigValue, GyroConfig, StereoConfig};
+pub use config::{AccelConfig, CameraConfig, ConfigValue, GyroConfig, ImuConfig, StereoConfig};
 pub use dongle::{
     Channel, DongleRequest, DongleResponse, DongleToHost, HostToDongle, MAX_DEVICES,
     MarkerOtaExchange, MarkerOtaReply, UpdateBondName,

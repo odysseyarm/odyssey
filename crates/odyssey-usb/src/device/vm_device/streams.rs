@@ -11,7 +11,7 @@ use std::task::{Context, Poll};
 
 use odyssey_protocol::legacy::CombinedMarkersReport;
 use odyssey_protocol::v1::{HostMsg, Request, Stream as WireStream, StreamAction, StreamUpdate};
-use odyssey_protocol::{AccelReport, BatteryReport, ImpactReport, MarkersReport};
+use odyssey_protocol::{BatteryReport, ImpactReport, ImuReport, MarkersReport};
 use parking_lot::Mutex;
 use tokio::sync::mpsc;
 use tokio_stream::Stream;
@@ -30,7 +30,7 @@ const KINDS: usize = 4;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StreamKind {
     Markers,
-    Accel,
+    Imu,
     Impact,
     /// Battery reports, sent without being enabled.
     Battery,
@@ -45,7 +45,7 @@ impl StreamKind {
     const fn wire(self) -> Option<WireStream> {
         match self {
             Self::Markers => Some(WireStream::Markers),
-            Self::Accel => Some(WireStream::Accel),
+            Self::Imu => Some(WireStream::Imu),
             Self::Impact => Some(WireStream::Impact),
             Self::Battery => None,
         }
@@ -64,7 +64,7 @@ pub enum MarkerReport {
 pub(super) enum Report {
     Markers(MarkersReport),
     Combined(CombinedMarkersReport),
-    Accel(AccelReport),
+    Imu(ImuReport),
     Impact(ImpactReport),
     Battery(BatteryReport),
 }
@@ -73,7 +73,7 @@ impl Report {
     pub(super) const fn kind(&self) -> StreamKind {
         match self {
             Self::Markers(_) | Self::Combined(_) => StreamKind::Markers,
-            Self::Accel(_) => StreamKind::Accel,
+            Self::Imu(_) => StreamKind::Imu,
             Self::Impact(_) => StreamKind::Impact,
             Self::Battery(_) => StreamKind::Battery,
         }

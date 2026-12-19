@@ -95,7 +95,7 @@ void handleDeviceEvent(const ohc::DeviceEvent &event) {
     case ohc::DeviceEventKind::Tag::IMPACT_EVENT:
         std::cout << " Impact";
         break;
-    case ohc::DeviceEventKind::Tag::ACCELEROMETER_EVENT:
+    case ohc::DeviceEventKind::Tag::IMU_EVENT:
         break;
     case ohc::DeviceEventKind::Tag::ZERO_RESULT:
         std::cout << " Zero result: " << (event.kind.ZERO_RESULT._0 ? "success" : "failure");

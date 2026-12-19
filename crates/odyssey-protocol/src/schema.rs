@@ -44,10 +44,8 @@ const REPORT_FINGERPRINTS: [[u8; 4]; 7] = {
         fold(Key::for_path::<crate::SparseMarkersReport>(
             "odyssey/report/sparse-markers",
         )),
-        fold(Key::for_path::<crate::AccelReport>("odyssey/report/accel")),
-        fold(Key::for_path::<crate::AccelBatch>(
-            "odyssey/report/accel-batch",
-        )),
+        fold(Key::for_path::<crate::ImuReport>("odyssey/report/imu")),
+        fold(Key::for_path::<crate::ImuBatch>("odyssey/report/imu-batch")),
         fold(Key::for_path::<crate::ImpactReport>(
             "odyssey/report/impact",
         )),

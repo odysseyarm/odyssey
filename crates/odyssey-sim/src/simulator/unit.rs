@@ -11,7 +11,7 @@ use odyssey_protocol::v1::{
     Stream, StreamAction, TransportMode, UnitMsg,
 };
 use odyssey_protocol::{
-    AccelReport, BatteryReport, DeviceName, FirmwareVersion, ImpactReport, List, ProductId,
+    BatteryReport, DeviceName, FirmwareVersion, ImpactReport, ImuReport, List, ProductId,
     ReadRegisterResponse, USB_INTERFACE_PROTOCOL,
 };
 use tokio::sync::mpsc;
@@ -179,8 +179,8 @@ pub(crate) struct Unit {
     battery_percent: u8,
     charging: bool,
     shots: u64,
-    configs: [ConfigValue; 7],
-    persisted: [ConfigValue; 7],
+    configs: [ConfigValue; 8],
+    persisted: [ConfigValue; 8],
     registers: Registers,
     persisted_registers: Registers,
     /// Markers, accel and impact, in that order. Battery reports need no enable.
@@ -200,7 +200,7 @@ pub(crate) struct Unit {
 fn stream_index(stream: Stream) -> Option<usize> {
     match stream {
         Stream::Markers => Some(0),
-        Stream::Accel => Some(1),
+        Stream::Imu => Some(1),
         Stream::Impact => Some(2),
         Stream::Battery | Stream::Unknown(_) => None,
     }
@@ -220,6 +220,7 @@ impl Unit {
             ConfigValue::CameraNf(camera),
             ConfigValue::CameraWf(camera),
             ConfigValue::StereoIso(nalgebra::Isometry3::<f32>::identity().into()),
+            ConfigValue::Imu(odyssey_protocol::ImuConfig::default().into()),
         ];
         let mut unit = Self {
             uuid,
@@ -556,6 +557,7 @@ impl Unit {
             ConfigValue::CameraNf(_) => 4,
             ConfigValue::CameraWf(_) => 5,
             ConfigValue::StereoIso(_) => 6,
+            ConfigValue::Imu(_) => 7,
         };
         self.configs[index] = config;
     }
@@ -950,10 +952,10 @@ impl Unit {
     /// Send the periodic reports that are due.
     pub(crate) fn emit(&mut self, io: &mut Io<'_>) {
         let now_ms = io.now_ms;
-        let ConfigValue::Accel(config) = &self.configs[2] else {
+        let ConfigValue::Imu(config) = &self.configs[7] else {
             unreachable!()
         };
-        let interval = 1000 / u64::from(config.odr.max(1));
+        let interval = 1000 / u64::from(config.report_hz.max(1));
         if now_ms.saturating_sub(self.last_imu) >= interval.max(1) {
             self.emit_imu(io);
         }
@@ -1029,13 +1031,13 @@ impl Unit {
         }
         let gyro = self.gyro;
         self.report(
-            &UnitMsg::AccelReport(AccelReport {
+            &UnitMsg::ImuReport(ImuReport {
                 timestamp: timestamp(io.now_ms),
                 accel: self.accel.into(),
                 gyro: gyro.into(),
                 duration_us: u32::try_from(duration_us).unwrap_or(u32::MAX),
             }),
-            Some(Stream::Accel),
+            Some(Stream::Imu),
             io,
         );
     }
@@ -1287,7 +1289,7 @@ mod tests {
             &encode_request(
                 1,
                 Request::StreamUpdate(StreamUpdate {
-                    stream: Stream::Accel,
+                    stream: Stream::Imu,
                     action: StreamAction::Enable,
                 }),
             ),
@@ -1355,26 +1357,26 @@ mod tests {
         let (mut model, mut transfers) = unit_on_usb();
         let reports = |model: &mut Model, transfers: &mut mpsc::Receiver<ToHost>, to: u64| {
             model.tick(to);
-            let mut accel = 0;
+            let mut imu = 0;
             while let Ok(transfer) = transfers.try_recv() {
-                accel += read_all::<UnitMsg>(&transfer)
+                imu += read_all::<UnitMsg>(&transfer)
                     .iter()
                     .filter(|message| {
-                        matches!(message, UnitMsg::AccelReport(_) | UnitMsg::AccelBatch(_))
+                        matches!(message, UnitMsg::ImuReport(_) | UnitMsg::ImuBatch(_))
                     })
                     .count();
             }
-            accel
+            imu
         };
         assert_eq!(reports(&mut model, &mut transfers, 100), 0);
-        let messages = ask(&mut model, &mut transfers, enable(Stream::Accel));
+        let messages = ask(&mut model, &mut transfers, enable(Stream::Imu));
         assert!(matches!(answered(&messages), Ok(Response::Ok)));
         assert!(reports(&mut model, &mut transfers, 200) > 0);
         let messages = ask(
             &mut model,
             &mut transfers,
             Request::StreamUpdate(StreamUpdate {
-                stream: Stream::Accel,
+                stream: Stream::Imu,
                 action: StreamAction::DisableAll,
             }),
         );

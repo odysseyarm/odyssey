@@ -19,7 +19,7 @@ use eframe::egui;
 use eros::{Context as _, Result};
 use odyssey_common::ScreenCalibration;
 use odyssey_playback::encode_recording;
-use odyssey_protocol::AccelConfig;
+use odyssey_protocol::ImuConfig;
 use odyssey_protocol::v1::UnitMsg;
 use odyssey_usb::device::GeneralSettings;
 use parking_lot::Mutex;
@@ -222,8 +222,8 @@ struct VisionTool {
     simulator_generation: u64,
     /// Last device revision pushed into the runner.
     seen_device_revision: u64,
-    /// Last accelerometer config the Madgwick filter was built for.
-    seen_accel: Option<AccelConfig>,
+    /// Last IMU config the Madgwick filter was built for.
+    seen_imu: Option<ImuConfig>,
     /// Failures from background work, shown in a banner until dismissed.
     notice: Option<String>,
     #[cfg(feature = "bevy")]
@@ -291,7 +291,7 @@ impl VisionTool {
             #[cfg(feature = "sim")]
             simulator,
             seen_device_revision: u64::MAX,
-            seen_accel: None,
+            seen_imu: None,
             notice: None,
         }
     }
@@ -318,13 +318,13 @@ impl VisionTool {
             self.runner.lock().device = device;
         }
 
-        let accel = self.config.applied_accel_config();
-        if self.seen_accel != Some(accel) {
-            self.seen_accel = Some(accel);
+        let imu = self.config.applied_imu_config();
+        if self.seen_imu != Some(imu) {
+            self.seen_imu = Some(imu);
             let mut runner = self.runner.lock();
             let quat = runner.state.madgwick.quat;
             runner.state.madgwick =
-                ahrs::Madgwick::new_with_quat(1. / f32::from(accel.accel_odr), MADGWICK_BETA, quat);
+                ahrs::Madgwick::new_with_quat(1. / f32::from(imu.report_hz), MADGWICK_BETA, quat);
         }
     }
 

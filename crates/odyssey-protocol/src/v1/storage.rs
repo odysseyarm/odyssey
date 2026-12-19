@@ -6,7 +6,8 @@ use nalgebra::Isometry3;
 use opencv_ros_camera::RosOpenCvIntrinsicsPod;
 
 use super::{
-    AccelConfig, BondRecord, CameraConfig, Error, GyroConfig, StereoConfig, TransportMode,
+    AccelConfig, BondRecord, CameraConfig, Error, GyroConfig, ImuConfig, StereoConfig,
+    TransportMode,
 };
 use crate::control::BondEntry;
 use crate::control::device::TransportMode as StoredTransportMode;
@@ -15,7 +16,6 @@ use crate::wire::{CameraCalibrationParams, StereoCalibrationParams};
 impl From<crate::AccelConfig> for AccelConfig {
     fn from(stored: crate::AccelConfig) -> Self {
         Self {
-            odr: stored.accel_odr,
             bias: [stored.b_x, stored.b_y, stored.b_z],
             scale: [stored.s_x, stored.s_y, stored.s_z],
         }
@@ -25,13 +25,28 @@ impl From<crate::AccelConfig> for AccelConfig {
 impl From<AccelConfig> for crate::AccelConfig {
     fn from(wire: AccelConfig) -> Self {
         Self {
-            accel_odr: wire.odr,
             b_x: wire.bias[0],
             b_y: wire.bias[1],
             b_z: wire.bias[2],
             s_x: wire.scale[0],
             s_y: wire.scale[1],
             s_z: wire.scale[2],
+        }
+    }
+}
+
+impl From<crate::ImuConfig> for ImuConfig {
+    fn from(stored: crate::ImuConfig) -> Self {
+        Self {
+            report_hz: stored.report_hz,
+        }
+    }
+}
+
+impl From<ImuConfig> for crate::ImuConfig {
+    fn from(wire: ImuConfig) -> Self {
+        Self {
+            report_hz: wire.report_hz,
         }
     }
 }

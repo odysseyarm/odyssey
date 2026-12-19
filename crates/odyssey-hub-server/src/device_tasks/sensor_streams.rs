@@ -3,7 +3,7 @@ use std::time::Duration;
 use futures::stream::{BoxStream, SelectAll, Stream, StreamExt as _};
 use odyssey_protocol::legacy::CombinedMarkersReport;
 use odyssey_protocol::v1::Capabilities;
-use odyssey_protocol::{AccelReport, BatteryReport, ImpactReport, MarkersReport};
+use odyssey_protocol::{BatteryReport, ImpactReport, ImuReport, MarkersReport};
 use odyssey_usb::Result;
 use odyssey_usb::device::{MarkerReport, VmDevice};
 use tokio::time::{Instant, Sleep, sleep};
@@ -23,7 +23,7 @@ const DISARMED_TIMER: Duration = Duration::from_secs(3600);
 pub(super) enum DeviceStreamEvent {
     LegacyCombinedMarkers(CombinedMarkersReport),
     Markers(MarkersReport),
-    Accel(AccelReport),
+    Imu(ImuReport),
     Impact(ImpactReport),
     Battery(BatteryReport),
 }
@@ -31,7 +31,7 @@ pub(super) enum DeviceStreamEvent {
 impl DeviceStreamEvent {
     pub(super) fn name(&self) -> &'static str {
         match self {
-            Self::Accel(_) => "Accel",
+            Self::Imu(_) => "Imu",
             Self::Impact(_) => "Impact",
             Self::Battery(_) => "Battery",
             Self::LegacyCombinedMarkers(_) => "LegacyCombinedMarkers",
@@ -78,9 +78,9 @@ impl SensorStreams {
         push_stream(
             &mut streams,
             uuid,
-            "accelerometer",
-            events_device.stream_accel().await,
-            DeviceStreamEvent::Accel,
+            "IMU",
+            events_device.stream_imu().await,
+            DeviceStreamEvent::Imu,
         );
         push_stream(
             &mut streams,

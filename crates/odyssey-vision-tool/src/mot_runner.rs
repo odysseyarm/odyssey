@@ -8,7 +8,7 @@ use nalgebra::{Isometry3, Matrix3, Point2, Rotation3, Translation3, UnitVector3,
 use odyssey_cv::{calculate_rotational_offset, to_normalized_image_coordinates};
 use odyssey_protocol::legacy::CombinedMarkersReport;
 use odyssey_protocol::v1::UnitMsg;
-use odyssey_protocol::{AccelReport, MarkersReport};
+use odyssey_protocol::{ImuReport, MarkersReport};
 use odyssey_usb::device::{GeneralSettings, MarkerReport, VmDevice};
 use opencv_ros_camera::RosOpenCvIntrinsics;
 use parking_lot::Mutex;
@@ -72,7 +72,7 @@ pub async fn run(runner: Arc<Mutex<MotRunner>>) -> Result<()> {
     let device = runner.lock().device.clone().context("no device selected")?;
     tokio::select! {
         result = markers_loop(&runner, &device) => result,
-        result = accel_stream(&runner, &device) => result,
+        result = imu_stream(&runner, &device) => result,
         result = impact_loop(&runner, &device) => result,
     }
 }
@@ -265,26 +265,26 @@ fn create_point_tuples(points: &[Point2<u16>]) -> ArrayVec<(u8, Point2<f32>), MA
         .collect()
 }
 
-async fn accel_stream(runner: &Mutex<MotRunner>, device: &VmDevice) -> Result<()> {
-    let mut accel_stream = device
-        .stream_accel()
+async fn imu_stream(runner: &Mutex<MotRunner>, device: &VmDevice) -> Result<()> {
+    let mut imu_stream = device
+        .stream_imu()
         .await
-        .context("failed to start accelerometer stream")?;
-    while let Some(accel) = accel_stream.next().await {
+        .context("failed to start IMU stream")?;
+    while let Some(raw) = imu_stream.next().await {
         let mut runner = runner.lock();
         // Keep the raw report: playback applies the saved calibration itself.
         if runner.record_packets {
-            runner.push_recorded_packet(UnitMsg::AccelReport(accel))?;
+            runner.push_recorded_packet(UnitMsg::ImuReport(raw))?;
         }
 
         // Bias and scale correction from the device's stored IMU config.
-        let accel = AccelReport {
-            accel: accel.corrected_accel(&runner.general_config.accel_config.into()),
-            gyro: accel.corrected_gyro(&runner.general_config.gyro_config.into()),
-            timestamp: accel.timestamp,
-            duration_us: accel.duration_us,
+        let imu = ImuReport {
+            accel: raw.corrected_accel(&runner.general_config.accel_config.into()),
+            gyro: raw.corrected_gyro(&runner.general_config.gyro_config.into()),
+            timestamp: raw.timestamp,
+            duration_us: raw.duration_us,
         };
-        let period = Duration::from_micros(u64::from(accel.duration_us));
+        let period = Duration::from_micros(u64::from(imu.duration_us));
 
         if period.is_zero() {
             continue;
@@ -292,23 +292,20 @@ async fn accel_stream(runner: &Mutex<MotRunner>, device: &VmDevice) -> Result<()
         runner
             .state
             .fv_state
-            .predict(-accel.accel.xzy(), -accel.gyro.xzy(), period);
+            .predict(-imu.accel.xzy(), -imu.gyro.xzy(), period);
         *runner.state.madgwick.sample_period_mut() = period.as_secs_f32();
 
         let _ = runner
             .state
             .madgwick
-            .update_imu(&Vector3::from(accel.gyro), &Vector3::from(accel.accel));
+            .update_imu(&Vector3::from(imu.gyro), &Vector3::from(imu.accel));
         runner.state.orientation = runner.state.madgwick.quat.to_rotation_matrix();
 
-        odyssey_cv::series_add!(
-            imu_data,
-            (-accel.accel.xzy().cast(), -accel.gyro.xzy().cast())
-        );
+        odyssey_cv::series_add!(imu_data, (-imu.accel.xzy().cast(), -imu.gyro.xzy().cast()));
 
         update_raycast(&mut runner);
     }
-    bail!("accelerometer stream ended")
+    bail!("IMU stream ended")
 }
 
 async fn impact_loop(runner: &Mutex<MotRunner>, device: &VmDevice) -> Result<()> {

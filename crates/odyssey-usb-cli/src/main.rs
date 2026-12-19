@@ -13,7 +13,7 @@ use futures::StreamExt as _;
 use nalgebra::Vector3;
 use nusb::MaybeFuture as _;
 use odyssey_usb::device::VmDevice;
-use odyssey_usb::vm::AccelReport;
+use odyssey_usb::vm::ImuReport;
 
 mod calibration;
 mod serial_ports;
@@ -116,14 +116,14 @@ async fn run(args: Args) -> eros::Result<()> {
         .await
     } else {
         let mut samples = device
-            .stream_accel()
+            .stream_imu()
             .await
-            .context("Failed to start accel stream")?;
+            .context("Failed to start IMU stream")?;
         normal_streaming(&mut samples).await
     }
 }
 
-/// Running estimate of the sample rate (ODR), from wall-clock arrival times.
+/// Running estimate of the report rate, from wall-clock arrival times.
 #[derive(Default)]
 struct SampleRateEstimator {
     last_arrival: Option<Instant>,
@@ -147,7 +147,7 @@ impl SampleRateEstimator {
 }
 
 async fn normal_streaming(
-    samples: &mut (impl futures::Stream<Item = AccelReport> + Unpin),
+    samples: &mut (impl futures::Stream<Item = ImuReport> + Unpin),
 ) -> eros::Result<()> {
     let mut accel_sum = Vector3::<f64>::zeros();
     let mut gyro_sum = Vector3::<f64>::zeros();
@@ -162,18 +162,18 @@ async fn normal_streaming(
             let mut rate = SampleRateEstimator::default();
             let mut prev_timestamp = None;
             while let Some(sample) = samples.next().await {
-                let output_data_rate = rate.record_sample();
+                let report_rate = rate.record_sample();
                 let elapsed = prev_timestamp.map_or(0, |prev| sample.timestamp.wrapping_sub(prev));
                 prev_timestamp = Some(sample.timestamp);
 
                 println!(
-                    "accel = {:8.4?}, ||accel|| = {:7.4}, gyro = {:8.4?}, ts = {:9}, elapsed = {:7}, ODR = {:7.3?}",
+                    "accel = {:8.4?}, ||accel|| = {:7.4}, gyro = {:8.4?}, ts = {:9}, elapsed = {:7}, report rate = {:7.3?}",
                     sample.accel,
                     sample.accel.magnitude(),
                     sample.gyro,
                     sample.timestamp,
                     elapsed,
-                    output_data_rate
+                    report_rate
                 );
                 count += 1.0;
                 accel_sum += sample.accel.cast::<f64>();
@@ -218,15 +218,15 @@ mod tests {
     #[tokio::test]
     async fn timestamp_rollover_reaches_the_stream_end_error() {
         let mut samples = futures::stream::iter([
-            AccelReport {
+            ImuReport {
                 timestamp: u32::MAX,
                 duration_us: 10_000,
-                ..AccelReport::default()
+                ..ImuReport::default()
             },
-            AccelReport {
+            ImuReport {
                 timestamp: 0,
                 duration_us: 10_000,
-                ..AccelReport::default()
+                ..ImuReport::default()
             },
         ]);
         assert!(normal_streaming(&mut samples).await.is_err());

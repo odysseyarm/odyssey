@@ -233,7 +233,7 @@ message FirmwareVersion {
 message DeviceEvent {
   Device device = 1;
 
-  message AccelerometerEvent {
+  message ImuEvent {
     uint32 timestamp = 1;
     Vector3 acceleration = 2;
     Vector3 angular_velocity = 3;
@@ -281,7 +281,7 @@ message DeviceEvent {
   }
 
   oneof device_event_oneof {
-    AccelerometerEvent accelerometer = 2;
+    ImuEvent imu = 2;
     TrackingEvent tracking = 3;
     ImpactEvent impact = 4;
     PacketEvent packet = 7 [deprecated = true];

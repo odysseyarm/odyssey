@@ -130,12 +130,12 @@ await Task.WhenAny(
                         Console.WriteLine($"Kind: {deviceEvent.V1.Kind.GetType().Name}");
                         switch (deviceEvent.V1.Kind) {
                             // uncomment desired behavior
-                            case Ohc.uniffi.DeviceEventKind.AccelerometerEvent accelerometer:
-                                // Console.WriteLine("Printing accelerometer event:");
-                                // Console.WriteLine("\ttimestamp: {0}", accelerometer.V1.Timestamp);
-                                // Console.WriteLine("\tacceleration: {0} {1} {2}", accelerometer.V1.Accel.X, accelerometer.V1.Accel.Y, accelerometer.V1.Accel.Z);
-                                // Console.WriteLine("\tangular_velocity: {0} {1} {2}", accelerometer.V1.Gyro.X, accelerometer.V1.Gyro.Y, accelerometer.V1.Gyro.Z);
-                                // Console.WriteLine("\teuler_angles: {0} {1} {2}", accelerometer.V1.EulerAngles.X, accelerometer.V1.EulerAngles.Y, accelerometer.V1.EulerAngles.Z);
+                            case Ohc.uniffi.DeviceEventKind.ImuEvent imu:
+                                // Console.WriteLine("Printing IMU event:");
+                                // Console.WriteLine("\ttimestamp: {0}", imu.V1.Timestamp);
+                                // Console.WriteLine("\tacceleration: {0} {1} {2}", imu.V1.Accel.X, imu.V1.Accel.Y, imu.V1.Accel.Z);
+                                // Console.WriteLine("\tangular_velocity: {0} {1} {2}", imu.V1.Gyro.X, imu.V1.Gyro.Y, imu.V1.Gyro.Z);
+                                // Console.WriteLine("\teuler_angles: {0} {1} {2}", imu.V1.EulerAngles.X, imu.V1.EulerAngles.Y, imu.V1.EulerAngles.Z);
                                 break;
                             case Ohc.uniffi.DeviceEventKind.TrackingEvent tracking:
                                 Console.WriteLine("Printing tracking event:");

@@ -8,7 +8,7 @@ use odyssey_protocol::v1::{
     Hello, HostHello, HostMsg, PairingResult, Request, Response, StreamAction, StreamUpdate,
     TransportMode, UnitMsg, WireKey,
 };
-use odyssey_protocol::{AccelReport, BatteryReport, ImpactReport, MarkersReport};
+use odyssey_protocol::{BatteryReport, ImpactReport, ImuReport, MarkersReport};
 use parking_lot::Mutex;
 use tokio::sync::mpsc;
 use tokio_stream::{Stream, StreamExt as _};
@@ -595,11 +595,9 @@ impl VmDevice {
 
     /// # Errors
     /// Returns stream reservation or transport errors.
-    pub async fn stream_accel(
-        &self,
-    ) -> Result<impl Stream<Item = AccelReport> + Send + Sync + use<>> {
-        self.stream_of(StreamKind::Accel, |report| match report {
-            Report::Accel(report) => Some(report),
+    pub async fn stream_imu(&self) -> Result<impl Stream<Item = ImuReport> + Send + Sync + use<>> {
+        self.stream_of(StreamKind::Imu, |report| match report {
+            Report::Imu(report) => Some(report),
             _ => None,
         })
         .await
@@ -725,10 +723,10 @@ async fn route(
         UnitMsg::LegacyCombinedMarkersReport(report) => {
             core.streams.deliver(Report::Combined(report));
         }
-        UnitMsg::AccelReport(report) => core.streams.deliver(Report::Accel(report)),
-        UnitMsg::AccelBatch(batch) => {
+        UnitMsg::ImuReport(report) => core.streams.deliver(Report::Imu(report)),
+        UnitMsg::ImuBatch(batch) => {
             for report in batch.reports.0 {
-                core.streams.deliver(Report::Accel(report));
+                core.streams.deliver(Report::Imu(report));
             }
         }
         UnitMsg::ImpactReport(report) => core.streams.deliver(Report::Impact(report)),

@@ -14,7 +14,7 @@ use a shared OTA protocol that can run without a compatible control version.
 | Wireless update | `Hello` advertises the OTA revision. An authorized link can carry OTA even when the peers are in different compatibility families. |
 | Transfer | One USB transfer, one BLE SDU, or one relayed buffer carries exactly one length-prefixed message. A compact IMU batch counts as one message. |
 | Encoding | [Postcard](https://postcard.jamesmunns.com/wire-format) encodes lengths, report tags, and message bodies. The postcard-rpc header has its own fixed layout. |
-| Version | Protocol 0.7.1 uses the `v1` wire family. |
+| Version | Protocol 0.8.0 uses the `v1` wire family. |
 
 The [protocol module](../../crates/odyssey-protocol/src/v1/mod.rs) defines the types.
 
@@ -45,8 +45,8 @@ channels of each link.
 | Control | Dongle to host | Replies, the events `DevicesChanged`, `PairingResult`, `AccessoryCompletion`, and `AccessoryEvent`, and each `Relay` of a control transfer |
 | Data | Dongle to host | Each `Relay` of a data transfer, with no header |
 
-The seven report tags are `MarkersReport`, `SparseMarkersReport`, `AccelReport`,
-`AccelBatch`, `ImpactReport`, `BatteryReport`, and `LegacyCombinedMarkersReport`,
+The seven report tags are `MarkersReport`, `SparseMarkersReport`, `ImuReport`,
+`ImuBatch`, `ImpactReport`, `BatteryReport`, and `LegacyCombinedMarkersReport`,
 in that order.
 
 A request and its reply carry a 2-byte request ID as the sequence number. The
@@ -501,7 +501,7 @@ continue without that operation.
 The schema hash does not encode the capacity of a bounded sequence. Sending
 more entries than a released receiver can store is an incompatible change even
 if the key or report hash stays the same. This includes the eight-report wire
-limit of `AccelBatch`.
+limit of `ImuBatch`.
 
 Put data that decides whether a device gets an update in `Hello`. The
 `ReadProp` key hashes the whole `Prop` enum, so a device from another
@@ -542,9 +542,9 @@ bounds. They do not run firmware loops, and they do not establish radio
 latency, USB throughput, or update recovery.
 
 A tracking recording's header records the protocol version and data-schema
-hash. The 0.7.1 reader also accepts 0.7.0 recordings because the recorded
-settings and reports have the same layout. The complete data-schema hash
-must match in either case.
+hash. A reader accepts only a recording that has the same protocol version
+and the same data-schema hash, because the recorded settings and reports
+have the layout of that protocol version.
 
 ## Size limits
 

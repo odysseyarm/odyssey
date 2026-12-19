@@ -53,6 +53,7 @@ code_enum! {
         CameraNf = 4,
         CameraWf = 5,
         StereoIso = 6,
+        Imu = 7,
     }
 }
 
@@ -87,7 +88,7 @@ code_enum! {
     /// Since: Unreleased.
     Stream {
         Markers = 0,
-        Accel = 1,
+        Imu = 1,
         Impact = 2,
         /// One battery report per second while the stream is enabled.
         Battery = 3,
