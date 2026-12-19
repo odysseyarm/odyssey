@@ -466,7 +466,9 @@ impl FirmwareUpdateManager {
 
 #[cfg(test)]
 mod tests {
-    use odyssey_hub_common::device::{DeviceGate, DfuMode, EventsTransport, Transport};
+    use odyssey_hub_common::device::{
+        DeviceAvailability, DeviceGate, DfuMode, EventsTransport, Transport,
+    };
 
     use super::*;
 
@@ -477,6 +479,7 @@ mod tests {
             control: false,
             dfu: DfuMode::None,
             auto_transport: false,
+            availability: DeviceAvailability::default(),
             firmware_identity: FirmwareVersion::default(),
             firmware_version: [1, 2, 3],
             events_transport: EventsTransport::Bluetooth,

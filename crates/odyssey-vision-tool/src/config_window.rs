@@ -969,6 +969,8 @@ struct DeviceChoice {
 enum DeviceKey {
     Usb(DeviceId),
     Mux([u8; 6]),
+    #[cfg(target_os = "linux")]
+    Bluetooth([u8; 6]),
 }
 
 impl DeviceChoice {
@@ -976,6 +978,8 @@ impl DeviceChoice {
         match &self.connection {
             VmConnectionInfo::DirectUsb(info) => DeviceKey::Usb(info.id()),
             VmConnectionInfo::ViaMux { device_addr, .. } => DeviceKey::Mux(*device_addr),
+            #[cfg(target_os = "linux")]
+            VmConnectionInfo::Bluetooth(address) => DeviceKey::Bluetooth(*address),
         }
     }
 }
@@ -1731,6 +1735,8 @@ fn display_for_vm_connection(conn: &VmConnectionInfo) -> String {
         VmConnectionInfo::ViaMux { device_addr, .. } => {
             format!("VM via Mux ({})", format_device_addr(*device_addr))
         }
+        #[cfg(target_os = "linux")]
+        VmConnectionInfo::Bluetooth(_) => conn.display_string(),
     }
 }
 

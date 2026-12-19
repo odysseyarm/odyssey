@@ -109,12 +109,15 @@ impl Render for PairingView {
 
         if !devices.is_empty() {
             let rows = devices.iter().map(|device| {
+                let label = crate::views::device_label_in(device, &devices);
                 let row = self
                     .device_rows
                     .entry(device.uuid)
-                    .or_insert_with(|| cx.new(|cx| DeviceRow::new(hub.clone(), device.clone(), cx)))
+                    .or_insert_with(|| {
+                        cx.new(|cx| DeviceRow::new(hub.clone(), device.clone(), label.clone(), cx))
+                    })
                     .clone();
-                row.update(cx, |row, cx| row.set_device(device.clone(), cx));
+                row.update(cx, |row, cx| row.set_device(device.clone(), label, cx));
                 row
             });
             sections.push(

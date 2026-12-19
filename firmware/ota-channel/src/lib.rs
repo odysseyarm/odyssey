@@ -1,6 +1,7 @@
 //! HAL-independent OTA request/reply service. A board library supplies the flash backend.
 //!
-//! One exchange at a time: both channels hold one item, and each request waits for its reply.
+//! The worker finishes one write at a time. Only control writes and scheduled packets
+//! produce DFU notifications on the link.
 
 #![no_std]
 
@@ -10,16 +11,19 @@ use better_ota::{Action, Receiver, Slots};
 use embassy_sync::blocking_mutex::raw::{NoopRawMutex, ThreadModeRawMutex};
 use embassy_sync::channel::Channel;
 use embassy_sync::signal::Signal;
-use odyssey_protocol::ota::{Code, MAX_FRAME, Request, STATUS_LEN};
+use odyssey_protocol::ota::{Code, MAX_FRAME, Request, STATUS_LEN, nrf_dfu};
 use odyssey_protocol::v1::{Error, OtaRequest, OtaStatus};
 
 const QUEUE: usize = 1;
 
 static REQUESTS: Channel<ThreadModeRawMutex, Frame, QUEUE> = Channel::new();
 static REPLIES: Channel<ThreadModeRawMutex, Reply, QUEUE> = Channel::new();
+static NOTIFICATIONS: Channel<ThreadModeRawMutex, Result<Option<nrf_dfu::Reply>, Error>, QUEUE> =
+    Channel::new();
 
 #[derive(Clone, Copy)]
 struct Frame {
+    nrf_dfu: bool,
     len: u16,
     bytes: [u8; MAX_FRAME],
 }
@@ -40,6 +44,11 @@ pub struct OtaHandle;
 impl OtaHandle {
     /// Returns the reply to `bytes`, or `None` if the frame is over [`MAX_FRAME`].
     pub async fn request(&self, bytes: &[u8]) -> Option<Reply> {
+        Self::send(bytes, false).await?;
+        Some(REPLIES.receive().await)
+    }
+
+    async fn send(bytes: &[u8], nrf_dfu: bool) -> Option<()> {
         let Ok(len) = u16::try_from(bytes.len()) else {
             return None;
         };
@@ -47,12 +56,19 @@ impl OtaHandle {
             return None;
         }
         let mut frame = Frame {
+            nrf_dfu,
             len,
             bytes: [0; MAX_FRAME],
         };
         frame.bytes[..bytes.len()].copy_from_slice(bytes);
         REQUESTS.send(frame).await;
-        Some(REPLIES.receive().await)
+        Some(())
+    }
+
+    /// Returns a control point notification only when the write requires one.
+    pub async fn nrf_dfu(&self, step: &OtaRequest) -> Result<Option<nrf_dfu::Reply>, Error> {
+        Self::send(step, true).await.ok_or(Error::InvalidArgument)?;
+        NOTIFICATIONS.receive().await
     }
 
     /// Runs one `v1` OTA step. Returns the status to answer with and whether the caller
@@ -96,6 +112,21 @@ pub async fn run(
     loop {
         let frame = REQUESTS.receive().await;
         let input = &frame.bytes[..usize::from(frame.len)];
+        if frame.nrf_dfu {
+            let notification = if boot.get() != Boot::Confirmed {
+                Err(Error::Busy)
+            } else {
+                match input {
+                    [nrf_dfu::CONTROL, value @ ..] => Ok(Some(receiver.nrf_dfu_control(value))),
+                    [nrf_dfu::PACKET, data @ ..] => {
+                        Ok(receiver.nrf_dfu_packet(&mut slots, data).await)
+                    }
+                    _ => Err(Error::InvalidArgument),
+                }
+            };
+            NOTIFICATIONS.send(notification).await;
+            continue;
+        }
         let (status, reset) = if boot.get() == Boot::Confirmed {
             let action = receiver.handle(&mut slots, input).await;
             let status = receiver.status(app_slot, supported);

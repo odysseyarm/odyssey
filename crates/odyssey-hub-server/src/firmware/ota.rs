@@ -30,6 +30,7 @@ use std::time::Duration;
 use odyssey_firmware_manifest::{FileEntry, FirmwareEntry};
 use odyssey_hub_common::firmware_version::FirmwareVersion;
 use odyssey_protocol::ota::{self, Code, Image, Request, Status};
+use odyssey_usb::device::VmDevice;
 use sha2::Digest as _;
 
 use crate::firmware::firmware_semver;
@@ -287,6 +288,41 @@ pub(crate) fn check_receipt(
         });
     }
     Ok(())
+}
+
+/// Writes one data object of a tracker image over USB.
+///
+/// Tracker firmware that does not offer nRF DFU data objects updates through USB DFU
+/// recovery instead. `total` is the image size from `Begin`.
+pub(crate) async fn write_ota_object(
+    device: &VmDevice,
+    total: usize,
+    offset: u32,
+    bytes: &[u8],
+    crc: u32,
+) -> Result<(), String> {
+    let start = usize::try_from(offset).map_err(|_overflow| "OTA offset exceeds bounds")?;
+    let end = start + bytes.len();
+    if bytes.is_empty()
+        || bytes.len() > ota::nrf_dfu::OBJECT_SIZE
+        || start % ota::nrf_dfu::OBJECT_SIZE != 0
+        || end > total
+        || u32::try_from(total).is_err()
+        || (end < total && bytes.len() != ota::nrf_dfu::OBJECT_SIZE)
+    {
+        return Err("invalid OTA object size or offset".into());
+    }
+    if !device
+        .supports_nrf_dfu()
+        .await
+        .map_err(|error| error.to_string())?
+    {
+        return Err("This tracker's firmware updates only in update mode over USB".into());
+    }
+    device
+        .write_nrf_dfu_object(offset, bytes, crc)
+        .await
+        .map_err(|error| error.to_string())
 }
 
 async fn transfer<T: OtaTransport>(

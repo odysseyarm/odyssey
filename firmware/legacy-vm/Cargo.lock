@@ -188,20 +188,6 @@ dependencies = [
 
 [[package]]
 name = "bt-hci"
-version = "0.6.0"
-source = "git+https://github.com/embassy-rs/bt-hci#c6d5f4ea4e747669b99968c8dc84b79ec51016de"
-dependencies = [
- "btuuid",
- "defmt 1.0.1",
- "embassy-sync 0.7.2",
- "embedded-io 0.6.1",
- "embedded-io-async 0.6.1",
- "futures-intrusive",
- "heapless 0.8.0",
-]
-
-[[package]]
-name = "bt-hci"
 version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0048816dbf43511d51f46514fada281890aa0190ada5170cf7bbb66259b611e7"
@@ -885,9 +871,6 @@ name = "embedded-io"
 version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "edd0f118536f44f5ccd48bcb8b111bdc3de888b58c74639dfb034a357d0f206d"
-dependencies = [
- "defmt 0.3.100",
-]
 
 [[package]]
 name = "embedded-io"
@@ -904,7 +887,6 @@ version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3ff09972d4073aa8c299395be75161d582e7629cd663171d62af73c8d50dba3f"
 dependencies = [
- "defmt 0.3.100",
  "embedded-io 0.6.1",
 ]
 
@@ -1247,7 +1229,6 @@ name = "legacy-vm"
 version = "0.1.0"
 dependencies = [
  "bmi2",
- "bt-hci 0.6.0",
  "bytemuck",
  "cortex-m",
  "cortex-m-rt",
@@ -2175,7 +2156,7 @@ name = "trouble-host"
 version = "0.8.0"
 source = "git+https://github.com/embassy-rs/trouble#da44b34f67e1ee8efe977a5a975804b8b21962d4"
 dependencies = [
- "bt-hci 0.11.0",
+ "bt-hci",
  "defmt 1.0.1",
  "embassy-crypto 0.1.0 (git+https://github.com/embassy-rs/embassy?rev=bd35bd7a7d19147c8bcae9c2eda99b25e597294c)",
  "embassy-futures",

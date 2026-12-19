@@ -483,6 +483,112 @@ mod tests {
         HostHello::CURRENT
     }
 
+    #[tokio::test]
+    async fn nested_relay_routes_control_and_sensor_data_by_identity() {
+        use odyssey_usb::device::{MuxDevice, VmConnectionInfo};
+        use tokio_stream::StreamExt as _;
+
+        let mut model = model();
+        let mut replies = plugged_dongle(&mut model);
+        let target = Target::default();
+        run(&mut model, target, Command::BleRange { in_range: true });
+        run(&mut model, target, Command::Pair { timeout_ms: 500 });
+        assert_eq!(connected(&model, DONGLE_UUID), &[UNIT_UUID]);
+        let _ = from_dongle(&mut replies);
+
+        let root = dongle_uuid(1);
+        let mut bridge = Dongle::new(root);
+        bridge.set_plugged(true);
+        bridge.set_connected([DONGLE_UUID].iter(), &mut model.errors);
+        let (tx, mut rx) = mpsc::channel::<Vec<u8>>(32);
+        let (sender, incoming) = mpsc::channel(32);
+        bridge.mux = Some(sender);
+        let forward = async {
+            while let Some(transfer) = rx.recv().await {
+                for item in Reader::<HostToDongle>::new(Channel::Control, &transfer) {
+                    match item {
+                        Item::Message(HostToDongle::Request { id, body }) => {
+                            bridge.request(id, body, model.time_ms, &mut model.errors);
+                        }
+                        Item::Message(HostToDongle::Relay {
+                            unit,
+                            channel: Channel::Control,
+                            bytes,
+                        }) if bridge.negotiated && bridge.connected.contains(&unit) => {
+                            model.mux_transfer(unit, &bytes);
+                            model.tick(model.time_ms + 20);
+                            while let Ok((channel, transfer)) = replies.try_recv() {
+                                let mut bytes = List::default();
+                                bytes.0.extend_from_slice(&transfer).unwrap();
+                                bridge.emit(
+                                    &DongleToHost::Relay {
+                                        unit,
+                                        channel,
+                                        bytes,
+                                    },
+                                    &mut model.errors,
+                                );
+                            }
+                        }
+                        other => panic!("invalid transfer to bridge: {other:?}"),
+                    }
+                }
+            }
+        };
+        let client = async {
+            let mux = MuxDevice::connect_simulated(
+                odyssey_protocol::USB_INTERFACE_PROTOCOL,
+                tx,
+                incoming,
+            )
+            .await
+            .unwrap()
+            .into_device()
+            .unwrap();
+            let inner = mux
+                .open_relay(DONGLE_UUID)
+                .await
+                .unwrap()
+                .into_device()
+                .unwrap();
+            assert!(matches!(
+                inner.open_relay(root).await,
+                Err(odyssey_usb::Error::InvalidArgument(_))
+            ));
+            assert_eq!(
+                inner.request_devices().await.unwrap().as_slice(),
+                &[UNIT_UUID]
+            );
+            let keys = inner.supported_endpoints().await.unwrap().unwrap();
+            assert!(keys.contains(&DongleRequest::ListDevices.key()));
+            let route = VmConnectionInfo::ViaMux {
+                mux: inner,
+                device_addr: UNIT_UUID,
+            };
+            assert!(matches!(
+                route.clone().open(Some(unit_uuid(2))).await,
+                Err(odyssey_usb::Error::InvalidArgument(_))
+            ));
+            let tracker = route
+                .open(Some(UNIT_UUID))
+                .await
+                .unwrap()
+                .into_device()
+                .unwrap();
+            let keys = tracker.supported_endpoints().await.unwrap().unwrap();
+            assert!(keys.contains(&Request::Reboot.key()));
+            assert!(!keys.contains(&Request::PowerOff.key()));
+            let mut accel = tracker.stream_accel().await.unwrap();
+            assert_eq!(tracker.read_uuid().await.unwrap(), UNIT_UUID);
+            assert!(accel.next().await.unwrap().timestamp > 0);
+        };
+        tokio::select! {
+            () = client => {}
+            () = forward => panic!("bridge closed before the client finished"),
+            () = tokio::time::sleep(std::time::Duration::from_secs(5)) => panic!("relay timeout"),
+        }
+    }
+
     #[test]
     fn the_dongle_answers_hello_as_a_dongle() {
         let mut model = model();

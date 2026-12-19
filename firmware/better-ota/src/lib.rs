@@ -4,15 +4,15 @@
 //! # End-to-end flow
 //!
 //! 1. **Host sender.** `crates/odyssey-hub-server/src/firmware/ota.rs` reads the status, picks the
-//!    images that apply (bootloader or net core first, then application), and sends `Begin`, `Data` chunks and
-//!    `Commit` through its `OtaTransport`. Chunks are sized to the link: 240 bytes on the packet
-//!    link, 12 bytes on the marker GATT link. After `Commit` it waits for the device to
+//!    images that apply (bootloader or net core first, then application), and sends `Begin`,
+//!    image data, and `Commit` through its `OtaTransport`. Trackers take 220 bytes per packet.
+//!    Marker boards take 12 bytes at the default ATT MTU. After `Commit` the host waits for the device to
 //!    reconnect with the new versions and requests confirmation of an application trial.
 //! 2. **Wire format.** Frames and the 9-byte status are defined in
-//!    `crates/odyssey-protocol/src/ota.rs`. Every request gets one status reply.
-//! 3. **Transport.** Three routes reach a device. All of them carry one frame per exchange and
-//!    never overlap two exchanges:
-//!    - Trackers (lite1, legacy-atslite): an `OtaRequest` packet over the BLE packet link,
+//!    `crates/odyssey-protocol/src/ota.rs`. The optional USB data endpoint uses
+//!    Nordic data objects and periodic receipts between `Begin` and `Commit`.
+//! 3. **Transport.** The receiver serves these routes:
+//!    - Trackers (lite1, legacy-atslite): an `OtaRequest` packet over USB or BLE,
 //!      answered by an `OtaStatus` packet. The hub side is
 //!      `crates/odyssey-hub-server/src/device_tasks/handler/commands.rs`; the firmware side is
 //!      the `OtaRequest` branch in `firmware/atslite-common/src/object_mode.rs` (and

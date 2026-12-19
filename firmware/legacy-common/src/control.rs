@@ -1,13 +1,13 @@
 //! The requests every state of a legacy board answers the same way, in object mode and in image
 //! mode, on USB bulk and on BLE.
 
-use odyssey_protocol::FirmwareVersion;
 use odyssey_protocol::control::device::TransportMode;
 use odyssey_protocol::v1::frame::{Item, Reader};
 use odyssey_protocol::v1::{
     BLE_SDU, Capabilities, Channel, ConfigId, ConfigValue, DeviceKind, Error, Hello, HostMsg, Prop,
-    PropId, Request, Response, TransportMode as WireTransportMode, UNIT_USB_RX,
+    PropId, Request, Response, TransportMode as WireTransportMode, UNIT_USB_RX, rpc,
 };
+use odyssey_protocol::{FirmwareVersion, List};
 
 use crate::platform::Link;
 use crate::settings::Settings;
@@ -62,7 +62,7 @@ pub struct Control {
 
 /// How a request was answered.
 pub(crate) struct Handled {
-    /// `None` when the board's control task answers.
+    /// `None` for a packet without a receipt or when the board's control task answers.
     pub(crate) result: Option<Result<Response, Error>>,
     /// Reset once the answer has gone out.
     pub(crate) reset: bool,
@@ -88,11 +88,39 @@ impl Control {
     ) -> Result<Handled, Request> {
         if !matches!(&request, Request::Hello(_))
             && !self.negotiated(link)
-            && !(matches!(&request, Request::Ota(_)) && self.ota_ready(link))
+            && !(matches!(&request, Request::Ota(_) | Request::NrfDfu(_)) && self.ota_ready(link))
         {
             return Ok(Handled::answer(Err(Error::Unsupported)));
         }
         Ok(match request {
+            Request::SupportedEndpoints => {
+                use rpc::{endpoint_key as key, tracker_endpoints as ep};
+                let bonds = [
+                    key::<ep::ListBondsEp>(),
+                    key::<ep::AddBondEp>(),
+                    key::<ep::RemoveBondEp>(),
+                    key::<ep::ClearBondsEp>(),
+                    key::<ep::StartPairingEp>(),
+                    key::<ep::CancelPairingEp>(),
+                ];
+                let mut supported = List::default();
+                for endpoint in rpc::TRACKER_ENDPOINT_KEYS {
+                    if *endpoint == key::<ep::VendorEp>()
+                        || *endpoint == key::<ep::MarkerHintEp>()
+                        || (*endpoint == key::<ep::OtaEp>() && self.ota.is_none())
+                        || (*endpoint == key::<ep::NrfDfuEp>()
+                            && (self.ota.is_none() || !matches!(link, Link::Usb { .. })))
+                        || (*endpoint == key::<ep::PowerOffEp>()
+                            && !self.capabilities.contains(Capabilities::DEVICE_CONTROL))
+                        || (bonds.contains(endpoint)
+                            && !self.capabilities.contains(Capabilities::BOND_MANAGEMENT))
+                    {
+                        continue;
+                    }
+                    let _ = supported.0.push(*endpoint);
+                }
+                Handled::answer(Ok(Response::SupportedEndpoints(supported)))
+            }
             Request::Hello(host) => {
                 let hello = self.hello(link);
                 self.set_negotiated(link, true, host.is_compatible());
@@ -135,6 +163,17 @@ impl Control {
                     Err(error) => Handled::answer(Err(error)),
                 },
                 None => Handled::answer(Err(Error::Unsupported)),
+            },
+            Request::NrfDfu(step) => match (self.ota, link) {
+                (Some(ota), Link::Usb { .. }) => Handled {
+                    result: ota
+                        .nrf_dfu(&step)
+                        .await
+                        .map(|reply| reply.map(Response::NrfDfu))
+                        .transpose(),
+                    reset: false,
+                },
+                _ => Handled::answer(Err(Error::Unsupported)),
             },
             // Bonds and pairing belong to the board's BLE stack, which answers them itself.
             request @ (Request::ListBonds

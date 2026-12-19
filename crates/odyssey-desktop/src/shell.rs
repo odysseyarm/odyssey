@@ -265,7 +265,10 @@ impl Render for Shell {
                 hub.devices
                     .iter()
                     .find(|device| device.uuid == uuid)
-                    .map_or_else(|| "Tracker offline".to_owned(), views::device_label)
+                    .map_or_else(
+                        || "Tracker offline".to_owned(),
+                        |device| views::device_label_in(device, &hub.devices),
+                    )
             },
         );
         let shell = cx.entity().downgrade();

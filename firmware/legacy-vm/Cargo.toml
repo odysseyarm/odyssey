@@ -83,7 +83,6 @@ paj7025 = { path = "../paj7025", features = ["nrf"] }
 
 # BLE: required by common, unused by the VM
 trouble-host = { git = "https://github.com/embassy-rs/trouble", default-features = false, features = ["defmt", "gatt", "peripheral", "derive", "security", "default-packet-pool", "default-packet-pool-size-32"] }
-bt-hci = { git = "https://github.com/embassy-rs/bt-hci", default-features = false, features = ["defmt"] }
 
 [build-dependencies]
 memory-spec = "0.3.0"

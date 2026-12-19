@@ -29,21 +29,40 @@ pub(crate) fn format_address(address: [u8; 6]) -> String {
     )
 }
 
-/// The device's product, name and address, with a DFU mark for a device that
-/// can only be flashed.
-pub(crate) fn device_label(device: &Device) -> String {
-    let addr = format_address(device.uuid);
-    let device_type = device_type(device);
-    let is_dfu = device.dfu != DfuMode::None && !device.control;
-    let name = device.name();
-    if let Some(mark) = gate_mark(device.gate) {
-        format!("{device_type} [{mark}] ({addr})")
-    } else if is_dfu {
-        format!("{device_type} [update mode] ({addr})")
-    } else if name.is_empty() {
-        format!("{device_type} ({addr})")
+/// Device's assigned name or product plus stable address when needed.
+pub(crate) fn device_label_in(device: &Device, devices: &[Device]) -> String {
+    let base = label_base(device);
+    let mut needs_suffix = device.name().is_empty();
+    for other in devices {
+        if other.uuid != device.uuid && label_base(other) == base {
+            if other.uuid[4..] == device.uuid[4..] {
+                return state_mark(device, format!("{base} ({})", format_address(device.uuid)));
+            }
+            needs_suffix = true;
+        }
+    }
+    let label = if needs_suffix {
+        format!("{base} · {:02X}{:02X}", device.uuid[4], device.uuid[5])
     } else {
-        format!("{device_type}: {name} ({addr})")
+        base.to_owned()
+    };
+    state_mark(device, label)
+}
+
+fn label_base(device: &Device) -> &str {
+    match device.name() {
+        "" => device_type(device),
+        name => name,
+    }
+}
+
+fn state_mark(device: &Device, label: String) -> String {
+    if let Some(mark) = gate_mark(device.gate) {
+        format!("{label} [{mark}]")
+    } else if device.dfu != DfuMode::None && !device.control {
+        format!("{label} [update mode]")
+    } else {
+        label
     }
 }
 
@@ -91,7 +110,7 @@ pub(crate) fn dongle_message(state: DongleState) -> Option<&'static str> {
 
 #[cfg(test)]
 mod tests {
-    use odyssey_hub_common::device::{EventsTransport, Transport};
+    use odyssey_hub_common::device::{DeviceAvailability, EventsTransport, Transport};
     use odyssey_hub_common::firmware_version::FirmwareVersion;
 
     use super::*;
@@ -111,6 +130,7 @@ mod tests {
             control: false,
             dfu: DfuMode::Bootloader,
             auto_transport: false,
+            availability: DeviceAvailability::default(),
             gate,
             firmware_identity: FirmwareVersion::default(),
             firmware_version: [0; 3],
@@ -125,18 +145,58 @@ mod tests {
     }
 
     #[test]
-    fn a_gated_device_label_names_the_gate_instead_of_dfu() {
-        for (gate, mark) in [
-            (DeviceGate::None, "update mode"),
-            (DeviceGate::UpdateRequired, "needs firmware update"),
-            (DeviceGate::DesktopUpdateRequired, "update the Odyssey app"),
-            (DeviceGate::ConnectOverUsb, "plug in USB to update"),
-            (DeviceGate::SchemaMismatch, "needs update"),
-            (DeviceGate::Unknown, "update the Odyssey app"),
-        ] {
-            let label = device_label(&device(gate));
-            assert!(label.contains(&format!("[{mark}]")), "{label}");
-        }
+    fn assigned_label_omits_address_when_name_is_unique() {
+        let mut device = device(DeviceGate::None);
+        device.control = true;
+        device.dfu = DfuMode::None;
+        device.name = Device::name_bytes("Left marker");
+        device.uuid = [0, 1, 2, 3, 0xab, 0xcd];
+        assert_eq!(
+            device_label_in(&device, std::slice::from_ref(&device)),
+            "Left marker"
+        );
+    }
+
+    #[test]
+    fn duplicate_names_get_short_addresses() {
+        let mut first = device(DeviceGate::None);
+        first.control = true;
+        first.dfu = DfuMode::None;
+        first.name = Device::name_bytes("Marker");
+        first.uuid = [0, 1, 2, 3, 0xab, 0xcd];
+        let mut second = first.clone();
+        second.uuid = [1, 1, 2, 3, 0xab, 0xef];
+        assert_eq!(
+            [
+                device_label_in(&first, &[first.clone(), second.clone()]),
+                device_label_in(&second, &[first.clone(), second.clone()])
+            ],
+            ["Marker · ABCD", "Marker · ABEF"]
+        );
+        first.name = Device::name_bytes("");
+        second.name = Device::name_bytes("");
+        assert_eq!(
+            device_label_in(&first, &[first.clone(), second]),
+            "ATS Lite1 · ABCD"
+        );
+    }
+
+    #[test]
+    fn duplicate_names_with_same_short_address_get_full_addresses() {
+        let mut first = device(DeviceGate::None);
+        first.control = true;
+        first.dfu = DfuMode::None;
+        first.name = Device::name_bytes("Marker");
+        first.uuid = [0, 1, 2, 3, 0xab, 0xcd];
+        let mut second = first.clone();
+        second.uuid = [1, 1, 2, 3, 0xab, 0xcd];
+        assert_eq!(
+            [
+                device_label_in(&first, &[first.clone(), second.clone()]),
+                device_label_in(&second, &[first.clone(), second.clone()]),
+            ],
+            ["Marker (00:01:02:03:AB:CD)", "Marker (01:01:02:03:AB:CD)"]
+        );
     }
 
     #[test]

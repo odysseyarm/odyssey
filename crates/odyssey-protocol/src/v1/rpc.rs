@@ -30,6 +30,14 @@ pub const fn wire_key(key: Key) -> WireKey {
     Key4::from_key8(key).to_bytes()
 }
 
+/// Returns the wire key of endpoint marker `E`.
+///
+/// Since: Unreleased.
+#[must_use]
+pub const fn endpoint_key<E: Endpoint>() -> WireKey {
+    wire_key(E::REQ_KEY)
+}
+
 const fn same_key(a: WireKey, b: WireKey) -> bool {
     u32::from_le_bytes(a) == u32::from_le_bytes(b)
 }
@@ -76,7 +84,7 @@ macro_rules! read_body {
 }
 
 macro_rules! endpoints {
-    ($request:ident => $response:ident in $ep_mod:ident {
+    ($request:ident => $response:ident in $ep_mod:ident, $registry:ident {
         $($key:ident $path:literal $marker:ident: $command:ident $(($payload:ident: $request_ty:ty))?
             => $reply:ident $(($reply_ty:ty))?;)*
     }) => {
@@ -103,8 +111,14 @@ macro_rules! endpoints {
                 }
             )*
         }
-
+        /// Keys of every endpoint defined by this protocol family.
+        ///
+        /// Firmware filters this registry to advertise only implemented endpoints.
+        ///
+        /// Since: Unreleased.
+        pub const $registry: &[WireKey] = &[$(wire_key($request::$key)),*];
         const _: () = {
+            assert!($registry.len() <= super::MAX_SUPPORTED_ENDPOINTS);
             $(assert!(!same_key(wire_key($request::$key), ERROR_KEY));)*
         };
 
@@ -157,7 +171,8 @@ macro_rules! endpoints {
     };
 }
 
-endpoints!(Request => Response in tracker_endpoints {
+endpoints!(Request => Response in tracker_endpoints, TRACKER_ENDPOINT_KEYS {
+    SUPPORTED_ENDPOINTS "odyssey/Request/SupportedEndpoints" SupportedEndpointsEp: SupportedEndpoints => SupportedEndpoints(List<WireKey, 32>);
     HELLO "odyssey/Request/Hello" HelloEp: Hello(body: HostHello) => Hello(Hello);
     READ_PROP "odyssey/Request/ReadProp" ReadPropEp: ReadProp(body: PropId) => Prop(Prop);
     READ_CONFIG "odyssey/Request/ReadConfig" ReadConfigEp: ReadConfig(body: ConfigId) => Config(ConfigValue);
@@ -181,9 +196,11 @@ endpoints!(Request => Response in tracker_endpoints {
     IMAGE_COMMAND "odyssey/Request/ImageCommand" ImageCommandEp: ImageCommand(body: ImageCommand) => Ok;
     OTA "odyssey/Request/Ota" OtaEp: Ota(body: OtaRequest) => Ota(OtaStatus);
     POWER_OFF "odyssey/Request/PowerOff" PowerOffEp: PowerOff => Ok;
+    NRF_DFU "odyssey/Request/NrfDfu" NrfDfuEp: NrfDfu(body: OtaRequest) => NrfDfu(crate::ota::nrf_dfu::Reply);
 });
 
-endpoints!(DongleRequest => DongleResponse in dongle_endpoints {
+endpoints!(DongleRequest => DongleResponse in dongle_endpoints, DONGLE_ENDPOINT_KEYS {
+    SUPPORTED_ENDPOINTS "odyssey/DongleRequest/SupportedEndpoints" SupportedEndpointsEp: SupportedEndpoints => SupportedEndpoints(List<WireKey, 32>);
     HELLO "odyssey/DongleRequest/Hello" HelloEp: Hello(body: HostHello) => Hello(Hello);
     LIST_DEVICES "odyssey/DongleRequest/ListDevices" ListDevicesEp: ListDevices => Devices(List<[u8; 6], MAX_DEVICES>);
     SUBSCRIBE_DEVICES "odyssey/DongleRequest/SubscribeDevices" SubscribeDevicesEp: SubscribeDevices => Ok;
@@ -210,8 +227,8 @@ macro_rules! reply_bodies {
     };
 }
 
-reply_bodies!(Response { Ok, Hello(body), Prop(body), Config(body), Bonds(body), TransportMode(body), Register(body), Ota(body) });
-reply_bodies!(DongleResponse { Ok, Hello(body), Devices(body), Bonds(body), MarkerOta(body) });
+reply_bodies!(Response { Ok, SupportedEndpoints(body), Hello(body), Prop(body), Config(body), Bonds(body), TransportMode(body), Register(body), Ota(body), NrfDfu(body) });
+reply_bodies!(DongleResponse { Ok, SupportedEndpoints(body), Hello(body), Devices(body), Bonds(body), MarkerOta(body) });
 
 macro_rules! topics {
     ($message:ident in $topic_mod:ident {
@@ -629,6 +646,25 @@ impl Decode for DongleToHost {
                 DongleRequest::read_response,
                 |id, key, result| Self::Response { id, key, result },
             ),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DONGLE_ENDPOINT_KEYS, DongleRequest, Request, TRACKER_ENDPOINT_KEYS};
+
+    #[test]
+    fn endpoint_registries_match_discovery_request_keys() {
+        assert!(TRACKER_ENDPOINT_KEYS.contains(&Request::SupportedEndpoints.key()));
+        assert!(DONGLE_ENDPOINT_KEYS.contains(&DongleRequest::SupportedEndpoints.key()));
+        for keys in [TRACKER_ENDPOINT_KEYS, DONGLE_ENDPOINT_KEYS] {
+            for (index, key) in keys.iter().enumerate() {
+                assert!(
+                    !keys[..index].contains(key),
+                    "ambiguous wire key {key:02x?}"
+                );
+            }
         }
     }
 }

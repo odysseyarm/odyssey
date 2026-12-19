@@ -4,7 +4,7 @@ use nalgebra::{Quaternion, UnitQuaternion, Vector3};
 use odyssey_protocol::control::{BondEntry, MAX_BONDS};
 use odyssey_protocol::image::{IMAGE_LEASE_TIMEOUT_MS, ImageCommand, ImageStatus, ImageStatusCode};
 use odyssey_protocol::v1::frame::{Item, Reader};
-use odyssey_protocol::v1::rpc::ERROR_KEY;
+use odyssey_protocol::v1::rpc::{self, ERROR_KEY};
 use odyssey_protocol::v1::{
     BLE_SDU, BondSlot, BondedDevice, CameraConfig, Capabilities, ConfigValue, DeviceKind, Error,
     GyroConfig, Hello, HostMsg, PairingError, PairingResult, Prop, PropId, Request, Response,
@@ -636,7 +636,7 @@ impl Unit {
     fn answer(
         &self,
         id: u16,
-        key: odyssey_protocol::v1::rpc::WireKey,
+        key: rpc::WireKey,
         result: Result<Response, Error>,
         link: Link,
         io: &mut Io<'_>,
@@ -672,6 +672,24 @@ impl Unit {
         errors: &mut Errors,
     ) -> Result<Response, Error> {
         Ok(match request {
+            Request::SupportedEndpoints => {
+                let excluded = [
+                    rpc::endpoint_key::<rpc::tracker_endpoints::VendorEp>(),
+                    rpc::endpoint_key::<rpc::tracker_endpoints::OtaEp>(),
+                    rpc::endpoint_key::<rpc::tracker_endpoints::NrfDfuEp>(),
+                    rpc::endpoint_key::<rpc::tracker_endpoints::PowerOffEp>(),
+                ];
+                let marker_hint = rpc::endpoint_key::<rpc::tracker_endpoints::MarkerHintEp>();
+                let mut supported = List::default();
+                for endpoint in rpc::TRACKER_ENDPOINT_KEYS {
+                    if !excluded.contains(endpoint)
+                        && (self.sensor.is_some() || *endpoint != marker_hint)
+                    {
+                        let _ = supported.0.push(*endpoint);
+                    }
+                }
+                Response::SupportedEndpoints(supported)
+            }
             Request::Hello(host) => {
                 let compatible = host.is_compatible();
                 match link {
@@ -805,7 +823,9 @@ impl Unit {
                 return Err(Error::Unsupported);
             }
             // No update slot to stage an image in, and no power switch to cut.
-            Request::Ota(_) | Request::PowerOff => return Err(Error::Unsupported),
+            Request::Ota(_) | Request::NrfDfu(_) | Request::PowerOff => {
+                return Err(Error::Unsupported);
+            }
         })
     }
 

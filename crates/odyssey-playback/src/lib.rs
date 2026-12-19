@@ -104,7 +104,8 @@ pub fn decode_recording(data: &[u8]) -> Result<Recording, Error> {
         .split_first_chunk::<PROTOCOL_LEN>()
         .ok_or(Error::Truncated)?;
     let found = [0, 2, 4].map(|at| u16::from_le_bytes([protocol[at], protocol[at + 1]]));
-    if found != DEVICE_PROTOCOL {
+    // Protocol 0.7.1 adds discovery without changing recorded settings or reports.
+    if found != DEVICE_PROTOCOL && (found, DEVICE_PROTOCOL) != ([0, 7, 0], [0, 7, 1]) {
         return Err(Error::ProtocolMismatch {
             found,
             expected: DEVICE_PROTOCOL,
@@ -209,6 +210,22 @@ mod tests {
             Err(Error::MissingMagic)
         ));
         assert!(matches!(decode_recording(&[]), Err(Error::MissingMagic)));
+    }
+
+    #[test]
+    fn discovery_does_not_invalidate_recordings() {
+        let mut bytes = encode_recording(&settings(), &reports()).unwrap();
+        bytes[MAGIC.len()..MAGIC.len() + PROTOCOL_LEN].copy_from_slice(&[0, 0, 7, 0, 0, 0]);
+        let (_, decoded) = decode_recording(&bytes).unwrap();
+        assert!(matches!(
+            decoded[1],
+            (0, UnitMsg::ImpactReport(ImpactReport { timestamp: 9 }))
+        ));
+        bytes[MAGIC.len() + PROTOCOL_LEN] ^= 1;
+        assert!(matches!(
+            decode_recording(&bytes),
+            Err(Error::SchemaMismatch { .. })
+        ));
     }
 
     #[test]

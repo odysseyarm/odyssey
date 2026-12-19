@@ -6,12 +6,11 @@ use embassy_futures::select::{Either, select};
 use embassy_time::{Duration, Instant, Timer};
 use odyssey_protocol::control::BondEntry;
 use odyssey_protocol::control::device::TransportMode;
-use odyssey_protocol::v1::rpc::WireKey;
 use odyssey_protocol::v1::{
     Capabilities, ConfigId, ConfigValue, DeviceKind, Error, Hello, PairingError, PairingResult,
-    Prop, PropId, Request, Response, TransportMode as WireTransportMode, UnitMsg,
+    Prop, PropId, Request, Response, TransportMode as WireTransportMode, UnitMsg, WireKey, rpc,
 };
-use odyssey_protocol::{DeviceName, FirmwareVersion};
+use odyssey_protocol::{DeviceName, FirmwareVersion, List};
 
 use crate::ble::{l2cap_bridge, peripheral};
 use crate::device_control::{self, Command, Origin};
@@ -158,6 +157,25 @@ async fn handle_request(
 ) {
     let key = request.key();
     match request {
+        Request::SupportedEndpoints => {
+            let mut supported = List::default();
+            for key in rpc::TRACKER_ENDPOINT_KEYS {
+                if *key != rpc::endpoint_key::<rpc::tracker_endpoints::VendorEp>()
+                    && (matches!(origin, Origin::UsbBulk { .. })
+                        || *key != rpc::endpoint_key::<rpc::tracker_endpoints::NrfDfuEp>())
+                {
+                    let _ = supported.0.push(*key);
+                }
+            }
+            respond(
+                origin,
+                id,
+                key,
+                Ok(Response::SupportedEndpoints(supported)),
+                false,
+            )
+            .await;
+        }
         Request::Hello(host) => {
             let hello = hello(origin, product_id, firmware_version_string);
             device_control::set_negotiated(origin, host.is_compatible());
@@ -409,6 +427,7 @@ async fn handle_request(
         // and the PAG settings flash, and answers those itself; no board has a Vendor handler.
         Request::FlashSettings
         | Request::Ota(_)
+        | Request::NrfDfu(_)
         | Request::StreamUpdate(_)
         | Request::ReadRegister(_)
         | Request::WriteRegister(_)

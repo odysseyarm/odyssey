@@ -4,8 +4,8 @@
 use odyssey_hub_common::device::{Device, DeviceGate, DfuMode, EventsTransport, Transport};
 use odyssey_hub_common::firmware_version::FirmwareVersion;
 use odyssey_protocol::ProductId;
-use odyssey_protocol::v1::{Hello, TransportMode};
-use odyssey_usb::device::VmDevice;
+use odyssey_protocol::v1::{Hello, Prop, PropId, TransportMode};
+use odyssey_usb::device::{VmConnectionInfo, VmDevice};
 use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
 
@@ -46,11 +46,13 @@ impl<'a> DirectUsbMetadata<'a> {
 /// A unit that answered `Hello` on its USB interface, with what it reported.
 struct ProbedUsbDevice {
     uuid: DeviceAddress,
+    name: Option<[u8; 33]>,
     hello: Hello,
     firmware_identity: Option<FirmwareVersion>,
     transport_mode: TransportMode,
     transport_selection: TransportSelection,
     dfu: bool,
+    availability: odyssey_hub_common::device::DeviceAvailability,
     vm_device: VmDevice,
 }
 
@@ -193,34 +195,35 @@ impl UsbDeviceManager {
     ) -> Option<ProbedUsbDevice> {
         let descriptor_identity = super::read_firmware_identity(dev_info);
         let metadata = DirectUsbMetadata::from_usb(dev_info);
-        let (vm_device, hello) =
-            match classify(VmDevice::connect_usb_any_mode(dev_info.clone()).await) {
-                Ok(Connection::Ready { device, hello }) => (device, hello),
-                Ok(Connection::Unserved(unserved)) => {
-                    // No Hello was exchanged, so the USB serial is the only identity there is.
-                    let Some(uuid) = self.bootloader_uuid(dev_info) else {
-                        warn!(
-                            "USB device {direct_usb_id} is {unserved:?} but has no usable serial"
-                        );
-                        return None;
-                    };
-                    self.register_unserved(
-                        direct_usb_id.to_owned(),
-                        &metadata,
-                        uuid,
-                        descriptor_identity,
-                        unserved,
-                        present,
-                    )
+        let (vm_device, hello) = match classify(
+            VmConnectionInfo::DirectUsb(dev_info.clone())
+                .open(None)
+                .await,
+        ) {
+            Ok(Connection::Ready { device, hello }) => (device, hello),
+            Ok(Connection::Unserved(unserved)) => {
+                // No Hello was exchanged, so the USB serial is the only identity there is.
+                let Some(uuid) = self.bootloader_uuid(dev_info) else {
+                    warn!("USB device {direct_usb_id} is {unserved:?} but has no usable serial");
+                    return None;
+                };
+                self.register_unserved(
+                    direct_usb_id.to_owned(),
+                    &metadata,
+                    uuid,
+                    descriptor_identity,
+                    unserved,
+                    present,
+                )
+                .await;
+                return None;
+            }
+            Err(e) => {
+                self.on_unconnectable_usb_device(dev_info, direct_usb_id, &e, present)
                     .await;
-                    return None;
-                }
-                Err(e) => {
-                    self.on_unconnectable_usb_device(dev_info, direct_usb_id, &e, present)
-                        .await;
-                    return None;
-                }
-            };
+                return None;
+            }
+        };
         Some(Self::probe_connection(vm_device, *hello, metadata.dfu, descriptor_identity).await)
     }
 
@@ -239,13 +242,20 @@ impl UsbDeviceManager {
         let firmware_identity = firmware_identity(&hello).or(descriptor_identity);
         let transport_selection = TransportSelection::for_hello(&hello);
         let transport_mode = read_transport_mode(&vm_device, uuid).await;
+        let availability = crate::device_tasks::availability::for_link(&vm_device, &hello).await;
+        let name = match vm_device.read_prop(PropId::Name).await {
+            Ok(Prop::Name(name)) => Some(Device::name_bytes(name.as_str())),
+            _ => None,
+        };
         ProbedUsbDevice {
             uuid,
+            name,
             hello,
             firmware_identity,
             transport_mode,
             transport_selection,
             dfu,
+            availability,
             vm_device,
         }
     }
@@ -517,10 +527,13 @@ fn direct_usb_device(metadata: &DirectUsbMetadata<'_>, probed: &ProbedUsbDevice)
         },
         events_connected: events,
         product_id: hello.product_id,
-        name: Device::name_bytes(metadata.product_name),
+        name: probed
+            .name
+            .unwrap_or_else(|| Device::name_bytes(metadata.product_name)),
         netcore_known: hello.netcore_version.known().is_some(),
         netcore_version: hello.netcore_version.into(),
         bootloader_version: hello.bootloader_version.into(),
+        availability: probed.availability,
     }
 }
 
@@ -543,6 +556,7 @@ fn unserved_usb_device(
             DfuMode::None
         },
         auto_transport: false,
+        availability: odyssey_hub_common::device::DeviceAvailability::default(),
         gate: unserved.gate(),
         firmware_version: firmware_identity
             .and_then(FirmwareVersion::known)
@@ -689,6 +703,8 @@ mod hello_listing_tests {
         let (_incoming_tx, incoming) = mpsc::channel(1);
         ProbedUsbDevice {
             uuid: hello.serial,
+            name: None,
+            availability: odyssey_hub_common::device::DeviceAvailability::default(),
             vm_device: VmDevice::from_hello_channels(hello.clone(), writer, incoming),
             hello,
             firmware_identity: None,
@@ -736,7 +752,9 @@ mod hello_listing_tests {
 
     #[tokio::test]
     async fn schema_mismatch_between_release_builds_keeps_control_and_drops_events() {
-        let device = direct_usb_device(&metadata(), &probed(hello("2.0.1", [0xAA; 8])));
+        let mut peer = hello("2.0.1", [0xAA; 8]);
+        peer.extensions.0.clear();
+        let device = direct_usb_device(&metadata(), &probed(peer));
         assert_eq!(device.gate, DeviceGate::SchemaMismatch);
         assert!(device.control);
         assert!(!device.events_connected);

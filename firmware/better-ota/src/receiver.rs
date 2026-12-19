@@ -1,7 +1,10 @@
 //! The OTA state machine. `lib.rs` describes how it fits into the update flow.
 
 use firmware_image::{Component, DFU_HEADER_LEN, Sha256, dfu_header};
-use odyssey_protocol::ota::{Code, Crc32, Image, MAX_FRAME, Request, Status};
+use odyssey_protocol::ota::{Code, Crc32, Image, MAX_FRAME, Request, Status, nrf_dfu};
+
+mod nrf_dfu_transfer;
+use nrf_dfu_transfer::NrfDfuTransfer;
 
 /// Flash word size. Every write starts on, and (except for an image's tail) covers whole words.
 const WRITE_ALIGNMENT: usize = 4;
@@ -101,6 +104,7 @@ struct Transfer {
 pub struct Receiver {
     error: Code,
     transfer: Option<Transfer>,
+    dfu: NrfDfuTransfer,
     staged: Staged,
     /// SHA-256 of each staged image as read back from flash, indexed by `Image as usize`.
     digests: [[u8; 32]; 3],
@@ -117,6 +121,7 @@ impl Receiver {
     pub const fn new() -> Self {
         Self {
             error: Code::Ok,
+            dfu: NrfDfuTransfer::new(),
             transfer: None,
             staged: Staged {
                 app: None,
@@ -147,7 +152,7 @@ impl Receiver {
                 if image == Image::Application {
                     capacity = capacity.saturating_sub(4);
                 }
-                if self.transfer.is_some() {
+                if self.transfer.is_some() || self.dfu.open() {
                     Err(Code::Busy)
                 } else if let Err(code) = slots.begin_allowed(image) {
                     Err(code)
@@ -156,6 +161,7 @@ impl Receiver {
                 } else if self.staged_size(image).is_some() || self.staging_area_taken(image) {
                     Err(Code::Busy)
                 } else {
+                    self.dfu = NrfDfuTransfer::new();
                     self.transfer = Some(Transfer {
                         image,
                         size,
@@ -165,11 +171,13 @@ impl Receiver {
                     Ok(Action::Continue)
                 }
             }
+            Request::Data { .. } if self.dfu.started() => Err(Code::State),
             Request::Data { offset, data } => self.data(slots, offset, data).await,
             Request::Commit => self.commit(slots).await,
             Request::Confirm => Err(Code::State),
             Request::Abort => {
                 self.abort();
+                self.error = Code::Ok;
                 Ok(Action::Continue)
             }
         };
@@ -197,6 +205,7 @@ impl Receiver {
     /// Drops in-memory partial and staged state without changing boot metadata.
     pub fn abort(&mut self) {
         self.transfer = None;
+        self.dfu = NrfDfuTransfer::new();
         self.staged = Staged::default();
     }
 
@@ -285,7 +294,7 @@ impl Receiver {
     }
 
     async fn commit(&mut self, slots: &mut impl Slots) -> Result<Action, Code> {
-        if self.transfer.is_some() {
+        if self.transfer.is_some() || self.dfu.open() {
             return Err(Code::Busy);
         }
         if self.staged_mask() == 0 {
@@ -486,6 +495,98 @@ mod tests {
         let used = request.encode(&mut frame).expect("request fits frame");
         run(receiver.handle(flash, &frame[..used]))
     }
+    #[test]
+    fn receipts_cover_partial_words_and_execute_guards_commit() {
+        use ota::nrf_dfu;
+        let mut receiver = Receiver::new();
+        let mut flash = Flash::new();
+        request(
+            &mut receiver,
+            &mut flash,
+            Request::Begin {
+                image: Image::Application,
+                size: APP.len() as u32,
+                crc32: ota::crc32(APP),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            receiver.nrf_dfu_control(&nrf_dfu::set_prn(2)),
+            nrf_dfu::response(2, 1)
+        );
+        for (offset, object) in [(0, &APP[..8]), (8, &APP[8..])] {
+            assert_eq!(
+                receiver.nrf_dfu_control(&nrf_dfu::select()),
+                nrf_dfu::selected(offset as u32, ota::crc32(&APP[..offset]))
+            );
+            assert_eq!(
+                receiver.nrf_dfu_control(&nrf_dfu::create(object.len() as u32)),
+                nrf_dfu::response(1, 1)
+            );
+            assert_eq!(run(receiver.nrf_dfu_packet(&mut flash, &object[..1])), None);
+            assert_eq!(
+                run(receiver.nrf_dfu_packet(&mut flash, &object[1..3])),
+                Some(nrf_dfu::checksum(
+                    (offset + 3) as u32,
+                    ota::crc32(&APP[..offset + 3])
+                ))
+            );
+            assert_eq!(run(receiver.nrf_dfu_packet(&mut flash, &object[3..])), None);
+            let end = offset + object.len();
+            assert_eq!(
+                receiver.nrf_dfu_control(&nrf_dfu::CHECKSUM),
+                nrf_dfu::checksum(end as u32, ota::crc32(&APP[..end]))
+            );
+            assert_eq!(
+                request(&mut receiver, &mut flash, Request::Commit),
+                Err(Code::Busy)
+            );
+            assert_eq!(
+                receiver.nrf_dfu_control(&nrf_dfu::EXECUTE),
+                nrf_dfu::response(4, 1)
+            );
+        }
+        assert_eq!(
+            request(&mut receiver, &mut flash, Request::Commit),
+            Ok(Action::Reset)
+        );
+        assert_eq!(&flash.app[..APP.len()], APP);
+    }
+
+    #[test]
+    fn packet_overrun_cannot_be_executed_or_committed() {
+        use ota::nrf_dfu;
+        let mut receiver = Receiver::new();
+        let mut flash = Flash::new();
+        request(
+            &mut receiver,
+            &mut flash,
+            Request::Begin {
+                image: Image::Application,
+                size: APP.len() as u32,
+                crc32: ota::crc32(APP),
+            },
+        )
+        .unwrap();
+        receiver.nrf_dfu_control(&nrf_dfu::set_prn(2));
+        receiver.nrf_dfu_control(&nrf_dfu::create(8));
+        assert_eq!(run(receiver.nrf_dfu_packet(&mut flash, APP)), None);
+        assert_eq!(receiver.status(1, 1).error, Code::Size);
+        assert_eq!(
+            run(receiver.nrf_dfu_packet(&mut flash, APP)),
+            Some(nrf_dfu::response(nrf_dfu::CHECKSUM[0], 10))
+        );
+        assert_ne!(
+            receiver.nrf_dfu_control(&nrf_dfu::EXECUTE)[2],
+            nrf_dfu::SUCCESS
+        );
+        assert_eq!(
+            request(&mut receiver, &mut flash, Request::Commit),
+            Err(Code::State)
+        );
+        assert!(flash.writes.is_empty());
+    }
+
     fn transfer(
         receiver: &mut Receiver,
         flash: &mut Flash,

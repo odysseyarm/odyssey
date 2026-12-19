@@ -40,11 +40,34 @@ pub enum DeviceGate {
     /// The unit is reached over Bluetooth or a dongle and does not answer the postcard-generation
     /// handshake. It has to be connected over USB to be updated; the hub neither controls nor streams it.
     ConnectOverUsb,
-    /// The unit and this Desktop disagree about the data schema on the same protocol
-    /// version, so the hub refuses its report streams. Control still works.
+    /// The unit's marker reports are incompatible with this Desktop, so tracking is
+    /// unavailable; control and any compatible reports still work.
     SchemaMismatch,
     /// The hub reported a gate this client does not recognize.
     Unknown,
+}
+/// Whether the hub knows a device supports a feature.
+#[repr(u8)]
+#[derive(uniffi::Enum, Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Availability {
+    /// The device does not report feature support, as with legacy firmware.
+    #[default]
+    Unknown,
+    /// The device supports the feature.
+    Available,
+    /// The device does not support the feature.
+    Unavailable,
+}
+/// Availability of features exposed by a device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct DeviceAvailability {
+    pub tracking: Availability,
+    pub alignment: Availability,
+    pub rename: Availability,
+    pub camera_settings: Availability,
+    pub battery: Availability,
+    /// The control link takes nRF DFU data objects. Unknown or unavailable means USB DFU recovery.
+    pub firmware_update: Availability,
 }
 
 /// How the device sends events and sensor data.
@@ -96,7 +119,8 @@ pub struct Device {
     /// Unknown covers a device whose application predates the property, a bootloader
     /// that predates the version record, and a read that has not completed yet.
     pub bootloader_version: FirmwareVersion,
-    /// Why the hub limits service for this device.
+    /// Availability of device features exposed to Desktop.
+    pub availability: DeviceAvailability,
     pub gate: DeviceGate,
 }
 

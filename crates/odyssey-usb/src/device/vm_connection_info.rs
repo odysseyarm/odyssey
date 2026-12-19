@@ -4,12 +4,14 @@ use super::hex_address::HexAddress;
 use super::mux_device::MuxDevice;
 use super::session::Session;
 use super::vm_device::VmDevice;
-use crate::Result;
+use crate::{Error, Result};
 
-/// How to reach a vision module: directly over USB or through a dongle.
+/// A route to a tracker. Its advertised radio address can differ from its hardware UUID.
 #[derive(Clone, Debug)]
 pub enum VmConnectionInfo {
     DirectUsb(DeviceInfo),
+    #[cfg(target_os = "linux")]
+    Bluetooth([u8; 6]),
     ViaMux {
         mux: MuxDevice,
         device_addr: [u8; 6],
@@ -17,7 +19,28 @@ pub enum VmConnectionInfo {
 }
 
 impl VmConnectionInfo {
-    /// Connects using this USB or mux route.
+    /// Opens a control session without changing transport mode or subscriptions.
+    ///
+    /// # Errors
+    /// Fails if the link or handshake fails, or if the peer reports a different hardware UUID
+    /// from `expected`. Pass `None` when discovering the peer for the first time.
+    pub async fn open(self, expected: Option<[u8; 6]>) -> Result<Session> {
+        let session = match self {
+            Self::DirectUsb(info) => VmDevice::connect_usb_any_mode(info).await?,
+            Self::ViaMux { mux, device_addr } => VmDevice::open_via_mux(mux, device_addr).await?,
+            #[cfg(target_os = "linux")]
+            Self::Bluetooth(address) => VmDevice::connect_via_l2cap(address).await?,
+        };
+        if let (Some(uuid), Session::Ready { hello, .. } | Session::UpdateOnly { hello, .. }) =
+            (expected, &session)
+            && hello.serial != uuid
+        {
+            return Err(Error::InvalidArgument("route reached a different tracker"));
+        }
+        Ok(session)
+    }
+
+    /// Opens a tracking session and clears stale USB and dongle subscriptions.
     ///
     /// # Errors
     /// Returns the underlying USB, mux, or transport error.
@@ -25,6 +48,8 @@ impl VmConnectionInfo {
         match self {
             Self::DirectUsb(info) => VmDevice::connect_usb(info).await,
             Self::ViaMux { mux, device_addr } => VmDevice::connect_via_mux(mux, device_addr).await,
+            #[cfg(target_os = "linux")]
+            Self::Bluetooth(address) => VmDevice::connect_via_l2cap(address).await,
         }
     }
 
@@ -39,6 +64,8 @@ impl VmConnectionInfo {
                     info.product_id()
                 )
             }
+            #[cfg(target_os = "linux")]
+            Self::Bluetooth(address) => format!("VM via Bluetooth {:#}", HexAddress(*address)),
             Self::ViaMux { device_addr, .. } => {
                 format!("VM via Mux {:#}", HexAddress(*device_addr))
             }

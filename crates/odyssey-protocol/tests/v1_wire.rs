@@ -1,4 +1,4 @@
-//! Byte-exact pins for protocol 0.7.0. Postcard encodes enum indices and integers as varints
+//! Byte-exact pins for protocol 0.7.1. Postcard encodes enum indices and integers as varints
 //! (seven bits per byte, low group first, high bit set on all but the last). Structs and tuples
 //! have no framing. Strings and `serde_bytes` arrays carry a varint length.
 #![cfg(feature = "serde")]
@@ -30,6 +30,7 @@ fn hello() -> Hello {
         512,
     );
     hello.data_schema_hash = [0xde, 0xad, 0xbe, 0xef, 1, 2, 3, 4];
+    hello.extensions = List::default();
     hello
 }
 
@@ -77,7 +78,7 @@ fn hello_encoding_is_pinned() {
         0x90, 0xa4, 0x01,             // product_id 0x5210 = 21008 = 0x10 + 0x24 * 128 + 1 * 16384
         0x06, 1, 2, 3, 4, 5, 6,       // serial: serde_bytes, length 6
         1, 1, 2, 3,                   // firmware_version: Stable { core: [1, 2, 3] }
-        0, 7, 0,                      // protocol version
+        0, 7, 1,                      // protocol version
         0x08, 0xde, 0xad, 0xbe, 0xef, 1, 2, 3, 4, // data_schema_hash: serde_bytes, length 8
         0xff, 0x07,                   // capabilities 0x3ff = 127 + 7 * 128
         1, 0, 0,                      // OTA revision, unknown bootloader and net-core versions
@@ -425,7 +426,7 @@ fn marker_bootstrap_requires_exactly_one_hello_at_sequence_one() {
     assert!(marker_host_hello(&hello[..hello.len() - 1]).is_none());
     assert!(marker_host_hello(&[hello, hello].concat()).is_none());
     for other in [
-        rpc_request(HELLO_KEY, 2, &[0, 7, 0]),
+        rpc_request(HELLO_KEY, 2, &[0, 7, 1]),
         rpc_request(Request::Reboot.key(), 1, &[]),
     ] {
         assert!(marker_host_hello(&other).is_none());
@@ -806,4 +807,21 @@ fn headers_read_without_their_payloads_and_one_endpoint_reads_alone() {
     );
     let other_endpoint = reply(OTA_KEY, Ok(Response::Hello(hello())));
     assert_eq!(single_reply::<Hello>(&other_endpoint, 1), None);
+}
+
+#[test]
+fn hello_report_schema_extension_is_pinned() {
+    let hello = Hello::new(
+        DeviceKind::Tracker,
+        0x5210,
+        [1, 2, 3, 4, 5, 6],
+        "1.2.3".parse().expect("fits"),
+        Capabilities(0x3ff),
+        512,
+    );
+    let expected: &[u8] = &[
+        1, 28, 196, 43, 219, 187, 34, 250, 18, 54, 64, 22, 235, 217, 101, 7, 40, 85, 40, 122, 174,
+        151, 188, 253, 66, 189, 237, 106, 220, 198,
+    ];
+    assert_eq!(&*hello.extensions.0, expected);
 }

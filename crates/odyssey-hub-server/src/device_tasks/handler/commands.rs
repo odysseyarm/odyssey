@@ -116,6 +116,22 @@ impl DeviceHandler {
         .await
     }
 
+    pub(super) async fn on_write_ota_object(
+        &mut self,
+        total: usize,
+        offset: u32,
+        bytes: &[u8],
+        crc: u32,
+    ) -> Result<(), String> {
+        let link = self
+            .connections
+            .events_device
+            .as_ref()
+            .filter(|_| self.device.events_transport == EventsTransport::Wired)
+            .ok_or("Connect the tracker over USB to update it")?;
+        crate::firmware::ota::write_ota_object(link, total, offset, bytes, crc).await
+    }
+
     /// The links register access can go over. Register access is a packet-protocol
     /// operation, so it needs a connected events device.
     fn register_access_links(&self) -> Result<Vec<VmDevice>, &'static str> {

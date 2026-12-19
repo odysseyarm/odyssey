@@ -58,6 +58,7 @@ fn device(control: bool) -> Device {
         netcore_version: FirmwareVersion::default(),
         bootloader_version: FirmwareVersion::default(),
         gate: DeviceGate::None,
+        availability: odyssey_hub_common::device::DeviceAvailability::default(),
     }
 }
 
@@ -749,11 +750,11 @@ fn stops_a_stream(action: StreamAction) -> bool {
     matches!(action, StreamAction::Disable | StreamAction::DisableAll)
 }
 
-/// A unit of this protocol with another data schema, which a release Desktop refuses. Tests
-/// act as a release Desktop, so no compile-time flag decides this.
+/// A peer with a different aggregate schema and no per-report keys.
 fn mismatched_hello() -> Hello {
     let mut mismatched = hello(ALL_CAPABILITIES, "1.2.3");
     mismatched.data_schema_hash = [0xAA; 8];
+    mismatched.extensions.0.clear();
     mismatched
 }
 

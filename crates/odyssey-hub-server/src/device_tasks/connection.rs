@@ -1,16 +1,12 @@
 //! What the hub makes of a connection attempt: a unit to serve, or one it can only list.
 
-use std::str::FromStr as _;
-
 use odyssey_hub_common::device::{Device, DeviceGate, DfuMode, EventsTransport, Transport};
-use odyssey_hub_common::firmware_version::{FirmwareChannel, FirmwareVersion};
+use odyssey_hub_common::firmware_version::FirmwareVersion;
+use odyssey_protocol::ProductId;
 use odyssey_protocol::v1::Hello;
-use odyssey_usb::device::{SchemaMismatch, Session, VmDevice, schema_mismatch};
+use odyssey_usb::device::{Session, VmDevice, schema_mismatch};
 use odyssey_usb::{Error, Result};
 use tracing::{info, warn};
-
-/// Set by release builds. A build without it is a development build.
-const DESKTOP_BUILD_VERSION: Option<&str> = option_env!("ODYSSEY_BUILD_VERSION");
 
 /// Why the hub lists a unit it reached without giving it a handler.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,6 +53,7 @@ pub(super) fn unserved_radio_device(
         netcore_known: false,
         netcore_version: FirmwareVersion::default(),
         bootloader_version: FirmwareVersion::default(),
+        availability: odyssey_hub_common::device::DeviceAvailability::default(),
     }
 }
 
@@ -82,69 +79,38 @@ pub(super) fn classify(attempt: Result<Session>) -> Result<Connection> {
     }
 }
 
-/// How the hub treats a unit whose data schema differs from this build's.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum SchemaVerdict {
-    Compatible,
-    /// A development build is on one side: warn and carry on.
-    Tolerated(SchemaMismatch),
-    Refused(SchemaMismatch),
-}
-
-fn schema_verdict(hello: &Hello, desktop_is_dev: bool) -> SchemaVerdict {
-    let Some(mismatch) = schema_mismatch(hello) else {
-        return SchemaVerdict::Compatible;
-    };
-    if desktop_is_dev
-        || matches!(
-            hello.firmware_version,
-            odyssey_protocol::FirmwareVersion::Dev { .. }
-        )
-    {
-        SchemaVerdict::Tolerated(mismatch)
-    } else {
-        SchemaVerdict::Refused(mismatch)
-    }
-}
-
-fn is_dev_build(version: &str) -> bool {
-    FirmwareVersion::from_str(version).is_ok_and(|version| version.channel == FirmwareChannel::Dev)
-}
-
-/// Tests act as a release Desktop, so a schema mismatch is refused however the test binary
-/// was built.
-fn desktop_is_dev() -> bool {
-    !cfg!(test) && DESKTOP_BUILD_VERSION.is_none_or(is_dev_build)
-}
-
-fn verdict(hello: &Hello) -> SchemaVerdict {
-    schema_verdict(hello, desktop_is_dev())
-}
-
-/// Whether the hub refuses the report streams of the unit that sent `hello`.
+/// A partial match keeps the link usable. The reader skips incompatible reports.
 pub(super) fn streams_refused(hello: &Hello) -> bool {
-    matches!(verdict(hello), SchemaVerdict::Refused(_))
+    schema_mismatch(hello).is_some() && !(0..7).any(|tag| hello.supports_report(tag))
 }
 
-/// The schema state of a unit's device-list entry. Logs a mismatch once, as the unit is listed.
-pub(super) fn schema_gate(uuid: [u8; 6], hello: &Hello) -> DeviceGate {
-    match verdict(hello) {
-        SchemaVerdict::Compatible => DeviceGate::None,
-        SchemaVerdict::Tolerated(mismatch) => {
-            warn!(
-                "Device {uuid:02x?} reports data schema {:02x?}, this build has {:02x?}; a development build is involved, continuing",
-                mismatch.unit, mismatch.host
-            );
-            DeviceGate::None
-        }
-        SchemaVerdict::Refused(mismatch) => {
-            warn!(
-                "Device {uuid:02x?} reports data schema {:02x?}, this build has {:02x?}; refusing its report streams",
-                mismatch.unit, mismatch.host
-            );
-            DeviceGate::SchemaMismatch
-        }
+/// Whether every marker report the unit's firmware sends decodes here.
+pub(super) fn markers_supported(hello: &Hello) -> bool {
+    // Lite1 picks dense or sparse per frame; legacy firmware sends combined frames.
+    let tags: &[u8] = match ProductId::from_u16(hello.product_id) {
+        Some(ProductId::AtsPro) => &[0, 1],
+        Some(ProductId::AtsVm | ProductId::AtsLite) => &[6],
+        Some(ProductId::Mux) | None => &[0, 1, 6],
+    };
+    tags.iter().all(|&tag| hello.supports_report(tag))
+}
+
+/// The device-list gate for a unit that answered `Hello`.
+pub(super) fn gate(hello: &Hello) -> DeviceGate {
+    if markers_supported(hello) {
+        DeviceGate::None
+    } else {
+        DeviceGate::SchemaMismatch
     }
+}
+
+/// [`gate`] for a unit being listed, logging a mismatch once.
+pub(super) fn schema_gate(uuid: [u8; 6], hello: &Hello) -> DeviceGate {
+    let gate = gate(hello);
+    if gate == DeviceGate::SchemaMismatch {
+        warn!("Device {uuid:02x?} sends marker reports this Desktop cannot read");
+    }
+    gate
 }
 
 /// The unit's full firmware identity from its `Hello`. Unknown identities stay unknown.
@@ -179,30 +145,30 @@ mod tests {
     #[test]
     fn matching_schema_is_compatible() {
         let same = hello("1.0.0", odyssey_protocol::DATA_SCHEMA_HASH);
-        assert_eq!(schema_verdict(&same, false), SchemaVerdict::Compatible);
+        assert!(!streams_refused(&same));
     }
 
     #[test]
-    fn mismatch_between_release_builds_is_refused() {
-        let other = hello("1.0.0", [0xAA; 8]);
-        assert!(matches!(
-            schema_verdict(&other, false),
-            SchemaVerdict::Refused(_)
-        ));
+    fn partial_match_keeps_streams_but_unknown_layouts_do_not() {
+        let mut peer = hello("1.0.0", [0xAA; 8]);
+        peer.extensions.0[2] ^= 1;
+        assert!(!streams_refused(&peer));
+        peer.extensions.0.clear();
+        assert!(streams_refused(&peer));
     }
 
     #[test]
-    fn mismatch_with_a_dev_build_on_either_side_is_tolerated() {
-        let dev_unit = hello("1.0.1-dev+g0123456789ab", [0xAA; 8]);
-        let release_unit = hello("1.0.0", [0xAA; 8]);
-        assert!(matches!(
-            schema_verdict(&dev_unit, false),
-            SchemaVerdict::Tolerated(_)
-        ));
-        assert!(matches!(
-            schema_verdict(&release_unit, true),
-            SchemaVerdict::Tolerated(_)
-        ));
+    fn tracking_needs_every_marker_report_the_product_sends() {
+        let mut lite1 = hello("1.0.0", [0xAA; 8]);
+        lite1.product_id = ProductId::AtsPro as u16;
+        let mut legacy = lite1.clone();
+        legacy.product_id = ProductId::AtsVm as u16;
+        let sparse = 2 + 4;
+        lite1.extensions.0[sparse] ^= 1;
+        legacy.extensions.0[sparse] ^= 1;
+        assert_eq!(gate(&lite1), DeviceGate::SchemaMismatch);
+        assert_eq!(gate(&legacy), DeviceGate::None);
+        assert!(!streams_refused(&lite1));
     }
 
     #[test]

@@ -10,7 +10,7 @@ use odyssey_protocol::accessory::{
     Request as AccessoryRequest,
 };
 use odyssey_protocol::v1::frame::{Item, Reader};
-use odyssey_protocol::v1::rpc::{ERROR_KEY, HELLO_KEY, OTA_KEY, WireKey, control_headers};
+use odyssey_protocol::v1::rpc::{self, ERROR_KEY, HELLO_KEY, OTA_KEY, WireKey, control_headers};
 use odyssey_protocol::v1::{
     BondRecord, BondedDevice, Capabilities, Channel, DONGLE_RX, DeviceKind, DongleRequest,
     DongleResponse, DongleToHost, EP0_TRANSFER, Error, Hello, HostToDongle, MAX_DEVICES,
@@ -180,7 +180,8 @@ impl Host {
             && !negotiated
             && !(update_only
                 && match &body {
-                    DongleRequest::ListDevices
+                    DongleRequest::SupportedEndpoints
+                    | DongleRequest::ListDevices
                     | DongleRequest::SubscribeDevices
                     | DongleRequest::UnsubscribeDevices
                     | DongleRequest::MarkerOta(_) => true,
@@ -192,6 +193,24 @@ impl Host {
             return;
         }
         let result = match body {
+            DongleRequest::SupportedEndpoints => {
+                let update_endpoints = [
+                    rpc::endpoint_key::<rpc::dongle_endpoints::SupportedEndpointsEp>(),
+                    rpc::endpoint_key::<rpc::dongle_endpoints::HelloEp>(),
+                    rpc::endpoint_key::<rpc::dongle_endpoints::ListDevicesEp>(),
+                    rpc::endpoint_key::<rpc::dongle_endpoints::SubscribeDevicesEp>(),
+                    rpc::endpoint_key::<rpc::dongle_endpoints::UnsubscribeDevicesEp>(),
+                    rpc::endpoint_key::<rpc::dongle_endpoints::AccessoryEp>(),
+                    rpc::endpoint_key::<rpc::dongle_endpoints::MarkerOtaEp>(),
+                ];
+                let mut supported = List::default();
+                for endpoint in rpc::DONGLE_ENDPOINT_KEYS {
+                    if !update_only || update_endpoints.contains(endpoint) {
+                        let _ = supported.0.push(*endpoint);
+                    }
+                }
+                Ok(DongleResponse::SupportedEndpoints(supported))
+            }
             DongleRequest::Hello(host) => {
                 let hello = hello(link);
                 let generation = usb::generation();

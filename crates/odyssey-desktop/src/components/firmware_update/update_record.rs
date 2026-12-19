@@ -179,7 +179,9 @@ impl UpdateRecords {
 
 #[cfg(test)]
 mod tests {
-    use odyssey_hub_common::device::{DeviceGate, DfuMode, EventsTransport, Transport};
+    use odyssey_hub_common::device::{
+        DeviceAvailability, DeviceGate, DfuMode, EventsTransport, Transport,
+    };
 
     use super::*;
 
@@ -190,6 +192,7 @@ mod tests {
             control: dfu == DfuMode::None,
             dfu,
             auto_transport: false,
+            availability: DeviceAvailability::default(),
             firmware_identity: identity.parse().unwrap_or_default(),
             firmware_version: [0, 0, 0],
             events_transport: EventsTransport::Wired,

@@ -3,7 +3,6 @@ use std::sync::Arc;
 
 use futures_util::stream::StreamExt as _;
 use odyssey_hub_client::client::Client as NativeClient;
-use odyssey_hub_common as common;
 use parking_lot::Mutex;
 use tokio_util::sync::CancellationToken;
 
@@ -173,7 +172,7 @@ pub unsafe extern "C" fn client_get_device_list(
     handle: *const Handle,
     client: *mut Client,
     userdata: UserObj,
-    callback: extern "C" fn(UserObj, ClientError, *mut common::device::Device, usize),
+    callback: extern "C" fn(UserObj, ClientError, *mut crate::device::Device, usize),
 ) {
     // SAFETY: The API requires `handle` to be a live runtime handle.
     let handle = unsafe { &*handle };
@@ -187,7 +186,9 @@ pub unsafe extern "C" fn client_get_device_list(
         };
         let result = client.get_device_list().await;
         match result {
-            Ok(mut devices) => {
+            Ok(devices) => {
+                let mut devices: Vec<crate::device::Device> =
+                    devices.into_iter().map(Into::into).collect();
                 let len = devices.len();
                 let ptr = if devices.is_empty() {
                     std::ptr::null_mut()
@@ -313,7 +314,7 @@ pub unsafe extern "C" fn client_read_register(
     handle: *const Handle,
     client: *mut Client,
     userdata: UserObj,
-    device: common::device::Device,
+    device: crate::device::Device,
     port: u8,
     bank: u8,
     address: u8,
@@ -330,7 +331,7 @@ pub unsafe extern "C" fn client_read_register(
             return callback(userdata, ClientError::NotConnected, 0);
         };
         match client
-            .device(device)
+            .device(device.into())
             .read_register(port, bank, address)
             .await
         {
@@ -356,7 +357,7 @@ pub unsafe extern "C" fn client_write_register(
     handle: *const Handle,
     client: *mut Client,
     userdata: UserObj,
-    device: common::device::Device,
+    device: crate::device::Device,
     port: u8,
     bank: u8,
     address: u8,
@@ -374,7 +375,7 @@ pub unsafe extern "C" fn client_write_register(
             return callback(userdata, ClientError::NotConnected);
         };
         let result = client
-            .device(device)
+            .device(device.into())
             .write_register(port, bank, address, data)
             .await;
         let error = match result {
@@ -401,7 +402,7 @@ pub unsafe extern "C" fn client_flash_settings(
     handle: *const Handle,
     client: *mut Client,
     userdata: UserObj,
-    device: common::device::Device,
+    device: crate::device::Device,
     callback: extern "C" fn(UserObj, ClientError),
 ) {
     // SAFETY: The API requires `handle` to be a live runtime handle.
@@ -414,7 +415,7 @@ pub unsafe extern "C" fn client_flash_settings(
         let Some(client) = client else {
             return callback(userdata, ClientError::NotConnected);
         };
-        let result = client.device(device).flash_settings().await;
+        let result = client.device(device.into()).flash_settings().await;
         let error = match result {
             Ok(()) => ClientError::None,
             Err(error) => ClientError::from(error),
@@ -442,7 +443,7 @@ pub unsafe extern "C" fn client_reset_zero(
     handle: *const Handle,
     client: *mut Client,
     userdata: UserObj,
-    device: common::device::Device,
+    device: crate::device::Device,
     callback: extern "C" fn(UserObj, ClientError),
 ) {
     // SAFETY: The API requires `handle` to be a live runtime handle.
@@ -455,7 +456,7 @@ pub unsafe extern "C" fn client_reset_zero(
         let Some(client) = client else {
             return callback(userdata, ClientError::NotConnected);
         };
-        let result = client.device(device).reset_zero().await;
+        let result = client.device(device.into()).reset_zero().await;
 
         let error = match result {
             Ok(()) => ClientError::None,
@@ -486,7 +487,7 @@ pub unsafe extern "C" fn client_zero(
     handle: *const Handle,
     client: *mut Client,
     userdata: UserObj,
-    device: common::device::Device,
+    device: crate::device::Device,
     translation: crate::funny::Vector3f32,
     target: crate::funny::Vector2f32,
     callback: extern "C" fn(UserObj, ClientError),
@@ -511,7 +512,10 @@ pub unsafe extern "C" fn client_zero(
         let Some(client) = client else {
             return callback(userdata, ClientError::NotConnected);
         };
-        let result = client.device(device).zero(translation, target, None).await;
+        let result = client
+            .device(device.into())
+            .zero(translation, target, None)
+            .await;
         let error = match result {
             Ok(()) => ClientError::None,
             Err(error) => ClientError::from(error),
@@ -537,7 +541,7 @@ pub unsafe extern "C" fn client_reset_shot_delay(
     handle: *const Handle,
     client: *mut Client,
     userdata: UserObj,
-    device: common::device::Device,
+    device: crate::device::Device,
     callback: extern "C" fn(UserObj, ClientError, u16),
 ) {
     // SAFETY: The API requires `handle` to be a live runtime handle.
@@ -550,7 +554,7 @@ pub unsafe extern "C" fn client_reset_shot_delay(
         let Some(client) = client else {
             return callback(userdata, ClientError::NotConnected, 0);
         };
-        let result = client.device(device).reset_shot_delay().await;
+        let result = client.device(device.into()).reset_shot_delay().await;
 
         match result {
             Ok(delay) => callback(userdata, ClientError::None, delay),
@@ -575,7 +579,7 @@ pub unsafe extern "C" fn client_get_shot_delay(
     handle: *const Handle,
     client: *mut Client,
     userdata: UserObj,
-    device: common::device::Device,
+    device: crate::device::Device,
     callback: extern "C" fn(UserObj, ClientError, u16),
 ) {
     // SAFETY: The API requires `handle` to be a live runtime handle.
@@ -588,7 +592,7 @@ pub unsafe extern "C" fn client_get_shot_delay(
         let Some(client) = client else {
             return callback(userdata, ClientError::NotConnected, 0);
         };
-        let result = client.device(device).get_shot_delay().await;
+        let result = client.device(device.into()).get_shot_delay().await;
 
         match result {
             Ok(delay) => callback(userdata, ClientError::None, delay),
@@ -613,7 +617,7 @@ pub unsafe extern "C" fn client_set_shot_delay(
     handle: *const Handle,
     client: *mut Client,
     userdata: UserObj,
-    device: common::device::Device,
+    device: crate::device::Device,
     delay_ms: u16,
     callback: extern "C" fn(UserObj, ClientError),
 ) {
@@ -627,7 +631,7 @@ pub unsafe extern "C" fn client_set_shot_delay(
         let Some(client) = client else {
             return callback(userdata, ClientError::NotConnected);
         };
-        let result = client.device(device).set_shot_delay(delay_ms).await;
+        let result = client.device(device.into()).set_shot_delay(delay_ms).await;
 
         let error = match result {
             Ok(()) => ClientError::None,
@@ -703,7 +707,7 @@ pub unsafe extern "C" fn client_subscribe_device_list(
     handle: *const Handle,
     client: *mut Client,
     userdata: UserObj,
-    callback: extern "C" fn(UserObj, ClientError, *mut common::device::Device, usize),
+    callback: extern "C" fn(UserObj, ClientError, *mut crate::device::Device, usize),
 ) {
     // SAFETY: The API requires `handle` to be a live runtime handle.
     let handle = unsafe { &*handle };
@@ -720,7 +724,9 @@ pub unsafe extern "C" fn client_subscribe_device_list(
                 let mut stream = std::pin::pin!(stream.take_until(end_token.cancelled_owned()));
                 loop {
                     match stream.next().await {
-                        Some(Ok(mut devices)) => {
+                        Some(Ok(devices)) => {
+                            let mut devices: Vec<crate::device::Device> =
+                                devices.into_iter().map(Into::into).collect();
                             let len = devices.len();
                             let ptr = if devices.is_empty() {
                                 std::ptr::null_mut()
@@ -764,7 +770,7 @@ pub unsafe extern "C" fn client_subscribe_shot_delay(
     handle: *const Handle,
     client: *mut Client,
     userdata: UserObj,
-    device: common::device::Device,
+    device: crate::device::Device,
     callback: extern "C" fn(UserObj, ClientError, u16),
 ) {
     // SAFETY: The API requires `handle` to be a live runtime handle.
@@ -778,7 +784,7 @@ pub unsafe extern "C" fn client_subscribe_shot_delay(
         let Some(client) = client else {
             return callback(userdata, ClientError::NotConnected, 0);
         };
-        match client.device(device).subscribe_shot_delay().await {
+        match client.device(device.into()).subscribe_shot_delay().await {
             Ok(stream) => {
                 let mut stream = std::pin::pin!(stream.take_until(end_token.cancelled_owned()));
                 loop {
@@ -806,6 +812,8 @@ pub unsafe extern "C" fn client_subscribe_shot_delay(
 
 #[cfg(test)]
 mod tests {
+    use odyssey_hub_common as common;
+
     use super::*;
 
     #[test]
@@ -856,7 +864,7 @@ mod tests {
         let userdata = UserObj {
             ptr: Box::into_raw(Box::new(sender)).cast(),
         };
-        let device = common::device::Device {
+        let device = crate::device::Device {
             uuid: [1, 2, 3, 4, 5, 6],
             transport: common::device::Transport::Usb,
             control: false,

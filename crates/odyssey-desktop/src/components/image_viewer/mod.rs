@@ -18,6 +18,7 @@ use gpui::{
 use odyssey_hub_common::device::Device;
 
 use self::dialog::ImageDialog;
+use crate::hub::HubHandle;
 use crate::theme::palette;
 
 const DIALOG_WIDTH: f32 = 820.0;
@@ -84,7 +85,10 @@ impl ImageViewer {
                 title: Some(
                     format!(
                         "Camera preview: {}",
-                        crate::views::device_label(&self.device)
+                        crate::views::device_label_in(
+                            &self.device,
+                            &cx.global::<HubHandle>().0.read(cx).devices
+                        )
                     )
                     .into(),
                 ),

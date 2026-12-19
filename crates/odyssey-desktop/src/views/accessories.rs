@@ -33,7 +33,6 @@ use crate::hub::{Hub, HubHandle, marker_present};
 use crate::runtime;
 use crate::theme::{Palette, palette};
 use crate::views::calibrate::automatic::screens::{SCREEN_COUNT, screen_label};
-use crate::views::device_label;
 use crate::views::device_label::format_address;
 
 /// The slot color shown for an accessory whose device is unknown.
@@ -752,9 +751,8 @@ impl Render for AccessoriesView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let p = &palette(cx);
 
-        let device_choices: Vec<DeviceChoice> = self
-            .hub
-            .read(cx)
+        let hub = self.hub.read(cx);
+        let device_choices: Vec<DeviceChoice> = hub
             .devices
             .iter()
             .enumerate()
@@ -762,7 +760,11 @@ impl Render for AccessoriesView {
                 let mut bytes = [0u8; 8];
                 bytes[..6].copy_from_slice(&device.uuid);
                 let uuid_u64 = u64::from_le_bytes(bytes);
-                Some((NonZeroU64::new(uuid_u64)?, device_label(device), slot))
+                Some((
+                    NonZeroU64::new(uuid_u64)?,
+                    crate::views::device_label_in(device, &hub.devices),
+                    slot,
+                ))
             })
             .collect();
         self.sync_selects(&device_choices, window, cx);

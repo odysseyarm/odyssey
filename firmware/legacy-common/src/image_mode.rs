@@ -413,6 +413,7 @@ async fn serve<P: Platform>(
     let mut event = None;
     let key = body.key();
     let result = match body {
+        Request::NrfDfu(_) => Some(Err(Error::Busy)),
         Request::Ota(_) if !control.ota_ready(link) => Some(Err(Error::Unsupported)),
         // Image mode owns the OTA receiver's attention: the status reads busy and nothing
         // advances.

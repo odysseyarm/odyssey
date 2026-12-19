@@ -23,3 +23,43 @@ impl Schema for CompactReports {
         _ => panic!("UnitMsg must retain its compact report prefix"),
     };
 }
+
+const fn fold(key: postcard_schema::key::Key) -> [u8; 4] {
+    let key = key.to_bytes();
+    [
+        key[0] ^ key[1],
+        key[2] ^ key[3],
+        key[4] ^ key[5],
+        key[6] ^ key[7],
+    ]
+}
+
+// Computed at compile time so building a Hello never rehashes the schemas.
+const REPORT_FINGERPRINTS: [[u8; 4]; 7] = {
+    use postcard_schema::key::Key;
+    [
+        fold(Key::for_path::<crate::MarkersReport>(
+            "odyssey/report/markers",
+        )),
+        fold(Key::for_path::<crate::SparseMarkersReport>(
+            "odyssey/report/sparse-markers",
+        )),
+        fold(Key::for_path::<crate::AccelReport>("odyssey/report/accel")),
+        fold(Key::for_path::<crate::AccelBatch>(
+            "odyssey/report/accel-batch",
+        )),
+        fold(Key::for_path::<crate::ImpactReport>(
+            "odyssey/report/impact",
+        )),
+        fold(Key::for_path::<crate::BatteryReport>(
+            "odyssey/report/battery",
+        )),
+        fold(Key::for_path::<crate::legacy::CombinedMarkersReport>(
+            "odyssey/report/legacy-markers",
+        )),
+    ]
+};
+
+pub(crate) fn report_schema_fingerprint(tag: u8) -> Option<[u8; 4]> {
+    REPORT_FINGERPRINTS.get(usize::from(tag)).copied()
+}

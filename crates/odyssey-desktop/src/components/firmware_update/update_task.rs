@@ -2,14 +2,14 @@
 //!
 //! The device and its mode pick the path:
 //!
-//! - An ATS Lite running its application, wired (`Transport::Usb`) or reached over BLE
-//!   through a mux dongle (`Transport::UsbMux`): the app stages the images over the OTA
-//!   protocol, [`run_ota`], and the unit installs them when it resets. Frames travel as
-//!   OTA packets through the hub (`DeviceClient::exchange_ota`). The unit has to report a
-//!   bootloader at the OTA floor (`RADIO_OTA_MIN_BOOTLOADER` in `update_manager.rs`),
-//!   and a release that needs a newer stage2 bootloader carries one that OTA stages
-//!   first.
-//! - A unit in its stage2 bootloader, or a wired unit below the OTA floor: DFU over USB.
+//! - A wired ATS Lite (`Transport::Usb`) running an application that offers nRF DFU data
+//!   objects: the app stages the images, [`run_ota`], and the unit installs them when it
+//!   resets. Begin, Commit, and confirmation travel as OTA frames through the hub
+//!   (`DeviceClient::exchange_ota`). Image data travels as nRF DFU objects
+//!   (`DeviceClient::write_ota_object`). The unit has to report a bootloader at the OTA
+//!   floor (`RADIO_OTA_MIN_BOOTLOADER` in `update_manager.rs`), and a release that needs a
+//!   newer stage2 bootloader carries one that OTA stages first.
+//! - Any other wired ATS Lite, including one in its stage2 bootloader: DFU over USB.
 //!   This is recovery. It writes stage2 only when the unit reports an older one than the
 //!   bundle, the net core unless the unit reports the bundled one, and always the
 //!   application. A unit that comes back in the bootloader with a record of an
@@ -18,6 +18,8 @@
 //!   Stage2 refuses a net-core or bootloader write until the booted application has
 //!   confirmed it to stage1. The net core is then installed over OTA after the application
 //!   runs and confirms its boot.
+//!
+//! A tracker reached only through a dongle has to be plugged in first.
 //!
 //! A marker control board is not handled here. Its Bluetooth update runs inside
 //! the hub (`odyssey-hub-server/src/accessories/ota.rs`). The dongle's own
@@ -33,12 +35,15 @@ use eros::Context as _;
 use futures::FutureExt as _;
 use odyssey_hub_client::client::{Client, DeviceClient};
 use odyssey_hub_common::config::{FirmwareFailure, UpdateImage};
-use odyssey_hub_common::device::{Device, DeviceGate, DfuMode, Transport};
+use odyssey_hub_common::device::{
+    Availability, Device, DeviceGate, DfuMode, EventsTransport, Transport,
+};
 use odyssey_hub_common::firmware_version::FirmwareVersion;
 use odyssey_hub_server::firmware::ota::{
     self as host_ota, Expected, Images, LinkMtu, OtaError, OtaTransport, VerifiedImage,
 };
 use odyssey_hub_server::firmware::{self, FirmwareManifest};
+use odyssey_protocol::ota::Image;
 
 use super::dfu_session::{DfuSession, Flashed};
 use super::downloads::{Downloads, published_release};
@@ -193,25 +198,26 @@ enum Trigger {
     Resume,
 }
 
+/// Whether the hub can write image data to `device` as nRF DFU objects: its application
+/// offers them, and the hub's events link, which carries the update, is the USB cable.
+fn takes_nrf_dfu(device: &Device) -> bool {
+    device.availability.firmware_update == Availability::Available
+        && device.events_transport == EventsTransport::Wired
+}
+
 /// Whether the app's OTA receiver carries the update of `device`, as opposed to stage2 DFU.
 ///
-/// A unit in stage2 never does. A unit reached through a dongle always does. A wired ATS Lite
-/// does when its application reports a bootloader at the OTA floor
-/// (`RADIO_OTA_MIN_BOOTLOADER`) and OTA can bring that bootloader up to what `entry` needs.
+/// Only a wired ATS Lite that [`takes_nrf_dfu`] does, and only when it reports a bootloader
+/// at the OTA floor (`RADIO_OTA_MIN_BOOTLOADER`) and OTA can bring that bootloader up to
+/// what `entry` needs.
 fn updates_over_ota(device: &Device, device_type: &str, entry: &firmware::FirmwareEntry) -> bool {
-    if is_in_bootloader(device) {
-        return false;
-    }
-    match device.transport {
-        Transport::UsbMux => true,
-        Transport::Usb => {
-            is_ats_lite(device_type)
-                && device.control
-                && radio_ota_bootloader_version(device)
-                    .is_some_and(|installed| ota_can_carry_bootloader(entry, &installed))
-        }
-        Transport::UdpMux => false,
-    }
+    !is_in_bootloader(device)
+        && device.transport == Transport::Usb
+        && is_ats_lite(device_type)
+        && device.control
+        && takes_nrf_dfu(device)
+        && radio_ota_bootloader_version(device)
+            .is_some_and(|installed| ota_can_carry_bootloader(entry, &installed))
 }
 
 /// One update to run: the unit, what it is, and what the update needs from the app.
@@ -596,6 +602,25 @@ impl OtaTransport for HubOtaTransport<'_> {
             .map_err(|error| error.to_string())
     }
 
+    async fn send_data(
+        &mut self,
+        _image: Image,
+        bytes: &[u8],
+        _chunk_size: usize,
+    ) -> Result<(), OtaError> {
+        let total =
+            u32::try_from(bytes.len()).map_err(|_overflow| OtaError::InvalidImage("image"))?;
+        for (offset, object, crc) in odyssey_protocol::ota::nrf_dfu::objects(bytes) {
+            let offset =
+                u32::try_from(offset).map_err(|_overflow| OtaError::InvalidImage("image"))?;
+            self.device
+                .write_ota_object(total, offset, object.to_vec(), crc)
+                .await
+                .map_err(|error| OtaError::Transport(error.to_string()))?;
+        }
+        Ok(())
+    }
+
     async fn verify_reconnected(&mut self, expected: Expected<'_>) -> Result<bool, String> {
         self.manager
             .set_state(self.uuid, FirmwareUpdateState::Verifying);
@@ -776,9 +801,13 @@ mod tests {
             control,
             dfu,
             auto_transport: false,
+            availability: odyssey_hub_common::device::DeviceAvailability {
+                firmware_update: Availability::Available,
+                ..Default::default()
+            },
             firmware_identity: FirmwareVersion::default(),
             firmware_version: [0, 1, 0],
-            events_transport: odyssey_hub_common::device::EventsTransport::Wired,
+            events_transport: EventsTransport::Wired,
             events_connected: false,
             product_id: 0x5211,
             name: Device::name_bytes(""),
@@ -812,11 +841,13 @@ mod tests {
     }
 
     #[test]
-    fn ota_carries_a_wired_ats_lite_only_while_it_runs_its_application_above_the_floor() {
+    fn ota_carries_a_wired_ats_lite_only_while_its_application_offers_nrf_dfu_above_the_floor() {
         let required = semver::Version::new(0, 0, 6);
         let plain = entry_requiring(required.clone(), false);
         let carrying = entry_requiring(required, true);
         let wired = |bootloader| ats_lite(Transport::Usb, DfuMode::None, true, bootloader);
+        let mut without_nrf_dfu = wired("0.0.6");
+        without_nrf_dfu.availability.firmware_update = Availability::Unknown;
         // Stage2 DFU and the runtime-only DFU interface never take OTA, and below
         // `RADIO_OTA_MIN_BOOTLOADER` only DFU can bring the bootloader up.
         for (device, entry, over_ota) in [
@@ -825,6 +856,7 @@ mod tests {
             (wired("0.0.5"), &carrying, true),
             (wired("0.0.2"), &carrying, false),
             (wired(""), &plain, false),
+            (without_nrf_dfu, &plain, false),
             (
                 ats_lite(Transport::Usb, DfuMode::Bootloader, false, "0.0.6"),
                 &plain,
@@ -838,7 +870,7 @@ mod tests {
             (
                 ats_lite(Transport::UsbMux, DfuMode::None, false, "0.0.6"),
                 &plain,
-                true,
+                false,
             ),
         ] {
             assert_eq!(

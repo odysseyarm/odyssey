@@ -13,7 +13,7 @@ use eros::Context as _;
 use odyssey_hub_common::device::{Device, DeviceGate, DfuMode, EventsTransport, Transport};
 use odyssey_hub_common::firmware_version::FirmwareVersion;
 use odyssey_protocol::v1::{Capabilities, Prop, PropId};
-use odyssey_usb::device::VmDevice;
+use odyssey_usb::device::{VmConnectionInfo, VmDevice};
 use parking_lot::Mutex;
 use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
@@ -180,7 +180,7 @@ async fn register(
     handles: &DeviceHandles,
     unserved: &UnservedUnits,
 ) -> eros::Result<Outcome> {
-    let connected = classify(VmDevice::connect_via_l2cap(address).await)
+    let connected = classify(VmConnectionInfo::Bluetooth(address).open(None).await)
         .context("Opening the L2CAP channels failed")?;
     let (vm_device, hello) = match connected {
         Connection::Ready { device, hello } => (device, hello),
@@ -211,6 +211,7 @@ async fn register(
     let streams = !update_only && gate != DeviceGate::SchemaMismatch;
     let packet_control = !update_only && hello.capabilities.contains(Capabilities::DEVICE_CONTROL);
     let netcore_version = FirmwareVersion::from(hello.netcore_version);
+    let availability = crate::device_tasks::availability::for_link(&vm_device, &hello).await;
     // No `Transport` value names the system adapter: the units' OTA and device-list
     // handling for a Bluetooth-only unit keys on `UsbMux`.
     let device = Device {
@@ -229,6 +230,7 @@ async fn register(
         netcore_known: netcore_version.known().is_some(),
         netcore_version,
         bootloader_version: hello.bootloader_version.into(),
+        availability,
     };
 
     let (commands, control_rx) = mpsc::channel(HANDLER_CHANNEL_CAPACITY);

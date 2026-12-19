@@ -1,8 +1,12 @@
 use odyssey_hub_common as common;
-use odyssey_hub_common::device::{DeviceGate as CommonDeviceGate, DfuMode as CommonDfuMode};
+use odyssey_hub_common::device::{
+    Availability as CommonAvailability, DeviceGate as CommonDeviceGate, DfuMode as CommonDfuMode,
+};
 
 use super::hardware_address::address_from_bytes;
-use crate::{Device, DeviceGate, DfuMode, EventsTransport, FirmwareVersion, Transport};
+use crate::{
+    Availability, Device, DeviceGate, DfuMode, EventsTransport, FirmwareVersion, Transport,
+};
 
 impl From<common::device::Transport> for Transport {
     fn from(t: common::device::Transport) -> Self {
@@ -29,6 +33,7 @@ impl From<common::device::Device> for Device {
         reason = "released SDK clients read the capability bitfield and the net core counter"
     )]
     fn from(d: common::device::Device) -> Self {
+        let availability = d.availability;
         Self {
             uuid: d.uuid.to_vec(),
             transport: Transport::from(d.transport) as i32,
@@ -74,7 +79,29 @@ impl From<common::device::Device> for Device {
                 .bootloader_version
                 .known()
                 .map(|version| version.to_string()),
+            tracking: availability_to_wire(availability.tracking) as i32,
+            alignment: availability_to_wire(availability.alignment) as i32,
+            rename: availability_to_wire(availability.rename) as i32,
+            camera_settings: availability_to_wire(availability.camera_settings) as i32,
+            battery: availability_to_wire(availability.battery) as i32,
+            firmware_update: availability_to_wire(availability.firmware_update) as i32,
         }
+    }
+}
+
+fn availability_to_wire(value: CommonAvailability) -> Availability {
+    match value {
+        CommonAvailability::Unknown => Availability::Unknown,
+        CommonAvailability::Available => Availability::Available,
+        CommonAvailability::Unavailable => Availability::Unavailable,
+    }
+}
+
+fn availability_from_wire(value: Availability) -> CommonAvailability {
+    match value {
+        Availability::Unknown => CommonAvailability::Unknown,
+        Availability::Available => CommonAvailability::Available,
+        Availability::Unavailable => CommonAvailability::Unavailable,
     }
 }
 
@@ -175,6 +202,20 @@ impl TryFrom<Device> for common::device::Device {
                 .transpose()
                 .map_err(|_conversion_error| "bootloader version is not an Odyssey release")?
                 .unwrap_or_default(),
+            availability: common::device::DeviceAvailability {
+                tracking: Availability::try_from(d.tracking)
+                    .map_or(CommonAvailability::Unknown, availability_from_wire),
+                alignment: Availability::try_from(d.alignment)
+                    .map_or(CommonAvailability::Unknown, availability_from_wire),
+                rename: Availability::try_from(d.rename)
+                    .map_or(CommonAvailability::Unknown, availability_from_wire),
+                camera_settings: Availability::try_from(d.camera_settings)
+                    .map_or(CommonAvailability::Unknown, availability_from_wire),
+                battery: Availability::try_from(d.battery)
+                    .map_or(CommonAvailability::Unknown, availability_from_wire),
+                firmware_update: Availability::try_from(d.firmware_update)
+                    .map_or(CommonAvailability::Unknown, availability_from_wire),
+            },
         })
     }
 }
@@ -368,6 +409,23 @@ mod tests {
         let decoded = common::device::Device::try_from(wire.clone()).expect("valid version");
         assert_eq!(decoded.bootloader_version.core, [0, 2, 1]);
         assert_eq!(Device::from(decoded), wire);
+    }
+
+    #[test]
+    fn an_unknown_availability_does_not_hide_other_features() {
+        let wire = Device {
+            uuid: vec![0; 6],
+            tracking: Availability::Available as i32,
+            battery: Availability::Unavailable as i32,
+            rename: 99,
+            ..Device::default()
+        };
+        let device = common::device::Device::try_from(wire).unwrap();
+        assert_eq!(device.availability.rename, CommonAvailability::Unknown);
+        assert_eq!(device.availability.alignment, CommonAvailability::Unknown);
+        let decoded = Device::from(device);
+        assert_eq!(decoded.tracking(), Availability::Available);
+        assert_eq!(decoded.battery(), Availability::Unavailable);
     }
 
     #[test]

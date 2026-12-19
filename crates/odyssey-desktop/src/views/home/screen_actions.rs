@@ -8,7 +8,7 @@ use gpui::{
     TestSupportExt as _, Toggled, div, px,
 };
 use odyssey_autocalib::session::Correction;
-use odyssey_hub_common::device::{Device, DeviceGate, DfuMode};
+use odyssey_hub_common::device::{Availability, Device, DeviceGate, DfuMode};
 
 use super::connected_device_row::transport_name;
 use super::{HomeEvent, HomeView};
@@ -42,7 +42,10 @@ impl TrackerStatus {
         let Some(device) = device else {
             return Self::Offline;
         };
-        if device.gate != DeviceGate::None || device.dfu == DfuMode::Bootloader {
+        if device.gate != DeviceGate::None
+            || device.dfu == DfuMode::Bootloader
+            || device.availability.tracking == Availability::Unavailable
+        {
             Self::NeedsAttention
         } else if device.events_connected {
             Self::Ready
@@ -116,6 +119,15 @@ impl HomeView {
     fn display_card(&self, p: &Palette, cx: &mut Context<Self>) -> Div {
         let selected = self.selection.read(cx).selected_key();
         let workspace = self.workspace.read(cx);
+        let tracker = workspace.selected_device.and_then(|uuid| {
+            self.hub
+                .read(cx)
+                .devices
+                .iter()
+                .find(|device| device.uuid == uuid)
+        });
+        let tracking_unavailable =
+            tracker.is_some_and(|device| device.availability.tracking == Availability::Unavailable);
         let screen = selected
             .as_ref()
             .and_then(|key| workspace.calibrations.get(key));
@@ -134,7 +146,8 @@ impl HomeView {
         let needs_calibration = selected.is_some()
             && screen.is_none()
             && !workspace.calibration_loading
-            && workspace.calibration_error.is_none();
+            && workspace.calibration_error.is_none()
+            && !tracking_unavailable;
         let mut card = ui::card(p)
             .gap_4()
             .child(self.picker.clone())
@@ -154,9 +167,17 @@ impl HomeView {
                     },
                     p,
                 )
-                .disabled(selected.is_none())
+                .disabled(selected.is_none() || tracking_unavailable)
                 .on_click(|_, _, cx| crate::views::calibrate::automatic::open(None, cx)),
             ));
+        if tracking_unavailable {
+            card = card.child(
+                div()
+                    .text_sm()
+                    .text_color(p.warning_ink)
+                    .child("Calibration needs marker data this app can read. Choose another tracker or check for updates in Devices."),
+            );
+        }
         if let Some(history) = history
             && let Some(newest) = history.first()
             && !workspace.calibration_loading
@@ -342,6 +363,7 @@ impl HomeView {
                 list = list.child(Self::tracker_row(
                     device.uuid,
                     Some(device),
+                    Some(crate::views::device_label_in(device, &hub.devices)),
                     selected == Some(device.uuid),
                     hub_connected,
                     p,
@@ -349,7 +371,15 @@ impl HomeView {
                 ));
             }
             if let Some(uuid) = selected_offline {
-                list = list.child(Self::tracker_row(uuid, None, true, hub_connected, p, cx));
+                list = list.child(Self::tracker_row(
+                    uuid,
+                    None,
+                    None,
+                    true,
+                    hub_connected,
+                    p,
+                    cx,
+                ));
             }
             card = card.child(list);
         }
@@ -397,16 +427,14 @@ impl HomeView {
     fn tracker_row(
         uuid: [u8; 6],
         device: Option<&Device>,
+        label: Option<String>,
         selected: bool,
         hub_connected: bool,
         p: &Palette,
         cx: &Context<Self>,
     ) -> AnyElement {
         let tracker_status = TrackerStatus::of(device, hub_connected);
-        let label = device.map_or_else(
-            || format!("Tracker ({})", format_address(uuid)),
-            crate::views::device_label,
-        );
+        let label = label.unwrap_or_else(|| format!("Tracker ({})", format_address(uuid)));
         let state = match device {
             Some(device) if tracker_status != TrackerStatus::Unknown => format!(
                 "{} · {}",
@@ -486,6 +514,8 @@ impl HomeView {
             .selected_device
             .and_then(|uuid| hub.devices.iter().find(|device| device.uuid == uuid));
         let ready = TrackerStatus::of(tracker, hub.client.is_some()) == TrackerStatus::Ready;
+        let alignment_unavailable = tracker
+            .is_some_and(|device| device.availability.alignment == Availability::Unavailable);
         let calibrated = display
             .as_ref()
             .is_some_and(|key| workspace.calibrations.contains_key(key));
@@ -498,7 +528,7 @@ impl HomeView {
                 Alignment::Saved => (p.success, "Zero saved"),
             },
         };
-        ui::card(p)
+        let mut card = ui::card(p)
             .gap_3()
             .child(ui::card_title(p, "3. Check your aim"))
             .child(status_and_action(
@@ -513,7 +543,7 @@ impl HomeView {
                     },
                     p,
                 )
-                .disabled(display.is_none())
+                .disabled(display.is_none() || alignment_unavailable)
                 .on_click(cx.listener(|this, _, _, cx| {
                     if let Some(monitor) = this.selection.read(cx).selected_key() {
                         crate::views::zero::open(monitor, cx);
@@ -525,13 +555,22 @@ impl HomeView {
                     .text_sm()
                     .text_color(p.fg_muted)
                     .child("Zeroing makes the point on the screen match where you aim."),
-            )
+            );
+        if alignment_unavailable {
+            card = card.child(
+                div()
+                    .text_sm()
+                    .text_color(p.warning_ink)
+                    .child("Zero needs compatible marker and motion data. Choose another tracker or check for updates in Devices."),
+            );
+        }
+        card
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use odyssey_hub_common::device::{EventsTransport, Transport};
+    use odyssey_hub_common::device::{DeviceAvailability, EventsTransport, Transport};
     use odyssey_hub_common::firmware_version::FirmwareVersion;
 
     use super::*;
@@ -543,6 +582,7 @@ mod tests {
             control: true,
             dfu,
             auto_transport: false,
+            availability: DeviceAvailability::default(),
             gate,
             firmware_identity: FirmwareVersion::default(),
             firmware_version: [0; 3],
@@ -562,10 +602,13 @@ mod tests {
         let silent = device(DeviceGate::None, DfuMode::Application, false);
         let gated = device(DeviceGate::UpdateRequired, DfuMode::Application, true);
         let bootloader = device(DeviceGate::None, DfuMode::Bootloader, true);
+        let mut unsupported = ready.clone();
+        unsupported.availability.tracking = Availability::Unavailable;
         for (device, hub_connected, want) in [
             (Some(&ready), true, TrackerStatus::Ready),
             (Some(&silent), true, TrackerStatus::NoEvents),
             (Some(&gated), true, TrackerStatus::NeedsAttention),
+            (Some(&unsupported), true, TrackerStatus::NeedsAttention),
             (Some(&bootloader), true, TrackerStatus::NeedsAttention),
             (None, true, TrackerStatus::Offline),
             (Some(&ready), false, TrackerStatus::Unknown),

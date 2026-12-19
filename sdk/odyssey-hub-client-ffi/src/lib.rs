@@ -34,6 +34,8 @@
 ///
 /// Since: FFI SDK 0.1.0 (earliest tagged release).
 pub mod client;
+/// The C-visible device layout.
+pub mod device;
 /// Events and screen information passed to callbacks.
 ///
 /// Since: FFI SDK 0.1.0 (earliest tagged release).

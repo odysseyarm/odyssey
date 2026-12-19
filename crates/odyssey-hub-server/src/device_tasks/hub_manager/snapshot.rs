@@ -6,7 +6,7 @@ use std::sync::Arc;
 use odyssey_hub_common::device::{Device, DeviceGate, DfuMode, EventsTransport, Transport};
 use odyssey_hub_common::firmware_version::FirmwareVersion;
 use odyssey_protocol::v1::{Hello, Prop, PropId};
-use odyssey_usb::device::VmDevice;
+use odyssey_usb::device::{VmConnectionInfo, VmDevice};
 use tokio::sync::mpsc;
 
 use super::{DeviceSnapshot, HubManager, MAX_HUB_CONNECT_ATTEMPTS, ManagedDevice};
@@ -104,6 +104,7 @@ impl HubManager {
             hello.protocol,
         );
         let netcore_version = FirmwareVersion::from(hello.netcore_version);
+        let availability = crate::device_tasks::availability::for_link(&vm_device, &hello).await;
         let device = Device {
             uuid,
             transport: Transport::UsbMux,
@@ -126,6 +127,7 @@ impl HubManager {
             netcore_known: netcore_version.known().is_some(),
             netcore_version,
             bootloader_version: hello.bootloader_version.into(),
+            availability,
         };
 
         // A unit already connected over USB gets the BLE events merged into its handler.
@@ -169,9 +171,12 @@ impl HubManager {
         &mut self,
         address: DeviceAddress,
     ) -> Option<(VmDevice, Box<Hello>)> {
-        let hub = self.hub.clone();
+        let route = VmConnectionInfo::ViaMux {
+            mux: self.hub.clone(),
+            device_addr: address,
+        };
         let connected = async {
-            let connection = classify(VmDevice::open_via_mux(hub, address).await)?;
+            let connection = classify(route.open(None).await)?;
             if let Connection::Ready { device, hello } = &connection
                 && hello.protocol_compatibility().is_eq()
                 && self.hub.hello().protocol_compatibility().is_eq()

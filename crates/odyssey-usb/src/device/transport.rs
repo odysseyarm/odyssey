@@ -138,8 +138,14 @@ pub(super) fn messages<M: Decode>(
     channel: Channel,
     transfer: &[u8],
     label: &'static str,
+    report_support: Option<[bool; 7]>,
 ) -> impl Iterator<Item = std::result::Result<M, u16>> {
-    Reader::<M>::new(channel, transfer).filter_map(move |item| match item {
+    let reader = Reader::<M>::new(channel, transfer);
+    let reader = match report_support {
+        Some(support) => reader.with_report_support(support),
+        None => reader,
+    };
+    reader.filter_map(move |item| match item {
         Item::Message(message) => Some(Ok(message)),
         Item::Undecodable(id) => Some(Err(id)),
         Item::Unknown(tag) => {

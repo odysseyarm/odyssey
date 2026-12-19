@@ -376,7 +376,7 @@ impl Render for ImageDialog {
                         div()
                             .text_xl()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(format!("Camera preview: {}", crate::views::device_label(&self.device))),
+                            .child(format!("Camera preview: {}", crate::views::device_label_in(&self.device, &cx.global::<HubHandle>().0.read(cx).devices))),
                     )
                     .child(
                         Button::new("image-close")

@@ -578,7 +578,8 @@ async fn recv_loop<P: PagSensor, const Q: usize, const R: usize>(
         // `None` when another task answers.
         let result: Option<Result<Response, Error>> = if !matches!(&body, Request::Hello(_))
             && !device_control::is_negotiated(origin)
-            && !(matches!(&body, Request::Ota(_)) && device_control::ota_ready(origin))
+            && !(matches!(&body, Request::Ota(_) | Request::NrfDfu(_))
+                && device_control::ota_ready(origin))
         {
             Some(Err(Error::Unsupported))
         } else {
@@ -695,6 +696,12 @@ async fn recv_loop<P: PagSensor, const Q: usize, const R: usize>(
                     }
                     Response::Ota(status)
                 })),
+                Request::NrfDfu(step) if request_transport == TransportMode::Usb => ota
+                    .nrf_dfu(&step)
+                    .await
+                    .map(|reply| reply.map(Response::NrfDfu))
+                    .transpose(),
+                Request::NrfDfu(_) => Some(Err(Error::Unsupported)),
 
                 // FlashSettings needs the PAG registers, so object mode serves it; device control
                 // serves every other request.

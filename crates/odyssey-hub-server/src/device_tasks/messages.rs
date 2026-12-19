@@ -68,6 +68,14 @@ pub(crate) enum DeviceTaskMessage {
         frame: Vec<u8>,
         reply: Reply<odyssey_protocol::v1::OtaStatus>,
     },
+    /// Write one nRF DFU data object of a USB tracker's image.
+    WriteOtaObject {
+        total: u32,
+        offset: u32,
+        bytes: Vec<u8>,
+        crc: u32,
+        reply: Reply<()>,
+    },
     /// Shot delay in milliseconds, applied live to the running handler.
     SetShotDelay(u16),
     Zero(Translation3<f32>, Point2<f32>, Option<TrackingEvent>),
