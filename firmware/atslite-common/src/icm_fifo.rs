@@ -1,5 +1,9 @@
 //! ICM-42688-P FIFO discontinuity recovery for both ATSlite boards.
 
+/// How long the gyro takes from enable to drive ready (DS-000347 Table 1). Until then the FIFO
+/// holds invalid samples (DS-000347 §14.34), so flush it after this wait.
+pub const GYRO_START_UP: embassy_time::Duration = embassy_time::Duration::from_millis(30);
+
 #[derive(Debug)]
 pub struct Recovery {
     timestamp_micros: u32,
