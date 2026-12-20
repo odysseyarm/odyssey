@@ -1,3 +1,6 @@
+//! Validation of the numbers typed into the settings form, and the issues shown next to bad
+//! fields.
+
 use super::op_status::OpStatus;
 
 /// A value the user typed that cannot be sent to the device.
@@ -7,7 +10,7 @@ pub(super) struct FieldIssue {
     pub(super) message: String,
 }
 
-/// Parse an unsigned field and bound it, so a typo is reported instead of
+/// Parses an unsigned field and bounds it, so a typo is reported instead of
 /// silently turning into a default that gets written to the sensor.
 pub(super) fn parse_bounded(field: &'static str, raw: &str, max: u32) -> Result<u32, FieldIssue> {
     let raw = raw.trim();
@@ -115,7 +118,7 @@ impl FieldChecker {
     }
 }
 
-/// Summarise invalid input without repeating every message. The offending
+/// Summarises invalid input without repeating every message. The offending
 /// fields are already marked in place.
 pub(super) fn invalid_status(issues: &[FieldIssue]) -> OpStatus {
     let fields: Vec<&str> = issues.iter().map(|i| i.field).collect();

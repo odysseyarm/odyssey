@@ -1,3 +1,6 @@
+//! USB DFU requests the update code needs on top of `dfu_nusb`: opening an interface from a
+//! clean state, detach, and a download that tolerates the reset during manifestation.
+
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -128,8 +131,9 @@ where
     }
 }
 
-// Reader progress reaches 100% before the final data block is acknowledged.
-// Only an acknowledged zero-length DNLOAD puts subsequent errors in manifestation.
+// Reader progress reaches 100% before the final data block is acknowledged, so it cannot
+// mark the end of the download. Only after the zero-length DNLOAD is acknowledged does a
+// transfer error count as the device resetting during manifestation.
 pub(super) async fn download<IO, R>(io: IO, reader: R, length: u32) -> Result<(), dfu_nusb::Error>
 where
     IO: DfuAsyncIo<Read = usize, Write = usize, Reset = (), Error = dfu_nusb::Error> + Send + Sync,

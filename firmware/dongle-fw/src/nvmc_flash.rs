@@ -1,3 +1,8 @@
+//! Internal flash shared through the radio scheduler (MPSL), so writes and erases run between
+//! radio events.
+//!
+//! On a dongle stage build it also reads the stage boot state and confirms a trial image.
+
 #[cfg(dongle_stage)]
 use better_boot::single_slot::{self, State, Word};
 use embassy_embedded_hal::flash::partition::Partition;

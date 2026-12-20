@@ -119,7 +119,7 @@ const L2CAP_TXQ: u8 = 6;
 /// Incoming L2CAP buffers per link.
 const L2CAP_RXQ: u8 = 6;
 
-/// L2CAP packet size.
+/// L2CAP packet size in bytes.
 const L2CAP_MTU: usize = 251;
 
 fn build_sdc<'d, const N: usize>(
@@ -133,7 +133,7 @@ fn build_sdc<'d, const N: usize>(
         .support_peripheral()
         .support_phy_update_peripheral()
         .support_le_2m_phy()
-        .peripheral_count(2)? // a second peripheral slot covers the overlap while a connection hands over
+        .peripheral_count(2)? // the old link may still be up while the next one connects
         .buffer_cfg(L2CAP_MTU as u16, L2CAP_MTU as u16, L2CAP_TXQ, L2CAP_RXQ)?
         .build(p, rng, mpsl, mem)
 }
@@ -193,7 +193,8 @@ async fn main(spawner: Spawner) {
 
     let icmsg_config = icmsg_config::get_icmsg_config();
     defmt::info!("{:?}", Debug2Format(&icmsg_config));
-    // SAFETY: linker regions supply aligned shared SRAM and IPC endpoints are uniquely owned by these cores.
+    // SAFETY: linker regions supply aligned shared SRAM and IPC endpoints are uniquely owned by
+    // these cores.
     let icmsg = unsafe {
         IcMsg::<_, _, { ALIGN }>::init(
             icmsg_config::get_icmsg_config(),
@@ -216,12 +217,13 @@ async fn main(spawner: Spawner) {
         }
     };
 
-    // MPSL and SoftDevice Controller setup.
+    // MPSL and the SoftDevice Controller.
     let mpsl_p = mpsl::Peripherals::new(
         p.RTC0, p.TIMER0, p.TIMER1, p.TEMP, p.PPI_CH0, p.PPI_CH1, p.PPI_CH2,
     );
     let lfclk_cfg = mpsl::raw::mpsl_clock_lfclk_cfg_t {
-        // The BC40P module's 20 ppm crystal, started by the app core. 50 ppm leaves temperature and ageing margin.
+        // The BC40P module's 20 ppm crystal, started by the app core. 50 ppm leaves margin for
+        // temperature and ageing.
         source: mpsl::raw::MPSL_CLOCK_LF_SRC_XTAL as u8,
         rc_ctiv: 0,
         rc_temp_ctiv: 0,

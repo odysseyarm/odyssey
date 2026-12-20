@@ -1,6 +1,8 @@
-//! Byte-exact pins for protocol 0.7.1. Postcard encodes enum indices and integers as varints
-//! (seven bits per byte, low group first, high bit set on all but the last). Structs and tuples
-//! have no framing. Strings and `serde_bytes` arrays carry a varint length.
+//! Byte-exact pins of the `v1` wire format at the current `DEVICE_PROTOCOL`.
+//!
+//! Postcard encodes enum indices and integers as varints (seven bits per byte, low group first,
+//! high bit set on all but the last). Structs and tuples have no framing. Strings and
+//! `serde_bytes` arrays carry a varint length.
 #![cfg(feature = "serde")]
 
 use odyssey_protocol::v1::frame::{

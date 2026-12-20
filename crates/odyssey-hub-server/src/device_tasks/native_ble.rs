@@ -54,8 +54,8 @@ mod bluez {
     /// `StartDiscovery`, until discovery is stopped or the adapter restarts. Remove this
     /// once <https://github.com/bluez/bluez/issues/1554> is fixed.
     ///
-    /// We could not reproduce the wedge on demand, so this recovery is untested.
-    /// Stopping discovery may not clear it; restarting the adapter might.
+    /// The wedge could not be reproduced on demand, so this recovery is untested.
+    /// Stopping discovery may not clear it, and restarting the adapter might.
     async fn start_discovery(session: &BluetoothSession) -> eros::Result<()> {
         let first = call(
             "BlueZ discovery",
@@ -90,7 +90,8 @@ mod bluez {
         Ok(session)
     }
 
-    /// Linux needs an explicit `BlueZ` `Pair` request, btleplug exposes no bonding API.
+    /// Pairs `device` with an explicit `BlueZ` `Pair` request, since btleplug exposes no
+    /// bonding API.
     pub(crate) async fn pair_device(
         session: &BluetoothSession,
         device: &DeviceInfo,

@@ -36,8 +36,9 @@ async fn list_vm_devices() -> eros::Result<Vec<nusb::DeviceInfo>> {
     Ok(devices)
 }
 
-/// Static-random BLE address derived from the USB serial's first six FICR bytes.
-/// The serial is 16 uppercase hex chars encoding 8 bytes, low word then high word.
+/// Derives the static random BLE address from the first six FICR bytes of the USB serial.
+///
+/// The serial is 16 uppercase hex characters encoding 8 bytes, low word then high word.
 fn bd_addr_from_serial(serial: &str) -> eros::Result<[u8; 6]> {
     if serial.len() < 12 {
         eros::bail!("Serial number too short to derive BD address: {serial}");

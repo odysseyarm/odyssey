@@ -1,3 +1,7 @@
+//! The host's own Bluetooth adapters as accessory radios, through btleplug: listing them,
+//! discovering accessories, and pairing, with the `BlueZ` bond cleanup enrollment needs on
+//! Linux.
+
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -183,6 +187,9 @@ fn advertised_pairing_window(service_data: &HashMap<Uuid, Vec<u8>>) -> Option<u8
         .and_then(|data| marker_control::parse_pairing_state(data))
 }
 
+/// Removes `BlueZ`'s bond with the marker, if it has one, and waits for the marker to be found
+/// again.
+///
 /// A board that dropped its bond answers "PIN or Key Missing" to the key `BlueZ` still holds, and
 /// `BlueZ` never re-pairs on its own. Enrolling therefore starts from a device without a bond.
 #[cfg(target_os = "linux")]
@@ -233,7 +240,8 @@ pub(super) async fn forget_bond(peripheral: &Peripheral) -> Result<(), String> {
     })?
 }
 
-/// Linux needs an explicit `BlueZ` `Pair` request, btleplug exposes no bonding API.
+/// Pairs `peripheral` with an explicit `BlueZ` `Pair` request, since btleplug exposes no
+/// bonding API.
 #[cfg(target_os = "linux")]
 pub(super) async fn pair(peripheral: &Peripheral) -> Result<(), String> {
     let (_, session) = bluez_async::BluetoothSession::new()

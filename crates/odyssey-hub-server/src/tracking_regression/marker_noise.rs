@@ -92,7 +92,7 @@ fn nearest(points: &[[f64; 2]], to: [f64; 2], gate: f64) -> Option<[f64; 2]> {
         .map(|(p, _)| *p)
 }
 
-/// Estimate centroid jitter and dropout from consecutive reports.
+/// Estimates centroid jitter and dropout from consecutive reports.
 ///
 /// Uses second differences `p[t-1] - 2 p[t] + p[t+1]`: smooth motion cancels
 /// and white noise of variance s² leaves variance 6 s². Fast motion or

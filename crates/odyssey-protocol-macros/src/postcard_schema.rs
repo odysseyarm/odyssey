@@ -1,3 +1,9 @@
+//! Expansion of the `PostcardSchema` derive.
+//!
+//! The generated schema follows the serde wire layout: `from`/`into` and `transparent` reuse
+//! another type's schema, and `serde_bytes` arrays become byte arrays. Other serde attributes
+//! that change the layout are rejected rather than guessed.
+
 use proc_macro2::TokenStream;
 use quote::quote;
 use syn::punctuated::Punctuated;

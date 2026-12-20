@@ -118,7 +118,7 @@ impl BootConfirmation {
         Self::mark_booted(nvmc)
     }
 
-    /// Requests DFU by writing SWAP_MAGIC to the flash state page, keeping the
+    /// Requests DFU by writing `SWAP_MAGIC` to the flash state page, keeping the
     /// active and pending slots cached at the last confirm.
     pub fn request_dfu_with(nvmc: &mut Nvmc<'_>) -> Result<(), ()> {
         let manager = boot_state_manager();

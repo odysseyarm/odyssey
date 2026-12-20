@@ -1,3 +1,8 @@
+//! The hub manager task: one per dongle, serving the units the dongle reaches over Bluetooth.
+//!
+//! It follows the dongle's snapshots of connected units (`snapshot`), reads its bonds
+//! (`dongle`) and routes the dongle's commands (`commands`).
+
 mod commands;
 mod dongle;
 mod snapshot;
@@ -79,12 +84,12 @@ pub(super) struct HubManager {
     /// keyed by BLE address like `managed_devices`.
     listed: HashMap<DeviceAddress, Device>,
     last_snapshot: DeviceSnapshot,
-    /// BLE address -> consecutive failed connect attempts.
+    /// Consecutive failed connect attempts, by BLE address.
     failed_adds: HashMap<DeviceAddress, u8>,
 }
 
 impl HubManager {
-    /// Run the manager on its own task. The task ends when the hub disconnects. The caller
+    /// Runs the manager on its own task. The task ends when the hub disconnects. The caller
     /// watches for that (see `UsbDeviceManager::on_hub_device`).
     pub(super) fn spawn(init: HubManagerInit) -> tokio::task::JoinHandle<()> {
         tokio::spawn(async move {
@@ -94,7 +99,7 @@ impl HubManager {
         })
     }
 
-    /// Register the dongle in the dongle list and open its command channel.
+    /// Registers the dongle in the dongle list and opens its command channel.
     async fn register(
         init: HubManagerInit,
     ) -> (
@@ -174,7 +179,7 @@ impl HubManager {
         self.shut_down().await;
     }
 
-    /// Request the initial device list, with retries.
+    /// Requests the initial device list, with retries.
     async fn request_initial_devices(&self) -> Option<DeviceSnapshot> {
         let mut attempt = 0u8;
         match (|| self.hub.request_devices())
@@ -204,7 +209,7 @@ impl HubManager {
         }
     }
 
-    /// Merge the hub's device snapshots, the retry ticks and the dongle's commands into one
+    /// Merges the hub's device snapshots, the retry ticks and the dongle's commands into one
     /// tagged stream under one supervising loop.
     fn event_stream(
         &self,
@@ -254,7 +259,7 @@ impl HubManager {
     }
 
     /// A tick only matters while some device failed to connect and still has attempts
-    /// left. Then re-run the last snapshot so the device is retried even though the
+    /// left. Then the last snapshot runs again so the device is retried even though the
     /// dongle sends no new snapshot.
     async fn on_retry_tick(&mut self) {
         if !self
@@ -317,9 +322,11 @@ impl HubManager {
         }
     }
 
-    /// Report the outcome of a pairing attempt as a `DonglePairingResult` event once the
-    /// dongle settles it. Detached on purpose: it only waits for one answer from the
-    /// dongle and broadcasts it, and it ends on its own when the hub disconnects.
+    /// Reports the outcome of a pairing attempt as a `DonglePairingResult` event once the
+    /// dongle settles it.
+    ///
+    /// Detached on purpose: it only waits for one answer from the dongle and broadcasts it,
+    /// and it ends on its own when the hub disconnects.
     fn spawn_pairing_result_watcher(&self) {
         let hub = self.hub.clone();
         let context = self.context.clone();
@@ -357,7 +364,7 @@ impl HubManager {
         });
     }
 
-    /// Unregister the dongle and take its Bluetooth events away from the units it served.
+    /// Unregisters the dongle and takes its Bluetooth events away from the units it served.
     async fn shut_down(self) {
         self.context
             .send_message(Message::DongleDisconnect(self.dongle.id.clone()))

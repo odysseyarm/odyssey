@@ -1,3 +1,6 @@
+//! How Setup offers the camera SDK when it is missing, which depends on the platform, the build
+//! features and offline mode.
+
 use super::locations::managed_dir;
 
 /// How Setup offers a missing SDK on this build.

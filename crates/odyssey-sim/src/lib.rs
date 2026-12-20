@@ -30,7 +30,7 @@
 //!
 //! `cargo run -p odyssey-sim --example smoke` exercises real USB/mux clients.
 //! Image capture renders a synthetic 8×6-inner-corner checkerboard through the
-//! real bounded transfer client, honoring 1–15 requested FPS subject to backpressure.
+//! real bounded transfer client, honoring 1 to 15 requested FPS subject to backpressure.
 //! Both profiles produce pixels without object samples. Modern capture is 320×240
 //! NF: tracking pauses during capture and resumes on Stop without reboot. Legacy
 //! capture is 98×98 NF/WF. Stop leaves tracking blocked until reboot creates a new

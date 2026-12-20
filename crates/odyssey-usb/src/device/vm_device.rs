@@ -1,3 +1,6 @@
+//! The tracker client: [`VmDevice`] opens a unit over USB, Bluetooth, a dongle or a simulated
+//! link, and dispatches what the unit sends to requests, report streams and image sessions.
+
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -148,6 +151,9 @@ fn report_support(hello: &Hello) -> [bool; 7] {
     std::array::from_fn(|tag| hello.supports_report(tag as u8))
 }
 
+/// A unit's client: requests, report streams and image sessions over one link.
+///
+/// Clones share the link, which closes when the last clone drops.
 #[derive(Clone, Debug)]
 pub struct VmDevice {
     core: Arc<Core>,
@@ -241,9 +247,11 @@ impl VmDevice {
     }
 
     /// Opens a simulated unit over in-process channels of whole transfers, with the descriptor
-    /// protocol byte the simulated device announces. What the host sends comes out of the
-    /// receiver paired with `outgoing`, and what is put into the sender paired with `incoming`
-    /// arrives as if from the unit. Dropping that sender closes the link.
+    /// protocol byte the simulated device announces.
+    ///
+    /// What the host sends comes out of the receiver paired with `outgoing`, and what is put
+    /// into the sender paired with `incoming` arrives as if from the unit. Dropping that sender
+    /// closes the link.
     ///
     /// # Errors
     /// Returns a request error from `Hello`.
@@ -276,8 +284,12 @@ impl VmDevice {
         device
     }
 
+    /// Connects to a unit over USB that must be in USB data mode, and stops any streams left
+    /// from a previous session.
+    ///
     /// # Errors
-    /// Returns USB, interface discovery, transport-mode, or stream-cleanup errors.
+    /// Returns USB, interface discovery, request, or transport-mode errors. A failure to stop
+    /// old streams is logged, not returned.
     pub async fn connect_usb(info: DeviceInfo) -> Result<Session> {
         Self::connect_usb_inner(info, UsbModeRequirement::Required).await
     }
@@ -383,7 +395,8 @@ impl VmDevice {
     /// What the unit reported in its `Hello`.
     ///
     /// # Panics
-    /// Never for a device obtained from a [`Session::Ready`].
+    /// Panics if the unit never answered `Hello`, which cannot happen for a device obtained
+    /// from a [`Session::Ready`].
     #[must_use]
     pub fn hello(&self) -> &Hello {
         self.core
@@ -470,9 +483,11 @@ impl VmDevice {
     }
 
     /// Like [`Self::request`], but re-sends when no reply arrives within `timeout`, up to
-    /// `limit` attempts. Only a missing reply is retried. Only for idempotent requests, since
-    /// the first message after a device (re)boots is sometimes lost. A zero limit sends
-    /// nothing and returns [`Error::NoResponse`].
+    /// `limit` attempts.
+    ///
+    /// Only a missing reply is retried. Use it only for idempotent requests: the first message
+    /// after a device (re)boots is sometimes lost. A zero limit sends nothing and returns
+    /// [`Error::NoResponse`].
     ///
     /// # Errors
     /// Returns [`Error::NoResponse`] when no attempt receives a reply, or other transport
@@ -502,9 +517,10 @@ impl VmDevice {
             })
     }
 
-    /// Starts one USB-only image session. The owned stream is Send + 'static, cancels on drop
-    /// and keeps only the most recent complete frame. Its supervised stop handshake completes
-    /// before a replacement can start.
+    /// Starts one USB-only image session.
+    ///
+    /// The owned stream is `Send + 'static`, cancels on drop and keeps only the most recent
+    /// complete frame. Its supervised stop handshake completes before a replacement can start.
     ///
     /// # Errors
     /// Returns USB-mode, argument, capacity, transport, or image-start errors.
@@ -553,6 +569,8 @@ impl VmDevice {
         Ok(self.core.open_stream(kind).await?.filter_map(extract))
     }
 
+    /// Streams marker reports in the legacy combined form.
+    ///
     /// # Errors
     /// Returns stream reservation or transport errors.
     pub async fn stream_legacy_combined_markers(
@@ -565,6 +583,8 @@ impl VmDevice {
         .await
     }
 
+    /// Streams marker reports in the current form.
+    ///
     /// # Errors
     /// Returns stream reservation or transport errors.
     pub async fn stream_markers(
@@ -593,6 +613,8 @@ impl VmDevice {
         .await
     }
 
+    /// Streams IMU reports.
+    ///
     /// # Errors
     /// Returns stream reservation or transport errors.
     pub async fn stream_imu(&self) -> Result<impl Stream<Item = ImuReport> + Send + Sync + use<>> {
@@ -651,8 +673,10 @@ impl VmDevice {
     }
 
     /// Closes this link's subscriptions without telling the device, so dropping them sends no
-    /// Disable. For a device whose subscriptions are shared with another link that keeps
-    /// streaming: a Disable over this link would stop that link's reports too.
+    /// `Disable`.
+    ///
+    /// For a device whose subscriptions are shared with another link that keeps streaming: a
+    /// `Disable` over this link would stop that link's reports too.
     pub fn forget_streams(&self) {
         self.core.streams.clear();
     }

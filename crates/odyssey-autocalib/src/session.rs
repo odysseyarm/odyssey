@@ -60,8 +60,10 @@ pub struct SessionOptions {
     /// is rectified to it, which removes depth scale error. Leave unset for a
     /// projector, whose size only the depth camera can tell.
     pub known_size: Option<KnownSize>,
-    /// Refuse to call the screen ready, and to measure it, while the display
-    /// crops the pattern's border. Set it together with a `known_size` taken
+    /// Whether to refuse to call the screen ready, and to measure it, while the display
+    /// crops the pattern's border.
+    ///
+    /// Set it together with a `known_size` taken
     /// from the panel: an overscanned image is larger than the panel, so the
     /// panel size is no scale anchor for it.
     pub require_visible_edges: bool,
@@ -507,7 +509,8 @@ impl Session {
             self.geometry.validate()?;
             self.geometry_checked = true;
         }
-        // shortcut: an in-progress read waits for frame timeout; upgrade when camera backends expose interruptible reads.
+        // A read already in progress still runs to the frame timeout: the camera backends
+        // have no interruptible read.
         let frames = match self.stream.next_frames(self.options.frame_timeout) {
             Ok(frames) => frames,
             Err(error) => {
@@ -592,6 +595,7 @@ impl Session {
     /// at once while the camera is in marker mode and at the next entry
     /// otherwise, so a UI can offer an exposure slider next to the live marker
     /// preview.
+    ///
     /// # Errors
     ///
     /// Returns [`SessionError::Camera`] if the camera refuses exposure or
@@ -610,6 +614,7 @@ impl Session {
     }
 
     /// Grabs one frame and reports whether the screen is ready to measure.
+    ///
     /// # Errors
     ///
     /// Returns [`SessionError::Camera`] if frame capture fails.
@@ -689,6 +694,7 @@ impl Session {
     }
 
     /// Captures a burst while the pattern is shown and measures the screen.
+    ///
     /// # Errors
     ///
     /// Returns [`SessionError::Camera`] for capture or camera-data failures,
@@ -750,6 +756,7 @@ impl Session {
     }
 
     /// Switches the camera to marker detection and reports what it sees.
+    ///
     /// # Errors
     ///
     /// Returns [`SessionError::Camera`] if switching modes or frame capture
@@ -794,6 +801,7 @@ impl Session {
 
     /// Measures the six markers from a short burst of infrared frames. Needs
     /// [`measure_screen`](Self::measure_screen) first.
+    ///
     /// # Errors
     ///
     /// Returns [`SessionError::ScreenNotMeasured`] when no screen fit exists,
@@ -845,6 +853,7 @@ impl Session {
     }
 
     /// The calibration and review data, once the screen and markers are measured.
+    ///
     /// # Errors
     ///
     /// Returns [`SessionError::ScreenNotMeasured`] or
@@ -861,6 +870,7 @@ impl Session {
     /// review screen can offer it after the stream has stopped. Reuses the
     /// gravity frame captured with the screen, not later marker-phase IMU
     /// readings. Equals `finish` when no size was declared.
+    ///
     /// # Errors
     ///
     /// Returns [`SessionError::ScreenNotMeasured`] or

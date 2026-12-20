@@ -1,3 +1,6 @@
+//! Tracker bond persistence: the bond command queue and conversions between trouble-host bonds
+//! and the form stored in flash.
+
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::channel::Channel;
 use odyssey_protocol::v1::MAX_DEVICES;
@@ -15,8 +18,7 @@ pub(crate) enum BondCommand {
 pub(crate) static BOND_COMMANDS: Channel<CriticalSectionRawMutex, BondCommand, MAX_DEVICES> =
     Channel::new();
 
-// trouble-host's built-in security manager handles pairing. There is no
-// handler of our own.
+// Pairing goes through trouble-host's built-in security manager, with no custom handler.
 
 /// Converts a trouble-host bond into the form persisted in flash.
 pub(crate) fn bonddata_from_info(info: &trouble_host::prelude::BondInformation) -> BondData {

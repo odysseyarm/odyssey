@@ -1,3 +1,6 @@
+//! Logging, assertion and `unwrap!` macros that forward to `defmt` or `log`, whichever feature
+//! is enabled.
+
 #![macro_use]
 #![expect(
     unused,

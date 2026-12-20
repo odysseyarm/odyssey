@@ -1,5 +1,7 @@
-//! Camera ownership stays in the physical unit's handler, alongside its controls
-//! and transport changes, rather than opening another USB handle from an RPC task.
+//! Live image capture for the image RPC, run inside the unit's handler.
+//!
+//! Camera ownership stays in the handler, next to the unit's controls and transport
+//! changes, instead of an RPC task opening another USB handle.
 
 use futures::StreamExt as _;
 use futures::stream::BoxStream;
@@ -12,8 +14,8 @@ use tracing::warn;
 use super::DeviceHandler;
 use crate::device_tasks::image_stream::{ImageDelivery, ImageResponseStream};
 
-// Start can need both a status wait and cleanup Stop before reporting old
-// firmware as unsupported. Keep that bounded handshake intact.
+// Budget for starting or stopping an image session. A start can need a status wait and a
+// cleanup Stop before it reports old firmware as unsupported, and the budget covers both.
 const IMAGE_SESSION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(12);
 
 pub(super) struct ImageSession {
@@ -192,8 +194,8 @@ impl DeviceHandler {
         };
         session.delivery.finish(error.or(cleanup_error));
         drop(session);
-        // Reuse the handler's normal stream lifecycle, including standby links and
-        // its retry machinery. This also runs after a rejected Start command.
+        // The streams restart through the handler's normal lifecycle, standby links and
+        // retries included, the same way as after a rejected start.
         if !self.image_reboot_required {
             self.on_streams_resume_due().await;
         }

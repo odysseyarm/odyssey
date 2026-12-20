@@ -1,3 +1,6 @@
+//! DFU writer for the dongle's single application slot: writes the download, checks its
+//! integrity header and vectors, and marks the slot valid.
+
 use better_boot::single_slot::{self, Word};
 use better_dfu::consts::Status;
 use better_dfu::{DfuTarget, FirmwareWriter};
@@ -28,7 +31,8 @@ impl FirmwareWriter for AppWriter {
             single_slot::prepare_download(&mut self.0, STATE_START)
                 .map_err(|_| Status::ErrVerify)?;
         }
-        // A write may start inside a page containing payload; erase only untouched pages.
+        // A write may start inside a page that already holds payload, so only untouched pages
+        // are erased.
         let erase_start = start.next_multiple_of(PAGE_SIZE as u32);
         if erase_start < end {
             self.0

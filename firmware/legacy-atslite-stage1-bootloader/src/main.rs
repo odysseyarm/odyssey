@@ -1,3 +1,6 @@
+//! Stage1 bootloader for the legacy ATSlite: lets `embassy-boot` swap in a pending stage2
+//! update or roll back a failed boot, then jumps to stage2.
+
 #![expect(
     unsafe_code,
     reason = "stage-one boot entry transfers control to linked application image"
@@ -39,7 +42,8 @@ fn main() -> ! {
     // Swaps in a pending update and rolls back failed boots.
     let bl: BootLoader = BootLoader::prepare(config);
 
-    // SAFETY: BootLoader::prepare validates both slots and linker config provides aligned executable active offset.
+    // SAFETY: BootLoader::prepare validates both slots and linker config provides aligned
+    // executable active offset.
     unsafe { bl.load(active_offset) }
 }
 
@@ -53,7 +57,8 @@ unsafe extern "C" fn HardFault() {
 
 #[exception]
 unsafe fn DefaultHandler(_: i16) -> ! {
-    // SAFETY: exception handler runs in privileged mode; ICSR is the fixed, readable Cortex-M system register.
+    // SAFETY: exception handler runs in privileged mode; ICSR is the fixed, readable Cortex-M
+    // system register.
     unsafe {
         const SCB_ICSR: *const u32 = 0xE000_ED04 as *const u32;
         let irqn = core::ptr::read_volatile(SCB_ICSR) as u8 as i16 - 16;

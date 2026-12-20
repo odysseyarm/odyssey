@@ -1,4 +1,7 @@
-//! Fullscreen, selected-tracker alignment task. Target coordinates stay screen-relative.
+//! The zero window: a fullscreen target for aligning the selected tracker's aim with the screen.
+//!
+//! The target and the live aim share the window's full coordinate space, so both stay relative to
+//! the screen.
 
 mod device_controls;
 mod device_state;

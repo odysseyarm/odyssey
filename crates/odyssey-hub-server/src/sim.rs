@@ -98,7 +98,7 @@ pub(crate) fn persists(uuid: [u8; 6]) -> bool {
     !is_simulated(&uuid) || TEMP_CONFIG.load(Ordering::Relaxed)
 }
 
-/// Isolate all hub and desktop settings, and seed the synthetic tracker screen.
+/// Isolates all hub and desktop settings, and seeds the synthetic tracker screen.
 ///
 /// Call before any desktop hooks load settings. Repeated calls in a process share
 /// the same root and preserve edits made by that process.
@@ -276,7 +276,8 @@ impl Control {
         self.state(&Request::Snapshot).await
     }
 
-    /// Execute ordered virtual-time scenario steps.
+    /// Executes ordered virtual-time scenario steps.
+    ///
     /// # Errors
     ///
     /// Returns `ControlError::Io` or `ControlError::Json` for local IPC failures,
@@ -290,6 +291,7 @@ impl Control {
     }
 
     /// The hub's screen calibrations: what its tracker believes the displays are.
+    ///
     /// # Errors
     ///
     /// Returns `ControlError::Io` or `ControlError::Json` for local IPC failures,
@@ -302,7 +304,8 @@ impl Control {
         }
     }
 
-    /// Make the simulated units look at the hub's calibrated screens again.
+    /// Makes the simulated units look at the hub's calibrated screens again.
+    ///
     /// # Errors
     ///
     /// Returns `ControlError::Io` or `ControlError::Json` for local IPC failures,
@@ -312,7 +315,8 @@ impl Control {
         self.done(&Request::FollowScreens).await
     }
 
-    /// Replace calibrations of a hub that runs on `--temp-config`.
+    /// Replaces the calibrations of a hub that runs on `--temp-config`.
+    ///
     /// # Errors
     ///
     /// Returns `ControlError::Io` or `ControlError::Json` for local IPC failures,
@@ -430,7 +434,7 @@ impl Server {
         result.unwrap_or_else(Response::Error)
     }
 
-    /// Keep the simulated units looking at the screens the hub is calibrated for.
+    /// Keeps the simulated units looking at the screens the hub is calibrated for.
     async fn follow_hub_screens(&self, cancel: CancellationToken) {
         let mut applied: Option<Arc<Calibrations>> = None;
         loop {

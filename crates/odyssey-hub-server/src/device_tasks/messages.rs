@@ -1,3 +1,6 @@
+//! The messages between the device tasks and the rest of the hub: commands for a unit's
+//! handler or a dongle's hub manager, and the reports that keep the server's lists current.
+
 use std::sync::Arc;
 
 use nalgebra::{Point2, Translation3};

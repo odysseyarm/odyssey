@@ -1,4 +1,5 @@
-//! Mux CLI tool for managing the dongle
+//! Command-line tool for a dongle: lists dongles and the units connected to them, reads the
+//! firmware version, and starts or cancels pairing.
 
 #![expect(
     clippy::print_stdout,

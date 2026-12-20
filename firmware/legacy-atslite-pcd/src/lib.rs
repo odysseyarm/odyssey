@@ -4,19 +4,19 @@
 )]
 #![no_std]
 
-//! Peripheral CPU DFU (PCD) library for nRF5340 network core firmware updates
+//! Peripheral CPU DFU (PCD) for nRF5340 network core firmware updates.
 //!
 //! The application core uses it to hand network core firmware update
 //! instructions to the network core bootloader through shared SRAM (ICMSG region).
 //!
 //! Protocol flow:
-//! 1. App core writes netcore firmware to DFU partition (in app flash)
-//! 2. App core writes PcdCmd with update instruction to shared SRAM
-//! 3. App core resets network core
-//! 4. Netcore bootloader reads PcdCmd from shared SRAM
-//! 5. If update pending, netcore copies firmware and writes PcdStatus
-//! 6. Netcore boots application
-//! 7. Netcore app confirms boot by writing PcdStatus
+//! 1. The app core writes the netcore image to the DFU partition in app flash.
+//! 2. The app core writes a [`PcdCmd`] to shared SRAM.
+//! 3. The app core resets the network core.
+//! 4. The netcore bootloader reads the [`PcdCmd`] from shared SRAM.
+//! 5. If an update is pending, the netcore copies the image and writes a [`PcdStatus`].
+//! 6. The netcore boots its application.
+//! 7. The netcore application confirms its boot by writing a [`PcdStatus`].
 //!
 //! Shared access uses atomics, including diagnostic words. Neither core creates
 //! an exclusive Rust reference to SRAM that the other core may still access.
@@ -41,31 +41,31 @@ pub fn next_copy_attempt(stored: u32) -> Option<u32> {
     (used < MAX_COPY_ATTEMPTS).then_some(used + 1)
 }
 
-/// PCD command written by application core
+/// Update command, written by the application core.
 #[repr(C)]
 #[derive(Debug)]
 pub struct PcdCmd {
-    /// Magic number (PCD_CMD_MAGIC when valid)
+    /// [`PCD_CMD_MAGIC`] when the command is valid.
     pub magic: AtomicU32,
 
-    /// Address of firmware image in app core flash
+    /// Image address in app core flash.
     pub image_addr: AtomicU32,
 
-    /// Size of firmware image in bytes
+    /// Image size in bytes.
     pub image_size: AtomicU32,
 
-    /// SHA-256 hash of firmware image (optional, first 32 bytes)
+    /// Optional SHA-256 of the image.
     pub image_sha: [u8; 32],
 }
 
-/// PCD status written by network core
+/// Update status, written by the network core.
 #[repr(C)]
 #[derive(Debug)]
 pub struct PcdStatus {
-    /// Magic number (PCD_STATUS_MAGIC when valid)
+    /// [`PCD_STATUS_MAGIC`] when the status is valid.
     pub magic: AtomicU32,
 
-    /// Status code
+    /// A [`PcdStatusCode`].
     pub status: AtomicU32,
 
     /// Not part of the protocol. The app core bootloader stores the page-padded
@@ -74,31 +74,31 @@ pub struct PcdStatus {
     pub reserved: [AtomicU32; 2],
 }
 
-/// Status codes for PcdStatus
+/// Status codes for [`PcdStatus`].
 #[repr(u32)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PcdStatusCode {
-    /// No update performed
+    /// No update performed.
     Idle = 0,
 
-    /// Update in progress
+    /// Copy in progress.
     Updating = 1,
 
-    /// Update completed successfully
+    /// Copy finished and verified.
     Success = 2,
 
-    /// Update failed - copy error
+    /// The copy failed.
     FailedCopy = 3,
 
-    /// Update failed - verification error
+    /// The copied image did not match the source.
     FailedVerify = 4,
 
-    /// Application booted and confirmed
+    /// The netcore application booted and confirmed itself.
     AppConfirmed = 5,
 }
 
 impl PcdCmd {
-    /// Get the command structure at the given address.
+    /// Returns the command at `addr`.
     ///
     /// # Safety
     ///
@@ -110,37 +110,37 @@ impl PcdCmd {
         unsafe { &*(addr as *const Self) }
     }
 
-    /// Check if command is valid
+    /// Returns whether the command carries [`PCD_CMD_MAGIC`].
     pub fn is_valid(&self) -> bool {
         self.magic.load(Ordering::Acquire) == PCD_CMD_MAGIC
     }
 
-    /// Get image address
+    /// Returns the image address in app core flash.
     pub fn get_image_addr(&self) -> u32 {
         self.image_addr.load(Ordering::Acquire)
     }
 
-    /// Get image size
+    /// Returns the image size in bytes.
     pub fn get_image_size(&self) -> u32 {
         self.image_size.load(Ordering::Acquire)
     }
 
-    /// Set update command (app core)
+    /// Records an update of `size` bytes at `addr`. Called by the app core.
     pub fn set_update(&self, addr: u32, size: u32) {
         self.image_addr.store(addr, Ordering::Release);
         self.image_size.store(size, Ordering::Release);
-        // Write the magic last, after the rest of the command is written
+        // Magic goes last so the netcore never sees a valid but half-written command.
         self.magic.store(PCD_CMD_MAGIC, Ordering::Release);
     }
 
-    /// Clear command (netcore after processing)
+    /// Invalidates the command. Called by the netcore once it has handled it.
     pub fn clear(&self) {
         self.magic.store(0, Ordering::Release);
     }
 }
 
 impl PcdStatus {
-    /// Get the status structure at the given address.
+    /// Returns the status at `addr`.
     ///
     /// # Safety
     ///
@@ -151,12 +151,12 @@ impl PcdStatus {
         unsafe { &*(addr as *const Self) }
     }
 
-    /// Check if status is valid
+    /// Returns whether the status carries [`PCD_STATUS_MAGIC`].
     pub fn is_valid(&self) -> bool {
         self.magic.load(Ordering::Acquire) == PCD_STATUS_MAGIC
     }
 
-    /// Get status code
+    /// Returns the status code, or `None` for a value outside [`PcdStatusCode`].
     pub fn get_status(&self) -> Option<PcdStatusCode> {
         let val = self.status.load(Ordering::Acquire);
         match val {
@@ -170,20 +170,20 @@ impl PcdStatus {
         }
     }
 
-    /// Set status (netcore)
+    /// Publishes `status`. Called by the netcore.
     pub fn set_status(&self, status: PcdStatusCode) {
         self.status.store(status as u32, Ordering::Release);
-        // Write the magic last, after the rest of the status is written
+        // Magic goes last so the app core never sees a valid but half-written status.
         self.magic.store(PCD_STATUS_MAGIC, Ordering::Release);
     }
 
-    /// Clear status
+    /// Invalidates the status.
     pub fn clear(&self) {
         self.magic.store(0, Ordering::Release);
     }
 }
 
-/// Memory layout of PCD region in shared SRAM
+/// Layout of the PCD region in shared SRAM.
 #[repr(C)]
 #[derive(Debug)]
 pub struct PcdRegion {
@@ -192,7 +192,7 @@ pub struct PcdRegion {
 }
 
 impl PcdRegion {
-    /// Get the PCD region at the given address.
+    /// Returns the PCD region at `addr`.
     ///
     /// # Safety
     ///

@@ -1,5 +1,7 @@
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
+/// Ownership of an image session by one request and USB connection.
+///
 /// Packet publication and settings exclusion have different lifetimes: capture ends before
 /// cleanup, while settings stay owned until all pending restoration has succeeded.
 pub(super) struct ImageOwnership {

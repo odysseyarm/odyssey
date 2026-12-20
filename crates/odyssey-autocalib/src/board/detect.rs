@@ -15,9 +15,9 @@ use crate::camera::Intrinsics;
 use crate::plane::{apply_homography, ransac_homography};
 
 /// The RANSAC homography keeps matches within this fraction of the grid's
-/// image pitch...
+/// image pitch, and within at least [`MIN_INLIER_THRESHOLD_PX`].
 const INLIER_PITCH_FRACTION: f64 = 0.05;
-/// ...but at least this many pixels.
+/// Smallest inlier threshold of the RANSAC homography, in pixels.
 const MIN_INLIER_THRESHOLD_PX: f64 = 1.0;
 /// RANSAC samples for the inlier homography.
 const RANSAC_ITERATIONS: usize = 300;
@@ -27,9 +27,9 @@ const RANSAC_SEED: u64 = 0xB0A2D;
 /// line do not fix the board's pose.
 const MIN_DISTINCT_COLUMNS_AND_ROWS: usize = 3;
 /// The fitted pose's RMS reprojection error may be at most this fraction of
-/// the median dot diameter...
+/// the median dot diameter, or [`MIN_RMS_LIMIT_PX`] if that is larger.
 const MAX_RMS_DOT_FRACTION: f64 = 0.05;
-/// ...but never under this many pixels.
+/// Smallest limit on the fitted pose's RMS reprojection error, in pixels.
 const MIN_RMS_LIMIT_PX: f64 = 1.0;
 
 /// Finds the board in a color image.
@@ -46,11 +46,12 @@ const MIN_RMS_LIMIT_PX: f64 = 1.0;
 ///
 /// # Errors
 ///
-/// [`BoardError::NoBoard`] when no placement of the grid explains at
+/// Returns [`BoardError::NoBoard`] when no placement of the grid explains at
 /// least six blobs, [`BoardError::TooFewDots`] below [`MIN_DOTS`] dots,
 /// [`BoardError::AmbiguousPlacement`] when a partial view fits two placements
 /// equally well, [`BoardError::BadFit`] when the matched dots do not span the
-/// board or do not fit a rigid board, and [`BoardError::DegeneratePose`].
+/// board or do not fit a rigid board, and [`BoardError::DegeneratePose`] when the pose is
+/// degenerate or seen too obliquely.
 pub fn detect_board(
     color: &RgbImage,
     intrinsics: &Intrinsics,

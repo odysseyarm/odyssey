@@ -1,3 +1,5 @@
+//! The Settings page: remote control, reduced motion, and the app version.
+
 use gpui::{
     Context, InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _,
     TestSupportExt as _, Window, div,

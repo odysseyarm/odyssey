@@ -1,3 +1,10 @@
+//! Settings files in the user config directory: per-tracker shot delays and zeros, screen
+//! calibrations, the accessory map, and Desktop UI state.
+//!
+//! Loaders fall back to defaults when a file is missing or corrupt, and report a corrupt file
+//! instead of failing. The UI state and aim calibration writers replace their files through a
+//! staged temporary file, so a failed write leaves the old contents in place.
+
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -33,10 +40,10 @@ pub enum ConfigError {
 #[cfg(feature = "sim")]
 static SIMULATION_CONFIG_ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
-/// Select an isolated config directory before starting simulated hub/UI tasks.
+/// Selects an isolated config directory before simulated hub and UI tasks start.
 ///
 /// # Errors
-/// Fails if the directory cannot be created or a different root was already set.
+/// Returns an error if the directory cannot be created or a different root was already set.
 #[cfg(feature = "sim")]
 pub fn set_simulation_config_root(path: PathBuf) -> Result<(), ConfigError> {
     std::fs::create_dir_all(&path)?;
@@ -214,7 +221,7 @@ pub struct FailedFirmware {
 }
 
 impl UiState {
-    /// The screen id last calibrated for `monitor`, if any.
+    /// Returns the screen id last calibrated for `monitor`, if any.
     pub fn calibration_screen(&self, monitor: &MonitorKey) -> Option<u8> {
         self.calibration_screens
             .iter()
@@ -232,7 +239,7 @@ impl UiState {
             .push(MonitorScreen { monitor, screen_id });
     }
 
-    /// The kind of display last calibrated on `monitor`, if any.
+    /// Returns the kind of display last calibrated on `monitor`, if any.
     pub fn display_kind(&self, monitor: &MonitorKey) -> Option<DisplayKind> {
         self.display_kinds
             .iter()
@@ -246,7 +253,7 @@ impl UiState {
             .push(MonitorDisplayKind { monitor, kind });
     }
 
-    /// The unfinished firmware update recorded for the unit `uuid`, if any.
+    /// Returns the unfinished firmware update recorded for the unit `uuid`, if any.
     pub fn firmware_update(&self, uuid: [u8; 6]) -> Option<&FirmwareUpdateRecord> {
         self.firmware_updates.iter().find(|r| r.uuid == uuid)
     }
@@ -287,7 +294,7 @@ pub async fn ui_state_async() -> ConfigLoadResult<UiState> {
     }
 }
 
-/// Update the latest on-disk UI state without replacing unrelated fields.
+/// Updates the latest on-disk UI state without replacing unrelated fields.
 ///
 /// Writers are serialized through the atomic replacement, even if the awaiting
 /// future is cancelled. A corrupt or unreadable existing file is never overwritten.
@@ -439,6 +446,8 @@ pub async fn device_shot_delays_async() -> ConfigLoadResult<HashMap<[u8; 6], u16
     }
 }
 
+/// Saves the shot delay of every tracker, in milliseconds, replacing the saved map.
+///
 /// # Errors
 /// Returns an error if the config directory is unavailable, encoding fails,
 /// or writing the file fails.
@@ -454,6 +463,8 @@ pub async fn device_shot_delays_save_async(
     Ok(())
 }
 
+/// Saves the shot delay of one tracker, in milliseconds, keeping the other saved delays.
+///
 /// # Errors
 /// Returns an error if saving device shot delays fails.
 pub async fn device_shot_delay_save_async(uuid: [u8; 6], delay: u16) -> Result<(), ConfigError> {
@@ -520,6 +531,8 @@ pub async fn device_offsets_async() -> ConfigLoadResult<HashMap<[u8; 6], nalgebr
     }
 }
 
+/// Saves the zero of every tracker, replacing the saved map.
+///
 /// # Errors
 /// Returns an error if the config directory is unavailable, encoding fails,
 /// or writing the file fails.
@@ -536,7 +549,9 @@ pub async fn device_offsets_save_async(
 }
 
 /// Saves a screen (when given) and one tracker's zero, leaving other saved zeros alone.
-/// With no screen only the zero is written. If replacing the screen fails, the writer rolls back the offsets file.
+///
+/// With no screen, only the zero is written. If replacing the screen fails, the writer rolls back
+/// the offsets file.
 ///
 /// # Errors
 /// Returns an error if validation, encoding, or either file replacement fails.
@@ -622,7 +637,7 @@ fn replace_calibration_pair(
     Ok(())
 }
 
-/// Directory holding `screen_<id>.json`, one file per calibrated screen.
+/// Returns the directory holding `screen_<id>.json`, one file per calibrated screen.
 ///
 /// # Errors
 /// Returns an error if the user config directory is unavailable.
@@ -630,7 +645,7 @@ pub fn screens_dir() -> Result<PathBuf, ConfigError> {
     Ok(config_root()?.join("screens"))
 }
 
-/// File name of the calibration for screen `id` inside [`screens_dir`].
+/// Returns the file name of the calibration for screen `id` inside [`screens_dir`].
 pub fn screen_file_name(id: u8) -> String {
     format!("screen_{id}.json")
 }
@@ -766,6 +781,8 @@ pub async fn accessory_map_async() -> ConfigLoadResult<HashMap<[u8; 6], Accessor
     }
 }
 
+/// Saves the accessory map, replacing the saved one.
+///
 /// # Errors
 /// Returns an error if the config directory is unavailable, encoding fails,
 /// or writing the file fails.

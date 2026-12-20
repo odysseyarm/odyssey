@@ -1,6 +1,8 @@
-//! The optional 3D viewer owns a separate process: egui and Bevy both use winit,
-//! which permits only one event loop per process. A bounded command channel and
-//! a fixed-size stdin pipe carry the latest pose without blocking acquisition.
+//! The optional 3D viewer, which runs in a process of its own.
+//!
+//! egui and Bevy both use winit, which permits only one event loop per process. A bounded
+//! command channel and a fixed-size stdin pipe carry the latest pose without blocking
+//! acquisition.
 
 use std::io::{self, Read as _, Write as _};
 use std::process::{Child, ChildStdin, Command, Stdio};

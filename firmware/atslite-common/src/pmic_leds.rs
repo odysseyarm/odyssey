@@ -50,7 +50,7 @@ pub enum LedState {
 }
 
 impl LedState {
-    /// `(on_ms, off_ms)` of one blink cycle. `off_ms == 0` means solid.
+    /// Returns `(on_ms, off_ms)` of one blink cycle. `off_ms == 0` means solid.
     pub fn frames(self) -> (u64, u64) {
         match self {
             LedState::TurningOff | LedState::TurningOn => (100, 150),

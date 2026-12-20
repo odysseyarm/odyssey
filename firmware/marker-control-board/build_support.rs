@@ -1,3 +1,8 @@
+//! Linker setup shared by the marker board application and bootloader build scripts.
+//!
+//! Checks the flash layout in `memory-marker-control-board.kdl`, then writes `memory.x`,
+//! `layout.rs`, `owner_bonds.rs` and, for the bootloader, the `.bootloader_info` placement.
+
 use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::str::FromStr;

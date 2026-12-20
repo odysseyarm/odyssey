@@ -1,4 +1,5 @@
-//! Selected-tracker capture and acknowledged zero operations.
+//! Zero operations for the selected tracker: taking the sample from the moment of the shot,
+//! sending the command, and waiting for the hub to report the result.
 
 use std::time::Duration;
 

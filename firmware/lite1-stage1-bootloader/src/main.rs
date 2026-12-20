@@ -1,3 +1,9 @@
+//! Stage1 bootloader for lite1: verifies the active stage2 bootloader, locks its own flash and
+//! RAM through the SPU, and jumps to stage2.
+//!
+//! `embassy-boot` swaps a staged stage2 in before the check. The network core stays held off,
+//! and a fatal failure is retried a few times before stage1 halts.
+
 #![no_std]
 #![no_main]
 #![expect(

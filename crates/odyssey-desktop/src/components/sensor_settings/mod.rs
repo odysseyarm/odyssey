@@ -1,3 +1,6 @@
+//! The Device Settings panel of a device row: impact settings, sensor register tuning, and the
+//! transport mode selector.
+
 mod field_issue;
 mod gain_table;
 mod general_config;

@@ -1,3 +1,6 @@
+//! The `battery_model_inc!` macro, which builds an `nrf_fuel_gauge` battery model from the
+//! fields of a Zephyr `battery_model.inc`.
+
 #[macro_export]
 macro_rules! battery_model_inc {
     (

@@ -73,7 +73,9 @@ impl CostFunction for CostFn {
     }
 }
 
-/// Keep one reader across prompts so buffered input is not lost. EOF is not
+/// Waits for the user to press Enter.
+///
+/// Callers keep one reader across prompts so buffered input is not lost. EOF is not
 /// confirmation: unattended commands must not emit an unobserved calibration.
 async fn wait_for_enter(reader: &mut (impl AsyncBufRead + Unpin)) -> eros::Result<()> {
     let mut input = String::new();
@@ -227,8 +229,10 @@ pub(crate) async fn cmd_gyro_calib(
     Ok(())
 }
 
-/// Require every requested sample: dividing a short stream by the requested
-/// count would underestimate the bias.
+/// Averages `num_samples` gyroscope readings into a bias.
+///
+/// Every requested sample is required: dividing a short stream by the requested count would
+/// underestimate the bias.
 async fn collect_gyro_bias(
     samples: &mut (impl futures::Stream<Item = odyssey_usb::vm::ImuReport> + Unpin),
     num_samples: usize,

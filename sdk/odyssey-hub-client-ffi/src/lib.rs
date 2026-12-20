@@ -29,7 +29,7 @@
 //!
 //! Headers are generated with the `odyssey-hub-common` dependency parsed, so
 //! shared device layouts come from their Rust definitions, not from copies.
-//!
+
 /// The client handle and the calls it makes to the hub.
 ///
 /// Since: FFI SDK 0.1.0 (earliest tagged release).

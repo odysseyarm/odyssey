@@ -1,3 +1,9 @@
+//! Schemas and keys for the compact reports.
+//!
+//! `CompactReports` is the schema behind [`crate::DATA_SCHEMA_HASH`], and
+//! `report_schema_fingerprint` gives the per-report fingerprints that [`crate::v1::Hello`]
+//! carries in its extensions.
+
 use postcard_schema::Schema;
 use postcard_schema::schema::{DataModelType, NamedType};
 

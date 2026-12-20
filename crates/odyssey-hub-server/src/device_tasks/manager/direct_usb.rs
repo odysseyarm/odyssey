@@ -57,8 +57,8 @@ struct ProbedUsbDevice {
 }
 
 impl ProbedUsbDevice {
-    /// Firmware that picks its own transport streams over USB whenever a host has the
-    /// cable configured, which the probe itself proves.
+    /// Whether the unit streams over USB. Firmware that picks its own transport streams over
+    /// USB whenever a host has the cable configured, which the probe itself proves.
     fn streams_over_usb(&self) -> bool {
         self.transport_selection == TransportSelection::Automatic
             || self.transport_mode == TransportMode::Usb
@@ -185,7 +185,7 @@ impl UsbDeviceManager {
         self.spawn_direct_usb_handler(&metadata, probed).await;
     }
 
-    /// Connect and read the transport mode. The connection is kept if the unit turns out to
+    /// Connects and reads the transport mode. The connection is kept if the unit turns out to
     /// need a handler. A unit that answers but is not served is listed here.
     async fn probe_direct_usb_device(
         &mut self,
@@ -281,7 +281,7 @@ impl UsbDeviceManager {
             .await;
     }
 
-    /// Hand the USB control device to a handler that already exists for the unit, if it can
+    /// Hands the USB control device to a handler that already exists for the unit, if it can
     /// use it. Returns `true` when a handler exists (so the caller must not create another).
     async fn hand_to_existing_handler(
         &self,
@@ -445,7 +445,7 @@ impl UsbDeviceManager {
         spawn_bootloader_probe(netcore_probe_link, netcore_probe_commands);
     }
 
-    /// Reconcile direct USB disconnects by opaque `id()`, so a scan does not depend on
+    /// Reconciles direct USB disconnects by opaque `id()`, so a scan does not depend on
     /// re-probing every UUID successfully.
     pub(super) async fn reconcile_direct_usb_disconnects(&mut self, present: &PresentUsbDevices) {
         let missing_ids: Vec<String> = self

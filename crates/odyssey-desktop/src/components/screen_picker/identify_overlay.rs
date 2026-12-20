@@ -1,3 +1,5 @@
+//! The numbered overlay that Identify puts on every monitor for a moment.
+
 use std::time::Duration;
 
 use gpui::{

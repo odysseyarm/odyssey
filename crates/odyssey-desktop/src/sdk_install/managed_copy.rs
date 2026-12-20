@@ -1,3 +1,6 @@
+//! The SDK copy this app downloaded: putting a finished download in place, removing it, and
+//! finishing at the next start what a loaded library blocked.
+
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -50,8 +53,10 @@ fn removal_marker(dir: &Path) -> PathBuf {
     sibling(dir, "remove")
 }
 
-/// Include staged downloads and cleanup remnants so the UI's removal action
-/// remains available even when no library has reached its final location.
+/// Whether the app's data folder holds any copy of the SDK.
+///
+/// Staged downloads and cleanup remnants count, so the UI's removal action stays available
+/// even when no library has reached its final location.
 pub(crate) fn has_managed_copy() -> bool {
     managed_dir().is_some_and(|dir| {
         dir.exists()
@@ -75,7 +80,7 @@ fn remove_file_if_present(file: &Path) -> io::Result<()> {
     }
 }
 
-/// Invalidate an earlier completed download before deleting any of its files.
+/// Invalidates an earlier completed download before deleting any of its files.
 /// If cleanup fails halfway, startup must not activate that incomplete copy.
 #[cfg(any(feature = "sdk-download", test))]
 pub(super) fn prepare_staging(dir: &Path) -> io::Result<PathBuf> {

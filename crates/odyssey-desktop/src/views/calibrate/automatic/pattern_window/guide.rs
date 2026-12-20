@@ -1,3 +1,6 @@
+//! The marker placement guide in the pattern window: where the six markers go around the
+//! picture, from a preset or dragged freely, and which numbered edge of each faces the picture.
+
 use std::time::Instant;
 
 use gpui::{

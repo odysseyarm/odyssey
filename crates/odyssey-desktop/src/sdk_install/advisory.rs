@@ -1,3 +1,5 @@
+//! The warning shown when the SDK the app runs is not the version this build is tested with.
+
 use std::cmp::Ordering;
 use std::path::Path;
 

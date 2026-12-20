@@ -1,3 +1,6 @@
+//! The settings form of a PAG7661QN or PAG7665QN sensor: frame rate, exposure, gain,
+//! thresholds and, on the PAG7665QN, circle detection.
+
 use std::time::Duration;
 
 use eframe::egui;
@@ -36,7 +39,7 @@ pub(super) struct PagSensorSettingsForm {
 /// The effect of a click inside the form that the owner has to carry out.
 pub(super) enum PagAction {
     None,
-    /// Open integrated USB image inspection and camera calibration.
+    /// Opens integrated USB image inspection and camera calibration.
     CaptureImage,
 }
 
@@ -235,7 +238,7 @@ impl PagSensorSettingsForm {
         }
     }
 
-    /// Run `validate()` first.
+    /// Writes the form to the sensor's registers. Run `validate()` first.
     pub(super) async fn apply(&self, device: &VmDevice) -> Result<()> {
         let is_pag7665 = self.pag7665;
 

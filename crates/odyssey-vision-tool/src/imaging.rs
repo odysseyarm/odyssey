@@ -1,4 +1,5 @@
 //! Integrated USB image inspection and native-pixel mono/stereo calibration.
+//!
 //! A single supervised worker owns stream start, graceful stop and camera changes.
 //! Detection and solving run on the blocking pool, never on the egui thread.
 use std::sync::Arc;
@@ -181,9 +182,11 @@ impl ImageWindow {
         self.control.reboot_required()
     }
 
-    /// Called at the application boundary while the Tokio runtime is still
-    /// alive. Native calls cannot be aborted safely: retain and join them, and
-    /// await the sensor's explicit stop before the window/runtime is destroyed.
+    /// Stops the imaging worker and any running job before the window and runtime close.
+    ///
+    /// Called at the application boundary while the Tokio runtime is still alive. Native calls
+    /// cannot be aborted safely, so they are retained and joined, and the sensor's explicit
+    /// stop is awaited before the window or runtime is destroyed.
     pub(crate) fn shutdown(&mut self) -> Result<()> {
         if self.worker.is_none() && self.job.is_none() {
             return Ok(());

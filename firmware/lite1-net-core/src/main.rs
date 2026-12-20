@@ -1,3 +1,9 @@
+//! Network core firmware for lite1: an HCI bridge between the application core, over ICMSG,
+//! and the SoftDevice Controller.
+//!
+//! Packets travel in H4 framing. The net core answers the vendor version command itself, and
+//! answers a command it rejects with an HCI error event so the host gets its command credit back.
+
 #![no_std]
 #![no_main]
 #![recursion_limit = "256"]
@@ -190,7 +196,8 @@ async fn main(spawner: Spawner) {
 
     let icmsg_config = icmsg_config::get_icmsg_config();
     defmt::info!("{:?}", Debug2Format(&icmsg_config));
-    // SAFETY: Linker-defined ICMSG regions are aligned shared-memory allocations owned by this core and peer.
+    // SAFETY: Linker-defined ICMSG regions are aligned shared-memory allocations owned by this
+    // core and peer.
     let icmsg = unsafe {
         IcMsg::<_, _, { ALIGN }>::init(
             icmsg_config::get_icmsg_config(),

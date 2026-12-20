@@ -1,3 +1,5 @@
+//! Draws the YKUSH3 boards of the `devices` console, with the power state of each socket.
+
 use std::collections::HashSet;
 
 use ratatui::Frame;
@@ -148,7 +150,8 @@ fn boards(inventory: &Inventory) -> Vec<Board<'_>> {
                 board.ports[index] = Some(port);
             }
         } else {
-            // Yepkit top view numbers sockets 3/2/1 from top to bottom; host connector sits lower-left.
+            // Yepkit's top view numbers the sockets 3, 2, 1 from top to bottom, with the host
+            // connector at the lower left:
             // https://www.yepkit.com/uploads/images/cce26_YKUSH3_top.png
             let mut ports = [None; 3];
             if let Some(index) = port

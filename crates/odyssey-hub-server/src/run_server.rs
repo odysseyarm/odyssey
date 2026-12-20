@@ -1,3 +1,6 @@
+//! Startup and supervision of the hub: the local socket, the device tasks, the accessory
+//! manager and the gRPC services, wired together by [`run_server`].
+
 use std::collections::HashMap;
 use std::sync::Arc;
 

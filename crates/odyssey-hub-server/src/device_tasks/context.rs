@@ -1,3 +1,6 @@
+//! State every device task shares: the outboxes to the server, the user's calibrations,
+//! offsets and shot delays, and the table of running handlers.
+
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -75,14 +78,14 @@ impl Drop for RunningDevice {
 pub(super) type DeviceHandles = Arc<Mutex<HashMap<DeviceAddress, RunningDevice>>>;
 
 impl DeviceTaskContext {
-    /// Broadcast a device event. Having no subscribers is normal, so a failed send is ignored.
+    /// Broadcasts a device event. Having no subscribers is normal, so a failed send is ignored.
     pub(super) fn emit_device_event(&self, device: &Device, kind: DeviceEventKind) {
         let _ = self
             .event_sender
             .send(Event::DeviceEvent(DeviceEvent(device.clone(), kind)));
     }
 
-    /// Tell the server's device list about a change. The list outlives every task, so a
+    /// Tells the server's device list about a change. The list outlives every task, so a
     /// failed send only happens during shutdown and is ignored.
     pub(super) async fn send_message(&self, message: Message) {
         let _ = self.message_channel.send(message).await;

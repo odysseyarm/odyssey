@@ -331,7 +331,7 @@ impl FirmwareUpdateManager {
 
     /// The units to continue now, without a click: those in stage2 DFU mode with a record
     /// whose update is not running or finished. Each time a unit enters DFU mode it is
-    /// returned once; after that only the user's click starts it again.
+    /// returned once. After that only the user's click starts it again.
     fn units_to_resume(&self) -> Vec<Device> {
         let devices = self.devices();
         let in_dfu: HashSet<_> = devices
@@ -375,7 +375,7 @@ impl FirmwareUpdateManager {
         }
     }
 
-    /// Claim a device for the lifetime of one update. State and claim change
+    /// Claims a device for the lifetime of one update. State and claim change
     /// under one lock, so two clicks cannot start competing transfers.
     pub(super) fn try_claim(&self, uuid: [u8; 6]) -> Option<UpdateClaim> {
         let mut states = self.states.lock();

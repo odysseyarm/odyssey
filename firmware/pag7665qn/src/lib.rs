@@ -1,3 +1,9 @@
+//! Async driver for the PixArt PAG7665QN object-tracking image sensor over SPI.
+//!
+//! [`Pag7665Qn`] tracks the sensor mode (idle, image or object) at the type level or at runtime,
+//! reads detected objects or full 320×240 frames, and configures exposure, gain, area bounds,
+//! circle detection and the region of interest.
+
 #![no_std]
 
 use core::convert::Infallible;
@@ -15,7 +21,7 @@ use mode::{Mode, ModeT};
 use spi::Pag7665QnSpi;
 use types::{CircleParams, IntOStatus, Roi};
 
-/// Maximum time spent waiting for a sensor-controlled mode or report-buffer handshake.
+/// Polls, 1 ms apart, before a sensor-controlled mode or report-buffer handshake times out.
 const HANDSHAKE_POLLS: usize = 100;
 
 // PAG7665QN register addresses, bank 0x00 unless noted.
@@ -89,7 +95,9 @@ mod regs {
     }
 }
 
-/// PAG7665QN driver. `M` tracks the sensor mode, either at the type level ([`mode::Idle`],
+/// PAG7665QN driver.
+///
+/// `M` tracks the sensor mode, either at the type level ([`mode::Idle`],
 /// [`mode::Image`], [`mode::Object`]) or at runtime ([`Mode`]). The selected register bank is
 /// cached so repeated accesses to the same bank skip the bank-select write.
 #[derive(Debug)]
@@ -294,8 +302,13 @@ impl<I: Interface, D: DelayNs, M: ModeT> Pag7665Qn<I, D, M> {
         Err(Error::Timeout)
     }
 
+    /// Switches the sensor to `new_mode`, through idle when needed, and returns the driver typed
+    /// for that mode.
+    ///
     /// # Errors
-    /// Returns an interface error on SPI failure or [`Error::Timeout`] if sensor does not acknowledge the mode.
+    ///
+    /// Returns an interface error on SPI failure or [`Error::Timeout`] if the sensor does not
+    /// acknowledge the mode.
     pub async fn switch_mode<N: ModeT>(
         mut self,
         new_mode: N,
@@ -475,7 +488,9 @@ impl<I: Interface, D: DelayNs, M: mode::IsIdle> Pag7665Qn<I, D, M> {
     /// Writes SENSOR_FRAME_RATE (0x13). The sensor must be idle.
     ///
     /// # Errors
-    /// Returns a mode error if runtime mode is not idle, or an interface error if register access fails.
+    ///
+    /// Returns a mode error if the runtime mode is not idle, or an interface error if register
+    /// access fails.
     pub async fn set_sensor_fps(
         &mut self,
         value: u8,
@@ -494,8 +509,8 @@ impl<I: Interface, D: DelayNs, M: mode::IsIdle> Pag7665Qn<I, D, M> {
     ///
     /// # Errors
     ///
-    /// Returns a mode error if runtime mode is not idle, or an interface error if register access fails.
-    ///
+    /// Returns a mode error if the runtime mode is not idle, or an interface error if register
+    /// access fails.
     pub async fn set_sensor_exposure_us(
         &mut self,
         led_always_on: bool,
@@ -512,9 +527,10 @@ impl<I: Interface, D: DelayNs, M: mode::IsIdle> Pag7665Qn<I, D, M> {
 
     /// Writes the analog gain (SENSOR_GAIN, 0x68). The sensor must be idle.
     ///
-    ///
     /// # Errors
-    /// Returns a mode error if runtime mode is not idle, or an interface error if register access fails.
+    ///
+    /// Returns a mode error if the runtime mode is not idle, or an interface error if register
+    /// access fails.
     pub async fn set_sensor_gain(
         &mut self,
         x: u8,
@@ -527,9 +543,10 @@ impl<I: Interface, D: DelayNs, M: mode::IsIdle> Pag7665Qn<I, D, M> {
 
     /// Writes the object area lower bound (0x6E-0x6F, little-endian). The sensor must be idle.
     ///
-    ///
     /// # Errors
-    /// Returns a mode error if runtime mode is not idle, or an interface error if register access fails.
+    ///
+    /// Returns a mode error if the runtime mode is not idle, or an interface error if register
+    /// access fails.
     pub async fn set_area_lower_bound(
         &mut self,
         x: u16,
@@ -542,9 +559,10 @@ impl<I: Interface, D: DelayNs, M: mode::IsIdle> Pag7665Qn<I, D, M> {
 
     /// Writes the object area upper bound (0x70-0x71, little-endian). The sensor must be idle.
     ///
-    ///
     /// # Errors
-    /// Returns a mode error if runtime mode is not idle, or an interface error if register access fails.
+    ///
+    /// Returns a mode error if the runtime mode is not idle, or an interface error if register
+    /// access fails.
     pub async fn set_area_upper_bound(
         &mut self,
         x: u16,
@@ -557,9 +575,10 @@ impl<I: Interface, D: DelayNs, M: mode::IsIdle> Pag7665Qn<I, D, M> {
 
     /// Writes OBJ_LIGHT_THRD (0x6D). The sensor must be idle.
     ///
-    ///
     /// # Errors
-    /// Returns a mode error if runtime mode is not idle, or an interface error if register access fails.
+    ///
+    /// Returns a mode error if the runtime mode is not idle, or an interface error if register
+    /// access fails.
     pub async fn set_light_threshold(
         &mut self,
         x: u8,
@@ -572,9 +591,10 @@ impl<I: Interface, D: DelayNs, M: mode::IsIdle> Pag7665Qn<I, D, M> {
 
     /// Writes the circle detection ratio bounds. The sensor must be idle.
     ///
-    ///
     /// # Errors
-    /// Returns a mode error if runtime mode is not idle, or an interface error if register access fails.
+    ///
+    /// Returns a mode error if the runtime mode is not idle, or an interface error if register
+    /// access fails.
     pub async fn set_circle_params(
         &mut self,
         params: CircleParams,
@@ -594,8 +614,11 @@ impl<I: Interface, D: DelayNs, M: mode::IsIdle> Pag7665Qn<I, D, M> {
 
     /// Writes the ROI registers (0x72-0x76). Bit 8 of each X coordinate goes into ROI_CTRL. The
     /// sensor must be idle.
+    ///
     /// # Errors
-    /// Returns a mode error if runtime mode is not idle, or an interface error if register access fails.
+    ///
+    /// Returns a mode error if the runtime mode is not idle, or an interface error if register
+    /// access fails.
     pub async fn set_roi(&mut self, roi: Roi) -> Result<(), Error<I::Error, Infallible, M::Error>> {
         self.mode.is_idle().map_err(Error::ModeError)?;
         self._set_bank(0x00).await?;
@@ -617,7 +640,9 @@ impl<I: Interface, D: DelayNs, M: mode::IsIdle> Pag7665Qn<I, D, M> {
 
 impl<I: Interface, D: DelayNs, M: mode::IsImage> Pag7665Qn<I, D, M> {
     /// Waits on INT_O until a frame is ready, then reads the 320×240 image into `image`.
+    ///
     /// # Errors
+    ///
     /// Returns an interface, INT_O wait, or mode error.
     pub async fn wait_for_image<O: digital::Wait>(
         &mut self,
@@ -639,14 +664,15 @@ impl<I: Interface, D: DelayNs, M: mode::IsImage> Pag7665Qn<I, D, M> {
     /// even if locking or the image read fails. Callers can poll this with their own deadline
     /// without cancelling an in-progress SPI transaction.
     ///
-    /// This keeps the existing 320×240 image-report contract. The encoding of SENSOR_SIZE_SEL
-    /// is undocumented here, so other selector values have no verified physical-size mapping.
-    /// SPI reads transfer exactly the requested byte count or return an interface error, and
-    /// the current interface exposes no actual frame length to validate a different image
-    /// size. Do not reinterpret a shorter image as 320×240.
+    /// The image is always read as 320×240. The encoding of SENSOR_SIZE_SEL is not documented,
+    /// so other selector values have no verified size. SPI reads transfer exactly the requested
+    /// byte count or return an interface error, and the interface reports no frame length to
+    /// check a different size against. Do not reinterpret a shorter image as 320×240.
     ///
     /// # Errors
-    /// Returns an interface error, mode error, or [`Error::Timeout`] if report-buffer locking times out.
+    ///
+    /// Returns an interface error, mode error, or [`Error::Timeout`] if report-buffer locking
+    /// times out.
     pub async fn try_get_image<EO>(
         &mut self,
         image: &mut [u8; 320 * 240],
@@ -684,8 +710,9 @@ impl<I: Interface, D: DelayNs, M: mode::IsObject> Pag7665Qn<I, D, M> {
     /// of objects detected.
     ///
     /// # Errors
-    /// Returns an interface error, INT_O wait error, or mode error.
-    /// Also returns [`Error::Timeout`] if object report handshake times out.
+    ///
+    /// Returns an interface error, INT_O wait error, or mode error. Also returns
+    /// [`Error::Timeout`] if the object report handshake times out.
     pub async fn wait_for_objects<O: digital::Wait>(
         &mut self,
         interrupt: &mut Pag7665QnInterrupt<O>,
@@ -700,16 +727,19 @@ impl<I: Interface, D: DelayNs, M: mode::IsObject> Pag7665Qn<I, D, M> {
         }
     }
 
-    /// Get a frame of object data if ready. Returns the number of objects that were detected, or
-    /// `Ok(None)` if no object data was ready. Use [`Pag7665QnInterrupt::wait`] to wait until a
-    /// frame is ready.
+    /// Reads a frame of object data if one is ready.
+    ///
+    /// Returns the number of objects detected, or `Ok(None)` if no object data was ready. Use
+    /// [`Pag7665QnInterrupt::wait`] to wait until a frame is ready.
     ///
     /// In object mode the sensor raises frame-ready only for a frame with at least one
     /// qualifying object (firmware datasheet V0.75, section 4.6.4). A frame without objects
     /// produces no report, so a returned count is expected to be at least one.
     ///
     /// # Errors
-    /// Returns an interface error, mode error, [`Error::InvalidObjectCount`] for counts above 16, or [`Error::Timeout`] if report handshake times out.
+    ///
+    /// Returns an interface error, mode error, [`Error::InvalidObjectCount`] for counts above 16,
+    /// or [`Error::Timeout`] if the report handshake times out.
     pub async fn try_get_objects<EO>(
         &mut self,
         obj: &mut [types::Object; 16],
@@ -783,7 +813,9 @@ impl<I: Interface, D: DelayNs> Pag7665Qn<I, D, Mode> {
     /// Switches the sensor mode and updates this driver's mode.
     ///
     /// # Errors
-    /// Returns an interface error or [`Error::Timeout`] if the sensor does not acknowledge the mode.
+    ///
+    /// Returns an interface error or [`Error::Timeout`] if the sensor does not acknowledge the
+    /// mode.
     pub async fn switch_mode_mut(
         &mut self,
         new_mode: Mode,
@@ -809,7 +841,10 @@ impl<I: Interface, D: DelayNs> Pag7665Qn<I, D, Mode> {
     /// cannot turn restoration into a no-op. Mode restoration is attempted even when
     /// releasing the report buffer fails.
     ///
-    /// Returns an interface error or [`Error::Timeout`] if the sensor does not acknowledge object mode.
+    /// # Errors
+    ///
+    /// Returns an interface error or [`Error::Timeout`] if the sensor does not acknowledge object
+    /// mode.
     pub async fn restore_object_mode(
         &mut self,
     ) -> Result<(), Error<I::Error, Infallible, Infallible>> {
@@ -863,6 +898,7 @@ pub trait Interface {
     }
 
     /// Reads INTO_Status (0x04) and logs its error bit. The caller must have selected bank 0x00.
+    ///
     /// # Errors
     /// Returns the interface error if the status read fails.
     async fn int_o_status(&mut self) -> Result<IntOStatus, Self::Error> {
@@ -904,7 +940,7 @@ pub enum Error<I, O, M> {
     ModeError(M),
     /// The sensor reported more objects than its 16-object output buffer can hold.
     InvalidObjectCount(u8),
-    /// The sensor did not acknowledge a mode/report handshake within 100 ms.
+    /// The sensor did not acknowledge a mode or report handshake within about 100 ms.
     Timeout,
 }
 

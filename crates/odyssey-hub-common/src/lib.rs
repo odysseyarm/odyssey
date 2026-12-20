@@ -1,3 +1,6 @@
+//! Types shared by the hub server, its client SDKs, and the apps built on them: devices, events,
+//! accessories, firmware versions, and the settings files in the user config directory.
+
 uniffi::setup_scaffolding!();
 
 pub mod accessory;

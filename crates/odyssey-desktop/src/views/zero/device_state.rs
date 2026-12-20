@@ -1,4 +1,7 @@
-//! Task transitions are independent of the window and device transport.
+//! One tracker's state in the zero window: whether a shot is armed, the operation in flight, the
+//! alignment, and the last error.
+//!
+//! The transitions here depend on neither the window nor the device's transport.
 
 use crate::workspace::Alignment;
 

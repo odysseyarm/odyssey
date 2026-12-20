@@ -51,9 +51,11 @@ impl Transport {
         })
     }
 
-    /// A unit over in-process channels of whole transfers. What the host sends comes out of the
-    /// receiver paired with `writer`, and what is put into the sender paired with `incoming`
-    /// arrives as if from the unit. Dropping that sender closes the link.
+    /// A unit over in-process channels of whole transfers.
+    ///
+    /// What the host sends comes out of the receiver paired with `writer`, and what is put into
+    /// the sender paired with `incoming` arrives as if from the unit. Dropping that sender
+    /// closes the link.
     #[cfg(any(test, feature = "sim"))]
     pub(super) fn from_channels(
         writer: mpsc::Sender<Vec<u8>>,
@@ -134,9 +136,10 @@ impl Transport {
         }
     }
 
-    /// The unit with BLE address `address` (little-endian, as on air: the order of the unit's
-    /// uuid), over the host's own Bluetooth adapter. The host must be one of the unit's bonds.
-    /// Dropping the transport closes the link.
+    /// The unit with BLE address `address`, over the host's own Bluetooth adapter.
+    ///
+    /// The address is little-endian, as on air: the order of the unit's UUID. The host must be
+    /// one of the unit's bonds. Dropping the transport closes the link.
     ///
     /// # Errors
     /// Returns the socket error when the unit cannot be reached, does not accept the channels,

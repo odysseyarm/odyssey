@@ -1,3 +1,6 @@
+//! Marker output state: the mode (auto, on or off), the lease that host demand writes hold in
+//! auto mode, and the status LED pattern.
+
 use odyssey_protocol::marker_control::{LEASE_MILLIS, Mode, WriteError, parse_demand};
 
 #[derive(Debug, Default)]
@@ -62,7 +65,7 @@ impl OutputState {
         }
     }
 
-    /// Short clicks cycle Auto → On → Off → Auto. A button held at boot is ignored.
+    /// Cycles the mode Auto → On → Off → Auto, as a short button click does.
     pub fn click(&mut self) {
         self.set_mode(match self.mode {
             Mode::Auto => Mode::On,
@@ -94,9 +97,11 @@ impl OutputState {
     }
 }
 
-/// Status LED colour. The RGB LED is common-anode to V3 behind low-side N-FETs, driven
-/// from PCAL6408A P5 (red), P6 (green), P7 (blue). Schematic 117-27606 rev B sheet 3.
-/// The expander has no PWM, so colours are on/off mixes.
+/// Status LED colour.
+///
+/// The RGB LED is common-anode to V3 behind low-side N-FETs, driven from PCAL6408A P5 (red),
+/// P6 (green), P7 (blue). Schematic 117-27606 rev B sheet 3. The expander has no PWM, so colours
+/// are on/off mixes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Led {
     Off,

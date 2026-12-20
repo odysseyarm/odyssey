@@ -1,3 +1,6 @@
+//! `cargo xtask autocalib`: the scale board's print artwork and the checked-in Orbbec SDK
+//! bindings of crates/odyssey-autocalib.
+
 mod artwork;
 mod orbbec_ffi;
 
@@ -33,9 +36,11 @@ pub(crate) enum Cmd {
     /// variants, so it emits each reached enum in full and the constants nothing
     /// references are then dropped.
     OrbbecFfi {
-        /// The `include/` directory of the official `OrbbecSDK` v2.10.6 release
-        /// archive (or of a `CMake` install of that tag). The raw source tree is not
-        /// enough: `libobsensor/h/Export.h` only exists after the SDK's `CMake` step.
+        /// The `include/` directory of the official `OrbbecSDK` v2.10.6 release archive, or of
+        /// a `CMake` install of that tag.
+        ///
+        /// The raw source tree is not enough: `libobsensor/h/Export.h` only exists after the
+        /// SDK's `CMake` step.
         include: PathBuf,
     },
 }

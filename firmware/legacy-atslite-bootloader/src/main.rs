@@ -1,3 +1,9 @@
+//! Stage2 bootloader for the legacy ATSlite: runs pending net core updates, picks the
+//! application bank to boot, and serves USB DFU when asked to or when no application can boot.
+//!
+//! DFU writes an application image to the bank that is not active, and a net core or bootloader
+//! image to the shared DFU region. Stage1 swaps a staged bootloader in on the next boot.
+
 #![expect(
     unsafe_code,
     reason = "bootloader accesses linker-defined flash/SRAM and hardware registers"
@@ -58,10 +64,10 @@ const APP_DFU_FLAG_MAGIC: u32 = 0xDF00B071;
 const NETCORE_DFU_MAGIC: u32 = 0x4E45_5444; // "NETD"
 const ERASED_WORD: u32 = 0xFFFF_FFFF;
 
-// PCD region in ICMSG shared SRAM (app core RX region) for netcore DFU
+// PCD region for net core DFU, in the ICMSG shared SRAM (the app core's RX region).
 const PCD_REGION_ADDR: u32 = 0x20070000;
 
-// App DFU flag in high RAM (separate from PCD region)
+// App DFU flag in high RAM, outside the PCD region.
 const APP_DFU_FLAG_ADDR: u32 = 0x2006FF00;
 
 fn get_pcd_region() -> &'static PcdRegion {
@@ -69,8 +75,9 @@ fn get_pcd_region() -> &'static PcdRegion {
     unsafe { PcdRegion::at(PCD_REGION_ADDR as usize) }
 }
 
-/// False while stage1 waits for the application to confirm a stage2 trial. The DFU region then
-/// holds the stage2 that a revert copies back, so net-core and bootloader writes must not touch it.
+/// Returns `false` while stage1 waits for the application to confirm a stage2 trial. The DFU
+/// region then holds the stage2 that a revert copies back, so net-core and bootloader writes must
+/// not touch it.
 fn stage1_is_confirmed() -> bool {
     unsafe extern "C" {
         static __stage1_state_start: u32;
@@ -81,7 +88,8 @@ fn stage1_is_confirmed() -> bool {
 }
 
 fn get_app_dfu_flag() -> &'static mut AppDfuFlag {
-    // SAFETY: linker-reserved high SRAM is aligned and remains exclusively owned by app DFU flag until reset.
+    // SAFETY: linker-reserved high SRAM is aligned and remains exclusively owned by app DFU flag
+    // until reset.
     unsafe { &mut *(APP_DFU_FLAG_ADDR as *mut AppDfuFlag) }
 }
 
@@ -137,7 +145,7 @@ impl<'d> DualBankFlashWriter<'d> {
                     &__bootloader_app_b_end as *const u32 as usize,
                 ),
                 DfuTarget::NetCore => {
-                    // Netcore DFU writes to the shared DFU region
+                    // Net core DFU writes to the shared DFU region.
                     let start = &__bootloader_dfu_region_start as *const u32 as usize;
                     let end = start
                         + (&raw const __netcore_primary_end as usize
@@ -145,7 +153,7 @@ impl<'d> DualBankFlashWriter<'d> {
                     (start, end)
                 }
                 DfuTarget::Bootloader => {
-                    // Bootloader DFU writes to the shared DFU region (swap-based update)
+                    // Bootloader DFU writes to the shared DFU region, which stage1 swaps in.
                     let start = &__bootloader_dfu_region_start as *const u32 as usize;
                     let end = start
                         + (&raw const __stage2_bootloader_end as usize
@@ -295,7 +303,7 @@ impl<'d> FirmwareWriter for DualBankFlashWriter<'d> {
             target
         );
 
-        // Persist which bank should be preferred on next boot.
+        // The bank written last is preferred on the next boot.
         let actual_target = self.map_target(target);
         let target_slot = match actual_target {
             DfuTarget::AppBankA => SLOT_A,
@@ -312,7 +320,7 @@ impl<'d> FirmwareWriter for DualBankFlashWriter<'d> {
                 // SAFETY: linker symbol identifies start of DFU flash partition.
                 let dfu_addr = unsafe { &__bootloader_dfu_region_start as *const u32 as u32 };
 
-                // Set PCD command in RAM (for soft reset)
+                // The RAM copy covers a soft reset.
                 let pcd = get_pcd_region();
                 pcd.status.clear();
                 pcd.cmd.set_update(dfu_addr, self.netcore_dfu_size as u32);
@@ -327,7 +335,7 @@ impl<'d> FirmwareWriter for DualBankFlashWriter<'d> {
                     padded
                 );
 
-                // Preserve metadata across host-issued USB reset.
+                // The flash copy survives the USB reset the host issues next.
                 if let Err(_) =
                     persist_netcore_dfu_info(self.flash, dfu_addr, self.netcore_dfu_size as u32)
                 {
@@ -466,7 +474,7 @@ fn select_boot_bank(
     (offset, name, state, failure)
 }
 
-/// Check if bootloader should enter DFU mode by reading the state partition
+/// Returns whether the state partition requests DFU.
 fn check_dfu_state(
     flash: &Mutex<embassy_sync::blocking_mutex::raw::NoopRawMutex, RefCell<Nvmc<'_>>>,
 ) -> bool {
@@ -646,7 +654,7 @@ fn persist_netcore_dfu_info(
     )
 }
 
-/// Record how many times the copy has been started for the persisted command.
+/// Records how many times the copy has been started for the persisted command.
 fn persist_netcore_copy_attempt(
     flash: &Mutex<embassy_sync::blocking_mutex::raw::NoopRawMutex, RefCell<Nvmc<'_>>>,
     dfu_addr: u32,
@@ -664,7 +672,7 @@ fn persist_netcore_copy_attempt(
     )
 }
 
-/// Background task to feed the watchdog
+/// Feeds the watchdog every 30 s.
 #[embassy_executor::task]
 async fn watchdog_feeder(mut wdt_handle: embassy_nrf::wdt::WatchdogHandle) {
     use embassy_time::{Duration, Timer};
@@ -749,8 +757,7 @@ async fn main(spawner: Spawner) -> ! {
     // }
     // embassy_time::Timer::after(embassy_time::Duration::from_millis(5000)).await;
 
-    // Check if network core DFU is pending via PCD
-    // First check any status left by the netcore bootloader, then populate RAM from flash
+    // Read any status the netcore bootloader left, then restore the RAM command from flash.
     let pcd = get_pcd_region();
 
     if pcd.status.is_valid() {
@@ -771,7 +778,7 @@ async fn main(spawner: Spawner) -> ! {
         }
     }
 
-    // If there is no RAM command, repopulate from flash (survives reset)
+    // The RAM command is lost on a hard reset. Flash keeps a copy.
     if !pcd.cmd.is_valid() {
         unsafe {
             unsafe extern "C" {
@@ -781,7 +788,6 @@ async fn main(spawner: Spawner) -> ! {
             let netcore_magic = core::ptr::read_volatile((state_addr + 12) as *const u32);
 
             if netcore_magic == NETCORE_DFU_MAGIC {
-                // Read from flash and populate PCD in RAM
                 let dfu_addr = core::ptr::read_volatile((state_addr + 16) as *const u32);
                 let dfu_size = core::ptr::read_volatile((state_addr + 20) as *const u32);
 
@@ -870,7 +876,7 @@ async fn main(spawner: Spawner) -> ! {
         }
     }
 
-    // Start network core if there's a pending DFU update
+    // Run the netcore bootloader for a pending update.
     if netcore_dfu_pending && stage1_is_confirmed() {
         defmt::info!("Network core DFU pending, starting network core bootloader");
         use embassy_nrf::pac::reset::vals::Forceoff;
@@ -948,8 +954,8 @@ async fn main(spawner: Spawner) -> ! {
         defmt::info!("Network core bootloader started");
 
         // The net core reports its own copy failures, so this only bounds a net
-        // core that never answers. shortcut: 30 s assumes a ~10 s copy
-        // (estimated, not measured), raise it if a good install is cut off.
+        // core that never answers. The 30 s limit assumes a copy of about 10 s, which is
+        // estimated, not measured. Raise it if a good install is cut off.
         let poll = async {
             let mut ticks: u32 = 0;
             const MAX_TICKS: u32 = 300; // 30 s at 100 ms per tick
@@ -1031,7 +1037,7 @@ async fn main(spawner: Spawner) -> ! {
         should_enter_dfu = false;
         ram_dfu_request = false;
         dfu_flagged = false;
-        // Clear SWAP_MAGIC so we don't loop in DFU.
+        // Clear SWAP_MAGIC, otherwise every boot lands in DFU.
         let mut state = read_boot_state(&flash);
         state.boot_counter = 0;
         let _ = write_boot_state(&flash, &state);
@@ -1078,7 +1084,7 @@ async fn main(spawner: Spawner) -> ! {
             serial_buf[i * 2] = HEX[(b >> 4) as usize];
             serial_buf[i * 2 + 1] = HEX[(b & 0xf) as usize];
         }
-        // SAFETY: serial_buf contains only ASCII hex digits
+        // SAFETY: serial_buf contains only ASCII hex digits.
         let serial = unsafe { core::str::from_utf8_unchecked(serial_buf) };
 
         // Own product id so the host can tell the bootloader from the
@@ -1175,8 +1181,7 @@ async fn main(spawner: Spawner) -> ! {
         }
     }
 
-    // Stop the network core before booting the app to prevent double initialization
-    // The app will start the network core itself
+    // The app starts the network core itself. Leaving it running would initialize it twice.
     {
         use embassy_nrf::pac::reset::vals::Forceoff;
 
@@ -1188,7 +1193,7 @@ async fn main(spawner: Spawner) -> ! {
         defmt::info!("Network core stopped");
     }
 
-    // Lock the locked RAM region before booting to prevent app from tampering
+    // Locked RAM is made read-only so the app cannot tamper with it.
     {
         unsafe extern "C" {
             static __locked_ram_start: u32;
@@ -1205,14 +1210,14 @@ async fn main(spawner: Spawner) -> ! {
             locked_ram_end
         );
 
-        // Calculate which RAM region(s) to lock (each region is 8KB on nRF5340)
+        // nRF5340 SPU RAM regions are 8 KiB.
         const REGION_SIZE: usize = 8192;
         let start_region = (locked_ram_start - 0x2000_0000) / REGION_SIZE;
         let end_region = (locked_ram_end - 0x2000_0000 + REGION_SIZE - 1) / REGION_SIZE;
 
         for region in start_region..end_region {
             spu.ramregion(region).perm().modify(|w| {
-                w.set_write(false); // Lock writes
+                w.set_write(false);
             });
             defmt::info!("Locked RAM region {}", region);
         }

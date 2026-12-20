@@ -93,6 +93,8 @@ impl Pattern {
         })
     }
 
+    /// Checks the pattern's parameters.
+    ///
     /// # Errors
     ///
     /// Returns an error if any aim-pattern parameter is invalid.
@@ -237,7 +239,7 @@ fn along(points: &[[f64; 2]], s: f64, closed: bool) -> [f64; 2] {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Handling {
-    /// Physiological tremor amplitude. Real hands shake around 8–12 Hz.
+    /// Physiological tremor amplitude. Real hands shake around 8 to 12 Hz.
     pub tremor_deg: f64,
     pub tremor_hz: f64,
     /// Slow wander of the aim.
@@ -262,6 +264,8 @@ impl Default for Handling {
 const RECOIL_DECAY_S: f64 = 0.12;
 
 impl Handling {
+    /// Checks the handling parameters.
+    ///
     /// # Errors
     ///
     /// Returns an error if any handling parameter is invalid.
@@ -329,6 +333,8 @@ pub enum Movement {
 }
 
 impl Movement {
+    /// Checks the movement parameters.
+    ///
     /// # Errors
     ///
     /// Returns an error if movement parameters are invalid.

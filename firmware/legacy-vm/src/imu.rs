@@ -1,3 +1,6 @@
+//! BMI270 IMU of the VM on SPI, with its 39.0625 µs sensor timestamps converted to
+//! microseconds.
+
 use core::convert::Infallible;
 
 use bmi2::bmi2_async::Bmi2;

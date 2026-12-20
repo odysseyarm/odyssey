@@ -1,4 +1,6 @@
-//! Suspiciously unsafe things
+//! Static storage for the futures of the logger tasks, so the panic handler can poll them by hand.
+//!
+//! `declare_static_future!` sizes the storage from the task function's future type.
 
 pub(super) const fn fut_size<T, F, Fut>(_: F) -> usize
 where
@@ -46,21 +48,23 @@ macro_rules! declare_static_future {
                         fut: UnsafeCell::new(MaybeUninit::uninit()),
                     }
                 }
-                /// Writes future into static storage.
+                /// Writes the future into static storage.
                 ///
                 /// # Safety
-                /// Caller must call once, with future matching task function used by this declaration.
-                /// Future must remain exclusively polled after initialization.
+                ///
+                /// The caller must call this once, with a future returned by the task function
+                /// this declaration names. Only one poller may poll the future afterwards.
                 pub(super) unsafe fn init<Fut>(&self, f: Fut) {
                     unsafe {
                         self.fut.get().cast::<Fut>().write(f);
                         self.is_init.store(true, Ordering::Release);
                     }
                 }
-                /// Returns pinned static future after initialization.
+                /// Returns the pinned static future, or `None` before [`Self::init`].
                 ///
                 /// # Safety
-                /// Caller must ensure returned future is not polled concurrently or moved.
+                ///
+                /// The caller must not poll the returned future concurrently or move it.
                 pub(super) unsafe fn get(
                     &self,
                 ) -> Option<Pin<&'static mut impl Future<Output = !>>> {

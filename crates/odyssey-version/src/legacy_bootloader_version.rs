@@ -1,6 +1,10 @@
-/// Migration identity for shipped bootloader counters. Unknown counters stay unknown.
+//! Versions reserved for bootloaders and net cores that shipped with a bare release counter
+//! instead of a version.
+
+/// Returns the version that stands for a shipped bootloader counter, or `None` for an
+/// unknown counter.
 ///
-/// `0.0.1` through `0.0.5` identify counter releases, not their Cargo versions.
+/// `0.0.1` to `0.0.5` identify counter releases, not their Cargo versions.
 pub const fn legacy_bootloader_version(counter: u16) -> Option<[u32; 3]> {
     match counter {
         1..=5 => Some([0, 0, counter as u32]),
@@ -8,7 +12,9 @@ pub const fn legacy_bootloader_version(counter: u16) -> Option<[u32; 3]> {
     }
 }
 
-/// Historical counter tag for a reserved migration identity, never a new release.
+/// Returns the shipped bootloader counter that a reserved version stands for, or `None`.
+///
+/// The reserved versions never name a new release.
 pub const fn legacy_bootloader_counter(version: [u32; 3]) -> Option<u16> {
     match version {
         [0, 0, patch @ 1..=5] => Some(patch as u16),
@@ -16,10 +22,11 @@ pub const fn legacy_bootloader_counter(version: [u32; 3]) -> Option<u16> {
     }
 }
 
-/// Historical counter tag of a published net core, never a new release.
+/// Returns the counter of a published net core that a reserved version stands for, or `None`.
 ///
-/// A net core that reports counter `N` over the counter-only HCI command is `0.0.N`;
-/// `0.0.1` through `0.0.3` are the published `-netcore-v1` through `-netcore-v3`.
+/// A net core that reports counter `N` over the counter-only HCI command is `0.0.N`.
+/// `0.0.1` to `0.0.3` are the published `-netcore-v1` to `-netcore-v3`. The reserved versions
+/// never name a new release.
 pub const fn legacy_netcore_counter(version: [u32; 3]) -> Option<u16> {
     match version {
         [0, 0, patch @ 1..=3] => Some(patch as u16),

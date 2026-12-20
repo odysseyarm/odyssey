@@ -1,3 +1,6 @@
+//! Bootloader for the legacy VM: lets `embassy-boot` swap in a pending update, serves USB DFU
+//! after the application requests a DFU detach, and otherwise jumps to the application.
+
 #![expect(
     unsafe_code,
     reason = "bootloader entry accesses Cortex-M hardware registers"
@@ -112,7 +115,8 @@ fn main() -> ! {
         ));
     }
 
-    // SAFETY: bootloader owns Cortex-M peripherals after app has returned; active_offset is aligned linked vector table.
+    // SAFETY: bootloader owns Cortex-M peripherals after app has returned; active_offset is
+    // aligned linked vector table.
     unsafe {
         let mut p = cortex_m::Peripherals::steal();
         cortex_m::interrupt::disable();

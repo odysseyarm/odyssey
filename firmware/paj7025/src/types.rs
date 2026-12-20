@@ -1,3 +1,5 @@
+//! Object record layouts in the sensor's output buffer.
+
 use arbitrary_int::*;
 use bitbybit::bitfield;
 use bytemuck::{Pod, Zeroable};

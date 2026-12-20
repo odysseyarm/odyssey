@@ -1,3 +1,6 @@
+//! ICM-42688-P IMU on SPIM4: FIFO reads timed by a 32 kHz CLKIN that a timer generates, and the
+//! reporter that sums the 1 kHz samples into reports.
+
 use embassy_nrf::gpio::{Input, Level, Output, OutputDrive, Pin, Pull};
 use embassy_nrf::gpiote::{self, OutputChannelPolarity};
 use embassy_nrf::mode::Async;
@@ -84,8 +87,8 @@ impl legacy_common::platform::Imu for AtsliteImu {
                 &bytemuck::cast_slice(&self.buffer)[start..start + 20],
             );
 
-            // Raw axes. Common applies the axis transforms via the Platform
-            // trait. i32 because the 20-bit samples do not fit an i16.
+            // Raw axes. legacy-common applies the axis transforms through the
+            // Platform trait. i32 because the 20-bit samples do not fit an i16.
             let ax = pkt.accel_data_x();
             let ay = pkt.accel_data_y();
             let az = pkt.accel_data_z();
@@ -191,7 +194,7 @@ where
         OutputChannelPolarity::Toggle,
     );
 
-    // Generate a 32 kHz clock on CLKIN
+    // Generate a 32 kHz clock on CLKIN.
     let timer = Timer::new(clkin_timer_instance);
     timer.set_frequency(timer::Frequency::F8MHz);
     let cc = timer.cc(0);

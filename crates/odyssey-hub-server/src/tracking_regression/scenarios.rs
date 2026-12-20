@@ -433,7 +433,7 @@ fn generate(name: &str, trajectory: Trajectory) -> Trace {
                 *value += bias;
             }
         }
-        // The 100 ms fixture exceeds the existing 10-degree attitude uncertainty gate.
+        // The 100 ms fixture exceeds the tracker's 10-degree attitude uncertainty gate.
         let confidence_restart = missing_frames == 10 && index == 70;
         let imu_valid = !(unavailable
             || (is_loss && index == 20)

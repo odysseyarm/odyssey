@@ -125,7 +125,8 @@ impl ImuSensor for Lsm6dsv320xSensor {
         }
 
         let mut ts = [0; 4];
-        // Hardware counter snapshot after both fresh flags, immediately before output burst.
+        // Read the hardware counter after both data-ready flags are set, right before the output
+        // burst.
         read_regs(&mut self.spi, TIMESTAMP0, &mut ts)?;
         let raw_timestamp = u32::from_le_bytes(ts);
         let ticks = raw_timestamp.wrapping_sub(self.last_timestamp_raw);
@@ -227,7 +228,8 @@ fn angular_rate_rads(raw: i16) -> f32 {
     (raw as f32 * GYRO_DPS_PER_LSB).to_radians()
 }
 
-// TODO: Assumes LSM6DSV320X axes map to board [y, x, -z]; verify PCB orientation or six-axis hardware measurement.
+// TODO: Confirm that the LSM6DSV320X axes map to board [y, x, -z], from the PCB orientation or a
+// six-axis measurement on hardware. This mapping assumes it.
 fn board_frame([x, y, z]: [f32; 3]) -> [f32; 3] {
     [y, x, -z]
 }

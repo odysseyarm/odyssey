@@ -1,3 +1,9 @@
+//! The USB device manager: the scan loop behind `device_tasks`.
+//!
+//! Each scan gives units plugged in over USB a handler (`direct_usb`), gives each dongle a hub
+//! manager, lists units sitting in their bootloader (`bootloader_devices`) and, on Linux, links
+//! bonded units in reach of the system Bluetooth adapter (`system_bluetooth`).
+
 mod bootloader_devices;
 mod direct_usb;
 #[cfg(target_os = "linux")]
@@ -120,7 +126,7 @@ struct UsbDeviceManager {
     /// managers, which add handlers for units reached over Bluetooth.
     device_handles: DeviceHandles,
     hubs: Vec<RunningHub>,
-    /// Opaque USB device id -> UUID, once a unit has been probed successfully.
+    /// UUID by opaque USB device id, once a unit has been probed successfully.
     direct_usb_id_to_uuid: HashMap<String, DeviceAddress>,
     /// The last uuid seen for each product id, which is how a bootloader that
     /// reports a placeholder serial can still be matched to the device that just
@@ -300,7 +306,7 @@ impl UsbDeviceManager {
                 self.on_marker_control_board(dev_info, &mut present).await;
                 continue;
             }
-            // Not an ATS product.
+            // Anything without an Odyssey product id, as application or bootloader, is skipped.
             let Some(product_id) = ProductId::from_u16(dev_info.product_id()).or_else(|| {
                 dev_info
                     .product_id()
@@ -331,8 +337,8 @@ impl UsbDeviceManager {
         }
     }
 
-    /// Stop the hub manager of every hub that is no longer plugged in (compared by
-    /// `DeviceInfo::id()`), allowing it to unregister its dongle and BLE devices.
+    /// Stops the hub manager of every hub that is no longer plugged in (compared by
+    /// `DeviceInfo::id()`), letting it unregister its dongle and BLE devices.
     fn stop_hub_managers_of_removed_hubs(&mut self, devices: &[nusb::DeviceInfo]) {
         let hubs = std::mem::take(&mut self.hubs);
         for hub in hubs {
@@ -357,7 +363,7 @@ impl UsbDeviceManager {
         }
     }
 
-    /// Forget handlers whose task has finished, so a stale entry does not block a unit that
+    /// Forgets handlers whose task has finished, so a stale entry does not block a unit that
     /// reconnects (e.g. after DFU). Runs before each check for new connections.
     async fn forget_finished_handlers(&self) {
         let mut handles = self.device_handles.lock().await;
@@ -380,7 +386,7 @@ impl UsbDeviceManager {
         }
     }
 
-    /// Start a hub manager for a dongle unless one is already running for it.
+    /// Starts a hub manager for a dongle unless one is already running for it.
     async fn on_hub_device(&mut self, dev_info: &nusb::DeviceInfo) {
         let existing = self
             .hubs
@@ -547,7 +553,7 @@ impl UsbDeviceManager {
     }
 }
 
-/// Sleep until the next periodic scan, or less if the OS reports a USB device arriving or
+/// Sleeps until the next periodic scan, or less if the OS reports a USB device arriving or
 /// leaving.
 async fn wait_for_next_scan(hotplug: Option<&mut Pin<Box<HotplugWatch>>>) {
     let Some(hotplug) = hotplug else {

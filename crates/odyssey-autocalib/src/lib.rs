@@ -1,7 +1,8 @@
-//! [`manual`] fits a flat screen and a tracker's sight line from guided aims.
-//! Automatic calibration measures the screen with a depth camera.
+//! Screen calibration, fitted from a tracker's guided aims or measured with a depth camera.
 //!
-//! A camera looks at the screen while the screen shows a known dot pattern.
+//! [`manual`] fits a flat screen and a tracker's sight line from guided aims. Automatic
+//! calibration has a depth camera look at the screen while the screen shows a known dot
+//! pattern.
 //!
 //! The depth image gives the screen's plane in metric units, the color image
 //! gives the pattern's pose within that plane, and the infrared image gives the

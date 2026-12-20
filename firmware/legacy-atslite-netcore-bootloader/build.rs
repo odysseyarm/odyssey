@@ -36,7 +36,8 @@ fn main() {
     let icmsg_tx = &regions["ram"]["high_ram"]["icmsg_rx"];
     let pcd_region = icmsg_tx;
 
-    // The DFU slot (in app flash) must be at least as large as ACTIVE. The last page of primary holds the state.
+    // The DFU slot (in app flash) must be at least as large as ACTIVE. The last page of primary
+    // holds the state.
     let page_size: u64 = 4096;
     let active_len = netcore_primary.length().saturating_sub(page_size);
     let state_origin = netcore_primary.origin() + active_len;

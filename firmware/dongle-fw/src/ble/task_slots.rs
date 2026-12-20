@@ -36,8 +36,8 @@ static RELEASED: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 ///
 /// # Errors
 ///
-/// [`ClaimError::Running`] while an earlier task for `addr` has not released
-/// its slot, [`ClaimError::Full`] when no slot is free.
+/// Returns [`ClaimError::Running`] while an earlier task for `addr` has not released
+/// its slot, or [`ClaimError::Full`] when no slot is free.
 pub(crate) fn claim(addr: Uuid) -> Result<TaskSlot, ClaimError> {
     SLOTS.lock(|slots| {
         let mut slots = slots.borrow_mut();

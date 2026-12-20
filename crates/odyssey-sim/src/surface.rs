@@ -39,7 +39,7 @@ pub struct ScreenGeometry<'a> {
 }
 
 impl SceneScreen {
-    /// Validate untrusted calibration (including its surface) and marker identities.
+    /// Validates untrusted calibration (including its surface) and marker identities.
     /// Markers live only in `calibration.object_points`, in physical-screen space.
     ///
     /// # Errors

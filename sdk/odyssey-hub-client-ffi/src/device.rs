@@ -22,7 +22,8 @@ pub struct Device {
     pub events_transport: common::device::EventsTransport,
     /// True while events and sensor data are arriving.
     pub events_connected: bool,
-    /// USB application PID (0x520F VM, 0x5210 Lite, 0x5211 Lite1, 0x5212 Mux, 0x5213 marker board), 0 if unknown.
+    /// USB application PID (0x520F VM, 0x5210 Lite, 0x5211 Lite1, 0x5212 Mux, 0x5213 marker
+    /// board), 0 if unknown.
     pub product_id: u16,
     /// NUL-terminated UTF-8, at most 32 bytes plus the NUL. C layout: `uint8_t name[33]`.
     pub name: [u8; 33],

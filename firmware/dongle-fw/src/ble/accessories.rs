@@ -399,7 +399,8 @@ pub async fn dispatcher(
                 }))
             }
             Command::Scan { enabled } => {
-                // Existing background scanner remains owner of controller scan sessions.
+                // The background scanner owns the controller's scan sessions. This flag only
+                // controls whether accessory advertisements are reported to the host.
                 SCANNING.store(enabled, Ordering::Release);
                 if enabled {
                     PEERS.lock(|p| p.borrow_mut().clear());

@@ -1,3 +1,6 @@
+//! Keeps the zero window in step with the hub and the workspace: controls for each connected
+//! tracker, the selected tracker, and the readiness message.
+
 use gpui::{App, AppContext as _, Context, Window};
 
 use super::device_controls::DeviceControls;

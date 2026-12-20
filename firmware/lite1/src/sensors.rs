@@ -1,4 +1,5 @@
-//! object_mode sensor traits for Lite1 vision and interchangeable IMUs.
+//! Object mode sensor traits implemented for the lite1 vision sensor and its interchangeable
+//! IMUs.
 
 use bytemuck::{cast_slice, from_bytes};
 use defmt::Format;

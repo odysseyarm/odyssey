@@ -1,3 +1,6 @@
+//! The `Hello` exchange that opens every link: the host sends its protocol version, and the
+//! device answers with its identity and limits, plus report schema fingerprints from a tracker.
+
 use core::cmp::Ordering;
 
 use odyssey_protocol_macros::protocol_type;
@@ -106,7 +109,7 @@ impl Hello {
         }
     }
 
-    /// Returns whether the peer's compact-report schema matches `tag`.
+    /// Returns whether the peer's schema for compact report `tag` matches this build's.
     #[must_use]
     pub fn supports_report(&self, tag: u8) -> bool {
         if self.kind != DeviceKind::Tracker || tag >= REPORT_SCHEMA_COUNT as u8 {

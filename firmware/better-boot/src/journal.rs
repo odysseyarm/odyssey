@@ -1,3 +1,9 @@
+//! Direct-XIP bank trials kept in an embassy-boot journal.
+//!
+//! The journal takes two erase pages at `journal_addr`. The [`BootStateManager`] methods that
+//! start or end a trial update the journal first, then mirror the result into the [`BootState`]
+//! page.
+
 use embassy_boot::{AlignedBuffer, BlockingDirectXipState, DirectXipError, Slot};
 use embedded_storage::nor_flash::{
     ErrorType, NorFlash, NorFlashError as _, NorFlashErrorKind, ReadNorFlash,
@@ -104,7 +110,9 @@ impl BootStateManager {
     }
 
     /// Selects a validated image and records its trial before returning its slot.
-    /// A state-write failure leaves boot selection unresolved; enter recovery.
+    ///
+    /// If writing the boot state fails, boot selection is unresolved and the caller should
+    /// enter recovery.
     ///
     /// # Errors
     ///

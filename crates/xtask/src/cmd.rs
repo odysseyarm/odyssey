@@ -1,3 +1,6 @@
+//! Running external programs from the repository root, and the repository checks that
+//! release commands share.
+
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -23,14 +26,15 @@ pub(crate) fn at(dir: impl AsRef<Path>, program: impl AsRef<OsStr>) -> Command {
     command
 }
 
-/// llvm-objcopy from the pinned toolchain's `llvm-tools` component (listed in
-/// rust-toolchain.toml), so rustup, the nix shells and CI need no binutils
-/// package. The host's own objcopy cannot read the ARM ELFs.
+/// Returns the path of llvm-objcopy from the pinned toolchain's `llvm-tools` component.
+///
+/// The component is listed in rust-toolchain.toml, so rustup, the nix shells and CI need no
+/// binutils package. The host's own objcopy cannot read the ARM ELFs.
 pub(crate) fn llvm_objcopy() -> eros::Result<PathBuf> {
     llvm_tool("llvm-objcopy")
 }
 
-/// Print an ELF's section sizes, replacing the linker's memory-usage table,
+/// Prints an ELF's section sizes, replacing the linker's memory-usage table,
 /// which rustc reports as a warning and so fails warning-free builds.
 pub(crate) fn print_size(dir: &str, elf: impl AsRef<OsStr>) -> eros::Result<()> {
     run(at(dir, llvm_tool("llvm-size")?).arg("-A").arg(elf))
@@ -57,7 +61,7 @@ fn llvm_tool(name: &str) -> eros::Result<PathBuf> {
     Ok(tool)
 }
 
-/// Echo the command, run it with inherited stdio, and fail on a nonzero exit.
+/// Echoes the command, runs it with inherited stdio, and fails on a nonzero exit.
 pub(crate) fn run(command: &mut Command) -> eros::Result<()> {
     eprintln!("$ {}", display(command));
     let status = command
@@ -69,7 +73,7 @@ pub(crate) fn run(command: &mut Command) -> eros::Result<()> {
     Ok(())
 }
 
-/// Run the command and return its trimmed stdout. Stderr passes through.
+/// Runs the command and returns its trimmed stdout. Stderr passes through.
 pub(crate) fn output(command: &mut Command) -> eros::Result<String> {
     let output = command
         .stderr(std::process::Stdio::inherit())
@@ -93,6 +97,7 @@ pub(crate) fn require_clean_tree(dir: impl AsRef<Path>) -> eros::Result<()> {
     Ok(())
 }
 
+/// Fails unless `commit` is merged into master on GitHub.
 pub(crate) fn require_merged_master(commit: &str) -> eros::Result<()> {
     let status = output(at(".", "gh").args([
         "api",
@@ -106,9 +111,10 @@ pub(crate) fn require_merged_master(commit: &str) -> eros::Result<()> {
     Ok(())
 }
 
-/// The `[package]` version of the manifest in `dir` (relative to the repository
-/// root): the first `version = "..."` line, which every manifest here puts in
-/// its `[package]` table.
+/// Returns the `[package]` version of the manifest in `dir` (relative to the repository root).
+///
+/// That is the first `version = "..."` line, which every manifest here puts in its
+/// `[package]` table.
 pub(crate) fn package_version(dir: impl AsRef<Path>) -> eros::Result<String> {
     let manifest = root().join(dir).join("Cargo.toml");
     let text = std::fs::read_to_string(&manifest)

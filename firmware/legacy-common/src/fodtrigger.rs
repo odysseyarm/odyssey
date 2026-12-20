@@ -1,3 +1,9 @@
+//! Frame-of-detection (FOD) trigger for the two PAJ7025 sensors: a timer raises both FOD pins
+//! once per period through PPI and GPIOTE, and lowers them after the hold time.
+//!
+//! The board's handler for the timer's compare interrupt signals [`FOD_TICK_SIG`] once per
+//! period, which [`FodTrigger::wait_tick`] waits on.
+
 use core::marker::PhantomData;
 
 use embassy_nrf::Peri;

@@ -1,3 +1,6 @@
+//! The public `Service` RPCs: device and accessory lists, events, marker holds, zeroing,
+//! sensor registers, vendor packets and shot delays.
+
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
@@ -47,8 +50,10 @@ pub(super) fn ok_empty() -> Response<EmptyReply> {
     Response::new(EmptyReply {})
 }
 
-/// Validate before narrowing. Truncation could enqueue a command for a different
-/// sensor/register/config than the caller asked for.
+/// Narrows a request field to a byte no larger than `maximum`, rejecting anything else.
+///
+/// Truncation could enqueue a command for a different sensor, register or config than the
+/// caller asked for.
 pub(super) fn request_byte(value: u32, maximum: u8, field: &'static str) -> Result<u8, RpcError> {
     u8::try_from(value)
         .ok()

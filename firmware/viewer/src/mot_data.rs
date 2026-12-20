@@ -1,3 +1,5 @@
+//! `MotData`, a 16-byte object record in the PAJ7025 object format, with parsing and serialization.
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct MotData {
     pub area: u16,

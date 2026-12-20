@@ -1,3 +1,5 @@
+//! The BLE or USB selector for trackers that can switch their events transport.
+
 use gpui::component::button::{Button, ButtonVariants as _};
 use gpui::component::{Disableable as _, Sizable as _};
 use gpui::prelude::FluentBuilder as _;
@@ -13,7 +15,8 @@ use crate::hub::HubHandle;
 use crate::runtime;
 use crate::theme::{RADIUS_SM, palette};
 
-/// Shows a transport mode selector (BLE / USB) for ATS Lite / Lite1 devices.
+/// The transport mode selector (BLE or USB) for ATS Lite and Lite1 devices.
+///
 /// The selector only needs a control link, so it is available without USB events.
 /// Firmware that picks its link automatically does not get a selector.
 pub(crate) struct TransportModePanel {

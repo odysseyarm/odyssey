@@ -1,3 +1,5 @@
+//! The screen picker: the displays drawn to scale as clickable tiles, with an Identify button.
+
 use std::time::Duration;
 
 use gpui::{

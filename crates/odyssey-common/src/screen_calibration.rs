@@ -1,3 +1,8 @@
+//! Per-screen calibration: the screen's orientation, marker positions and display mapping.
+//!
+//! [`ScreenCalibration`] is what autocalibration writes and the hub loads for each screen id.
+//! It maps an aim ray in physical screen space to a point on the display.
+
 use nalgebra::{Point2, RealField, Scalar};
 use num::FromPrimitive;
 use num::traits::Float;
@@ -10,6 +15,8 @@ pub const MAX_SCREEN_ID: u8 = 5;
 /// Number of markers in the pattern shown on a screen.
 pub const MARKER_PATTERN_LEN: usize = 6;
 
+/// Calibration of one screen: its orientation, marker positions and display mapping.
+///
 /// `rotation` transforms coordinates from world space to physical screen space.
 ///
 /// `object_points` are the marker positions in meters in physical screen space, where the
@@ -176,9 +183,9 @@ impl core::error::Error for ScreenCalibrationError {}
 impl ScreenCalibration<f32> {
     /// Checks data loaded from an untrusted calibration file before use by the
     /// tracker. Deserialization alone does not enforce these numeric invariants.
+    ///
     /// # Errors
     /// Returns an error when coordinates, bounds, rotation, or surface are invalid.
-    ///
     pub fn validate(&self) -> Result<(), ScreenCalibrationError> {
         if !self.homography.iter().all(|v| v.is_finite())
             || !self

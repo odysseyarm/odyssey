@@ -56,8 +56,9 @@ fn pairing_notice(outcome: Result<SystemPairingResult, String>) -> Notice {
     }
 }
 
-/// Bond addresses are little-endian as on air; people read them most
-/// significant byte first.
+/// The label for `bond`: "This computer", or its address with the most significant byte first.
+///
+/// Bond addresses are little-endian, as on air, and people read them the other way round.
 fn bond_label(bond: Bond) -> String {
     if bond.this_computer {
         return "This computer".into();

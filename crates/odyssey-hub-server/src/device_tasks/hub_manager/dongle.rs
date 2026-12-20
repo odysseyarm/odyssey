@@ -11,7 +11,7 @@ use crate::device_tasks::messages::{DongleInfo, DongleState};
 
 /// A dongle as it identifies itself.
 pub(super) struct DongleIdentity {
-    /// USB serial number
+    /// USB serial number.
     pub(super) id: String,
     /// Numeric wire protocol version advertised by the dongle.
     protocol_version: [u16; 3],
@@ -59,7 +59,7 @@ impl DongleIdentity {
 }
 
 impl HubManager {
-    /// List the dongle's bonds on startup and adopt their names, overwriting what is known.
+    /// Lists the dongle's bonds on startup and adopts their names, overwriting what is known.
     pub(super) async fn list_bonds_at_startup(&self) -> Vec<DeviceAddress> {
         let bonds = match self.hub.list_bonds().await {
             Ok(bonds) => bonds,
@@ -87,7 +87,7 @@ impl HubManager {
         bonds.iter().map(|bond| bond.addr).collect()
     }
 
-    /// List the dongle's bonds for a dongle-list update. Empty if the dongle fails to.
+    /// Lists the dongle's bonds for a dongle-list update. Empty if the dongle fails to.
     pub(super) async fn refresh_bonded_devices(&self) -> Vec<DeviceAddress> {
         match self.hub.list_bonds().await {
             Ok(bonds) => {
@@ -101,7 +101,7 @@ impl HubManager {
         }
     }
 
-    /// Adopt the names the dongle has stored for units that have no name yet. Names set
+    /// Adopts the names the dongle has stored for units that have no name yet. Names set
     /// in this session (e.g. by a USB rename) win over the dongle's possibly stale flash
     /// copy.
     pub(super) async fn remember_missing_bond_names(&self, bonds: &[BondedDevice]) {

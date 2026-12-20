@@ -1,3 +1,8 @@
+//! Follows the in-process hub server's status messages and turns them into [`ShellMessage`]s.
+//!
+//! A second app instance finds the hub socket taken, asks the running instance to raise its
+//! window, and exits.
+
 use std::io::ErrorKind;
 
 use odyssey_hub_client::client::Client;

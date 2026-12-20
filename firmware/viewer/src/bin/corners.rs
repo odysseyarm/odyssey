@@ -1,3 +1,5 @@
+//! Prints the chessboard corners found in each image file, one `filename x y` line per corner.
+
 use clap::Parser;
 use eros::Context as _;
 use opencv::imgcodecs::{IMREAD_COLOR, imread};

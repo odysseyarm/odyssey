@@ -1,3 +1,5 @@
+//! Encoding of simulated device messages into `v1` transfers, directly or relayed by a dongle.
+
 use odyssey_protocol::List;
 use odyssey_protocol::v1::frame::{Message, Writer};
 use odyssey_protocol::v1::{

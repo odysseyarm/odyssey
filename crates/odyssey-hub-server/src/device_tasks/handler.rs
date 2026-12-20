@@ -1,3 +1,10 @@
+//! The per-unit handler task: it owns a unit's links, serves its commands and turns its
+//! reports into events.
+//!
+//! The submodules split the work: attaching and detaching links (`connection_changes`),
+//! commands that act on the unit (`commands`), the sensor streams (`sensor_control`),
+//! zeroing (`zero_offset`) and image capture (`images`).
+
 mod commands;
 mod connection_changes;
 mod images;
@@ -86,7 +93,7 @@ pub(super) struct DeviceHandler {
 }
 
 impl DeviceHandler {
-    /// Run a handler for `init` on its own task. The task is owned by the caller, which
+    /// Runs a handler for `init` on its own task. The task is owned by the caller, which
     /// watches for it finishing (see `UsbDeviceManager::forget_finished_handlers`).
     pub(super) fn spawn(init: DeviceHandlerInit) -> tokio::task::JoinHandle<()> {
         tokio::spawn(async move { Box::pin(Self::start(init).await.run()).await })
@@ -233,11 +240,11 @@ impl DeviceHandler {
             .await;
     }
 
-    /// Dispatch one control message. `Break` ends the handler task.
+    /// Dispatches one control message. `Break` ends the handler task.
     async fn on_control_message(&mut self, message: DeviceTaskMessage) -> ControlFlow<()> {
-        // Sensor operations and link replacement must never race camera mode ownership.
-        // End capture explicitly before allowing the existing supervised control path
-        // to pause streams, change transport, or replace an endpoint.
+        // Sensor operations and link replacement must never race the image session's
+        // ownership of the camera mode. Capture ends before the control path below pauses
+        // streams, changes transport or replaces an endpoint.
         if self.image_session.is_some()
             && matches!(
                 &message,
@@ -441,7 +448,8 @@ impl DeviceHandler {
         }
     }
 
-    /// Use the published device state so clients and the handler cannot disagree.
+    /// Who picks the unit's link, read from the published device state so clients and the
+    /// handler cannot disagree.
     fn transport_selection(&self) -> TransportSelection {
         if self.device.auto_transport {
             TransportSelection::Automatic
@@ -507,7 +515,7 @@ impl DeviceHandler {
     }
 }
 
-/// Subscribe to `uuid`'s shot-delay watch, creating the watch if there is none.
+/// Subscribes to `uuid`'s shot-delay watch, creating the watch if there is none.
 async fn subscribe_to_shot_delay(
     context: &DeviceTaskContext,
     uuid: [u8; 6],
@@ -574,7 +582,7 @@ fn log_config_read(
     }
 }
 
-/// Run `call` for at most `limit`, flattening a failure or a timeout into the error string
+/// Runs `call` for at most `limit`, flattening a failure or a timeout into the error string
 /// that RPC replies carry.
 async fn call_with_timeout<T, E: ToString>(
     limit: Duration,

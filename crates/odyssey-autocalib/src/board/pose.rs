@@ -271,7 +271,7 @@ pub(super) struct PoseFit {
 ///
 /// # Errors
 ///
-/// [`BoardError::DegeneratePose`] when `grid_to_px` does not decompose into a
+/// Returns [`BoardError::DegeneratePose`] when `grid_to_px` does not decompose into a
 /// rotation and translation, or puts the board behind the camera.
 pub(super) fn fit_pose(
     intrinsics: &Intrinsics,

@@ -1,3 +1,6 @@
+//! Board support for the legacy VM (nRF52840): pin map, BMI270 IMU, a stand-in for the BLE
+//! channels it lacks, the `legacy_common` platform, and the startup that runs the firmware.
+
 #![no_std]
 
 pub mod imu;
@@ -5,7 +8,6 @@ pub mod l2cap;
 #[macro_use]
 pub mod pins;
 pub mod platform;
-/// nRF52840 hardware setup and task assembly.
 pub mod startup;
 pub mod utils;
 

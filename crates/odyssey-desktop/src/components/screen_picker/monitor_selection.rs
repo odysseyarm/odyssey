@@ -1,3 +1,6 @@
+//! The attached displays, the one the user picked, and the keys that identify a display across
+//! launches.
+
 use std::rc::Rc;
 
 use gpui::{

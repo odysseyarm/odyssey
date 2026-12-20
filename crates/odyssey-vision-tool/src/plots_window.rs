@@ -1,3 +1,5 @@
+//! The plots window: live telemetry charts in a grid that fills the window.
+
 use std::collections::VecDeque;
 use std::f64::consts::PI;
 use std::ops::Range;

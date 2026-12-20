@@ -1,3 +1,5 @@
+//! ChArUco board detection on a single image, shown in an OpenCV window.
+
 use opencv::core::{
     Mat, Point2f, Scalar, Size, TermCriteria_EPS, TermCriteria_MAX_ITER, Vector, no_array,
 };

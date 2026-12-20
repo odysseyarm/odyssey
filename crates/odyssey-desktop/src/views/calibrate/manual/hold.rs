@@ -1,3 +1,6 @@
+//! Decides when a tracker has been held on one aim long enough to take a sample: all six markers
+//! in view, the asked tilt, a step back for far aims, and little drift for the whole hold.
+
 use std::time::{Duration, Instant};
 
 use nalgebra::Point2;

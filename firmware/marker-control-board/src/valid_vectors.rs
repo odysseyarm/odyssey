@@ -1,4 +1,7 @@
-/// Reject erased/truncated vectors, non-Thumb entrypoints and addresses outside this image.
+/// Returns whether the stack pointer and reset vector of an image in `active` can be booted.
+///
+/// Rejects erased or truncated vectors, non-Thumb entry points, and addresses outside the image
+/// or RAM.
 #[allow(
     unreachable_pub,
     reason = "the bootloader includes this file as a private module; the lib re-exports it"

@@ -33,7 +33,7 @@ bind_interrupts!(pub struct Irqs {
         gpio::InterruptHandler<peripherals::P0_04>;
 });
 
-/// Returns a `&'static mut [u8; $size]` zeroed buffer; each expansion site can take it once.
+/// Expands to a zeroed `&'static mut [u8; $size]` buffer. Each expansion site can take it once.
 #[macro_export]
 macro_rules! static_byte_buffer {
     ($size:expr) => {{

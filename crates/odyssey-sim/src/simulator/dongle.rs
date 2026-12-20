@@ -1,3 +1,8 @@
+//! A simulated dongle: its USB state, bonds, pairing window and the units connected to it.
+//!
+//! [`Dongle`] answers requests addressed to the dongle itself. The model routes `Relay`
+//! messages between the host and units.
+
 use std::collections::BTreeMap;
 
 use odyssey_protocol::control::BondEntry;
@@ -125,7 +130,7 @@ impl Dongle {
         devices
     }
 
-    /// Record which units are connected, telling a subscribed host of a change.
+    /// Records which units are connected, telling a subscribed host of a change.
     pub(crate) fn set_connected<'a>(
         &mut self,
         units: impl Iterator<Item = &'a Uuid> + Clone,

@@ -1,3 +1,6 @@
+//! Draws the tracking view: each camera's markers inside the sensor border, turned by the
+//! gravity angle, from a snapshot of the shared tracking state.
+
 use std::f64::consts::PI;
 use std::sync::Arc;
 

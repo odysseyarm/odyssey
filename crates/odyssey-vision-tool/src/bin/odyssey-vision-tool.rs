@@ -1,3 +1,7 @@
+//! The vision tool: inspects and configures a tracker's cameras, tracking and calibration.
+//!
+//! `--sim` and `--sim-legacy` run against a simulated unit instead of discovered devices.
+
 use eros::Result;
 use odyssey_vision_tool::app;
 use tracing::Level;

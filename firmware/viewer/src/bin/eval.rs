@@ -1,3 +1,6 @@
+//! Writes an HTML evaluation page for the near-field, wide-field and stereo calibrations in a
+//! directory.
+
 use std::io::Write;
 use std::path::PathBuf;
 use std::{env, fs};

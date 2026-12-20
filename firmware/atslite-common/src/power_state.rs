@@ -1,3 +1,6 @@
+//! Battery monitoring: samples the NPM1300 every 500 ms, runs the nRF fuel gauge, publishes
+//! the state of charge, VBUS and charge state, and sets the status LED from them.
+
 use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use backon::{ConstantBuilder, EmbassySleeper, Retryable};
@@ -26,7 +29,8 @@ pub async fn update_led_for_ble_state() {
     crate::pmic_leds::set_state_seamless_global(led_state).await;
 }
 
-/// A failed or skipped sample must not advance the caller's `last_us`, so `dt` keeps covering it.
+/// Returns the seconds from `last_us` to `now_us`. A failed or skipped sample must not advance
+/// the caller's `last_us`, so `dt` keeps covering it.
 fn elapsed_secs(last_us: u64, now_us: u64) -> f32 {
     now_us.saturating_sub(last_us) as f32 / 1_000_000.0
 }

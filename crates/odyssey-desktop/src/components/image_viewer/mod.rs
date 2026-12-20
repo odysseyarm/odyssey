@@ -1,7 +1,9 @@
-//! USB image viewer. A live session exclusively owns its stream. Stop, window
-//! close, row removal, or a lost USB link drops it and cancels the RPC. Modern
-//! tracking resumes. Legacy PAJ7025 requires reboot/reconnect.
-//! Camera calibration deliberately remains in odyssey-vision-tool.
+//! The USB image viewer, which shows a tracker's sensor picture live.
+//!
+//! A live session alone owns its image stream. Stopping, closing the window, removing the row or
+//! losing the USB link drops it and cancels the RPC. Tracking then resumes, except on legacy
+//! PAJ7025 sensors, which need a reboot or reconnect. Camera calibration stays in
+//! odyssey-vision-tool on purpose.
 
 mod dialog;
 mod frame;

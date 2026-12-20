@@ -71,11 +71,12 @@ const EDGE_MIN_RING_PX: f64 = 1.2;
 /// How far inward from the ring, in screen heights, a sample probes to find the ring's
 /// direction and apparent width in the image.
 const RING_PROBE_H: f64 = 0.01;
-/// A sample compares the ring with points this many ring widths to either side ...
+/// A sample compares the ring with points this many ring widths to either side, kept between
+/// [`RIDGE_MIN_OFFSET_PX`] and [`RIDGE_MAX_OFFSET_PX`].
 const RIDGE_OFFSET_RING_WIDTHS: f64 = 2.0;
-/// ... but never closer than this many pixels, which would sit inside the blur of the ring ...
+/// Smallest ridge offset in pixels. A closer point would sit inside the blur of the ring.
 const RIDGE_MIN_OFFSET_PX: f64 = 2.5;
-/// ... nor farther than this many pixels, which would leave the border's neighborhood.
+/// Largest ridge offset in pixels. A farther point would leave the border's neighborhood.
 const RIDGE_MAX_OFFSET_PX: f64 = 8.0;
 
 #[derive(Debug, Clone, Copy)]

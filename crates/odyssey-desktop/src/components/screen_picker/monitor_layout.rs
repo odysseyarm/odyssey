@@ -1,3 +1,6 @@
+//! The picker's diagram geometry: which monitor starts selected, each tile's place and size, and
+//! how much text fits on a tile.
+
 use odyssey_hub_common::config::MonitorKey;
 
 /// What the picker knows about one monitor.
@@ -8,7 +11,8 @@ pub(crate) struct MonitorInfo {
 }
 
 impl MonitorInfo {
-    /// GPUI does not report display names, so a key's name is usually empty.
+    /// The key's name, or "Display" when it has none. GPUI does not report display names, so
+    /// a key's name is usually empty.
     pub(crate) fn display_name(&self) -> &str {
         self.key.name.as_deref().unwrap_or("Display")
     }
@@ -46,10 +50,12 @@ pub(super) struct Layout {
     pub(super) tiles: Vec<Tile>,
 }
 
-/// Scales the monitors' physical-pixel rectangles to fit `max_w` × `max_h`,
-/// preserving the arrangement. Positions may be negative (a monitor left of or
-/// above the primary), so the layout is relative to the bounding box's corner.
-/// The scale never exceeds 1 so a tiny virtual desktop is not blown up.
+/// Scales the monitors' rectangles, in their keys' logical pixels, to fit `max_w` × `max_h`,
+/// preserving the arrangement.
+///
+/// Positions may be negative (a monitor left of or above the primary), so the layout is
+/// relative to the bounding box's corner. The scale never exceeds 1 so a tiny virtual desktop is
+/// not blown up.
 pub(super) fn layout(monitors: &[MonitorInfo], max_w: f64, max_h: f64) -> Option<Layout> {
     if monitors.is_empty() {
         return None;
@@ -252,7 +258,7 @@ mod tests {
             monitor(None, 1000, 250, 1000, 1000, false),
         ];
         let l = layout(&monitors, 1.0e6, 1.0e6).unwrap();
-        // The scale is capped at 1, so tiles are in physical pixels relative
+        // The scale is capped at 1, so tiles are in the keys' own pixels, relative
         // to the bounding box's top-left corner at (-1000, -500).
         assert_close(l.width, 3000.0);
         assert_close(l.height, 1750.0);

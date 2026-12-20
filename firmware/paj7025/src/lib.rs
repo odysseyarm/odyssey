@@ -5,7 +5,7 @@
 //! Multi-register configuration is not cancellation safe. Cancellation or an SPI error can leave
 //! the sensor partially configured, and releasing the SPI device does not reset the sensor.
 //!
-//! Image-mode sequences come from the last pre-deletion Nordic driver:
+//! Image-mode sequences come from the last revision of the Nordic driver before it was removed:
 //! <https://github.com/odysseyarm/donger/blob/a99890d13d11702a6cd5f390a7b88aeb2be33882/paj7025-nrf/src/lib.rs>.
 //!
 //! The recovered sequence switches the sensor to sensor-master image output, with no reversible
@@ -52,8 +52,7 @@ pub struct DeviceInterface<SpiDevice> {
 }
 
 impl<I> DeviceInterface<I> {
-    /// Owns the SPI device used for PAJ7025 register access.
-    ///
+    /// Creates an interface that owns the SPI device used for PAJ7025 register access.
     pub fn new(spi_device: I) -> Self {
         Self {
             spi_device: Some(spi_device),
@@ -162,8 +161,8 @@ where
     /// Wraps the SPI device without accessing sensor registers.
     ///
     /// # Errors
-    /// This constructor currently cannot fail and returns `Ok` with the driver.
     ///
+    /// Never returns an error.
     pub async fn init(spi_device: SpiDevice) -> Result<Self, Paj7025Error<E>> {
         let driver = Self {
             ll: low_level::Paj7025::new(DeviceInterface::new(spi_device)),
@@ -176,8 +175,8 @@ where
     /// Reads register bytes from the range selected by `bank` and `address`.
     ///
     /// # Errors
-    /// Returns the SPI error if bank selection or register read fails.
     ///
+    /// Returns the SPI error if bank selection or register read fails.
     pub async fn read_register(
         &mut self,
         bank: u8,
@@ -191,8 +190,8 @@ where
     /// Writes `data` to the register range selected by `bank` and `address`.
     ///
     /// # Errors
-    /// Returns the SPI error if bank selection or register write fails.
     ///
+    /// Returns the SPI error if bank selection or register write fails.
     pub async fn write_register(
         &mut self,
         bank: u8,
@@ -209,13 +208,15 @@ where
     SpiDevice: embedded_hal_async::spi::SpiDevice<Error = E>,
     E: core::fmt::Debug,
 {
-    /// Apply the legacy calibration startup settings, with G6 in STREAM mode.
+    /// Applies the legacy calibration startup settings, with G6 in STREAM mode.
     ///
     /// Unlike [`Self::init_settings`], this does not select object operation mode, configure
-    /// object gains/exposure, or assign G6 to FOD. The caller must power the sensor and check
-    /// its product ID before calling this method. An error or cancellation leaves partial settings.
+    /// object gains or exposure, or assign G6 to FOD. The caller must power the sensor and check
+    /// its product ID before calling this method. An error or cancellation leaves partial
+    /// settings.
     ///
     /// # Errors
+    ///
     /// Returns the SPI error if any configuration write fails.
     pub async fn init_image_settings(&mut self, v_flip: bool) -> Result<(), Paj7025Error<E>> {
         let writes = [
@@ -255,7 +256,7 @@ where
         Ok(())
     }
 
-    /// Set image-mode exposure in nanoseconds, independently of object-mode exposure units.
+    /// Sets image-mode exposure in nanoseconds, independently of object-mode exposure units.
     ///
     /// The legacy image path uses 800 ns per raw count, where the object path uses 200 ns.
     /// Values below 20,000 ns, above 52,428,000 ns, or not divisible by 800 are rejected
@@ -264,6 +265,7 @@ where
     /// SPI errors or cancellation can leave the exposure partially written.
     ///
     /// # Errors
+    ///
     /// Returns [`Paj7025Error::InvalidImageExposure`] for an unrepresentable exposure,
     /// or the SPI error if writing a valid exposure fails.
     pub async fn set_image_exposure_ns(&mut self, nanoseconds: u32) -> Result<(), Paj7025Error<E>> {
@@ -276,7 +278,7 @@ where
         self.write_register(0x0C, 0x0F, &raw.to_le_bytes()).await
     }
 
-    /// Enter image streaming mode and release the owned SPI device and its pin borrows.
+    /// Enters image streaming mode and releases the owned SPI device and its pin borrows.
     ///
     /// Consumes the driver on success and on SPI error, so the caller can reassign the pins
     /// to an image receiver. Dropping the pending future also releases the device.
@@ -292,19 +294,21 @@ where
     /// reception does not return the sensor to register mode.
     ///
     /// # Errors
+    ///
     /// Returns the SPI error if any transition write fails. The device is still released.
     pub async fn into_image_mode(mut self) -> Result<(), Paj7025Error<E>> {
         self.release_for_image_mode().await
     }
 
-    /// Irreversibly enter image output and release register SPI, including on error.
-    /// No register methods may be used afterwards. This lets a board retain the
-    /// shared driver allocation while handing its peripheral to an image receiver.
+    /// Enters image output and releases register SPI, also on error. There is no way back.
     ///
+    /// No register methods may be used afterwards. This lets a board keep the shared driver
+    /// allocation while handing its peripheral to an image receiver.
     ///
     /// # Errors
     ///
-    /// Returns the SPI error if any transition write fails. The SPI device is released even on error.
+    /// Returns the SPI error if any transition write fails. The SPI device is released even on
+    /// error.
     pub async fn release_for_image_mode(&mut self) -> Result<(), Paj7025Error<E>> {
         let writes = [
             (0xEF, 0x00),
@@ -344,8 +348,8 @@ where
     /// SPI errors or cancellation can leave the sensor partially configured.
     ///
     /// # Errors
-    /// Returns the SPI error if any register write fails.
     ///
+    /// Returns the SPI error if any register write fails.
     pub async fn init_settings(
         &mut self,
         v_flip: bool,
@@ -423,7 +427,7 @@ where
         w(&mut self.ll, 0x0C, 0x0B, gain_global).await?; // B_global
         w(&mut self.ll, 0x0C, 0x0C, gain_ggh).await?; // B_ggh
 
-        // Exposure 0x2000 (units 200ns) split as in C: 0x0F=0x00, 0x10=0x20
+        // Exposure 0x2000 in 200 ns units, split as 0x0F = 0x00 and 0x10 = 0x20.
         w(&mut self.ll, 0x0C, 0x0F, 0x00).await?; // Texp LSB
         w(&mut self.ll, 0x0C, 0x10, 0x20).await?; // Texp MSB
 
@@ -525,8 +529,7 @@ pub mod low_level {
                         const SIZE_BITS = 2;
                         value: uint = 0..2,
                     },
-                    /// Read exposure time
-                    /// unit = 200ns. The minimum setting is 100.
+                    /// Read exposure time, in 200 ns units. The minimum setting is 100.
                     register B_expo_R {
                         type Access = RO;
                         const ADDRESS = 0x0E;
@@ -542,8 +545,8 @@ pub mod low_level {
                         const SIZE_BITS = 24;
                         value: uint = 0..24,
                     },
-                    /// Write sensor gain 1 (needs Bank1 sync)
-                    /// The minimum total gain (gain1+gain2) setting is 2X.
+                    /// Write sensor gain 1 (needs Bank1 sync). The minimum total gain
+                    /// (gain1 + gain2) is 2X.
                     register B_global {
                         type Access = WO;
                         const ADDRESS = 0x0B;

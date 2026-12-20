@@ -35,10 +35,11 @@ pub enum Session<D = VmDevice> {
 }
 
 impl<D> Session<D> {
-    /// The connected device.
+    /// Returns the connected device.
     ///
     /// # Errors
-    /// [`Error::UpdateRequired`] or [`Error::DesktopUpdateRequired`] for the other outcomes.
+    /// Returns [`Error::UpdateRequired`] or [`Error::DesktopUpdateRequired`] for the other
+    /// outcomes.
     pub fn into_device(self) -> Result<D> {
         match self {
             Self::Ready { device, .. } => Ok(device),

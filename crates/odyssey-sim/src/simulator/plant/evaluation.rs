@@ -309,7 +309,7 @@ fn overlapping_blooms_merge_into_one_unround_spot() {
         px: [x, 1000.0],
         peak,
     };
-    // Radius 10 px each: centres 19 px apart touch, 21 px apart do not.
+    // Radius 10 px each: centers 19 px apart touch, 21 px apart do not.
     let area = (std::f64::consts::PI * 100.0).round() as u32;
     let merged = super::merge_overlapping(vec![
         spot(0, 1000.0, area, 300.0),

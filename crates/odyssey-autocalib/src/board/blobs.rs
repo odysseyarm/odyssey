@@ -35,9 +35,10 @@ const MIN_AXIS_RATIO: f64 = 0.3;
 /// second moments.
 const PIXEL_VARIANCE: f64 = 1.0 / 12.0;
 
-/// A pixel is dark when it is under this fraction of the local white level.
+/// A pixel is dark when it is under this fraction of the local white level and at least
+/// [`MIN_DARK_DROP`] gray levels under it.
 const DARK_FRACTION: f32 = 0.6;
-/// ...and at least this many gray levels under it.
+/// Fewest gray levels a dark pixel lies under the local white level.
 const MIN_DARK_DROP: f32 = 25.0;
 /// Local white level under this (0..255) is background, not paper.
 const MIN_WHITE_LEVEL: f32 = 60.0;
@@ -46,10 +47,12 @@ const MIN_WHITE_LEVEL: f32 = 60.0;
 /// image's short side.
 const WHITE_GRID_CELLS_ALONG_SHORT_SIDE: usize = 160;
 /// The closing window reaches this fraction (as a divisor) of the short side
-/// to each side of a pixel: it then holds dots up to a fifth of the short
-/// side across.
+/// to each side of a pixel.
+///
+/// The window then holds dots up to a fifth of the short side across. It is never smaller
+/// than [`MIN_WHITE_WINDOW_RADIUS_CELLS`].
 const WHITE_WINDOW_RADIUS_DIVISOR: usize = 10;
-/// ...but never fewer than this many grid cells.
+/// Smallest radius of the closing window, in grid cells.
 const MIN_WHITE_WINDOW_RADIUS_CELLS: usize = 2;
 
 /// A blob is measured against the paper around it. The ring of paper samples

@@ -1,3 +1,8 @@
+//! Dispatch of HCI commands from the application core to the SoftDevice Controller by opcode.
+//!
+//! Synchronous commands are answered here with a Command Complete event built from their return
+//! parameters. Asynchronous commands report through the controller's own events.
+
 use core::cell::RefCell;
 
 use bt_hci::cmd;
@@ -28,7 +33,8 @@ macro_rules! dispatch_cmd {
         }
     }};
 
-    // async -> ignore sender, return None
+    // Async commands: the controller reports them through its own events, so the sender is
+    // unused.
     (@arm $ctrl:expr, $payload:expr, {async}, $ty:path, $_sender:expr) => {{
         let params =
             <<$ty as bt_hci::cmd::Cmd>::Params as bt_hci::FromHciBytes>
@@ -38,7 +44,8 @@ macro_rules! dispatch_cmd {
         bt_hci::cmd::AsyncCmd::exec(&cmd_val, $ctrl).await
     }};
 
-    // sync -> build CommandComplete event and send it via $sender, return None
+    // Sync commands: the SDC hands back the return parameters, and this arm wraps them in a
+    // Command Complete event.
     (@arm $ctrl:expr, $payload:expr, {}, $ty:path, $sender:expr) => {{
         let params =
             <<$ty as bt_hci::cmd::Cmd>::Params as bt_hci::FromHciBytes>
@@ -50,7 +57,7 @@ macro_rules! dispatch_cmd {
         let ret = bt_hci::cmd::SyncCmd::exec(&cmd_val, $ctrl).await;
 
         const RLEN: usize = < $ty as bt_hci::cmd::SyncCmd >::ReturnBuf::LEN;
-        const HEAD: usize = 7; // 1 pkt + 1 event + 1 len + 1 num + 2 opcode + 1 status
+        const HEAD: usize = 7; // H4 indicator, event code, plen, credits, opcode (2), status
         let param_len: u8 = (1 + 2 + 1 + RLEN) as u8;
 
         let mut buf = [0u8; HEAD + RLEN];
@@ -61,10 +68,10 @@ macro_rules! dispatch_cmd {
 
         buf[2] = param_len;
 
-        // Num HCI command packets = 1
+        // One command credit.
         buf[3] = 1;
 
-        // Opcode (little-endian)
+        // Opcode, little-endian.
         let op16 = < $ty as bt_hci::cmd::Cmd >::OPCODE.into_inner();
         buf[4] = (op16 & 0xFF) as u8;
         buf[5] = (op16 >> 8) as u8;
@@ -126,16 +133,17 @@ where
         WriteAuthenticatedPayloadTimeout,
         HostNumberOfCompletedPackets<'_>,
 
-        // §7.4 Informational params
+        // §7.4 Informational parameters
         ReadLocalVersionInformation,
-        // ReadLocalSupportedCmds and LeReadSupportedStates are absent from the nrfxlib 3.x controller library.
+        // ReadLocalSupportedCmds and LeReadSupportedStates are absent from the nrfxlib 3.x
+        // controller library.
         ReadLocalSupportedFeatures,
         ReadBdAddr,
 
-        // §7.5 Status params
+        // §7.5 Status parameters
         ReadRssi,
 
-        // §7.8 LE Controller (legacy + extended)
+        // §7.8 LE Controller (legacy and extended)
         LeSetAdvParams,
         LeReadAdvPhysicalChannelTxPower,
         LeSetAdvData,
@@ -217,7 +225,7 @@ where
         LeSetHostFeature,
         LeSetHostFeatureV2,
 
-        // Vendor-specific (Zephyr/Nordic)
+        // Zephyr and Nordic vendor commands
         ZephyrReadVersionInfo,
         ZephyrReadSupportedCommands,
         ZephyrWriteBdAddr,

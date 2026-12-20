@@ -1,3 +1,5 @@
+//! Writes the screen description and screen calibration for the "serious wall" marker layout
+//! to the user config directory.
 #![expect(
     clippy::print_stdout,
     reason = "command-line tool: stdout is its interface"
@@ -42,7 +44,7 @@ const METERS_PER_INCH: f32 = 0.0254;
 ///
 /// # Panics
 ///
-/// Panics when `F` cannot represent the marker constants, which holds for `f32` and `f64`.
+/// Panics if `F` cannot represent the marker constants, which holds for `f32` and `f64`.
 pub fn marker_pattern<F>(screen_dimensions_meters: [F; 2]) -> [Point3<F>; MARKER_PATTERN_LEN]
 where
     F: Scalar + std::ops::SubAssign + ComplexField + RealField + Copy,
@@ -78,11 +80,11 @@ fn save_to_config_dir(directory: &str, file_name: &str, value: &impl Serialize) 
 ///
 /// # Errors
 ///
-/// Returns an error when the user config directory is unavailable or a file cannot be written.
+/// Returns an error if the user config directory is unavailable or a file cannot be written.
 pub fn main() -> Result<()> {
     // Other screens that have been used with this tool:
     //   3840x2160 (16:9) SVT:   [3.64631, 2.05105]
-    //   1920x1080 abe's wall:   [2.28231, 1.2838]
+    //   1920x1080 wall:         [2.28231, 1.2838]
     let screen_dimensions_meters = SCREEN_DIMENSIONS_METERS;
 
     let pattern = marker_pattern(screen_dimensions_meters);

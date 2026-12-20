@@ -1,3 +1,5 @@
+//! Circle grid detection.
+
 use opencv::calib3d::{
     CALIB_CB_ASYMMETRIC_GRID, CALIB_CB_CLUSTERING, CALIB_CB_SYMMETRIC_GRID,
     CirclesGridFinderParameters, draw_chessboard_corners, find_circles_grid,
@@ -13,7 +15,9 @@ use crate::{PatternPoints, Port, ViewerError};
 
 pub mod special;
 
-/// Returns detected points and pattern status, or the OpenCV failure.
+/// Finds the centres of a symmetric or asymmetric circle grid in a raw grayscale image.
+///
+/// Returns the detected points and whether the full pattern was found, or the OpenCV failure.
 pub fn get_circles_centers(
     image: &[u8],
     port: Port,

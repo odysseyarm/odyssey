@@ -1,3 +1,6 @@
+//! Which reports and endpoints a unit's link supports, worked out from its `Hello` and the
+//! endpoint list it reports.
+
 use odyssey_hub_common::device::{Availability, DeviceAvailability};
 use odyssey_protocol::v1::rpc::{endpoint_key as key, tracker_endpoints as ep};
 use odyssey_protocol::v1::{Capabilities, Hello, WireKey};

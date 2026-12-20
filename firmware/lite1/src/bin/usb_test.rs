@@ -34,7 +34,7 @@ async fn main(spawner: Spawner) {
     let vbus = usb::vbus_detect::HardwareVbusDetect::new(Irqs);
     let driver = usb::Driver::new(p.USBD, Irqs, vbus);
 
-    // Must match the common::usb configuration exactly.
+    // Must match the `donger_common::usb_device` configuration exactly.
     let mut usb_config = embassy_usb::Config::new(0x1915, 0x5211);
     usb_config.manufacturer = Some("Odyssey Arm");
     usb_config.product = Some("ATS USB");

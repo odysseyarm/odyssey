@@ -1,3 +1,6 @@
+//! The tracking results the views draw: each camera's marker points, the foveated aimpoint and
+//! pose, and a short aimpoint history that impacts are matched against.
+
 use arrayvec::ArrayVec;
 use nalgebra::{Isometry3, Matrix3, Matrix3x1, Point2, Rotation3};
 use odyssey_cv::foveated::FoveatedAimpointState;
@@ -70,7 +73,9 @@ impl MotState {
             (self.fv_aimpoint_history_index + 1) % self.fv_aimpoint_history.len();
     }
 
-    /// The cursor denotes the next write, so an impact uses the preceding slot.
+    /// Returns the newest aimpoint sample, the one an impact is matched with.
+    ///
+    /// The cursor marks the next write, so the newest sample is in the slot before it.
     pub(crate) fn latest_aimpoint(&self) -> (Point2<f32>, f32, Matrix3x1<f32>) {
         let index = (self.fv_aimpoint_history_index + self.fv_aimpoint_history.len() - 1)
             % self.fv_aimpoint_history.len();

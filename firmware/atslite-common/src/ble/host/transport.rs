@@ -1,4 +1,8 @@
-//! HCI transport layers [📖](https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core-54/out/en/host-controller-interface.html)
+//! HCI transport over ICMSG: each ICMSG message carries one HCI packet with its packet
+//! indicator byte in front.
+//!
+//! Packet formats follow the HCI chapter of the Bluetooth Core 5.4 specification:
+//! <https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core-54/out/en/host-controller-interface.html>
 
 use core::mem::MaybeUninit;
 

@@ -357,7 +357,8 @@ fn read_word_on(address: u32) -> eros::Result<u32> {
     Ok(u32::from_str_radix(word, 16).with_context(|| format!("bad word {word:?}"))?)
 }
 
-/// Lite1 settings and manufacturing regions and network-core base from memory map.
+/// Reads the Lite1 settings and manufacturing regions and the network-core base from the
+/// memory map.
 fn layout() -> eros::Result<(Range<u32>, Range<u32>, u32)> {
     let path = crate::cmd::root().join("firmware/memory/memory-lite1.kdl");
     let text =

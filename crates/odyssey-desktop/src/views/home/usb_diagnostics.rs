@@ -1,3 +1,6 @@
+//! The USB diagnostics panel: a report of the Odyssey trackers, dongles and marker boards on
+//! USB, with the serial numbers, firmware versions and startup status their descriptors give.
+
 use std::fmt::Write as _;
 use std::num::NonZeroU8;
 use std::time::Duration;

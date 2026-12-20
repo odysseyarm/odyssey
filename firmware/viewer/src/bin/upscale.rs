@@ -1,3 +1,5 @@
+//! Resizes an image to a square of the given size with cubic interpolation.
+
 use clap::Parser;
 use eros::Context as _;
 use opencv::core::{Mat, Size};

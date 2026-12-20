@@ -1,3 +1,5 @@
+//! Chessboard corner detection and reading of OpenCV camera parameter files.
+
 use opencv::calib3d::{find_chessboard_corners, find_chessboard_corners_sb};
 use opencv::core::{
     _InputArrayTraitConst, FileStorage, FileStorage_READ, Mat, Point2f, Size, TermCriteria_EPS,
@@ -8,7 +10,9 @@ use opencv::imgproc::{INTER_CUBIC, corner_sub_pix, resize};
 
 use crate::{Port, ViewerError};
 
-/// Read intrinsics, preserving OpenCV failures and rejecting unopened files.
+/// Reads the camera matrix and distortion coefficients from an OpenCV calibration file.
+///
+/// OpenCV failures pass through, and a file that cannot be opened is an error.
 pub fn read_camera_params(path: &str) -> Result<(Mat, Mat), ViewerError> {
     let fs = FileStorage::new_def(path, FileStorage_READ)?;
     if !fs.is_opened()? {
@@ -19,6 +23,8 @@ pub fn read_camera_params(path: &str) -> Result<(Mat, Mat), ViewerError> {
     Ok((camera_matrix, dist_coeffs))
 }
 
+/// Finds chessboard corners in a raw grayscale image.
+///
 /// Returns `Ok(None)` when no corners are found, or the OpenCV failure.
 pub fn get_chessboard_corners(
     image: &[u8],
@@ -47,7 +53,7 @@ pub fn get_chessboard_corners_cv(
     let mut corners = Vector::<Point2f>::default();
     let use_sb = true;
     let mut im_upscaled = Mat::default();
-    // super resolution scale
+    // Upscale factor applied before corner detection.
     let ss;
     if image.input_array()?.size_def()? == (98, 98).into() {
         ss = 4.;

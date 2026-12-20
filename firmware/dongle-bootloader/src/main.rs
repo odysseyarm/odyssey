@@ -1,3 +1,9 @@
+//! Bootloader stage for the dongle: boots the single application slot or serves USB DFU.
+//!
+//! It enters DFU when GPREGRET2 holds a DFU request (from the application or after repeated
+//! crashes), when the slot holds no valid image or a trial has used all its attempts, or when
+//! the stage state cannot be read or updated. The watchdog it starts runs under every image.
+
 #![no_std]
 #![no_main]
 #![expect(
@@ -75,7 +81,7 @@ fn main() -> ! {
 
     drop(flash);
     let mut config = embassy_nrf::config::Config::default();
-    // USB needs the crystal; the internal oscillator is outside its frequency tolerance.
+    // USB needs the crystal. The internal oscillator is outside its frequency tolerance.
     config.hfclk_source = embassy_nrf::config::HfclkSource::ExternalXtal;
     let p = embassy_nrf::init(config);
     run_dfu(Nvmc::new(p.NVMC), p.USBD, watchdog)

@@ -1,3 +1,9 @@
+//! `devices`: a terminal console that lists the USB devices plugged in and switches hub-port
+//! power through uhubctl or YKUSH3 boards.
+//!
+//! Scans and power actions run on a worker thread, so the screen stays responsive while a
+//! command waits on USB.
+
 mod backend;
 mod cache;
 mod hubs;

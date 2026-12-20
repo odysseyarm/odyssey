@@ -1,3 +1,8 @@
+//! The Device Settings disclosure of one device row.
+//!
+//! [`SensorSettings`] draws the general fields and the sensor panels and runs every load, save and
+//! defaults request through one queue, so they happen one at a time.
+
 use futures::StreamExt as _;
 use futures::channel::mpsc::{UnboundedSender, unbounded};
 use gpui::component::button::{Button, ButtonVariants as _};

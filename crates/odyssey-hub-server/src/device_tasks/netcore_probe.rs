@@ -1,3 +1,6 @@
+//! Probes that read a unit's net core and bootloader versions after it connects, retrying
+//! while the unit is still starting, and hand the result to the unit's handler.
+
 use std::time::Duration;
 
 use backon::Retryable as _;
@@ -38,7 +41,7 @@ impl ProbeLink {
 /// Gaps before each net core read.
 pub(super) const NETCORE_PROBE_DELAYS_S: [u64; 6] = [0, 1, 2, 4, 8, 15];
 
-/// Poll `read` for the net core version. Returns the version to report to the
+/// Polls `read` for the net core version. Returns the version to report to the
 /// handler, or `None` to leave it unknown.
 ///
 /// The application asks the net core itself once its BLE host is running and
@@ -108,7 +111,7 @@ enum ProbeMiss {
     NoAnswer,
 }
 
-/// Read the net core version over `link` and hand it to the device's handler
+/// Reads the net core version over `link` and hands it to the device's handler
 /// task. See [`probe_net_core`] for when a reading counts.
 ///
 /// Over the cable a settled empty answer is real (the net core predates version
@@ -140,7 +143,7 @@ pub(super) fn spawn_netcore_probe(link: ProbeLink, handler: mpsc::Sender<DeviceT
     });
 }
 
-/// Poll `read` for the bootloader version. Returns the version to report to
+/// Polls `read` for the bootloader version. Returns the version to report to
 /// the handler, or `None` when no read ever answered.
 ///
 /// Unlike the net core, the application answers from flash at once, so any
@@ -182,7 +185,7 @@ where
     .ok()
 }
 
-/// Read the bootloader version over `link` and hand it to the device's handler
+/// Reads the bootloader version over `link` and hands it to the device's handler
 /// task. A device protocol that cannot carry the property never starts a probe
 /// and stays unknown.
 pub(super) fn spawn_bootloader_probe(link: ProbeLink, handler: mpsc::Sender<DeviceTaskMessage>) {

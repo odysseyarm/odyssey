@@ -1,7 +1,7 @@
 //! Repository automation: `cargo xtask <command>`, run from the repository root.
 //!
-//! External tools (probe-rs, nrfutil, gh, git, cargo-packager, dotnet)
-//! are still invoked as programs. This crate replaces the shell glue around them.
+//! External tools (probe-rs, nrfutil, gh, git, cargo-packager, dotnet) run as separate
+//! programs. This crate is the glue around them.
 
 #![expect(
     clippy::print_stdout,
@@ -34,7 +34,7 @@ enum Command {
     /// The USB dongle firmware.
     #[command(subcommand)]
     Dongle(dongle::Cmd),
-    /// Odyssey desktop installers and releases.
+    /// Odyssey Desktop installers and releases.
     #[command(subcommand)]
     Desktop(desktop::Cmd),
     /// Client SDK bindings.

@@ -1,5 +1,6 @@
-//! OpenCV calibration files. Read and write failures, I/O included, are
-//! reported as [`serde_json::Error`].
+//! Reads and writes OpenCV calibration JSON files.
+//!
+//! Read and write failures, I/O included, are reported as [`serde_json::Error`].
 
 use std::io::{Read, Write};
 
@@ -7,7 +8,7 @@ use nalgebra::{Isometry3, RealField};
 use opencv_ros_camera::RosOpenCvIntrinsics;
 
 use crate::ocv_types;
-/// Read camera intrinsics from OpenCV calibration JSON.
+/// Reads camera intrinsics from OpenCV calibration JSON.
 ///
 /// # Errors
 /// Returns an error when JSON cannot be read or parsed.
@@ -20,7 +21,7 @@ pub fn get_intrinsics_from_opencv_camera_calibration_json<
     Ok(parsed.into())
 }
 
-/// Read stereo isometry from OpenCV calibration JSON.
+/// Reads a stereo isometry from OpenCV calibration JSON.
 ///
 /// # Errors
 /// Returns an error when JSON cannot be read or parsed.
@@ -33,7 +34,7 @@ pub fn get_isometry_from_opencv_stereo_calibration_json<
     Ok(parsed.into())
 }
 
-/// Write minimal camera calibration JSON.
+/// Writes minimal camera calibration JSON.
 ///
 /// # Errors
 /// Returns an error when JSON cannot be serialized or written.
@@ -47,7 +48,7 @@ pub fn write_opencv_minimal_camera_calibration_json<R: RealField + serde::Serial
     )
 }
 
-/// Write minimal stereo calibration JSON.
+/// Writes minimal stereo calibration JSON.
 ///
 /// # Errors
 /// Returns an error when JSON cannot be serialized or written.

@@ -1,3 +1,8 @@
+//! Setup of a dongle that still runs its factory bootloader.
+//!
+//! Odyssey's update stage goes in over Nordic serial DFU, with a bridge image first when one
+//! is needed, and the application then goes in through that stage.
+
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 

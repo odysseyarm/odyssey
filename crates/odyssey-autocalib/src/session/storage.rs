@@ -15,6 +15,7 @@ pub fn screen_file_name(id: u8) -> String {
 /// `rotation` uses `[i, j, k, w]`, `homography` uses nine column-major values,
 /// and `object_points` uses six `[x, y, z]` triples. Invalid numeric data is
 /// rejected.
+///
 /// # Errors
 ///
 /// Returns a serialization error when calibration validation or JSON
@@ -29,6 +30,7 @@ pub fn calibration_to_json(
 }
 
 /// Deserializes and validates bounds, coordinates and the rotation quaternion.
+///
 /// # Errors
 ///
 /// Returns a deserialization error for malformed JSON or calibration data
@@ -54,6 +56,7 @@ fn check_id(id: u8) -> io::Result<()> {
 /// Writes `screen_<id>.json` into `screens_dir`, creating the directory. The
 /// write goes through a temporary file so the hub never reads a partial
 /// calibration. Returns the file's path.
+///
 /// # Errors
 ///
 /// Returns an I/O error when `id` exceeds [`MAX_SCREEN_ID`], directory or file
@@ -79,6 +82,8 @@ pub fn save_calibration(
     Ok(path)
 }
 
+/// Reads screen `id`'s calibration from `screens_dir`.
+///
 /// # Errors
 ///
 /// Returns an I/O error when `id` exceeds [`MAX_SCREEN_ID`], reading fails, or
@@ -92,7 +97,7 @@ pub fn load_calibration(screens_dir: &Path, id: u8) -> io::Result<ScreenCalibrat
 /// Subdirectory of the screens directory that keeps the calibrations automatic corrections
 /// replaced. The hub watches only `screen_<id>.json`, so writes here do not reload anything.
 pub const HISTORY_DIR: &str = "history";
-/// Automatic corrections kept per screen; older ones are deleted.
+/// Automatic corrections kept per screen. Older ones are deleted.
 const HISTORY_KEEP: usize = 5;
 
 /// A marker the hub's dynamic calibration found moved, and how far it moved in the pattern's
@@ -123,6 +128,7 @@ fn history_path(screens_dir: &Path, id: u8, at_unix_ms: u64) -> PathBuf {
 ///
 /// The history keeps the newest [`HISTORY_KEEP`] entries. The history entry is written
 /// first, so a failure never leaves a replaced calibration without its backup.
+///
 /// # Errors
 ///
 /// Returns an I/O error when writing fails.
@@ -149,6 +155,7 @@ pub fn save_correction(
 }
 
 /// Screen `id`'s automatic corrections, newest first. Unreadable entries are skipped.
+///
 /// # Errors
 ///
 /// Returns an I/O error when the history directory exists but cannot be listed.
@@ -172,6 +179,7 @@ pub fn corrections(screens_dir: &Path, id: u8) -> io::Result<Vec<Correction>> {
 
 /// Puts back the calibration `correction` replaced, and forgets it and every newer
 /// correction of that screen, since those built on it.
+///
 /// # Errors
 ///
 /// Returns an I/O error when writing the calibration or removing history fails.

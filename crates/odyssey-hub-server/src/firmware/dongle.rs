@@ -1,3 +1,7 @@
+//! Dongle firmware updates over USB: finding dongles, flashing a new application through
+//! Odyssey's DFU stage, and setting up a dongle that still runs its factory bootloader
+//! (`provision`).
+
 mod nordic;
 mod package;
 mod provision;
@@ -87,7 +91,8 @@ pub enum DongleUpdateProgress {
         total: usize,
     },
     Reconnecting,
-    /// The bridge is installed. Press the dongle's pinhole button to enter factory DFU again.
+    /// The bridge is installed. The user presses the dongle's pinhole button to enter factory
+    /// DFU again.
     WaitingForButton,
     /// The factory bootloader is installing Odyssey's update stage.
     InstallingBootloader,
@@ -212,8 +217,8 @@ async fn enter_bootloader(target: &DongleTarget) -> Result<DongleTarget, DongleU
 
 /// Downloads a complete application before entering Odyssey DFU on the selected port.
 ///
-/// The caller must confirm the returned full USB serial's firmware version.
-/// Run setup separately when the dongle is in factory DFU.
+/// The caller must confirm the returned full USB serial's firmware version. A dongle in
+/// factory DFU needs setup ([`provision_dongle`]) first.
 ///
 /// # Errors
 /// Returns [`DongleUpdateError`] for source, image, identity, provisioning, or DFU failures.

@@ -26,7 +26,9 @@ impl DongleList {
         Some(sender.clone())
     }
 
-    /// Routes only to the selected live actor. An unavailable radio never falls back.
+    /// Sends an accessory command to the task of the dongle with `id` and waits for its
+    /// reply. A dongle that is not listed or has gone away fails the request: no other
+    /// dongle takes it.
     pub(crate) async fn accessory_request(
         &self,
         id: &str,

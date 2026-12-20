@@ -12,7 +12,7 @@ pub const WATCHDOG_TICKS: u32 = 60 * 32_768;
 
 /// Whether the retained register holds a DFU request or a crash loop.
 ///
-/// Other values, such as Nordic's skip-CRC marker `0xA8`, are not ours to interpret.
+/// Other values, such as Nordic's skip-CRC marker `0xA8`, do not request DFU.
 pub const fn requests_dfu(retained: u8) -> bool {
     retained == DFU_REQUEST
 }
@@ -156,7 +156,8 @@ mod tests {
         let mut retained = 0;
         for expected in [false, false, true, true] {
             retained = after_crash(retained);
-            // Match the vendor bootloader's skip-CRC flag consumption before our stage runs.
+            // Clear the bits the vendor bootloader clears for its skip-CRC flag before this stage
+            // runs.
             retained &= !0xA9;
             assert_eq!(requests_dfu(retained), expected, "{retained}");
         }

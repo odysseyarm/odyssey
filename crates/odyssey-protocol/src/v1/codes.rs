@@ -1,3 +1,6 @@
+//! Numeric codes that travel as varint `u16` values: device kinds, errors, property and
+//! configuration ids, transport modes, pairing errors, and stream controls.
+
 code_enum! {
     /// Kind of device that sends a [`Hello`](super::Hello).
     ///

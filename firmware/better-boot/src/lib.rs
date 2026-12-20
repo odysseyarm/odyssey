@@ -51,9 +51,9 @@ pub struct BootState {
     /// [`STATE_MAGIC`] if the state was written by this crate. Anything else
     /// means erased or corrupt flash.
     pub magic: u32,
-    /// Currently active slot (0 = Bank A, 1 = Bank B)
+    /// Active slot (0 = Bank A, 1 = Bank B).
     pub active_slot: u8,
-    /// Pending slot to boot next (if different from active)
+    /// Slot to boot next, if different from the active slot.
     pub pending_slot: u8,
     /// Incremented by the bootloader each time it boots the pending slot.
     pub boot_counter: u8,
@@ -294,11 +294,13 @@ pub fn stage1_state_confirmed<F: NorFlash>(
 }
 
 /// Confirms the running stage2 bootloader to stage1 by writing [`BOOT_MAGIC`] into the stage1
-/// state page, unless that page already holds [`BOOT_MAGIC`] or is erased. A freshly swapped
-/// stage2 leaves stage1 at [`SWAP_MAGIC`] plus its swap progress until this runs; without it
-/// stage1 reverts the swap at the next reset. The application calls this once per boot, before
-/// it accepts any OTA frame (which could queue a new swap), so a stage2 that cannot get an
-/// application running is reverted by stage1 at the next reset. Returns whether it wrote.
+/// state page, unless that page already holds [`BOOT_MAGIC`] or is erased.
+///
+/// A freshly swapped stage2 leaves stage1 at [`SWAP_MAGIC`] plus its swap progress until this
+/// runs. Without it, stage1 reverts the swap at the next reset. The application calls this once
+/// per boot, before it accepts any OTA frame (which could queue a new swap), so a stage2 that
+/// cannot get an application running is reverted by stage1 at the next reset. Returns whether it
+/// wrote.
 ///
 /// Erasing the stage1 state page has disturbed the neighbouring stage2 state page on nRF5340, so
 /// the stage2 page at `state_addr` is read beforehand and rewritten afterwards, net-core version

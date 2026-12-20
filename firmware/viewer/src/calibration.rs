@@ -1,4 +1,5 @@
 //! Native-pixel calibration shared by the integrated tool and file utilities.
+//!
 //! Mono intrinsics are fitted in image pixels. Only exported camera matrices
 //! are scaled into the selected sensor's tracking coordinate system. Stereo
 //! translation is in metres, from wide-field camera to near-field camera.
@@ -85,8 +86,9 @@ pub struct Observation {
     pub object: Vec<[f32; 3]>,
 }
 
-/// Detect at native resolution, reusing the original viewer detectors. No GUI,
-/// device access, or file writes occur here.
+/// Detects the calibration target at native resolution with the viewer's detectors.
+///
+/// No GUI, device access, or file writes occur here.
 pub fn detect(
     pixels: &[u8],
     resolution: (u16, u16),
@@ -283,9 +285,11 @@ fn validate_views(views: &[Observation]) -> Result<(), ViewerError> {
     Ok(())
 }
 
-/// Reuses the original OpenCV chessboard/AprilGrid fitting and the ccalib
-/// perspective-correct circle-centre solver. Cancellation is checked around
-/// each bounded solver call. Callers retain and join the worker on cancellation.
+/// Fits one camera's intrinsics to `views`.
+///
+/// Uses OpenCV chessboard and AprilGrid fitting and the ccalib perspective-correct
+/// circle-centre solver. Cancellation is checked around each bounded solver call. Callers keep
+/// and join the worker on cancellation.
 pub fn solve_mono(
     views: &[Observation],
     resolution: (u16, u16),
@@ -417,6 +421,8 @@ pub fn solve_mono(
     })
 }
 
+/// Fits the rotation and translation from the wide-field camera to the near-field camera.
+///
 /// Each pair is captured with the board and device stationary while switching
 /// cameras. AprilGrid pairs intersect tag-corner identities instead of zipping
 /// unrelated partial detections. Both monocular intrinsics stay fixed.
@@ -495,7 +501,7 @@ pub fn solve_stereo(
     })
 }
 
-/// Read an image file for offline calibration without a second capture UI.
+/// Reads an image file as grayscale for offline calibration.
 pub fn load_image(path: &std::path::Path) -> Result<(u16, u16, Vec<u8>), ViewerError> {
     let image = image::ImageReader::open(path)?.decode()?.into_luma8();
     let width = u16::try_from(image.width()).map_err(|_| ViewerError::InvalidImageBuffer)?;
@@ -506,7 +512,7 @@ pub fn load_image(path: &std::path::Path) -> Result<(u16, u16, Vec<u8>), ViewerE
     Ok((width, height, image.into_raw()))
 }
 
-/// Preserve captured grayscale images for reproducible calibration datasets.
+/// Saves a captured grayscale image as PNG, for reproducible calibration datasets.
 pub fn save_image(
     path: &std::path::Path,
     width: u16,

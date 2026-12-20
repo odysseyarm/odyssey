@@ -108,10 +108,14 @@ pub struct CameraInfo {
 /// open. A camera only streams while the [`CameraStream`] returned by `open`
 /// is alive.
 pub trait CameraBackend {
+    /// Lists the cameras attached to the machine.
+    ///
     /// # Errors
     ///
     /// Returns camera enumeration or device errors.
     fn list(&self) -> Result<Vec<CameraInfo>, CameraError>;
+    /// Opens `camera` and starts streaming with `settings`.
+    ///
     /// # Errors
     ///
     /// Returns errors opening camera or configuring its stream.
@@ -308,7 +312,7 @@ impl CameraGeometry {
 #[derive(Debug, Clone)]
 pub struct Frames {
     pub color: RgbImage,
-    /// Raw depth in sensor units; multiply by `depth_unit_m` for meters.
+    /// Raw depth in sensor units. Multiplied by `depth_unit_m` it is in meters.
     /// Zero marks an invalid pixel.
     pub depth: DepthImage,
     pub depth_unit_m: f32,

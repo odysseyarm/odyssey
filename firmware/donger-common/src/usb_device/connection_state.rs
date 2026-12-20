@@ -1,3 +1,6 @@
+/// Whether a USB host is using the device, with a generation that counts active-to-inactive
+/// transitions.
+///
 /// Kept in the USB watch so a reset followed by reconfiguration cannot disappear
 /// between polls. Generations identify connection boundaries, not host sessions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

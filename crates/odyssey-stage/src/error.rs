@@ -1,6 +1,7 @@
 use odyssey_sim::dataset::DatasetError;
 use odyssey_sim::surface::SurfaceError;
 
+/// Why a stage could not be validated, compiled or queried.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum StageError {
     #[error("{0}")]

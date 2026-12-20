@@ -1,3 +1,6 @@
+//! The zero window's controls for one tracker: zero, save, undo and remove, the shot delay, and
+//! the sight offset.
+
 use gpui::component::input::{InputEvent, InputState};
 use gpui::{
     AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _,

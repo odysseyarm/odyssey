@@ -65,14 +65,15 @@ pub(crate) fn try_send_usb_reply(msg: UnitMsg, generation: u32) {
     let _ = USB_REPLIES.try_send(UsbReply { msg, generation });
 }
 
-/// A single static frame avoids both a 76 KiB task-stack temporary and heap allocation.
+// Captured image size in pixels, one byte per pixel.
 const IMAGE_WIDTH: u16 = 320;
 const IMAGE_HEIGHT: u16 = 240;
 const IMAGE_PIXELS: usize = IMAGE_WIDTH as usize * IMAGE_HEIGHT as usize;
 const IMAGE_QUEUE: usize = 2;
-// Keep the live settings, flashed or not, including ROI and sensor-size selection.
-// The meaning of SENSOR_SIZE_SEL (0x12) is not documented in this repository, so keep it
-// verbatim instead of guessing a 320×240 selector. Capture follows the existing driver API.
+// Registers saved before an image session and restored after it: the live settings, flashed
+// or not, including ROI and sensor-size selection. The meaning of SENSOR_SIZE_SEL (0x12) is not
+// documented in this repository, so it is restored verbatim instead of set to a guessed 320×240
+// selector.
 const IMAGE_SAVED_REGISTERS: [u8; 18] = [
     0x67, 0x68, 0x6D, 0x6E, 0x6F, 0x70, 0x71, 0x23, 0x24, 0x77, 0x78, 0x13, 0x12, 0x72, 0x73, 0x74,
     0x75, 0x76,
@@ -94,7 +95,7 @@ static USER_GAIN: AtomicU8 = AtomicU8::new(0);
 /// Latest frame rate the user configured. It caps the exposure the controller may climb to.
 static USER_FRAME_RATE: AtomicU8 = AtomicU8::new(0);
 
-/// Newest hub hint with the time it arrived. Hints are only useful fresh, so a newer one simply
+/// Newest hub hint with the time it arrived. Hints are only useful fresh, so a newer one
 /// replaces an unread older one. The tracking loop hands it to the exposure controller with the
 /// next object snapshot.
 static MARKER_HINT: Signal<ThreadModeRawMutex, (MarkerHint, u32)> = Signal::new();
@@ -673,7 +674,8 @@ async fn recv_loop<P: PagSensor, const Q: usize, const R: usize>(
                                 usb_generation,
                             })
                             .err()
-                            // The sensor owner reports once it has actually changed/restored mode.
+                            // The sensor owner reports once it has actually changed or restored
+                            // mode.
                             .map(|_| image_status(generation, ImageStatusCode::Busy)),
                     };
                     Some(Ok(Response::Ok))
@@ -1049,9 +1051,11 @@ async fn imu_loop<I: ImuSensor, II: ImuInterrupt, const N: usize>(
     }
 }
 
-/// Sensor ownership loop. Image transitions/capture/cleanup never block USB receive or IMU.
-/// No PAG mutex guard survives USB delivery. Normal markers keep their existing all-centroid
-/// semantics outside image sessions.
+/// Runs the PAG sensor: object tracking, and image sessions on request.
+///
+/// Image transitions, capture and cleanup never block USB receive or the IMU loop. No PAG mutex
+/// guard is held across USB delivery. Outside image sessions, marker reports carry every
+/// detected centroid.
 async fn obj_loop<P: PagSensor, PI: PagInterrupt, const N: usize>(
     pag: &AsyncMutex<NoopRawMutex, P>,
     pag_int: &mut PI,
@@ -1063,6 +1067,7 @@ async fn obj_loop<P: PagSensor, PI: PagInterrupt, const N: usize>(
     image_state: &ImageState,
     usb_configured: UsbConfigHandle,
 ) {
+    // A single static frame avoids both a 75 KiB task-stack temporary and heap allocation.
     static IMAGE: static_cell::ConstStaticCell<[u8; IMAGE_PIXELS]> =
         static_cell::ConstStaticCell::new([0; IMAGE_PIXELS]);
     let image = IMAGE.take();
@@ -1293,6 +1298,8 @@ fn exposure_controller((exposure, gain, frame_rate): (u8, u8, u8)) -> ExposureCo
     ExposureController::new(start, Limits::new(start, frame_rate))
 }
 
+/// Writes an exposure and gain setting to the PAG.
+///
 /// Registers only accept writes in Idle, so this costs the sensor a frame gap. The Object
 /// restore runs even when a write fails.
 async fn write_setting<P: PagSensor>(
@@ -1318,7 +1325,7 @@ async fn write_setting<P: PagSensor>(
     object
 }
 
-/// Reapply the exact pre-session registers in Idle and attempt Object restoration even if
+/// Reapplies the exact pre-session registers in Idle and attempts Object restoration even if
 /// cleanup or a settings write fails. A failed attempt remains pending in the sensor loop.
 async fn restore_image_settings<P: PagSensor>(
     pag: &AsyncMutex<NoopRawMutex, P>,
@@ -1365,7 +1372,8 @@ enum ImageEnd {
     CaptureError,
 }
 
-/// Waits without starving stop/disconnect/lease expiry while an image packet is backpressured.
+/// Waits without starving a stop, disconnect or lease expiry while an image packet is
+/// backpressured.
 async fn image_wait<F: Future>(
     future: F,
     generation: u32,

@@ -70,7 +70,7 @@ pub mod uuid_text {
         format!("{a:02x}{b:02x}{c:02x}{d:02x}{e:02x}{f:02x}")
     }
 
-    /// Serialize a UUID as twelve lowercase hexadecimal digits.
+    /// Serializes a UUID as twelve lowercase hexadecimal digits.
     ///
     /// # Errors
     ///
@@ -79,7 +79,7 @@ pub mod uuid_text {
         serializer.serialize_str(&format(uuid))
     }
 
-    /// Deserialize a UUID from twelve hexadecimal digits.
+    /// Deserializes a UUID from twelve hexadecimal digits.
     ///
     /// # Errors
     ///
@@ -93,7 +93,7 @@ pub mod uuid_text {
 
         use super::Uuid;
 
-        /// Serialize an optional UUID as twelve lowercase hexadecimal digits.
+        /// Serializes an optional UUID as twelve lowercase hexadecimal digits.
         ///
         /// # Errors
         ///
@@ -108,7 +108,7 @@ pub mod uuid_text {
             }
         }
 
-        /// Deserialize an optional UUID from twelve hexadecimal digits.
+        /// Deserializes an optional UUID from twelve hexadecimal digits.
         ///
         /// # Errors
         ///
@@ -154,8 +154,8 @@ impl SensorModel {
                 let units = MarkersReport::UNITS_PER_PX as u32;
                 [width as u32 * units, height as u32 * units]
             }
-            // shortcut: PAJ units keep the simulator's ideal 640x480 pinhole, not the
-            // PAJ7025's 4095 grid; upgrade when the legacy sim models NF/WF optics.
+            // PAJ units keep the simulator's ideal 640x480 pinhole instead of the PAJ7025's
+            // 4095 grid, because the legacy model does not simulate NF/WF optics.
             Self::Paj7025 => [640, 480],
         }
     }
@@ -273,8 +273,8 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         at_ms: Option<u64>,
     },
-    /// Stand two meters squarely in front of this point of the first screen,
-    /// normalized to [0, 1].
+    /// Places the unit two meters squarely in front of this point of the first screen, in
+    /// normalized `[0, 1]` coordinates.
     Aim {
         x: f32,
         y: f32,
@@ -419,13 +419,15 @@ impl SimulatorHandle {
     pub fn subscribe(&self) -> watch::Receiver<Snapshot> {
         self.snapshots.clone()
     }
+    /// Subscribes to errors the model reports.
+    ///
     /// Requests the simulator does not implement are answered with `Error::Unsupported` and
     /// reported here too, so a test sees what the model could not do.
     pub fn errors(&self) -> broadcast::Receiver<SimError> {
         self.errors.subscribe()
     }
 
-    /// Run a command on the first unit and dongle. The snapshot already shows
+    /// Runs a command on the first unit and dongle. The snapshot already shows
     /// its effect when this returns.
     ///
     /// # Errors
@@ -435,7 +437,7 @@ impl SimulatorHandle {
         self.execute_on(Target::default(), command).await
     }
 
-    /// Execute command on selected unit or dongle.
+    /// Runs a command on the selected unit or dongle.
     ///
     /// # Errors
     ///
@@ -453,7 +455,7 @@ impl SimulatorHandle {
         reply.await.map_err(|_closed| SimError::Stopped)?
     }
 
-    /// Execute scenario steps in order and return final snapshot.
+    /// Runs scenario steps in order and returns the final snapshot.
     ///
     /// # Errors
     ///
@@ -497,7 +499,9 @@ impl Default for Simulator {
 }
 
 impl Simulator {
-    /// Requires an entered Tokio runtime. The default starts with one unit and
+    /// Starts a simulator with a real-time clock and the default sensor model.
+    ///
+    /// Requires an entered Tokio runtime. The simulator starts with one unit and
     /// one dongle, both physically unplugged, in front of a synthetic screen.
     pub fn new() -> Self {
         Self::with_clock(ClockMode::Realtime)
@@ -507,6 +511,8 @@ impl Simulator {
         Self::spawn(clock, SensorModel::default())
     }
 
+    /// Starts a simulator for `sensor_model` with a real-time clock.
+    ///
     /// The legacy model remains image-only after capture until USB reboot.
     pub fn with_sensor_model(sensor_model: SensorModel) -> Self {
         Self::spawn(ClockMode::Realtime, sensor_model)
@@ -564,7 +570,7 @@ impl Simulator {
     ///
     /// # Errors
     ///
-    /// Fails when the simulator has no such unit, or when the handshake does.
+    /// Returns an error when the simulator has no such unit, or when the handshake fails.
     pub async fn connect_unit_usb(&self, uuid: Uuid) -> odyssey_usb::Result<Session> {
         let interface_protocol = self
             .handle
@@ -582,7 +588,7 @@ impl Simulator {
     ///
     /// # Errors
     ///
-    /// Fails when the simulator has no such dongle, or when the handshake does.
+    /// Returns an error when the simulator has no such dongle, or when the handshake fails.
     pub async fn connect_dongle(&self, uuid: Uuid) -> odyssey_usb::Result<Session<MuxDevice>> {
         let interface_protocol = self
             .handle
@@ -596,7 +602,7 @@ impl Simulator {
         MuxDevice::connect_simulated(interface_protocol, outgoing, incoming).await
     }
 
-    /// Execute scenario steps in order and return final snapshot.
+    /// Runs scenario steps in order and returns the final snapshot.
     ///
     /// # Errors
     ///
@@ -605,7 +611,7 @@ impl Simulator {
         self.handle.run_scenario(steps).await
     }
 
-    /// Stop simulator task.
+    /// Stops the simulator task.
     ///
     /// # Errors
     ///

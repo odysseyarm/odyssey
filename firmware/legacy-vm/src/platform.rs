@@ -1,3 +1,5 @@
+//! The VM as a legacy-common `Platform`: IMU scales and axis transforms, no OTA and no BLE.
+
 use crate::imu::{VmImu, VmImuInterrupt};
 use crate::l2cap::VmL2capChannels;
 

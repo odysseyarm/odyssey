@@ -1,3 +1,8 @@
+//! The simulator's state: every unit and dongle, the shared world and the clock.
+//!
+//! [`Model`] applies [`Command`]s, routes host transfers to units and dongles, settles pairing
+//! and BLE links between them, and writes the [`Snapshot`] observers see.
+
 use std::collections::BTreeMap;
 
 use odyssey_protocol::DeviceName;
@@ -310,7 +315,8 @@ impl Model {
                 let Some(end) = self.time_ms.checked_add(millis) else {
                     return Err(SimError::InvalidInput("clock overflow"));
                 };
-                // Fixed substeps make scripted reporting and timeout order independent of command batching.
+                // Fixed substeps make scripted reporting and timeout order independent of command
+                // batching.
                 while self.time_ms < end {
                     self.tick(self.time_ms.saturating_add(10).min(end));
                 }
@@ -319,7 +325,7 @@ impl Model {
         Ok(())
     }
 
-    /// Complete pairings that became possible, then settle which unit is
+    /// Completes pairings that became possible, then settles which unit is
     /// connected to which dongle.
     pub(crate) fn reconcile(&mut self) {
         while let (Some(dongle), Some(unit)) = (
@@ -705,7 +711,7 @@ mod tests {
             Target::default(),
             Command::DongleInterfaceProtocol { protocol: 0 },
         );
-        // Re-enumeration dropped the endpoint; a host that claims it anyway hears nothing.
+        // Re-enumeration dropped the endpoint, so a host that claims it anyway hears nothing.
         let (sender, mut silent) = mpsc::channel(8);
         model.dongles.get_mut(&DONGLE_UUID).unwrap().mux = Some(sender);
         let hello = dongle_request(1, DongleRequest::Hello(host_hello()));

@@ -12,8 +12,8 @@ use crate::firmware::{DFU_CLASS, DFU_PROTOCOL_DFU_MODE, DFU_SUBCLASS};
 const DFU_PROTOCOL_RUNTIME: u8 = 0x01;
 
 impl UsbDeviceManager {
-    /// Called when connecting to a unit failed: surface it for firmware update if it really
-    /// is sitting in the bootloader.
+    /// Lists a unit that failed to connect, so it can still be updated, if it really is
+    /// sitting in its bootloader.
     pub(super) async fn on_unconnectable_usb_device(
         &mut self,
         dev_info: &nusb::DeviceInfo,
@@ -149,7 +149,7 @@ impl UsbDeviceManager {
             .or_else(|| crate::migration::recovery_uuid(dev_info.vendor_id(), pid))
     }
 
-    /// Remove DFU-only entries whose USB device is no longer present.
+    /// Removes DFU-only entries whose USB device is no longer present.
     pub(super) async fn reconcile_dfu_disconnects(&mut self, present: &PresentUsbDevices) {
         let missing_ids: Vec<String> = self
             .dfu_devices

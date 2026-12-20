@@ -1,3 +1,10 @@
+//! The Odyssey hub: the service that owns the connections to trackers, dongles and
+//! accessories and serves them to clients over gRPC on a local socket.
+//!
+//! [`run_server()`] runs it. The `odyssey-hub` binary and Desktop both embed it. [`firmware`]
+//! holds the firmware update logic the apps share, and [`policy`] what an administrator has
+//! switched off.
+
 mod accessories;
 mod bind_local_socket;
 mod device_list;

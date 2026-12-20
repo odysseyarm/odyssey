@@ -1,3 +1,8 @@
+//! Generates the C# bindings with `uniffi-bindgen-cs` and patches them for the C# SDK.
+//!
+//! The patches make the types the SDK exposes public, move them into the
+//! `OdysseyArm.HubClient.uniffi` namespace, and share `BigEndianStream` with the common bindings.
+
 use std::env;
 use std::fs::{self, File};
 use std::io::{Read as _, Write as _};
@@ -17,7 +22,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         PathBuf::from,
     );
 
-    // Output dir must be the one the csproj compiles (OdysseyHubClient/generated)
+    // The output directory must be the one the csproj compiles (`OdysseyHubClient/generated`).
     let output_dir = env::args()
         .nth(2)
         .map_or_else(|| PathBuf::from("generated"), PathBuf::from);
@@ -128,7 +133,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err(format!("Generated C# file not found: {}", target_file.display()).into());
     }
 
-    // uniffi-bindgen-cs emits Transport and EventsTransport as internal, but the SDK exposes them.
+    // uniffi-bindgen-cs emits the shared enums as internal, but the SDK exposes them.
     let common_file = output_dir.join("odyssey_hub_common.cs");
     if common_file.exists() {
         let mut contents = String::new();

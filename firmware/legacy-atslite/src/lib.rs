@@ -1,3 +1,6 @@
+//! Board support for the legacy ATSlite: pin map, ICM-42688-P IMU, L2CAP channel adapters and
+//! the `legacy_common` platform, plus re-exports of the atslite-common modules the firmware uses.
+
 #![expect(
     unsafe_code,
     reason = "timer interrupt handler accesses the TIMER0 peripheral registers"

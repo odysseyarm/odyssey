@@ -1,3 +1,10 @@
+//! The UI's connection to the hub server: the device, dongle and accessory lists, battery states,
+//! and impact and pairing events.
+//!
+//! A tokio follower dials the server once it listens, subscribes to every stream, and forwards
+//! changes to the [`Hub`] entity, dialling again whenever a session ends. Impact and pairing
+//! events go out on broadcast channels instead, so the UI is not woken for each one.
+
 use std::collections::HashMap;
 use std::convert::Infallible;
 use std::fmt;

@@ -17,9 +17,10 @@ const MIN_MARGIN: f64 = 12.0;
 const BRIGHT_PERCENTILE: f64 = 0.995;
 /// Brightness percentile taken as the bottom of the image's range.
 const DARK_PERCENTILE: f64 = 0.05;
-/// The neighborhood window's half-size is the image height divided by this ...
+/// The neighborhood window's half-size is the image height divided by this, but at least
+/// [`MIN_WINDOW_HALF`].
 const WINDOW_HEIGHT_DIVISOR: usize = 24;
-/// ... but at least this many pixels.
+/// Smallest half-size of the neighborhood window, in pixels.
 const MIN_WINDOW_HALF: usize = 7;
 /// A dot covers at most the area of a square this share of the image height on a side.
 const MAX_SIDE_HEIGHT_SHARE: f64 = 0.08;

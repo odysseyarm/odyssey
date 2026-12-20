@@ -1,3 +1,8 @@
+//! Drives a hub's simulator from a stage.
+//!
+//! [`SimFeed`] turns a running stage into simulator commands step by step, for a hub started
+//! with `--sim`. [`scenario`] writes one tracker's run as a scenario file instead.
+
 use std::collections::HashMap;
 
 use odyssey_sim::surface::ScreenGeometry;
@@ -38,8 +43,9 @@ pub struct SimFeed {
 }
 
 impl SimFeed {
-    /// Commands for the interval since the previous call, ending at `t_s`,
-    /// given the simulator's current state. The first call also makes the
+    /// Returns the commands for the interval since the previous call, ending at `t_s`.
+    ///
+    /// `snapshot` is the simulator's current state. The first call also makes the
     /// simulator's devices match the stage's and connects them. Trackers are
     /// posed as at `cue`, or at `t_s` at once without one. Time must advance.
     /// A rewind (loop or scrub) forgets press history so presses replay
@@ -116,9 +122,11 @@ impl SimFeed {
         }
     }
 
-    /// Make the simulator's devices the stage's: add the missing, remove the
-    /// rest, plug the dongles in and pair each tracker with the dongle that
-    /// hears it best. Without a dongle a tracker is plugged in over USB.
+    /// Makes the simulator's devices the stage's.
+    ///
+    /// Adds the missing devices, removes the others except the simulator's default unit and
+    /// dongle, plugs the dongles in and pairs each tracker with the dongle that hears it best.
+    /// Without a dongle a tracker is plugged in over USB.
     fn prepare(
         &mut self,
         units: &Bound<'_>,

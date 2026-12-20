@@ -1,3 +1,6 @@
+//! The connection task for one tracker: connect, pair or encrypt, open the control and data
+//! L2CAP channels, and relay packets between them and the host queues.
+
 use core::cell::RefCell;
 use core::sync::atomic::Ordering;
 
@@ -26,9 +29,11 @@ use super::{DevicePacketChannel, Transfer};
 /// encryption is retried at this pace, never in a tight loop.
 const RETRY_BACKOFF: core::time::Duration = core::time::Duration::from_secs(5);
 
-/// Owns one device for its whole lifetime: connect, pair or encrypt, open the
-/// L2CAP channels, relay packets, and reconnect [`RETRY_BACKOFF`] after any
-/// failure or disconnect. Builds its own Central from the shared stack.
+/// Owns one device for its whole lifetime.
+///
+/// Connects, pairs or encrypts, opens the L2CAP channels, relays packets, and reconnects
+/// [`RETRY_BACKOFF`] after any failure or disconnect. Builds its own `Central` from the shared
+/// stack.
 ///
 /// Runs until [`task_slots::stop_requested`] fires for `slot`. A stop drops
 /// whatever step is in progress, disconnects, removes the device from

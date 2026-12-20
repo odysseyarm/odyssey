@@ -1,3 +1,8 @@
+//! OpenCV-layout calibration matrices and parameter sets for cameras and stereo pairs.
+//!
+//! The matrix types keep their elements row-major in `data`, as OpenCV's JSON does. The
+//! `Minimal*` sets also read and write a packed little-endian `f32` form.
+
 use nalgebra::{Isometry3, Matrix3, RealField, Rotation3, Translation3, Vector3, Vector5};
 use opencv_ros_camera::{Distortion, RosOpenCvIntrinsics};
 #[cfg(feature = "std")]
@@ -243,11 +248,13 @@ fn put_f32s(buf: &mut Vec<u8>, values: &[f32]) {
 }
 
 impl MinimalCameraCalibrationParams<f32> {
-    /// `data` is left untouched when it is too short.
+    /// Reads 14 little-endian `f32`s (camera matrix, then distortion) off the front of `data`.
+    ///
+    /// Advances `data` past them, and leaves it untouched when it is too short.
+    ///
     #[cfg(feature = "std")]
     /// # Errors
     /// Returns [`UnexpectedEnd`] when input does not contain complete calibration parameters.
-    ///
     pub fn parse(data: &mut &[u8]) -> Result<Self, UnexpectedEnd> {
         let mut cursor = *data;
         let camera_matrix = OpenCVMatrix3 {
@@ -271,11 +278,13 @@ impl MinimalCameraCalibrationParams<f32> {
 }
 
 impl MinimalStereoCalibrationParams<f32> {
-    /// `data` is left untouched when it is too short.
+    /// Reads 12 little-endian `f32`s (rotation matrix, then translation) off the front of `data`.
+    ///
+    /// Advances `data` past them, and leaves it untouched when it is too short.
+    ///
     #[cfg(feature = "std")]
     /// # Errors
     /// Returns [`UnexpectedEnd`] when input does not contain complete calibration parameters.
-    ///
     pub fn parse(data: &mut &[u8]) -> Result<Self, UnexpectedEnd> {
         let mut cursor = *data;
         let r = OpenCVMatrix3 {

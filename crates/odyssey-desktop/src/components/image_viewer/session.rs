@@ -1,3 +1,5 @@
+//! The task that streams one device's sensor pictures to the image window.
+
 use std::collections::VecDeque;
 use std::time::Instant;
 
@@ -30,10 +32,11 @@ impl Drop for AbortOnDrop {
     }
 }
 
-/// The dialog owns the session, so its lifetime is the stream's lifetime.
+/// A running image stream. The dialog owns the session, so its lifetime is the stream's lifetime.
+///
 /// Dropping it aborts the task, including while Start is pending, and
-/// dropping the dedicated RPC stream tells the hub to stop pixels. Legacy
-/// tracking still requires reboot/reconnect.
+/// dropping the dedicated RPC stream tells the hub to stop sending pixels. Legacy
+/// sensors still need a reboot or reconnect before they track again.
 pub(super) struct LiveSession {
     _stream: AbortOnDrop,
     _pump: Task<()>,

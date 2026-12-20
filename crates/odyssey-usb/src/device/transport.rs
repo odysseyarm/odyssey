@@ -20,7 +20,8 @@ pub(super) const OUTGOING_CAPACITY: usize = 64;
 /// Transfers queued from the peer before the reader waits.
 pub(super) const INCOMING_CAPACITY: usize = 128;
 
-/// Concrete construction path, never inferred from a USB product name.
+/// The kind of link a [`Transport`] was built on, set by its constructor and never inferred
+/// from a USB product name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum LinkKind {
     Usb,

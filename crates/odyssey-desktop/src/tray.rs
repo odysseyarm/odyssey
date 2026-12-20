@@ -1,3 +1,8 @@
+//! The system tray icon and its Open and Quit menu.
+//!
+//! Linux talks to the `StatusNotifier` host through ksni. Other platforms use tray-icon. Both send
+//! [`TrayCommand`]s to the GPUI side, which raises the main window or quits.
+
 use futures::StreamExt as _;
 use futures::channel::mpsc::UnboundedSender;
 use gpui::{AnyWindowHandle, App, AppContext as _};
@@ -18,7 +23,7 @@ pub(crate) const LOGO_PNG: &[u8] = include_bytes!(concat!(
     "/assets/images/tray-icon.png"
 ));
 
-/// Decoded tray icon, in whatever form the platform backend wants.
+/// The decoded tray icon as RGBA pixels. Each platform backend converts it as it needs.
 struct TrayImage {
     width: u32,
     height: u32,

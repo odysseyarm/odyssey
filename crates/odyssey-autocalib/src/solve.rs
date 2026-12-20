@@ -97,6 +97,7 @@ pub const KNOWN_ASPECT_TOLERANCE: f64 = 0.015;
 
 impl KnownSize {
     /// Width and height in meters for a pattern of the given aspect ratio.
+    ///
     /// # Errors
     ///
     /// Returns [`SolveError::KnownSizeInvalid`] for a non-finite or
@@ -196,7 +197,7 @@ pub struct SolveOptions {
     /// Seed for the plane and dot RANSAC searches. Fixed, so a measurement is
     /// reproducible.
     pub seed: u64,
-    /// Locate dots by the perspective-corrected center instead of the raw
+    /// Whether to locate dots by the perspective-corrected center instead of the raw
     /// centroid. Only turn this off to measure what the correction buys.
     pub perspective_correction: bool,
 }
@@ -308,7 +309,7 @@ impl ScreenFit {
     }
 }
 
-/// `a` after `b`.
+/// Composes two rigid transforms: `a` applied after `b`.
 pub fn compose(a: &Extrinsics, b: &Extrinsics) -> Extrinsics {
     Extrinsics {
         rotation: a.rotation * b.rotation,
@@ -328,6 +329,7 @@ pub(crate) fn is_at_least_half(count: usize, total: usize) -> bool {
 /// identity for a camera assumed upright.
 /// Every frame must match the geometry's image dimensions and use a positive,
 /// finite depth unit. Invalid camera data is returned before attempting a fit.
+///
 /// # Errors
 ///
 /// Returns [`SolveError::Camera`] for invalid geometry or frames,
@@ -835,6 +837,7 @@ pub(crate) fn screen_depth_points(
 ///
 /// Marker positions use screen-frame meters with `z = 0`. Singular maps and
 /// values invalid after conversion to hub `f32` representation are rejected.
+///
 /// # Errors
 ///
 /// Returns [`SolveError::DegeneratePose`] for an invalid rotation,

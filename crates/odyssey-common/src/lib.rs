@@ -1,3 +1,9 @@
+//! Calibration types shared by the hub, Desktop, the SDKs and the tracking code.
+//!
+//! Holds [`ScreenCalibration`], the [`Plane`] type, the OpenCV calibration structs in
+//! [`ocv_types`] and, with the `std` feature, the measured `ScreenSurface` and readers and
+//! writers for OpenCV camera and stereo calibration JSON.
+
 #![cfg_attr(all(not(feature = "std"), not(test)), no_std)]
 
 #[cfg(feature = "std")]

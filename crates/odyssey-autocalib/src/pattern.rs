@@ -57,9 +57,10 @@ const LUMA_WEIGHTS: [u32; 3] = [77, 150, 29];
 /// The fewest dots, blobs or matches that can be taken for the pattern. Below this the grid
 /// cannot be told from chance.
 const MIN_DOTS: usize = 8;
-/// Inliers of refits lie within this share of the dot spacing of the model ...
+/// Inliers of refits lie within this share of the dot spacing of the model, and within at
+/// least [`MIN_INLIER_PX`].
 const INLIER_SPACING_SHARE: f64 = 0.08;
-/// ... but not closer than this many pixels, the noise floor of a centroid.
+/// Smallest inlier distance in pixels, the noise floor of a centroid.
 const MIN_INLIER_PX: f64 = 1.0;
 /// Dot spacing assumed for the inlier distance when the homography cannot place the center
 /// dots.
@@ -354,8 +355,9 @@ fn robust_fit(src: &[Point2<f64>], dst: &[Point2<f64>], threshold: f64) -> Optio
 ///
 /// # Errors
 ///
-/// [`DetectFailure::NoDots`] when too few blobs are found, [`DetectFailure::NoGrid`] when no
-/// anchor triple yields a grid or the screen corners do not project to finite pixels.
+/// Returns [`DetectFailure::NoDots`] when too few blobs are found, and
+/// [`DetectFailure::NoGrid`] when no anchor triple yields a grid or the screen corners do not
+/// project to finite pixels.
 pub fn detect(
     pattern: &Pattern,
     image: &RgbImage,

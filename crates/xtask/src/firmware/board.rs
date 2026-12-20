@@ -1,3 +1,6 @@
+//! The firmware boards and their crates: where each crate lives, the target and cargo arguments
+//! it builds with, and the chip and flash steps of its board.
+
 use std::path::PathBuf;
 
 use crate::cmd;
@@ -165,8 +168,8 @@ pub(super) const LITE1: Board = Board {
     chip: NRF5340,
     app: LITE1_APP,
     bootloader: LITE1_BOOTLOADER,
-    // Lite1's flash layout changed at the first integrity-header stage2; older
-    // units need a factory update over SWD.
+    // Lite1's flash layout changed at the first integrity-header stage2. Older units need a
+    // factory update over SWD.
     oldest_updatable_bootloader: semver::Version::new(0, 0, 6),
     cores: Cores::Dual(&DualCore {
         stage1: LITE1_STAGE1,

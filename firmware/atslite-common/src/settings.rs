@@ -99,7 +99,7 @@ pub fn settings_flush_now() {
     SETTINGS_FLUSH.signal(());
 }
 
-/// Wait until the worker has completed a write pass, up to `timeout`.
+/// Waits until the worker has completed a write pass, up to `timeout`.
 ///
 /// Callers that reset the chip must go through this. Otherwise the reset can
 /// land in the middle of a page erase.
@@ -197,7 +197,7 @@ impl Settings {
     ///
     /// # Errors
     ///
-    /// [`BondsFull`] when `entry` is a new host and every slot is in use. Nothing changes.
+    /// Returns [`BondsFull`] when `entry` is a new host and every slot is in use. Nothing changes.
     pub fn bond_store(&mut self, entry: BleBondSettings) -> Result<(), BondsFull> {
         self.bond_store_with_kind(entry, None)
     }
@@ -551,7 +551,7 @@ fn learn_bond_address_kind(
 /// PAG7665QN register values kept across power cycles.
 #[derive(Debug, Clone, Encode, Decode, CborLen, Format)]
 pub struct PagSettings {
-    /// Exposure register (0x67): bit[7]=LED_Always_ON, bits[6:0]=time (units of 100µs)
+    /// Exposure register (0x67): bit 7 is `LED_Always_ON`, bits 6:0 are exposure time in 100 µs.
     #[n(0)]
     pub exposure: u8,
     /// Analog gain register (0x68)
@@ -587,7 +587,7 @@ impl Default for PagSettings {
     fn default() -> Self {
         Self {
             // Exposure and gain start bright enough to find markers across rooms; the adaptive
-            // controller darkens from here. Xavier (poc-fw): gain never below 3.
+            // controller darkens from here. Gain stays at 3 or above, as in poc-fw.
             exposure: 0x80 | 0x28, // 4000 µs, LED always on
             gain: 4,               // 16x
             light_threshold: 120,

@@ -1,3 +1,9 @@
+//! Odyssey Desktop, the app for setting up trackers, screens and accessories.
+//!
+//! `main` reads the command line (see `cli`), starts the async runtime, finishes any camera SDK
+//! removal left from the last run, and opens the main window through `shell::launch`, which also
+//! runs the hub server and its connection for as long as the app is open.
+
 #![windows_subsystem = "windows"]
 #![expect(
     elided_lifetimes_in_paths,

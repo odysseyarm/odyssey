@@ -1,3 +1,6 @@
+//! Accessory requests through a dongle: matches each completion to the request waiting for it
+//! by id, and passes accessory events on to subscribers.
+
 use std::sync::Arc;
 use std::time::Duration;
 

@@ -1,3 +1,6 @@
+//! Events the hub streams to clients: per-device IMU, tracking, impact, battery, zero and
+//! pairing events, and dongle pairing results.
+
 #[repr(C)]
 #[derive(Clone, Debug)]
 pub enum Event {

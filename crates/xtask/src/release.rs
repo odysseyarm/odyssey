@@ -34,8 +34,8 @@ pub(crate) enum Cmd {
     /// List every released component: its newest tag, the version in the source,
     /// what changed since, and the Desktop floor its manifest entry would get.
     Plan,
-    /// Patch-bump Cargo versions for components
-    /// that changed since their tag, plus applications delivering a raised part.
+    /// Patch-bump Cargo versions for components that changed since their tag, plus
+    /// applications delivering a raised part.
     ///
     /// Without names, every changed component except bootloaders. A bootloader is
     /// raised only by name: releasing one reflashes every unit's bootloader.
@@ -218,7 +218,7 @@ struct Tag {
     commit: String,
 }
 
-/// Stdout of `program`, or `None` when it fails. Stderr is dropped.
+/// Returns the stdout of `program`, or `None` when it fails. Stderr is dropped.
 fn quiet(program: &str, args: &[&str]) -> Option<String> {
     let output = cmd::at(".", program)
         .args(args)
@@ -231,7 +231,7 @@ fn quiet(program: &str, args: &[&str]) -> Option<String> {
         .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
 
-/// Every tag on GitHub as `(name, commit)`. A local tag list can be stale.
+/// Lists every tag on GitHub as `(name, commit)`. A local tag list can be stale.
 fn remote_tags() -> eros::Result<Vec<(String, String)>> {
     let listing = cmd::output(cmd::at(".", "gh").args([
         "api",
@@ -450,9 +450,10 @@ impl Plan {
     }
 }
 
-/// For each component, the table positions of what it ships inside. A part
-/// naming no component maps past the table, which `Layout::new` rejects.
-/// Desktop installs every firmware application from its own commit.
+/// For each component, the table positions of what it ships inside.
+///
+/// A part naming no component maps past the table, which `Layout::new` rejects. Desktop
+/// installs every firmware application from its own commit.
 static INSIDE: LazyLock<Vec<Vec<usize>>> = LazyLock::new(|| {
     let position = |name: &str| {
         COMPONENTS

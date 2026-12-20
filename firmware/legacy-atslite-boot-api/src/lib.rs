@@ -1,3 +1,5 @@
+//! Boot state shared between the legacy ATSlite application and its bootloader.
+
 #![expect(
     unsafe_code,
     reason = "boot state address comes from linker-defined flash symbols"
@@ -116,7 +118,8 @@ impl BootConfirmation {
         Self::mark_booted(nvmc)
     }
 
-    /// Requests DFU by writing SWAP_MAGIC and the cached boot metadata. The journal is not changed.
+    /// Requests DFU by writing `SWAP_MAGIC` and the cached boot metadata. The journal is not
+    /// changed.
     pub fn request_dfu_with(nvmc: &mut Nvmc<'_>) -> Result<(), ()> {
         // The USB reset is deferred even if the marker write fails.
         DFU_REQUESTED.store(true, Ordering::Release);

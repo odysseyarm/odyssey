@@ -1,3 +1,6 @@
+//! The hub's gRPC server: `HubServer` and its implementations of the public `Service` RPCs
+//! and the app-only `Internal` RPCs.
+
 mod device_uuid;
 mod hub_server;
 mod internal;

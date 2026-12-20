@@ -15,9 +15,9 @@ pub const PRN: u16 = 8;
 pub const CREATE: u8 = 0x01;
 /// Set packet receipt notification interval opcode.
 pub const SET_PRN: u8 = 0x02;
-/// Request the cumulative offset and CRC-32.
+/// Requests the cumulative offset and CRC-32.
 pub const CHECKSUM: [u8; 1] = [0x03];
-/// Finish the current object.
+/// Finishes the current object.
 pub const EXECUTE: [u8; 1] = [0x04];
 /// Select object opcode.
 pub const SELECT: u8 = 0x06;
@@ -54,7 +54,8 @@ pub const fn create(size: u32) -> [u8; 6] {
     [CREATE, DATA, a, b, c, d]
 }
 
-/// An interval of zero disables automatic receipts.
+/// Sets the packet receipt notification interval. An interval of zero disables automatic
+/// receipts.
 pub const fn set_prn(interval: u16) -> [u8; 3] {
     let [lo, hi] = interval.to_le_bytes();
     [SET_PRN, lo, hi]

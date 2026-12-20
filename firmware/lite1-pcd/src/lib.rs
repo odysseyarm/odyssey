@@ -37,7 +37,7 @@ pub fn next_copy_attempt(stored: u32) -> Option<u32> {
     (used < MAX_COPY_ATTEMPTS).then_some(used + 1)
 }
 
-/// Written by the application core.
+/// Update command, written by the application core.
 #[repr(C)]
 #[derive(Debug)]
 pub struct PcdCmd {
@@ -47,14 +47,14 @@ pub struct PcdCmd {
     /// Image address in app core flash.
     pub image_addr: AtomicU32,
 
-    /// Size of firmware image in bytes
+    /// Image size in bytes.
     pub image_size: AtomicU32,
 
     /// Optional SHA-256 of the image.
     pub image_sha: [u8; 32],
 }
 
-/// Written by the network core.
+/// Update status, written by the network core.
 #[repr(C)]
 #[derive(Debug)]
 pub struct PcdStatus {
@@ -70,7 +70,7 @@ pub struct PcdStatus {
 #[repr(u32)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PcdStatusCode {
-    /// No update performed
+    /// No update performed.
     Idle = 0,
 
     /// Copy in progress.
@@ -95,7 +95,8 @@ impl PcdCmd {
     /// containing a valid `PcdCmd`, and remain mapped for `'static`. No caller
     /// may create a mutable reference while either core can access the atomics.
     pub unsafe fn at(addr: usize) -> &'static Self {
-        // SAFETY: The caller guarantees alignment, initialization, mapping lifetime, and shared atomic access.
+        // SAFETY: The caller guarantees alignment, initialization, mapping lifetime, and shared
+        // atomic access.
         unsafe { &*(addr as *const Self) }
     }
 
@@ -111,7 +112,7 @@ impl PcdCmd {
         self.image_size.load(Ordering::Acquire)
     }
 
-    /// Called by the app core.
+    /// Records an update of `size` bytes at `addr`. Called by the app core.
     pub fn set_update(&self, addr: u32, size: u32) {
         self.image_addr.store(addr, Ordering::Release);
         self.image_size.store(size, Ordering::Release);
@@ -119,7 +120,7 @@ impl PcdCmd {
         self.magic.store(PCD_CMD_MAGIC, Ordering::Release);
     }
 
-    /// Called by the netcore once the command is handled.
+    /// Invalidates the command. Called by the netcore once it has handled it.
     pub fn clear(&self) {
         self.magic.store(0, Ordering::Release);
     }
@@ -132,7 +133,8 @@ impl PcdStatus {
     /// containing a valid `PcdStatus`, and remain mapped for `'static`. No caller
     /// may create a mutable reference while either core can access the atomics.
     pub unsafe fn at(addr: usize) -> &'static Self {
-        // SAFETY: The caller guarantees alignment, initialization, mapping lifetime, and shared atomic access.
+        // SAFETY: The caller guarantees alignment, initialization, mapping lifetime, and shared
+        // atomic access.
         unsafe { &*(addr as *const Self) }
     }
 
@@ -140,7 +142,7 @@ impl PcdStatus {
         self.magic.load(Ordering::Acquire) == PCD_STATUS_MAGIC
     }
 
-    /// `None` for a value outside [`PcdStatusCode`].
+    /// Returns the status code, or `None` for a value outside [`PcdStatusCode`].
     pub fn get_status(&self) -> Option<PcdStatusCode> {
         let val = self.status.load(Ordering::Acquire);
         match val {
@@ -154,7 +156,7 @@ impl PcdStatus {
         }
     }
 
-    /// Called by the netcore.
+    /// Publishes `status`. Called by the netcore.
     pub fn set_status(&self, status: PcdStatusCode) {
         self.status.store(status as u32, Ordering::Release);
         // Magic goes last so the app core never sees a valid but half-written status.
@@ -182,7 +184,8 @@ impl PcdRegion {
     /// `'static`. No caller may create a mutable reference while either core
     /// can access the atomics.
     pub unsafe fn at(addr: usize) -> &'static Self {
-        // SAFETY: The caller guarantees alignment, initialization, mapping lifetime, and shared atomic access.
+        // SAFETY: The caller guarantees alignment, initialization, mapping lifetime, and shared
+        // atomic access.
         unsafe { &*(addr as *const Self) }
     }
 

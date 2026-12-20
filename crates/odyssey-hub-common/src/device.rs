@@ -1,3 +1,6 @@
+//! The [`Device`] record the hub reports for each unit, with its transport, firmware versions,
+//! update mode, feature availability, and compatibility gate.
+
 use crate::firmware_version::FirmwareVersion;
 
 #[repr(u8)]
@@ -31,17 +34,18 @@ pub enum DeviceGate {
     /// The hub imposes no compatibility restriction.
     #[default]
     None,
-    /// Firmware predates postcard format generation 1. The hub neither controls nor streams the unit
-    /// and sends it nothing; it can only be updated over USB DFU.
+    /// Firmware predates postcard format generation 1. The hub neither controls nor streams the
+    /// unit and sends it nothing. It can only be updated over USB DFU.
     UpdateRequired,
     /// The firmware's minimum supported wire-protocol version exceeds this Desktop build's
     /// maximum supported wire-protocol version. The hub sends no traffic until Desktop is updated.
     DesktopUpdateRequired,
     /// The unit is reached over Bluetooth or a dongle and does not answer the postcard-generation
-    /// handshake. It has to be connected over USB to be updated; the hub neither controls nor streams it.
+    /// handshake. It has to be connected over USB to be updated. The hub neither controls nor
+    /// streams it.
     ConnectOverUsb,
     /// The unit's marker reports are incompatible with this Desktop, so tracking is
-    /// unavailable; control and any compatible reports still work.
+    /// unavailable. Control and any compatible reports still work.
     SchemaMismatch,
     /// The hub reported a gate this client does not recognize.
     Unknown,
@@ -101,7 +105,8 @@ pub struct Device {
     pub events_transport: EventsTransport,
     /// True while events and sensor data are arriving.
     pub events_connected: bool,
-    /// USB application PID (0x520F VM, 0x5210 Lite, 0x5211 Lite1, 0x5212 Mux, 0x5213 marker board), 0 if unknown.
+    /// USB application PID (0x520F VM, 0x5210 Lite, 0x5211 Lite1, 0x5212 Mux, 0x5213 marker
+    /// board), 0 if unknown.
     pub product_id: u16,
     /// NUL-terminated UTF-8, at most 32 bytes plus the NUL. C layout: `uint8_t name[33]`.
     pub name: [u8; 33],
@@ -125,7 +130,7 @@ pub struct Device {
 }
 
 impl Device {
-    /// A `[u8; 33]` name buffer holding the first 32 bytes of `s`, for struct literals.
+    /// Returns a `[u8; 33]` name buffer holding the first 32 bytes of `s`, for struct literals.
     pub fn name_bytes(s: &str) -> [u8; 33] {
         let mut buf = [0u8; 33];
         let bytes = s.as_bytes();
@@ -146,8 +151,8 @@ impl Device {
         self.name[..len].copy_from_slice(&bytes[..len]);
     }
 
-    /// True if both snapshots have the same `uuid`, meaning the same physical device,
-    /// whatever their name, capabilities, firmware version or connection state.
+    /// Returns `true` if both snapshots have the same `uuid`, meaning the same physical
+    /// device, whatever their name, capabilities, firmware version or connection state.
     ///
     /// Use it instead of `==` for identity lookups, such as matching the `Device` in an
     /// event against the known device list.

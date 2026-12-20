@@ -1,3 +1,9 @@
+//! Stage2 bootloader for lite1: runs pending net core updates, picks the application bank to
+//! boot, and serves USB DFU when asked to or when no application can boot.
+//!
+//! DFU writes an application image to the bank that is not active, and a net core or bootloader
+//! image to the shared DFU region. Stage1 swaps a staged bootloader in on the next boot.
+
 #![no_std]
 #![no_main]
 #![expect(
@@ -77,8 +83,9 @@ fn is_app_target(target: DfuTarget) -> bool {
     matches!(target, DfuTarget::AppBankA | DfuTarget::AppBankB)
 }
 
-/// False while stage1 waits for the application to confirm a stage2 trial. The DFU region then
-/// holds the stage2 that a revert copies back, so net-core and bootloader writes must not touch it.
+/// Returns `false` while stage1 waits for the application to confirm a stage2 trial. The DFU
+/// region then holds the stage2 that a revert copies back, so net-core and bootloader writes must
+/// not touch it.
 fn stage1_is_confirmed() -> bool {
     // SAFETY: Linker script defines the stage-one state page in mapped flash.
     unsafe extern "C" {
@@ -90,7 +97,8 @@ fn stage1_is_confirmed() -> bool {
 }
 
 fn get_app_dfu_flag() -> &'static mut AppDfuFlag {
-    // SAFETY: This fixed SRAM address is reserved for the app DFU marker and only the bootloader accesses it.
+    // SAFETY: This fixed SRAM address is reserved for the app DFU marker and only the bootloader
+    // accesses it.
     unsafe { &mut *(APP_DFU_FLAG_ADDR as *mut AppDfuFlag) }
 }
 
@@ -512,9 +520,9 @@ fn select_boot_bank(
     (offset, name, state, failure)
 }
 
-/// Whether the state partition requests DFU. Its first word is 0xFFFFFFFF
-/// (erased) or 0xD0D0D0D0 (BOOT_MAGIC) for a normal boot and 0xF0F0F0F0
-/// (SWAP_MAGIC) for DFU.
+/// Returns whether the state partition requests DFU. Its first word is 0xFFFFFFFF
+/// (erased) or 0xD0D0D0D0 (`BOOT_MAGIC`) for a normal boot and 0xF0F0F0F0
+/// (`SWAP_MAGIC`) for DFU.
 fn check_dfu_state(
     flash: &Mutex<embassy_sync::blocking_mutex::raw::NoopRawMutex, RefCell<Nvmc<'_>>>,
 ) -> bool {
@@ -639,8 +647,8 @@ fn rewrite_state_page_with_netcore(
     })
 }
 
-/// The net-core version the application last recorded, unknown when the record is erased or a
-/// net core copy started since.
+/// Returns the net-core version the application last recorded, unknown when the record is
+/// erased or a net core copy started since.
 fn stored_netcore_version(
     flash: &Mutex<embassy_sync::blocking_mutex::raw::NoopRawMutex, RefCell<Nvmc<'_>>>,
 ) -> NetcoreVersionRecord {
@@ -756,7 +764,8 @@ async fn main(spawner: Spawner) -> ! {
 
     // The RAM command is lost on a hard reset. Flash keeps a copy.
     if !pcd.cmd.is_valid() {
-        // SAFETY: State page layout is linker-defined; these words were persisted by the same bootloader.
+        // SAFETY: State page layout is linker-defined; these words were persisted by the same
+        // bootloader.
         unsafe {
             unsafe extern "C" {
                 static __bootloader_state_start: u32;
@@ -825,7 +834,8 @@ async fn main(spawner: Spawner) -> ! {
         netcore_failure = Some(DfuReason::NetcoreInvalid);
     }
     if netcore_dfu_pending {
-        // SAFETY: State page layout is linker-defined; attempt count is the persisted word at offset 24.
+        // SAFETY: State page layout is linker-defined; attempt count is the persisted word at
+        // offset 24.
         let stored_attempts = unsafe {
             unsafe extern "C" {
                 static __bootloader_state_start: u32;
@@ -946,8 +956,8 @@ async fn main(spawner: Spawner) -> ! {
         defmt::debug!("Network core bootloader started");
 
         // The net core reports its own copy failures, so this only bounds a net
-        // core that never answers. shortcut: 30 s assumes a ~10 s copy
-        // (estimated, not measured), raise it if a good install is cut off.
+        // core that never answers. The 30 s limit assumes a copy of about 10 s, which is
+        // estimated, not measured. Raise it if a good install is cut off.
         let poll = async {
             let mut ticks: u32 = 0;
             const MAX_TICKS: u32 = 300; // 30 s at 100 ms per tick
@@ -1235,7 +1245,8 @@ async fn main(spawner: Spawner) -> ! {
         boot_offset
     );
 
-    // SAFETY: Bootloader owns core peripherals until transferring control to selected valid application.
+    // SAFETY: Bootloader owns core peripherals until transferring control to selected valid
+    // application.
     unsafe {
         let mut p = cortex_m::Peripherals::steal();
         cortex_m::interrupt::disable();

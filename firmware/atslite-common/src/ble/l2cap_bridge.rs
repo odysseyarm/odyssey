@@ -1,3 +1,9 @@
+//! Queues between the BLE L2CAP channels and the request handlers: one receive and one send
+//! queue each for the control and the data channel.
+//!
+//! The peripheral moves messages between these queues and L2CAP. Object mode and the device
+//! control task read requests from them and queue replies, events and reports.
+
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
@@ -31,7 +37,8 @@ static CONTROL_TX_DRAINED: embassy_sync::signal::Signal<CriticalSectionRawMutex,
 
 static SESSION_GENERATION: AtomicU32 = AtomicU32::new(0);
 
-/// Changes whenever a BLE session starts or ends, including while a request handler awaits I/O.
+/// Returns a counter that changes whenever a BLE session starts or ends, including while a
+/// request handler awaits I/O.
 pub fn session_generation() -> u32 {
     SESSION_GENERATION.load(Ordering::Relaxed)
 }

@@ -1,3 +1,8 @@
+//! Owner bond storage for the marker board, and the enrollment window that lets a new owner bond.
+//!
+//! One owner bond is kept in two alternating flash pages. Each record carries a generation, and
+//! the newest one that decodes is the owner.
+
 use embedded_storage_async::nor_flash::NorFlash;
 use odyssey_protocol::marker_control::ENROLLMENT_SECONDS;
 pub const BOND_PAGE_SIZE: u32 = 4096;
@@ -50,12 +55,17 @@ impl OwnerBond {
             && self.security_level == other.security_level
     }
 
-    /// Compares persisted keys and peer address while ignoring unknown legacy address kind.
+    /// Compares the peer address, keys and security level, ignoring the address kind, which
+    /// `MCB1` records do not store.
     pub fn matches_key_material(&self, other: &Self) -> bool {
         self.matches_address_key_security(other) && self.irk == other.irk
     }
 
-    /// Migrates address kind only after encrypted authentication through a registered legacy alias.
+    /// Fills in the address kind this bond lacks, taking it from `candidate`.
+    ///
+    /// Returns `None` unless this bond has no address kind, the link is `encrypted`, `candidate`
+    /// has an address kind, and `candidate` matches this bond's keys or the public
+    /// `registered_alias`. The result is `candidate` with this bond's IRK.
     pub fn migrate_address_kind(
         &self,
         candidate: Self,
@@ -136,7 +146,7 @@ pub enum StoreError<E> {
     Flash(E),
     /// Stored data failed integrity or format verification.
     Verification,
-    /// Enrollment expired before replacement bond was committed.
+    /// Enrollment expired before the replacement bond was committed.
     Expired,
 }
 
@@ -215,7 +225,11 @@ pub struct BondStore<F> {
 }
 
 impl<F: NorFlash> BondStore<F> {
-    /// Returns flash I/O failures from either bond page.
+    /// Loads the newest valid owner bond from the two bond pages at `start`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::Flash`] if reading either bond page fails.
     pub async fn load(flash: F, start: u32) -> Result<Self, StoreError<F::Error>> {
         let mut store = Self {
             flash,
@@ -246,7 +260,15 @@ impl<F: NorFlash> BondStore<F> {
         self.owner
     }
 
-    /// Returns flash I/O failures, failed record verification, or expired enrollment.
+    /// Writes `bond` to the older bond page and makes it the owner.
+    ///
+    /// `allowed` is checked after the record is written and before it is committed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::Flash`] if a flash operation fails, [`StoreError::Verification`] if
+    /// the bond cannot be encoded or does not read back, or [`StoreError::Expired`] if `allowed`
+    /// returns `false`.
     pub async fn persist(
         &mut self,
         bond: OwnerBond,
@@ -278,7 +300,8 @@ impl<F: NorFlash> BondStore<F> {
         if !allowed() {
             return Err(StoreError::Expired);
         }
-        // Commit last: interrupted writes retain previous owner, never unwritten replacement.
+        // The tag is written last, so an interrupted write keeps the previous owner and never
+        // leaves a partly written replacement.
         record.0[..4].copy_from_slice(&MCB2);
         self.flash
             .write(address, &record.0[..4])
@@ -298,7 +321,11 @@ impl<F: NorFlash> BondStore<F> {
     }
 
     /// Erases both bond pages so no owner survives a reload.
-    /// Returns flash I/O failures or a page that still decodes afterwards.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::Flash`] if a flash operation fails, or
+    /// [`StoreError::Verification`] if a page still decodes after its erase.
     pub async fn clear(&mut self) -> Result<(), StoreError<F::Error>> {
         // Stale page first: an interrupted clear then leaves the current owner, never an older one.
         for slot in [1 - self.slot, self.slot] {

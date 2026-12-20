@@ -1,3 +1,6 @@
+//! `cargo xtask autocalib artwork`: writes the scale board's print artwork, an SVG and a PDF
+//! per layout, from the board geometry in crates/odyssey-autocalib/board.json.
+
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::fs;
@@ -314,8 +317,10 @@ fn check(spec: &Spec, name: &str, art: &Art) -> eros::Result<()> {
     Ok(())
 }
 
-/// Python's `repr` of a float of everyday magnitude (Rust's `Debug` only switches
-/// to exponents at different bounds, which millimeter lengths never reach).
+/// Formats a float of everyday magnitude as Python's `repr` does.
+///
+/// Rust's `Debug` only switches to exponents at different bounds, which millimeter lengths
+/// never reach.
 fn repr(value: f64) -> String {
     format!("{value:?}")
 }
@@ -473,7 +478,8 @@ fn write_layout(base: &Spec, name: &str, layout: &Layout, out: &Path) -> eros::R
     fs::write(&pdf_path, pdf(&spec, &art))
         .with_context(|| format!("writing {}", pdf_path.display()))?;
     let [w, h] = art.page;
-    // shortcut: Display stands in for Python's `:g`, equal for lengths of at most 6 significant digits.
+    // Display stands in for Python's `:g`. The two agree for lengths of at most 6 significant
+    // digits.
     println!(
         "{name}: {} dots of {} mm at {} mm pitch, page {w:.1} x {h:.1} mm ({:.2} x {:.2} in), {} mm scale bar",
         art.dots.len(),

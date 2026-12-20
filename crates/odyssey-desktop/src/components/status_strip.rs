@@ -215,8 +215,11 @@ fn entries_width(entries: &[Entry]) -> f32 {
         .sum()
 }
 
-/// shortcut: estimates the pill from its character count at the strip's 12 px text instead of
-/// shaping it, so a kind may collapse a few pixels early; shape the text if that ever shows.
+/// Estimates the pill's width from its character count at the strip's 12 px text instead of
+/// shaping it.
+///
+/// A kind may therefore collapse a few pixels early. Shaping the text would fix that if it ever
+/// shows.
 fn pill_width(kind: Kind, count: usize) -> f32 {
     let chars = kind.plural().len() + 1 + count.to_string().len();
     // Mark, gap, 16 px of padding, the bar's gap, and about 7 px per character.
@@ -260,10 +263,11 @@ fn mark(health: Health, p: &Palette) -> AnyElement {
     }
 }
 
-/// Renders the strip into the space the bar leaves it. The strip measures that space while it
-/// paints and stores it in `width`; a change redraws the window so the layout uses it. Its
-/// minimum width is its most collapsed form, so a bar too narrow for that wraps it to a line
-/// of its own instead of clipping it.
+/// Renders the strip into the space the bar leaves it.
+///
+/// The strip measures that space while it paints and stores it in `width`, and a change redraws
+/// the window so the layout uses it. Its minimum width is its most collapsed form, so a bar too
+/// narrow for that wraps it to a line of its own instead of clipping it.
 pub(crate) fn render(
     items: Vec<Item>,
     width: &Rc<Cell<f32>>,

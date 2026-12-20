@@ -1,3 +1,5 @@
+//! Power button gestures: a short click, the enrollment hold and the bond-clear hold.
+
 pub(crate) const ENROLLMENT_HOLD_MS: u64 = 3000;
 
 /// Hold that clears every bond; well past [`ENROLLMENT_HOLD_MS`] so a wipe is never accidental.
@@ -24,6 +26,10 @@ impl PowerButton {
         self.long_press && !self.cleared && self.pressed_at.is_some()
     }
 
+    /// Takes one button sample (`is_low` at `now`, in milliseconds) and returns the action it
+    /// completes, if any.
+    ///
+    /// A button held at boot does nothing until it is released.
     pub fn observe(&mut self, is_low: bool, now: u64) -> Option<ButtonAction> {
         if is_low {
             if !self.armed {

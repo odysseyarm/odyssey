@@ -1,3 +1,6 @@
+//! Finds the YKUSH3 boards among the listed USB devices and turns each socket into a port of
+//! the inventory.
+
 use std::collections::HashMap;
 
 use eros::Context as _;

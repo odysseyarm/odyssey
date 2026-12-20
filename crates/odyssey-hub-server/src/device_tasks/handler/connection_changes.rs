@@ -151,7 +151,7 @@ impl DeviceHandler {
         );
     }
 
-    /// Keep the BLE link of a unit that streams over USB, with its streams subscribed, for
+    /// Keeps the BLE link of a unit that streams over USB, with its streams subscribed, for
     /// when the cable comes out.
     async fn attach_standby(&mut self, link: VmDevice, owner: Arc<()>) {
         let uuid = self.device.uuid;
@@ -237,9 +237,10 @@ impl DeviceHandler {
         info!("USB control device added successfully for {uuid:02x?}");
     }
 
-    /// Make USB the events device of a unit that picks its own transport. A BLE events
-    /// device becomes the standby link with its streams left running, because the
-    /// firmware may already be sending over USB or may still send a last few reports
+    /// Makes USB the events device of a unit that picks its own transport.
+    ///
+    /// A BLE events device becomes the standby link with its streams left running, because
+    /// the firmware may already be sending over USB or may still send a last few reports
     /// over BLE.
     async fn take_usb_events(&mut self, usb: &VmDevice) {
         let uuid = self.device.uuid;
@@ -295,7 +296,7 @@ impl DeviceHandler {
         self.device.events_transport = EventsTransport::Bluetooth;
     }
 
-    /// Take the firmware version and schema state from the `Hello` of a freshly attached USB
+    /// Takes the firmware version and schema state from the `Hello` of a freshly attached USB
     /// control device: after DFU the handler still holds the version from before the update.
     fn adopt_hello(&mut self, control_device: &VmDevice) {
         let uuid = self.device.uuid;
@@ -319,7 +320,7 @@ impl DeviceHandler {
         self.device.gate = gate(hello);
     }
 
-    /// Make `events_transport` / `events_connected` reflect the firmware's current mode.
+    /// Makes `events_transport` and `events_connected` reflect the firmware's current mode.
     fn apply_transport_mode(&mut self, mode: TransportMode) {
         let is_usb = mode == TransportMode::Usb;
         self.device.events_transport = if is_usb {
@@ -457,7 +458,8 @@ impl DeviceHandler {
         ControlFlow::Continue(())
     }
 
-    /// Published state must not advertise streams the schema gate refuses.
+    /// Keeps the published availability in step with the links' cached reports, so the
+    /// published state never advertises streams the schema gate refuses.
     fn settle_schema_state(&mut self) {
         use crate::device_tasks::availability::cached;
         let control = self.connections.control_device.as_ref();
@@ -484,7 +486,7 @@ impl DeviceHandler {
             .emit_device_event(&self.device, DeviceEventKind::StateChanged);
     }
 
-    /// Tell the server's device list about the unit's new metadata.
+    /// Tells the server's device list about the unit's new metadata.
     async fn send_device_update(&mut self) {
         self.settle_schema_state();
         self.context
@@ -493,8 +495,8 @@ impl DeviceHandler {
     }
 }
 
-/// Re-read the transport mode from a freshly attached control device so
-/// `events_transport` / `events_connected` match the firmware's current state.
+/// Re-reads the transport mode from a freshly attached control device so
+/// `events_transport` and `events_connected` match the firmware's current state.
 async fn read_control_transport_mode(
     control_device: &VmDevice,
     uuid: [u8; 6],
@@ -515,8 +517,9 @@ async fn read_control_transport_mode(
     }
 }
 
-/// Stop a detached link's streams without the per-stream Disable their drop would send:
-/// a unit that picks its own transport shares one set of subscriptions between its links,
+/// Stops a detached link's streams without the per-stream Disable their drop would send.
+///
+/// A unit that picks its own transport shares one set of subscriptions between its links,
 /// and the link that stays still needs them.
 fn detach_streams(link: &VmDevice, sensors: &mut SensorStreams) {
     link.forget_streams();

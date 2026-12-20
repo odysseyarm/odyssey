@@ -1,3 +1,6 @@
+//! The USB inventory behind the `devices` console: the devices present, the hub ports that
+//! uhubctl or a YKUSH3 board can switch, and the power commands for them.
+
 #[path = "yepkit.rs"]
 mod yepkit;
 
@@ -31,7 +34,7 @@ pub(super) enum Controller {
     Ykush3 { serial: String },
 }
 
-/// What kind of identity `controller_identity` returns.
+/// Names the kind of identity `controller_identity` returns.
 pub(super) fn controller_label(controller: &Controller) -> &'static str {
     match controller {
         Controller::Uhubctl => "uhubctl hub",

@@ -12,8 +12,10 @@ use std::collections::HashMap;
 
 use serde::Deserialize;
 
-/// Firmware pack manifest. Deserialization enforces required fields while callers may retain
-/// the original JSON to preserve metadata this version does not interpret.
+/// Firmware pack manifest.
+///
+/// Deserializing enforces the required fields. Callers may keep the original JSON to preserve
+/// fields these types do not read.
 #[derive(Debug, Clone, Deserialize)]
 pub struct FirmwareManifest {
     pub version: u32,
@@ -91,10 +93,11 @@ impl FirmwareEntry {
         ])
     }
 
-    /// The application images this release carries: a lone `app` for a
-    /// single-image device, or the `app-a`/`app-b` pair for a dual-bank one.
-    /// `None` for any other combination, including an `app` next to a net core
-    /// or a stage2 bootloader.
+    /// The application images this release carries.
+    ///
+    /// A lone `app` for a single-image device, or the `app-a`/`app-b` pair for a dual-bank one.
+    /// `None` for any other combination, including an `app` next to a net core or a stage2
+    /// bootloader.
     pub fn application_files(&self) -> Option<impl Iterator<Item = (&'static str, &FileEntry)>> {
         let files = match (
             self.files.get("app"),
@@ -114,7 +117,10 @@ impl FirmwareEntry {
         Some(files.into_iter().flatten())
     }
 
-    /// Select the release containing a declared asset.
+    /// Returns the release that a declared asset belongs to.
+    ///
+    /// Returns `None` if `key` is not declared, or if a `net-core` or `stage2-bootloader` asset
+    /// has no version.
     pub fn asset_source(&self, key: &str) -> Option<ReleaseSource<'_>> {
         let file = self.files.get(key)?;
         match key {
@@ -138,7 +144,7 @@ impl FirmwareEntry {
     }
 }
 
-/// Release asset file name for a manifest key.
+/// Returns the release asset file name for a manifest key.
 pub fn asset_filename(key: &str) -> String {
     let extension = if key.starts_with("bridge-") || key.starts_with("bootloader-") {
         "zip"
@@ -148,6 +154,7 @@ pub fn asset_filename(key: &str) -> String {
     format!("{key}.{extension}")
 }
 
+/// The release an asset comes from, which names the release tag it is published under.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReleaseSource<'a> {
     Application { version: &'a str },
@@ -156,7 +163,9 @@ pub enum ReleaseSource<'a> {
 }
 
 impl ReleaseSource<'_> {
-    /// Preserve historical counter tags for shipped bootloaders and net cores.
+    /// Returns the release tag for `device_type`.
+    ///
+    /// Bootloaders and net cores that shipped with a release counter keep their counter tags.
     pub fn tag(&self, device_type: &str) -> String {
         match self {
             Self::Application { version } => format!("{device_type}-v{version}"),

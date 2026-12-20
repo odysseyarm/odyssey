@@ -1107,7 +1107,8 @@ impl DeviceClient {
     ///
     /// # Errors
     ///
-    /// Returns an error if the hub rejects the sight line, the screen is unknown, or the save fails.
+    /// Returns an error if the hub rejects the sight line, the screen is unknown, or the save
+    /// fails.
     ///
     /// Since: Unreleased.
     pub async fn save_sight_offset(
@@ -1150,7 +1151,8 @@ impl DeviceClient {
     ///
     /// # Errors
     ///
-    /// Returns an error if the hub cannot queue the request. Listen for `ZeroResult` for the outcome.
+    /// Returns an error if the hub cannot queue the request. Listen for `ZeroResult` for the
+    /// outcome.
     ///
     /// Since: Unreleased.
     pub async fn rezero(

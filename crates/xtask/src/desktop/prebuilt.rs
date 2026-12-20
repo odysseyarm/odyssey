@@ -39,9 +39,11 @@ struct Manifest {
     sha256: BTreeMap<String, String>,
 }
 
-/// The cargo-packager command for `variant`. cargo-packager is given its configuration
-/// instead of finding it: it would otherwise ask cargo to resolve the whole workspace, which
-/// needs network access and the private odyssey-cv checkout.
+/// Returns the cargo-packager command for `variant`.
+///
+/// cargo-packager is given its configuration instead of finding it: it would otherwise ask
+/// cargo to resolve the whole workspace, which needs network access and the private odyssey-cv
+/// checkout.
 pub(super) fn packager(variant: Variant, dir: &Path, out_dir: &str) -> eros::Result<Command> {
     let dir = std::path::absolute(dir).with_context(|| format!("resolving {}", dir.display()))?;
     let manifest_path = dir.join("prebuilt.json");

@@ -22,8 +22,8 @@ impl VmConnectionInfo {
     /// Opens a control session without changing transport mode or subscriptions.
     ///
     /// # Errors
-    /// Fails if the link or handshake fails, or if the peer reports a different hardware UUID
-    /// from `expected`. Pass `None` when discovering the peer for the first time.
+    /// Returns an error if the link or handshake fails, or if the peer reports a hardware UUID
+    /// other than `expected`. Pass `None` when discovering the peer for the first time.
     pub async fn open(self, expected: Option<[u8; 6]>) -> Result<Session> {
         let session = match self {
             Self::DirectUsb(info) => VmDevice::connect_usb_any_mode(info).await?,
@@ -53,8 +53,8 @@ impl VmConnectionInfo {
         }
     }
 
-    /// `Vision Module VID:PID` for a direct connection, the device address for
-    /// one through a dongle.
+    /// Returns a display name: `Vision Module VID:PID` for a direct connection, or the device
+    /// address for a Bluetooth or dongle route.
     pub fn display_string(&self) -> String {
         match self {
             Self::DirectUsb(info) => {

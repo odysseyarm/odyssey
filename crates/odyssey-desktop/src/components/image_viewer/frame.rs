@@ -1,3 +1,6 @@
+//! Converts the sensor's gray frames for GPUI and draws the latest one with its size, rate and
+//! age.
+
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -8,8 +11,7 @@ use odyssey_protocol::image::ImageFrame;
 
 use crate::theme::Palette;
 
-/// Keep the converted pixels once instead of converting on every receive-age
-/// tick.
+/// A received frame, converted for display once instead of on every receive-age tick.
 pub(super) struct PresentedFrame {
     timestamp_us: u32,
     width: u16,

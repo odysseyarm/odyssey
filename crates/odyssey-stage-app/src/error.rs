@@ -4,6 +4,7 @@ use axum::response::{IntoResponse, Response};
 use odyssey_stage::StageError;
 use serde_json::json;
 
+/// An API failure, sent to the page as a JSON `error` message.
 #[derive(Debug)]
 pub(crate) enum ApiError {
     BadRequest(String),

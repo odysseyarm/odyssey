@@ -257,7 +257,7 @@ fn contains_null(value: &serde_json::Value) -> bool {
     }
 }
 
-/// Also reject unknown nested fields in reused configuration types which predate strict traces.
+/// Also rejects unknown nested fields in reused configuration types which predate strict traces.
 fn known_fields(input: &serde_json::Value, canonical: &serde_json::Value) -> Result<(), Error> {
     match (input, canonical) {
         (serde_json::Value::Object(input), serde_json::Value::Object(canonical)) => {
@@ -550,7 +550,8 @@ impl Trace {
     }
 }
 
-/// Replay exact array order through production `DeviceTracker`, with no sleeps or wall-clock dependencies.
+/// Replays samples in exact array order through the production `DeviceTracker`, with no
+/// sleeps or wall-clock dependencies.
 ///
 /// # Errors
 /// Returns an error for an invalid trace, duplicate or lost tracker outputs, or
@@ -673,7 +674,7 @@ pub async fn replay(trace: &Trace) -> Result<Report, Error> {
     )
 }
 
-/// Score real captures or replay outputs against the same independently supplied truth and limits.
+/// Scores real captures or replay outputs against the same independently supplied truth and limits.
 ///
 /// # Errors
 /// Returns an error when trace or capture is invalid, identities/order do not match,

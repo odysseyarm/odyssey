@@ -1,3 +1,6 @@
+//! Marker board pins, the marker outputs and the PCAL6408A I/O expander, shared with the
+//! bootloader.
+
 // Ported from https://github.com/odysseyarm/marker-control-board
 // revision 9c0779478329d84e9bfaafd6b11119c7a6ee3dea (main.rs and pinout.rs).
 use embassy_nrf::gpio::{Level, Output, OutputDrive};
@@ -14,7 +17,9 @@ embassy_nrf::bind_interrupts!(pub struct Irqs {
     TWISPI0 => twim::InterruptHandler<peripherals::TWISPI0>;
 });
 
-/// Also used before HAL initialization and in fatal/reset paths. Never raises an output.
+/// Drives the four marker outputs low through the PAC.
+///
+/// Also used before HAL initialization and in fatal and reset paths. Never raises an output.
 pub(crate) fn force_markers_off() {
     pac::P0.outclr().write(|w| {
         w.set_pin(15, true);
@@ -86,7 +91,12 @@ impl<'d> Markers<'d> {
         );
         Self { outputs, twi }
     }
+    /// Turns the markers and the status LED off and makes their expander pins outputs.
+    ///
     /// PCAL6408A ADDR=false (0x20): io0 ISET1=1, io1 ISET0=0, io2 DRIVEV=0.
+    ///
+    /// # Errors
+    ///
     /// Returns an I2C error if the expander cannot be read or written.
     pub(crate) fn configure_off(&mut self) -> Result<(), twim::Error> {
         // Output register powers up as 0xFF: clear the LED bits before they become outputs.
@@ -106,7 +116,12 @@ impl<'d> Markers<'d> {
         )
     }
 
-    /// `bits` are the PCAL6408A P5..P7 positions of the RGB LED. Other pins keep their value.
+    /// Sets the RGB status LED.
+    ///
+    /// `bits` are the PCAL6408A P5..P7 positions of the LED. Other pins keep their value.
+    ///
+    /// # Errors
+    ///
     /// Returns an I2C error if the expander cannot be read or written.
     pub(crate) fn set_led(&mut self, bits: u8) -> Result<(), twim::Error> {
         let mut value = [0];
@@ -121,6 +136,10 @@ impl<'d> Markers<'d> {
             .blocking_write_timeout(0x20, &[0x01, value], Duration::from_millis(100))
     }
 
+    /// Turns the markers on or off.
+    ///
+    /// # Errors
+    ///
     /// Returns an I2C error if the expander cannot be read or written.
     pub(crate) fn set(&mut self, on: bool) -> Result<(), twim::Error> {
         for output in &mut self.outputs {

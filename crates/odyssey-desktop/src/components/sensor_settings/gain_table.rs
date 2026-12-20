@@ -1,12 +1,16 @@
+//! The PAJ sensor's gain settings, as labels and the register pairs that select them.
+
 pub(super) struct GainEntry {
     pub(super) label: &'static str,
     pub(super) b_global: u8,
     pub(super) b_ggh: u8,
 }
 
-/// Decode supported gain settings, including the equivalent 2x/4x boundary
-/// encodings with `b_global = 16`. Never turn an unknown register value into a
-/// different gain that would be silently written back on save.
+/// The [`GAIN_TABLE`] index of a register pair, including the equivalent 2x and 4x boundary
+/// encodings with `b_global = 16`.
+///
+/// An unknown pair gives `None` instead of a different gain that would be silently written back
+/// on save.
 pub(super) fn gain_index_from_reg(b_global: u8, b_ggh: u8) -> Option<usize> {
     let group = match b_ggh {
         0 | 1 => 0,

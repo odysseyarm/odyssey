@@ -1,3 +1,5 @@
+//! The card that offers a device's firmware update, with its compatibility notes.
+
 use gpui::{
     AnyElement, FontWeight, InteractiveElement as _, IntoElement as _, ParentElement as _,
     Styled as _, TestSupportExt as _, div,

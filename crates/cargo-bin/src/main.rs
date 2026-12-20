@@ -1,3 +1,6 @@
+//! `cargo bin`: runs a tool pinned in `[workspace.metadata.bin]` of the root Cargo.toml.
+//!
+//! `cargo-run-bin` installs the pinned version (cargo-packager, `dx`) on first use.
 #![expect(
     clippy::print_stderr,
     reason = "command-line tool: stderr is where it reports failure"

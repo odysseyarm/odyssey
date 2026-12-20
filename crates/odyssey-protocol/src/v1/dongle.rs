@@ -1,3 +1,6 @@
+//! Messages between a host and a dongle: requests to the dongle itself, and transfers it relays
+//! to and from connected trackers.
+
 use odyssey_protocol_macros::protocol_type;
 
 use super::{

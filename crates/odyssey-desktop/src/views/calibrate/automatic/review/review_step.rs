@@ -1,5 +1,6 @@
-//! Step 5: the result. The camera picture with the fitted screen outline and
-//! marker positions, the measured size, a green/amber/red verdict, and Save.
+//! The review page: the camera picture with the fitted screen outline and marker positions, the
+//! measured size, the verdict, and the save and redo buttons.
+
 use std::sync::Arc;
 
 use gpui::{

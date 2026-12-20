@@ -62,7 +62,8 @@ impl Client {
     }
 }
 
-// SAFETY: C callbacks may run on runtime worker threads. The API requires userdata to stay valid and thread-safe until completion.
+// SAFETY: C callbacks may run on runtime worker threads. The API requires userdata to stay valid
+// and thread-safe until completion.
 unsafe impl Send for UserObj {}
 
 /// Since: FFI SDK 0.1.0 (earliest tagged release).

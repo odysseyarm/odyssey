@@ -1,3 +1,6 @@
+//! The legacy ATSlite as a legacy-common `Platform`: capabilities, IMU scales and axis
+//! transforms, and the hooks into atslite-common for settings, versions and device control.
+
 use atslite_common::device_control::Origin;
 use legacy_common::odyssey_protocol::FirmwareVersion;
 use legacy_common::odyssey_protocol::v1::{Capabilities, Request};

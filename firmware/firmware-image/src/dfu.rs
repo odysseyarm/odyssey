@@ -1,3 +1,5 @@
+//! Building the image integrity header and checking a streamed image against it.
+
 use crate::hash::Sha256;
 use crate::message::{Component, DOMAIN, MESSAGE_LEN, message};
 

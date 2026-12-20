@@ -1,3 +1,8 @@
+//! The stage file: [`Stage`], its devices and their bindings, validation and display presets.
+//!
+//! A stage is the JSON document the stage app edits. [`Stage::validate`] checks every part,
+//! and compiling a stage runs it first.
+
 use serde::{Deserialize, Serialize};
 
 use crate::StageError;
@@ -128,6 +133,8 @@ impl Default for Stage {
 }
 
 impl Stage {
+    /// Returns the device with id `id`.
+    ///
     /// # Errors
     ///
     /// Returns an error if no device has the requested identifier.
@@ -156,6 +163,8 @@ impl Stage {
             })
     }
 
+    /// Checks the schema version, duration, display, lighting, radio and every device.
+    ///
     /// # Errors
     ///
     /// Returns an error if any stage setting or device is invalid.
@@ -234,7 +243,7 @@ pub const DISPLAY_PRESET_NAMES: [&str; 5] = [
     "tarp-on-a-wall",
 ];
 
-/// Starting points for the display, named for what people actually have.
+/// Starting points for the display, named for the setups people have.
 pub fn display_preset(name: &str) -> Option<Display> {
     use crate::display::{Keystone, Waviness};
     Some(match name {

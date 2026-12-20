@@ -1,3 +1,8 @@
+//! Nordic DFU data objects carried inside an OTA image transfer.
+//!
+//! Serves the control point and packet writes of the optional data endpoint between `Begin`
+//! and `Commit`, sends packet receipts, and buffers bytes that do not yet fill a flash word.
+
 use super::{Code, Crc32, MAX_WRITE, Receiver, Slots, WRITE_ALIGNMENT, nrf_dfu};
 
 const INVALID_OPCODE: u8 = 2;

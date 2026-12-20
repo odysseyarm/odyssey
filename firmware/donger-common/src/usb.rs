@@ -1,4 +1,4 @@
-//! USB CDC-ACM utilities
+//! USB CDC-ACM helpers: chunked writes and single-byte reads.
 
 use embassy_usb::class::cdc_acm;
 use embassy_usb::driver::EndpointError;

@@ -32,6 +32,8 @@ impl VmDevice {
         }
     }
 
+    /// Reads the property `id`.
+    ///
     /// # Errors
     /// Returns transport, timeout, request-slot, or unexpected-reply errors.
     pub async fn read_prop(&self, id: PropId) -> Result<Prop> {
@@ -72,6 +74,8 @@ impl VmDevice {
         }
     }
 
+    /// Reads the unit's hardware UUID.
+    ///
     /// # Errors
     /// Returns transport, timeout, or unexpected-property errors.
     pub async fn read_uuid(&self) -> Result<[u8; 6]> {
@@ -88,6 +92,8 @@ impl VmDevice {
         }
     }
 
+    /// Reads the transport mode the device runs in.
+    ///
     /// # Errors
     /// Returns transport, timeout, or unexpected-reply errors.
     pub async fn get_transport_mode(&self) -> Result<TransportMode> {
@@ -133,6 +139,8 @@ impl VmDevice {
             .await
     }
 
+    /// Waits for the outcome of the pairing started with [`Self::start_pairing`].
+    ///
     /// # Errors
     /// Returns [`Error::Pairing`] when pairing ended without a bond, [`Error::Timeout`] after
     /// two minutes, or [`Error::Closed`].
@@ -213,6 +221,8 @@ impl VmDevice {
             .await
     }
 
+    /// Reboots the device.
+    ///
     /// Returns once the device acknowledges. It resets itself after the ack.
     ///
     /// # Errors
@@ -223,7 +233,7 @@ impl VmDevice {
             .await
     }
 
-    /// Resets device into faux-off; removing VBUS then enters ship mode.
+    /// Resets the device into faux-off. Removing VBUS then enters ship mode.
     ///
     /// # Errors
     /// Returns transport, timeout, or unexpected-reply errors.
@@ -233,7 +243,7 @@ impl VmDevice {
             .await
     }
 
-    /// Sets device name without truncating rejected input.
+    /// Sets the device name. A name that does not fit is rejected, not truncated.
     ///
     /// # Errors
     /// Returns [`Error::InvalidArgument`] for a name longer than 32 bytes, plus transport,
@@ -249,6 +259,8 @@ impl VmDevice {
             .await
     }
 
+    /// Reads one configuration setting.
+    ///
     /// # Errors
     /// Returns transport, timeout, request-slot, or unexpected-reply errors.
     pub async fn read_config(&self, id: ConfigId) -> Result<ConfigValue> {

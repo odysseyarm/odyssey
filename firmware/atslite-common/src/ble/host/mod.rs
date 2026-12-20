@@ -1,3 +1,9 @@
+//! BLE host side of the nRF5340 split stack: starts the network core and reaches its HCI
+//! controller over ICMSG.
+//!
+//! [`init`] grants the network core the ICMSG RAM through the SPU, releases it, connects ICMSG
+//! over IPC, and returns the [`BleController`] that the BLE peripheral runs on.
+
 mod transport;
 mod uninit_write_buf;
 
@@ -100,7 +106,8 @@ pub type BleController =
 
 pub async fn init(mut ipc: Ipc<'static>) -> BleController {
     Phase::NetCore.publish();
-    // SAFETY: valid linker symbols are supplied by the board linker script; slot 0 is the network core and has not started.
+    // SAFETY: valid linker symbols are supplied by the board linker script; slot 0 is the
+    // network core and has not started.
     unsafe {
         grant_spu(Some(0));
     }
@@ -113,7 +120,8 @@ pub async fn init(mut ipc: Ipc<'static>) -> BleController {
 
     let icmsg_config = icmsg_config::get_icmsg_config();
     defmt::info!("ICMSG cfg (app): {:?}", Debug2Format(&icmsg_config));
-    // SAFETY: the linker-defined shared regions are valid and the network core was started after SPU permissions were granted.
+    // SAFETY: the linker-defined shared regions are valid and the network core was started after
+    // SPU permissions were granted.
     let icmsg = unsafe {
         IcMsg::<_, _, { icmsg_config::ALIGN }>::init(
             icmsg_config::get_icmsg_config(),

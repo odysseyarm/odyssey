@@ -1,3 +1,9 @@
+//! USB device setup for the dongle: descriptors, the vendor and DFU runtime interfaces, and EP0
+//! vendor requests.
+//!
+//! Also tracks the USB configuration state, which the RX, TX and boot confirmation tasks wait on,
+//! and the startup phase reported through a USB string descriptor.
+
 use core::cell::Cell;
 use core::sync::atomic::{AtomicU32, Ordering};
 
@@ -62,7 +68,10 @@ pub(crate) fn device_serial() -> [u8; 6] {
     [low[0], low[1], low[2], low[3], high[0], high[1]]
 }
 
-/// Returns the builder, the control IN endpoint, the data IN endpoint, and the OUT endpoint.
+/// Builds the USB device: the vendor interface and the DFU runtime interface.
+///
+/// Returns the builder, the bulk IN endpoint for host responses and relayed control packets, the
+/// bulk IN endpoint for relayed data packets, and the bulk OUT endpoint.
 pub(crate) fn usb_device(
     usbd: Peri<'static, USBD>,
 ) -> (

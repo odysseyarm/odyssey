@@ -39,12 +39,12 @@ use crate::Paj;
 
 pub static LIST: StorageList<NoodleRawMutex> = StorageList::new();
 
-/// StorageList in use, this module's own LIST or an external one. Set by
-/// init_settings or init_legacy_settings.
+/// `StorageList` in use, this module's own `LIST` or an external one. Set by
+/// `init_settings` or `init_legacy_settings`.
 static ACTIVE_LIST: AtomicPtr<StorageList<NoodleRawMutex>> = AtomicPtr::new(core::ptr::null_mut());
 
-/// Flush function: this module's settings_flush_now or an external one (e.g.
-/// from atslite-common).
+/// Flush function: this module's `settings_flush_now` or an external one, such as
+/// atslite-common's.
 static FLUSH_FN: AtomicPtr<()> = AtomicPtr::new(core::ptr::null_mut());
 
 /// Persists general settings to flash. Boards that delegate general settings to
@@ -190,8 +190,10 @@ pub async fn init_settings(
     Ok(SETTINGS_CELL.init(s))
 }
 
-/// Attaches the legacy settings nodes to an external StorageList (e.g. from
-/// atslite-common). The caller must already run the worker on that list and apply
+/// Attaches the legacy settings nodes to an external `StorageList` (e.g. from
+/// atslite-common).
+///
+/// The caller must already run the worker on that list and apply
 /// the returned sensor settings. Await it together with the external crate's node
 /// loading so one flash read serves both. No worker is spawned and the BLE bond is
 /// left to the external crate.

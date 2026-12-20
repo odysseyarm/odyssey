@@ -1,3 +1,6 @@
+//! Application firmware for the legacy ATSlite board: two PAJ7025 vision sensors (R2 and R3)
+//! and an ICM-42688-P IMU, served over USB and BLE by legacy-common's object mode.
+
 #![expect(
     unsafe_code,
     reason = "board entry owns linker SRAM, flash, and peripheral register access"
@@ -60,7 +63,8 @@ struct BootStateRaw {
 }
 
 fn log_boot_state(label: &str) {
-    // SAFETY: linker places the state words in readable flash; each volatile read covers one initialized word.
+    // SAFETY: linker places the state words in readable flash; each volatile read covers one
+    // initialized word.
     unsafe {
         let state_addr = &__bootloader_state_start as *const u32 as usize;
         defmt::info!("[bootlog {}] state_addr={:#010x}", label, state_addr);
@@ -167,9 +171,11 @@ fn ota_flash_slots(
     })
 }
 
-/// Copies the general settings from `common::Settings` into atslite-common and
-/// persists them through atslite-common's flash node. Registered as the
-/// GENERAL_WRITE_FN, so a bulk FlashSettings over BLE ends up here.
+/// Copies the general settings from legacy-common's settings into atslite-common and
+/// persists them through atslite-common's flash node.
+///
+/// Registered as the
+/// `GENERAL_WRITE_FN`, so a bulk `FlashSettings` over BLE ends up here.
 fn sync_and_write_general(general: &settings::GeneralSettings) {
     atslite_common::settings::with_settings(|atslite_s| {
         atslite_s.general.impact_threshold = general.impact_threshold;
@@ -344,7 +350,7 @@ async fn main(spawner: Spawner) {
     defmt::info!("Initializing IMU...");
     // SAFETY: nRF5340 erratum workaround writes its specified register at fixed address.
     unsafe {
-        // Erratum workaround
+        // Erratum 135 workaround, required before SPIM4 initialization.
         (0x5000_ac04 as *mut u32).write_volatile(1);
     }
     let (imu, imu_int) = imu::init(
@@ -449,9 +455,8 @@ async fn main(spawner: Spawner) {
     log_boot_state("after settings init");
     defmt::info!("Settings initialization complete");
 
-    // A BLE FlashSettings control frame (served in legacy-common object_mode ->
-    // common::Settings::write()) persists general settings through
-    // atslite-common's flash node.
+    // A BLE FlashSettings control frame, which legacy-common's object mode serves through
+    // `Settings::write()`, persists general settings through atslite-common's flash node.
     settings::register_general_write_fn(sync_and_write_general);
 
     spawner.spawn(

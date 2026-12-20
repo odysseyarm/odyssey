@@ -1,4 +1,4 @@
-//! Attribute macros for `odyssey-protocol`.
+//! Attribute and derive macros for `odyssey-protocol`.
 //!
 //! Every wire type repeats the same feature-gated derives. `protocol_type`
 //! prepends them so a type only spells out what differs.
@@ -8,6 +8,10 @@ use quote::quote;
 
 mod postcard_schema;
 
+/// Derives `postcard_schema::Schema` to match the type's serde wire layout.
+///
+/// `#[postcard_type = "..."]` on a field names the type of its wire form. A serde attribute that
+/// changes the layout in a way the derive does not model is a compile error.
 #[proc_macro_derive(PostcardSchema, attributes(postcard_type))]
 pub fn postcard_schema(input: TokenStream) -> TokenStream {
     let input = syn::parse_macro_input!(input as syn::DeriveInput);

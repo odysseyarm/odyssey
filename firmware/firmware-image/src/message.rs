@@ -1,3 +1,6 @@
+//! The [`Component`] identifiers and the domain-tagged metadata message that the integrity header
+//! is built from.
+
 pub(crate) const DOMAIN: &[u8; 18] = b"ODYSSEY-FW-IMG-V1\0";
 
 /// Length of [`message`]: domain tag, component, size, image hash.

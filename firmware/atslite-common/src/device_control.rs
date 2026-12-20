@@ -152,7 +152,7 @@ impl Origin {
 }
 
 /// Queues a request that arrived over BLE or USB bulk and that a board's own request handler
-/// does not serve, so the device control task answers it. `false` when the queue is full.
+/// does not serve, so the device control task answers it. Returns `false` when the queue is full.
 pub fn try_send_forwarded(id: u16, request: Request, origin: Origin) -> bool {
     CMD_CH.try_send((Command { id, request }, origin)).is_ok()
 }

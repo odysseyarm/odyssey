@@ -1,8 +1,7 @@
 //! Device inspection through discovered USB and dongle links.
 //!
-//! The main executable accepts no device-address arguments. `Legacy` simulator
-//! and `M4Hub` picker entries had no transport implementation and are removed.
-//! Simulation is an opt-in host transport, not a network address in this picker.
+//! The main executable accepts no device-address arguments. Simulation is an opt-in host
+//! transport (`--sim`), not a network address in the device picker.
 
 pub mod app;
 #[cfg(feature = "bevy")]

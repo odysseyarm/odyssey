@@ -186,7 +186,7 @@ fn best_seed(seeds: &[Seed]) -> Option<&Seed> {
 ///
 /// # Errors
 ///
-/// [`PlacementError::NotFinite`] if a coordinate is NaN or infinite.
+/// Returns [`PlacementError::NotFinite`] if a coordinate is NaN or infinite, and
 /// [`PlacementError::NoSeed`] if no choice of markers meets the seed conditions in the
 /// module documentation.
 pub fn tracker_order(points: &[Point2<f64>; 6]) -> Result<TrackerOrder, PlacementError> {
@@ -233,7 +233,7 @@ mod tests {
         f.map(|[x, y]| Point2::new(x * 1.2, y * 0.68))
     }
 
-    /// The original autocalib's pattern, in its order.
+    /// The edge layout, three markers on the top edge and three on the bottom, in tracker order.
     const EDGE: [[f64; 2]; 6] = [
         [0.2, 1.0],
         [0.2, 0.0],
