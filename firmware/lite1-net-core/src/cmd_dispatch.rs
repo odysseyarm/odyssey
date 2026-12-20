@@ -1,3 +1,8 @@
+//! Dispatch of HCI commands from the application core to the SoftDevice Controller by opcode.
+//!
+//! Synchronous commands are answered here with a Command Complete event built from their return
+//! parameters. Asynchronous commands report through the controller's own events.
+
 use core::cell::RefCell;
 
 use bt_hci::cmd;
@@ -28,7 +33,8 @@ macro_rules! dispatch_cmd {
         }
     }};
 
-    // Async commands: the controller reports them through its own events, so the sender is unused.
+    // Async commands: the controller reports them through its own events, so the sender is
+    // unused.
     (@arm $ctrl:expr, $payload:expr, {async}, $ty:path, $_sender:expr) => {{
         let params =
             <<$ty as bt_hci::cmd::Cmd>::Params as bt_hci::FromHciBytes>
@@ -38,8 +44,8 @@ macro_rules! dispatch_cmd {
         bt_hci::cmd::AsyncCmd::exec(&cmd_val, $ctrl).await
     }};
 
-    // Sync commands: the SDC hands back the return parameters, and we wrap them in a
-    // Command Complete event ourselves.
+    // Sync commands: the SDC hands back the return parameters, and this arm wraps them in a
+    // Command Complete event.
     (@arm $ctrl:expr, $payload:expr, {}, $ty:path, $sender:expr) => {{
         let params =
             <<$ty as bt_hci::cmd::Cmd>::Params as bt_hci::FromHciBytes>
@@ -128,7 +134,8 @@ where
 
         // §7.4 Informational parameters
         ReadLocalVersionInformation,
-        // ReadLocalSupportedCmds and LeReadSupportedStates are absent from the nrfxlib 3.x controller library.
+        // ReadLocalSupportedCmds and LeReadSupportedStates are absent from the nrfxlib 3.x
+        // controller library.
         ReadLocalSupportedFeatures,
         ReadBdAddr,
 

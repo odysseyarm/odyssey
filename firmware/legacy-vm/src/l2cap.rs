@@ -1,5 +1,5 @@
-// The VM has no BLE: receivers pend forever and senders drop messages as if
-// they were delivered.
+//! BLE channel stand-ins for the VM, which has no BLE: receivers pend forever and senders drop
+//! messages as if they were delivered.
 
 use legacy_common::odyssey_protocol::v1::{HostMsg, UnitMsg};
 

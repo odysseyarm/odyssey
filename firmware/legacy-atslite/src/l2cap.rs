@@ -1,3 +1,6 @@
+//! Adapters that expose the atslite-common L2CAP bridge queues as legacy-common's L2CAP
+//! channels.
+
 use legacy_common::odyssey_protocol::v1::{HostMsg, UnitMsg};
 
 use crate::ble::l2cap_bridge::{

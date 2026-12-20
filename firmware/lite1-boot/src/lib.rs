@@ -1,3 +1,6 @@
+//! Firmware slot checks for the lite1 bootloader: integrity metadata, padding and vector table
+//! of an application or net core image in a slot, and a SHA-256 self-test.
+
 #![no_std]
 
 #[cfg(test)]

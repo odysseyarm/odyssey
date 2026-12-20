@@ -5,7 +5,7 @@
 #[derive(Debug, Clone, Copy)]
 pub struct DecodeError;
 
-/// Decode a COBS-encoded frame in place.
+/// Decodes a COBS-encoded frame in place.
 ///
 /// Returns the decoded length on success.
 ///
@@ -26,7 +26,7 @@ pub fn encode(src: &[u8], dst: &mut [u8]) -> usize {
     cobs::encode(src, dst)
 }
 
-/// Position of the first 0x00 frame delimiter in `buf`, if any.
+/// Returns the position of the first 0x00 frame delimiter in `buf`, if any.
 pub fn find_delimiter(buf: &[u8]) -> Option<usize> {
     buf.iter().position(|&b| b == 0x00)
 }

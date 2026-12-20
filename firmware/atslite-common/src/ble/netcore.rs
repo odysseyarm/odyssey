@@ -131,7 +131,7 @@ fn store(text: &str) {
     }
 }
 
-/// Query the net-core version once the host runner is being polled, and store it for
+/// Queries the net-core version once the host runner is being polled, and stores it for
 /// [`netcore_version`]. Gives up quietly, so BLE and USB never depend on the answer.
 pub async fn query<C, P>(stack: &Stack<'_, C, P>)
 where

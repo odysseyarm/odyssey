@@ -159,7 +159,7 @@ where
         serial_buf[i * 2] = HEX[(b >> 4) as usize];
         serial_buf[i * 2 + 1] = HEX[(b & 0xf) as usize];
     }
-    // SAFETY: serial_buf contains only ASCII hex digits
+    // SAFETY: serial_buf contains only ASCII hex digits.
     let serial = unsafe { core::str::from_utf8_unchecked(serial_buf) };
 
     let mut config = UsbConfig::new(VID, pid);

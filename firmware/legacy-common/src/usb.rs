@@ -1,3 +1,6 @@
+//! USB device for the legacy boards: a vendor interface with bulk endpoints, Microsoft OS 2.0
+//! descriptors for WinUSB, and the USB connection state that other tasks wait on.
+
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use defmt::info;
@@ -150,7 +153,7 @@ where
         serial_buf[i * 2] = HEX[(b >> 4) as usize];
         serial_buf[i * 2 + 1] = HEX[(b & 0xf) as usize];
     }
-    // SAFETY: serial_buf contains only ASCII hex digits
+    // SAFETY: serial_buf contains only ASCII hex digits.
     let serial = unsafe { core::str::from_utf8_unchecked(serial_buf) };
 
     let mut config = UsbConfig::new(VID, pid);
@@ -203,7 +206,7 @@ where
     // Extra interfaces from the board, such as DFU.
     builder_callback(&mut builder);
 
-    // Vendor-specific function (class 0xFF) with our handler. Marking it
+    // Vendor-specific function (class 0xFF) with the vendor handler. Marking it
     // WINUSB-compatible makes Windows bind the built-in WinUSB driver, so
     // libusb/rusb work without a custom driver or INF file.
     let mut function = builder.function(0xFF, 0, 0);

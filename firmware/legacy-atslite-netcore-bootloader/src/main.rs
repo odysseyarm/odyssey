@@ -5,6 +5,9 @@
 #![no_std]
 #![no_main]
 
+//! Network core bootloader for the legacy ATSlite: installs a net core image that the
+//! application core staged through PCD, then boots the net core application.
+//!
 //! Copies only source ranges contained in the DFU partition into the network
 //! core's active slot. Shared PCD state is accessed atomically by both cores.
 
@@ -27,7 +30,7 @@ use panic_probe as _;
 const FLASH_BASE: u32 = 0x0100_0000;
 const FLASH_SIZE: u32 = 256 * 1024;
 
-// PCD region in ICMSG shared SRAM (netcore view: app RX)
+// The PCD region sits in the app core's ICMSG RX buffer, which is the netcore's TX side.
 fn pcd_region_addr() -> usize {
     unsafe extern "C" {
         static __pcd_region_start: u32;
@@ -111,7 +114,8 @@ fn boot_app() -> ! {
         static __bootloader_active_start: u32;
     }
 
-    // SAFETY: reset-to-boot transition grants exclusive peripheral access; linker symbol is active image vector table.
+    // SAFETY: reset-to-boot transition grants exclusive peripheral access; linker symbol is active
+    // image vector table.
     unsafe {
         let mut p = cortex_m::Peripherals::steal();
 
@@ -143,7 +147,7 @@ fn clear_state_flag(flash: &Mutex<NoopRawMutex, RefCell<Nvmc<'_>>>) {
     });
 }
 
-/// Copy firmware image from app flash (dfu slot) into netcore active slot.
+/// Copies the firmware image from the DFU slot in app flash into the netcore active slot.
 fn perform_update(_nvmc: &mut Nvmc<'_>, src_addr: u32, size: u32) -> Result<(), ()> {
     unsafe extern "C" {
         static __bootloader_active_start: u32;
@@ -292,7 +296,8 @@ fn write_abs(addr: u32, bytes: &[u8]) -> Result<(), ()> {
         .write(|w| w.set_wen(pac::nvmc::vals::Wen::WEN));
     wait_ready();
 
-    // SAFETY: addr and byte length passed range and word-alignment checks; mapped flash remains writable.
+    // SAFETY: addr and byte length passed range and word-alignment checks; mapped flash remains
+    // writable.
     unsafe {
         let p_src = bytes.as_ptr() as *const u32;
         let p_dst = addr as *mut u32;

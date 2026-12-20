@@ -179,7 +179,7 @@ async fn main(spawner: Spawner) {
     static PMIC_LEDS_HANDLE: StaticCell<PmicLedsHandle> = StaticCell::new();
     let pmic_leds = PMIC_LEDS_HANDLE.init(handle);
 
-    // The stage2 bootloader already started the watchdog, so all we can do is feed it.
+    // The stage2 bootloader already started the watchdog, so the application can only feed it.
     defmt::info!("Initializing watchdog...");
     use embassy_nrf::wdt::{Config as WdtConfig, HaltConfig, SleepConfig, Watchdog};
     let mut wdt_config = WdtConfig::default();
@@ -219,7 +219,8 @@ async fn main(spawner: Spawner) {
     defmt::info!("Initializing settings...");
     // SAFETY: both handles run on the application executor. BlockingAsync delegates directly
     // to synchronous NVMC operations, so settings never yields with a flash operation in flight.
-    // SAFETY: `peripherals::NVMC` was moved into the static flash handle above; no other NVMC instance exists.
+    // SAFETY: `peripherals::NVMC` was moved into the static flash handle above; no other NVMC
+    // instance exists.
     let nvmc_async = BlockingAsync::new(unsafe { Nvmc::new(peripherals::NVMC::steal()) });
     lite1::settings::init_core(&spawner, nvmc_async).await;
     let settings = lite1::settings::init_nodes().await;
@@ -234,8 +235,9 @@ async fn main(spawner: Spawner) {
 
     // The PAG7665QN gets SPIM4, the only high-speed SPI instance.
     defmt::info!("Initializing PAG7665QN...");
-    // Erratum 135 workaround
-    // SAFETY: Erratum 135 requires this aligned peripheral register write before SPIM4 initialization.
+    // Erratum 135 workaround.
+    // SAFETY: Erratum 135 requires this aligned peripheral register write before SPIM4
+    // initialization.
     unsafe {
         (0x5000ac04 as *mut u32).write_volatile(1);
     }

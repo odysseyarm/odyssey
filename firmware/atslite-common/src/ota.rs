@@ -3,10 +3,10 @@
 //! [`ota_channel`] owns the transport-independent receiver task and request/reply channels.
 //!
 //! [`FlashSlots`] implements `better_ota::Slots`. The application goes into the bank that is not
-//! running, the net core or the stage2 bootloader into the shared DFU staging region. `commit` writes the boot-state page through
-//! `better_boot::write_ota_state`; `firmware/lite1-bootloader` and
-//! `firmware/legacy-atslite-bootloader` read it on the next reset. `firmware/better-ota/src/lib.rs`
-//! describes the whole flow.
+//! running, the net core or the stage2 bootloader into the shared DFU staging region. `commit`
+//! writes the boot-state page through `better_boot::write_ota_state`; `firmware/lite1-bootloader`
+//! and `firmware/legacy-atslite-bootloader` read it on the next reset.
+//! `firmware/better-ota/src/lib.rs` describes the whole flow.
 
 use better_ota::{Slots, Staged};
 use embassy_futures::select::{Either, select};

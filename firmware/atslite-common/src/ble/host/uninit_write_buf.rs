@@ -1,3 +1,6 @@
+//! Byte sink over uninitialized memory, so an HCI packet can be serialized without zeroing
+//! its buffer first.
+
 use core::cmp;
 use core::mem::MaybeUninit;
 
@@ -36,7 +39,8 @@ impl<'a> UninitWriteBuf<'a> {
 
     pub(super) fn as_init(self) -> &'a mut [u8] {
         let ptr = self.raw.as_ptr() as *mut u8;
-        // SAFETY: consumed self retains exclusive access; only the first `pos` bytes were initialized.
+        // SAFETY: consumed self retains exclusive access; only the first `pos` bytes were
+        // initialized.
         unsafe { core::slice::from_raw_parts_mut(ptr, self.pos) }
     }
 }

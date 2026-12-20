@@ -1,3 +1,5 @@
+//! Pin map of the legacy VM board, grouped by peripheral.
+
 use embassy_nrf::Peri;
 use embassy_nrf::peripherals::*;
 

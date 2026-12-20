@@ -1,3 +1,5 @@
+//! Application firmware for the legacy VM board. `legacy_vm::startup::run` does the work.
+
 #![no_main]
 #![no_std]
 

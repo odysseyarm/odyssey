@@ -1,7 +1,10 @@
-//! Concurrent sensor/control handling. Bulk request assembly survives BLE
-//! preemption. A terminating sensor/control error cancels the background loops.
-//! PAJ7025 image entry cancels tracking and releases register SPI permanently.
-//! Stop/disconnect ends reception. Only reboot/power-cycle restores tracking.
+//! Object mode for the legacy boards: tracking with the two PAJ7025 sensors, IMU reports, and
+//! request handling over USB bulk and BLE.
+//!
+//! Bulk request assembly survives BLE preemption. A sensor or control error that ends tracking
+//! cancels the background loops. Entering PAJ7025 image mode cancels tracking and releases the
+//! register SPI for good. A stop or disconnect then ends reception, and only a reboot or power
+//! cycle restores tracking.
 //!
 use core::convert::Infallible;
 use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
@@ -42,7 +45,7 @@ type Channel<T, const N: usize> = embassy_sync::channel::Channel<NoopRawMutex, T
 type Sender<'a, T, const N: usize> = embassy_sync::channel::Sender<'a, NoopRawMutex, T, N>;
 type Receiver<'a, T, const N: usize> = embassy_sync::channel::Receiver<'a, NoopRawMutex, T, N>;
 
-/// Everything object_mode needs from the board.
+/// Everything object mode needs from the board.
 #[expect(
     missing_debug_implementations,
     reason = "fields are embassy or driver types without Debug"
@@ -65,9 +68,9 @@ pub struct ObjectModeContext<'a, 'd, P: Platform> {
     pub data_mode: fn() -> TransportMode,
     /// Complete SemVer build identity.
     pub firmware_version_string: &'static str,
-    /// Battery state-of-charge percentage (0–100), updated by power_state_task.
+    /// Battery state of charge in percent (0 to 100), updated by `power_state_task`.
     pub battery_soc: &'static AtomicU8,
-    /// Whether VBUS (USB power / charging) is present, updated by power_state_task.
+    /// Whether VBUS (USB power or charging) is present, updated by `power_state_task`.
     pub battery_charging: &'static AtomicBool,
 }
 

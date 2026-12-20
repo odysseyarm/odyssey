@@ -1,5 +1,9 @@
+//! Timeout for a DFU entry that no host acts on.
+
 use core::cell::Cell;
 
+/// Completes once `timer` fires, unless a download has started by then, in which case it never
+/// completes.
 pub(crate) async fn abandoned_entry(
     timer: impl Future<Output = ()>,
     download_started: &Cell<bool>,

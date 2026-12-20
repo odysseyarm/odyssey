@@ -90,7 +90,8 @@ pub async fn init<T: timer::Instance, C: gpiote::Channel>(
         config.clone(),
     );
     // The LSM adapter only makes blocking transfers. An async-mode Spim serves them too and
-    // shares its code with the ICM bus; a blocking-mode Spim costs 640 B of flash we lack.
+    // shares its code with the ICM bus. A blocking-mode Spim costs 640 B of flash that the
+    // image does not have to spare.
     let lsm_spim = Spim::new(
         lsm_instance,
         lsm_pins.sck,

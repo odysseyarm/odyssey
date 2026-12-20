@@ -91,7 +91,8 @@ PROVIDE(__pcd_region_end = {:#010x});
     fs::write(out_dir.join("memory.x"), memory_x)
         .unwrap_or_else(|e| panic!("Failed to write memory.x: {}", e));
 
-    // --defsym as well, so the symbols exist even when the linker does not find memory.x on its include path.
+    // --defsym as well, so the symbols exist even when the linker does not find memory.x on its
+    // include path.
     println!(
         "cargo:rustc-link-arg-bins=--defsym=__bootloader_active_start={:#x}",
         netcore_primary.origin()

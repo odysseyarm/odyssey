@@ -1,3 +1,7 @@
+//! Network core bootloader for lite1: installs a net core image that the application core
+//! staged through PCD, write-protects itself and the active slot, and boots the net core
+//! application.
+
 #![no_std]
 #![no_main]
 #![expect(
@@ -78,7 +82,8 @@ async fn main(_spawner: embassy_executor::Spawner) {
 
     let flash: Mutex<NoopRawMutex, RefCell<Nvmc<'_>>> = Mutex::new(RefCell::new(Nvmc::new(p.NVMC)));
 
-    // SAFETY: PCD linker address names initialized, aligned shared SRAM. PCD access uses atomics only.
+    // SAFETY: PCD linker address names initialized, aligned shared SRAM. PCD access uses atomics
+    // only.
     let pcd = unsafe { PcdRegion::at(pcd_region_addr()) };
 
     if pcd.cmd.is_valid() {
@@ -254,7 +259,8 @@ fn perform_update(_nvmc: &mut Nvmc<'_>, src_addr: u32, size: u32) -> Result<(), 
     cortex_m::asm::isb();
     // Both complete ranges were validated above. Don't confirm an image from its vector
     // table alone: it can match even when a later page was not copied correctly.
-    // SAFETY: Range validation guarantees destination lies wholly within mapped network-core flash.
+    // SAFETY: Range validation guarantees destination lies wholly within mapped network-core
+    // flash.
     let dst = unsafe { core::slice::from_raw_parts(dst_addr as *const u8, size as usize) };
     if dst == src {
         #[cfg(feature = "defmt")]
@@ -325,7 +331,8 @@ fn write_abs(addr: u32, bytes: &[u8]) -> Result<(), ()> {
         .write(|w| w.set_wen(pac::nvmc::vals::Wen::WEN));
     wait_ready();
 
-    // SAFETY: Address and byte length are checked for flash bounds and word alignment. The input slice has `bytes.len()` readable bytes.
+    // SAFETY: Address and byte length are checked for flash bounds and word alignment. The input
+    // slice has `bytes.len()` readable bytes.
     unsafe {
         let p_src = bytes.as_ptr() as *const u32;
         let p_dst = addr as *mut u32;

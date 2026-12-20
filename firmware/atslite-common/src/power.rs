@@ -98,7 +98,7 @@ where
     Ok(())
 }
 
-/// Configure and start battery charging
+/// Configures and starts battery charging.
 pub async fn configure_and_start_charging<I2c, Delay>(
     pmic: &mut npm1300_rs::NPM1300<I2c, Delay>,
     vbus_limit: VbusInCurrentLimit,

@@ -1,3 +1,6 @@
+//! nRF5340 helpers: the FICR device ID, GPIO wake-up sense, and the `battery_model_inc!` macro
+//! that builds an `nrf_fuel_gauge` battery model from the parameters of a `battery_model.inc`.
+
 pub fn device_id() -> [u8; 8] {
     let ficr = embassy_nrf::pac::FICR;
     let low = ficr.info().deviceid(0).read();

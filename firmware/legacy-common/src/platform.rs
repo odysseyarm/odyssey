@@ -115,10 +115,10 @@ pub trait Platform {
     /// OTA service supplied by this board's library, absent on USB-only boards.
     const OTA: Option<ota_channel::OtaHandle>;
 
-    /// IMU accelerometer scaling: LSB per g
+    /// IMU accelerometer scale in LSB per g.
     const ACC_LSB_PER_G: f32;
 
-    /// IMU gyroscope scaling: LSB per degree/second
+    /// IMU gyroscope scale in LSB per degree per second.
     const GYRO_LSB_PER_DPS: f32;
 
     /// Maps raw accel axes into the common frame.
@@ -130,7 +130,7 @@ pub trait Platform {
     /// Rounds an IMU report rate (Hz) to the nearest rate the sensor supports.
     fn round_report_hz(hz: u16) -> u16;
 
-    /// Device ID for this platform
+    /// Returns the device ID of this board.
     fn device_id() -> [u8; 8];
 
     /// Waits for this board's settings worker before resetting flash hardware.
@@ -153,15 +153,15 @@ pub trait Platform {
         false
     }
 
-    /// Update the BLE advertising name. No-op on platforms without BLE.
+    /// Updates the BLE advertising name. No-op on platforms without BLE.
     fn set_ble_name(_name: &str) {}
 
-    /// Net-core version, unknown when the platform has no readable version.
+    /// Returns the net-core version, unknown when the platform has no readable version.
     fn netcore_version() -> FirmwareVersion {
         FirmwareVersion::Unknown
     }
 
-    /// Stage2 bootloader version, unknown when the platform has no readable version.
+    /// Returns the stage2 bootloader version, unknown when the platform has no readable version.
     fn bootloader_version() -> FirmwareVersion {
         FirmwareVersion::Unknown
     }

@@ -1,3 +1,6 @@
+//! Startup phase reporting: the current boot phase, the phase a previous crash happened in and
+//! the reset flags, served as a USB string descriptor and logged over RTT.
+
 use core::fmt::Write as _;
 use core::sync::atomic::{AtomicU8, AtomicU32, Ordering};
 

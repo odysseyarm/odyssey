@@ -101,7 +101,7 @@ pub fn report_previous_boot() {
     unsafe { (&raw mut RECORD).cast::<u32>().write_volatile(0) };
 }
 
-// shortcut: records no panic location. Reading `PanicInfo` keeps every panic site's
+// The panic handler records no panic location. Reading `PanicInfo` keeps every panic site's
 // `Location` and file path alive through LTO, +61 KB that lite1's flash lacks. Build lite1
 // with `-Z location-detail=line` like legacy-atslite to afford it. A probe still halts here
 // with the message, and `defmt::panic!` / `defmt::unwrap!` log theirs over RTT.

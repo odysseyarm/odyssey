@@ -1,3 +1,5 @@
+//! Assembly of bulk OUT transfers that survives a cancelled read.
+
 use core::cmp::max;
 
 use embassy_usb::driver::{EndpointError, EndpointOut};

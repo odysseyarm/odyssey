@@ -1,3 +1,10 @@
+//! BLE peripheral: advertising, bonding and pairing, and the control and data L2CAP channels
+//! that carry `v1` messages.
+//!
+//! [`run`] serves one connection at a time and moves messages between L2CAP and the
+//! `l2cap_bridge` queues. Device control drives pairing mode and bond reloads through the
+//! functions at the end of this module.
+
 use backon::{ConstantBuilder, EmbassySleeper, Retryable};
 use embassy_futures::join::join3;
 use embassy_futures::select::{Either3, select3};
@@ -710,12 +717,13 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use embassy_sync::blocking_mutex::Mutex as BlockingMutex;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex as BmRaw;
 
-/// Drop the current connection, or restart advertising when there is none. `run` reloads the
-/// bond and rebuilds the advertising data before it advertises again.
+/// Request to drop the current connection, or to restart advertising when there is none. `run`
+/// reloads the bonds and rebuilds the advertising data before it advertises again.
 static DISCONNECT_REQUEST: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 
-/// The advertising data no longer matches the pairing state. Only an advertising cycle in
-/// progress restarts on it. A connection stays up, and the next cycle builds fresh data anyway.
+/// Raised when the advertising data no longer matches the pairing state. Only an advertising
+/// cycle in progress restarts on it. A connection stays up, and the next cycle builds fresh data
+/// anyway.
 static ADVERTISING_STALE: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 
 static PAIRING: AtomicBool = AtomicBool::new(false);
@@ -798,7 +806,7 @@ pub async fn wait_for_pairing_complete() -> PairingResult {
     }
 }
 
-/// The stored bonds, marking the host whose link is open.
+/// Returns the stored bonds, marking the host whose link is open.
 pub fn bond_slots() -> odyssey_protocol::List<BondSlot, { odyssey_protocol::control::MAX_BONDS }> {
     let connected = CONNECTED_PEER.lock(core::cell::Cell::get);
     let mut slots = odyssey_protocol::List::default();

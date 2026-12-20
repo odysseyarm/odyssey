@@ -1,3 +1,6 @@
+//! nRF5340 application core bring-up: stack limit, SPU grants for the network core, clocks and
+//! regulators, and the release of the network core from reset.
+
 use embassy_nrf::config::{Config, HfclkSource, LfclkSource};
 use embassy_nrf::{Peripherals, pac};
 
@@ -18,9 +21,11 @@ core::arch::global_asm!(
     "bx lr",
 );
 
-/// Opens EXTDOMAIN[0] and the ICMSG RX/TX RAM regions to the network core. Without
-/// `secure-boot`, also every app flash region; secure-boot units keep app flash secure,
-/// since only stage2 needs to share DFU staging, during network updates.
+/// Opens EXTDOMAIN[0] and the ICMSG RX/TX RAM regions to the network core.
+///
+/// Without `secure-boot` it also opens every app flash region. Secure-boot units keep app flash
+/// secure, because only stage2 shares DFU staging with the network core, during network core
+/// updates.
 unsafe fn configure_spu_for_network_core() {
     use embassy_nrf::pac::spu::vals;
 

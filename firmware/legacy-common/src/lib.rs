@@ -1,3 +1,6 @@
+//! Board-independent firmware for the legacy boards (legacy-atslite and legacy-vm): object mode,
+//! image mode, settings, USB and the platform traits each board implements.
+
 #![no_std]
 #![expect(
     unsafe_code,
