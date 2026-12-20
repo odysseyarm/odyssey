@@ -26,6 +26,7 @@ This file records user-visible changes in each release. The format follows [Keep
 
 ### Fixed
 
+- When a tracker needs a firmware update, Desktop uses its USB connection even if the dongle also sees it. Unplugging the cable leaves the tracker listed over Bluetooth. Desktop checks the bootloader version the tracker reports over USB before recommending a factory update.
 - The USB instructions stay inside the device card even when the firmware version includes a long nightly build number.
 - Load defaults in an ATS Lite1's sensor settings sets 4000 µs exposure, gain 4 and a maximum spot area of 500, matching the tracker's firmware, instead of 2000 µs, gain 2 and no area limit.
 - An ATS Lite1's sensor settings accept gain 1 to 8 and show the amplification each gives, 4x to 32x. Exposure below 100 µs is written as 100 µs, because the sensor exposes 1000 µs for a register value of 0.

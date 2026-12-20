@@ -60,7 +60,7 @@ pub(super) fn unserved_radio_device(
 /// A unit that answered, or the reason it will not be served.
 pub(super) enum Connection {
     Ready { device: VmDevice, hello: Box<Hello> },
-    Unserved(Unserved),
+    Unserved(Unserved, Option<Box<Hello>>),
 }
 
 /// Sorts a connection attempt. Only errors that are not a gate outcome stay errors.
@@ -69,12 +69,15 @@ pub(super) fn classify(attempt: Result<Session>) -> Result<Connection> {
         Ok(Session::Ready { device, hello } | Session::UpdateOnly { device, hello }) => {
             Ok(Connection::Ready { device, hello })
         }
-        Ok(Session::UpdateRequired) => Ok(Connection::Unserved(Unserved::UpdateRequired)),
+        Ok(Session::DfuOnly { hello }) => {
+            Ok(Connection::Unserved(Unserved::UpdateRequired, Some(hello)))
+        }
+        Ok(Session::UpdateRequired) => Ok(Connection::Unserved(Unserved::UpdateRequired, None)),
         Ok(Session::DesktopUpdateRequired) => {
             info!("A unit requires a newer Odyssey Desktop");
-            Ok(Connection::Unserved(Unserved::DesktopUpdateRequired))
+            Ok(Connection::Unserved(Unserved::DesktopUpdateRequired, None))
         }
-        Err(Error::ConnectOverUsb) => Ok(Connection::Unserved(Unserved::ConnectOverUsb)),
+        Err(Error::ConnectOverUsb) => Ok(Connection::Unserved(Unserved::ConnectOverUsb, None)),
         Err(error) => Err(error),
     }
 }
@@ -175,15 +178,15 @@ mod tests {
     fn gate_outcomes_are_not_errors() {
         assert!(matches!(
             classify(Ok(Session::UpdateRequired)),
-            Ok(Connection::Unserved(Unserved::UpdateRequired))
+            Ok(Connection::Unserved(Unserved::UpdateRequired, None))
         ));
         assert!(matches!(
             classify(Ok(Session::DesktopUpdateRequired)),
-            Ok(Connection::Unserved(Unserved::DesktopUpdateRequired))
+            Ok(Connection::Unserved(Unserved::DesktopUpdateRequired, None))
         ));
         assert!(matches!(
             classify(Err(Error::ConnectOverUsb)),
-            Ok(Connection::Unserved(Unserved::ConnectOverUsb))
+            Ok(Connection::Unserved(Unserved::ConnectOverUsb, None))
         ));
         assert!(matches!(classify(Err(Error::Closed)), Err(Error::Closed)));
     }

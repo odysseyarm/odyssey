@@ -193,7 +193,7 @@ impl HubManager {
                 self.failed_adds.remove(&address);
                 Some((device, hello))
             }
-            Ok(Connection::Unserved(unserved)) => {
+            Ok(Connection::Unserved(unserved, _)) => {
                 self.failed_adds.remove(&address);
                 self.list_unserved(address, unserved).await;
                 None

@@ -186,7 +186,7 @@ async fn register(
         .context("Opening the L2CAP channels failed")?;
     let (vm_device, hello) = match connected {
         Connection::Ready { device, hello } => (device, hello),
-        Connection::Unserved(kind) => {
+        Connection::Unserved(kind, _) => {
             list_unserved(address, kind, context, unserved).await;
             return Ok(Outcome::Listed);
         }
