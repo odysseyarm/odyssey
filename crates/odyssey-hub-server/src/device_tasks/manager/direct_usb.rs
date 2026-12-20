@@ -134,7 +134,7 @@ impl UsbDeviceManager {
     ) {
         let (connection, hello) = match classify(session) {
             Ok(Connection::Ready { device, hello }) => (device, hello),
-            Ok(Connection::Unserved(unserved)) => {
+            Ok(Connection::Unserved(unserved, _)) => {
                 warn!("Simulated unit {id} is {unserved:?}; not listing it");
                 return;
             }
@@ -201,21 +201,24 @@ impl UsbDeviceManager {
                 .await,
         ) {
             Ok(Connection::Ready { device, hello }) => (device, hello),
-            Ok(Connection::Unserved(unserved)) => {
-                // No Hello was exchanged, so the USB serial is the only identity there is.
-                let Some(uuid) = self.bootloader_uuid(dev_info) else {
+            Ok(Connection::Unserved(unserved, hello)) => {
+                let Some(uuid) = hello
+                    .as_ref()
+                    .map(|h| h.serial)
+                    .or_else(|| self.bootloader_uuid(dev_info))
+                else {
                     warn!("USB device {direct_usb_id} is {unserved:?} but has no usable serial");
                     return None;
                 };
-                self.register_unserved(
-                    direct_usb_id.to_owned(),
+                let entry = unserved_usb_device(
                     &metadata,
                     uuid,
                     descriptor_identity,
                     unserved,
-                    present,
-                )
-                .await;
+                    hello.as_deref(),
+                );
+                self.register_unserved(direct_usb_id.to_owned(), entry, present)
+                    .await;
                 return None;
             }
             Err(e) => {
@@ -265,16 +268,16 @@ impl UsbDeviceManager {
     async fn register_unserved(
         &mut self,
         direct_usb_id: String,
-        metadata: &DirectUsbMetadata<'_>,
-        uuid: DeviceAddress,
-        firmware_identity: Option<FirmwareVersion>,
-        unserved: Unserved,
+        entry: Device,
         present: &mut PresentUsbDevices,
     ) {
         present.dfu_ids.insert(direct_usb_id.clone());
-        self.last_uuid_by_pid.insert(metadata.product_id, uuid);
-        let entry = unserved_usb_device(metadata, uuid, firmware_identity, unserved);
-        warn!("Device {uuid:02x?} is {unserved:?}; listing it without control");
+        let uuid = entry.uuid;
+        self.last_uuid_by_pid.insert(entry.product_id, uuid);
+        warn!(
+            "Device {uuid:02x?} is {:?}; listing it without control",
+            entry.gate
+        );
         self.dfu_devices.insert(direct_usb_id, entry.clone());
         self.context
             .send_message(Message::Connect(entry, DeviceChannels { commands: None }))
@@ -543,9 +546,12 @@ fn direct_usb_device(metadata: &DirectUsbMetadata<'_>, probed: &ProbedUsbDevice)
 fn unserved_usb_device(
     metadata: &DirectUsbMetadata<'_>,
     uuid: DeviceAddress,
-    firmware_identity: Option<FirmwareVersion>,
+    descriptor_identity: Option<FirmwareVersion>,
     unserved: Unserved,
+    hello: Option<&Hello>,
 ) -> Device {
+    let firmware_identity = hello.and_then(firmware_identity).or(descriptor_identity);
+    let netcore_version = hello.map_or_default(|h| FirmwareVersion::from(h.netcore_version));
     Device {
         uuid,
         transport: Transport::Usb,
@@ -566,9 +572,9 @@ fn unserved_usb_device(
         events_connected: false,
         product_id: metadata.product_id,
         name: Device::name_bytes(metadata.product_name),
-        netcore_known: false,
-        netcore_version: FirmwareVersion::default(),
-        bootloader_version: FirmwareVersion::default(),
+        netcore_known: netcore_version.known().is_some(),
+        netcore_version,
+        bootloader_version: hello.map_or_default(|h| h.bootloader_version.into()),
     }
 }
 
@@ -655,11 +661,39 @@ mod listing_tests {
             [1, 2, 3, 4, 5, 6],
             None,
             Unserved::UpdateRequired,
+            None,
         );
         assert_eq!(device.gate, DeviceGate::UpdateRequired);
         assert_eq!(device.dfu, DfuMode::Application);
         assert!(!device.control);
         assert!(!device.events_connected);
+    }
+
+    #[test]
+    fn usb_dfu_keeps_the_versions_needed_to_select_an_update() {
+        use odyssey_protocol::v1::{Capabilities, DeviceKind};
+
+        let mut hello = Hello::new(
+            DeviceKind::Tracker,
+            APP_PID,
+            [1; 6],
+            "0.1.25".parse().unwrap(),
+            Capabilities::default(),
+            256,
+        );
+        hello.bootloader_version = "0.0.7".parse().unwrap();
+        hello.netcore_version = "0.1.1".parse().unwrap();
+        let device = unserved_usb_device(
+            &metadata(),
+            hello.serial,
+            None,
+            Unserved::UpdateRequired,
+            Some(&hello),
+        );
+        assert_eq!(device.bootloader_version.known().unwrap().core, [0, 0, 7]);
+        assert_eq!(device.netcore_version.known().unwrap().core, [0, 1, 1]);
+        assert_eq!(device.firmware_version, [0, 1, 25]);
+        assert!(!device.control);
     }
 
     #[test]
@@ -669,6 +703,7 @@ mod listing_tests {
             [1, 2, 3, 4, 5, 6],
             None,
             Unserved::DesktopUpdateRequired,
+            None,
         );
         assert_eq!(device.gate, DeviceGate::DesktopUpdateRequired);
         assert_eq!(device.dfu, DfuMode::None);

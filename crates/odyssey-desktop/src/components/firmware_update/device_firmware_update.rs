@@ -5,7 +5,10 @@
 //! reports, read through `update_manager.rs`. Starting an update is
 //! `update_available.rs`, which hands off to `update_task.rs`.
 
-use gpui::{AnyElement, IntoElement as _, ParentElement as _, Styled as _, div};
+use gpui::{
+    AnyElement, InteractiveElement as _, IntoElement as _, ParentElement as _, Styled as _,
+    TestSupportExt as _, div,
+};
 use odyssey_hub_client::client::Client;
 use odyssey_hub_common::device::{Device, DeviceGate};
 use odyssey_hub_server::firmware::FirmwareManifest;
@@ -70,15 +73,21 @@ pub(crate) fn device_firmware_update(
         FirmwareUpdateState::Idle => div().into_any_element(),
         FirmwareUpdateState::NeedsUsbConnection { current, available } => div()
             .flex()
-            .items_center()
-            .gap_2()
-            .child(div().text_xs().text_color(p.warning_ink).child(format!(
-                "Update from {} to {available}",
-                format_version(*current)
-            )))
+            .flex_col()
+            .min_w_0()
+            .gap_1()
+            .text_xs()
             .child(
                 div()
-                    .text_xs()
+                    .id("usb-update-version")
+                    .test_support()
+                    .text_color(p.warning_ink)
+                    .child(format!("Update from {} to {available}", format_version(*current))),
+            )
+            .child(
+                div()
+                    .id("usb-update-instructions")
+                    .test_support()
                     .italic()
                     .text_color(p.fg_muted)
                     .child(state.status_text()),

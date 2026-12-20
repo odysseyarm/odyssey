@@ -29,6 +29,8 @@ pub enum Session<D = VmDevice> {
     },
     /// The peer only speaks older wire protocols. Only USB DFU reaches it.
     UpdateRequired,
+    /// USB DFU is the only update path, but `Hello` identified the installed images.
+    DfuOnly { hello: Box<Hello> },
     /// The peer belongs to a newer compatibility family.
     /// It gets no control or streams until Desktop updates.
     DesktopUpdateRequired,
@@ -43,7 +45,9 @@ impl<D> Session<D> {
     pub fn into_device(self) -> Result<D> {
         match self {
             Self::Ready { device, .. } => Ok(device),
-            Self::UpdateRequired | Self::UpdateOnly { .. } => Err(Error::UpdateRequired),
+            Self::UpdateRequired | Self::DfuOnly { .. } | Self::UpdateOnly { .. } => {
+                Err(Error::UpdateRequired)
+            }
             Self::DesktopUpdateRequired => Err(Error::DesktopUpdateRequired),
         }
     }
@@ -83,6 +87,9 @@ pub(super) fn judge<D>(device: D, hello: Hello, allow_ota: bool) -> Session<D> {
                 hello: Box::new(hello),
             }
         }
+        std::cmp::Ordering::Less if !allow_ota => Session::DfuOnly {
+            hello: Box::new(hello),
+        },
         std::cmp::Ordering::Less => Session::UpdateRequired,
     }
 }
@@ -181,7 +188,7 @@ mod tests {
         ));
         assert!(matches!(
             judge((), peer.clone(), false),
-            Session::UpdateRequired
+            Session::DfuOnly { hello } if hello.protocol == peer.protocol
         ));
         peer.ota_revision += 1;
         assert!(matches!(judge((), peer, true), Session::UpdateRequired));

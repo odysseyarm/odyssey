@@ -31,8 +31,12 @@ impl VmConnectionInfo {
             #[cfg(target_os = "linux")]
             Self::Bluetooth(address) => VmDevice::connect_via_l2cap(address).await?,
         };
-        if let (Some(uuid), Session::Ready { hello, .. } | Session::UpdateOnly { hello, .. }) =
-            (expected, &session)
+        if let (
+            Some(uuid),
+            Session::Ready { hello, .. }
+            | Session::UpdateOnly { hello, .. }
+            | Session::DfuOnly { hello },
+        ) = (expected, &session)
             && hello.serial != uuid
         {
             return Err(Error::InvalidArgument("route reached a different tracker"));

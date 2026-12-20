@@ -52,7 +52,7 @@ impl MessageForwarder {
             return;
         }
         tracing::info!("Processing disconnect for device {:02x?}", device.uuid);
-        self.device_list.remove(device.uuid);
+        self.device_list.remove(device);
         tracing::info!(
             "Sending list_change notification for disconnect of {:02x?}",
             device.uuid
