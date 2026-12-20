@@ -533,6 +533,36 @@ fn recovers_from_overexposure_despite_bursts_of_clipped_specks() {
     );
 }
 
+/// Aiming from a screen of one marker brightness to another changes the markers' intensity in a
+/// step. The tracker must show every marker again, unclipped, within two seconds. The steps stay
+/// inside what the tracker's exposure and gain range can reach at 3 m.
+fn assert_recovers_from_a_brightness_step(before: f64, after: f64) {
+    let phases = [
+        Phase::hold("settled", 3.0, before, 5000, 3000),
+        Phase::hold("other screen", 3.0, after, 4000, 2000),
+    ];
+    let run = simulate(Mode::Hinted, &[], &phases);
+    let m = &run.phases[1];
+    assert!(
+        m.detection() >= 0.95 && m.saturation() < 0.05,
+        "x{before} to x{after}: detect {} saturated {}",
+        m.detection(),
+        m.saturation()
+    );
+}
+
+#[test]
+fn recovers_within_two_seconds_when_the_next_screen_is_12_times_brighter() {
+    // Past about 14x the markers bloom beyond the sensor's area limit and vanish, which the
+    // controller cannot tell from markers that are too dim.
+    assert_recovers_from_a_brightness_step(0.25, 3.0);
+}
+
+#[test]
+fn recovers_within_two_seconds_when_the_next_screen_is_16_times_dimmer() {
+    assert_recovers_from_a_brightness_step(4.0, 0.25);
+}
+
 #[test]
 fn off_sensor_lights_do_not_change_exposure() {
     let phases = [Phase::hold("outside", 3.0, 1.0, 3000, 0)];

@@ -118,17 +118,17 @@
     "odyssey-cv": {
       "flake": false,
       "locked": {
-        "lastModified": 1797805095,
-        "narHash": "sha256-IdlL728pB4oiSLoagAJt4AzPwfruQiu8jpxA41Vb12U=",
+        "lastModified": 1797809232,
+        "narHash": "sha256-Mte3QKcMg+W2t9+k+kWSFS0bpHiU1Ux1U+YW29EJR8s=",
         "ref": "fix/exposure-glare-acquisition",
-        "rev": "e3a33f87959c5dbe1647edb0413f5c0515b5a2ac",
-        "revCount": 267,
+        "rev": "2b52c2ce3a5bb16cb319daf06e27590905dee662",
+        "revCount": 269,
         "type": "git",
         "url": "ssh://git@github.com/odysseyarm/odyssey-cv.git"
       },
       "original": {
         "ref": "fix/exposure-glare-acquisition",
-        "rev": "e3a33f87959c5dbe1647edb0413f5c0515b5a2ac",
+        "rev": "2b52c2ce3a5bb16cb319daf06e27590905dee662",
         "type": "git",
         "url": "ssh://git@github.com/odysseyarm/odyssey-cv.git"
       }
