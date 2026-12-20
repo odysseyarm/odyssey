@@ -1227,10 +1227,10 @@ mod tests {
     }
 
     #[test]
-    fn a_lamp_without_a_hint_never_drives_the_exposure_down() {
+    fn clipped_markers_without_a_hint_darken_the_exposure_despite_a_lamp() {
         let stock = exposure(&Model::new(broadcast::channel(1).0, SensorModel::Pag7665qn));
         let unhinted = exposure(&model_beside_a_lamp(false, broadcast::channel(16).0, 3000));
-        assert!(unhinted >= stock, "{unhinted} vs {stock}");
+        assert!(unhinted < stock, "{unhinted} vs {stock}");
     }
 
     #[test]

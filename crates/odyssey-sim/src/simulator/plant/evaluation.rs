@@ -447,6 +447,93 @@ fn an_exposure_write_blinds_the_sensor_for_a_frame_gap() {
 }
 
 #[test]
+fn acquires_dim_markers_without_hints_despite_intermittent_glare() {
+    let world = World::synthetic();
+    let mut pose = world.aim_pose([0.5, 0.5]).unwrap();
+    pose.position_m[2] = -3.0;
+    let markers = world.targets(&pose, &camera(), GRID);
+    assert_ne!(markers.len(), 0, "the scene has markers");
+    let glare = Distractor::Lamp {
+        px: [18880.0, 1280.0],
+        intensity: 12.0,
+    };
+    for with_glare in [false, true] {
+        let mut registers = reset_registers(SensorModel::Pag7665qn);
+        registers.insert(EXPOSURE, 0x81);
+        registers.insert((0, 0x68), 7);
+        let mut sensor = Sensor::new(true);
+        let mut saw_glare = false;
+        let mut acquired = false;
+        let mut first = true;
+        for now in (0..9_000).step_by(FRAME_MS as usize) {
+            sensor.distractors.clear();
+            if with_glare && now % 500 < 200 {
+                sensor.distractors.push(glare);
+            }
+            let Some(frame) = sensor.frame(&mut registers, now, &markers) else {
+                continue;
+            };
+            let detected = frame
+                .spots
+                .iter()
+                .filter(|s| matches!(s.source, Source::Marker(_)))
+                .count();
+            if first {
+                assert_eq!(detected, 0, "markers must start below threshold");
+                first = false;
+            }
+            saw_glare |= frame.spots.iter().any(|s| s.source == Source::Lamp);
+            acquired |= detected == markers.len();
+        }
+        assert_eq!(saw_glare, with_glare);
+        assert!(
+            acquired,
+            "marker pattern never became visible (glare: {with_glare})"
+        );
+    }
+}
+
+#[test]
+fn recovers_from_overexposure_despite_bursts_of_clipped_specks() {
+    let world = World::synthetic();
+    let mut pose = world.aim_pose([0.5, 0.5]).unwrap();
+    pose.position_m[2] = -1.5;
+    let markers = world.targets(&pose, &camera(), GRID);
+    let specks: Vec<Distractor> = (0..4)
+        .map(|i| Distractor::Lamp {
+            px: [2000.0 + 4000.0 * f64::from(i), 14000.0],
+            intensity: 400.0,
+        })
+        .collect();
+    let mut registers = reset_registers(SensorModel::Pag7665qn);
+    registers.insert(EXPOSURE, 0x80 | 0x28);
+    registers.insert((0, 0x68), 8);
+    let mut sensor = Sensor::new(true);
+    let mut acquired_at = None;
+    for now in (0..15_000).step_by(FRAME_MS as usize) {
+        sensor.distractors.clear();
+        if now % 1000 < 60 {
+            sensor.distractors.extend(specks.iter().copied());
+        }
+        let Some(frame) = sensor.frame(&mut registers, now, &markers) else {
+            continue;
+        };
+        let seen = frame
+            .spots
+            .iter()
+            .filter(|s| matches!(s.source, Source::Marker(_)))
+            .count();
+        if seen == markers.len() && acquired_at.is_none() {
+            acquired_at = Some(now);
+        }
+    }
+    assert!(
+        acquired_at.is_some(),
+        "markers never recovered from overexposure"
+    );
+}
+
+#[test]
 fn off_sensor_lights_do_not_change_exposure() {
     let phases = [Phase::hold("outside", 3.0, 1.0, 3000, 0)];
     let baseline = simulate(Mode::Adaptive, &[], &phases);
