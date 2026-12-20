@@ -2,10 +2,10 @@
 //!
 //! Release stamps are `X.Y.Z` (Stable) or
 //! `X.Y.Z-nightly.YYYYMMDD.tHHMMSS.g<12 lowercase hex>` (Nightly).
-//! Development stamps are `X.Y.Z-dev+g<12 lowercase hex>[.dirty]`; when
-//! source revision is unavailable they are `X.Y.Z-dev`. Dev is never Stable.
-//! Display preserves source-unknown and dirty state. Parsing produces a fixed-
-//! size [`FirmwareVersion`] for device identity and its C ABI representation.
+//! Development stamps are `X.Y.Z-dev+g<12 lowercase hex>[.dirty]`, or
+//! `X.Y.Z-dev` when the source revision is unavailable. Dev is never Stable.
+//! Display preserves source-unknown and dirty state. Parsing produces a
+//! fixed-size [`FirmwareVersion`] for device identity and its C ABI representation.
 
 use std::fmt;
 use std::str::FromStr;
@@ -72,7 +72,7 @@ pub struct FirmwareVersion {
 }
 
 impl FirmwareVersion {
-    /// `self` unless the device reported no version.
+    /// Returns `self`, or `None` if the device reported no version.
     #[must_use]
     pub fn known(self) -> Option<Self> {
         (self.channel != FirmwareChannel::Unknown).then_some(self)

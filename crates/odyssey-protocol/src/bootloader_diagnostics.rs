@@ -63,7 +63,8 @@ impl DfuReason {
         }
     }
 
-    /// Parses a token. `None` for a token a newer stage2 may define; hosts show it verbatim.
+    /// Parses a token, or returns `None` for a token that a newer stage2 may define. Hosts show
+    /// such a token verbatim.
     ///
     /// Since: Unreleased.
     pub fn parse(token: &str) -> Option<Self> {

@@ -105,7 +105,8 @@ fn availability_from_wire(value: Availability) -> CommonAvailability {
     }
 }
 
-/// The release counter released clients read: the `N` of a Stable `0.0.N`, else 0.
+/// Returns the net-core release counter that released clients read: the `N` of a Stable
+/// `0.0.N`, else 0.
 fn legacy_netcore_counter(version: common::firmware_version::FirmwareVersion) -> u32 {
     match version {
         common::firmware_version::FirmwareVersion {
@@ -117,7 +118,7 @@ fn legacy_netcore_counter(version: common::firmware_version::FirmwareVersion) ->
     }
 }
 
-/// The `capabilities` bitfield clients before Odyssey Desktop 0.7.6 read.
+/// Returns the `capabilities` bitfield that clients before Odyssey Desktop 0.7.6 read.
 fn legacy_capabilities(d: &common::device::Device) -> u32 {
     [
         (d.control, 0x01),

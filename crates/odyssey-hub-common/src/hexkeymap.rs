@@ -1,3 +1,5 @@
+//! JSON maps keyed by byte arrays, such as unit uuids, written with `0x`-prefixed hex keys.
+
 use std::collections::HashMap;
 use std::fmt;
 use std::marker::PhantomData;

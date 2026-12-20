@@ -1,3 +1,5 @@
+//! Messages between a host and a tracker: requests, responses, events, and streamed reports.
+
 use odyssey_protocol_macros::protocol_type;
 
 use super::{

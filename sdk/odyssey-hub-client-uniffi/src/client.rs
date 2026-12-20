@@ -130,7 +130,8 @@ impl Client {
             .ok_or(ClientError::NotConnected)
     }
 
-    // Device validation precedes the connection check, matching the argument-first order of the RPC path.
+    // Device validation precedes the connection check, matching the argument-first order of the
+    // RPC path.
     async fn device(
         &self,
         device: Device,

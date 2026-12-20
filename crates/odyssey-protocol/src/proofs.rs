@@ -1,3 +1,6 @@
+//! Kani proofs for the OTA status and request decoders, marker board writes, marker hints, and
+//! BLE addresses.
+
 use crate::marker_control::{self, Mode, WriteError};
 
 #[kani::proof]
@@ -30,7 +33,7 @@ fn marker_writes_follow_frozen_gatt_layout() {
     assert_eq!(marker_control::parse_pairing_state(data), pairing);
 }
 
-/// Every accepted request has exact opcode length; data chunks stay in bounds.
+/// Every accepted request has its opcode's exact length, and data chunks stay in bounds.
 #[cfg(kani)]
 #[kani::proof]
 #[kani::unwind(10)]

@@ -1,3 +1,5 @@
+//! Dongle information and state as the hub reports them, converted from the hub's messages.
+
 use odyssey_hub_common::firmware_version::FirmwareVersion;
 use odyssey_hub_server_interface as proto;
 

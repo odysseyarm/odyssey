@@ -14,7 +14,7 @@
 //! `RpcFailure` keeps the original typed gRPC status. `ConnectionFailure` keeps the typed
 //! source of local socket and transport failures. `StreamEnd` means the stream closed. It is
 //! not a server error.
-//!
+
 uniffi::setup_scaffolding!();
 
 /// The client, its streams, and its errors.

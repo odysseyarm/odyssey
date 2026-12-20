@@ -1,3 +1,8 @@
+//! Standalone hub: runs the hub server without Desktop until Ctrl+C or until the server stops.
+//!
+//! If another instance already owns the hub socket, it asks that instance to come to the front
+//! and exits.
+
 #![expect(
     clippy::print_stdout,
     clippy::print_stderr,
@@ -97,8 +102,10 @@ async fn main() -> ExitCode {
     }
 }
 
-/// `Ok(true)` means another instance was already running and was told to come to
-/// the front, so this one should exit without starting.
+/// Logs the server's status messages until it stops.
+///
+/// Returns `Ok(true)` if another instance was already running and was told to come to the
+/// front, so this one should exit without starting.
 async fn handle_server_status(
     mut receiver: tokio::sync::mpsc::UnboundedReceiver<Message>,
 ) -> eros::Result<bool> {

@@ -149,7 +149,7 @@ pub(crate) fn decode_compact<M: DeserializeOwned>(message: &[u8], variants: u16)
     let Ok((tag, _)) = postcard::take_from_bytes::<u32>(message) else {
         return Item::Malformed(Malformed::Message);
     };
-    // A tag below 0x80 fits one byte; a longer encoding of it is not canonical.
+    // A tag below 0x80 fits in one byte. A longer encoding of it is not canonical.
     if tag < 0x80 && message.first().is_some_and(|byte| byte & 0x80 != 0) {
         return Item::Malformed(Malformed::Message);
     }
@@ -248,7 +248,7 @@ impl<'a> Writer<'a> {
         if length > MAX_MESSAGE {
             return Err(WriteError::TooLong);
         }
-        // Most messages are shorter than 128 bytes and their prefix is one byte; a longer one
+        // Most messages are shorter than 128 bytes and have a one-byte prefix. A longer message
         // is shifted up to make room for the second prefix byte.
         let mut prefix_length = 1;
         if length >= 0x80 {

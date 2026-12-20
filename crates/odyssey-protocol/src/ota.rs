@@ -79,7 +79,8 @@ pub enum Code {
     Alignment = 6,
     /// A flash read, write, erase or commit failed. The receiver drops its staged state.
     Flash = 7,
-    /// The staged image does not match the CRC-32 from `Begin`. The receiver drops its staged state.
+    /// The staged image does not match the CRC-32 from `Begin`. The receiver drops its staged
+    /// state.
     Checksum = 8,
     /// The staged image failed the target's validity check (reset and stack vectors). The
     /// receiver drops its staged state. The codec also returns this for an unknown image byte.
@@ -159,7 +160,7 @@ impl<'a> Request<'a> {
             Some(&OP_COMMIT) if frame.len() == 1 => Ok(Self::Commit),
             Some(&OP_ABORT) if frame.len() == 1 => Ok(Self::Abort),
             Some(&OP_CONFIRM) if frame.len() == 1 => Ok(Self::Confirm),
-            // A data frame with no payload is malformed; one over MAX_FRAME is only too big.
+            // A data frame with no payload is malformed. A longer one only exceeds `MAX_FRAME`.
             Some(&OP_DATA) if frame.len() <= DATA_HEADER_LEN => Err(Code::InvalidFrame),
             Some(&OP_DATA) => Err(Code::Size),
             _ => Err(Code::InvalidFrame),

@@ -1,10 +1,11 @@
 //! Checked helpers for 6-byte hardware addresses carried as protobuf `bytes`
 //! or as the low 48 bits of a `u64` map key.
 
-/// Length of a device/dongle hardware address.
+/// Length of a device or dongle hardware address.
 pub(super) const ADDRESS_LEN: usize = 6;
 
-/// Reject malformed lengths rather than aliasing another device's address.
+/// Reads an address from `bytes`, rejecting any other length rather than aliasing another
+/// device's address.
 pub(super) fn address_from_bytes(bytes: &[u8]) -> Result<[u8; ADDRESS_LEN], &'static str> {
     bytes
         .try_into()
@@ -17,7 +18,8 @@ pub(super) fn address_to_key(address: [u8; ADDRESS_LEN]) -> u64 {
     u64::from_le_bytes([a, b, c, d, e, f, 0, 0])
 }
 
-/// Inverse of [`address_to_key`]. High bits must not alias a real map entry.
+/// Unpacks a key made by [`address_to_key`]. A key with any of its top 16 bits set is rejected,
+/// so it cannot alias a real map entry.
 pub(super) fn address_from_key(key: u64) -> Result<[u8; ADDRESS_LEN], &'static str> {
     if key >> 48 != 0 {
         return Err("hardware address map key exceeds 48 bits");

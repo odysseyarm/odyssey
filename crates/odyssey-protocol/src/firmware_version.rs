@@ -1,3 +1,6 @@
+//! [`FirmwareVersion`], the firmware stamp a device reports in `Hello` and `ReadProp`, with its
+//! text parser and formatter.
+
 use core::fmt;
 use core::str::FromStr;
 
@@ -64,13 +67,13 @@ impl fmt::Display for ParseFirmwareVersionError {
 impl core::error::Error for ParseFirmwareVersionError {}
 
 impl FirmwareVersion {
-    /// `self` unless the sender reported no version.
+    /// Returns `self`, or `None` if the sender reported no version.
     #[must_use]
     pub fn known(self) -> Option<Self> {
         (self != Self::Unknown).then_some(self)
     }
 
-    /// `[major, minor, patch]`, or zeros for [`Self::Unknown`].
+    /// Returns `[major, minor, patch]`, or zeros for [`Self::Unknown`].
     #[must_use]
     pub fn core(&self) -> [u32; 3] {
         match self {

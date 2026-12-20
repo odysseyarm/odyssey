@@ -1,3 +1,8 @@
+//! Sensor reports that a tracker streams on the data channel: markers, IMU, impact, and battery.
+//!
+//! The crate root re-exports these types, and [`crate::v1::UnitMsg`] carries them with one-byte
+//! tags.
+
 use nalgebra::{Point2, Vector3};
 use odyssey_protocol_macros::protocol_type;
 

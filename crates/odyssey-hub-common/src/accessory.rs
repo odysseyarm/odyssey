@@ -1,3 +1,6 @@
+//! Accessories the hub connects to, such as the marker control board, `DryFireMag` and
+//! `MantisX`, with the radios they connect through and the settings saved for each one.
+
 use std::collections::HashSet;
 use std::num::NonZeroU64;
 
