@@ -269,6 +269,16 @@ jobs:
           private-signing-key: ${{ secrets.PRIVATE_CACHE_SIGNING_KEY }}
           private-access-key-id: ${{ secrets.PRIVATE_CACHE_ACCESS_KEY_ID }}
           private-secret-access-key: ${{ secrets.PRIVATE_CACHE_SECRET_ACCESS_KEY }}
+      - name: Build AppImage dependency layer
+        run: nix build --impure -L --no-link .#desktop-appimage-deps
+      - name: Cache AppImage dependency layer privately
+        continue-on-error: true
+        uses: ./.github/actions/push-cache
+        with:
+          private-builds: .#desktop-appimage-deps
+          private-signing-key: ${{ secrets.PRIVATE_CACHE_SIGNING_KEY }}
+          private-access-key-id: ${{ secrets.PRIVATE_CACHE_ACCESS_KEY_ID }}
+          private-secret-access-key: ${{ secrets.PRIVATE_CACHE_SECRET_ACCESS_KEY }}
       - name: Build and verify AppImage
         id: build
         run: |
@@ -308,6 +318,17 @@ jobs:
       - uses: ./.github/actions/setup-nix
         with:
           signing-key: ${{ secrets.NIX_SIGNING_KEY }}
+          private-signing-key: ${{ secrets.PRIVATE_CACHE_SIGNING_KEY }}
+          private-access-key-id: ${{ secrets.PRIVATE_CACHE_ACCESS_KEY_ID }}
+          private-secret-access-key: ${{ secrets.PRIVATE_CACHE_SECRET_ACCESS_KEY }}
+      - name: Build NixOS dependency layer
+        run: nix build --impure -L --no-link .#desktop-nixos-deps
+      - name: Cache NixOS dependency layer privately
+        continue-on-error: true
+        uses: ./.github/actions/push-cache
+        with:
+          private-builds: .#desktop-nixos-deps
+          private-signing-key: ${{ secrets.PRIVATE_CACHE_SIGNING_KEY }}
           private-access-key-id: ${{ secrets.PRIVATE_CACHE_ACCESS_KEY_ID }}
           private-secret-access-key: ${{ secrets.PRIVATE_CACHE_SECRET_ACCESS_KEY }}
       - name: Build and verify NixOS package

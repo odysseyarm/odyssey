@@ -6,6 +6,7 @@
   nativeLibraries,
   nativeEnvironment,
   firmwarePack,
+  desktopDeps,
 }:
 let
   inherit (pkgs) lib;
@@ -44,8 +45,6 @@ let
     cargoArgs
     // nativeEnvironment
     // {
-      inherit version;
-      ODYSSEY_BUILD_VERSION = version;
       nativeBuildInputs = nativeInputs ++ cargoArgs.nativeBuildInputs;
       # strictDeps: pkg-config only sees OpenSSL (via openssl-sys) if it is a build input.
       buildInputs = nativeLibraries;
@@ -55,34 +54,35 @@ let
       ];
       doCheck = false;
     };
-  desktop = (common.rustPlatformFor toolchain).buildRustPackage (
-    args
-    // {
-      meta.mainProgram = mainBinary;
-      postInstall = ''
-        wrapProgram "$out/bin/${mainBinary}" \
-          --prefix LD_LIBRARY_PATH : "${runtimeLibraryPath}"
-        install -Dm644 ${icon} "$out/share/icons/hicolor/256x256/apps/${mainBinary}.png"
-        install -Dm644 ${notices} "$out/share/licenses/odyssey/THIRD_PARTY_NOTICES.txt"
-        mkdir -p "$out/share/odyssey"
-        cp -r --no-preserve=mode ${firmwarePack} "$out/share/odyssey/firmware"
-        mkdir -p "$out/share/applications"
-        cat > "$out/share/applications/${mainBinary}.desktop" <<EOF
-        [Desktop Entry]
-        Type=Application
-        Name=${packager.productName}
-        Comment=${packager.description}
-        Exec=$out/bin/${mainBinary}
-        Icon=${mainBinary}
-        Terminal=false
-        Categories=Utility;
-        EOF
-      '';
-    }
-  );
+  layer = desktopDeps.withLayer args;
+  desktop = layer.app {
+    inherit version;
+    ODYSSEY_BUILD_VERSION = version;
+    meta.mainProgram = mainBinary;
+    postInstall = ''
+      wrapProgram "$out/bin/${mainBinary}" \
+        --prefix LD_LIBRARY_PATH : "${runtimeLibraryPath}"
+      install -Dm644 ${icon} "$out/share/icons/hicolor/256x256/apps/${mainBinary}.png"
+      install -Dm644 ${notices} "$out/share/licenses/odyssey/THIRD_PARTY_NOTICES.txt"
+      mkdir -p "$out/share/odyssey"
+      cp -r --no-preserve=mode ${firmwarePack} "$out/share/odyssey/firmware"
+      mkdir -p "$out/share/applications"
+      cat > "$out/share/applications/${mainBinary}.desktop" <<EOF
+      [Desktop Entry]
+      Type=Application
+      Name=${packager.productName}
+      Comment=${packager.description}
+      Exec=$out/bin/${mainBinary}
+      Icon=${mainBinary}
+      Terminal=false
+      Categories=Utility;
+      EOF
+    '';
+  };
 in
 {
   packages.desktop-nixos = desktop;
+  packages.desktop-nixos-deps = layer.deps;
   checks.desktop-nixos-glibc =
     pkgs.runCommand "odyssey-desktop-nixos-check"
       {

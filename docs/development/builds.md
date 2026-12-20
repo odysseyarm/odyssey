@@ -57,6 +57,8 @@ A Desktop-only change can still link firmware the first time a given firmware so
 
 Host Clippy uses [`host-lint-deps`](../../nix/host.nix) to cache compiled dependency artifacts separately from the lint result. Edits outside the patched `odyssey-common` crate can reuse those artifacts when the Cargo manifests, lockfile, and build settings stay the same.
 
+The Linux Desktop release builds use separate dependency layers because the AppImage links through zigbuild against glibc 2.39. The `desktop-nixos-deps` and `desktop-appimage-deps` layers let each release reuse third-party crates under the same conditions as Host Clippy. Their build closures include the private `odyssey-cv` source. The release workflow sends them to the private cache with the `private-builds` input of `push-cache`.
+
 Host CI runs the host, protocol compatibility, repository tool, proof, and cache boundary suites in parallel. The required `host` check reports their combined result. Release proofs use the locked `pure-release` dependency, so unrelated workspace changes do not invalidate their result.
 
 The CI and workstation configurations use Nix 2.35.3. The versions must match, because Nix 2.35 changed the content-addressed cache format. Content-addressed builds also need signed realisation records. Uploading only the resolved store paths does not publish them. For how the caches work, see [`setup-nix/action.yml`](../../.github/actions/setup-nix/action.yml) and [`upload.sh`](../../.github/actions/push-cache/upload.sh).

@@ -6,6 +6,7 @@
   nativeLibraries,
   nativeEnvironment,
   zigBackend,
+  desktopDeps,
   firmwarePack,
 }:
 let
@@ -42,8 +43,14 @@ let
     // {
       nativeBuildInputs =
         cargoArgs.nativeBuildInputs ++ nativeInputs ++ backend.tools ++ [ pkgs.removeReferencesTo ];
-      postFixup = ''
-        remove-references-to -t ${toolchain} -t ${cargoArgs.cargoDeps} "$out/bin/${mainBinary}"
+      cargoBuildFlags = [
+        "--package"
+        "odyssey-desktop"
+      ];
+      buildPhase = ''
+        runHook preBuild
+        ${backend.build} --package odyssey-desktop
+        runHook postBuild
       '';
       buildInputs = libs;
       preBuild = backend.prelude + ''
@@ -58,26 +65,18 @@ let
       '';
       doCheck = false;
     };
-  desktop = (common.rustPlatformFor toolchain).buildRustPackage (
-    args
-    // {
-      inherit version;
-      ODYSSEY_BUILD_VERSION = version;
-      cargoBuildFlags = [
-        "--package"
-        "odyssey-desktop"
-      ];
-      buildPhase = ''
-        runHook preBuild
-        ${backend.build} --package odyssey-desktop
-        runHook postBuild
-      '';
-      installPhase = ''
-        mkdir -p $out/bin
-        cp target/x86_64-unknown-linux-gnu/release/${mainBinary} $out/bin/
-      '';
-    }
-  );
+  layer = desktopDeps.withLayer args;
+  desktop = layer.app {
+    inherit version;
+    ODYSSEY_BUILD_VERSION = version;
+    postFixup = ''
+      remove-references-to -t ${toolchain} -t ${cargoArgs.cargoDeps} "$out/bin/${mainBinary}"
+    '';
+    installPhase = ''
+      mkdir -p $out/bin
+      cp target/x86_64-unknown-linux-gnu/release/${mainBinary} $out/bin/
+    '';
+  };
 
   # Portability contract, shared by the bundler and the verifier.
   #  * The loader, glibc and libgcc_s come from the host (PT_INTERP is the
@@ -235,5 +234,6 @@ let
 in
 {
   packages.desktop-appimage = appimage;
+  packages.desktop-appimage-deps = layer.deps;
   checks.desktop-appimage-contract = contract;
 }
