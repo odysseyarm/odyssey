@@ -58,6 +58,7 @@ impl Render for IdentifyOverlay {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = &palette(cx);
         div()
+            .font_family(gpui::component::Theme::global(cx).font_family.clone())
             .size_full()
             .flex()
             .flex_col()
