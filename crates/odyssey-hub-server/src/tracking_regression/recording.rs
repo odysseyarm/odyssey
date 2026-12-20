@@ -1,3 +1,6 @@
+//! Imports a recorded device session as a replayable trace, with the screens and limits a
+//! template supplies.
+
 use std::path::Path;
 
 use odyssey_protocol::MarkersReport;

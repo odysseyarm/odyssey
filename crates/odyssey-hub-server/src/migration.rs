@@ -26,7 +26,7 @@ pub(crate) fn is_placeholder_serial(serial: Option<&str>) -> bool {
     }
 }
 
-/// Pick a device whose serial cannot identify it.
+/// Picks a device whose serial cannot identify it.
 ///
 /// Only resolves when exactly one device of that vendor and product is attached. With
 /// a second one present there is no way to tell which was asked for, and guessing
@@ -71,7 +71,7 @@ pub(crate) fn recovery_uuid(vid: u16, pid: u16) -> Option<[u8; 6]> {
     Some([0xff, 0xff, 0xff, 0xff, (pid >> 8) as u8, pid as u8])
 }
 
-/// Find a bootloader that enumerates under the application's product id.
+/// Finds a bootloader that enumerates under the application's product id.
 ///
 /// Current bootloaders take a product id of their own, so the two modes can be told
 /// apart from the descriptor alone. Older bootloaders still answer on the

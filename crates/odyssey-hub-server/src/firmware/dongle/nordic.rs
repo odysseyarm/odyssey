@@ -1,3 +1,6 @@
+//! Nordic's serial DFU protocol, which a dongle's factory bootloader speaks. Setup uses it
+//! to install Odyssey's update stage.
+
 use std::io::{Read, Write};
 use std::time::{Duration, Instant};
 

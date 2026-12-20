@@ -7,7 +7,7 @@ use super::DeviceHandler;
 use crate::device_tasks::sensor_streams::{DeviceStreamEvent, SensorStreams};
 
 impl DeviceHandler {
-    /// Stop the sensor streams ahead of a register or config round trip.
+    /// Stops the sensor streams ahead of a register or config round trip.
     ///
     /// The firmware's `obj_loop` holds the PAG mutex during `get_objects()`. If a register
     /// access arrives while that lock is held, `recv_loop` blocks for the whole call. So the
@@ -65,7 +65,7 @@ impl DeviceHandler {
         self.stream_timers.delay_retry();
     }
 
-    /// Subscribe again on every attached link whose streams are not running. The events
+    /// Subscribes again on every attached link whose streams are not running. The events
     /// device goes first: it is the link the reports come over.
     async fn start_stopped_streams(&mut self) {
         if self.image_reboot_required {

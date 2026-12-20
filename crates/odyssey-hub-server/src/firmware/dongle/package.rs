@@ -1,3 +1,6 @@
+//! Reads a Nordic DFU package: a ZIP with `manifest.json`, the init packet and the image,
+//! each member checked against a size limit.
+
 use std::io::{Cursor, Read as _};
 
 use serde::Deserialize;

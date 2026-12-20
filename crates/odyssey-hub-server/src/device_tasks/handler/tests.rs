@@ -235,7 +235,7 @@ impl FakeLink {
         VmDevice::from_hello_channels(hello(ALL_CAPABILITIES, IDENTITY), writer, incoming)
     }
 
-    /// Wait for the host to send a request over this link that `matches`.
+    /// Waits for the host to send a request over this link that `matches`.
     async fn receives(&mut self, matches: impl Fn(&Request) -> bool) -> bool {
         tokio::time::timeout(WAIT, async {
             while let Some(request) = self.sent.recv().await {
@@ -435,7 +435,7 @@ impl Harness {
         }
     }
 
-    /// Wait for the impact report with `timestamp` to come out as an event.
+    /// Waits for the impact report with `timestamp` to come out as an event.
     async fn expect_impact(&mut self, timestamp: u32) {
         loop {
             if let DeviceEventKind::ImpactEvent(impact) = self.next_device_event().await
@@ -1094,7 +1094,7 @@ async fn legacy_firmware_keeps_manual_transport_when_usb_is_plugged_in() {
     ble.report_impact(4).await;
     harness.expect_impact(4).await;
 
-    // The old switch reboots the unit, so the handler ends whatever the outcome.
+    // A manual transport switch reboots the unit, so the handler ends whatever the outcome.
     let (reply, answer) = oneshot::channel();
     harness
         .send(DeviceTaskMessage::SetTransportMode {

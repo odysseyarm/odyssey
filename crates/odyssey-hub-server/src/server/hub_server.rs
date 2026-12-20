@@ -1,3 +1,6 @@
+//! `HubServer`, the state the RPCs share with the device tasks, and the helpers that build
+//! list replies and subscription streams from it.
+
 use std::collections::HashMap;
 use std::sync::Arc;
 

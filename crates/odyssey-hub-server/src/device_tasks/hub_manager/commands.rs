@@ -1,3 +1,6 @@
+//! Routing of a dongle's commands: accessory requests go to the dongle at once, and pairing
+//! and bond commands queue for the hub manager.
+
 use odyssey_usb::device::MuxDevice;
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
@@ -20,7 +23,12 @@ impl ControlCommand {
     }
 }
 
-/// Tracker setup and control polling cannot delay fresh marker lease commands.
+/// Starts a task that splits a dongle's commands by kind, so tracker setup and control polling
+/// cannot delay fresh marker lease commands.
+///
+/// Accessory and marker OTA requests go to the dongle at once, concurrently. Pairing and bond
+/// commands go to the returned channel for the hub manager, and are refused while it is full.
+/// Dropping the guard stops the task.
 pub(super) fn dispatch(
     hub: MuxDevice,
     mut commands: mpsc::Receiver<DongleTaskMessage>,

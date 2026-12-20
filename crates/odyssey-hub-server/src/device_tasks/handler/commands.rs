@@ -305,9 +305,11 @@ impl DeviceHandler {
         let _ = reply.send(result);
     }
 
-    /// Report the outcome of a pairing attempt as a `PairingResult` event once the unit
-    /// settles it. Detached on purpose: it only waits for one answer from the unit and
-    /// broadcasts it, and it ends on its own when the link drops.
+    /// Reports the outcome of a pairing attempt as a `PairingResult` event once the unit
+    /// settles it.
+    ///
+    /// Detached on purpose: it only waits for one answer from the unit and broadcasts it,
+    /// and it ends on its own when the link drops.
     fn spawn_pairing_result_watcher(&self, device: VmDevice) {
         let context = self.context.clone();
         let reporting_device = self.device.clone();
@@ -398,6 +400,8 @@ impl DeviceHandler {
         let _ = reply.send(result);
     }
 
+    /// Pairs this computer's Bluetooth adapter with the unit on a detached task.
+    ///
     /// Detached so the handler keeps serving while the pairing runs. The reply sender
     /// moves into the task, so a task that dies shows up as a dropped reply.
     pub(super) fn on_pair_system_bluetooth(
@@ -517,7 +521,8 @@ impl DeviceHandler {
 
     async fn write_device_name(&mut self, name: &str) -> Result<(), String> {
         if let Some(device) = self.connections.control_device.as_ref() {
-            // USB path
+            // The control device first. With a standby link, a failure falls back to the
+            // packet links.
             let result =
                 call_with_timeout(SLOW_CALL_TIMEOUT, "set_device_name", device.set_name(name))
                     .await;

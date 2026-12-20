@@ -1,3 +1,10 @@
+//! The device side of the hub: the tasks that find units and dongles, talk to them, and
+//! report to the server.
+//!
+//! `device_tasks` runs the USB scan loop (`manager`), which starts a handler task per unit
+//! (`handler`) and a hub manager per dongle (`hub_manager`). They report to the server with
+//! `Message` and take commands as `DeviceTaskMessage` and `DongleTaskMessage`.
+
 mod availability;
 mod connection;
 mod context;

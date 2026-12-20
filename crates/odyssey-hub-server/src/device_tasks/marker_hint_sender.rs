@@ -36,7 +36,7 @@ impl MarkerHintSender {
         self.sink = Some(sink);
     }
 
-    /// Queue a hint for `points` (report coordinates of the markers matched to the pattern).
+    /// Queues a hint for `points` (report coordinates of the markers matched to the pattern).
     /// Returns whether one was queued. A full control queue drops the hint: it is stale by
     /// the time there is room.
     pub(super) fn send(&mut self, now: Instant, points: &[[u16; 2]]) -> bool {

@@ -1,3 +1,9 @@
+//! The `Internal` RPCs for the Odyssey app and support tools: aim calibration, accessories,
+//! images, OTA, unit config, pairing, bonds, transport mode and naming.
+//!
+//! They carry no compatibility promise. Most forward a command to a unit's handler or a
+//! dongle's hub manager and wait for its answer.
+
 use nalgebra::{Isometry3, Matrix3, Point2, Point3, Translation3, UnitQuaternion, Vector3};
 use odyssey_hub_common as common;
 use odyssey_hub_server_interface::internal_server::Internal;

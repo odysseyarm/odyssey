@@ -2,7 +2,7 @@ use odyssey_protocol::v1::TransportMode;
 use odyssey_usb::device::VmDevice;
 use tracing::{info, warn};
 
-/// Parse a six-byte UUID from a USB serial, allowing colon or dash separators.
+/// Parses a six-byte UUID from a USB serial, allowing colon or dash separators.
 /// Missing, malformed, or non-twelve-hex-digit serials have no usable UUID.
 pub(super) fn uuid_from_usb_serial(serial: Option<&str>) -> Option<[u8; 6]> {
     let serial = serial?;
@@ -16,7 +16,7 @@ pub(super) fn uuid_from_usb_serial(serial: Option<&str>) -> Option<[u8; 6]> {
     digits.next().is_none().then_some(uuid)
 }
 
-/// Which transport the unit streams its events over.
+/// Reads which transport the unit streams its events over.
 pub(super) async fn read_transport_mode(vm_device: &VmDevice, uuid: [u8; 6]) -> TransportMode {
     match vm_device.get_transport_mode().await {
         Ok(mode) => {

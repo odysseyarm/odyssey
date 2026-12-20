@@ -172,7 +172,7 @@ pub struct FirmwareOffer<'a> {
     pub format_blocked: Option<&'a FirmwareEntry>,
 }
 
-/// Choose firmware for a device type.
+/// Chooses firmware for a device type.
 ///
 /// Entries are published newest-first. Cross-major and cross-minor updates are
 /// allowed: the manifest says what a device should run, and refusing to cross
@@ -192,7 +192,7 @@ pub fn select_firmware<'a>(
     select_firmware_with_bootloader(manifest, device_type, desktop, running_netcore, None)
 }
 
-/// Select firmware while enforcing the device's oldest updatable bootloader.
+/// Selects firmware while enforcing the device's oldest updatable bootloader.
 ///
 /// An unknown actual bootloader counts as `0.0.0`, so it blocks every entry
 /// when that floor is above `0.0.0`. See [`installable_by_update`].
@@ -317,7 +317,7 @@ fn verify_sha256(data: &[u8], expected_sha256: &str) -> Result<(), FirmwareSourc
     Ok(())
 }
 
-/// Read firmware bytes from the firmware pack and verify them against the manifest.
+/// Reads firmware bytes from the firmware pack and verifies them against the manifest.
 ///
 /// The manifest's declared size bounds the read before hash validation.
 ///
@@ -501,7 +501,7 @@ pub fn find_device(vid: u16, pid: u16) -> Result<nusb::DeviceInfo, DfuError> {
         .ok_or(DfuError::DeviceNotFound)
 }
 
-/// Find a USB device by VID/PID and UUID, matched against the USB serial number.
+/// Finds a USB device by VID/PID and UUID, matched against the USB serial number.
 ///
 /// Both the application and the bootloader publish the UUID as the serial, so
 /// this is the only safe way to pick one of several identical devices: flashing
@@ -649,7 +649,7 @@ pub fn determine_target_slot_for_device(
     determine_target_slot(&device, interface_num)
 }
 
-/// Parse `SemVer` with `u32` core components, retaining Nightly identity in its string field.
+/// Parses `SemVer` with `u32` core components, keeping the Nightly identity in its string field.
 pub fn parse_version(version: &str) -> Option<[u32; 3]> {
     let version = semver::Version::parse(version).ok()?;
     Some([
@@ -659,7 +659,7 @@ pub fn parse_version(version: &str) -> Option<[u32; 3]> {
     ])
 }
 
-/// Find a device that is currently running its bootloader.
+/// Finds a device that is currently running its bootloader.
 ///
 /// Callers pass the application's product id throughout. The bootloader
 /// enumerates under its own id, so the translation lives here instead of at
@@ -674,14 +674,14 @@ pub fn find_bootloader_by_uuid(
 ) -> Result<nusb::DeviceInfo, DfuError> {
     match find_device_by_uuid(uuid, vid, bootloader_pid(app_pid)) {
         Ok(info) => Ok(info),
-        // Bootloaders flashed before the split enumerate under the
+        // Bootloaders that predate their own product id enumerate under the
         // application's id instead.
         Err(_) => crate::migration::find_bootloader_sharing_app_pid(*uuid, vid, app_pid),
     }
 }
 
-/// Read bootloader `SemVer`, preferring counter identity over historical
-/// descriptor-4 Cargo versions. Unversioned USB default `0x0010` yields `None`.
+/// Reads the bootloader's `SemVer`, preferring the counter identity over the historical
+/// descriptor-4 Cargo versions. The unversioned USB default `0x0010` yields `None`.
 ///
 /// # Errors
 /// Returns [`DfuError`] when the device is missing, reports unknown legacy
@@ -738,7 +738,7 @@ pub struct DfuReport {
     pub reason: Option<String>,
 }
 
-/// Read what the stage2 bootloader of the device with `uuid` reports in DFU mode.
+/// Reads what the stage2 bootloader of the device with `uuid` reports in DFU mode.
 ///
 /// # Errors
 /// Returns [`DfuError`] when the device is missing or its bootloader version cannot be
@@ -802,7 +802,7 @@ pub fn is_device_in_dfu_mode(uuid: &[u8; 6], vid: u16, pid: u16) -> bool {
     })
 }
 
-/// Find the alt setting that writes the stage2 bootloader itself.
+/// Finds the alt setting that writes the stage2 bootloader itself.
 ///
 /// # Errors
 /// Returns [`DfuError`] if the bootloader cannot be found, opened, or inspected,
@@ -814,7 +814,7 @@ pub fn find_bootloader_alt_for_device(uuid: &[u8; 6], vid: u16, pid: u16) -> Res
     find_alt_for_slot(&device, interface_num, "BOOTLOADER")
 }
 
-/// Find the alt setting that writes the nRF5340 net core image.
+/// Finds the alt setting that writes the nRF5340 net core image.
 ///
 /// The stage2 bootloader serves it, so the device must already be in DFU mode.
 ///
@@ -846,7 +846,8 @@ impl std::fmt::Display for BootloaderTooOld {
 
 impl std::error::Error for BootloaderTooOld {}
 
-/// Decide whether to flash published bootloader and whether application floor holds.
+/// Decides whether to flash the published bootloader and whether the application's floor
+/// holds.
 ///
 /// # Errors
 /// Returns [`BootloaderTooOld`] if neither running nor published version reaches
@@ -872,7 +873,7 @@ pub fn plan_bootloader(
     Ok(flash)
 }
 
-/// Whether bootloader reports exactly version written.
+/// Whether the bootloader reports exactly the version written.
 pub fn bootloader_took_update(now: Option<&semver::Version>, published: &semver::Version) -> bool {
     now == Some(published)
 }
@@ -900,7 +901,7 @@ impl std::fmt::Display for NetCoreTooOld {
 
 impl std::error::Error for NetCoreTooOld {}
 
-/// Decide whether the net core has to be written, and whether the update is
+/// Decides whether the net core has to be written, and whether the update is
 /// allowed at all.
 ///
 /// `running` is what the device last reported, `0.0.0` when it reported nothing:
@@ -957,7 +958,7 @@ pub enum UpdateStep {
     WriteApplication,
 }
 
-/// Order the stages of an update for one device.
+/// Orders the stages of an update for one device.
 ///
 /// When the net core has to be written the order is always net core, then
 /// application, then read-back. The stage2 bootloader leaves the device in DFU
@@ -992,7 +993,7 @@ pub fn plan_update_steps(
     ])
 }
 
-/// Order the stages of a recovery from stage2 DFU mode.
+/// Orders the stages of a recovery from stage2 DFU mode.
 ///
 /// `reported` is the net core version stage2 serves at
 /// [`NETCORE_VERSION_INDEX`](odyssey_protocol::bootloader_diagnostics::NETCORE_VERSION_INDEX),
@@ -1023,7 +1024,7 @@ pub fn plan_recovery_steps(
     ])
 }
 
-/// Open the DFU interface of the device with `uuid`, in its bootloader, at alt `alt`.
+/// Opens the DFU interface of the device with `uuid`, in its bootloader, at alt `alt`.
 ///
 /// # Errors
 /// Returns [`DfuError`] if the bootloader cannot be found, opened, or claimed, or
@@ -1042,7 +1043,7 @@ pub async fn open_dfu_device(
     Ok(dfu)
 }
 
-/// Send DFU detach to a device running its application. It resets and
+/// Sends DFU detach to a device running its application. It resets and
 /// re-enumerates in its bootloader.
 ///
 /// An immediate reset can interrupt the control transfer. Transfer errors count as
@@ -1096,7 +1097,8 @@ pub async fn send_dfu_detach(uuid: &[u8; 6], vid: u16, pid: u16) -> Result<(), D
 ///
 /// The device must already be in its bootloader. `slot` is `APP_A` or `APP_B`,
 /// written through alt setting `alt`. Progress is logged every 10%.
-/// `metadata.component` must match image role; bootloader format generation must match release floor.
+/// `metadata.component` must match the image's role, and the bootloader's format generation
+/// must match the release's floor.
 ///
 /// # Errors
 /// Returns [`DfuError`] if the bootloader cannot be found, opened, or claimed, or
@@ -1347,7 +1349,7 @@ fn is_in_dfu_mode(uuid: [u8; 6], vid: u16, pid: u16) -> bool {
     false
 }
 
-/// Poll every 100 ms until the device with `uuid` shows its DFU-mode interface (protocol
+/// Polls every 100 ms until the device with `uuid` shows its DFU-mode interface (protocol
 /// 0x02, not the application's runtime 0x01).
 ///
 /// # Errors
@@ -1385,11 +1387,11 @@ pub async fn wait_for_dfu_device(
     }
 }
 
-/// Update a device that runs its application.
+/// Updates a device that runs its application.
 ///
-/// Detach it into DFU mode, wait up to 10 seconds for bootloader enumeration, flash
-/// the exposed slot, then allow it to reset into the new firmware.
-/// `actual_bootloader` (`None` = raw) is checked against `metadata` before detach.
+/// Detaches it into DFU mode, waits up to 10 seconds for bootloader enumeration, flashes
+/// the exposed slot, then lets it reset into the new firmware.
+/// `actual_bootloader` (`None` means raw) is checked against `metadata` before detach.
 ///
 /// # Errors
 /// Returns [`DfuError`] if detach, DFU enumeration, slot selection, or flashing
@@ -1895,11 +1897,13 @@ mod tests {
         assert!(offer.net_core_blocked.is_none());
     }
 
-    /// Walk a unit up through a manifest the way the desktop does: take the
-    /// newest entry its running net core allows, skip it unless installing it
-    /// is worth a click, and let the write raise the net core to the release
-    /// that entry carries. Returns the version the unit ends on. The
-    /// `min_desktop` axis is separate, so the desktop here is always new enough.
+    /// Walks a unit up through a manifest the way the desktop does and returns the version
+    /// the unit ends on.
+    ///
+    /// Each step takes the newest entry the unit's running net core allows, skips it unless
+    /// installing it is worth a click, and lets the write raise the net core to the release
+    /// that entry carries. The `min_desktop` axis is separate, so the desktop here is always
+    /// new enough.
     fn walk(
         manifest: &FirmwareManifest,
         device: &str,

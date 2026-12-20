@@ -55,7 +55,7 @@ pub(super) struct SystemBluetoothUnits {
 }
 
 impl UsbDeviceManager {
-    /// Open a link to every bonded unit that is in reach and has no handler, and let each
+    /// Opens a link to every bonded unit that is in reach and has no handler, and lets each
     /// link's own task register it. Never waits for a link, so the USB scan stays prompt.
     pub(super) async fn scan_system_bluetooth(&mut self) {
         let state = &mut self.system_bluetooth;
@@ -139,7 +139,7 @@ enum Outcome {
     Listed,
 }
 
-/// Open, register and watch one unit's link, then wait out the back-off.
+/// Opens, registers and watches one unit's link, then waits out the back-off.
 async fn serve_unit(
     address: DeviceAddress,
     context: DeviceTaskContext,
@@ -171,9 +171,11 @@ async fn serve_unit(
     tokio::time::sleep(RELINK_BACKOFF).await;
 }
 
-/// Connect to the unit and give it a handler whose events device is the new link, or list it
-/// when its gate says it cannot be served. A handler that already serves the unit (its uuid
-/// can differ from the address it advertises with) is left alone and the link is dropped.
+/// Connects to the unit and gives it a handler whose events device is the new link, or lists it
+/// when its gate says it cannot be served.
+///
+/// A handler that already serves the unit (its uuid can differ from the address it advertises
+/// with) is left alone and the link is dropped.
 async fn register(
     address: DeviceAddress,
     context: &DeviceTaskContext,

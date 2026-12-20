@@ -22,7 +22,7 @@ use crate::device_tasks::transport_selection::TransportSelection;
 const HANDLER_CHANNEL_CAPACITY: usize = 32;
 
 impl HubManager {
-    /// Bring the managed units in line with a snapshot. On a retry (`is_retry`) units that
+    /// Brings the managed units in line with a snapshot. On a retry (`is_retry`) units that
     /// already used up their connect attempts are skipped.
     pub(super) async fn on_snapshot(&mut self, snapshot: DeviceSnapshot, is_retry: bool) {
         tracing::info!(
@@ -91,7 +91,7 @@ impl HubManager {
         self.failed_adds.get(&address).copied().unwrap_or(0)
     }
 
-    /// Connect to a newly reported unit and give it a handler, or attach the dongle's events
+    /// Connects to a newly reported unit and gives it a handler, or attaches the dongle's events
     /// to the handler a cable already created for it.
     async fn add_device(&mut self, address: DeviceAddress) {
         let Some((vm_device, hello)) = self.connect_to_device(address).await else {
@@ -159,9 +159,11 @@ impl HubManager {
             .insert(address, ManagedDevice { uuid, commands });
     }
 
-    /// Open a link to the unit and say hello, which says whether its streams have to be
-    /// reset. A failure is counted so the retry tick gives up after
-    /// [`MAX_HUB_CONNECT_ATTEMPTS`]. A unit that answers but is not served is listed.
+    /// Opens a link to the unit and sends `Hello`, whose answer says whether its streams have
+    /// to be reset.
+    ///
+    /// A failure is counted so the retry tick gives up after [`MAX_HUB_CONNECT_ATTEMPTS`]. A
+    /// unit that answers but is not served is listed.
     ///
     /// Old firmware keeps a separate set of streams per link, and the ones a previous
     /// session left on this link are stopped before anything else is read. Firmware that
@@ -226,8 +228,8 @@ impl HubManager {
             .await;
     }
 
-    /// Read the name from the unit and push it to the dongle so its bond cache is always
-    /// fresh. Fall back to the name remembered for the address.
+    /// Reads the name from the unit and pushes it to the dongle so its bond cache is always
+    /// fresh. Falls back to the name remembered for the address.
     async fn device_name(&self, vm_device: &VmDevice, address: DeviceAddress) -> [u8; 33] {
         if let Ok(Prop::Name(name)) = vm_device.read_prop(PropId::Name).await
             && !name.is_empty()
@@ -283,7 +285,7 @@ impl HubManager {
         handles.get(&uuid).map(|device| device.commands.clone())
     }
 
-    /// Create a handler for a unit that is only reachable over Bluetooth.
+    /// Creates a handler for a unit that is only reachable over Bluetooth.
     async fn spawn_ble_handler(
         &self,
         device: Device,
@@ -362,7 +364,7 @@ impl HubManager {
         commands
     }
 
-    /// Release the units this hub managed that are gone from the snapshot.
+    /// Releases the units this hub managed that are gone from the snapshot.
     async fn release_departed_devices(&mut self, still_connected: &HashSet<DeviceAddress>) {
         let departed: Vec<DeviceAddress> = self
             .managed_devices

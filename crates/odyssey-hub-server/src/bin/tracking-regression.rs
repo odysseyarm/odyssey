@@ -1,3 +1,9 @@
+//! Command-line tool for the tracking regression harness: replays traces through the hub's
+//! tracker, scores captures, runs the built-in suites and converts recordings.
+//!
+//! An unrecognized command prints the usage line as a JSON error. The commands are described
+//! in `docs/tools/tracking-regression.md`.
+
 use std::fs::{File, OpenOptions};
 use std::io::{BufWriter, Write as _};
 use std::path::Path;

@@ -1,3 +1,6 @@
+//! A unit's sensor report streams, merged into one, and the timers that pause and restart
+//! them around register access.
+
 use std::time::Duration;
 
 use futures::stream::{BoxStream, SelectAll, Stream, StreamExt as _};
@@ -56,7 +59,7 @@ impl SensorStreams {
         }
     }
 
-    /// Start all sensor streams for a given events device. Streams that fail to start are
+    /// Starts all sensor streams for a given events device. Streams that fail to start are
     /// logged and skipped, so the result can be empty (check [`Self::is_running`]).
     pub(super) async fn start(events_device: &VmDevice, uuid: [u8; 6]) -> Self {
         if streams_refused(events_device.hello()) {
@@ -114,7 +117,7 @@ impl SensorStreams {
         self.running
     }
 
-    /// Drop every stream and stop polling until the next [`Self::start`].
+    /// Drops every stream and stops polling until the next [`Self::start`].
     pub(super) fn stop(&mut self) {
         self.streams = SelectAll::new();
         self.running = false;
@@ -167,7 +170,7 @@ impl StreamRestartTimers {
         }
     }
 
-    /// Restart the debounce: streams come back once no register access arrives for a while.
+    /// Restarts the debounce: streams come back once no register access arrives for a while.
     /// A no-op unless the streams are paused.
     pub(super) fn arm_resume(&mut self) {
         if self.paused {

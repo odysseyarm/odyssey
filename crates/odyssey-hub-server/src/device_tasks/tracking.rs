@@ -51,7 +51,8 @@ use super::sensor_streams::DeviceStreamEvent;
 const MADGWICK_INITIAL_SAMPLE_PERIOD_S: f32 = 1.0 / 100.0;
 const MADGWICK_BETA: f32 = 0.1;
 
-// shortcut: uncalibrated handheld-motion prior, fit against gap-injected motion recordings before release.
+// shortcut: an uncalibrated prior for handheld motion while coasting across an IMU gap. Fit
+// it against motion recordings with injected gaps before release.
 const IMU_GAP_NOISE: GapNoise = GapNoise {
     acceleration_psd: 100.0,
     angular_rate_variance: 0.25,
@@ -232,7 +233,7 @@ impl DeviceTracker {
         self.hints.set_sink(sink);
     }
 
-    /// Remember the frame behind a zero just taken at `target` with `translation`.
+    /// Remembers the frame behind a zero just taken at `target` with `translation`.
     pub(super) fn record_zero(&mut self, translation: Translation3<f32>, target: Point2<f32>) {
         self.pending_zero = None;
         self.zero_anchor = self.last_frame.clone().map(|frame| ZeroAnchor {
@@ -293,7 +294,7 @@ impl DeviceTracker {
         self.refinement = NearFieldRefinement::default();
     }
 
-    /// Process one inbound sensor report and publish the resulting events.
+    /// Processes one inbound sensor report and publishes the resulting events.
     pub(super) async fn handle_event(
         &mut self,
         device: &Device,
@@ -476,10 +477,11 @@ impl DeviceTracker {
         Self::publish_marker_solution(device, solution, context);
     }
 
-    /// Feed one near-field frame to the filter, then, if the filter is tracking, give the
-    /// matched markers to the calibration estimator. `units_per_px` is the reporting sensor's
-    /// grid units per native pixel. Returns the report coordinates of the markers the filter
-    /// matched to the pattern.
+    /// Feeds one near-field frame to the filter, then, if the filter is tracking, gives the
+    /// matched markers to the calibration estimator.
+    ///
+    /// `units_per_px` is the reporting sensor's grid units per native pixel. Returns the report
+    /// coordinates of the markers the filter matched to the pattern.
     fn observe_markers(
         &mut self,
         near_points: &[Point2<f32>],
@@ -567,7 +569,7 @@ impl DeviceTracker {
         matched_report_points(&matched, near_points)
     }
 
-    /// Solve pose and aimpoint from the current foveated state, applying the device's stored
+    /// Solves pose and aimpoint from the current foveated state, applying the device's stored
     /// zero offset if it has one.
     async fn raycast(&mut self, device: &Device, context: &DeviceTaskContext) -> RaycastSolution {
         let mut offsets = context.device_offsets.lock().await;
