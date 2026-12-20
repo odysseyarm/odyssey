@@ -28,11 +28,18 @@ use embassy_nrf::peripherals;
 use embassy_nrf::usb::Driver;
 use embassy_nrf::usb::vbus_detect::HardwareVbusDetect;
 use embassy_sync::blocking_mutex::Mutex;
+use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
+use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Timer};
 use embassy_usb::{Builder, msos};
 use embedded_storage::nor_flash::NorFlash;
 use odyssey_protocol::bootloader_diagnostics::{self, DfuReason};
 use panic_probe as _;
+
+/// Raised when a write is refused because stage1 has not confirmed this stage2. Only the
+/// application can confirm it, so update mode hands control back to the application instead
+/// of waiting for a host that cannot make progress.
+static REFUSED_UNCONFIRMED: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 
 embassy_nrf::bind_interrupts!(struct Irqs {
     USBD => embassy_nrf::usb::InterruptHandler<peripherals::USBD>;
@@ -237,6 +244,7 @@ impl<'d> FirmwareWriter for DualBankFlashWriter<'d> {
     ) -> Result<(), ()> {
         if !is_app_target(target) && !stage1_is_confirmed() {
             defmt::warn!("Refusing write to {:?}: stage1 is not confirmed", target);
+            REFUSED_UNCONFIRMED.signal(());
             return Err(());
         }
         let (bank_start, bank_end) = self.get_bank_range(target);
@@ -1164,9 +1172,20 @@ async fn main(spawner: Spawner) -> ! {
         if !resume_after_timeout {
             embassy_futures::join::join(dev.run(), better_dfu::run_reset()).await;
         } else {
+            let refused = async {
+                REFUSED_UNCONFIRMED.wait().await;
+                // Leaves time for the host to read the error status.
+                Timer::after(Duration::from_millis(500)).await;
+            };
             select(
                 select(dev.run(), better_dfu::run_reset()),
-                dfu_timeout::abandoned_entry(Timer::after(DFU_ENTRY_TIMEOUT), &download_started),
+                select(
+                    dfu_timeout::abandoned_entry(
+                        Timer::after(DFU_ENTRY_TIMEOUT),
+                        &download_started,
+                    ),
+                    refused,
+                ),
             )
             .await;
             dev.disable().await;
@@ -1174,7 +1193,7 @@ async fn main(spawner: Spawner) -> ! {
                 defmt::error!("Cannot clear abandoned DFU request; staying in recovery");
                 embassy_futures::join::join(dev.run(), better_dfu::run_reset()).await;
             } else {
-                defmt::debug!("No DFU download within 60 seconds; booting confirmed application");
+                defmt::debug!("Leaving DFU; booting confirmed application");
             }
         }
     }

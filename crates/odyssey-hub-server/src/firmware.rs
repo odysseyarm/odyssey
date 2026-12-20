@@ -476,7 +476,12 @@ impl DfuError {
         matches!(
             self,
             Self::Dfu(dfu_nusb::Error::Dfu(
-                dfu_core::Error::StatusError(_) | dfu_core::Error::StateError(_)
+                dfu_core::Error::StatusError(_)
+                    | dfu_core::Error::StateError(_)
+                    | dfu_core::Error::InvalidState {
+                        got: dfu_core::State::DfuError,
+                        ..
+                    }
             ))
         )
     }
@@ -2196,6 +2201,16 @@ mod tests {
         let dfu = |error| DfuError::Dfu(dfu_nusb::Error::Dfu(error));
         assert!(dfu(Core::StatusError(Status::ErrWrite)).is_status_refusal());
         assert!(dfu(Core::StateError(dfu_core::State::DfuError)).is_status_refusal());
+        let refused_mid_download = Core::InvalidState {
+            got: dfu_core::State::DfuError,
+            expected: dfu_core::State::DfuDnbusy,
+        };
+        assert!(dfu(refused_mid_download).is_status_refusal());
+        let out_of_step = Core::InvalidState {
+            got: dfu_core::State::DfuIdle,
+            expected: dfu_core::State::DfuDnbusy,
+        };
+        assert!(!dfu(out_of_step).is_status_refusal());
         assert!(!dfu(Core::OutOfCapabilities).is_status_refusal());
         assert!(!DfuError::DeviceNotFound.is_status_refusal());
         assert!(!DfuError::Dfu(dfu_nusb::Error::DeviceNotFound).is_status_refusal());

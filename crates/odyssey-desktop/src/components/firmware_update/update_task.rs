@@ -417,6 +417,7 @@ async fn run_firmware_update(
         .ensure_bootloader(
             downloads.bootloader.as_ref(),
             &firmware_entry.requires_bootloader,
+            is_ats_lite(&device_type),
         )
         .await?
         == Flashed::Refused
@@ -586,6 +587,50 @@ async fn run_ota(
     finish_update(manager, device.uuid, entry, sent)
 }
 
+/// How long a stage2 trial may take to be confirmed: the application waits for tracking,
+/// Bluetooth and a 10 s trial grace before it confirms.
+const TRIAL_CONFIRM_TIMEOUT: Duration = Duration::from_secs(45);
+const TRIAL_POLL_INTERVAL: Duration = Duration::from_millis(500);
+
+impl DfuSession<'_> {
+    /// Waits until the application running after a stage2 swap has confirmed it to stage1.
+    /// Taking the unit back into update mode before then makes stage1 revert the swap.
+    pub(super) async fn await_trial_confirmed(&self) -> eros::Result<()> {
+        self.set_state(FirmwareUpdateState::Verifying);
+        let deadline = tokio::time::Instant::now() + TRIAL_CONFIRM_TIMEOUT;
+        let (client, app) = loop {
+            if let Some(client) = self.manager.client()
+                && let Some(app) = self.manager.devices().into_iter().find(|device| {
+                    device.uuid == self.uuid && device.control && !is_in_bootloader(device)
+                })
+            {
+                break (client, app);
+            }
+            if tokio::time::Instant::now() >= deadline {
+                eros::bail!(
+                    "The tracker didn't start after installing update mode. Leave it plugged in and try again."
+                );
+            }
+            tokio::time::sleep(TRIAL_POLL_INTERVAL).await;
+        };
+        let mut transport = HubOtaTransport {
+            manager: self.manager,
+            uuid: self.uuid,
+            device: client.device(app),
+            client,
+        };
+        match host_ota::query_until_ready(&mut transport).await {
+            Ok(_) => Ok(()),
+            Err(OtaError::SensorFailed) => eros::bail!(
+                "The tracker's motion sensor didn't start, so it rolled back update mode. Contact Odyssey support."
+            ),
+            Err(error) => Err(eros::error!(
+                "The tracker didn't confirm update mode ({error}). Leave it plugged in and try again."
+            )),
+        }
+    }
+}
+
 /// Carries OTA frames through the hub's `exchange_ota` RPC and watches the
 /// hub's device list for the unit to come back on the new versions.
 struct HubOtaTransport<'a> {
@@ -665,8 +710,12 @@ impl DfuSession<'_> {
         expected: FirmwareVersion,
         require_control: bool,
     ) -> eros::Result<()> {
-        self.ensure_bootloader(downloads.bootloader.as_ref(), requires_bootloader)
-            .await?;
+        self.ensure_bootloader(
+            downloads.bootloader.as_ref(),
+            requires_bootloader,
+            require_control,
+        )
+        .await?;
 
         let (slot_name, slot_file, alt) =
             firmware::determine_target_slot_for_device(&self.uuid, self.vid, self.pid)
