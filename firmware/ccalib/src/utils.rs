@@ -1,3 +1,6 @@
+//! OpenCV image helpers for the calibration tools: distortion, circle drawing and a window
+//! that shows several images.
+
 use nalgebra::{Matrix3, Vector3};
 use opencv::calib3d::undistort_points;
 use opencv::core::{

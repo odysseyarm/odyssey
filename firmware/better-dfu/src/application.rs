@@ -19,7 +19,7 @@ use crate::consts::{
 ///
 /// With the `embassy-boot` feature, `BlockingFirmwareState` implements this trait.
 pub trait DfuMarker {
-    /// Signal to the bootloader that DFU mode should be used on the next boot.
+    /// Signals to the bootloader that DFU mode should be used on the next boot.
     fn mark_dfu(&mut self);
 }
 
@@ -43,9 +43,10 @@ pub struct Control<MARK: DfuMarker, RST: Reset> {
     timeout: Option<Duration>,
     detach_start: Option<Instant>,
     reset: RST,
-    /// Set when the descriptor is built. Control requests name an interface and
-    /// a composite device has several, so without this the handler answers a
-    /// detach meant for someone else and resets into the bootloader.
+    /// The DFU interface number, set when the descriptor is built.
+    ///
+    /// Control requests name an interface and a composite device has several, so without this
+    /// the handler answers a detach meant for another interface and resets into the bootloader.
     interface: Option<InterfaceNumber>,
 }
 
@@ -167,14 +168,16 @@ impl<MARK: DfuMarker, RST: Reset> Handler for Control<MARK, RST> {
     }
 }
 
-/// Adds a USB DFU 1.1 runtime interface to `builder` and registers `handler` for it. The builder can be used as
-/// normal afterwards.
+/// Adds a USB DFU 1.1 runtime interface to `builder` and registers `handler` for it.
+///
+/// The builder can be used as normal afterwards.
 ///
 /// The handler answers `DFU_GETSTATUS`, `DFU_GETSTATE`, and `DFU_DETACH`. With `WILL_DETACH`,
 /// the completed DETACH status stage calls [`DfuMarker::mark_dfu`] and resets the system.
 /// Otherwise, a host USB reset within `wTimeout` marks DFU and resets.
 ///
-/// `timeout` is advertised as wDetachTimeOut in the functional descriptor, in milliseconds truncated to `u16`.
+/// `timeout` is advertised as `wDetachTimeOut` in the functional descriptor, in milliseconds
+/// truncated to `u16`.
 pub fn usb_dfu<'d, D: Driver<'d>, MARK: DfuMarker, RST: Reset>(
     builder: &mut Builder<'d, D>,
     handler: &'d mut Control<MARK, RST>,
@@ -183,7 +186,8 @@ pub fn usb_dfu<'d, D: Driver<'d>, MARK: DfuMarker, RST: Reset>(
 ) {
     let mut func = builder.function(0x00, 0x00, 0x00);
 
-    // Function-level descriptors such as MSOS headers, for when DFU is part of a composite USB device.
+    // Function-level descriptors such as MSOS headers, for when DFU is part of a composite USB
+    // device.
     func_modifier(&mut func);
 
     let mut iface = func.interface();

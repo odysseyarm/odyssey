@@ -1,3 +1,6 @@
+//! A 2048-bit integer wrapper with the bit operators the `device_driver` register definitions
+//! need for their widest field type.
+
 use core::ops::{BitAnd, BitAndAssign, BitOr, BitOrAssign, BitXor, BitXorAssign, Not, Shl, Shr};
 
 use crypto_bigint::{Encoding as _, U2048};

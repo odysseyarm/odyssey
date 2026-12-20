@@ -1,3 +1,5 @@
+//! AprilGrid detection: tag corners in the image and their matching board points.
+
 use aprilgrid::TagFamily;
 use aprilgrid::detector::{DetectorParams, TagDetector};
 use image::{DynamicImage, GrayImage};

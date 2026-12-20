@@ -1,3 +1,8 @@
+//! `defmt` logger that sends frames to the host over a USB CDC-ACM interface.
+//!
+//! Used when the `rtt` feature is off. The panic handler polls the USB and log futures by hand so
+//! the panic message can still reach the host before the device resets.
+
 #[macro_use]
 mod sus;
 mod timer;
@@ -169,7 +174,8 @@ fn panic(info: &PanicInfo<'_>) -> ! {
         // can reach the host, then fault into the reset handler as the trackers do.
         let mut cx = Context::from_waker(NOOP_WAKER);
         for _ in 0..2000 {
-            // SAFETY: panic handler is single-threaded with interrupts disabled; initialized futures remain pinned.
+            // SAFETY: the panic handler is single-threaded with interrupts disabled, and the
+            // initialized futures stay pinned.
             unsafe {
                 match LOG_FUT.get() {
                     None => (),

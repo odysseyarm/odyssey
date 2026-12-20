@@ -1,3 +1,5 @@
+//! Register and object report layouts of the PAG7665QN.
+
 use arbitrary_int::*;
 use bitbybit::bitfield;
 use bytemuck::{Pod, Zeroable};
@@ -13,7 +15,7 @@ use bytemuck::{Pod, Zeroable};
 #[bitfield(u64, default = 0)]
 #[derive(Pod, Zeroable, Debug)]
 pub struct Object {
-    /// Object ID (0-15)
+    /// Object ID (0 to 15).
     #[bits(4..=7, rw)]
     pub id: u4,
     /// Set when the object's shape is approximately circular, judged by the [`CircleParams`]
@@ -23,10 +25,10 @@ pub struct Object {
     /// Average pixel value of the object.
     #[bits(8..=15, rw)]
     pub avg: u8,
-    /// X coordinate with 6-bit fractional precision (divide by 64 for pixels)
+    /// X coordinate with 6-bit fractional precision (divide by 64 for pixels).
     #[bits(16..=31, rw)]
     pub x: u16,
-    /// Y coordinate with 6-bit fractional precision (divide by 64 for pixels)
+    /// Y coordinate with 6-bit fractional precision (divide by 64 for pixels).
     #[bits(32..=47, rw)]
     pub y: u16,
     /// Object area in pixels. Bit 16 is at bit 0 of byte 0, bits 15:0 are in bytes 6-7.
@@ -39,7 +41,7 @@ pub struct Object {
 pub struct IntOStatus {
     #[bit(0, rw)]
     pub power_on_ready: bool,
-    /// Frame ready flag (image mode) or object ready flag (object mode)
+    /// Frame ready flag (image mode) or object ready flag (object mode).
     #[bit(1, rw)]
     pub frame_ready: bool,
     /// Firmware error. Details are in FW_Error_Type (0x7A) and FW_Error_Code (0x7B).

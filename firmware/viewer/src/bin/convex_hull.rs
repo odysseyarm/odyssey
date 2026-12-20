@@ -1,3 +1,6 @@
+//! Reads points from stdin, one `x y` pair per line, and prints them in order around the outer
+//! ring of a 9x9 circle grid, then their convex hull.
+
 use eros::Context as _;
 use opencv::core::{Point2f, Size};
 use viewer::circles::special::{convex_hull, find_circles_grid_special};

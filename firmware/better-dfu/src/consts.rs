@@ -1,8 +1,11 @@
-//! USB DFU constants, taken from
-//! https://www.usb.org/sites/default/files/DFU_1.1.pdf
-/// Device Firmware Upgrade class, App specific
+//! USB DFU 1.1 class codes, descriptor attributes, states, statuses and requests.
+//!
+//! Values come from the DFU 1.1 specification at
+//! <https://www.usb.org/sites/default/files/DFU_1.1.pdf>.
+
+/// Application-specific interface class used by DFU.
 pub(crate) const USB_CLASS_APPN_SPEC: u8 = 0xFE;
-/// Device Firmware Upgrade subclass, App specific
+/// DFU subclass of the application-specific class.
 pub(crate) const APPN_SPEC_SUBCLASS_DFU: u8 = 0x01;
 #[cfg_attr(
     not(feature = "dfu"),
@@ -19,7 +22,7 @@ pub(crate) const DFU_PROTOCOL_DFU: u8 = 0x02;
 )]
 /// Interface protocol for runtime mode.
 pub(crate) const DFU_PROTOCOL_RT: u8 = 0x01;
-/// DFU functional descriptor
+/// Descriptor type of the DFU functional descriptor.
 pub(crate) const DESC_DFU_FUNCTIONAL: u8 = 0x21;
 
 macro_rules! define_dfu_attributes {
@@ -53,23 +56,28 @@ define_dfu_attributes!(bitflags::bitflags);
     unused,
     reason = "DFU states mirror the protocol beyond states emitted by this handler."
 )]
-/// An indication of the state that the device is going to enter immediately following transmission of this response.
+/// State the device enters right after sending a `DFU_GETSTATUS` or `DFU_GETSTATE` response.
 pub(crate) enum State {
     /// Device is running its normal application.
     AppIdle = 0,
-    /// Device is running its normal application, has received the `DFU_DETACH` request, and is waiting for a USB reset.
+    /// Device is running its normal application, has received `DFU_DETACH`, and is waiting for
+    /// a USB reset.
     AppDetach = 1,
     /// Device is operating in the DFU mode and is waiting for requests.
     DfuIdle = 2,
-    /// Device has received a block and is waiting for the host to solicit the status via `DFU_GETSTATUS`.
+    /// Device has received a block and is waiting for the host to ask for the status with
+    /// `DFU_GETSTATUS`.
     DlSync = 3,
     /// Device is programming a control-write block into its nonvolatile memories.
     DlBusy = 4,
     /// Device is processing a download operation. Expecting `DFU_DNLOAD` requests.
     Download = 5,
-    /// Device has received the final block of firmware from the host, waits for `DFU_GETSTATUS` to start Manifestation phase or completed this phase
+    /// Device has received the final block of firmware, or has completed manifestation, and is
+    /// waiting for `DFU_GETSTATUS`.
     ManifestSync = 6,
-    /// Device is in the Manifestation phase. Not all devices will be able to respond to `DFU_GETSTATUS` when in this state.
+    /// Device is in the manifestation phase.
+    ///
+    /// Not every device can answer `DFU_GETSTATUS` in this state.
     Manifest = 7,
     /// Device has programmed its memories and is waiting for a USB reset or a power on reset.
     ManifestWaitReset = 8,
@@ -81,60 +89,60 @@ pub(crate) enum State {
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 #[repr(u8)]
-/// An indication of the status resulting from the execution of the most recent request.
+/// Status resulting from the most recent request.
 pub enum Status {
-    /// No error
+    /// No error.
     Ok = 0x00,
-    /// File is not targeted for use by this device
+    /// File is not targeted for use by this device.
     ErrTarget = 0x01,
-    /// File is for this device but fails some vendor-specific verification test
+    /// File is for this device but fails a vendor-specific verification test.
     ErrFile = 0x02,
-    /// Device is unable to write memory
+    /// Device is unable to write memory.
     ErrWrite = 0x03,
-    /// Memory erase function failed
+    /// Memory erase function failed.
     ErrErase = 0x04,
-    /// Memory erase check failed
+    /// Memory erase check failed.
     ErrCheckErased = 0x05,
-    /// Program memory function failed
+    /// Program memory function failed.
     ErrProg = 0x06,
-    /// Programmed memory failed verification
+    /// Programmed memory failed verification.
     ErrVerify = 0x07,
-    /// Cannot program memory due to received address that is out of range
+    /// Cannot program memory because the received address is out of range.
     ErrAddress = 0x08,
-    /// Received `DFU_DNLOAD` with wLength = 0, but device does not think it has all of the data yet
+    /// Received `DFU_DNLOAD` with `wLength` = 0, but the device does not have all of the data yet.
     ErrNotDone = 0x09,
-    /// Device’s firmware is corrupt. It cannot return to run-time (non-DFU) operations
+    /// Device firmware is corrupt and cannot return to runtime (non-DFU) operation.
     ErrFirmware = 0x0A,
-    /// iString indicates a vendor-specific error
+    /// `iString` indicates a vendor-specific error.
     ErrVendor = 0x0B,
-    /// Device detected unexpected USB reset signaling
+    /// Device detected unexpected USB reset signaling.
     ErrUsbr = 0x0C,
-    /// Device detected unexpected power on reset
+    /// Device detected an unexpected power-on reset.
     ErrPor = 0x0D,
-    /// Something went wrong, but the device does not know what
+    /// Something went wrong, but the device does not know what.
     ErrUnknown = 0x0E,
-    /// Device stalled an unexpected request
+    /// Device stalled an unexpected request.
     ErrStalledPkt = 0x0F,
 }
 
 #[derive(Copy, Clone, PartialEq, Eq)]
 #[repr(u8)]
-/// DFU requests
+/// DFU class requests.
 pub(crate) enum Request {
-    /// Host instructs the device to generate a detach-attach sequence
+    /// Host asks the device to generate a detach-attach sequence.
     Detach = 0,
-    /// Host initiates control-write transfers with this request, and sends a `DFU_DNLOAD` request
-    /// with  wLength = 0 to indicate that it has completed transferring the firmware image file
+    /// Carries one block of a download. A `DFU_DNLOAD` with `wLength` = 0 marks the end of the
+    /// firmware image.
     Dnload = 1,
-    /// The `DFU_UPLOAD` request is employed by the host to solicit firmware from the device.
+    /// Host asks the device for a block of its firmware.
     Upload = 2,
-    /// The host employs the `DFU_GETSTATUS` request to facilitate synchronization with the device.
+    /// Host asks for the device status, which also moves the device through sync states.
     GetStatus = 3,
-    ///  Any time the device detects an error, it waits with transition until `ClrStatus`
+    /// Clears an error status so the device leaves the error state.
     ClrStatus = 4,
-    /// Requests a report about a state of the device
+    /// Host asks for the device state without changing it.
     GetState = 5,
-    /// Enables the host to exit from certain states and return to the `DFU_IDLE` state
+    /// Host leaves the current transfer and returns the device to the `DFU_IDLE` state.
     Abort = 6,
 }
 

@@ -20,11 +20,11 @@ pub use self::application::*;
 /// Implementations must let the USB status stage run before resetting.
 /// `ResetDeferred` provides this on Cortex-M when `run_reset` runs alongside USB.
 pub trait Reset {
-    /// Reset the device.
+    /// Resets the device.
     fn sys_reset(&self);
 }
 
-/// Reset immediately.
+/// Resets the device as soon as [`Reset::sys_reset`] is called.
 #[cfg(feature = "esp32c3-hal")]
 pub struct ResetImmediate;
 

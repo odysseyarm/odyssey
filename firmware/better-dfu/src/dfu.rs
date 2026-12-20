@@ -22,13 +22,13 @@ use crate::consts::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum DfuTarget {
-    /// Application core bank A (direct XIP)
+    /// Application core bank A (direct XIP).
     AppBankA,
-    /// Application core bank B (direct XIP)
+    /// Application core bank B (direct XIP).
     AppBankB,
-    /// Network core (swap-based, forwarded via IPC)
+    /// Network core (swap-based, forwarded via IPC).
     NetCore,
-    /// Stage2 bootloader (swap-based self-update)
+    /// Stage2 bootloader (swap-based self-update).
     Bootloader,
 }
 
@@ -227,7 +227,7 @@ impl<'d, WRITER: FirmwareWriter, RST: Reset, const BLOCK_SIZE: usize>
         self.app_label = app_label;
     }
 
-    /// Override the alt 2 string with one carrying this bootloader's version,
+    /// Overrides the alt 2 string with one carrying this bootloader's version,
     /// e.g. `concat!("BOOTLOADER ", env!("CARGO_PKG_VERSION"))`.
     ///
     /// The host reads this to decide whether the installed bootloader predates
@@ -250,10 +250,13 @@ impl<'d, WRITER: FirmwareWriter, RST: Reset, const BLOCK_SIZE: usize>
         self.diagnostics = strings.map(Some);
     }
 
-    /// Sets a sticky flag on any addressed DNLOAD request when `CAN_DOWNLOAD` is enabled,
-    /// before validating or writing its contents, including empty or rejected downloads.
-    /// This handler never clears the flag, including on Abort, USB reset, errors or alt changes.
-    /// Register before serving requests; registration leaves the flag's current value unchanged.
+    /// Registers a flag that is set on any addressed DNLOAD request when `CAN_DOWNLOAD` is
+    /// enabled.
+    ///
+    /// The flag is set before the request's contents are validated or written, including for
+    /// empty or rejected downloads. This handler never clears it, including on Abort, USB reset,
+    /// errors or alt changes. Register it before serving requests. Registration leaves the flag's
+    /// current value unchanged.
     pub fn set_download_started_flag(&mut self, flag: &'d Cell<bool>) {
         self.download_started_flag = Some(flag);
     }
@@ -664,7 +667,8 @@ impl<WRITER: FirmwareWriter, RST: Reset, const BLOCK_SIZE: usize> Handler
                     state => state,
                 };
 
-                // bStatus, bwPollTimeout = 0x000032 (50 ms, fixed), bState, iString = 0 (no vendor error string).
+                // bStatus, bwPollTimeout = 0x000032 (50 ms, fixed), bState, iString = 0 (no vendor
+                // error string).
                 buf.copy_from_slice(&[self.status as u8, 0x32, 0x00, 0x00, reported as u8, 0x00]);
                 Some(InResponse::Accepted(buf))
             }
@@ -676,7 +680,8 @@ impl<WRITER: FirmwareWriter, RST: Reset, const BLOCK_SIZE: usize> Handler
                 Some(InResponse::Accepted(buf))
             }
             Ok(Request::Upload) if self.attrs.contains(DfuAttributes::CAN_UPLOAD) => {
-                // FirmwareUpdater can read the active partition, so upload could be supported; it is not.
+                // Upload is not supported, although `FirmwareUpdater` could read the active
+                // partition.
                 Some(InResponse::Rejected)
             }
             _ => None,
@@ -692,16 +697,20 @@ impl<WRITER: FirmwareWriter, RST: Reset, const BLOCK_SIZE: usize> Handler
     }
 }
 
-/// Manifestation reports `Manifest`; `WILL_DETACH` requests the reset while returning that response.
+/// Adds the DFU-mode interface to `builder` and registers `handler` for it.
 ///
-/// `func_modifier` can add function-level descriptors such as MSOS headers, for when DFU is part of a
-/// composite USB device.
+/// Manifestation reports `Manifest`. With `WILL_DETACH`, the handler requests the reset while
+/// returning that response.
+///
+/// `func_modifier` can add function-level descriptors such as MSOS headers, for when DFU is part of
+/// a composite USB device.
 pub fn usb_dfu<'d, D: Driver<'d>, WRITER: FirmwareWriter, RST: Reset, const BLOCK_SIZE: usize>(
     builder: &mut Builder<'d, D>,
     handler: &'d mut Control<'d, WRITER, RST, BLOCK_SIZE>,
     func_modifier: impl Fn(&mut FunctionBuilder<'_, 'd, D>),
 ) {
-    // Allocated before builder.function(), whose FunctionBuilder borrows builder mutably until dropped.
+    // Allocated before `builder.function()`, whose `FunctionBuilder` borrows `builder` mutably
+    // until dropped.
     if let Some(version) = handler.firmware_version {
         handler.firmware_version_string = Some((builder.string(), version));
     }
@@ -723,10 +732,11 @@ pub fn usb_dfu<'d, D: Driver<'d>, WRITER: FirmwareWriter, RST: Reset, const BLOC
         DFU_PROTOCOL_DFU,
     );
 
-    // Function-level descriptors such as MSOS headers, for when DFU is part of a composite USB device.
+    // Function-level descriptors such as MSOS headers, for when DFU is part of a composite USB
+    // device.
     func_modifier(&mut func);
 
-    // Alt 0: inactive app bank (APP_B when A is active, APP_A when B is active)
+    // Alt 0: inactive app bank (APP_B when A is active, APP_A when B is active).
     // Alt 1: NET
     // Alt 2: BOOTLOADER
     if let Some((net_str_idx, bootloader_str_idx)) = extra_strings {

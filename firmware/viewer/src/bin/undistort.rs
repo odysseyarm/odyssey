@@ -1,3 +1,6 @@
+//! Shows an image next to its undistorted version, using an OpenCV camera parameter file, and
+//! optionally saves the undistorted image.
+
 use clap::Parser;
 use eros::Context as _;
 use opencv::calib3d::{get_optimal_new_camera_matrix_def, undistort};

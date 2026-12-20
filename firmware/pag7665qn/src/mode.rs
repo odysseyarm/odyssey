@@ -1,3 +1,8 @@
+//! Sensor modes as types ([`Idle`], [`Image`], [`Object`]) and as a runtime value ([`Mode`]).
+//!
+//! Driver methods that need a mode are bounded by [`IsIdle`], [`IsImage`] or [`IsObject`]. With
+//! a type-level mode the check cannot fail. With [`Mode`] it returns a [`ModeError`].
+
 use core::convert::Infallible;
 
 mod sealed {

@@ -1,3 +1,5 @@
+//! A copy of the `embassy_time` timer that the panic handler can poll with a no-op waker.
+
 #![allow(unused)]
 use core::pin::Pin;
 use core::task::{Context, Poll, Waker};
@@ -11,8 +13,7 @@ pub(super) struct Timer {
     yielded_once: bool,
 }
 impl Timer {
-    /// Expire at specified [Instant](struct.Instant.html)
-    /// Will expire immediately if the Instant is in the past.
+    /// Returns a timer that expires at `expires_at`, or right away if that instant has passed.
     pub(super) fn at(expires_at: Instant) -> Self {
         Self {
             expires_at,
@@ -20,10 +21,9 @@ impl Timer {
         }
     }
 
-    /// Expire after specified [Duration](struct.Duration.html).
-    /// This can be used as a `sleep` abstraction.
+    /// Returns a timer that expires after `duration`.
     ///
-    /// Example:
+    /// # Examples
     /// ``` no_run
     /// use embassy_time::{Duration, Timer};
     ///
@@ -40,46 +40,41 @@ impl Timer {
         }
     }
 
-    /// Expire after the specified number of ticks.
+    /// Returns a timer that expires after `ticks` ticks.
     ///
-    /// This method is a convenience wrapper for calling `Timer::after(Duration::from_ticks())`.
-    /// For more details, refer to [`Timer::after()`] and [`Duration::from_ticks()`].
+    /// Same as [`Timer::after`] with [`Duration::from_ticks`].
     #[inline]
     pub(super) fn after_ticks(ticks: u64) -> Self {
         Self::after(Duration::from_ticks(ticks))
     }
 
-    /// Expire after the specified number of nanoseconds.
+    /// Returns a timer that expires after `nanos` nanoseconds.
     ///
-    /// This method is a convenience wrapper for calling `Timer::after(Duration::from_nanos())`.
-    /// For more details, refer to [`Timer::after()`] and [`Duration::from_nanos()`].
+    /// Same as [`Timer::after`] with [`Duration::from_nanos`].
     #[inline]
     pub(super) fn after_nanos(nanos: u64) -> Self {
         Self::after(Duration::from_nanos(nanos))
     }
 
-    /// Expire after the specified number of microseconds.
+    /// Returns a timer that expires after `micros` microseconds.
     ///
-    /// This method is a convenience wrapper for calling `Timer::after(Duration::from_micros())`.
-    /// For more details, refer to [`Timer::after()`] and [`Duration::from_micros()`].
+    /// Same as [`Timer::after`] with [`Duration::from_micros`].
     #[inline]
     pub(super) fn after_micros(micros: u64) -> Self {
         Self::after(Duration::from_micros(micros))
     }
 
-    /// Expire after the specified number of milliseconds.
+    /// Returns a timer that expires after `millis` milliseconds.
     ///
-    /// This method is a convenience wrapper for calling `Timer::after(Duration::from_millis())`.
-    /// For more details, refer to [`Timer::after`] and [`Duration::from_millis()`].
+    /// Same as [`Timer::after`] with [`Duration::from_millis`].
     #[inline]
     pub(super) fn after_millis(millis: u64) -> Self {
         Self::after(Duration::from_millis(millis))
     }
 
-    /// Expire after the specified number of seconds.
+    /// Returns a timer that expires after `secs` seconds.
     ///
-    /// This method is a convenience wrapper for calling `Timer::after(Duration::from_secs())`.
-    /// For more details, refer to [`Timer::after`] and [`Duration::from_secs()`].
+    /// Same as [`Timer::after`] with [`Duration::from_secs`].
     #[inline]
     pub(super) fn after_secs(secs: u64) -> Self {
         Self::after(Duration::from_secs(secs))

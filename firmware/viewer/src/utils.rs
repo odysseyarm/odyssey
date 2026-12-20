@@ -1,3 +1,5 @@
+//! Conversion from nalgebra matrices to OpenCV matrices.
+
 #![expect(
     unsafe_code,
     reason = "OpenCV matrix conversion initializes raw matrix storage"
@@ -6,9 +8,10 @@ use nalgebra::{Dim, Matrix, Scalar, Storage};
 use opencv::core::{CV_32FC1, Mat, MatTrait};
 use simba::scalar::SubsetOf;
 
-/// Convert a matrix to CV_32FC1.
+/// Converts a nalgebra matrix to an OpenCV `CV_32FC1` matrix.
 ///
 /// # Errors
+///
 /// Returns an OpenCV error if dimensions exceed OpenCV limits or allocation fails.
 pub fn nalg_to_mat<T, R, C, S>(mat: &Matrix<T, R, C, S>) -> opencv::Result<Mat>
 where

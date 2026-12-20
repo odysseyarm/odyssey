@@ -1,3 +1,10 @@
+//! Firmware for the nRF52840 USB dongle, which connects trackers and accessories over BLE and
+//! relays their traffic to the hub over USB.
+//!
+//! `main` brings up USB, the radio scheduler (MPSL), the BLE controller and host, loads settings
+//! and bonds from flash, and spawns the tasks that move messages between the USB endpoints and
+//! the BLE links.
+
 #![no_main]
 #![no_std]
 #![expect(
@@ -168,7 +175,7 @@ async fn main(mut spawner: Spawner) {
 
     red.set_low();
 
-    // Default interrupt priorities are fine.
+    // Interrupt priorities stay at their defaults.
 
     #[cfg(feature = "rtt")]
     let (ep_in, ep_data, ep_out) = {
@@ -230,8 +237,8 @@ async fn main(mut spawner: Spawner) {
         p.PPI_CH25, p.PPI_CH26, p.PPI_CH27, p.PPI_CH28, p.PPI_CH29,
     );
     // nrf-sdc 0.4 needs about 61.9 KB for six central links with this buffer configuration,
-    // measured off target. The old library's figure of 72,328 bytes was 10.8 KB above the same
-    // measure, so this keeps headroom. A buffer larger than required only logs a warning.
+    // measured off target. 76,800 bytes leaves about 15 KB of headroom. A buffer larger than
+    // required only logs a warning.
     const SDC_MEMORY_SIZE: usize = 76_800;
     static SDC_MEM: StaticCell<sdc::Mem<SDC_MEMORY_SIZE>> = StaticCell::new();
     let sdc_mem = SDC_MEM.init(sdc::Mem::new());
@@ -337,7 +344,8 @@ async fn main(mut spawner: Spawner) {
         device_queues,
     };
     spawner.spawn(unwrap!(usb_rx_task(ep_out, host)));
-    // Both TX tasks share the control endpoint ep_in through EP_MUTEX.
+    // Both TX tasks share the bulk IN endpoint `ep_in` through EP_MUTEX. It carries host
+    // responses and relayed control packets. Relayed data packets go on `ep_data`.
     let ep_mutex = EP_MUTEX.init(embassy_sync::mutex::Mutex::new(Some(ep_in)));
     spawner.spawn(unwrap!(host_responses_tx_task(ep_mutex)));
     spawner.spawn(unwrap!(device_packets_tx_task(

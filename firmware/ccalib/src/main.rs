@@ -1,3 +1,8 @@
+//! Calibrates a camera from images of a 3x5 asymmetric circle grid, then shows the fitted
+//! circles over each image.
+//!
+//! Usage: `ccalib [-d] IMAGE...`. With `-d` it also fits radial distortion.
+
 use std::iter::zip;
 
 use ccalib::utils::{distort_image, imshow_multi, stroke_circle};

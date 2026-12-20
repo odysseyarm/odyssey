@@ -1,3 +1,6 @@
+//! Renders a 3x3 circle grid from known camera poses, calibrates from the rendered images, and
+//! prints the fitted poses next to the true ones.
+
 use std::iter::zip;
 
 use ccalib::utils::{fill_circle, imshow_multi, stroke_circle};

@@ -1,5 +1,5 @@
 //! BLE crypto drivers on Nordic's Oberon library, which nRF5340 apps already link for image
-//! hashing. Replaces the RustCrypto AES and P-256 code in the app banks.
+//! hashing. The app banks use them in place of the RustCrypto AES and P-256 code.
 
 use embassy_crypto::Error;
 use embassy_crypto::driver::{Aes128Cmac, Aes128Ecb, InOutBuf, P256Ecdh, P256Point, P256Scalar};

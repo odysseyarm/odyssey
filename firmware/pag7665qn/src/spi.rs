@@ -1,3 +1,5 @@
+//! SPI register interface of the PAG7665QN.
+
 use embedded_hal::spi::Operation;
 use embedded_hal_async::spi::SpiDevice;
 

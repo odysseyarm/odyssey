@@ -1,3 +1,9 @@
+//! Bootloader for the marker board, built on embassy-boot: finishes any swap, then boots the
+//! application or serves USB DFU.
+//!
+//! It stays in DFU when the button is held with USB power present, when the application asked
+//! for DFU, when the marker outputs cannot be set off, or when the active image has bad vectors.
+
 #![no_std]
 #![no_main]
 #![expect(
@@ -72,7 +78,7 @@ fn main() -> ! {
     let config = BootLoaderConfig::from_linkerfile_blocking(&flash, &flash, &flash);
     let mut boot = BootLoader::new(config);
     let mut aligned = AlignedBuffer([0; PAGE_SIZE]);
-    // Finish interrupted swap/revert before considering a jump or physical DFU request.
+    // Finish an interrupted swap or revert before considering a jump or a physical DFU request.
     let prepared = boot.prepare_boot(aligned.as_mut());
     // SAFETY: memory map fixes this aligned vector address inside on-chip flash.
     let sp = unsafe { (ACTIVE_START as *const u32).read_volatile() };

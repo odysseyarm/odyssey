@@ -1,3 +1,8 @@
+//! Cryptography drivers for the BLE stack: a `ChaCha20` generator seeded from the hardware RNG.
+//!
+//! With the `oberon` feature, AES-128, AES-CMAC and P-256 ECDH come from Nordic's Oberon library.
+//! Without it, the RustCrypto drivers provide them.
+
 #![no_std]
 
 use core::cell::RefCell;
@@ -16,7 +21,12 @@ use rand_core::{RngCore, SeedableRng};
 static RNG: Mutex<RefCell<Option<ChaCha20Rng>>> = Mutex::new(RefCell::new(None));
 
 /// Seeds BLE cryptography once per boot with 32 bytes from the hardware RNG.
-/// Panics if initialized twice; no random output is available before initialization.
+///
+/// No random output is available before this call.
+///
+/// # Panics
+///
+/// Panics if called twice.
 pub fn init(seed: [u8; 32]) {
     critical_section::with(|cs| {
         let mut rng = RNG.borrow(cs).borrow_mut();

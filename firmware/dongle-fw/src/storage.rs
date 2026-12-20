@@ -1,4 +1,4 @@
-//! Flash-backed settings (bonds and device names) stored with cfg-noodle.
+//! Flash-backed settings (tracker bonds, accessory bonds and device names) stored with cfg-noodle.
 
 mod settings_region {
     unsafe extern "C" {
@@ -205,7 +205,6 @@ async fn settings_worker(
     // Static rather than on the task stack, which it would overflow.
     let buffer = STORAGE_BUF.init([0u8; STORAGE_BUF_SIZE]);
 
-    // The worker starts at once. There is no SoftDevice readiness to wait for.
     loop {
         let write_fut = async {
             let wait_write = async {
@@ -354,7 +353,7 @@ impl Settings {
     ///
     /// # Errors
     ///
-    /// Fails when every slot is taken by another device.
+    /// Returns `Err` when every slot is taken by another device.
     #[allow(dead_code)]
     pub(crate) async fn add_bond(&self, bond: BondData) -> Result<(), ()> {
         let mut bonds = self.bonds.lock().await;
@@ -389,7 +388,7 @@ impl Settings {
     ///
     /// # Errors
     ///
-    /// Fails when no bond for `bd_addr` exists.
+    /// Returns `Err` when no bond for `bd_addr` exists.
     #[allow(dead_code)]
     pub(crate) async fn remove_bond(&self, bd_addr: &[u8; 6]) -> Result<(), ()> {
         let mut bonds = self.bonds.lock().await;
@@ -462,7 +461,7 @@ impl Settings {
     ///
     /// # Errors
     ///
-    /// Fails when `address` is not in the list.
+    /// Returns `Err` when `address` is not in the list.
     #[allow(dead_code)]
     pub(crate) async fn remove_scan_target(&self, address: &[u8; 6]) -> Result<(), ()> {
         let mut scan_list = self.scan_list.lock().await;

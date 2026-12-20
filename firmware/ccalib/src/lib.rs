@@ -1,3 +1,9 @@
+//! Camera calibration from circle-grid targets that projects each circle's centre instead of
+//! taking the centre of its projected ellipse.
+//!
+//! [`calibrate`] fits the intrinsics, optional radial distortion and one target pose per image
+//! with argmin trust-region solvers, using dual numbers for derivatives.
+
 use std::cell::RefCell;
 use std::iter::zip;
 
@@ -264,8 +270,9 @@ pub fn calibrate<D: Dim, S: Storage<f64, Const<2>, D>>(
             t: initial_target_pos,
         });
     }
-    // Steihaug seems better at dealing with bad initial guesses.
-    // TODO: better initial guess. Every image starts from zero rotation at `initial_target_pos`.
+    // Steihaug copes better with poor initial guesses in practice.
+    // TODO: compute a better initial guess. Every image starts from zero rotation at
+    // `initial_target_pos`.
     let trust_region = TrustRegion::new(Steihaug::new().with_max_iters(20));
     let result = Executor::new(problem, trust_region)
         .configure(|state| {
@@ -281,7 +288,8 @@ pub fn calibrate<D: Dim, S: Storage<f64, Const<2>, D>>(
             source,
         })?;
 
-    // Refine with Dogleg, which seems to converge faster. Radial distortion is only fitted in this pass.
+    // Refine with Dogleg, which converges faster in practice. Radial distortion is only fitted
+    // in this pass.
     let mut best_param = CalibrationResult::decode(
         result
             .state
@@ -606,7 +614,7 @@ bitflags::bitflags! {
     #[derive(Copy, Clone, Debug)]
     pub struct Flags: u8 {
         const RADIAL_DISTORTION = 0x1;
-        // TODO: INTRINSICS = 0x2, to toggle fitting the intrinsics.
+        // TODO: add INTRINSICS = 0x2 so fitting the intrinsics can be turned off.
     }
 }
 

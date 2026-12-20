@@ -1,3 +1,6 @@
+//! The always-on background scan, and the task that turns a device found in pairing mode into a
+//! scan target.
+
 use defmt::{error, info};
 use trouble_host::Stack;
 use trouble_host::prelude::ScanConfig;
@@ -8,8 +11,9 @@ use super::central::{
     reset_pairing_capture,
 };
 
-/// Runs an active scan whenever no device task is connecting. Name caching and
-/// pairing detection both happen in the HostEventHandler's `on_adv_reports`
+/// Runs an active scan whenever no device task is connecting.
+///
+/// Name caching and pairing detection both happen in the `HostEventHandler`'s `on_adv_reports`
 /// callback. This task only keeps the scan running.
 #[embassy_executor::task]
 pub async fn background_scanner_task(
@@ -60,6 +64,7 @@ pub async fn background_scanner_task(
 }
 
 /// Adds the device found during pairing to the scan targets and ends pairing.
+///
 /// Scanning itself happens in [`background_scanner_task`]. `on_adv_reports`
 /// calls `report_scan_address`, which signals `PAIRING_FOUND_ADDR`.
 #[embassy_executor::task]

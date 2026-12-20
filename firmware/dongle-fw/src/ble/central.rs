@@ -1,3 +1,9 @@
+//! Shared state of the tracker central and the [`BleManager`] that spawns one connection task
+//! per scan target.
+//!
+//! Also holds the pairing capture, the advertised-name cache, the per-device relay queues, the
+//! active connection list, and the lease that pauses the background scan while a task connects.
+
 use core::cell::RefCell;
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 

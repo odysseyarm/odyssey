@@ -1,3 +1,6 @@
+//! Ordering of the outer ring of circle grid centres, starting at the top-left corner, and the
+//! convex hull and corner search it uses.
+
 use std::cmp::Ordering;
 
 use opencv::core::{Point2f, Size, Vector};
@@ -103,7 +106,7 @@ pub fn find_circles_grid_special(centers: &[Point2f], board_size: Size) -> Optio
     Some(sorted_centers.into())
 }
 
-/// Returns `None` if less than 3 points are provided.
+/// Returns `None` if fewer than 3 points are provided.
 pub fn convex_hull(points: Vec<Point2f>) -> Option<Vec<Point2f>> {
     if points.len() <= 2 {
         return None;

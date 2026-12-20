@@ -1,3 +1,5 @@
+//! Firmware for the marker board, which drives the marker outputs and the status LED.
+//!
 //! Standalone boards use the button to switch the markers on and off.
 //! Both builds support USB DFU. Only the developer build includes Bluetooth.
 

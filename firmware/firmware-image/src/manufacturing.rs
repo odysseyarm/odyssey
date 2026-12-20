@@ -69,7 +69,8 @@ impl core::error::Error for Error {}
 /// Returns the tagged USB string without decoding factory metadata.
 ///
 /// # Errors
-/// Rejects damaged records, foreign products, unsupported versions, and unsafe USB text.
+/// Returns [`Error`] for damaged records, foreign products, unsupported versions, and unsafe USB
+/// text.
 pub fn usb_serial(product: Product, bytes: &[u8; RECORD_LEN]) -> Result<&str, Error> {
     let header = header(bytes);
     let (offset, len) = (
@@ -137,7 +138,9 @@ mod provisioning {
         date: &'a str,
     }
 
-    /// The programmer preserves the original bytes, including unknown metadata keys.
+    /// A manufacturing record as stored in flash.
+    ///
+    /// The programmer keeps the original bytes, including unknown metadata keys.
     #[derive(Debug, Eq, PartialEq)]
     pub struct Record([u8; RECORD_LEN]);
 
@@ -145,8 +148,8 @@ mod provisioning {
         /// Encodes a label, hardware revision, batch, and Gregorian date (`YYYY-MM-DD`).
         ///
         /// # Errors
-        /// Rejects labels outside the production format, fields that are too long,
-        /// and nonexistent dates.
+        /// Returns [`Error`] for labels outside the production format, fields that are too
+        /// long, and nonexistent dates.
         pub fn new(
             product: Product,
             serial: &str,
@@ -191,7 +194,7 @@ mod provisioning {
         /// Validates a backup without re-encoding its metadata.
         ///
         /// # Errors
-        /// Rejects erased, damaged, malformed, foreign, and unknown-format records.
+        /// Returns [`Error`] for erased, damaged, malformed, foreign, and unknown-format records.
         pub fn decode(product: Product, bytes: [u8; RECORD_LEN]) -> Result<Self, Error> {
             usb_serial(product, &bytes)?;
             fields(&bytes)?;

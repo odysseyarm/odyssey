@@ -1,3 +1,6 @@
+//! Pairing mode: whether it is active, its deadline, the pairing LED, and pairing results sent
+//! to the host.
+
 use core::cell::RefCell;
 use core::sync::atomic::{AtomicBool, Ordering};
 
