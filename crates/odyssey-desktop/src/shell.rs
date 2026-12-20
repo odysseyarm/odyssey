@@ -5,11 +5,13 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use futures::FutureExt as _;
+use futures::future::Shared;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyView, App, AppContext as _, Context, Entity, Image, ImageFormat, InteractiveElement as _,
     IntoElement, ParentElement as _, Render, StatefulInteractiveElement as _, Styled, Subscription,
-    TestSupportExt as _, Window, WindowOptions, div, img, px, size,
+    Task, TestSupportExt as _, Window, WindowOptions, div, img, px, size,
 };
 use odyssey_hub_common::config::ConfigCorruptionEvent;
 use tokio::sync::{mpsc, watch};
@@ -55,6 +57,8 @@ struct Shell {
     wizard: Option<Entity<Wizard>>,
     calibration: Option<AnyView>,
     pending_page: Option<Page>,
+    /// The window close waits on the leave prompt, or on the calibration still saving.
+    close_requested: bool,
     _appearance: Subscription,
     /// Width the context bar leaves the status strip, as the strip last measured it.
     strip_width: Rc<Cell<f32>>,
@@ -63,6 +67,11 @@ struct Shell {
 
 impl Shell {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let view = Self::build(Page::Home, window, cx);
+        Self::around(view, window, cx)
+    }
+
+    fn around(view: AnyView, window: &mut Window, cx: &mut Context<Self>) -> Self {
         apply_appearance(window, cx);
         let workspace = cx.global::<WorkspaceHandle>().0.clone();
         let monitors = workspace.read(cx).monitors.clone();
@@ -75,11 +84,12 @@ impl Shell {
         Self {
             page: Page::Home,
             logo: Arc::new(Image::from_bytes(ImageFormat::Png, tray::LOGO_PNG.to_vec())),
-            view: Self::build(Page::Home, window, cx),
-            corruption: cx.new(|_| ConfigCorruptionModal::new()),
+            view,
+            corruption: cx.global::<CorruptionModal>().0.clone(),
             wizard: None,
             calibration: None,
             pending_page: None,
+            close_requested: false,
             strip_width: Rc::default(),
             _context: context,
             _appearance: window.observe_window_appearance(apply_appearance),
@@ -131,14 +141,19 @@ impl Shell {
         }
     }
 
-    fn navigate(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(wizard) = &self.wizard {
+    /// A calibration with unsaved progress has to be confirmed before it is discarded.
+    fn needs_leave_prompt(&self, cx: &App) -> bool {
+        self.wizard.as_ref().is_some_and(|wizard| {
             let wizard = wizard.read(cx);
-            if wizard.saving || !matches!(wizard.stage, Stage::Setup | Stage::Saved) {
-                self.pending_page = Some(page);
-                cx.notify();
-                return;
-            }
+            wizard.saving || !matches!(wizard.stage, Stage::Setup | Stage::Saved)
+        })
+    }
+
+    fn navigate(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        if self.needs_leave_prompt(cx) {
+            self.pending_page = Some(page);
+            cx.notify();
+            return;
         }
         self.finish_calibration(cx);
         self.pending_page = None;
@@ -171,7 +186,15 @@ impl Shell {
             return;
         }
         let wizard = cx.new(|cx| Wizard::new(args, window, cx));
-        cx.observe(&wizard, |_, _, cx| cx.notify()).detach();
+        cx.observe_in(&wizard, window, |this, _, window, cx| {
+            if this.close_requested && !this.needs_leave_prompt(cx) {
+                this.close_requested = false;
+                this.finish_calibration(cx);
+                window.remove_window();
+            }
+            cx.notify();
+        })
+        .detach();
         self.calibration = Some(
             cx.new(|cx| CalibrateAutomaticView::new(wizard.clone(), window, cx))
                 .into(),
@@ -206,12 +229,13 @@ impl Shell {
                 .child(div().text_sm().child(if saving { "Wait while Odyssey saves your calibration." } else { "If you leave, Odyssey stops the camera and discards this calibration. Calibrations you already saved are kept." }))
                 .child(div().flex().flex_wrap().gap_3()
                     .child(button("keep-calibrating", "Cancel", ButtonKind::Primary, p)
-                        .on_click(cx.listener(|this, _, _, cx| { this.pending_page = None; cx.notify(); })))
+                        .on_click(cx.listener(|this, _, _, cx| { this.pending_page = None; this.close_requested = false; cx.notify(); })))
                     .child(button("leave-calibration", "Leave without saving", ButtonKind::Danger, p).disabled(saving)
                         .on_click(cx.listener(|this, _, window, cx| {
                             let page = this.pending_page.take();
                             this.finish_calibration(cx);
-                            if let Some(page) = page { this.navigate(page, window, cx); }
+                            if std::mem::take(&mut this.close_requested) { window.remove_window(); }
+                            else if let Some(page) = page { this.navigate(page, window, cx); }
                         })))))
     }
 }
@@ -376,74 +400,170 @@ impl Render for Shell {
     }
 }
 
+type Main = (gpui::AnyWindowHandle, Entity<Shell>);
+
+/// The main window while it is open. On Linux and macOS closing it drops the shell, which
+/// stops the background work its pages own.
 struct MainWindow {
-    window: gpui::AnyWindowHandle,
-    shell: Entity<Shell>,
+    open: Option<Main>,
+    opening: Option<Shared<Task<Option<Main>>>>,
 }
 
 impl gpui::Global for MainWindow {}
 
+/// The config corruption dialog outlives any one main window, so a report that arrives while
+/// the window is closed shows when it opens again.
+struct CorruptionModal(Entity<ConfigCorruptionModal>);
+
+impl gpui::Global for CorruptionModal {}
+
+fn open_main_window(cx: &App) -> Option<Main> {
+    cx.try_global::<MainWindow>()?.open.clone()
+}
+
+/// Runs `f` on the main window and brings it forward, opening a new window on Setup when the
+/// last one was closed. Requests that arrive while it opens share that one window.
+fn with_main(cx: &mut App, f: impl FnOnce(&Entity<Shell>, &mut Window, &mut App) + 'static) {
+    let Some(main) = cx.try_global::<MainWindow>() else {
+        return;
+    };
+    let ready = match (main.open.clone(), main.opening.clone()) {
+        (Some(open), _) => Task::ready(Some(open)).shared(),
+        (None, Some(opening)) => opening,
+        (None, None) => {
+            let opening = open_main(cx);
+            let task = cx
+                .spawn(async move |cx| {
+                    let opened = opening.await;
+                    cx.update(|cx| {
+                        let main = cx.global_mut::<MainWindow>();
+                        main.opening = None;
+                        match opened {
+                            Ok(opened) => {
+                                main.open = Some(opened.clone());
+                                Some(opened)
+                            }
+                            Err(error) => {
+                                tracing::error!("Could not reopen the main window: {error:#}");
+                                None
+                            }
+                        }
+                    })
+                })
+                .shared();
+            cx.global_mut::<MainWindow>().opening = Some(task.clone());
+            task
+        }
+    };
+    cx.activate(true);
+    // Deferred effects can flush inside an X11 platform borrow, so this waits for the next
+    // executor turn.
+    cx.spawn(async move |cx| {
+        let Some((window, shell)) = ready.await else {
+            return;
+        };
+        let _ = window.update(cx, |_, window, cx| {
+            f(&shell, window, cx);
+            window_visibility::raise(window);
+        });
+    })
+    .detach();
+}
+
 /// Brings the main window forward on Home, where Zero lives.
 pub(crate) fn show_home(cx: &mut App) {
-    let main = cx.global::<MainWindow>();
-    let (window, shell) = (main.window, main.shell.clone());
-    cx.activate(true);
-    let _ = window.update(cx, |_, window, cx| {
+    with_main(cx, |shell, window, cx| {
         shell.update(cx, |shell, cx| shell.navigate(Page::Home, window, cx));
-        window_visibility::raise(window);
     });
 }
 
 pub(crate) fn calibrating(cx: &App) -> bool {
-    cx.global::<MainWindow>()
-        .shell
-        .read(cx)
-        .calibration
-        .is_some()
+    open_main_window(cx).is_some_and(|(_, shell)| shell.read(cx).calibration.is_some())
 }
 
+/// Shows the main window, opening it again if it was closed. For requests the user makes.
 pub(crate) fn activate_main(cx: &mut App) {
-    let window = cx.global::<MainWindow>().window;
-    cx.activate(true);
-    let _ = window.update(cx, |_, window, _| window_visibility::raise(window));
+    with_main(cx, |_, _, _| {});
+}
+
+/// Brings the main window forward only if it is open, such as after Zero closes.
+pub(crate) fn raise_main(cx: &mut App) {
+    if let Some((window, _)) = open_main_window(cx) {
+        cx.activate(true);
+        let _ = window.update(cx, |_, window, _| window_visibility::raise(window));
+    }
 }
 
 pub(crate) fn show_calibration(args: Option<cli::CalibrateArgs>, cx: &mut App) {
-    let main = cx.global::<MainWindow>();
-    let (window, shell) = (main.window, main.shell.clone());
-    // Deferred effects can flush inside an X11 platform borrow, so this waits for the next
-    // executor turn.
-    cx.spawn(async move |cx| {
-        let _ = window.update(cx, |_, window, cx| {
-            shell.update(cx, |shell, cx| shell.begin_calibration(args, window, cx));
-            window_visibility::raise(window);
-        });
-    })
-    .detach();
+    with_main(cx, |shell, window, cx| {
+        shell.update(cx, |shell, cx| shell.begin_calibration(args, window, cx));
+    });
 }
 /// Opens manual calibration: the screen and one tracker, or with `sight_only` just the tracker's
 /// sight offset on a display that is already calibrated.
 pub(crate) fn show_manual_calibration(sight_only: bool, cx: &mut App) {
-    let main = cx.global::<MainWindow>();
-    let (window, shell) = (main.window, main.shell.clone());
-    cx.spawn(async move |cx| {
-        let _ = window.update(cx, |_, window, cx| {
-            shell.update(cx, |shell, cx| {
-                shell.begin_manual_calibration(sight_only, window, cx);
-            });
-            window_visibility::raise(window);
+    with_main(cx, move |shell, window, cx| {
+        shell.update(cx, |shell, cx| {
+            shell.begin_manual_calibration(sight_only, window, cx);
         });
-    })
-    .detach();
+    });
 }
 
 pub(crate) fn finish_calibration(cx: &mut App) {
-    let main = cx.global::<MainWindow>();
-    let (window, shell) = (main.window, main.shell.clone());
-    let _ = window.update(cx, |_, window, cx| {
-        shell.update(cx, |shell, cx| shell.navigate(shell.page, window, cx));
-        window_visibility::raise(window);
-    });
+    if let Some((window, shell)) = open_main_window(cx) {
+        let _ = window.update(cx, |_, window, cx| {
+            shell.update(cx, |shell, cx| shell.navigate(shell.page, window, cx));
+            window_visibility::raise(window);
+        });
+    }
+}
+
+fn open_main(cx: &mut App) -> Task<gpui::Result<Main>> {
+    let options = WindowOptions {
+        titlebar: Some(gpui::TitlebarOptions {
+            title: Some("Odyssey".into()),
+            ..Default::default()
+        }),
+        window_bounds: Some(gpui::WindowBounds::Windowed(gpui::Bounds::centered(
+            None,
+            size(px(1100.0), px(760.0)),
+            cx,
+        ))),
+        app_id: Some("odyssey-desktop".into()),
+        ..Default::default()
+    };
+    gpui::open_window(options, cx, |window, cx| {
+        window.on_window_should_close(cx, should_close);
+        cx.new(|cx| Shell::new(window, cx))
+    })
+}
+
+/// Closing keeps the app running in the tray. Windows hides the window; elsewhere the window
+/// closes, since GPUI cannot hide it and tiling compositors ignore minimize.
+fn should_close(window: &mut Window, cx: &mut App) -> bool {
+    #[cfg(windows)]
+    {
+        tray::hide_to_tray(window, cx);
+        false
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = window;
+        let Some((_, shell)) = open_main_window(cx) else {
+            return true;
+        };
+        shell.update(cx, |shell, cx| {
+            if shell.needs_leave_prompt(cx) {
+                shell.pending_page = Some(shell.page);
+                shell.close_requested = true;
+                cx.notify();
+                false
+            } else {
+                shell.finish_calibration(cx);
+                true
+            }
+        })
+    }
 }
 
 /// Opens the main window and starts the services behind it.
@@ -473,30 +593,11 @@ pub(crate) fn launch(cx: &mut App) {
     cx.set_global(HubHandle(hub));
     let workspace = cx.new(Workspace::new);
     cx.set_global(WorkspaceHandle(workspace));
-
-    let options = WindowOptions {
-        titlebar: Some(gpui::TitlebarOptions {
-            title: Some("Odyssey".into()),
-            ..Default::default()
-        }),
-        window_bounds: Some(gpui::WindowBounds::Windowed(gpui::Bounds::centered(
-            None,
-            size(px(1100.0), px(760.0)),
-            cx,
-        ))),
-        app_id: Some("odyssey-desktop".into()),
-        ..Default::default()
-    };
-    let opening = gpui::open_window(options, cx, |window, cx| {
-        window.on_window_should_close(cx, |window, _cx| {
-            #[cfg(windows)]
-            tray::hide_to_tray(window, _cx);
-            #[cfg(not(windows))]
-            window.minimize_window();
-            false
-        });
-        cx.new(|cx| Shell::new(window, cx))
-    });
+    let corruption = cx.new(|_| ConfigCorruptionModal::new());
+    cx.set_global(CorruptionModal(corruption));
+    #[cfg(not(windows))]
+    cx.set_quit_mode(gpui::QuitMode::Explicit);
+    let opening = open_main(cx);
     cx.spawn(async move |cx| match opening.await {
         Ok((window, shell)) => cx.update(|cx| start_services(window, shell, server_ready_tx, cx)),
         Err(error) => {
@@ -520,12 +621,31 @@ fn start_services(
         return;
     }
 
-    let corruption = shell.read(cx).corruption.clone();
-    cx.set_global(MainWindow { window, shell });
+    cx.set_global(MainWindow {
+        open: Some((window, shell)),
+        opening: None,
+    });
+    #[cfg(not(windows))]
+    cx.on_window_closed(|cx, id| {
+        let main = cx.global_mut::<MainWindow>();
+        if main
+            .open
+            .as_ref()
+            .is_some_and(|(window, _)| window.window_id() == id)
+        {
+            main.open = None;
+            // Without a tray icon nothing could bring the window back.
+            if !tray::shown() {
+                cx.quit();
+            }
+        }
+    })
+    .detach();
+    let corruption = cx.global::<CorruptionModal>().0.clone();
     crate::remote::init(cx);
     let cancel = CancellationToken::new();
-    tray::start(cancel.clone(), window, cx);
-    start_server(window, corruption, &cancel, server_ready_tx, cx);
+    tray::start(cancel.clone(), cx);
+    start_server(corruption, &cancel, server_ready_tx, cx);
 
     if cli::has_pending_calibrate() {
         views::calibrate::automatic::open(cli::take_pending_calibrate(), cx);
@@ -535,7 +655,6 @@ fn start_services(
 /// Runs the hub server for the life of the app and applies its status to the
 /// window. Another instance owning the hub closes this one.
 fn start_server(
-    window: gpui::AnyWindowHandle,
     corruption: Entity<ConfigCorruptionModal>,
     cancel: &CancellationToken,
     server_ready: watch::Sender<bool>,
@@ -569,12 +688,7 @@ fn start_server(
                 ShellMessage::ConfigCorruptions(corruptions) => {
                     show_corruptions(&corruption, corruptions, cx);
                 }
-                ShellMessage::BringToFront => {
-                    cx.update(|cx| {
-                        cx.activate(true);
-                        let _ = window.update(cx, |_, window, _| window_visibility::raise(window));
-                    });
-                }
+                ShellMessage::BringToFront => cx.update(activate_main),
                 ShellMessage::Exit(ServerExit::AnotherInstanceRunning) => {
                     tracing::info!("Closing app due to another instance running");
                     cx.update(|cx| cx.quit());
@@ -593,4 +707,86 @@ fn show_corruptions(
     cx: &mut gpui::AsyncApp,
 ) {
     corruption.update(cx, |modal, cx| modal.show(corruptions, cx));
+}
+
+#[cfg(all(test, feature = "ui-automation", not(windows)))]
+mod tests {
+    use gpui::{AppContext as _, TestAppContext};
+
+    use super::{CorruptionModal, MainWindow, Shell, should_close};
+    use crate::cli::CalibrateArgs;
+    use crate::config_corruption::ConfigCorruptionModal;
+    use crate::hub::{Hub, HubHandle};
+    use crate::theme::{ActivePalette, Palette};
+    use crate::ui_state::UiStateWriter;
+    use crate::views::calibrate::automatic::wizard::Stage;
+    use crate::workspace::{Workspace, WorkspaceHandle};
+
+    #[gpui::test]
+    fn closing_during_calibration_waits_for_the_save_then_closes(cx: &mut TestAppContext) {
+        crate::runtime::start().expect("Tokio runtime starts");
+        cx.update(gpui::init);
+        cx.update(|cx| {
+            cx.set_global(ActivePalette(Palette::for_appearance(
+                gpui::WindowAppearance::Light,
+            )));
+            cx.set_global(UiStateWriter::start());
+            let (_, server_ready) = tokio::sync::watch::channel(false);
+            let hub = cx.new(|cx| Hub::new(server_ready, cx));
+            cx.set_global(HubHandle(hub));
+            let workspace = cx.new(Workspace::new);
+            cx.set_global(WorkspaceHandle(workspace));
+            let corruption = cx.new(|_| ConfigCorruptionModal::new());
+            cx.set_global(CorruptionModal(corruption));
+        });
+        let window = cx.add_window(|window, cx| {
+            let page = cx.new(|_| gpui::EmptyView).into();
+            Shell::around(page, window, cx)
+        });
+        let shell = window
+            .update(cx, |_, _, cx| cx.entity())
+            .expect("test window open");
+        cx.update(|cx| {
+            cx.set_global(MainWindow {
+                open: Some((window.into(), shell.clone())),
+                opening: None,
+            });
+        });
+        cx.update_window(window.into(), |_, window, cx| {
+            shell.update(cx, |shell, cx| {
+                let args = CalibrateArgs {
+                    demo: true,
+                    ..CalibrateArgs::default()
+                };
+                shell.begin_calibration(Some(args), window, cx);
+            });
+            let wizard = shell.read(cx).wizard.clone().expect("calibration started");
+            wizard.update(cx, |wizard, cx| {
+                wizard.stop_startup_io();
+                wizard.stage = Stage::Review;
+                wizard.saving = true;
+                cx.notify();
+            });
+            assert!(
+                !should_close(window, cx),
+                "a save in progress keeps the window"
+            );
+            assert!(shell.read(cx).close_requested);
+            assert!(
+                shell.read(cx).pending_page.is_some(),
+                "the leave prompt shows"
+            );
+            wizard.update(cx, |wizard, cx| {
+                wizard.saving = false;
+                wizard.stage = Stage::Saved;
+                cx.notify();
+            });
+        })
+        .expect("test window open");
+        cx.run_until_parked();
+        assert!(
+            cx.update_window(window.into(), |_, _, _| ()).is_err(),
+            "the window closes once the save finishes"
+        );
+    }
 }

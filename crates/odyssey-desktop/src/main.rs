@@ -90,7 +90,7 @@ fn main() {
     // loaded is dealt with here, before anything can load it again.
     sdk_install::finish_pending();
 
-    gpui::application()
-        .with_assets(gpui::assets::Assets)
-        .run(shell::launch);
+    let app = gpui::application().with_assets(gpui::assets::Assets);
+    app.on_reopen(shell::activate_main);
+    app.run(shell::launch);
 }

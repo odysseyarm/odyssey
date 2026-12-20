@@ -3,10 +3,20 @@
 //! Linux talks to the `StatusNotifier` host through ksni. Other platforms use tray-icon. Both send
 //! [`TrayCommand`]s to the GPUI side, which raises the main window or quits.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use futures::StreamExt as _;
 use futures::channel::mpsc::UnboundedSender;
-use gpui::{AnyWindowHandle, App, AppContext as _};
+use gpui::App;
 use tokio_util::sync::CancellationToken;
+
+static SHOWN: AtomicBool = AtomicBool::new(false);
+
+/// Whether the tray icon registered, so closing the window leaves a way back.
+#[cfg(not(windows))]
+pub(crate) fn shown() -> bool {
+    SHOWN.load(Ordering::Relaxed)
+}
 
 /// What the tray asks of the app. Tray callbacks run on foreign threads, so
 /// they only send these and the GPUI side acts on them.
@@ -45,21 +55,14 @@ fn tray_image() -> TrayImage {
 /// Builds the tray icon and its menu and acts on its clicks for as long as the
 /// app runs. Closing the window only puts it away, so the tray is the way back.
 /// Quitting from the tray cancels `cancellation_token` and ends the app.
-pub(crate) fn start(cancellation_token: CancellationToken, window: AnyWindowHandle, cx: &mut App) {
+pub(crate) fn start(cancellation_token: CancellationToken, cx: &mut App) {
     let (commands, mut received) = futures::channel::mpsc::unbounded();
     platform::start(cancellation_token.clone(), commands, cx);
 
     cx.spawn(async move |cx| {
         while let Some(command) = received.next().await {
             match command {
-                TrayCommand::Show => {
-                    let shown = cx.update_window(window, |_, window, _| {
-                        crate::window_visibility::raise(window);
-                    });
-                    if shown.is_err() {
-                        tracing::warn!("The tray could not show the window: it is closed");
-                    }
-                }
+                TrayCommand::Show => cx.update(crate::shell::activate_main),
                 TrayCommand::Quit => {
                     cancellation_token.cancel();
                     cx.update(|cx| cx.quit());
@@ -164,6 +167,7 @@ mod platform {
                     return;
                 }
             };
+            super::SHOWN.store(true, super::Ordering::Relaxed);
             cancellation_token.cancelled().await;
         });
     }
@@ -291,6 +295,7 @@ mod platform {
             #[cfg(windows)]
             notice: Some(commands.clone()),
         });
+        super::SHOWN.store(true, super::Ordering::Relaxed);
         TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
             if let TrayIconEvent::Click {
                 button: MouseButton::Left,
