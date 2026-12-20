@@ -1,0 +1,46 @@
+name: Desktop eval
+
+# Evaluate the derivations desktop-release.yml builds after merge. Pull request
+# CI never builds them, so a missing firmware git hash or a stale lock file
+# would otherwise first fail on master. Evaluation takes seconds and builds nothing.
+# The job name `desktop-eval` is stable so the master ruleset can require it.
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  pull_request:
+  merge_group:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  desktop-eval:
+    name: desktop-eval
+    runs-on: ubuntu-latest
+    env:
+      GIT_CONFIG_COUNT: '1'
+      GIT_CONFIG_KEY_0: url.https://x-access-token:${{ secrets.ODYSSEY_CV_TOKEN }}@github.com/odysseyarm/odyssey-cv.git.insteadOf
+      GIT_CONFIG_VALUE_0: ssh://git@github.com/odysseyarm/odyssey-cv.git
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: ./.github/actions/impact
+        id: impact
+      - uses: ./.github/actions/setup-nix
+        if: steps.impact.outputs.desktop == 'true'
+      - name: Evaluate desktop release targets
+        if: steps.impact.outputs.desktop == 'true'
+        run: |
+          for target in desktop-nixos desktop-appimage desktop-windows; do
+            nix eval --raw ".#$target.drvPath"
+            echo
+          done
