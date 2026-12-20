@@ -80,6 +80,10 @@ pub(super) struct SettingsForm {
     pub(super) paj_near_field: PajState,
     pub(super) paj_wide_field: PajState,
     pub(super) pag: PagState,
+    /// The PAG fields as last read from the tracker. Fields still equal to it are not written,
+    /// because the tracker moves exposure and gain by itself, and writing back a stale reading
+    /// would make that drift the stored setting.
+    pub(super) pag_loaded: PagState,
     pub(super) status: OpStatus,
     pub(super) loading: bool,
     /// Empty fields before the first read are "not loaded yet", not "invalid".
@@ -141,6 +145,7 @@ pub(super) struct WriteJob {
     device: Device,
     general: GeneralValues,
     sensors: Option<SensorValues>,
+    pag_loaded: PagState,
     persist: bool,
 }
 
@@ -184,7 +189,10 @@ impl SettingsForm {
                 self.paj_near_field = paj_load_defaults(NEAR_FIELD_PORT);
                 self.paj_wide_field = paj_load_defaults(WIDE_FIELD_PORT);
             }
-            Some(SensorFamily::Pag) => self.pag = pag_load_defaults(),
+            Some(SensorFamily::Pag) => {
+                self.pag = pag_load_defaults();
+                self.pag_loaded = PagState::default();
+            }
         }
         self.hydrated = true;
         self.status = OpStatus::Done(
@@ -224,7 +232,10 @@ impl SettingsForm {
                 self.paj_near_field = *near_field;
                 self.paj_wide_field = *wide_field;
             }
-            Some(Ok(SensorFields::Pag(state))) => self.pag = state,
+            Some(Ok(SensorFields::Pag(state))) => {
+                self.pag_loaded = state.clone();
+                self.pag = state;
+            }
             // A failed reload must not leave an apparently valid stale sensor
             // snapshot available for the next save.
             Some(Err(())) => match outcome.sensors_family {
@@ -232,7 +243,10 @@ impl SettingsForm {
                     self.paj_near_field = PajState::default();
                     self.paj_wide_field = PajState::default();
                 }
-                Some(SensorFamily::Pag) => self.pag = PagState::default(),
+                Some(SensorFamily::Pag) => {
+                    self.pag = PagState::default();
+                    self.pag_loaded = PagState::default();
+                }
                 None => {}
             },
             None => {}
@@ -279,6 +293,7 @@ impl SettingsForm {
                 device: target.device.clone(),
                 general,
                 sensors,
+                pag_loaded: self.pag_loaded.clone(),
                 persist,
             }),
             Err(issues) => {
@@ -409,7 +424,7 @@ async fn try_write(job: WriteJob) -> Result<OpStatus, OpStatus> {
             )
         })?;
 
-    write_sensors(&client, job.sensors).await?;
+    write_sensors(&client, job.sensors, &job.pag_loaded).await?;
 
     // Flash last: it persists whatever the device currently holds, so it
     // must only run once every write above has succeeded.
@@ -428,6 +443,7 @@ async fn try_write(job: WriteJob) -> Result<OpStatus, OpStatus> {
 async fn write_sensors(
     client: &DeviceClient,
     sensors: Option<SensorValues>,
+    pag_loaded: &PagState,
 ) -> Result<(), OpStatus> {
     let sensor_failure = |error: eros::ErrorUnion| {
         write_failure(
@@ -449,7 +465,7 @@ async fn write_sensors(
             }
         }
         Some(SensorValues::Pag(values)) => {
-            pag_apply_to_device(client, &values)
+            pag_apply_to_device(client, &values, pag_validate(pag_loaded).ok().as_ref())
                 .await
                 .map_err(sensor_failure)?;
         }

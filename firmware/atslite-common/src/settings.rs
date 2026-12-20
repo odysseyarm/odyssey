@@ -160,7 +160,7 @@ pub async fn init_nodes() -> Settings {
     Settings {
         ble_bonds: bonds,
         general: h_general.unwrap().load(),
-        pag: h_pag.unwrap().load(),
+        pag: h_pag.unwrap().load().with_defaults_for_zero(),
     }
 }
 
@@ -602,6 +602,30 @@ impl Default for PagSettings {
     }
 }
 
+impl PagSettings {
+    /// Replaces fields whose register value of 0 disables the sensor or means something else
+    /// than it says with their defaults: frame rate, gain, exposure time (the register's 0
+    /// means 1000 µs) and the area upper bound. Flash that holds such a value, from any
+    /// earlier write, then cannot stop tracking at boot.
+    #[must_use]
+    pub fn with_defaults_for_zero(mut self) -> Self {
+        let default = Self::default();
+        if self.frame_rate == 0 {
+            self.frame_rate = default.frame_rate;
+        }
+        if self.gain == 0 {
+            self.gain = default.gain;
+        }
+        if self.exposure & 0x7F == 0 {
+            self.exposure = (self.exposure & 0x80) | (default.exposure & 0x7F);
+        }
+        if self.area_max == 0 {
+            self.area_max = default.area_max;
+        }
+        self
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use cfg_noodle::minicbor::{self, Encode};
@@ -729,5 +753,34 @@ mod tests {
         entry.is_bonded = true;
         entry.irk = Some([0; 16]);
         assert_eq!(ble_bond_to_bond_infos(&entry, None).count(), 0);
+    }
+
+    #[test]
+    fn zero_pag_values_fall_back_to_defaults_and_valid_ones_stay() {
+        let default = super::PagSettings::default();
+        let zeroed = super::PagSettings {
+            frame_rate: 0,
+            gain: 0,
+            exposure: 0x80,
+            area_max: 0,
+            ..default.clone()
+        }
+        .with_defaults_for_zero();
+        assert_eq!(zeroed.frame_rate, default.frame_rate);
+        assert_eq!(zeroed.gain, default.gain);
+        assert_eq!(zeroed.exposure, default.exposure);
+        assert_eq!(zeroed.area_max, default.area_max);
+        let kept = super::PagSettings {
+            frame_rate: 90,
+            gain: 2,
+            exposure: 0x05,
+            area_max: 40,
+            ..default
+        };
+        let after = kept.with_defaults_for_zero();
+        assert_eq!(
+            (after.frame_rate, after.gain, after.exposure, after.area_max),
+            (90, 2, 0x05, 40)
+        );
     }
 }

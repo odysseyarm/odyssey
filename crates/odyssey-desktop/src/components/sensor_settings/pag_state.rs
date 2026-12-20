@@ -87,7 +87,7 @@ pub(super) struct PagValues {
 
 pub(super) fn pag_validate(state: &PagState) -> Result<PagValues, Vec<FieldIssue>> {
     let mut check = FieldChecker::default();
-    let fps = check.check_u8(PAG_FPS, &state.fps);
+    let fps = check.check_u8_in(PAG_FPS, &state.fps, 1..=u8::MAX);
     let exposure_us = check.check_u16_up_to(PAG_EXPOSURE, &state.exposure_us, PAG_MAX_EXPOSURE_US);
     let gain = check.check_u8_in(PAG_GAIN, &state.gain, PAG_GAIN_RANGE);
     let light_threshold = check.check_u8(PAG_LIGHT, &state.light_threshold);
@@ -126,18 +126,32 @@ pub(super) fn pag_validate(state: &PagState) -> Result<PagValues, Vec<FieldIssue
 pub(super) async fn pag_apply_to_device(
     client: &DeviceClient,
     values: &PagValues,
+    loaded: Option<&PagValues>,
 ) -> eros::Result<()> {
     let registers = Registers::new(client, NEAR_FIELD_PORT);
-    registers.write(FPS, values.fps).await?;
-    registers
-        .write(EXPOSURE, encode_exposure(values.exposure_us))
-        .await?;
-    registers.write(GAIN, values.gain).await?;
-    registers
-        .write(LIGHT_THRESHOLD, values.light_threshold)
-        .await?;
-    registers.write_u16(AREA_LOWER, values.area_lower).await?;
-    registers.write_u16(AREA_UPPER, values.area_upper).await?;
+    let changed = |field: fn(&PagValues) -> u32| loaded.is_none_or(|l| field(l) != field(values));
+    if changed(|v| u32::from(v.fps)) {
+        registers.write(FPS, values.fps).await?;
+    }
+    if changed(|v| u32::from(v.exposure_us)) {
+        registers
+            .write(EXPOSURE, encode_exposure(values.exposure_us))
+            .await?;
+    }
+    if changed(|v| u32::from(v.gain)) {
+        registers.write(GAIN, values.gain).await?;
+    }
+    if changed(|v| u32::from(v.light_threshold)) {
+        registers
+            .write(LIGHT_THRESHOLD, values.light_threshold)
+            .await?;
+    }
+    if changed(|v| u32::from(v.area_lower)) {
+        registers.write_u16(AREA_LOWER, values.area_lower).await?;
+    }
+    if changed(|v| u32::from(v.area_upper)) {
+        registers.write_u16(AREA_UPPER, values.area_upper).await?;
+    }
     Ok(())
 }
 
