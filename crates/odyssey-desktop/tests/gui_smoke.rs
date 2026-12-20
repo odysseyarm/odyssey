@@ -320,4 +320,41 @@ fn calibration_input_dialog_and_sidebar_use_real_widgets() {
     client
         .screenshot(&desktop.artifacts.join("setup.png"))
         .expect("capture actual setup page");
+    #[cfg(windows)]
+    check_close_to_tray(&desktop.child, &runtime);
+}
+
+#[cfg(windows)]
+#[expect(unsafe_code, reason = "the smoke test observes the native window")]
+fn check_close_to_tray(child: &Child, runtime: &tokio::runtime::Runtime) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        FindWindowW, GetWindowThreadProcessId, IsWindowVisible, PostMessageW, WM_CLOSE,
+    };
+    use windows_sys::w;
+
+    // SAFETY: the class filter is optional and the title is a terminated UTF-16 string.
+    let window = unsafe { FindWindowW(std::ptr::null(), w!("Odyssey")) };
+    let mut pid = 0;
+    // SAFETY: pid is writable and an invalid window leaves it at zero.
+    unsafe { GetWindowThreadProcessId(window, &raw mut pid) };
+    assert_eq!(pid, child.id(), "only close the window owned by this test");
+    let wait_visible = |visible| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        // SAFETY: IsWindowVisible accepts a window handle and returns zero if it is stale.
+        while (unsafe { IsWindowVisible(window) } != 0) != visible {
+            assert!(Instant::now() < deadline, "expected visible={visible}");
+            thread::sleep(Duration::from_millis(50));
+        }
+    };
+    wait_visible(true);
+    // SAFETY: WM_CLOSE carries no pointers and targets the test's own window.
+    assert_ne!(unsafe { PostMessageW(window, WM_CLOSE, 0, 0) }, 0);
+    wait_visible(false);
+    runtime.block_on(async {
+        let hub = odyssey_hub_client::client::Client::connect()
+            .await
+            .expect("the hub stays running after close");
+        hub.bring_to_front().await.expect("ask Odyssey to reopen");
+    });
+    wait_visible(true);
 }
