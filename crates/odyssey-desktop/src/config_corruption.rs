@@ -1,3 +1,5 @@
+//! The dialog shown when the hub server found unreadable config files at startup.
+
 use gpui::{
     Context, InteractiveElement as _, IntoElement, ParentElement as _, Render,
     StatefulInteractiveElement as _, Styled as _, Window, div, px,

@@ -1,3 +1,5 @@
+//! Reads and writes sensor registers through the hub, one byte per call.
+
 use odyssey_hub_client::client::DeviceClient;
 
 /// Sensor ports on the device: the near-field sensor and the wide-field one.

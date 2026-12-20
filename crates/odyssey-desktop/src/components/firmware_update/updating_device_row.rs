@@ -1,3 +1,5 @@
+//! The row shown for a device whose update is running while the hub does not list it.
+
 use gpui::{AnyElement, IntoElement as _, ParentElement as _, Styled as _, div, px};
 
 use super::update_manager::FirmwareUpdateManager;

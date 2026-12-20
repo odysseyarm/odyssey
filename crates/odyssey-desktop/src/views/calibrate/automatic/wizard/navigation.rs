@@ -95,8 +95,8 @@ impl Wizard {
         Self::refresh_saved_screens(cx);
     }
 
-    /// Calibrate another screen: back to Setup with the screen number chosen afresh and
-    /// the size cleared, since it described the last screen.
+    /// Goes back to Setup to calibrate another screen, with the screen number chosen afresh
+    /// and the size cleared, since it described the last screen.
     pub(crate) fn calibrate_another(&mut self, cx: &mut Context<Self>) {
         self.screen_choice = None;
         self.size_text.clear();

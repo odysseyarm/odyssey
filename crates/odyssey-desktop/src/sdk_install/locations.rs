@@ -1,3 +1,6 @@
+//! Where the app keeps its own copy of the camera SDK: beside the executable from the full
+//! installer, or under the app's data folder from a download.
+
 use std::path::{Path, PathBuf};
 
 use odyssey_autocalib::orbbec::LIBRARY_NAME;

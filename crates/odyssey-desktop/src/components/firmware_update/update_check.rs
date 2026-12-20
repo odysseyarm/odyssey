@@ -124,8 +124,9 @@ pub(super) fn check_for_update_with_bootloader(
                     fw.version
                         .parse::<FirmwareVersion>()
                         .is_ok_and(|available| {
-                            // Manifest selection enforces bootloader, netcore, and desktop floors;
-                            // local Dev identity cannot suppress selected published firmware by version.
+                            // Manifest selection already enforces the bootloader, net core and
+                            // Desktop floors. A local Dev build is offered any published release
+                            // that differs from it, whatever the version order.
                             (installed.channel
                                 == odyssey_hub_common::firmware_version::FirmwareChannel::Dev
                                 && available != installed)

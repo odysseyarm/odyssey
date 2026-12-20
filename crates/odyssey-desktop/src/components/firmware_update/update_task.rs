@@ -61,18 +61,20 @@ use crate::runtime;
 const REBOOT_SETTLE_DELAY: Duration = Duration::from_millis(500);
 /// How long the device gets to reappear in application mode after flashing.
 const APP_MODE_TIMEOUT: Duration = Duration::from_secs(15);
-/// Allow the hub's control connection to read the returning application's version.
+/// How long the hub's control connection gets to read the returning application's version.
 const APP_VERSION_TIMEOUT: Duration = Duration::from_secs(15);
 const APP_VERSION_POLL_INTERVAL: Duration = Duration::from_millis(200);
+/// How long a unit updated over OTA gets to come back after it reboots.
+///
 /// A unit updated over the radio has to be found and linked again after it reboots: the
 /// hub backs off 10 s after a link ends, scans every few seconds, and a link takes up to
 /// 30 s to open. Measured over the system adapter: 18 s. A wired unit re-enumerates and
 /// the hub opens it again, and a bootloader round adds stage1's trial swap of the new
-/// stage2 before the unit reports; neither is measured, and both are assumed to fit in the
+/// stage2 before the unit reports. Neither is measured, and both are assumed to fit in the
 /// radio bound.
 const OTA_RECONNECT_TIMEOUT: Duration = Duration::from_secs(90);
 
-/// Start a firmware update on the tokio runtime, outside any component's
+/// Starts a firmware update on the tokio runtime, outside any component's
 /// lifetime. Does nothing when an update for the device is already running.
 pub(super) fn start_firmware_update(
     manager: FirmwareUpdateManager,
@@ -112,8 +114,10 @@ pub(super) fn start_firmware_update(
     spawn_claimed(claim, manager, device_uuid, job);
 }
 
-/// Continue the update of a unit that came back in stage2 DFU mode with a record, without a
-/// click. Does nothing when an update for the device is already running, or when the release
+/// Continues the update of a unit that came back in stage2 DFU mode with a record, without a
+/// click.
+///
+/// Does nothing when an update for the device is already running, or when the release
 /// this build offers is not the one the record names.
 pub(super) fn resume_firmware_update(
     manager: FirmwareUpdateManager,
@@ -153,7 +157,7 @@ pub(super) fn resume_firmware_update(
     spawn_claimed(claim, manager, device_uuid, job);
 }
 
-/// Run `job` with its claim outside any component's lifetime. Catch panics here because
+/// Runs `job` with its claim outside any component's lifetime. Panics are caught here because
 /// nobody awaits the detached task's handle.
 fn spawn_claimed(
     claim: UpdateClaim,
@@ -507,8 +511,8 @@ fn finish_update(
 
 /// Updates an ATS Lite through its OTA receiver, with the images already downloaded.
 ///
-/// Refuses unless the unit reports a bootloader at the floor; see
-/// `RADIO_OTA_MIN_BOOTLOADER`. The reported version is what `send` checks the
+/// Refuses unless the unit reports a bootloader at the floor
+/// (`RADIO_OTA_MIN_BOOTLOADER`). The reported version is what `send` checks the
 /// entry's `requires_bootloader` against, and a release that needs a newer one is
 /// preceded by a round that stages the release's stage2 bootloader. Unlike the DFU
 /// path this ignores the update-step plan: `send` decides from the unit's own status
@@ -651,8 +655,8 @@ impl OtaTransport for HubOtaTransport<'_> {
 }
 
 impl DfuSession<'_> {
-    /// Detach into the bootloader if needed, update the bootloader when the release
-    /// calls for it, write the application to the inactive bank, and wait for the
+    /// Detaches into the bootloader if needed, updates the bootloader when the release
+    /// calls for it, writes the application to the inactive bank, and waits for the
     /// device to come back running it.
     async fn write_application(
         &self,
@@ -742,7 +746,9 @@ impl DfuSession<'_> {
     }
 }
 
-/// Verify the requested unit's live control connection or DFU-only USB runtime descriptor.
+/// The reported firmware version and identity of `uuid`, if the hub lists it with a live control
+/// connection or, unless `require_control` is set, with only its application's DFU runtime
+/// descriptor.
 fn reported_application_version(
     devices: &[Device],
     uuid: [u8; 6],

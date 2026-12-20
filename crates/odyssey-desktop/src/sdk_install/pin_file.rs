@@ -1,3 +1,5 @@
+//! The SDK version, download and files this build is pinned to, read from `orbbec-sdk.json`.
+
 use std::sync::LazyLock;
 
 use odyssey_autocalib::orbbec::SdkVersion;

@@ -1,3 +1,5 @@
+//! Reads and checks every image an update writes, before the device is detached.
+
 use std::collections::HashMap;
 
 use eros::Context as _;
@@ -87,8 +89,10 @@ fn validate_image_size(name: &str, actual: usize, expected: u64) -> eros::Result
 }
 
 impl Downloads {
+    /// Reads every image the update may write, before anything detaches the device.
+    ///
     /// Which bank to write is only readable once the bootloader is running, so
-    /// read both candidates up front. Detaching is the point of no return: the
+    /// both candidates are read up front. Detaching is the point of no return: the
     /// app marks the boot state for DFU before resetting, and only a completed
     /// update clears that mark, so a read that fails after the detach leaves the
     /// device in the bootloader across every later reboot. The same holds for the

@@ -1,3 +1,6 @@
+//! The live image window of one device: camera and frame rate choice, start and stop, and the
+//! latest picture.
+
 use std::time::{Duration, Instant};
 
 use gpui::component::button::Button;

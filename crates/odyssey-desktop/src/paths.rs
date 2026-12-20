@@ -1,3 +1,5 @@
+//! Directories for files Desktop owns: its logs and a downloaded camera SDK.
+
 use std::path::PathBuf;
 
 /// Name of the app's directory under %LOCALAPPDATA%.

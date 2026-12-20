@@ -1,3 +1,9 @@
+//! App-wide selection and calibration state that the pages share.
+//!
+//! [`Workspace`] holds the selected tracker, the display list, each tracker's alignment state, and
+//! which saved screen calibration belongs to which display, as read from the hub's config files.
+//! The shell makes it a GPUI global through [`WorkspaceHandle`].
+
 use std::collections::HashMap;
 
 use gpui::{AppContext as _, Context, Entity, Global, Subscription, Task};

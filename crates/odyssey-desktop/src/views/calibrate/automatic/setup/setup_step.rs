@@ -1,5 +1,4 @@
-//! Step 1: what is being calibrated, which screen, which camera, and how big
-//! it is (known from the display, typed in, or left to the camera).
+//! The Setup page: the kind chooser, screen, camera and size sections, and the camera SDK rows.
 
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, FocusHandle, IntoElement, ParentElement as _,

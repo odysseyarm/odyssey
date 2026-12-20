@@ -1,8 +1,10 @@
+//! The device's general config: the impact threshold and the minimum gap between impacts.
+
 use odyssey_hub_client::client::DeviceClient;
 
 use super::field_issue::{FieldChecker, FieldIssue};
 
-/// Config `kind` ids understood by the hub's read/write config calls.
+/// Config `kind` ids understood by the hub's read and write config calls.
 pub(super) const IMPACT_THRESHOLD_CONFIG: u8 = 0;
 pub(super) const SUPPRESS_CONFIG: u8 = 1;
 
@@ -35,7 +37,7 @@ pub(super) fn general_validate(
     })
 }
 
-/// Write the general config. Callers validate first, so a typo in one field
+/// Writes the general config. Callers validate first, so a typo in one field
 /// cannot leave the device holding a half-applied set.
 pub(super) async fn write_general_config(
     client: &DeviceClient,

@@ -1,3 +1,9 @@
+//! The text behind the Device Settings form, and the jobs that load it from and write it to a
+//! device through the hub.
+//!
+//! Writes validate every field first, and a save flashes the settings only after every register
+//! write succeeded.
+
 use std::fmt::Display;
 
 use odyssey_hub_client::client::{Client, DeviceClient};
@@ -36,9 +42,10 @@ impl LoadTarget {
     }
 }
 
-/// A complete sensor snapshot, validated before the first device write. Reading
-/// the form between RPCs would mix later edits into an in-flight save, or apply
-/// general/near-field settings before discovering an invalid wide-field value.
+/// A complete sensor snapshot, validated before the first device write.
+///
+/// Reading the form between RPCs would mix later edits into an in-flight save, or apply
+/// general or near-field settings before discovering an invalid wide-field value.
 enum SensorValues {
     Paj {
         near_field: PajValues,

@@ -1,3 +1,6 @@
+//! The shot delay setting of the zero window, read from and written to the tracker through the
+//! hub.
+
 use std::time::Duration;
 
 use gpui::component::input::Input;

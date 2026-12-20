@@ -1,3 +1,6 @@
+//! One device driven through USB DFU: detaching into the bootloader, writing images with
+//! progress, and waiting for the device to come back.
+
 use std::time::{Duration, Instant};
 
 use backon::Retryable as _;
@@ -44,7 +47,7 @@ impl DfuSession<'_> {
         self.manager.records().mark_written(self.uuid, image);
     }
 
-    /// Poll until the device enumerates in application mode, `false` on timeout.
+    /// Polls until the device enumerates in application mode. Returns `false` on timeout.
     pub(super) async fn wait_for_app_mode(&self, timeout: Duration) -> bool {
         let backoff = poll_window(timeout, APP_MODE_POLL_INTERVAL);
         tokio::time::sleep(APP_MODE_POLL_INTERVAL).await;
@@ -58,7 +61,7 @@ impl DfuSession<'_> {
         .is_ok()
     }
 
-    /// Put the device into DFU mode, detaching it first when it is running its
+    /// Puts the device into DFU mode, detaching it first when it is running its
     /// application.
     pub(super) async fn enter_dfu(&self) -> eros::Result<()> {
         // The application also exposes a DFU interface (for the runtime descriptor
@@ -94,7 +97,7 @@ impl DfuSession<'_> {
         Ok(())
     }
 
-    /// Write one image to a DFU alt setting, publishing progress as it goes. A refusal
+    /// Writes one image to a DFU alt setting, publishing progress as it goes. A refusal
     /// by the bootloader is an error.
     pub(super) async fn flash_with_progress(
         &self,
@@ -116,7 +119,7 @@ impl DfuSession<'_> {
         }
     }
 
-    /// Write one image to a DFU alt setting, publishing progress as it goes. The caller
+    /// Writes one image to a DFU alt setting, publishing progress as it goes. The caller
     /// handles [`Flashed::Refused`], which leaves the unit in update mode untouched.
     pub(super) async fn flash_staged(
         &self,
@@ -170,7 +173,7 @@ impl DfuSession<'_> {
         Ok(Flashed::Written)
     }
 
-    /// Poll until the device stops enumerating as a bootloader, `false` on timeout.
+    /// Polls until the device stops enumerating as a bootloader. Returns `false` on timeout.
     pub(super) async fn wait_for_bootloader_reset(&self, timeout: Duration) -> bool {
         (|| async {
             ready(!firmware::is_device_in_dfu_mode(
@@ -182,12 +185,13 @@ impl DfuSession<'_> {
         .is_ok()
     }
 
-    /// Wait for a device that has just reset to come back and put it in DFU mode,
+    /// Waits for a device that has just reset to come back and puts it in DFU mode,
     /// whichever way it returns: still in the bootloader, or running the
-    /// application, which then gets detached again. A bootloader that finishes its
-    /// work (swapping itself in, copying the net core) boots the application unless
-    /// something asks for DFU, so the unit has to be taken back in rather than
-    /// waited for.
+    /// application, which then gets detached again.
+    ///
+    /// A bootloader that finishes its work (swapping itself in, copying the net core) boots
+    /// the application unless something asks for DFU, so the unit has to be taken back in
+    /// rather than waited for.
     pub(super) async fn return_to_dfu(&self, timeout: Duration) -> eros::Result<()> {
         let backoff = poll_window(timeout, RETURN_TO_DFU_POLL_INTERVAL);
         tokio::time::sleep(RETURN_TO_DFU_POLL_INTERVAL).await;

@@ -1,4 +1,7 @@
-//! Radio ownership is independent of screen/tracker assignment.
+//! The radio each accessory connects through (this computer's Bluetooth or a dongle), and the
+//! controls that choose it.
+//!
+//! Which radio owns an accessory does not depend on its screen or tracker assignment.
 
 use super::*;
 

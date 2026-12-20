@@ -1,3 +1,6 @@
+//! Dongle firmware updates: the dongles found on USB, the release each is offered, and the cards
+//! that show and start them.
+
 use std::collections::HashMap;
 use std::time::Instant;
 

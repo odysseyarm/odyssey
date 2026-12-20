@@ -1,3 +1,5 @@
+//! The tuning widgets for the PAG sensor.
+
 use gpui::component::input::InputState;
 use gpui::{
     App, Context, Entity, IntoElement, ParentElement as _, Styled as _, Subscription, Window, div,

@@ -1,3 +1,6 @@
+//! The net core (BLE controller) step of a DFU update: writing the image, waiting for the copy
+//! into net flash, and checking the version the device then reports.
+
 use std::future;
 use std::time::Duration;
 
@@ -48,7 +51,7 @@ fn reported_netcore_version(devices: &[Device], uuid: [u8; 6]) -> Option<semver:
         .map(|d| semver_of(d.netcore_version).unwrap_or(semver::Version::new(0, 0, 0)))
 }
 
-/// Poll the hub's device list until the net core reports exactly `published`.
+/// Polls the hub's device list until the net core reports exactly `published`.
 ///
 /// The hub rereads the version each time the device reconnects, so a reading
 /// from before the reset can only be a mismatch, never a false match: the old
@@ -86,7 +89,7 @@ pub(super) async fn wait_for_netcore_version(
 }
 
 impl DfuSession<'_> {
-    /// Write the net core image and wait for the device to be back in DFU mode.
+    /// Writes the net core image and waits for the device to be back in DFU mode.
     ///
     /// Completing the download only means the bootloader has the image staged. The
     /// device resets, and the stage2 bootloader starts the net core bootloader,

@@ -1,3 +1,6 @@
+//! The states of a firmware update, from the availability check to the result, and their
+//! wording.
+
 use super::update_notes::{HeldBack, NetCoreBlocked};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -79,8 +82,10 @@ pub(super) fn percent_complete(progress: usize, total: usize) -> usize {
 }
 
 impl FirmwareUpdateState {
-    /// The states before an update starts. The availability check owns these;
-    /// update lifecycle owns every later state, including its final result.
+    /// Whether this is a state from before an update starts.
+    ///
+    /// The availability check owns those states. The update itself owns every later state,
+    /// including its final result.
     pub(super) fn is_before_update(&self) -> bool {
         matches!(
             self,

@@ -1,3 +1,5 @@
+//! The remote control's web page, rendered on the server with Dioxus for each reply.
+
 use axum::response::{Html, IntoResponse as _, Response};
 use dioxus::prelude::*;
 

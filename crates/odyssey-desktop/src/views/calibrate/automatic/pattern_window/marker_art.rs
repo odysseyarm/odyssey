@@ -1,3 +1,6 @@
+//! Draws one marker for the placement guide, turned to its place: the front with its aperture and
+//! the edge number that faces the picture, or the back while the marker turns over.
+
 use gpui::{AnyElement, FontWeight, IntoElement as _, ParentElement as _, Styled as _, div, px};
 
 use crate::theme::Palette;

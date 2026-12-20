@@ -1,3 +1,5 @@
+//! The status line under the settings panel that reports the last load or write.
+
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, ClickEvent, InteractiveElement as _, IntoElement as _, ParentElement as _,
@@ -22,7 +24,7 @@ pub(super) enum OpStatus {
     },
 }
 
-/// Turn a transport/RPC failure into something a customer can act on.
+/// Turns a transport or RPC failure into something a customer can act on.
 ///
 /// Register access needs an active events connection. A USB control interface
 /// alone does not imply that sensor data is connected.

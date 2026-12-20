@@ -411,7 +411,8 @@ pub(crate) fn activate_main(cx: &mut App) {
 pub(crate) fn show_calibration(args: Option<cli::CalibrateArgs>, cx: &mut App) {
     let main = cx.global::<MainWindow>();
     let (window, shell) = (main.window, main.shell.clone());
-    // Deferred effects can flush inside an X11 platform borrow; use the next executor turn.
+    // Deferred effects can flush inside an X11 platform borrow, so this waits for the next
+    // executor turn.
     cx.spawn(async move |cx| {
         let _ = window.update(cx, |_, window, cx| {
             shell.update(cx, |shell, cx| shell.begin_calibration(args, window, cx));
@@ -487,7 +488,7 @@ pub(crate) fn launch(cx: &mut App) {
         ..Default::default()
     };
     let (window, shell) = match gpui::open_window(options, cx, |window, cx| {
-        // Closing the window only hides it, so the tray is the way back.
+        // Closing the window only minimizes it, so the tray is the way back.
         window.on_window_should_close(cx, |window, _| {
             window.minimize_window();
             false

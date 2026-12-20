@@ -1,3 +1,8 @@
+//! The remote control's HTTPS server, on port 8765 of a private IPv4 address.
+//!
+//! It accepts only private IPv4 peers and requests for its own host and origin, gives each paired
+//! device a token in a cookie, and forwards every request to the UI side as a `Request`.
+
 use std::io::Cursor;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;

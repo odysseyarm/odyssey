@@ -1,4 +1,6 @@
-//! Policy failures stay visible because they force offline mode.
+//! The warning on Setup that lists the administrator policy sources that could not be read.
+//!
+//! The warning stays up while any remain, because an unreadable policy turns offline mode on.
 
 use gpui::{
     AnyElement, InteractiveElement as _, IntoElement as _, ParentElement as _, Styled as _,

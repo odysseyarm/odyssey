@@ -1,4 +1,7 @@
-//! Setup workspace and connected device details, sharing display and tracker selection.
+//! The Setup page: the display, tracker and aim cards, and the connected devices with their
+//! details.
+//!
+//! It shares the display and tracker selection with the other pages through the workspace.
 
 mod app_update_notice;
 mod connected_device_row;

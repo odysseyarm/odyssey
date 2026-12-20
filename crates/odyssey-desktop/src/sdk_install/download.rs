@@ -1,3 +1,5 @@
+//! Downloads the pinned SDK archive, checks its size and hashes, and unpacks the listed files.
+
 use std::io::{Cursor, Read as _};
 use std::path::Path;
 use std::time::Duration;

@@ -1,3 +1,5 @@
+//! The bootloader step of a DFU update: writing a newer bootloader and checking that it runs.
+
 use std::time::Duration;
 
 use eros::Context as _;
@@ -15,8 +17,8 @@ const BOOTLOADER_RESET_TIMEOUT: Duration = Duration::from_secs(15);
 const BOOTLOADER_RETURN_TIMEOUT: Duration = Duration::from_secs(30);
 
 impl DfuSession<'_> {
-    /// Bring the bootloader to the release the update carries, when it is behind or
-    /// the application needs a newer one, and leave the device in DFU mode.
+    /// Brings the bootloader to the release the update carries, when it is behind or
+    /// the application needs a newer one, and leaves the device in DFU mode.
     ///
     /// This runs before anything else is written. The bootloader performs the
     /// net-core copy and owns the application bank writes, so a fix to either only

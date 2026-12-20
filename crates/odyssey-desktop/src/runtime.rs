@@ -2,7 +2,7 @@
 //!
 //! GPUI runs its own executor on the main thread and does not provide a tokio
 //! reactor, but the hub client, server and `nusb` need one. Work that needs
-//! tokio goes through [`spawn`]; the returned handle can be awaited from a GPUI
+//! tokio goes through [`spawn`]. The returned handle can be awaited from a GPUI
 //! task, since a tokio `JoinHandle` does not care which executor polls it.
 
 use std::sync::OnceLock;

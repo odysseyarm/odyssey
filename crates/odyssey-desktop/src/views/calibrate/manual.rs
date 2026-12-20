@@ -1,3 +1,8 @@
+//! Manual calibration: the tracker is held still on a series of targets drawn on the screen.
+//!
+//! The fit is saved as the screen's calibration and the tracker's zero. In sight-only mode it
+//! calibrates just the tracker's sight offset against the display's saved calibration.
+
 mod hold;
 
 use futures::StreamExt as _;
@@ -146,7 +151,8 @@ impl ManualView {
         view
     }
 
-    /// Fills the diagonal from the display's saved calibration, else its EDID, unless the player typed one first.
+    /// Fills the diagonal from the display's saved calibration, else its EDID, unless the player
+    /// typed one first.
     fn read_size(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let key = self.workspace.read(cx).monitors.read(cx).selected_key();
         if self.sight_only || key == self.size_source {

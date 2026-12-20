@@ -1,3 +1,6 @@
+//! Runs one dongle's firmware update or setup on the tokio runtime, then waits for the dongle to
+//! come back reporting the expected version.
+
 use std::panic::AssertUnwindSafe;
 use std::time::{Duration, Instant};
 

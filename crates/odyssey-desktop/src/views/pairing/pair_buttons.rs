@@ -110,8 +110,10 @@ impl PairingControls {
         &self.state.status
     }
 
-    /// Reserve the row before spawning: a cancel or clear must not overtake
-    /// an in-flight start, and repeated clicks must not send duplicate commands.
+    /// Reserves the row before spawning, and returns `false` if a command is already pending.
+    ///
+    /// A cancel or clear must not overtake an in-flight start, and repeated clicks must not
+    /// send duplicate commands.
     fn reserve(&mut self, cx: &mut Context<'_, Self>) -> bool {
         if self.state.command_pending {
             return false;

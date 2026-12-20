@@ -1,6 +1,8 @@
-//! Step 5: the result. The camera picture with the fitted screen outline and
-//! marker positions, the measured size, a green/amber/red verdict, and Save.
-//! Then the success screen with what to do next.
+//! Step 5: the result, and the success screen once it is saved.
+//!
+//! The review shows the camera picture with the fitted screen outline and marker positions, the
+//! measured size, a green, amber or red verdict, and Save. The success screen says what to do
+//! next.
 
 mod notices;
 mod result_overlay;

@@ -1,3 +1,9 @@
+//! The TLS certificate and key the remote server presents.
+//!
+//! They come from the files named by `ODYSSEY_REMOTE_CERT` and `ODYSSEY_REMOTE_KEY`, or else from
+//! a self-signed certificate for the listening address, generated once and kept in a `remote`
+//! folder beside the log folder.
+
 use std::fs;
 use std::io::{self, Write as _};
 use std::net::Ipv4Addr;

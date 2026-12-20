@@ -1,3 +1,6 @@
+//! Notes on a firmware release the unit cannot take yet, because Desktop or the net core is too
+//! old.
+
 use gpui::{
     AnyElement, InteractiveElement as _, IntoElement as _, ParentElement as _,
     StatefulInteractiveElement as _, Styled as _, div,

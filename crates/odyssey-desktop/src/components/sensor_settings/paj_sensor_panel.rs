@@ -1,3 +1,5 @@
+//! The tuning widgets for one PAJ sensor, near field or wide field.
+
 use gpui::component::input::InputState;
 use gpui::{
     App, Context, Entity, IntoElement, ParentElement as _, SharedString, Styled as _, Subscription,

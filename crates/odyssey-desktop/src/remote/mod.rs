@@ -1,4 +1,9 @@
-//! The network task passes requests to the foreground executor. Only Desktop owns selections.
+//! Remote control: a phone or laptop on the same private network picks the display and tracker
+//! and starts calibration or zeroing from a web page.
+//!
+//! The HTTPS server runs on the tokio runtime and passes every request to [`Remote`] on the
+//! foreground executor, so only Desktop reads or changes its selections. A device pairs with the
+//! six-digit code shown in Settings and is approved there.
 mod identity;
 mod server;
 

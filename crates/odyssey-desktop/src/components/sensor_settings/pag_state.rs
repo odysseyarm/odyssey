@@ -1,3 +1,6 @@
+//! The PAG sensor's tunable registers: reading them, validating the form's values, and writing
+//! them back.
+
 use odyssey_hub_client::client::DeviceClient;
 
 use super::field_issue::{FieldChecker, FieldIssue};
