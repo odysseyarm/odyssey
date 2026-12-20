@@ -591,17 +591,29 @@ async fn run_ota(
 /// Bluetooth and a 10 s trial grace before it confirms.
 const TRIAL_CONFIRM_TIMEOUT: Duration = Duration::from_secs(45);
 const TRIAL_POLL_INTERVAL: Duration = Duration::from_millis(500);
+/// An application the hub lists without control (one that needs this very update) has no OTA
+/// status to ask, so the trial is given time instead: startup, then the 10 s trial grace. The
+/// bootloader read-back afterwards decides whether it was enough.
+pub(super) const UNCONTROLLED_CONFIRM_WAIT: Duration = Duration::from_secs(20);
+/// The wait after a read-back showed the previous attempt was reverted.
+pub(super) const UNCONTROLLED_CONFIRM_RETRY_WAIT: Duration = Duration::from_secs(60);
 
 impl DfuSession<'_> {
     /// Waits until the application running after a stage2 swap has confirmed it to stage1.
-    /// Taking the unit back into update mode before then makes stage1 revert the swap.
-    pub(super) async fn await_trial_confirmed(&self) -> eros::Result<()> {
+    /// Taking the unit back into update mode before then makes stage1 revert the swap. Only
+    /// the application's own USB return counts: the same unit may also appear over Bluetooth.
+    pub(super) async fn await_trial_confirmed(
+        &self,
+        uncontrolled_wait: Duration,
+    ) -> eros::Result<()> {
         self.set_state(FirmwareUpdateState::Verifying);
         let deadline = tokio::time::Instant::now() + TRIAL_CONFIRM_TIMEOUT;
         let (client, app) = loop {
             if let Some(client) = self.manager.client()
                 && let Some(app) = self.manager.devices().into_iter().find(|device| {
-                    device.uuid == self.uuid && device.control && !is_in_bootloader(device)
+                    device.uuid == self.uuid
+                        && device.transport == Transport::Usb
+                        && !is_in_bootloader(device)
                 })
             {
                 break (client, app);
@@ -613,6 +625,10 @@ impl DfuSession<'_> {
             }
             tokio::time::sleep(TRIAL_POLL_INTERVAL).await;
         };
+        if !app.control {
+            tokio::time::sleep(uncontrolled_wait).await;
+            return Ok(());
+        }
         let mut transport = HubOtaTransport {
             manager: self.manager,
             uuid: self.uuid,
