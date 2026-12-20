@@ -80,7 +80,7 @@ const UNDISTORT_ITERATIONS: usize = 40;
 const UNDISTORT_CONVERGED_PX: f64 = 0.01;
 const UNDISTORT_ACCEPT_PX: f64 = 0.5;
 
-/// Returns normalized, undistorted coordinates `(x, y)` for ray through `pixel`.
+/// Returns normalized, undistorted coordinates `(x, y)` for the ray through `pixel`.
 ///
 /// The lens model has no closed-form inverse, so fixed-point iteration keeps
 /// the best iterate. Returns `None` if error remains above half a pixel, which

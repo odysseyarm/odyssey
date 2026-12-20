@@ -75,6 +75,8 @@ pub struct Link {
 }
 
 impl Radio {
+    /// Checks the radio settings and walls.
+    ///
     /// # Errors
     ///
     /// Returns an error if radio settings or wall data are invalid.

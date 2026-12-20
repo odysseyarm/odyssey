@@ -1,3 +1,9 @@
+//! A validated stage with its display built, and the per-instant queries on it.
+//!
+//! [`Compiled`] answers where each tracker is and aims at a time, and how strong each
+//! dongle's radio link to every tracker and display marker is. The stage app and
+//! [`SimFeed`](crate::SimFeed) read these.
+
 use nalgebra::{Quaternion, UnitQuaternion, Vector3};
 use odyssey_sim::dataset::{SceneDescription, SceneScreen};
 use odyssey_sim::surface::ScreenGeometry;
@@ -8,8 +14,8 @@ use crate::pattern::trigger_times;
 use crate::radio::{Link, distance};
 use crate::stage::{Device, DeviceKind, Stage, Tracker};
 
-/// Largest hand offset that is retried at half size until the ray lands on the
-/// display. Handling never aims a tracker off the screen.
+/// How many times a hand offset is halved while its ray misses the display. After the last
+/// halving the offset is dropped, so handling never aims a tracker off the screen.
 const OFFSET_HALVINGS: u32 = 8;
 
 /// A stage with its display validated and built once.
@@ -30,6 +36,7 @@ pub struct Pose {
     pub distance_m: f64,
 }
 
+/// One dongle's radio link to one endpoint at an instant.
 #[derive(Clone, Debug, Serialize)]
 pub struct LinkReport {
     pub dongle: String,
@@ -40,7 +47,7 @@ pub struct LinkReport {
 }
 
 impl Stage {
-    /// Compile stage into validated runtime data.
+    /// Validates the stage and builds its display.
     ///
     /// # Errors
     ///
@@ -63,6 +70,8 @@ impl Compiled {
         &self.screen
     }
 
+    /// Returns the display's geometry.
+    ///
     /// # Errors
     ///
     /// Returns an error if screen calibration has invalid geometry.

@@ -1,3 +1,9 @@
+//! The simulator's model task.
+//!
+//! [`run`] owns the [`Model`]. It installs host endpoints as they open, applies commands,
+//! hands each host transfer to its unit or dongle, advances the clock in real-time mode and
+//! publishes a snapshot after every event. Dropping the task marks the snapshot stopped.
+
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::task::Poll;

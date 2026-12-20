@@ -29,7 +29,7 @@ impl SimLink {
         }
     }
 
-    /// Keep the connection unless it is what failed.
+    /// Keeps the connection unless it is what failed.
     fn close<T>(&mut self, control: Control, result: Result<T, ControlError>) -> Result<T, String> {
         if matches!(result, Ok(_) | Err(ControlError::Model(_))) {
             self.control = Some(control);
@@ -63,7 +63,7 @@ impl SimLink {
         self.close(control, result)
     }
 
-    /// Bring the hub's simulator to the stage at `t_s`, and have it show the
+    /// Brings the hub's simulator to the stage at `t_s` and has it show the
     /// stage at `cue_t_s` once its own clock is [`SIM_LEAD`] further on. A
     /// stage that binds nothing to the hub leaves the simulator alone.
     pub(crate) async fn drive(

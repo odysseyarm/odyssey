@@ -70,7 +70,7 @@ pub type Recording = (GeneralSettings, Vec<(u128, UnitMsg)>);
 /// Serializes a recording: header, settings, then every timestamped report.
 ///
 /// # Errors
-/// Fails when the settings do not encode, or a report exceeds one frame.
+/// Returns an error when the settings do not encode, or a report exceeds one frame.
 pub fn encode_recording(
     settings: &GeneralSettings,
     reports: &[(u128, UnitMsg)],
@@ -95,8 +95,8 @@ pub fn encode_recording(
 /// Decodes a whole recording.
 ///
 /// # Errors
-/// [`Error::MissingMagic`], [`Error::ProtocolMismatch`] and [`Error::SchemaMismatch`] for a
-/// header this build does not read; [`Error::Settings`], [`Error::Truncated`] or
+/// Returns [`Error::MissingMagic`], [`Error::ProtocolMismatch`] or [`Error::SchemaMismatch`]
+/// for a header this build does not read, and [`Error::Settings`], [`Error::Truncated`] or
 /// [`Error::Malformed`] for a damaged body.
 pub fn decode_recording(data: &[u8]) -> Result<Recording, Error> {
     let data = data.strip_prefix(&MAGIC).ok_or(Error::MissingMagic)?;
@@ -144,7 +144,7 @@ pub fn decode_recording(data: &[u8]) -> Result<Recording, Error> {
 /// Reads a recording file.
 ///
 /// # Errors
-/// [`Error::Io`] when the file cannot be read, otherwise as [`decode_recording`].
+/// Returns [`Error::Io`] when the file cannot be read, otherwise as [`decode_recording`].
 pub fn read_file(path: &Path) -> Result<Recording, Error> {
     decode_recording(&fs::read(path)?)
 }

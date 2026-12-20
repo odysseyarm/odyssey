@@ -54,7 +54,7 @@ pub struct SceneAsset {
 }
 
 impl SceneAsset {
-    /// Load and parse a GLB scene asset.
+    /// Loads and parses a GLB scene asset.
     ///
     /// # Errors
     ///
@@ -67,7 +67,7 @@ impl SceneAsset {
         Self::from_glb(&bytes)
     }
 
-    /// Parse embedded GLB only. URLs, dynamics, sparse accessors, non-triangle
+    /// Parses embedded GLB only. URLs, dynamics, sparse accessors, non-triangle
     /// primitives and nonopaque environment materials fail instead of approximating.
     ///
     /// # Errors
@@ -360,7 +360,7 @@ impl SceneAsset {
         Ok(asset)
     }
 
-    /// Validate metadata available in asset against authoritative calibration labels.
+    /// Validates the asset's metadata against the authoritative calibration labels.
     ///
     /// # Errors
     ///

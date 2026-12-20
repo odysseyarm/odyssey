@@ -87,7 +87,7 @@ impl BoardScale {
 }
 
 /// Detects the board in every frame and returns the frames that find it, with
-/// the pose for `pitch_mm`. The first error if none does.
+/// the pose for `pitch_mm`, or the first error if none does.
 fn detect_in_frames(
     geometry: &CameraGeometry,
     frames: &[Frames],
@@ -238,10 +238,10 @@ fn board_depth_points(
 ///
 /// # Errors
 ///
-/// [`BoardError::DegeneratePose`] for a non-finite or non-positive `pitch_mm`
-/// or rotations that do not average. The first detection error when no frame
-/// finds the board. [`BoardError::NoDepth`] when too few depth points fall on
-/// the board or too few fit one plane. [`BoardError::BadFit`] for invalid camera
+/// Returns [`BoardError::DegeneratePose`] for a non-finite or non-positive `pitch_mm`
+/// or rotations that do not average, and the first detection error when no frame
+/// finds the board. Returns [`BoardError::NoDepth`] when too few depth points fall on
+/// the board or too few fit one plane, and [`BoardError::BadFit`] for invalid camera
 /// data or when the depth plane is parallel to the line of sight.
 pub fn board_scale(
     geometry: &CameraGeometry,

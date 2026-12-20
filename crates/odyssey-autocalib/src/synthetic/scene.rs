@@ -9,8 +9,8 @@ use crate::solve::METERS_PER_INCH;
 
 /// Simulated marker positions, as fractions of panel size from its top-left.
 ///
-/// Positions follow the original autocalib pattern: three along each horizontal
-/// edge, ordered for the tracker (see `crate::placement`).
+/// Three markers sit along each horizontal edge, ordered for the tracker (see
+/// `crate::placement`).
 pub const SIMULATED_MARKERS: [[f64; 2]; 6] = [
     [0.2, 1.0],
     [0.2, 0.0],
@@ -69,7 +69,7 @@ pub struct SyntheticScene {
     pub show_pattern: bool,
     /// Multiplier on the pattern's dot radii. See [`Pattern::with_dot_scale`].
     pub dot_scale: f64,
-    /// Wait one frame interval per frame, honoring shorter capture timeouts.
+    /// Whether to wait one frame interval per frame, honoring shorter capture timeouts.
     pub realtime: bool,
     pub seed: u64,
 }

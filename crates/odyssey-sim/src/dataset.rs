@@ -129,7 +129,7 @@ pub enum DatasetError {
 }
 
 impl SceneDescription {
-    /// Validate labels before handing them to another renderer or model backend.
+    /// Validates labels before handing them to another renderer or model backend.
     ///
     /// # Errors
     ///
@@ -218,7 +218,8 @@ impl SceneDescription {
         Ok(())
     }
 
-    /// Recompute geometry-only labels after authoring edits, preserving target screen IDs.
+    /// Recomputes geometry-only labels after authoring edits, preserving target screen IDs.
+    ///
     /// Distorted camera frusta and intervening display surfaces determine marker visibility.
     /// Failure leaves every frame label unchanged. No production tracker is involved.
     ///
@@ -229,7 +230,7 @@ impl SceneDescription {
         self.relabel_geometry(None)
     }
 
-    /// Recompute labels with static opaque GLB environment occlusion. Asset metadata
+    /// Recomputes labels with static opaque GLB environment occlusion. Asset metadata
     /// must match authoritative calibration. Failure leaves labels unchanged.
     ///
     /// # Errors

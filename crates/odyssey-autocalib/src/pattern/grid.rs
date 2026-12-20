@@ -34,9 +34,9 @@ const SLOPPY_MATCH_PENALTY: f64 = 0.01;
 
 /// At most this many blobs, the ones that stand out most in area, are tried as anchors.
 const MAX_ANCHOR_CANDIDATES: usize = 16;
-/// A blob needs at least this many other blobs to be judged against ...
+/// A blob is judged as an anchor only when at least this many other blobs exist to compare with.
 const MIN_ANCHOR_NEIGHBORS: usize = 4;
-/// ... and its area is compared with the median of this many of its nearest blobs.
+/// An anchor candidate's area is compared with the median of this many of its nearest blobs.
 const ANCHOR_NEIGHBORS_COMPARED: usize = 8;
 /// Anchor-to-neighbor area ratio of an anchor candidate. The dots' radii give a nominal ratio
 /// of about 3. Perspective and thresholding blur it.

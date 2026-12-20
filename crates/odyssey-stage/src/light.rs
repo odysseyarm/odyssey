@@ -34,6 +34,8 @@ pub struct Lighting {
 }
 
 impl Lighting {
+    /// Checks the ambient level and the light sources.
+    ///
     /// # Errors
     ///
     /// Returns an error if ambient level or light sources are invalid.

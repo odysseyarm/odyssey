@@ -1,7 +1,7 @@
 //! Approximate PAG7665QN object-mode optics with the firmware's [`ExposureController`].
 //!
 //! Brightness, bloom and noise are synthetic, not measured sensor calibration.
-//! Exposure changes update register 0x67 and pause frames; hub hints return through
+//! Exposure changes update register 0x67 and pause frames. Hub hints return through
 //! [`Sensor::hint`]. Positions use report-grid units, 1/64 native px, throughout
 //! projection, reports and exposure control.
 

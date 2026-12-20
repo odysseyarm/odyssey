@@ -44,7 +44,7 @@ pub const LIBRARY_NAME: &str = "libOrbbecSDK.so.2";
 /// Versions the backend accepts, worded for people.
 ///
 /// Policy: SDK major version 2 with minor version 8 or newer. The bindings come
-/// from 2.10.6 and the backend is tested only with that release; accepting the
+/// from 2.10.6 and the backend is tested only with that release. Accepting the
 /// 2.x series from 2.8 on is a product decision that assumes minor releases
 /// keep the C functions the backend calls (a library that lacks one fails to
 /// load with the missing symbol named). Older 2.x releases and every other
@@ -297,7 +297,7 @@ unsafe fn open_path(path: &Path) -> Result<Library, libloading::Error> {
 /// Whether a by-name load failed because no such library exists, as opposed to
 /// the loader finding a file (or one of its dependencies) it cannot use.
 ///
-/// Verified against glibc's wording; the Windows and macOS branches follow what
+/// Verified against glibc's wording. The Windows and macOS branches follow what
 /// those loaders report for a missing module.
 fn is_not_found(error: &libloading::Error, name: &str) -> bool {
     #[cfg(windows)]

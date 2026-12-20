@@ -311,7 +311,8 @@ fn moves_enough(views: &[View]) -> bool {
 ///
 /// # Errors
 ///
-/// Rejects ambiguous geometry, insufficient motion, and inconsistent marker or aim observations.
+/// Returns an error for ambiguous geometry, insufficient motion, and inconsistent marker or
+/// aim observations.
 pub fn solve(size_m: [f64; 2], ticks: Points, samples: &[Sample]) -> Result<Fit, FitError> {
     if samples.len() != TARGETS.len()
         || !size_m.iter().all(|d| (0.01..=100.0).contains(d))
@@ -420,13 +421,13 @@ fn fit_line(points: &[Vector3<f64>]) -> (Vector3<f64>, Vector3<f64>, f64) {
 /// `samples` are in order: near level, far level, midway tilted one way, midway tilted the
 /// other way, and a midway level check that never touches the fit. The screen is flat, in
 /// physical screen space, and returned unchanged. Each aim gives the camera pose by single-view
-/// refinement against the known markers; the aimed display points, seen from those poses, lie
+/// refinement against the known markers. The aimed display points, seen from those poses, lie
 /// on the sight line in the camera frame.
 ///
 /// # Errors
 ///
-/// Rejects a screen that is not flat, insufficient motion, aims that do not share one sight
-/// line, and a check aim that misses.
+/// Returns an error for a screen that is not flat, insufficient motion, aims that do not share
+/// one sight line, and a check aim that misses.
 pub fn solve_sight(screen: &ScreenCalibration<f32>, samples: &[Sample]) -> Result<Fit, FitError> {
     if screen.surface.is_some()
         || screen.validate().is_err()
@@ -464,7 +465,7 @@ pub fn solve_sight(screen: &ScreenCalibration<f32>, samples: &[Sample]) -> Resul
         return Err(FitError::Motion);
     }
     // The default sight is the optical axis through the origin, so the single-view solve
-    // is a plain camera pose; the aimed point then follows from the pose.
+    // is a plain camera pose. The aimed point then follows from the pose.
     let mut points = Vec::with_capacity(views.len());
     for (view, sample) in views.iter_mut().zip(training) {
         refine(&mut geometry, std::slice::from_mut(view))?;

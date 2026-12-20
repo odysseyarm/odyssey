@@ -46,7 +46,7 @@ fn step(title: &'static str, command: impl Into<String>) -> Step {
     }
 }
 
-/// Write the staged run as a scene file and list the commands that turn it
+/// Writes the staged run as a scene file and lists the commands that turn it
 /// into a `.blend`, render it, view it in Rerun, and bring edits back.
 pub(crate) async fn export_blender(
     State(app): State<Arc<App>>,
@@ -105,7 +105,7 @@ pub(crate) async fn export_blender(
     }))
 }
 
-/// Adopt the display of a scene file, such as the export of a Blender edit.
+/// Adopts the display of a scene file, such as the export of a Blender edit.
 pub(crate) async fn import_scene(
     State(app): State<Arc<App>>,
     Json(scene): Json<SceneDescription>,

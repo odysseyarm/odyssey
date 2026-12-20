@@ -1,3 +1,5 @@
+//! Simulated image capture: a synthetic checkerboard streamed to the host as image chunks.
+
 use nalgebra::{Matrix3, Rotation3, Vector3};
 use odyssey_protocol::image::{IMAGE_CHUNK_CAPACITY, ImageChunk, ImageStreamConfig};
 use odyssey_protocol::v1::{Channel, UnitMsg};
@@ -6,7 +8,8 @@ use tokio::sync::mpsc;
 use super::SensorModel;
 use super::transfer::{ToHost, USB_TRANSFER, encode};
 
-// Leave room for command replies on the control endpoint, which image chunks share.
+/// Image chunks sent per tick at most. The limit leaves room for command replies on the
+/// control endpoint, which image chunks share.
 const PACKETS_PER_TICK: usize = 32;
 const MODERN_BOARD_DISTANCE_M: f32 = 0.5;
 const LEGACY_BOARD_DISTANCE_M: f32 = 0.3;
@@ -55,6 +58,8 @@ impl ImageSession {
         }
     }
 
+    /// Sends the next chunks of the current frame, rendering a new frame when one is due.
+    ///
     /// Returns false when the endpoint has closed. A full endpoint retains the
     /// current cursor, so a partial frame never becomes a misleading full image.
     pub(super) fn tick(&mut self, time_ms: u64, sender: &mpsc::Sender<ToHost>) -> bool {
@@ -107,8 +112,10 @@ impl ImageSession {
     }
 }
 
-/// Nine by seven squares give eight by six inner corners. Vary the physical
-/// board pose so actual mono calibration can observe more than one homography.
+/// Renders the checkerboard for `frame_id` into `pixels`.
+///
+/// Nine by seven squares give eight by six inner corners. The board pose varies from frame
+/// to frame so mono calibration observes more than one homography.
 fn render_checkerboard(
     pixels: &mut [u8],
     frame_id: u32,

@@ -1,3 +1,7 @@
+//! HTTP routes of the stage page: the page's assets, the JSON API and the event stream.
+//!
+//! Every route sits behind a check that the request came from a page this server served.
+
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::sync::Arc;
@@ -84,7 +88,7 @@ pub(crate) fn router(app: Arc<App>, port: u16) -> Router {
         .with_state(app)
 }
 
-/// Refuse requests that did not come from a page this server served: a
+/// Refuses requests that did not come from a page this server served: a
 /// foreign site could otherwise reach a loopback server through the browser
 /// (DNS rebinding, cross-site form posts).
 async fn local_only<B>(port: u16, request: Request<B>, next: Next<B>) -> Response {
@@ -241,7 +245,7 @@ async fn sim_command(
         .map_err(ApiError::BadRequest)
 }
 
-/// Make the hub's first calibrated screen the staged display, so simulated
+/// Makes the hub's first calibrated screen the staged display, so simulated
 /// and physical devices share the display the hub's tracker believes in.
 async fn adopt_hub_display(State(app): Shared) -> Result<Json<StageReply>, ApiError> {
     let screens = app

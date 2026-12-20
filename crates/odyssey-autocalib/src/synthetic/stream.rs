@@ -21,8 +21,8 @@ const IMU_RATE_HZ: f64 = 200.0;
 const FRAME_INTERVAL: Duration = Duration::from_nanos(1_000_000_000 / 30);
 const DEPTH_UNIT_M: f32 = 0.001;
 
-/// How long the camera has supposedly been streaming when it opens. Gives the
-/// IMU history from the first frame.
+/// How long the simulated camera counts as having streamed when it opens, so the
+/// IMU has history from the first frame.
 const WARM_UP: Duration = Duration::from_millis(600);
 
 /// Standard deviation of the accelerometer noise per axis, in the units of

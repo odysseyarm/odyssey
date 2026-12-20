@@ -56,9 +56,10 @@ pub struct SurfaceHit {
 }
 
 impl ScreenSurface {
+    /// Checks the grid's dimensions, vertex coordinates and triangles.
+    ///
     /// # Errors
     /// Returns an error when grid dimensions, positions, or triangles are invalid.
-    ///
     pub fn validate(&self) -> Result<(), ScreenSurfaceError> {
         let (columns, rows, positions) = (self.columns, self.rows, &self.positions_m);
         let count = columns
@@ -220,8 +221,10 @@ fn bounded_uv(uv: Point2<f64>) -> Option<Point2<f64>> {
         .then(|| uv.map(|v| v.clamp(0.0, 1.0)))
 }
 
-/// Möller–Trumbore. Returns distance along `direction` and barycentric weights
-/// of `a`, `b`, `c`. `direction` should be unit length for meters.
+/// Intersects a ray with triangle `a`, `b`, `c` (Möller-Trumbore).
+///
+/// Returns the distance along `direction` and the barycentric weights of `a`, `b`, `c`.
+/// `direction` should be unit length for the distance to be in meters.
 pub fn triangle_hit(
     origin: Vector3<f64>,
     direction: Vector3<f64>,

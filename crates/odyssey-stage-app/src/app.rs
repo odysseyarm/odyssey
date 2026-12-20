@@ -174,8 +174,8 @@ pub(crate) struct App {
     pub(crate) hub: watch::Receiver<HubView>,
     pub(crate) messages: broadcast::Sender<Message>,
     save_path: Option<PathBuf>,
-    /// Serve the page from this directory instead of the embedded copy, so
-    /// the front end can change without rebuilding.
+    /// Directory the page is served from instead of the embedded copy, so the
+    /// front end can change without rebuilding.
     pub(crate) web_dir: Option<PathBuf>,
 }
 
@@ -213,7 +213,7 @@ impl App {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Replace the stage. The previous one stays when the new one is invalid.
+    /// Replaces the stage. The previous one stays when the new one is invalid.
     pub(crate) fn set_stage(&self, stage: &Stage) -> Result<Arc<Compiled>, ApiError> {
         let compiled = Arc::new(stage.compile()?);
         if let Some(path) = &self.save_path {
@@ -353,7 +353,7 @@ impl App {
         })
     }
 
-    /// Advance the run clock, then publish one frame to every page and the
+    /// Advances the run clock, then publishes one frame to every page and the
     /// hub's state every tenth frame. Without a page open only the clock runs.
     pub(crate) fn publish(&self, count: u64) {
         self.clock().advance(self.compiled().stage().duration_s);
@@ -383,7 +383,7 @@ impl App {
         }
     }
 
-    /// Feed the hub's simulator from the stage devices bound to it.
+    /// Feeds the hub's simulator from the stage devices bound to it.
     pub(crate) async fn drive_sim(&self) {
         let compiled = self.compiled();
         let (t_s, cue_t_s) = {

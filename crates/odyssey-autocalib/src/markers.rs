@@ -22,9 +22,9 @@ use crate::solve::ScreenFit;
 const RELATIVE_THRESHOLD: f64 = 150.0 / 255.0;
 /// Frames with less contrast than this (in 8-bit levels) hold no markers.
 const MIN_CONTRAST: f64 = 40.0;
-/// The fewest pixels in a marker's spot; smaller specks are noise.
+/// The fewest pixels in a marker's spot. Smaller specks are noise.
 const MIN_AREA_PX: u32 = 6;
-/// The most pixels in a marker's spot; larger regions are lamps or reflections.
+/// The most pixels in a marker's spot. Larger regions are lamps or reflections.
 const MAX_AREA_PX: u32 = 2000;
 /// The smallest minor-to-major axis ratio of a marker's spot, which rejects streaks.
 const MIN_AXIS_RATIO: f64 = 0.3;
@@ -236,13 +236,15 @@ pub struct MarkerFit {
 }
 
 /// Finds and orders six markers among `blobs`.
-/// Markers may sit on or near the screen; three must form the tracker row
+///
+/// Markers may sit on or near the screen. Three must form the tracker row
 /// (see [`crate::placement`]).
 ///
 /// # Errors
 ///
-/// `TooFewBlobs` with fewer than six blobs, `WrongCount` unless exactly six land on or near
-/// the screen, and the placement error when those six cannot be ordered for the tracker.
+/// Returns `TooFewBlobs` with fewer than six blobs, `WrongCount` unless exactly six land on
+/// or near the screen, and the placement error when those six cannot be ordered for the
+/// tracker.
 pub fn locate(
     geometry: &CameraGeometry,
     fit: &ScreenFit,
@@ -328,7 +330,7 @@ mod tests {
         for (g, r) in got.iter().zip(&reference) {
             assert!((g - r).norm() < 0.005);
         }
-        // Two reference markers closest to the same point are not a labelling.
+        // Two reference markers closest to the same point are not a labeling.
         let mut merged = later;
         merged[0] = merged[1];
         assert!(relabel(&reference, &merged).is_none());

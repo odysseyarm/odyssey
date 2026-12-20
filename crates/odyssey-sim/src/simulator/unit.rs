@@ -1,3 +1,9 @@
+//! A simulated unit: its USB and BLE links, bonds, streams, pose and sensor reports.
+//!
+//! [`Unit`] answers host requests on whichever link they arrive on, moves along the poses it
+//! is given and sends the marker, IMU, impact and battery reports that are due on each clock
+//! step.
+
 use std::collections::{BTreeMap, VecDeque};
 
 use nalgebra::{Quaternion, UnitQuaternion, Vector3};
@@ -410,7 +416,7 @@ impl Unit {
         }
     }
 
-    /// Keep an aimed unit in front of its point when the screens change.
+    /// Keeps an aimed unit in front of its point when the screens change.
     pub(crate) fn follow_screens(&mut self, world: &World) {
         if let Some(aim) = self.aim
             && let Some(pose) = world.aim_pose(aim)
@@ -442,7 +448,7 @@ impl Unit {
         Ok(())
     }
 
-    /// Queue `pose` for `at_ms`, or for now. The unit moves there over the
+    /// Queues `pose` for `at_ms`, or for the current time. The unit moves there over the
     /// clock steps between, so its markers always agree with its gyro.
     pub(crate) fn set_pose(
         &mut self,
@@ -772,7 +778,7 @@ impl Unit {
                         let enable = update.action == StreamAction::Enable;
                         match stream_index(update.stream) {
                             Some(index) => self.streams[index] = enable,
-                            // Battery reports need no enable; enabling one asks for a report now.
+                            // Battery reports need no enable. Enabling one asks for a report now.
                             None if update.stream == Stream::Battery => {
                                 if enable {
                                     self.last_battery = None;
@@ -899,7 +905,7 @@ impl Unit {
         Some(ImageStatus { generation, status })
     }
 
-    /// Move the unit and its timers forward to `now_ms`.
+    /// Moves the unit and its timers forward to `now_ms`.
     pub(crate) fn advance(&mut self, dt_s: f64, now_ms: u64, errors: &mut Errors) {
         if let Some(course) = &mut self.course {
             let mut from = self.pose.clone();
@@ -949,7 +955,7 @@ impl Unit {
         }
     }
 
-    /// Send the periodic reports that are due.
+    /// Sends the periodic reports that are due.
     pub(crate) fn emit(&mut self, io: &mut Io<'_>) {
         let now_ms = io.now_ms;
         let ConfigValue::Imu(config) = &self.configs[7] else {
@@ -1341,7 +1347,7 @@ mod tests {
                 Command::UnitInterfaceProtocol { protocol: 0 },
             )
             .unwrap();
-        // Re-enumeration dropped the endpoint; a host that reached the unit anyway gets nothing.
+        // Re-enumeration dropped the endpoint, so a host that reached the unit anyway gets nothing.
         let (sender, mut silent) = mpsc::channel(16);
         model.units.get_mut(&UNIT_UUID).unwrap().usb = Some(sender);
         model.unit_transfer(

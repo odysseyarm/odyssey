@@ -52,7 +52,7 @@ const COLOR_SHARPNESS: i32 = 100;
 /// `OB_PROP_COLOR_POWER_LINE_FREQUENCY_INT` value for 60 Hz mains.
 const POWER_LINE_60_HZ: i32 = 2;
 
-/// Copies an SDK-owned C string; null becomes empty.
+/// Copies an SDK-owned C string. Null becomes empty.
 ///
 /// # Safety
 /// `p` must be null or point to a NUL-terminated string valid for the call.
@@ -997,7 +997,7 @@ impl OrbbecBackend {
 
 impl CameraBackend for OrbbecBackend {
     fn list(&self) -> Result<Vec<CameraInfo>, CameraError> {
-        // The context owns SDK threads; it lives only for this enumeration.
+        // The context owns SDK threads, so it lives only for this enumeration.
         let context = Context::create(&self.sdk()?)?;
         let devices = DeviceList::query(&context)?;
         (0..devices.len()?)

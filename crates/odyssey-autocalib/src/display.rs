@@ -420,7 +420,7 @@ fn read_sysfs_displays(root: &Path) -> Result<Vec<SysfsDisplay>, io::Error> {
         let Some(file_name) = file_name.to_str() else {
             continue;
         };
-        // Entries are `card<N>-<connector>`; bare `card<N>` and `renderD*` are not connectors.
+        // Entries are `card<N>-<connector>`. Bare `card<N>` and `renderD*` are not connectors.
         let Some((card, connector)) = file_name.split_once('-') else {
             continue;
         };

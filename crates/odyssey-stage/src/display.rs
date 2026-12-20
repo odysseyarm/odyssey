@@ -142,6 +142,8 @@ impl Display {
             && self.barrel == 0.0
     }
 
+    /// Checks the display's size and distortion. An adopted display is not checked.
+    ///
     /// # Errors
     ///
     /// Returns an error if display dimensions or distortion parameters are invalid.
@@ -264,7 +266,7 @@ impl Display {
         Ok(screen)
     }
 
-    /// Adopt the single display of a scene file.
+    /// Adopts the single display of a scene file.
     ///
     /// # Errors
     ///
@@ -278,9 +280,10 @@ impl Display {
         Self::from_screen(screen, false)
     }
 
-    /// Adopt a calibrated screen. The origin moves to the display's top-left
-    /// corner and the display stands upright, so devices keep their stage
-    /// coordinates; `of_hub` marks it as a running hub's own screen.
+    /// Adopts a calibrated screen.
+    ///
+    /// The origin moves to the display's top-left corner and the display stands upright, so
+    /// devices keep their stage coordinates. `of_hub` marks it as a running hub's own screen.
     ///
     /// # Errors
     ///
