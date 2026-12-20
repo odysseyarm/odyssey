@@ -43,7 +43,7 @@ fn tray_image() -> TrayImage {
 }
 
 /// Builds the tray icon and its menu and acts on its clicks for as long as the
-/// app runs. Closing the window only minimizes it, so the tray is the way back.
+/// app runs. Closing the window only puts it away, so the tray is the way back.
 /// Quitting from the tray cancels `cancellation_token` and ends the app.
 pub(crate) fn start(cancellation_token: CancellationToken, window: AnyWindowHandle, cx: &mut App) {
     let (commands, mut received) = futures::channel::mpsc::unbounded();
@@ -53,7 +53,9 @@ pub(crate) fn start(cancellation_token: CancellationToken, window: AnyWindowHand
         while let Some(command) = received.next().await {
             match command {
                 TrayCommand::Show => {
-                    let shown = cx.update_window(window, |_, window, _| window.activate_window());
+                    let shown = cx.update_window(window, |_, window, _| {
+                        crate::window_visibility::raise(window);
+                    });
                     if shown.is_err() {
                         tracing::warn!("The tray could not show the window: it is closed");
                     }
@@ -167,6 +169,9 @@ mod platform {
     }
 }
 
+#[cfg(windows)]
+pub(crate) use platform::hide_to_tray;
+
 #[cfg(not(target_os = "linux"))]
 mod platform {
     use gpui::Global;
@@ -182,11 +187,59 @@ mod platform {
     const QUIT_ID: &str = "quit";
 
     /// Dropping the icon unregisters it, so it lives as long as the app.
-    struct TrayHolder(
-        #[expect(dead_code, reason = "held only to keep the icon registered")] TrayIcon,
-    );
+    struct TrayHolder {
+        _icon: TrayIcon,
+        #[cfg(windows)]
+        notice: Option<Commands>,
+    }
 
     impl Global for TrayHolder {}
+
+    // Only Windows removes the taskbar button, and its tray icon can be hidden in overflow.
+    #[cfg(windows)]
+    pub(crate) fn hide_to_tray(window: &gpui::Window, cx: &mut gpui::App) {
+        if !cx.has_global::<TrayHolder>() {
+            window.minimize_window();
+            return;
+        }
+        crate::window_visibility::hide(window);
+        if let Some(commands) = cx.global_mut::<TrayHolder>().notice.take() {
+            let writer = cx.global::<crate::ui_state::UiStateWriter>().clone();
+            cx.background_executor()
+                .spawn(async move {
+                    if let Err(error) = notify_on_first_close(commands, writer).await {
+                        tracing::warn!("Could not send or save the tray notice: {error}");
+                    }
+                })
+                .detach();
+        }
+    }
+
+    #[cfg(windows)]
+    async fn notify_on_first_close(
+        commands: Commands,
+        writer: crate::ui_state::UiStateWriter,
+    ) -> eros::Result<()> {
+        let state = crate::runtime::spawn(odyssey_hub_common::config::ui_state_async()).await?;
+        if state.into_value().tray_notice_seen {
+            return Ok(());
+        }
+
+        const APP_ID: &str = "com.odysseyarm.odyssey";
+        windows_registry::CURRENT_USER
+            .create(format!(r"Software\Classes\AppUserModelId\{APP_ID}"))?
+            .set_string("DisplayName", "Odyssey")?;
+        tauri_winrt_notification::Toast::new(APP_ID)
+            .title("Odyssey is still running")
+            .text1("Your trackers stay connected. Open Odyssey or quit from its system tray icon.")
+            .on_activated(move |_| {
+                let _ = commands.unbounded_send(TrayCommand::Show);
+                Ok(())
+            })
+            .show()?;
+        writer.update(|state| state.tray_notice_seen = true).await?;
+        Ok(())
+    }
 
     pub(super) fn start(
         _cancellation_token: CancellationToken,
@@ -207,6 +260,7 @@ mod platform {
         let quit_item = MenuItem::with_id(QUIT_ID, "Quit", true, None);
         if let Err(e) = menu.append_items(&[&open_item, &quit_item]) {
             tracing::error!("failed to build the tray menu: {e}");
+            return;
         }
 
         let tray = match TrayIconBuilder::new()
@@ -232,6 +286,11 @@ mod platform {
             };
             let _ = menu_commands.unbounded_send(command);
         }));
+        cx.set_global(TrayHolder {
+            _icon: tray,
+            #[cfg(windows)]
+            notice: Some(commands.clone()),
+        });
         TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
             if let TrayIconEvent::Click {
                 button: MouseButton::Left,
@@ -242,6 +301,5 @@ mod platform {
                 let _ = commands.unbounded_send(TrayCommand::Show);
             }
         }));
-        cx.set_global(TrayHolder(tray));
     }
 }

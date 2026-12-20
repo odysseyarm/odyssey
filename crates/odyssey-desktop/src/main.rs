@@ -29,6 +29,7 @@ mod theme;
 mod tray;
 mod ui_state;
 mod views;
+mod window_visibility;
 mod workspace;
 
 /// Renders diagnostics only when an error becomes a cloneable UI-state message.

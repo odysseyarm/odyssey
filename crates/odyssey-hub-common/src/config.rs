@@ -154,6 +154,8 @@ pub struct UiState {
     pub failed_firmware: Vec<FailedFirmware>,
     /// Overrides the default motion setting. `None` leaves the app's preference unchanged.
     pub reduce_motion: Option<bool>,
+    /// The user has seen that closing the window leaves Odyssey running in the tray.
+    pub tray_notice_seen: bool,
 }
 
 /// What a display is, as far as calibration cares: a flat panel has a known
@@ -863,6 +865,7 @@ mod tests {
             }],
             prefer_camera_size: true,
             reduce_motion: Some(true),
+            tray_notice_seen: true,
             firmware_updates: vec![FirmwareUpdateRecord {
                 uuid: [7; 6],
                 app_version: "0.1.2".into(),

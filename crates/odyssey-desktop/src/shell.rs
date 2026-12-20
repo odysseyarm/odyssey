@@ -26,7 +26,7 @@ use crate::views::calibrate::automatic::CalibrateAutomaticView;
 use crate::views::calibrate::automatic::wizard::{Stage, Wizard};
 use crate::views::calibrate::manual::ManualView;
 use crate::workspace::{Workspace, WorkspaceHandle};
-use crate::{cli, runtime, tray, views};
+use crate::{cli, runtime, tray, views, window_visibility};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Page {
@@ -390,7 +390,7 @@ pub(crate) fn show_home(cx: &mut App) {
     cx.activate(true);
     let _ = window.update(cx, |_, window, cx| {
         shell.update(cx, |shell, cx| shell.navigate(Page::Home, window, cx));
-        window.activate_window();
+        window_visibility::raise(window);
     });
 }
 
@@ -405,7 +405,7 @@ pub(crate) fn calibrating(cx: &App) -> bool {
 pub(crate) fn activate_main(cx: &mut App) {
     let window = cx.global::<MainWindow>().window;
     cx.activate(true);
-    let _ = window.update(cx, |_, window, _| window.activate_window());
+    let _ = window.update(cx, |_, window, _| window_visibility::raise(window));
 }
 
 pub(crate) fn show_calibration(args: Option<cli::CalibrateArgs>, cx: &mut App) {
@@ -416,7 +416,7 @@ pub(crate) fn show_calibration(args: Option<cli::CalibrateArgs>, cx: &mut App) {
     cx.spawn(async move |cx| {
         let _ = window.update(cx, |_, window, cx| {
             shell.update(cx, |shell, cx| shell.begin_calibration(args, window, cx));
-            window.activate_window();
+            window_visibility::raise(window);
         });
     })
     .detach();
@@ -431,7 +431,7 @@ pub(crate) fn show_manual_calibration(sight_only: bool, cx: &mut App) {
             shell.update(cx, |shell, cx| {
                 shell.begin_manual_calibration(sight_only, window, cx);
             });
-            window.activate_window();
+            window_visibility::raise(window);
         });
     })
     .detach();
@@ -442,7 +442,7 @@ pub(crate) fn finish_calibration(cx: &mut App) {
     let (window, shell) = (main.window, main.shell.clone());
     let _ = window.update(cx, |_, window, cx| {
         shell.update(cx, |shell, cx| shell.navigate(shell.page, window, cx));
-        window.activate_window();
+        window_visibility::raise(window);
     });
 }
 
@@ -488,8 +488,10 @@ pub(crate) fn launch(cx: &mut App) {
         ..Default::default()
     };
     let opening = gpui::open_window(options, cx, |window, cx| {
-        // Closing the window only minimizes it, so the tray is the way back.
-        window.on_window_should_close(cx, |window, _| {
+        window.on_window_should_close(cx, |window, _cx| {
+            #[cfg(windows)]
+            tray::hide_to_tray(window, _cx);
+            #[cfg(not(windows))]
             window.minimize_window();
             false
         });
@@ -570,7 +572,7 @@ fn start_server(
                 ShellMessage::BringToFront => {
                     cx.update(|cx| {
                         cx.activate(true);
-                        let _ = window.update(cx, |_, window, _| window.activate_window());
+                        let _ = window.update(cx, |_, window, _| window_visibility::raise(window));
                     });
                 }
                 ShellMessage::Exit(ServerExit::AnotherInstanceRunning) => {

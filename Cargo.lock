@@ -10047,6 +10047,7 @@ dependencies = [
  "parking_lot",
  "qrcodegen",
  "rand 0.9.5",
+ "raw-window-handle",
  "rcgen",
  "reqwest",
  "rfd",
@@ -10055,6 +10056,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "tauri-winrt-notification",
  "tempfile",
  "tokio",
  "tokio-rustls",
@@ -10062,6 +10064,8 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "tray-icon",
+ "windows-registry",
+ "windows-sys 0.61.2",
  "zip",
 ]
 
