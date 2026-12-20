@@ -54,6 +54,10 @@ An ATS Lite1 sends `SpotsReport` (tag 7) only when the host enables
 16 detections from one frame in object mode. The sensor reports the area in
 pixels and a roundness flag, not the outline of each spot. The seven standard
 report keys and the schema hash exclude this optional diagnostic stream.
+ATS Vision Tool shows exposure and gain in the tracking canvas when it
+receives these reports. Hover over a spot to see its sensor coordinates,
+pixel area, mean brightness, and roundness. Without spot reports, the tool
+draws markers and shows coordinates only for the hovered marker.
 
 On an ATS Lite1, `ReadRegister` on port `Wf`, bank `0xff`, returns the
 configured exposure at `0x67` and gain at `0x68`. The same addresses on

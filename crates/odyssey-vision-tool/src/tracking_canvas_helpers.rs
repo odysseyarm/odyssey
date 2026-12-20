@@ -12,7 +12,7 @@ use parking_lot::Mutex;
 
 use crate::Marker;
 use crate::custom_shapes::{
-    self, draw_crosshair_rotated, draw_diamond, draw_rect, draw_square, draw_text, to_pos,
+    draw_crosshair_rotated, draw_diamond, draw_rect, draw_square, draw_text, to_pos,
 };
 use crate::mot_runner::MotRunner;
 
@@ -125,7 +125,11 @@ fn draw(painter: &Painter, rect: Rect, runner: &Arc<Mutex<MotRunner>>) {
         rect.min + egui::vec2(20.0, 40.0),
         &format!("gravity_angle = {:.3}", gravity_angle.to_degrees()),
     );
-    draw_markers(painter, &state, draw_tf, gravity_rot);
+    let pointer = painter
+        .ctx()
+        .pointer_hover_pos()
+        .filter(|p| rect.contains(*p));
+    draw_markers(painter, &state, draw_tf, gravity_rot, pointer);
 
     if let Some(report) = &state.spots_report {
         draw_text(
@@ -143,17 +147,18 @@ fn draw(painter: &Painter, rect: Rect, runner: &Arc<Mutex<MotRunner>>) {
             rect.min + egui::vec2(20.0, 80.0),
             "Blue box: spot area   Yellow circle: round spot",
         );
-        let pointer = painter.ctx().pointer_hover_pos();
+        let mut hovered = None;
+        let mut distance = 10.0;
         for spot in report.spots.iter() {
             let (x, y, half_side) = spot_geometry(spot.x, spot.y, spot.area);
             let transform = spots_tf * Translation2::new(x, y);
             let position = to_pos(transform * Point2::origin());
-            if pointer.is_some_and(|p| p.distance(position) <= 10.0) {
-                draw_text(
-                    painter,
-                    position + egui::vec2(12.0, -24.0),
-                    &format!("{} px²   Mean: {}", spot.area, spot.avg),
-                );
+            if let Some(p) = pointer {
+                let d = p.distance(position);
+                if d < distance {
+                    distance = d;
+                    hovered = Some((position, spot));
+                }
             }
             let stroke = Stroke::new(1.5, Color32::from_rgb(80, 220, 255));
             draw_rect(painter, half_side, half_side, transform, stroke);
@@ -165,6 +170,26 @@ fn draw(painter: &Painter, rect: Rect, runner: &Arc<Mutex<MotRunner>>) {
                 );
             }
         }
+        if let Some((position, spot)) = hovered {
+            draw_text(
+                painter,
+                position + egui::vec2(12.0, -24.0),
+                &format!(
+                    "x={:.1} y={:.1}   {} px²   Mean: {}   {}",
+                    f32::from(spot.x) / 64.0,
+                    f32::from(spot.y) / 64.0,
+                    spot.area,
+                    spot.avg,
+                    if spot.is_circle { "Round" } else { "Not round" },
+                ),
+            );
+        }
+    } else {
+        draw_text(
+            painter,
+            rect.min + egui::vec2(20.0, 60.0),
+            "No spot reports · requires spot-capable tracker firmware",
+        );
     }
 
     draw_diamond(painter, center, 8.0, 8.0, stroke2);
@@ -198,6 +223,7 @@ fn draw_markers(
     state: &CanvasState,
     draw_tf: Transform2<f64>,
     gravity_rot: Rotation2<f64>,
+    pointer: Option<egui::Pos2>,
 ) {
     // WF rays have already been rotated into the NF camera's coordinates, so
     // both use the NF focal length. The current 4:3 box keeps the same scale on
@@ -211,29 +237,24 @@ fn draw_markers(
 
     let thin = |color| Stroke::new(1., color);
 
-    let pointer = painter.ctx().pointer_hover_pos();
+    let pointer = pointer.filter(|_| state.spots_report.is_none());
+    let mut distance = 10.0;
+    let mut hovered = None;
     for marker in &state.nf_markers2 {
         let p = normalized_scale * marker.normalized;
         if !p.coords.iter().all(|coordinate| coordinate.is_finite()) {
             continue;
         }
         let p = gravity_rot * p.cast();
-        let p = draw_tf * p;
-        if state.spots_report.is_some() && pointer.is_none_or(|pos| pos.distance(to_pos(p)) > 10.0)
-        {
-            painter.circle_filled(to_pos(p), 1.5, pattern_color(marker.pattern_id, 9, OUTLINE));
-            continue;
+        let position = to_pos(draw_tf * p);
+        painter.circle_filled(position, 2.5, pattern_color(marker.pattern_id, 9, OUTLINE));
+        if let Some(p) = pointer {
+            let d = p.distance(position);
+            if d < distance {
+                distance = d;
+                hovered = Some((position, "nf", marker.normalized));
+            }
         }
-
-        custom_shapes::draw_marker(
-            painter,
-            to_pos(p),
-            &format!(
-                "nf: x={:.2} y={:.2}",
-                marker.normalized.x, marker.normalized.y
-            ),
-            thin(pattern_color(marker.pattern_id, 9, OUTLINE)),
-        );
     }
 
     for marker in &state.wf_markers2 {
@@ -242,17 +263,30 @@ fn draw_markers(
             continue;
         }
         let p = gravity_rot * p.cast();
-        let p = draw_tf * p;
-
-        custom_shapes::draw_marker_rotated(
+        let position = to_pos(draw_tf * p);
+        draw_crosshair_rotated(
             painter,
-            to_pos(p),
-            "wf",
+            position,
+            5.0,
             thin(pattern_color(
                 marker.pattern_id,
                 6,
                 Color32::from_rgb(255, 0, 0),
             )),
+        );
+        if let Some(p) = pointer {
+            let d = p.distance(position);
+            if d < distance {
+                distance = d;
+                hovered = Some((position, "wf", marker.normalized));
+            }
+        }
+    }
+    if let Some((position, camera, point)) = hovered {
+        draw_text(
+            painter,
+            position + egui::vec2(12.0, -24.0),
+            &format!("{camera}: x={:.2} y={:.2}", point.x, point.y),
         );
     }
 

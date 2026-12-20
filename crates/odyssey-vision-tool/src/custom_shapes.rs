@@ -1,4 +1,4 @@
-use eframe::egui::{self, Align2, Color32, FontId, Painter, Pos2, Stroke, Vec2};
+use eframe::egui::{Align2, Color32, FontId, Painter, Pos2, Stroke, Vec2};
 use nalgebra::{Matrix3, Point2, Transform2};
 
 /// Colour of on-canvas labels, readable on the dark canvas background.
@@ -113,18 +113,6 @@ fn draw_outline(painter: &Painter, corners: [Pos2; 4], stroke: Stroke) {
             stroke,
         );
     }
-}
-
-/// Draws a crosshair and associated text at a given position.
-pub(crate) fn draw_marker(painter: &Painter, position: Pos2, label: &str, stroke: Stroke) {
-    draw_crosshair(painter, position, 50.0, stroke);
-    draw_text(painter, position + egui::vec2(20.0, 20.0), label);
-}
-
-/// Draws a rotated crosshair and associated text at a given position.
-pub(crate) fn draw_marker_rotated(painter: &Painter, position: Pos2, label: &str, stroke: Stroke) {
-    draw_crosshair_rotated(painter, position, 50.0, stroke);
-    draw_text(painter, position + egui::vec2(20.0, 50.0), label);
 }
 
 /// Draws monospace text with its top-left corner at `pos`.
