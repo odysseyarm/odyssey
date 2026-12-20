@@ -9,6 +9,7 @@ use odyssey_hub_server::firmware;
 use super::dfu_session::{DfuSession, Flashed};
 use super::downloads::BootloaderImage;
 use super::update_state::FirmwareUpdateState;
+use super::update_task::{UNCONTROLLED_CONFIRM_RETRY_WAIT, UNCONTROLLED_CONFIRM_WAIT};
 
 /// How long the old bootloader gets to stop enumerating after it was written.
 const BOOTLOADER_RESET_TIMEOUT: Duration = Duration::from_secs(15);
@@ -46,6 +47,7 @@ impl DfuSession<'_> {
         confirms_trial: bool,
     ) -> eros::Result<Flashed> {
         let mut retried = false;
+        let mut uncontrolled_wait = UNCONTROLLED_CONFIRM_WAIT;
         loop {
             self.enter_dfu().await?;
 
@@ -88,7 +90,7 @@ impl DfuSession<'_> {
                 {
                     tracing::info!("Update mode left to let the application confirm it; retrying");
                     retried = true;
-                    self.await_trial_confirmed().await?;
+                    self.await_trial_confirmed(uncontrolled_wait).await?;
                     continue;
                 }
                 // The unit keeps the stage2 it runs, which must still meet the application's floor.
@@ -110,7 +112,7 @@ impl DfuSession<'_> {
                 );
             }
             if confirms_trial {
-                self.await_trial_confirmed().await?;
+                self.await_trial_confirmed(uncontrolled_wait).await?;
             }
             self.return_to_dfu(BOOTLOADER_RETURN_TIMEOUT)
                 .await
@@ -123,6 +125,16 @@ impl DfuSession<'_> {
                 .await
                 .context("Could not read the bootloader after updating it")?;
             if !firmware::bootloader_took_update(now.as_ref(), &image.version) {
+                // Stage1 reverted a trial the application had not confirmed yet. The read-back,
+                // not the wait, is what proves the swap, so try once more with longer to confirm.
+                if confirms_trial && !retried {
+                    tracing::warn!(
+                        "Update mode was reverted ({now:?}); retrying with a longer wait"
+                    );
+                    retried = true;
+                    uncontrolled_wait = UNCONTROLLED_CONFIRM_RETRY_WAIT;
+                    continue;
+                }
                 eros::bail!(
                     "Update mode didn't install as expected. Leave it plugged in and try again. (Reported: {now:?}. Expected: {})",
                     image.version
