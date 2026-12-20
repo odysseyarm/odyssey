@@ -103,6 +103,38 @@ impl TryFrom<SparseMarkersReport> for MarkersReport {
     }
 }
 
+/// A detection before the host matches it to a marker.
+///
+/// Since: Unreleased.
+#[protocol_type(no_cbor)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SpotFeature {
+    /// Horizontal centroid in 1/64 px.
+    pub x: u16,
+    /// Vertical centroid in 1/64 px.
+    pub y: u16,
+    /// Number of native pixels in the detection.
+    pub area: u32,
+    /// Mean pixel intensity.
+    pub avg: u8,
+    /// Whether the sensor classified the detection as round.
+    pub is_circle: bool,
+}
+
+/// The detections and sensor settings for one object mode frame.
+///
+/// Since: Unreleased.
+#[protocol_type(no_cbor)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SpotsReport {
+    /// Exposure in units of 100 µs, without the LED flag.
+    pub exposure: u8,
+    /// Analog gain register value.
+    pub gain: u8,
+    /// Detections in sensor order. An empty list means no spots were visible.
+    pub spots: crate::List<SpotFeature, 16>,
+}
+
 /// IMU reports of one stream in measurement order.
 ///
 /// Each report keeps its own timestamp and values. A batch holds at most eight reports,

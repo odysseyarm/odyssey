@@ -1,4 +1,4 @@
-//! Protocol wire family `v1`, used by protocol 0.8.0.
+//! Protocol wire family `v1`, used by protocol 0.8.1.
 //!
 //! `v1` is the name of the wire format, not protocol `SemVer` 1.0.0.
 //!

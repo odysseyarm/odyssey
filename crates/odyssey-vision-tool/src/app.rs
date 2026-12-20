@@ -247,6 +247,7 @@ impl VisionTool {
             packets: Arc::clone(&packets),
             general_config: GeneralSettings::default(),
             wfnf_realign: true,
+            spots_report: None,
             screen_calibrations: load_screen_calibrations(),
         }));
         let imaging = ImageWindow::new(runtime.clone(), ctx.clone());

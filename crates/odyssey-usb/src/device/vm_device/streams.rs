@@ -11,7 +11,7 @@ use std::task::{Context, Poll};
 
 use odyssey_protocol::legacy::CombinedMarkersReport;
 use odyssey_protocol::v1::{HostMsg, Request, Stream as WireStream, StreamAction, StreamUpdate};
-use odyssey_protocol::{BatteryReport, ImpactReport, ImuReport, MarkersReport};
+use odyssey_protocol::{BatteryReport, ImpactReport, ImuReport, MarkersReport, SpotsReport};
 use parking_lot::Mutex;
 use tokio::sync::mpsc;
 use tokio_stream::Stream;
@@ -23,7 +23,7 @@ use crate::{Error, Result};
 
 /// Reports a subscriber may have queued before new ones are dropped.
 const STREAM_REPLY_BUFFER: usize = 100;
-const KINDS: usize = 4;
+const KINDS: usize = 5;
 
 /// A report stream of a unit. Marker reports of every form, including the two-sensor legacy
 /// one, share [`Self::Markers`], as the unit sends one of them.
@@ -34,6 +34,7 @@ pub enum StreamKind {
     Impact,
     /// Battery reports, sent without being enabled.
     Battery,
+    Spots,
 }
 
 impl StreamKind {
@@ -48,6 +49,7 @@ impl StreamKind {
             Self::Imu => Some(WireStream::Imu),
             Self::Impact => Some(WireStream::Impact),
             Self::Battery => None,
+            Self::Spots => Some(WireStream::Spots),
         }
     }
 }
@@ -67,6 +69,7 @@ pub(super) enum Report {
     Imu(ImuReport),
     Impact(ImpactReport),
     Battery(BatteryReport),
+    Spots(SpotsReport),
 }
 
 impl Report {
@@ -76,6 +79,7 @@ impl Report {
             Self::Imu(_) => StreamKind::Imu,
             Self::Impact(_) => StreamKind::Impact,
             Self::Battery(_) => StreamKind::Battery,
+            Self::Spots(_) => StreamKind::Spots,
         }
     }
 }
