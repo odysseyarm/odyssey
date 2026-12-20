@@ -6,7 +6,7 @@
   "git+https://github.com/a6b6f64a/bmi2?branch=async#7c54df8575c9db97875e2dd6b37044f2cd3f2395": "sha256-SpIWCD3zqdwXmRUT4VmYBDloxcNkFj7BW3xbOa913AU=",
   "git+https://github.com/a6b6f64a/embassy?rev=71081eb31c0c185c8af712dc739f2f79bf84e0d0#71081eb31c0c185c8af712dc739f2f79bf84e0d0": "sha256-9aH8jRHh+8dfp2MUClhic+ryh6t+bCCFgVFWTe0EXVA=",
   "git+https://github.com/a6b6f64a/gpui-goo#2ea3573c128186b678c0bd86a55125434e23e9b9": "sha256-gY/sTJO0c4DUwJNcoSFPBx7DwcFPEt6p96hGrvy3qT0=",
-  "git+https://github.com/a6b6f64a/icm426xx#87e036392c4cec727cb6e81356f82322629529cc": "sha256-wSjwj4fdGnDkgjjhNoqIIhI8lFalq6+Wp12kTHl7few=",
+  "git+https://github.com/a6b6f64a/icm426xx?branch=integration#ea4712c21a885ec7da5d49889555ae1946c1ff64": "sha256-0JXdfq5PmaRiAqS0erHkKyWNgWOHhhSqnKFiXLZ+KRU=",
   "git+https://github.com/a6b6f64a/kdl-rs?rev=bb49e5a671f4186046a2acb2df0342e4c0a498ab#bb49e5a671f4186046a2acb2df0342e4c0a498ab": "sha256-+utT2xiXWR5kYEcb/a0WK9UabFnw33yQXwM7/+ChdvA=",
   "git+https://github.com/a6b6f64a/minicbor#16b2a01f94d9bfdb60ba077a196eb18838a3fddb": "sha256-EN5T63immfJ7jqSWnZlnFNgkegaLpAqDbvdA3+iCiCo=",
   "git+https://github.com/a6b6f64a/npm1300-rs#44c1cd3c2640ce58ee1b74548692d5a621053d5b": "sha256-YkQk9mdKCjYrM0KGbPMF3VxlLoUZXnKiqvwQT9Lp77Q=",

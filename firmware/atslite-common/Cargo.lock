@@ -1710,12 +1710,11 @@ dependencies = [
 
 [[package]]
 name = "icm426xx"
-version = "0.3.2"
-source = "git+https://github.com/a6b6f64a/icm426xx#87e036392c4cec727cb6e81356f82322629529cc"
+version = "0.4.0"
+source = "git+https://github.com/a6b6f64a/icm426xx?branch=integration#ea4712c21a885ec7da5d49889555ae1946c1ff64"
 dependencies = [
  "bilge",
  "bytemuck",
- "defmt 0.3.100",
  "embedded-hal 1.0.0",
  "embedded-hal-async",
  "paste",
