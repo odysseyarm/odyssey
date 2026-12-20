@@ -1,6 +1,19 @@
 # Install on NixOS
 
-You can install Odyssey Desktop on NixOS from a release channel, which uses an AppImage-backed package, or as a prebuilt native NixOS package. Neither way needs access to private source repositories. The public [odyssey-nix flake](https://github.com/odysseyarm/odyssey-nix) supports `x86_64-linux` and marks its AppImage packages unfree.
+The public [odyssey-nix flake](https://github.com/odysseyarm/odyssey-nix) installs prebuilt Odyssey Desktop packages on `x86_64-linux`. Both channels use the native package when the release includes one. You can select `stable-appimage` or `nightly-appimage` to use the AppImage instead.
+
+## Configure the binary cache
+
+Add the Odyssey cache and its signing key to your NixOS configuration:
+
+```nix
+nix.settings.substituters = [ "https://cache.odysseyarm.com" ];
+nix.settings.trusted-public-keys = [
+  "odysseyarm-1:pQObqsDwZYUoo1CsL/NGvRPF+aAfKtDyZALe7CVyuI0="
+];
+```
+
+Rebuild the system before you add the native package. Nix needs the cache during evaluation. The AppImage packages do not need this step.
 
 ## Add a release channel
 
@@ -74,18 +87,11 @@ package, without the policy or device rules, add
 `inputs.odyssey.packages.${pkgs.system}.stable` to `environment.systemPackages`.
 Without the device rules, Desktop may not be able to open your devices.
 
-## Install the prebuilt native package
+## Install a native package without the module
 
-Desktop releases include `odyssey-desktop-nixos-store-path.txt`, a file that names the store path of the prebuilt native NixOS package. Before you install it, add the public cache and its signing key to your NixOS configuration:
+The release asset `odyssey-desktop-nixos-store-path.txt` names the native package. [Configure the binary cache](#configure-the-binary-cache) first. This method does not install the device rules or policy file.
 
-```nix
-nix.settings.substituters = [ "https://cache.odysseyarm.com" ];
-nix.settings.trusted-public-keys = [
-  "odysseyarm-1:pQObqsDwZYUoo1CsL/NGvRPF+aAfKtDyZALe7CVyuI0="
-];
-```
-
-Rebuild the system so the Nix daemon trusts the cache. To download and install the package that a release names, set `release` to the release you want and run the following commands. You must have an internet connection to complete this step:
+Set `release` to the release you want and run the following commands while connected to the internet:
 
 ```sh
 release=odyssey-desktop-vX.Y.Z # Or odyssey-desktop-nightly.

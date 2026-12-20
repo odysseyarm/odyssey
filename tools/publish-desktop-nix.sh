@@ -2,10 +2,12 @@
 set -euo pipefail
 
 usage() {
-  echo "Usage: $0 CHANNEL VERSION APPIMAGE_PATH" >&2
+  echo "Usage: $0 CHANNEL VERSION APPIMAGE_PATH STORE_PATH_FILE" >&2
   exit 2
 }
-[[ $# == 3 ]] || usage
+[[ $# == 4 ]] || usage
+store_path=$(<"$4")
+[[ -n $store_path ]] || usage
 channel=$1 version=$2 appimage=$(cd "$(dirname "$3")" && pwd)/$(basename "$3")
 [[ $channel == stable || $channel == nightly ]] || usage
 [[ -n $version && -f $appimage ]] || usage
@@ -40,7 +42,7 @@ publish() {
     echo "Published AppImage digest mismatch: $url" >&2
     return 1
   }
-  python3 "$helper" "$NIX_PUBLISH_DIR/channels.json" "$channel" "$version" "$url" "$file"
+  python3 "$helper" "$NIX_PUBLISH_DIR/channels.json" "$channel" "$version" "$url" "$file" "${@:4}"
 }
 
 cd "$NIX_PUBLISH_DIR"
@@ -70,7 +72,7 @@ if [[ $channel == nightly ]] && ! python3 -c 'import json,sys; sys.exit(0 if "st
   publish stable "$stable_file" "${tag#odyssey-desktop-v}"
 fi
 
-publish "$channel" "$appimage" "$version"
+publish "$channel" "$appimage" "$version" "$store_path"
 git add channels.json
 if git diff --cached --quiet; then
   echo "Desktop $channel already points at $version"
