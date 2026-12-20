@@ -107,6 +107,8 @@ pub(crate) struct Wizard {
     /// The tech's explicit answer to "What are you calibrating?" Until then
     /// the remembered or default kind shows. Set it with [`Wizard::set_kind`].
     kind_choice: Option<DisplayKind>,
+    /// The tech's answer to "How are the markers powered?"; until then Setup suggests one from the kind.
+    power_choice: Option<odyssey_common::MarkerPower>,
     /// What the display's own information says about its size. `None` while
     /// it is being read.
     pub finding: Option<Finding>,

@@ -1269,7 +1269,7 @@ async fn obj_loop<P: PagSensor, PI: PagInterrupt, const N: usize>(
                     let _ = pkt_snd.try_send(UnitMsg::SpotsReport(report));
                 }
                 if let Some((hint, at_ms)) = MARKER_HINT.try_take() {
-                    exposure.set_hint(hint.points(), at_ms);
+                    exposure.set_hint(hint.points(), at_ms, hint.brightness);
                 }
                 let now = now_ms();
                 if now.wrapping_sub(last_summary_ms) >= SPOT_SUMMARY_MS {

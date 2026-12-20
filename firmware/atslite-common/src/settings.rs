@@ -592,7 +592,9 @@ impl Default for PagSettings {
             gain: 4,               // 16x
             light_threshold: 120,
             area_min: 10,
-            area_max: 500,
+            // The controller's MARKER_AREA_MAX: windows and strips reach 300 to 500 px, and the
+            // controller treats anything larger as not a marker.
+            area_max: 300,
             circle_r_min: 0x1A, // datasheet default
             circle_r_max: 0x26, // datasheet default
             circle_k_min: 0x17, // datasheet default

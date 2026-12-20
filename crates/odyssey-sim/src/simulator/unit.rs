@@ -74,7 +74,7 @@ pub(crate) fn reset_registers(sensor_model: SensorModel) -> Registers {
         (0x6d, 120),
         (0x6e, 10),
         (0x6f, 0),
-        (0x70, 0xf4),
+        (0x70, 0x2c),
         (0x71, 1),
         (0x23, 0x1a),
         (0x24, 0x26),
@@ -843,7 +843,7 @@ impl Unit {
                     return Err(Error::Unsupported);
                 };
                 match hint.validate() {
-                    Ok(()) => sensor.hint(hint.points(), now_ms),
+                    Ok(()) => sensor.hint(hint.points(), now_ms, hint.brightness),
                     Err(_) => errors.report(SimError::InvalidInput("malformed marker hint")),
                 }
                 Response::Ok
@@ -1215,7 +1215,7 @@ mod tests {
                 }
             }
             if hint && time % 100 == 0 && !markers.is_empty() {
-                let request = Request::MarkerHint(MarkerHint::new(&markers));
+                let request = Request::MarkerHint(MarkerHint::new(&markers, 0));
                 model.unit_transfer(UNIT_UUID, &encode_request(2, request));
             }
         }
@@ -1237,7 +1237,7 @@ mod tests {
     fn a_malformed_hint_is_reported_and_ignored() {
         let (errors, mut reported) = broadcast::channel(16);
         let mut model = model_beside_a_lamp(false, errors, 10);
-        let mut hint = MarkerHint::new(&[[1, 2]]);
+        let mut hint = MarkerHint::new(&[[1, 2]], 0);
         hint.points[3] = [9, 9];
         model.unit_transfer(UNIT_UUID, &encode_request(3, Request::MarkerHint(hint)));
         assert!(matches!(

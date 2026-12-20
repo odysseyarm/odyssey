@@ -100,6 +100,9 @@ pub(super) struct DeviceTracker {
     configured_near_field: RosOpenCvIntrinsics<f32>,
     refinement: NearFieldRefinement,
     hints: MarkerHintSender,
+    /// Expected brightness of the markers the filter tracks (`MarkerHint::brightness`), from the
+    /// screen's marker power and the distance to its markers. Zero until the filter tracks.
+    marker_brightness: u32,
     aim_frames: watch::Sender<Option<[Point2<f32>; MARKERS]>>,
     /// The latest matched near-field frame, kept so a zero can record what the camera saw.
     last_frame: Option<SeenFrame>,
@@ -221,6 +224,7 @@ impl DeviceTracker {
             cameras,
             refinement: NearFieldRefinement::default(),
             hints: MarkerHintSender::default(),
+            marker_brightness: 0,
             aim_frames: watch::Sender::new(None),
             last_frame: None,
             zero_anchor: None,
@@ -472,7 +476,8 @@ impl DeviceTracker {
         self.save_pending_correction(context);
         // Only a tracking filter yields enough matched points; otherwise the sender holds back
         // and the firmware's hint expires on its own.
-        self.hints.send(Instant::now(), &matched);
+        self.hints
+            .send(Instant::now(), &matched, self.marker_brightness);
         let solution = self.raycast(device, context).await;
         Self::publish_marker_solution(device, solution, context);
     }
@@ -554,6 +559,9 @@ impl DeviceTracker {
             .foveated
             .match_markers_from_eskf(&near_markers, &[], &calibration.object_points)
             .nf;
+        self.marker_brightness = odyssey_protocol::marker_hint::brightness_units(
+            calibration.marker_brightness(&self.foveated.filter.position.coords),
+        );
         self.last_frame = Some(SeenFrame {
             near_points: near_points.to_vec(),
             matched,
@@ -1051,6 +1059,7 @@ mod tests {
         calibrations.push((
             0,
             odyssey_common::ScreenCalibration {
+                marker_power: odyssey_common::MarkerPower::default(),
                 surface: Some(odyssey_common::ScreenSurface {
                     columns: 2,
                     rows: 2,
@@ -1093,6 +1102,7 @@ mod tests {
         calibrations.push((
             0,
             odyssey_common::ScreenCalibration {
+                marker_power: odyssey_common::MarkerPower::default(),
                 surface: None,
                 rotation: UnitQuaternion::identity(),
                 homography: Matrix3::identity(),
@@ -1143,6 +1153,7 @@ mod tests {
         calibrations.push((
             0,
             odyssey_common::ScreenCalibration {
+                marker_power: odyssey_common::MarkerPower::default(),
                 surface: None,
                 rotation: UnitQuaternion::identity(),
                 homography: Matrix3::identity(),
@@ -1383,11 +1394,11 @@ mod tests {
             tracker.observe_with(&seen[..3], &[], MarkersReport::UNITS_PER_PX, &calibrations);
         assert!(!tracker.foveated.init());
         assert!(matched.is_empty());
-        assert!(!tracker.hints.send(Instant::now(), &matched));
+        assert!(!tracker.hints.send(Instant::now(), &matched, 0));
         rx.try_recv().unwrap_err();
 
         let matched = tracker.observe_with(&seen, &[], MarkersReport::UNITS_PER_PX, &calibrations);
-        assert!(tracker.hints.send(Instant::now(), &matched));
+        assert!(tracker.hints.send(Instant::now(), &matched, 0));
         assert!(matches!(
             rx.try_recv(),
             Ok(DeviceTaskMessage::MarkerHint(_))

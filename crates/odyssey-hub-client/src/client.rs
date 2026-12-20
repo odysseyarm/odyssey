@@ -1097,6 +1097,11 @@ impl DeviceClient {
                 sight_origin_m: Some(zero.translation.vector.xy().into()),
                 sight_direction: Some((zero.rotation * nalgebra::Vector3::z()).into()),
                 sight_only: false,
+                marker_power: match screen.marker_power {
+                    odyssey_common::MarkerPower::Low => proto::MarkerPower::Low,
+                    odyssey_common::MarkerPower::High => proto::MarkerPower::High,
+                }
+                .into(),
             })
             .await?;
         Ok(())

@@ -83,6 +83,7 @@ impl Internal for HubServer {
         request: tonic::Request<AimCalibrationRequest>,
     ) -> Result<Response<EmptyReply>, Status> {
         let request = request.into_inner();
+        let power = request.marker_power();
         let task = self.device_task("save_aim_calibration", requested_uuid(request.device)?)?;
         let screen_id = request_byte(
             request.screen_id,
@@ -122,6 +123,14 @@ impl Internal for HubServer {
             let layout = odyssey_autocalib::placement::tracker_order(&points)
                 .map_err(|_error| RpcError::InvalidField("marker placement"))?;
             Some(Box::new(odyssey_common::ScreenCalibration {
+                marker_power: match power {
+                    odyssey_hub_server_interface::MarkerPower::Low => {
+                        odyssey_common::MarkerPower::Low
+                    }
+                    odyssey_hub_server_interface::MarkerPower::High => {
+                        odyssey_common::MarkerPower::High
+                    }
+                },
                 rotation: UnitQuaternion::identity(),
                 surface: None,
                 homography: Matrix3::from_diagonal(&Vector3::new(

@@ -179,6 +179,7 @@ impl Truth {
         ));
         let [w, h] = self.size_m;
         ScreenCalibration {
+            marker_power: odyssey_common::MarkerPower::default(),
             surface: None,
             rotation: rotation.cast(),
             homography: Matrix3::new(1.0 / w, 0.0, 0.0, 0.0, 1.0 / h, 0.0, 0.0, 0.0, 1.0).cast(),

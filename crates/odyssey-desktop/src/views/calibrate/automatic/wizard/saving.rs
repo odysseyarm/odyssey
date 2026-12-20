@@ -117,7 +117,10 @@ impl Wizard {
         let key = self.selected.clone();
         let kind = self.kind();
         let remember = key.clone().map(|key| (key, kind));
-        let calibration = finished.outcome(self.use_measured).calibration.clone();
+        let calibration = ScreenCalibration {
+            marker_power: self.marker_power(),
+            ..finished.outcome(self.use_measured).calibration.clone()
+        };
         let session = self.session;
         let write = runtime::spawn(write_calibration(
             calibration,

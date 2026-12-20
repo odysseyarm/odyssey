@@ -366,6 +366,7 @@ pub fn solve(size_m: [f64; 2], ticks: Points, samples: &[Sample]) -> Result<Fit,
     let layout =
         crate::placement::tracker_order(&geometry.markers).map_err(|_error| FitError::Layout)?;
     let screen = ScreenCalibration {
+        marker_power: odyssey_common::MarkerPower::default(),
         rotation: UnitQuaternion::identity(),
         homography: Matrix3::from_diagonal(&Vector3::new(
             size_m[0].recip(),

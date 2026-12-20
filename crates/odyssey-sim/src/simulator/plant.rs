@@ -48,7 +48,7 @@ const BLUR_RADIUS_PX: f64 = 2.0;
 /// Radius growth per e-fold of over-exposure.
 const BLOOM: f64 = 1.0;
 const LAMP_RADIUS_PX: f64 = 2.0;
-const WINDOW_AREA_PX: f64 = 400.0;
+const WINDOW_AREA_PX: f64 = 280.0;
 /// Relative shot noise on a brightness reading.
 const PEAK_NOISE: f64 = 0.02;
 /// Centroid noise in native px at 100 counts; falls as 1/sqrt(signal).
@@ -223,11 +223,11 @@ impl Sensor {
     }
 
     /// Hub hint: the report-grid positions of the spots it matched to the pattern.
-    pub(crate) fn hint(&mut self, points: &[[u16; 2]], now_ms: u64) {
+    pub(crate) fn hint(&mut self, points: &[[u16; 2]], now_ms: u64, brightness: u32) {
         let Some(controller) = &mut self.controller else {
             return;
         };
-        controller.set_hint(points, now_ms as u32);
+        controller.set_hint(points, now_ms as u32, brightness);
     }
 
     /// One sensor frame of `markers`, or `None` while the sensor is blind after

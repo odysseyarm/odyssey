@@ -15,6 +15,64 @@ pub const MAX_SCREEN_ID: u8 = 5;
 /// Number of markers in the pattern shown on a screen.
 pub const MARKER_PATTERN_LEN: usize = 6;
 
+/// How hard the markers behind a screen are driven. The tracker's exposure depends on it: the
+/// high-power markers are many times brighter than the low-power ones at the same distance.
+///
+/// Since: Unreleased.
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "lowercase"))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MarkerPower {
+    /// The low-power markers, for a TV or monitor an arm's length or a few meters away.
+    #[default]
+    Low,
+    /// The high-power markers (the third wire connected), for a projector's long throw.
+    High,
+}
+
+impl MarkerPower {
+    /// LED drive current in mA. The marker board's ISET table sets 20 mA for the low-power
+    /// LED (pin 1 cathode) and the firmware selects 380 mA (SET1=H, SET0=L) for the high-power
+    /// LED (pin 3 cathode).
+    ///
+    /// Since: Unreleased.
+    pub const fn drive_ma(self) -> f32 {
+        match self {
+            Self::Low => 20.0,
+            Self::High => 380.0,
+        }
+    }
+
+    /// Radiant intensity in mW/sr at [`Self::drive_ma`], on axis.
+    ///
+    /// Assumed, not datasheet values: no part number for either LED is in the repository.
+    /// High is the single-chip OSLON Black SFH 4715's 270 mW/sr at 1 A scaled linearly to
+    /// 380 mA. Low assumes the same efficiency at 20 mA. Replace both with the datasheet
+    /// figures at the drive current above.
+    ///
+    /// Since: Unreleased.
+    pub const fn radiant_intensity_mw_sr(self) -> f32 {
+        match self {
+            Self::Low => 5.4,
+            Self::High => 102.6,
+        }
+    }
+
+    /// How many times brighter than the low-power markers these are, at the same distance.
+    ///
+    /// Since: Unreleased.
+    pub const fn relative_intensity(self) -> f32 {
+        self.radiant_intensity_mw_sr() / Self::Low.radiant_intensity_mw_sr()
+    }
+
+    /// What a new calibration starts with for a projected picture or a flat screen.
+    ///
+    /// Since: Unreleased.
+    pub const fn suggested(projector: bool) -> Self {
+        if projector { Self::High } else { Self::Low }
+    }
+}
+
 /// Calibration of one screen: its orientation, marker positions and display mapping.
 ///
 /// `rotation` transforms coordinates from world space to physical screen space.
@@ -27,6 +85,9 @@ pub const MARKER_PATTERN_LEN: usize = 6;
 ///
 /// `surface`, when present, is the measured display: it replaces the plane and
 /// homography for aim mapping wherever the aim ray hits it.
+///
+/// `marker_power` is how the markers are wired. Calibrations saved before it existed read as
+/// [`MarkerPower::Low`].
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(not(feature = "std"), derive(Copy))]
 #[derive(Debug, Clone, PartialEq)]
@@ -35,6 +96,8 @@ pub struct ScreenCalibration<F: Float + FromPrimitive + Scalar + RealField> {
     pub rotation: nalgebra::UnitQuaternion<F>,
     pub homography: nalgebra::Matrix3<F>,
     pub object_points: [nalgebra::Point3<F>; MARKER_PATTERN_LEN],
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub marker_power: MarkerPower,
     #[cfg(feature = "std")]
     #[cfg_attr(
         feature = "serde",
@@ -53,9 +116,28 @@ impl<F: Float + FromPrimitive + Scalar + RealField> ScreenCalibration<F> {
             rotation: self.rotation.cast(),
             homography: self.homography.cast(),
             object_points: self.object_points.map(nalgebra::OPoint::cast),
+            marker_power: self.marker_power,
             #[cfg(feature = "std")]
             surface: self.surface.clone(),
         }
+    }
+
+    /// How bright the markers look from `camera` (a position in physical-screen space, meters),
+    /// as a multiple of a low-power marker one meter away: the power's relative intensity over
+    /// the squared mean distance to the six markers.
+    ///
+    /// Since: Unreleased.
+    #[cfg(feature = "std")]
+    pub fn marker_brightness(&self, camera: &nalgebra::Vector3<F>) -> f32 {
+        let camera = camera.map(as_f64);
+        let mean = self
+            .object_points
+            .iter()
+            .map(|p| (p.coords.map(as_f64) - camera).norm())
+            .sum::<f64>()
+            / MARKER_PATTERN_LEN as f64;
+        let meters = mean.max(0.05) as f32;
+        self.marker_power.relative_intensity() / (meters * meters)
     }
 
     /// Aim on the display for a ray in physical-screen space.
@@ -224,6 +306,7 @@ mod tests {
     #[test]
     fn bounds_reject_singular_and_infinite_corners() {
         let mut calibration = ScreenCalibration {
+            marker_power: MarkerPower::default(),
             rotation: UnitQuaternion::<f32>::identity(),
             homography: Matrix3::zeros(),
             object_points: [Point3::origin(); MARKER_PATTERN_LEN],
@@ -251,6 +334,7 @@ mod tests {
     #[test]
     fn validation_rejects_bad_markers_and_unnormalized_rotations() {
         let mut calibration = ScreenCalibration {
+            marker_power: MarkerPower::default(),
             rotation: UnitQuaternion::<f32>::identity(),
             homography: Matrix3::identity(),
             object_points: [Point3::origin(); MARKER_PATTERN_LEN],
@@ -269,5 +353,34 @@ mod tests {
             calibration.validate(),
             Err(ScreenCalibrationError::InvalidRotation)
         );
+    }
+}
+
+#[cfg(test)]
+mod marker_power_tests {
+    use super::{MARKER_PATTERN_LEN, MarkerPower, ScreenCalibration};
+
+    #[test]
+    fn low_power_is_the_unit_and_high_power_is_brighter() {
+        assert!((MarkerPower::Low.relative_intensity() - 1.0).abs() < f32::EPSILON);
+        assert!(MarkerPower::High.relative_intensity() > 1.0);
+    }
+
+    #[cfg(feature = "std")]
+    #[test]
+    fn marker_brightness_falls_with_distance_squared_and_rises_with_power() {
+        let mut cal = ScreenCalibration::<f32> {
+            marker_power: MarkerPower::Low,
+            rotation: nalgebra::UnitQuaternion::identity(),
+            homography: nalgebra::Matrix3::identity(),
+            object_points: [nalgebra::Point3::origin(); MARKER_PATTERN_LEN],
+            surface: None,
+        };
+        let at = |z| nalgebra::Vector3::new(0.0, 0.0, z);
+        let near = cal.marker_brightness(&at(1.0));
+        assert!((near - 1.0).abs() < 1e-6);
+        assert!((cal.marker_brightness(&at(2.0)) - 0.25).abs() < 1e-6);
+        cal.marker_power = MarkerPower::High;
+        assert!(cal.marker_brightness(&at(1.0)) > 10.0 * near);
     }
 }

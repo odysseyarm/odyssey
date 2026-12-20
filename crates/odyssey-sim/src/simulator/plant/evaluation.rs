@@ -129,7 +129,10 @@ fn simulate_in(world: &World, mode: Mode, distractors: &[Distractor], phases: &[
             let markers = world.targets(&pose, &camera, GRID);
 
             if mode == Mode::Hinted && now_ms % HINT_PERIOD_MS == 0 && !matched.is_empty() {
-                sensor.hint(&matched, now_ms);
+                let brightness = odyssey_protocol::marker_hint::brightness_units(
+                    (phase.intensity / distance_m.powi(2)) as f32,
+                );
+                sensor.hint(&matched, now_ms, brightness);
             }
             let frame = sensor.frame(&mut registers, now_ms, &markers);
             run.exposures.push(registers[&EXPOSURE] & EXPOSURE_MASK);
@@ -552,10 +555,10 @@ fn assert_recovers_from_a_brightness_step(before: f64, after: f64) {
 }
 
 #[test]
-fn recovers_within_two_seconds_when_the_next_screen_is_12_times_brighter() {
-    // Past about 14x the markers bloom beyond the sensor's area limit and vanish, which the
-    // controller cannot tell from markers that are too dim.
-    assert_recovers_from_a_brightness_step(0.25, 3.0);
+fn recovers_within_two_seconds_when_the_next_screen_is_16_times_brighter() {
+    // The hint's brightness jumps with the screen, so exposure jumps with it. The simulated
+    // hub keeps matching while the markers are still visible, as it does when they only clip.
+    assert_recovers_from_a_brightness_step(0.25, 4.0);
 }
 
 #[test]

@@ -339,8 +339,17 @@ async fn markers_loop(
         } else {
             matched_report_points(&runner, &nf_markers_cv, &nf.tuples)
         };
-        let hint =
-            (matched.len() >= MIN_HINT_POINTS).then(|| (Instant::now(), MarkerHint::new(&matched)));
+        let brightness = ats_helpers::get_screen_calibration(
+            &runner.screen_calibrations,
+            runner.state.fv_state.screen_id,
+        )
+        .map_or(0, |calibration| {
+            odyssey_protocol::marker_hint::brightness_units(
+                calibration.marker_brightness(&runner.state.fv_state.filter.position.coords),
+            )
+        });
+        let hint = (matched.len() >= MIN_HINT_POINTS)
+            .then(|| (Instant::now(), MarkerHint::new(&matched, brightness)));
         hints.send_replace(hint);
 
         update_raycast(&mut runner);

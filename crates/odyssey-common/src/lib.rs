@@ -26,7 +26,7 @@ pub use calibration_json::{
 pub use intrinsics_convert::ros_opencv_intrinsics_type_convert;
 pub use plane::Plane;
 pub use screen_calibration::{
-    MARKER_PATTERN_LEN, MAX_SCREEN_ID, ScreenCalibration, ScreenCalibrationError,
+    MARKER_PATTERN_LEN, MAX_SCREEN_ID, MarkerPower, ScreenCalibration, ScreenCalibrationError,
 };
 #[cfg(feature = "std")]
 pub use screen_surface::{

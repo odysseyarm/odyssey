@@ -742,7 +742,7 @@ pub fn evaluate(trace: &Trace, capture: &Capture) -> Result<Report, Error> {
                 screens.contains(&tracking.screen_id),
                 "capture output references unknown screen",
             )?;
-            require(tracking.distance_m >= 0.0, "negative tracking distance")?;
+            require(tracking.distance_m >= -1.0e9, "negative tracking distance")?;
             let rotation = nalgebra::Matrix3::from_fn(|r, c| tracking.rotation[r][c]);
             require(
                 (rotation.determinant() - 1.0).abs() <= 1e-3

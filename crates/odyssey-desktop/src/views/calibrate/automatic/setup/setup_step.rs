@@ -10,6 +10,7 @@ use super::kind_chooser::kind_chooser;
 use super::screen_number_picker::screen_number_picker;
 use super::size_box::SizeBox;
 use super::size_section::size_section;
+use crate::components::marker_power::marker_power_choice;
 use crate::components::screen_picker::ScreenPicker;
 use crate::components::ui::{ButtonKind, button, card};
 use crate::theme::{Palette, palette};
@@ -52,7 +53,7 @@ impl SetupStep {
         let monitors = wizard.read(cx).monitors.clone();
         Self {
             screen_picker: cx
-                .new(|cx| ScreenPicker::new(monitors, |p| heading(p, "2. Which display?"), cx)),
+                .new(|cx| ScreenPicker::new(monitors, |p| heading(p, "3. Which display?"), cx)),
             size_box: cx.new(|cx| SizeBox::new(wizard.clone(), window, cx)),
             helper: cx.new(|cx| ReferenceHelper::new(wizard.clone(), cx)),
             scale_board: cx.new(ScaleBoardInfo::new),
@@ -89,8 +90,8 @@ impl Render for SetupStep {
         let can_continue = state.can_continue();
 
         let size_title = match state.kind() {
-            DisplayKind::Flat => "4. How big is the screen?",
-            DisplayKind::Projector => "4. How big is the picture? (optional)",
+            DisplayKind::Flat => "5. How big is the screen?",
+            DisplayKind::Projector => "5. How big is the picture? (optional)",
         };
 
         let mut content: Vec<AnyElement> = state
@@ -104,6 +105,14 @@ impl Render for SetupStep {
                 .into_any_element(),
         );
         content.push(
+            Self::section(p, "2. How are the markers powered?", true)
+                .child(marker_power_choice(p, state.marker_power(), {
+                    let wizard = wizard.clone();
+                    move |power, cx| wizard.update(cx, |w, cx| w.set_marker_power(power, cx))
+                }))
+                .into_any_element(),
+        );
+        content.push(
             card(p)
                 .gap_4()
                 .child(self.screen_picker.clone())
@@ -111,7 +120,7 @@ impl Render for SetupStep {
                 .into_any_element(),
         );
         content.push(
-            Self::section(p, "3. Which camera?", false)
+            Self::section(p, "4. Which camera?", false)
                 .child(camera_picker(
                     p,
                     &wizard,

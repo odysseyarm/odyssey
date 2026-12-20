@@ -36,10 +36,10 @@ impl MarkerHintSender {
         self.sink = Some(sink);
     }
 
-    /// Queues a hint for `points` (report coordinates of the markers matched to the pattern).
-    /// Returns whether one was queued. A full control queue drops the hint: it is stale by
+    /// Queues a hint for `points` (report coordinates of the markers matched to the pattern)
+    /// with the markers' expected `brightness`. Returns whether one was queued. A full control queue drops the hint: it is stale by
     /// the time there is room.
-    pub(super) fn send(&mut self, now: Instant, points: &[[u16; 2]]) -> bool {
+    pub(super) fn send(&mut self, now: Instant, points: &[[u16; 2]], brightness: u32) -> bool {
         if points.len() < MIN_POINTS {
             return false;
         }
@@ -56,7 +56,7 @@ impl MarkerHintSender {
             return false;
         };
         self.last_attempt = Some(now);
-        let hint = MarkerHint::new(points);
+        let hint = MarkerHint::new(points, brightness);
         sender.try_send(DeviceTaskMessage::MarkerHint(hint)).is_ok()
     }
 }
@@ -81,7 +81,7 @@ mod tests {
     #[test]
     fn sends_the_hint_as_a_marker_hint_message() {
         let (mut sender, _tx, mut rx) = sender();
-        assert!(sender.send(Instant::now(), &POINTS));
+        assert!(sender.send(Instant::now(), &POINTS, 0));
         let Ok(DeviceTaskMessage::MarkerHint(hint)) = rx.try_recv() else {
             panic!("expected a marker hint");
         };
@@ -95,7 +95,7 @@ mod tests {
         let start = Instant::now();
         let mut sent = 0;
         for ms in (0..1000).step_by(5) {
-            sent += usize::from(sender.send(start + Duration::from_millis(ms), &POINTS));
+            sent += usize::from(sender.send(start + Duration::from_millis(ms), &POINTS, 0));
         }
         assert_eq!(sent, 10);
         let mut queued = 0;
@@ -109,28 +109,28 @@ mod tests {
     fn spacing_is_measured_from_the_last_hint() {
         let (mut sender, _tx, _rx) = sender();
         let start = Instant::now();
-        assert!(sender.send(start, &POINTS));
-        assert!(!sender.send(start + Duration::from_millis(99), &POINTS));
-        assert!(sender.send(start + Duration::from_millis(100), &POINTS));
+        assert!(sender.send(start, &POINTS, 0));
+        assert!(!sender.send(start + Duration::from_millis(99), &POINTS, 0));
+        assert!(sender.send(start + Duration::from_millis(100), &POINTS, 0));
     }
 
     #[test]
     fn too_few_points_send_nothing_and_do_not_start_the_interval() {
         let (mut sender, _tx, mut rx) = sender();
         let start = Instant::now();
-        assert!(!sender.send(start, &POINTS[..MIN_POINTS - 1]));
+        assert!(!sender.send(start, &POINTS[..MIN_POINTS - 1], 0));
         rx.try_recv().unwrap_err();
-        assert!(sender.send(start, &POINTS));
+        assert!(sender.send(start, &POINTS, 0));
     }
 
     #[test]
     fn without_a_live_handler_nothing_is_sent() {
         let mut detached = MarkerHintSender::default();
-        assert!(!detached.send(Instant::now(), &POINTS));
+        assert!(!detached.send(Instant::now(), &POINTS, 0));
 
         let (mut sender, tx, _rx) = sender();
         drop(tx);
-        assert!(!sender.send(Instant::now(), &POINTS));
+        assert!(!sender.send(Instant::now(), &POINTS, 0));
     }
 
     #[test]
@@ -140,6 +140,6 @@ mod tests {
             .expect("room for one message");
         let mut sender = MarkerHintSender::default();
         sender.set_sink(tx.downgrade());
-        assert!(!sender.send(Instant::now(), &POINTS));
+        assert!(!sender.send(Instant::now(), &POINTS, 0));
     }
 }
