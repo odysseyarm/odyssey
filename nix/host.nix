@@ -94,8 +94,18 @@ let
     '';
   };
   platform = common.rustPlatformFor toolchain;
-  features = "--features odyssey-hub-server/tracking-regression,odyssey-desktop/sim,odyssey-vision-tool/sim";
-  lintFlags = "--locked --offline --workspace ${features} --all-targets";
+  aliases = (builtins.fromTOML (builtins.readFile ../.cargo/config.toml)).alias;
+  # Everything between `clippy` and `--`, which `cargo check` accepts too.
+  lintFlags = "--locked --offline ${
+    pkgs.lib.concatStringsSep " " (
+      pkgs.lib.sublist 1 (
+        pkgs.lib.lists.findFirstIndex (arg: arg == "--") null aliases.lint - 1
+      ) aliases.lint
+    )
+  }";
+  clippy =
+    alias:
+    "cargo clippy --release --locked --offline ${pkgs.lib.concatStringsSep " " (pkgs.lib.tail alias)}";
   lintArgs =
     let
       args = common.cargoArgs { pname = "odyssey-host-lint"; };
@@ -210,13 +220,16 @@ in
   checks = {
     host-tests = hostTests;
     tracking-tests = trackingTests;
-    host-lint = crane.cargoClippy (
+    host-lint = crane.mkCargoDerivation (
       lintArgs
       // {
         cargoArtifacts = host-lint-deps;
-        cargoClippyExtraArgs = "${lintFlags} -- -D warnings";
-        cargoExtraArgs = "";
         doInstallCargoArtifacts = false;
+        buildPhaseCargoCommand = ''
+          ${clippy aliases.lint}
+          ${clippy aliases.lint-no-defaults}
+        '';
+        installPhaseCommand = "touch $out";
       }
     );
     postcard-compatibility = crane.mkCargoDerivation (

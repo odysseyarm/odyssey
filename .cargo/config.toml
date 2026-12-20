@@ -4,8 +4,31 @@ bin = ["run", "--package", "cargo-bin", "--"]
 # relative to the current directory, and a firmware directory's own
 # .cargo/config.toml would build it for a thumb target.
 xtask = ["run", "--manifest-path", "crates/xtask/Cargo.toml", "--"]
-# `cargo lint`: every crate in the workspace, tests and examples included.
-lint = ["clippy", "--workspace", "--all-targets", "--", "-D", "warnings"]
+# `cargo lint`: every crate in the workspace, tests and examples included, with every
+# Desktop feature on. nix/host.nix reads this list and `lint-no-defaults`, so CI lints
+# the same configurations.
+lint = [
+    "clippy",
+    "--workspace",
+    "--all-targets",
+    "--features",
+    "odyssey-desktop/sim,odyssey-desktop/ui-automation,odyssey-hub/sim,odyssey-hub-server/tracking-regression,odyssey-vision-tool/sim",
+    "--",
+    "-D",
+    "warnings",
+]
+# `cargo lint-no-defaults`: Desktop as the offline full installer builds it, so code
+# behind `not(feature = ...)` is linted too.
+lint-no-defaults = [
+    "clippy",
+    "-p",
+    "odyssey-desktop",
+    "--all-targets",
+    "--no-default-features",
+    "--",
+    "-D",
+    "warnings",
+]
 
 # odyssey-cv is a private repo fetched over SSH. Cargo's built-in git transport
 # only tries ssh-agent, which fails on machines that key off ~/.ssh/config or an

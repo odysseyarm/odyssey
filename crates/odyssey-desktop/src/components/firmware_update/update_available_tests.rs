@@ -1,9 +1,12 @@
 use gpui::test::TestWindowExt as _;
 use gpui::{
-    AppContext as _, Bounds, Context, IntoElement, ParentElement as _, Render, Styled as _,
+    AppContext as _, Bounds, Context, IntoElement, ParentElement as _, Point, Render, Styled as _,
     TestAppContext, Window, WindowAppearance, WindowBounds, WindowOptions, div, px, size,
 };
-use odyssey_hub_common::device::{Device, DeviceGate, DfuMode, EventsTransport, Transport};
+use odyssey_hub_common::device::{
+    Device, DeviceAvailability, DeviceGate, DfuMode, EventsTransport, Transport,
+};
+use odyssey_hub_common::firmware_version::FirmwareVersion;
 
 use super::{Offer, update_available};
 use crate::components::firmware_update::FirmwareUpdateManager;
@@ -23,17 +26,17 @@ impl Render for OfferPreview {
             control: self.gate == DeviceGate::None,
             dfu: DfuMode::None,
             auto_transport: false,
-            availability: Default::default(),
+            availability: DeviceAvailability::default(),
             gate: self.gate,
-            firmware_identity: Default::default(),
+            firmware_identity: FirmwareVersion::default(),
             firmware_version: self.current,
             events_transport: EventsTransport::Wired,
             events_connected: false,
             product_id: 0x5210,
             name: Device::name_bytes(""),
-            netcore_version: Default::default(),
+            netcore_version: FirmwareVersion::default(),
             netcore_known: false,
-            bootloader_version: Default::default(),
+            bootloader_version: FirmwareVersion::default(),
         };
         div()
             .size_full()
@@ -73,7 +76,7 @@ async fn long_firmware_versions_keep_update_action_inside_card(cx: &mut TestAppC
                     gpui::open_window(
                         WindowOptions {
                             window_bounds: Some(WindowBounds::Windowed(Bounds::new(
-                                Default::default(),
+                                Point::default(),
                                 size(px(width), px(400.0)),
                             ))),
                             ..Default::default()
