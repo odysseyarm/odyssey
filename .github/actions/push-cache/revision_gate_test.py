@@ -81,6 +81,11 @@ def check(shell: str, private: str) -> None:
       outputs = [ "out" ];
       args = [ "-c" "printf dependency > $out" ];
     }};
+    format = builtins.derivation {{
+      name = "{name}-format"; system = "{system}"; inherit builder;
+      outputs = [ "out" ];
+      args = [ "-c" "printf format > $out" ];
+    }};
     lint = builtins.derivation {{
       name = "{name}-lint"; system = "{system}"; inherit builder;
       outputs = [ "out" ];
@@ -91,6 +96,7 @@ def check(shell: str, private: str) -> None:
     packages.{system}.host = drv;
     packages.{system}.tracking = tracking;
     checks.{system}.host-lint = lint;
+    checks.{system}.format = format;
     checks.{system}.host-tests = drv;
     checks.{system}.tracking-tests = tracking;
   }};
@@ -116,6 +122,7 @@ def check(shell: str, private: str) -> None:
         for label, command in (
             ("dependency", "printf dependency > $out"),
             ("lint", "printf lint > $out"),
+            ("format", "printf format > $out"),
         ):
             run("jj", "new", "-r", second, "-m", f"test: Failing {label} revision")
             write_flake(f"cache-revision-{label}-failure")

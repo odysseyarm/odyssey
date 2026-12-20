@@ -63,6 +63,50 @@ class SelectionTests(unittest.TestCase):
     def test_documentation_affects_nothing(self) -> None:
         self.assertEqual(select("docs/index.md", "README.md"), set())
 
+    def test_changelogs_and_specs_affect_nothing(self) -> None:
+        for path in (
+            "crates/odyssey-desktop/CHANGELOG.md",
+            "firmware/lite1/CHANGELOG.md",
+            "sdk/odyssey-hub-client-ffi/CHANGELOG.md",
+            "sdk/odyssey-hub-client-uniffi/CHANGELOG.md",
+            "docs/development/protocol.md",
+            "spec/roadmap.md",
+        ):
+            with self.subTest(path=path):
+                self.assertEqual(select(path), set())
+
+    def test_prose_does_not_hide_a_code_change_in_the_same_diff(self) -> None:
+        self.assertIn("host", select("docs/a.md", "crates/odyssey-sim/src/model.rs"))
+
+    def test_other_markdown_and_docs_lookalikes_still_run(self) -> None:
+        self.assertIn("host", select("crates/odyssey-sim/README.md"))
+        self.assertIn("host", select("crates/odyssey-sim/docs/a.rs"))
+        self.assertIn("xtask", select("firmware/better-dfu/README.md"))
+
+    def test_desktop_evaluation_runs_for_lock_nix_and_crate_changes(self) -> None:
+        for path in (
+            "Cargo.lock",
+            "Cargo.toml",
+            "firmware/lite1/Cargo.lock",
+            "nix/firmware-git-hashes.json",
+            "nix/desktop-nixos.nix",
+            "crates/odyssey-desktop/src/main.rs",
+            "flake.lock",
+            ".github/workflows/desktop-eval.yml",
+        ):
+            with self.subTest(path=path):
+                self.assertIn("desktop", select(path))
+
+    def test_desktop_evaluation_skips_unrelated_changes(self) -> None:
+        for path in (
+            "docs/a.md",
+            "crates/odyssey-desktop/CHANGELOG.md",
+            "sdk/odyssey-hub-client-ffi/src/lib.rs",
+            "firmware/x/src/main.rs",
+        ):
+            with self.subTest(path=path):
+                self.assertNotIn("desktop", select(path))
+
     def test_a_shared_crate_reaches_the_sdk_that_depends_on_it(self) -> None:
         affected = select("crates/odyssey-protocol/src/lib.txt")
         self.assertTrue({"host", "ffi", "protocols", "proofs", "tracking"} <= affected)

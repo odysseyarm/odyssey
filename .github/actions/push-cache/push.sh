@@ -47,6 +47,19 @@ while IFS= read -r line; do
   fi
   if [[ ! ${checked[$commit]+present} ]]; then
     uri="git+file://${git_repo}?rev=${commit}"
+    # The SDK crates carry their own Cargo.lock and CI builds them with --locked;
+    # `cargo metadata` resolves the graph and fails on a stale lock without compiling.
+    src=$(nix flake metadata --json "$uri" | jq -er .path)
+    set +f
+    sdk_manifests=("$src"/sdk/*/Cargo.toml)
+    set -f
+    if [ -e "${sdk_manifests[0]}" ]; then
+      nix develop "$uri" --command bash -c '
+        for manifest; do
+          cargo metadata --locked --offline --format-version 1 --manifest-path "$manifest" >/dev/null || exit 1
+        done' _ "${sdk_manifests[@]}"
+    fi
+    nix build -L --no-link "$uri#checks.$system.format"
     nix build -L --no-link "$uri#host" "$uri#tracking" "$uri#xtask"
     lint="$uri#checks.$system.host-lint"
     nix build --no-link --max-jobs 2 --cores 3 "$lint"

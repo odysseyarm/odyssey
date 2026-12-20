@@ -40,6 +40,7 @@ SUITES = (
     "uniffi",
     "format",
     "python",
+    "desktop",
 )
 
 DEPENDENCY_TABLES = ("dependencies", "dev-dependencies", "build-dependencies")
@@ -66,6 +67,17 @@ HOST_DATA = (
     "firmware/dongle-fw/memory-dongle.kdl",
     "tools",
 )
+
+# Prose no build, test or lint reads: the website docs, the specs, and
+# changelogs (release tooling reads them only when cutting a release).
+# Rust crates that embed a README keep running, so other Markdown is not listed.
+PROSE = ("docs", "spec")
+
+
+def prose(path: str) -> bool:
+    return posixpath.basename(path) == "CHANGELOG.md" or any(
+        inside(path, directory) for directory in PROSE
+    )
 
 
 @dataclass
@@ -276,6 +288,18 @@ def build_rules(
             ["mypy.ini", f"{workflow}python-types.yml"],
             match=lambda path: path.endswith(".py"),
         ),
+        # `nix eval` of the release targets, which PR CI never builds: a stale
+        # firmware hash or lock file fails only after merge otherwise.
+        "desktop": Rule(
+            [
+                "crates",
+                "nix",
+                "Cargo.toml",
+                "Cargo.lock",
+                f"{workflow}desktop-eval.yml",
+            ],
+            match=lambda path: posixpath.basename(path) == "Cargo.lock",
+        ),
         "ffi": ffi,
         "uniffi": uniffi,
     }
@@ -286,6 +310,8 @@ def affected(changed: list[str], rules: dict[str, Rule]) -> dict[str, str | None
     for suite, rule in rules.items():
         result[suite] = None
         for path in changed:
+            if prose(path):
+                continue
             if any(inside(path, skipped) for skipped in rule.skip):
                 continue
             listed = any(inside(path, prefix) for prefix in (*rule.paths, *EVERYWHERE))

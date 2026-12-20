@@ -35,6 +35,9 @@ outputs:
   python:
     description: mypy --strict over every Python file
     value: ${{ steps.select.outputs.python }}
+  desktop:
+    description: Evaluation of the desktop release targets
+    value: ${{ steps.select.outputs.desktop }}
 
 runs:
   using: composite
