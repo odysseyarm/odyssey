@@ -2,25 +2,42 @@
 //! and [`run`] feeds it marker, IMU and impact reports for one acquisition session.
 
 use std::sync::Arc;
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use ahrs::Ahrs as _;
 use arrayvec::ArrayVec;
 use eros::{Context as _, Result, bail};
 use nalgebra::{Isometry3, Matrix3, Point2, Rotation3, Translation3, UnitVector3, Vector3};
-use odyssey_cv::{calculate_rotational_offset, to_normalized_image_coordinates};
+use odyssey_cv::{
+    calculate_rotational_offset, helpers as ats_helpers, to_normalized_image_coordinates,
+};
 use odyssey_protocol::legacy::CombinedMarkersReport;
-use odyssey_protocol::v1::UnitMsg;
+use odyssey_protocol::marker_hint::MarkerHint;
+use odyssey_protocol::v1::{Capabilities, UnitMsg};
 use odyssey_protocol::{ImuReport, MarkersReport, SpotsReport};
 use odyssey_usb::device::{GeneralSettings, MarkerReport, VmDevice};
 use opencv_ros_camera::RosOpenCvIntrinsics;
 use parking_lot::Mutex;
+use tokio::sync::watch;
+use tokio::time::MissedTickBehavior;
 use tokio_stream::StreamExt as _;
 
 use crate::{Marker, TestFrame};
 
 /// Most markers either sensor reports in one frame.
 const MAX_MARKERS: usize = 16;
+
+/// Fewer matched markers than a pose solve needs are not worth steering exposure by.
+const MIN_HINT_POINTS: usize = 4;
+/// The tracker needs a hint fresher than its own 300 ms expiry, and each hint costs a packet.
+const HINT_INTERVAL: Duration = Duration::from_millis(100);
+/// A hint older than this describes markers that may have moved, so it is not repeated.
+const HINT_FRESH: Duration = Duration::from_millis(300);
+const HINT_TIMEOUT: Duration = Duration::from_millis(500);
+const MARKER_HINT_MAX: usize = odyssey_protocol::marker_hint::MAX_POINTS;
+
+/// When the filter last matched enough markers, and the hint it produced.
+type MarkerHintState = Option<(Instant, MarkerHint)>;
 
 /// The tracking state shared between the UI and the device-stream tasks.
 ///
@@ -75,8 +92,10 @@ impl MotRunner {
 pub async fn run(runner: Arc<Mutex<MotRunner>>) -> Result<()> {
     let device = runner.lock().device.clone().context("no device selected")?;
     runner.lock().spots_report = None;
+    let (hints, hint_rx) = watch::channel(None);
     let result = tokio::select! {
-        result = markers_loop(&runner, &device) => result,
+        result = markers_loop(&runner, &device, &hints) => result,
+        result = hint_loop(hint_rx, &device) => result,
         result = imu_stream(&runner, &device) => result,
         result = impact_loop(&runner, &device) => result,
         result = spots_loop(&runner, &device) => result,
@@ -195,7 +214,66 @@ fn realign_stereo_rotation(
     runner.wfnf_realign = false;
 }
 
-async fn markers_loop(runner: &Mutex<MotRunner>, device: &VmDevice) -> Result<()> {
+/// Report coordinates of the markers the tracking filter matched to the pattern. Empty until the
+/// filter has a pose.
+fn matched_report_points(
+    runner: &MotRunner,
+    near_markers: &[odyssey_cv::foveated::Marker],
+    raw_points: &[(u8, Point2<f32>)],
+) -> ArrayVec<[u16; 2], MARKER_HINT_MAX> {
+    let filter = &runner.state.fv_state;
+    if !filter.init() {
+        return ArrayVec::new();
+    }
+    let Some(calibration) =
+        ats_helpers::get_screen_calibration(&runner.screen_calibrations, filter.screen_id)
+    else {
+        return ArrayVec::new();
+    };
+    filter
+        .match_markers_from_eskf(near_markers, &[], &calibration.object_points)
+        .nf
+        .iter()
+        .flatten()
+        .filter_map(|&index| raw_points.get(index))
+        .map(|(_, p)| [p.x.round() as u16, p.y.round() as u16])
+        .collect()
+}
+
+/// Repeats the latest hint to the tracker, so its exposure loop meters the matched markers
+/// instead of guessing which spots are markers. A failed send is logged and retried on the next
+/// tick, as the hub does.
+async fn hint_loop(hints: watch::Receiver<MarkerHintState>, device: &VmDevice) -> Result<()> {
+    if !device
+        .hello()
+        .capabilities
+        .contains(Capabilities::MARKER_HINT)
+    {
+        return std::future::pending().await;
+    }
+    let mut tick = tokio::time::interval(HINT_INTERVAL);
+    tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    loop {
+        tick.tick().await;
+        let Some((at, hint)) = *hints.borrow() else {
+            continue;
+        };
+        if at.elapsed() >= HINT_FRESH {
+            continue;
+        }
+        match tokio::time::timeout(HINT_TIMEOUT, device.send_marker_hint(hint)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => tracing::warn!(%error, "failed to send marker hint"),
+            Err(_elapsed) => tracing::warn!("sending a marker hint timed out"),
+        }
+    }
+}
+
+async fn markers_loop(
+    runner: &Mutex<MotRunner>,
+    device: &VmDevice,
+    hints: &watch::Sender<MarkerHintState>,
+) -> Result<()> {
     let mut markers_stream = device
         .stream_marker_reports()
         .await
@@ -256,6 +334,14 @@ async fn markers_loop(runner: &Mutex<MotRunner>, device: &VmDevice) -> Result<()
             gravity_vec.cast(),
             &screen_calibrations,
         );
+        let matched = if legacy {
+            ArrayVec::new()
+        } else {
+            matched_report_points(&runner, &nf_markers_cv, &nf.tuples)
+        };
+        let hint =
+            (matched.len() >= MIN_HINT_POINTS).then(|| (Instant::now(), MarkerHint::new(&matched)));
+        hints.send_replace(hint);
 
         update_raycast(&mut runner);
 
