@@ -7,17 +7,28 @@
 let
   platform = common.rustPlatformFor toolchain;
 
+  # Cargo aliases do not change what Cargo compiles, so editing them must not rebuild the layer.
+  cargoConfig = (pkgs.formats.toml { }).generate "config.toml" (
+    removeAttrs (builtins.fromTOML (builtins.readFile ../.cargo/config.toml)) [ "alias" ]
+  );
+
   # odyssey-cv builds against the real odyssey-common through the workspace path patch. Its
   # real manifest, and the root one it inherits lints and package fields from, keep the
   # crate's fingerprint equal to the app build's, so neither crate rebuilds there.
   dummySrc = craneLib.mkDummySrc {
-    src = common.source;
+    # The rewritten config replaces the original, which would otherwise still key the source.
+    src = pkgs.lib.cleanSourceWith {
+      src = common.source;
+      filter = path: _: path != "${common.source.origSrc}/.cargo/config.toml";
+    };
     extraDummyScript = ''
       rm -rf "$out/crates/odyssey-common"
       cp -r ${../crates/odyssey-common} "$out/crates/odyssey-common"
       chmod -R u+w "$out/crates/odyssey-common"
       rm -f "$out/Cargo.toml"
       cp --no-preserve=mode ${../Cargo.toml} "$out/Cargo.toml"
+      mkdir -p "$out/.cargo"
+      cp --no-preserve=mode ${cargoConfig} "$out/.cargo/config.toml"
     '';
   };
 in
