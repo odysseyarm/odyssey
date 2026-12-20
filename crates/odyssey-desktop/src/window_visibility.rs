@@ -2,7 +2,7 @@
 //!
 //! GPUI can minimize a window but not hide it. On Windows a minimized window keeps
 //! its taskbar button, so the window is hidden through Win32 instead and only the
-//! tray icon stays. Elsewhere the window is minimized.
+//! tray icon stays. Elsewhere closing destroys the window and `shell` opens a new one.
 
 use gpui::Window;
 

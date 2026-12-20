@@ -128,7 +128,7 @@ impl ZeroView {
                 this.update(cx, |zero, cx| zero.request_close(window, cx));
                 false
             } else {
-                cx.defer(crate::shell::activate_main);
+                cx.defer(crate::shell::raise_main);
                 true
             }
         });
@@ -218,7 +218,7 @@ impl ZeroView {
         self.history_task.take();
         cx.set_global(ZeroWindow(None, std::mem::take(&mut self.controls)));
         window.remove_window();
-        cx.defer(crate::shell::activate_main);
+        cx.defer(crate::shell::raise_main);
     }
 
     fn capture_now(&mut self, cx: &mut Context<Self>) {

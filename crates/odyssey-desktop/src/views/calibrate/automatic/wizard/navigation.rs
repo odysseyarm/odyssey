@@ -152,6 +152,19 @@ impl Wizard {
         }
     }
 }
+#[cfg(all(test, feature = "ui-automation"))]
+impl Wizard {
+    /// Navigation tests need no startup I/O that could wake GPUI from Tokio.
+    pub(crate) fn stop_startup_io(&mut self) {
+        #[expect(
+            clippy::used_underscore_binding,
+            reason = "the field only holds startup tasks; tests cancel them"
+        )]
+        self._tasks.clear();
+        self.camera_poll = None;
+        self.finding_task = None;
+    }
+}
 
 #[cfg(all(test, feature = "ui-automation"))]
 mod tests {
@@ -191,14 +204,7 @@ mod tests {
                     window,
                     cx,
                 );
-                // Navigation needs no startup I/O that could wake GPUI from Tokio.
-                #[expect(
-                    clippy::used_underscore_binding,
-                    reason = "the field only holds startup tasks; the test cancels them"
-                )]
-                state._tasks.clear();
-                state.camera_poll = None;
-                state.finding_task = None;
+                state.stop_startup_io();
                 state
             });
             wizard = Some(state.clone());

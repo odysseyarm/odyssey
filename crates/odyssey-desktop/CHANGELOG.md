@@ -8,6 +8,7 @@ This file records user-visible changes in each release. The format follows [Keep
 ### Changed
 
 - On Windows, closing the Odyssey window removes it from the taskbar. Odyssey keeps your trackers connected. The first time you close the window, a Windows notification explains how to open Odyssey or quit from its system tray icon.
+- On Linux and macOS, closing the Odyssey window closes it while Odyssey keeps running in the system tray and your trackers stay connected. Select Open on the tray icon to bring the window back on Setup. On macOS, clicking Odyssey in the Dock also brings it back. Without a system tray, closing the window quits Odyssey. If an automatic calibration has progress you haven't saved, closing asks whether to leave it first, and while it saves, the window closes once the save finishes.
 - When you select Identify, the display number and label use the same font as Setup.
 - Zero tracker zeroes on each shot while Keep zeroing on each shot is checked: aim at the center of the target and fire as often as you need, then select Save zero. Uncheck the box to fire without changing the zero. It is checked each time Zero tracker opens and is not saved. The Z key still zeroes without a shot. Zero on next shot is no longer under Advanced settings.
 
