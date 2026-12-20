@@ -47,7 +47,8 @@ impl<T> RequestTable<T> {
     /// Reserves an id for a request that expects one answer.
     ///
     /// # Errors
-    /// [`Error::Closed`] once the link is gone, [`Error::Busy`] while too many requests wait.
+    /// Returns [`Error::Closed`] once the link is gone, or [`Error::Busy`] while too many
+    /// requests wait.
     pub(super) fn reserve(
         self: &Arc<Self>,
         key: v1::rpc::WireKey,

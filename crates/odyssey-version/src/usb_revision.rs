@@ -1,11 +1,11 @@
-/// Encode firmware major version as vendor-defined `bcdDevice` revision `major.00`.
+/// Encodes a firmware major version as the vendor-defined `bcdDevice` revision `major.00`.
 ///
-/// Keeping patch and minor releases out of this field avoids changing USB device
-/// revision identity for every software release. Full `SemVer` belongs in a string
-/// descriptor. USB BCD permits two decimal digits per byte.
+/// Keeping patch and minor releases out of this field avoids changing the USB device
+/// revision for every software release. The full `SemVer` belongs in a string descriptor.
+/// USB BCD permits two decimal digits per byte.
+///
 /// # Panics
-/// Panics when `major` exceeds 99.
-///
+/// Panics if `major` exceeds 99.
 pub const fn firmware_bcd_device(major: u32) -> u16 {
     assert!(major <= 99, "firmware major must fit two BCD digits");
     (((major / 10) as u16) << 12) | (((major % 10) as u16) << 8)

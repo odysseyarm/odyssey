@@ -31,9 +31,11 @@ use crate::cmd;
 
 const PIN_FILE: &str = "orbbec-sdk.json";
 
-/// Component GUIDs must stay the same from one release to the next or an upgrade
-/// treats every file as new. Deriving them from the install path (inside this fixed
-/// namespace) makes them stable. Never change this value.
+/// The namespace the installer's component GUIDs are derived in.
+///
+/// Component GUIDs must stay the same from one release to the next or an upgrade treats every
+/// file as new. Deriving them from the install path inside this fixed namespace makes them
+/// stable. Never change this value.
 const GUID_NAMESPACE: &str = "5a1c0f4e-2f0f-4a52-9d57-6b3d2e0c2b91";
 
 /// `WiX` rejects longer identifiers.
@@ -94,8 +96,8 @@ pub(super) fn prepare(
 ) -> eros::Result<PathBuf> {
     let absolute =
         std::path::absolute(stage).with_context(|| format!("resolving {}", stage.display()))?;
-    // shortcut: `..` is folded lexically and symlinks are kept; resolve them if a
-    // stage under a symlink ever needs canonical Source paths.
+    // `..` is folded lexically and symlinks are kept. Resolve them if a stage under a
+    // symlink ever needs canonical Source paths.
     let mut stage = PathBuf::new();
     for component in absolute.components() {
         if let Component::ParentDir = component {
@@ -476,7 +478,7 @@ mod tests {
         paths.iter().map(|path| (*path).to_owned()).collect()
     }
 
-    // Reference outputs are prepare_orbbec.py's, byte for byte apart from the generated-by line.
+    // The reference outputs in testdata/ must match byte for byte.
     #[cfg(unix)]
     #[test]
     fn full_fragment_matches_reference() {

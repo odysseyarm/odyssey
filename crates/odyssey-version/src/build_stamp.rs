@@ -1,3 +1,6 @@
+//! Build-script helpers that choose the version a build reports: an explicit
+//! `ODYSSEY_BUILD_VERSION`, or a development stamp from the source revision.
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -6,7 +9,8 @@ const SOURCE_DIRTY_ENV: &str = "ODYSSEY_SOURCE_DIRTY";
 
 /// Returns an explicit build version or a development stamp for `root`.
 ///
-/// Source discovery prefers jj, then Git. Missing provenance produces `-dev`.
+/// The revision comes from `ODYSSEY_SOURCE_REV` and `ODYSSEY_SOURCE_DIRTY` when both are set,
+/// otherwise from jj, then Git. Missing provenance produces `-dev`.
 ///
 /// # Panics
 /// Panics if an explicit version or source-provenance environment value is invalid.

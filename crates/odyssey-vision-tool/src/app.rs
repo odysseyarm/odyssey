@@ -51,7 +51,7 @@ const BACKGROUND_POLL_INTERVAL: Duration = Duration::from_millis(50);
 ///
 /// # Errors
 ///
-/// Fails if the async runtime or the window system cannot start.
+/// Returns an error if the async runtime or the window system cannot start.
 pub fn run(simulate: bool, legacy_sim: bool) -> Result<()> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()

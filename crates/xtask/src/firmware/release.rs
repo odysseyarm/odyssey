@@ -1,3 +1,6 @@
+//! Standalone bootloader and net-core releases of a board, the factory image assembled from
+//! them, and the local packs that test an update through Odyssey Desktop.
+
 use std::fs;
 use std::path::Path;
 use std::process::Stdio;
@@ -104,14 +107,14 @@ impl Part {
     }
 }
 
-/// The semver in `krate`'s `Cargo.toml`. Published images report exactly this.
+/// Returns the `SemVer` in `krate`'s `Cargo.toml`. Published images report exactly this.
 fn package_semver(krate: &Crate) -> eros::Result<semver::Version> {
     let text = cmd::package_version(krate.dir)?;
     Ok(semver::Version::parse(&text)
         .with_context(|| format!("invalid SemVer {text:?} in {}", krate.dir))?)
 }
 
-/// The version `krate`'s image reports when built under the current
+/// Returns the version `krate`'s image reports when built under the current
 /// `ODYSSEY_BUILD_VERSION`: stamped for a test build, plain for a published one.
 fn image_identity(krate: &Crate) -> eros::Result<semver::Version> {
     let text =
@@ -188,7 +191,8 @@ struct Published {
     digest: FileDigest,
     version: semver::Version,
 }
-/// Hash published asset: releases built elsewhere are not bit-identical.
+/// Downloads and hashes the published asset of `part`: releases built elsewhere are not
+/// bit-identical to a local build.
 fn published(board: &Board, part: Part, device: &str) -> eros::Result<Published> {
     let version = package_semver(part.krate(board)?)?;
     let tag = part.tag(device, &version);
@@ -268,10 +272,11 @@ pub(super) fn assemble_release(board: &Board) -> eros::Result<()> {
     Ok(())
 }
 
-/// A one-release pack from this checkout's build. The entry requires the stage2
-/// it carries, so hosts install that stage2 first. The stage2 and net-core
-/// versions are the identities the images report, which carry the build stamp
-/// of a test build.
+/// Writes a one-release pack from this checkout's build.
+///
+/// The entry requires the stage2 it carries, so hosts install that stage2 first. The stage2
+/// and net-core versions are the identities the images report, which carry the build stamp of
+/// a test build.
 pub(super) fn local_pack(board: &Board, out: &Path, images: &Path) -> eros::Result<()> {
     if board.name == "marker-control-board" {
         let entry = json!({

@@ -52,9 +52,9 @@ const BT_SECURITY_MEDIUM: u8 = 2;
 /// `struct sockaddr_l2` from `include/net/bluetooth/l2cap.h`. The `libc` crate has no
 /// definition of it.
 ///
-/// `l2_psm` and `l2_cid` are stored little-endian. `l2_bdaddr` is a `bdaddr_t`, least significant byte first: the order the unit's
-/// firmware stores its address in and the order of an `odyssey` device uuid. `BlueZ`
-/// tools print it reversed.
+/// `l2_psm` and `l2_cid` are stored little-endian. `l2_bdaddr` is a `bdaddr_t`, least
+/// significant byte first: the order the unit's firmware stores its address in and the order
+/// of an Odyssey device UUID. `BlueZ` tools print it reversed.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 #[expect(

@@ -1,3 +1,6 @@
+//! `cargo xtask sdk dotnet`: builds the C# (.NET) hub client, from the native library and its
+//! generated bindings to the `NuGet` packages and the test app.
+
 use crate::cmd;
 
 const DOTNET_DIR: &str = "sdk/odyssey-hub-client-uniffi/dotnet/OdysseyHubClient";

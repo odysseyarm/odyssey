@@ -1,3 +1,9 @@
+//! Factory images of the nRF5340 ATS Lite boards: merged Intel HEX with stage1, the net-core
+//! bootloader, stage2, both application banks and the net core at their flash regions.
+//!
+//! Lite1 images go in as integrity-header containers. The legacy ATS Lite keeps its payloads
+//! raw, without the DFU header.
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};

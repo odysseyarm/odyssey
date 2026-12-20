@@ -10,8 +10,10 @@ use crate::usb_ids::is_vm_device;
 /// subordinate interface (3).
 const CDC_ACM_MODULE_INTERFACE: u8 = 0;
 
-/// Resolve an explicit CDC ACM path to its USB identity. Never guess which USB
-/// device a path belongs to: calibration must not target a different device.
+/// Resolves an explicit CDC ACM path to its USB identity.
+///
+/// It never guesses which USB device a path belongs to: calibration must not target a
+/// different device.
 pub(crate) fn usb_identity(path: &str) -> eros::Result<serialport::UsbPortInfo> {
     let canonical_path = std::fs::canonicalize(path).ok();
     let port = serialport::available_ports()

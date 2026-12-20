@@ -1,3 +1,5 @@
+//! Names and text pictures of the USB products the `devices` console recognizes.
+
 const LITE1: &str = "           ▄▄▄▄▄▄▄▄▄▄▄▄▄▄
         ▄██░░░░░░░░░░░░░░██▄
        ██░░╭────╮  ╭────╮░░██

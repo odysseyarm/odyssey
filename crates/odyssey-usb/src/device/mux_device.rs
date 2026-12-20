@@ -1,3 +1,6 @@
+//! The dongle client: [`MuxDevice`] opens a dongle over USB, a simulated link or a relay
+//! through another dongle, and routes what the dongle sends to its waiters and unit routes.
+
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -34,8 +37,9 @@ const DEVICES_TIMEOUT: Duration = Duration::from_secs(1);
 const PAIRING_EVENT_TIMEOUT: Duration = Duration::from_secs(120);
 /// Upper bound on one request/response round trip.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
-/// Pairing results and device-list changes queued for their waiters.
+/// Pairing results queued for their waiter.
 const EVENT_BUFFER: usize = 4;
+/// Device-list changes queued for their waiter.
 const CHANGES_BUFFER: usize = 16;
 const MAX_RELAY_DEPTH: usize = 4;
 const RELAY_OVERHEAD: usize = DONGLE_TX - MAX_RELAYED_TRANSFER;
@@ -161,7 +165,8 @@ impl MuxDevice {
     /// Opens a downstream relay by link address. Reuse the returned handle for all its children.
     ///
     /// # Errors
-    /// Rejects loops, excessive depth, incompatible parents, and peers that are not dongles.
+    /// Returns an error for a relay loop, too deep a chain of relays, a parent that needs an
+    /// update, or a peer that is not a dongle.
     pub async fn open_relay(&self, address: [u8; 6]) -> Result<Session<Self>> {
         if !self.hello().protocol_compatibility().is_eq() {
             return Err(Error::UpdateRequired);
@@ -192,7 +197,9 @@ impl MuxDevice {
             .min(MAX_RELAYED_TRANSFER)
     }
 
-    /// A root dongle states the limit of the link that carried its `Hello`, EP0 on USB, while
+    /// Returns the largest message the relay link carries.
+    ///
+    /// A root dongle states the limit of the link that carried its `Hello` (EP0 on USB), while
     /// relays leave on bulk. A nested dongle answers on the same relayed link its relays use.
     fn relay_tx_limit(&self) -> usize {
         if self.core.ancestors.is_empty() {
@@ -269,7 +276,8 @@ impl MuxDevice {
     /// What the dongle reported in its `Hello`.
     ///
     /// # Panics
-    /// Never for a device obtained from a [`Session::Ready`].
+    /// Panics if the dongle never answered `Hello`, which cannot happen for a device obtained
+    /// from a [`Session::Ready`].
     #[must_use]
     pub fn hello(&self) -> &Hello {
         self.core
@@ -294,7 +302,7 @@ impl MuxDevice {
         &self.core.routes
     }
 
-    /// Queries the current dongle session. Older firmware returns `None`.
+    /// Asks the dongle which endpoints it supports. Firmware without the request returns `None`.
     ///
     /// # Errors
     /// Returns transport errors and unexpected replies.
@@ -338,8 +346,10 @@ impl MuxDevice {
     }
 
     /// Queues a transfer for the unit `unit` behind the dongle, only while its route is still
-    /// owned by the caller's transport. Queueing and replacing a route use the same lock, so an
-    /// old transport's cleanup can never land behind a new transport's request.
+    /// owned by the caller's transport.
+    ///
+    /// Queueing and replacing a route use the same lock, so an old transport's cleanup can
+    /// never land behind a new transport's request.
     pub(super) async fn send_relay(
         &self,
         unit: [u8; 6],
@@ -398,6 +408,8 @@ impl MuxDevice {
         .await
     }
 
+    /// Subscribes to device-list changes.
+    ///
     /// After this the dongle reports every change of its connected units. Read the reports
     /// with [`Self::receive_snapshot`].
     ///
@@ -431,7 +443,9 @@ impl MuxDevice {
             .ok_or(Error::Closed)
     }
 
-    /// Waits for actual BLE completion. At most eight requests may be in flight.
+    /// Sends an accessory command and waits for its BLE completion.
+    ///
+    /// At most eight requests may be in flight.
     ///
     /// # Errors
     /// Returns [`Error::Accessory`] for a failed completion, plus transport and timeout errors.
@@ -459,7 +473,9 @@ impl MuxDevice {
         }
     }
 
-    /// Subscribes without blocking USB reads. Slow subscribers receive `RecvError::Lagged`.
+    /// Subscribes to accessory events without blocking USB reads.
+    ///
+    /// Slow subscribers receive `RecvError::Lagged`.
     pub fn subscribe_accessory_events(&self) -> broadcast::Receiver<Event> {
         self.core.accessories.subscribe()
     }

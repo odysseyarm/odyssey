@@ -1,3 +1,6 @@
+//! `cargo xtask firmware`: builds, flashes, debugs and releases the firmware of the ATS Lite
+//! boards, the legacy VM and the marker control board, and provisions units over SWD.
+
 mod board;
 mod manifest;
 mod modern;
@@ -64,16 +67,18 @@ pub(crate) enum Cmd {
     #[command(subcommand)]
     MarkerControlBoard(Task),
     AssembleLite1(modern::AssembleLite1Args),
-    /// Back up, erase, and program assembled Lite1 HEX with nrfjprog. Preserves
-    /// manufacturing identity by default; pass all identity fields to set or replace it.
-    /// Needs exactly one J-Link. Does not lock debug.
+    /// Back up, erase, and program assembled Lite1 HEX with nrfjprog.
+    ///
+    /// Preserves manufacturing identity by default. Pass all identity fields to set or replace
+    /// it. Needs exactly one J-Link. Does not lock debug.
     ProvisionLite1(provision::ProvisionArgs),
     /// Provision marker merged HEX with nrfjprog. Preserves owner bonds and boot
     /// information, resets boot state, and preserves manufacturing identity.
     ProvisionMarkerControlBoard(provision::MarkerProvisionArgs),
-    /// Lock debug access on a provisioned modern ATS Lite: SWD can no longer read
-    /// or write either core. Erase-all over the debug port still recovers the unit
-    /// but wipes settings and bonds. Run only after the unit has booted.
+    /// Lock debug access on a provisioned modern ATS Lite.
+    ///
+    /// SWD can no longer read or write either core. Erase-all over the debug port still
+    /// recovers the unit but wipes settings and bonds. Run only after the unit has booted.
     LockDebugLite1(provision::LockArgs),
     /// Power a Lite1 on a test rig on through its YKUSH3 port, then pulse its
     /// probe's nRESET line so it boots past the charging wait. Needs
@@ -101,7 +106,7 @@ pub(crate) enum Task {
     BuildBootloader,
     /// Build bootloader release artifacts into dist-bootloader/ (marker: factory SWD only).
     DistBootloader,
-    /// Publish bootloader GitHub release, <device>-bootloader-v<semver> (marker: SWD only).
+    /// Publish the bootloader GitHub release, <device>-bootloader-v<semver> (marker: SWD only).
     ///
     /// Set `DRY_RUN=1` to run every check and stop before publishing.
     ///
@@ -130,10 +135,10 @@ pub(crate) enum Task {
     /// Flash the complete firmware.
     Flash,
     /// Flash with chip erase. Explicitly erases manufacturing records and other
-    /// reserved flash outside pages present in image.
+    /// reserved flash outside the pages present in the image.
     FlashChiperase,
     /// Recover and flash. Explicitly erases manufacturing records, bonds, and other
-    /// reserved flash outside pages present in image.
+    /// reserved flash outside the pages present in the image.
     FlashRecover,
     /// Flash dual-bank with chip erase, including manufacturing records.
     FlashDualChiperase,
@@ -266,15 +271,18 @@ fn check(board: &Board) -> eros::Result<()> {
     Ok(())
 }
 
-/// A tree laid out like the checkout (`<crate dir>/<target dir>/<triple>/release/<bin>`)
-/// that already holds the ELFs, as the Nix packages build them. With it set, the
-/// build steps only check that their ELF is there instead of running cargo, so
-/// the conversion and packaging below are the same code a local build runs.
+/// Returns the prebuilt tree that `ODYSSEY_PREBUILT` names, if it is set.
+///
+/// The tree is laid out like the checkout (`<crate dir>/<target dir>/<triple>/release/<bin>`)
+/// and already holds the ELFs, as the Nix packages build them. With it set, the build steps
+/// only check that their ELF is there instead of running cargo, so the conversion and
+/// packaging below are the same code a local build runs.
 pub(crate) fn prebuilt() -> Option<PathBuf> {
     std::env::var_os("ODYSSEY_PREBUILT").map(PathBuf::from)
 }
 
-/// The ELF a build step would have produced, or an error naming it.
+/// Checks that the prebuilt tree holds `elf`, the ELF a build step would have produced, and
+/// fails naming it if not.
 fn require_prebuilt(elf: &Path) -> eros::Result<()> {
     if !elf.is_file() {
         eros::bail!("ODYSSEY_PREBUILT has no {}", elf.display());
@@ -566,7 +574,7 @@ fn build_dual_bank(board: &Board) -> eros::Result<()> {
     )
 }
 
-/// Copy each image into build/, convert it, and merge the hex files in `images` order.
+/// Copies each image into build/, converts it, and merges the hex files in `images` order.
 fn package(board: &Board, images: &[Image], merged: Option<&str>) -> eros::Result<()> {
     create_dir(&board.path(OUTPUT_DIR))?;
     let tool = cmd::llvm_objcopy()?;
@@ -598,15 +606,16 @@ fn package(board: &Board, images: &[Image], merged: Option<&str>) -> eros::Resul
     Ok(())
 }
 
-/// The bytes of `parts`, in order, as one Intel HEX file the way `mergehex -m`
-/// writes it: linear addressing only.
+/// Merges `parts`, in order, into one Intel HEX file the way `mergehex -m` writes it: linear
+/// addressing only.
 ///
 /// `llvm-objcopy` emits segmented records (types 02 and 03) for these images, so
 /// the parts cannot be concatenated as text. The addresses have to be resolved
 /// first. Start-address records are dropped, matching `mergehex`.
 ///
 /// # Errors
-/// A malformed record, a bad checksum, or two parts claiming the same address.
+/// Returns an error for a malformed record, a bad checksum, or two parts claiming the same
+/// address.
 fn merge_hex(parts: &[String]) -> eros::Result<String> {
     let mut bytes = BTreeMap::new();
     for part in parts {
@@ -619,7 +628,7 @@ fn merge_hex(parts: &[String]) -> eros::Result<String> {
     Ok(write_hex(&bytes))
 }
 
-/// Address and value of every data byte in one Intel HEX file.
+/// Returns the address and value of every data byte in one Intel HEX file.
 fn hex_bytes(hex: &str) -> eros::Result<Vec<(u32, u8)>> {
     let mut bytes = Vec::new();
     let mut offset: u32 = 0;
@@ -650,7 +659,7 @@ fn hex_bytes(hex: &str) -> eros::Result<Vec<(u32, u8)>> {
     Ok(bytes)
 }
 
-/// Address, type and data of one record body, if its length and checksum agree.
+/// Parses the address, type and data of one record body, if its length and checksum agree.
 fn hex_record(body: &str) -> Option<(u16, u8, Vec<u8>)> {
     let raw: Vec<u8> = (0..body.len() / 2)
         .map(|i| u8::from_str_radix(body.get(i * 2..i * 2 + 2)?, 16).ok())
@@ -667,8 +676,8 @@ fn hex_record(body: &str) -> Option<(u16, u8, Vec<u8>)> {
     Some((address, raw[3], data))
 }
 
-/// Up to 16 bytes per data record, with an extended-linear-address record
-/// whenever the upper half of the address changes.
+/// Writes `bytes` as Intel HEX: up to 16 bytes per data record, with an
+/// extended-linear-address record whenever the upper half of the address changes.
 fn write_hex(bytes: &BTreeMap<u32, u8>) -> String {
     let mut hex = String::new();
     let mut upper = None;
@@ -718,7 +727,7 @@ fn hex_line(address: u16, kind: u8, data: &[u8]) -> String {
     line
 }
 
-/// `name` inside the output directory, relative to the board directory.
+/// Returns the path of `name` inside the output directory, relative to the board directory.
 fn output(name: &str) -> String {
     format!("{OUTPUT_DIR}/{name}")
 }
@@ -735,7 +744,7 @@ fn objcopy(board: &Board, tool: &Path, format: &str, elf: &Path, out: &Path) -> 
     )
 }
 
-/// Build one component and put its ELF, bin and hex into its dist directory.
+/// Builds one component and puts its ELF, bin and hex into its dist directory.
 fn dist(board: &Board, part: Part) -> eros::Result<()> {
     let krate = part.krate(board)?;
     build_published(krate)?;
@@ -766,7 +775,7 @@ fn dist(board: &Board, part: Part) -> eros::Result<()> {
     Ok(())
 }
 
-/// File names and sizes in `dir`, sorted by name.
+/// Lists the file names and sizes in `dir`, sorted by name.
 fn listing(dir: &Path) -> eros::Result<Vec<(String, u64)>> {
     let mut files = Vec::new();
     let entries = fs::read_dir(dir).with_context(|| format!("could not list {}", dir.display()))?;
@@ -936,7 +945,7 @@ fn flash_app(board: &Board) -> eros::Result<()> {
     )
 }
 
-/// Attach to an image in build/ of a dual-core board.
+/// Attaches to an image in build/ of a dual-core board.
 fn attach_output(board: &Board, options: &[&str], name: &str) -> eros::Result<()> {
     board.dual_core()?;
     attach(board, options, Path::new(&output(name)))
@@ -971,7 +980,7 @@ fn create_dir(dir: &Path) -> eros::Result<()> {
     Ok(())
 }
 
-/// `rm -rf`: a directory that is already gone is fine.
+/// Removes `dir` and its contents like `rm -rf`: a directory that is already gone is fine.
 fn remove_dir(dir: &Path) -> eros::Result<()> {
     match fs::remove_dir_all(dir) {
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
@@ -979,7 +988,7 @@ fn remove_dir(dir: &Path) -> eros::Result<()> {
     }
 }
 
-/// Fetch `url`. An HTTP error status fails like `curl -f`.
+/// Fetches `url`. An HTTP error status fails like `curl -f`.
 fn download(url: &str) -> eros::Result<Vec<u8>> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(DOWNLOAD_TIMEOUT))

@@ -55,14 +55,15 @@ impl ImageStream {
         )
     }
 
-    /// Extend the device's capture lease (see
+    /// Extends the device's capture lease (see
     /// [`IMAGE_LEASE_RENEW_INTERVAL_MS`](odyssey_protocol::image::IMAGE_LEASE_RENEW_INTERVAL_MS)).
-    /// Call it only from the code that consumes frames: modern firmware
-    /// ends capture and restores tracking once renewals stop. Repeated calls before
-    /// the dispatcher sends one coalesce. Never blocks.
+    ///
+    /// Call it only from the code that consumes frames: modern firmware ends capture and
+    /// restores tracking once renewals stop. Repeated calls before the dispatcher sends one
+    /// coalesce. Never blocks.
     ///
     /// # Errors
-    /// [`Error::Closed`] once the stream is stopped or dropped.
+    /// Returns [`Error::Closed`] once the stream is stopped or dropped.
     pub fn renew_lease(&self) -> Result<()> {
         if self.cancel.is_cancelled() {
             return Err(Error::Closed);
@@ -71,7 +72,8 @@ impl ImageStream {
         Ok(())
     }
 
-    /// Cancel capture and wait for the generation-specific Stop acknowledgment.
+    /// Cancels capture and waits for the generation-specific `Stop` acknowledgment.
+    ///
     /// A replacement cannot start while this handshake is still in flight.
     ///
     /// # Errors
@@ -155,9 +157,11 @@ impl Drop for FrameSender {
     }
 }
 
+/// Reassembles image chunks into whole frames.
+///
 /// At most one frame and 16 sensor features can be in progress. Frame ids use
 /// wrapping serial-number order, so repeats and backwards ids cannot resurrect a
-/// rejected/complete frame. Every failure invalidates the entire partial frame.
+/// rejected or complete frame. Every failure invalidates the entire partial frame.
 pub(crate) struct Reassembler {
     generation: u32,
     camera: Port,

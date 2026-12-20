@@ -1,3 +1,8 @@
+//! Remembers where devices were plugged in, so the `devices` console can still list a device
+//! that is unplugged or powered off at its last USB position.
+//!
+//! The positions live in `odyssey-cli/device-positions.json` under the user's state directory.
+
 use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{Read as _, Write as _};

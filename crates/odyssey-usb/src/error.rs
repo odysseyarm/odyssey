@@ -68,6 +68,7 @@ pub enum Error {
     /// The device holds no bond with the address a removal named.
     #[error("the device has no bond with that address")]
     BondNotFound,
+    /// A Bluetooth socket to the unit failed.
     #[error("Bluetooth link to the unit failed")]
     Bluetooth(#[from] std::io::Error),
     /// A camera model read from the device is not a valid intrinsics matrix.
@@ -79,7 +80,7 @@ pub enum Error {
     /// Firmware explicitly refuses capture.
     #[error("this firmware does not support live image capture")]
     ImageUnsupported,
-    /// A truthful firmware status rejected or ended capture.
+    /// The firmware's image status rejected or ended capture.
     #[error("image capture status: {0:?}")]
     ImageStatus(odyssey_protocol::image::ImageStatusCode),
     /// A malformed frame was discarded without exposing partial pixels.

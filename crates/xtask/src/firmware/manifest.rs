@@ -42,8 +42,9 @@ fn validate(manifest: &Value) -> eros::Result<()> {
     Ok(())
 }
 
-/// Two-space indented with a trailing newline. Replaced whole, so an
-/// interrupted write leaves the old manifest.
+/// Writes `manifest` to `path`, two-space indented with a trailing newline.
+///
+/// The file is replaced whole, so an interrupted write leaves the old manifest.
 fn write(path: &Path, manifest: &Value) -> eros::Result<()> {
     validate(manifest)?;
     let mut text =
@@ -55,7 +56,7 @@ fn write(path: &Path, manifest: &Value) -> eros::Result<()> {
     Ok(())
 }
 
-/// Notices, `SHA256SUMS` and README for the firmware files in `have`.
+/// Writes the notices, `SHA256SUMS` and README for the firmware files in `have`.
 fn finish_pack(out: &Path, have: &BTreeMap<String, (String, u64)>) -> eros::Result<()> {
     // Written, not copied: a read-only source would block the next pack run.
     let notices = cmd::root().join("THIRD_PARTY_NOTICES.txt");
@@ -81,13 +82,13 @@ fn finish_pack(out: &Path, have: &BTreeMap<String, (String, u64)>) -> eros::Resu
     Ok(())
 }
 
-/// Adds one release of `device`, built from the images in `images`, to the
-/// pack in `out`, replacing that device's earlier release and keeping other
-/// devices. `entry` names each file with its component fields; this adds the
-/// hashes and sizes. The application must carry `entry`'s version string,
-/// which is what the host compares after the update.
-/// `oldest_updatable_bootloader` is the oldest bootloader a unit can run and
-/// still take this release without SWD.
+/// Adds one release of `device`, built from the images in `images`, to the pack in `out`.
+///
+/// The release replaces that device's earlier release and keeps other devices. `entry` names
+/// each file with its component fields, and this adds the hashes and sizes. The application
+/// must carry `entry`'s version string, which is what the host compares after the update.
+/// `oldest_updatable_bootloader` is the oldest bootloader a unit can run and still take this
+/// release without SWD.
 pub(crate) fn write_local_pack(
     out: &Path,
     images: &Path,

@@ -1,3 +1,6 @@
+//! `cargo xtask dongle`: builds the dongle app and its update stage, signs the stage packages
+//! for each dongle vendor's bootloader, and flashes or attaches to a dongle or DK.
+
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -17,10 +20,12 @@ const BRIDGE_SIZE: usize = 204_800;
 const HW_VERSION: &str = "52";
 /// nrf-sdc links no `SoftDevice`, so the DFU package requires none.
 const SD_REQ: &str = "0x00";
-/// A dongle's stock bootloader is Nordic's open secure bootloader. It only
-/// accepts packages signed with the vendor's own key and rejects anything else
-/// without a chip erase. Fanstel publishes its key at `fanstel.com/s/private.pem`,
-/// Laird (Ezurio) in `LairdCP/Nordic_DFU_BL654_USB` as `laird_dongle_public.pem`.
+/// The maker of a dongle, which decides the key its packages are signed with.
+///
+/// A dongle's stock bootloader is Nordic's open secure bootloader. It only accepts packages
+/// signed with the vendor's own key and rejects anything else without a chip erase. Fanstel
+/// publishes its key at `fanstel.com/s/private.pem`, Laird (Ezurio) in
+/// `LairdCP/Nordic_DFU_BL654_USB` as `laird_dongle_public.pem`.
 #[derive(Clone, Copy, clap::ValueEnum)]
 pub(crate) enum Vendor {
     Fanstel,
@@ -49,10 +54,11 @@ impl Vendor {
 pub(crate) enum Cmd {
     /// Build app.bin and four vendor-signed provisioning ZIPs in firmware/dongle-fw/dist.
     Dist,
-    /// Fail when tracked files differ from HEAD: the check `dist` runs before
-    /// building. A build from a prebuilt tree (`ODYSSEY_PREBUILT`) cannot run it,
-    /// because that tree is built from a source copy without git metadata, so the
-    /// release workflow runs this on the real checkout first.
+    /// Fail when tracked files differ from HEAD: the check `dist` runs before building.
+    ///
+    /// A build from a prebuilt tree (`ODYSSEY_PREBUILT`) cannot run it, because that tree is
+    /// built from a source copy without git metadata, so the release workflow runs this on the
+    /// real checkout first.
     CheckClean,
     /// Print build and distribution paths.
     Paths,
@@ -252,9 +258,10 @@ fn stage_packages() -> eros::Result<()> {
     Ok(())
 }
 
-/// An inert image that only moves the factory bootloader's recorded application
-/// size. It must not be the stage: Odyssey DFU would then be offered inside a span
-/// the factory bootloader checksums. The reset handler parks until the next reset.
+/// Builds an inert image that only moves the factory bootloader's recorded application size.
+///
+/// It must not be the stage: Odyssey DFU would then be offered inside a span the factory
+/// bootloader checksums. The reset handler parks until the next reset.
 fn bridge_payload() -> Vec<u8> {
     let mut bridge = vec![0xff; BRIDGE_SIZE];
     bridge[..4].copy_from_slice(&0x2000_1000_u32.to_le_bytes());
@@ -296,9 +303,11 @@ fn copy(from: &Path, to: &Path) -> eros::Result<()> {
     Ok(())
 }
 
-/// The bootloader refuses a package whose application-version is below the one
-/// already flashed, so this has to rise with every release. major*10000 +
-/// minor*100 + patch keeps it monotonic and readable: 0.1.10 -> 110.
+/// Encodes `version` as the Nordic application version `major * 10000 + minor * 100 + patch`.
+///
+/// The bootloader refuses a package whose application version is below the one already
+/// flashed, so this has to rise with every release. The encoding keeps it monotonic and
+/// readable: 0.1.10 is 110.
 fn application_version(version: &str) -> eros::Result<u32> {
     let version = semver::Version::parse(version)?;
     if !version.pre.is_empty()

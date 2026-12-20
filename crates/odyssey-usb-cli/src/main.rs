@@ -1,3 +1,5 @@
+//! Streams IMU reports from a lite or vm unit connected directly over USB, or runs its
+//! accelerometer or gyroscope calibration and saves the result to a file.
 #![expect(
     clippy::print_stdout,
     clippy::print_stderr,
@@ -59,8 +61,8 @@ async fn main() -> ExitCode {
     }
 }
 
-/// Match the requested serial port to the same physical USB device, or require
-/// exactly one direct USB device when no path was given.
+/// Finds the USB device behind the requested serial port, or the one direct USB device when
+/// no path was given.
 fn resolve_usb_device(requested: Option<&str>) -> eros::Result<nusb::DeviceInfo> {
     let identity = requested.map(serial_ports::usb_identity).transpose()?;
     let mut devices = nusb::list_devices()

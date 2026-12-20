@@ -1,11 +1,13 @@
-/// `version` as `[major, minor, patch]`. A pre-release or build suffix after
-/// `-` or `+` is ignored. Anything else that is not `N.N.N` fails to compile
-/// when called in a `const`.
+//! Compile-time parsing of a Cargo package version, and the macros firmware uses to read its
+//! own build version.
+
+/// Parses `version` as `[major, minor, patch]`.
 ///
-/// Moved from `firmware/dongle-fw/src/main.rs`.
+/// A pre-release or build suffix after `-` or `+` is ignored. Anything else that is not
+/// `N.N.N` fails to compile when called in a `const`.
+///
 /// # Panics
-/// Panics when `version` is not exactly three numeric components or a component exceeds `u32`.
-///
+/// Panics if `version` is not exactly three numeric components or a component exceeds `u32`.
 pub const fn parse_cargo_version(version: &str) -> [u32; 3] {
     let bytes = version.as_bytes();
     let mut out = [0u32; 3];
@@ -40,7 +42,7 @@ pub const fn parse_cargo_version(version: &str) -> [u32; 3] {
     out
 }
 
-/// Full `SemVer` assigned to calling firmware build.
+/// Full `SemVer` string of the calling firmware build.
 ///
 /// `ODYSSEY_BUILD_VERSION` supplies explicit stable or Nightly release versions.
 /// Otherwise the package build script stamps local builds as

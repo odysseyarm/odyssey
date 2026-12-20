@@ -207,8 +207,10 @@ fn wait_off(
     }
 }
 
-/// Runs one probe-rs command against the unit. A unit without power fails the
-/// command, returned as its stderr; a missing probe-rs is an error.
+/// Runs one probe-rs command against the unit.
+///
+/// A unit without power fails the command, which comes back as its stderr. A missing probe-rs
+/// is an error.
 fn probe_rs(args: &RigArgs, command: &[&str]) -> eros::Result<Result<(), String>> {
     let output = Command::new("probe-rs")
         .args(command)

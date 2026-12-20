@@ -1,3 +1,6 @@
+//! The settings form of one PAJ sensor (one per camera on ATS VM and ATS Lite), read from and
+//! written to the unit's registers.
+
 use std::time::Duration;
 
 use eframe::egui;
@@ -254,7 +257,7 @@ impl PajSensorSettingsForm {
         }
     }
 
-    /// Run `validate()` first.
+    /// Writes the form to the sensor's registers. Run `validate()` first.
     pub(super) async fn apply(&self, device: &VmDevice) -> Result<()> {
         let gain = self.gain;
 

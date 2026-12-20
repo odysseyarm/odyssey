@@ -1,3 +1,6 @@
+//! `cargo xtask desktop`: builds and runs Odyssey Desktop, bundles its Windows MSIs and
+//! publishes them as a GitHub release.
+
 mod orbbec;
 mod prebuilt;
 
@@ -13,14 +16,16 @@ const DIR: &str = "crates/odyssey-desktop";
 const REPO: &str = "odysseyarm/odyssey";
 const TAG_PREFIX: &str = "odyssey-desktop-v";
 
-/// Windows release recipes. cargo-packager bundles for the host platform only, so these
-/// run on the Windows box.
+/// Desktop build and release commands.
+///
+/// cargo-packager bundles for the host platform only, so bundling runs on Windows.
 #[derive(clap::Subcommand)]
 pub(crate) enum Cmd {
-    /// Stage what the MSI needs for one variant: writes the `WiX` fragment the
-    /// `wix` section of crates/odyssey-desktop/Cargo.toml points at and, for full,
-    /// the SDK files and EULA it installs. The version, URLs, hashes and file list
-    /// come only from crates/odyssey-desktop/orbbec-sdk.json, which the app reads too.
+    /// Stage what the MSI needs for one variant.
+    ///
+    /// Writes the `WiX` fragment the `wix` section of crates/odyssey-desktop/Cargo.toml points
+    /// at and, for full, the SDK files and EULA it installs. The version, URLs, hashes and file
+    /// list come only from crates/odyssey-desktop/orbbec-sdk.json, which the app reads too.
     PrepareOrbbec {
         variant: Variant,
         /// Stage directory [default: crates/odyssey-desktop/target/orbbec-stage].
@@ -64,9 +69,10 @@ pub(crate) enum Cmd {
 pub(crate) enum Variant {
     /// The app downloads the Orbbec SDK.
     Online,
-    /// Carries the SDK, so neither installing nor calibrating needs the
-    /// internet. The app is built without the downloader. Whether offline
-    /// mode is on is separate: `OFFLINE_MODE=1` at install time, or policy.
+    /// Carries the SDK, so neither installing nor calibrating needs the internet.
+    ///
+    /// The app is built without the downloader. Whether offline mode is on is separate:
+    /// `OFFLINE_MODE=1` at install time, or policy.
     Full,
 }
 
@@ -180,7 +186,7 @@ fn bundle(variant: Variant, prebuilt: Option<PathBuf>) -> eros::Result<()> {
     Ok(())
 }
 
-/// The alphabetically first `*.msi` in `dir`, or none when there is none or no `dir`.
+/// Returns the alphabetically first `*.msi` in `dir`, or `None` when there is none or no `dir`.
 fn first_msi(dir: &Path) -> eros::Result<Option<PathBuf>> {
     if !dir.exists() {
         return Ok(None);

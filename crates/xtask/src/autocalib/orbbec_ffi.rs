@@ -1,3 +1,6 @@
+//! `cargo xtask autocalib orbbec-ffi`: regenerates the checked-in Orbbec SDK function table
+//! with bindgen, keeping only what the backend sources mention.
+
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
@@ -36,8 +39,8 @@ fn is_lower_ident(byte: u8) -> bool {
     byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_'
 }
 
-/// Every non-overlapping `<prefix><tail>+` in `text`, as `grep -o` finds it, with
-/// `strip` cut off the front of each match.
+/// Finds every non-overlapping `<prefix><tail>+` in `text`, as `grep -o` does, with `strip`
+/// cut off the front of each match.
 fn matches(
     text: &str,
     prefix: &str,
@@ -131,9 +134,10 @@ fn sdk_constant(line: &str) -> Option<&str> {
     Some(field.strip_suffix(':').unwrap_or(field))
 }
 
-/// Drops the `OB*` constants not in `keep` and narrows visibility: the function
-/// table is private to the backend, so declarations and methods become
-/// `pub(super)` while generated fields stay public for access through Sdk.
+/// Drops the `OB*` constants not in `keep` and narrows visibility.
+///
+/// The function table is private to the backend, so declarations and methods become
+/// `pub(super)` while generated fields stay public for access through `Sdk`.
 fn filter(generated: &str, keep: &BTreeSet<String>) -> String {
     let mut out = String::new();
     let mut skipping = false;

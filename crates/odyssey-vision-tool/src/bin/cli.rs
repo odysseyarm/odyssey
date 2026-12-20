@@ -1,3 +1,5 @@
+//! Reads the near-field and wide-field sensor product ids of the first unit in USB transport
+//! mode.
 #![expect(
     clippy::print_stderr,
     reason = "command-line tool: stderr is its interface"

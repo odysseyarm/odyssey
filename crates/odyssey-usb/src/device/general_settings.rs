@@ -35,9 +35,10 @@ fn default_camera_intrinsics() -> RosOpenCvIntrinsics<f32> {
     .into()
 }
 
-/// Every configuration value of a device in one struct. The device protocol
-/// hands them out one [`ConfigId`] at a time. Calibrations are the types firmware and the hub
-/// store; the wire types convert to them.
+/// Every configuration value of a device in one struct.
+///
+/// The device protocol hands them out one [`ConfigId`] at a time. Calibrations are the types
+/// firmware and the hub store, and the wire types convert to them.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct GeneralSettings {
     pub impact_threshold: u8,
@@ -66,9 +67,10 @@ impl Default for GeneralSettings {
 }
 
 impl GeneralSettings {
-    /// Reads every setting with `read_config`, which asks the device for one
-    /// [`ConfigId`] over whichever channel the caller has. Reads run in
-    /// sequence; a reply of the wrong [`ConfigValue`] variant is an error, and a
+    /// Reads every setting with `read_config`, which asks the device for one [`ConfigId`] over
+    /// whichever channel the caller has.
+    ///
+    /// Reads run in sequence. A reply of the wrong [`ConfigValue`] variant is an error, and a
     /// camera model that does not convert fails with `InvalidCameraModel`.
     pub(super) async fn read_with<Read>(
         mut read_config: impl FnMut(ConfigId) -> Read,

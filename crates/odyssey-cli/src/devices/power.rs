@@ -1,3 +1,9 @@
+//! Power actions of the `devices` console: switching one port, or every port of the selected
+//! YKUSH3 boards.
+//!
+//! A fresh scan checks the targets before a port is switched off and before any board-wide
+//! switch.
+
 use super::backend::{self, Controller, Inventory};
 
 #[derive(Clone, Debug, PartialEq, Eq)]

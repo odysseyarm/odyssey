@@ -1,3 +1,6 @@
+//! Tracking from a unit's report streams: [`MotRunner`] holds the state shared with the UI,
+//! and [`run`] feeds it marker, IMU and impact reports for one acquisition session.
+
 use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 

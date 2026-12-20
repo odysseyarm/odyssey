@@ -1,3 +1,8 @@
+//! The YKUSH3 controller: its HID interface, per-socket power commands and status readback.
+//!
+//! Packet bytes and the 64-byte report framing follow `Yepkit/ykush` at b402f5a8,
+//! `src/ykush3/ykush3.cpp` and `src/yk_usb_device.cpp`.
+
 use std::time::Duration;
 
 use eros::Context as _;
@@ -5,8 +10,6 @@ use nusb::MaybeFuture as _;
 use nusb::transfer::{Buffer, In, Interrupt, Out};
 
 use crate::topology::{device_location_parent, display_safe, format_location};
-
-// Packet bytes and 64-byte framing follow Yepkit/ykush b402f5a8 src/ykush3/ykush3.cpp and src/yk_usb_device.cpp.
 
 const VID: u16 = 0x04d8;
 const PID: u16 = 0xf11b;
@@ -21,7 +24,8 @@ pub fn usb_port_number(physical: u8) -> Option<u8> {
     (1..=3).contains(&physical).then(|| 4 - physical)
 }
 
-/// Reads each socket independently so a failed reply need not hide the other two.
+/// Reads the power state of the three sockets, each on its own so a failed reply does not
+/// hide the other two.
 ///
 /// # Errors
 /// Returns an error if the board cannot be opened, or a per-port error for a bad report.
@@ -34,7 +38,8 @@ pub fn read_ports(info: &nusb::DeviceInfo) -> eros::Result<[eros::Result<bool>; 
 /// Switches one physical socket. Pass the observed hub path to reject a moved board.
 ///
 /// # Errors
-/// Fails on an ambiguous target, invalid socket, USB error, or failed state readback.
+/// Returns an error if the target is ambiguous, the socket is invalid, a USB transfer fails,
+/// or the readback does not show the requested state.
 pub fn set_power(serial: &str, hub: Option<&str>, port: u8, on: bool) -> eros::Result<()> {
     if !(1..=3).contains(&port) {
         eros::bail!("YKUSH3 port must be 1, 2, or 3");
@@ -56,7 +61,7 @@ pub fn set_power(serial: &str, hub: Option<&str>, port: u8, on: bool) -> eros::R
 /// Switches all three ports with one command and checks each result.
 ///
 /// # Errors
-/// Fails if the controller moved, its identity is ambiguous, or a USB report fails.
+/// Returns an error if the controller moved, its identity is ambiguous, or a USB report fails.
 pub fn set_all_power(serial: &str, hub: &str, on: bool) -> eros::Result<()> {
     let (mut output, mut input) = open_target(serial, Some(hub))?;
     set_all_reports(on, |command| transact(&mut output, &mut input, command))

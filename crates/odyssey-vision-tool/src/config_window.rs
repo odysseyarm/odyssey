@@ -1,3 +1,6 @@
+//! The configuration window: picks a device found on USB or behind a dongle, shows its settings
+//! one tab per group, and writes edits to the device.
+
 mod pag_sensor_settings;
 mod paj_sensor_settings;
 
@@ -206,8 +209,8 @@ impl ConfigWindow {
         }));
     }
 
-    /// Adopt fitted JSON through the same importer and apply/flash path as the
-    /// existing configuration forms. The runner receives accepted settings.
+    /// Adopts a fitted calibration through the same importer and apply and flash path as the
+    /// configuration forms. The runner receives the accepted settings.
     pub(crate) fn apply_calibration(&mut self, calibration: ApplyCalibration) {
         if self.busy() || self.device.is_none() || self.runner.lock().record_packets {
             return;
@@ -1100,7 +1103,7 @@ enum Document {
 enum GeneralAction {
     Upload(Document),
     Download(Document),
-    /// Copy the stereo calibration the tracker is running with.
+    /// Copies the stereo calibration the tracker is running with.
     SyncStereo,
 }
 
@@ -1463,8 +1466,10 @@ impl GeneralSettingsForm {
         })
     }
 
-    /// Run `validate()` first: `config()` rejects only the first out-of-range
-    /// field, and as an error rather than a form message.
+    /// Writes the General tab's settings to the device.
+    ///
+    /// Run `validate()` first: `config()` rejects only the first out-of-range field, and as an
+    /// error rather than a form message.
     async fn apply(&self, device: &VmDevice) -> Result<GeneralSettings> {
         let config = self.config()?;
 
@@ -1519,7 +1524,7 @@ impl GeneralSettingsForm {
         if let Some(ProductId::AtsPro) = self.product() {
             // PAG7665QN sensor defaults:
             // 78° horizontal FOV, 62.7° vertical FOV, 320x240 resolution
-            // With 6-bit fractional: 20480x15360 max coordinate range
+            // With 6 fractional bits: 20480x15360 max coordinate range
             // fx = (20480/2) / tan(78°/2) ≈ 12645
             // fy = (15360/2) / tan(62.7°/2) ≈ 12601
             // cx = 20480/2 = 10240, cy = 15360/2 = 7680

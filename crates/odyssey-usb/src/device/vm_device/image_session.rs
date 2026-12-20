@@ -1,5 +1,8 @@
-//! The dispatcher supervises this future alongside message delivery. It is the sole owner of
-//! image sessions and never detaches cancellation cleanup tasks.
+//! Image capture sessions of one unit.
+//!
+//! `supervise` runs beside the message dispatcher for the life of the link. It is the sole
+//! owner of image sessions and awaits every cancellation cleanup instead of detaching it.
+
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -60,7 +63,7 @@ pub(super) async fn supervise(
         };
         if let Err(error) = started {
             unsupported = matches!(error, Error::ImageUnsupported);
-            // Only an uncertain or cancelled startup can have enabled capture. A truthful
+            // Only an uncertain or cancelled startup can have enabled capture. An explicit
             // refusal never needs a second request to the unit.
             if !matches!(
                 error,
@@ -133,9 +136,11 @@ fn started(status: ImageStatus) -> Result<()> {
     }
 }
 
-/// Sends `command` and returns the status the unit reports for `generation`. The response and
-/// the status are separate messages in either order, so both are awaited while the queue keeps
-/// draining: a full queue would stall the dispatcher and with it the response.
+/// Sends `command` and returns the status the unit reports for `generation`.
+///
+/// The response and the status are separate messages in either order, so both are awaited
+/// while the queue keeps draining: a full queue would stall the dispatcher and with it the
+/// response.
 async fn command(
     core: &Core,
     events: &mut mpsc::Receiver<UnitMsg>,
