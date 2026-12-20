@@ -156,6 +156,11 @@ let
     xtask = host.packages.xtask;
     gitRev = src.dirtyShortRev or src.shortRev or "unknown";
   };
+  # Linux and Windows desktop builds share the stub sources of their dependency layers.
+  desktopDeps = import ./desktop-deps.nix {
+    inherit pkgs common toolchain;
+    craneLib = inputs.crane.mkLib pkgs;
+  };
   appimage =
     if system == "x86_64-linux" then
       import ./appimage.nix {
@@ -169,6 +174,7 @@ let
           ;
         zigBackend = sdk.backendWith;
         firmwarePack = firmware.packages.firmware-local-pack;
+        inherit desktopDeps;
       }
     else
       {
@@ -187,6 +193,7 @@ let
           nativeEnvironment
           ;
         firmwarePack = firmware.packages.firmware-local-pack;
+        inherit desktopDeps;
       }
     else
       {
@@ -199,6 +206,7 @@ let
         inherit pkgs common;
         craneLib = inputs.crane.mkLib pkgs;
         firmwarePack = firmware.packages.firmware-local-pack;
+        inherit desktopDeps;
       }
     else
       {

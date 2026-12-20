@@ -10,6 +10,7 @@
   pkgs,
   common,
   craneLib,
+  desktopDeps,
   firmwarePack,
   ...
 }:
@@ -124,19 +125,7 @@ let
     (removeAttrs appBase [ "src" ])
     // {
       pname = "odyssey-desktop-windows-deps";
-      dummySrc = crane.mkDummySrc {
-        inherit (appBase) src;
-        # odyssey-cv builds against the real odyssey-common through the workspace path patch. Its
-        # real manifest, and the root one it inherits lints and package fields from, keep the
-        # crate's fingerprint equal to the app build's, so neither crate rebuilds there.
-        extraDummyScript = ''
-          rm -rf "$out/crates/odyssey-common"
-          cp -r ${../crates/odyssey-common} "$out/crates/odyssey-common"
-          chmod -R u+w "$out/crates/odyssey-common"
-          rm -f "$out/Cargo.toml"
-          cp --no-preserve=mode ${../Cargo.toml} "$out/Cargo.toml"
-        '';
-      };
+      inherit (desktopDeps) dummySrc;
       buildPhaseCargoCommand = ''
         ${cargoXwin} -p odyssey-desktop
         ${cargoXwin} -p odyssey-desktop --no-default-features
