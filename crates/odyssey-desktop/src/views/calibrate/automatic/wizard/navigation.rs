@@ -155,7 +155,7 @@ impl Wizard {
 
 #[cfg(all(test, feature = "ui-automation"))]
 mod tests {
-    use gpui::{AppContext as _, TestAppContext, WindowOptions};
+    use gpui::{AppContext as _, TestAppContext};
 
     use super::{Stage, Wizard};
     use crate::cli::CalibrateArgs;
@@ -181,32 +181,28 @@ mod tests {
             cx.set_global(WorkspaceHandle(workspace));
         });
         let mut wizard = None;
-        let (window, _) = cx
-            .update(|cx| {
-                gpui::open_window(WindowOptions::default(), cx, |window, cx| {
-                    let state = cx.new(|cx| {
-                        let mut state = Wizard::new(
-                            Some(CalibrateArgs {
-                                demo: true,
-                                ..CalibrateArgs::default()
-                            }),
-                            window,
-                            cx,
-                        );
-                        // Navigation needs no startup I/O that could wake GPUI from Tokio.
-                        state._tasks.clear();
-                        state.camera_poll = None;
-                        state.finding_task = None;
-                        state
-                    });
-                    wizard = Some(state.clone());
-                    cx.new(|cx| CalibrateAutomaticView::new(state, window, cx))
-                })
-            })
-            .expect("test window opens");
+        let window = cx.add_window(|window, cx| {
+            let state = cx.new(|cx| {
+                let mut state = Wizard::new(
+                    Some(CalibrateArgs {
+                        demo: true,
+                        ..CalibrateArgs::default()
+                    }),
+                    window,
+                    cx,
+                );
+                // Navigation needs no startup I/O that could wake GPUI from Tokio.
+                state._tasks.clear();
+                state.camera_poll = None;
+                state.finding_task = None;
+                state
+            });
+            wizard = Some(state.clone());
+            CalibrateAutomaticView::new(state, window, cx)
+        });
         let wizard = wizard.expect("calibration view owns wizard");
 
-        cx.update_window(window, |_, _, cx| {
+        cx.update_window(window.into(), |_, _, cx| {
             wizard.update(cx, |wizard, cx| {
                 wizard.stage = Stage::Review;
                 wizard.saving = true;

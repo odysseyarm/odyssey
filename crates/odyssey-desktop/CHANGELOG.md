@@ -33,3 +33,4 @@ This file records user-visible changes in each release. The format follows [Keep
 - Moving a marker board back to this computer's Bluetooth on Linux works after it was paired with a dongle.
 - Trackers update only over USB. A tracker behind a dongle shows Plug in USB. When the tracker's firmware supports nRF DFU data objects, Desktop checks progress every eight packets and at the end of each object instead of waiting for every packet. Other trackers update in update mode.
 - A tracker whose marker reports this Desktop can't read is flagged as needing an update, even when its other reports still work.
+- On Linux, Desktop no longer logs a warning about a missing system font at startup.

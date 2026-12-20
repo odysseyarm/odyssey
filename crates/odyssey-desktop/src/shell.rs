@@ -487,22 +487,30 @@ pub(crate) fn launch(cx: &mut App) {
         app_id: Some("odyssey-desktop".into()),
         ..Default::default()
     };
-    let (window, shell) = match gpui::open_window(options, cx, |window, cx| {
+    let opening = gpui::open_window(options, cx, |window, cx| {
         // Closing the window only minimizes it, so the tray is the way back.
         window.on_window_should_close(cx, |window, _| {
             window.minimize_window();
             false
         });
         cx.new(|cx| Shell::new(window, cx))
-    }) {
-        Ok(opened) => opened,
+    });
+    cx.spawn(async move |cx| match opening.await {
+        Ok((window, shell)) => cx.update(|cx| start_services(window, shell, server_ready_tx, cx)),
         Err(error) => {
             tracing::error!("Could not open the main window: {error:#}");
-            cx.quit();
-            return;
+            cx.update(|cx| cx.quit());
         }
-    };
+    })
+    .detach();
+}
 
+fn start_services(
+    window: gpui::AnyWindowHandle,
+    shell: Entity<Shell>,
+    server_ready_tx: watch::Sender<bool>,
+    cx: &mut App,
+) {
     #[cfg(feature = "ui-automation")]
     if let Err(error) = gpui_goo::gpui_adapter::attach(window, cx) {
         tracing::error!("Could not start UI automation: {error}");
@@ -510,13 +518,10 @@ pub(crate) fn launch(cx: &mut App) {
         return;
     }
 
-    cx.set_global(MainWindow {
-        window,
-        shell: shell.clone(),
-    });
+    let corruption = shell.read(cx).corruption.clone();
+    cx.set_global(MainWindow { window, shell });
     crate::remote::init(cx);
     let cancel = CancellationToken::new();
-    let corruption = shell.read(cx).corruption.clone();
     tray::start(cancel.clone(), window, cx);
     start_server(window, corruption, &cancel, server_ready_tx, cx);
 

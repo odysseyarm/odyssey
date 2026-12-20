@@ -35,6 +35,7 @@ pub(crate) struct ImageViewer {
     needs_reboot: Entity<bool>,
     /// Weak, so closing the window ends the capture session with it.
     dialog: Option<(AnyWindowHandle, WeakEntity<ImageDialog>)>,
+    opening: bool,
 }
 
 impl ImageViewer {
@@ -54,6 +55,7 @@ impl ImageViewer {
             is_updating,
             needs_reboot,
             dialog: None,
+            opening: false,
         }
     }
 
@@ -74,6 +76,9 @@ impl ImageViewer {
     }
 
     fn open(&mut self, cx: &mut Context<Self>) {
+        if self.opening {
+            return;
+        }
         if let Some((window, dialog)) = &self.dialog
             && dialog.upgrade().is_some()
             && window
@@ -106,12 +111,32 @@ impl ImageViewer {
         let device = self.device.clone();
         let is_updating = self.is_updating;
         let needs_reboot = self.needs_reboot.clone();
-        match gpui::open_window(options, cx, |window, cx| {
+        self.opening = true;
+        let opening = gpui::open_window(options, cx, move |window, cx| {
             cx.new(|cx| ImageDialog::new(device, is_updating, needs_reboot, window, cx))
-        }) {
-            Ok((window, dialog)) => self.dialog = Some((window, dialog.downgrade())),
-            Err(error) => tracing::error!("Could not open the image window: {error:#}"),
-        }
+        });
+        cx.spawn(async move |this, cx| {
+            let result = opening.await;
+            let Some(this) = this.upgrade() else {
+                if let Ok((window, _)) = result {
+                    let _ = window.update(cx, |_, window, _| window.remove_window());
+                }
+                return;
+            };
+            this.update(cx, |this, cx| {
+                this.opening = false;
+                match result {
+                    Ok((window, dialog)) => {
+                        dialog.update(cx, |dialog, cx| {
+                            dialog.set_state(this.device.clone(), this.is_updating, cx);
+                        });
+                        this.dialog = Some((window, dialog.downgrade()));
+                    }
+                    Err(error) => tracing::error!("Could not open the image window: {error:#}"),
+                }
+            });
+        })
+        .detach();
     }
 }
 

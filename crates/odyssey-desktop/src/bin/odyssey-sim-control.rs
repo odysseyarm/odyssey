@@ -360,11 +360,13 @@ fn open_control_window(cx: &mut gpui::App) {
     let opened = gpui::open_window(options, cx, |window, cx| {
         cx.new(|cx| Controls::new(window, cx))
     });
-    if let Err(error) = opened {
-        eprintln!("odyssey-sim-control: cannot open window: {error:#}");
-        cx.quit();
-        return;
-    }
+    cx.spawn(async move |cx| {
+        if let Err(error) = opened.await {
+            eprintln!("odyssey-sim-control: cannot open window: {error:#}");
+            cx.update(|cx| cx.quit());
+        }
+    })
+    .detach();
     cx.on_window_closed(|cx, _| cx.quit()).detach();
 }
 

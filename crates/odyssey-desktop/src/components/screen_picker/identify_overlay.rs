@@ -26,12 +26,15 @@ pub(super) fn identify_monitors(cx: &mut App) {
         let number = index + 1;
         let label = format!("{} · {}", info.display_name(), info.resolution());
         let options = fullscreen_options(display.as_ref(), WindowKind::Normal);
-        let opened = cx.open_window(options, |window, cx| {
+        let opened = cx.open_window(options, move |window, cx| {
             cx.new(|cx| IdentifyOverlay::new(number, label.into(), window, cx))
         });
-        if let Err(error) = opened {
-            tracing::warn!("Failed to open the identify overlay on display {number}: {error}");
-        }
+        cx.spawn(async move |_| {
+            if let Err(error) = opened.await {
+                tracing::warn!("Failed to open the identify overlay on display {number}: {error}");
+            }
+        })
+        .detach();
     }
 }
 
