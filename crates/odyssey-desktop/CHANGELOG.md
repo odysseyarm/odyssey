@@ -15,6 +15,8 @@ This file records user-visible changes in each release. The format follows [Keep
 
 ### Added
 
+- Manual screen calibration asks how far outside the display edge the markers sit, for markers taped to the bezel. Empty means on the edge.
+- When a manual calibration fit lands somewhere impossible, Desktop retries it with the markers held near the positions the display shows, which keeps a shift of all six markers from trading against the sight line's angle.
 - When you change the brightness during a manual calibration and it differs from what the marker power's screen group has saved, the result page shows both and offers to use the new brightness for that group. Nothing changes unless you check it, and it is saved together with the calibration.
 - The sight offset calibration result shows the offset the tracker had next to the fitted one and lets you keep the old one.
 - Manual screen calibration asks where the sight is before you aim: a Picatinny rail on a handgun, an ATS boresighted to the sight line, or an offset you measure in millimeters. If the tracker already has a saved sight offset, it fills in the measured fields. The calibration refines the offset you chose, which usually moves it a few centimeters, shows both values afterward, and lets you pick which one to save with the screen and the zero. The offset is used when you enter the screen size.

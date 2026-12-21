@@ -190,7 +190,7 @@ fn assert_sight_matches(fit: &Fit, truth: &Isometry3<f64>, tolerance_m: f64) {
 #[test]
 fn manual_calibration_recovers_sight_and_screen_before_tracking() {
     let samples = observations(true, true);
-    let fit = solve(SIZE, TICKS.map(Point2::from), None, &samples).unwrap();
+    let fit = solve(SIZE, TICKS.map(Point2::from), None, 0.0, &samples).unwrap();
     let expected = sight().cast::<f32>();
     let origin_error = (fit.zero.translation.vector - expected.translation.vector).norm();
     let angle = fit.zero.rotation.angle_to(&expected.rotation);
@@ -214,7 +214,7 @@ fn a_guessed_size_is_corrected_by_the_saved_sight_offset() {
     let samples = observations(true, true);
     for ratio in [0.5, 0.8, 1.1, 2.0, 4.0] {
         let guess = [SIZE[0] * ratio, SIZE[1] * ratio];
-        let fit = solve(guess, TICKS.map(Point2::from), None, &samples)
+        let fit = solve(guess, TICKS.map(Point2::from), None, 0.0, &samples)
             .unwrap_or_else(|e| panic!("ratio {ratio}: {e}"));
         let saved = sight().translation.vector.xy().norm();
         let fitted = f64::from(fit.zero.translation.vector.xy().norm());
@@ -253,7 +253,7 @@ fn manual_fit_uses_supplied_top_and_sides_ticks_with_emitter_offsets() {
         )
     });
     let samples = observations_for(&markers, true, true);
-    let fit = solve(SIZE, ticks.map(Point2::from), None, &samples).unwrap();
+    let fit = solve(SIZE, ticks.map(Point2::from), None, 0.0, &samples).unwrap();
     let expected = sight().cast::<f32>();
     assert!((fit.zero.translation.vector - expected.translation.vector).norm() < 0.002);
     assert!(fit.zero.rotation.angle_to(&expected.rotation) < 0.001);
@@ -355,7 +355,7 @@ fn manual_check_error_tracks_small_aim_and_marker_noise() {
             *ray += Vector2::new(phase.cos(), phase.sin()) * 0.0003;
         }
     }
-    let fit = solve(SIZE, TICKS.map(Point2::from), None, &samples).unwrap();
+    let fit = solve(SIZE, TICKS.map(Point2::from), None, 0.0, &samples).unwrap();
     assert!(
         (0.5..8.0).contains(&fit.validation_mm),
         "{}",
@@ -374,14 +374,14 @@ fn manual_calibration_fits_with_slightly_different_distances() {
     let samples = observations_at(&display().object_points, true, |i| {
         2.4 + 0.05 * (i % 5) as f64
     });
-    let fit = solve(SIZE, TICKS.map(Point2::from), None, &samples);
+    let fit = solve(SIZE, TICKS.map(Point2::from), None, 0.0, &samples);
     assert_eq!(fit.expect("fits").quality, Quality::Good);
 }
 
 #[test]
 fn manual_calibration_rejects_unobservable_sight_and_missed_checks() {
     for samples in [observations(false, true), observations(true, false)] {
-        let result = solve(SIZE, TICKS.map(Point2::from), None, &samples);
+        let result = solve(SIZE, TICKS.map(Point2::from), None, 0.0, &samples);
         assert!(
             matches!(
                 result,
@@ -392,11 +392,12 @@ fn manual_calibration_rejects_unobservable_sight_and_missed_checks() {
     }
     let mut samples = observations(true, true);
     samples[14].target.x += 0.1;
-    let loose = solve(SIZE, TICKS.map(Point2::from), None, &samples).expect("a loose fit is saved");
+    let loose =
+        solve(SIZE, TICKS.map(Point2::from), None, 0.0, &samples).expect("a loose fit is saved");
     assert!(loose.quality <= Quality::Poor, "{:?}", loose.quality);
     samples[14].target.x += 0.35;
     assert!(matches!(
-        solve(SIZE, TICKS.map(Point2::from), None, &samples),
+        solve(SIZE, TICKS.map(Point2::from), None, 0.0, &samples),
         Err(FitError::Validation(_))
     ));
 }
@@ -460,6 +461,7 @@ fn an_entered_sight_offset_makes_a_single_distance_fit() {
         SIZE,
         TICKS.map(Point2::from),
         Some([0.0, -0.0635]),
+        0.0,
         &samples,
     )
     .expect("the prior fixes what one distance cannot");
@@ -471,7 +473,7 @@ fn an_entered_sight_offset_makes_a_single_distance_fit() {
 fn varied_distances_move_an_entered_sight_offset_toward_the_truth() {
     let samples = observations(true, true);
     let entered = [0.0, -0.0635];
-    let fit = solve(SIZE, TICKS.map(Point2::from), Some(entered), &samples)
+    let fit = solve(SIZE, TICKS.map(Point2::from), Some(entered), 0.0, &samples)
         .expect("the entered offset is a few centimeters off");
     let truth = sight().translation.vector;
     let origin = fit.zero.translation.vector.cast::<f64>();

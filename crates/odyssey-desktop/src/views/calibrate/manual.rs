@@ -129,6 +129,9 @@ impl SightChoice {
 /// The largest sight offset the fields accept, in millimeters.
 const MAX_SIGHT_MM: f64 = 300.0;
 
+/// The largest distance outside the display edge the markers may be set at, in millimeters.
+const MAX_MARGIN_MM: f64 = 150.0;
+
 pub(crate) struct ManualView {
     hub: Entity<Hub>,
     workspace: Entity<Workspace>,
@@ -148,6 +151,8 @@ pub(crate) struct ManualView {
     sight: SightChoice,
     /// Millimeters the tracker sits below the sight, from the Measure it fields.
     sight_below: Entity<InputState>,
+    /// Millimeters the markers sit outside the display edge they are snapped to, such as tape on the bezel.
+    edge_margin: Entity<InputState>,
     /// Millimeters the tracker sits left of the sight, from the Measure it fields.
     sight_left: Entity<InputState>,
     /// The tracker already had a saved sight offset, which filled the fields.
@@ -229,6 +234,7 @@ impl ManualView {
         .detach();
         let sight_below = cx.new(|cx| InputState::new(window, cx).placeholder("64"));
         let sight_left = cx.new(|cx| InputState::new(window, cx).placeholder("0"));
+        let edge_margin = cx.new(|cx| InputState::new(window, cx).placeholder("0"));
         cx.on_release(Self::close_pattern).detach();
         let mut view = Self {
             hub,
@@ -244,6 +250,7 @@ impl ManualView {
             session: None,
             sight: SightChoice::Picatinny,
             sight_below,
+            edge_margin,
             sight_left,
             sight_saved: false,
             used_brightness: None,
@@ -303,6 +310,20 @@ impl ManualView {
             });
         })
         .detach();
+    }
+
+    /// How far outside the display edge the markers sit, in meters. Empty means on the edge.
+    fn chosen_margin(&self, cx: &App) -> Result<f64, String> {
+        let text = self.edge_margin.read(cx).value();
+        let text = text.trim();
+        if text.is_empty() {
+            return Ok(0.0);
+        }
+        text.parse::<f64>()
+            .ok()
+            .filter(|mm| (0.0..=MAX_MARGIN_MM).contains(mm))
+            .map(|mm| mm / 1000.0)
+            .ok_or_else(|| format!("Enter how far the markers sit outside the display edge in millimeters, from 0 to {MAX_MARGIN_MM}."))
     }
 
     /// The sight offset to refine, in meters, from the chosen preset or the typed millimeters.
@@ -449,6 +470,12 @@ impl ManualView {
                 }
             }
         };
+        if !self.sight_only
+            && let Err(error) = self.chosen_margin(cx)
+        {
+            self.error = Some(error);
+            return;
+        }
         let (tx, mut rx) = mpsc::unbounded_channel();
         let Some(pattern) = pattern_window::open(
             display,
@@ -561,6 +588,7 @@ impl ManualView {
             session.guessed,
         );
         let entered_sight = session.sight.filter(|_| !session.guessed);
+        let margin = self.chosen_margin(cx).unwrap_or(0.0);
         let live = Arc::new(watch::Sender::new(Live::default()));
         self.live = Some(Arc::clone(&live));
         let (tx, mut rx) = watch::channel(AimState::new(0, "Aim at the dot"));
@@ -665,7 +693,7 @@ impl ManualView {
             drop(tx);
             let fit = match screen {
                 Some(screen) => manual::solve_sight(&screen, &samples),
-                None => manual::solve(size_m, ticks, entered_sight, &samples),
+                None => manual::solve(size_m, ticks, entered_sight, margin, &samples),
             }
             .map_err(|e| e.to_string())?;
             match saved {
@@ -1261,6 +1289,20 @@ impl Render for ManualView {
                 ))
                 .child(trackers)
                 .children(sight_stage)
+                .children((!self.sight_only).then(|| {
+                    card(p)
+                        .gap_2()
+                        .child(card_title(p, "Marker placement"))
+                        .child("If the markers are taped outside the display, such as on the bezel, enter how far past the edge they sit. Leave it empty when they are on the edge itself.")
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .child("Outside the display edge (mm)")
+                                .child(div().w(px(140.)).child(Input::new(&self.edge_margin))),
+                        )
+                }))
                 .child(steps)
                 .child(
                 button("manual-start", start, ButtonKind::Primary, p)

@@ -149,6 +149,8 @@ struct Geometry {
     origin: Vector3<f64>,
     direction: Vector3<f64>,
     sight: Option<[f64; 2]>,
+    /// Where the display says each marker is, which holds the markers while the aims cannot.
+    anchors: Option<Points>,
 }
 
 #[derive(Clone, Copy)]
@@ -259,14 +261,29 @@ fn cost(geometry: &Geometry, views: &[View]) -> f64 {
 }
 
 /// How strongly the entered sight offset holds the fitted one, as the ratio of the squared
-/// marker ray error (0.002) to the squared offset error (0.08 m) it tolerates.
-const SIGHT_WEIGHT: f64 = (0.002 / 0.08) * (0.002 / 0.08);
+/// ray error the fit tolerates (0.02) to the squared offset error (0.08 m) it tolerates.
+const SIGHT_WEIGHT: f64 = (0.02 / 0.08) * (0.02 / 0.08);
+
+/// How strongly each marker is held to its anchor, as the squared ratio of the ray error the
+/// fit tolerates (0.02) to the marker error it tolerates (0.05 m). Without it a shift of all
+/// six markers trades off against the sight line's angle and the fit can slide a long way.
+const MARKER_WEIGHT: f64 = (0.02 / 0.05) * (0.02 / 0.05);
 
 fn prior_cost(geometry: &Geometry) -> f64 {
-    geometry.sight.map_or(0.0, |sight| {
+    let sight = geometry.sight.map_or(0.0, |sight| {
         SIGHT_WEIGHT
             * ((geometry.origin.x - sight[0]).powi(2) + (geometry.origin.y - sight[1]).powi(2))
-    })
+    });
+    let markers = geometry.anchors.map_or(0.0, |anchors| {
+        MARKER_WEIGHT
+            * geometry
+                .markers
+                .iter()
+                .zip(anchors)
+                .map(|(m, a)| (m - a).norm_squared())
+                .sum::<f64>()
+    });
+    sight + markers
 }
 
 const LINE: usize = 12;
@@ -320,6 +337,14 @@ fn refine(geometry: &mut Geometry, views: &mut [View]) -> Result<f64, FitError> 
                             normal[(a, b)] += da * db;
                         }
                     }
+                }
+            }
+        }
+        if let (false, Some(anchors)) = (check, geometry.anchors) {
+            for (i, anchor) in anchors.iter().enumerate() {
+                for axis in 0..2 {
+                    normal[(2 * i + axis, 2 * i + axis)] += MARKER_WEIGHT;
+                    rhs[2 * i + axis] += MARKER_WEIGHT * (anchor[axis] - geometry.markers[i][axis]);
                 }
             }
         }
@@ -394,13 +419,29 @@ pub fn solve(
     size_m: [f64; 2],
     ticks: Points,
     sight: Option<[f64; 2]>,
+    margin_m: f64,
     samples: &[Sample],
 ) -> Result<Fit, FitError> {
-    tracing::info!(?size_m, ?ticks, ?sight, "Manual calibration fit starts");
+    tracing::info!(
+        ?size_m,
+        ?ticks,
+        ?sight,
+        margin_m,
+        "Manual calibration fit starts"
+    );
     for (i, sample) in samples.iter().enumerate() {
         tracing::info!(i, target = ?sample.target, rays = ?sample.markers, "Manual calibration aim");
     }
-    let result = fit(size_m, ticks, sight, samples);
+    // A free fit is the most accurate when the aims are good. When it lands somewhere impossible,
+    // holding the markers near the display's own positions removes the slide that shifting all
+    // six trades against the sight line's angle.
+    let mut result = fit(size_m, ticks, sight, margin_m, false, samples);
+    if matches!(result, Err(FitError::Mismatch(_)))
+        && let Ok(anchored) = fit(size_m, ticks, sight, margin_m, true, samples)
+    {
+        tracing::info!("Manual calibration needed the markers held to the display");
+        result = Ok(anchored);
+    }
     match &result {
         Ok(fit) => tracing::info!(
             quality = ?fit.quality,
@@ -418,6 +459,8 @@ fn fit(
     size_m: [f64; 2],
     ticks: Points,
     sight: Option<[f64; 2]>,
+    margin_m: f64,
+    anchored: bool,
     samples: &[Sample],
 ) -> Result<Fit, FitError> {
     if samples.len() != TARGETS.len()
@@ -429,11 +472,26 @@ fn fit(
         return Err(FitError::Input);
     }
     let meters = |uv: Point2<f64>| Point2::new(uv.x * size_m[0], uv.y * size_m[1]);
+    // Markers taped outside the display edge sit `margin_m` beyond the tick that was snapped to it.
+    let anchor = |tick: Point2<f64>| {
+        let outward = |t: f64, extent: f64| {
+            if t <= 0.0 {
+                -margin_m
+            } else if t >= 1.0 {
+                extent + margin_m
+            } else {
+                t * extent
+            }
+        };
+        Point2::new(outward(tick.x, size_m[0]), outward(tick.y, size_m[1]))
+    };
+    let anchors = ticks.map(anchor);
     let mut geometry = Geometry {
-        markers: ticks.map(meters),
+        markers: anchors,
         origin: sight.map_or_else(Vector3::zeros, |[x, y]| Vector3::new(x, y, 0.0)),
         direction: Vector3::z(),
         sight,
+        anchors: anchored.then_some(anchors),
     };
     let (training, checks) = samples.split_at(samples.len() - 3);
     let mut views = training
@@ -464,8 +522,8 @@ fn fit(
     let marker_mm = geometry
         .markers
         .iter()
-        .zip(ticks)
-        .map(|(p, tick)| 1000.0 * (p - meters(tick)).norm())
+        .zip(anchors)
+        .map(|(p, anchor)| 1000.0 * (p - anchor).norm())
         .fold(0.0, f64::max);
     if sight_mm > 350.0 * scale {
         return Err(FitError::Mismatch(format!(
@@ -597,6 +655,7 @@ pub fn solve_sight(screen: &ScreenCalibration<f32>, samples: &[Sample]) -> Resul
         origin: Vector3::zeros(),
         direction: Vector3::z(),
         sight: None,
+        anchors: None,
     };
     let start = Point2::from(center(&geometry.markers));
     let mut views = training
