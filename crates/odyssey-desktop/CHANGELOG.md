@@ -28,6 +28,7 @@ This file records user-visible changes in each release. The format follows [Keep
 
 ### Fixed
 
+- Accessories tells you when a marker board needs a firmware update or requires a newer version of Odyssey. The message stays visible after the board disconnects.
 - A USB update that installs a new update mode on an ATS Lite waits for the tracker to confirm it before continuing. Before, Desktop took the tracker back into update mode too early, the tracker kept its previous update mode, and the update failed with "Update mode didn't install as expected". If update mode refuses the new version because the previous one is still unconfirmed, Desktop lets the tracker confirm it and tries again instead of reporting "The device is in an invalid state".
 - When a tracker needs a firmware update, Desktop uses its USB connection even if the dongle also sees it. Unplugging the cable leaves the tracker listed over Bluetooth. Desktop checks the bootloader version the tracker reports over USB before recommending a factory update.
 - The USB instructions stay inside the device card even when the firmware version includes a long nightly build number.

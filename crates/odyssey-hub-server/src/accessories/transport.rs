@@ -10,6 +10,7 @@
 //! Marker OTA uses [`Link::marker_ota_exchange`] for control and [`MarkerWindow`] for
 //! image data on both radios. ATS Lite uses the hub's vendor-packet RPC instead.
 
+use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::pin::Pin;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -59,10 +60,7 @@ pub(super) enum Link {
         // Mutex only makes the Send-only btleplug stream Sync so `&Link` can cross an await.
         notifications:
             Option<std::sync::Mutex<Pin<Box<dyn Stream<Item = ValueNotification> + Send>>>>,
-        /// Largest OTA frame in bytes the board's Hello reported for this connection.
-        ota_frame: usize,
-        /// Firmware identity in the board's last Hello on this connection.
-        firmware_version: FirmwareVersion,
+        marker_hello: Option<MarkerHello>,
     },
     Dongle {
         list: DongleList,
@@ -74,6 +72,14 @@ pub(super) enum Link {
         /// Firmware identity the dongle relayed with the last OTA reply.
         firmware_version: FirmwareVersion,
     },
+}
+
+#[derive(Debug)]
+pub(super) struct MarkerHello {
+    firmware_version: FirmwareVersion,
+    ota_frame: usize,
+    ota_supported: bool,
+    compatibility: Ordering,
 }
 
 pub(super) enum MarkerWindow {
@@ -121,8 +127,7 @@ impl RadioBackend {
                                 peripheral,
                                 characteristic: None,
                                 notifications: None,
-                                ota_frame: marker_control::MAX_OTA_WRITE,
-                                firmware_version: FirmwareVersion::Unknown,
+                                marker_hello: None,
                             });
                         }
                         nearby.changed().await.map_err(|e| e.to_string())?;
@@ -168,9 +173,9 @@ impl Link {
                 peripheral,
                 characteristic,
                 notifications,
-                ota_frame,
-                firmware_version,
+                marker_hello,
             } => {
+                *marker_hello = None;
                 #[cfg(target_os = "linux")]
                 if enroll && info.ty == AccessoryType::MarkerControlBoard {
                     native::forget_bond(peripheral).await?;
@@ -240,9 +245,10 @@ impl Link {
                                 .into(),
                         );
                     }
-                    (*ota_frame, *firmware_version) =
-                        negotiate_marker(peripheral, &hello_characteristic, timeout, update_only)
-                            .await?;
+                    let hello =
+                        negotiate_marker(peripheral, &hello_characteristic, timeout).await?;
+                    let hello = marker_hello.insert(hello);
+                    check_marker_protocol(hello, update_only)?;
                     if update_only {
                         return Ok(());
                     }
@@ -426,19 +432,43 @@ impl Link {
     /// exchange, so it holds the 20-byte default until the first reply.
     pub(super) const fn marker_ota_frame(&self) -> usize {
         match self {
-            Self::Native { ota_frame, .. } | Self::Dongle { ota_frame, .. } => *ota_frame,
+            Self::Native { marker_hello, .. } => match marker_hello {
+                Some(hello) => hello.ota_frame,
+                None => marker_control::MAX_OTA_WRITE,
+            },
+            Self::Dongle { ota_frame, .. } => *ota_frame,
         }
     }
 
     /// Firmware identity the board reported on this connection, or `Unknown` before then.
     pub(super) fn marker_firmware_version(&self) -> FirmwareVersion {
         match self {
-            Self::Native {
-                firmware_version, ..
-            }
-            | Self::Dongle {
+            Self::Native { marker_hello, .. } => marker_hello
+                .as_ref()
+                .map_or(FirmwareVersion::Unknown, |hello| hello.firmware_version),
+            Self::Dongle {
                 firmware_version, ..
             } => *firmware_version,
+        }
+    }
+
+    pub(super) fn marker_update_status(&self) -> Option<super::MarkerUpdateStatus> {
+        match self {
+            Self::Native { marker_hello, .. } => {
+                let hello = marker_hello.as_ref()?;
+                Some(super::MarkerUpdateStatus {
+                    ota_version: (!hello.compatibility.is_gt() && hello.ota_supported)
+                        .then(|| format_marker_version(hello.firmware_version))
+                        .flatten(),
+                    advice: marker_update_advice(hello),
+                })
+            }
+            Self::Dongle {
+                firmware_version, ..
+            } => Some(super::MarkerUpdateStatus {
+                ota_version: Some(format_marker_version(*firmware_version)?),
+                advice: None,
+            }),
         }
     }
 
@@ -667,8 +697,7 @@ async fn negotiate_marker(
     peripheral: &Peripheral,
     characteristic: &Characteristic,
     timeout: Duration,
-    update_only: bool,
-) -> Result<(usize, FirmwareVersion), String> {
+) -> Result<MarkerHello, String> {
     let mut request = [0; MAX_HELLO_TRANSFER];
     let mut writer = Writer::new(&mut request, MAX_HELLO_TRANSFER);
     writer
@@ -688,7 +717,7 @@ async fn negotiate_marker(
         .await
         .map_err(|_elapsed| "Marker Hello read timed out".to_string())?
         .map_err(|error| error.to_string())?;
-    check_marker_hello(&response, update_only)
+    parse_marker_hello(&response)
 }
 
 const fn clamp_ota_frame(reported: u16) -> usize {
@@ -702,12 +731,13 @@ const fn clamp_ota_frame(reported: u16) -> usize {
     }
 }
 
-/// Returns the largest OTA frame in bytes the board accepts on this connection, and the
-/// firmware identity it reported.
-fn check_marker_hello(
-    response: &[u8],
-    update_only: bool,
-) -> Result<(usize, FirmwareVersion), String> {
+fn format_marker_version(version: FirmwareVersion) -> Option<String> {
+    version.known().map(|version| {
+        odyssey_hub_common::firmware_version::FirmwareVersion::from(version).to_string()
+    })
+}
+
+fn parse_marker_hello(response: &[u8]) -> Result<MarkerHello, String> {
     let mut reader = Reader::<UnitMsg>::new(Channel::Control, response);
     let hello = match reader.next() {
         Some(Item::Message(UnitMsg::Response {
@@ -720,14 +750,33 @@ fn check_marker_hello(
     if hello.kind != DeviceKind::MarkerBoard {
         return Err("Marker returned an invalid device kind".into());
     }
+    Ok(MarkerHello {
+        firmware_version: hello.firmware_version,
+        ota_frame: clamp_ota_frame(hello.max_message),
+        ota_supported: hello.ota_revision == odyssey_protocol::OTA_PROTOCOL_REVISION,
+        compatibility: hello.protocol_compatibility(),
+    })
+}
+
+fn marker_update_advice(hello: &MarkerHello) -> Option<&'static str> {
+    match hello.compatibility {
+        Ordering::Less => Some(
+            "Marker board needs a firmware update. Connect it by USB and select Install update in Devices.",
+        ),
+        Ordering::Greater => Some("Update Odyssey to use this marker board."),
+        Ordering::Equal => None,
+    }
+}
+
+fn check_marker_protocol(hello: &MarkerHello, update_only: bool) -> Result<(), String> {
     if update_only {
-        if hello.ota_revision != odyssey_protocol::OTA_PROTOCOL_REVISION {
+        if !hello.ota_supported {
             return Err("Marker firmware has no supported OTA revision".into());
         }
-    } else if !hello.protocol_compatibility().is_eq() {
-        return Err("Marker returned an incompatible protocol".into());
+    } else if let Some(advice) = marker_update_advice(hello) {
+        return Err(advice.into());
     }
-    Ok((clamp_ota_frame(hello.max_message), hello.firmware_version))
+    Ok(())
 }
 
 async fn done(list: &DongleList, id: &str, command: Command) -> Result<(), String> {
@@ -899,7 +948,6 @@ mod tests {
             Capabilities::default(),
             MAX_HELLO_TRANSFER as u16,
         );
-        let expected = Ok((clamp_ota_frame(MAX_HELLO_TRANSFER as u16), identity));
         let encode = |hello, key| {
             let mut buffer = [0; MAX_HELLO_TRANSFER];
             let mut writer = Writer::new(&mut buffer, MAX_HELLO_TRANSFER);
@@ -913,37 +961,37 @@ mod tests {
             writer.finish().to_vec()
         };
         let response = encode(hello.clone(), HELLO_KEY);
-        check_marker_hello(&encode(hello.clone(), [0; 4]), false).unwrap_err();
-        assert_eq!(check_marker_hello(&response, false), expected);
+        let parsed = parse_marker_hello(&response).unwrap();
+        assert_eq!(parsed.firmware_version, identity);
+        check_marker_protocol(&parsed, false).unwrap();
+        parse_marker_hello(&encode(hello.clone(), [0; 4])).unwrap_err();
         let mut different_tracker_layout = hello.clone();
         different_tracker_layout.data_schema_hash[0] ^= 1;
-        assert_eq!(
-            check_marker_hello(&encode(different_tracker_layout, HELLO_KEY), false),
-            expected
-        );
-        for invalid in [
-            Hello {
-                protocol: [0, 5, 9],
-                ..hello.clone()
-            },
-            Hello {
-                kind: DeviceKind::Tracker,
-                ..hello.clone()
-            },
-        ] {
-            check_marker_hello(&encode(invalid, HELLO_KEY), false).unwrap_err();
-        }
-        check_marker_hello(&response[..response.len() - 1], false).unwrap_err();
+        let parsed = parse_marker_hello(&encode(different_tracker_layout, HELLO_KEY)).unwrap();
+        check_marker_protocol(&parsed, false).unwrap();
+        let mut tracker = hello.clone();
+        tracker.kind = DeviceKind::Tracker;
+        parse_marker_hello(&encode(tracker, HELLO_KEY)).unwrap_err();
+        parse_marker_hello(&response[..response.len() - 1]).unwrap_err();
         let mut duplicate = response.clone();
         duplicate.extend_from_slice(&response);
-        check_marker_hello(&duplicate, false).unwrap_err();
-        let mut older = hello;
+        parse_marker_hello(&duplicate).unwrap_err();
+        let mut older = hello.clone();
         older.protocol = [0, 5, 9];
-        check_marker_hello(&encode(older.clone(), HELLO_KEY), true).unwrap_err();
+        let parsed = parse_marker_hello(&encode(older.clone(), HELLO_KEY)).unwrap();
+        assert_eq!(parsed.firmware_version, identity);
+        check_marker_protocol(&parsed, true).unwrap_err();
+        check_marker_protocol(&parsed, false).unwrap_err();
         older.ota_revision = odyssey_protocol::OTA_PROTOCOL_REVISION;
-        let response = encode(older, HELLO_KEY);
-        assert_eq!(check_marker_hello(&response, true), expected);
-        check_marker_hello(&response, false).unwrap_err();
+        let ota = parse_marker_hello(&encode(older, HELLO_KEY)).unwrap();
+        check_marker_protocol(&ota, true).unwrap();
+        check_marker_protocol(&ota, false).unwrap_err();
+        assert!(marker_update_advice(&ota).is_some());
+        let mut newer = hello;
+        newer.protocol = [u16::MAX, 0, 0];
+        let newer = parse_marker_hello(&encode(newer, HELLO_KEY)).unwrap();
+        assert!(marker_update_advice(&newer).is_some());
+        assert_ne!(marker_update_advice(&ota), marker_update_advice(&newer));
     }
 
     #[test]

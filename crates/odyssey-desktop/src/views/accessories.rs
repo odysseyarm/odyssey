@@ -463,7 +463,12 @@ impl AccessoriesView {
         .small()
         .disabled(self.edit_pending)
         .on_click(cx.listener(move |this, _, _, cx| this.remove(id, cx)));
-        if info.ty == AccessoryType::MarkerControlBoard && !marker_present(radios, id) {
+        if info.ty == AccessoryType::MarkerControlBoard
+            && !marker_present(radios, id)
+            && connection.is_none_or(|connection| {
+                connection.state != AccessoryConnectionState::Failed || connection.error.is_none()
+            })
+        {
             return div()
                 .flex()
                 .items_center()
@@ -646,7 +651,15 @@ impl AccessoriesView {
             )
             .child(badges)
             .when_some(connection.and_then(|connection| connection.error.as_ref()), |row, error| {
-                row.child(div().text_sm().text_color(p.danger).child(radios::radio_error_summary(&info.radio, error).into_owned()))
+                let summary = if marker && *state == AccessoryConnectionState::Failed {
+                    error.into()
+                } else {
+                    radios::radio_error_summary(&info.radio, error).into_owned()
+                };
+                row.child(div().text_sm().text_color(p.danger).child(summary))
+            })
+            .when(marker && update_available && connection.is_none_or(|link| link.error.is_none()), |row| {
+                row.child(div().text_sm().text_color(p.warning_ink).child("Marker board firmware update available."))
             })
             .child(controls)
             .child(self.radio_controls(id, info, radios, p, cx))

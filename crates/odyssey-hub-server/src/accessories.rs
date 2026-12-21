@@ -256,9 +256,9 @@ enum RadioEvent {
         error: Option<String>,
         physical: bool,
     },
-    MarkerVersion {
+    MarkerUpdate {
         address: [u8; 6],
-        version: String,
+        status: MarkerUpdateStatus,
     },
 }
 
@@ -298,6 +298,11 @@ struct ConnectionStatus {
     physical: bool,
 }
 
+struct MarkerUpdateStatus {
+    ota_version: Option<String>,
+    advice: Option<&'static str>,
+}
+
 struct AccessoryManager {
     radios: HashMap<AccessoryRadio, RadioWorker>,
     states: HashMap<[u8; 6], AccessoryState>,
@@ -316,7 +321,7 @@ struct AccessoryManager {
     stop: CancellationToken,
     retired: Vec<JoinHandle<()>>,
     native_error: Option<String>,
-    versions: HashMap<[u8; 6], String>,
+    marker_updates: HashMap<[u8; 6], MarkerUpdateStatus>,
     next_probe: HashMap<[u8; 6], Instant>,
 }
 
@@ -398,7 +403,7 @@ pub(crate) async fn accessory_manager(
         stop,
         retired: Vec::new(),
         native_error: None,
-        versions: HashMap::new(),
+        marker_updates: HashMap::new(),
         next_probe: HashMap::new(),
     };
     manager.run().await;
@@ -587,8 +592,8 @@ impl AccessoryManager {
                     });
                 }
             }
-            RadioEvent::MarkerVersion { address, version } => {
-                self.versions.insert(address, version);
+            RadioEvent::MarkerUpdate { address, status } => {
+                self.marker_updates.insert(address, status);
             }
         }
     }
@@ -672,7 +677,10 @@ impl AccessoryManager {
                 .is_some_and(|worker| worker.info.available && worker.info.accessory_supported);
             let probe = info.ty == AccessoryType::MarkerControlBoard
                 && radio_ready
-                && !self.versions.contains_key(&address)
+                && self
+                    .marker_updates
+                    .get(&address)
+                    .is_none_or(|status| status.advice.is_some())
                 && self
                     .next_probe
                     .get(&address)
@@ -853,8 +861,11 @@ impl AccessoryManager {
                     .then_some(accessory.status.as_ref())
                     .flatten()
             });
+            let marker = self.marker_updates.get(&address);
             let (state, error, physical) = if !radio.available || !radio.accessory_supported {
                 (AccessoryConnectionState::RadioUnavailable, radio.error.clone().or_else(|| Some("Selected accessory radio unavailable or accessory capability not supported".into())), false)
+            } else if let Some(advice) = marker.and_then(|status| status.advice) {
+                (AccessoryConnectionState::Failed, Some(advice.into()), false)
             } else if let Some(status) = status {
                 (status.state, status.error.clone(), status.physical)
             } else {
@@ -872,7 +883,7 @@ impl AccessoryManager {
                 address,
                 state,
                 error,
-                firmware_version: self.versions.get(&address).cloned(),
+                firmware_version: marker.and_then(|status| status.ota_version.clone()),
             });
             if let Some(persisted) = self.info.borrow().get(&address) {
                 let connected = state == AccessoryConnectionState::Connected
@@ -970,7 +981,7 @@ impl SessionContext {
         }
         let result = ota::update(&mut link, &self.info, desktop_version).await;
         if result.is_ok() {
-            self.report_version(&link).await;
+            self.report_marker_update(&link).await;
         }
         let disconnected = link.disconnect(false).await;
         match (result, disconnected) {
@@ -993,21 +1004,18 @@ impl SessionContext {
             ota::read_status(&mut link).await.map(|_status| ())
         }
         .await;
-        if result.is_ok() {
-            self.report_version(&link).await;
-        }
+        self.report_marker_update(&link).await;
         let _ = link.disconnect(false).await;
         result
     }
 
-    async fn report_version(&self, link: &Link) {
-        if let Some(version) = link.marker_firmware_version().known() {
-            let version = odyssey_hub_common::firmware_version::FirmwareVersion::from(version);
+    async fn report_marker_update(&self, link: &Link) {
+        if let Some(status) = link.marker_update_status() {
             let _ = self
                 .updates
-                .send(RadioEvent::MarkerVersion {
+                .send(RadioEvent::MarkerUpdate {
                     address: self.address,
-                    version: version.to_string(),
+                    status,
                 })
                 .await;
         }
@@ -1045,9 +1053,7 @@ impl SessionContext {
                 link.marker_mode(marker_control::Mode::Auto).await
             } => result,
         };
-        if connected {
-            self.report_version(&link).await;
-        }
+        self.report_marker_update(&link).await;
         let disconnected = link.disconnect(connected).await;
         result.and(disconnected)
     }
@@ -1090,6 +1096,9 @@ impl SessionContext {
                         _ = self.demand.changed(), if marker => Ok(false),
                         result = link.connect(&self.info, false) => result.map(|()| true),
                     };
+                    if marker {
+                        self.report_marker_update(&link).await;
+                    }
                     let ready = matches!(setup, Ok(true));
                     let result = match setup {
                         Ok(true)
@@ -1288,7 +1297,7 @@ mod tests {
                 stop: CancellationToken::new(),
                 retired: Vec::new(),
                 native_error: None,
-                versions: HashMap::new(),
+                marker_updates: HashMap::new(),
                 next_probe: HashMap::new(),
             },
             info_sender,
@@ -1346,6 +1355,40 @@ mod tests {
             error: None,
             physical: true,
         });
+    }
+
+    #[tokio::test]
+    async fn marker_update_advice_survives_disconnect_and_clears_after_update() {
+        let address = [1; 6];
+        let info = AccessoryInfo::with_defaults("markers", AccessoryType::MarkerControlBoard);
+        let (mut manager, _, _) = manager_for_state_test(HashMap::from([(address, info)]));
+        let radio = insert_state_radio(&mut manager, "test", true);
+        for (advice, expected) in [
+            (
+                Some("Update marker board"),
+                AccessoryConnectionState::Failed,
+            ),
+            (None, AccessoryConnectionState::Idle),
+        ] {
+            manager.apply(RadioEvent::MarkerUpdate {
+                address,
+                status: MarkerUpdateStatus {
+                    ota_version: None,
+                    advice,
+                },
+            });
+            manager.publish();
+            let snapshots = manager.handle.snapshots.borrow();
+            let link = &snapshots
+                .iter()
+                .find(|info| info.radio == radio)
+                .unwrap()
+                .connections[0];
+            assert_eq!(link.state, expected);
+            assert_eq!(link.error.as_deref(), advice);
+            assert!(!manager.shared_map.lock()[&address].1);
+        }
+        manager.stop.cancel();
     }
 
     #[tokio::test]
