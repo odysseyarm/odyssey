@@ -555,7 +555,8 @@ message AimCalibrationRequest {
   // Both unset keeps the tracker's current zero and saves only the screen.
   optional Vector2 sight_origin_m = 5;
   optional Vector3 sight_direction = 6;
-  reserved 7;
+  // The hub ignores this. Kept so the field number is not reused.
+  bool sight_only = 7 [deprecated = true];
   MarkerPower marker_power = 8;
 }
 
