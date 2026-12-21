@@ -1,5 +1,5 @@
 use odyssey_autocalib::manual::{
-    Fit, FitError, SIGHT_AIMS, Sample, TARGETS, TICKS, screen_size_m, solve, solve_sight,
+    Fit, FitError, Quality, SIGHT_AIMS, Sample, TARGETS, TICKS, screen_size_m, solve, solve_sight,
 };
 use odyssey_sim::dataset::{ScenePose, project_world};
 
@@ -325,12 +325,15 @@ fn sight_fit_rejects_missing_motion_and_inconsistent_aims() {
     let samples = sight_observations(&sight(), SIGHT_DEPTHS, SIGHT_CANTS_DEG);
     let mut missed = samples.clone();
     missed[4].target.x += 0.1;
+    let loose = solve_sight(&screen, &missed).expect("a miss of about 120 mm is still saved");
+    assert_eq!(loose.quality, Quality::VeryPoor);
+    missed[4].target.x += 0.35;
     assert!(matches!(
         solve_sight(&screen, &missed),
         Err(FitError::Validation(_))
     ));
     let mut off_line = samples.clone();
-    off_line[2].target.x += 0.1;
+    off_line[2].target.x += 0.3;
     assert!(matches!(
         solve_sight(&screen, &off_line),
         Err(FitError::Mismatch(_))
@@ -376,7 +379,7 @@ fn manual_calibration_fits_with_slightly_different_distances() {
         2.4 + 0.05 * (i % 5) as f64
     });
     let fit = solve(SIZE, TICKS.map(Point2::from), &samples);
-    assert!(fit.is_ok(), "{fit:?}");
+    assert_eq!(fit.expect("fits").quality, Quality::Good);
 }
 
 #[test]
@@ -393,6 +396,9 @@ fn manual_calibration_rejects_unobservable_sight_and_missed_checks() {
     }
     let mut samples = observations(true, true);
     samples[14].target.x += 0.1;
+    let loose = solve(SIZE, TICKS.map(Point2::from), &samples).expect("a loose fit is saved");
+    assert!(loose.quality <= Quality::Poor, "{:?}", loose.quality);
+    samples[14].target.x += 0.35;
     assert!(matches!(
         solve(SIZE, TICKS.map(Point2::from), &samples),
         Err(FitError::Validation(_))

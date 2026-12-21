@@ -44,6 +44,61 @@ pub struct Sample {
     pub markers: [Point2<f64>; 6],
 }
 
+/// How well a fit agrees with its aims.
+///
+/// It compares the fit with the aims it came from and with the aims it was checked against. Every grade can be saved. Very poor means the aims were eyeballed or unsteady, and the
+/// result may aim far off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Quality {
+    VeryPoor,
+    Poor,
+    Acceptable,
+    Good,
+}
+
+/// Grade limits for one measure, from best to worst. Past `poor` is very poor.
+struct Limits {
+    good: f64,
+    acceptable: f64,
+    poor: f64,
+}
+
+/// RMS error per marker, in rays, of the six marker views against one pose.
+const POSE: Limits = Limits {
+    good: 0.002,
+    acceptable: 0.004,
+    poor: 0.01,
+};
+/// Held-out aiming error in millimeters, for a screen 1.2 m wide.
+const CHECK_MM: Limits = Limits {
+    good: 6.0,
+    acceptable: 15.0,
+    poor: 50.0,
+};
+/// RMS distance of the aims from one sight line, in meters.
+const LINE_M: Limits = Limits {
+    good: 0.008,
+    acceptable: 0.015,
+    poor: 0.04,
+};
+/// Past these a fit says nothing useful, so it is refused.
+const POSE_RMS_LIMIT: f64 = 0.03;
+const CHECK_MM_LIMIT: f64 = 250.0;
+/// Training aims may stray this far from their common sight line, in meters RMS.
+const SIGHT_LINE_RMS_M: f64 = 0.15;
+
+fn grade(value: f64, limits: &Limits, scale: f64) -> Quality {
+    if value <= limits.good * scale {
+        Quality::Good
+    } else if value <= limits.acceptable * scale {
+        Quality::Acceptable
+    } else if value <= limits.poor * scale {
+        Quality::Poor
+    } else {
+        Quality::VeryPoor
+    }
+}
+
 /// Screen and ATS zero estimated from steady aims.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Fit {
@@ -51,6 +106,7 @@ pub struct Fit {
     pub zero: Isometry3<f32>,
     /// Root-mean-square held-out aiming error, in millimeters.
     pub validation_mm: f64,
+    pub quality: Quality,
 }
 
 impl Fit {
@@ -203,7 +259,8 @@ const LINE: usize = 12;
 const SHARED: usize = LINE + 4;
 
 // A check can move its own hit and pose, but must never influence the marker layout or sight.
-fn refine(geometry: &mut Geometry, views: &mut [View]) -> Result<(), FitError> {
+/// Returns the RMS error per marker in rays.
+fn refine(geometry: &mut Geometry, views: &mut [View]) -> Result<f64, FitError> {
     let check = views.len() == 1;
     let base = if check { 2 } else { SHARED };
     let n = base + 4 * views.len();
@@ -291,12 +348,13 @@ fn refine(geometry: &mut Geometry, views: &mut [View]) -> Result<(), FitError> {
             damping *= 10.0;
         }
     }
-    if !loss.is_finite() || loss > views.len() as f64 * 6.0 * 0.002_f64.powi(2) {
+    let rms = (loss / (views.len() as f64 * 6.0)).sqrt();
+    if !rms.is_finite() || rms > POSE_RMS_LIMIT {
         return Err(FitError::Mismatch(
             "the six markers did not fit one tracker pose, so hold steadier at each target",
         ));
     }
-    Ok(())
+    Ok(rms)
 }
 
 // The tracker rolls both ways. Distances may all be alike: that only makes the sight line
@@ -335,7 +393,7 @@ pub fn solve(size_m: [f64; 2], ticks: Points, samples: &[Sample]) -> Result<Fit,
     if !moves_enough(&views) {
         return Err(FitError::Motion);
     }
-    refine(&mut geometry, &mut views)?;
+    let pose_rms = refine(&mut geometry, &mut views)?;
     // A guessed size scales every length, so the limits grow with a screen wider than the 1.2 m they were set on.
     let scale = (size_m[0] / 1.2).max(1.0);
     if geometry.origin.norm() > 0.35 * scale
@@ -351,17 +409,18 @@ pub fn solve(size_m: [f64; 2], ticks: Points, samples: &[Sample]) -> Result<Fit,
         ));
     }
     let mut squared = 0.0;
+    let mut check_rms = 0.0_f64;
     for sample in checks {
         let mut view = initial_view(
             &geometry.markers,
             sample,
             Point2::from(center(&geometry.markers)),
         )?;
-        refine(&mut geometry, std::slice::from_mut(&mut view))?;
+        check_rms = check_rms.max(refine(&mut geometry, std::slice::from_mut(&mut view))?);
         squared += (view.hit - meters(sample.target)).norm_squared();
     }
     let validation_mm = 1000.0 * (squared / 3.0).sqrt();
-    if !validation_mm.is_finite() || validation_mm > 15.0 * scale {
+    if !validation_mm.is_finite() || validation_mm > CHECK_MM_LIMIT * scale {
         return Err(FitError::Validation(validation_mm));
     }
     let layout =
@@ -387,15 +446,17 @@ pub fn solve(size_m: [f64; 2], ticks: Points, samples: &[Sample]) -> Result<Fit,
         screen,
         zero: Isometry3::from_parts(Translation3::from(geometry.origin), rotation).cast(),
         validation_mm,
+        quality: grade(pose_rms.max(check_rms), &POSE, 1.0).min(grade(
+            validation_mm,
+            &CHECK_MM,
+            scale,
+        )),
     })
 }
 
 /// Aims in a sight calibration: near and far level, midway tilted each way, and one independent
 /// midway level check.
 pub const SIGHT_AIMS: usize = 5;
-
-/// Training aims may stray this far from their common sight line, in meters RMS.
-const SIGHT_LINE_RMS_M: f64 = 0.015;
 
 // Least-squares line: centroid, unit direction with z >= 0, and RMS distance of the points.
 fn fit_line(points: &[Vector3<f64>]) -> (Vector3<f64>, Vector3<f64>, f64) {
@@ -469,8 +530,9 @@ pub fn solve_sight(screen: &ScreenCalibration<f32>, samples: &[Sample]) -> Resul
     // The default sight is the optical axis through the origin, so the single-view solve
     // is a plain camera pose. The aimed point then follows from the pose.
     let mut points = Vec::with_capacity(views.len());
+    let mut pose_rms = 0.0_f64;
     for (view, sample) in views.iter_mut().zip(training) {
-        refine(&mut geometry, std::slice::from_mut(view))?;
+        pose_rms = pose_rms.max(refine(&mut geometry, std::slice::from_mut(view))?);
         let aimed = view.screen_to_camera * (meters(sample.target) - view.hit).push(0.0);
         points.push(aimed + Vector3::z() * view.depth);
     }
@@ -488,9 +550,9 @@ pub fn solve_sight(screen: &ScreenCalibration<f32>, samples: &[Sample]) -> Resul
         ));
     }
     let mut view = initial_view(&geometry.markers, check, start)?;
-    refine(&mut geometry, std::slice::from_mut(&mut view))?;
+    pose_rms = pose_rms.max(refine(&mut geometry, std::slice::from_mut(&mut view))?);
     let validation_mm = 1000.0 * (view.hit - meters(check.target)).norm();
-    if !validation_mm.is_finite() || validation_mm > 15.0 {
+    if !validation_mm.is_finite() || validation_mm > CHECK_MM_LIMIT {
         return Err(FitError::Validation(validation_mm));
     }
     let rotation = UnitQuaternion::rotation_between(&Vector3::z(), &geometry.direction)
@@ -499,6 +561,9 @@ pub fn solve_sight(screen: &ScreenCalibration<f32>, samples: &[Sample]) -> Resul
         screen: screen.clone(),
         zero: Isometry3::from_parts(Translation3::from(geometry.origin), rotation).cast(),
         validation_mm,
+        quality: grade(pose_rms, &POSE, 1.0)
+            .min(grade(rms, &LINE_M, 1.0))
+            .min(grade(validation_mm, &CHECK_MM, 1.0)),
     })
 }
 

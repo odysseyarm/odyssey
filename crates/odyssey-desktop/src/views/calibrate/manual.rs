@@ -18,7 +18,7 @@ use gpui::{
 };
 use nalgebra::Point2;
 use odyssey_autocalib::display;
-use odyssey_autocalib::manual::{self, Fit};
+use odyssey_autocalib::manual::{self, Fit, Quality};
 use odyssey_autocalib::session::KnownSize;
 use odyssey_hub_common::config::{self, MonitorKey};
 use odyssey_hub_common::device::Device;
@@ -747,8 +747,21 @@ impl Render for ManualView {
                         "Save screen and zero",
                     )
                 };
+                let quality = match fit.quality {
+                    Quality::Good => "Quality: Good. Save it.",
+                    Quality::Acceptable => {
+                        "Quality: Acceptable. It will aim well enough. Repeat it with steadier holds and different distances if you want it tighter."
+                    }
+                    Quality::VeryPoor => {
+                        "Quality: Very poor. You can save it, but it will probably aim far off. That is expected if you eyeballed the aims. Repeat it with steady holds and all six markers in view for a usable result."
+                    }
+                    Quality::Poor => {
+                        "Quality: Poor. You can save it, but it may aim off. Repeat it with steadier holds, different distances, and all six markers in view."
+                    }
+                };
                 panel = panel
                     .child(check)
+                    .child(quality)
                     .child(sight_offset(p, Some([origin.x, origin.y])))
                     .child(note)
                     .child(
