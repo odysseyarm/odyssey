@@ -15,6 +15,7 @@ This file records user-visible changes in each release. The format follows [Keep
 
 ### Added
 
+- Tracker settings on the Devices page have an Auto exposure checkbox, marked Experimental, for trackers that support it. It is off unless you turn it on. Turning it on stops an active screen group from fixing the exposure.
 - Manual calibration shows what the tracker sees on the target screen: a small frame with a dot for each bright spot while six markers aren't in view, and a sentence that says how many markers are in view and how to move so all six fit, such as stepping back or aiming a little left. It also names extra bright spots from lamps and windows.
 - Calibration asks how your markers are wired. Choose **Two wires connected** for low power or **Third wire connected** for high power. Desktop suggests low power for a TV or monitor and high power for a projector. Earlier calibrations remain low power until you recalibrate.
 - In **Setup → Screen groups**, choose which group to track. All screens in the group use the same marker power and share one exposure and gain, so the tracker doesn't change camera settings as you aim between them. Point at each screen from where you play to check that the tracker sees its markers. To play on screens with different marker power, switch groups in Setup first.
@@ -32,6 +33,10 @@ This file records user-visible changes in each release. The format follows [Keep
 
 ### Fixed
 
+- Setup makes Automatic calibration the main button and Calibrate manually small text marked Experimental. The manual calibration page carries the same mark and a warning.
+- Calibration history shows for every calibrated screen, with a note when no automatic updates have happened, so you can find where to look.
+- Manual calibration names each target by where its dot is, for example Left edge or Top right corner, and says No tilt instead of Keep level. Before, it described where to hold the tracker, which contradicted the dot.
+- A sight offset calibration is graded Good, Acceptable, Poor or Very poor like the screen calibration, and loose aims are saved instead of refused.
 - Setup > Screen groups and the tracker settings on the Devices page have Dimmer and Brighter buttons beside the exposure and gain. They step both values along the same brightness scale as manual calibration. Empty fields start from 4000 µs and gain 4.
 - Manual calibration lets you change the tracker's brightness while you aim. Select the Up and Down keys on the target screen to step through one brightness scale that raises exposure first and then gain, and the target shows the exposure and gain behind it. Odyssey gives the tracker its own settings back when the calibration ends or you cancel it. Trackers without fixed exposure support show no brightness control.
 - Manual calibration accepts very loose aims and grades the result as Good, Acceptable, Poor or Very poor from how well the six markers fit one pose, how well the aims share one sight line, and how far the three check aims land from their targets. Every grade can be saved. Very poor means the result will probably aim far off, as it does when the aims are eyeballed. A fit is refused only when it is far worse than that, for example a check about 250 mm off.

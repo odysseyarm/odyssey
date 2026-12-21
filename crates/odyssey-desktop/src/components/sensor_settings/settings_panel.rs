@@ -6,6 +6,7 @@
 use futures::StreamExt as _;
 use futures::channel::mpsc::{UnboundedSender, unbounded};
 use gpui::component::button::{Button, ButtonVariants as _};
+use gpui::component::checkbox::Checkbox;
 use gpui::component::input::InputState;
 use gpui::component::{Disableable as _, Sizable as _};
 use gpui::prelude::FluentBuilder as _;
@@ -55,6 +56,9 @@ pub(crate) struct SensorSettings {
     paj_wide_field: PajPanel,
     pag: PagPanel,
     live: Option<ExposureGain>,
+    /// Whether the tracker's auto exposure is on, or `None` when it can't say.
+    auto_exposure: Option<bool>,
+    auto_exposure_asked: bool,
     refresh: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
     _queue_task: Task<()>,
@@ -108,6 +112,8 @@ impl SensorSettings {
             ),
             pag: PagPanel::new(window, cx, &mut subscriptions),
             live: None,
+            auto_exposure: None,
+            auto_exposure_asked: false,
             refresh: None,
             _subscriptions: subscriptions,
             _queue_task: queue_task,
@@ -133,6 +139,8 @@ impl SensorSettings {
         self.target = target;
         self.refresh = None;
         self.live = None;
+        self.auto_exposure = None;
+        self.auto_exposure_asked = false;
         if panels_appeared && self.is_open {
             self.send(SettingsOperation::LoadSensors);
         }
@@ -159,6 +167,30 @@ impl SensorSettings {
         self.form.pag.gain = gain.to_string();
         self.form.pag_force_current = true;
         self.pag.push(&self.form.pag, window, cx);
+        cx.notify();
+    }
+
+    /// Turns auto exposure on or off and shows the answer. The tracker keeps its own value when
+    /// it refuses.
+    fn set_auto_exposure(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        let Some(client) = Self::hub_client(cx) else {
+            return;
+        };
+        let device = client.device(self.target.device.clone());
+        self.auto_exposure = Some(enabled);
+        cx.spawn(async move |this, cx| {
+            let result = runtime::spawn(async move { device.set_auto_exposure(enabled).await })
+                .await
+                .ok()
+                .and_then(Result::ok);
+            let _ = this.update(cx, |this, cx| {
+                if result.is_none() {
+                    this.auto_exposure = Some(!enabled);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
         cx.notify();
     }
 
@@ -206,17 +238,29 @@ impl SensorSettings {
             return;
         };
         let device = client.device(self.target.device.clone());
+        let ask_auto = !self.auto_exposure_asked;
+        self.auto_exposure_asked = true;
         self.refresh = Some(cx.spawn_in(window, async move |this, cx| {
             cx.background_executor()
                 .timer(std::time::Duration::from_millis(500))
                 .await;
-            let live = runtime::spawn(async move { pag_live(&device).await })
-                .await
-                .ok()
-                .and_then(Result::ok);
+            let (live, auto) = runtime::spawn(async move {
+                let auto = if ask_auto {
+                    Some(device.auto_exposure().await.ok())
+                } else {
+                    None
+                };
+                (pag_live(&device).await, auto)
+            })
+            .await
+            .ok()
+            .map_or((None, None), |(live, auto)| (live.ok(), auto));
             let _ = this.update_in(cx, |this, _, cx| {
                 this.refresh = None;
                 this.live = live;
+                if let Some(auto) = auto {
+                    this.auto_exposure = auto;
+                }
                 cx.notify();
             });
         }));
@@ -379,9 +423,24 @@ impl SensorSettings {
                                 this.pag.push(&this.form.pag, window, cx);
                                 cx.notify();
                             }))))
-                    .child(div().text_xs().text_color(palette.fg_muted).child(
-                        "The tracker adjusts exposure and gain automatically. The gain you set is the lowest it can use."
-                    ))
+                    .children(self.auto_exposure.map(|enabled| {
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .child(
+                                Checkbox::new(SharedString::from(format!("sensor-auto-exposure-{}", self.key)))
+                                    .label("Auto exposure")
+                                    .checked(enabled)
+                                    .on_click(cx.listener(|this, checked, _, cx| {
+                                        this.set_auto_exposure(*checked, cx);
+                                    })),
+                            )
+                            .child(crate::components::ui::experimental(
+                                palette,
+                                "Auto exposure can make tracking stutter while it adjusts. It is off unless you turn it on. Turning it on stops any screen group from fixing the exposure, and the exposure and gain above set where it starts.",
+                            ))
+                    }))
                     .into_any_element()
             }
             None => div()

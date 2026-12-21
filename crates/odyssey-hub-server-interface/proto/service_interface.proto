@@ -47,6 +47,10 @@ service Internal {
   rpc HoldCalibrationExposure(Device) returns (stream ExposureState) {}
   // Writes exposure and gain while a hold is open. Fails without one.
   rpc SetCalibrationExposure(SetCalibrationExposureRequest) returns (EmptyReply) {}
+  // Whether the tracker's experimental auto exposure is on. Fails on firmware without it.
+  rpc GetAutoExposure(Device) returns (AutoExposureReply) {}
+  // Turns auto exposure on or off. Turning it on releases an active screen group.
+  rpc SetAutoExposure(SetAutoExposureRequest) returns (EmptyReply) {}
   // The spots the tracker sees, at most ten times a second, for guidance while aiming.
   rpc SubscribeMarkerView(Device) returns (stream MarkerView) {}
   rpc GetAccessoryRadios(EmptyRequest) returns (AccessoryRadiosReply) {}
@@ -166,6 +170,15 @@ message ScreenGroup {
 message TrackingExposurePreset {
   uint32 exposure_us = 1;
   uint32 gain = 2;
+}
+
+message AutoExposureReply {
+  bool enabled = 1;
+}
+
+message SetAutoExposureRequest {
+  Device device = 1;
+  bool enabled = 2;
 }
 
 message ExposureState {

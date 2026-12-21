@@ -5,6 +5,7 @@
 //! commands that act on the unit (`commands`), the sensor streams (`sensor_control`),
 //! zeroing (`zero_offset`) and image capture (`images`).
 
+mod auto_exposure;
 mod calibration_exposure;
 mod commands;
 mod connection_changes;
@@ -339,6 +340,12 @@ impl DeviceHandler {
                 reply,
             } => {
                 let _ = reply.send(self.activate_screen_group(power, preset).await);
+            }
+            DeviceTaskMessage::GetAutoExposure { reply } => {
+                let _ = reply.send(self.get_auto_exposure().await);
+            }
+            DeviceTaskMessage::SetAutoExposure { enabled, reply } => {
+                let _ = reply.send(self.set_auto_exposure(enabled).await);
             }
             DeviceTaskMessage::HoldExposure { reply } => {
                 let _ = reply.send(self.hold_calibration_exposure().await);

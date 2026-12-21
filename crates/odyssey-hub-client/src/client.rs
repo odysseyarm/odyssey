@@ -1126,6 +1126,42 @@ impl DeviceClient {
         Ok((ExposureHold(stream), exposure_us, gain))
     }
 
+    /// Whether the tracker's experimental auto exposure is on.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error on firmware without auto exposure or when the tracker can't be read.
+    ///
+    /// Since: Unreleased.
+    pub async fn auto_exposure(&self) -> Result<bool, RpcError> {
+        Ok(self
+            .internal
+            .clone()
+            .get_auto_exposure(self.device.clone())
+            .await?
+            .into_inner()
+            .enabled)
+    }
+
+    /// Turns the tracker's experimental auto exposure on or off. Turning it on releases an
+    /// active screen group.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the tracker refuses or can't be reached.
+    ///
+    /// Since: Unreleased.
+    pub async fn set_auto_exposure(&self, enabled: bool) -> Result<(), RpcError> {
+        self.internal
+            .clone()
+            .set_auto_exposure(proto::SetAutoExposureRequest {
+                device: Some(self.device.clone()),
+                enabled,
+            })
+            .await?;
+        Ok(())
+    }
+
     /// Writes exposure and gain while a hold from [`Self::hold_calibration_exposure`] is open.
     ///
     /// # Errors

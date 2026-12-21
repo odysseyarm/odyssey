@@ -61,6 +61,15 @@ pub(crate) enum DeviceTaskMessage {
         reply: Reply<()>,
     },
     SaveZero,
+    /// Whether the experimental auto exposure is on.
+    GetAutoExposure {
+        reply: Reply<bool>,
+    },
+    /// Turns the experimental auto exposure on or off.
+    SetAutoExposure {
+        enabled: bool,
+        reply: Reply<()>,
+    },
     /// Lets a calibration change the exposure until [`Self::ReleaseExposure`]. Answers with
     /// the setting the tracker has now.
     HoldExposure {

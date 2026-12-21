@@ -8,15 +8,15 @@ use nalgebra::{Isometry3, Matrix3, Point2, Point3, Translation3, UnitQuaternion,
 use odyssey_hub_common as common;
 use odyssey_hub_server_interface::internal_server::Internal;
 use odyssey_hub_server_interface::{
-    ActivateScreenGroupRequest, AimCalibrationRequest, AimFrame, Bond, CancelDonglePairingRequest,
-    CancelPairingRequest, ClearBondRequest, ClearDongleBondsRequest, Device, DongleListReply,
-    EmptyReply, EmptyRequest, ExchangeOtaReply, ExchangeOtaRequest, ExposureState, ListBondsReply,
-    ListBondsRequest, MarkerOtaReply, MarkerOtaRequest, MarkerView, PairSystemBluetoothReply,
-    PairSystemBluetoothRequest, ReadConfigReply, ReadConfigRequest, RemoveBondRequest,
-    ScreenGroupsReply, SetCalibrationExposureRequest, SetDeviceNameRequest,
-    SetTransportModeRequest, SightOffsetReply, StartDonglePairingRequest, StartPairingRequest,
-    SubscribeDongleListRequest, SystemPairingResult, TransportModeReply, Vector2,
-    WriteConfigRequest, ZeroRequest,
+    ActivateScreenGroupRequest, AimCalibrationRequest, AimFrame, AutoExposureReply, Bond,
+    CancelDonglePairingRequest, CancelPairingRequest, ClearBondRequest, ClearDongleBondsRequest,
+    Device, DongleListReply, EmptyReply, EmptyRequest, ExchangeOtaReply, ExchangeOtaRequest,
+    ExposureState, ListBondsReply, ListBondsRequest, MarkerOtaReply, MarkerOtaRequest, MarkerView,
+    PairSystemBluetoothReply, PairSystemBluetoothRequest, ReadConfigReply, ReadConfigRequest,
+    RemoveBondRequest, ScreenGroupsReply, SetAutoExposureRequest, SetCalibrationExposureRequest,
+    SetDeviceNameRequest, SetTransportModeRequest, SightOffsetReply, StartDonglePairingRequest,
+    StartPairingRequest, SubscribeDongleListRequest, SystemPairingResult, TransportModeReply,
+    Vector2, WriteConfigRequest, ZeroRequest,
 };
 use tokio::sync::mpsc;
 use tokio_stream::StreamExt as _;
@@ -186,6 +186,34 @@ impl Internal for HubServer {
                 .await;
         });
         Ok(Response::new(ReceiverStream::new(out)))
+    }
+
+    async fn get_auto_exposure(
+        &self,
+        request: tonic::Request<Device>,
+    ) -> Result<Response<AutoExposureReply>, Status> {
+        let task = self.device_task(
+            "get_auto_exposure",
+            requested_uuid(Some(request.into_inner()))?,
+        )?;
+        let enabled = task
+            .request(|reply| DeviceTaskMessage::GetAutoExposure { reply })
+            .await?;
+        Ok(Response::new(AutoExposureReply { enabled }))
+    }
+
+    async fn set_auto_exposure(
+        &self,
+        request: tonic::Request<SetAutoExposureRequest>,
+    ) -> Result<Response<EmptyReply>, Status> {
+        let request = request.into_inner();
+        let task = self.device_task("set_auto_exposure", requested_uuid(request.device)?)?;
+        task.request(|reply| DeviceTaskMessage::SetAutoExposure {
+            enabled: request.enabled,
+            reply,
+        })
+        .await?;
+        Ok(ok_empty())
     }
 
     async fn set_calibration_exposure(

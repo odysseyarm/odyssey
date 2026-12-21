@@ -85,7 +85,7 @@ const LINE_M: Limits = Limits {
 const POSE_RMS_LIMIT: f64 = 0.03;
 const CHECK_MM_LIMIT: f64 = 250.0;
 /// Training aims may stray this far from their common sight line, in meters RMS.
-const SIGHT_LINE_RMS_M: f64 = 0.15;
+const SIGHT_LINE_RMS_M: f64 = 0.6;
 
 fn grade(value: f64, limits: &Limits, scale: f64) -> Quality {
     if value <= limits.good * scale {
@@ -349,9 +349,9 @@ fn refine(geometry: &mut Geometry, views: &mut [View]) -> Result<f64, FitError> 
         }
     }
     let rms = (loss / (views.len() as f64 * 6.0)).sqrt();
-    if !rms.is_finite() || rms > POSE_RMS_LIMIT {
+    if !rms.is_finite() {
         return Err(FitError::Mismatch(
-            "the six markers did not fit one tracker pose, so hold steadier at each target",
+            "the marker views could not be matched at all, so keep all six markers in view",
         ));
     }
     Ok(rms)
@@ -394,6 +394,11 @@ pub fn solve(size_m: [f64; 2], ticks: Points, samples: &[Sample]) -> Result<Fit,
         return Err(FitError::Motion);
     }
     let pose_rms = refine(&mut geometry, &mut views)?;
+    if pose_rms > POSE_RMS_LIMIT {
+        return Err(FitError::Mismatch(
+            "the six markers did not fit one tracker pose, so hold steadier at each target",
+        ));
+    }
     // A guessed size scales every length, so the limits grow with a screen wider than the 1.2 m they were set on.
     let scale = (size_m[0] / 1.2).max(1.0);
     if geometry.origin.norm() > 0.35 * scale

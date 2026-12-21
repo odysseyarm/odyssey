@@ -18,6 +18,9 @@ use crate::device_tasks::tracking::{DeviceTracker, ScreenScope};
 pub(super) struct ScreenGroups {
     saved: Option<TrackerScreenGroups>,
     applied: Option<(MarkerPower, ScreenExposurePreset)>,
+    /// Auto exposure was turned on, so the saved group no longer fixes the exposure until it
+    /// is applied again or the tracker reconnects.
+    suspended: bool,
     screens: Arc<ScreenCalibrationList>,
     supported: bool,
     error: Option<String>,
@@ -34,6 +37,7 @@ impl ScreenGroups {
                 .into_iter()
                 .find(|group| group.uuid == uuid),
             applied: None,
+            suspended: false,
             screens,
             supported: false,
             error: None,
@@ -43,6 +47,7 @@ impl ScreenGroups {
 
     pub(super) async fn restore(&mut self, device: Option<&VmDevice>, tracker: &mut DeviceTracker) {
         self.supported = false;
+        self.suspended = false;
         self.applied = None;
         self.error = None;
         if let Some(device) = device.filter(|device| device.control_ready()) {
@@ -87,6 +92,9 @@ impl ScreenGroups {
     }
 
     fn scope(&self) -> ScreenScope {
+        if self.suspended {
+            return ScreenScope::Automatic;
+        }
         if let Some((power, _)) = self.applied {
             ScreenScope::Group(power)
         } else if self.saved.is_some() || self.error.is_some() {
@@ -140,6 +148,15 @@ impl ScreenGroups {
 
     pub(super) fn subscribe(&self) -> watch::Receiver<ScreenGroupsReply> {
         self.reply.subscribe()
+    }
+
+    /// Releases the group because auto exposure took over the exposure.
+    pub(super) fn suspend(&mut self, tracker: &mut DeviceTracker) {
+        self.suspended = true;
+        self.applied = None;
+        self.error = None;
+        tracker.select_screen_scope(self.scope());
+        self.publish();
     }
 
     pub(super) fn has_fixed_exposure(&self) -> bool {
@@ -249,6 +266,7 @@ impl DeviceHandler {
         saved.activate(power, preset);
         self.screen_groups.saved = Some(saved);
         self.screen_groups.applied = Some((power, preset));
+        self.screen_groups.suspended = false;
         self.screen_groups.error = None;
         if exposure_changed || self.tracker.screen_scope() != ScreenScope::Group(power) {
             self.tracker.select_screen_scope(ScreenScope::Group(power));

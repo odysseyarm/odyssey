@@ -154,8 +154,8 @@ impl HomeView {
             .child(status_and_action(
                 status(color, calibration),
                 button(
-                    "calibrate-screen",
-                    "Calibrate manually",
+                    "open-automatic-calibration",
+                    "Automatic calibration",
                     if needs_calibration {
                         ButtonKind::Primary
                     } else {
@@ -164,7 +164,9 @@ impl HomeView {
                     p,
                 )
                 .disabled(selected.is_none() || tracking_unavailable)
-                .on_click(|_, _, cx| crate::shell::show_manual_calibration(false, cx)),
+                .on_click(|_, _, cx| {
+                    crate::views::calibrate::automatic::open(None, cx);
+                }),
             ))
             .child(
                 div()
@@ -177,20 +179,38 @@ impl HomeView {
                             .w_full()
                             .text_sm()
                             .text_color(p.fg_muted)
-                            .child("Manual uses your tracker. Automatic requires a special depth camera, usually operated by a technician."),
+                            .child("Automatic requires a special depth camera, usually operated by a technician. Manual uses your tracker."),
                     )
                     .child(
-                        button(
-                            "open-automatic-calibration",
-                            "Automatic calibration",
-                            ButtonKind::Ghost,
-                            p,
-                        )
-                        .small()
-                        .disabled(selected.is_none() || tracking_unavailable)
-                        .on_click(|_, _, cx| {
-                            crate::views::calibrate::automatic::open(None, cx);
-                        }),
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                button(
+                                    "calibrate-screen",
+                                    "Calibrate manually",
+                                    ButtonKind::Ghost,
+                                    p,
+                                )
+                                .small()
+                                .disabled(selected.is_none() || tracking_unavailable)
+                                .on_click(|_, _, cx| {
+                                    crate::shell::show_manual_calibration(false, cx);
+                                }),
+                            )
+                            .child(
+                                div()
+                                    .px_2()
+                                    .rounded(px(crate::theme::RADIUS_SM))
+                                    .border_1()
+                                    .border_color(p.warning_ink)
+                                    .bg(p.warning_soft)
+                                    .text_xs()
+                                    .text_color(p.warning_ink)
+                                    .child("Experimental"),
+                            ),
                     ),
             );
         if tracking_unavailable {
@@ -201,11 +221,11 @@ impl HomeView {
                     .child("Calibration needs marker data this app can read. Choose another tracker or check for updates in Devices."),
             );
         }
-        if let Some(history) = history
-            && let Some(newest) = history.first()
+        if screen.is_some()
             && !workspace.calibration_loading
             && workspace.calibration_error.is_none()
         {
+            let history = history.map_or(&[][..], Vec::as_slice);
             let open = self.correction_details_open;
             card = card.child(
                 div()
@@ -219,13 +239,13 @@ impl HomeView {
                     .pt_3()
                     .text_sm()
                     .text_color(p.fg_muted)
-                    .child(if open {
-                        "Calibration history".to_owned()
-                    } else {
-                        format!(
+                    .child(match history.first() {
+                        _ if open => "Calibration history".to_owned(),
+                        Some(newest) => format!(
                             "Updated automatically on {}",
                             date_label(newest.at_unix_ms, &Local)
-                        )
+                        ),
+                        None => "No automatic updates yet".to_owned(),
                     })
                     .child(
                         button(
@@ -247,7 +267,13 @@ impl HomeView {
                     ),
             );
             if open {
-                card = card.child(self.correction_details(history, p, cx));
+                card = card.child(if history.is_empty() {
+                    div().text_sm().text_color(p.fg_muted).child(
+                        "Odyssey keeps earlier versions here when it moves a marker after an automatic correction. None have been needed for this screen.",
+                    )
+                } else {
+                    self.correction_details(history, p, cx)
+                });
             }
         }
         if let Some(error) = &workspace.calibration_error {

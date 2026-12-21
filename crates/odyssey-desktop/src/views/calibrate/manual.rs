@@ -718,7 +718,7 @@ impl Render for ManualView {
                         index + 1,
                         step.total,
                         step.distance,
-                        step.position
+                        target_place(step.target)
                     )
                 });
                 if self.placing {
@@ -890,7 +890,14 @@ impl Render for ManualView {
                     "Show marker positions",
                 )
             };
-            body = body.child(trackers).child(steps).child(
+            body = body
+                .child(crate::components::ui::experimental(
+                    p,
+                    "Manual calibration is still being tested. Its result is graded, and a Poor or Very poor result may aim off. Check it against a target before you rely on it.",
+                ))
+                .child(trackers)
+                .child(steps)
+                .child(
                 button("manual-start", start, ButtonKind::Primary, p)
                     .disabled(self.selected(cx).is_none() || (self.sight_only && !calibrated))
                     .on_click(cx.listener(|this, _, _, cx| this.start(cx))),
@@ -932,38 +939,67 @@ impl Render for ManualView {
 pub(crate) struct Aim {
     pub(crate) target: [f64; 2],
     pub(crate) distance: &'static str,
-    pub(crate) position: &'static str,
     pub(crate) tilt: i8,
     pub(crate) total: usize,
     pub(crate) check: bool,
 }
 
+/// Where the dot is on the screen, in words: "Top left corner", "Left edge", "Center".
+pub(crate) fn target_place([x, y]: [f64; 2]) -> &'static str {
+    const EDGE: f64 = 0.3;
+    let column = if x < EDGE {
+        0
+    } else if x > 1.0 - EDGE {
+        2
+    } else {
+        1
+    };
+    let row = if y < EDGE {
+        0
+    } else if y > 1.0 - EDGE {
+        2
+    } else {
+        1
+    };
+    match (row, column) {
+        (0, 0) => "Top left corner",
+        (0, 1) => "Top edge",
+        (0, 2) => "Top right corner",
+        (1, 0) => "Left edge",
+        (1, 1) => "Center",
+        (1, 2) => "Right edge",
+        (2, 0) => "Bottom left corner",
+        (2, 1) => "Bottom edge",
+        _ => "Bottom right corner",
+    }
+}
+
 pub(crate) fn aim(sight_only: bool, index: usize) -> Aim {
-    const SIGHT: [(&str, &str, i8); manual::SIGHT_AIMS] = [
-        ("Near", "Eye level", 0),
-        ("Far", "Eye level", 0),
-        ("Midway", "Eye level", -25),
-        ("Midway", "Eye level", 25),
-        ("Midway", "Eye level", 0),
+    const SIGHT: [(&str, i8); manual::SIGHT_AIMS] = [
+        ("Near", 0),
+        ("Far", 0),
+        ("Midway", -25),
+        ("Midway", 25),
+        ("Midway", 0),
     ];
-    const SCREEN: [(&str, &str, i8); manual::TARGETS.len()] = [
-        ("Near", "Low on the left", -25),
-        ("Midway", "Eye level", 25),
-        ("Far", "Raise the tracker", 0),
-        ("Far", "Low on the right", 25),
-        ("Near", "Eye level", -25),
-        ("Midway", "Raise the tracker", 25),
-        ("Near", "High on the right", 0),
-        ("Far", "Eye level", -25),
-        ("Midway", "Lower the tracker", 0),
-        ("Far", "Raise the tracker", -25),
-        ("Near", "Low on the left", 25),
-        ("Midway", "Eye level", -25),
-        ("Far", "Lower the tracker", 25),
-        ("Near", "Raise the tracker", -25),
-        ("Midway", "Eye level", 0),
+    const SCREEN: [(&str, i8); manual::TARGETS.len()] = [
+        ("Near", -25),
+        ("Midway", 25),
+        ("Far", 0),
+        ("Far", 25),
+        ("Near", -25),
+        ("Midway", 25),
+        ("Near", 0),
+        ("Far", -25),
+        ("Midway", 0),
+        ("Far", -25),
+        ("Near", 25),
+        ("Midway", -25),
+        ("Far", 25),
+        ("Near", -25),
+        ("Midway", 0),
     ];
-    let (target, (distance, position, tilt), total, check) = if sight_only {
+    let (target, (distance, tilt), total, check) = if sight_only {
         (
             [0.5, 0.5],
             SIGHT[index],
@@ -981,7 +1017,6 @@ pub(crate) fn aim(sight_only: bool, index: usize) -> Aim {
     Aim {
         target,
         distance,
-        position,
         tilt,
         total,
         check,

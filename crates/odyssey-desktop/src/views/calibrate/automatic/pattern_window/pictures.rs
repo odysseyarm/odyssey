@@ -199,7 +199,7 @@ pub(super) fn manual_aim_picture(
     let tilt = match aim.tilt {
         -25 => "Tilt about 25° left",
         25 => "Tilt about 25° right",
-        _ => "Keep level",
+        _ => "No tilt",
     };
     let tracker = svg()
         .data(TRACKER)
@@ -259,7 +259,7 @@ pub(super) fn manual_aim_picture(
         )
         .child(aim.distance)
         .child(div().w(px(1.)).h(px(32.)).bg(palette.line_strong))
-        .child(aim.position)
+        .child(crate::views::calibrate::manual::target_place(aim.target))
         .child(div().w(px(1.)).h(px(32.)).bg(palette.line_strong))
         .child(tracker)
         .child(tilt);
