@@ -524,6 +524,32 @@ impl ManualView {
             }
             }
         }));
+        if !self.sight_only {
+            let slot = self.screen_id;
+            let read = runtime::spawn(async move {
+                config::screen_calibrations_async()
+                    .await
+                    .calibrations
+                    .into_iter()
+                    .find_map(|(id, screen)| (id == slot).then_some(screen))
+            });
+            cx.spawn(async move |this, cx| {
+                let Ok(Some(screen)) = read.await else { return };
+                let ticks = screen.object_points.map(|p| {
+                    let uv = screen.homography.transform_point(&Point2::new(p.x, p.y));
+                    [
+                        f64::from(uv.x).clamp(0.0, 1.0),
+                        f64::from(uv.y).clamp(0.0, 1.0),
+                    ]
+                });
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(pattern) = &this.pattern {
+                        pattern.place_markers(ticks, cx);
+                    }
+                });
+            })
+            .detach();
+        }
         self.pattern = Some(pattern);
         self.placing = !self.sight_only;
         self.error = None;
@@ -1023,7 +1049,7 @@ impl Render for ManualView {
                 let entered = if self.sight_only {
                     self.saved_sight.map(|[x, y]| [f64::from(x), f64::from(y)])
                 } else {
-                    session.sight.filter(|_| fit.sight_shift_mm.is_some())
+                    None
                 };
                 let shift = entered.map(|[x, y]| {
                     1000.0 * (f64::from(refined[0]) - x).hypot(f64::from(refined[1]) - y)
@@ -1238,7 +1264,7 @@ impl Render for ManualView {
                 let mut stage = card(p)
                     .gap_2()
                     .child(card_title(p, "Where is the sight?"))
-                    .child("Tell Odyssey where the tracker sits relative to your sight. The calibration refines it, which usually moves it a few centimeters, and you choose afterward whether to save the refined value. It is used when you enter the screen size.")
+                    .child("Tell Odyssey where the tracker sits relative to your sight. The calibration holds it fixed, because a sight offset the fit chooses can trade against the marker positions and come out wrong. It is used when you enter the screen size.")
                     .child(
                         div()
                             .flex()

@@ -96,7 +96,34 @@ fn turn_for(tick: [f64; 2], size: [f32; 2], edge: u8) -> u8 {
     (side(tick, size) + 7 - edge) % 4
 }
 
+/// The edge of each marker to put against the picture, so no two on one side show the same
+/// number. Falls back to the standard edges when that still leaves a problem.
+fn turns_for(ticks: &Layout, size: [f32; 2]) -> [u8; 6] {
+    let mut edges = [0_u8; 6];
+    for i in 0..6 {
+        let here = side(ticks[i], size);
+        edges[i] = (1..=4)
+            .find(|e| (0..i).all(|j| edges[j] != *e || side(ticks[j], size) != here))
+            .unwrap_or(EDGES[i]);
+    }
+    if problem(ticks, edges, size).is_some() {
+        return EDGES;
+    }
+    edges
+}
+
 impl Guide {
+    /// Freeform markers at `ticks` with each turned by [`turns_for`].
+    pub(super) fn placed(ticks: Layout, window: &Window) -> Self {
+        Self {
+            choice: Choice::Freeform,
+            ticks,
+            edges: turns_for(&ticks, viewport(window)),
+            from: ticks,
+            ..Self::new()
+        }
+    }
+
     pub(super) fn new() -> Self {
         Self {
             choice: Choice::Standard,
@@ -452,7 +479,7 @@ impl Guide {
 
 #[cfg(test)]
 mod tests {
-    use super::{EDGES, SIDES, TICKS, problem, side, turn_for};
+    use super::{EDGES, SIDES, TICKS, problem, side, turn_for, turns_for};
 
     #[test]
     fn presets_face_the_picture_and_reject_overlap_or_repeated_edges() {
@@ -470,5 +497,13 @@ mod tests {
         let mut repeated = EDGES;
         repeated[1] = repeated[0];
         assert!(problem(&TICKS, repeated, size).is_some());
+    }
+
+    #[test]
+    fn saved_layouts_get_edges_that_pass_the_placement_check() {
+        let size = [1920.0, 1080.0];
+        for ticks in [TICKS, SIDES] {
+            assert_eq!(problem(&ticks, turns_for(&ticks, size), size), None);
+        }
     }
 }

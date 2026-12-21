@@ -260,9 +260,11 @@ fn cost(geometry: &Geometry, views: &[View]) -> f64 {
     sum
 }
 
-/// How strongly the entered sight offset holds the fitted one, as the ratio of the squared
-/// ray error the fit tolerates (0.02) to the squared offset error (0.08 m) it tolerates.
-const SIGHT_WEIGHT: f64 = (0.02 / 0.08) * (0.02 / 0.08);
+/// How strongly the entered sight offset holds the fitted one, as the squared ratio of the ray
+/// error the fit tolerates (0.02) to the offset error it tolerates (0.01 m). A sight offset left
+/// free trades against the marker positions, and a replay of a real calibration fit equally well
+/// with the origin held at the measured value.
+const SIGHT_WEIGHT: f64 = (0.02 / 0.01) * (0.02 / 0.01);
 
 /// How strongly each marker is held to its anchor, as the squared ratio of the ray error the
 /// fit tolerates (0.02) to the marker error it tolerates (0.05 m). Without it a shift of all

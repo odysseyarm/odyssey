@@ -34,6 +34,16 @@ impl PatternDisplay {
             .flatten()
     }
 
+    /// Puts the markers at `ticks`, such as where a saved calibration has them.
+    pub(crate) fn place_markers(&self, ticks: [[f64; 2]; 6], cx: &mut App) {
+        if let Some(window) = self.window.get() {
+            let _ = window.update(cx, |view, window, cx| {
+                view.guide = Some(Box::new(super::guide::Guide::placed(ticks, window)));
+                cx.notify();
+            });
+        }
+    }
+
     pub(crate) fn show(&self, mode: PatternMode, cx: &mut App) {
         let Some(window) = self.window.get() else {
             self.pending.set(Some(mode));
