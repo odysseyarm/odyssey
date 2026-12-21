@@ -317,7 +317,10 @@ fn sight_fit_rejects_missing_motion_and_inconsistent_aims() {
     assert_eq!(solve_sight(&screen, &no_tilt), Err(FitError::Motion));
     let no_range = sight_observations(&sight(), [2.5; SIGHT_AIMS], SIGHT_CANTS_DEG);
     // Without any change in distance the sight line is unobservable, so the checks reject it.
-    assert_eq!(solve_sight(&screen, &no_range), Err(FitError::Inconsistent));
+    assert!(matches!(
+        solve_sight(&screen, &no_range),
+        Err(FitError::Mismatch(_))
+    ));
 
     let samples = sight_observations(&sight(), SIGHT_DEPTHS, SIGHT_CANTS_DEG);
     let mut missed = samples.clone();
@@ -328,7 +331,10 @@ fn sight_fit_rejects_missing_motion_and_inconsistent_aims() {
     ));
     let mut off_line = samples.clone();
     off_line[2].target.x += 0.1;
-    assert_eq!(solve_sight(&screen, &off_line), Err(FitError::Inconsistent));
+    assert!(matches!(
+        solve_sight(&screen, &off_line),
+        Err(FitError::Mismatch(_))
+    ));
 
     assert_eq!(
         solve_sight(&screen, &samples[..SIGHT_AIMS - 1]),
@@ -378,7 +384,10 @@ fn manual_calibration_rejects_unobservable_sight_and_missed_checks() {
     for samples in [observations(false, true), observations(true, false)] {
         let result = solve(SIZE, TICKS.map(Point2::from), &samples);
         assert!(
-            matches!(result, Err(FitError::Motion | FitError::Inconsistent)),
+            matches!(
+                result,
+                Err(FitError::Motion | FitError::Inconsistent | FitError::Mismatch(_))
+            ),
             "{result:?}"
         );
     }

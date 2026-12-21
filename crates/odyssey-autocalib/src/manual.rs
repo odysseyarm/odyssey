@@ -77,6 +77,8 @@ pub enum FitError {
     Motion,
     #[error("The marker views disagree. Check the marker positions and hold still at each target.")]
     Inconsistent,
+    #[error("The marker views disagree: {0}.")]
+    Mismatch(&'static str),
     #[error("Check error: {0:.1} mm. Check the marker positions and try again.")]
     Validation(f64),
 }
@@ -290,7 +292,9 @@ fn refine(geometry: &mut Geometry, views: &mut [View]) -> Result<(), FitError> {
         }
     }
     if !loss.is_finite() || loss > views.len() as f64 * 6.0 * 0.002_f64.powi(2) {
-        return Err(FitError::Inconsistent);
+        return Err(FitError::Mismatch(
+            "the six markers did not fit one tracker pose, so hold steadier at each target",
+        ));
     }
     Ok(())
 }
@@ -342,7 +346,9 @@ pub fn solve(size_m: [f64; 2], ticks: Points, samples: &[Sample]) -> Result<Fit,
             .zip(ticks)
             .any(|(p, tick)| (p - meters(tick)).norm() > 0.15 * size_m[0])
     {
-        return Err(FitError::Inconsistent);
+        return Err(FitError::Mismatch(
+            "the markers sit far from where the screen shows them, so check the screen size",
+        ));
     }
     let mut squared = 0.0;
     for sample in checks {
@@ -470,12 +476,16 @@ pub fn solve_sight(screen: &ScreenCalibration<f32>, samples: &[Sample]) -> Resul
     }
     let (centroid, axis, rms) = fit_line(&points);
     if rms > SIGHT_LINE_RMS_M || axis.z < 0.5 {
-        return Err(FitError::Inconsistent);
+        return Err(FitError::Mismatch(
+            "the aims do not share one sight line, so hold steadier and vary the distance",
+        ));
     }
     geometry.direction = axis / axis.z;
     geometry.origin = centroid - geometry.direction * centroid.z;
     if geometry.origin.norm() > 0.35 || geometry.direction.xy().norm() > 0.35 {
-        return Err(FitError::Inconsistent);
+        return Err(FitError::Mismatch(
+            "the sight line is far from the tracker's axis",
+        ));
     }
     let mut view = initial_view(&geometry.markers, check, start)?;
     refine(&mut geometry, std::slice::from_mut(&mut view))?;
