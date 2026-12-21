@@ -10,7 +10,11 @@ use super::Aim;
 
 pub(super) const MAX_GAP: Duration = Duration::from_millis(150);
 const HOLD_TIME: Duration = Duration::from_millis(850);
-const MAX_DRIFT_RAD: f64 = 0.005;
+/// How far a marker may stray from the hold's running average, in rays (about radians). A
+/// hand holding a tracker moves about this much, so a tighter limit keeps restarting the ring.
+const MAX_DRIFT_RAD: f64 = 0.015;
+/// Frames in a row that may stray before the hold restarts. A stray frame is skipped, not counted.
+const MAX_STRAY_FRAMES: u32 = 2;
 /// A level aim accepts this much tilt either way.
 const LEVEL_TOLERANCE_DEG: f64 = 20.0;
 /// A tilted aim accepts tilt toward the asked side between these. The fit needs about 11.5° of
@@ -23,9 +27,9 @@ type Rays = [Point2<f64>; 6];
 struct Steady {
     start: Instant,
     last: Instant,
-    anchor: Rays,
     mean: Rays,
     count: u32,
+    stray: u32,
 }
 
 impl Steady {
@@ -33,15 +37,18 @@ impl Steady {
         if now.duration_since(self.last) > MAX_GAP {
             return false;
         }
-        for (i, anchor) in self.anchor.iter().enumerate() {
+        for (i, mean) in self.mean.iter().enumerate() {
             let Some(offset) = rays[i..]
                 .iter()
-                .position(|p| (p - anchor).norm_squared() <= MAX_DRIFT_RAD * MAX_DRIFT_RAD)
+                .position(|p| (p - mean).norm_squared() <= MAX_DRIFT_RAD * MAX_DRIFT_RAD)
             else {
-                return false;
+                self.stray += 1;
+                self.last = now;
+                return self.stray <= MAX_STRAY_FRAMES;
             };
             rays.swap(i, i + offset);
         }
+        self.stray = 0;
         self.last = now;
         self.count += 1;
         for (mean, ray) in self.mean.iter_mut().zip(rays) {
@@ -147,9 +154,9 @@ impl Hold {
         self.steady = Some(Steady {
             start: now,
             last: now,
-            anchor: sample.markers,
             mean: sample.markers,
             count: 1,
+            stray: 0,
         });
         Update {
             status: "Hold steady",
@@ -234,6 +241,29 @@ mod tests {
     }
 
     #[test]
+    fn hand_wobble_around_one_aim_still_completes_the_hold() {
+        let mut hold = Hold::default();
+        let layout = TICKS.map(Point2::from);
+        let start = Instant::now();
+        let mut sampled = None;
+        // The tracker swings 0.01 either way, which a fixed first-frame anchor would reject.
+        for n in 0..12 {
+            let swing = [0.0, 0.01, 0.0, -0.01][n % 4];
+            let update = hold.observe(
+                &aim(true, 0),
+                &layout,
+                Some(TICKS.map(|[x, y]| [x + swing, y])),
+                start + Duration::from_millis(n as u64 * 100),
+            );
+            sampled = sampled.or(update.sample);
+        }
+        let sample = sampled.expect("the wobble stays inside the drift limit");
+        for (got, want) in sample.markers.iter().zip(TICKS) {
+            assert!((got.x - want[0]).abs() < 0.004 && (got.y - want[1]).abs() < 1e-9);
+        }
+    }
+
+    #[test]
     fn loss_drift_wrong_tilt_and_frame_gaps_restart_the_hold() {
         let mut hold = Hold::default();
         let layout = TICKS.map(Point2::from);
@@ -250,10 +280,11 @@ mod tests {
         assert!(observe(100, Some(TICKS)).progress > 0.0);
         assert_eq!(observe(200, None).progress, 0.0);
         assert_eq!(observe(300, Some(TICKS)).progress, 0.0);
-        assert_eq!(
-            observe(400, Some(TICKS.map(|[x, y]| [x + 0.01, y]))).progress,
-            0.0
-        );
+        let off = Some(TICKS.map(|[x, y]| [x + 0.03, y]));
+        // One or two stray frames are skipped. A third in a row restarts the hold.
+        assert!(observe(400, off).progress > 0.0);
+        assert!(observe(500, off).progress > 0.0);
+        assert_eq!(observe(600, off).progress, 0.0);
         assert_eq!(observe(1400, Some(TICKS)).progress, 0.0);
         let mut hold = Hold::default();
         for n in 15..30 {
