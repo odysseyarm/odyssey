@@ -351,3 +351,26 @@ fn an_entered_sight_offset_is_fixed_even_when_a_few_centimeters_off() {
         "a wrong offset should affect the fit: {fit:?}"
     );
 }
+
+#[test]
+fn markers_snapped_to_an_edge_are_never_fitted_inside_it() {
+    let mut inside = display().object_points;
+    for point in &mut inside {
+        point.y += if point.y < 0.1 { 0.08 } else { 0.0 };
+    }
+    let samples = observations_for(&inside, true, true);
+    let ticks = TICKS.map(Point2::from);
+    if let Ok(fit) = solve(SIZE, ticks, None, 0.0, &samples) {
+        let bottom = ticks.iter().filter(|t| t.y <= 0.0).count();
+        let outside = fit
+            .screen
+            .object_points
+            .iter()
+            .filter(|p| p.y <= 1e-6)
+            .count();
+        assert!(
+            outside >= bottom,
+            "bottom markers fitted inside the screen: {fit:?}"
+        );
+    }
+}

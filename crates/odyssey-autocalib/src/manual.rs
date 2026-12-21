@@ -129,6 +129,9 @@ struct Geometry {
     origin_fixed: bool,
     /// Where the display says each marker is, which holds the markers while the aims cannot.
     anchors: Option<Points>,
+    /// The range each marker coordinate may take. A marker snapped to a display edge cannot sit
+    /// inside it, so the fit may only move it outward.
+    limits: [[(f64, f64); 2]; 6],
 }
 
 #[derive(Clone, Copy)]
@@ -336,6 +339,10 @@ fn refine(geometry: &mut Geometry, views: &mut [View]) -> Result<f64, FitError> 
         } else {
             for (i, point) in candidate.markers.iter_mut().enumerate() {
                 *point += step.fixed_rows::<2>(2 * i);
+                for axis in 0..2 {
+                    let (low, high) = geometry.limits[i][axis];
+                    point[axis] = point[axis].clamp(low, high);
+                }
             }
             for i in 0..2 {
                 candidate.direction[i] += step[DIRECTION + i];
@@ -467,12 +474,22 @@ fn fit(
         Point2::new(outward(tick.x, size_m[0]), outward(tick.y, size_m[1]))
     };
     let anchors = ticks.map(anchor);
+    let outside = |tick: f64, bound: f64| match tick {
+        t if t <= 0.0 => (f64::NEG_INFINITY, bound),
+        t if t >= 1.0 => (bound, f64::INFINITY),
+        _ => (f64::NEG_INFINITY, f64::INFINITY),
+    };
+    let mut limits = [[(f64::NEG_INFINITY, f64::INFINITY); 2]; 6];
+    for (i, (tick, bound)) in ticks.iter().zip(anchors).enumerate() {
+        limits[i] = [outside(tick.x, bound.x), outside(tick.y, bound.y)];
+    }
     let mut geometry = Geometry {
         markers: anchors,
         origin: sight.map_or_else(Vector3::zeros, |[x, y]| Vector3::new(x, y, 0.0)),
         direction: Vector3::z(),
         origin_fixed: sight.is_some(),
         anchors: anchored.then_some(anchors),
+        limits,
     };
     let (training, checks) = samples.split_at(samples.len() - 3);
     let mut views = training
