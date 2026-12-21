@@ -15,6 +15,7 @@ This file records user-visible changes in each release. The format follows [Keep
 
 ### Added
 
+- Manual screen calibration asks where the sight is before you aim: a Picatinny rail on a handgun, an ATS boresighted to the sight line, or an offset you measure in millimeters. If the tracker already has a saved sight offset, it fills in the measured fields. The calibration refines the offset you chose, which usually moves it a few centimeters, shows both values afterward, and lets you pick which one to save with the screen and the zero. The offset is used when you enter the screen size.
 - Tracker settings on the Devices page have an Auto exposure checkbox, marked Experimental, for trackers that support it. It is off unless you turn it on. Turning it on stops an active screen group from fixing the exposure.
 - Manual calibration shows what the tracker sees on the target screen: a small frame with a dot for each bright spot while six markers aren't in view, and a sentence that says how many markers are in view and how to move so all six fit, such as stepping back or aiming a little left. It also names extra bright spots from lamps and windows.
 - Calibration asks how your markers are wired. Choose **Two wires connected** for low power or **Third wire connected** for high power. Desktop suggests low power for a TV or monitor and high power for a projector. Earlier calibrations remain low power until you recalibrate.

@@ -107,6 +107,8 @@ pub struct Fit {
     /// Root-mean-square held-out aiming error, in millimeters.
     pub validation_mm: f64,
     pub quality: Quality,
+    /// How far the fit moved the entered sight offset, in millimeters. `None` without one.
+    pub sight_shift_mm: Option<f64>,
 }
 
 impl Fit {
@@ -146,6 +148,7 @@ struct Geometry {
     markers: Points,
     origin: Vector3<f64>,
     direction: Vector3<f64>,
+    sight: Option<[f64; 2]>,
 }
 
 #[derive(Clone, Copy)]
@@ -255,6 +258,17 @@ fn cost(geometry: &Geometry, views: &[View]) -> f64 {
     sum
 }
 
+/// How strongly the entered sight offset holds the fitted one, as the ratio of the squared
+/// marker ray error (0.002) to the squared offset error (0.08 m) it tolerates.
+const SIGHT_WEIGHT: f64 = (0.002 / 0.08) * (0.002 / 0.08);
+
+fn prior_cost(geometry: &Geometry) -> f64 {
+    geometry.sight.map_or(0.0, |sight| {
+        SIGHT_WEIGHT
+            * ((geometry.origin.x - sight[0]).powi(2) + (geometry.origin.y - sight[1]).powi(2))
+    })
+}
+
 const LINE: usize = 12;
 const SHARED: usize = LINE + 4;
 
@@ -267,7 +281,7 @@ fn refine(geometry: &mut Geometry, views: &mut [View]) -> Result<f64, FitError> 
     let mut normal = DMatrix::<f64>::zeros(n, n);
     let mut rhs = DVector::<f64>::zeros(n);
     let mut trial = views.to_vec();
-    let mut loss = cost(geometry, views);
+    let mut loss = cost(geometry, views) + prior_cost(geometry);
     let mut damping = 1e-3;
     for _ in 0..60 {
         normal.fill(0.0);
@@ -309,6 +323,12 @@ fn refine(geometry: &mut Geometry, views: &mut [View]) -> Result<f64, FitError> 
                 }
             }
         }
+        if let (false, Some(sight)) = (check, geometry.sight) {
+            for axis in 0..2 {
+                normal[(LINE + axis, LINE + axis)] += SIGHT_WEIGHT;
+                rhs[LINE + axis] += SIGHT_WEIGHT * (sight[axis] - geometry.origin[axis]);
+            }
+        }
         for i in 0..n {
             normal[(i, i)] += damping * normal[(i, i)].max(1e-12);
         }
@@ -338,7 +358,7 @@ fn refine(geometry: &mut Geometry, views: &mut [View]) -> Result<f64, FitError> 
                 Rotation3::new(step.fixed_rows::<3>(j).into_owned()) * view.screen_to_camera;
             view.depth += step[j + 3];
         }
-        let next = cost(&candidate, &trial);
+        let next = cost(&candidate, &trial) + prior_cost(&candidate);
         if next < loss {
             *geometry = candidate;
             views.copy_from_slice(&trial);
@@ -348,7 +368,7 @@ fn refine(geometry: &mut Geometry, views: &mut [View]) -> Result<f64, FitError> 
             damping *= 10.0;
         }
     }
-    let rms = (loss / (views.len() as f64 * 6.0)).sqrt();
+    let rms = ((loss - prior_cost(geometry)).max(0.0) / (views.len() as f64 * 6.0)).sqrt();
     if !rms.is_finite() {
         return Err(FitError::Mismatch(
             "the marker views could not be matched at all, so keep all six markers in view",
@@ -370,7 +390,12 @@ fn moves_enough(views: &[View]) -> bool {
 ///
 /// Returns an error for ambiguous geometry, insufficient motion, and inconsistent marker or
 /// aim observations.
-pub fn solve(size_m: [f64; 2], ticks: Points, samples: &[Sample]) -> Result<Fit, FitError> {
+pub fn solve(
+    size_m: [f64; 2],
+    ticks: Points,
+    sight: Option<[f64; 2]>,
+    samples: &[Sample],
+) -> Result<Fit, FitError> {
     if samples.len() != TARGETS.len()
         || !size_m.iter().all(|d| (0.01..=100.0).contains(d))
         || samples
@@ -382,8 +407,9 @@ pub fn solve(size_m: [f64; 2], ticks: Points, samples: &[Sample]) -> Result<Fit,
     let meters = |uv: Point2<f64>| Point2::new(uv.x * size_m[0], uv.y * size_m[1]);
     let mut geometry = Geometry {
         markers: ticks.map(meters),
-        origin: Vector3::zeros(),
+        origin: sight.map_or_else(Vector3::zeros, |[x, y]| Vector3::new(x, y, 0.0)),
         direction: Vector3::z(),
+        sight,
     };
     let (training, checks) = samples.split_at(samples.len() - 3);
     let mut views = training
@@ -447,6 +473,8 @@ pub fn solve(size_m: [f64; 2], ticks: Points, samples: &[Sample]) -> Result<Fit,
     screen.validate().map_err(|_error| FitError::Inconsistent)?;
     let rotation = UnitQuaternion::rotation_between(&Vector3::z(), &geometry.direction)
         .ok_or(FitError::Inconsistent)?;
+    let sight_shift_mm =
+        sight.map(|[x, y]| 1000.0 * (geometry.origin.xy() - Vector2::new(x, y)).norm());
     Ok(Fit {
         screen,
         zero: Isometry3::from_parts(Translation3::from(geometry.origin), rotation).cast(),
@@ -456,6 +484,7 @@ pub fn solve(size_m: [f64; 2], ticks: Points, samples: &[Sample]) -> Result<Fit,
             &CHECK_MM,
             scale,
         )),
+        sight_shift_mm,
     })
 }
 
@@ -523,6 +552,7 @@ pub fn solve_sight(screen: &ScreenCalibration<f32>, samples: &[Sample]) -> Resul
             .map(|p| Point2::new(f64::from(p.x), f64::from(p.y))),
         origin: Vector3::zeros(),
         direction: Vector3::z(),
+        sight: None,
     };
     let start = Point2::from(center(&geometry.markers));
     let mut views = training
@@ -569,6 +599,7 @@ pub fn solve_sight(screen: &ScreenCalibration<f32>, samples: &[Sample]) -> Resul
         quality: grade(pose_rms, &POSE, 1.0)
             .min(grade(rms, &LINE_M, 1.0))
             .min(grade(validation_mm, &CHECK_MM, 1.0)),
+        sight_shift_mm: None,
     })
 }
 

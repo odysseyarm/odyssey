@@ -12,7 +12,7 @@ const PX_PER_M: f32 = 500.0;
 
 /// Words for where the tracker sits. `origin_m` is the sight origin in the tracker's frame, with
 /// x to the right and y down when looking toward the screen, so the tracker sits opposite it.
-fn position([x, y]: [f32; 2]) -> (String, String) {
+pub(crate) fn position([x, y]: [f32; 2]) -> (String, String) {
     let mm = |m: f32| (m.abs() * 1000.0).round();
     let across = if mm(x) == 0.0 {
         "Centered left to right".to_owned()

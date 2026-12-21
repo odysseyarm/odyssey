@@ -10,6 +10,7 @@ mod hold;
 use std::sync::Arc;
 
 use futures::StreamExt as _;
+use gpui::component::checkbox::Checkbox;
 use gpui::component::input::{Input, InputState};
 use gpui::{
     App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
@@ -29,7 +30,7 @@ use self::guide::guidance;
 use self::hold::{Hold, MAX_GAP};
 use crate::components::marker_power::marker_power_choice;
 use crate::components::screen_picker::ScreenPicker;
-use crate::components::sight_offset::sight_offset;
+use crate::components::sight_offset::{position as sight_position, sight_offset};
 use crate::components::ui::{AlertKind, ButtonKind, alert, button, card, card_title, page};
 use crate::components::wizard::{Icon, icon};
 use crate::hub::{Hub, HubHandle};
@@ -54,6 +55,8 @@ const NOMINAL_DIAGONAL_MM: f64 = 1651.0;
 const MIN_SCALE_OFFSET_M: f64 = 0.03;
 struct Session {
     device: Device,
+    /// The sight offset entered before aiming, which the fit refines. `None` when none was used.
+    sight: Option<[f64; 2]>,
     display: MonitorKey,
     size_m: [f64; 2],
     /// The size was guessed, so the fit is rescaled to the tracker's saved sight offset.
@@ -96,6 +99,33 @@ impl AimState {
     }
 }
 
+/// Where the tracker's sight is, as the player chose it before aiming.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SightChoice {
+    /// A tracker on the standard Picatinny rail of a handgun.
+    Picatinny,
+    /// An ATS aligned with the sight line, so the offset is zero.
+    Boresighted,
+    Measured,
+}
+
+impl SightChoice {
+    /// The sight origin in the tracker's frame, in meters, for a preset.
+    fn preset(self) -> Option<[f64; 2]> {
+        match self {
+            Self::Picatinny => {
+                let origin = config::DEFAULT_SIGHT_ORIGIN;
+                Some([f64::from(origin.x), f64::from(origin.y)])
+            }
+            Self::Boresighted => Some([0.0; 2]),
+            Self::Measured => None,
+        }
+    }
+}
+
+/// The largest sight offset the fields accept, in millimeters.
+const MAX_SIGHT_MM: f64 = 300.0;
+
 pub(crate) struct ManualView {
     hub: Entity<Hub>,
     workspace: Entity<Workspace>,
@@ -112,6 +142,16 @@ pub(crate) struct ManualView {
     /// How the markers are wired; saved with the screen, and Low until the player says otherwise.
     marker_power: odyssey_common::MarkerPower,
     session: Option<Session>,
+    sight: SightChoice,
+    /// Millimeters the tracker sits below the sight, from the Measure it fields.
+    sight_below: Entity<InputState>,
+    /// Millimeters the tracker sits left of the sight, from the Measure it fields.
+    sight_left: Entity<InputState>,
+    /// The tracker already had a saved sight offset, which filled the fields.
+    sight_saved: bool,
+    sight_loaded_for: Option<[u8; 6]>,
+    /// Keep the sight offset the fit found instead of the one entered.
+    use_refined_sight: bool,
     pattern: Option<PatternDisplay>,
     placing: bool,
     saving: bool,
@@ -167,8 +207,18 @@ impl ManualView {
             }
         })
         .detach();
-        cx.observe(&workspace, |_, _, cx| cx.notify()).detach();
-        cx.observe(&hub, |_, _, cx| cx.notify()).detach();
+        cx.observe_in(&workspace, window, |this, _, window, cx| {
+            this.load_sight(window, cx);
+            cx.notify();
+        })
+        .detach();
+        cx.observe_in(&hub, window, |this, _, window, cx| {
+            this.load_sight(window, cx);
+            cx.notify();
+        })
+        .detach();
+        let sight_below = cx.new(|cx| InputState::new(window, cx).placeholder("64"));
+        let sight_left = cx.new(|cx| InputState::new(window, cx).placeholder("0"));
         cx.on_release(Self::close_pattern).detach();
         let mut view = Self {
             hub,
@@ -182,6 +232,12 @@ impl ManualView {
             screen_id,
             marker_power: odyssey_common::MarkerPower::default(),
             session: None,
+            sight: SightChoice::Picatinny,
+            sight_below,
+            sight_left,
+            sight_saved: false,
+            sight_loaded_for: None,
+            use_refined_sight: true,
             pattern: None,
             placing: false,
             saving: false,
@@ -194,6 +250,68 @@ impl ManualView {
         };
         view.read_size(window, cx);
         view
+    }
+
+    /// Fills the Measure it fields from the tracker's saved sight offset, once per tracker.
+    fn load_sight(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sight_only {
+            return;
+        }
+        let Some(device) = self.selected(cx).cloned() else {
+            return;
+        };
+        if self.sight_loaded_for == Some(device.uuid) {
+            return;
+        }
+        let Some(client) = self.hub.read(cx).client() else {
+            return;
+        };
+        self.sight_loaded_for = Some(device.uuid);
+        self.sight_saved = false;
+        let tracker = client.device(device);
+        cx.spawn_in(window, async move |this, cx| {
+            let stored = runtime::spawn(async move { tracker.sight_offset().await })
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .flatten();
+            let _ = this.update_in(cx, |this, window, cx| {
+                if let Some([x, y]) = stored {
+                    let mm =
+                        |meters: f32| format!("{}", (f64::from(meters) * 10_000.0).round() / 10.0);
+                    this.sight_saved = true;
+                    this.sight = SightChoice::Measured;
+                    this.sight_below
+                        .update(cx, |input, cx| input.set_value(mm(-y), window, cx));
+                    this.sight_left
+                        .update(cx, |input, cx| input.set_value(mm(x), window, cx));
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The sight offset to refine, in meters, from the chosen preset or the typed millimeters.
+    fn chosen_sight(&self, cx: &App) -> Result<[f64; 2], String> {
+        if let Some(preset) = self.sight.preset() {
+            return Ok(preset);
+        }
+        let field = |input: &Entity<InputState>| {
+            input
+                .read(cx)
+                .value()
+                .trim()
+                .parse::<f64>()
+                .ok()
+                .filter(|mm| mm.abs() <= MAX_SIGHT_MM)
+        };
+        match (field(&self.sight_left), field(&self.sight_below)) {
+            (Some(left), Some(below)) => Ok([left / 1000.0, -below / 1000.0]),
+            _ => Err(format!(
+                "Enter the sight offset in millimeters, within {MAX_SIGHT_MM} of the sight. Use a negative number for above or right."
+            )),
+        }
     }
 
     /// Fills the diagonal from the display's saved calibration, else its EDID, unless the player
@@ -307,6 +425,17 @@ impl ManualView {
                 [width_mm * 0.001, width_mm * 0.001 / aspect]
             }
         };
+        let sight = if self.sight_only {
+            None
+        } else {
+            match self.chosen_sight(cx) {
+                Ok(sight) => Some(sight),
+                Err(error) => {
+                    self.error = Some(error);
+                    return;
+                }
+            }
+        };
         let (tx, mut rx) = mpsc::unbounded_channel();
         let Some(pattern) = pattern_window::open(
             display,
@@ -358,8 +487,10 @@ impl ManualView {
         self.pattern = Some(pattern);
         self.placing = !self.sight_only;
         self.error = None;
+        self.use_refined_sight = true;
         self.session = Some(Session {
             device,
+            sight,
             display: key,
             size_m,
             guessed,
@@ -413,6 +544,7 @@ impl ManualView {
             session.size_m,
             session.guessed,
         );
+        let entered_sight = session.sight.filter(|_| !session.guessed);
         let live = Arc::new(watch::Sender::new(Live::default()));
         self.live = Some(Arc::clone(&live));
         let (tx, mut rx) = watch::channel(AimState::new(0, "Aim at the dot"));
@@ -513,7 +645,7 @@ impl ManualView {
             drop(tx);
             let fit = match screen {
                 Some(screen) => manual::solve_sight(&screen, &samples),
-                None => manual::solve(size_m, ticks, &samples),
+                None => manual::solve(size_m, ticks, entered_sight, &samples),
             }
             .map_err(|e| e.to_string())?;
             match saved {
@@ -655,6 +787,9 @@ impl ManualView {
         let screen_id = self.screen_id;
         let writer = cx.global::<UiStateWriter>().clone();
         let mut fit = fit.clone();
+        if let (false, Some([x, y])) = (self.use_refined_sight, session.sight) {
+            fit.zero.translation = nalgebra::Translation3::new(x as f32, y as f32, 0.0);
+        }
         fit.screen.marker_power = self.marker_power;
         let sight_only = self.sight_only;
         self.saving = true;
@@ -759,10 +894,36 @@ impl Render for ManualView {
                         "Quality: Poor. You can save it, but it may aim off. Repeat it with steadier holds, different distances, and all six markers in view."
                     }
                 };
+                let refined = [origin.x, origin.y];
+                let entered = session.sight.filter(|_| fit.sight_shift_mm.is_some());
+                let shown = match entered {
+                    Some([x, y]) if !self.use_refined_sight => [x as f32, y as f32],
+                    _ => refined,
+                };
                 panel = panel
                     .child(check)
                     .child(quality)
-                    .child(sight_offset(p, Some([origin.x, origin.y])))
+                    .child(sight_offset(p, Some(shown)))
+                    .children(entered.zip(fit.sight_shift_mm).map(|([x, y], shift)| {
+                        let (across, height) = sight_position([x as f32, y as f32]);
+                        let (found_across, found_height) = sight_position(refined);
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .child(format!(
+                                "You entered {height} and {across}. The fit found {found_height} and {found_across}, {shift:.0} mm away. A move of a few centimeters is normal."
+                            ))
+                            .child(
+                                Checkbox::new("manual-use-refined-sight")
+                                    .label("Save the sight offset the fit found")
+                                    .checked(self.use_refined_sight)
+                                    .on_click(cx.listener(|this, checked, _, cx| {
+                                        this.use_refined_sight = *checked;
+                                        cx.notify();
+                                    })),
+                            )
+                    }))
                     .child(note)
                     .child(
                         button(
@@ -890,12 +1051,78 @@ impl Render for ManualView {
                     "Show marker positions",
                 )
             };
+            let sight_stage = (!self.sight_only).then(|| {
+                let choice = |id: &'static str, label: &'static str, which: SightChoice| {
+                    button(
+                        id,
+                        label,
+                        if self.sight == which {
+                            ButtonKind::Selected
+                        } else {
+                            ButtonKind::Secondary
+                        },
+                        p,
+                    )
+                    .small()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.sight = which;
+                        cx.notify();
+                    }))
+                };
+                let mut stage = card(p)
+                    .gap_2()
+                    .child(card_title(p, "Where is the sight?"))
+                    .child("Tell Odyssey where the tracker sits relative to your sight. The calibration refines it, which usually moves it a few centimeters, and you choose afterward whether to save the refined value. It is used when you enter the screen size.")
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_2()
+                            .child(choice("sight-picatinny", "Picatinny rail, handgun", SightChoice::Picatinny))
+                            .child(choice("sight-boresight", "ATS boresighted", SightChoice::Boresighted))
+                            .child(choice("sight-measured", "Measure it", SightChoice::Measured)),
+                    );
+                if let Some(preset) = self.sight.preset() {
+                    let (across, height) = sight_position([preset[0] as f32, preset[1] as f32]);
+                    stage = stage.child(format!("{height}. {across}."));
+                } else {
+                    stage = stage
+                        .children(self.sight_saved.then_some(
+                            "Filled in from the sight offset saved on this tracker.",
+                        ))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .gap_3()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap_1()
+                                        .child("Below the sight (mm)")
+                                        .child(div().w(px(140.)).child(Input::new(&self.sight_below))),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap_1()
+                                        .child("Left of the sight (mm)")
+                                        .child(div().w(px(140.)).child(Input::new(&self.sight_left))),
+                                ),
+                        )
+                        .child("Measure from the middle of the tracker to the sight line. Use a negative number for above or right.");
+                }
+                stage
+            });
             body = body
                 .child(crate::components::ui::experimental(
                     p,
                     "Manual calibration is still being tested. Its result is graded, and a Poor or Very poor result may aim off. Check it against a target before you rely on it.",
                 ))
                 .child(trackers)
+                .children(sight_stage)
                 .child(steps)
                 .child(
                 button("manual-start", start, ButtonKind::Primary, p)
