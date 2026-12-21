@@ -91,6 +91,7 @@ pub(crate) enum DeviceTaskMessage {
         preset: Option<odyssey_hub_common::config::ScreenExposurePreset>,
         reply: Reply<()>,
     },
+    ReleaseScreenGroup(Reply<()>),
     SaveAimCalibration {
         screen_id: u8,
         screen: Box<odyssey_common::ScreenCalibration<f32>>,

@@ -126,10 +126,14 @@ fn observations_at(
     samples
 }
 
+fn anchors(size: [f64; 2]) -> [Point2<f64>; 6] {
+    TICKS.map(|[u, v]| Point2::new(u * size[0], v * size[1]))
+}
+
 #[test]
 fn manual_calibration_recovers_sight_and_screen_before_tracking() {
     let samples = observations(true, true);
-    let fit = solve(SIZE, TICKS.map(Point2::from), None, 0.0, &samples).unwrap();
+    let fit = solve(SIZE, anchors(SIZE), None, &samples).unwrap();
     let expected = sight().cast::<f32>();
     let origin_error = (fit.zero.translation.vector - expected.translation.vector).norm();
     let angle = fit.zero.rotation.angle_to(&expected.rotation);
@@ -154,15 +158,14 @@ fn a_guessed_size_is_corrected_by_the_saved_sight_offset() {
     let samples = observations(true, true);
     for ratio in [0.5, 0.8, 1.1, 2.0, 4.0] {
         let guess = [SIZE[0] * ratio, SIZE[1] * ratio];
-        let fit = solve(guess, TICKS.map(Point2::from), None, 0.0, &samples)
+        let fit = solve(guess, anchors(guess), None, &samples)
             .unwrap_or_else(|e| panic!("ratio {ratio}: {e}"));
         let origin = sight().translation.vector.xy();
         let scale = origin.norm() / f64::from(fit.zero.translation.vector.xy().norm());
         let fit = solve(
             guess.map(|d| d * scale),
-            TICKS.map(Point2::from),
+            anchors(guess.map(|d| d * scale)),
             Some(origin.into()),
-            0.0,
             &samples,
         )
         .unwrap();
@@ -199,7 +202,8 @@ fn manual_fit_uses_supplied_top_and_sides_ticks_with_emitter_offsets() {
         )
     });
     let samples = observations_for(&markers, true, true);
-    let fit = solve(SIZE, ticks.map(Point2::from), None, 0.0, &samples).unwrap();
+    let layout = ticks.map(|[u, v]| Point2::new(u * SIZE[0], v * SIZE[1]));
+    let fit = solve(SIZE, layout, None, &samples).unwrap();
     let expected = sight().cast::<f32>();
     assert!((fit.zero.translation.vector - expected.translation.vector).norm() < 0.002);
     assert!(fit.zero.rotation.angle_to(&expected.rotation) < 0.001);
@@ -224,7 +228,7 @@ fn manual_check_error_tracks_small_aim_and_marker_noise() {
             *ray += Vector2::new(phase.cos(), phase.sin()) * 0.0003;
         }
     }
-    let fit = solve(SIZE, TICKS.map(Point2::from), None, 0.0, &samples).unwrap();
+    let fit = solve(SIZE, anchors(SIZE), None, &samples).unwrap();
     assert!(
         (0.5..8.0).contains(&fit.validation_mm),
         "{}",
@@ -243,14 +247,14 @@ fn manual_calibration_fits_with_slightly_different_distances() {
     let samples = observations_at(&display().object_points, true, |i| {
         2.4 + 0.05 * (i % 5) as f64
     });
-    let fit = solve(SIZE, TICKS.map(Point2::from), None, 0.0, &samples);
+    let fit = solve(SIZE, anchors(SIZE), None, &samples);
     assert_eq!(fit.expect("fits").quality, Quality::Good);
 }
 
 #[test]
 fn manual_calibration_rejects_unobservable_sight_and_missed_checks() {
     for samples in [observations(false, true), observations(true, false)] {
-        let result = solve(SIZE, TICKS.map(Point2::from), None, 0.0, &samples);
+        let result = solve(SIZE, anchors(SIZE), None, &samples);
         assert!(
             matches!(
                 result,
@@ -261,16 +265,35 @@ fn manual_calibration_rejects_unobservable_sight_and_missed_checks() {
     }
     let mut samples = observations(true, true);
     samples[14].target.x += 0.1;
-    let loose =
-        solve(SIZE, TICKS.map(Point2::from), None, 0.0, &samples).expect("a loose fit is saved");
-    assert!(loose.quality <= Quality::Poor, "{:?}", loose.quality);
+    let loose = solve(SIZE, anchors(SIZE), None, &samples).unwrap();
+    assert_eq!(loose.quality, Quality::VeryPoor);
     assert!(loose.screen_mm < 1.0);
     assert!((loose.validation_mm - 120.0 / 3.0_f64.sqrt()).abs() < 1.0);
     samples[14].target.x += 0.35;
     assert!(matches!(
-        solve(SIZE, TICKS.map(Point2::from), None, 0.0, &samples),
+        solve(SIZE, anchors(SIZE), None, &samples),
         Err(FitError::Validation(_))
     ));
+}
+
+#[test]
+fn final_manual_fit_is_unusable_above_100_mm_of_aim_error() {
+    for (miss_mm, expected) in [
+        (99.0, Quality::VeryPoor),
+        (101.0, Quality::Unusable),
+        (300.0, Quality::Unusable),
+    ] {
+        let mut samples = observations(true, true);
+        samples[14].target.x += miss_mm * 3.0_f64.sqrt() / (1000.0 * SIZE[0]);
+        let fit = solve(
+            SIZE,
+            anchors(SIZE),
+            Some(sight().translation.vector.xy().into()),
+            &samples,
+        )
+        .unwrap();
+        assert_eq!(fit.quality, expected, "aim check: {} mm", fit.validation_mm);
+    }
 }
 
 #[test]
@@ -330,9 +353,8 @@ fn an_entered_sight_offset_makes_a_single_distance_fit() {
     let samples = observations(true, false);
     let fit = solve(
         SIZE,
-        TICKS.map(Point2::from),
+        anchors(SIZE),
         Some(sight().translation.vector.xy().into()),
-        0.0,
         &samples,
     )
     .expect("the measured offset fixes what one distance cannot");
@@ -343,7 +365,7 @@ fn an_entered_sight_offset_makes_a_single_distance_fit() {
 fn an_entered_sight_offset_is_fixed_even_when_a_few_centimeters_off() {
     let samples = observations(true, true);
     let entered = [0.0, -0.0635];
-    let fit = solve(SIZE, TICKS.map(Point2::from), Some(entered), 0.0, &samples)
+    let fit = solve(SIZE, anchors(SIZE), Some(entered), &samples)
         .expect("a few centimeters of error in the entered offset still fits");
     assert_eq!(fit.zero.translation, Translation3::new(0.0, -0.0635, 0.0));
     assert!(
@@ -359,18 +381,18 @@ fn markers_snapped_to_an_edge_are_never_fitted_inside_it() {
         point.y += if point.y < 0.1 { 0.08 } else { 0.0 };
     }
     let samples = observations_for(&inside, true, true);
-    let ticks = TICKS.map(Point2::from);
-    if let Ok(fit) = solve(SIZE, ticks, None, 0.0, &samples) {
-        let bottom = ticks.iter().filter(|t| t.y <= 0.0).count();
-        let outside = fit
-            .screen
-            .object_points
-            .iter()
-            .filter(|p| p.y <= 1e-6)
-            .count();
-        assert!(
-            outside >= bottom,
-            "bottom markers fitted inside the screen: {fit:?}"
-        );
-    }
+    let fit = solve(
+        SIZE,
+        anchors(SIZE),
+        Some(sight().translation.vector.xy().into()),
+        &samples,
+    )
+    .unwrap();
+    let outside = fit
+        .screen
+        .object_points
+        .iter()
+        .filter(|p| p.y <= 1e-6)
+        .count();
+    assert_eq!(outside, 3, "top markers fitted inside the screen: {fit:?}");
 }

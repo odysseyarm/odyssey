@@ -42,6 +42,9 @@ service Internal {
   rpc Rezero(ZeroRequest) returns (EmptyReply) {}
   rpc SubscribeScreenGroups(Device) returns (stream ScreenGroupsReply) {}
   rpc ActivateScreenGroup(ActivateScreenGroupRequest) returns (EmptyReply) {}
+  // Stops using the active group so the tracker's own exposure applies. The group's saved
+  // exposure and screens stay.
+  rpc ReleaseScreenGroup(Device) returns (EmptyReply) {}
   // Lets a calibration adjust the tracker's exposure and gain. The first reply is the setting at
   // the start. When the stream ends, the tracker gets that setting back.
   rpc HoldCalibrationExposure(Device) returns (stream ExposureState) {}
@@ -159,6 +162,8 @@ message ScreenGroupsReply {
   bool presets_supported = 3;
   repeated uint32 detected_screens = 4;
   optional string apply_error = 5;
+  // The active group's exposure is not in use: auto exposure or the tracker's own settings apply.
+  bool exposure_released = 6;
 }
 
 message ScreenGroup {

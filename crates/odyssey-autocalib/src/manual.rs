@@ -45,11 +45,9 @@ pub struct Sample {
 }
 
 /// How well a fit agrees with its aims.
-///
-/// It compares the fit with the aims it came from and with the aims it was checked against. Every grade can be saved. Very poor means the aims were eyeballed or unsteady, and the
-/// result may aim far off.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Quality {
+    Unusable,
     VeryPoor,
     Poor,
     Acceptable,
@@ -75,9 +73,10 @@ const CHECK_MM: Limits = Limits {
     acceptable: 15.0,
     poor: 50.0,
 };
-/// Past these a fit says nothing useful, so it is refused.
+/// Past this error the marker rays do not describe a consistent pose.
 const POSE_RMS_LIMIT: f64 = 0.03;
-const CHECK_MM_LIMIT: f64 = 250.0;
+const SCALE_ESTIMATE_CHECK_MM_LIMIT: f64 = 250.0;
+const UNUSABLE_AIM_RMS_MM: f64 = 100.0;
 fn grade(value: f64, limits: &Limits, scale: f64) -> Quality {
     if value <= limits.good * scale {
         Quality::Good
@@ -242,9 +241,9 @@ fn cost(geometry: &Geometry, views: &[View]) -> f64 {
 }
 
 /// How strongly each marker is held to its anchor, as the squared ratio of the ray error the
-/// fit tolerates (0.02) to the marker error it tolerates (0.05 m). Without it a shift of all
+/// fit tolerates (0.02) to the marker error it tolerates (0.02 m). Without it a shift of all
 /// six markers trades off against the sight line's angle and the fit can slide a long way.
-const MARKER_WEIGHT: f64 = (0.02 / 0.05) * (0.02 / 0.05);
+const MARKER_WEIGHT: f64 = 1.0;
 
 fn prior_cost(geometry: &Geometry) -> f64 {
     geometry.anchors.as_ref().map_or(0.0, |anchors| {
@@ -314,7 +313,7 @@ fn refine(geometry: &mut Geometry, views: &mut [View]) -> Result<f64, FitError> 
                 }
             }
         }
-        if let (false, Some(anchors)) = (check, geometry.anchors) {
+        if let (false, Some(anchors)) = (check, &geometry.anchors) {
             for (i, anchor) in anchors.iter().enumerate() {
                 for axis in 0..2 {
                     normal[(2 * i + axis, 2 * i + axis)] += MARKER_WEIGHT;
@@ -411,23 +410,18 @@ fn moves_enough(views: &[View]) -> bool {
 /// aim observations.
 pub fn solve(
     size_m: [f64; 2],
-    ticks: Points,
+    anchors_m: Points,
     sight: Option<[f64; 2]>,
-    margin_m: f64,
     samples: &[Sample],
 ) -> Result<Fit, FitError> {
-    tracing::info!(
-        ?size_m,
-        ?ticks,
-        ?sight,
-        margin_m,
-        "Manual calibration fit starts"
-    );
+    tracing::info!(?size_m, ?anchors_m, ?sight, "Manual calibration fit starts");
     for (i, sample) in samples.iter().enumerate() {
         tracing::info!(i, target = ?sample.target, rays = ?sample.markers, "Manual calibration aim");
     }
-    let result = match fit(size_m, ticks, sight, margin_m, false, samples) {
-        Err(FitError::Mismatch(_)) => fit(size_m, ticks, sight, margin_m, true, samples),
+    let result = match fit(size_m, anchors_m, sight, false, samples) {
+        Err(FitError::Mismatch(_)) if sight.is_some() => {
+            fit(size_m, anchors_m, sight, true, samples)
+        }
         result => result,
     };
     match &result {
@@ -445,9 +439,8 @@ pub fn solve(
 
 fn fit(
     size_m: [f64; 2],
-    ticks: Points,
+    anchors: Points,
     sight: Option<[f64; 2]>,
-    margin_m: f64,
     anchored: bool,
     samples: &[Sample],
 ) -> Result<Fit, FitError> {
@@ -460,29 +453,18 @@ fn fit(
         return Err(FitError::Input);
     }
     let meters = |uv: Point2<f64>| Point2::new(uv.x * size_m[0], uv.y * size_m[1]);
-    // Markers taped outside the display edge sit `margin_m` beyond the tick that was snapped to it.
-    let anchor = |tick: Point2<f64>| {
-        let outward = |t: f64, extent: f64| {
-            if t <= 0.0 {
-                -margin_m
-            } else if t >= 1.0 {
-                extent + margin_m
+    let limits = anchors.map(|anchor| {
+        [0, 1].map(|axis| {
+            let bound = anchor[axis];
+            if bound <= 0.0 {
+                (f64::NEG_INFINITY, bound)
+            } else if bound >= size_m[axis] {
+                (bound, f64::INFINITY)
             } else {
-                t * extent
+                (f64::NEG_INFINITY, f64::INFINITY)
             }
-        };
-        Point2::new(outward(tick.x, size_m[0]), outward(tick.y, size_m[1]))
-    };
-    let anchors = ticks.map(anchor);
-    let outside = |tick: f64, bound: f64| match tick {
-        t if t <= 0.0 => (f64::NEG_INFINITY, bound),
-        t if t >= 1.0 => (bound, f64::INFINITY),
-        _ => (f64::NEG_INFINITY, f64::INFINITY),
-    };
-    let mut limits = [[(f64::NEG_INFINITY, f64::INFINITY); 2]; 6];
-    for (i, (tick, bound)) in ticks.iter().zip(anchors).enumerate() {
-        limits[i] = [outside(tick.x, bound.x), outside(tick.y, bound.y)];
-    }
+        })
+    });
     let mut geometry = Geometry {
         markers: anchors,
         origin: sight.map_or_else(Vector3::zeros, |[x, y]| Vector3::new(x, y, 0.0)),
@@ -534,7 +516,12 @@ fn fit(
             aim_slope.atan().to_degrees()
         )));
     }
-    if marker_mm > 150.0 * size_m[0] {
+    let max_drift_mm = if sight.is_some() && !anchored {
+        20.0
+    } else {
+        150.0 * size_m[0]
+    };
+    if marker_mm > max_drift_mm {
         return Err(FitError::Mismatch(format!(
             "a marker sits {marker_mm:.0} mm from where the screen shows it, so check the marker positions and the screen size"
         )));
@@ -552,7 +539,9 @@ fn fit(
     }
     let validation_mm = 1000.0 * (squared / 3.0).sqrt();
     let screen_mm = marker_rms_mm(&geometry, &views)?;
-    if !validation_mm.is_finite() || validation_mm > CHECK_MM_LIMIT * scale {
+    if !validation_mm.is_finite()
+        || (sight.is_none() && validation_mm > SCALE_ESTIMATE_CHECK_MM_LIMIT * scale)
+    {
         return Err(FitError::Validation(validation_mm));
     }
     let layout =
@@ -579,11 +568,11 @@ fn fit(
         zero: Isometry3::from_parts(Translation3::from(geometry.origin), rotation).cast(),
         screen_mm,
         validation_mm,
-        quality: grade(pose_rms.max(check_rms), &POSE, 1.0).min(grade(
-            validation_mm,
-            &CHECK_MM,
-            scale,
-        )),
+        quality: if validation_mm > UNUSABLE_AIM_RMS_MM {
+            Quality::Unusable
+        } else {
+            grade(pose_rms.max(check_rms), &POSE, 1.0).min(grade(validation_mm, &CHECK_MM, scale))
+        },
     })
 }
 

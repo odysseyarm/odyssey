@@ -1,4 +1,6 @@
 use futures::StreamExt as _;
+use gpui::component::Disableable as _;
+use gpui::component::checkbox::Checkbox;
 use gpui::component::input::InputState;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -127,7 +129,7 @@ impl ScreenGroups {
 
     fn activate(
         &mut self,
-        power: MarkerPower,
+        power: Option<MarkerPower>,
         preset: Option<TrackingExposurePreset>,
         cx: &mut Context<Self>,
     ) {
@@ -140,7 +142,12 @@ impl ScreenGroups {
         self.pending = true;
         self.action_error = None;
         cx.notify();
-        let done = runtime::spawn(async move { device.activate_screen_group(power, preset).await });
+        let done = runtime::spawn(async move {
+            match power {
+                Some(power) => device.activate_screen_group(power, preset).await,
+                None => device.release_screen_group().await,
+            }
+        });
         cx.spawn(async move |this, cx| {
             let result = done.await;
             let _ = this.update(cx, |this, cx| {
@@ -194,7 +201,7 @@ impl ScreenGroups {
             self.gain.read(cx).value().to_string(),
         );
         if let Ok(preset) = group_preset(&exposure, &gain) {
-            self.activate(power, Some(preset), cx);
+            self.activate(Some(power), Some(preset), cx);
         } else {
             self.save_tried = true;
             cx.notify();
@@ -229,13 +236,20 @@ impl ScreenGroups {
     ) -> Div {
         let power = group.power();
         let active = reply.active_power == Some(group.power);
-        let fixed = active && group.preset.is_some();
+        let released = active && reply.exposure_released;
+        let fixed = active && group.preset.is_some() && !released;
         let editing = self.edit == Some(power);
         let (name, wiring) = match power {
             MarkerPower::Low => ("Low power", "Two wires"),
             MarkerPower::High => ("High power", "Third wire connected"),
         };
-        let status = if active { "In use" } else { "Not in use" };
+        let status = if released {
+            "In use · own exposure"
+        } else if active {
+            "In use"
+        } else {
+            "Not in use"
+        };
         let mut card =
             div()
                 .flex()
@@ -346,19 +360,21 @@ impl ScreenGroups {
             );
         }
         let preset = group.preset.clone();
-        let action = if fixed {
-            "Check again"
-        } else if preset.is_some() {
-            "Use group"
+        let action = if !active {
+            Some("Use group")
+        } else if fixed {
+            Some("Check again")
+        } else if !released && preset.is_none() {
+            Some("Use tracker settings")
         } else {
-            "Use tracker settings"
+            None
         };
         card.child(
             div()
                 .flex()
                 .flex_wrap()
                 .gap_2()
-                .child(
+                .children(action.map(|action| {
                     button(
                         ("screen-group-use", group.power as usize),
                         action,
@@ -371,8 +387,10 @@ impl ScreenGroups {
                     )
                     .small()
                     .disabled(self.pending || self.edit.is_some())
-                    .on_click(cx.listener(move |this, _, _, cx| this.activate(power, None, cx))),
-                )
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.activate(Some(power), None, cx)),
+                    )
+                }))
                 .child(
                     button(
                         ("screen-group-edit", group.power as usize),
@@ -436,7 +454,18 @@ impl Render for ScreenGroups {
         ui::card(p).gap_3()
             .child(ui::card_title(p, "Screen groups"))
             .child(div().text_sm().text_color(p.fg_muted).child("Screens with the same marker power can share one exposure and gain. The tracker follows screens in the active group only. To play on screens with different marker power, switch groups here first."))
-            .when(reply.presets_supported, |card| card.child(div().text_sm().text_color(p.fg_muted).child("Use the tracker's current settings to start, or set exposure and gain yourself. Applying a group turns off auto exposure.")))
+            .when_some(reply.presets_supported.then(|| MarkerPower::try_from(reply.active_power?).ok()).flatten(), |card, active| card.child(
+                div().flex().items_start().gap_3()
+                    .child(Checkbox::new("screen-groups-use-exposure")
+                        .checked(!reply.exposure_released)
+                        .disabled(self.pending || self.edit.is_some())
+                        .on_click(cx.listener(move |this, checked: &bool, _, cx| {
+                            this.activate(checked.then_some(active), None, cx);
+                        })))
+                    .child(div().flex_1().min_w_0().flex().flex_col()
+                        .child("Use exposure from the group in use")
+                        .child(div().text_sm().text_color(p.fg_muted).child("Use group on a card picks which screens the tracker follows. Uncheck this to take exposure and gain from Auto exposure or the tracker's own settings in Tracker settings. Each group keeps its saved values."))))
+            )
             .when(!reply.presets_supported && reply.groups.len() > 1, |card| {
                 card.child(ui::alert(
                     AlertKind::Warning, p,

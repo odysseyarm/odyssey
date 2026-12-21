@@ -341,6 +341,9 @@ impl DeviceHandler {
             } => {
                 let _ = reply.send(self.activate_screen_group(power, preset).await);
             }
+            DeviceTaskMessage::ReleaseScreenGroup(reply) => {
+                let _ = reply.send(self.release_screen_group());
+            }
             DeviceTaskMessage::GetAutoExposure { reply } => {
                 let _ = reply.send(self.get_auto_exposure().await);
             }

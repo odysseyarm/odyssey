@@ -159,6 +159,18 @@ impl Internal for HubServer {
         Ok(ok_empty())
     }
 
+    async fn release_screen_group(
+        &self,
+        request: tonic::Request<Device>,
+    ) -> Result<Response<EmptyReply>, Status> {
+        let task = self.device_task(
+            "release_screen_group",
+            requested_uuid(Some(request.into_inner()))?,
+        )?;
+        task.request(DeviceTaskMessage::ReleaseScreenGroup).await?;
+        Ok(ok_empty())
+    }
+
     async fn hold_calibration_exposure(
         &self,
         request: tonic::Request<Device>,

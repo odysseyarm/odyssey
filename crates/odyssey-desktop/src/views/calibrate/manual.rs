@@ -30,7 +30,7 @@ use self::guide::guidance;
 use self::hold::{Hold, MAX_GAP};
 use crate::components::marker_power::marker_power_choice;
 use crate::components::screen_picker::ScreenPicker;
-use crate::components::sight_offset::position as sight_position;
+use crate::components::sight_offset::{parse_origin, position as sight_position};
 use crate::components::ui::{AlertKind, ButtonKind, alert, button, card, card_title, page};
 use crate::components::wizard::{Icon, icon};
 use crate::hub::{Hub, HubHandle};
@@ -124,9 +124,6 @@ impl SightChoice {
         }
     }
 }
-
-/// The largest sight offset the fields accept, in millimeters.
-const MAX_SIGHT_MM: f64 = 300.0;
 
 /// The largest distance outside the display edge the markers may be set at, in millimeters.
 const MAX_MARGIN_MM: f64 = 150.0;
@@ -319,21 +316,10 @@ impl ManualView {
         if let Some(preset) = self.sight.preset() {
             return Ok(preset);
         }
-        let field = |input: &Entity<InputState>| {
-            input
-                .read(cx)
-                .value()
-                .trim()
-                .parse::<f64>()
-                .ok()
-                .filter(|mm| mm.abs() <= MAX_SIGHT_MM)
-        };
-        match (field(&self.sight_left), field(&self.sight_below)) {
-            (Some(left), Some(below)) => Ok([left / 1000.0, -below / 1000.0]),
-            _ => Err(format!(
-                "Enter the sight offset in millimeters, within {MAX_SIGHT_MM} of the sight. Use a negative number for above or right."
-            )),
-        }
+        parse_origin(
+            self.sight_left.read(cx).value().as_ref(),
+            self.sight_below.read(cx).value().as_ref(),
+        )
     }
 
     /// Fills the diagonal from the display's saved calibration, else its EDID, unless the player
@@ -514,7 +500,11 @@ impl ManualView {
             });
             let _ = this.update(cx, |this, cx| {
                 if let Some(pattern) = &this.pattern {
-                    pattern.place_markers(ticks, cx);
+                    pattern.place_markers(
+                        ticks,
+                        manual::screen_size_m(&screen).unwrap_or(size_m),
+                        cx,
+                    );
                 }
             });
         })
@@ -554,7 +544,15 @@ impl ManualView {
         if self.capture.is_some() {
             return;
         }
-        let Some(ticks) = pattern.marker_positions(cx) else {
+        let gap_m = match self.chosen_margin(cx) {
+            Ok(gap) => gap,
+            Err(error) => {
+                self.error = Some(error);
+                cx.notify();
+                return;
+            }
+        };
+        let Some(placement) = pattern.marker_positions(gap_m, cx) else {
             self.error = Some("Check the marker layout on the selected display.".into());
             cx.notify();
             return;
@@ -571,7 +569,6 @@ impl ManualView {
         let tracker = client.device(session.device.clone());
         let (size_m, guessed) = (session.size_m, session.guessed);
         let sight = session.sight;
-        let margin = self.chosen_margin(cx).unwrap_or(0.0);
         let live = Arc::new(watch::Sender::new(Live::default()));
         self.live = Some(Arc::clone(&live));
         let (tx, mut rx) = watch::channel(AimState::new(0, "Aim at the dot"));
@@ -600,8 +597,7 @@ impl ManualView {
                     }
                 });
             }
-            let ticks = ticks.map(Point2::from);
-            let layout = ticks.map(|p| Point2::new(p.x * size_m[0], p.y * size_m[1]));
+            let layout = placement.anchors(size_m);
             let mut frames = tracker.subscribe_aims().await.map_err(|e| e.to_string())?;
             let total = aim(0).total;
             let mut samples = Vec::with_capacity(total);
@@ -648,8 +644,11 @@ impl ManualView {
             drop(exposure);
             drop(tx);
             let size_m = if guessed {
-                let estimate = manual::solve(size_m, ticks, None, margin, &samples)
-                    .map_err(|e| e.to_string())?;
+                let ticks = placement
+                    .ticks
+                    .map(|[u, v]| Point2::new(u * size_m[0], v * size_m[1]));
+                let estimate =
+                    manual::solve(size_m, ticks, None, &samples).map_err(|e| e.to_string())?;
                 let fitted = f64::from(estimate.zero.translation.vector.xy().norm());
                 if fitted < 1e-3 {
                     return Err("Could not tell the screen size. Enter it in inches.".to_owned());
@@ -659,7 +658,8 @@ impl ManualView {
             } else {
                 size_m
             };
-            manual::solve(size_m, ticks, Some(sight), margin, &samples).map_err(|e| e.to_string())
+            manual::solve(size_m, placement.anchors(size_m), Some(sight), &samples)
+                .map_err(|e| e.to_string())
         }));
         self.capture = Some(cx.spawn(async move |this, cx| {
             while rx.changed().await.is_ok() {
@@ -818,7 +818,7 @@ impl ManualView {
     fn save(&mut self, with_zero: bool, cx: &mut Context<Self>) {
         let Some(session) = &self.session else { return };
         let Some(fit) = &session.fit else { return };
-        if self.saving {
+        if self.saving || fit.quality < Quality::Poor {
             return;
         }
         cx.notify();
@@ -934,8 +934,11 @@ impl Render for ManualView {
                 let quality = match fit.quality {
                     Quality::Good => "Quality: Good.",
                     Quality::Acceptable => "Quality: Acceptable.",
+                    Quality::Unusable => {
+                        "Quality: Unusable. The aim check missed by too much to save this calibration. Check the marker positions and sight offset before starting over."
+                    }
                     Quality::VeryPoor => {
-                        "Quality: Very poor. You can save it, but it will probably aim far off. That is expected if you eyeballed the aims. Repeat it with steady holds and all six markers in view for a usable result."
+                        "Quality: Very poor. This calibration cannot be saved. Check the marker positions and rotations, then start over with steady holds and all six markers in view."
                     }
                     Quality::Poor => {
                         "Quality: Poor. You can save it, but it may aim off. Repeat it with steadier holds, different distances, and all six markers in view."
@@ -967,7 +970,9 @@ impl Render for ManualView {
                         "Aim check: {:.1} mm RMS from the three dots left out of the fit.",
                         fit.validation_mm
                     ))
-                    .child(quality)
+                    .child(quality);
+                if fit.quality >= Quality::Poor {
+                    panel = panel
                     .children(group_choice.map(|(text, label)| {
                         div().flex().flex_col().gap_2().child(text).child(
                             Checkbox::new("manual-use-for-group")
@@ -1006,6 +1011,7 @@ impl Render for ManualView {
                     .child(div().text_sm().text_color(p.fg_muted).child(
                         "Saving the zero also replaces this tracker's saved sight offset with the one you chose. Saving only the screen keeps the tracker's saved sight offset and zero.",
                     ));
+                }
             } else if self.capture.is_some() {
                 panel = panel.child("Checking your aims…");
             }
@@ -1174,7 +1180,7 @@ impl Render for ManualView {
             body = body
                 .child(crate::components::ui::experimental(
                     p,
-                    "Manual calibration has low accuracy and is still being tested. Its result is graded, and a Poor or Very poor result may aim off. Check it against a target before you rely on it.",
+                    "Manual calibration has low accuracy and is still being tested. You cannot save a Very poor or Unusable result. Check your aim against a target before you rely on it.",
                 ))
                 .child(trackers)
                 .child(sight_stage)
@@ -1182,13 +1188,13 @@ impl Render for ManualView {
                     card(p)
                         .gap_2()
                         .child(card_title(p, "Marker placement"))
-                        .child("If the markers are taped outside the display, such as on the bezel, enter how far past the edge they sit. Leave it empty when they are on the edge itself.")
+                        .child("Measure from the lit picture to the nearest edge of the marker case. Leave blank if they touch. Odyssey adds the LED offset for each marker’s rotation.")
                         .child(
                             div()
                                 .flex()
                                 .flex_col()
                                 .gap_1()
-                                .child("Outside the display edge (mm)")
+                                .child("Gap to marker case (mm)")
                                 .child(div().w(px(140.)).child(Input::new(&self.edge_margin))),
                         )
                 })

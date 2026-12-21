@@ -1231,6 +1231,22 @@ impl DeviceClient {
         Ok(())
     }
 
+    /// Stops using the active screen group so the tracker's own exposure applies. The group keeps
+    /// its saved exposure and gain.
+    ///
+    /// # Errors
+    ///
+    /// Returns an RPC error if the hub refuses, such as during a calibration.
+    ///
+    /// Since: Unreleased.
+    pub async fn release_screen_group(&self) -> Result<(), RpcError> {
+        self.internal
+            .clone()
+            .release_screen_group(self.device.clone())
+            .await?;
+        Ok(())
+    }
+
     /// Saves a flat, upright screen, and this tracker's zero too when `zero` is given.
     ///
     /// # Errors

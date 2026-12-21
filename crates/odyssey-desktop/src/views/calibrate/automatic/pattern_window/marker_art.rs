@@ -5,25 +5,49 @@ use gpui::{AnyElement, FontWeight, IntoElement as _, ParentElement as _, Styled 
 
 use crate::theme::Palette;
 
-pub(super) const HEIGHT_RATIO: f32 = 41.0 / 56.0;
-const APERTURE_X: f32 = 21.77 / 56.0;
-const APERTURE_Y: f32 = 13.5 / 41.0;
+// Rev2 enclosure lid, viewed from the front with edge 1 up. Dimensions are in millimeters.
+const WIDTH: f64 = 56.0;
+const HEIGHT: f64 = 41.0;
+const APERTURE: [f64; 2] = [21.773, 13.5];
+pub(super) const HEIGHT_RATIO: f32 = (HEIGHT / WIDTH) as f32;
+
+fn aperture(turn: u8) -> [f64; 2] {
+    let [x, y] = APERTURE;
+    match turn {
+        0 => [x, y],
+        1 => [HEIGHT - y, x],
+        2 => [WIDTH - x, HEIGHT - y],
+        _ => [y, WIDTH - x],
+    }
+}
+
+fn dimensions(turn: u8) -> [f64; 2] {
+    if turn.is_multiple_of(2) {
+        [WIDTH, HEIGHT]
+    } else {
+        [HEIGHT, WIDTH]
+    }
+}
+
+/// Displacement in meters from the midpoint of the facing edge, including the bezel gap.
+pub(super) fn led_offset(turn: u8, tick: [f64; 2], gap_m: f64) -> [f64; 2] {
+    let size = dimensions(turn);
+    let led = aperture(turn);
+    [0, 1].map(|i| match tick[i] {
+        0.0 => (led[i] - size[i]) * 0.001 - gap_m,
+        1.0 => led[i] * 0.001 + gap_m,
+        _ => (led[i] - size[i] / 2.0) * 0.001,
+    })
+}
 
 pub(super) fn marker(turn: u8, edge: u8, width: f32, flip: f32, p: &Palette) -> AnyElement {
     let squeeze = (1.0 - 2.0 * flip).abs().max(0.05);
     let back = flip >= 0.5;
-    let (w, h) = if turn.is_multiple_of(2) {
-        (width, width * HEIGHT_RATIO)
-    } else {
-        (width * HEIGHT_RATIO, width)
-    };
-    let w = w * squeeze;
-    let (x, y) = match turn {
-        0 => (APERTURE_X, APERTURE_Y),
-        1 => (1.0 - APERTURE_Y, APERTURE_X),
-        2 => (1.0 - APERTURE_X, 1.0 - APERTURE_Y),
-        _ => (APERTURE_Y, 1.0 - APERTURE_X),
-    };
+    let [dx, dy] = dimensions(turn);
+    let [ax, ay] = aperture(turn);
+    let (x, y) = ((ax / dx) as f32, (ay / dy) as f32);
+    let w = width * (dx / WIDTH) as f32 * squeeze;
+    let h = width * (dy / WIDTH) as f32;
     let mut marker = div()
         .relative()
         .flex()

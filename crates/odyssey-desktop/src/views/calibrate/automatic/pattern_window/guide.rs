@@ -13,7 +13,7 @@ use odyssey_autocalib::manual::TICKS;
 use odyssey_autocalib::placement::tracker_order;
 use tokio::sync::mpsc::UnboundedSender;
 
-use super::marker_art::{HEIGHT_RATIO, marker};
+use super::marker_art::{HEIGHT_RATIO, led_offset, marker};
 use super::mode::PatternEvent;
 use super::screen::PatternView;
 use crate::components::ui::{ButtonKind, button};
@@ -21,6 +21,22 @@ use crate::components::wizard::with_alpha;
 use crate::theme::{MOTION_MOVEMENT, Palette, RADIUS_LG};
 
 type Layout = [[f64; 2]; 6];
+
+pub(crate) struct Placement {
+    pub(crate) ticks: Layout,
+    offsets: Layout,
+}
+
+impl Placement {
+    pub(crate) fn anchors(&self, size_m: [f64; 2]) -> [Point2<f64>; 6] {
+        std::array::from_fn(|i| {
+            Point2::from(
+                [0, 1].map(|axis| self.ticks[i][axis] * size_m[axis] + self.offsets[i][axis]),
+            )
+        })
+    }
+}
+
 const SIDES: Layout = [
     TICKS[0],
     TICKS[1],
@@ -113,12 +129,21 @@ fn turns_for(ticks: &Layout, size: [f32; 2]) -> [u8; 6] {
 }
 
 impl Guide {
-    /// Freeform markers at `ticks` with each turned by [`turns_for`].
-    pub(super) fn placed(ticks: Layout, window: &Window) -> Self {
+    pub(super) fn placed(mut ticks: Layout, size_m: [f64; 2], window: &Window) -> Self {
+        let size = viewport(window);
+        let edges = turns_for(&ticks, size);
+        for (tick, edge) in ticks.iter_mut().zip(edges) {
+            let offset = led_offset(turn_for(*tick, size, edge), *tick, 0.0);
+            for axis in 0..2 {
+                if tick[axis] > 0.0 && tick[axis] < 1.0 {
+                    tick[axis] = (tick[axis] - offset[axis] / size_m[axis]).clamp(0.0, 1.0);
+                }
+            }
+        }
         Self {
             choice: Choice::Freeform,
             ticks,
-            edges: turns_for(&ticks, viewport(window)),
+            edges,
             from: ticks,
             ..Self::new()
         }
@@ -136,9 +161,19 @@ impl Guide {
         }
     }
 
-    pub(super) fn positions(&self, window: &Window) -> Option<Layout> {
-        (!self.dragging && problem(&self.ticks, self.edges, viewport(window)).is_none())
-            .then_some(self.ticks)
+    pub(super) fn positions(&self, window: &Window, gap_m: f64) -> Option<Placement> {
+        let size = viewport(window);
+        if self.dragging || problem(&self.ticks, self.edges, size).is_some() {
+            return None;
+        }
+        let offsets = std::array::from_fn(|i| {
+            let tick = self.ticks[i];
+            led_offset(turn_for(tick, size, self.edges[i]), tick, gap_m)
+        });
+        Some(Placement {
+            ticks: self.ticks,
+            offsets,
+        })
     }
 
     fn choose(&mut self, choice: Choice) {
@@ -197,7 +232,7 @@ impl Guide {
     ) -> bool {
         let key = event.keystroke.key.as_str();
         match key {
-            "enter" => return !event.is_held && self.positions(window).is_some(),
+            "enter" => return !event.is_held && self.positions(window, 0.0).is_some(),
             "t" => self.choose(Choice::Standard),
             "s" => self.choose(Choice::Sides),
             "f" => self.choose(Choice::Freeform),
@@ -369,7 +404,7 @@ impl Guide {
                     .child(example(flip, true)),
             );
         }
-        panel = panel.child(div().text_color(if error.is_some() { p.warning_ink } else { p.fg }).child(error.unwrap_or("Place each marker just outside the picture, with its highlighted number against the picture's edge.")))
+        panel = panel.child(div().text_color(if error.is_some() { p.warning_ink } else { p.fg }).child(error.unwrap_or("Center each marker on its guide just outside the picture. Face the highlighted edge toward the picture.")))
             .child(button("start-aim", "Start aiming", ButtonKind::Primary, &p).disabled(error.is_some() || self.dragging).on_click(move |_, _, _| { let _ = events.send(PatternEvent::Capture); }))
             .child(div().text_xs().text_color(p.fg_muted).child("T / S / F  ·  Layout      R  ·  Turn      Enter  ·  Start      Esc  ·  Cancel"));
         let mut root = div()
@@ -497,6 +532,28 @@ mod tests {
         let mut repeated = EDGES;
         repeated[1] = repeated[0];
         assert!(problem(&TICKS, repeated, size).is_some());
+    }
+
+    #[test]
+    fn led_centers_follow_facing_edge_and_bezel_gap() {
+        let size = [1920.0, 1080.0];
+        for (tick, edge, expected_mm) in [
+            ([0.5, 0.0], 1, [6.227, -23.5]),
+            ([0.5, 0.0], 2, [7.0, -44.227]),
+            ([0.5, 0.0], 3, [-6.227, -37.5]),
+            ([0.5, 0.0], 4, [-7.0, -31.773]),
+            ([0.0, 0.5], 1, [-23.5, -6.227]),
+            ([1.0, 0.5], 1, [23.5, 6.227]),
+            ([0.5, 1.0], 1, [-6.227, 23.5]),
+        ] {
+            let offset = super::led_offset(turn_for(tick, size, edge), tick, 0.010);
+            for axis in 0..2 {
+                assert!(
+                    (offset[axis] * 1000.0 - expected_mm[axis]).abs() < 1e-6,
+                    "{tick:?} {edge}: {offset:?}"
+                );
+            }
+        }
     }
 
     #[test]

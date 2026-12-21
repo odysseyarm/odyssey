@@ -171,6 +171,10 @@ pub struct TrackerScreenGroups {
     pub active: odyssey_common::MarkerPower,
     pub low: Option<ScreenExposurePreset>,
     pub high: Option<ScreenExposurePreset>,
+    /// The groups were released and the tracker settings saved that way, so reconnecting leaves
+    /// them unapplied. The tracker then uses its own exposure, or auto exposure when that is on.
+    #[serde(default)]
+    pub released: bool,
 }
 
 impl TrackerScreenGroups {
@@ -183,6 +187,7 @@ impl TrackerScreenGroups {
 
     pub fn activate(&mut self, power: odyssey_common::MarkerPower, preset: ScreenExposurePreset) {
         self.active = power;
+        self.released = false;
         match power {
             odyssey_common::MarkerPower::Low => self.low = Some(preset),
             odyssey_common::MarkerPower::High => self.high = Some(preset),
@@ -913,6 +918,7 @@ mod tests {
                     exposure_us: 200,
                     gain: 4,
                 }),
+                released: false,
             }],
         };
 

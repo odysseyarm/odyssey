@@ -71,7 +71,9 @@ impl ScreenGroups {
                 }
                 Err(error) => tracing::warn!(%error, "Could not discover screen group support"),
             }
-            if let Some(saved) = self.saved {
+            if self.saved.is_some_and(|saved| saved.released) {
+                self.suspended = true;
+            } else if let Some(saved) = self.saved {
                 let result = match (self.supported, saved.preset(saved.active)) {
                     (true, Some(preset)) => {
                         apply(device, preset).await.map(|()| (saved.active, preset))
@@ -93,7 +95,9 @@ impl ScreenGroups {
 
     fn scope(&self) -> ScreenScope {
         if self.suspended {
-            return ScreenScope::Automatic;
+            return self.saved.map_or(ScreenScope::Automatic, |saved| {
+                ScreenScope::Group(saved.active)
+            });
         }
         if let Some((power, _)) = self.applied {
             ScreenScope::Group(power)
@@ -132,6 +136,7 @@ impl ScreenGroups {
             active_power: scope
                 .power(&self.screens)
                 .map(|power| i32::from(wire_power(power))),
+            exposure_released: self.suspended,
             groups,
             presets_supported: self.supported,
             detected_screens: Vec::new(),
@@ -150,7 +155,7 @@ impl ScreenGroups {
         self.reply.subscribe()
     }
 
-    /// Releases the group because auto exposure took over the exposure.
+    /// Stops taking the exposure from the group. The group stays active, so its screens stay tracked.
     pub(super) fn suspend(&mut self, tracker: &mut DeviceTracker) {
         self.suspended = true;
         self.applied = None;
@@ -214,7 +219,36 @@ impl DeviceHandler {
             active: power,
             low: None,
             high: None,
+            released: false,
         });
+        // Switching groups while exposure is released moves only the tracked screens. Selecting
+        // the active group again applies its exposure.
+        if preset.is_none()
+            && self.screen_groups.suspended
+            && self
+                .screen_groups
+                .saved
+                .is_some_and(|saved| saved.active != power)
+        {
+            saved.active = power;
+            self.screen_groups.saved = Some(saved);
+            self.tracker.select_screen_scope(self.screen_groups.scope());
+            self.screen_groups.publish();
+            #[cfg(feature = "sim")]
+            if !crate::sim::persists(uuid) {
+                return Ok(());
+            }
+            ui_state_update_async(move |state| {
+                state.screen_groups.retain(|group| group.uuid != uuid);
+                state.screen_groups.push(saved);
+            })
+            .await
+            .map_err(|error| {
+                tracing::warn!(%error, "Could not save screen group");
+                "The group is active, but Odyssey couldn't save it for next time. Select it again to retry.".to_owned()
+            })?;
+            return Ok(());
+        }
         let preset = if let Some(preset) = preset
             .or_else(|| saved.preset(power))
             .or_else(|| self.screen_groups.applied.map(|(_, preset)| preset))
@@ -284,6 +318,43 @@ impl DeviceHandler {
             "The group is active, but Odyssey couldn't save it for next time. Select it again to retry.".to_owned()
         })?;
         Ok(())
+    }
+
+    /// Keeps the groups released across reconnects once the tracker's settings are saved while
+    /// released, and lets them apply again once they are saved while one is in use.
+    /// Stops using the active group so the tracker's own exposure applies. The group's saved
+    /// exposure, gain and screens stay for the next `activate_screen_group`.
+    pub(super) fn release_screen_group(&mut self) -> Result<(), String> {
+        if self.held_exposure.is_some() {
+            return Err("A calibration controls this tracker's exposure right now.".into());
+        }
+        self.screen_groups.suspend(&mut self.tracker);
+        Ok(())
+    }
+
+    pub(super) async fn save_release_choice(&mut self) {
+        let Some(mut saved) = self.screen_groups.saved else {
+            return;
+        };
+        let released = self.screen_groups.suspended;
+        if saved.released == released {
+            return;
+        }
+        saved.released = released;
+        self.screen_groups.saved = Some(saved);
+        let uuid = self.device.uuid;
+        #[cfg(feature = "sim")]
+        if !crate::sim::persists(uuid) {
+            return;
+        }
+        if let Err(error) = ui_state_update_async(move |state| {
+            state.screen_groups.retain(|group| group.uuid != uuid);
+            state.screen_groups.push(saved);
+        })
+        .await
+        {
+            tracing::warn!(%error, "Could not save the screen group release");
+        }
     }
 }
 

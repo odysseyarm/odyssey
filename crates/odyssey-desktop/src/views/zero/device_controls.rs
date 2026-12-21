@@ -1,17 +1,19 @@
 //! The zero window's controls for one tracker: zero, save, undo and remove, the shot delay, and
 //! the sight offset.
 
-use gpui::component::input::{InputEvent, InputState};
+use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::{
     AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _,
-    Subscription, Window, div,
+    Subscription, Window, div, px,
 };
 use odyssey_hub_client::client::Client;
+use odyssey_hub_common::config::DEFAULT_SIGHT_ORIGIN;
 use odyssey_hub_common::device::{Availability, Device};
 use odyssey_hub_common::events::TrackingEvent;
 use tokio_util::sync::CancellationToken;
 
 use super::device_state::{DeviceState, Failure, Operation};
+use crate::components::sight_offset::{parse_origin, sight_offset};
 use crate::components::ui::{AlertKind, ButtonKind, alert, button};
 use crate::hub::Hub;
 use crate::runtime;
@@ -35,8 +37,9 @@ pub(super) struct DeviceControls {
     confirmation: Option<Operation>,
     pub(super) disconnected: CancellationToken,
     /// The hub's sight origin, or `None` while it is assumed. Meaningless until `sight_loaded`.
-    pub(super) sight_offset: Option<[f32; 2]>,
-    pub(super) sight_loaded: bool,
+    sight_offset: Option<[f32; 2]>,
+    sight_loaded: bool,
+    sight_inputs: Option<[Entity<InputState>; 2]>,
     input_events: Subscription,
 }
 
@@ -68,6 +71,7 @@ impl DeviceControls {
             disconnected: CancellationToken::new(),
             sight_offset: None,
             sight_loaded: false,
+            sight_inputs: None,
             input_events,
         };
         controls.load_shot_delay(cx);
@@ -97,6 +101,7 @@ impl DeviceControls {
         let (input, events) = Self::bind_input(self.state.shot_delay_ms(), window, cx);
         self.shot_delay_input = input;
         self.input_events = events;
+        self.sight_inputs = None;
         self.shown_revision = self.state.shot_delay_revision();
         self.ready = false;
         self.state.cancel("Stopped waiting for a shot.");
@@ -123,6 +128,8 @@ impl DeviceControls {
                 self.load_sight_offset(cx);
             } else {
                 self.disconnected.cancel();
+                self.sight_inputs = None;
+                self.sight_loaded = false;
                 self.delay_loaded = false;
                 self.delay_error =
                     Some("The tracker disconnected. Reconnect it to continue.".to_owned());
@@ -172,12 +179,32 @@ impl DeviceControls {
             || self.state.pending.is_some()
             || !self.connected
             || self.device.availability.alignment == Availability::Unavailable
+            || (operation == Operation::Save && self.sight_inputs.is_some())
         {
             return;
         }
         if operation == Operation::Apply && !self.ready {
             return;
         }
+        let origin = if operation == Operation::Apply
+            && let Some([left, below]) = &self.sight_inputs
+        {
+            match parse_origin(
+                left.read(cx).value().as_ref(),
+                below.read(cx).value().as_ref(),
+            ) {
+                Ok(origin) => Some(origin.map(|m| m as f32)),
+                Err(error) => {
+                    self.state.armed = false;
+                    self.state.error = Some(error);
+                    self.state.retry = None;
+                    cx.notify();
+                    return;
+                }
+            }
+        } else {
+            None
+        };
         let Some(client) = self.client(cx) else {
             return;
         };
@@ -191,6 +218,7 @@ impl DeviceControls {
             self.device.clone(),
             operation,
             sample,
+            origin,
             self.disconnected.clone(),
         ));
         // Keep acknowledgement handling alive even if the user explicitly leaves mid-operation.
@@ -207,6 +235,9 @@ impl DeviceControls {
             controls.update(cx, |controls, cx| {
                 let update_alignment =
                     result.is_ok() || result.as_ref().is_err_and(|failure| failure.unknown);
+                if result.is_ok() {
+                    controls.sight_inputs = None;
+                }
                 controls.state.finish(operation, result);
                 if update_alignment {
                     controls.workspace.update(cx, |workspace, cx| {
@@ -249,6 +280,65 @@ impl Render for DeviceControls {
         let busy = self.pending || self.state.pending.is_some();
         let alignment_unavailable = self.device.availability.alignment == Availability::Unavailable;
         let mut body = div().flex().flex_col().gap_3();
+        if self.sight_loaded {
+            body = body.child(sight_offset(p, self.sight_offset));
+            if let Some([left, below]) = &self.sight_inputs {
+                body = body
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .children([("Left of sight (mm)", left), ("Below sight (mm)", below)].map(
+                                |(label, input)| {
+                                    div().flex_1().min_w_0().child(label).child(
+                                        Input::new(input).disabled(busy).h(px(36.)),
+                                    )
+                                },
+                            )),
+                    )
+                    .child(div().text_sm().text_color(p.fg_muted).child(
+                        "Use negative values for right or above. Zero again to apply the offset, then select Save zero to keep it.",
+                    ))
+                    .child(
+                        button("zero-cancel-sight", "Cancel sight offset edit", ButtonKind::Ghost, p)
+                            .small()
+                            .disabled(busy)
+                            .on_click(cx.listener(|controls, _, _, cx| {
+                                controls.sight_inputs = None;
+                                controls.state.error = None;
+                                cx.notify();
+                            })),
+                    );
+            } else {
+                body = body.child(
+                    button(
+                        "zero-edit-sight",
+                        "Edit sight offset",
+                        ButtonKind::Secondary,
+                        p,
+                    )
+                    .small()
+                    .disabled(alignment_unavailable || busy || !self.connected)
+                    .on_click(cx.listener(|controls, _, window, cx| {
+                        let [x, y] = controls
+                            .sight_offset
+                            .unwrap_or_else(|| DEFAULT_SIGHT_ORIGIN.xy().into());
+                        controls.sight_inputs = Some([x, -y].map(|m| {
+                            cx.new(|cx| {
+                                let mut input = InputState::new(window, cx);
+                                input.set_value(
+                                    format!("{:.3}", f64::from(m) * 1000.0),
+                                    window,
+                                    cx,
+                                );
+                                input
+                            })
+                        }));
+                        cx.notify();
+                    })),
+                );
+            }
+        }
         if alignment_unavailable {
             body = body.child(alert(
                 AlertKind::Warning,
@@ -272,6 +362,7 @@ impl Render for DeviceControls {
                             || busy
                             || !self.connected
                             || self.state.unknown
+                            || self.sight_inputs.is_some()
                             || self.state.armed,
                     )
                     .on_click(cx.listener(|controls, _, _, cx| {

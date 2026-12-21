@@ -330,10 +330,10 @@ impl SensorSettings {
                 );
                 let own = self.groups_own_exposure;
                 div().flex().flex_col().gap_2()
-                    .when(!own && self.auto_exposure.is_none() && !self.form.loading, |panel| {
-                        panel.child("Auto exposure unavailable. Select Refresh reading to check again.")
+                    .when(self.auto_exposure.is_none() && !self.form.loading, |panel| {
+                        panel.child("Auto exposure is unavailable on this tracker or could not be read.")
                     })
-                    .children(self.auto_exposure.filter(|_| !own).map(|enabled| {
+                    .children(self.auto_exposure.map(|enabled| {
                         div().flex().flex_col().gap_2()
                             .child(Checkbox::new(SharedString::from(format!("sensor-auto-exposure-{}", self.key)))
                                 .label("Auto exposure")
@@ -344,7 +344,7 @@ impl SensorSettings {
                                 })))
                             .child(crate::components::ui::experimental(
                                 palette,
-                                "Auto exposure can make tracking stutter. Turning it on releases the screen group's fixed exposure. Select Save tracker settings to keep your choice.",
+                                "Auto exposure can make tracking stutter. Turning it on releases the active screen group. Select Save tracker settings to keep it on after the tracker reconnects. To switch back, check Use exposure from the group in use in Setup → Screen groups.",
                             ))
                     }))
                     .child(self.pag.render(&self.form.pag, show_issues, own, palette))
@@ -542,14 +542,14 @@ async fn run_operation(
                 return Some(());
             };
             let (own, live, auto) = runtime::spawn(async move {
-                if groups_own_exposure(&device).await {
-                    return (true, None, None);
-                }
-                (
-                    false,
-                    pag_live(&device).await.ok(),
-                    device.auto_exposure().await.ok(),
-                )
+                let (own, auto) =
+                    tokio::join!(groups_own_exposure(&device), device.auto_exposure());
+                let live = if own {
+                    None
+                } else {
+                    pag_live(&device).await.ok()
+                };
+                (own, live, auto.ok())
             })
             .await
             .unwrap_or_default();
@@ -630,7 +630,7 @@ async fn run_operation(
     }
 }
 
-/// Whether screen groups set this tracker's exposure and gain: it supports them and has one.
+/// Whether screen groups set this tracker's exposure and gain: it supports them and one is in use.
 /// A tracker that can't say, such as one on old firmware, keeps its own exposure fields.
 async fn groups_own_exposure(device: &odyssey_hub_client::client::DeviceClient) -> bool {
     let Ok(mut updates) = device.subscribe_screen_groups().await else {
@@ -638,6 +638,12 @@ async fn groups_own_exposure(device: &odyssey_hub_client::client::DeviceClient) 
     };
     matches!(
         tokio::time::timeout(std::time::Duration::from_secs(2), updates.next()).await,
-        Ok(Some(Ok(reply))) if reply.presets_supported && !reply.groups.is_empty()
+        Ok(Some(Ok(reply)))
+            if reply.presets_supported
+                && !reply.exposure_released
+                && reply
+                    .groups
+                    .iter()
+                    .any(|group| Some(group.power) == reply.active_power && group.preset.is_some())
     )
 }
