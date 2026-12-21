@@ -71,7 +71,7 @@ impl Fit {
 pub enum FitError {
     #[error("Use a flat display and hold steady at each target.")]
     Input,
-    #[error("Match the six marker guides and keep the tracker within 30° of level.")]
+    #[error("Match the six marker guides and keep the tracker within 45° of level.")]
     Layout,
     #[error("Step closer and farther away, and tilt the tracker both ways when prompted.")]
     Motion,

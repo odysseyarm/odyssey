@@ -61,7 +61,27 @@ pub(crate) enum DeviceTaskMessage {
         reply: Reply<()>,
     },
     SaveZero,
-    SubscribeAims(Reply<watch::Receiver<Option<[Point2<f32>; 6]>>>),
+    /// Lets a calibration change the exposure until [`Self::ReleaseExposure`]. Answers with
+    /// the setting the tracker has now.
+    HoldExposure {
+        reply: Reply<odyssey_hub_common::config::ScreenExposurePreset>,
+    },
+    /// Writes exposure and gain while a hold is open.
+    SetHeldExposure {
+        preset: odyssey_hub_common::config::ScreenExposurePreset,
+        reply: Reply<()>,
+    },
+    /// Puts back the exposure a [`Self::HoldExposure`] replaced.
+    ReleaseExposure {
+        reply: Reply<()>,
+    },
+    SubscribeAims(Reply<watch::Receiver<super::tracking::AimView>>),
+    SubscribeScreenGroups(Reply<watch::Receiver<odyssey_hub_server_interface::ScreenGroupsReply>>),
+    ActivateScreenGroup {
+        power: odyssey_common::MarkerPower,
+        preset: Option<odyssey_hub_common::config::ScreenExposurePreset>,
+        reply: Reply<()>,
+    },
     SaveAimCalibration {
         screen_id: u8,
         /// `None` stores only `zero`, for a screen that is already calibrated.

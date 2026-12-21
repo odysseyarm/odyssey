@@ -139,6 +139,29 @@ impl SensorSettings {
         cx.notify();
     }
 
+    /// Moves the form's exposure and gain `step` rungs along the brightness scale. Empty or
+    /// invalid fields start from the setting a tracker ships with.
+    fn step_brightness(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::views::calibrate::manual::brightness::{LADDER, nearest};
+        let exposure = self
+            .form
+            .pag
+            .exposure_us
+            .trim()
+            .parse::<u16>()
+            .unwrap_or(4000);
+        let gain = self.form.pag.gain.trim().parse::<u8>().unwrap_or(4);
+        let next = nearest(exposure, gain)
+            .saturating_add_signed(step)
+            .min(LADDER.len() - 1);
+        let (exposure, gain) = LADDER[next];
+        self.form.pag.exposure_us = exposure.to_string();
+        self.form.pag.gain = gain.to_string();
+        self.form.pag_force_current = true;
+        self.pag.push(&self.form.pag, window, cx);
+        cx.notify();
+    }
+
     fn send(&self, operation: SettingsOperation) {
         // The queue task lives as long as `self`, so a failed send only means
         // the panel is being torn down.
@@ -334,6 +357,16 @@ impl SensorSettings {
                     .child(self.pag.render(&self.form.pag, show_issues, palette))
                     .child(div().flex().items_center().flex_wrap().gap_2().text_sm()
                         .child(label)
+                        .child(Button::new(SharedString::from(format!("sensor-dimmer-{}", self.key)))
+                            .label("Dimmer")
+                            .tooltip("Step exposure and gain along one brightness scale. Try or save them when you're ready.")
+                            .small().outline().disabled(self.form.loading)
+                            .on_click(cx.listener(|this, _, window, cx| this.step_brightness(-1, window, cx))))
+                        .child(Button::new(SharedString::from(format!("sensor-brighter-{}", self.key)))
+                            .label("Brighter")
+                            .tooltip("Step exposure and gain along one brightness scale. Try or save them when you're ready.")
+                            .small().outline().disabled(self.form.loading)
+                            .on_click(cx.listener(|this, _, window, cx| this.step_brightness(1, window, cx))))
                         .child(Button::new(SharedString::from(format!("sensor-use-current-{}", self.key)))
                             .label("Use current values")
                             .tooltip("Copy exposure and gain into the fields. Try or save them when you're ready.")

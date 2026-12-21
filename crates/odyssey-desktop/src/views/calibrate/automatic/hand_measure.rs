@@ -387,7 +387,7 @@ impl HandMeasure {
     /// keyboard, or the window lost.
     fn on_pattern_event(&mut self, event: PatternEvent, cx: &mut Context<Self>) {
         match event {
-            PatternEvent::Capture => {}
+            PatternEvent::Capture | PatternEvent::Brightness(_) => {}
             PatternEvent::Nudge(steps) => self.nudge_card(steps, cx),
             PatternEvent::Lost(loss) => self.on_lost(loss, cx),
         }

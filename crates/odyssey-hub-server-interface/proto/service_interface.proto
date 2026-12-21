@@ -40,6 +40,15 @@ service Internal {
   rpc GetSightOffset(Device) returns (SightOffsetReply) {}
   // Keeps the active sight translation. Desktop supplies only a target and optional pose.
   rpc Rezero(ZeroRequest) returns (EmptyReply) {}
+  rpc SubscribeScreenGroups(Device) returns (stream ScreenGroupsReply) {}
+  rpc ActivateScreenGroup(ActivateScreenGroupRequest) returns (EmptyReply) {}
+  // Lets a calibration adjust the tracker's exposure and gain. The first reply is the setting at
+  // the start. When the stream ends, the tracker gets that setting back.
+  rpc HoldCalibrationExposure(Device) returns (stream ExposureState) {}
+  // Writes exposure and gain while a hold is open. Fails without one.
+  rpc SetCalibrationExposure(SetCalibrationExposureRequest) returns (EmptyReply) {}
+  // The spots the tracker sees, at most ten times a second, for guidance while aiming.
+  rpc SubscribeMarkerView(Device) returns (stream MarkerView) {}
   rpc GetAccessoryRadios(EmptyRequest) returns (AccessoryRadiosReply) {}
   rpc SubscribeAccessoryRadios(EmptyRequest) returns (stream AccessoryRadiosReply) {}
   rpc EnrollAccessory(EnrollAccessoryRequest) returns (EmptyReply) {}
@@ -138,6 +147,47 @@ enum DeviceGate {
 enum MarkerPower {
   MARKER_POWER_LOW = 0; // Two-wire markers. Also what an old client that sets nothing means.
   MARKER_POWER_HIGH = 1; // Third wire connected.
+}
+
+message ScreenGroupsReply {
+  optional MarkerPower active_power = 1;
+  repeated ScreenGroup groups = 2;
+  bool presets_supported = 3;
+  repeated uint32 detected_screens = 4;
+  optional string apply_error = 5;
+}
+
+message ScreenGroup {
+  MarkerPower power = 1;
+  repeated uint32 screen_ids = 2;
+  TrackingExposurePreset preset = 3;
+}
+
+message TrackingExposurePreset {
+  uint32 exposure_us = 1;
+  uint32 gain = 2;
+}
+
+message ExposureState {
+  uint32 exposure_us = 1;
+  uint32 gain = 2;
+}
+
+message SetCalibrationExposureRequest {
+  Device device = 1;
+  uint32 exposure_us = 2;
+  uint32 gain = 3;
+}
+
+message MarkerView {
+  // Every reported spot, in 0..1 of the image width and height, origin at the top left.
+  repeated Vector2 spots = 1;
+}
+
+message ActivateScreenGroupRequest {
+  Device device = 1;
+  MarkerPower power = 2;
+  TrackingExposurePreset preset = 3;
 }
 
 enum DfuMode {

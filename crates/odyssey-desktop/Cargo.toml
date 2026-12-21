@@ -34,6 +34,7 @@ odyssey-common = { path = "../odyssey-common" }
 odyssey-hub-client = { workspace = true }
 odyssey-hub-common = { workspace = true }
 odyssey-hub-server = { workspace = true }
+odyssey-hub-server-interface = { workspace = true }
 odyssey-sim = { path = "../odyssey-sim", optional = true }
 tokio-util = { workspace = true, features = ["rt"] }
 image = "0.25.6"

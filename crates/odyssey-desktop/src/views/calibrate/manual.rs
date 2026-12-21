@@ -3,7 +3,11 @@
 //! The fit is saved as the screen's calibration and the tracker's zero. In sight-only mode it
 //! calibrates just the tracker's sight offset against the display's saved calibration.
 
+pub(crate) mod brightness;
+mod guide;
 mod hold;
+
+use std::sync::Arc;
 
 use futures::StreamExt as _;
 use gpui::component::input::{Input, InputState};
@@ -21,6 +25,7 @@ use odyssey_hub_common::device::Device;
 use tokio::sync::{mpsc, watch};
 use tokio_util::task::AbortOnDropHandle;
 
+use self::guide::guidance;
 use self::hold::{Hold, MAX_GAP};
 use crate::components::marker_power::marker_power_choice;
 use crate::components::screen_picker::ScreenPicker;
@@ -36,7 +41,7 @@ use crate::views::calibrate::automatic::hand_measure::{
 };
 use crate::views::calibrate::automatic::kind::Finding;
 use crate::views::calibrate::automatic::pattern_window::{
-    self, PatternDisplay, PatternEvent, PatternLoss, PatternMode,
+    self, BrightnessView, PatternDisplay, PatternEvent, PatternLoss, PatternMode,
 };
 use crate::views::calibrate::automatic::reference::{self, Method, Unit};
 use crate::views::calibrate::automatic::screens::{SCREEN_COUNT, screen_label};
@@ -55,6 +60,40 @@ struct Session {
     guessed: bool,
     index: usize,
     fit: Option<Fit>,
+}
+
+/// What the capture task tells the target on the display about the aim in progress.
+#[derive(Clone, PartialEq)]
+struct AimState {
+    index: usize,
+    status: &'static str,
+    progress: f32,
+    /// Every spot the tracker sees, as fractions of its image, from the top left.
+    spots: Vec<[f32; 2]>,
+    /// How to move to fit all six markers in view, while they are not.
+    guide: Option<String>,
+    /// Position on the brightness scale, when the tracker lets the player change it.
+    brightness: Option<usize>,
+}
+
+/// What the aim loop learns outside the reports it reads.
+#[derive(Clone, Default)]
+struct Live {
+    spots: Vec<[f32; 2]>,
+    brightness: Option<usize>,
+}
+
+impl AimState {
+    fn new(index: usize, status: &'static str) -> Self {
+        Self {
+            index,
+            status,
+            progress: 0.0,
+            spots: Vec::new(),
+            guide: None,
+            brightness: None,
+        }
+    }
 }
 
 pub(crate) struct ManualView {
@@ -81,6 +120,7 @@ pub(crate) struct ManualView {
     error: Option<String>,
     marker_light: Option<AbortOnDropHandle<()>>,
     capture: Option<Task<()>>,
+    live: Option<Arc<watch::Sender<Live>>>,
     events: Option<Task<()>>,
 }
 
@@ -149,6 +189,7 @@ impl ManualView {
             error: None,
             marker_light: None,
             capture: None,
+            live: None,
             events: None,
         };
         view.read_size(window, cx);
@@ -277,6 +318,9 @@ impl ManualView {
                     sight_only: true,
                     status: "Aim at the dot".into(),
                     progress: 0.0,
+                    spots: Vec::new(),
+                    guide: None,
+                    brightness: None,
                 }
             } else {
                 PatternMode::ManualPlacement
@@ -305,6 +349,7 @@ impl ManualView {
                     }
                 }
                 PatternEvent::Nudge(_) => {}
+                PatternEvent::Brightness(step) => this.change_brightness(step, cx),
             }).is_err() {
                 break;
             }
@@ -368,7 +413,9 @@ impl ManualView {
             session.size_m,
             session.guessed,
         );
-        let (tx, mut rx) = watch::channel((0, "Aim at the dot", 0.0));
+        let live = Arc::new(watch::Sender::new(Live::default()));
+        self.live = Some(Arc::clone(&live));
+        let (tx, mut rx) = watch::channel(AimState::new(0, "Aim at the dot"));
         let pending = AbortOnDropHandle::new(runtime::spawn(async move {
             let screen = if sight_only {
                 Some(
@@ -394,6 +441,28 @@ impl ManualView {
             } else {
                 None
             };
+            // The player may tune brightness during the aims. The tracker gets its own setting
+            // back when the hold drops. Firmware without fixed exposure just has no control.
+            let exposure = match tracker.hold_calibration_exposure().await {
+                Ok((hold, exposure_us, gain)) => {
+                    live.send_modify(|live| {
+                        live.brightness = Some(brightness::nearest(exposure_us, gain));
+                    });
+                    Some(hold)
+                }
+                Err(error) => {
+                    tracing::info!(%error, "Brightness control is unavailable for this tracker");
+                    None
+                }
+            };
+            if let Ok(mut view) = tracker.subscribe_marker_view().await {
+                let live = Arc::clone(&live);
+                runtime::spawn(async move {
+                    while let Some(Ok(spots)) = view.next().await {
+                        live.send_modify(|live| live.spots = spots);
+                    }
+                });
+            }
             let ticks = ticks.map(Point2::from);
             let layout = match &screen {
                 Some(screen) => screen.object_points.map(|p| p.xy().cast::<f64>()),
@@ -416,7 +485,15 @@ impl ManualView {
                         Err(_) => None,
                     };
                     let update = hold.observe(&step, &layout, frame, std::time::Instant::now());
-                    let state = (index, update.status, update.progress);
+                    let Live { spots, brightness } = live.borrow().clone();
+                    let state = AimState {
+                        index,
+                        status: update.status,
+                        progress: update.progress,
+                        guide: guidance(&spots),
+                        spots,
+                        brightness,
+                    };
                     tx.send_if_modified(|previous| {
                         if *previous == state {
                             return false;
@@ -432,6 +509,7 @@ impl ManualView {
                 }
             }
             drop(frames);
+            drop(exposure);
             drop(tx);
             let fit = match screen {
                 Some(screen) => manual::solve_sight(&screen, &samples),
@@ -453,7 +531,14 @@ impl ManualView {
         }));
         self.capture = Some(cx.spawn(async move |this, cx| {
             while rx.changed().await.is_ok() {
-                let (index, status, progress) = *rx.borrow_and_update();
+                let AimState {
+                    index,
+                    status,
+                    progress,
+                    spots,
+                    guide,
+                    brightness,
+                } = rx.borrow_and_update().clone();
                 if this
                     .update(cx, |this, cx| {
                         if let Some(pattern) = &this.pattern {
@@ -463,6 +548,13 @@ impl ManualView {
                                     sight_only,
                                     status: status.into(),
                                     progress,
+                                    spots,
+                                    guide: guide.map(Into::into),
+                                    brightness: brightness.map(|level| BrightnessView {
+                                        level,
+                                        levels: brightness::LADDER.len(),
+                                        label: brightness::label(level).into(),
+                                    }),
                                 },
                                 cx,
                             );
@@ -497,6 +589,37 @@ impl ManualView {
                 cx.notify();
             });
         }));
+    }
+
+    /// Moves the tracker `step` rungs along the brightness scale.
+    fn change_brightness(&mut self, step: i32, cx: &mut Context<Self>) {
+        let (Some(live), Some(session), Some(client)) =
+            (self.live.clone(), &self.session, self.hub.read(cx).client())
+        else {
+            return;
+        };
+        let Some(before) = live.borrow().brightness else {
+            return;
+        };
+        let last = brightness::LADDER.len() - 1;
+        let next = before.saturating_add_signed(step as isize).min(last);
+        if next == before {
+            return;
+        }
+        live.send_modify(|live| live.brightness = Some(next));
+        let tracker = client.device(session.device.clone());
+        let (exposure_us, gain) = brightness::LADDER[next];
+        runtime::spawn(async move {
+            if let Err(error) = tracker.set_calibration_exposure(exposure_us, gain).await {
+                tracing::warn!(%error, "The tracker did not take the brightness change");
+                // Keep the position of the last setting the tracker took.
+                live.send_modify(|live| {
+                    if live.brightness == Some(next) {
+                        live.brightness = Some(before);
+                    }
+                });
+            }
+        });
     }
 
     fn close_pattern(&mut self, cx: &mut App) {

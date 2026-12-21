@@ -156,6 +156,38 @@ pub struct UiState {
     pub reduce_motion: Option<bool>,
     /// The user has seen that closing the window leaves Odyssey running in the tray.
     pub tray_notice_seen: bool,
+    pub screen_groups: Vec<TrackerScreenGroups>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ScreenExposurePreset {
+    pub exposure_us: u16,
+    pub gain: u8,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct TrackerScreenGroups {
+    pub uuid: [u8; 6],
+    pub active: odyssey_common::MarkerPower,
+    pub low: Option<ScreenExposurePreset>,
+    pub high: Option<ScreenExposurePreset>,
+}
+
+impl TrackerScreenGroups {
+    pub fn preset(self, power: odyssey_common::MarkerPower) -> Option<ScreenExposurePreset> {
+        match power {
+            odyssey_common::MarkerPower::Low => self.low,
+            odyssey_common::MarkerPower::High => self.high,
+        }
+    }
+
+    pub fn activate(&mut self, power: odyssey_common::MarkerPower, preset: ScreenExposurePreset) {
+        self.active = power;
+        match power {
+            odyssey_common::MarkerPower::Low => self.low = Some(preset),
+            odyssey_common::MarkerPower::High => self.high = Some(preset),
+        }
+    }
 }
 
 /// What a display is, as far as calibration cares: a flat panel has a known
@@ -875,6 +907,15 @@ mod tests {
                 uuid: [7; 6],
                 app_version: "0.1.3".into(),
                 reason: FirmwareFailure::MotionSensor,
+            }],
+            screen_groups: vec![TrackerScreenGroups {
+                uuid: [7; 6],
+                active: odyssey_common::MarkerPower::High,
+                low: None,
+                high: Some(ScreenExposurePreset {
+                    exposure_us: 200,
+                    gain: 4,
+                }),
             }],
         };
 

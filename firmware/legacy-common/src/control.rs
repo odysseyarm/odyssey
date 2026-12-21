@@ -107,6 +107,9 @@ impl Control {
                 for endpoint in rpc::TRACKER_ENDPOINT_KEYS {
                     if *endpoint == key::<ep::VendorEp>()
                         || *endpoint == key::<ep::MarkerHintEp>()
+                        || *endpoint == key::<ep::GetAutoExposureEp>()
+                        || *endpoint == key::<ep::SetAutoExposureEp>()
+                        || *endpoint == key::<ep::SetTrackingExposureEp>()
                         || (*endpoint == key::<ep::OtaEp>() && self.ota.is_none())
                         || (*endpoint == key::<ep::NrfDfuEp>()
                             && (self.ota.is_none() || !matches!(link, Link::Usb { .. })))
@@ -193,6 +196,10 @@ impl Control {
             }
             // Legacy sensors take no marker hints, and there are no vendor messages.
             Request::MarkerHint(_) | Request::Vendor(_) => Handled::answer(Err(Error::Unsupported)),
+            Request::GetAutoExposure | Request::SetAutoExposure(_) => {
+                Handled::answer(Err(Error::Unsupported))
+            }
+            Request::SetTrackingExposure(_) => Handled::answer(Err(Error::Unsupported)),
             sensor @ (Request::WriteRegister(_)
             | Request::ReadRegister(_)
             | Request::StreamUpdate(_)

@@ -49,6 +49,16 @@ pub struct MarkerHold(
     tonic::Streaming<proto::EmptyReply>,
 );
 
+/// Lets a calibration tune a tracker's exposure while it lives. See
+/// [`DeviceClient::hold_calibration_exposure`].
+///
+/// Since: Unreleased.
+#[derive(Debug)]
+pub struct ExposureHold(
+    #[expect(dead_code, reason = "dropping the stream ends the hold")]
+    tonic::Streaming<proto::ExposureState>,
+);
+
 /// One stored BLE bond of a unit.
 ///
 /// Since: Unreleased.
@@ -1064,6 +1074,125 @@ impl DeviceClient {
                 .map_err(|_rays| invalid_reply("expected six marker rays"))?;
             Ok(Some(rays.map(|p| [f64::from(p.x), f64::from(p.y)])))
         }))
+    }
+
+    /// Streams every spot the tracker sees, as fractions of its image width and height from the
+    /// top left, at most ten times a second.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the subscription cannot open or is interrupted.
+    ///
+    /// Since: Unreleased.
+    pub async fn subscribe_marker_view(
+        &self,
+    ) -> Result<
+        impl futures::Stream<Item = Result<Vec<[f32; 2]>, RpcError>> + Unpin + use<>,
+        RpcError,
+    > {
+        let stream = self
+            .internal
+            .clone()
+            .subscribe_marker_view(self.device.clone())
+            .await?
+            .into_inner();
+        Ok(stream.map(|view| Ok(view?.spots.iter().map(|p| [p.x, p.y]).collect())))
+    }
+
+    /// Lets a calibration tune this tracker's exposure through
+    /// [`Self::set_calibration_exposure`] until the returned hold is dropped, which restores the
+    /// setting the tracker had. Also returns that setting as microseconds and a gain register
+    /// value.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the tracker can't be read or is busy.
+    ///
+    /// Since: Unreleased.
+    pub async fn hold_calibration_exposure(&self) -> Result<(ExposureHold, u16, u8), RpcError> {
+        let mut stream = self
+            .internal
+            .clone()
+            .hold_calibration_exposure(self.device.clone())
+            .await?
+            .into_inner();
+        let start = stream
+            .message()
+            .await?
+            .ok_or_else(|| invalid_reply("the exposure hold sent no setting"))?;
+        let exposure_us = u16::try_from(start.exposure_us)
+            .map_err(|_error| invalid_reply("exposure out of range"))?;
+        let gain = u8::try_from(start.gain).map_err(|_error| invalid_reply("gain out of range"))?;
+        Ok((ExposureHold(stream), exposure_us, gain))
+    }
+
+    /// Writes exposure and gain while a hold from [`Self::hold_calibration_exposure`] is open.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if there is no hold or the tracker refuses the setting.
+    ///
+    /// Since: Unreleased.
+    pub async fn set_calibration_exposure(
+        &self,
+        exposure_us: u16,
+        gain: u8,
+    ) -> Result<(), RpcError> {
+        self.internal
+            .clone()
+            .set_calibration_exposure(proto::SetCalibrationExposureRequest {
+                device: Some(self.device.clone()),
+                exposure_us: exposure_us.into(),
+                gain: gain.into(),
+            })
+            .await?;
+        Ok(())
+    }
+
+    /// Streams screen groups and optical checks for this tracker.
+    ///
+    /// # Errors
+    ///
+    /// Returns an RPC error if the subscription cannot open or is interrupted.
+    ///
+    /// Since: Unreleased.
+    pub async fn subscribe_screen_groups(
+        &self,
+    ) -> Result<
+        impl futures::Stream<Item = Result<proto::ScreenGroupsReply, RpcError>> + Unpin + use<>,
+        RpcError,
+    > {
+        let stream = self
+            .internal
+            .clone()
+            .subscribe_screen_groups(self.device.clone())
+            .await?
+            .into_inner();
+        Ok(stream.map(|reply| reply.map_err(Into::into)))
+    }
+
+    /// Applies a fixed exposure before switching this tracker's active screen group.
+    /// `None` reuses the group's saved preset.
+    ///
+    /// # Errors
+    ///
+    /// Returns an RPC error if the preset cannot be applied or saved.
+    ///
+    /// Since: Unreleased.
+    pub async fn activate_screen_group(
+        &self,
+        power: proto::MarkerPower,
+        preset: Option<proto::TrackingExposurePreset>,
+    ) -> Result<(), RpcError> {
+        self.internal
+            .clone()
+            .activate_screen_group(proto::ActivateScreenGroupRequest {
+                device: Some(self.device.clone()),
+                power: power.into(),
+                preset,
+            })
+            .await?;
+        Ok(())
     }
 
     /// Saves a flat, upright screen and this tracker's fitted sight line together.

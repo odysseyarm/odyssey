@@ -77,12 +77,19 @@ impl PatternView {
             return;
         }
         let card = matches!(self.mode, PatternMode::Card { .. });
+        let manual_aim = matches!(self.mode, PatternMode::ManualAim { .. });
         let nudge = |steps: i32| {
             let _ = self.events.send(PatternEvent::Nudge(steps));
         };
         match event.keystroke.key.as_str() {
             "escape" => window.remove_window(),
             "enter" if helper_picture => window.remove_window(),
+            "up" if manual_aim => {
+                let _ = self.events.send(PatternEvent::Brightness(1));
+            }
+            "down" if manual_aim => {
+                let _ = self.events.send(PatternEvent::Brightness(-1));
+            }
             "up" | "right" if card => nudge(1),
             "down" | "left" if card => nudge(-1),
             "pageup" if card => nudge(CARD_BIG_STEPS),
@@ -115,7 +122,19 @@ impl Render for PatternView {
                 sight_only,
                 ref status,
                 progress,
-            } => manual_aim_picture(scale, index, sight_only, status.clone(), progress),
+                ref spots,
+                ref guide,
+                ref brightness,
+            } => manual_aim_picture(
+                scale,
+                index,
+                sight_only,
+                status.clone(),
+                progress,
+                spots,
+                guide.clone(),
+                brightness.as_ref(),
+            ),
             PatternMode::Black => div().into_any_element(),
             PatternMode::Ruler {
                 line_px,

@@ -114,12 +114,19 @@ pub(super) fn pattern_picture(pattern: Rc<Pattern>) -> AnyElement {
     .into_any_element()
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one picture of one aim, with each live part passed separately"
+)]
 pub(super) fn manual_aim_picture(
     scale: Scale,
     index: usize,
     sight_only: bool,
     status: gpui::SharedString,
     progress: f32,
+    spots: &[[f32; 2]],
+    guide: Option<gpui::SharedString>,
+    brightness: Option<&super::mode::BrightnessView>,
 ) -> AnyElement {
     let palette = Palette::for_appearance(WindowAppearance::Dark);
     let aim = crate::views::calibrate::manual::aim(sight_only, index);
@@ -190,8 +197,8 @@ pub(super) fn manual_aim_picture(
         _ => 2,
     };
     let tilt = match aim.tilt {
-        -25 => "Tilt 25° left",
-        25 => "Tilt 25° right",
+        -25 => "Tilt about 25° left",
+        25 => "Tilt about 25° right",
         _ => "Keep level",
     };
     let tracker = svg()
@@ -303,10 +310,31 @@ pub(super) fn manual_aim_picture(
                 .child(directions)
                 .child(
                     div()
-                        .text_2xl()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(color)
-                        .child(status),
+                        .flex()
+                        .items_center()
+                        .gap_4()
+                        .when(spots.len() != MARKERS, |row| {
+                            row.child(tracker_view(spots, &palette))
+                        })
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .max_w(px(VIEWFINDER_TEXT_WIDTH))
+                                .child(
+                                    div()
+                                        .text_2xl()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(color)
+                                        .child(status),
+                                )
+                                .children(brightness.map(|b| brightness_control(b, &palette)))
+                                .children(
+                                    guide
+                                        .map(|text| div().text_color(palette.fg_muted).child(text)),
+                                ),
+                        ),
                 ),
         )
         .child(
@@ -316,6 +344,109 @@ pub(super) fn manual_aim_picture(
                 .right(px(24.))
                 .text_color(palette.fg_muted)
                 .child("Esc to cancel"),
+        )
+        .into_any_element()
+}
+
+/// The brightness position as a row of steps, with the setting behind it and the keys.
+fn brightness_control(brightness: &super::mode::BrightnessView, palette: &Palette) -> AnyElement {
+    div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .child(
+                    div()
+                        .mr_2()
+                        .text_color(palette.fg_muted)
+                        .child("Brightness"),
+                )
+                .children((0..brightness.levels).map(|step| {
+                    div().h(px(10.)).w(px(10.)).rounded_full().bg(
+                        match step.cmp(&brightness.level) {
+                            std::cmp::Ordering::Equal => palette.accent,
+                            std::cmp::Ordering::Less => palette.fg_faint,
+                            std::cmp::Ordering::Greater => palette.line_strong,
+                        },
+                    )
+                })),
+        )
+        .child(
+            div()
+                .text_sm()
+                .text_color(palette.fg_muted)
+                .child(format!("{}. Up and Down keys change it.", brightness.label)),
+        )
+        .into_any_element()
+}
+
+/// Size of the picture of what the tracker sees, in pixels. It keeps the sensor's 4:3 shape.
+const VIEWFINDER_WIDTH: f32 = 160.0;
+const VIEWFINDER_HEIGHT: f32 = 120.0;
+const VIEWFINDER_TEXT_WIDTH: f32 = 360.0;
+/// Radius of the dot drawn for each spot, in pixels.
+const SPOT_RADIUS: f32 = 4.0;
+/// The number of markers a screen shows.
+const MARKERS: usize = 6;
+
+/// What the tracker sees, as a small frame with a dot for each spot. The dots are green when
+/// exactly the six markers are in view, and amber while a marker is missing or extra spots are.
+fn tracker_view(spots: &[[f32; 2]], palette: &Palette) -> AnyElement {
+    let spots = spots.to_vec();
+    let dot = if spots.len() == MARKERS {
+        palette.success
+    } else {
+        palette.warning
+    };
+    let border = palette.line_strong;
+    div()
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap_1()
+        .child(
+            div()
+                .w(px(VIEWFINDER_WIDTH))
+                .h(px(VIEWFINDER_HEIGHT))
+                .rounded(px(RADIUS_LG / 2.0))
+                .border_1()
+                .border_color(border)
+                .bg(palette.surface)
+                .child(
+                    canvas(
+                        move |_, _, _| (),
+                        move |bounds: Bounds<Pixels>, (), window, _| {
+                            for [x, y] in &spots {
+                                let center = point(
+                                    bounds.origin.x + bounds.size.width * x.clamp(0.0, 1.0),
+                                    bounds.origin.y + bounds.size.height * y.clamp(0.0, 1.0),
+                                );
+                                let radius = px(SPOT_RADIUS);
+                                window.paint_quad(
+                                    fill(
+                                        Bounds::new(
+                                            point(center.x - radius, center.y - radius),
+                                            size(radius * 2.0, radius * 2.0),
+                                        ),
+                                        dot,
+                                    )
+                                    .corner_radii(Corners::all(radius)),
+                                );
+                            }
+                        },
+                    )
+                    .size_full(),
+                ),
+        )
+        .child(
+            div()
+                .text_sm()
+                .text_color(palette.fg_muted)
+                .child("What the tracker sees"),
         )
         .into_any_element()
 }

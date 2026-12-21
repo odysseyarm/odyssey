@@ -45,15 +45,21 @@ impl MarkerPower {
 
     /// Radiant intensity in mW/sr at [`Self::drive_ma`], on axis.
     ///
+    /// The low-power LED is the Würth Elektronik 15414185AA211 (WL-SITW). Its datasheet lists
+    /// 15 and 40 mW/sr at 100 mA, and this uses 40. The radiant intensity curve rises about
+    /// linearly with current, so 20 mA gives 8 mW/sr.
+    ///
     /// The high-power enclosure CAD names the OSRAM SFH 4716AS A01. Its datasheet gives
-    /// 280 mW/sr typical at 1 A for a 10 ms pulse. This estimate scales that value linearly
-    /// to 380 mA. The low-power part is unidentified, so its 5.4 mW/sr is an assumption.
+    /// 280 mW/sr typical at 1 A for a 10 ms pulse, and this scales that value linearly to
+    /// 380 mA. The part number comes from a CAD file name, not from the board's parts list.
+    ///
     /// These values predict a relative screen change, not the camera's absolute exposure.
+    /// Neither has been measured on a tracker.
     ///
     /// Since: Unreleased.
     pub const fn radiant_intensity_mw_sr(self) -> f32 {
         match self {
-            Self::Low => 5.4,
+            Self::Low => 40.0 * self.drive_ma() / 100.0,
             Self::High => 280.0 * self.drive_ma() / 1000.0,
         }
     }

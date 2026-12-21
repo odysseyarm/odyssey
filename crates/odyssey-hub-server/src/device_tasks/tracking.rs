@@ -27,9 +27,12 @@ use nalgebra::{
     UnitQuaternion, UnitVector3, Vector2, Vector3,
 };
 use odyssey_autocalib::session::{Correction, MovedMarker, save_correction};
-use odyssey_common::ros_opencv_intrinsics_type_convert;
+use odyssey_common::{MarkerPower, ros_opencv_intrinsics_type_convert};
 use odyssey_cv::dynamic_calibration::{CalibrationEstimator, Intrinsics, MARKERS, Refinement};
-use odyssey_cv::foveated::{FoveatedAimpointState, GapNoise, Marker, MarkerMatching};
+use odyssey_cv::foveated::{
+    FoveatedAimpointState, GapNoise, Marker, MarkerMatching,
+    identify_markers_from_screen_calibration,
+};
 use odyssey_cv::{helpers as ats_helpers, to_normalized_image_coordinates, undistort_points};
 use odyssey_hub_common::device::Device;
 use odyssey_hub_common::events::{
@@ -58,6 +61,20 @@ const IMU_GAP_NOISE: GapNoise = GapNoise {
     angular_rate_variance: 0.25,
     angular_acceleration_psd: 100.0,
 };
+
+/// What an aim subscriber sees of one marker report.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct AimView {
+    /// The six undistorted marker rays divided by z, when the report holds exactly six spots.
+    pub(crate) rays: Option<[Point2<f32>; MARKERS]>,
+    /// The reported spots, in 0..1 of the image width and height with the origin at the top left.
+    pub(crate) visible: ArrayVec<Point2<f32>, { Self::MAX_VISIBLE }>,
+}
+
+impl AimView {
+    /// The sensor reports at most this many spots in one frame.
+    pub(crate) const MAX_VISIBLE: usize = 16;
+}
 
 /// Optics of one unit: both cameras and the transform between them.
 #[derive(Debug)]
@@ -103,12 +120,38 @@ pub(super) struct DeviceTracker {
     /// Expected brightness of the markers the filter tracks (`MarkerHint::brightness`), from the
     /// screen's marker power and the distance to its markers. Zero until the filter tracks.
     marker_brightness: u32,
-    aim_frames: watch::Sender<Option<[Point2<f32>; MARKERS]>>,
+    screen_scope: ScreenScope,
+    corrected_screen: Option<u8>,
+    aim_frames: watch::Sender<AimView>,
     /// The latest matched near-field frame, kept so a zero can record what the camera saw.
     last_frame: Option<SeenFrame>,
     zero_anchor: Option<ZeroAnchor>,
     /// Zero rotation recomputed after a refinement, written to the offsets on the next raycast.
     pending_zero: Option<UnitQuaternion<f32>>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum ScreenScope {
+    #[default]
+    Automatic,
+    Group(MarkerPower),
+    Inactive,
+}
+
+impl ScreenScope {
+    pub(super) fn power(self, screens: &ScreenCalibrationList) -> Option<MarkerPower> {
+        match self {
+            Self::Automatic => [MarkerPower::Low, MarkerPower::High]
+                .into_iter()
+                .find(|power| {
+                    screens
+                        .iter()
+                        .any(|(_, screen)| screen.marker_power == *power)
+                }),
+            Self::Group(power) => Some(power),
+            Self::Inactive => None,
+        }
+    }
 }
 
 #[cfg(all(test, feature = "sim"))]
@@ -145,6 +188,7 @@ struct ZeroAnchor {
 struct NearFieldRefinement {
     /// The server's list this state was built against, compared by pointer.
     source: Option<Arc<ScreenCalibrationList>>,
+    scoped: Option<Arc<ScreenCalibrationList>>,
     /// `source` with the accepted marker positions. `None` until an estimate is accepted.
     calibrations: Option<Arc<ScreenCalibrationList>>,
     /// Collects frames until it can solve. Dropped after each accepted refinement and replaced
@@ -225,7 +269,9 @@ impl DeviceTracker {
             refinement: NearFieldRefinement::default(),
             hints: MarkerHintSender::default(),
             marker_brightness: 0,
-            aim_frames: watch::Sender::new(None),
+            screen_scope: ScreenScope::Automatic,
+            corrected_screen: None,
+            aim_frames: watch::Sender::new(AimView::default()),
             last_frame: None,
             zero_anchor: None,
             pending_zero: None,
@@ -259,20 +305,20 @@ impl DeviceTracker {
     }
 
     pub(super) fn set_cameras(&mut self, cameras: CameraModels) {
-        let _ = self.aim_frames.send(None);
+        let _ = self.aim_frames.send(AimView::default());
         self.configured_near_field = cameras.near_field.clone();
         self.cameras = cameras;
         self.refinement = NearFieldRefinement::default();
     }
 
-    pub(super) fn subscribe_aims(&self) -> watch::Receiver<Option<[Point2<f32>; MARKERS]>> {
+    pub(super) fn subscribe_aims(&self) -> watch::Receiver<AimView> {
         self.aim_frames.subscribe()
     }
 
     fn publish_aim(&self, points: &[Point2<f32>], near: &[Marker]) {
         let camera = &self.configured_near_field;
         let focal = camera.p.m11.min(camera.p.m22);
-        let frame = if points.len() == MARKERS && focal.is_finite() && focal > 1.0 {
+        let rays = if points.len() == MARKERS && focal.is_finite() && focal > 1.0 {
             let unrefined;
             let rays = if self.cameras.near_field.k == camera.k {
                 near
@@ -288,7 +334,18 @@ impl DeviceTracker {
         } else {
             None
         };
-        let _ = self.aim_frames.send(frame);
+        // The sensor's image center is half the grid, so twice the principal point is its size.
+        let (width, height) = (2.0 * camera.p.m13, 2.0 * camera.p.m23);
+        let visible = if width > 1.0 && height > 1.0 {
+            points
+                .iter()
+                .take(AimView::MAX_VISIBLE)
+                .map(|p| Point2::new(p.x / width, p.y / height))
+                .collect()
+        } else {
+            ArrayVec::new()
+        };
+        let _ = self.aim_frames.send(AimView { rays, visible });
     }
 
     pub(super) fn reset_after_calibration(&mut self) {
@@ -298,6 +355,33 @@ impl DeviceTracker {
         self.refinement = NearFieldRefinement::default();
     }
 
+    pub(super) fn screen_scope(&self) -> ScreenScope {
+        self.screen_scope
+    }
+
+    pub(super) fn select_screen_scope(&mut self, scope: ScreenScope) {
+        self.screen_scope = scope;
+        self.corrected_screen = None;
+        self.reset_after_calibration();
+        self.aim_frames.send_replace(AimView::default());
+        self.marker_brightness = 0;
+    }
+
+    pub(super) fn checked_screen(&self) -> Option<u8> {
+        self.corrected_screen
+    }
+
+    pub(super) fn confirms_screen(&self, screen_id: u8, screens: &ScreenCalibrationList) -> bool {
+        let Some((calibration, frame)) =
+            ats_helpers::get_screen_calibration(screens, screen_id).zip(self.last_frame.as_ref())
+        else {
+            return false;
+        };
+        let markers = build_markers_from_points(&frame.near_points, &self.cameras.near_field, None);
+        let points: ArrayVec<_, 16> = markers.iter().map(|marker| marker.position).collect();
+        identify_markers_from_screen_calibration(&points, frame.gravity, calibration, 0.0).is_some()
+    }
+
     /// Processes one inbound sensor report and publishes the resulting events.
     pub(super) async fn handle_event(
         &mut self,
@@ -305,6 +389,7 @@ impl DeviceTracker {
         event: DeviceStreamEvent,
         context: &DeviceTaskContext,
     ) {
+        self.corrected_screen = None;
         trace!(
             "handle_stream_event for device {:02x?}: {}",
             device.uuid,
@@ -494,7 +579,7 @@ impl DeviceTracker {
         units_per_px: f64,
         context: &DeviceTaskContext,
     ) -> ArrayVec<[u16; 2], MARKERS> {
-        let calibrations = self.calibrations_for_frame(context);
+        let calibrations = self.calibrations_for_frame(context.screen_calibrations.load_full());
         self.observe_with(near_points, wide_markers, units_per_px, &calibrations)
     }
 
@@ -542,7 +627,7 @@ impl DeviceTracker {
         if !self.aim_frames.is_closed() {
             self.publish_aim(near_points, &near_markers);
         }
-        let _observed = self.foveated.observe_markers(
+        let observed = self.foveated.observe_markers(
             &near_markers,
             wide_markers,
             gravity_in_sensor_frame(&self.orientation),
@@ -559,6 +644,9 @@ impl DeviceTracker {
             .foveated
             .match_markers_from_eskf(&near_markers, &[], &calibration.object_points)
             .nf;
+        if observed && matched.iter().all(Option::is_some) {
+            self.corrected_screen = Some(screen_id);
+        }
         self.marker_brightness = odyssey_protocol::marker_hint::brightness_units(
             calibration.marker_brightness(&self.foveated.filter.position.coords),
         );
@@ -592,8 +680,18 @@ impl DeviceTracker {
             offset.rotation = rotation;
         }
         let offset = offsets.get(&device.uuid).copied();
-        let screen_calibrations = context.screen_calibrations.load();
         drop(offsets);
+        let screen_calibrations = context.screen_calibrations.load();
+        let power = self.screen_scope.power(&screen_calibrations);
+        if !screen_calibrations.iter().any(|(id, screen)| {
+            *id == self.foveated.screen_id && Some(screen.marker_power) == power
+        }) {
+            return RaycastSolution {
+                pose: None,
+                aim: None,
+                screen_id: u32::from(self.foveated.screen_id),
+            };
+        }
         let (pose, aimpoint_and_distance) =
             ats_helpers::raycast_update(&screen_calibrations, &mut self.foveated, offset);
 
@@ -669,9 +767,8 @@ impl DeviceTracker {
     /// measured again.
     fn calibrations_for_frame(
         &mut self,
-        context: &DeviceTaskContext,
+        loaded: Arc<ScreenCalibrationList>,
     ) -> Arc<ScreenCalibrationList> {
-        let loaded = context.screen_calibrations.load_full();
         let current = self
             .refinement
             .source
@@ -679,12 +776,30 @@ impl DeviceTracker {
             .is_some_and(|source| Arc::ptr_eq(source, &loaded));
         if !current {
             self.cameras.near_field = self.configured_near_field.clone();
+            let power = self.screen_scope.power(&loaded);
+            let scoped = (!loaded
+                .iter()
+                .all(|(_, screen)| Some(screen.marker_power) == power))
+            .then(|| {
+                Arc::new(
+                    loaded
+                        .iter()
+                        .filter(|(_, screen)| Some(screen.marker_power) == power)
+                        .cloned()
+                        .collect(),
+                )
+            });
             self.refinement = NearFieldRefinement {
                 source: Some(Arc::clone(&loaded)),
+                scoped,
                 ..NearFieldRefinement::default()
             };
         }
-        self.refinement.calibrations.clone().unwrap_or(loaded)
+        self.refinement
+            .calibrations
+            .clone()
+            .or_else(|| self.refinement.scoped.clone())
+            .unwrap_or(loaded)
     }
 
     /// Gives the estimator for `screen_id` the frame's matched markers, and applies a solution
@@ -1054,12 +1169,48 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_the_selected_marker_power_is_matched() {
+        let screen = |marker_power| odyssey_common::ScreenCalibration {
+            marker_power,
+            surface: None,
+            rotation: UnitQuaternion::identity(),
+            homography: Matrix3::identity(),
+            object_points: [Point3::origin(); MARKERS],
+        };
+        let screens = Arc::new(
+            [
+                (1, screen(MarkerPower::High)),
+                (2, screen(MarkerPower::Low)),
+                (3, screen(MarkerPower::Low)),
+            ]
+            .into_iter()
+            .collect::<ScreenCalibrationList>(),
+        );
+        let mut tracker = DeviceTracker::new(None);
+        for (scope, expected) in [
+            (ScreenScope::Automatic, &[2, 3][..]),
+            (ScreenScope::Group(MarkerPower::High), &[1][..]),
+            (ScreenScope::Inactive, &[][..]),
+            (ScreenScope::Group(MarkerPower::Low), &[2, 3][..]),
+        ] {
+            tracker.select_screen_scope(scope);
+            let active = tracker.calibrations_for_frame(Arc::clone(&screens));
+            assert!(
+                active
+                    .iter()
+                    .map(|(id, _)| *id)
+                    .eq(expected.iter().copied())
+            );
+        }
+    }
+
+    #[test]
     fn zeroing_aims_at_measured_surface_instead_of_fitted_plane() {
         let mut calibrations = ScreenCalibrationList::new();
         calibrations.push((
             0,
             odyssey_common::ScreenCalibration {
-                marker_power: odyssey_common::MarkerPower::default(),
+                marker_power: MarkerPower::default(),
                 surface: Some(odyssey_common::ScreenSurface {
                     columns: 2,
                     rows: 2,
@@ -1102,7 +1253,7 @@ mod tests {
         calibrations.push((
             0,
             odyssey_common::ScreenCalibration {
-                marker_power: odyssey_common::MarkerPower::default(),
+                marker_power: MarkerPower::default(),
                 surface: None,
                 rotation: UnitQuaternion::identity(),
                 homography: Matrix3::identity(),
@@ -1153,7 +1304,7 @@ mod tests {
         calibrations.push((
             0,
             odyssey_common::ScreenCalibration {
-                marker_power: odyssey_common::MarkerPower::default(),
+                marker_power: MarkerPower::default(),
                 surface: None,
                 rotation: UnitQuaternion::identity(),
                 homography: Matrix3::identity(),

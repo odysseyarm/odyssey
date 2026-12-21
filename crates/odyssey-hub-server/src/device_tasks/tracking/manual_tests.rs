@@ -87,6 +87,7 @@ fn capture_with_markers(
         target: Point2::new(u, v),
         markers: frames
             .borrow_and_update()
+            .rays
             .expect("all six markers are visible")
             .map(nalgebra::OPoint::cast),
     }
@@ -388,4 +389,26 @@ fn manual_zero_from_client_pose_rotates_the_sight_origin_with_the_tracker() {
                 .unwrap();
         assert!(fitted.angle_to(&zero.rotation) < 1e-5);
     }
+}
+
+#[test]
+fn the_marker_view_reports_every_spot_as_a_fraction_of_the_image() {
+    let mut tracker = camera_tracker();
+    let frames = tracker.subscribe_aims();
+    // Three spots: not a full pattern, so no rays, but all three are visible.
+    let report = [
+        Point2::new(0.0, 0.0),
+        Point2::new(10240.0, 7680.0),
+        Point2::new(20480.0, 15360.0),
+    ];
+    tracker.observe_with(
+        &report,
+        &[],
+        MarkersReport::UNITS_PER_PX,
+        &ScreenCalibrationList::new(),
+    );
+    let view = frames.borrow().clone();
+    assert!(view.rays.is_none());
+    let spots: Vec<_> = view.visible.iter().map(|p| (p.x, p.y)).collect();
+    assert_eq!(spots, [(0.0, 0.0), (0.5, 0.5), (1.0, 1.0)]);
 }

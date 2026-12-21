@@ -1,5 +1,5 @@
 //! Decides when a tracker has been held on one aim long enough to take a sample: all six markers
-//! in view, the asked tilt, a step back for far aims, and little drift for the whole hold.
+//! in view, a tilt on the asked side, a step back for far aims, and little drift for the whole hold.
 
 use std::time::{Duration, Instant};
 
@@ -11,7 +11,12 @@ use super::Aim;
 pub(super) const MAX_GAP: Duration = Duration::from_millis(150);
 const HOLD_TIME: Duration = Duration::from_millis(850);
 const MAX_DRIFT_RAD: f64 = 0.005;
-const TILT_TOLERANCE_DEG: f64 = 12.0;
+/// A level aim accepts this much tilt either way.
+const LEVEL_TOLERANCE_DEG: f64 = 20.0;
+/// A tilted aim accepts tilt toward the asked side between these. The fit needs about 11.5° of
+/// roll each way, and it reads rolls to 45°, so both ends keep a margin from the solver's.
+const TILTED_MIN_DEG: f64 = 13.0;
+const TILTED_MAX_DEG: f64 = 40.0;
 
 type Rays = [Point2<f64>; 6];
 
@@ -43,6 +48,28 @@ impl Steady {
             *mean += (ray - *mean) / f64::from(self.count);
         }
         true
+    }
+}
+
+/// What to tell the player when `tilt` (degrees, right positive) is not the `asked` tilt, or
+/// `None` when it is close enough for the fit.
+fn tilt_status(asked: i8, tilt: f64) -> Option<&'static str> {
+    match asked.signum() {
+        0 => (tilt.abs() > LEVEL_TOLERANCE_DEG).then_some("Keep the tracker level"),
+        side => {
+            let toward = tilt * f64::from(side);
+            if toward > TILTED_MAX_DEG {
+                Some("Tilt a little less")
+            } else if toward < TILTED_MIN_DEG {
+                Some(if side < 0 {
+                    "Tilt the tracker left"
+                } else {
+                    "Tilt the tracker right"
+                })
+            } else {
+                None
+            }
+        }
     }
 }
 
@@ -107,8 +134,8 @@ impl Hold {
         let Some((tilt, depth)) = sample.pose_hint(layout) else {
             return self.reset("Check the markers and tilt");
         };
-        if (tilt - f64::from(step.tilt)).abs() > TILT_TOLERANCE_DEG {
-            return self.reset("Match the tilt");
+        if let Some(status) = tilt_status(step.tilt, tilt) {
+            return self.reset(status);
         }
         if step.distance == "Far"
             && self
@@ -168,6 +195,42 @@ mod tests {
             [9, 29]
         );
         assert_eq!(accepted[0].1.markers[0], layout[1]);
+    }
+
+    /// The six marker guides as the tracker sees them with the camera rolled by `degrees`.
+    fn rolled(degrees: f64) -> [[f64; 2]; 6] {
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        let center = [0.5, 0.5];
+        TICKS.map(|[x, y]| {
+            let (dx, dy) = (x - center[0], y - center[1]);
+            [
+                center[0] + dx * cos - dy * sin,
+                center[1] + dx * sin + dy * cos,
+            ]
+        })
+    }
+
+    #[test]
+    fn tilt_is_accepted_over_a_wide_range_on_the_asked_side_and_guides_otherwise() {
+        let layout = TICKS.map(Point2::from);
+        let now = Instant::now();
+        // Rolling the rays by +x degrees reads as a tilt of -x degrees, to the left.
+        for (sight_only, index, roll, status) in [
+            (true, 0, 18.0, "Hold steady"),
+            (true, 0, -18.0, "Hold steady"),
+            (true, 0, 25.0, "Keep the tracker level"),
+            (false, 0, 14.0, "Hold steady"),
+            (false, 0, 38.0, "Hold steady"),
+            (false, 0, 5.0, "Tilt the tracker left"),
+            (false, 0, -20.0, "Tilt the tracker left"),
+            (false, 0, 42.0, "Tilt a little less"),
+            (false, 1, -14.0, "Hold steady"),
+            (false, 1, 20.0, "Tilt the tracker right"),
+        ] {
+            let update =
+                Hold::default().observe(&aim(sight_only, index), &layout, Some(rolled(roll)), now);
+            assert_eq!(update.status, status, "{sight_only} {index} rolled {roll}");
+        }
     }
 
     #[test]

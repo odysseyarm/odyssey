@@ -75,5 +75,5 @@ pub use limits::{
     MAX_RELAYED_TRANSFER, UNIT_USB_RX,
 };
 pub use ota::{MAX_OTA_DATA, MAX_OTA_FRAME, OtaRequest, OtaStatus};
-pub use tracker::{HostMsg, Prop, Request, Response, StreamUpdate, UnitMsg};
+pub use tracker::{HostMsg, Prop, Request, Response, StreamUpdate, TrackingExposure, UnitMsg};
 pub use vendor::{Vendor, VendorData};

@@ -132,7 +132,18 @@ fn answer(request: &Request, usb_mode: bool) -> Result<Response, WireError> {
         | Request::PowerOff
         | Request::ClearBonds
         | Request::CancelPairing
-        | Request::StreamUpdate(_) => Ok(Response::Ok),
+        | Request::StreamUpdate(_)
+        | Request::SetTrackingExposure(_)
+        | Request::SetAutoExposure(_) => Ok(Response::Ok),
+        Request::GetAutoExposure => Ok(Response::AutoExposure(true)),
+        // The unit was set to 100 us at gain 5, which is a drifted setting.
+        Request::ReadRegister(register) => {
+            Ok(Response::Register(odyssey_protocol::ReadRegisterResponse {
+                bank: register.bank,
+                address: register.address,
+                data: if register.address == 0x67 { 0x81 } else { 5 },
+            }))
+        }
         Request::GetTransportMode if usb_mode => Ok(Response::TransportMode(TransportMode::Usb)),
         _ => Err(WireError::Unsupported),
     }
@@ -1450,5 +1461,103 @@ mod bonds {
             bond_requests(&mut link).as_slice(),
             [Request::RemoveBond(bond)] if bond.addr == [1, 2, 3, 4, 5, 6]
         ));
+    }
+}
+
+mod calibration_exposure {
+    use odyssey_hub_common::config::ScreenExposurePreset;
+    use odyssey_protocol::v1::TrackingExposure;
+
+    use super::*;
+
+    fn exposure_writes(link: &mut FakeLink) -> Vec<Request> {
+        link.requests()
+            .into_iter()
+            .filter(|request| {
+                matches!(
+                    request,
+                    Request::SetTrackingExposure(_) | Request::SetAutoExposure(_)
+                )
+            })
+            .collect()
+    }
+
+    fn handler(link: &FakeLink) -> Harness {
+        start_handler_with_links(
+            Device {
+                events_connected: true,
+                ..device(true)
+            },
+            None,
+            Some(link.device.clone()),
+            Some(link.device.clone()),
+        )
+    }
+
+    async fn hold(harness: &Harness) -> Result<ScreenExposurePreset, String> {
+        let (reply, answer) = oneshot::channel();
+        harness
+            .send(DeviceTaskMessage::HoldExposure { reply })
+            .await;
+        answer.await.expect("handler replies")
+    }
+
+    async fn set(harness: &Harness, exposure_us: u16, gain: u8) -> Result<(), String> {
+        let (reply, answer) = oneshot::channel();
+        harness
+            .send(DeviceTaskMessage::SetHeldExposure {
+                preset: ScreenExposurePreset { exposure_us, gain },
+                reply,
+            })
+            .await;
+        answer.await.expect("handler replies")
+    }
+
+    #[tokio::test]
+    async fn a_hold_reads_the_setting_without_writing_and_release_restores_after_a_change() {
+        let mut link = FakeLink::new();
+        let harness = handler(&link);
+        let start = hold(&harness).await.expect("held");
+        assert_eq!((start.exposure_us, start.gain), (100, 5));
+        assert!(exposure_writes(&mut link).is_empty());
+        set(&harness, 400, 4).await.expect("written");
+        let (reply, answer) = oneshot::channel();
+        harness
+            .send(DeviceTaskMessage::ReleaseExposure { reply })
+            .await;
+        answer.await.unwrap().expect("released");
+        let writes = exposure_writes(&mut link);
+        assert!(
+            matches!(
+                writes.as_slice(),
+                [
+                    Request::SetTrackingExposure(TrackingExposure {
+                        exposure: 4,
+                        gain: 4
+                    }),
+                    Request::SetTrackingExposure(TrackingExposure {
+                        exposure: 1,
+                        gain: 5
+                    }),
+                    Request::SetAutoExposure(true),
+                ]
+            ),
+            "{writes:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn releasing_an_untouched_hold_writes_nothing_and_writes_need_a_hold() {
+        let mut link = FakeLink::new();
+        let harness = handler(&link);
+        set(&harness, 400, 4).await.expect_err("no hold yet");
+        hold(&harness).await.expect("held");
+        hold(&harness).await.expect_err("one hold at a time");
+        let (reply, answer) = oneshot::channel();
+        harness
+            .send(DeviceTaskMessage::ReleaseExposure { reply })
+            .await;
+        answer.await.unwrap().expect("released");
+        assert!(exposure_writes(&mut link).is_empty());
     }
 }

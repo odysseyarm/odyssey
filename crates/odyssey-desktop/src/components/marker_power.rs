@@ -9,12 +9,12 @@ use crate::components::ui::{ButtonKind, button};
 use crate::theme::Palette;
 
 /// Why the answer matters, shown under the choice.
-pub(crate) const EXPLANATION: &str = "The markers come low-power and become high-power when the third wire is connected. High-power markers are many times brighter, and the tracker sets its exposure for the power you pick, so choose what your markers are wired for. A TV or monitor usually uses low power, and a projector usually needs high power.";
+pub(crate) const EXPLANATION: &str = "Match this choice to your actual wiring. Two wires use low power; connecting the third wire switches the markers to high power. In Setup, this screen will be grouped with other screens that use the same marker power.";
 
 fn title(power: MarkerPower) -> &'static str {
     match power {
-        MarkerPower::Low => "Low power (two wires)",
-        MarkerPower::High => "High power (third wire connected)",
+        MarkerPower::Low => "Two wires connected",
+        MarkerPower::High => "Third wire connected",
     }
 }
 

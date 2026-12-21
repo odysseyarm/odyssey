@@ -232,6 +232,51 @@ impl Sensor {
         }
     }
 
+    pub(crate) fn adaptive(&self) -> bool {
+        self.adaptive
+    }
+
+    pub(crate) fn set_adaptive(&mut self, enabled: bool, registers: &mut Registers) {
+        if self.adaptive == enabled {
+            return;
+        }
+        self.adaptive = enabled;
+        self.controller = None;
+        if !enabled {
+            for address in [EXPOSURE, GAIN] {
+                let manual = registers[&(0xff, address.1)];
+                registers.insert(address, manual);
+            }
+        }
+    }
+    /// Applies configured manual exposure and gain, preserving LED state.
+    pub(crate) fn set_tracking_exposure(
+        &mut self,
+        registers: &mut Registers,
+        exposure: u8,
+        gain: u8,
+    ) -> bool {
+        if exposure == 0 || exposure > 127 || gain == 0 || gain > 8 {
+            return false;
+        }
+        let setting = Setting { exposure, gain };
+        let limits = Settings::read(registers).limits(setting);
+        if ExposureController::new(setting, limits).setting() != setting {
+            return false;
+        }
+        let live = registers[&EXPOSURE];
+        let next = (live & LED_ALWAYS_ON) | exposure;
+        if live != next || registers[&GAIN] != gain {
+            registers.insert(EXPOSURE, next);
+            registers.insert(GAIN, gain);
+            registers.insert((0xff, EXPOSURE.1), next);
+            registers.insert((0xff, GAIN.1), gain);
+        }
+        self.adaptive = false;
+        self.controller = None;
+        true
+    }
+
     /// Hub hint: the report-grid positions of the spots it matched to the pattern.
     pub(crate) fn hint(&mut self, points: &[[u16; 2]], now_ms: u64, brightness: u32) {
         let Some(controller) = &mut self.controller else {

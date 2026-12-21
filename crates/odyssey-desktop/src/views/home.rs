@@ -10,6 +10,7 @@ mod connections;
 mod firmware_state;
 mod offline_notice;
 mod screen_actions;
+mod screen_groups;
 mod usb_diagnostics;
 
 use std::collections::{HashMap, HashSet};
@@ -53,6 +54,7 @@ pub(crate) struct HomeView {
     rows: HashMap<[u8; 6], Entity<ConnectedDeviceRow>>,
     selection: Entity<MonitorSelection>,
     picker: Entity<ScreenPicker>,
+    screen_groups: Option<Entity<screen_groups::ScreenGroups>>,
     usb_diagnostics: Option<Entity<usb_diagnostics::UsbDiagnostics>>,
     correction_details_open: bool,
     confirming_restore: Option<(u8, u64)>,
@@ -101,14 +103,19 @@ impl HomeView {
         ];
         let mut this = Self {
             devices_only,
-            workspace,
-            hub,
+            workspace: workspace.clone(),
+            hub: hub.clone(),
             manager,
             manifest,
             app_update,
             rows: HashMap::new(),
             selection,
             picker,
+            screen_groups: (!devices_only).then(|| {
+                cx.new(|cx| {
+                    screen_groups::ScreenGroups::new(hub.clone(), workspace.clone(), window, cx)
+                })
+            }),
             usb_diagnostics: None,
             correction_details_open: false,
             confirming_restore: None,
@@ -182,6 +189,12 @@ impl Render for HomeView {
         }
         children.extend(self.app_update.read(cx).notice(p));
         children.push(self.screen_actions(p, cx));
+        children.extend(
+            self.screen_groups
+                .iter()
+                .cloned()
+                .map(IntoElement::into_any_element),
+        );
         page(
             "home",
             1088.0,
