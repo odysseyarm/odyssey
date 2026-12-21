@@ -26,12 +26,28 @@ pub(crate) struct PatternDisplay {
 }
 
 impl PatternDisplay {
-    pub(crate) fn marker_positions(&self, cx: &mut App) -> Option<[[f64; 2]; 6]> {
+    pub(crate) fn marker_positions(
+        &self,
+        gap_m: f64,
+        cx: &mut App,
+    ) -> Option<super::guide::Placement> {
         self.window
             .get()?
-            .update(cx, |view, window, _| view.guide.as_ref()?.positions(window))
+            .update(cx, |view, window, _| {
+                view.guide.as_ref()?.positions(window, gap_m)
+            })
             .ok()
             .flatten()
+    }
+
+    /// Puts the markers at `ticks`, such as where a saved calibration has them.
+    pub(crate) fn place_markers(&self, ticks: [[f64; 2]; 6], size_m: [f64; 2], cx: &mut App) {
+        if let Some(window) = self.window.get() {
+            let _ = window.update(cx, |view, window, cx| {
+                view.guide = Some(Box::new(super::guide::Guide::placed(ticks, size_m, window)));
+                cx.notify();
+            });
+        }
     }
 
     pub(crate) fn show(&self, mode: PatternMode, cx: &mut App) {

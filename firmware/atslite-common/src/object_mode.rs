@@ -2,7 +2,7 @@
 //! Reports use USB while configured, otherwise BLE. Image capture is USB-only and
 //! retains Image mode for the session without acquiring object snapshots.
 //!
-//! While tracking, `obj_loop` also runs the adaptive exposure loop: each object snapshot goes
+//! When enabled, `obj_loop` runs the adaptive exposure loop: each object snapshot goes
 //! to the hub as a marker report and to `odyssey_cv::exposure::ExposureController`, which
 //! rewrites register 0x67 within a window around the user's setting. The hub answers with marker
 //! hints (`MARKER_HINT`) naming the spots it matched to the marker pattern. The module docs of
@@ -97,6 +97,7 @@ static USER_GAIN: AtomicU8 = AtomicU8::new(0);
 /// Latest frame rate the user configured. It caps the exposure the controller may climb to.
 static USER_FRAME_RATE: AtomicU8 = AtomicU8::new(0);
 static USER_DETECTION: [AtomicU8; 5] = [const { AtomicU8::new(0) }; 5];
+static RESET_EXPOSURE: AtomicBool = AtomicBool::new(false);
 
 /// Newest hub hint with the time it arrived. Hints are only useful fresh, so a newer one
 /// replaces an unread older one. The tracking loop hands it to the exposure controller with the
@@ -323,6 +324,7 @@ async fn read_pag_settings<P: PagSensor>(pag: &mut P) -> Result<PagSettings, P::
         circle_k_min,
         circle_k_max,
         frame_rate,
+        auto_exposure: None,
     })
 }
 
@@ -609,6 +611,86 @@ async fn recv_loop<P: PagSensor, const Q: usize, const R: usize>(
             Some(Err(Error::Unsupported))
         } else {
             match body {
+                Request::SetAutoExposure(enabled) => {
+                    let mut sensor = pag.lock().await;
+                    if enabled == auto_exposure_enabled() {
+                        Some(Ok(Response::Ok))
+                    } else if !image_state.ownership.settings_writable() {
+                        Some(Err(Error::Busy))
+                    } else {
+                        let result = if enabled {
+                            Ok(())
+                        } else {
+                            write_setting(&mut *sensor, user_setting().start()).await
+                        };
+                        match result {
+                            Ok(()) => {
+                                crate::settings::with_settings(|s| {
+                                    s.pag.auto_exposure = Some(enabled);
+                                });
+                                if !enabled {
+                                    RESET_EXPOSURE.store(true, Ordering::Relaxed);
+                                }
+                                Some(Ok(Response::Ok))
+                            }
+                            Err(e) => {
+                                defmt::error!(
+                                    "[object_mode] Could not restore manual exposure: {:?}",
+                                    e
+                                );
+                                Some(Err(Error::Failed))
+                            }
+                        }
+                    }
+                }
+                Request::SetTrackingExposure(pair) => {
+                    if pair.exposure == 0 || pair.exposure > 127 || pair.gain == 0 || pair.gain > 8
+                    {
+                        Some(Err(Error::InvalidArgument))
+                    } else if !image_state.ownership.settings_writable() {
+                        Some(Err(Error::Busy))
+                    } else {
+                        let mut sensor = pag.lock().await;
+                        if !image_state.ownership.settings_writable() {
+                            Some(Err(Error::Busy))
+                        } else {
+                            let latest = user_setting();
+                            let setting = Setting {
+                                exposure: pair.exposure,
+                                gain: pair.gain,
+                            };
+                            let limits = latest.limits();
+                            let accepted = ExposureController::new(setting, limits).setting();
+                            if accepted != setting {
+                                Some(Err(Error::InvalidArgument))
+                            } else {
+                                match write_setting(&mut *sensor, setting).await {
+                                    Ok(()) => {
+                                        let configured = (latest.exposure & EXPOSURE_LED_ALWAYS_ON)
+                                            | pair.exposure;
+                                        USER_EXPOSURE.store(configured, Ordering::Relaxed);
+                                        USER_GAIN.store(pair.gain, Ordering::Relaxed);
+                                        crate::settings::with_settings(|s| {
+                                            s.pag.exposure = configured;
+                                            s.pag.gain = pair.gain;
+                                            s.pag.auto_exposure = Some(false);
+                                        });
+                                        RESET_EXPOSURE.store(true, Ordering::Relaxed);
+                                        Some(Ok(Response::Ok))
+                                    }
+                                    Err(e) => {
+                                        defmt::error!(
+                                            "[object_mode] Tracking exposure write failed: {:?}",
+                                            e
+                                        );
+                                        Some(Err(Error::Failed))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 Request::WriteRegister(_) if !image_state.ownership.settings_writable() => {
                     Some(Err(Error::Busy))
                 }
@@ -768,6 +850,7 @@ async fn recv_loop<P: PagSensor, const Q: usize, const R: usize>(
                         if let Ok(mut pag_settings) = pag_settings {
                             pag_settings.exposure = USER_EXPOSURE.load(Ordering::Relaxed);
                             pag_settings.gain = USER_GAIN.load(Ordering::Relaxed);
+                            pag_settings.auto_exposure = settings.pag.auto_exposure;
                             settings.pag = pag_settings;
                             settings.pag_write();
                         } else {
@@ -1256,7 +1339,10 @@ async fn obj_loop<P: PagSensor, PI: PagInterrupt, const N: usize>(
             continue;
         }
         let latest = user_setting();
-        if latest != user {
+        if RESET_EXPOSURE.swap(false, Ordering::Relaxed) {
+            exposure = ExposureController::new(latest.start(), latest.limits());
+            user = latest;
+        } else if latest != user {
             if latest.start() != user.start() {
                 let mut live = exposure.setting();
                 let setting = latest.start();
@@ -1308,7 +1394,9 @@ async fn obj_loop<P: PagSensor, PI: PagInterrupt, const N: usize>(
                     };
                     let _ = pkt_snd.try_send(UnitMsg::SpotsReport(report));
                 }
-                if let Some((hint, at_ms)) = MARKER_HINT.try_take() {
+                let hint = MARKER_HINT.try_take();
+                let adaptive = auto_exposure_enabled();
+                if adaptive && let Some((hint, at_ms)) = hint {
                     exposure.set_hint(hint.points(), at_ms, hint.brightness);
                 }
                 let now = now_ms();
@@ -1326,8 +1414,12 @@ async fn obj_loop<P: PagSensor, PI: PagInterrupt, const N: usize>(
                         setting.gain
                     );
                 }
-                if let Some(new) = exposure.update(&spots[..count], now) {
-                    match write_setting(pag, new).await {
+                if adaptive && let Some(new) = exposure.update(&spots[..count], now) {
+                    let mut sensor = pag.lock().await;
+                    if RESET_EXPOSURE.load(Ordering::Relaxed) {
+                        continue;
+                    }
+                    match write_setting(&mut *sensor, new).await {
                         Ok(()) => defmt::info!(
                             "[obj_loop] Exposure now {} x 100 us, gain {} (user setting {}, {})",
                             new.exposure,
@@ -1397,24 +1489,24 @@ fn user_setting() -> UserExposure {
     }
 }
 
+fn auto_exposure_enabled() -> bool {
+    crate::settings::with_settings(|s| s.pag.auto_exposure == Some(true))
+}
+
 /// Writes an exposure and gain setting to the PAG.
 ///
 /// Registers only accept writes in Idle, so this costs the sensor a frame gap. The Object
 /// restore runs even when a write fails.
-async fn write_setting<P: PagSensor>(
-    pag: &AsyncMutex<NoopRawMutex, P>,
-    setting: Setting,
-) -> Result<(), P::Error> {
-    let mut sensor = pag.lock().await;
+async fn write_setting<P: PagSensor>(sensor: &mut P, setting: Setting) -> Result<(), P::Error> {
+    let live = sensor.read_register(0, EXPOSURE_REGISTER).await?;
+    let exposure = (live & EXPOSURE_LED_ALWAYS_ON) | setting.exposure;
+    if live == exposure && sensor.read_register(0, GAIN_REGISTER).await? == setting.gain {
+        return Ok(());
+    }
     let write = async {
-        let live = sensor.read_register(0, EXPOSURE_REGISTER).await?;
         sensor.switch_to_idle().await?;
         sensor
-            .write_register(
-                0,
-                EXPOSURE_REGISTER,
-                (live & EXPOSURE_LED_ALWAYS_ON) | setting.exposure,
-            )
+            .write_register(0, EXPOSURE_REGISTER, exposure)
             .await?;
         sensor.write_register(0, GAIN_REGISTER, setting.gain).await
     }

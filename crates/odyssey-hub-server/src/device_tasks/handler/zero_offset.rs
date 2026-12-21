@@ -42,8 +42,8 @@ impl DeviceHandler {
     pub(super) async fn on_save_aim_calibration(
         &mut self,
         screen_id: u8,
-        screen: Option<Box<odyssey_common::ScreenCalibration<f32>>>,
-        zero: Isometry3<f32>,
+        screen: Box<odyssey_common::ScreenCalibration<f32>>,
+        zero: Option<Isometry3<f32>>,
     ) -> Result<(), String> {
         #[cfg(feature = "sim")]
         if !crate::sim::persists(self.device.uuid) {
@@ -53,28 +53,40 @@ impl DeviceHandler {
         let _write_guard = crate::screen_watch::CALIBRATION_WRITE_LOCK.lock().await;
         let mut offsets = self.context.device_offsets.lock().await;
         let mut calibrations = (**self.context.screen_calibrations.load()).clone();
-        match &screen {
-            Some(screen) => {
-                if let Some((_, active)) = calibrations.iter_mut().find(|(id, _)| *id == screen_id)
-                {
-                    active.clone_from(screen);
-                } else {
-                    calibrations
-                        .try_push((screen_id, (**screen).clone()))
-                        .map_err(|_full| "screen calibration list is full".to_owned())?;
-                    calibrations.sort_unstable_by_key(|(id, _)| *id);
-                }
-            }
-            None if calibrations.iter().all(|(id, _)| *id != screen_id) => {
-                return Err("screen is not calibrated".into());
-            }
-            None => {}
+        let previous = calibrations
+            .iter()
+            .find(|(id, _)| *id == screen_id)
+            .map(|(_, replaced)| replaced.clone());
+        if let (Some(previous), Some(dir)) = (previous, self.context.screens_dir.clone()) {
+            let at_unix_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |since| since.as_millis() as u64);
+            let correction = odyssey_autocalib::session::Correction {
+                screen_id,
+                at_unix_ms,
+                moved: Vec::new(),
+                previous,
+            };
+            tokio::task::spawn_blocking(move || {
+                odyssey_autocalib::session::save_history(&dir, &correction)
+            })
+            .await
+            .map_err(|error| format!("Could not keep the earlier calibration: {error}"))?
+            .map_err(|error| format!("Could not keep the earlier calibration: {error}"))?;
+        }
+        if let Some((_, active)) = calibrations.iter_mut().find(|(id, _)| *id == screen_id) {
+            active.clone_from(&screen);
+        } else {
+            calibrations
+                .try_push((screen_id, (*screen).clone()))
+                .map_err(|_full| "screen calibration list is full".to_owned())?;
+            calibrations.sort_unstable_by_key(|(id, _)| *id);
         }
         odyssey_hub_common::config::aim_calibration_save_async(
             self.device.uuid,
             zero,
             screen_id,
-            screen.as_deref(),
+            &screen,
         )
         .await
         .map_err(|error| format!("Could not save the calibration: {error:?}"))?;
@@ -82,7 +94,9 @@ impl DeviceHandler {
             .screen_calibrations
             .store(std::sync::Arc::new(calibrations));
 
-        offsets.insert(self.device.uuid, zero);
+        if let Some(zero) = zero {
+            offsets.insert(self.device.uuid, zero);
+        }
         self.tracker.reset_after_calibration();
         Ok(())
     }

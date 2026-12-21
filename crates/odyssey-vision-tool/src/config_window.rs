@@ -1300,6 +1300,23 @@ fn form_row(ui: &mut egui::Ui, label: &str, add_contents: impl FnOnce(&mut egui:
     ui.end_row();
 }
 
+fn experimental_form_row(
+    ui: &mut egui::Ui,
+    label: &str,
+    warning: &str,
+    add_contents: impl FnOnce(&mut egui::Ui),
+) {
+    ui.label(label);
+    ui.vertical(|ui| {
+        ui.horizontal(|ui| {
+            add_contents(ui);
+            ui.colored_label(ui.visuals().warn_fg_color, "Experimental");
+        });
+        ui.label(warning);
+    });
+    ui.end_row();
+}
+
 #[derive(Clone)]
 struct GeneralSettingsForm {
     device_uuid: [u8; 6],

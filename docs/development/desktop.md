@@ -25,6 +25,16 @@ Desktop remembers approved browsers. To remove a browser's access, revoke it in 
 
 To use your own certificate, for example when the browser can't show the fingerprint or your network requires a trusted certificate, set `ODYSSEY_REMOTE_CERT` and `ODYSSEY_REMOTE_KEY` to PEM file paths before you start Desktop. The certificate must cover the selected IP address. Don't share the generated PEM file, because it contains the private key.
 
+## Screen groups
+
+When calibrating a screen, select the wiring your markers actually use. Two-wire markers belong to the low-power group. Markers with the third wire connected belong to the high-power group. Desk and TV setups start with low power selected; projectors start with high power selected. These are suggestions, not wiring detection.
+
+In **Setup → Screen groups**, choose the group you want to play on. Odyssey uses one exposure and gain for every screen in that group, so aiming at another screen in the group doesn't trigger a camera settings change. To play on screens in the other group, switch groups in Setup before aiming at them.
+
+Start with **Use tracker settings**, or select **Edit exposure** to set exposure and gain. Applying a group turns off auto exposure and saves the settings for the selected tracker. From where you play, aim at each screen until it shows **Markers detected**. This confirms the tracker saw all six calibration markers there; repeat the check when the lighting or your position changes.
+
+Switching groups requires firmware that supports fixed exposure presets. If your tracker doesn't support them, use the same marker wiring on every screen you want to track.
+
 ## Simulator checks
 
 Simulator support requires the `sim` feature at build time and `--sim` or `ODYSSEY_SIM=1` at runtime. The `--no-discovery` option leaves physical devices, dongles, and Bluetooth discovery untouched. GUI automation uses simulator mode with discovery disabled, isolated temporary configuration, and private runtime directories.

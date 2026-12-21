@@ -10,9 +10,25 @@ const PLAUSIBLE_M: f32 = 0.15;
 const SKETCH_PX: f32 = 96.0;
 const PX_PER_M: f32 = 500.0;
 
+pub(crate) fn parse_origin(left: &str, below: &str) -> Result<[f64; 2], String> {
+    const MAX_SIGHT_MM: f64 = 300.0;
+    let parse = |text: &str| {
+        text.trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|mm| mm.abs() <= MAX_SIGHT_MM)
+    };
+    match (parse(left), parse(below)) {
+        (Some(left), Some(below)) => Ok([left / 1000.0, -below / 1000.0]),
+        _ => Err(format!(
+            "Enter each sight offset within {MAX_SIGHT_MM} mm. Use a negative number for above or right."
+        )),
+    }
+}
+
 /// Words for where the tracker sits. `origin_m` is the sight origin in the tracker's frame, with
 /// x to the right and y down when looking toward the screen, so the tracker sits opposite it.
-fn position([x, y]: [f32; 2]) -> (String, String) {
+pub(crate) fn position([x, y]: [f32; 2]) -> (String, String) {
     let mm = |m: f32| (m.abs() * 1000.0).round();
     let across = if mm(x) == 0.0 {
         "Centered left to right".to_owned()
@@ -31,7 +47,7 @@ pub(crate) fn sight_offset(p: &Palette, origin_m: Option<[f32; 2]>) -> Div {
     let (status, ink) = match origin_m {
         None => ("Assumed, not measured yet", p.fg_muted),
         Some(_) if x.hypot(y) > PLAUSIBLE_M => (
-            "Farther than most mounts. Calibrate again if this looks wrong.",
+            "Farther than most mounts. Check the sight offset if this looks wrong.",
             p.warning_ink,
         ),
         Some(_) => ("Calibrated", p.success_ink),
@@ -96,6 +112,16 @@ pub(crate) fn sight_offset(p: &Palette, origin_m: Option<[f32; 2]>) -> Div {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sight_edits_convert_signed_mm_and_reject_invalid_values() {
+        assert_eq!(parse_origin(" -18.5 ", "64"), Ok([-0.0185, -0.064]));
+        assert_eq!(parse_origin("300", "-300"), Ok([0.3, 0.3]));
+        for input in ["", "NaN", "inf", "300.1"] {
+            assert!(parse_origin(input, "0").is_err(), "{input:?}");
+            assert!(parse_origin("0", input).is_err(), "{input:?}");
+        }
+    }
 
     #[test]
     fn the_tracker_sits_opposite_the_sight_origin() {

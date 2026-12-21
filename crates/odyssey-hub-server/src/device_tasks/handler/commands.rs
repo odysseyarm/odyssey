@@ -181,6 +181,16 @@ impl DeviceHandler {
         data: u8,
         reply: Reply<()>,
     ) {
+        if port == 0
+            && bank == 0
+            && matches!(address, 0x13 | 0x67 | 0x68)
+            && self.screen_groups.has_fixed_exposure()
+        {
+            let _ = reply.send(Err(
+                "Edit exposure and gain in Setup → Screen groups while a group is in use.".into(),
+            ));
+            return;
+        }
         let links = match self.register_access_links() {
             Ok(links) => links,
             Err(reason) => {

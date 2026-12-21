@@ -6,9 +6,12 @@ use std::time::Duration;
 use eframe::egui;
 use eros::Result;
 use odyssey_protocol::Port;
+use odyssey_protocol::v1::{Request, Response};
 use odyssey_usb::device::{ProductId, VmDevice};
 
-use super::{FIELD_WIDTH, form_grid, form_row, register_value, retry_checked};
+use super::{
+    FIELD_WIDTH, experimental_form_row, form_grid, form_row, register_value, retry_checked,
+};
 
 /// Exposure is written in steps of 100 µs, in a 7-bit register field.
 const EXPOSURE_STEP_US: i32 = 100;
@@ -22,6 +25,7 @@ pub(super) struct PagSensorSettingsForm {
     cid: String,
     pag7665: bool,
     led_always_on: bool,
+    auto_exposure: Option<bool>,
     fps: i32,
     exposure_us: i32,
     gain: i32,
@@ -54,6 +58,16 @@ impl PagSensorSettingsForm {
             form_row(ui, "FPS", |ui| {
                 ui.add(egui::DragValue::new(&mut self.fps).range(0..=255));
             });
+            if let Some(enabled) = &mut self.auto_exposure {
+                experimental_form_row(
+                    ui,
+                    "Auto exposure",
+                    "Exposure changes can cause tracking stutters.",
+                    |ui| {
+                        ui.checkbox(enabled, "Enable auto exposure");
+                    },
+                );
+            }
             form_row(ui, "Exposure time", |ui| {
                 ui.add(
                     egui::DragValue::new(&mut self.exposure_us)
@@ -113,19 +127,46 @@ impl PagSensorSettingsForm {
         // property read must never silently select a different register map.
         let is_pag7665 = ProductId::from_u16(product_id) == Some(ProductId::AtsPro);
 
+        let auto_exposure = if is_pag7665
+            && device.supported_endpoints().await?.is_some_and(|keys| {
+                keys.contains(&Request::GetAutoExposure.key())
+                    && keys.contains(&Request::SetAutoExposure(false).key())
+            }) {
+            let Response::AutoExposure(enabled) = device.request(Request::GetAutoExposure).await?
+            else {
+                return Err(eros::error!(
+                    "Device returned an unexpected auto exposure response"
+                ));
+            };
+            Some(enabled)
+        } else {
+            None
+        };
+
         let cid = retry_checked(|| device.pag_chip_id(Port::Nf), timeout, 3).await?;
         let fps = retry_checked(|| device.pag_fps(Port::Nf), timeout, 3).await?;
 
         // The PAG7665QN keeps these registers at different addresses from the PAG7661QN.
         let (expo, area_threshold_min, area_threshold_max, light_threshold, gain) = if is_pag7665 {
-            let expo = retry_checked(|| device.pag7665_exposure(Port::Nf), timeout, 3).await?;
+            let (expo, gain) = if auto_exposure.is_some() {
+                (
+                    retry_checked(|| device.read_register(Port::Wf, 0xff, 0x67), timeout, 3)
+                        .await?,
+                    retry_checked(|| device.read_register(Port::Wf, 0xff, 0x68), timeout, 3)
+                        .await?,
+                )
+            } else {
+                (
+                    retry_checked(|| device.pag7665_exposure(Port::Nf), timeout, 3).await?,
+                    retry_checked(|| device.pag7665_gain(Port::Nf), timeout, 3).await?,
+                )
+            };
             let area_threshold_min =
                 retry_checked(|| device.pag7665_area_lower(Port::Nf), timeout, 3).await?;
             let area_threshold_max =
                 retry_checked(|| device.pag7665_area_upper(Port::Nf), timeout, 3).await?;
             let light_threshold =
                 retry_checked(|| device.pag7665_light_threshold(Port::Nf), timeout, 3).await?;
-            let gain = retry_checked(|| device.pag7665_gain(Port::Nf), timeout, 3).await?;
             (
                 expo,
                 area_threshold_min,
@@ -176,6 +217,7 @@ impl PagSensorSettingsForm {
             cid: format!("0x{cid:04x}"),
             pag7665: is_pag7665,
             led_always_on: expo & (1 << 7) != 0,
+            auto_exposure,
             fps: i32::from(fps),
             exposure_us: i32::from(u16::from(expo & !(1 << 7)) * 100),
             gain: i32::from(gain),
@@ -282,6 +324,16 @@ impl PagSensorSettingsForm {
                 device.set_pag_circle_k_max(Port::Nf, k_max),
             )?;
         }
+        if let Some(enabled) = self.auto_exposure
+            && !matches!(
+                device.request(Request::SetAutoExposure(enabled)).await?,
+                Response::Ok
+            )
+        {
+            return Err(eros::error!(
+                "Device did not acknowledge the auto exposure setting"
+            ));
+        }
         Ok(())
     }
 
@@ -310,6 +362,9 @@ impl PagSensorSettingsForm {
 
     pub(super) fn load_defaults(&mut self) {
         self.fps = 180;
+        if let Some(enabled) = &mut self.auto_exposure {
+            *enabled = false;
+        }
         self.exposure_us = 2000;
         self.led_always_on = true;
         self.gain = 2;

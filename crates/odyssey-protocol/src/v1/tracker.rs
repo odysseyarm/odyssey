@@ -15,6 +15,21 @@ use crate::{
     MarkersReport, ReadRegisterResponse, Register, SparseMarkersReport, SpotsReport, WriteRegister,
 };
 
+/// Manual PAG exposure and analog gain values, configured together.
+///
+/// Exposure uses 100 µs steps in range `1..=127`. Gain is the PAG analog gain register value in
+/// range `1..=8`.
+///
+/// Since: Unreleased.
+#[protocol_type(no_cbor)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TrackingExposure {
+    /// Exposure in 100 µs steps.
+    pub exposure: u8,
+    /// PAG analog gain register value.
+    pub gain: u8,
+}
+
 /// Enables or disables one report stream, or disables all of them.
 ///
 /// Since: Unreleased.
@@ -108,6 +123,16 @@ pub enum Request {
     PowerOff,
     /// Carries a DFU control point write or a packet write. Only receipt packets get replies.
     NrfDfu(OtaRequest),
+    /// Reads the sensor's experimental auto exposure setting.
+    GetAutoExposure,
+    /// Enables or disables experimental auto exposure. Answered with [`Response::Ok`].
+    SetAutoExposure(bool),
+    /// Sets manual exposure and gain atomically and disables experimental auto exposure. The
+    /// configured pair remains available to [`Request::FlashSettings`] for persistence.
+    ///
+    /// Exposure must fit the configured frame rate and sensor readout timing; invalid exposure
+    /// or gain returns [`Error::InvalidArgument`].
+    SetTrackingExposure(TrackingExposure),
 }
 
 /// Property value answering [`Request::ReadProp`]. Variants follow [`PropId`].
@@ -158,6 +183,8 @@ pub enum Response {
     Ota(OtaStatus),
     /// Carries a DFU control point notification.
     NrfDfu(crate::ota::nrf_dfu::Reply),
+    /// Answers [`Request::GetAutoExposure`].
+    AutoExposure(bool),
 }
 
 /// Message from a unit to the host: every response, event, and report on either channel.

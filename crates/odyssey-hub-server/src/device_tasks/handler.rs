@@ -5,9 +5,12 @@
 //! commands that act on the unit (`commands`), the sensor streams (`sensor_control`),
 //! zeroing (`zero_offset`) and image capture (`images`).
 
+mod auto_exposure;
+mod calibration_exposure;
 mod commands;
 mod connection_changes;
 mod images;
+mod screen_groups;
 mod sensor_control;
 #[cfg(all(test, feature = "sim"))]
 mod tests;
@@ -84,6 +87,9 @@ pub(super) struct DeviceHandler {
     events_owner: Option<Arc<()>>,
     self_tx: mpsc::WeakSender<DeviceTaskMessage>,
     tracker: DeviceTracker,
+    screen_groups: screen_groups::ScreenGroups,
+    /// Set while a calibration controls the exposure.
+    held_exposure: Option<calibration_exposure::HeldExposure>,
     sensors: SensorStreams,
     stream_timers: StreamRestartTimers,
     image_session: Option<images::ImageSession>,
@@ -135,6 +141,11 @@ impl DeviceHandler {
         }
         let mut tracker = DeviceTracker::new(general_settings.as_ref());
         tracker.set_hint_sink(self_tx.clone());
+        let mut screen_groups =
+            screen_groups::ScreenGroups::load(uuid, context.screen_calibrations.load_full()).await;
+        screen_groups
+            .restore(connections.events_device.as_ref(), &mut tracker)
+            .await;
 
         info!("Starting sensor streams for device {uuid:02x?}");
         let sensors = if let Some(events_device) = connections.events_device.as_ref()
@@ -162,6 +173,8 @@ impl DeviceHandler {
             self_tx,
             tracker,
             sensors,
+            screen_groups,
+            held_exposure: None,
             stream_timers: StreamRestartTimers::new(),
             image_session: None,
             image_reboot_required: false,
@@ -316,6 +329,42 @@ impl DeviceHandler {
             }
             DeviceTaskMessage::ResetZero => self.on_reset_zero().await,
             DeviceTaskMessage::SaveZero => self.on_save_zero().await,
+            DeviceTaskMessage::SubscribeScreenGroups(reply) => {
+                self.screen_groups
+                    .refresh(self.context.screen_calibrations.load_full());
+                let _ = reply.send(Ok(self.screen_groups.subscribe()));
+            }
+            DeviceTaskMessage::ActivateScreenGroup {
+                power,
+                preset,
+                reply,
+            } => {
+                let _ = reply.send(self.activate_screen_group(power, preset).await);
+            }
+            DeviceTaskMessage::SetExposureMode { mode, reply } => {
+                let _ = reply.send(self.set_exposure_mode(mode).await);
+            }
+            DeviceTaskMessage::GetAutoExposure { reply } => {
+                let _ = reply.send(self.get_auto_exposure().await);
+            }
+            DeviceTaskMessage::SetAutoExposure { enabled, reply } => {
+                let mode = if enabled {
+                    odyssey_hub_common::config::ExposureMode::Auto
+                } else {
+                    odyssey_hub_common::config::ExposureMode::Fixed
+                };
+                let _ = reply.send(self.set_exposure_mode(mode).await);
+            }
+            DeviceTaskMessage::HoldExposure { reply } => {
+                let _ = reply.send(self.hold_calibration_exposure().await);
+            }
+            DeviceTaskMessage::SetHeldExposure { preset, reply } => {
+                let _ = reply.send(self.set_held_exposure(preset).await);
+            }
+            DeviceTaskMessage::ReleaseExposure { reply } => {
+                self.release_calibration_exposure().await;
+                let _ = reply.send(Ok(()));
+            }
             DeviceTaskMessage::SubscribeAims(reply) => {
                 let _ = reply.send(Ok(self.tracker.subscribe_aims()));
             }

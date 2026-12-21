@@ -156,6 +156,55 @@ pub struct UiState {
     pub reduce_motion: Option<bool>,
     /// The user has seen that closing the window leaves Odyssey running in the tray.
     pub tray_notice_seen: bool,
+    pub screen_groups: Vec<TrackerScreenGroups>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ScreenExposurePreset {
+    pub exposure_us: u16,
+    pub gain: u8,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct TrackerScreenGroups {
+    pub uuid: [u8; 6],
+    pub active: odyssey_common::MarkerPower,
+    pub low: Option<ScreenExposurePreset>,
+    pub high: Option<ScreenExposurePreset>,
+    #[serde(default)]
+    pub exposure: ExposureMode,
+}
+
+/// Where a tracker takes its exposure and gain from. Every mode keeps the active group, so the
+/// tracked screens do not change.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ExposureMode {
+    /// The active group's saved exposure and gain.
+    #[default]
+    Group,
+    /// The firmware's auto exposure.
+    Auto,
+    /// The tracker's own exposure and gain, set in Tracker settings.
+    Fixed,
+}
+
+impl TrackerScreenGroups {
+    pub fn preset(self, power: odyssey_common::MarkerPower) -> Option<ScreenExposurePreset> {
+        match power {
+            odyssey_common::MarkerPower::Low => self.low,
+            odyssey_common::MarkerPower::High => self.high,
+        }
+    }
+
+    pub fn activate(&mut self, power: odyssey_common::MarkerPower, preset: ScreenExposurePreset) {
+        self.active = power;
+        self.exposure = ExposureMode::Group;
+        match power {
+            odyssey_common::MarkerPower::Low => self.low = Some(preset),
+            odyssey_common::MarkerPower::High => self.high = Some(preset),
+        }
+    }
 }
 
 /// What a display is, as far as calibration cares: a flat panel has a known
@@ -559,9 +608,9 @@ pub async fn device_offsets_save_async(
 /// Returns an error if validation, encoding, or either file replacement fails.
 pub async fn aim_calibration_save_async(
     uuid: [u8; 6],
-    zero: nalgebra::Isometry3<f32>,
+    zero: Option<nalgebra::Isometry3<f32>>,
     screen_id: u8,
-    screen: Option<&ScreenCalibration<f32>>,
+    screen: &ScreenCalibration<f32>,
 ) -> Result<(), ConfigError> {
     if screen_id > odyssey_common::MAX_SCREEN_ID {
         return Err(std::io::Error::new(
@@ -570,14 +619,10 @@ pub async fn aim_calibration_save_async(
         )
         .into());
     }
-    let screen = screen
-        .map(|screen| {
-            screen.validate().map_err(|error| {
-                std::io::Error::new(std::io::ErrorKind::InvalidInput, error.to_string())
-            })?;
-            serde_json::to_vec(screen).map_err(std::io::Error::other)
-        })
-        .transpose()?;
+    screen.validate().map_err(|error| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, error.to_string())
+    })?;
+    let screen = serde_json::to_vec(screen).map_err(std::io::Error::other)?;
     let config_dir = config_root()?;
     tokio::task::spawn_blocking(move || {
         replace_calibration_pair(
@@ -585,7 +630,7 @@ pub async fn aim_calibration_save_async(
             &config_dir.join("screens").join(screen_file_name(screen_id)),
             uuid,
             zero,
-            screen.as_deref(),
+            &screen,
         )
     })
     .await??;
@@ -596,9 +641,15 @@ fn replace_calibration_pair(
     offsets_path: &Path,
     screen_path: &Path,
     uuid: [u8; 6],
-    zero: nalgebra::Isometry3<f32>,
-    screen: Option<&[u8]>,
+    zero: Option<nalgebra::Isometry3<f32>>,
+    screen: &[u8],
 ) -> std::io::Result<()> {
+    let Some(zero) = zero else {
+        return stage_file(screen_path, screen)?
+            .persist(screen_path)
+            .map(|_| ())
+            .map_err(|error| error.error);
+    };
     let old_offsets = match std::fs::read(offsets_path) {
         Ok(contents) => Some(contents),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
@@ -613,15 +664,10 @@ fn replace_calibration_pair(
     };
     saved.0.insert(uuid, zero);
     let new_offsets = stage_file(offsets_path, &serde_json::to_vec(&saved)?)?;
-    let new_screen = screen
-        .map(|screen| stage_file(screen_path, screen))
-        .transpose()?;
+    let new_screen = stage_file(screen_path, screen)?;
     new_offsets
         .persist(offsets_path)
         .map_err(|error| error.error)?;
-    let Some(new_screen) = new_screen else {
-        return Ok(());
-    };
     if let Err(error) = new_screen.persist(screen_path) {
         let rollback = match old_offsets {
             Some(contents) => stage_file(offsets_path, &contents)
@@ -822,8 +868,8 @@ mod tests {
                 &offsets_path,
                 &screen_path,
                 [1; 6],
-                nalgebra::Isometry3::identity(),
-                Some(b"{new screen}"),
+                Some(nalgebra::Isometry3::identity()),
+                b"{new screen}",
             )
             .is_err()
         );
@@ -875,6 +921,16 @@ mod tests {
                 uuid: [7; 6],
                 app_version: "0.1.3".into(),
                 reason: FirmwareFailure::MotionSensor,
+            }],
+            screen_groups: vec![TrackerScreenGroups {
+                uuid: [7; 6],
+                active: odyssey_common::MarkerPower::High,
+                low: None,
+                high: Some(ScreenExposurePreset {
+                    exposure_us: 200,
+                    gain: 4,
+                }),
+                exposure: ExposureMode::Group,
             }],
         };
 

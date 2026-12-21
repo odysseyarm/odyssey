@@ -30,6 +30,12 @@ pub(super) enum OpStatus {
 /// alone does not imply that sensor data is connected.
 pub(super) fn rpc_failure(context: &str, err: &dyn std::fmt::Display) -> OpStatus {
     let raw = format!("{err:#}");
+    if raw.contains("Edit exposure and gain in Setup → Screen groups") {
+        return OpStatus::Failed {
+            summary: "A screen group controls exposure and gain and locks the frame rate. Go to Setup → Screen groups → Edit exposure, then select Save and use.".into(),
+            detail: None,
+        };
+    }
     let summary = if raw.contains("events transport not connected") {
         "Odyssey isn't getting camera data from the tracker. Check the USB cable or Bluetooth \
          connection, then try again."

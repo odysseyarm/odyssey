@@ -137,6 +137,17 @@ pub fn save_correction(
     corrected: &ScreenCalibration<f32>,
     correction: &Correction,
 ) -> io::Result<PathBuf> {
+    save_history(screens_dir, correction)?;
+    save_calibration(screens_dir, correction.screen_id, corrected)
+}
+
+/// Keeps the calibration `correction` is about to replace, without writing the new one.
+/// Manual calibration uses this with an empty `moved`.
+///
+/// # Errors
+///
+/// Returns an I/O error when writing fails.
+pub fn save_history(screens_dir: &Path, correction: &Correction) -> io::Result<()> {
     let id = correction.screen_id;
     check_id(id)?;
     let history = screens_dir.join(HISTORY_DIR);
@@ -147,11 +158,10 @@ pub fn save_correction(
     temp.as_file().sync_all()?;
     temp.persist(history_path(screens_dir, id, correction.at_unix_ms))
         .map_err(|error| error.error)?;
-    let path = save_calibration(screens_dir, id, corrected)?;
     for stale in corrections(screens_dir, id)?.iter().skip(HISTORY_KEEP) {
         std::fs::remove_file(history_path(screens_dir, id, stale.at_unix_ms))?;
     }
-    Ok(path)
+    Ok(())
 }
 
 /// Screen `id`'s automatic corrections, newest first. Unreadable entries are skipped.

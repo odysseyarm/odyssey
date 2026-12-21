@@ -581,13 +581,13 @@ pub struct PagSettings {
     /// Frame rate register (0x13)
     #[n(9)]
     pub frame_rate: u8,
+    #[n(10)]
+    pub auto_exposure: Option<bool>,
 }
 
 impl Default for PagSettings {
     fn default() -> Self {
         Self {
-            // The adaptive controller starts here and adjusts towards the sensor's detection band.
-            // It prefers the user's gain until it reaches an exposure limit.
             exposure: 0x80 | 0x28, // 4000 µs, LED always on
             gain: 4,               // 16x
             light_threshold: 120,
@@ -599,6 +599,7 @@ impl Default for PagSettings {
             circle_k_min: 0x17, // datasheet default
             circle_k_max: 0x1D, // datasheet default
             frame_rate: 180,    // FPS
+            auto_exposure: None,
         }
     }
 }

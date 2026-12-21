@@ -105,7 +105,7 @@ impl Render for SetupStep {
                 .into_any_element(),
         );
         content.push(
-            Self::section(p, "2. How are the markers powered?", true)
+            Self::section(p, "2. Marker wiring", true)
                 .child(marker_power_choice(p, state.marker_power(), {
                     let wizard = wizard.clone();
                     move |power, cx| wizard.update(cx, |w, cx| w.set_marker_power(power, cx))

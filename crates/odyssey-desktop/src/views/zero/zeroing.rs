@@ -23,6 +23,7 @@ pub(super) async fn run_operation(
     device: Device,
     operation: Operation,
     sample: Option<TrackingEvent>,
+    origin: Option<[f32; 2]>,
     disconnected: CancellationToken,
 ) -> Result<(), Failure> {
     let mut dispatched = false;
@@ -32,7 +33,10 @@ pub(super) async fn run_operation(
         // RPC success only means queued. Subscribe first so a fast result cannot be lost.
         dispatched = true;
         match operation {
-            Operation::Apply => tracker.rezero(ZERO_TARGET.into(), sample).await,
+            Operation::Apply => match origin {
+                Some([x, y]) => tracker.zero(nalgebra::Vector3::new(x, y, 0.0).into(), ZERO_TARGET.into(), sample).await,
+                None => tracker.rezero(ZERO_TARGET.into(), sample).await,
+            },
             Operation::Save => tracker.save_zero().await,
             Operation::Reset => tracker.reset_zero().await,
             Operation::Clear => tracker.clear_zero().await,

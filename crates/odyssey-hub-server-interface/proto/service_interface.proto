@@ -40,6 +40,21 @@ service Internal {
   rpc GetSightOffset(Device) returns (SightOffsetReply) {}
   // Keeps the active sight translation. Desktop supplies only a target and optional pose.
   rpc Rezero(ZeroRequest) returns (EmptyReply) {}
+  rpc SubscribeScreenGroups(Device) returns (stream ScreenGroupsReply) {}
+  rpc ActivateScreenGroup(ActivateScreenGroupRequest) returns (EmptyReply) {}
+  // Chooses where the tracker takes its exposure from. Saved for the tracker.
+  rpc SetExposureMode(SetExposureModeRequest) returns (EmptyReply) {}
+  // Lets a calibration adjust the tracker's exposure and gain. The first reply is the setting at
+  // the start. When the stream ends, the tracker gets that setting back.
+  rpc HoldCalibrationExposure(Device) returns (stream ExposureState) {}
+  // Writes exposure and gain while a hold is open. Fails without one.
+  rpc SetCalibrationExposure(SetCalibrationExposureRequest) returns (EmptyReply) {}
+  // Whether the tracker's experimental auto exposure is on. Fails on firmware without it.
+  rpc GetAutoExposure(Device) returns (AutoExposureReply) {}
+  // Turns auto exposure on or off. Turning it on releases an active screen group.
+  rpc SetAutoExposure(SetAutoExposureRequest) returns (EmptyReply) {}
+  // The spots the tracker sees, at most ten times a second, for guidance while aiming.
+  rpc SubscribeMarkerView(Device) returns (stream MarkerView) {}
   rpc GetAccessoryRadios(EmptyRequest) returns (AccessoryRadiosReply) {}
   rpc SubscribeAccessoryRadios(EmptyRequest) returns (stream AccessoryRadiosReply) {}
   rpc EnrollAccessory(EnrollAccessoryRequest) returns (EmptyReply) {}
@@ -138,6 +153,69 @@ enum DeviceGate {
 enum MarkerPower {
   MARKER_POWER_LOW = 0; // Two-wire markers. Also what an old client that sets nothing means.
   MARKER_POWER_HIGH = 1; // Third wire connected.
+}
+
+message ScreenGroupsReply {
+  optional MarkerPower active_power = 1;
+  repeated ScreenGroup groups = 2;
+  bool presets_supported = 3;
+  repeated uint32 detected_screens = 4;
+  optional string apply_error = 5;
+  ExposureMode exposure_mode = 6;
+}
+
+// Where a tracker takes its exposure and gain from. Every mode keeps the active group.
+enum ExposureMode {
+  EXPOSURE_MODE_GROUP = 0; // The active group's saved exposure and gain.
+  EXPOSURE_MODE_AUTO = 1; // The firmware's auto exposure.
+  EXPOSURE_MODE_FIXED = 2; // The tracker's own exposure and gain.
+}
+
+message SetExposureModeRequest {
+  Device device = 1;
+  ExposureMode mode = 2;
+}
+
+message ScreenGroup {
+  MarkerPower power = 1;
+  repeated uint32 screen_ids = 2;
+  TrackingExposurePreset preset = 3;
+}
+
+message TrackingExposurePreset {
+  uint32 exposure_us = 1;
+  uint32 gain = 2;
+}
+
+message AutoExposureReply {
+  bool enabled = 1;
+}
+
+message SetAutoExposureRequest {
+  Device device = 1;
+  bool enabled = 2;
+}
+
+message ExposureState {
+  uint32 exposure_us = 1;
+  uint32 gain = 2;
+}
+
+message SetCalibrationExposureRequest {
+  Device device = 1;
+  uint32 exposure_us = 2;
+  uint32 gain = 3;
+}
+
+message MarkerView {
+  // Every reported spot, in 0..1 of the image width and height, origin at the top left.
+  repeated Vector2 spots = 1;
+}
+
+message ActivateScreenGroupRequest {
+  Device device = 1;
+  MarkerPower power = 2;
+  TrackingExposurePreset preset = 3;
 }
 
 enum DfuMode {
@@ -474,10 +552,11 @@ message AimCalibrationRequest {
   uint32 screen_id = 2;
   Vector2 size_m = 3;
   repeated Vector2 markers_m = 4;
-  Vector2 sight_origin_m = 5;
-  Vector3 sight_direction = 6;
-  // Store only the sight line for the already-calibrated screen_id; size_m and markers_m are ignored.
-  bool sight_only = 7;
+  // Both unset keeps the tracker's current zero and saves only the screen.
+  optional Vector2 sight_origin_m = 5;
+  optional Vector3 sight_direction = 6;
+  // The hub ignores this. Kept so the field number is not reused.
+  bool sight_only = 7 [deprecated = true];
   MarkerPower marker_power = 8;
 }
 

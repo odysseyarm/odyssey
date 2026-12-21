@@ -113,6 +113,9 @@ impl DeviceHandler {
         self.sensors = if self.image_reboot_required {
             SensorStreams::stopped()
         } else {
+            self.screen_groups
+                .restore(Some(&events_device), &mut self.tracker)
+                .await;
             SensorStreams::start(&events_device, uuid).await
         };
 
@@ -215,6 +218,9 @@ impl DeviceHandler {
                         self.sensors = if self.image_reboot_required {
                             SensorStreams::stopped()
                         } else {
+                            self.screen_groups
+                                .restore(Some(&control_device), &mut self.tracker)
+                                .await;
                             SensorStreams::start(&control_device, uuid).await
                         };
                     }
@@ -268,6 +274,9 @@ impl DeviceHandler {
         self.sensors = if self.image_reboot_required {
             SensorStreams::stopped()
         } else {
+            self.screen_groups
+                .restore(Some(usb), &mut self.tracker)
+                .await;
             SensorStreams::start(usb, uuid).await
         };
         self.device.events_transport = EventsTransport::Wired;

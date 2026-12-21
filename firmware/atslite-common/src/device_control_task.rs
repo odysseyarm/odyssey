@@ -245,6 +245,11 @@ async fn handle_request(
             respond(origin, id, key, response, false).await;
         }
 
+        Request::GetAutoExposure => {
+            let enabled = settings::with_settings(|s| s.pag.auto_exposure == Some(true));
+            respond(origin, id, key, Ok(Response::AutoExposure(enabled)), false).await;
+        }
+
         Request::WriteConfig(value) => {
             settings::with_settings(|s| s.general.set_general_config(&value));
             respond(origin, id, key, Ok(Response::Ok), false).await;
@@ -431,6 +436,8 @@ async fn handle_request(
         | Request::NrfDfu(_)
         | Request::StreamUpdate(_)
         | Request::ReadRegister(_)
+        | Request::SetAutoExposure(_)
+        | Request::SetTrackingExposure(_)
         | Request::WriteRegister(_)
         | Request::MarkerHint(_)
         | Request::Vendor(_)

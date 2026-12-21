@@ -669,19 +669,30 @@ impl OtaTransport for HubOtaTransport<'_> {
 
     async fn send_data(
         &mut self,
-        _image: Image,
+        image: Image,
         bytes: &[u8],
         _chunk_size: usize,
     ) -> Result<(), OtaError> {
         let total =
             u32::try_from(bytes.len()).map_err(|_overflow| OtaError::InvalidImage("image"))?;
+        let report = |progress| {
+            let total = bytes.len();
+            let state = if image == Image::NetCore {
+                FirmwareUpdateState::FlashingNetCore { progress, total }
+            } else {
+                FirmwareUpdateState::Flashing { progress, total }
+            };
+            self.manager.set_state(self.uuid, state);
+        };
+        report(0);
         for (offset, object, crc) in odyssey_protocol::ota::nrf_dfu::objects(bytes) {
-            let offset =
+            let wire_offset =
                 u32::try_from(offset).map_err(|_overflow| OtaError::InvalidImage("image"))?;
             self.device
-                .write_ota_object(total, offset, object.to_vec(), crc)
+                .write_ota_object(total, wire_offset, object.to_vec(), crc)
                 .await
                 .map_err(|error| OtaError::Transport(error.to_string()))?;
+            report(offset + object.len());
         }
         Ok(())
     }

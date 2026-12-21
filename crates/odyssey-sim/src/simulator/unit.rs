@@ -190,6 +190,7 @@ pub(crate) struct Unit {
     shots: u64,
     configs: [ConfigValue; 8],
     persisted: [ConfigValue; 8],
+    persisted_auto_exposure: bool,
     registers: Registers,
     persisted_registers: Registers,
     /// Battery reports need no subscription. Other streams use `stream_index`.
@@ -261,6 +262,7 @@ impl Unit {
             charging: false,
             shots: 0,
             persisted: configs,
+            persisted_auto_exposure: false,
             configs,
             registers: reset_registers(sensor_model),
             persisted_registers: reset_registers(sensor_model),
@@ -273,7 +275,7 @@ impl Unit {
             images: None,
             sensor_model,
             image_mode_generation: None,
-            sensor: (sensor_model == SensorModel::Pag7665qn).then(|| Sensor::new(true)),
+            sensor: (sensor_model == SensorModel::Pag7665qn).then(|| Sensor::new(false)),
         };
         unit.accel = resting_accel(&unit.pose);
         unit.follow_screens(world);
@@ -555,6 +557,7 @@ impl Unit {
 
     fn persist(&mut self) {
         self.persisted = self.configs;
+        self.persisted_auto_exposure = self.sensor.as_ref().is_some_and(Sensor::adaptive);
         self.persisted_registers = self.registers.clone();
         if self.sensor.is_some() {
             for address in [0x67, 0x68] {
@@ -697,11 +700,16 @@ impl Unit {
                     rpc::endpoint_key::<rpc::tracker_endpoints::NrfDfuEp>(),
                     rpc::endpoint_key::<rpc::tracker_endpoints::PowerOffEp>(),
                 ];
-                let marker_hint = rpc::endpoint_key::<rpc::tracker_endpoints::MarkerHintEp>();
+                let pag7665 = [
+                    rpc::endpoint_key::<rpc::tracker_endpoints::MarkerHintEp>(),
+                    Request::GetAutoExposure.key(),
+                    Request::SetAutoExposure(false).key(),
+                    rpc::endpoint_key::<rpc::tracker_endpoints::SetTrackingExposureEp>(),
+                ];
                 let mut supported = List::default();
                 for endpoint in rpc::TRACKER_ENDPOINT_KEYS {
                     if !excluded.contains(endpoint)
-                        && (self.sensor.is_some() || *endpoint != marker_hint)
+                        && (self.sensor.is_some() || !pag7665.contains(endpoint))
                     {
                         let _ = supported.0.push(*endpoint);
                     }
@@ -728,6 +736,23 @@ impl Unit {
             ),
             Request::WriteConfig(value) => {
                 self.write_config(value);
+                Response::Ok
+            }
+            Request::GetAutoExposure => {
+                Response::AutoExposure(self.sensor.as_ref().ok_or(Error::Unsupported)?.adaptive())
+            }
+            Request::SetAutoExposure(enabled) => {
+                let sensor = self.sensor.as_mut().ok_or(Error::Unsupported)?;
+                sensor.set_adaptive(enabled, &mut self.registers);
+                Response::Ok
+            }
+            Request::SetTrackingExposure(pair) => {
+                let Some(sensor) = self.sensor.as_mut() else {
+                    return Err(Error::Unsupported);
+                };
+                if !sensor.set_tracking_exposure(&mut self.registers, pair.exposure, pair.gain) {
+                    return Err(Error::InvalidArgument);
+                }
                 Response::Ok
             }
             Request::FlashSettings => {
@@ -776,6 +801,9 @@ impl Unit {
             }
             Request::Reboot => {
                 self.configs = self.persisted;
+                if let Some(sensor) = &mut self.sensor {
+                    sensor.set_adaptive(self.persisted_auto_exposure, &mut self.registers);
+                }
                 self.registers = self.persisted_registers.clone();
                 self.streams.fill(false);
                 self.reboot_at = Some(now_ms.saturating_add(50));
@@ -1175,6 +1203,7 @@ mod tests {
     /// A unit streaming markers with a bright round lamp in view. With `hint` the
     /// test plays the hub and names the markers back to it every 100 ms.
     fn model_beside_a_lamp(
+        auto_exposure: bool,
         hint: bool,
         errors: broadcast::Sender<SimError>,
         duration_ms: u64,
@@ -1199,6 +1228,12 @@ mod tests {
             &encode_request(1, Request::Hello(odyssey_protocol::v1::HostHello::CURRENT)),
         );
         while transfers.try_recv().is_ok() {}
+        let messages = ask(
+            &mut model,
+            &mut transfers,
+            Request::SetAutoExposure(auto_exposure),
+        );
+        assert!(matches!(answered(&messages), Ok(Response::Ok)));
         model.unit_transfer(UNIT_UUID, &encode_request(2, enable(Stream::Markers)));
         let mut markers = Vec::new();
         for time in (10..=duration_ms).step_by(10) {
@@ -1232,14 +1267,26 @@ mod tests {
     #[test]
     fn clipped_markers_without_a_hint_darken_the_exposure_despite_a_lamp() {
         let stock = exposure(&Model::new(broadcast::channel(1).0, SensorModel::Pag7665qn));
-        let unhinted = exposure(&model_beside_a_lamp(false, broadcast::channel(16).0, 3000));
-        assert!(unhinted < stock, "{unhinted} vs {stock}");
+        let off = exposure(&model_beside_a_lamp(
+            false,
+            false,
+            broadcast::channel(16).0,
+            3000,
+        ));
+        let on = exposure(&model_beside_a_lamp(
+            true,
+            false,
+            broadcast::channel(16).0,
+            3000,
+        ));
+        assert_eq!(off, stock);
+        assert!(on < off, "{on} vs {off}");
     }
 
     #[test]
     fn a_malformed_hint_is_reported_and_ignored() {
         let (errors, mut reported) = broadcast::channel(16);
-        let mut model = model_beside_a_lamp(false, errors, 10);
+        let mut model = model_beside_a_lamp(true, false, errors, 10);
         let mut hint = MarkerHint::new(&[[1, 2]], 0);
         hint.points[3] = [9, 9];
         model.unit_transfer(UNIT_UUID, &encode_request(3, Request::MarkerHint(hint)));
@@ -1302,6 +1349,40 @@ mod tests {
         Request::AddBond(BondRecord::from(bond_entry(last)))
     }
 
+    #[test]
+    fn tracking_exposure_validates_and_old_sensor_reports_unsupported() {
+        let (mut model, mut transfers) = unit_on_usb();
+        let pair = |exposure, gain| {
+            Request::SetTrackingExposure(odyssey_protocol::v1::TrackingExposure { exposure, gain })
+        };
+        assert!(matches!(
+            answered(&ask(&mut model, &mut transfers, pair(20, 4))),
+            Ok(Response::Ok)
+        ));
+        assert!(matches!(
+            answered(&ask(&mut model, &mut transfers, pair(20, 4))),
+            Ok(Response::Ok)
+        ));
+        let unit = &model.units[&UNIT_UUID];
+        assert_eq!(unit.registers[&EXPOSURE_REGISTER], 0x80 | 0x14);
+        assert_eq!(unit.registers[&(0, 0x68)], 4);
+        assert!(!unit.sensor.as_ref().unwrap().adaptive());
+        for invalid in [(0, 4), (128, 4), (20, 0), (20, 9)] {
+            assert!(matches!(
+                answered(&ask(&mut model, &mut transfers, pair(invalid.0, invalid.1))),
+                Err(Error::InvalidArgument)
+            ));
+        }
+
+        let mut old_model = Model::new(broadcast::channel(16).0, SensorModel::Paj7025);
+        old_model
+            .command(Target::default(), Command::UnitUsb { plugged: true })
+            .unwrap();
+        let (sender, mut old_transfers) = mpsc::channel(16);
+        old_model.units.get_mut(&UNIT_UUID).unwrap().usb = Some(sender);
+        let response = ask(&mut old_model, &mut old_transfers, pair(20, 4));
+        assert!(matches!(answered(&response), Err(Error::Unsupported)));
+    }
     #[test]
     fn hello_names_the_protocol_and_claims_no_ota() {
         let (mut model, mut transfers) = unit_on_usb();

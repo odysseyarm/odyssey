@@ -132,7 +132,18 @@ fn answer(request: &Request, usb_mode: bool) -> Result<Response, WireError> {
         | Request::PowerOff
         | Request::ClearBonds
         | Request::CancelPairing
-        | Request::StreamUpdate(_) => Ok(Response::Ok),
+        | Request::StreamUpdate(_)
+        | Request::SetTrackingExposure(_)
+        | Request::SetAutoExposure(_) => Ok(Response::Ok),
+        Request::GetAutoExposure => Ok(Response::AutoExposure(true)),
+        // The unit was set to 100 us at gain 5, which is a drifted setting.
+        Request::ReadRegister(register) => {
+            Ok(Response::Register(odyssey_protocol::ReadRegisterResponse {
+                bank: register.bank,
+                address: register.address,
+                data: if register.address == 0x67 { 0x81 } else { 5 },
+            }))
+        }
         Request::GetTransportMode if usb_mode => Ok(Response::TransportMode(TransportMode::Usb)),
         _ => Err(WireError::Unsupported),
     }
@@ -757,15 +768,16 @@ async fn zero_scenarios() {
         .insert(other, unsaved);
     let screen = odyssey_sim::synthetic_screen_calibration();
     let fitted = Isometry3::translation(0.021, -0.076, 0.);
-    let save = |id| {
+    let commands = harness.commands.clone();
+    let save = |screen, zero| {
         let (reply, answer) = oneshot::channel();
         let command = DeviceTaskMessage::SaveAimCalibration {
-            screen_id: id,
-            screen: Some(Box::new(screen.clone())),
-            zero: fitted,
+            screen_id: 1,
+            screen: Box::new(screen),
+            zero,
             reply,
         };
-        let sender = harness.commands.clone();
+        let sender = commands.clone();
         async move {
             sender.send(command).await.unwrap();
             tokio::time::timeout(WAIT, answer).await.unwrap().unwrap()
@@ -774,13 +786,13 @@ async fn zero_scenarios() {
     let dir = odyssey_hub_common::config::screens_dir().unwrap();
     let blocked = dir.join(odyssey_hub_common::config::screen_file_name(1));
     std::fs::create_dir_all(&blocked).unwrap();
-    save(1)
+    save(screen.clone(), Some(fitted))
         .await
         .expect_err("a directory blocks the screen file");
     assert!(harness.context.screen_calibrations.load().is_empty());
     assert_eq!(offset(&harness).await, None);
     std::fs::remove_dir(&blocked).unwrap();
-    save(1).await.unwrap();
+    save(screen.clone(), Some(fitted)).await.unwrap();
     assert_eq!(offset(&harness).await, Some(fitted));
     assert_eq!(harness.context.device_offsets.lock().await[&other], unsaved);
     let disk = odyssey_hub_common::config::device_offsets_async()
@@ -819,72 +831,20 @@ async fn zero_scenarios() {
     assert_eq!(adjusted.translation, fitted.translation);
     assert!(adjusted.rotation.angle() > 0.01);
 
-    // A sight-only save replaces the offset, leaves the screen alone, and survives a quick zero.
-    let sight = |harness: &Harness| {
-        let (reply, answer) = oneshot::channel();
-        let sender = harness.commands.clone();
-        async move {
-            sender
-                .send(DeviceTaskMessage::GetSightOffset(reply))
-                .await
-                .unwrap();
-            tokio::time::timeout(WAIT, answer)
-                .await
-                .unwrap()
-                .unwrap()
-                .unwrap()
-        }
-    };
-    assert_eq!(sight(&harness).await, Some([0.021, -0.076]));
-    let sight_only = |harness: &Harness, id, zero| {
-        let (reply, answer) = oneshot::channel();
-        let command = DeviceTaskMessage::SaveAimCalibration {
-            screen_id: id,
-            screen: None,
-            zero,
-            reply,
-        };
-        let sender = harness.commands.clone();
-        async move {
-            sender.send(command).await.unwrap();
-            tokio::time::timeout(WAIT, answer).await.unwrap().unwrap()
-        }
-    };
-    let moved = Isometry3::translation(0.03, -0.05, 0.);
-    sight_only(&harness, 5, moved)
-        .await
-        .expect_err("an uncalibrated screen is refused");
-    assert_eq!(sight(&harness).await, Some([0.021, -0.076]));
-    sight_only(&harness, 1, moved).await.unwrap();
-    assert_eq!(sight(&harness).await, Some([0.03, -0.05]));
+    let mut replacement = screen;
+    replacement.object_points[0].x += 0.01;
+    save(replacement.clone(), None).await.unwrap();
+    assert_eq!(offset(&harness).await, Some(adjusted));
     let disk = odyssey_hub_common::config::device_offsets_async()
         .await
         .into_value();
-    assert_eq!(disk[&UUID], moved);
+    assert_eq!(disk, HashMap::from([(UUID, fitted), (other, saved)]));
     let reloaded = odyssey_hub_common::config::screen_calibrations_async().await;
-    assert_eq!(reloaded.calibrations.as_slice(), &[(1, screen)]);
+    assert_eq!(reloaded.calibrations.as_slice(), &[(1, replacement)]);
     assert_eq!(
         **harness.context.screen_calibrations.load(),
         reloaded.calibrations
     );
-    harness
-        .send(DeviceTaskMessage::Zero(
-            None,
-            Point2::new(0.5, 0.5),
-            Some(event),
-        ))
-        .await;
-    assert!(matches!(
-        harness.next_device_event().await,
-        DeviceEventKind::ZeroResult(true)
-    ));
-    assert_eq!(sight(&harness).await, Some([0.03, -0.05]));
-
-    // The assumed default reads as unknown.
-    sight_only(&harness, 1, Isometry3::translation(0.0, -0.0635, 0.))
-        .await
-        .unwrap();
-    assert_eq!(sight(&harness).await, None);
 }
 
 fn stops_a_stream(action: StreamAction) -> bool {
@@ -1450,5 +1410,103 @@ mod bonds {
             bond_requests(&mut link).as_slice(),
             [Request::RemoveBond(bond)] if bond.addr == [1, 2, 3, 4, 5, 6]
         ));
+    }
+}
+
+mod calibration_exposure {
+    use odyssey_hub_common::config::ScreenExposurePreset;
+    use odyssey_protocol::v1::TrackingExposure;
+
+    use super::*;
+
+    fn exposure_writes(link: &mut FakeLink) -> Vec<Request> {
+        link.requests()
+            .into_iter()
+            .filter(|request| {
+                matches!(
+                    request,
+                    Request::SetTrackingExposure(_) | Request::SetAutoExposure(_)
+                )
+            })
+            .collect()
+    }
+
+    fn handler(link: &FakeLink) -> Harness {
+        start_handler_with_links(
+            Device {
+                events_connected: true,
+                ..device(true)
+            },
+            None,
+            Some(link.device.clone()),
+            Some(link.device.clone()),
+        )
+    }
+
+    async fn hold(harness: &Harness) -> Result<ScreenExposurePreset, String> {
+        let (reply, answer) = oneshot::channel();
+        harness
+            .send(DeviceTaskMessage::HoldExposure { reply })
+            .await;
+        answer.await.expect("handler replies")
+    }
+
+    async fn set(harness: &Harness, exposure_us: u16, gain: u8) -> Result<(), String> {
+        let (reply, answer) = oneshot::channel();
+        harness
+            .send(DeviceTaskMessage::SetHeldExposure {
+                preset: ScreenExposurePreset { exposure_us, gain },
+                reply,
+            })
+            .await;
+        answer.await.expect("handler replies")
+    }
+
+    #[tokio::test]
+    async fn a_hold_reads_the_setting_without_writing_and_release_restores_after_a_change() {
+        let mut link = FakeLink::new();
+        let harness = handler(&link);
+        let start = hold(&harness).await.expect("held");
+        assert_eq!((start.exposure_us, start.gain), (100, 5));
+        assert!(exposure_writes(&mut link).is_empty());
+        set(&harness, 400, 4).await.expect("written");
+        let (reply, answer) = oneshot::channel();
+        harness
+            .send(DeviceTaskMessage::ReleaseExposure { reply })
+            .await;
+        answer.await.unwrap().expect("released");
+        let writes = exposure_writes(&mut link);
+        assert!(
+            matches!(
+                writes.as_slice(),
+                [
+                    Request::SetTrackingExposure(TrackingExposure {
+                        exposure: 4,
+                        gain: 4
+                    }),
+                    Request::SetTrackingExposure(TrackingExposure {
+                        exposure: 1,
+                        gain: 5
+                    }),
+                    Request::SetAutoExposure(true),
+                ]
+            ),
+            "{writes:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn releasing_an_untouched_hold_writes_nothing_and_writes_need_a_hold() {
+        let mut link = FakeLink::new();
+        let harness = handler(&link);
+        set(&harness, 400, 4).await.expect_err("no hold yet");
+        hold(&harness).await.expect("held");
+        hold(&harness).await.expect_err("one hold at a time");
+        let (reply, answer) = oneshot::channel();
+        harness
+            .send(DeviceTaskMessage::ReleaseExposure { reply })
+            .await;
+        answer.await.unwrap().expect("released");
+        assert!(exposure_writes(&mut link).is_empty());
     }
 }

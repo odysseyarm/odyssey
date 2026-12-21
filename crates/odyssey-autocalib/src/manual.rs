@@ -44,39 +44,76 @@ pub struct Sample {
     pub markers: [Point2<f64>; 6],
 }
 
+/// How well a fit agrees with its aims.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Quality {
+    Unusable,
+    VeryPoor,
+    Poor,
+    Acceptable,
+    Good,
+}
+
+/// Grade limits for one measure, from best to worst. Past `poor` is very poor.
+struct Limits {
+    good: f64,
+    acceptable: f64,
+    poor: f64,
+}
+
+/// RMS error per marker, in rays, of the six marker views against one pose.
+const POSE: Limits = Limits {
+    good: 0.002,
+    acceptable: 0.004,
+    poor: 0.01,
+};
+/// Held-out aiming error in millimeters, for a screen 1.2 m wide.
+const CHECK_MM: Limits = Limits {
+    good: 6.0,
+    acceptable: 15.0,
+    poor: 50.0,
+};
+/// Past this error the marker rays do not describe a consistent pose.
+const POSE_RMS_LIMIT: f64 = 0.03;
+const SCALE_ESTIMATE_CHECK_MM_LIMIT: f64 = 250.0;
+const UNUSABLE_AIM_RMS_MM: f64 = 100.0;
+fn grade(value: f64, limits: &Limits, scale: f64) -> Quality {
+    if value <= limits.good * scale {
+        Quality::Good
+    } else if value <= limits.acceptable * scale {
+        Quality::Acceptable
+    } else if value <= limits.poor * scale {
+        Quality::Poor
+    } else {
+        Quality::VeryPoor
+    }
+}
+
 /// Screen and ATS zero estimated from steady aims.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Fit {
     pub screen: ScreenCalibration<f32>,
     pub zero: Isometry3<f32>,
+    /// RMS distance on the fitted screen plane from each training ray's intersection to its
+    /// fitted marker, in millimeters.
+    pub screen_mm: f64,
     /// Root-mean-square held-out aiming error, in millimeters.
     pub validation_mm: f64,
+    pub quality: Quality,
 }
 
-impl Fit {
-    /// Scales the screen and sight offset by `k`, for a fit made with a guessed screen size.
-    #[must_use]
-    pub fn rescaled(mut self, k: f32) -> Self {
-        self.screen.homography[(0, 0)] /= k;
-        self.screen.homography[(1, 1)] /= k;
-        for p in &mut self.screen.object_points {
-            p.coords *= k;
-        }
-        self.zero.translation.vector *= k;
-        self
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum FitError {
     #[error("Use a flat display and hold steady at each target.")]
     Input,
-    #[error("Match the six marker guides and keep the tracker within 30° of level.")]
+    #[error("Match the six marker guides and keep the tracker within 45° of level.")]
     Layout,
-    #[error("Step closer and farther away, and tilt the tracker both ways when prompted.")]
+    #[error("Tilt the tracker both ways when prompted. Using different distances also helps.")]
     Motion,
     #[error("The marker views disagree. Check the marker positions and hold still at each target.")]
     Inconsistent,
+    #[error("The marker views disagree: {0}.")]
+    Mismatch(String),
     #[error("Check error: {0:.1} mm. Check the marker positions and try again.")]
     Validation(f64),
 }
@@ -88,6 +125,12 @@ struct Geometry {
     markers: Points,
     origin: Vector3<f64>,
     direction: Vector3<f64>,
+    origin_fixed: bool,
+    /// Where the display says each marker is, which holds the markers while the aims cannot.
+    anchors: Option<Points>,
+    /// The range each marker coordinate may take. A marker snapped to a display edge cannot sit
+    /// inside it, so the fit may only move it outward.
+    limits: [[(f64, f64); 2]; 6],
 }
 
 #[derive(Clone, Copy)]
@@ -197,18 +240,42 @@ fn cost(geometry: &Geometry, views: &[View]) -> f64 {
     sum
 }
 
-const LINE: usize = 12;
-const SHARED: usize = LINE + 4;
+/// How strongly each marker is held to its anchor, as the squared ratio of the ray error the
+/// fit tolerates (0.02) to the marker error it tolerates (0.02 m). Without it a shift of all
+/// six markers trades off against the sight line's angle and the fit can slide a long way.
+const MARKER_WEIGHT: f64 = 1.0;
+
+fn prior_cost(geometry: &Geometry) -> f64 {
+    geometry.anchors.as_ref().map_or(0.0, |anchors| {
+        MARKER_WEIGHT
+            * geometry
+                .markers
+                .iter()
+                .zip(anchors)
+                .map(|(m, a)| (m - a).norm_squared())
+                .sum::<f64>()
+    })
+}
+
+const DIRECTION: usize = 12;
+const ORIGIN: usize = DIRECTION + 2;
 
 // A check can move its own hit and pose, but must never influence the marker layout or sight.
-fn refine(geometry: &mut Geometry, views: &mut [View]) -> Result<(), FitError> {
+/// Returns the RMS error per marker in rays.
+fn refine(geometry: &mut Geometry, views: &mut [View]) -> Result<f64, FitError> {
     let check = views.len() == 1;
-    let base = if check { 2 } else { SHARED };
+    let (base, row_len) = if check {
+        (2, 6)
+    } else if geometry.origin_fixed {
+        (ORIGIN, 7)
+    } else {
+        (ORIGIN + 2, 8)
+    };
     let n = base + 4 * views.len();
     let mut normal = DMatrix::<f64>::zeros(n, n);
     let mut rhs = DVector::<f64>::zeros(n);
     let mut trial = views.to_vec();
-    let mut loss = cost(geometry, views);
+    let mut loss = cost(geometry, views) + prior_cost(geometry);
     let mut damping = 1e-3;
     for _ in 0..60 {
         normal.fill(0.0);
@@ -233,20 +300,24 @@ fn refine(geometry: &mut Geometry, views: &mut [View]) -> Result<(), FitError> {
                         (j + 3, gradient.dot(&geometry.direction)),
                         (m, sign * gradient.dot(&r.column(0))),
                         (m + 1, sign * gradient.dot(&r.column(1))),
-                        (LINE + axis, gradient[axis]),
-                        (LINE + axis + 2, gradient[axis] * view.depth),
+                        (DIRECTION + axis, gradient[axis] * view.depth),
+                        (ORIGIN + axis, gradient[axis]),
                     ];
-                    let row = if check {
-                        &derivatives[..6]
-                    } else {
-                        &derivatives[..]
-                    };
+                    let row = &derivatives[..row_len];
                     for &(a, da) in row {
                         rhs[a] += da * (ray[axis] - prediction);
                         for &(b, db) in row {
                             normal[(a, b)] += da * db;
                         }
                     }
+                }
+            }
+        }
+        if let (false, Some(anchors)) = (check, &geometry.anchors) {
+            for (i, anchor) in anchors.iter().enumerate() {
+                for axis in 0..2 {
+                    normal[(2 * i + axis, 2 * i + axis)] += MARKER_WEIGHT;
+                    rhs[2 * i + axis] += MARKER_WEIGHT * (anchor[axis] - geometry.markers[i][axis]);
                 }
             }
         }
@@ -267,10 +338,16 @@ fn refine(geometry: &mut Geometry, views: &mut [View]) -> Result<(), FitError> {
         } else {
             for (i, point) in candidate.markers.iter_mut().enumerate() {
                 *point += step.fixed_rows::<2>(2 * i);
+                for axis in 0..2 {
+                    let (low, high) = geometry.limits[i][axis];
+                    point[axis] = point[axis].clamp(low, high);
+                }
             }
             for i in 0..2 {
-                candidate.origin[i] += step[LINE + i];
-                candidate.direction[i] += step[LINE + 2 + i];
+                candidate.direction[i] += step[DIRECTION + i];
+                if !geometry.origin_fixed {
+                    candidate.origin[i] += step[ORIGIN + i];
+                }
             }
         }
         for (k, view) in trial.iter_mut().enumerate() {
@@ -279,7 +356,7 @@ fn refine(geometry: &mut Geometry, views: &mut [View]) -> Result<(), FitError> {
                 Rotation3::new(step.fixed_rows::<3>(j).into_owned()) * view.screen_to_camera;
             view.depth += step[j + 3];
         }
-        let next = cost(&candidate, &trial);
+        let next = cost(&candidate, &trial) + prior_cost(&candidate);
         if next < loss {
             *geometry = candidate;
             views.copy_from_slice(&trial);
@@ -289,31 +366,84 @@ fn refine(geometry: &mut Geometry, views: &mut [View]) -> Result<(), FitError> {
             damping *= 10.0;
         }
     }
-    if !loss.is_finite() || loss > views.len() as f64 * 6.0 * 0.002_f64.powi(2) {
-        return Err(FitError::Inconsistent);
+    let rms = ((loss - prior_cost(geometry)).max(0.0) / (views.len() as f64 * 6.0)).sqrt();
+    if !rms.is_finite() {
+        return Err(FitError::Mismatch(
+            "the marker views could not be matched at all, so keep all six markers in view".into(),
+        ));
     }
-    Ok(())
+    Ok(rms)
 }
 
-/// Minimum ratio between the far and near distances for a sight line fit.
-pub const MIN_DEPTH_RATIO: f64 = 1.2;
+fn marker_rms_mm(geometry: &Geometry, views: &[View]) -> Result<f64, FitError> {
+    let mut squared = 0.0;
+    for view in views {
+        let normal = view.screen_to_camera * Vector3::z();
+        let plane = normal.dot(&(geometry.origin + geometry.direction * view.depth));
+        for (i, ray) in view.rays.iter().enumerate() {
+            let ray = ray.coords.push(1.0);
+            let depth = plane / normal.dot(&ray);
+            if !depth.is_finite() || depth <= 0.0 {
+                return Err(FitError::Inconsistent);
+            }
+            let (_, marker) = project(geometry, view, i);
+            squared += (ray * depth - marker).norm_squared();
+        }
+    }
+    Ok(1000.0 * (squared / (views.len() * geometry.markers.len()) as f64).sqrt())
+}
 
-// Aims span near and far, and the tracker rolls both ways.
+// The tracker rolls both ways. Distances may all be alike: that only makes the sight line
+// less certain, and the independent checks reject a fit that is off.
 fn moves_enough(views: &[View]) -> bool {
-    let near = views.iter().map(|v| v.depth).fold(f64::INFINITY, f64::min);
-    let far = views.iter().map(|v| v.depth).fold(0.0, f64::max);
-    far >= MIN_DEPTH_RATIO * near
-        && views.iter().any(|v| v.screen_to_camera[(1, 0)] > 0.2)
+    views.iter().any(|v| v.screen_to_camera[(1, 0)] > 0.2)
         && views.iter().any(|v| v.screen_to_camera[(1, 0)] < -0.2)
 }
 
 /// Estimates the screen and sight line in meters from 12 aims and three independent checks.
 ///
+/// `sight` fixes the sight origin in meters. `None` estimates it to recover a missing screen size.
+///
 /// # Errors
 ///
 /// Returns an error for ambiguous geometry, insufficient motion, and inconsistent marker or
 /// aim observations.
-pub fn solve(size_m: [f64; 2], ticks: Points, samples: &[Sample]) -> Result<Fit, FitError> {
+pub fn solve(
+    size_m: [f64; 2],
+    anchors_m: Points,
+    sight: Option<[f64; 2]>,
+    samples: &[Sample],
+) -> Result<Fit, FitError> {
+    tracing::info!(?size_m, ?anchors_m, ?sight, "Manual calibration fit starts");
+    for (i, sample) in samples.iter().enumerate() {
+        tracing::info!(i, target = ?sample.target, rays = ?sample.markers, "Manual calibration aim");
+    }
+    let result = match fit(size_m, anchors_m, sight, false, samples) {
+        Err(FitError::Mismatch(_)) if sight.is_some() => {
+            fit(size_m, anchors_m, sight, true, samples)
+        }
+        result => result,
+    };
+    match &result {
+        Ok(fit) => tracing::info!(
+            quality = ?fit.quality,
+            screen_mm = fit.screen_mm,
+            validation_mm = fit.validation_mm,
+            zero = ?fit.zero,
+            "Manual calibration fit done"
+        ),
+        Err(error) => tracing::warn!(%error, "Manual calibration fit failed"),
+    }
+    result
+}
+
+fn fit(
+    size_m: [f64; 2],
+    anchors: Points,
+    sight: Option<[f64; 2]>,
+    anchored: bool,
+    samples: &[Sample],
+) -> Result<Fit, FitError> {
     if samples.len() != TARGETS.len()
         || !size_m.iter().all(|d| (0.01..=100.0).contains(d))
         || samples
@@ -323,10 +453,25 @@ pub fn solve(size_m: [f64; 2], ticks: Points, samples: &[Sample]) -> Result<Fit,
         return Err(FitError::Input);
     }
     let meters = |uv: Point2<f64>| Point2::new(uv.x * size_m[0], uv.y * size_m[1]);
+    let limits = anchors.map(|anchor| {
+        [0, 1].map(|axis| {
+            let bound = anchor[axis];
+            if bound <= 0.0 {
+                (f64::NEG_INFINITY, bound)
+            } else if bound >= size_m[axis] {
+                (bound, f64::INFINITY)
+            } else {
+                (f64::NEG_INFINITY, f64::INFINITY)
+            }
+        })
+    });
     let mut geometry = Geometry {
-        markers: ticks.map(meters),
-        origin: Vector3::zeros(),
+        markers: anchors,
+        origin: sight.map_or_else(Vector3::zeros, |[x, y]| Vector3::new(x, y, 0.0)),
         direction: Vector3::z(),
+        origin_fixed: sight.is_some(),
+        anchors: anchored.then_some(anchors),
+        limits,
     };
     let (training, checks) = samples.split_at(samples.len() - 3);
     let mut views = training
@@ -336,31 +481,67 @@ pub fn solve(size_m: [f64; 2], ticks: Points, samples: &[Sample]) -> Result<Fit,
     if !moves_enough(&views) {
         return Err(FitError::Motion);
     }
-    refine(&mut geometry, &mut views)?;
+    let pose_rms = refine(&mut geometry, &mut views)?;
+    if pose_rms > POSE_RMS_LIMIT {
+        return Err(FitError::Mismatch(
+            "the six markers did not fit one tracker pose, so hold steadier at each target".into(),
+        ));
+    }
     // A guessed size scales every length, so the limits grow with a screen wider than the 1.2 m they were set on.
     let scale = (size_m[0] / 1.2).max(1.0);
-    if geometry.origin.norm() > 0.35 * scale
-        || geometry.direction.xy().norm() > 0.35
-        || geometry
-            .markers
-            .iter()
-            .zip(ticks)
-            .any(|(p, tick)| (p - meters(tick)).norm() > 0.15 * size_m[0])
-    {
-        return Err(FitError::Inconsistent);
+    tracing::info!(
+        pose_rms,
+        origin = ?geometry.origin,
+        direction = ?geometry.direction,
+        markers = ?geometry.markers,
+        depths = ?views.iter().map(|v| v.depth).collect::<Vec<_>>(),
+        "Manual calibration training fit"
+    );
+    let sight_mm = 1000.0 * geometry.origin.norm();
+    let aim_slope = geometry.direction.xy().norm();
+    let marker_mm = geometry
+        .markers
+        .iter()
+        .zip(anchors)
+        .map(|(p, anchor)| 1000.0 * (p - anchor).norm())
+        .fold(0.0, f64::max);
+    if sight_mm > 350.0 * scale {
+        return Err(FitError::Mismatch(format!(
+            "the fit put the sight {sight_mm:.0} mm from the tracker, so aim from different distances"
+        )));
+    }
+    if aim_slope > 0.35 {
+        return Err(FitError::Mismatch(format!(
+            "the fit tilted the sight line {:.0}° from the tracker's axis, so check the tracker mount",
+            aim_slope.atan().to_degrees()
+        )));
+    }
+    let max_drift_mm = if sight.is_some() && !anchored {
+        20.0
+    } else {
+        150.0 * size_m[0]
+    };
+    if marker_mm > max_drift_mm {
+        return Err(FitError::Mismatch(format!(
+            "a marker sits {marker_mm:.0} mm from where the screen shows it, so check the marker positions and the screen size"
+        )));
     }
     let mut squared = 0.0;
+    let mut check_rms = 0.0_f64;
     for sample in checks {
         let mut view = initial_view(
             &geometry.markers,
             sample,
             Point2::from(center(&geometry.markers)),
         )?;
-        refine(&mut geometry, std::slice::from_mut(&mut view))?;
+        check_rms = check_rms.max(refine(&mut geometry, std::slice::from_mut(&mut view))?);
         squared += (view.hit - meters(sample.target)).norm_squared();
     }
     let validation_mm = 1000.0 * (squared / 3.0).sqrt();
-    if !validation_mm.is_finite() || validation_mm > 15.0 * scale {
+    let screen_mm = marker_rms_mm(&geometry, &views)?;
+    if !validation_mm.is_finite()
+        || (sight.is_none() && validation_mm > SCALE_ESTIMATE_CHECK_MM_LIMIT * scale)
+    {
         return Err(FitError::Validation(validation_mm));
     }
     let layout =
@@ -385,115 +566,13 @@ pub fn solve(size_m: [f64; 2], ticks: Points, samples: &[Sample]) -> Result<Fit,
     Ok(Fit {
         screen,
         zero: Isometry3::from_parts(Translation3::from(geometry.origin), rotation).cast(),
+        screen_mm,
         validation_mm,
-    })
-}
-
-/// Aims in a sight calibration: near and far level, midway tilted each way, and one independent
-/// midway level check.
-pub const SIGHT_AIMS: usize = 5;
-
-/// Training aims may stray this far from their common sight line, in meters RMS.
-const SIGHT_LINE_RMS_M: f64 = 0.015;
-
-// Least-squares line: centroid, unit direction with z >= 0, and RMS distance of the points.
-fn fit_line(points: &[Vector3<f64>]) -> (Vector3<f64>, Vector3<f64>, f64) {
-    let n = points.len() as f64;
-    let centroid = points.iter().sum::<Vector3<f64>>() / n;
-    let mut scatter = Matrix3::zeros();
-    for p in points {
-        let d = p - centroid;
-        scatter += d * d.transpose();
-    }
-    let eigen = scatter.symmetric_eigen();
-    let major = eigen.eigenvalues.imax();
-    let direction = eigen.eigenvectors.column(major).into_owned();
-    let direction = if direction.z < 0.0 {
-        -direction
-    } else {
-        direction
-    };
-    let off_line = (scatter.trace() - eigen.eigenvalues[major]).max(0.0);
-    (centroid, direction, (off_line / n).sqrt())
-}
-
-/// Estimates the sight line from five aims at a screen whose geometry is already known.
-///
-/// `samples` are in order: near level, far level, midway tilted one way, midway tilted the
-/// other way, and a midway level check that never touches the fit. The screen is flat, in
-/// physical screen space, and returned unchanged. Each aim gives the camera pose by single-view
-/// refinement against the known markers. The aimed display points, seen from those poses, lie
-/// on the sight line in the camera frame.
-///
-/// # Errors
-///
-/// Returns an error for a screen that is not flat, insufficient motion, aims that do not share
-/// one sight line, and a check aim that misses.
-pub fn solve_sight(screen: &ScreenCalibration<f32>, samples: &[Sample]) -> Result<Fit, FitError> {
-    if screen.surface.is_some()
-        || screen.validate().is_err()
-        || screen.object_points.iter().any(|p| p.z.abs() > 1e-3)
-    {
-        return Err(FitError::Input);
-    }
-    let Some(to_meters) = screen.homography.cast::<f64>().try_inverse() else {
-        return Err(FitError::Input);
-    };
-    let meters = |uv: Point2<f64>| to_meters.transform_point(&uv);
-    let Some((check, training)) = samples.split_last() else {
-        return Err(FitError::Input);
-    };
-    if samples.len() != SIGHT_AIMS
-        || samples
-            .iter()
-            .any(|s| !s.target.iter().all(|x| (0.0..=1.0).contains(x)))
-    {
-        return Err(FitError::Input);
-    }
-    let mut geometry = Geometry {
-        markers: screen
-            .object_points
-            .map(|p| Point2::new(f64::from(p.x), f64::from(p.y))),
-        origin: Vector3::zeros(),
-        direction: Vector3::z(),
-    };
-    let start = Point2::from(center(&geometry.markers));
-    let mut views = training
-        .iter()
-        .map(|s| initial_view(&geometry.markers, s, start))
-        .collect::<Result<Vec<_>, _>>()?;
-    if !moves_enough(&views) {
-        return Err(FitError::Motion);
-    }
-    // The default sight is the optical axis through the origin, so the single-view solve
-    // is a plain camera pose. The aimed point then follows from the pose.
-    let mut points = Vec::with_capacity(views.len());
-    for (view, sample) in views.iter_mut().zip(training) {
-        refine(&mut geometry, std::slice::from_mut(view))?;
-        let aimed = view.screen_to_camera * (meters(sample.target) - view.hit).push(0.0);
-        points.push(aimed + Vector3::z() * view.depth);
-    }
-    let (centroid, axis, rms) = fit_line(&points);
-    if rms > SIGHT_LINE_RMS_M || axis.z < 0.5 {
-        return Err(FitError::Inconsistent);
-    }
-    geometry.direction = axis / axis.z;
-    geometry.origin = centroid - geometry.direction * centroid.z;
-    if geometry.origin.norm() > 0.35 || geometry.direction.xy().norm() > 0.35 {
-        return Err(FitError::Inconsistent);
-    }
-    let mut view = initial_view(&geometry.markers, check, start)?;
-    refine(&mut geometry, std::slice::from_mut(&mut view))?;
-    let validation_mm = 1000.0 * (view.hit - meters(check.target)).norm();
-    if !validation_mm.is_finite() || validation_mm > 15.0 {
-        return Err(FitError::Validation(validation_mm));
-    }
-    let rotation = UnitQuaternion::rotation_between(&Vector3::z(), &geometry.direction)
-        .ok_or(FitError::Inconsistent)?;
-    Ok(Fit {
-        screen: screen.clone(),
-        zero: Isometry3::from_parts(Translation3::from(geometry.origin), rotation).cast(),
-        validation_mm,
+        quality: if validation_mm > UNUSABLE_AIM_RMS_MM {
+            Quality::Unusable
+        } else {
+            grade(pose_rms.max(check_rms), &POSE, 1.0).min(grade(validation_mm, &CHECK_MM, scale))
+        },
     })
 }
 

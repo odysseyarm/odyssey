@@ -64,6 +64,16 @@ configured exposure at `0x67` and gain at `0x68`. The same addresses on
 port `Nf`, bank 0, return live values. Apply changes the configuration in
 memory. `FlashSettings` saves it across restarts.
 
+In ATS Vision Tool, the **Config** window offers experimental **Auto exposure**
+on supported ATS Lite1 firmware. It defaults to off. **Apply** enables it for
+the current session, and **Save** saves the selection across restarts.
+Disabling it restores the configured exposure and gain. Exposure adjustments
+can cause tracking stutters.
+
+Hosts discover `GetAutoExposure` and `SetAutoExposure` through
+`SupportedEndpoints`. These endpoints do not change the existing register
+or configuration endpoint keys.
+
 The adaptive controller uses the configured light threshold (`0x6d`) and
 object area bounds (`0x6e`–`0x71`). With a marker hint, it measures the matched
 spots and estimates how their area changes with exposure and gain. The

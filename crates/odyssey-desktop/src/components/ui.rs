@@ -6,7 +6,7 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div, px, relative,
 };
 
-use crate::theme::{Palette, RADIUS_LG};
+use crate::theme::{Palette, RADIUS_LG, RADIUS_SM};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ButtonKind {
@@ -151,6 +151,34 @@ pub(crate) fn card_title(p: &Palette, text: impl Into<SharedString>) -> Div {
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(p.fg_strong)
         .child(text.into())
+}
+
+/// The mark and warning for a feature that can change tracking in ways that are still being
+/// tested. It uses the warning colors, like the Experimental label in Vision Tool.
+pub(crate) fn experimental(p: &Palette, warning: impl Into<SharedString>) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(
+            div().flex().items_center().gap_2().child(
+                div()
+                    .px_2()
+                    .rounded(px(RADIUS_SM))
+                    .border_1()
+                    .border_color(p.warning_ink)
+                    .bg(p.warning_soft)
+                    .text_xs()
+                    .text_color(p.warning_ink)
+                    .child("Experimental"),
+            ),
+        )
+        .child(
+            div()
+                .text_xs()
+                .text_color(p.warning_ink)
+                .child(warning.into()),
+        )
 }
 
 /// A tinted, bordered message box.

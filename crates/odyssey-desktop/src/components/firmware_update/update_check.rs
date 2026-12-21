@@ -137,7 +137,9 @@ pub(super) fn check_for_update_with_bootloader(
                                         .get("net-core")
                                         .and_then(|file| file.version.as_ref())
                                         .zip(readable_netcore.as_ref())
-                                        .is_some_and(|(carried, running)| carried > running)
+                                        .is_some_and(|(carried, running)| {
+                                            carried.cmp_precedence(running).is_gt()
+                                        })
                         })
                 },
             )
@@ -377,6 +379,60 @@ mod tests {
             ),
             FirmwareUpdateState::Idle
         ));
+    }
+
+    #[test]
+    fn matching_application_only_offers_a_real_net_core_upgrade() {
+        let app = "0.1.25-dev+g43f1e17fadcb.dirty";
+        let manifest: FirmwareManifest = serde_json::from_value(serde_json::json!({
+            "version": 2,
+            "devices": { "atslite1": { "oldest_updatable_bootloader": "0.0.6", "firmwares": [{
+                "version": app, "requires_bootloader": "0.0.7", "requires_netcore": "0.0.0",
+                "min_desktop": "0.7.3",
+                "files": { "net-core": {
+                    "version": "0.1.1-dev+g43f1e17fadcb.dirty", "sha256": "unused", "size": 1
+                } }
+            }] } }
+        }))
+        .expect("valid manifest");
+        let mut device = Device {
+            uuid: [1; 6],
+            transport: Transport::Usb,
+            control: true,
+            dfu: DfuMode::Application,
+            auto_transport: true,
+            availability: DeviceAvailability::default(),
+            firmware_identity: app.parse().expect("valid application version"),
+            firmware_version: [0, 1, 25],
+            events_transport: EventsTransport::Wired,
+            events_connected: true,
+            product_id: 0x5211,
+            name: [0; 33],
+            netcore_version: FirmwareVersion::default(),
+            netcore_known: true,
+            bootloader_version: "0.0.7".parse().expect("valid update mode version"),
+            gate: DeviceGate::None,
+        };
+        let bootloader = semver_of(device.bootloader_version);
+        for (running, should_offer) in [
+            ("0.1.0", true),
+            ("0.1.1-dev+g43f1e17fadcb", false),
+            ("0.1.1-dev+g43f1e17fadcb.dirty", false),
+            ("0.1.1", false),
+        ] {
+            device.netcore_version = running.parse().expect("valid Bluetooth firmware version");
+            let offer = check_for_update_with_bootloader(
+                &manifest,
+                &device,
+                &FirmwareUpdateState::Idle,
+                bootloader.as_ref(),
+            );
+            assert_eq!(
+                matches!(offer, FirmwareUpdateState::Available { .. }),
+                should_offer,
+                "{running}: {offer:?}"
+            );
+        }
     }
 
     #[test]

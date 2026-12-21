@@ -28,7 +28,6 @@ use odyssey_hub_common::device::Device;
 use odyssey_hub_common::events::TrackingEvent;
 
 use crate::components::screen_picker::{display_for_key, fullscreen_options};
-use crate::components::sight_offset::sight_offset;
 use crate::components::ui::{AlertKind, ButtonKind, alert, button, card_title};
 use crate::hub::{Hub, HubHandle};
 use crate::theme::palette;
@@ -285,6 +284,7 @@ impl Render for ZeroView {
         });
         let mut sidebar = div().id("zero-sidebar").absolute().top_0().left_0().h_full()
             .w(px(320.)).overflow_y_scroll().p_4().flex().flex_col().gap_3()
+            .occlude()
             .bg(p.surface).text_color(p.fg)
             .child(card_title(p, "Zero tracker"))
             .child(div().text_sm().text_color(p.fg_muted).child("Aim at the center and press Z to zero without firing. You can also fire while Keep zeroing on each shot is checked. When the red crosshair stays on the center, select Save zero."))
@@ -412,23 +412,6 @@ impl Render for ZeroView {
                                 "Each shot replaces the unsaved zero. Uncheck to fire without changing the zero.",
                             )),
                     ),
-            );
-            if controls.read(cx).sight_loaded {
-                sidebar = sidebar.child(sight_offset(p, controls.read(cx).sight_offset));
-            }
-            sidebar = sidebar.child(
-                button(
-                    "zero-calibrate-sight",
-                    "Calibrate sight offset",
-                    ButtonKind::Secondary,
-                    p,
-                )
-                .small()
-                .disabled(busy || changed || self.exit_confirmation)
-                .on_click(cx.listener(|zero, _, window, cx| {
-                    zero.leave(window, cx);
-                    crate::shell::show_manual_calibration(true, cx);
-                })),
             );
             sidebar = sidebar
                 .child(

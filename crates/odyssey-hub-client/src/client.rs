@@ -49,6 +49,16 @@ pub struct MarkerHold(
     tonic::Streaming<proto::EmptyReply>,
 );
 
+/// Lets a calibration tune a tracker's exposure while it lives. See
+/// [`DeviceClient::hold_calibration_exposure`].
+///
+/// Since: Unreleased.
+#[derive(Debug)]
+pub struct ExposureHold(
+    #[expect(dead_code, reason = "dropping the stream ends the hold")]
+    tonic::Streaming<proto::ExposureState>,
+);
+
 /// One stored BLE bond of a unit.
 ///
 /// Since: Unreleased.
@@ -1066,72 +1076,220 @@ impl DeviceClient {
         }))
     }
 
-    /// Saves a flat, upright screen and this tracker's fitted sight line together.
+    /// Streams every spot the tracker sees, as fractions of its image width and height from the
+    /// top left, at most ten times a second.
     ///
     /// # Errors
     ///
-    /// Returns an error if the hub rejects the geometry or cannot save the pair.
+    /// Returns an error if the subscription cannot open or is interrupted.
+    ///
+    /// Since: Unreleased.
+    pub async fn subscribe_marker_view(
+        &self,
+    ) -> Result<
+        impl futures::Stream<Item = Result<Vec<[f32; 2]>, RpcError>> + Unpin + use<>,
+        RpcError,
+    > {
+        let stream = self
+            .internal
+            .clone()
+            .subscribe_marker_view(self.device.clone())
+            .await?
+            .into_inner();
+        Ok(stream.map(|view| Ok(view?.spots.iter().map(|p| [p.x, p.y]).collect())))
+    }
+
+    /// Lets a calibration tune this tracker's exposure through
+    /// [`Self::set_calibration_exposure`] until the returned hold is dropped, which restores the
+    /// setting the tracker had. Also returns that setting as microseconds and a gain register
+    /// value.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the tracker can't be read or is busy.
+    ///
+    /// Since: Unreleased.
+    pub async fn hold_calibration_exposure(&self) -> Result<(ExposureHold, u16, u8), RpcError> {
+        let mut stream = self
+            .internal
+            .clone()
+            .hold_calibration_exposure(self.device.clone())
+            .await?
+            .into_inner();
+        let start = stream
+            .message()
+            .await?
+            .ok_or_else(|| invalid_reply("the exposure hold sent no setting"))?;
+        let exposure_us = u16::try_from(start.exposure_us)
+            .map_err(|_error| invalid_reply("exposure out of range"))?;
+        let gain = u8::try_from(start.gain).map_err(|_error| invalid_reply("gain out of range"))?;
+        Ok((ExposureHold(stream), exposure_us, gain))
+    }
+
+    /// Whether the tracker's experimental auto exposure is on.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error on firmware without auto exposure or when the tracker can't be read.
+    ///
+    /// Since: Unreleased.
+    pub async fn auto_exposure(&self) -> Result<bool, RpcError> {
+        Ok(self
+            .internal
+            .clone()
+            .get_auto_exposure(self.device.clone())
+            .await?
+            .into_inner()
+            .enabled)
+    }
+
+    /// Turns the tracker's experimental auto exposure on or off. Turning it on releases an
+    /// active screen group.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the tracker refuses or can't be reached.
+    ///
+    /// Since: Unreleased.
+    pub async fn set_auto_exposure(&self, enabled: bool) -> Result<(), RpcError> {
+        self.internal
+            .clone()
+            .set_auto_exposure(proto::SetAutoExposureRequest {
+                device: Some(self.device.clone()),
+                enabled,
+            })
+            .await?;
+        Ok(())
+    }
+
+    /// Writes exposure and gain while a hold from [`Self::hold_calibration_exposure`] is open.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if there is no hold or the tracker refuses the setting.
+    ///
+    /// Since: Unreleased.
+    pub async fn set_calibration_exposure(
+        &self,
+        exposure_us: u16,
+        gain: u8,
+    ) -> Result<(), RpcError> {
+        self.internal
+            .clone()
+            .set_calibration_exposure(proto::SetCalibrationExposureRequest {
+                device: Some(self.device.clone()),
+                exposure_us: exposure_us.into(),
+                gain: gain.into(),
+            })
+            .await?;
+        Ok(())
+    }
+
+    /// Streams screen groups and optical checks for this tracker.
+    ///
+    /// # Errors
+    ///
+    /// Returns an RPC error if the subscription cannot open or is interrupted.
+    ///
+    /// Since: Unreleased.
+    pub async fn subscribe_screen_groups(
+        &self,
+    ) -> Result<
+        impl futures::Stream<Item = Result<proto::ScreenGroupsReply, RpcError>> + Unpin + use<>,
+        RpcError,
+    > {
+        let stream = self
+            .internal
+            .clone()
+            .subscribe_screen_groups(self.device.clone())
+            .await?
+            .into_inner();
+        Ok(stream.map(|reply| reply.map_err(Into::into)))
+    }
+
+    /// Applies a fixed exposure before switching this tracker's active screen group.
+    /// `None` reuses the group's saved preset.
+    ///
+    /// # Errors
+    ///
+    /// Returns an RPC error if the preset cannot be applied or saved.
+    ///
+    /// Since: Unreleased.
+    pub async fn activate_screen_group(
+        &self,
+        power: proto::MarkerPower,
+        preset: Option<proto::TrackingExposurePreset>,
+    ) -> Result<(), RpcError> {
+        self.internal
+            .clone()
+            .activate_screen_group(proto::ActivateScreenGroupRequest {
+                device: Some(self.device.clone()),
+                power: power.into(),
+                preset,
+            })
+            .await?;
+        Ok(())
+    }
+
+    /// Chooses where this tracker takes its exposure and gain from: the active screen group,
+    /// auto exposure, or the tracker's own settings. The hub saves the choice for the tracker.
+    ///
+    /// # Errors
+    ///
+    /// Returns an RPC error if the tracker refuses, such as during a calibration.
+    ///
+    /// Since: Unreleased.
+    pub async fn set_exposure_mode(&self, mode: proto::ExposureMode) -> Result<(), RpcError> {
+        self.internal
+            .clone()
+            .set_exposure_mode(proto::SetExposureModeRequest {
+                device: Some(self.device.clone()),
+                mode: mode.into(),
+            })
+            .await?;
+        Ok(())
+    }
+
+    /// Saves a flat, upright screen, and this tracker's zero too when `zero` is given.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the hub rejects the geometry or cannot save it.
     ///
     /// Since: Unreleased.
     pub async fn save_aim_calibration(
         &self,
         screen_id: u8,
         screen: &odyssey_common::ScreenCalibration<f32>,
-        zero: &nalgebra::Isometry3<f32>,
+        zero: Option<&nalgebra::Isometry3<f32>>,
     ) -> Result<(), RpcError> {
         let h = &screen.homography;
-        self.internal
-            .clone()
-            .save_aim_calibration(proto::AimCalibrationRequest {
-                device: Some(self.device.clone()),
-                screen_id: screen_id.into(),
-                size_m: Some(proto::Vector2 {
-                    x: h.m11.recip(),
-                    y: h.m22.recip(),
-                }),
-                markers_m: screen
-                    .object_points
-                    .iter()
-                    .map(|p| p.coords.xy().into())
-                    .collect(),
-                sight_origin_m: Some(zero.translation.vector.xy().into()),
-                sight_direction: Some((zero.rotation * nalgebra::Vector3::z()).into()),
-                sight_only: false,
-                marker_power: match screen.marker_power {
-                    odyssey_common::MarkerPower::Low => proto::MarkerPower::Low,
-                    odyssey_common::MarkerPower::High => proto::MarkerPower::High,
-                }
-                .into(),
-            })
-            .await?;
-        Ok(())
-    }
-
-    /// Saves only this tracker's sight line for `screen_id`, which must already be calibrated.
-    /// The screen is never written.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the hub rejects the sight line, the screen is unknown, or the save
-    /// fails.
-    ///
-    /// Since: Unreleased.
-    pub async fn save_sight_offset(
-        &self,
-        screen_id: u8,
-        zero: &nalgebra::Isometry3<f32>,
-    ) -> Result<(), RpcError> {
-        self.internal
-            .clone()
-            .save_aim_calibration(proto::AimCalibrationRequest {
-                device: Some(self.device.clone()),
-                screen_id: screen_id.into(),
-                sight_origin_m: Some(zero.translation.vector.xy().into()),
-                sight_direction: Some((zero.rotation * nalgebra::Vector3::z()).into()),
-                sight_only: true,
-                ..Default::default()
-            })
-            .await?;
+        #[expect(
+            deprecated,
+            reason = "the hub ignores sight_only; the field stays so its number is not reused"
+        )]
+        let request = proto::AimCalibrationRequest {
+            device: Some(self.device.clone()),
+            screen_id: screen_id.into(),
+            size_m: Some(proto::Vector2 {
+                x: h.m11.recip(),
+                y: h.m22.recip(),
+            }),
+            markers_m: screen
+                .object_points
+                .iter()
+                .map(|p| p.coords.xy().into())
+                .collect(),
+            sight_origin_m: zero.map(|zero| zero.translation.vector.xy().into()),
+            sight_direction: zero.map(|zero| (zero.rotation * nalgebra::Vector3::z()).into()),
+            marker_power: match screen.marker_power {
+                odyssey_common::MarkerPower::Low => proto::MarkerPower::Low,
+                odyssey_common::MarkerPower::High => proto::MarkerPower::High,
+            }
+            .into(),
+            sight_only: false,
+        };
+        self.internal.clone().save_aim_calibration(request).await?;
         Ok(())
     }
 

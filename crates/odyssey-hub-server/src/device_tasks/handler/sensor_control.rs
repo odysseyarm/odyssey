@@ -98,9 +98,16 @@ impl DeviceHandler {
             self.stream_timers.delay_retry();
             return;
         };
+        let is_marker_frame = matches!(
+            event,
+            DeviceStreamEvent::Markers(_) | DeviceStreamEvent::LegacyCombinedMarkers(_)
+        );
         self.tracker
             .handle_event(&self.device, event, &self.context)
             .await;
+        if is_marker_frame {
+            self.update_screen_group_detection();
+        }
     }
 
     /// Reports reach the standby link once the firmware has moved off USB, which can be
@@ -117,8 +124,21 @@ impl DeviceHandler {
             self.stream_timers.delay_retry();
             return;
         };
+        let is_marker_frame = matches!(
+            event,
+            DeviceStreamEvent::Markers(_) | DeviceStreamEvent::LegacyCombinedMarkers(_)
+        );
         self.tracker
             .handle_event(&self.device, event, &self.context)
             .await;
+        if is_marker_frame {
+            self.update_screen_group_detection();
+        }
+    }
+
+    fn update_screen_group_detection(&mut self) {
+        self.screen_groups
+            .refresh(self.context.screen_calibrations.load_full());
+        self.screen_groups.verify(&self.tracker);
     }
 }
