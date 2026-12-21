@@ -1,6 +1,5 @@
 use futures::StreamExt as _;
-use gpui::component::Sizable as _;
-use gpui::component::input::{Input, InputState};
+use gpui::component::input::InputState;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AppContext as _, Context, Div, Entity, ParentElement as _, Render, Styled as _, Subscription,
@@ -12,6 +11,7 @@ use odyssey_hub_server_interface::{
 };
 use tokio::sync::mpsc;
 
+use crate::components::sensor_settings::{exposure_rows, group_preset};
 use crate::components::ui::{self, AlertKind, ButtonKind, button};
 use crate::hub::Hub;
 use crate::runtime;
@@ -29,6 +29,8 @@ pub(super) struct ScreenGroups {
     action_error: Option<String>,
     pending: bool,
     edit: Option<MarkerPower>,
+    /// A save was tried with a bad value, so the fields show what to fix.
+    save_tried: bool,
     exposure: Entity<InputState>,
     gain: Entity<InputState>,
     _subscriptions: [Subscription; 2],
@@ -55,6 +57,7 @@ impl ScreenGroups {
             action_error: None,
             pending: false,
             edit: None,
+            save_tried: false,
             exposure: cx.new(|cx| InputState::new(window, cx)),
             gain: cx.new(|cx| InputState::new(window, cx)),
             _subscriptions: subscriptions,
@@ -186,21 +189,14 @@ impl ScreenGroups {
     }
 
     fn save_exposure(&mut self, power: MarkerPower, cx: &mut Context<Self>) {
-        let exposure = self.exposure.read(cx).value().trim().parse::<u32>();
-        let gain = self.gain.read(cx).value().trim().parse::<u32>();
-        if let (Ok(exposure_us), Ok(gain)) = (exposure, gain)
-            && (100..=12_700).contains(&exposure_us)
-            && exposure_us.is_multiple_of(100)
-            && (1..=8).contains(&gain)
-        {
-            self.activate(
-                power,
-                Some(TrackingExposurePreset { exposure_us, gain }),
-                cx,
-            );
+        let (exposure, gain) = (
+            self.exposure.read(cx).value().to_string(),
+            self.gain.read(cx).value().to_string(),
+        );
+        if let Ok(preset) = group_preset(&exposure, &gain) {
+            self.activate(power, Some(preset), cx);
         } else {
-            self.action_error =
-                Some("Enter 100 to 12,700 µs in steps of 100 µs, and a gain from 1 to 8.".into());
+            self.save_tried = true;
             cx.notify();
         }
     }
@@ -310,22 +306,44 @@ impl ScreenGroups {
             return card;
         }
         if editing {
-            return card.child(div().flex().flex_wrap().gap_3()
-                .child(div().flex().flex_col().gap_1().child("Exposure (µs)")
-                    .child(div().w(px(132.)).child(Input::new(&self.exposure).small().disabled(self.pending))))
-                .child(div().flex().flex_col().gap_1().child("Gain")
-                    .child(div().w(px(90.)).child(Input::new(&self.gain).small().disabled(self.pending)))))
-                .child(div().flex().flex_wrap().gap_2()
-                    .child(button("screen-group-dimmer", "Dimmer", ButtonKind::Secondary, p).small().disabled(self.pending)
-                        .on_click(cx.listener(|this, _, window, cx| this.step_brightness(-1, window, cx))))
-                    .child(button("screen-group-brighter", "Brighter", ButtonKind::Secondary, p).small().disabled(self.pending)
-                        .on_click(cx.listener(|this, _, window, cx| this.step_brightness(1, window, cx)))))
-                .child(div().text_sm().text_color(p.fg_muted).child("Exposure must fit the tracker's frame rate. Applying a group turns off auto exposure."))
-                .child(div().flex().flex_wrap().gap_2()
-                    .child(button("screen-group-save", "Save and use", ButtonKind::Primary, p).disabled(self.pending)
-                        .on_click(cx.listener(move |this, _, _, cx| this.save_exposure(power, cx))))
-                    .child(button("screen-group-cancel", "Cancel", ButtonKind::Ghost, p).disabled(self.pending)
-                        .on_click(cx.listener(|this, _, _, cx| { this.edit = None; this.action_error = None; cx.notify(); }))));
+            return card.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .border_t_1()
+                    .border_color(p.line)
+                    .pt_3()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(p.fg_strong)
+                            .child("Camera brightness"),
+                    )
+                    .child(exposure_rows(&self.exposure, &self.gain, self.save_tried, p, cx))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_2()
+                            .child(button("screen-group-dimmer", "Dimmer", ButtonKind::Secondary, p).small().disabled(self.pending)
+                                .on_click(cx.listener(|this, _, window, cx| this.step_brightness(-1, window, cx))))
+                            .child(button("screen-group-brighter", "Brighter", ButtonKind::Secondary, p).small().disabled(self.pending)
+                                .on_click(cx.listener(|this, _, window, cx| this.step_brightness(1, window, cx)))),
+                    )
+                    .child(div().text_sm().text_color(p.fg_muted).child("Every screen in this group shares these values, and the tracker keeps them. Exposure must fit the tracker's frame rate. Saving applies the group, which turns off auto exposure."))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_2()
+                            .child(button("screen-group-save", "Save and use", ButtonKind::Primary, p).disabled(self.pending)
+                                .on_click(cx.listener(move |this, _, _, cx| this.save_exposure(power, cx))))
+                            .child(button("screen-group-cancel", "Cancel", ButtonKind::Ghost, p).disabled(self.pending)
+                                .on_click(cx.listener(|this, _, _, cx| { this.edit = None; this.save_tried = false; this.action_error = None; cx.notify(); }))),
+                    ),
+            );
         }
         let preset = group.preset.clone();
         let action = if fixed {
@@ -365,25 +383,18 @@ impl ScreenGroups {
                     .small()
                     .disabled(self.pending || self.edit.is_some())
                     .on_click(cx.listener(move |this, _, window, cx| {
+                        let start = preset.clone().unwrap_or(TrackingExposurePreset {
+                            exposure_us: 4000,
+                            gain: 4,
+                        });
                         this.exposure.update(cx, |input, cx| {
-                            input.set_value(
-                                preset
-                                    .as_ref()
-                                    .map_or_else(String::new, |p| p.exposure_us.to_string()),
-                                window,
-                                cx,
-                            );
+                            input.set_value(start.exposure_us.to_string(), window, cx);
                         });
                         this.gain.update(cx, |input, cx| {
-                            input.set_value(
-                                preset
-                                    .as_ref()
-                                    .map_or_else(String::new, |p| p.gain.to_string()),
-                                window,
-                                cx,
-                            );
+                            input.set_value(start.gain.to_string(), window, cx);
                         });
                         this.edit = Some(power);
+                        this.save_tried = false;
                         this.action_error = None;
                         cx.notify();
                     })),
@@ -434,6 +445,9 @@ impl Render for ScreenGroups {
             })
             .when_some(self.action_error.as_ref().or(reply.apply_error.as_ref()).cloned(), |card, message| card.child(ui::alert(AlertKind::Danger, p, message)))
             .when(self.pending, |card| card.child(div().text_sm().child("Applying screen group…")))
-            .child(div().flex().flex_wrap().gap_3().children(reply.groups.iter().map(|group| self.group(group, reply, p, cx).flex_basis(px(340.)).flex_grow(1.).min_w_0())))
+            .child(div().flex().flex_wrap().gap_3().children(reply.groups.iter().map(|group| {
+                let basis = if self.edit == Some(group.power()) { 560. } else { 340. };
+                self.group(group, reply, p, cx).flex_basis(px(basis)).flex_grow(1.).min_w_0()
+            })))
     }
 }

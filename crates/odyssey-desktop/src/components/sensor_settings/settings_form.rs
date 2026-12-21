@@ -182,7 +182,7 @@ impl SettingsForm {
     }
 
     /// Fills the form with factory values. Nothing reaches the device.
-    pub(super) fn restore_defaults(&mut self, sensors: Option<SensorFamily>) {
+    pub(super) fn restore_defaults(&mut self, sensors: Option<SensorFamily>, keep_exposure: bool) {
         if self.loading {
             return;
         }
@@ -195,9 +195,15 @@ impl SettingsForm {
                 self.paj_wide_field = paj_load_defaults(WIDE_FIELD_PORT);
             }
             Some(SensorFamily::Pag) => {
+                // Screen groups own exposure and gain, and the hub refuses writes to them.
+                let kept = (self.pag.exposure_us.clone(), self.pag.gain.clone());
                 self.pag = pag_load_defaults();
-                self.pag_loaded = None;
-                self.pag_force_current = false;
+                if keep_exposure {
+                    (self.pag.exposure_us, self.pag.gain) = kept;
+                } else {
+                    self.pag_loaded = None;
+                    self.pag_force_current = false;
+                }
             }
         }
         self.hydrated = true;

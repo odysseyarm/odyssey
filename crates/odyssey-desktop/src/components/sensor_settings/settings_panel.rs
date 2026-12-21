@@ -60,6 +60,8 @@ pub(crate) struct SensorSettings {
     live: Option<ExposureGain>,
     /// Whether the tracker's auto exposure is on, or `None` when it can't say.
     auto_exposure: Option<bool>,
+    /// Screen groups set exposure and gain, so the tracker settings leave them out.
+    groups_own_exposure: bool,
     _subscriptions: Vec<Subscription>,
     _queue_task: Task<()>,
 }
@@ -113,6 +115,7 @@ impl SensorSettings {
             pag: PagPanel::new(window, cx, &mut subscriptions),
             live: None,
             auto_exposure: None,
+            groups_own_exposure: false,
             _subscriptions: subscriptions,
             _queue_task: queue_task,
         };
@@ -137,6 +140,7 @@ impl SensorSettings {
         self.target = target;
         self.live = None;
         self.auto_exposure = None;
+        self.groups_own_exposure = false;
         if panels_appeared && self.is_open {
             self.send(SettingsOperation::LoadSensors);
         }
@@ -324,11 +328,12 @@ impl SensorSettings {
                         )
                     },
                 );
+                let own = self.groups_own_exposure;
                 div().flex().flex_col().gap_2()
-                    .when(self.auto_exposure.is_none() && !self.form.loading, |panel| {
+                    .when(!own && self.auto_exposure.is_none() && !self.form.loading, |panel| {
                         panel.child("Auto exposure unavailable. Select Refresh reading to check again.")
                     })
-                    .children(self.auto_exposure.map(|enabled| {
+                    .children(self.auto_exposure.filter(|_| !own).map(|enabled| {
                         div().flex().flex_col().gap_2()
                             .child(Checkbox::new(SharedString::from(format!("sensor-auto-exposure-{}", self.key)))
                                 .label("Auto exposure")
@@ -342,8 +347,8 @@ impl SensorSettings {
                                 "Auto exposure can make tracking stutter. Turning it on releases the screen group's fixed exposure. Select Save tracker settings to keep your choice.",
                             ))
                     }))
-                    .child(self.pag.render(&self.form.pag, show_issues, palette))
-                    .child(div().flex().items_center().flex_wrap().gap_2().text_sm()
+                    .child(self.pag.render(&self.form.pag, show_issues, own, palette))
+                    .when(!own, |panel| panel.child(div().flex().items_center().flex_wrap().gap_2().text_sm()
                         .child(label)
                         .child(Button::new(SharedString::from(format!("sensor-refresh-{}", self.key)))
                             .label("Refresh reading")
@@ -370,7 +375,7 @@ impl SensorSettings {
                                 this.form.pag_force_current = true;
                                 this.pag.push(&this.form.pag, window, cx);
                                 cx.notify();
-                            }))))
+                            })))))
                     .into_any_element()
             }
             None => div()
@@ -536,8 +541,12 @@ async fn run_operation(
             let Some(device) = device else {
                 return Some(());
             };
-            let (live, auto) = runtime::spawn(async move {
+            let (own, live, auto) = runtime::spawn(async move {
+                if groups_own_exposure(&device).await {
+                    return (true, None, None);
+                }
                 (
+                    false,
                     pag_live(&device).await.ok(),
                     device.auto_exposure().await.ok(),
                 )
@@ -545,6 +554,7 @@ async fn run_operation(
             .await
             .unwrap_or_default();
             this.update(cx, |this, cx| {
+                this.groups_own_exposure = own;
                 this.live = live;
                 this.auto_exposure = auto;
                 cx.notify();
@@ -553,7 +563,8 @@ async fn run_operation(
         }
         SettingsOperation::RestoreDefaults => this
             .update_in(cx, |this, window, cx| {
-                this.form.restore_defaults(this.target.tunable_sensors());
+                this.form
+                    .restore_defaults(this.target.tunable_sensors(), this.groups_own_exposure);
                 this.push_all(window, cx);
                 cx.notify();
             })
@@ -617,4 +628,16 @@ async fn run_operation(
             .ok()
         }
     }
+}
+
+/// Whether screen groups set this tracker's exposure and gain: it supports them and has one.
+/// A tracker that can't say, such as one on old firmware, keeps its own exposure fields.
+async fn groups_own_exposure(device: &odyssey_hub_client::client::DeviceClient) -> bool {
+    let Ok(mut updates) = device.subscribe_screen_groups().await else {
+        return false;
+    };
+    matches!(
+        tokio::time::timeout(std::time::Duration::from_secs(2), updates.next()).await,
+        Ok(Some(Ok(reply))) if reply.presets_supported && !reply.groups.is_empty()
+    )
 }
