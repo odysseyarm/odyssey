@@ -396,6 +396,30 @@ pub fn solve(
     sight: Option<[f64; 2]>,
     samples: &[Sample],
 ) -> Result<Fit, FitError> {
+    tracing::info!(?size_m, ?ticks, ?sight, "Manual calibration fit starts");
+    for (i, sample) in samples.iter().enumerate() {
+        tracing::info!(i, target = ?sample.target, rays = ?sample.markers, "Manual calibration aim");
+    }
+    let result = fit(size_m, ticks, sight, samples);
+    match &result {
+        Ok(fit) => tracing::info!(
+            quality = ?fit.quality,
+            validation_mm = fit.validation_mm,
+            sight_shift_mm = ?fit.sight_shift_mm,
+            zero = ?fit.zero,
+            "Manual calibration fit done"
+        ),
+        Err(error) => tracing::warn!(%error, "Manual calibration fit failed"),
+    }
+    result
+}
+
+fn fit(
+    size_m: [f64; 2],
+    ticks: Points,
+    sight: Option<[f64; 2]>,
+    samples: &[Sample],
+) -> Result<Fit, FitError> {
     if samples.len() != TARGETS.len()
         || !size_m.iter().all(|d| (0.01..=100.0).contains(d))
         || samples
@@ -427,6 +451,14 @@ pub fn solve(
     }
     // A guessed size scales every length, so the limits grow with a screen wider than the 1.2 m they were set on.
     let scale = (size_m[0] / 1.2).max(1.0);
+    tracing::info!(
+        pose_rms,
+        origin = ?geometry.origin,
+        direction = ?geometry.direction,
+        markers = ?geometry.markers,
+        depths = ?views.iter().map(|v| v.depth).collect::<Vec<_>>(),
+        "Manual calibration training fit"
+    );
     let sight_mm = 1000.0 * geometry.origin.norm();
     let aim_slope = geometry.direction.xy().norm();
     let marker_mm = geometry
