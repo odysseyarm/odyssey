@@ -1264,29 +1264,32 @@ impl DeviceClient {
         zero: Option<&nalgebra::Isometry3<f32>>,
     ) -> Result<(), RpcError> {
         let h = &screen.homography;
-        self.internal
-            .clone()
-            .save_aim_calibration(proto::AimCalibrationRequest {
-                device: Some(self.device.clone()),
-                screen_id: screen_id.into(),
-                size_m: Some(proto::Vector2 {
-                    x: h.m11.recip(),
-                    y: h.m22.recip(),
-                }),
-                markers_m: screen
-                    .object_points
-                    .iter()
-                    .map(|p| p.coords.xy().into())
-                    .collect(),
-                sight_origin_m: zero.map(|zero| zero.translation.vector.xy().into()),
-                sight_direction: zero.map(|zero| (zero.rotation * nalgebra::Vector3::z()).into()),
-                marker_power: match screen.marker_power {
-                    odyssey_common::MarkerPower::Low => proto::MarkerPower::Low,
-                    odyssey_common::MarkerPower::High => proto::MarkerPower::High,
-                }
-                .into(),
-            })
-            .await?;
+        #[expect(
+            deprecated,
+            reason = "the hub ignores sight_only; the field stays so its number is not reused"
+        )]
+        let request = proto::AimCalibrationRequest {
+            device: Some(self.device.clone()),
+            screen_id: screen_id.into(),
+            size_m: Some(proto::Vector2 {
+                x: h.m11.recip(),
+                y: h.m22.recip(),
+            }),
+            markers_m: screen
+                .object_points
+                .iter()
+                .map(|p| p.coords.xy().into())
+                .collect(),
+            sight_origin_m: zero.map(|zero| zero.translation.vector.xy().into()),
+            sight_direction: zero.map(|zero| (zero.rotation * nalgebra::Vector3::z()).into()),
+            marker_power: match screen.marker_power {
+                odyssey_common::MarkerPower::Low => proto::MarkerPower::Low,
+                odyssey_common::MarkerPower::High => proto::MarkerPower::High,
+            }
+            .into(),
+            sight_only: false,
+        };
+        self.internal.clone().save_aim_calibration(request).await?;
         Ok(())
     }
 
