@@ -177,7 +177,7 @@ mod tests {
                 frame.map(|[x, y]| [x * 0.75, y * 0.75])
             };
             let update = hold.observe(
-                &aim(true, accepted.len()),
+                &aim([6, 8, 0][accepted.len().min(2)]),
                 &layout,
                 Some(rays),
                 start + Duration::from_millis(n * 100),
@@ -211,21 +211,17 @@ mod tests {
         let layout = TICKS.map(Point2::from);
         let now = Instant::now();
         // Rolling the rays by +x degrees reads as a tilt of -x degrees, to the left.
-        for (sight_only, index, roll, status) in [
-            (true, 0, 18.0, "Hold steady"),
-            (true, 0, -18.0, "Hold steady"),
-            (true, 0, 25.0, "Keep the tracker level"),
-            (false, 0, 14.0, "Hold steady"),
-            (false, 0, 38.0, "Hold steady"),
-            (false, 0, 5.0, "Tilt the tracker left"),
-            (false, 0, -20.0, "Tilt the tracker left"),
-            (false, 0, 42.0, "Tilt a little less"),
-            (false, 1, -14.0, "Hold steady"),
-            (false, 1, 20.0, "Tilt the tracker right"),
+        for (index, roll, status) in [
+            (0, 14.0, "Hold steady"),
+            (0, 38.0, "Hold steady"),
+            (0, 5.0, "Tilt the tracker left"),
+            (0, -20.0, "Tilt the tracker left"),
+            (0, 42.0, "Tilt a little less"),
+            (1, -14.0, "Hold steady"),
+            (1, 20.0, "Tilt the tracker right"),
         ] {
-            let update =
-                Hold::default().observe(&aim(sight_only, index), &layout, Some(rolled(roll)), now);
-            assert_eq!(update.status, status, "{sight_only} {index} rolled {roll}");
+            let update = Hold::default().observe(&aim(index), &layout, Some(rolled(roll)), now);
+            assert_eq!(update.status, status, "{index} rolled {roll}");
         }
     }
 
@@ -239,7 +235,7 @@ mod tests {
         for n in 0..12 {
             let swing = [0.0, 0.01, 0.0, -0.01][n % 4];
             let update = hold.observe(
-                &aim(true, 0),
+                &aim(6),
                 &layout,
                 Some(TICKS.map(|[x, y]| [x + swing, y])),
                 start + Duration::from_millis(n as u64 * 100),
@@ -257,14 +253,8 @@ mod tests {
         let mut hold = Hold::default();
         let layout = TICKS.map(Point2::from);
         let start = Instant::now();
-        let mut observe = |ms, frame| {
-            hold.observe(
-                &aim(true, 0),
-                &layout,
-                frame,
-                start + Duration::from_millis(ms),
-            )
-        };
+        let mut observe =
+            |ms, frame| hold.observe(&aim(6), &layout, frame, start + Duration::from_millis(ms));
         observe(0, Some(TICKS));
         assert!(observe(100, Some(TICKS)).progress > 0.0);
         assert_eq!(observe(200, None).progress, 0.0);
@@ -278,7 +268,7 @@ mod tests {
         let mut hold = Hold::default();
         for n in 15..30 {
             let update = hold.observe(
-                &aim(false, 0),
+                &aim(0),
                 &layout,
                 Some(TICKS),
                 start + Duration::from_millis(n * 100),

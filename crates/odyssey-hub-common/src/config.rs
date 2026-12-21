@@ -591,9 +591,9 @@ pub async fn device_offsets_save_async(
 /// Returns an error if validation, encoding, or either file replacement fails.
 pub async fn aim_calibration_save_async(
     uuid: [u8; 6],
-    zero: nalgebra::Isometry3<f32>,
+    zero: Option<nalgebra::Isometry3<f32>>,
     screen_id: u8,
-    screen: Option<&ScreenCalibration<f32>>,
+    screen: &ScreenCalibration<f32>,
 ) -> Result<(), ConfigError> {
     if screen_id > odyssey_common::MAX_SCREEN_ID {
         return Err(std::io::Error::new(
@@ -602,14 +602,10 @@ pub async fn aim_calibration_save_async(
         )
         .into());
     }
-    let screen = screen
-        .map(|screen| {
-            screen.validate().map_err(|error| {
-                std::io::Error::new(std::io::ErrorKind::InvalidInput, error.to_string())
-            })?;
-            serde_json::to_vec(screen).map_err(std::io::Error::other)
-        })
-        .transpose()?;
+    screen.validate().map_err(|error| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, error.to_string())
+    })?;
+    let screen = serde_json::to_vec(screen).map_err(std::io::Error::other)?;
     let config_dir = config_root()?;
     tokio::task::spawn_blocking(move || {
         replace_calibration_pair(
@@ -617,7 +613,7 @@ pub async fn aim_calibration_save_async(
             &config_dir.join("screens").join(screen_file_name(screen_id)),
             uuid,
             zero,
-            screen.as_deref(),
+            &screen,
         )
     })
     .await??;
@@ -628,9 +624,15 @@ fn replace_calibration_pair(
     offsets_path: &Path,
     screen_path: &Path,
     uuid: [u8; 6],
-    zero: nalgebra::Isometry3<f32>,
-    screen: Option<&[u8]>,
+    zero: Option<nalgebra::Isometry3<f32>>,
+    screen: &[u8],
 ) -> std::io::Result<()> {
+    let Some(zero) = zero else {
+        return stage_file(screen_path, screen)?
+            .persist(screen_path)
+            .map(|_| ())
+            .map_err(|error| error.error);
+    };
     let old_offsets = match std::fs::read(offsets_path) {
         Ok(contents) => Some(contents),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
@@ -645,15 +647,10 @@ fn replace_calibration_pair(
     };
     saved.0.insert(uuid, zero);
     let new_offsets = stage_file(offsets_path, &serde_json::to_vec(&saved)?)?;
-    let new_screen = screen
-        .map(|screen| stage_file(screen_path, screen))
-        .transpose()?;
+    let new_screen = stage_file(screen_path, screen)?;
     new_offsets
         .persist(offsets_path)
         .map_err(|error| error.error)?;
-    let Some(new_screen) = new_screen else {
-        return Ok(());
-    };
     if let Err(error) = new_screen.persist(screen_path) {
         let rollback = match old_offsets {
             Some(contents) => stage_file(offsets_path, &contents)
@@ -854,8 +851,8 @@ mod tests {
                 &offsets_path,
                 &screen_path,
                 [1; 6],
-                nalgebra::Isometry3::identity(),
-                Some(b"{new screen}"),
+                Some(nalgebra::Isometry3::identity()),
+                b"{new screen}",
             )
             .is_err()
         );

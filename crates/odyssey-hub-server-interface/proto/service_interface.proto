@@ -537,10 +537,10 @@ message AimCalibrationRequest {
   uint32 screen_id = 2;
   Vector2 size_m = 3;
   repeated Vector2 markers_m = 4;
-  Vector2 sight_origin_m = 5;
-  Vector3 sight_direction = 6;
-  // Store only the sight line for the already-calibrated screen_id; size_m and markers_m are ignored.
-  bool sight_only = 7;
+  // Both unset keeps the tracker's current zero and saves only the screen.
+  optional Vector2 sight_origin_m = 5;
+  optional Vector3 sight_direction = 6;
+  reserved 7;
   MarkerPower marker_power = 8;
 }
 

@@ -119,7 +119,6 @@ impl Render for PatternView {
                 .render(window, cx, self.events.clone()),
             PatternMode::ManualAim {
                 index,
-                sight_only,
                 ref status,
                 progress,
                 ref spots,
@@ -128,7 +127,6 @@ impl Render for PatternView {
             } => manual_aim_picture(
                 scale,
                 index,
-                sight_only,
                 status.clone(),
                 progress,
                 spots,

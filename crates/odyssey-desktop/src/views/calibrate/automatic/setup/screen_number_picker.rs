@@ -76,8 +76,13 @@ pub(super) fn screen_number_picker(p: &Palette, wizard: &Entity<Wizard>, cx: &Ap
     if saved[usize::from(chosen)] {
         let label = screen_label(chosen);
         let note = if let Some(newest) = state.corrections[usize::from(chosen)].first() {
+            let how = if newest.moved.is_empty() {
+                "recalibrated"
+            } else {
+                "updated automatically"
+            };
             format!(
-                "{label} was updated automatically on {}.",
+                "{label} was {how} on {}.",
                 date_label(newest.at_unix_ms, &Local)
             )
         } else {

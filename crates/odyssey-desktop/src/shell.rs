@@ -203,17 +203,12 @@ impl Shell {
         cx.notify();
     }
 
-    fn begin_manual_calibration(
-        &mut self,
-        sight_only: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn begin_manual_calibration(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.calibration.is_some() {
             return;
         }
         self.wizard = None;
-        let manual = cx.new(|cx| ManualView::new(sight_only, window, cx));
+        let manual = cx.new(|cx| ManualView::new(window, cx));
         self.calibration = Some(manual.into());
         cx.notify();
     }
@@ -499,12 +494,11 @@ pub(crate) fn show_calibration(args: Option<cli::CalibrateArgs>, cx: &mut App) {
         shell.update(cx, |shell, cx| shell.begin_calibration(args, window, cx));
     });
 }
-/// Opens manual calibration: the screen and one tracker, or with `sight_only` just the tracker's
-/// sight offset on a display that is already calibrated.
-pub(crate) fn show_manual_calibration(sight_only: bool, cx: &mut App) {
+/// Opens manual calibration: the screen and one tracker.
+pub(crate) fn show_manual_calibration(cx: &mut App) {
     with_main(cx, move |shell, window, cx| {
         shell.update(cx, |shell, cx| {
-            shell.begin_manual_calibration(sight_only, window, cx);
+            shell.begin_manual_calibration(window, cx);
         });
     });
 }

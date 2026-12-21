@@ -35,6 +35,8 @@ use crate::theme::{Palette, RADIUS_SM, palette};
 enum SettingsOperation {
     Load,
     LoadSensors,
+    RefreshExposure,
+    SetAutoExposure(bool),
     Write(bool),
     RestoreDefaults,
 }
@@ -58,8 +60,6 @@ pub(crate) struct SensorSettings {
     live: Option<ExposureGain>,
     /// Whether the tracker's auto exposure is on, or `None` when it can't say.
     auto_exposure: Option<bool>,
-    auto_exposure_asked: bool,
-    refresh: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
     _queue_task: Task<()>,
 }
@@ -113,8 +113,6 @@ impl SensorSettings {
             pag: PagPanel::new(window, cx, &mut subscriptions),
             live: None,
             auto_exposure: None,
-            auto_exposure_asked: false,
-            refresh: None,
             _subscriptions: subscriptions,
             _queue_task: queue_task,
         };
@@ -137,10 +135,8 @@ impl SensorSettings {
             && (!self.target.can_tune_sensors
                 || self.target.device.product_id != target.device.product_id);
         self.target = target;
-        self.refresh = None;
         self.live = None;
         self.auto_exposure = None;
-        self.auto_exposure_asked = false;
         if panels_appeared && self.is_open {
             self.send(SettingsOperation::LoadSensors);
         }
@@ -170,30 +166,6 @@ impl SensorSettings {
         cx.notify();
     }
 
-    /// Turns auto exposure on or off and shows the answer. The tracker keeps its own value when
-    /// it refuses.
-    fn set_auto_exposure(&mut self, enabled: bool, cx: &mut Context<Self>) {
-        let Some(client) = Self::hub_client(cx) else {
-            return;
-        };
-        let device = client.device(self.target.device.clone());
-        self.auto_exposure = Some(enabled);
-        cx.spawn(async move |this, cx| {
-            let result = runtime::spawn(async move { device.set_auto_exposure(enabled).await })
-                .await
-                .ok()
-                .and_then(Result::ok);
-            let _ = this.update(cx, |this, cx| {
-                if result.is_none() {
-                    this.auto_exposure = Some(!enabled);
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-        cx.notify();
-    }
-
     fn send(&self, operation: SettingsOperation) {
         // The queue task lives as long as `self`, so a failed send only means
         // the panel is being torn down.
@@ -219,51 +191,6 @@ impl SensorSettings {
 
     fn hub_client(cx: &Context<Self>) -> Option<Client> {
         cx.global::<HubHandle>().0.read(cx).client()
-    }
-
-    fn refresh_exposure(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.is_open
-            || self.form.loading
-            || !matches!(self.target.tunable_sensors(), Some(SensorFamily::Pag))
-        {
-            self.refresh = None;
-            self.live = None;
-            return;
-        }
-        if self.refresh.is_some() {
-            return;
-        }
-        let Some(client) = Self::hub_client(cx) else {
-            self.live = None;
-            return;
-        };
-        let device = client.device(self.target.device.clone());
-        let ask_auto = !self.auto_exposure_asked;
-        self.auto_exposure_asked = true;
-        self.refresh = Some(cx.spawn_in(window, async move |this, cx| {
-            cx.background_executor()
-                .timer(std::time::Duration::from_millis(500))
-                .await;
-            let (live, auto) = runtime::spawn(async move {
-                let auto = if ask_auto {
-                    Some(device.auto_exposure().await.ok())
-                } else {
-                    None
-                };
-                (pag_live(&device).await, auto)
-            })
-            .await
-            .ok()
-            .map_or((None, None), |(live, auto)| (live.ok(), auto));
-            let _ = this.update_in(cx, |this, _, cx| {
-                this.refresh = None;
-                this.live = live;
-                if let Some(auto) = auto {
-                    this.auto_exposure = auto;
-                }
-                cx.notify();
-            });
-        }));
     }
 
     fn render_actions(
@@ -390,7 +317,7 @@ impl SensorSettings {
                     || "Live exposure and gain unavailable".to_owned(),
                     |live| {
                         format!(
-                            "Now: {:.1} ms · Gain {} ({}×)",
+                            "Last reading: {:.1} ms · Gain {} ({}×)",
                             f32::from(live.exposure_us) / 1000.0,
                             live.gain,
                             u16::from(live.gain) * 4
@@ -398,9 +325,30 @@ impl SensorSettings {
                     },
                 );
                 div().flex().flex_col().gap_2()
+                    .when(self.auto_exposure.is_none() && !self.form.loading, |panel| {
+                        panel.child("Auto exposure unavailable. Select Refresh reading to check again.")
+                    })
+                    .children(self.auto_exposure.map(|enabled| {
+                        div().flex().flex_col().gap_2()
+                            .child(Checkbox::new(SharedString::from(format!("sensor-auto-exposure-{}", self.key)))
+                                .label("Auto exposure")
+                                .checked(enabled)
+                                .disabled(self.form.loading)
+                                .on_click(cx.listener(|this, checked, _, _| {
+                                    this.send(SettingsOperation::SetAutoExposure(*checked));
+                                })))
+                            .child(crate::components::ui::experimental(
+                                palette,
+                                "Auto exposure can make tracking stutter. Turning it on releases the screen group's fixed exposure. Select Save tracker settings to keep your choice.",
+                            ))
+                    }))
                     .child(self.pag.render(&self.form.pag, show_issues, palette))
                     .child(div().flex().items_center().flex_wrap().gap_2().text_sm()
                         .child(label)
+                        .child(Button::new(SharedString::from(format!("sensor-refresh-{}", self.key)))
+                            .label("Refresh reading")
+                            .small().outline().disabled(self.form.loading)
+                            .on_click(cx.listener(|this, _, _, _| this.send(SettingsOperation::RefreshExposure))))
                         .child(Button::new(SharedString::from(format!("sensor-dimmer-{}", self.key)))
                             .label("Dimmer")
                             .tooltip("Step exposure and gain along one brightness scale. Try or save them when you're ready.")
@@ -423,24 +371,6 @@ impl SensorSettings {
                                 this.pag.push(&this.form.pag, window, cx);
                                 cx.notify();
                             }))))
-                    .children(self.auto_exposure.map(|enabled| {
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_2()
-                            .child(
-                                Checkbox::new(SharedString::from(format!("sensor-auto-exposure-{}", self.key)))
-                                    .label("Auto exposure")
-                                    .checked(enabled)
-                                    .on_click(cx.listener(|this, checked, _, cx| {
-                                        this.set_auto_exposure(*checked, cx);
-                                    })),
-                            )
-                            .child(crate::components::ui::experimental(
-                                palette,
-                                "Auto exposure can make tracking stutter while it adjusts. It is off unless you turn it on. Turning it on stops any screen group from fixing the exposure, and the exposure and gain above set where it starts.",
-                            ))
-                    }))
                     .into_any_element()
             }
             None => div()
@@ -482,8 +412,7 @@ fn section(
 }
 
 impl Render for SensorSettings {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.refresh_exposure(window, cx);
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let device = &self.target.device;
         let has_control = device.control;
         let has_events = device.events_connected;
@@ -524,6 +453,12 @@ impl Render for SensorSettings {
             }));
 
         div()
+            .when(self.is_open, |panel| {
+                panel.on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                    this.is_open = false;
+                    cx.notify();
+                }))
+            })
             .mt_2()
             .child(summary)
             .when(self.is_open, |this| {
@@ -561,6 +496,61 @@ async fn run_operation(
     cx: &mut AsyncWindowContext,
 ) -> Option<()> {
     match operation {
+        SettingsOperation::SetAutoExposure(enabled) => {
+            let client = this
+                .update(cx, |this, cx| {
+                    SensorSettings::hub_client(cx)
+                        .map(|client| client.device(this.target.device.clone()))
+                })
+                .ok()?;
+            let Some(client) = client else {
+                return Some(());
+            };
+            let result =
+                runtime::spawn(async move { client.set_auto_exposure(enabled).await }).await;
+            this.update(cx, |this, cx| {
+                this.form.status = match result {
+                    Ok(Ok(())) => {
+                        this.auto_exposure = Some(enabled);
+                        this.send(SettingsOperation::RefreshExposure);
+                        super::op_status::OpStatus::Done(
+                            "Select Save tracker settings to keep this change.".into(),
+                        )
+                    }
+                    Ok(Err(error)) => rpc_failure("change auto exposure", &error),
+                    Err(error) => rpc_failure("change auto exposure", &error),
+                };
+                cx.notify();
+            })
+            .ok()
+        }
+        SettingsOperation::RefreshExposure => {
+            let device = this
+                .update(cx, |this, cx| {
+                    if !this.is_open || this.target.tunable_sensors() != Some(SensorFamily::Pag) {
+                        return None;
+                    }
+                    Some(SensorSettings::hub_client(cx)?.device(this.target.device.clone()))
+                })
+                .ok()?;
+            let Some(device) = device else {
+                return Some(());
+            };
+            let (live, auto) = runtime::spawn(async move {
+                (
+                    pag_live(&device).await.ok(),
+                    device.auto_exposure().await.ok(),
+                )
+            })
+            .await
+            .unwrap_or_default();
+            this.update(cx, |this, cx| {
+                this.live = live;
+                this.auto_exposure = auto;
+                cx.notify();
+            })
+            .ok()
+        }
         SettingsOperation::RestoreDefaults => this
             .update_in(cx, |this, window, cx| {
                 this.form.restore_defaults(this.target.tunable_sensors());
@@ -585,6 +575,7 @@ async fn run_operation(
                     Ok(outcome) => {
                         this.form.finish_load(outcome);
                         this.push_all(window, cx);
+                        this.send(SettingsOperation::RefreshExposure);
                     }
                     Err(error) => {
                         tracing::error!("reading settings task failed: {error}");
@@ -618,6 +609,9 @@ async fn run_operation(
                 });
             this.update_in(cx, |this, _, cx| {
                 this.form.finish_write(status, written);
+                if written.is_some() {
+                    this.send(SettingsOperation::RefreshExposure);
+                }
                 cx.notify();
             })
             .ok()

@@ -1,7 +1,6 @@
 //! Manual calibration: the tracker is held still on a series of targets drawn on the screen.
 //!
-//! The fit is saved as the screen's calibration and the tracker's zero. In sight-only mode it
-//! calibrates just the tracker's sight offset against the display's saved calibration.
+//! Saving the tracker's zero along with the screen calibration is optional.
 
 pub(crate) mod brightness;
 mod guide;
@@ -31,7 +30,7 @@ use self::guide::guidance;
 use self::hold::{Hold, MAX_GAP};
 use crate::components::marker_power::marker_power_choice;
 use crate::components::screen_picker::ScreenPicker;
-use crate::components::sight_offset::{position as sight_position, sight_offset};
+use crate::components::sight_offset::position as sight_position;
 use crate::components::ui::{AlertKind, ButtonKind, alert, button, card, card_title, page};
 use crate::components::wizard::{Icon, icon};
 use crate::hub::{Hub, HubHandle};
@@ -52,15 +51,15 @@ use crate::workspace::{Alignment, Workspace, WorkspaceHandle};
 
 /// Screen diagonal assumed when the size is left empty, a typical TV.
 const NOMINAL_DIAGONAL_MM: f64 = 1651.0;
-/// Smallest saved sight offset the scale can be recovered from.
+/// Smallest measured sight offset the scale can be recovered from.
 const MIN_SCALE_OFFSET_M: f64 = 0.03;
 struct Session {
     device: Device,
-    /// The sight offset entered before aiming, which the fit refines. `None` when none was used.
-    sight: Option<[f64; 2]>,
+    /// The sight offset the player chose, in meters, held fixed by the fit.
+    sight: [f64; 2],
     display: MonitorKey,
     size_m: [f64; 2],
-    /// The size was guessed, so the fit is rescaled to the tracker's saved sight offset.
+    /// The screen size needs to be inferred from the measured sight offset.
     guessed: bool,
     index: usize,
     fit: Option<Fit>,
@@ -162,16 +161,10 @@ pub(crate) struct ManualView {
     /// What the marker power's screen group has saved, read when the fit arrives.
     group_preset: Option<TrackingExposurePreset>,
     use_for_group: bool,
-    /// The offset the tracker had saved when the page opened, in meters.
-    saved_sight: Option<[f32; 2]>,
     sight_loaded_for: Option<[u8; 6]>,
-    /// Keep the sight offset the fit found instead of the one entered.
-    use_refined_sight: bool,
     pattern: Option<PatternDisplay>,
     placing: bool,
     saving: bool,
-    /// Calibrates only the tracker's sight offset against the display's saved calibration.
-    sight_only: bool,
     error: Option<String>,
     marker_light: Option<AbortOnDropHandle<()>>,
     capture: Option<Task<()>>,
@@ -180,7 +173,7 @@ pub(crate) struct ManualView {
 }
 
 impl ManualView {
-    pub(crate) fn new(sight_only: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let hub = cx.global::<HubHandle>().0.clone();
         let workspace = cx.global::<WorkspaceHandle>().0.clone();
         let monitors = workspace.read(cx).monitors.clone();
@@ -256,13 +249,10 @@ impl ManualView {
             used_brightness: None,
             group_preset: None,
             use_for_group: false,
-            saved_sight: None,
             sight_loaded_for: None,
-            use_refined_sight: true,
             pattern: None,
             placing: false,
             saving: false,
-            sight_only,
             error: None,
             marker_light: None,
             capture: None,
@@ -286,7 +276,6 @@ impl ManualView {
         };
         self.sight_loaded_for = Some(device.uuid);
         self.sight_saved = false;
-        self.saved_sight = None;
         let tracker = client.device(device);
         cx.spawn_in(window, async move |this, cx| {
             let stored = runtime::spawn(async move { tracker.sight_offset().await })
@@ -295,8 +284,7 @@ impl ManualView {
                 .and_then(Result::ok)
                 .flatten();
             let _ = this.update_in(cx, |this, window, cx| {
-                this.saved_sight = stored;
-                if let (false, Some([x, y])) = (this.sight_only, stored) {
+                if let Some([x, y]) = stored {
                     let mm =
                         |meters: f32| format!("{}", (f64::from(meters) * 10_000.0).round() / 10.0);
                     this.sight_saved = true;
@@ -326,7 +314,7 @@ impl ManualView {
             .ok_or_else(|| format!("Enter how far the markers sit outside the display edge in millimeters, from 0 to {MAX_MARGIN_MM}."))
     }
 
-    /// The sight offset to refine, in meters, from the chosen preset or the typed millimeters.
+    /// The fixed sight offset in meters, from the chosen preset or the typed millimeters.
     fn chosen_sight(&self, cx: &App) -> Result<[f64; 2], String> {
         if let Some(preset) = self.sight.preset() {
             return Ok(preset);
@@ -352,7 +340,7 @@ impl ManualView {
     /// typed one first.
     fn read_size(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let key = self.workspace.read(cx).monitors.read(cx).selected_key();
-        if self.sight_only || key == self.size_source {
+        if key == self.size_source {
             return;
         }
         // A size entered for the previous display would be wrong for this one.
@@ -431,14 +419,7 @@ impl ManualView {
         };
         let aspect = f64::from(key.width) / f64::from(key.height);
         let mut guessed = false;
-        let size_m = if self.sight_only {
-            let Some(&id) = self.workspace.read(cx).calibrations.get(&key) else {
-                self.error = Some("Calibrate this display first.".into());
-                return;
-            };
-            self.screen_id = id;
-            [0.0; 2]
-        } else {
+        let size_m = {
             let typed = self.size.read(cx).value().trim().to_owned();
             if typed.is_empty() {
                 guessed = true;
@@ -459,20 +440,21 @@ impl ManualView {
                 [width_mm * 0.001, width_mm * 0.001 / aspect]
             }
         };
-        let sight = if self.sight_only {
-            None
-        } else {
-            match self.chosen_sight(cx) {
-                Ok(sight) => Some(sight),
-                Err(error) => {
-                    self.error = Some(error);
-                    return;
-                }
+        let sight = match self.chosen_sight(cx) {
+            Ok(sight) => sight,
+            Err(error) => {
+                self.error = Some(error);
+                return;
             }
         };
-        if !self.sight_only
-            && let Err(error) = self.chosen_margin(cx)
+        if guessed
+            && (self.sight != SightChoice::Measured
+                || sight[0].hypot(sight[1]) < MIN_SCALE_OFFSET_M)
         {
+            self.error = Some("Enter the screen size in inches. Leaving it empty requires a measured sight offset of at least 3 cm.".into());
+            return;
+        }
+        if let Err(error) = self.chosen_margin(cx) {
             self.error = Some(error);
             return;
         }
@@ -481,19 +463,7 @@ impl ManualView {
             display,
             (key.width, key.height),
             odyssey_autocalib::pattern::Pattern::new(aspect),
-            if self.sight_only {
-                PatternMode::ManualAim {
-                    index: 0,
-                    sight_only: true,
-                    status: "Aim at the dot".into(),
-                    progress: 0.0,
-                    spots: Vec::new(),
-                    guide: None,
-                    brightness: None,
-                }
-            } else {
-                PatternMode::ManualPlacement
-            },
+            PatternMode::ManualPlacement,
             tx,
             cx,
         ) else {
@@ -524,36 +494,35 @@ impl ManualView {
             }
             }
         }));
-        if !self.sight_only {
-            let slot = self.screen_id;
-            let read = runtime::spawn(async move {
-                config::screen_calibrations_async()
-                    .await
-                    .calibrations
-                    .into_iter()
-                    .find_map(|(id, screen)| (id == slot).then_some(screen))
+
+        let slot = self.screen_id;
+        let read = runtime::spawn(async move {
+            config::screen_calibrations_async()
+                .await
+                .calibrations
+                .into_iter()
+                .find_map(|(id, screen)| (id == slot).then_some(screen))
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Some(screen)) = read.await else { return };
+            let ticks = screen.object_points.map(|p| {
+                let uv = screen.homography.transform_point(&Point2::new(p.x, p.y));
+                [
+                    f64::from(uv.x).clamp(0.0, 1.0),
+                    f64::from(uv.y).clamp(0.0, 1.0),
+                ]
             });
-            cx.spawn(async move |this, cx| {
-                let Ok(Some(screen)) = read.await else { return };
-                let ticks = screen.object_points.map(|p| {
-                    let uv = screen.homography.transform_point(&Point2::new(p.x, p.y));
-                    [
-                        f64::from(uv.x).clamp(0.0, 1.0),
-                        f64::from(uv.y).clamp(0.0, 1.0),
-                    ]
-                });
-                let _ = this.update(cx, |this, cx| {
-                    if let Some(pattern) = &this.pattern {
-                        pattern.place_markers(ticks, cx);
-                    }
-                });
-            })
-            .detach();
-        }
+            let _ = this.update(cx, |this, cx| {
+                if let Some(pattern) = &this.pattern {
+                    pattern.place_markers(ticks, cx);
+                }
+            });
+        })
+        .detach();
+
         self.pattern = Some(pattern);
-        self.placing = !self.sight_only;
+        self.placing = true;
         self.error = None;
-        self.use_refined_sight = true;
         self.used_brightness = None;
         self.group_preset = None;
         self.use_for_group = false;
@@ -566,9 +535,6 @@ impl ManualView {
             index: 0,
             fit: None,
         });
-        if self.sight_only {
-            self.start_aiming(cx);
-        }
     }
 
     fn open_measure(&mut self, method: Method, cx: &mut Context<Self>) {
@@ -588,11 +554,7 @@ impl ManualView {
         if self.capture.is_some() {
             return;
         }
-        let ticks = if self.sight_only {
-            manual::TICKS
-        } else if let Some(positions) = pattern.marker_positions(cx) {
-            positions
-        } else {
+        let Some(ticks) = pattern.marker_positions(cx) else {
             self.error = Some("Check the marker layout on the selected display.".into());
             cx.notify();
             return;
@@ -607,42 +569,13 @@ impl ManualView {
             return;
         };
         let tracker = client.device(session.device.clone());
-        let (sight_only, id, size_m, guessed) = (
-            self.sight_only,
-            self.screen_id,
-            session.size_m,
-            session.guessed,
-        );
-        let entered_sight = session.sight.filter(|_| !session.guessed);
+        let (size_m, guessed) = (session.size_m, session.guessed);
+        let sight = session.sight;
         let margin = self.chosen_margin(cx).unwrap_or(0.0);
         let live = Arc::new(watch::Sender::new(Live::default()));
         self.live = Some(Arc::clone(&live));
         let (tx, mut rx) = watch::channel(AimState::new(0, "Aim at the dot"));
         let pending = AbortOnDropHandle::new(runtime::spawn(async move {
-            let screen = if sight_only {
-                Some(
-                    config::screen_calibrations_async()
-                        .await
-                        .calibrations
-                        .into_iter()
-                        .find_map(|(saved, screen)| (saved == id).then_some(screen))
-                        .ok_or("Calibrate this display first.")?,
-                )
-            } else {
-                None
-            };
-            let saved = if guessed {
-                let origin = tracker
-                    .sight_offset()
-                    .await
-                    .map_err(|e| e.to_string())?
-                    .map(|[x, y]| f64::from(x.hypot(y)))
-                    .filter(|d| *d >= MIN_SCALE_OFFSET_M)
-                    .ok_or("Enter the screen size in inches. Leaving it empty needs a saved sight offset of at least 3 cm.")?;
-                Some(origin)
-            } else {
-                None
-            };
             // The player may tune brightness during the aims. The tracker gets its own setting
             // back when the hold drops. Firmware without fixed exposure just has no control.
             let exposure = match tracker.hold_calibration_exposure().await {
@@ -668,16 +601,13 @@ impl ManualView {
                 });
             }
             let ticks = ticks.map(Point2::from);
-            let layout = match &screen {
-                Some(screen) => screen.object_points.map(|p| p.xy().cast::<f64>()),
-                None => ticks.map(|p| Point2::new(p.x * size_m[0], p.y * size_m[1])),
-            };
+            let layout = ticks.map(|p| Point2::new(p.x * size_m[0], p.y * size_m[1]));
             let mut frames = tracker.subscribe_aims().await.map_err(|e| e.to_string())?;
-            let total = aim(sight_only, 0).total;
+            let total = aim(0).total;
             let mut samples = Vec::with_capacity(total);
             let mut hold = Hold::default();
             for index in 0..total {
-                let step = aim(sight_only, index);
+                let step = aim(index);
                 loop {
                     let frame = match tokio::time::timeout(MAX_GAP, frames.next()).await {
                         Ok(Some(result)) => result.map_err(|e| e.to_string())?,
@@ -717,23 +647,19 @@ impl ManualView {
             drop(frames);
             drop(exposure);
             drop(tx);
-            let fit = match screen {
-                Some(screen) => manual::solve_sight(&screen, &samples),
-                None => manual::solve(size_m, ticks, entered_sight, margin, &samples),
-            }
-            .map_err(|e| e.to_string())?;
-            match saved {
-                Some(saved) => {
-                    let fitted = f64::from(fit.zero.translation.vector.xy().norm());
-                    if fitted < 1e-3 {
-                        return Err(
-                            "Could not tell the screen size. Enter it in inches.".to_owned()
-                        );
-                    }
-                    Ok(fit.rescaled((saved / fitted) as f32))
+            let size_m = if guessed {
+                let estimate = manual::solve(size_m, ticks, None, margin, &samples)
+                    .map_err(|e| e.to_string())?;
+                let fitted = f64::from(estimate.zero.translation.vector.xy().norm());
+                if fitted < 1e-3 {
+                    return Err("Could not tell the screen size. Enter it in inches.".to_owned());
                 }
-                None => Ok(fit),
-            }
+                let scale = sight[0].hypot(sight[1]) / fitted;
+                size_m.map(|d| d * scale)
+            } else {
+                size_m
+            };
+            manual::solve(size_m, ticks, Some(sight), margin, &samples).map_err(|e| e.to_string())
         }));
         self.capture = Some(cx.spawn(async move |this, cx| {
             while rx.changed().await.is_ok() {
@@ -751,7 +677,6 @@ impl ManualView {
                             pattern.show(
                                 PatternMode::ManualAim {
                                     index,
-                                    sight_only,
                                     status: status.into(),
                                     progress,
                                     spots,
@@ -801,12 +726,9 @@ impl ManualView {
     /// Remembers a changed brightness and reads the preset its screen group has, so the result
     /// page can offer the new brightness to the group.
     fn read_group_preset(&mut self, cx: &mut Context<Self>) {
-        let (Some(live), Some(session), Some(client), false) = (
-            self.live.clone(),
-            &self.session,
-            self.hub.read(cx).client(),
-            self.sight_only,
-        ) else {
+        let (Some(live), Some(session), Some(client)) =
+            (self.live.clone(), &self.session, self.hub.read(cx).client())
+        else {
             return;
         };
         let Live {
@@ -892,7 +814,8 @@ impl ManualView {
         cx.notify();
     }
 
-    fn save(&mut self, cx: &mut Context<Self>) {
+    /// Saves the screen, and this tracker's zero too when `with_zero`.
+    fn save(&mut self, with_zero: bool, cx: &mut Context<Self>) {
         let Some(session) = &self.session else { return };
         let Some(fit) = &session.fit else { return };
         if self.saving {
@@ -909,21 +832,11 @@ impl ManualView {
         let screen_id = self.screen_id;
         let writer = cx.global::<UiStateWriter>().clone();
         let mut fit = fit.clone();
-        let old = if self.sight_only {
-            self.saved_sight.map(|[x, y]| [f64::from(x), f64::from(y)])
-        } else {
-            session.sight
-        };
-        if let (false, Some([x, y])) = (self.use_refined_sight, old) {
-            fit.zero.translation = nalgebra::Translation3::new(x as f32, y as f32, 0.0);
-        }
         fit.screen.marker_power = self.marker_power;
-        let sight_only = self.sight_only;
         let group = self
             .use_for_group
             .then_some(self.used_brightness)
             .flatten()
-            .filter(|_| !sight_only)
             .map(|rung| {
                 let (exposure_us, gain) = brightness::LADDER[rung];
                 let power = match self.marker_power {
@@ -941,11 +854,8 @@ impl ManualView {
         self.saving = true;
         self.error = None;
         let pending = runtime::spawn(async move {
-            if sight_only {
-                return tracker.save_sight_offset(screen_id, &fit.zero).await;
-            }
             tracker
-                .save_aim_calibration(screen_id, &fit.screen, &fit.zero)
+                .save_aim_calibration(screen_id, &fit.screen, with_zero.then_some(&fit.zero))
                 .await?;
             if let Err(error) = writer
                 .update(move |state| state.remember_calibration_screen(key, screen_id))
@@ -969,8 +879,10 @@ impl ManualView {
                 this.saving = false;
                 match result {
                     Ok(()) => {
-                        this.workspace
-                            .update(cx, |w, cx| w.set_alignment(uuid, Alignment::Saved, cx));
+                        if with_zero {
+                            this.workspace
+                                .update(cx, |w, cx| w.set_alignment(uuid, Alignment::Saved, cx));
+                        }
                         cx.defer(crate::shell::finish_calibration);
                     }
                     Err(error) => this.error = Some(error),
@@ -995,7 +907,7 @@ impl Render for ManualView {
             let mut panel = card(p).gap_3().child(card_title(p, name));
             if self.pattern.is_some() {
                 let index = session.index;
-                let step = aim(self.sight_only, index);
+                let step = aim(index);
                 panel = panel.child(if self.placing {
                     "Match the six guides on the display. Turn off other markers.".to_owned()
                 } else {
@@ -1019,44 +931,15 @@ impl Render for ManualView {
                     );
                 }
             } else if let Some(fit) = &session.fit {
-                let origin = fit.zero.translation.vector;
-                let (check, note, accept) = if self.sight_only {
-                    (
-                        format!("Check aim: {:.1} mm off target", fit.validation_mm),
-                        "Saving replaces this tracker's sight offset and zero. The screen calibration stays the same.",
-                        "Save sight offset",
-                    )
-                } else {
-                    (
-                        format!("Check error across three aims: {:.1} mm", fit.validation_mm),
-                        "Saving replaces this screen for all trackers and the zero for this tracker only. Other trackers may need to be zeroed again.",
-                        "Save screen and zero",
-                    )
-                };
                 let quality = match fit.quality {
-                    Quality::Good => "Quality: Good. Save it.",
-                    Quality::Acceptable => {
-                        "Quality: Acceptable. It will aim well enough. Repeat it with steadier holds and different distances if you want it tighter."
-                    }
+                    Quality::Good => "Quality: Good.",
+                    Quality::Acceptable => "Quality: Acceptable.",
                     Quality::VeryPoor => {
                         "Quality: Very poor. You can save it, but it will probably aim far off. That is expected if you eyeballed the aims. Repeat it with steady holds and all six markers in view for a usable result."
                     }
                     Quality::Poor => {
                         "Quality: Poor. You can save it, but it may aim off. Repeat it with steadier holds, different distances, and all six markers in view."
                     }
-                };
-                let refined = [origin.x, origin.y];
-                let entered = if self.sight_only {
-                    self.saved_sight.map(|[x, y]| [f64::from(x), f64::from(y)])
-                } else {
-                    None
-                };
-                let shift = entered.map(|[x, y]| {
-                    1000.0 * (f64::from(refined[0]) - x).hypot(f64::from(refined[1]) - y)
-                });
-                let shown = match entered {
-                    Some([x, y]) if !self.use_refined_sight => [x as f32, y as f32],
-                    _ => refined,
                 };
                 let group_choice = self.used_brightness.zip(self.group_preset.as_ref()).and_then(|(rung, saved)| {
                     let (exposure_us, gain) = brightness::LADDER[rung];
@@ -1076,57 +959,53 @@ impl Render for ManualView {
                         })
                 });
                 panel = panel
-                    .child(check)
+                    .child(format!(
+                        "Screen fit: {:.1} mm RMS across six markers and 12 aims.",
+                        fit.screen_mm
+                    ))
+                    .child(format!(
+                        "Aim check: {:.1} mm RMS from the three dots left out of the fit.",
+                        fit.validation_mm
+                    ))
                     .child(quality)
                     .children(group_choice.map(|(text, label)| {
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_2()
-                            .child(text)
-                            .child(
-                                Checkbox::new("manual-use-for-group")
-                                    .label(label)
-                                    .checked(self.use_for_group)
-                                    .on_click(cx.listener(|this, checked, _, cx| {
-                                        this.use_for_group = *checked;
-                                        cx.notify();
-                                    })),
-                            )
+                        div().flex().flex_col().gap_2().child(text).child(
+                            Checkbox::new("manual-use-for-group")
+                                .label(label)
+                                .checked(self.use_for_group)
+                                .on_click(cx.listener(|this, checked, _, cx| {
+                                    this.use_for_group = *checked;
+                                    cx.notify();
+                                })),
+                        )
                     }))
-                    .child(sight_offset(p, Some(shown)))
-                    .children(entered.zip(shift).map(|([x, y], shift)| {
-                        let (across, height) = sight_position([x as f32, y as f32]);
-                        let (found_across, found_height) = sight_position(refined);
-                        let had = if self.sight_only { "The tracker had" } else { "You entered" };
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_2()
-                            .child(format!(
-                                "{had} {height} and {across}. The fit found {found_height} and {found_across}, {shift:.0} mm away. A move of a few centimeters is normal."
-                            ))
-                            .child(
-                                Checkbox::new("manual-use-refined-sight")
-                                    .label("Save the sight offset the fit found")
-                                    .checked(self.use_refined_sight)
-                                    .on_click(cx.listener(|this, checked, _, cx| {
-                                        this.use_refined_sight = *checked;
-                                        cx.notify();
-                                    })),
-                            )
-                    }))
-                    .child(note)
                     .child(
                         button(
-                            "manual-accept",
-                            if self.saving { "Saving…" } else { accept },
+                            "manual-accept-zero",
+                            if self.saving {
+                                "Saving…"
+                            } else {
+                                "Save screen and zero (Recommended)"
+                            },
                             ButtonKind::Primary,
                             p,
                         )
                         .disabled(self.saving)
-                        .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
-                    );
+                        .on_click(cx.listener(|this, _, _, cx| this.save(true, cx))),
+                    )
+                    .child(
+                        button(
+                            "manual-accept-screen",
+                            "Save screen only",
+                            ButtonKind::Secondary,
+                            p,
+                        )
+                        .disabled(self.saving)
+                        .on_click(cx.listener(|this, _, _, cx| this.save(false, cx))),
+                    )
+                    .child(div().text_sm().text_color(p.fg_muted).child(
+                        "Saving the zero also replaces this tracker's saved sight offset with the one you chose. Saving only the screen keeps the tracker's saved sight offset and zero.",
+                    ));
             } else if self.capture.is_some() {
                 panel = panel.child("Checking your aims…");
             }
@@ -1187,8 +1066,7 @@ impl Render for ManualView {
                 trackers = trackers.child("Connect an ATS tracker to start.");
             }
             body = body.child(self.picker.clone());
-            if !self.sight_only {
-                body = body
+            body = body
                     .child(card(p).gap_3()
                         .child(card_title(p, "Screen"))
                         .child(div().flex().flex_wrap().gap_2().children(screens)))
@@ -1208,7 +1086,7 @@ impl Render for ManualView {
                         .child(div().flex().items_center().gap_4()
                             .child(icon(Icon::ScreenSize, 64.0, p.fg_muted))
                             .child(div().flex_1().min_w_0().flex().flex_col().gap_2()
-                                .child("Inches, corner to corner, as listed on the box. If the display reports its size, Desktop fills it in. You can leave it empty once the tracker has a saved sight offset. Use a flat, upright display.")
+                                .child("Inches, corner to corner, as listed on the box. If the display reports its size, Desktop fills it in. You can leave it empty with a measured sight offset of at least 3 cm. Use a flat, upright display.")
                                 .child(div().w(px(200.)).child(Input::new(&self.size)))))
                         .children(
                             (!self.measure.read(cx).is_open()).then(|| {
@@ -1225,25 +1103,10 @@ impl Render for ManualView {
                             }),
                         )
                         .children(self.measure.read(cx).is_shown().then(|| self.measure.clone())));
-            }
-            let workspace = self.workspace.read(cx);
-            let calibrated = workspace
-                .monitors
-                .read(cx)
-                .selected_key()
-                .is_some_and(|key| workspace.calibrations.contains_key(&key));
-            let (steps, start) = if self.sight_only {
-                (
-                    "Aim at the center from five positions. Hold steady until the ring fills. No shots needed. The result is better if you stand at a different distance for each aim.",
-                    "Start aiming",
-                )
-            } else {
-                (
-                    "Place six markers, then follow 15 targets. Hold steady until each ring fills. No shots needed. The result is better if you stand at a different distance for each target.",
-                    "Show marker positions",
-                )
-            };
-            let sight_stage = (!self.sight_only).then(|| {
+
+            let steps = "Place six markers, then follow 15 targets. Hold steady until each ring fills. No shots needed. The result is better if you stand at a different distance for each target.";
+            let start = "Show marker positions";
+            let sight_stage = {
                 let choice = |id: &'static str, label: &'static str, which: SightChoice| {
                     button(
                         id,
@@ -1264,7 +1127,7 @@ impl Render for ManualView {
                 let mut stage = card(p)
                     .gap_2()
                     .child(card_title(p, "Where is the sight?"))
-                    .child("Tell Odyssey where the tracker sits relative to your sight. The calibration holds it fixed, because a sight offset the fit chooses can trade against the marker positions and come out wrong. It is used when you enter the screen size.")
+                    .child("Tell Odyssey where the tracker sits relative to your sight. The screen fit holds this offset fixed, and saving the zero afterward updates the tracker's saved sight offset.")
                     .child(
                         div()
                             .flex()
@@ -1307,15 +1170,15 @@ impl Render for ManualView {
                         .child("Measure from the middle of the tracker to the sight line. Use a negative number for above or right.");
                 }
                 stage
-            });
+            };
             body = body
                 .child(crate::components::ui::experimental(
                     p,
-                    "Manual calibration is still being tested. Its result is graded, and a Poor or Very poor result may aim off. Check it against a target before you rely on it.",
+                    "Manual calibration has low accuracy and is still being tested. Its result is graded, and a Poor or Very poor result may aim off. Check it against a target before you rely on it.",
                 ))
                 .child(trackers)
-                .children(sight_stage)
-                .children((!self.sight_only).then(|| {
+                .child(sight_stage)
+                .child({
                     card(p)
                         .gap_2()
                         .child(card_title(p, "Marker placement"))
@@ -1328,16 +1191,13 @@ impl Render for ManualView {
                                 .child("Outside the display edge (mm)")
                                 .child(div().w(px(140.)).child(Input::new(&self.edge_margin))),
                         )
-                }))
+                })
                 .child(steps)
                 .child(
                 button("manual-start", start, ButtonKind::Primary, p)
-                    .disabled(self.selected(cx).is_none() || (self.sight_only && !calibrated))
+                    .disabled(self.selected(cx).is_none())
                     .on_click(cx.listener(|this, _, _, cx| this.start(cx))),
             );
-            if self.sight_only && !calibrated {
-                body = body.child("Calibrate this display before calibrating the sight offset.");
-            }
         }
         if let Some(error) = &self.error {
             body = body.child(alert(AlertKind::Danger, p, error.clone()));
@@ -1354,16 +1214,8 @@ impl Render for ManualView {
             .text_color(p.fg)
             .child(page(
                 p,
-                if self.sight_only {
-                    "Calibrate sight offset"
-                } else {
-                    "Manual screen calibration"
-                },
-                Some(if self.sight_only {
-                    "Measure where the tracker sits relative to your sights on a calibrated display.".into()
-                } else {
-                    "Calibrate the display and zero one tracker without a depth camera.".into()
-                }),
+                "Manual screen calibration",
+                Some("Calibrate the display without a depth camera.".into()),
                 [body.into_any_element()],
             ))
     }
@@ -1407,14 +1259,7 @@ pub(crate) fn target_place([x, y]: [f64; 2]) -> &'static str {
     }
 }
 
-pub(crate) fn aim(sight_only: bool, index: usize) -> Aim {
-    const SIGHT: [(&str, i8); manual::SIGHT_AIMS] = [
-        ("Near", 0),
-        ("Far", 0),
-        ("Midway", -25),
-        ("Midway", 25),
-        ("Midway", 0),
-    ];
+pub(crate) fn aim(index: usize) -> Aim {
     const SCREEN: [(&str, i8); manual::TARGETS.len()] = [
         ("Near", -25),
         ("Midway", 25),
@@ -1432,21 +1277,12 @@ pub(crate) fn aim(sight_only: bool, index: usize) -> Aim {
         ("Near", -25),
         ("Midway", 0),
     ];
-    let (target, (distance, tilt), total, check) = if sight_only {
-        (
-            [0.5, 0.5],
-            SIGHT[index],
-            SIGHT.len(),
-            index == SIGHT.len() - 1,
-        )
-    } else {
-        (
-            manual::TARGETS[index],
-            SCREEN[index],
-            SCREEN.len(),
-            index >= SCREEN.len() - 3,
-        )
-    };
+    let (target, (distance, tilt), total, check) = (
+        manual::TARGETS[index],
+        SCREEN[index],
+        SCREEN.len(),
+        index >= SCREEN.len() - 3,
+    );
     Aim {
         target,
         distance,

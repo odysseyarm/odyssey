@@ -416,20 +416,6 @@ impl Render for ZeroView {
             if controls.read(cx).sight_loaded {
                 sidebar = sidebar.child(sight_offset(p, controls.read(cx).sight_offset));
             }
-            sidebar = sidebar.child(
-                button(
-                    "zero-calibrate-sight",
-                    "Calibrate sight offset",
-                    ButtonKind::Secondary,
-                    p,
-                )
-                .small()
-                .disabled(busy || changed || self.exit_confirmation)
-                .on_click(cx.listener(|zero, _, window, cx| {
-                    zero.leave(window, cx);
-                    crate::shell::show_manual_calibration(true, cx);
-                })),
-            );
             sidebar = sidebar
                 .child(
                     button(

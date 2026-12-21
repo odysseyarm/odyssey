@@ -67,7 +67,7 @@ where
     let date = date_label(correction.at_unix_ms, tz);
     let moved = &correction.moved;
     if moved.is_empty() {
-        return format!("Calibration updated automatically on {date}.");
+        return format!("Calibration replaced on {date}.");
     }
     let plural = if moved.len() == 1 {
         "Marker"

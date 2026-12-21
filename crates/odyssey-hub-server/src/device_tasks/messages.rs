@@ -93,9 +93,9 @@ pub(crate) enum DeviceTaskMessage {
     },
     SaveAimCalibration {
         screen_id: u8,
-        /// `None` stores only `zero`, for a screen that is already calibrated.
-        screen: Option<Box<odyssey_common::ScreenCalibration<f32>>>,
-        zero: nalgebra::Isometry3<f32>,
+        screen: Box<odyssey_common::ScreenCalibration<f32>>,
+        /// `None` keeps the tracker's current zero.
+        zero: Option<nalgebra::Isometry3<f32>>,
         reply: Reply<()>,
     },
     /// The live sight origin in meters, `None` while the default is assumed.

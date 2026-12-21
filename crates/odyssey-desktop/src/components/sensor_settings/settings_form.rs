@@ -427,6 +427,15 @@ async fn try_write(job: WriteJob) -> Result<OpStatus, OpStatus> {
         .client
         .ok_or_else(|| not_connected("writing general config", "change the general settings"))?
         .device(job.device);
+    // The hub rejects group-controlled registers before any other PAG or general setting changes.
+    write_sensors(
+        &client,
+        job.sensors,
+        job.pag_loaded.as_ref(),
+        job.force_exposure_gain,
+    )
+    .await?;
+
     write_general_config(&client, job.general)
         .await
         .map_err(|error| {
@@ -436,14 +445,6 @@ async fn try_write(job: WriteJob) -> Result<OpStatus, OpStatus> {
                 &error,
             )
         })?;
-
-    write_sensors(
-        &client,
-        job.sensors,
-        job.pag_loaded.as_ref(),
-        job.force_exposure_gain,
-    )
-    .await?;
 
     // Flash last: it persists whatever the device currently holds, so it
     // must only run once every write above has succeeded.

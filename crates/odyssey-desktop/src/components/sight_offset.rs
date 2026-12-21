@@ -89,7 +89,10 @@ pub(crate) fn sight_offset(p: &Palette, origin_m: Option<[f32; 2]>) -> Div {
             ))
             .child(across)
             .child(height)
-            .child(div().text_color(ink).child(status)),
+            .child(div().text_color(ink).child(status))
+            .child(div().text_color(p.fg_muted).child(
+                "To change it, run Manual screen calibration from Calibrate and choose Save screen and zero. That updates the tracker's saved sight offset.",
+            )),
     )
 }
 

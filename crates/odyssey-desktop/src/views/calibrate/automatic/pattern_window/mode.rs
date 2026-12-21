@@ -27,7 +27,6 @@ pub(crate) enum PatternMode {
     ManualPlacement,
     ManualAim {
         index: usize,
-        sight_only: bool,
         status: gpui::SharedString,
         progress: f32,
         /// What the tracker sees: each spot as a fraction of its image, from the top left.

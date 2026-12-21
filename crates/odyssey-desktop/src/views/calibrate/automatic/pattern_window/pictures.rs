@@ -114,14 +114,9 @@ pub(super) fn pattern_picture(pattern: Rc<Pattern>) -> AnyElement {
     .into_any_element()
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "one picture of one aim, with each live part passed separately"
-)]
 pub(super) fn manual_aim_picture(
     scale: Scale,
     index: usize,
-    sight_only: bool,
     status: gpui::SharedString,
     progress: f32,
     spots: &[[f32; 2]],
@@ -129,7 +124,7 @@ pub(super) fn manual_aim_picture(
     brightness: Option<&super::mode::BrightnessView>,
 ) -> AnyElement {
     let palette = Palette::for_appearance(WindowAppearance::Dark);
-    let aim = crate::views::calibrate::manual::aim(sight_only, index);
+    let aim = crate::views::calibrate::manual::aim(index);
     let x = scale.px_x(aim.target[0] * scale.width);
     let y = scale.px_y(aim.target[1] * scale.height);
     let fraction = progress.clamp(0.0, 1.0);

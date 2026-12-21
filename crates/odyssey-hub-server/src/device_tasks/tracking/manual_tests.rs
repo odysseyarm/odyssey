@@ -1,6 +1,4 @@
-use odyssey_autocalib::manual::{
-    Fit, FitError, Quality, SIGHT_AIMS, Sample, TARGETS, TICKS, screen_size_m, solve, solve_sight,
-};
+use odyssey_autocalib::manual::{FitError, Quality, Sample, TARGETS, TICKS, screen_size_m, solve};
 use odyssey_sim::dataset::{ScenePose, project_world};
 
 use super::*;
@@ -41,18 +39,6 @@ fn camera_tracker() -> DeviceTracker {
         ..CameraModels::placeholder()
     });
     tracker
-}
-
-/// Aims `sight` at `uv` from `depth` meters and returns the camera's unordered rays.
-fn capture(
-    tracker: &mut DeviceTracker,
-    sight: &Isometry3<f64>,
-    [u, v]: [f64; 2],
-    depth: f64,
-    rotation: UnitQuaternion<f64>,
-) -> Sample {
-    let markers = display().object_points;
-    capture_with_markers(tracker, sight, [u, v], depth, rotation, &markers)
 }
 
 fn capture_with_markers(
@@ -140,53 +126,6 @@ fn observations_at(
     samples
 }
 
-/// Near level, far level, midway tilted 25° each way, midway level check, all at the center.
-const SIGHT_DEPTHS: [f64; SIGHT_AIMS] = [2.0, 3.4, 2.7, 2.7, 2.7];
-const SIGHT_CANTS_DEG: [f64; SIGHT_AIMS] = [0.0, 0.0, -25.0, 25.0, 0.0];
-
-fn sight_observations(
-    truth: &Isometry3<f64>,
-    depths: [f64; SIGHT_AIMS],
-    cants_deg: [f64; SIGHT_AIMS],
-) -> Vec<Sample> {
-    let mut tracker = camera_tracker();
-    let samples = (0..SIGHT_AIMS)
-        .map(|i| {
-            let rotation = UnitQuaternion::from_euler_angles(
-                [0.10, -0.04, 0.08, -0.12, 0.02][i],
-                [-0.14, 0.10, 0.05, -0.08, 0.12][i],
-                cants_deg[i].to_radians(),
-            );
-            capture(&mut tracker, truth, [0.5, 0.5], depths[i], rotation)
-        })
-        .collect();
-    assert!(!tracker.foveated.init());
-    samples
-}
-
-fn assert_sight_matches(fit: &Fit, truth: &Isometry3<f64>, tolerance_m: f64) {
-    let recovered = fit.zero.cast::<f64>();
-    for depth in [1.8, 3.8] {
-        let at = Point3::new(0., 0., depth);
-        let miss = (recovered * at - truth * at).norm();
-        assert!(miss < tolerance_m, "{miss} m at {depth} m");
-    }
-    for axis in 0..2 {
-        let truth_direction = truth.rotation * Vector3::z();
-        let direction = recovered.rotation * Vector3::z();
-        assert_eq!(
-            direction[axis].signum(),
-            truth_direction[axis].signum(),
-            "direction axis {axis}"
-        );
-        assert_eq!(
-            recovered.translation.vector[axis].signum(),
-            truth.translation.vector[axis].signum(),
-            "origin axis {axis}"
-        );
-    }
-}
-
 #[test]
 fn manual_calibration_recovers_sight_and_screen_before_tracking() {
     let samples = observations(true, true);
@@ -197,6 +136,7 @@ fn manual_calibration_recovers_sight_and_screen_before_tracking() {
     assert!(origin_error < 0.002);
     assert!(angle < 0.001);
     assert!(fit.validation_mm < 1.0);
+    assert!(fit.screen_mm < 2.0, "{} mm", fit.screen_mm);
     let size = screen_size_m(&fit.screen).unwrap();
     assert!((size[0] - SIZE[0]).abs() < 1e-4 && (size[1] - SIZE[1]).abs() < 1e-4);
     for marker in display().object_points {
@@ -216,14 +156,20 @@ fn a_guessed_size_is_corrected_by_the_saved_sight_offset() {
         let guess = [SIZE[0] * ratio, SIZE[1] * ratio];
         let fit = solve(guess, TICKS.map(Point2::from), None, 0.0, &samples)
             .unwrap_or_else(|e| panic!("ratio {ratio}: {e}"));
-        let saved = sight().translation.vector.xy().norm();
-        let fitted = f64::from(fit.zero.translation.vector.xy().norm());
-        let fit = fit.rescaled((saved / fitted) as f32);
+        let origin = sight().translation.vector.xy();
+        let scale = origin.norm() / f64::from(fit.zero.translation.vector.xy().norm());
+        let fit = solve(
+            guess.map(|d| d * scale),
+            TICKS.map(Point2::from),
+            Some(origin.into()),
+            0.0,
+            &samples,
+        )
+        .unwrap();
         let size = screen_size_m(&fit.screen).unwrap();
         assert!((size[0] - SIZE[0]).abs() < 0.01, "ratio {ratio}: {size:?}");
-        let expected = sight().cast::<f32>();
-        let miss = (fit.zero.translation.vector - expected.translation.vector).norm();
-        assert!(miss < 0.002, "ratio {ratio}: {miss}");
+        assert_eq!(fit.zero.translation, sight().cast::<f32>().translation);
+        assert!(fit.validation_mm < 1.0, "ratio {ratio}: {fit:?}");
     }
 }
 
@@ -265,83 +211,6 @@ fn manual_fit_uses_supplied_top_and_sides_ticks_with_emitter_offsets() {
                 .any(|point| (marker - point).norm() < 0.002)
         );
     }
-}
-
-#[test]
-fn sight_fit_recovers_offset_signs_on_a_known_screen() {
-    for (sx, sy) in [(1., 1.), (-1., 1.), (1., -1.), (-1., -1.)] {
-        let truth = Isometry3::from_parts(
-            Translation3::new(0.03 * sx, 0.05 * sy, 0.0),
-            UnitQuaternion::from_scaled_axis(Vector3::new(0.02 * sy, 0.015 * sx, 0.0)),
-        );
-        let samples = sight_observations(&truth, SIGHT_DEPTHS, SIGHT_CANTS_DEG);
-        let fit = solve_sight(&display(), &samples).unwrap();
-        assert_sight_matches(&fit, &truth, 0.005);
-        assert!(fit.validation_mm < 2.0, "{}", fit.validation_mm);
-        assert_eq!(fit.screen, display());
-    }
-}
-
-#[test]
-fn sight_fit_check_error_tracks_small_aim_and_marker_noise() {
-    let mut samples = sight_observations(&sight(), SIGHT_DEPTHS, SIGHT_CANTS_DEG);
-    for (i, sample) in samples.iter_mut().enumerate() {
-        let phase = 1.73 * i as f64;
-        sample.target += Vector2::new(0.002 * phase.sin(), 0.003 * phase.cos());
-        for (j, ray) in sample.markers.iter_mut().enumerate() {
-            let phase = phase + 2.2 * j as f64;
-            *ray += Vector2::new(phase.cos(), phase.sin()) * 0.0003;
-        }
-    }
-    let fit = solve_sight(&display(), &samples).unwrap();
-    assert!(
-        (0.2..10.0).contains(&fit.validation_mm),
-        "{}",
-        fit.validation_mm
-    );
-    assert_sight_matches(&fit, &sight(), 0.02);
-}
-
-#[test]
-fn sight_fit_works_with_a_modest_change_in_distance() {
-    let depths = [2.5, 2.9, 2.7, 2.7, 2.7];
-    let samples = sight_observations(&sight(), depths, SIGHT_CANTS_DEG);
-    let fit = solve_sight(&display(), &samples).expect("a 1.16 ratio is enough");
-    assert_sight_matches(&fit, &sight(), 0.03);
-}
-
-#[test]
-fn sight_fit_rejects_missing_motion_and_inconsistent_aims() {
-    let screen = display();
-    let no_tilt = sight_observations(&sight(), SIGHT_DEPTHS, [0.0; SIGHT_AIMS]);
-    assert_eq!(solve_sight(&screen, &no_tilt), Err(FitError::Motion));
-
-    let samples = sight_observations(&sight(), SIGHT_DEPTHS, SIGHT_CANTS_DEG);
-    let mut missed = samples.clone();
-    missed[4].target.x += 0.1;
-    let loose = solve_sight(&screen, &missed).expect("a miss of about 120 mm is still saved");
-    assert_eq!(loose.quality, Quality::VeryPoor);
-    missed[4].target.x += 0.35;
-    assert!(matches!(
-        solve_sight(&screen, &missed),
-        Err(FitError::Validation(_))
-    ));
-    let mut off_line = samples.clone();
-    off_line[2].target.x += 0.3;
-    let scattered = solve_sight(&screen, &off_line);
-    assert!(
-        matches!(&scattered, Ok(fit) if fit.quality == Quality::VeryPoor)
-            || matches!(scattered, Err(FitError::Mismatch(_))),
-        "{scattered:?}"
-    );
-
-    assert_eq!(
-        solve_sight(&screen, &samples[..SIGHT_AIMS - 1]),
-        Err(FitError::Input)
-    );
-    let mut outside = samples;
-    outside[0].target.x = 1.5;
-    assert_eq!(solve_sight(&screen, &outside), Err(FitError::Input));
 }
 
 #[test]
@@ -395,6 +264,8 @@ fn manual_calibration_rejects_unobservable_sight_and_missed_checks() {
     let loose =
         solve(SIZE, TICKS.map(Point2::from), None, 0.0, &samples).expect("a loose fit is saved");
     assert!(loose.quality <= Quality::Poor, "{:?}", loose.quality);
+    assert!(loose.screen_mm < 1.0);
+    assert!((loose.validation_mm - 120.0 / 3.0_f64.sqrt()).abs() < 1.0);
     samples[14].target.x += 0.35;
     assert!(matches!(
         solve(SIZE, TICKS.map(Point2::from), None, 0.0, &samples),
@@ -460,21 +331,23 @@ fn an_entered_sight_offset_makes_a_single_distance_fit() {
     let fit = solve(
         SIZE,
         TICKS.map(Point2::from),
-        Some([0.0, -0.0635]),
+        Some(sight().translation.vector.xy().into()),
         0.0,
         &samples,
     )
-    .expect("the prior fixes what one distance cannot");
-    let origin = fit.zero.translation.vector.cast::<f64>();
-    assert!((origin - sight().translation.vector).xy().norm() < 0.03);
+    .expect("the measured offset fixes what one distance cannot");
+    assert!(fit.screen_mm < 1.0 && fit.validation_mm < 1.0, "{fit:?}");
 }
 
 #[test]
-fn an_entered_sight_offset_stays_near_the_entered_value_even_when_a_few_centimeters_off() {
+fn an_entered_sight_offset_is_fixed_even_when_a_few_centimeters_off() {
     let samples = observations(true, true);
     let entered = [0.0, -0.0635];
     let fit = solve(SIZE, TICKS.map(Point2::from), Some(entered), 0.0, &samples)
         .expect("a few centimeters of error in the entered offset still fits");
-    let origin = fit.zero.translation.vector.cast::<f64>();
-    assert!((origin.xy() - Vector2::new(entered[0], entered[1])).norm() < 0.02);
+    assert_eq!(fit.zero.translation, Translation3::new(0.0, -0.0635, 0.0));
+    assert!(
+        fit.screen_mm > 1.0,
+        "a wrong offset should affect the fit: {fit:?}"
+    );
 }

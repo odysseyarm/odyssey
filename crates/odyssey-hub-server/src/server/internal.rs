@@ -245,22 +245,25 @@ impl Internal for HubServer {
             odyssey_common::MAX_SCREEN_ID,
             "screen_id",
         )?;
-        let origin = request
-            .sight_origin_m
-            .ok_or(RpcError::MissingField("sight_origin_m"))?;
-        let direction: Vector3<f32> = request
-            .sight_direction
-            .ok_or(RpcError::MissingField("sight_direction"))?
-            .into();
-        if !(origin.x.hypot(origin.y) <= 1.0
-            && direction.z > 0.0
-            && (direction.norm() - 1.0).abs() < 1e-4)
-        {
-            return Err(RpcError::InvalidField("sight line").into());
-        }
-        let screen = if request.sight_only {
-            None
-        } else {
+        let zero = match (request.sight_origin_m, request.sight_direction) {
+            (Some(origin), Some(direction)) => {
+                let direction: Vector3<f32> = direction.into();
+                if !(origin.x.hypot(origin.y) <= 1.0
+                    && direction.z > 0.0
+                    && (direction.norm() - 1.0).abs() < 1e-4)
+                {
+                    return Err(RpcError::InvalidField("sight line").into());
+                }
+                Some(Isometry3::from_parts(
+                    Translation3::new(origin.x, origin.y, 0.0),
+                    UnitQuaternion::rotation_between(&Vector3::z(), &direction)
+                        .ok_or(RpcError::InvalidField("sight_direction"))?,
+                ))
+            }
+            (None, None) => None,
+            _ => return Err(RpcError::InvalidField("sight line").into()),
+        };
+        let screen = {
             let size = request.size_m.ok_or(RpcError::MissingField("size_m"))?;
             if ![size.x, size.y].iter().all(|d| (0.01..=100.0).contains(d))
                 || request.markers_m.len() != 6
@@ -277,7 +280,7 @@ impl Internal for HubServer {
             });
             let layout = odyssey_autocalib::placement::tracker_order(&points)
                 .map_err(|_error| RpcError::InvalidField("marker placement"))?;
-            Some(Box::new(odyssey_common::ScreenCalibration {
+            Box::new(odyssey_common::ScreenCalibration {
                 marker_power: match power {
                     odyssey_hub_server_interface::MarkerPower::Low => {
                         odyssey_common::MarkerPower::Low
@@ -296,13 +299,8 @@ impl Internal for HubServer {
                 object_points: layout
                     .order
                     .map(|i| Point3::from(points[i].coords.cast::<f32>().push(0.0))),
-            }))
+            })
         };
-        let zero = Isometry3::from_parts(
-            Translation3::new(origin.x, origin.y, 0.0),
-            UnitQuaternion::rotation_between(&Vector3::z(), &direction)
-                .ok_or(RpcError::InvalidField("sight_direction"))?,
-        );
         task.request(|reply| DeviceTaskMessage::SaveAimCalibration {
             screen_id,
             screen,

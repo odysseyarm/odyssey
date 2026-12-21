@@ -71,6 +71,9 @@ impl PagPanel {
                     .text_color(palette.fg_strong)
                     .child("Camera settings"),
             )
+            .child(div().text_sm().text_color(palette.fg_muted).child(
+                "If a screen group controls brightness, change exposure and gain in Setup → Screen groups → Edit exposure.",
+            ))
             .child(
                 div()
                     .flex()

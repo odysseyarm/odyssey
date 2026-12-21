@@ -1231,18 +1231,18 @@ impl DeviceClient {
         Ok(())
     }
 
-    /// Saves a flat, upright screen and this tracker's fitted sight line together.
+    /// Saves a flat, upright screen, and this tracker's zero too when `zero` is given.
     ///
     /// # Errors
     ///
-    /// Returns an error if the hub rejects the geometry or cannot save the pair.
+    /// Returns an error if the hub rejects the geometry or cannot save it.
     ///
     /// Since: Unreleased.
     pub async fn save_aim_calibration(
         &self,
         screen_id: u8,
         screen: &odyssey_common::ScreenCalibration<f32>,
-        zero: &nalgebra::Isometry3<f32>,
+        zero: Option<&nalgebra::Isometry3<f32>>,
     ) -> Result<(), RpcError> {
         let h = &screen.homography;
         self.internal
@@ -1259,42 +1259,13 @@ impl DeviceClient {
                     .iter()
                     .map(|p| p.coords.xy().into())
                     .collect(),
-                sight_origin_m: Some(zero.translation.vector.xy().into()),
-                sight_direction: Some((zero.rotation * nalgebra::Vector3::z()).into()),
-                sight_only: false,
+                sight_origin_m: zero.map(|zero| zero.translation.vector.xy().into()),
+                sight_direction: zero.map(|zero| (zero.rotation * nalgebra::Vector3::z()).into()),
                 marker_power: match screen.marker_power {
                     odyssey_common::MarkerPower::Low => proto::MarkerPower::Low,
                     odyssey_common::MarkerPower::High => proto::MarkerPower::High,
                 }
                 .into(),
-            })
-            .await?;
-        Ok(())
-    }
-
-    /// Saves only this tracker's sight line for `screen_id`, which must already be calibrated.
-    /// The screen is never written.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the hub rejects the sight line, the screen is unknown, or the save
-    /// fails.
-    ///
-    /// Since: Unreleased.
-    pub async fn save_sight_offset(
-        &self,
-        screen_id: u8,
-        zero: &nalgebra::Isometry3<f32>,
-    ) -> Result<(), RpcError> {
-        self.internal
-            .clone()
-            .save_aim_calibration(proto::AimCalibrationRequest {
-                device: Some(self.device.clone()),
-                screen_id: screen_id.into(),
-                sight_origin_m: Some(zero.translation.vector.xy().into()),
-                sight_direction: Some((zero.rotation * nalgebra::Vector3::z()).into()),
-                sight_only: true,
-                ..Default::default()
             })
             .await?;
         Ok(())

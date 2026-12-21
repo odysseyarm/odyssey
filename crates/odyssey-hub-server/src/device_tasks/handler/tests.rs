@@ -768,15 +768,16 @@ async fn zero_scenarios() {
         .insert(other, unsaved);
     let screen = odyssey_sim::synthetic_screen_calibration();
     let fitted = Isometry3::translation(0.021, -0.076, 0.);
-    let save = |id| {
+    let commands = harness.commands.clone();
+    let save = |screen, zero| {
         let (reply, answer) = oneshot::channel();
         let command = DeviceTaskMessage::SaveAimCalibration {
-            screen_id: id,
-            screen: Some(Box::new(screen.clone())),
-            zero: fitted,
+            screen_id: 1,
+            screen: Box::new(screen),
+            zero,
             reply,
         };
-        let sender = harness.commands.clone();
+        let sender = commands.clone();
         async move {
             sender.send(command).await.unwrap();
             tokio::time::timeout(WAIT, answer).await.unwrap().unwrap()
@@ -785,13 +786,13 @@ async fn zero_scenarios() {
     let dir = odyssey_hub_common::config::screens_dir().unwrap();
     let blocked = dir.join(odyssey_hub_common::config::screen_file_name(1));
     std::fs::create_dir_all(&blocked).unwrap();
-    save(1)
+    save(screen.clone(), Some(fitted))
         .await
         .expect_err("a directory blocks the screen file");
     assert!(harness.context.screen_calibrations.load().is_empty());
     assert_eq!(offset(&harness).await, None);
     std::fs::remove_dir(&blocked).unwrap();
-    save(1).await.unwrap();
+    save(screen.clone(), Some(fitted)).await.unwrap();
     assert_eq!(offset(&harness).await, Some(fitted));
     assert_eq!(harness.context.device_offsets.lock().await[&other], unsaved);
     let disk = odyssey_hub_common::config::device_offsets_async()
@@ -830,72 +831,20 @@ async fn zero_scenarios() {
     assert_eq!(adjusted.translation, fitted.translation);
     assert!(adjusted.rotation.angle() > 0.01);
 
-    // A sight-only save replaces the offset, leaves the screen alone, and survives a quick zero.
-    let sight = |harness: &Harness| {
-        let (reply, answer) = oneshot::channel();
-        let sender = harness.commands.clone();
-        async move {
-            sender
-                .send(DeviceTaskMessage::GetSightOffset(reply))
-                .await
-                .unwrap();
-            tokio::time::timeout(WAIT, answer)
-                .await
-                .unwrap()
-                .unwrap()
-                .unwrap()
-        }
-    };
-    assert_eq!(sight(&harness).await, Some([0.021, -0.076]));
-    let sight_only = |harness: &Harness, id, zero| {
-        let (reply, answer) = oneshot::channel();
-        let command = DeviceTaskMessage::SaveAimCalibration {
-            screen_id: id,
-            screen: None,
-            zero,
-            reply,
-        };
-        let sender = harness.commands.clone();
-        async move {
-            sender.send(command).await.unwrap();
-            tokio::time::timeout(WAIT, answer).await.unwrap().unwrap()
-        }
-    };
-    let moved = Isometry3::translation(0.03, -0.05, 0.);
-    sight_only(&harness, 5, moved)
-        .await
-        .expect_err("an uncalibrated screen is refused");
-    assert_eq!(sight(&harness).await, Some([0.021, -0.076]));
-    sight_only(&harness, 1, moved).await.unwrap();
-    assert_eq!(sight(&harness).await, Some([0.03, -0.05]));
+    let mut replacement = screen;
+    replacement.object_points[0].x += 0.01;
+    save(replacement.clone(), None).await.unwrap();
+    assert_eq!(offset(&harness).await, Some(adjusted));
     let disk = odyssey_hub_common::config::device_offsets_async()
         .await
         .into_value();
-    assert_eq!(disk[&UUID], moved);
+    assert_eq!(disk, HashMap::from([(UUID, fitted), (other, saved)]));
     let reloaded = odyssey_hub_common::config::screen_calibrations_async().await;
-    assert_eq!(reloaded.calibrations.as_slice(), &[(1, screen)]);
+    assert_eq!(reloaded.calibrations.as_slice(), &[(1, replacement)]);
     assert_eq!(
         **harness.context.screen_calibrations.load(),
         reloaded.calibrations
     );
-    harness
-        .send(DeviceTaskMessage::Zero(
-            None,
-            Point2::new(0.5, 0.5),
-            Some(event),
-        ))
-        .await;
-    assert!(matches!(
-        harness.next_device_event().await,
-        DeviceEventKind::ZeroResult(true)
-    ));
-    assert_eq!(sight(&harness).await, Some([0.03, -0.05]));
-
-    // The assumed default reads as unknown.
-    sight_only(&harness, 1, Isometry3::translation(0.0, -0.0635, 0.))
-        .await
-        .unwrap();
-    assert_eq!(sight(&harness).await, None);
 }
 
 fn stops_a_stream(action: StreamAction) -> bool {

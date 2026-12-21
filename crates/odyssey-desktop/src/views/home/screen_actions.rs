@@ -197,7 +197,7 @@ impl HomeView {
                                 .small()
                                 .disabled(selected.is_none() || tracking_unavailable)
                                 .on_click(|_, _, cx| {
-                                    crate::shell::show_manual_calibration(false, cx);
+                                    crate::shell::show_manual_calibration(cx);
                                 }),
                             )
                             .child(
@@ -209,7 +209,7 @@ impl HomeView {
                                     .bg(p.warning_soft)
                                     .text_xs()
                                     .text_color(p.warning_ink)
-                                    .child("Experimental"),
+                                    .child("Experimental, low accuracy"),
                             ),
                     ),
             );
@@ -241,11 +241,14 @@ impl HomeView {
                     .text_color(p.fg_muted)
                     .child(match history.first() {
                         _ if open => "Calibration history".to_owned(),
+                        Some(newest) if newest.moved.is_empty() => {
+                            format!("Recalibrated on {}", date_label(newest.at_unix_ms, &Local))
+                        }
                         Some(newest) => format!(
                             "Updated automatically on {}",
                             date_label(newest.at_unix_ms, &Local)
                         ),
-                        None => "No automatic updates yet".to_owned(),
+                        None => "No earlier versions yet".to_owned(),
                     })
                     .child(
                         button(
@@ -269,7 +272,7 @@ impl HomeView {
             if open {
                 card = card.child(if history.is_empty() {
                     div().text_sm().text_color(p.fg_muted).child(
-                        "Odyssey keeps earlier versions here when it moves a marker after an automatic correction. None have been needed for this screen.",
+                        "Odyssey keeps earlier versions here when you recalibrate this screen or it moves a marker automatically. None have been kept for this screen yet.",
                     )
                 } else {
                     self.correction_details(history, p, cx)
