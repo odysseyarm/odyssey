@@ -15,6 +15,8 @@ This file records user-visible changes in each release. The format follows [Keep
 
 ### Added
 
+- When you change the brightness during a manual calibration and it differs from what the marker power's screen group has saved, the result page shows both and offers to use the new brightness for that group. Nothing changes unless you check it, and it is saved together with the calibration.
+- The sight offset calibration result shows the offset the tracker had next to the fitted one and lets you keep the old one.
 - Manual screen calibration asks where the sight is before you aim: a Picatinny rail on a handgun, an ATS boresighted to the sight line, or an offset you measure in millimeters. If the tracker already has a saved sight offset, it fills in the measured fields. The calibration refines the offset you chose, which usually moves it a few centimeters, shows both values afterward, and lets you pick which one to save with the screen and the zero. The offset is used when you enter the screen size.
 - Tracker settings on the Devices page have an Auto exposure checkbox, marked Experimental, for trackers that support it. It is off unless you turn it on. Turning it on stops an active screen group from fixing the exposure.
 - Manual calibration shows what the tracker sees on the target screen: a small frame with a dot for each bright spot while six markers aren't in view, and a sentence that says how many markers are in view and how to move so all six fit, such as stepping back or aiming a little left. It also names extra bright spots from lamps and windows.

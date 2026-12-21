@@ -23,6 +23,7 @@ use odyssey_autocalib::manual::{self, Fit, Quality};
 use odyssey_autocalib::session::KnownSize;
 use odyssey_hub_common::config::{self, MonitorKey};
 use odyssey_hub_common::device::Device;
+use odyssey_hub_server_interface::{MarkerPower as GroupPower, TrackingExposurePreset};
 use tokio::sync::{mpsc, watch};
 use tokio_util::task::AbortOnDropHandle;
 
@@ -84,6 +85,8 @@ struct AimState {
 struct Live {
     spots: Vec<[f32; 2]>,
     brightness: Option<usize>,
+    /// The position the tracker started at, before the player changed anything.
+    started_at: Option<usize>,
 }
 
 impl AimState {
@@ -149,6 +152,13 @@ pub(crate) struct ManualView {
     sight_left: Entity<InputState>,
     /// The tracker already had a saved sight offset, which filled the fields.
     sight_saved: bool,
+    /// The brightness the player ended on, when it differs from where the tracker started.
+    used_brightness: Option<usize>,
+    /// What the marker power's screen group has saved, read when the fit arrives.
+    group_preset: Option<TrackingExposurePreset>,
+    use_for_group: bool,
+    /// The offset the tracker had saved when the page opened, in meters.
+    saved_sight: Option<[f32; 2]>,
     sight_loaded_for: Option<[u8; 6]>,
     /// Keep the sight offset the fit found instead of the one entered.
     use_refined_sight: bool,
@@ -236,6 +246,10 @@ impl ManualView {
             sight_below,
             sight_left,
             sight_saved: false,
+            used_brightness: None,
+            group_preset: None,
+            use_for_group: false,
+            saved_sight: None,
             sight_loaded_for: None,
             use_refined_sight: true,
             pattern: None,
@@ -254,9 +268,6 @@ impl ManualView {
 
     /// Fills the Measure it fields from the tracker's saved sight offset, once per tracker.
     fn load_sight(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.sight_only {
-            return;
-        }
         let Some(device) = self.selected(cx).cloned() else {
             return;
         };
@@ -268,6 +279,7 @@ impl ManualView {
         };
         self.sight_loaded_for = Some(device.uuid);
         self.sight_saved = false;
+        self.saved_sight = None;
         let tracker = client.device(device);
         cx.spawn_in(window, async move |this, cx| {
             let stored = runtime::spawn(async move { tracker.sight_offset().await })
@@ -276,7 +288,8 @@ impl ManualView {
                 .and_then(Result::ok)
                 .flatten();
             let _ = this.update_in(cx, |this, window, cx| {
-                if let Some([x, y]) = stored {
+                this.saved_sight = stored;
+                if let (false, Some([x, y])) = (this.sight_only, stored) {
                     let mm =
                         |meters: f32| format!("{}", (f64::from(meters) * 10_000.0).round() / 10.0);
                     this.sight_saved = true;
@@ -488,6 +501,9 @@ impl ManualView {
         self.placing = !self.sight_only;
         self.error = None;
         self.use_refined_sight = true;
+        self.used_brightness = None;
+        self.group_preset = None;
+        self.use_for_group = false;
         self.session = Some(Session {
             device,
             sight,
@@ -578,7 +594,9 @@ impl ManualView {
             let exposure = match tracker.hold_calibration_exposure().await {
                 Ok((hold, exposure_us, gain)) => {
                     live.send_modify(|live| {
-                        live.brightness = Some(brightness::nearest(exposure_us, gain));
+                        let rung = brightness::nearest(exposure_us, gain);
+                        live.brightness = Some(rung);
+                        live.started_at = Some(rung);
                     });
                     Some(hold)
                 }
@@ -617,7 +635,9 @@ impl ManualView {
                         Err(_) => None,
                     };
                     let update = hold.observe(&step, &layout, frame, std::time::Instant::now());
-                    let Live { spots, brightness } = live.borrow().clone();
+                    let Live {
+                        spots, brightness, ..
+                    } = live.borrow().clone();
                     let state = AimState {
                         index,
                         status: update.status,
@@ -715,12 +735,60 @@ impl ManualView {
                         if let Some(session) = &mut this.session {
                             session.fit = Some(fit);
                         }
+                        this.read_group_preset(cx);
                     }
                     Err(error) => this.error = Some(error),
                 }
                 cx.notify();
             });
         }));
+    }
+
+    /// Remembers a changed brightness and reads the preset its screen group has, so the result
+    /// page can offer the new brightness to the group.
+    fn read_group_preset(&mut self, cx: &mut Context<Self>) {
+        let (Some(live), Some(session), Some(client), false) = (
+            self.live.clone(),
+            &self.session,
+            self.hub.read(cx).client(),
+            self.sight_only,
+        ) else {
+            return;
+        };
+        let Live {
+            brightness: Some(used),
+            started_at: Some(started),
+            ..
+        } = *live.borrow()
+        else {
+            return;
+        };
+        if used == started {
+            return;
+        }
+        self.used_brightness = Some(used);
+        let power = match self.marker_power {
+            odyssey_common::MarkerPower::Low => GroupPower::Low,
+            odyssey_common::MarkerPower::High => GroupPower::High,
+        };
+        let tracker = client.device(session.device.clone());
+        let read = runtime::spawn(async move {
+            let mut updates = tracker.subscribe_screen_groups().await.ok()?;
+            let reply = updates.next().await?.ok()?;
+            reply
+                .groups
+                .into_iter()
+                .find(|g| g.power == i32::from(power))?
+                .preset
+        });
+        cx.spawn(async move |this, cx| {
+            let preset = read.await.ok().flatten();
+            let _ = this.update(cx, |this, cx| {
+                this.group_preset = preset;
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Moves the tracker `step` rungs along the brightness scale.
@@ -787,11 +855,35 @@ impl ManualView {
         let screen_id = self.screen_id;
         let writer = cx.global::<UiStateWriter>().clone();
         let mut fit = fit.clone();
-        if let (false, Some([x, y])) = (self.use_refined_sight, session.sight) {
+        let old = if self.sight_only {
+            self.saved_sight.map(|[x, y]| [f64::from(x), f64::from(y)])
+        } else {
+            session.sight
+        };
+        if let (false, Some([x, y])) = (self.use_refined_sight, old) {
             fit.zero.translation = nalgebra::Translation3::new(x as f32, y as f32, 0.0);
         }
         fit.screen.marker_power = self.marker_power;
         let sight_only = self.sight_only;
+        let group = self
+            .use_for_group
+            .then_some(self.used_brightness)
+            .flatten()
+            .filter(|_| !sight_only)
+            .map(|rung| {
+                let (exposure_us, gain) = brightness::LADDER[rung];
+                let power = match self.marker_power {
+                    odyssey_common::MarkerPower::Low => GroupPower::Low,
+                    odyssey_common::MarkerPower::High => GroupPower::High,
+                };
+                (
+                    power,
+                    TrackingExposurePreset {
+                        exposure_us: u32::from(exposure_us),
+                        gain: u32::from(gain),
+                    },
+                )
+            });
         self.saving = true;
         self.error = None;
         let pending = runtime::spawn(async move {
@@ -806,6 +898,11 @@ impl ManualView {
                 .await
             {
                 tracing::warn!("Could not remember the calibrated display: {error:?}");
+            }
+            if let Some((power, preset)) = group
+                && let Err(error) = tracker.activate_screen_group(power, Some(preset)).await
+            {
+                tracing::warn!(%error, "Could not save the brightness for the screen group");
             }
             Ok::<_, odyssey_hub_client::client::RpcError>(())
         });
@@ -895,24 +992,65 @@ impl Render for ManualView {
                     }
                 };
                 let refined = [origin.x, origin.y];
-                let entered = session.sight.filter(|_| fit.sight_shift_mm.is_some());
+                let entered = if self.sight_only {
+                    self.saved_sight.map(|[x, y]| [f64::from(x), f64::from(y)])
+                } else {
+                    session.sight.filter(|_| fit.sight_shift_mm.is_some())
+                };
+                let shift = entered.map(|[x, y]| {
+                    1000.0 * (f64::from(refined[0]) - x).hypot(f64::from(refined[1]) - y)
+                });
                 let shown = match entered {
                     Some([x, y]) if !self.use_refined_sight => [x as f32, y as f32],
                     _ => refined,
                 };
+                let group_choice = self.used_brightness.zip(self.group_preset.as_ref()).and_then(|(rung, saved)| {
+                    let (exposure_us, gain) = brightness::LADDER[rung];
+                    (saved.exposure_us != u32::from(exposure_us) || saved.gain != u32::from(gain))
+                        .then(|| {
+                            let power = match self.marker_power {
+                                odyssey_common::MarkerPower::Low => "Low power",
+                                odyssey_common::MarkerPower::High => "High power",
+                            };
+                            (
+                                format!(
+                                    "You used {exposure_us} µs, gain {gain}. The {power} group has {} µs, gain {}.",
+                                    saved.exposure_us, saved.gain
+                                ),
+                                format!("Also use this brightness for the {power} group"),
+                            )
+                        })
+                });
                 panel = panel
                     .child(check)
                     .child(quality)
+                    .children(group_choice.map(|(text, label)| {
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .child(text)
+                            .child(
+                                Checkbox::new("manual-use-for-group")
+                                    .label(label)
+                                    .checked(self.use_for_group)
+                                    .on_click(cx.listener(|this, checked, _, cx| {
+                                        this.use_for_group = *checked;
+                                        cx.notify();
+                                    })),
+                            )
+                    }))
                     .child(sight_offset(p, Some(shown)))
-                    .children(entered.zip(fit.sight_shift_mm).map(|([x, y], shift)| {
+                    .children(entered.zip(shift).map(|([x, y], shift)| {
                         let (across, height) = sight_position([x as f32, y as f32]);
                         let (found_across, found_height) = sight_position(refined);
+                        let had = if self.sight_only { "The tracker had" } else { "You entered" };
                         div()
                             .flex()
                             .flex_col()
                             .gap_2()
                             .child(format!(
-                                "You entered {height} and {across}. The fit found {found_height} and {found_across}, {shift:.0} mm away. A move of a few centimeters is normal."
+                                "{had} {height} and {across}. The fit found {found_height} and {found_across}, {shift:.0} mm away. A move of a few centimeters is normal."
                             ))
                             .child(
                                 Checkbox::new("manual-use-refined-sight")
