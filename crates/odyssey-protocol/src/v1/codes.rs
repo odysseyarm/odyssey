@@ -95,6 +95,8 @@ code_enum! {
         Impact = 2,
         /// One battery report per second while the stream is enabled.
         Battery = 3,
+        /// Object mode diagnostics on trackers that support them.
+        Spots = 4,
     }
 }
 

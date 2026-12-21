@@ -14,7 +14,7 @@ use a shared OTA protocol that can run without a compatible control version.
 | Wireless update | `Hello` advertises the OTA revision. An authorized link can carry OTA even when the peers are in different compatibility families. |
 | Transfer | One USB transfer, one BLE SDU, or one relayed buffer carries exactly one length-prefixed message. A compact IMU batch counts as one message. |
 | Encoding | [Postcard](https://postcard.jamesmunns.com/wire-format) encodes lengths, report tags, and message bodies. The postcard-rpc header has its own fixed layout. |
-| Version | Protocol 0.8.0 uses the `v1` wire family. |
+| Version | Protocol 0.8.1 uses the `v1` wire family. |
 
 The [protocol module](../../crates/odyssey-protocol/src/v1/mod.rs) defines the types.
 
@@ -40,14 +40,25 @@ channels of each link.
 |---|---|---|
 | Control | Host to tracker | Requests |
 | Control | Tracker to host | Replies, and the events `PairingResult`, `ImageStatus`, `ImageChunk`, `ImageObject`, and `Vendor` |
-| Data | Tracker to host | Reports with tags 0 to 6 |
+| Data | Tracker to host | Reports with tags 0 to 7 |
 | Control | Host to dongle | Requests and `Relay` |
 | Control | Dongle to host | Replies, the events `DevicesChanged`, `PairingResult`, `AccessoryCompletion`, and `AccessoryEvent`, and each `Relay` of a control transfer |
 | Data | Dongle to host | Each `Relay` of a data transfer, with no header |
 
-The seven report tags are `MarkersReport`, `SparseMarkersReport`, `ImuReport`,
+The first seven report tags are `MarkersReport`, `SparseMarkersReport`, `ImuReport`,
 `ImuBatch`, `ImpactReport`, `BatteryReport`, and `LegacyCombinedMarkersReport`,
 in that order.
+
+An ATS Lite1 sends `SpotsReport` (tag 7) only when the host enables
+`Stream::Spots` (stream 4). The report carries the exposure, gain, and up to
+16 detections from one frame in object mode. The sensor reports the area in
+pixels and a roundness flag, not the outline of each spot. The seven standard
+report keys and the schema hash exclude this optional diagnostic stream.
+
+On an ATS Lite1, `ReadRegister` on port `Wf`, bank `0xff`, returns the
+configured exposure at `0x67` and gain at `0x68`. The same addresses on
+port `Nf`, bank 0, return live values. Apply changes the configuration in
+memory. `FlashSettings` saves it across restarts.
 
 A request and its reply carry a 2-byte request ID as the sequence number. The
 request ID is never 0. An event is a postcard-rpc topic. It carries the key of

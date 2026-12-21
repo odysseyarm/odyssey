@@ -777,6 +777,7 @@ impl StreamInfos {
             Stream::Imu => &self.imu,
             Stream::Impact => &self.impact,
             Stream::Battery => &self.battery,
+            Stream::Spots => return Err(ControlError::Unsupported),
             Stream::Unknown(_) => return Err(ControlError::Unsupported),
         };
         stream.set_enable(enable);

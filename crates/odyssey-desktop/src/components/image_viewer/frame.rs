@@ -111,11 +111,11 @@ mod tests {
 
     #[test]
     fn gray_pixels_become_opaque_bgra() {
-        let presented =
-            PresentedFrame::new(&frame(2, 1, vec![0, 200]), Instant::now(), None).expect("valid");
+        let presented = PresentedFrame::new(&frame(3, 1, vec![0, 200, 255]), Instant::now(), None)
+            .expect("valid");
         assert_eq!(
             presented.image.as_bytes(0),
-            Some([0, 0, 0, 255, 200, 200, 200, 255].as_slice())
+            Some([0, 0, 0, 255, 200, 200, 200, 255, 255, 255, 255, 255].as_slice())
         );
     }
 

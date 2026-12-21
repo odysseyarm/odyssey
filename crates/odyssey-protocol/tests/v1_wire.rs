@@ -80,7 +80,7 @@ fn hello_encoding_is_pinned() {
         0x90, 0xa4, 0x01,             // product_id 0x5210 = 21008 = 0x10 + 0x24 * 128 + 1 * 16384
         0x06, 1, 2, 3, 4, 5, 6,       // serial: serde_bytes, length 6
         1, 1, 2, 3,                   // firmware_version: Stable { core: [1, 2, 3] }
-        0, 8, 0,                      // protocol version
+        0, 8, 1,                      // protocol version
         0x08, 0xde, 0xad, 0xbe, 0xef, 1, 2, 3, 4, // data_schema_hash: serde_bytes, length 8
         0xff, 0x07,                   // capabilities 0x3ff = 127 + 7 * 128
         1, 0, 0,                      // OTA revision, unknown bootloader and net-core versions
@@ -313,6 +313,35 @@ fn an_unreadable_message_skips_only_itself() {
     ));
 }
 
+#[cfg(any(feature = "std", not(feature = "device")))]
+#[test]
+fn full_spot_report_fits_one_relayed_transfer() {
+    use odyssey_protocol::{SpotFeature, SpotsReport};
+
+    let spot = SpotFeature {
+        x: u16::MAX,
+        y: u16::MAX,
+        area: u32::MAX,
+        avg: u8::MAX,
+        is_circle: true,
+    };
+    let report = SpotsReport {
+        exposure: 127,
+        gain: 8,
+        spots: List(heapless::Vec::from_slice(&[spot; 16]).expect("16 slots")),
+    };
+    let mut buffer = [0; MAX_RELAYED_TRANSFER];
+    let mut writer = Writer::new(&mut buffer, MAX_RELAYED_TRANSFER.min(BLE_SDU));
+    writer
+        .push(&UnitMsg::SpotsReport(report.clone()))
+        .expect("fits");
+    let bytes = writer.finish();
+    assert!(matches!(
+        Reader::<UnitMsg>::new(Channel::Data, bytes).next(),
+        Some(Item::Message(UnitMsg::SpotsReport(decoded))) if decoded == report
+    ));
+}
+
 fn rpc_request(key: [u8; 4], id: u16, payload: &[u8]) -> Vec<u8> {
     let mut transfer = postcard::to_stdvec(&((7 + payload.len()) as u16)).expect("length");
     // Width byte: a 4-byte key and a 2-byte sequence number.
@@ -428,7 +457,7 @@ fn marker_bootstrap_requires_exactly_one_hello_at_sequence_one() {
     assert!(marker_host_hello(&hello[..hello.len() - 1]).is_none());
     assert!(marker_host_hello(&[hello, hello].concat()).is_none());
     for other in [
-        rpc_request(HELLO_KEY, 2, &[0, 8, 0]),
+        rpc_request(HELLO_KEY, 2, &[0, 8, 1]),
         rpc_request(Request::Reboot.key(), 1, &[]),
     ] {
         assert!(marker_host_hello(&other).is_none());
@@ -728,7 +757,6 @@ fn a_channel_decodes_only_its_own_messages() {
         Reader::<UnitMsg>::new(Channel::Control, &report).next(),
         Some(Item::Malformed(Malformed::Message))
     ));
-    // Tags from 7 up are not reports, although `UnitMsg` has variants there.
     assert!(matches!(
         Reader::<UnitMsg>::new(Channel::Data, &[0x02, 0x08, 0x00]).next(),
         Some(Item::Unknown(8))

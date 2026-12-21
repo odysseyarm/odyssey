@@ -10,6 +10,8 @@ use super::registers::{NEAR_FIELD_PORT, Register, RegisterRun, Registers};
 const FPS: Register = Register::new(0x00, 0x13);
 const EXPOSURE: Register = Register::new(0x00, 0x67);
 const GAIN: Register = Register::new(0x00, 0x68);
+const CONFIGURED_EXPOSURE: Register = Register::new(0xff, 0x67);
+const CONFIGURED_GAIN: Register = Register::new(0xff, 0x68);
 /// Register 0x68 accepts 1 to 8, and the sensor amplifies by 4x the value (PixArt, by email).
 pub(super) const PAG_GAIN_RANGE: core::ops::RangeInclusive<u8> = 1..=8;
 const GAIN_MULTIPLIER_PER_STEP: u8 = 4;
@@ -37,6 +39,35 @@ pub(super) struct PagState {
     pub(super) area_upper: String,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct ExposureGain {
+    pub(super) exposure_us: u16,
+    pub(super) gain: u8,
+}
+
+pub(super) async fn pag_live(client: &DeviceClient) -> eros::Result<ExposureGain> {
+    let registers = Registers::new(client, NEAR_FIELD_PORT);
+    let exposure_us = decode_exposure_us(registers.read(EXPOSURE).await?);
+    let gain = registers.read(GAIN).await?;
+    if !PAG_GAIN_RANGE.contains(&gain) {
+        eros::bail!("Invalid camera gain: {gain}");
+    }
+    Ok(ExposureGain { exposure_us, gain })
+}
+
+async fn configured(client: &DeviceClient) -> eros::Result<ExposureGain> {
+    let registers = Registers::new(client, super::registers::WIDE_FIELD_PORT);
+    let raw = registers.read(CONFIGURED_EXPOSURE).await?;
+    let gain = registers.read(CONFIGURED_GAIN).await?;
+    if raw & EXPOSURE_UNITS_MASK == 0 || !PAG_GAIN_RANGE.contains(&gain) {
+        eros::bail!("Invalid configured exposure or gain");
+    }
+    Ok(ExposureGain {
+        exposure_us: decode_exposure_us(raw),
+        gain,
+    })
+}
+
 /// The sensor exposes 1000 µs for a register value of 0, the same as for 10 (PixArt, by email).
 const EXPOSURE_ZERO_US: u16 = 1000;
 
@@ -58,16 +89,18 @@ fn encode_exposure(exposure_us: u16) -> u8 {
 pub(super) async fn pag_load_from_device(client: &DeviceClient) -> eros::Result<PagState> {
     let registers = Registers::new(client, NEAR_FIELD_PORT);
     let fps = registers.read(FPS).await?;
-    let exposure_raw = registers.read(EXPOSURE).await?;
-    let gain = registers.read(GAIN).await?;
+    let pair = match configured(client).await {
+        Ok(pair) => pair,
+        Err(_) => pag_live(client).await?,
+    };
     let light_threshold = registers.read(LIGHT_THRESHOLD).await?;
     let area_lower = registers.read_u16(AREA_LOWER).await?;
     let area_upper = registers.read_u16(AREA_UPPER).await?;
 
     Ok(PagState {
         fps: fps.to_string(),
-        exposure_us: decode_exposure_us(exposure_raw).to_string(),
-        gain: gain.to_string(),
+        exposure_us: pair.exposure_us.to_string(),
+        gain: pair.gain.to_string(),
         light_threshold: light_threshold.to_string(),
         area_lower: area_lower.to_string(),
         area_upper: area_upper.to_string(),
@@ -127,18 +160,19 @@ pub(super) async fn pag_apply_to_device(
     client: &DeviceClient,
     values: &PagValues,
     loaded: Option<&PagValues>,
+    force_exposure_gain: bool,
 ) -> eros::Result<()> {
     let registers = Registers::new(client, NEAR_FIELD_PORT);
     let changed = |field: fn(&PagValues) -> u32| loaded.is_none_or(|l| field(l) != field(values));
     if changed(|v| u32::from(v.fps)) {
         registers.write(FPS, values.fps).await?;
     }
-    if changed(|v| u32::from(v.exposure_us)) {
+    if force_exposure_gain || changed(|v| u32::from(v.exposure_us)) {
         registers
             .write(EXPOSURE, encode_exposure(values.exposure_us))
             .await?;
     }
-    if changed(|v| u32::from(v.gain)) {
+    if force_exposure_gain || changed(|v| u32::from(v.gain)) {
         registers.write(GAIN, values.gain).await?;
     }
     if changed(|v| u32::from(v.light_threshold)) {

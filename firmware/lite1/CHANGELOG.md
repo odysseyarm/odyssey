@@ -7,6 +7,7 @@ This file records user-visible changes in each release. The format follows [Keep
 
 ### Changed
 
+- Lite1 streams spot detections with current exposure and gain when requested, independently of marker reports. Read-only virtual registers expose configured exposure and gain.
 - The status light turns green instead of red while USB is connected and the battery charger reports a full charge.
 - Adaptive exposure also adjusts the sensor gain. It raises exposure up to one frame period (5.5 ms at 180 fps) before raising gain, and it lowers gain to your setting before shortening exposure. Fresh settings start at 4000 µs exposure and gain 4.
 - The IMU report rate is a setting of its own, apart from the accelerometer calibration. It resets to the default of 100 Hz after this update.

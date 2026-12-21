@@ -12,7 +12,7 @@ use crate::legacy::CombinedMarkersReport;
 use crate::marker_hint::MarkerHint;
 use crate::{
     BatteryReport, DeviceName, FirmwareVersion, ImpactReport, ImuBatch, ImuReport, List,
-    MarkersReport, ReadRegisterResponse, Register, SparseMarkersReport, WriteRegister,
+    MarkersReport, ReadRegisterResponse, Register, SparseMarkersReport, SpotsReport, WriteRegister,
 };
 
 /// Enables or disables one report stream, or disables all of them.
@@ -189,6 +189,8 @@ pub enum UnitMsg {
     BatteryReport(BatteryReport),
     /// Markers from the near-field and wide-field sensors of the two-sensor legacy units.
     LegacyCombinedMarkersReport(CombinedMarkersReport),
+    /// Sent only while the host requests spot diagnostics.
+    SpotsReport(SpotsReport),
     /// Answer to the request with the same `id`.
     Response {
         /// Id of the request.
@@ -241,6 +243,7 @@ impl UnitMsg {
                 | Self::ImuBatch(_)
                 | Self::ImpactReport(_)
                 | Self::BatteryReport(_)
+                | Self::SpotsReport(_)
                 | Self::LegacyCombinedMarkersReport(_)
         )
     }

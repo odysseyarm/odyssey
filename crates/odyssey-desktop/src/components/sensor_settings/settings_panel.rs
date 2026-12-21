@@ -22,6 +22,7 @@ use super::general_config::{IMPACT_THRESHOLD_FIELD, SUPPRESS_FIELD};
 use super::number_field::{bind_text, number_row, push_text};
 use super::op_status::{rpc_failure, status_line};
 use super::pag_sensor_panel::PagPanel;
+use super::pag_state::{ExposureGain, pag_live};
 use super::paj_sensor_panel::PajPanel;
 use super::product_ids::SensorFamily;
 use super::settings_form::{LoadTarget, SettingsForm, read_from_device, write_to_device};
@@ -53,6 +54,8 @@ pub(crate) struct SensorSettings {
     paj_near_field: PajPanel,
     paj_wide_field: PajPanel,
     pag: PagPanel,
+    live: Option<ExposureGain>,
+    refresh: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
     _queue_task: Task<()>,
 }
@@ -104,6 +107,8 @@ impl SensorSettings {
                 &mut subscriptions,
             ),
             pag: PagPanel::new(window, cx, &mut subscriptions),
+            live: None,
+            refresh: None,
             _subscriptions: subscriptions,
             _queue_task: queue_task,
         };
@@ -126,6 +131,8 @@ impl SensorSettings {
             && (!self.target.can_tune_sensors
                 || self.target.device.product_id != target.device.product_id);
         self.target = target;
+        self.refresh = None;
+        self.live = None;
         if panels_appeared && self.is_open {
             self.send(SettingsOperation::LoadSensors);
         }
@@ -157,6 +164,39 @@ impl SensorSettings {
 
     fn hub_client(cx: &Context<Self>) -> Option<Client> {
         cx.global::<HubHandle>().0.read(cx).client()
+    }
+
+    fn refresh_exposure(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.is_open
+            || self.form.loading
+            || !matches!(self.target.tunable_sensors(), Some(SensorFamily::Pag))
+        {
+            self.refresh = None;
+            self.live = None;
+            return;
+        }
+        if self.refresh.is_some() {
+            return;
+        }
+        let Some(client) = Self::hub_client(cx) else {
+            self.live = None;
+            return;
+        };
+        let device = client.device(self.target.device.clone());
+        self.refresh = Some(cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(500))
+                .await;
+            let live = runtime::spawn(async move { pag_live(&device).await })
+                .await
+                .ok()
+                .and_then(Result::ok);
+            let _ = this.update_in(cx, |this, _, cx| {
+                this.refresh = None;
+                this.live = live;
+                cx.notify();
+            });
+        }));
     }
 
     fn render_actions(
@@ -262,6 +302,7 @@ impl SensorSettings {
         sensors: Option<SensorFamily>,
         show_issues: bool,
         palette: &Palette,
+        cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         match sensors {
             Some(SensorFamily::Paj) => div()
@@ -277,10 +318,39 @@ impl SensorSettings {
                         .render(&self.form.paj_wide_field, show_issues, palette),
                 )
                 .into_any_element(),
-            Some(SensorFamily::Pag) => self
-                .pag
-                .render(&self.form.pag, show_issues, palette)
-                .into_any_element(),
+            Some(SensorFamily::Pag) => {
+                let label = self.live.map_or_else(
+                    || "Live exposure and gain unavailable".to_owned(),
+                    |live| {
+                        format!(
+                            "Now: {:.1} ms · Gain {} ({}×)",
+                            f32::from(live.exposure_us) / 1000.0,
+                            live.gain,
+                            u16::from(live.gain) * 4
+                        )
+                    },
+                );
+                div().flex().flex_col().gap_2()
+                    .child(self.pag.render(&self.form.pag, show_issues, palette))
+                    .child(div().flex().items_center().flex_wrap().gap_2().text_sm()
+                        .child(label)
+                        .child(Button::new(SharedString::from(format!("sensor-use-current-{}", self.key)))
+                            .label("Use current values")
+                            .tooltip("Copy exposure and gain into the fields. Try or save them when you're ready.")
+                            .small().outline().disabled(self.form.loading || self.live.is_none())
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                let Some(live) = this.live else { return };
+                                this.form.pag.exposure_us = live.exposure_us.to_string();
+                                this.form.pag.gain = live.gain.to_string();
+                                this.form.pag_force_current = true;
+                                this.pag.push(&this.form.pag, window, cx);
+                                cx.notify();
+                            }))))
+                    .child(div().text_xs().text_color(palette.fg_muted).child(
+                        "The tracker adjusts exposure and gain automatically. The gain you set is the lowest it can use."
+                    ))
+                    .into_any_element()
+            }
             None => div()
                 .flex()
                 .flex_col()
@@ -320,7 +390,8 @@ fn section(
 }
 
 impl Render for SensorSettings {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.refresh_exposure(window, cx);
         let device = &self.target.device;
         let has_control = device.control;
         let has_events = device.events_connected;
@@ -375,7 +446,7 @@ impl Render for SensorSettings {
                         .rounded(px(RADIUS_SM))
                         .child(self.render_actions(busy, has_invalid, cx))
                         .child(self.render_general(&general_issues, show_issues, palette))
-                        .child(self.render_tuning(tunable_sensors, show_issues, palette)),
+                        .child(self.render_tuning(tunable_sensors, show_issues, palette, cx)),
                 )
             })
             .child(status_line(
@@ -426,7 +497,7 @@ async fn run_operation(
                     Err(error) => {
                         tracing::error!("reading settings task failed: {error}");
                         this.form
-                            .finish_write(rpc_failure("read the settings", &error));
+                            .finish_write(rpc_failure("read the settings", &error), None);
                     }
                 }
                 cx.notify();
@@ -446,6 +517,7 @@ async fn run_operation(
             let Some(job) = job else {
                 return Some(());
             };
+            let written = job.pag_values();
             let status = runtime::spawn(write_to_device(job))
                 .await
                 .unwrap_or_else(|error| {
@@ -453,7 +525,7 @@ async fn run_operation(
                     rpc_failure("change the settings", &error)
                 });
             this.update_in(cx, |this, _, cx| {
-                this.form.finish_write(status);
+                this.form.finish_write(status, written);
                 cx.notify();
             })
             .ok()

@@ -32,7 +32,7 @@ use odyssey_protocol::v1::rpc::ERROR_KEY;
 use odyssey_protocol::v1::{
     Error, HostMsg, Request, Response, Stream, StreamAction, StreamUpdate, UNIT_USB_RX, UnitMsg,
 };
-use odyssey_protocol::{BatteryReport, Port, ReadRegisterResponse};
+use odyssey_protocol::{BatteryReport, List, Port, ReadRegisterResponse, SpotFeature, SpotsReport};
 
 use crate::ble::l2cap_bridge::{self, L2capChannels};
 use crate::device_control::{self, Origin};
@@ -177,6 +177,7 @@ struct StreamInfos {
     imu: StreamInfo,
     impact: StreamInfo,
     marker: StreamInfo,
+    spots: StreamInfo,
     battery: StreamInfo,
 }
 
@@ -189,6 +190,7 @@ impl StreamInfos {
         self.imu.enable.store(false, Ordering::Relaxed);
         self.impact.enable.store(false, Ordering::Relaxed);
         self.marker.enable.store(false, Ordering::Relaxed);
+        self.spots.enable.store(false, Ordering::Relaxed);
         self.battery.enable.store(false, Ordering::Relaxed);
     }
 
@@ -204,6 +206,7 @@ impl StreamInfos {
             StreamAction::Unknown(_) => return Err(Error::Unsupported),
         };
         let stream = match update.stream {
+            Stream::Spots => &self.spots,
             Stream::Markers => &self.marker,
             Stream::Imu => &self.imu,
             Stream::Impact => &self.impact,
@@ -622,6 +625,23 @@ async fn recv_loop<P: PagSensor, const Q: usize, const R: usize>(
                     }
                 }
 
+                Request::ReadRegister(register)
+                    if register.port == Port::Wf && register.bank == 0xff =>
+                {
+                    let data = match register.address {
+                        EXPOSURE_REGISTER => Some(USER_EXPOSURE.load(Ordering::Relaxed)),
+                        GAIN_REGISTER => Some(USER_GAIN.load(Ordering::Relaxed)),
+                        _ => None,
+                    };
+                    Some(match data {
+                        Some(data) => Ok(Response::Register(ReadRegisterResponse {
+                            bank: register.bank,
+                            address: register.address,
+                            data,
+                        })),
+                        None => Err(Error::InvalidArgument),
+                    })
+                }
                 Request::ReadRegister(register) if register.port != Port::Nf => {
                     Some(Err(Error::InvalidArgument))
                 }
@@ -1090,7 +1110,7 @@ async fn obj_loop<P: PagSensor, PI: PagInterrupt, const N: usize>(
             }
         }
         let request = match select(image_requests.receive(), async {
-            if stream_infos.marker.enabled() && !restore_pending {
+            if (stream_infos.marker.enabled() || stream_infos.spots.enabled()) && !restore_pending {
                 let _ = with_timeout(Duration::from_millis(50), pag_int.wait()).await;
             } else {
                 Timer::after_millis(50).await;
@@ -1204,7 +1224,7 @@ async fn obj_loop<P: PagSensor, PI: PagInterrupt, const N: usize>(
             }
             continue;
         }
-        if !stream_infos.marker.enabled() || restore_pending {
+        if (!stream_infos.marker.enabled() && !stream_infos.spots.enabled()) || restore_pending {
             continue;
         }
         let latest = user_setting();
@@ -1228,6 +1248,25 @@ async fn obj_loop<P: PagSensor, PI: PagInterrupt, const N: usize>(
                         avg: obj.avg(),
                         is_circle: obj.is_circle(),
                     };
+                }
+                if stream_infos.spots.enabled() {
+                    let setting = exposure.setting();
+                    let features = spots[..count]
+                        .iter()
+                        .map(|spot| SpotFeature {
+                            x: spot.x,
+                            y: spot.y,
+                            area: spot.area,
+                            avg: spot.avg,
+                            is_circle: spot.is_circle,
+                        })
+                        .collect();
+                    let report = SpotsReport {
+                        exposure: setting.exposure,
+                        gain: setting.gain,
+                        spots: List(features),
+                    };
+                    let _ = pkt_snd.try_send(UnitMsg::SpotsReport(report));
                 }
                 if let Some((hint, at_ms)) = MARKER_HINT.try_take() {
                     exposure.set_hint(hint.points(), at_ms);

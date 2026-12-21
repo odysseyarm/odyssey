@@ -80,17 +80,12 @@ pub(super) struct SettingsForm {
     pub(super) paj_near_field: PajState,
     pub(super) paj_wide_field: PajState,
     pub(super) pag: PagState,
-    /// The PAG fields as last read from the tracker. Fields still equal to it are not written,
-    /// because the tracker moves exposure and gain by itself, and writing back a stale reading
-    /// would make that drift the stored setting.
-    pub(super) pag_loaded: PagState,
+    pag_loaded: Option<PagValues>,
+    pub(super) pag_force_current: bool,
     pub(super) status: OpStatus,
     pub(super) loading: bool,
-    /// Empty fields before the first read are "not loaded yet", not "invalid".
-    /// Marking them red on first paint is noise the user cannot act on.
     pub(super) hydrated: bool,
 }
-
 /// Keeps the first failure of a load. A later read succeeding does not make the
 /// form trustworthy, and reporting "Loaded" over a failed read is how stale
 /// values end up being flashed back onto the device.
@@ -145,8 +140,18 @@ pub(super) struct WriteJob {
     device: Device,
     general: GeneralValues,
     sensors: Option<SensorValues>,
-    pag_loaded: PagState,
+    pag_loaded: Option<PagValues>,
     persist: bool,
+    force_exposure_gain: bool,
+}
+
+impl WriteJob {
+    pub(super) fn pag_values(&self) -> Option<PagValues> {
+        match &self.sensors {
+            Some(SensorValues::Pag(values)) => Some(*values),
+            _ => None,
+        }
+    }
 }
 
 impl SettingsForm {
@@ -191,7 +196,8 @@ impl SettingsForm {
             }
             Some(SensorFamily::Pag) => {
                 self.pag = pag_load_defaults();
-                self.pag_loaded = PagState::default();
+                self.pag_loaded = None;
+                self.pag_force_current = false;
             }
         }
         self.hydrated = true;
@@ -233,7 +239,8 @@ impl SettingsForm {
                 self.paj_wide_field = *wide_field;
             }
             Some(Ok(SensorFields::Pag(state))) => {
-                self.pag_loaded = state.clone();
+                self.pag_loaded = pag_validate(&state).ok();
+                self.pag_force_current = false;
                 self.pag = state;
             }
             // A failed reload must not leave an apparently valid stale sensor
@@ -245,7 +252,8 @@ impl SettingsForm {
                 }
                 Some(SensorFamily::Pag) => {
                     self.pag = PagState::default();
-                    self.pag_loaded = PagState::default();
+                    self.pag_loaded = None;
+                    self.pag_force_current = false;
                 }
                 None => {}
             },
@@ -293,8 +301,9 @@ impl SettingsForm {
                 device: target.device.clone(),
                 general,
                 sensors,
-                pag_loaded: self.pag_loaded.clone(),
+                pag_loaded: self.pag_loaded,
                 persist,
+                force_exposure_gain: self.pag_force_current,
             }),
             Err(issues) => {
                 self.status = invalid_status(&issues);
@@ -304,7 +313,11 @@ impl SettingsForm {
         }
     }
 
-    pub(super) fn finish_write(&mut self, status: OpStatus) {
+    pub(super) fn finish_write(&mut self, status: OpStatus, written: Option<PagValues>) {
+        if matches!(status, OpStatus::Done(_)) && written.is_some() {
+            self.pag_loaded = written;
+            self.pag_force_current = false;
+        }
         self.status = status;
         self.loading = false;
     }
@@ -424,7 +437,13 @@ async fn try_write(job: WriteJob) -> Result<OpStatus, OpStatus> {
             )
         })?;
 
-    write_sensors(&client, job.sensors, &job.pag_loaded).await?;
+    write_sensors(
+        &client,
+        job.sensors,
+        job.pag_loaded.as_ref(),
+        job.force_exposure_gain,
+    )
+    .await?;
 
     // Flash last: it persists whatever the device currently holds, so it
     // must only run once every write above has succeeded.
@@ -443,7 +462,8 @@ async fn try_write(job: WriteJob) -> Result<OpStatus, OpStatus> {
 async fn write_sensors(
     client: &DeviceClient,
     sensors: Option<SensorValues>,
-    pag_loaded: &PagState,
+    pag_loaded: Option<&PagValues>,
+    force_exposure_gain: bool,
 ) -> Result<(), OpStatus> {
     let sensor_failure = |error: eros::ErrorUnion| {
         write_failure(
@@ -465,7 +485,7 @@ async fn write_sensors(
             }
         }
         Some(SensorValues::Pag(values)) => {
-            pag_apply_to_device(client, &values, pag_validate(pag_loaded).ok().as_ref())
+            pag_apply_to_device(client, &values, pag_loaded, force_exposure_gain)
                 .await
                 .map_err(sensor_failure)?;
         }

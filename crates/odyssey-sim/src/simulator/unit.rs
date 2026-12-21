@@ -17,8 +17,8 @@ use odyssey_protocol::v1::{
     Stream, StreamAction, TransportMode, UnitMsg,
 };
 use odyssey_protocol::{
-    BatteryReport, DeviceName, FirmwareVersion, ImpactReport, ImuReport, List, ProductId,
-    ReadRegisterResponse, USB_INTERFACE_PROTOCOL,
+    BatteryReport, DeviceName, FirmwareVersion, ImpactReport, ImuReport, List, Port, ProductId,
+    ReadRegisterResponse, SpotFeature, SpotsReport, USB_INTERFACE_PROTOCOL,
 };
 use tokio::sync::mpsc;
 
@@ -83,7 +83,10 @@ pub(crate) fn reset_registers(sensor_model: SensorModel) -> Registers {
         (0x13, 180),
     ]
     .into_iter()
-    .map(|(address, value)| ((0, address), value))
+    .flat_map(|(address, value)| {
+        let configured = matches!(address, 0x67 | 0x68).then_some(((0xff, address), value));
+        core::iter::once(((0, address), value)).chain(configured)
+    })
     .collect()
 }
 
@@ -189,8 +192,8 @@ pub(crate) struct Unit {
     persisted: [ConfigValue; 8],
     registers: Registers,
     persisted_registers: Registers,
-    /// Markers, accel and impact, in that order. Battery reports need no enable.
-    streams: [bool; 3],
+    /// Battery reports need no subscription. Other streams use `stream_index`.
+    streams: [bool; 4],
     last_shot: Option<u64>,
     last_imu: u64,
     last_markers: u64,
@@ -208,6 +211,7 @@ fn stream_index(stream: Stream) -> Option<usize> {
         Stream::Markers => Some(0),
         Stream::Imu => Some(1),
         Stream::Impact => Some(2),
+        Stream::Spots => Some(3),
         Stream::Battery | Stream::Unknown(_) => None,
     }
 }
@@ -260,7 +264,7 @@ impl Unit {
             configs,
             registers: reset_registers(sensor_model),
             persisted_registers: reset_registers(sensor_model),
-            streams: [false; 3],
+            streams: [false; 4],
             last_shot: None,
             last_imu: 0,
             last_markers: 0,
@@ -552,6 +556,12 @@ impl Unit {
     fn persist(&mut self) {
         self.persisted = self.configs;
         self.persisted_registers = self.registers.clone();
+        if self.sensor.is_some() {
+            for address in [0x67, 0x68] {
+                self.persisted_registers
+                    .insert((0, address), self.registers[&(0xff, address)]);
+            }
+        }
     }
 
     fn write_config(&mut self, config: ConfigValue) {
@@ -767,16 +777,19 @@ impl Unit {
             Request::Reboot => {
                 self.configs = self.persisted;
                 self.registers = self.persisted_registers.clone();
-                self.streams = [false; 3];
+                self.streams.fill(false);
                 self.reboot_at = Some(now_ms.saturating_add(50));
                 Response::Ok
             }
             Request::StreamUpdate(update) => {
                 match update.action {
-                    StreamAction::DisableAll => self.streams = [false; 3],
+                    StreamAction::DisableAll => self.streams.fill(false),
                     StreamAction::Enable | StreamAction::Disable => {
                         let enable = update.action == StreamAction::Enable;
                         match stream_index(update.stream) {
+                            _ if update.stream == Stream::Spots && self.sensor.is_none() => {
+                                return Err(Error::Unsupported);
+                            }
                             Some(index) => self.streams[index] = enable,
                             // Battery reports need no enable. Enabling one asks for a report now.
                             None if update.stream == Stream::Battery => {
@@ -792,12 +805,27 @@ impl Unit {
                 Response::Ok
             }
             Request::WriteRegister(register) => {
-                // Lite has one PAG sensor. Firmware ignores the requested port.
+                if self.sensor.is_some() {
+                    if register.port != Port::Nf || register.bank == 0xff {
+                        return Err(Error::InvalidArgument);
+                    }
+                    if register.bank == 0 && matches!(register.address, 0x67 | 0x68) {
+                        self.registers
+                            .insert((0xff, register.address), register.data);
+                    }
+                }
                 self.registers
                     .insert((register.bank, register.address), register.data);
                 Response::Ok
             }
             Request::ReadRegister(register) => {
+                if self.sensor.is_some() {
+                    match (register.port, register.bank, register.address) {
+                        (Port::Wf, 0xff, 0x67 | 0x68) => {}
+                        (Port::Wf, ..) | (_, 0xff, _) => return Err(Error::InvalidArgument),
+                        _ => {}
+                    }
+                }
                 let data = self
                     .registers
                     .get(&(register.bank, register.address))
@@ -858,9 +886,7 @@ impl Unit {
             ImageCommand::Start { generation, config } => {
                 let status = if ble {
                     ImageStatusCode::UsbRequired
-                } else if self.sensor_model == SensorModel::Pag7665qn
-                    && config.camera != odyssey_protocol::Port::Nf
-                {
+                } else if self.sensor_model == SensorModel::Pag7665qn && config.camera != Port::Nf {
                     ImageStatusCode::UnsupportedCamera
                 } else if !(1..=15).contains(&config.fps) {
                     ImageStatusCode::CaptureError
@@ -1061,10 +1087,32 @@ impl Unit {
                 let markers =
                     io.world
                         .targets(&self.pose, &camera, self.sensor_model.report_grid());
+                let diagnostic = self.streams[3].then(|| SpotsReport {
+                    exposure: self.registers[&(0, 0x67)] & 0x7f,
+                    gain: self.registers[&(0, 0x68)],
+                    spots: List::default(),
+                });
                 // The sensor drops frames while it re-enters Object mode after an exposure write.
                 let Some(frame) = sensor.frame(&mut self.registers, io.now_ms, &markers) else {
                     return;
                 };
+                if let Some(mut diagnostic) = diagnostic {
+                    for detection in &frame.spots {
+                        let spot = &detection.spot;
+                        diagnostic
+                            .spots
+                            .0
+                            .push(SpotFeature {
+                                x: spot.x,
+                                y: spot.y,
+                                area: spot.area,
+                                avg: spot.avg,
+                                is_circle: spot.is_circle,
+                            })
+                            .expect("the plant limits each frame to 16 detections");
+                    }
+                    self.report(&UnitMsg::SpotsReport(diagnostic), Some(Stream::Spots), io);
+                }
                 frame.report()
             }
             None => io
@@ -1388,6 +1436,61 @@ mod tests {
         );
         assert!(matches!(answered(&messages), Ok(Response::Ok)));
         assert_eq!(reports(&mut model, &mut transfers, 300), 0);
+    }
+
+    #[test]
+    fn spot_stream_reports_frame_settings_without_enabling_markers() {
+        let (mut model, mut transfers) = unit_on_usb();
+        let messages = ask(&mut model, &mut transfers, enable(Stream::Spots));
+        assert!(matches!(answered(&messages), Ok(Response::Ok)));
+        model.tick(20);
+        let mut seen = false;
+        while let Ok(transfer) = transfers.try_recv() {
+            for message in read_all::<UnitMsg>(&transfer) {
+                if let UnitMsg::SpotsReport(report) = message {
+                    if !seen {
+                        assert_eq!((report.exposure, report.gain), (40, 4));
+                        assert!(report.spots.iter().any(|spot| spot.area > 0));
+                    }
+                    seen = true;
+                } else {
+                    assert!(markers_of(message).is_none());
+                }
+            }
+        }
+        assert!(seen);
+    }
+
+    #[test]
+    fn flashing_after_auto_adjustment_preserves_configured_gain() {
+        use odyssey_protocol::{Register, WriteRegister};
+
+        let (mut model, mut transfers) = unit_on_usb();
+        let write = Request::WriteRegister(WriteRegister {
+            port: Port::Nf,
+            bank: 0,
+            address: 0x68,
+            data: 3,
+        });
+        let messages = ask(&mut model, &mut transfers, write);
+        assert!(matches!(answered(&messages), Ok(Response::Ok)));
+        let unit = model.units.get_mut(&UNIT_UUID).unwrap();
+        unit.registers.insert((0, 0x68), 8);
+        let configured = Request::ReadRegister(Register {
+            port: Port::Wf,
+            bank: 0xff,
+            address: 0x68,
+        });
+        let messages = ask(&mut model, &mut transfers, configured);
+        assert!(matches!(
+            answered(&messages),
+            Ok(Response::Register(ReadRegisterResponse { data: 3, .. }))
+        ));
+        for request in [Request::FlashSettings, Request::Reboot] {
+            let messages = ask(&mut model, &mut transfers, request);
+            assert!(matches!(answered(&messages), Ok(Response::Ok)));
+        }
+        assert_eq!(model.units[&UNIT_UUID].registers[&(0, 0x68)], 3);
     }
 
     #[test]

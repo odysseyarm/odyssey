@@ -11,7 +11,7 @@ use nalgebra::{Isometry3, Matrix3, Point2, Rotation3, Translation3, UnitVector3,
 use odyssey_cv::{calculate_rotational_offset, to_normalized_image_coordinates};
 use odyssey_protocol::legacy::CombinedMarkersReport;
 use odyssey_protocol::v1::UnitMsg;
-use odyssey_protocol::{ImuReport, MarkersReport};
+use odyssey_protocol::{ImuReport, MarkersReport, SpotsReport};
 use odyssey_usb::device::{GeneralSettings, MarkerReport, VmDevice};
 use opencv_ros_camera::RosOpenCvIntrinsics;
 use parking_lot::Mutex;
@@ -34,6 +34,7 @@ pub struct MotRunner {
     pub datapoints: Arc<Mutex<Vec<TestFrame>>>,
     pub packets: Arc<Mutex<Vec<(u128, UnitMsg)>>>,
     pub wfnf_realign: bool,
+    pub spots_report: Option<SpotsReport>,
     pub screen_calibrations: ArrayVec<
         (u8, odyssey_common::ScreenCalibration<f32>),
         { (odyssey_common::MAX_SCREEN_ID + 1) as usize },
@@ -73,10 +74,35 @@ impl MotRunner {
 /// fails.
 pub async fn run(runner: Arc<Mutex<MotRunner>>) -> Result<()> {
     let device = runner.lock().device.clone().context("no device selected")?;
-    tokio::select! {
+    runner.lock().spots_report = None;
+    let result = tokio::select! {
         result = markers_loop(&runner, &device) => result,
         result = imu_stream(&runner, &device) => result,
         result = impact_loop(&runner, &device) => result,
+        result = spots_loop(&runner, &device) => result,
+    };
+    runner.lock().spots_report = None;
+    result
+}
+
+async fn spots_loop(runner: &Mutex<MotRunner>, device: &VmDevice) -> Result<()> {
+    let mut stream = match device.stream_spots().await {
+        Ok(stream) => stream,
+        Err(error) => {
+            tracing::debug!(%error, "spots stream unsupported");
+            std::future::pending().await
+        }
+    };
+
+    loop {
+        let report = stream.next().await.context("spots stream ended")?;
+        let mut runner = runner.lock();
+        if runner.record_packets {
+            runner.spots_report = Some(report.clone());
+            runner.push_recorded_packet(UnitMsg::SpotsReport(report))?;
+        } else {
+            runner.spots_report = Some(report);
+        }
     }
 }
 

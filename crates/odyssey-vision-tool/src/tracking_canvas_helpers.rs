@@ -7,6 +7,7 @@ use std::sync::Arc;
 use arrayvec::ArrayVec;
 use eframe::egui::{self, Color32, Painter, Rect, Stroke};
 use nalgebra::{Isometry3, Point2, Rotation2, Scale2, Transform2, Translation2, Vector2, Vector3};
+use odyssey_protocol::SpotsReport;
 use parking_lot::Mutex;
 
 use crate::Marker;
@@ -29,6 +30,7 @@ struct CanvasState {
     nf_markers2: ArrayVec<Marker, 16>,
     wf_markers2: ArrayVec<Marker, 16>,
     wf_reproj: ArrayVec<Point2<f32>, 16>,
+    spots_report: Option<SpotsReport>,
     focal: Vector2<f32>,
     pose: Isometry3<f32>,
     screen: Option<odyssey_common::ScreenCalibration<f32>>,
@@ -45,6 +47,7 @@ impl CanvasState {
             nf_markers2: state.nf_markers2.clone(),
             wf_markers2: state.wf_markers2.clone(),
             wf_reproj: state.wf_reproj.clone(),
+            spots_report: runner.spots_report.clone(),
             focal: Vector2::new(
                 runner.general_config.camera_model_nf.p.m11,
                 runner.general_config.camera_model_nf.p.m22,
@@ -86,17 +89,15 @@ fn draw(painter: &Painter, rect: Rect, runner: &Arc<Mutex<MotRunner>>) {
 
     // Current reports come from the 320x240 PAG7665QN, so their border is 4:3
     // instead of the legacy square.
-    {
-        let border_transform = Transform2::from_matrix_unchecked(
-            center_tf
-                * Rotation2::new(-gravity_angle).to_homogeneous()
-                * Scale2::new(draw_size, draw_size).to_homogeneous(),
-        );
-        if state.legacy_markers {
-            draw_square(painter, border_transform, stroke1);
-        } else {
-            draw_rect(painter, 0.5, 0.375, border_transform, stroke1);
-        }
+    let spots_tf = Transform2::from_matrix_unchecked(
+        center_tf
+            * Rotation2::new(-gravity_angle).to_homogeneous()
+            * Scale2::new(draw_size, draw_size).to_homogeneous(),
+    );
+    if state.legacy_markers {
+        draw_square(painter, spots_tf, stroke1);
+    } else {
+        draw_rect(painter, 0.5, 0.375, spots_tf, stroke1);
     }
 
     // Green line representing the up direction relative to the vision module.
@@ -124,10 +125,58 @@ fn draw(painter: &Painter, rect: Rect, runner: &Arc<Mutex<MotRunner>>) {
         rect.min + egui::vec2(20.0, 40.0),
         &format!("gravity_angle = {:.3}", gravity_angle.to_degrees()),
     );
-
     draw_markers(painter, &state, draw_tf, gravity_rot);
 
+    if let Some(report) = &state.spots_report {
+        draw_text(
+            painter,
+            rect.min + egui::vec2(20.0, 60.0),
+            &format!(
+                "Exposure: {:.1} ms   Gain: {} ({}×)",
+                f32::from(report.exposure) / 10.0,
+                report.gain,
+                u16::from(report.gain) * 4
+            ),
+        );
+        draw_text(
+            painter,
+            rect.min + egui::vec2(20.0, 80.0),
+            "Blue box: spot area   Yellow circle: round spot",
+        );
+        let pointer = painter.ctx().pointer_hover_pos();
+        for spot in report.spots.iter() {
+            let (x, y, half_side) = spot_geometry(spot.x, spot.y, spot.area);
+            let transform = spots_tf * Translation2::new(x, y);
+            let position = to_pos(transform * Point2::origin());
+            if pointer.is_some_and(|p| p.distance(position) <= 10.0) {
+                draw_text(
+                    painter,
+                    position + egui::vec2(12.0, -24.0),
+                    &format!("{} px²   Mean: {}", spot.area, spot.avg),
+                );
+            }
+            let stroke = Stroke::new(1.5, Color32::from_rgb(80, 220, 255));
+            draw_rect(painter, half_side, half_side, transform, stroke);
+            if spot.is_circle {
+                painter.circle_stroke(
+                    position,
+                    (half_side * draw_size) as f32,
+                    Stroke::new(1.5, Color32::from_rgb(255, 210, 90)),
+                );
+            }
+        }
+    }
+
     draw_diamond(painter, center, 8.0, 8.0, stroke2);
+}
+
+fn spot_geometry(x: u16, y: u16, area: u32) -> (f64, f64, f64) {
+    let side = f64::from(area).sqrt();
+    (
+        f64::from(x) / 64. / 320. - 0.5,
+        f64::from(y) / 64. / 320. - 0.375,
+        side / 640.,
+    )
 }
 
 /// Colour for a marker by its pattern id. Ids below `known` cycle red/green/blue,
@@ -162,6 +211,7 @@ fn draw_markers(
 
     let thin = |color| Stroke::new(1., color);
 
+    let pointer = painter.ctx().pointer_hover_pos();
     for marker in &state.nf_markers2 {
         let p = normalized_scale * marker.normalized;
         if !p.coords.iter().all(|coordinate| coordinate.is_finite()) {
@@ -169,6 +219,11 @@ fn draw_markers(
         }
         let p = gravity_rot * p.cast();
         let p = draw_tf * p;
+        if state.spots_report.is_some() && pointer.is_none_or(|pos| pos.distance(to_pos(p)) > 10.0)
+        {
+            painter.circle_filled(to_pos(p), 1.5, pattern_color(marker.pattern_id, 9, OUTLINE));
+            continue;
+        }
 
         custom_shapes::draw_marker(
             painter,
@@ -241,5 +296,15 @@ fn draw_markers(
             20.,
             Stroke::new(2., Color32::from_rgb(160, 32, 240)),
         );
+    }
+}
+
+#[cfg(test)]
+mod spots_geometry_tests {
+    use super::spot_geometry;
+
+    #[test]
+    fn maps_fixed_point_center_and_area_to_sensor_units() {
+        assert_eq!(spot_geometry(10_240, 7_680, 400), (0.0, 0.0, 0.03125));
     }
 }

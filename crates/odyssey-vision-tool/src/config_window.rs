@@ -1873,6 +1873,7 @@ mod tests {
             datapoints: Arc::new(Mutex::new(Vec::new())),
             packets: Arc::new(Mutex::new(Vec::new())),
             wfnf_realign: true,
+            spots_report: None,
             screen_calibrations: arrayvec::ArrayVec::default(),
         }));
         let mut window = ConfigWindow::new(

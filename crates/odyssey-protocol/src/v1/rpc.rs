@@ -283,7 +283,7 @@ topics!(DongleToHost in dongle_topics {
 
 /// Report tags of [`UnitMsg`]: its variants before `Response`.
 #[cfg(any(feature = "std", not(feature = "device")))]
-const UNIT_REPORTS: u16 = 7;
+const UNIT_REPORTS: u16 = 8;
 
 /// Sequence number of a topic. A request and its reply carry a nonzero request ID instead.
 const TOPIC_SEQ: VarSeq = VarSeq::Seq1(0);

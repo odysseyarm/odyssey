@@ -11,7 +11,7 @@ use odyssey_protocol::v1::{
     Hello, HostHello, HostMsg, PairingResult, Request, Response, StreamAction, StreamUpdate,
     TransportMode, UnitMsg, WireKey,
 };
-use odyssey_protocol::{BatteryReport, ImpactReport, ImuReport, MarkersReport};
+use odyssey_protocol::{BatteryReport, ImpactReport, ImuReport, MarkersReport, SpotsReport};
 use parking_lot::Mutex;
 use tokio::sync::mpsc;
 use tokio_stream::{Stream, StreamExt as _};
@@ -597,6 +597,20 @@ impl VmDevice {
         .await
     }
 
+    /// Streams detections and exposure without entering image mode.
+    ///
+    /// # Errors
+    /// Returns a reservation or transport error if the stream cannot open.
+    pub async fn stream_spots(
+        &self,
+    ) -> Result<impl Stream<Item = SpotsReport> + Send + Sync + use<>> {
+        self.stream_of(StreamKind::Spots, |report| match report {
+            Report::Spots(report) => Some(report),
+            _ => None,
+        })
+        .await
+    }
+
     /// Streams marker reports of whichever form the unit sends. The unit has one marker stream,
     /// so this excludes [`Self::stream_markers`] and [`Self::stream_legacy_combined_markers`].
     ///
@@ -740,6 +754,7 @@ async fn route(
             }
         }
         UnitMsg::MarkersReport(report) => core.streams.deliver(Report::Markers(report)),
+        UnitMsg::SpotsReport(report) => core.streams.deliver(Report::Spots(report)),
         UnitMsg::SparseMarkersReport(sparse) => match MarkersReport::try_from(sparse) {
             Ok(report) => core.streams.deliver(Report::Markers(report)),
             Err(error) => warn!("sparse marker report rejected: {error}"),
