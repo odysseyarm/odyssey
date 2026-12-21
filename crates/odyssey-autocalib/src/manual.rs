@@ -125,7 +125,7 @@ impl Fit {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum FitError {
     #[error("Use a flat display and hold steady at each target.")]
     Input,
@@ -136,7 +136,7 @@ pub enum FitError {
     #[error("The marker views disagree. Check the marker positions and hold still at each target.")]
     Inconsistent,
     #[error("The marker views disagree: {0}.")]
-    Mismatch(&'static str),
+    Mismatch(String),
     #[error("Check error: {0:.1} mm. Check the marker positions and try again.")]
     Validation(f64),
 }
@@ -371,7 +371,7 @@ fn refine(geometry: &mut Geometry, views: &mut [View]) -> Result<f64, FitError> 
     let rms = ((loss - prior_cost(geometry)).max(0.0) / (views.len() as f64 * 6.0)).sqrt();
     if !rms.is_finite() {
         return Err(FitError::Mismatch(
-            "the marker views could not be matched at all, so keep all six markers in view",
+            "the marker views could not be matched at all, so keep all six markers in view".into(),
         ));
     }
     Ok(rms)
@@ -422,22 +422,34 @@ pub fn solve(
     let pose_rms = refine(&mut geometry, &mut views)?;
     if pose_rms > POSE_RMS_LIMIT {
         return Err(FitError::Mismatch(
-            "the six markers did not fit one tracker pose, so hold steadier at each target",
+            "the six markers did not fit one tracker pose, so hold steadier at each target".into(),
         ));
     }
     // A guessed size scales every length, so the limits grow with a screen wider than the 1.2 m they were set on.
     let scale = (size_m[0] / 1.2).max(1.0);
-    if geometry.origin.norm() > 0.35 * scale
-        || geometry.direction.xy().norm() > 0.35
-        || geometry
-            .markers
-            .iter()
-            .zip(ticks)
-            .any(|(p, tick)| (p - meters(tick)).norm() > 0.15 * size_m[0])
-    {
-        return Err(FitError::Mismatch(
-            "the markers sit far from where the screen shows them, so check the screen size",
-        ));
+    let sight_mm = 1000.0 * geometry.origin.norm();
+    let aim_slope = geometry.direction.xy().norm();
+    let marker_mm = geometry
+        .markers
+        .iter()
+        .zip(ticks)
+        .map(|(p, tick)| 1000.0 * (p - meters(tick)).norm())
+        .fold(0.0, f64::max);
+    if sight_mm > 350.0 * scale {
+        return Err(FitError::Mismatch(format!(
+            "the fit put the sight {sight_mm:.0} mm from the tracker, so aim from different distances"
+        )));
+    }
+    if aim_slope > 0.35 {
+        return Err(FitError::Mismatch(format!(
+            "the fit tilted the sight line {:.0}° from the tracker's axis, so check the tracker mount",
+            aim_slope.atan().to_degrees()
+        )));
+    }
+    if marker_mm > 150.0 * size_m[0] {
+        return Err(FitError::Mismatch(format!(
+            "a marker sits {marker_mm:.0} mm from where the screen shows it, so check the marker positions and the screen size"
+        )));
     }
     let mut squared = 0.0;
     let mut check_rms = 0.0_f64;
@@ -574,14 +586,14 @@ pub fn solve_sight(screen: &ScreenCalibration<f32>, samples: &[Sample]) -> Resul
     let (centroid, axis, rms) = fit_line(&points);
     if rms > SIGHT_LINE_RMS_M || axis.z < 0.5 {
         return Err(FitError::Mismatch(
-            "the aims do not share one sight line, so hold steadier and vary the distance",
+            "the aims do not share one sight line, so hold steadier and vary the distance".into(),
         ));
     }
     geometry.direction = axis / axis.z;
     geometry.origin = centroid - geometry.direction * centroid.z;
     if geometry.origin.norm() > 0.35 || geometry.direction.xy().norm() > 0.35 {
         return Err(FitError::Mismatch(
-            "the sight line is far from the tracker's axis",
+            "the sight line is far from the tracker's axis".into(),
         ));
     }
     let mut view = initial_view(&geometry.markers, check, start)?;
