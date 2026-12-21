@@ -64,6 +64,20 @@ configured exposure at `0x67` and gain at `0x68`. The same addresses on
 port `Nf`, bank 0, return live values. Apply changes the configuration in
 memory. `FlashSettings` saves it across restarts.
 
+The adaptive controller uses the configured light threshold (`0x6d`) and
+object area bounds (`0x6e`–`0x71`). With a marker hint, it measures the matched
+spots and estimates how their area changes with exposure and gain. The
+sensor reports an object's mean brightness, not its peak pixel value, so the
+controller uses brightness as a guard rather than an absolute measurement.
+It leaves a margin inside the detection bounds to avoid frequent changes.
+An exposure write briefly pauses object reports while the sensor enters Idle.
+
+The hub's brightness hint estimates relative light at the tracker from the
+calibrated marker power and distance. It can suggest a jump when the next
+pattern is out of band, but it does not replace live feedback. No recording
+is required. The controller cannot recover markers outside the sensor's
+exposure range or distinguish a fully obscured pattern from an empty frame.
+
 A request and its reply carry a 2-byte request ID as the sequence number. The
 request ID is never 0. An event is a postcard-rpc topic. It carries the key of
 its topic and a 1-byte sequence number of 0. A `Relay` on a control channel is

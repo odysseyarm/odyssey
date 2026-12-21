@@ -5,7 +5,7 @@ use odyssey_protocol::MarkersReport;
 use odyssey_protocol::v1::CameraConfig;
 
 use super::super::unit::reset_registers;
-use super::super::world::World;
+use super::super::world::{Marker, World};
 use super::{Distractor, EXPOSURE, EXPOSURE_MASK, Sensor, Source};
 use crate::simulator::SensorModel;
 
@@ -456,24 +456,31 @@ fn acquires_dim_markers_without_hints_despite_intermittent_glare() {
     pose.position_m[2] = -3.0;
     let markers = world.targets(&pose, &camera(), GRID);
     assert_ne!(markers.len(), 0, "the scene has markers");
+    for (exposure, gain, intensity) in [(1, 7, 12.0), (10, 4, 1.0)] {
+        assert_acquires_dim_markers(&markers, exposure, gain, intensity);
+    }
+}
+
+fn assert_acquires_dim_markers(markers: &[Marker], exposure: u8, gain: u8, intensity: f64) {
     let glare = Distractor::Lamp {
         px: [18880.0, 1280.0],
-        intensity: 12.0,
+        intensity,
     };
     for with_glare in [false, true] {
         let mut registers = reset_registers(SensorModel::Pag7665qn);
-        registers.insert(EXPOSURE, 0x81);
-        registers.insert((0, 0x68), 7);
+        registers.insert(EXPOSURE, 0x80 | exposure);
+        registers.insert((0, 0x68), gain);
         let mut sensor = Sensor::new(true);
         let mut saw_glare = false;
-        let mut acquired = false;
+        let mut settled_frames = 0;
         let mut first = true;
         for now in (0..9_000).step_by(FRAME_MS as usize) {
             sensor.distractors.clear();
             if with_glare && now % 500 < 200 {
                 sensor.distractors.push(glare);
             }
-            let Some(frame) = sensor.frame(&mut registers, now, &markers) else {
+            let Some(frame) = sensor.frame(&mut registers, now, markers) else {
+                assert!(now < 7000, "exposure still writing after settling");
                 continue;
             };
             let detected = frame
@@ -486,12 +493,14 @@ fn acquires_dim_markers_without_hints_despite_intermittent_glare() {
                 first = false;
             }
             saw_glare |= frame.spots.iter().any(|s| s.source == Source::Lamp);
-            acquired |= detected == markers.len();
+            if now >= 7000 && detected == markers.len() {
+                settled_frames += 1;
+            }
         }
         assert_eq!(saw_glare, with_glare);
         assert!(
-            acquired,
-            "marker pattern never became visible (glare: {with_glare})"
+            settled_frames >= 95 * (2000 / FRAME_MS) / 100,
+            "marker pattern did not stay visible (glare: {with_glare}, frames: {settled_frames})"
         );
     }
 }

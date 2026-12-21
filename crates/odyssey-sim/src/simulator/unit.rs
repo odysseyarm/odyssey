@@ -816,6 +816,9 @@ impl Unit {
                 }
                 self.registers
                     .insert((register.bank, register.address), register.data);
+                if let Some(sensor) = &mut self.sensor {
+                    sensor.register_written(register.bank, register.address, &self.registers);
+                }
                 Response::Ok
             }
             Request::ReadRegister(register) => {

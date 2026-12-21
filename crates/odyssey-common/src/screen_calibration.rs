@@ -45,16 +45,16 @@ impl MarkerPower {
 
     /// Radiant intensity in mW/sr at [`Self::drive_ma`], on axis.
     ///
-    /// Assumed, not datasheet values: no part number for either LED is in the repository.
-    /// High is the single-chip OSLON Black SFH 4715's 270 mW/sr at 1 A scaled linearly to
-    /// 380 mA. Low assumes the same efficiency at 20 mA. Replace both with the datasheet
-    /// figures at the drive current above.
+    /// The high-power enclosure CAD names the OSRAM SFH 4716AS A01. Its datasheet gives
+    /// 280 mW/sr typical at 1 A for a 10 ms pulse. This estimate scales that value linearly
+    /// to 380 mA. The low-power part is unidentified, so its 5.4 mW/sr is an assumption.
+    /// These values predict a relative screen change, not the camera's absolute exposure.
     ///
     /// Since: Unreleased.
     pub const fn radiant_intensity_mw_sr(self) -> f32 {
         match self {
             Self::Low => 5.4,
-            Self::High => 102.6,
+            Self::High => 280.0 * self.drive_ma() / 1000.0,
         }
     }
 

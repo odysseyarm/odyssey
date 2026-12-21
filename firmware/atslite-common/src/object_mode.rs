@@ -86,6 +86,8 @@ const EXPOSURE_LED_ALWAYS_ON: u8 = 0x80;
 const GAIN_REGISTER: u8 = 0x68;
 /// PAG frame rate register (bank 0), in frames per second.
 const FRAME_RATE_REGISTER: u8 = 0x13;
+const LIGHT_THRESHOLD_REGISTER: u8 = 0x6d;
+const AREA_MAX_HIGH_REGISTER: u8 = 0x71;
 
 /// Latest register 0x67 and 0x68 values the user configured (stored settings, then host
 /// writes). The adaptive controller drifts the live registers away from them, so FlashSettings
@@ -94,6 +96,7 @@ static USER_EXPOSURE: AtomicU8 = AtomicU8::new(0);
 static USER_GAIN: AtomicU8 = AtomicU8::new(0);
 /// Latest frame rate the user configured. It caps the exposure the controller may climb to.
 static USER_FRAME_RATE: AtomicU8 = AtomicU8::new(0);
+static USER_DETECTION: [AtomicU8; 5] = [const { AtomicU8::new(0) }; 5];
 
 /// Newest hub hint with the time it arrived. Hints are only useful fresh, so a newer one
 /// replaces an unread older one. The tracking loop hands it to the exposure controller with the
@@ -370,11 +373,29 @@ where
         (&USB_REQUESTS, &USB_REPLIES, &IMAGE_REQUESTS, &IMAGE_DATA);
     let image_state = ImageState::new();
     let stream_infos = StreamInfos::new();
-    let (exposure, gain, frame_rate) =
-        crate::settings::with_settings(|s| (s.pag.exposure, s.pag.gain, s.pag.frame_rate));
+    let (exposure, gain, frame_rate, threshold, area_min, area_max) =
+        crate::settings::with_settings(|s| {
+            let pag = &s.pag;
+            (
+                pag.exposure,
+                pag.gain,
+                pag.frame_rate,
+                pag.light_threshold,
+                pag.area_min,
+                pag.area_max,
+            )
+        });
     USER_EXPOSURE.store(exposure, Ordering::Relaxed);
     USER_GAIN.store(gain, Ordering::Relaxed);
     USER_FRAME_RATE.store(frame_rate, Ordering::Relaxed);
+    let [min_lo, min_hi] = area_min.to_le_bytes();
+    let [max_lo, max_hi] = area_max.to_le_bytes();
+    for (register, value) in USER_DETECTION
+        .iter()
+        .zip([threshold, min_lo, min_hi, max_lo, max_hi])
+    {
+        register.store(value, Ordering::Relaxed);
+    }
 
     let l2cap = l2cap_bridge::channels();
 
@@ -610,6 +631,13 @@ async fn recv_loop<P: PagSensor, const Q: usize, const R: usize>(
                                     (0, EXPOSURE_REGISTER) => Some(&USER_EXPOSURE),
                                     (0, GAIN_REGISTER) => Some(&USER_GAIN),
                                     (0, FRAME_RATE_REGISTER) => Some(&USER_FRAME_RATE),
+                                    (
+                                        0,
+                                        address @ LIGHT_THRESHOLD_REGISTER..=AREA_MAX_HIGH_REGISTER,
+                                    ) => Some(
+                                        &USER_DETECTION
+                                            [usize::from(address - LIGHT_THRESHOLD_REGISTER)],
+                                    ),
                                     _ => None,
                                 };
                                 if let Some(user) = user {
@@ -1096,7 +1124,7 @@ async fn obj_loop<P: PagSensor, PI: PagInterrupt, const N: usize>(
     let mut restore_pending = false;
     let mut saved_image_settings = [0; IMAGE_SAVED_REGISTERS.len()];
     let mut user = user_setting();
-    let mut exposure = exposure_controller(user);
+    let mut exposure = ExposureController::new(user.start(), user.limits());
     let mut last_summary_ms = 0u32;
 
     loop {
@@ -1229,8 +1257,20 @@ async fn obj_loop<P: PagSensor, PI: PagInterrupt, const N: usize>(
         }
         let latest = user_setting();
         if latest != user {
+            if latest.start() != user.start() {
+                let mut live = exposure.setting();
+                let setting = latest.start();
+                if latest.exposure != user.exposure {
+                    live.exposure = setting.exposure;
+                }
+                if latest.gain != user.gain {
+                    live.gain = setting.gain;
+                }
+                exposure = ExposureController::new(live, latest.limits());
+            } else {
+                exposure.set_limits(latest.limits());
+            }
             user = latest;
-            exposure = exposure_controller(user);
         }
         // The guard must be gone before the exposure write locks the sensor again.
         let objects = pag.lock().await.get_objects(&mut objs).await;
@@ -1292,8 +1332,8 @@ async fn obj_loop<P: PagSensor, PI: PagInterrupt, const N: usize>(
                             "[obj_loop] Exposure now {} x 100 us, gain {} (user setting {}, {})",
                             new.exposure,
                             new.gain,
-                            user.0 & !EXPOSURE_LED_ALWAYS_ON,
-                            user.1
+                            user.start().exposure,
+                            user.gain
                         ),
                         Err(e) => defmt::error!("[obj_loop] Exposure write failed: {:?}", e),
                     }
@@ -1320,21 +1360,41 @@ fn now_ms() -> u32 {
     Instant::now().as_millis() as u32
 }
 
-/// The user's exposure register, gain and frame rate.
-fn user_setting() -> (u8, u8, u8) {
-    (
-        USER_EXPOSURE.load(Ordering::Relaxed),
-        USER_GAIN.load(Ordering::Relaxed),
-        USER_FRAME_RATE.load(Ordering::Relaxed),
-    )
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct UserExposure {
+    exposure: u8,
+    gain: u8,
+    frame_rate: u8,
+    detection: [u8; 5],
 }
 
-fn exposure_controller((exposure, gain, frame_rate): (u8, u8, u8)) -> ExposureController {
-    let start = Setting {
-        exposure: exposure & !EXPOSURE_LED_ALWAYS_ON,
-        gain,
-    };
-    ExposureController::new(start, Limits::new(start, frame_rate))
+impl UserExposure {
+    fn start(self) -> Setting {
+        Setting {
+            exposure: self.exposure & !EXPOSURE_LED_ALWAYS_ON,
+            gain: self.gain,
+        }
+    }
+
+    fn limits(self) -> Limits {
+        let [threshold, min_lo, min_hi, max_lo, max_hi] = self.detection;
+        Limits::new(
+            self.start(),
+            self.frame_rate,
+            u16::from_le_bytes([min_lo, min_hi]),
+            u16::from_le_bytes([max_lo, max_hi]),
+            threshold,
+        )
+    }
+}
+
+fn user_setting() -> UserExposure {
+    UserExposure {
+        exposure: USER_EXPOSURE.load(Ordering::Relaxed),
+        gain: USER_GAIN.load(Ordering::Relaxed),
+        frame_rate: USER_FRAME_RATE.load(Ordering::Relaxed),
+        detection: core::array::from_fn(|i| USER_DETECTION[i].load(Ordering::Relaxed)),
+    }
 }
 
 /// Writes an exposure and gain setting to the PAG.

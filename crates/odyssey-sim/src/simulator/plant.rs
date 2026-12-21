@@ -113,14 +113,14 @@ struct Settings {
     gain: u8,
     frame_rate: u8,
     light_threshold: u8,
-    area_min: u32,
-    area_max: u32,
+    area_min: u16,
+    area_max: u16,
 }
 
 impl Settings {
     fn read(registers: &Registers) -> Self {
         let get = |register: (u8, u8)| registers.get(&register).copied().unwrap_or(0);
-        let pair = |[low, high]: [(u8, u8); 2]| u32::from(get(low)) | u32::from(get(high)) << 8;
+        let pair = |[low, high]: [(u8, u8); 2]| u16::from_le_bytes([get(low), get(high)]);
         // The chip exposes 1000 µs for a register value of 0, the same as for 10.
         let exposure = match get(EXPOSURE) & EXPOSURE_MASK {
             0 => 10,
@@ -141,6 +141,16 @@ impl Settings {
             exposure: self.exposure,
             gain: self.gain,
         }
+    }
+
+    fn limits(&self, user: Setting) -> Limits {
+        Limits::new(
+            user,
+            self.frame_rate,
+            self.area_min,
+            self.area_max,
+            self.light_threshold,
+        )
     }
 
     /// Peak counts of a source of `intensity` seen from `distance_m`.
@@ -230,6 +240,18 @@ impl Sensor {
         controller.set_hint(points, now_ms as u32, brightness);
     }
 
+    pub(crate) fn register_written(&mut self, bank: u8, address: u8, registers: &Registers) {
+        if matches!((bank, address), FRAME_RATE | (0, 0x6d..=0x71))
+            && let Some(controller) = &mut self.controller
+        {
+            let user = Setting {
+                exposure: registers[&(0xff, EXPOSURE.1)],
+                gain: registers[&(0xff, GAIN.1)],
+            };
+            controller.set_limits(Settings::read(registers).limits(user));
+        }
+    }
+
     /// One sensor frame of `markers`, or `None` while the sensor is blind after
     /// an exposure write. A change the controller asks for lands in `registers`.
     pub(crate) fn frame(
@@ -249,10 +271,7 @@ impl Sensor {
         {
             // The host wrote a register: its values are the new starting point.
             let user = settings.controlled();
-            self.controller = Some(ExposureController::new(
-                user,
-                Limits::new(user, settings.frame_rate),
-            ));
+            self.controller = Some(ExposureController::new(user, settings.limits(user)));
         }
 
         let mut spots = Vec::with_capacity(markers.len() + self.distractors.len());
@@ -297,7 +316,9 @@ impl Sensor {
 
         let mut spots = merge_overlapping(spots);
         // The chip drops objects outside its area bounds, a merged pair included.
-        spots.retain(|spot| (settings.area_min..=settings.area_max).contains(&spot.spot.area));
+        spots.retain(|spot| {
+            (u32::from(settings.area_min)..=u32::from(settings.area_max)).contains(&spot.spot.area)
+        });
         // Exposure sees only spots the chip can include in its report.
         spots.retain(|spot| {
             let [u, v] = spot.px;
