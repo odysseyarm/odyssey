@@ -294,12 +294,21 @@ fn sight_fit_check_error_tracks_small_aim_and_marker_noise() {
 }
 
 #[test]
+fn sight_fit_works_with_a_modest_change_in_distance() {
+    let depths = [2.5, 2.9, 2.7, 2.7, 2.7];
+    let samples = sight_observations(&sight(), depths, SIGHT_CANTS_DEG);
+    let fit = solve_sight(&display(), &samples).expect("a 1.16 ratio is enough");
+    assert_sight_matches(&fit, &sight(), 0.03);
+}
+
+#[test]
 fn sight_fit_rejects_missing_motion_and_inconsistent_aims() {
     let screen = display();
     let no_tilt = sight_observations(&sight(), SIGHT_DEPTHS, [0.0; SIGHT_AIMS]);
     assert_eq!(solve_sight(&screen, &no_tilt), Err(FitError::Motion));
     let no_range = sight_observations(&sight(), [2.5; SIGHT_AIMS], SIGHT_CANTS_DEG);
-    assert_eq!(solve_sight(&screen, &no_range), Err(FitError::Motion));
+    // Without any change in distance the sight line is unobservable, so the checks reject it.
+    assert_eq!(solve_sight(&screen, &no_range), Err(FitError::Inconsistent));
 
     let samples = sight_observations(&sight(), SIGHT_DEPTHS, SIGHT_CANTS_DEG);
     let mut missed = samples.clone();
@@ -348,9 +357,10 @@ fn manual_check_error_tracks_small_aim_and_marker_noise() {
 #[test]
 fn manual_calibration_rejects_unobservable_sight_and_missed_checks() {
     for samples in [observations(false, true), observations(true, false)] {
-        assert_eq!(
-            solve(SIZE, TICKS.map(Point2::from), &samples),
-            Err(FitError::Motion)
+        let result = solve(SIZE, TICKS.map(Point2::from), &samples);
+        assert!(
+            matches!(result, Err(FitError::Motion | FitError::Inconsistent)),
+            "{result:?}"
         );
     }
     let mut samples = observations(true, true);

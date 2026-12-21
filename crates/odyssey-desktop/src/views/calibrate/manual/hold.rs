@@ -1,5 +1,5 @@
 //! Decides when a tracker has been held on one aim long enough to take a sample: all six markers
-//! in view, a tilt on the asked side, a step back for far aims, and little drift for the whole hold.
+//! in view, a tilt on the asked side, and little drift for the whole hold.
 
 use std::time::{Duration, Instant};
 
@@ -83,7 +83,6 @@ fn tilt_status(asked: i8, tilt: f64) -> Option<&'static str> {
 #[derive(Default)]
 pub(super) struct Hold {
     steady: Option<Steady>,
-    near: Option<f64>,
 }
 
 pub(super) struct Update {
@@ -129,27 +128,17 @@ impl Hold {
             }
             sample.markers = steady.mean;
             self.steady = None;
-            if self.near.is_none() {
-                self.near = sample.pose_hint(layout).map(|(_, depth)| depth);
-            }
             return Update {
                 status: "Got it!",
                 progress: 1.0,
                 sample: Some(sample),
             };
         }
-        let Some((tilt, depth)) = sample.pose_hint(layout) else {
+        let Some((tilt, _depth)) = sample.pose_hint(layout) else {
             return self.reset("Check the markers and tilt");
         };
         if let Some(status) = tilt_status(step.tilt, tilt) {
             return self.reset(status);
-        }
-        if step.distance == "Far"
-            && self
-                .near
-                .is_some_and(|near| depth < near * odyssey_autocalib::manual::MIN_DEPTH_RATIO)
-        {
-            return self.reset("Step farther back");
         }
         self.steady = Some(Steady {
             start: now,
@@ -174,7 +163,7 @@ mod tests {
     use crate::views::calibrate::manual::aim;
 
     #[test]
-    fn reordered_rays_count_once_and_far_requires_a_step_back() {
+    fn reordered_rays_count_once_and_distance_does_not_matter() {
         let mut hold = Hold::default();
         let layout = TICKS.map(Point2::from);
         let start = Instant::now();
@@ -199,7 +188,7 @@ mod tests {
         }
         assert_eq!(
             accepted.iter().map(|(n, _)| *n).collect::<Vec<_>>(),
-            [9, 29]
+            [9, 19]
         );
         assert_eq!(accepted[0].1.markers[0], layout[1]);
     }

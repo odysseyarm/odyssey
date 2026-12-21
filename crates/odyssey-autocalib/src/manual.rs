@@ -73,7 +73,7 @@ pub enum FitError {
     Input,
     #[error("Match the six marker guides and keep the tracker within 45° of level.")]
     Layout,
-    #[error("Step closer and farther away, and tilt the tracker both ways when prompted.")]
+    #[error("Tilt the tracker both ways when prompted. Using different distances also helps.")]
     Motion,
     #[error("The marker views disagree. Check the marker positions and hold still at each target.")]
     Inconsistent,
@@ -295,15 +295,10 @@ fn refine(geometry: &mut Geometry, views: &mut [View]) -> Result<(), FitError> {
     Ok(())
 }
 
-/// Minimum ratio between the far and near distances for a sight line fit.
-pub const MIN_DEPTH_RATIO: f64 = 1.2;
-
-// Aims span near and far, and the tracker rolls both ways.
+// The tracker rolls both ways. Distances may all be alike: that only makes the sight line
+// less certain, and the independent checks reject a fit that is off.
 fn moves_enough(views: &[View]) -> bool {
-    let near = views.iter().map(|v| v.depth).fold(f64::INFINITY, f64::min);
-    let far = views.iter().map(|v| v.depth).fold(0.0, f64::max);
-    far >= MIN_DEPTH_RATIO * near
-        && views.iter().any(|v| v.screen_to_camera[(1, 0)] > 0.2)
+    views.iter().any(|v| v.screen_to_camera[(1, 0)] > 0.2)
         && views.iter().any(|v| v.screen_to_camera[(1, 0)] < -0.2)
 }
 

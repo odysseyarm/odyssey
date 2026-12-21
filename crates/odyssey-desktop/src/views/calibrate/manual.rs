@@ -868,12 +868,12 @@ impl Render for ManualView {
                 .is_some_and(|key| workspace.calibrations.contains_key(&key));
             let (steps, start) = if self.sight_only {
                 (
-                    "Aim at the center from five positions. Hold steady until the ring fills. No shots needed.",
+                    "Aim at the center from five positions. Hold steady until the ring fills. No shots needed. The result is better if you stand at a different distance for each aim.",
                     "Start aiming",
                 )
             } else {
                 (
-                    "Place six markers, then follow 15 targets. Hold steady until each ring fills. No shots needed.",
+                    "Place six markers, then follow 15 targets. Hold steady until each ring fills. No shots needed. The result is better if you stand at a different distance for each target.",
                     "Show marker positions",
                 )
             };
