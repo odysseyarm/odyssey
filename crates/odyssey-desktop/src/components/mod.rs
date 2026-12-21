@@ -2,6 +2,7 @@
 
 pub(crate) mod firmware_update;
 pub(crate) mod image_viewer;
+pub(crate) mod marker_power;
 pub(crate) mod page;
 pub(crate) mod screen_picker;
 pub(crate) mod sensor_settings;

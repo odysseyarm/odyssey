@@ -135,6 +135,11 @@ enum DeviceGate {
   DEVICE_GATE_SCHEMA_MISMATCH = 4;
 }
 
+enum MarkerPower {
+  MARKER_POWER_LOW = 0; // Two-wire markers. Also what an old client that sets nothing means.
+  MARKER_POWER_HIGH = 1; // Third wire connected.
+}
+
 enum DfuMode {
   DFU_MODE_NONE = 0;
   DFU_MODE_BOOTLOADER = 1;
@@ -473,6 +478,7 @@ message AimCalibrationRequest {
   Vector3 sight_direction = 6;
   // Store only the sight line for the already-calibrated screen_id; size_m and markers_m are ignored.
   bool sight_only = 7;
+  MarkerPower marker_power = 8;
 }
 
 message SightOffsetReply {

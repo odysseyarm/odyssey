@@ -10,6 +10,19 @@
 
 use odyssey_protocol_macros::protocol_type;
 
+/// [`MarkerHint::brightness`] for markers `relative` times as bright as a low-power marker at
+/// 1 m. A non-finite or negative value is unknown (zero), and a huge one saturates.
+///
+/// Since: Unreleased.
+pub fn brightness_units(relative: f32) -> u32 {
+    let units = relative * BRIGHTNESS_UNIT as f32;
+    if units.is_finite() && units > 0.0 {
+        units as u32
+    } else {
+        0
+    }
+}
+
 /// Maximum number of points in a [`MarkerHint`].
 ///
 /// Since: Unreleased.
@@ -26,7 +39,17 @@ pub struct MarkerHint {
     /// Entries past `len` are zero.
     pub points: [[u16; 2]; MAX_POINTS],
     pub len: u8,
+    /// How bright the matched markers should look at the same exposure, in units of
+    /// 1/[`BRIGHTNESS_UNIT`] of a low-power marker one meter away. It comes from the screen's
+    /// marker power and the distance to the markers, so a jump from one screen to another tells
+    /// the controller how far to move exposure at once. Zero means unknown.
+    pub brightness: u32,
 }
+
+/// One unit of [`MarkerHint::brightness`] is 1 / this much of a low-power marker at 1 m.
+///
+/// Since: Unreleased.
+pub const BRIGHTNESS_UNIT: u32 = 1 << 16;
 
 /// An error returned by [`MarkerHint::validate`] for a hint that [`MarkerHint::new`] could not
 /// have built.
@@ -54,14 +77,16 @@ impl core::fmt::Display for MarkerHintError {
 impl core::error::Error for MarkerHintError {}
 
 impl MarkerHint {
-    /// Creates a hint from `points`, keeping only the first [`MAX_POINTS`] points.
+    /// Creates a hint from `points`, keeping only the first [`MAX_POINTS`] points, with the
+    /// expected `brightness` of the markers (zero when unknown).
     ///
     /// Since: Unreleased.
-    pub fn new(points: &[[u16; 2]]) -> Self {
+    pub fn new(points: &[[u16; 2]], brightness: u32) -> Self {
         let len = points.len().min(MAX_POINTS);
         let mut hint = Self {
             points: [[0; 2]; MAX_POINTS],
             len: len as u8,
+            brightness,
         };
         hint.points[..len].copy_from_slice(&points[..len]);
         hint
@@ -103,7 +128,7 @@ mod tests {
         let all: [[u16; 2]; MAX_POINTS] =
             core::array::from_fn(|i| [i as u16 * 999 + 1, 20480 - i as u16]);
         for n in 0..=MAX_POINTS {
-            let hint = MarkerHint::new(&all[..n]);
+            let hint = MarkerHint::new(&all[..n], 7);
             assert_eq!(hint.points(), &all[..n], "{n}");
             assert_eq!(hint.validate(), Ok(()), "{n}");
         }
@@ -112,12 +137,12 @@ mod tests {
     #[test]
     fn new_truncates_to_max_points() {
         let many = [[7, 8]; MAX_POINTS + 3];
-        assert_eq!(MarkerHint::new(&many).points().len(), MAX_POINTS);
+        assert_eq!(MarkerHint::new(&many, 0).points().len(), MAX_POINTS);
     }
 
     #[test]
     fn validate_rejects_count_over_max() {
-        let mut hint = MarkerHint::new(&[]);
+        let mut hint = MarkerHint::new(&[], 0);
         hint.len = MAX_POINTS as u8 + 1;
         assert_eq!(hint.validate(), Err(MarkerHintError::Count));
         hint.len = u8::MAX;
@@ -127,7 +152,7 @@ mod tests {
     #[test]
     fn validate_rejects_nonzero_padding() {
         for count in 0..MAX_POINTS {
-            let mut hint = MarkerHint::new(&[[5, 6]; MAX_POINTS][..count]);
+            let mut hint = MarkerHint::new(&[[5, 6]; MAX_POINTS][..count], 0);
             hint.points[MAX_POINTS - 1] = [0, 1];
             assert_eq!(hint.validate(), Err(MarkerHintError::Padding), "{count}");
         }

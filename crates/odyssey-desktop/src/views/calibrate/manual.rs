@@ -22,6 +22,7 @@ use tokio::sync::{mpsc, watch};
 use tokio_util::task::AbortOnDropHandle;
 
 use self::hold::{Hold, MAX_GAP};
+use crate::components::marker_power::marker_power_choice;
 use crate::components::screen_picker::ScreenPicker;
 use crate::components::sight_offset::sight_offset;
 use crate::components::ui::{AlertKind, ButtonKind, alert, button, card, card_title, page};
@@ -69,6 +70,8 @@ pub(crate) struct ManualView {
     /// The prefilled field text and the exact size in meters it was rounded from.
     size_exact: Option<(String, [f64; 2])>,
     screen_id: u8,
+    /// How the markers are wired; saved with the screen, and Low until the player says otherwise.
+    marker_power: odyssey_common::MarkerPower,
     session: Option<Session>,
     pattern: Option<PatternDisplay>,
     placing: bool,
@@ -137,6 +140,7 @@ impl ManualView {
             size_read: None,
             size_exact: None,
             screen_id,
+            marker_power: odyssey_common::MarkerPower::default(),
             session: None,
             pattern: None,
             placing: false,
@@ -527,7 +531,8 @@ impl ManualView {
         let key = session.display.clone();
         let screen_id = self.screen_id;
         let writer = cx.global::<UiStateWriter>().clone();
-        let fit = fit.clone();
+        let mut fit = fit.clone();
+        fit.screen.marker_power = self.marker_power;
         let sight_only = self.sight_only;
         self.saving = true;
         self.error = None;
@@ -698,6 +703,17 @@ impl Render for ManualView {
                     .child(card(p).gap_3()
                         .child(card_title(p, "Screen"))
                         .child(div().flex().flex_wrap().gap_2().children(screens)))
+                    .child(card(p).gap_3()
+                        .child(card_title(p, "How are the markers powered?"))
+                        .child(marker_power_choice(p, self.marker_power, {
+                            let view = cx.entity();
+                            move |power, cx| {
+                                view.update(cx, |this, cx| {
+                                    this.marker_power = power;
+                                    cx.notify();
+                                });
+                            }
+                        })))
                     .child(card(p).gap_3()
                         .child(card_title(p, "Screen size"))
                         .child(div().flex().items_center().gap_4()

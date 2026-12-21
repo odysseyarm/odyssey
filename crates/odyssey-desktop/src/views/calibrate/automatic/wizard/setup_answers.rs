@@ -2,6 +2,7 @@
 
 use gpui::{Context, Task};
 use odyssey_autocalib::camera::CameraInfo;
+use odyssey_common::MarkerPower;
 use odyssey_hub_common::config::MonitorKey;
 
 use super::init::{read_corrections, read_saved_screens};
@@ -55,6 +56,19 @@ impl Wizard {
             .as_ref()
             .and_then(|key| self.ui_state.display_kind(key));
         kind::default_kind(remembered)
+    }
+
+    /// The marker power Setup shows as chosen: the tech's answer, else the one that suits the
+    /// kind of display (high for a projector's long throw, low for a TV or monitor).
+    pub(crate) fn marker_power(&self) -> MarkerPower {
+        self.power_choice
+            .unwrap_or_else(|| MarkerPower::suggested(self.kind() == DisplayKind::Projector))
+    }
+
+    /// Answers "How are the markers powered?".
+    pub(crate) fn set_marker_power(&mut self, power: MarkerPower, cx: &mut Context<Self>) {
+        self.power_choice = Some(power);
+        cx.notify();
     }
 
     /// Answers "What are you calibrating?". Switching kind clears the size typed

@@ -21,6 +21,7 @@ fn monitor() -> MonitorKey {
 
 fn calibration(scale: f32) -> ScreenCalibration<f32> {
     ScreenCalibration {
+        marker_power: odyssey_common::MarkerPower::default(),
         surface: None,
         rotation: UnitQuaternion::identity(),
         homography: Matrix3::new(scale, 0.0, 0.0, 0.0, scale, 0.0, 0.0, 0.0, 1.0),
@@ -55,6 +56,7 @@ async fn save_scenarios() {
     assert_eq!(state.display_kind(&monitor()), Some(DisplayKind::Flat));
 
     let invalid = ScreenCalibration {
+        marker_power: odyssey_common::MarkerPower::default(),
         homography: Matrix3::zeros(),
         ..calibration(1.0)
     };

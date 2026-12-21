@@ -218,6 +218,7 @@ mod tests {
     /// versions apart.
     fn cal(scale: f32) -> ScreenCalibration<f32> {
         ScreenCalibration {
+            marker_power: odyssey_common::MarkerPower::default(),
             surface: None,
             rotation: UnitQuaternion::identity(),
             homography: Matrix3::new(scale, 0.0, 0.0, 0.0, scale, 0.0, 0.0, 0.0, 1.0),

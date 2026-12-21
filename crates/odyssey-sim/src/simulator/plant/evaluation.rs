@@ -5,7 +5,7 @@ use odyssey_protocol::MarkersReport;
 use odyssey_protocol::v1::CameraConfig;
 
 use super::super::unit::reset_registers;
-use super::super::world::World;
+use super::super::world::{Marker, World};
 use super::{Distractor, EXPOSURE, EXPOSURE_MASK, Sensor, Source};
 use crate::simulator::SensorModel;
 
@@ -129,7 +129,10 @@ fn simulate_in(world: &World, mode: Mode, distractors: &[Distractor], phases: &[
             let markers = world.targets(&pose, &camera, GRID);
 
             if mode == Mode::Hinted && now_ms % HINT_PERIOD_MS == 0 && !matched.is_empty() {
-                sensor.hint(&matched, now_ms);
+                let brightness = odyssey_protocol::marker_hint::brightness_units(
+                    (phase.intensity / distance_m.powi(2)) as f32,
+                );
+                sensor.hint(&matched, now_ms, brightness);
             }
             let frame = sensor.frame(&mut registers, now_ms, &markers);
             run.exposures.push(registers[&EXPOSURE] & EXPOSURE_MASK);
@@ -444,6 +447,132 @@ fn an_exposure_write_blinds_the_sensor_for_a_frame_gap() {
     assert!(registers[&(0, 0x67)] & 0x7f > 5);
     assert!(sensor.frame(&mut registers, 2010, &markers).is_none());
     assert!(sensor.frame(&mut registers, 2020, &markers).is_some());
+}
+
+#[test]
+fn acquires_dim_markers_without_hints_despite_intermittent_glare() {
+    let world = World::synthetic();
+    let mut pose = world.aim_pose([0.5, 0.5]).unwrap();
+    pose.position_m[2] = -3.0;
+    let markers = world.targets(&pose, &camera(), GRID);
+    assert_ne!(markers.len(), 0, "the scene has markers");
+    for (exposure, gain, intensity) in [(1, 7, 12.0), (10, 4, 1.0)] {
+        assert_acquires_dim_markers(&markers, exposure, gain, intensity);
+    }
+}
+
+fn assert_acquires_dim_markers(markers: &[Marker], exposure: u8, gain: u8, intensity: f64) {
+    let glare = Distractor::Lamp {
+        px: [18880.0, 1280.0],
+        intensity,
+    };
+    for with_glare in [false, true] {
+        let mut registers = reset_registers(SensorModel::Pag7665qn);
+        registers.insert(EXPOSURE, 0x80 | exposure);
+        registers.insert((0, 0x68), gain);
+        let mut sensor = Sensor::new(true);
+        let mut saw_glare = false;
+        let mut settled_frames = 0;
+        let mut first = true;
+        for now in (0..9_000).step_by(FRAME_MS as usize) {
+            sensor.distractors.clear();
+            if with_glare && now % 500 < 200 {
+                sensor.distractors.push(glare);
+            }
+            let Some(frame) = sensor.frame(&mut registers, now, markers) else {
+                assert!(now < 7000, "exposure still writing after settling");
+                continue;
+            };
+            let detected = frame
+                .spots
+                .iter()
+                .filter(|s| matches!(s.source, Source::Marker(_)))
+                .count();
+            if first {
+                assert_eq!(detected, 0, "markers must start below threshold");
+                first = false;
+            }
+            saw_glare |= frame.spots.iter().any(|s| s.source == Source::Lamp);
+            if now >= 7000 && detected == markers.len() {
+                settled_frames += 1;
+            }
+        }
+        assert_eq!(saw_glare, with_glare);
+        assert!(
+            settled_frames >= 95 * (2000 / FRAME_MS) / 100,
+            "marker pattern did not stay visible (glare: {with_glare}, frames: {settled_frames})"
+        );
+    }
+}
+
+#[test]
+fn recovers_from_overexposure_despite_bursts_of_clipped_specks() {
+    let world = World::synthetic();
+    let mut pose = world.aim_pose([0.5, 0.5]).unwrap();
+    pose.position_m[2] = -1.5;
+    let markers = world.targets(&pose, &camera(), GRID);
+    let specks: Vec<Distractor> = (0..4)
+        .map(|i| Distractor::Lamp {
+            px: [2000.0 + 4000.0 * f64::from(i), 14000.0],
+            intensity: 400.0,
+        })
+        .collect();
+    let mut registers = reset_registers(SensorModel::Pag7665qn);
+    registers.insert(EXPOSURE, 0x80 | 0x28);
+    registers.insert((0, 0x68), 8);
+    let mut sensor = Sensor::new(true);
+    let mut acquired_at = None;
+    for now in (0..15_000).step_by(FRAME_MS as usize) {
+        sensor.distractors.clear();
+        if now % 1000 < 60 {
+            sensor.distractors.extend(specks.iter().copied());
+        }
+        let Some(frame) = sensor.frame(&mut registers, now, &markers) else {
+            continue;
+        };
+        let seen = frame
+            .spots
+            .iter()
+            .filter(|s| matches!(s.source, Source::Marker(_)))
+            .count();
+        if seen == markers.len() && acquired_at.is_none() {
+            acquired_at = Some(now);
+        }
+    }
+    assert!(
+        acquired_at.is_some(),
+        "markers never recovered from overexposure"
+    );
+}
+
+/// Aiming from a screen of one marker brightness to another changes the markers' intensity in a
+/// step. The tracker must show every marker again, unclipped, within two seconds. The steps stay
+/// inside what the tracker's exposure and gain range can reach at 3 m.
+fn assert_recovers_from_a_brightness_step(before: f64, after: f64) {
+    let phases = [
+        Phase::hold("settled", 3.0, before, 5000, 3000),
+        Phase::hold("other screen", 3.0, after, 4000, 2000),
+    ];
+    let run = simulate(Mode::Hinted, &[], &phases);
+    let m = &run.phases[1];
+    assert!(
+        m.detection() >= 0.95 && m.saturation() < 0.05,
+        "x{before} to x{after}: detect {} saturated {}",
+        m.detection(),
+        m.saturation()
+    );
+}
+
+#[test]
+fn recovers_within_two_seconds_when_the_next_screen_is_16_times_brighter() {
+    // The hint's brightness jumps with the screen, so exposure jumps with it. The simulated
+    // hub keeps matching while the markers are still visible, as it does when they only clip.
+    assert_recovers_from_a_brightness_step(0.25, 4.0);
+}
+
+#[test]
+fn recovers_within_two_seconds_when_the_next_screen_is_16_times_dimmer() {
+    assert_recovers_from_a_brightness_step(4.0, 0.25);
 }
 
 #[test]

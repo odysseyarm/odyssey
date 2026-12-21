@@ -586,13 +586,14 @@ pub struct PagSettings {
 impl Default for PagSettings {
     fn default() -> Self {
         Self {
-            // Exposure and gain start bright enough to find markers across rooms; the adaptive
-            // controller darkens from here. Gain stays at 3 or above, as in poc-fw.
+            // The adaptive controller starts here and adjusts towards the sensor's detection band.
+            // It prefers the user's gain until it reaches an exposure limit.
             exposure: 0x80 | 0x28, // 4000 µs, LED always on
             gain: 4,               // 16x
             light_threshold: 120,
             area_min: 10,
-            area_max: 500,
+            // The DSP drops larger objects, so exposure keeps tracked spots away from this limit.
+            area_max: 300,
             circle_r_min: 0x1A, // datasheet default
             circle_r_max: 0x26, // datasheet default
             circle_k_min: 0x17, // datasheet default

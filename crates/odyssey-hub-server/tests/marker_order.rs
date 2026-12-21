@@ -31,6 +31,7 @@ struct View {
 
 fn calibration(points: &[Point2<f64>; 6]) -> ScreenCalibration<f32> {
     ScreenCalibration {
+        marker_power: odyssey_common::MarkerPower::default(),
         surface: None,
         rotation: UnitQuaternion::identity(),
         homography: Matrix3::identity(),

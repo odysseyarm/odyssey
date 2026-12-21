@@ -203,6 +203,7 @@ mod tests {
 
     fn sample() -> ScreenCalibration<f32> {
         ScreenCalibration {
+            marker_power: odyssey_common::MarkerPower::default(),
             surface: None,
             rotation: UnitQuaternion::from_euler_angles(0.1, -0.2, 0.05),
             homography: Matrix3::new(0.82, 0.0, 0.0, 0.0, 1.46, 0.0, 0.0, 0.0, 1.0),
@@ -215,6 +216,21 @@ mod tests {
                 Point3::new(0.6, 0.52, 0.0),
             ],
         }
+    }
+
+    #[test]
+    fn marker_power_is_saved_and_an_old_file_reads_low() {
+        let mut cal = sample();
+        cal.marker_power = odyssey_common::MarkerPower::High;
+        let json = calibration_to_json(&cal).unwrap();
+        assert_eq!(
+            calibration_from_json(&json).unwrap().marker_power,
+            odyssey_common::MarkerPower::High
+        );
+        let mut value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        value.as_object_mut().unwrap().remove("marker_power");
+        let old = calibration_from_json(&value.to_string()).unwrap();
+        assert_eq!(old.marker_power, odyssey_common::MarkerPower::Low);
     }
 
     #[test]

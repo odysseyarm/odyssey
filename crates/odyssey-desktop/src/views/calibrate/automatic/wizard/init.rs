@@ -109,6 +109,7 @@ impl Wizard {
             size_text: args.diagonal_in.map_or_default(|d| d.to_string()),
             size_field: SizeField::Diagonal,
             kind_choice: args.kind,
+            power_choice: None,
             finding: None,
             manual_size: args.diagonal_in.is_some(),
             reference: None,

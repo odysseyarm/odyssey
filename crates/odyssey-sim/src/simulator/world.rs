@@ -36,6 +36,7 @@ pub fn synthetic_screen_calibration() -> ScreenCalibration<f32> {
 
 fn screen_calibration(width: f32, height: f32) -> ScreenCalibration<f32> {
     ScreenCalibration {
+        marker_power: odyssey_common::MarkerPower::default(),
         surface: None,
         rotation: UnitQuaternion::identity(),
         homography: Matrix3::new(1.0 / width, 0.0, 0.0, 0.0, 1.0 / height, 0.0, 0.0, 0.0, 1.0),

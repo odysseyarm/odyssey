@@ -128,10 +128,14 @@ fn marker_hint_validate_accepts_only_canonical_hints() {
     let hint = crate::marker_hint::MarkerHint {
         points: kani::any(),
         len: kani::any(),
+        brightness: kani::any(),
     };
     if hint.validate().is_ok() {
         assert!(usize::from(hint.len) <= crate::marker_hint::MAX_POINTS);
-        assert_eq!(crate::marker_hint::MarkerHint::new(hint.points()), hint);
+        assert_eq!(
+            crate::marker_hint::MarkerHint::new(hint.points(), hint.brightness),
+            hint
+        );
     }
 }
 
@@ -143,7 +147,7 @@ fn marker_hint_new_always_validates() {
     let points: [[u16; 2]; crate::marker_hint::MAX_POINTS] = kani::any();
     let count: usize = kani::any();
     kani::assume(count <= points.len());
-    let hint = crate::marker_hint::MarkerHint::new(&points[..count]);
+    let hint = crate::marker_hint::MarkerHint::new(&points[..count], 0);
     assert_eq!(hint.points(), &points[..count]);
     assert_eq!(hint.validate(), Ok(()));
 }

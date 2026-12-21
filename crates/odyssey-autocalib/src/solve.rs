@@ -862,6 +862,7 @@ pub fn build_calibration(
         fit.screen_from_aligned.rotation,
     ));
     let calibration = ScreenCalibration {
+        marker_power: odyssey_common::MarkerPower::default(),
         surface: None,
         rotation: rotation.cast(),
         homography: h.cast(),

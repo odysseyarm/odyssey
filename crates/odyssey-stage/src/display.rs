@@ -238,6 +238,7 @@ impl Display {
             imported.calibration.clone()
         } else if self.is_flat() {
             ScreenCalibration {
+                marker_power: odyssey_common::MarkerPower::default(),
                 surface: None,
                 rotation: UnitQuaternion::identity(),
                 homography: Matrix3::new(
@@ -391,6 +392,7 @@ impl Display {
         let homography = fit_homography(&source, &target)
             .ok_or_else(|| StageError::invalid("display markers are degenerate"))?;
         Ok(ScreenCalibration {
+            marker_power: odyssey_common::MarkerPower::default(),
             surface: Some(surface),
             rotation: UnitQuaternion::identity(),
             homography: homography.cast::<f32>(),

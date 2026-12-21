@@ -15,6 +15,7 @@ This file records user-visible changes in each release. The format follows [Keep
 
 ### Added
 
+- Calibration asks how the markers are powered. Choose Low power for the two-wire markers or High power once the third wire is connected. Desktop suggests Low for a TV or monitor and High for a projector, and saves your answer with the screen so the tracker can set its exposure to match. Screens calibrated earlier read as Low power until you recalibrate.
 - Desktop shows the name you gave each tracker. If you haven't named it, look for its model and the last four digits of its address. Open device details to see the full address.
 - When a tracker reports that it can't use a feature, Desktop explains why the control is unavailable.
 - Setup offers manual screen calibration without a depth camera. Desktop fills in the screen size from the display's last calibration or what the display reports, or you enter it in inches as on the box. Once the tracker has a saved sight offset, you can leave the size empty and Desktop works it out from that offset. Match the six markers to the guides. Choose **Top and sides** if the bottom edge is blocked or reflections interfere. Drag any guide to adjust the layout in **Freeform**. Right-click a guide or press R to turn a marker, and Desktop treats the layout as Freeform. The highlighted numbers match the edges on the back of each marker.
