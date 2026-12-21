@@ -98,16 +98,25 @@ fn observations(roll: bool, vary_depth: bool) -> Vec<Sample> {
 }
 
 fn observations_for(markers: &[Point3<f32>; 6], roll: bool, vary_depth: bool) -> Vec<Sample> {
+    observations_at(markers, roll, |i| if vary_depth { RANGES[i] } else { 2.5 })
+}
+
+const RANGES: [f64; 15] = [
+    2.0, 2.7, 3.4, 3.4, 2.0, 2.7, 2.0, 3.4, 2.7, 3.4, 2.0, 2.7, 3.4, 2.0, 2.7,
+];
+
+fn observations_at(
+    markers: &[Point3<f32>; 6],
+    roll: bool,
+    depth_of: impl Fn(usize) -> f64,
+) -> Vec<Sample> {
     let mut tracker = camera_tracker();
     let mut samples = Vec::new();
-    let ranges = [
-        2.0, 2.7, 3.4, 3.4, 2.0, 2.7, 2.0, 3.4, 2.7, 3.4, 2.0, 2.7, 3.4, 2.0, 2.7,
-    ];
     let cants = [
         -1., 1., 0., 1., -1., 1., 0., -1., 0., -1., 1., -1., 1., -1., 0.,
     ];
     for (i, uv) in TARGETS.into_iter().enumerate() {
-        let depth = if vary_depth { ranges[i] } else { 2.5 };
+        let depth = depth_of(i);
         let cant = if roll {
             cants[i] * 25_f64.to_radians()
         } else {
@@ -352,6 +361,16 @@ fn manual_check_error_tracks_small_aim_and_marker_noise() {
         let at = Point3::new(0., 0., depth);
         assert!((recovered * at - sight() * at).norm() < 0.01);
     }
+}
+
+#[test]
+fn manual_calibration_fits_with_slightly_different_distances() {
+    // Distances within 2.4 m to 2.6 m, a ratio of 1.08, as in a small room.
+    let samples = observations_at(&display().object_points, true, |i| {
+        2.4 + 0.05 * (i % 5) as f64
+    });
+    let fit = solve(SIZE, TICKS.map(Point2::from), &samples);
+    assert!(fit.is_ok(), "{fit:?}");
 }
 
 #[test]
