@@ -24,12 +24,8 @@ impl DeviceHandler {
         }
     }
 
-    /// Turns auto exposure on or off. Turning it on releases an active screen group, because a
-    /// group fixes the exposure.
-    pub(super) async fn set_auto_exposure(&mut self, enabled: bool) -> Result<(), String> {
-        if self.held_exposure.is_some() {
-            return Err("A calibration controls this tracker's exposure right now.".into());
-        }
+    /// Turns the firmware's auto exposure on or off, leaving the exposure mode unchanged.
+    pub(super) async fn set_firmware_auto_exposure(&mut self, enabled: bool) -> Result<(), String> {
         let links = self.packet_links();
         let link = links
             .first()
@@ -41,16 +37,10 @@ impl DeviceHandler {
         )
         .await?
         {
-            Response::Ok => {}
-            other => {
-                return Err(format!(
-                    "The tracker answered {other:?} to the auto exposure change."
-                ));
-            }
+            Response::Ok => Ok(()),
+            other => Err(format!(
+                "The tracker answered {other:?} to the auto exposure change."
+            )),
         }
-        if enabled && self.screen_groups.has_fixed_exposure() {
-            self.screen_groups.suspend(&mut self.tracker);
-        }
-        Ok(())
     }
 }

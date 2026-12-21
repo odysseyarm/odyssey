@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use odyssey_common::MarkerPower;
 use odyssey_hub_common::config::{
-    ScreenExposurePreset, TrackerScreenGroups, ui_state_async, ui_state_update_async,
+    ExposureMode, ScreenExposurePreset, TrackerScreenGroups, ui_state_async, ui_state_update_async,
 };
 use odyssey_hub_server_interface::{
     MarkerPower as WirePower, ScreenGroup, ScreenGroupsReply, TrackingExposurePreset,
@@ -18,9 +18,7 @@ use crate::device_tasks::tracking::{DeviceTracker, ScreenScope};
 pub(super) struct ScreenGroups {
     saved: Option<TrackerScreenGroups>,
     applied: Option<(MarkerPower, ScreenExposurePreset)>,
-    /// Auto exposure was turned on, so the saved group no longer fixes the exposure until it
-    /// is applied again or the tracker reconnects.
-    suspended: bool,
+    mode: ExposureMode,
     screens: Arc<ScreenCalibrationList>,
     supported: bool,
     error: Option<String>,
@@ -37,7 +35,7 @@ impl ScreenGroups {
                 .into_iter()
                 .find(|group| group.uuid == uuid),
             applied: None,
-            suspended: false,
+            mode: ExposureMode::Group,
             screens,
             supported: false,
             error: None,
@@ -47,7 +45,9 @@ impl ScreenGroups {
 
     pub(super) async fn restore(&mut self, device: Option<&VmDevice>, tracker: &mut DeviceTracker) {
         self.supported = false;
-        self.suspended = false;
+        self.mode = self
+            .saved
+            .map_or(ExposureMode::Group, |saved| saved.exposure);
         self.applied = None;
         self.error = None;
         if let Some(device) = device.filter(|device| device.control_ready()) {
@@ -71,8 +71,12 @@ impl ScreenGroups {
                 }
                 Err(error) => tracing::warn!(%error, "Could not discover screen group support"),
             }
-            if self.saved.is_some_and(|saved| saved.released) {
-                self.suspended = true;
+            if self.mode != ExposureMode::Group {
+                let auto = self.mode == ExposureMode::Auto;
+                if let Err((_, error)) = send_exposure(device, Request::SetAutoExposure(auto)).await
+                {
+                    tracing::warn!(%error, "Could not restore the exposure mode");
+                }
             } else if let Some(saved) = self.saved {
                 let result = match (self.supported, saved.preset(saved.active)) {
                     (true, Some(preset)) => {
@@ -94,7 +98,7 @@ impl ScreenGroups {
     }
 
     fn scope(&self) -> ScreenScope {
-        if self.suspended {
+        if self.mode != ExposureMode::Group {
             return self.saved.map_or(ScreenScope::Automatic, |saved| {
                 ScreenScope::Group(saved.active)
             });
@@ -136,7 +140,7 @@ impl ScreenGroups {
             active_power: scope
                 .power(&self.screens)
                 .map(|power| i32::from(wire_power(power))),
-            exposure_released: self.suspended,
+            exposure_mode: wire_mode(self.mode).into(),
             groups,
             presets_supported: self.supported,
             detected_screens: Vec::new(),
@@ -155,9 +159,10 @@ impl ScreenGroups {
         self.reply.subscribe()
     }
 
-    /// Stops taking the exposure from the group. The group stays active, so its screens stay tracked.
-    pub(super) fn suspend(&mut self, tracker: &mut DeviceTracker) {
-        self.suspended = true;
+    /// Takes the exposure from somewhere other than the group. The group stays active, so its
+    /// screens stay tracked.
+    pub(super) fn leave_group_exposure(&mut self, mode: ExposureMode, tracker: &mut DeviceTracker) {
+        self.mode = mode;
         self.applied = None;
         self.error = None;
         tracker.select_screen_scope(self.scope());
@@ -219,12 +224,12 @@ impl DeviceHandler {
             active: power,
             low: None,
             high: None,
-            released: false,
+            exposure: ExposureMode::Group,
         });
         // Switching groups while exposure is released moves only the tracked screens. Selecting
         // the active group again applies its exposure.
         if preset.is_none()
-            && self.screen_groups.suspended
+            && self.screen_groups.mode != ExposureMode::Group
             && self
                 .screen_groups
                 .saved
@@ -300,7 +305,7 @@ impl DeviceHandler {
         saved.activate(power, preset);
         self.screen_groups.saved = Some(saved);
         self.screen_groups.applied = Some((power, preset));
-        self.screen_groups.suspended = false;
+        self.screen_groups.mode = ExposureMode::Group;
         self.screen_groups.error = None;
         if exposure_changed || self.tracker.screen_scope() != ScreenScope::Group(power) {
             self.tracker.select_screen_scope(ScreenScope::Group(power));
@@ -320,41 +325,46 @@ impl DeviceHandler {
         Ok(())
     }
 
-    /// Keeps the groups released across reconnects once the tracker's settings are saved while
-    /// released, and lets them apply again once they are saved while one is in use.
-    /// Stops using the active group so the tracker's own exposure applies. The group's saved
-    /// exposure, gain and screens stay for the next `activate_screen_group`.
-    pub(super) fn release_screen_group(&mut self) -> Result<(), String> {
+    /// Chooses where the tracker takes its exposure from and saves the choice. A group with no
+    /// saved exposure cannot supply it, so `Group` then applies the tracker's current values.
+    pub(super) async fn set_exposure_mode(&mut self, mode: ExposureMode) -> Result<(), String> {
         if self.held_exposure.is_some() {
             return Err("A calibration controls this tracker's exposure right now.".into());
         }
-        self.screen_groups.suspend(&mut self.tracker);
-        Ok(())
-    }
-
-    pub(super) async fn save_release_choice(&mut self) {
-        let Some(mut saved) = self.screen_groups.saved else {
-            return;
+        let Some(saved) = self.screen_groups.saved else {
+            return match mode {
+                ExposureMode::Group => Ok(()),
+                _ => {
+                    self.set_firmware_auto_exposure(mode == ExposureMode::Auto)
+                        .await
+                }
+            };
         };
-        let released = self.screen_groups.suspended;
-        if saved.released == released {
-            return;
+        if mode == ExposureMode::Group {
+            return self.activate_screen_group(saved.active, None).await;
         }
-        saved.released = released;
+        self.set_firmware_auto_exposure(mode == ExposureMode::Auto)
+            .await?;
+        self.screen_groups
+            .leave_group_exposure(mode, &mut self.tracker);
+        let mut saved = saved;
+        saved.exposure = mode;
         self.screen_groups.saved = Some(saved);
         let uuid = self.device.uuid;
         #[cfg(feature = "sim")]
         if !crate::sim::persists(uuid) {
-            return;
+            return Ok(());
         }
-        if let Err(error) = ui_state_update_async(move |state| {
+        ui_state_update_async(move |state| {
             state.screen_groups.retain(|group| group.uuid != uuid);
             state.screen_groups.push(saved);
         })
         .await
-        {
-            tracing::warn!(%error, "Could not save the screen group release");
-        }
+        .map_err(|error| {
+            tracing::warn!(%error, "Could not save the exposure mode");
+            "The exposure mode is active, but Odyssey couldn't save it for next time. Select it again to retry.".to_owned()
+        })?;
+        Ok(())
     }
 }
 
@@ -408,5 +418,13 @@ fn wire_power(power: MarkerPower) -> WirePower {
     match power {
         MarkerPower::Low => WirePower::Low,
         MarkerPower::High => WirePower::High,
+    }
+}
+
+fn wire_mode(mode: ExposureMode) -> odyssey_hub_server_interface::ExposureMode {
+    match mode {
+        ExposureMode::Group => odyssey_hub_server_interface::ExposureMode::Group,
+        ExposureMode::Auto => odyssey_hub_server_interface::ExposureMode::Auto,
+        ExposureMode::Fixed => odyssey_hub_server_interface::ExposureMode::Fixed,
     }
 }

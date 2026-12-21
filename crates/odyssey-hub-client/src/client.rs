@@ -1231,18 +1231,21 @@ impl DeviceClient {
         Ok(())
     }
 
-    /// Stops using the active screen group so the tracker's own exposure applies. The group keeps
-    /// its saved exposure and gain.
+    /// Chooses where this tracker takes its exposure and gain from: the active screen group,
+    /// auto exposure, or the tracker's own settings. The hub saves the choice for the tracker.
     ///
     /// # Errors
     ///
-    /// Returns an RPC error if the hub refuses, such as during a calibration.
+    /// Returns an RPC error if the tracker refuses, such as during a calibration.
     ///
     /// Since: Unreleased.
-    pub async fn release_screen_group(&self) -> Result<(), RpcError> {
+    pub async fn set_exposure_mode(&self, mode: proto::ExposureMode) -> Result<(), RpcError> {
         self.internal
             .clone()
-            .release_screen_group(self.device.clone())
+            .set_exposure_mode(proto::SetExposureModeRequest {
+                device: Some(self.device.clone()),
+                mode: mode.into(),
+            })
             .await?;
         Ok(())
     }

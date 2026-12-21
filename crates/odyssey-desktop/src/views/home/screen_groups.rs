@@ -1,6 +1,4 @@
 use futures::StreamExt as _;
-use gpui::component::Disableable as _;
-use gpui::component::checkbox::Checkbox;
 use gpui::component::input::InputState;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -9,7 +7,7 @@ use gpui::{
 };
 use odyssey_hub_client::client::DeviceClient;
 use odyssey_hub_server_interface::{
-    MarkerPower, ScreenGroup, ScreenGroupsReply, TrackingExposurePreset,
+    ExposureMode, MarkerPower, ScreenGroup, ScreenGroupsReply, TrackingExposurePreset,
 };
 use tokio::sync::mpsc;
 
@@ -127,9 +125,41 @@ impl ScreenGroups {
         }));
     }
 
+    fn set_mode(&mut self, mode: ExposureMode, cx: &mut Context<Self>) {
+        let Some((uuid, device)) = self.target(cx) else {
+            return;
+        };
+        if self.pending {
+            return;
+        }
+        self.pending = true;
+        self.action_error = None;
+        cx.notify();
+        let done = runtime::spawn(async move { device.set_exposure_mode(mode).await });
+        cx.spawn(async move |this, cx| {
+            let result = done.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.tracker != Some(uuid) {
+                    return;
+                }
+                this.pending = false;
+                match result {
+                    Ok(Ok(())) => {}
+                    Ok(Err(error)) => this.action_error = Some(error.to_string()),
+                    Err(_) => {
+                        this.action_error =
+                            Some("Odyssey couldn't change the exposure mode. Try again.".into());
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn activate(
         &mut self,
-        power: Option<MarkerPower>,
+        power: MarkerPower,
         preset: Option<TrackingExposurePreset>,
         cx: &mut Context<Self>,
     ) {
@@ -142,12 +172,7 @@ impl ScreenGroups {
         self.pending = true;
         self.action_error = None;
         cx.notify();
-        let done = runtime::spawn(async move {
-            match power {
-                Some(power) => device.activate_screen_group(power, preset).await,
-                None => device.release_screen_group().await,
-            }
-        });
+        let done = runtime::spawn(async move { device.activate_screen_group(power, preset).await });
         cx.spawn(async move |this, cx| {
             let result = done.await;
             let _ = this.update(cx, |this, cx| {
@@ -201,7 +226,7 @@ impl ScreenGroups {
             self.gain.read(cx).value().to_string(),
         );
         if let Ok(preset) = group_preset(&exposure, &gain) {
-            self.activate(Some(power), Some(preset), cx);
+            self.activate(power, Some(preset), cx);
         } else {
             self.save_tried = true;
             cx.notify();
@@ -236,7 +261,7 @@ impl ScreenGroups {
     ) -> Div {
         let power = group.power();
         let active = reply.active_power == Some(group.power);
-        let released = active && reply.exposure_released;
+        let released = active && reply.exposure_mode != ExposureMode::Group as i32;
         let fixed = active && group.preset.is_some() && !released;
         let editing = self.edit == Some(power);
         let (name, wiring) = match power {
@@ -387,9 +412,7 @@ impl ScreenGroups {
                     )
                     .small()
                     .disabled(self.pending || self.edit.is_some())
-                    .on_click(
-                        cx.listener(move |this, _, _, cx| this.activate(Some(power), None, cx)),
-                    )
+                    .on_click(cx.listener(move |this, _, _, cx| this.activate(power, None, cx)))
                 }))
                 .child(
                     button(
@@ -454,18 +477,23 @@ impl Render for ScreenGroups {
         ui::card(p).gap_3()
             .child(ui::card_title(p, "Screen groups"))
             .child(div().text_sm().text_color(p.fg_muted).child("Screens with the same marker power can share one exposure and gain. The tracker follows screens in the active group only. To play on screens with different marker power, switch groups here first."))
-            .when_some(reply.presets_supported.then(|| MarkerPower::try_from(reply.active_power?).ok()).flatten(), |card, active| card.child(
-                div().flex().items_start().gap_3()
-                    .child(Checkbox::new("screen-groups-use-exposure")
-                        .checked(!reply.exposure_released)
+            .when(reply.presets_supported, |card| {
+                let mode = ExposureMode::try_from(reply.exposure_mode).unwrap_or(ExposureMode::Group);
+                let choice = |id: &'static str, label: &'static str, value: ExposureMode, cx: &mut Context<Self>| {
+                    button(id, label, if mode == value { ButtonKind::Selected } else { ButtonKind::Secondary }, p)
+                        .small()
                         .disabled(self.pending || self.edit.is_some())
-                        .on_click(cx.listener(move |this, checked: &bool, _, cx| {
-                            this.activate(checked.then_some(active), None, cx);
-                        })))
-                    .child(div().flex_1().min_w_0().flex().flex_col()
-                        .child("Use exposure from the group in use")
-                        .child(div().text_sm().text_color(p.fg_muted).child("Use group on a card picks which screens the tracker follows. Uncheck this to take exposure and gain from Auto exposure or the tracker's own settings in Tracker settings. Each group keeps its saved values."))))
-            )
+                        .on_click(cx.listener(move |this, _, _, cx| this.set_mode(value, cx)))
+                };
+                card.child(div().flex().flex_col().gap_2()
+                    .child(div().flex().flex_wrap().items_center().gap_2()
+                        .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child("Exposure"))
+                        .child(ui::experimental(p, "Auto exposure can make tracking stutter."))
+                        .child(choice("exposure-mode-group", "From group", ExposureMode::Group, cx))
+                        .child(choice("exposure-mode-auto", "Auto", ExposureMode::Auto, cx))
+                        .child(choice("exposure-mode-fixed", "Tracker settings", ExposureMode::Fixed, cx)))
+                    .child(div().text_sm().text_color(p.fg_muted).child("Use group on a card picks which screens the tracker follows. This chooses where exposure and gain come from: the group in use, the firmware's auto exposure, or the values in Tracker settings. Each choice is saved for this tracker.")))
+            })
             .when(!reply.presets_supported && reply.groups.len() > 1, |card| {
                 card.child(ui::alert(
                     AlertKind::Warning, p,

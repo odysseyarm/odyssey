@@ -292,9 +292,6 @@ impl DeviceHandler {
         } else {
             Err("no device available for flash_settings".into())
         };
-        if result.is_ok() {
-            self.save_release_choice().await;
-        }
         let _ = reply.send(result);
     }
 

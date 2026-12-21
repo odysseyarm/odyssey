@@ -159,15 +159,26 @@ impl Internal for HubServer {
         Ok(ok_empty())
     }
 
-    async fn release_screen_group(
+    async fn set_exposure_mode(
         &self,
-        request: tonic::Request<Device>,
+        request: tonic::Request<odyssey_hub_server_interface::SetExposureModeRequest>,
     ) -> Result<Response<EmptyReply>, Status> {
-        let task = self.device_task(
-            "release_screen_group",
-            requested_uuid(Some(request.into_inner()))?,
-        )?;
-        task.request(DeviceTaskMessage::ReleaseScreenGroup).await?;
+        let request = request.into_inner();
+        let mode = match odyssey_hub_server_interface::ExposureMode::try_from(request.mode) {
+            Ok(odyssey_hub_server_interface::ExposureMode::Group) => {
+                common::config::ExposureMode::Group
+            }
+            Ok(odyssey_hub_server_interface::ExposureMode::Auto) => {
+                common::config::ExposureMode::Auto
+            }
+            Ok(odyssey_hub_server_interface::ExposureMode::Fixed) => {
+                common::config::ExposureMode::Fixed
+            }
+            Err(_) => return Err(RpcError::InvalidField("exposure mode").into()),
+        };
+        let task = self.device_task("set_exposure_mode", requested_uuid(request.device)?)?;
+        task.request(|reply| DeviceTaskMessage::SetExposureMode { mode, reply })
+            .await?;
         Ok(ok_empty())
     }
 

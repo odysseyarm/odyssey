@@ -341,14 +341,19 @@ impl DeviceHandler {
             } => {
                 let _ = reply.send(self.activate_screen_group(power, preset).await);
             }
-            DeviceTaskMessage::ReleaseScreenGroup(reply) => {
-                let _ = reply.send(self.release_screen_group());
+            DeviceTaskMessage::SetExposureMode { mode, reply } => {
+                let _ = reply.send(self.set_exposure_mode(mode).await);
             }
             DeviceTaskMessage::GetAutoExposure { reply } => {
                 let _ = reply.send(self.get_auto_exposure().await);
             }
             DeviceTaskMessage::SetAutoExposure { enabled, reply } => {
-                let _ = reply.send(self.set_auto_exposure(enabled).await);
+                let mode = if enabled {
+                    odyssey_hub_common::config::ExposureMode::Auto
+                } else {
+                    odyssey_hub_common::config::ExposureMode::Fixed
+                };
+                let _ = reply.send(self.set_exposure_mode(mode).await);
             }
             DeviceTaskMessage::HoldExposure { reply } => {
                 let _ = reply.send(self.hold_calibration_exposure().await);

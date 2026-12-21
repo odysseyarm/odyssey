@@ -344,7 +344,7 @@ impl SensorSettings {
                                 })))
                             .child(crate::components::ui::experimental(
                                 palette,
-                                "Auto exposure can make tracking stutter. Turning it on releases the active screen group. Select Save tracker settings to keep it on after the tracker reconnects. To switch back, check Use exposure from the group in use in Setup → Screen groups.",
+                                "Auto exposure can make tracking stutter. Turning it on releases the active screen group. Each tracker saves this choice. To switch back, select From group under Exposure in Setup → Screen groups.",
                             ))
                     }))
                     .child(self.pag.render(&self.form.pag, show_issues, own, palette))
@@ -640,7 +640,7 @@ async fn groups_own_exposure(device: &odyssey_hub_client::client::DeviceClient) 
         tokio::time::timeout(std::time::Duration::from_secs(2), updates.next()).await,
         Ok(Some(Ok(reply)))
             if reply.presets_supported
-                && !reply.exposure_released
+                && reply.exposure_mode == odyssey_hub_server_interface::ExposureMode::Group as i32
                 && reply
                     .groups
                     .iter()
