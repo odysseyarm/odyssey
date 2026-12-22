@@ -204,7 +204,7 @@ impl HomeView {
                     p,
                 )
                 .small()
-                .on_click(cx.listener(|_, _, _, cx| cx.emit(HomeEvent::OpenPairing))),
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(HomeEvent::Pairing))),
             );
         }
         if connection
@@ -219,7 +219,7 @@ impl HomeView {
                     p,
                 )
                 .small()
-                .on_click(cx.listener(|_, _, _, cx| cx.emit(HomeEvent::OpenAccessories))),
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(HomeEvent::Accessories))),
             );
         }
         row = row.child(actions);

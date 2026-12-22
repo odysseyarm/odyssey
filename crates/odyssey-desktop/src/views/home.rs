@@ -8,9 +8,9 @@ mod connected_device_row;
 mod connected_devices;
 mod connections;
 mod firmware_state;
+mod group_switch;
 mod offline_notice;
 mod screen_actions;
-mod screen_groups;
 mod usb_diagnostics;
 
 use std::collections::{HashMap, HashSet};
@@ -28,16 +28,17 @@ use crate::components::firmware_update::FirmwareUpdateManager;
 use crate::components::page::page;
 use crate::components::screen_picker::{MonitorSelection, ScreenPicker};
 use crate::hub::{Hub, HubHandle};
+use crate::screen_groups::ScreenGroups;
 use crate::theme;
 use crate::workspace::{Workspace, WorkspaceHandle};
 
 /// Where the page asks the shell to go.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum HomeEvent {
-    OpenPairing,
-    OpenDevices,
-    OpenAccessories,
-    BackToSetup,
+    Pairing,
+    Devices,
+    Accessories,
+    Screens,
 }
 
 impl EventEmitter<HomeEvent> for HomeView {}
@@ -54,10 +55,9 @@ pub(crate) struct HomeView {
     rows: HashMap<[u8; 6], Entity<ConnectedDeviceRow>>,
     selection: Entity<MonitorSelection>,
     picker: Entity<ScreenPicker>,
-    screen_groups: Option<Entity<screen_groups::ScreenGroups>>,
+    /// Only Setup switches groups.
+    screen_groups: Option<Entity<ScreenGroups>>,
     usb_diagnostics: Option<Entity<usb_diagnostics::UsbDiagnostics>>,
-    correction_details_open: bool,
-    confirming_restore: Option<(u8, u64)>,
     /// Connections on the Devices page whose details are open.
     expanded_connections: HashSet<AccessoryRadio>,
     _subscriptions: Vec<Subscription>,
@@ -87,38 +87,36 @@ impl HomeView {
             )
         });
 
-        let subscriptions = vec![
+        let screen_groups = (!devices_only)
+            .then(|| cx.new(|cx| ScreenGroups::new(hub.clone(), workspace.clone(), cx)));
+
+        let mut subscriptions = vec![
             cx.observe_in(&hub, window, |this, _, window, cx| {
                 this.sync_rows(window, cx);
             }),
             cx.observe(&ticker, |_, _, cx| cx.notify()),
             cx.observe(&manifest, |_, _, cx| cx.notify()),
             cx.observe(&app_update, |_, _, cx| cx.notify()),
-            cx.observe(&selection, |this, _, cx| {
-                this.correction_details_open = false;
-                this.confirming_restore = None;
-                cx.notify();
-            }),
+            cx.observe(&selection, |_, _, cx| cx.notify()),
             cx.observe(&workspace, |_, _, cx| cx.notify()),
         ];
+        subscriptions.extend(
+            screen_groups
+                .iter()
+                .map(|groups| cx.observe(groups, |_, _, cx| cx.notify())),
+        );
         let mut this = Self {
             devices_only,
-            workspace: workspace.clone(),
-            hub: hub.clone(),
+            workspace,
+            hub,
             manager,
             manifest,
             app_update,
             rows: HashMap::new(),
             selection,
             picker,
-            screen_groups: (!devices_only).then(|| {
-                cx.new(|cx| {
-                    screen_groups::ScreenGroups::new(hub.clone(), workspace.clone(), window, cx)
-                })
-            }),
+            screen_groups,
             usb_diagnostics: None,
-            correction_details_open: false,
-            confirming_restore: None,
             expanded_connections: HashSet::new(),
             _subscriptions: subscriptions,
         };
@@ -160,27 +158,17 @@ impl Render for HomeView {
         let mut children = Vec::new();
         children.extend(offline_notice(p));
         if self.devices_only {
-            children.push(
-                crate::components::ui::button(
-                    "back-setup",
-                    "Back to Setup",
-                    crate::components::ui::ButtonKind::Ghost,
-                    p,
-                )
-                .on_click(cx.listener(|_, _, _, cx| cx.emit(HomeEvent::BackToSetup)))
-                .into_any_element(),
-            );
-            children.push(self.usb_diagnostics_panel(cx));
-            children.push(self.connections(p, cx));
-            children.extend(self.dongle_updates(p, cx));
             children.push(self.connected_devices(p, cx));
+            children.extend(self.dongle_updates(p, cx));
+            children.push(self.connections(p, cx));
+            children.push(self.usb_diagnostics_panel(cx));
             return page(
                 "devices",
                 672.0,
                 p,
                 "Devices",
                 Some(
-                    "Connections, firmware updates and settings for each tracker, dongle and marker board."
+                    "Trackers and dongles, with their firmware updates and settings, and how they connect to this computer."
                         .into(),
                 ),
                 children,
@@ -189,12 +177,6 @@ impl Render for HomeView {
         }
         children.extend(self.app_update.read(cx).notice(p));
         children.push(self.screen_actions(p, cx));
-        children.extend(
-            self.screen_groups
-                .iter()
-                .cloned()
-                .map(IntoElement::into_any_element),
-        );
         page(
             "home",
             1088.0,

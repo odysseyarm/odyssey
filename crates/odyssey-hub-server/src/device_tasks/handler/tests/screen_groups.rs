@@ -1,0 +1,222 @@
+//! Switching between named screen groups, and what happens to a tracker when its group changes.
+
+use odyssey_common::{MarkerPower, ScreenCalibration};
+use odyssey_hub_common::config::{ExposureMode, ScreenExposurePreset};
+use odyssey_hub_server_interface::ScreenGroupsReply;
+use tokio::sync::watch;
+
+use super::super::GroupChoice;
+use super::{
+    ALL_CAPABILITIES, DeviceTaskMessage, FakeLink, FakeUnit, Harness, IDENTITY, Request,
+    ScreenGroupStore, WAIT, device, hello, oneshot, start_handler_with_screens,
+};
+use crate::screen_group_store::screen_powers;
+
+const BRIGHT: ScreenExposurePreset = ScreenExposurePreset {
+    exposure_us: 2_000,
+    gain: 2,
+};
+const DARK: ScreenExposurePreset = ScreenExposurePreset {
+    exposure_us: 6_000,
+    gain: 5,
+};
+
+fn screen(marker_power: MarkerPower) -> ScreenCalibration<f32> {
+    ScreenCalibration {
+        rotation: nalgebra::UnitQuaternion::identity(),
+        homography: nalgebra::Matrix3::identity(),
+        object_points: [nalgebra::Point3::origin(); odyssey_common::MARKER_PATTERN_LEN],
+        marker_power,
+        surface: None,
+    }
+}
+
+struct Room {
+    harness: Harness,
+    link: FakeLink,
+    store: ScreenGroupStore,
+    groups: watch::Receiver<ScreenGroupsReply>,
+}
+
+impl Room {
+    /// Screens 0 and 1 have low-power markers and screen 2 has high-power ones. Nothing is saved
+    /// yet, so Odyssey sorts them into Low power (group 1) and High power (group 2).
+    async fn open(presets: bool) -> Self {
+        let link = FakeLink::spawn(
+            FakeUnit {
+                presets,
+                ..FakeUnit::default()
+            },
+            hello(ALL_CAPABILITIES, IDENTITY),
+        );
+        let screens = [
+            (0, screen(MarkerPower::Low)),
+            (1, screen(MarkerPower::Low)),
+            (2, screen(MarkerPower::High)),
+        ];
+        let store = ScreenGroupStore::default();
+        let mut connected = device(false);
+        connected.events_connected = true;
+        let harness = start_handler_with_screens(
+            connected,
+            None,
+            None,
+            Some(link.device.clone()),
+            screens.into_iter().collect(),
+            store.clone(),
+        );
+        let (reply, answer) = oneshot::channel();
+        harness
+            .send(DeviceTaskMessage::SubscribeScreenGroups(reply))
+            .await;
+        let groups = tokio::time::timeout(WAIT, answer)
+            .await
+            .expect("handler answers")
+            .expect("handler replies")
+            .expect("groups are available");
+        Self {
+            harness,
+            link,
+            store,
+            groups,
+        }
+    }
+
+    async fn activate(
+        &self,
+        choice: GroupChoice,
+        preset: Option<ScreenExposurePreset>,
+    ) -> Result<(), String> {
+        let (reply, answer) = oneshot::channel();
+        self.harness
+            .send(DeviceTaskMessage::ActivateScreenGroup {
+                choice,
+                preset,
+                reply,
+            })
+            .await;
+        tokio::time::timeout(WAIT, answer)
+            .await
+            .expect("handler answers")
+            .expect("handler replies")
+    }
+
+    fn add_group(&self, name: &str, screens: &[u8]) -> u32 {
+        let calibrated = screen_powers(&self.harness.context.screen_calibrations.load());
+        self.store
+            .edit(|groups| groups.save_group(None, name, MarkerPower::Low, screens, &calibrated))
+            .expect("the group is valid")
+    }
+
+    fn remove_group(&self, id: u32) {
+        let calibrated = screen_powers(&self.harness.context.screen_calibrations.load());
+        self.store
+            .edit(|groups| groups.remove_group(id, &calibrated))
+            .expect("another group is left");
+    }
+
+    /// Waits until the published groups match.
+    async fn sees(&mut self, matches: impl FnMut(&ScreenGroupsReply) -> bool) -> ScreenGroupsReply {
+        tokio::time::timeout(WAIT, self.groups.wait_for(matches))
+            .await
+            .expect("the groups change in time")
+            .expect("handler is running")
+            .clone()
+    }
+
+    /// The exposure and gain sent to the tracker since the last call.
+    fn exposures(&mut self) -> Vec<(u8, u8)> {
+        self.link
+            .requests()
+            .into_iter()
+            .filter_map(|request| match request {
+                Request::SetTrackingExposure(set) => Some((set.exposure, set.gain)),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+#[tokio::test]
+async fn two_groups_with_the_same_markers_keep_their_own_exposure() {
+    let mut room = Room::open(true).await;
+    let evening = room.add_group("Evening", &[0, 1]);
+
+    room.activate(GroupChoice::Id(1), Some(BRIGHT))
+        .await
+        .unwrap();
+    room.activate(GroupChoice::Id(evening), Some(DARK))
+        .await
+        .unwrap();
+    room.activate(GroupChoice::Id(1), None).await.unwrap();
+
+    assert_eq!(room.exposures(), [(20, 2), (60, 5), (20, 2)]);
+    let reply = room.sees(|reply| reply.active_group == Some(1)).await;
+    let names: Vec<_> = reply.groups.iter().map(|group| &*group.name).collect();
+    assert_eq!(names, ["Low power", "High power", "Evening"]);
+}
+
+#[tokio::test]
+async fn removing_the_group_in_use_moves_the_tracker_to_another_one() {
+    let mut room = Room::open(true).await;
+    room.activate(GroupChoice::Id(1), Some(BRIGHT))
+        .await
+        .unwrap();
+    let evening = room.add_group("Evening", &[1]);
+    room.activate(GroupChoice::Id(evening), Some(DARK))
+        .await
+        .unwrap();
+    room.exposures();
+
+    room.remove_group(evening);
+
+    let reply = room.sees(|reply| reply.active_group == Some(1)).await;
+    assert_eq!(reply.apply_error, None);
+    assert!(reply.groups.iter().all(|group| group.id != evening));
+    room.harness.barrier().await;
+    assert_eq!(room.exposures(), [(20, 2)]);
+}
+
+#[tokio::test]
+async fn a_tracker_without_presets_switches_screens_but_not_exposure() {
+    let mut room = Room::open(false).await;
+
+    room.activate(GroupChoice::Id(2), None).await.unwrap();
+
+    let reply = room.sees(|reply| reply.active_group == Some(2)).await;
+    assert!(!reply.presets_supported);
+    room.activate(GroupChoice::Id(2), Some(DARK))
+        .await
+        .expect_err("this tracker can't take a group's exposure");
+    assert_eq!(room.exposures(), []);
+}
+
+#[tokio::test]
+async fn a_removed_or_empty_group_is_refused() {
+    let room = Room::open(true).await;
+    let empty = room.add_group("Empty", &[]);
+
+    room.activate(GroupChoice::Id(empty), None)
+        .await
+        .expect_err("the group has no screen");
+    room.activate(GroupChoice::Id(99), None)
+        .await
+        .expect_err("the group doesn't exist");
+}
+
+#[tokio::test]
+async fn an_older_client_still_switches_by_marker_power() {
+    let mut room = Room::open(true).await;
+
+    room.activate(GroupChoice::Power(MarkerPower::High), Some(DARK))
+        .await
+        .unwrap();
+
+    let saved = room.store.current();
+    let tracker = saved
+        .tracker(super::UUID)
+        .expect("the choice is remembered");
+    assert_eq!(tracker.active, Some(2));
+    assert_eq!(tracker.exposure, ExposureMode::Group);
+    room.sees(|reply| reply.active_group == Some(2)).await;
+}

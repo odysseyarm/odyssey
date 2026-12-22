@@ -344,7 +344,7 @@ impl SensorSettings {
                                 })))
                             .child(crate::components::ui::experimental(
                                 palette,
-                                "Auto exposure can make tracking stutter. Turning it on releases the active screen group. Each tracker saves this choice. To switch back, select From group under Exposure in Setup → Screen groups.",
+                                "Auto exposure can make tracking stutter. Turning it on releases the active screen group. Each tracker saves this choice. To switch back, select From group under Exposure on the Screens page.",
                             ))
                     }))
                     .child(self.pag.render(&self.form.pag, show_issues, own, palette))
@@ -644,6 +644,6 @@ async fn groups_own_exposure(device: &odyssey_hub_client::client::DeviceClient) 
                 && reply
                     .groups
                     .iter()
-                    .any(|group| Some(group.power) == reply.active_power && group.preset.is_some())
+                    .any(|group| Some(group.id) == reply.active_group && group.preset.is_some())
     )
 }

@@ -124,6 +124,7 @@ pub async fn run_server(
         marker_demand,
         device_list_change_sender: device_list_change_sender.clone(),
         screen_calibrations: Arc::clone(&config.screen_calibrations),
+        screen_groups: config.screen_groups.clone(),
         device_shot_delays: Arc::clone(&config.device_shot_delays),
         shot_delay_watch: Arc::clone(&shot_delay_watch),
         accessory_map: Arc::clone(&accessory_map),
@@ -180,6 +181,7 @@ pub async fn run_server(
         let result = device_tasks(
             device_sender,
             config.screen_calibrations,
+            config.screen_groups,
             config.device_offsets,
             config.device_shot_delays,
             shot_delay_watch,

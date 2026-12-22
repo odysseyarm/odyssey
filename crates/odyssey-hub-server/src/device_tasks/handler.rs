@@ -11,6 +11,7 @@ mod commands;
 mod connection_changes;
 mod images;
 mod screen_groups;
+pub(crate) use screen_groups::GroupChoice;
 mod sensor_control;
 #[cfg(all(test, feature = "sim"))]
 mod tests;
@@ -95,6 +96,8 @@ pub(super) struct DeviceHandler {
     image_session: Option<images::ImageSession>,
     image_reboot_required: bool,
     shot_delay_stream: Fuse<WatchStream<u32>>,
+    /// Fires when anyone changes the screen groups.
+    screen_groups_stream: Fuse<WatchStream<Arc<odyssey_hub_common::config::ScreenGroups>>>,
     control_stream: Fuse<ReceiverStream<DeviceTaskMessage>>,
 }
 
@@ -141,8 +144,11 @@ impl DeviceHandler {
         }
         let mut tracker = DeviceTracker::new(general_settings.as_ref());
         tracker.set_hint_sink(self_tx.clone());
-        let mut screen_groups =
-            screen_groups::ScreenGroups::load(uuid, context.screen_calibrations.load_full()).await;
+        let mut screen_groups = screen_groups::ScreenGroups::new(
+            uuid,
+            context.screen_groups.current(),
+            context.screen_calibrations.load_full(),
+        );
         screen_groups
             .restore(connections.events_device.as_ref(), &mut tracker)
             .await;
@@ -163,6 +169,8 @@ impl DeviceHandler {
             sensors.is_running()
         );
 
+        let screen_groups_stream =
+            WatchStream::from_changes(context.screen_groups.subscribe()).fuse();
         Self {
             context,
             device,
@@ -179,6 +187,7 @@ impl DeviceHandler {
             image_session: None,
             image_reboot_required: false,
             shot_delay_stream: WatchStream::new(shot_delay_rx).fuse(),
+            screen_groups_stream,
             control_stream: ReceiverStream::new(control_rx).fuse(),
         }
     }
@@ -213,6 +222,9 @@ impl DeviceHandler {
                 }
                 Some(new_delay) = self.shot_delay_stream.next() => {
                     self.on_shot_delay_changed(new_delay).await;
+                }
+                Some(_) = self.screen_groups_stream.next() => {
+                    self.sync_screen_groups().await;
                 }
                 () = &mut self.stream_timers.resume_sleep, if self.stream_timers.resume_armed && !self.image_reboot_required => {
                     self.on_streams_resume_due().await;
@@ -330,16 +342,15 @@ impl DeviceHandler {
             DeviceTaskMessage::ResetZero => self.on_reset_zero().await,
             DeviceTaskMessage::SaveZero => self.on_save_zero().await,
             DeviceTaskMessage::SubscribeScreenGroups(reply) => {
-                self.screen_groups
-                    .refresh(self.context.screen_calibrations.load_full());
+                self.sync_screen_groups().await;
                 let _ = reply.send(Ok(self.screen_groups.subscribe()));
             }
             DeviceTaskMessage::ActivateScreenGroup {
-                power,
+                choice,
                 preset,
                 reply,
             } => {
-                let _ = reply.send(self.activate_screen_group(power, preset).await);
+                let _ = reply.send(self.activate_screen_group(choice, preset).await);
             }
             DeviceTaskMessage::SetExposureMode { mode, reply } => {
                 let _ = reply.send(self.set_exposure_mode(mode).await);

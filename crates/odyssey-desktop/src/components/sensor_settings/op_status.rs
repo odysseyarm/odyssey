@@ -30,9 +30,9 @@ pub(super) enum OpStatus {
 /// alone does not imply that sensor data is connected.
 pub(super) fn rpc_failure(context: &str, err: &dyn std::fmt::Display) -> OpStatus {
     let raw = format!("{err:#}");
-    if raw.contains("Edit exposure and gain in Setup → Screen groups") {
+    if raw.contains("Edit exposure and gain on the Screens page") {
         return OpStatus::Failed {
-            summary: "A screen group controls exposure and gain and locks the frame rate. Go to Setup → Screen groups → Edit exposure, then select Save and use.".into(),
+            summary: "A screen group controls exposure and gain and locks the frame rate. On the Screens page, select Edit exposure, then Save and use.".into(),
             detail: None,
         };
     }
