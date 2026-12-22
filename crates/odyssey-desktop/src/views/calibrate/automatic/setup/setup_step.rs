@@ -1,5 +1,6 @@
 //! The Setup page: the kind chooser, screen, camera and size sections, and the camera SDK rows.
 
+use chrono::Local;
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, FocusHandle, IntoElement, ParentElement as _,
     Render, Styled as _, Subscription, Window, div,
@@ -7,7 +8,6 @@ use gpui::{
 
 use super::camera_picker::camera_picker;
 use super::kind_chooser::kind_chooser;
-use super::screen_number_picker::screen_number_picker;
 use super::size_box::SizeBox;
 use super::size_section::size_section;
 use crate::components::marker_power::marker_power_choice;
@@ -17,11 +17,13 @@ use crate::theme::{Palette, palette};
 use crate::views::calibrate::automatic::kind::DisplayKind;
 use crate::views::calibrate::automatic::reference_helper::ReferenceHelper;
 use crate::views::calibrate::automatic::scale_board_info::ScaleBoardInfo;
+use crate::views::calibrate::automatic::screens::{date_label, screen_label};
 use crate::views::calibrate::automatic::sdk_download::{
     DownloadSdk, DownloadedSdkRow, SdkVersionNote,
 };
 use crate::views::calibrate::automatic::ui::{act, amber_alert, heading, plain_details, step_page};
 use crate::views::calibrate::automatic::wizard::Wizard;
+use crate::views::calibrate::screen_number_picker::screen_number_picker;
 
 /// Open/closed state of the collapsible parts of the page.
 struct Opens {
@@ -82,6 +84,26 @@ impl SetupStep {
     }
 }
 
+/// What saving over the chosen screen means, when it already has a calibration.
+fn replace_note(state: &Wizard) -> Option<String> {
+    let id = usize::from(state.screen_id());
+    let label = screen_label(state.screen_id());
+    let note = if let Some(newest) = state.corrections[id].first() {
+        let how = if newest.moved.is_empty() {
+            "recalibrated"
+        } else {
+            "updated automatically"
+        };
+        format!(
+            "{label} was {how} on {}.",
+            date_label(newest.at_unix_ms, &Local)
+        )
+    } else {
+        format!("{label} already has a calibration.")
+    };
+    state.saved[id].then(|| format!("{note} Odyssey asks before replacing it."))
+}
+
 impl Render for SetupStep {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = &palette(cx);
@@ -116,7 +138,21 @@ impl Render for SetupStep {
             card(p)
                 .gap_4()
                 .child(self.screen_picker.clone())
-                .child(screen_number_picker(p, &wizard, cx))
+                .child(screen_number_picker(
+                    p,
+                    state.screen_id(),
+                    state.saved,
+                    replace_note(state).map(Into::into),
+                    {
+                        let wizard = wizard.clone();
+                        move |id, cx| {
+                            wizard.update(cx, |w, cx| {
+                                w.screen_choice = Some(id);
+                                cx.notify();
+                            });
+                        }
+                    },
+                ))
                 .into_any_element(),
         );
         content.push(

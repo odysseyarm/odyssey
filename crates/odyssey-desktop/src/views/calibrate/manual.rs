@@ -12,14 +12,15 @@ use futures::StreamExt as _;
 use gpui::component::checkbox::Checkbox;
 use gpui::component::input::{Input, InputState};
 use gpui::{
-    App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Task, Window, div,
-    px,
+    AnyElement, App, AppContext as _, Context, Div, Entity, FontWeight, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Task,
+    Window, div, px,
 };
 use nalgebra::Point2;
 use odyssey_autocalib::display;
 use odyssey_autocalib::manual::{self, Fit, Quality};
 use odyssey_autocalib::session::KnownSize;
+use odyssey_common::MarkerPower;
 use odyssey_hub_common::config::{self, MonitorKey};
 use odyssey_hub_common::device::Device;
 use odyssey_hub_server_interface::{ScreenGroup, TrackingExposurePreset};
@@ -31,11 +32,13 @@ use self::hold::{Hold, MAX_GAP};
 use crate::components::marker_power::marker_power_choice;
 use crate::components::screen_picker::ScreenPicker;
 use crate::components::sight_offset::{parse_origin, position as sight_position};
-use crate::components::ui::{AlertKind, ButtonKind, alert, button, card, card_title, page};
+use crate::components::ui::{
+    AlertKind, ButtonKind, alert, button, card, card_title, experimental, page,
+};
 use crate::components::wizard::{Icon, icon};
 use crate::hub::{Hub, HubHandle};
 use crate::runtime;
-use crate::theme::{MOTION_FEEDBACK, palette};
+use crate::theme::{MOTION_FEEDBACK, Palette, palette};
 use crate::ui_state::UiStateWriter;
 use crate::views::calibrate::automatic::hand_measure::{
     HandMeasure, HandMeasureEvent, Target, prompt,
@@ -45,7 +48,10 @@ use crate::views::calibrate::automatic::pattern_window::{
     self, BrightnessView, PatternDisplay, PatternEvent, PatternLoss, PatternMode,
 };
 use crate::views::calibrate::automatic::reference::{self, Method, Unit};
-use crate::views::calibrate::automatic::screens::{SCREEN_COUNT, screen_label};
+use crate::views::calibrate::automatic::screens::{
+    SCREEN_COUNT, default_power, high_power_screens, read_saved_screens, screen_label,
+};
+use crate::views::calibrate::screen_number_picker::screen_number_picker;
 use crate::views::device_label_in;
 use crate::workspace::{Alignment, Workspace, WorkspaceHandle};
 
@@ -141,8 +147,11 @@ pub(crate) struct ManualView {
     /// The prefilled field text and the exact size in meters it was rounded from.
     size_exact: Option<(String, [f64; 2])>,
     screen_id: u8,
-    /// How the markers are wired; saved with the screen, and Low until the player says otherwise.
-    marker_power: odyssey_common::MarkerPower,
+    /// Which screens already have a calibration, and which of those have high-power markers.
+    saved: [bool; SCREEN_COUNT],
+    high_power: [bool; SCREEN_COUNT],
+    /// The player's answer to how the markers are wired; until then the screen keeps its own.
+    power_choice: Option<MarkerPower>,
     session: Option<Session>,
     sight: SightChoice,
     /// Millimeters the tracker sits below the sight, from the Measure it fields.
@@ -174,8 +183,9 @@ impl ManualView {
         let hub = cx.global::<HubHandle>().0.clone();
         let workspace = cx.global::<WorkspaceHandle>().0.clone();
         let monitors = workspace.read(cx).monitors.clone();
-        let picker =
-            cx.new(|cx| ScreenPicker::new(monitors.clone(), |p| card_title(p, "Display"), cx));
+        let picker = cx.new(|cx| {
+            ScreenPicker::new(monitors.clone(), |p| card_title(p, "1. Which display?"), cx)
+        });
         let size = cx.new(|cx| InputState::new(window, cx).placeholder("65"));
         let measure = cx.new(|cx| HandMeasure::new(monitors.clone(), window, cx));
         cx.subscribe_in(&measure, window, |this, _, event, window, cx| match event {
@@ -236,7 +246,9 @@ impl ManualView {
             size_read: None,
             size_exact: None,
             screen_id,
-            marker_power: odyssey_common::MarkerPower::default(),
+            saved: [false; SCREEN_COUNT],
+            high_power: [false; SCREEN_COUNT],
+            power_choice: None,
             session: None,
             sight: SightChoice::Picatinny,
             sight_below,
@@ -257,7 +269,31 @@ impl ManualView {
             events: None,
         };
         view.read_size(window, cx);
+        Self::read_saved(cx);
         view
+    }
+
+    fn read_saved(cx: &mut Context<Self>) {
+        let read =
+            runtime::spawn(async { (read_saved_screens().await, high_power_screens().await) });
+        cx.spawn(async move |this, cx| {
+            let Ok((saved, high_power)) = read.await else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.saved = saved;
+                this.high_power = high_power;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Saved with the screen.
+    fn marker_power(&self) -> MarkerPower {
+        let was_high = self.high_power[usize::from(self.screen_id)];
+        self.power_choice
+            .unwrap_or_else(|| default_power(was_high, false))
     }
 
     /// Fills the Measure it fields from the tracker's saved sight offset, once per tracker.
@@ -743,7 +779,7 @@ impl ManualView {
             return;
         }
         self.used_brightness = Some(used);
-        let (screen, power) = (self.screen_id, self.marker_power);
+        let (screen, power) = (self.screen_id, self.marker_power());
         let tracker = client.device(session.device.clone());
         let read = runtime::spawn(async move {
             let mut updates = tracker.subscribe_screen_groups().await.ok()?;
@@ -825,7 +861,7 @@ impl ManualView {
         let screen_id = self.screen_id;
         let writer = cx.global::<UiStateWriter>().clone();
         let mut fit = fit.clone();
-        fit.screen.marker_power = self.marker_power;
+        fit.screen.marker_power = self.marker_power();
         let group = self
             .use_for_group
             .then_some(self.used_brightness)
@@ -1011,198 +1047,35 @@ impl Render for ManualView {
                     .on_click(cx.listener(|this, _, _, cx| this.reset(cx))),
             );
         } else {
-            let screens = (0..SCREEN_COUNT).map(|i| {
-                let id = i as u8;
-                button(
-                    ("manual-screen", i),
-                    screen_label(id),
-                    if self.screen_id == id {
-                        ButtonKind::Selected
-                    } else {
-                        ButtonKind::Secondary
-                    },
-                    p,
-                )
-                .small()
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.screen_id = id;
-                    cx.notify();
-                }))
-            });
-            let selected = self.workspace.read(cx).selected_device;
-            let mut trackers = card(p).gap_2().child(card_title(p, "Tracker"));
-            let mut found = false;
-            for (i, device) in self
-                .hub
-                .read(cx)
-                .devices
-                .iter()
-                .filter(|d| d.events_connected)
-                .enumerate()
-            {
-                found = true;
-                let uuid = device.uuid;
-                trackers = trackers.child(
-                    button(
-                        ("manual-device", i),
-                        device_label_in(device, &self.hub.read(cx).devices),
-                        if selected == Some(uuid) {
-                            ButtonKind::Selected
-                        } else {
-                            ButtonKind::Secondary
-                        },
-                        p,
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.workspace.update(cx, |w, cx| w.select_device(uuid, cx));
-                    })),
-                );
-            }
-            if !found {
-                trackers = trackers.child("Connect an ATS tracker to start.");
-            }
-            body = body.child(self.picker.clone());
-            body = body
-                    .child(card(p).gap_3()
-                        .child(card_title(p, "Screen"))
-                        .child(div().flex().flex_wrap().gap_2().children(screens)))
-                    .child(card(p).gap_3()
-                        .child(card_title(p, "How are the markers powered?"))
-                        .child(marker_power_choice(p, self.marker_power, {
-                            let view = cx.entity();
-                            move |power, cx| {
-                                view.update(cx, |this, cx| {
-                                    this.marker_power = power;
-                                    cx.notify();
-                                });
-                            }
-                        })))
-                    .child(card(p).gap_3()
-                        .child(card_title(p, "Screen size"))
-                        .child(div().flex().items_center().gap_4()
-                            .child(icon(Icon::ScreenSize, 64.0, p.fg_muted))
-                            .child(div().flex_1().min_w_0().flex().flex_col().gap_2()
-                                .child("Inches, corner to corner, as listed on the box. If the display reports its size, Desktop fills it in. You can leave it empty with a measured sight offset of at least 3 cm. Use a flat, upright display.")
-                                .child(div().w(px(200.)).child(Input::new(&self.size)))))
-                        .children(
-                            (!self.measure.read(cx).is_open()).then(|| {
-                                let view = cx.entity();
-                                prompt(
-                                    p,
-                                    "Measure the size by hand",
-                                    "Use this when the display reports no size or the number looks wrong. Measure the screen with a tape measure or a credit card. It takes about a minute.",
-                                    false,
-                                    move |method, cx| {
-                                        view.update(cx, |this, cx| this.open_measure(method, cx));
-                                    },
-                                )
-                            }),
-                        )
-                        .children(self.measure.read(cx).is_shown().then(|| self.measure.clone())));
-
-            let steps = "Place six markers, then follow 15 targets. Hold steady until each ring fills. No shots needed. The result is better if you stand at a different distance for each target.";
-            let start = "Show marker positions";
-            let sight_stage = {
-                let choice = |id: &'static str, label: &'static str, which: SightChoice| {
-                    button(
-                        id,
-                        label,
-                        if self.sight == which {
-                            ButtonKind::Selected
-                        } else {
-                            ButtonKind::Secondary
-                        },
-                        p,
-                    )
-                    .small()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.sight = which;
-                        cx.notify();
-                    }))
-                };
-                let mut stage = card(p)
-                    .gap_2()
-                    .child(card_title(p, "Where is the sight?"))
-                    .child("Tell Odyssey where the tracker sits relative to your sight. The screen fit holds this offset fixed, and saving the zero afterward updates the tracker's saved sight offset.")
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .gap_2()
-                            .child(choice("sight-picatinny", "Picatinny rail, handgun", SightChoice::Picatinny))
-                            .child(choice("sight-boresight", "ATS boresighted", SightChoice::Boresighted))
-                            .child(choice("sight-measured", "Measure it", SightChoice::Measured)),
-                    );
-                if let Some(preset) = self.sight.preset() {
-                    let (across, height) = sight_position([preset[0] as f32, preset[1] as f32]);
-                    stage = stage.child(format!("{height}. {across}."));
-                } else {
-                    stage = stage
-                        .children(self.sight_saved.then_some(
-                            "Filled in from the sight offset saved on this tracker.",
-                        ))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .gap_3()
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_col()
-                                        .gap_1()
-                                        .child("Below the sight (mm)")
-                                        .child(div().w(px(140.)).child(Input::new(&self.sight_below))),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_col()
-                                        .gap_1()
-                                        .child("Left of the sight (mm)")
-                                        .child(div().w(px(140.)).child(Input::new(&self.sight_left))),
-                                ),
-                        )
-                        .child("Measure from the middle of the tracker to the sight line. Use a negative number for above or right.");
-                }
-                stage
-            };
-            body = body
-                .child(crate::components::ui::experimental(
-                    p,
-                    "Manual calibration has low accuracy and is still being tested. You cannot save a Very poor or Unusable result. Check your aim against a target before you rely on it.",
-                ))
-                .child(trackers)
-                .child(sight_stage)
-                .child({
-                    card(p)
-                        .gap_2()
-                        .child(card_title(p, "Marker placement"))
-                        .child("Measure from the lit picture to the nearest edge of the marker case. Leave blank if they touch. Odyssey adds the LED offset for each marker’s rotation.")
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap_1()
-                                .child("Gap to marker case (mm)")
-                                .child(div().w(px(140.)).child(Input::new(&self.edge_margin))),
-                        )
-                })
-                .child(steps)
-                .child(
-                button("manual-start", start, ButtonKind::Primary, p)
-                    .disabled(self.selected(cx).is_none())
-                    .on_click(cx.listener(|this, _, _, cx| this.start(cx))),
-            );
+            body = body.children(self.setup(p, cx));
         }
         if let Some(error) = &self.error {
             body = body.child(alert(AlertKind::Danger, p, error.clone()));
         }
-        body = body.child(
-            button("manual-cancel", "Cancel", ButtonKind::Ghost, p)
-                .disabled(self.saving)
-                .on_click(|_, _, cx| cx.defer(crate::shell::finish_calibration)),
-        );
+        let mut footer = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .child(
+                button("manual-cancel", "Cancel", ButtonKind::Ghost, p)
+                    .disabled(self.saving)
+                    .on_click(|_, _, cx| cx.defer(crate::shell::finish_calibration)),
+            );
+        if self.session.is_none() {
+            footer = footer.child(
+                button(
+                    "manual-start",
+                    "Show marker positions",
+                    ButtonKind::Primary,
+                    p,
+                )
+                .disabled(self.selected(cx).is_none())
+                .on_click(cx.listener(|this, _, _, cx| this.start(cx))),
+            );
+        }
+        body = body.child(footer);
         div()
             .id("calibrate-manual")
             .size_full()
@@ -1215,6 +1088,210 @@ impl Render for ManualView {
                 [body.into_any_element()],
             ))
     }
+}
+
+/// The questions before the first aim, in the order automatic calibration asks them.
+impl ManualView {
+    fn setup(&self, p: &Palette, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        vec![
+            experimental(
+                p,
+                "Manual calibration has low accuracy and is still being tested. You cannot save a Very poor or Unusable result. Check your aim against a target before you rely on it.",
+            )
+            .into_any_element(),
+            self.display_card(p, cx).into_any_element(),
+            self.markers_card(p, cx).into_any_element(),
+            self.size_card(p, cx).into_any_element(),
+            self.tracker_card(p, cx).into_any_element(),
+            div()
+                .child("Next, place six markers, then follow 15 targets. Hold steady until each ring fills. No shots needed. The result is better if you stand at a different distance for each target.")
+                .into_any_element(),
+        ]
+    }
+
+    fn display_card(&self, p: &Palette, cx: &Context<Self>) -> Div {
+        let note = self.saved[usize::from(self.screen_id)].then(|| {
+            format!(
+                "{} already has a calibration. Saving replaces it, and Calibration history keeps the old one.",
+                screen_label(self.screen_id)
+            )
+            .into()
+        });
+        let view = cx.entity();
+        card(p)
+            .gap_4()
+            .child(self.picker.clone())
+            .child(screen_number_picker(
+                p,
+                self.screen_id,
+                self.saved,
+                note,
+                move |id, cx| {
+                    view.update(cx, |this, cx| {
+                        this.screen_id = id;
+                        cx.notify();
+                    });
+                },
+            ))
+    }
+
+    /// How the markers are wired and where they sit.
+    fn markers_card(&self, p: &Palette, cx: &Context<Self>) -> Div {
+        let view = cx.entity();
+        card(p)
+            .gap_4()
+            .child(card_title(p, "2. Marker wiring and position"))
+            .child(marker_power_choice(p, self.marker_power(), move |power, cx| {
+                view.update(cx, |this, cx| {
+                    this.power_choice = Some(power);
+                    cx.notify();
+                });
+            }))
+            .child(
+                field("Gap from the picture to the marker case (mm)", &self.edge_margin).child(
+                    div().text_sm().text_color(p.fg_muted).child(
+                        "Measure from the lit picture to the nearest edge of the marker case. Leave it empty if they touch. Odyssey adds the LED offset for each marker’s rotation.",
+                    ),
+                ),
+            )
+    }
+
+    fn size_card(&self, p: &Palette, cx: &Context<Self>) -> Div {
+        let measure = self.measure.read(cx);
+        let view = cx.entity();
+        card(p)
+            .gap_3()
+            .child(card_title(p, "3. How big is the screen?"))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_4()
+                    .child(icon(Icon::ScreenSize, 64.0, p.fg_muted))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .child("Inches, corner to corner, as listed on the box. If the display reports its size, Desktop fills it in. You can leave it empty with a measured sight offset of at least 3 cm. Use a flat, upright display.")
+                            .child(div().w(px(200.)).child(Input::new(&self.size))),
+                    ),
+            )
+            .children((!measure.is_open()).then(|| {
+                prompt(
+                    p,
+                    "Measure the size by hand",
+                    "Use this when the display reports no size or the number looks wrong. Measure the screen with a tape measure or a credit card. It takes about a minute.",
+                    false,
+                    move |method, cx| {
+                        view.update(cx, |this, cx| this.open_measure(method, cx));
+                    },
+                )
+            }))
+            .children(measure.is_shown().then(|| self.measure.clone()))
+    }
+
+    /// The tracker chosen in Setup, with the others to switch to, and where its sight is.
+    fn tracker_card(&self, p: &Palette, cx: &mut Context<Self>) -> Div {
+        let selected = self.workspace.read(cx).selected_device;
+        let hub = self.hub.read(cx);
+        let trackers: Vec<(usize, [u8; 6], String)> = hub
+            .devices
+            .iter()
+            .filter(|device| device.events_connected)
+            .enumerate()
+            .map(|(i, device)| (i, device.uuid, device_label_in(device, &hub.devices)))
+            .collect();
+        let mut stage = card(p)
+            .gap_3()
+            .child(card_title(p, "4. Where is the tracker?"));
+        stage =
+            match trackers.as_slice() {
+                [] => stage.child("Connect an ATS tracker to start."),
+                [(_, uuid, label)] if selected == Some(*uuid) => {
+                    stage.child(div().font_weight(FontWeight::SEMIBOLD).child(label.clone()))
+                }
+                _ => stage.child(div().flex().flex_wrap().gap_2().children(
+                    trackers.into_iter().map(|(i, uuid, label)| {
+                        button(
+                            ("manual-device", i),
+                            label,
+                            selected_kind(selected == Some(uuid)),
+                            p,
+                        )
+                        .small()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.workspace.update(cx, |w, cx| w.select_device(uuid, cx));
+                        }))
+                    }),
+                )),
+            };
+        let choice = |id: &'static str, label: &'static str, which: SightChoice| {
+            button(id, label, selected_kind(self.sight == which), p)
+                .small()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.sight = which;
+                    cx.notify();
+                }))
+        };
+        stage = stage
+            .child("Tell Odyssey where the tracker sits relative to your sight. The screen fit holds this offset fixed, and saving the zero afterward updates the tracker's saved sight offset.")
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(choice(
+                        "sight-picatinny",
+                        "Picatinny rail, handgun",
+                        SightChoice::Picatinny,
+                    ))
+                    .child(choice(
+                        "sight-boresight",
+                        "ATS boresighted",
+                        SightChoice::Boresighted,
+                    ))
+                    .child(choice("sight-measured", "Measure it", SightChoice::Measured)),
+            );
+        if let Some(preset) = self.sight.preset() {
+            let (across, height) = sight_position([preset[0] as f32, preset[1] as f32]);
+            return stage.child(format!("{height}. {across}."));
+        }
+        stage
+            .children(
+                self.sight_saved
+                    .then_some("Filled in from the sight offset saved on this tracker."),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_3()
+                    .child(field("Below the sight (mm)", &self.sight_below))
+                    .child(field("Left of the sight (mm)", &self.sight_left)),
+            )
+            .child("Measure from the middle of the tracker to the sight line. Use a negative number for above or right.")
+    }
+}
+
+fn selected_kind(selected: bool) -> ButtonKind {
+    if selected {
+        ButtonKind::Selected
+    } else {
+        ButtonKind::Secondary
+    }
+}
+
+/// A short number field under its label.
+fn field(label: &'static str, input: &Entity<InputState>) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(label)
+        .child(div().w(px(140.)).child(Input::new(input)))
 }
 
 pub(crate) struct Aim {

@@ -1,23 +1,25 @@
 //! The Screens page: the screen groups, which one the tracker uses, and every calibrated screen
 //! with the calibrations it had before.
 
+mod exposure;
 mod group_card;
 mod group_editor;
 mod history;
+mod tracker_card;
 
 use std::collections::HashSet;
 
+use exposure::{ExposureOf, OwnExposure};
 use gpui::component::input::InputState;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, AppContext as _, Context, Div, Entity, EventEmitter, FontWeight,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollAnchor, ScrollHandle,
+    AnyElement, AppContext as _, Context, Div, Entity, EventEmitter, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, ScrollAnchor, ScrollHandle,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
 };
 use group_editor::GroupEditor;
 use odyssey_common::MarkerPower;
 use odyssey_hub_common::accessory::AccessoryType;
-use odyssey_hub_server_interface::ExposureMode;
 
 use crate::components::marker_power;
 use crate::components::page::page;
@@ -38,8 +40,9 @@ pub(crate) struct ScreensView {
     workspace: Entity<Workspace>,
     groups: Entity<ScreenGroups>,
     editor: Option<GroupEditor>,
-    /// The group whose exposure is being edited.
-    editing_exposure: Option<u32>,
+    /// The group or tracker whose exposure is being edited.
+    editing_exposure: Option<ExposureOf>,
+    own: OwnExposure,
     /// A save was tried with a bad value, so the fields show what to fix.
     save_tried: bool,
     exposure: Entity<InputState>,
@@ -62,7 +65,10 @@ impl ScreensView {
         let subscriptions = vec![
             cx.observe(&hub, |_, _, cx| cx.notify()),
             cx.observe(&workspace, |_, _, cx| cx.notify()),
-            cx.observe(&groups, |_, _, cx| cx.notify()),
+            cx.observe(&groups, |this, _, cx| {
+                this.sync_own_exposure(cx);
+                cx.notify();
+            }),
             cx.subscribe(&groups, |this, _, _: &Changed, cx| {
                 this.close_forms();
                 cx.notify();
@@ -70,12 +76,13 @@ impl ScreensView {
         ];
         let scroll = ScrollHandle::new();
         let linked = workspace.update(cx, |workspace, _| workspace.show_history.take());
-        Self {
+        let mut this = Self {
             hub,
             workspace,
             groups,
             editor: None,
             editing_exposure: None,
+            own: OwnExposure::default(),
             save_tried: false,
             exposure: cx.new(|cx| InputState::new(window, cx)),
             gain: cx.new(|cx| InputState::new(window, cx)),
@@ -86,7 +93,9 @@ impl ScreensView {
             scroll,
             confirming_restore: None,
             _subscriptions: subscriptions,
-        }
+        };
+        this.sync_own_exposure(cx);
+        this
     }
 
     /// One form is open at a time, so its error and its buttons can't be taken for another's.
@@ -120,122 +129,6 @@ impl ScreensView {
             Some(index) => format!("{} · Display {}", screen_label(id), index + 1),
             None => screen_label(id),
         }
-    }
-
-    fn tracker_label(&self, cx: &Context<Self>) -> Option<String> {
-        let uuid = self.workspace.read(cx).selected_device?;
-        let hub = self.hub.read(cx);
-        let device = hub.devices.iter().find(|device| device.uuid == uuid)?;
-        Some(crate::views::device_label_in(device, &hub.devices))
-    }
-
-    /// Which tracker the page is about, and where its exposure comes from.
-    fn tracker_card(&self, p: &Palette, cx: &mut Context<Self>) -> Div {
-        let card = ui::card(p).gap_3();
-        let muted = |text: &'static str| div().text_sm().text_color(p.fg_muted).child(text);
-        let groups = self.groups.read(cx);
-        let failed = groups.tracker_failed();
-        let pending = groups.pending();
-        let Some((label, reply)) = self.tracker_label(cx).zip(groups.tracker().cloned()) else {
-            if failed {
-                return card
-                    .child(ui::card_title(p, "Tracker"))
-                    .child(muted("Couldn't read which group the tracker uses."))
-                    .child(
-                        div().flex().child(
-                            button(
-                                "screen-groups-reload",
-                                "Try again",
-                                ButtonKind::Secondary,
-                                p,
-                            )
-                            .small()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.groups.update(cx, ScreenGroups::retry);
-                            })),
-                        ),
-                    );
-            }
-            return card
-                .child(ui::card_title(p, "Tracker"))
-                .child(muted(
-                    "Connect and choose a tracker in Setup to pick the group it follows and set the exposure it uses.",
-                ))
-                .child(
-                    div().flex().child(
-                        button("screens-choose-tracker", "Go to Setup", ButtonKind::Secondary, p)
-                            .small()
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(OpenSetup))),
-                    ),
-                );
-        };
-        let in_use = reply
-            .groups
-            .iter()
-            .find(|group| Some(group.id) == reply.active_group)
-            .map_or_else(
-                || "It isn't following a group.".to_owned(),
-                |group| format!("It follows the screens in {}.", group.name),
-            );
-        let card = card
-            .child(ui::card_title(p, label))
-            .child(div().text_sm().text_color(p.fg_muted).child(in_use));
-        if !reply.presets_supported {
-            return card.when(reply.groups.len() > 1, |card| {
-                card.child(ui::alert(
-                    AlertKind::Warning,
-                    p,
-                    "This tracker can switch groups, but it keeps the same exposure for all of them. Check Devices for a firmware update. Until then, use the same marker wiring on every screen you want to track.",
-                ))
-            });
-        }
-        let mode = ExposureMode::try_from(reply.exposure_mode).unwrap_or(ExposureMode::Group);
-        let busy = pending || self.form_open();
-        let choice = |id: &'static str, label: &'static str, value: ExposureMode| {
-            button(
-                id,
-                label,
-                if mode == value {
-                    ButtonKind::Selected
-                } else {
-                    ButtonKind::Secondary
-                },
-                p,
-            )
-            .small()
-            .disabled(busy)
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.groups
-                    .update(cx, |groups, cx| groups.set_mode(value, cx));
-            }))
-        };
-        card.child(
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap_2()
-                .child(div().font_weight(FontWeight::SEMIBOLD).child("Exposure"))
-                .child(choice("exposure-mode-group", "From group", ExposureMode::Group))
-                .child(choice("exposure-mode-auto", "Auto", ExposureMode::Auto))
-                .child(choice(
-                    "exposure-mode-fixed",
-                    "Tracker settings",
-                    ExposureMode::Fixed,
-                )),
-        )
-        .child(muted(match mode {
-            ExposureMode::Group => {
-                "The tracker uses the exposure and gain saved for the group it follows."
-            }
-            ExposureMode::Auto => "The tracker adjusts its own exposure and gain.",
-            ExposureMode::Fixed => {
-                "The tracker uses the exposure and gain from its settings on the Devices page, whichever group it follows."
-            }
-        }))
-        .when(mode == ExposureMode::Auto, |card| {
-            card.child(ui::experimental(p, "Auto exposure can make tracking stutter."))
-        })
     }
 
     /// The marker boards that light a screen, by name.
@@ -339,6 +232,7 @@ impl Render for ScreensView {
                     .into_any_element(),
             ),
             Some(screens) if screens.is_empty() && self.groups.read(cx).groups().is_empty() => {
+                let tracker = self.groups.read(cx).tracker().is_some();
                 children.push(
                     ui::card(p)
                         .gap_3()
@@ -354,6 +248,9 @@ impl Render for ScreensView {
                         )
                         .into_any_element(),
                 );
+                if tracker {
+                    children.push(self.tracker_card(p, cx).into_any_element());
+                }
             }
             Some(screens) => {
                 children.push(self.tracker_card(p, cx).into_any_element());
@@ -407,7 +304,7 @@ impl ScreensView {
         let cards: Vec<Div> = groups
             .iter()
             .map(|group| {
-                let wide = self.editing_exposure == Some(group.id);
+                let wide = self.editing_exposure == Some(ExposureOf::Group(group.id));
                 self.group_card(group, reply.as_ref(), screens, p, cx)
                     .flex_basis(px(if wide { 560. } else { 340. }))
                     .flex_grow(1.)

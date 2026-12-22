@@ -40,14 +40,16 @@ impl SettingsView {
                 "Check a tracker, dongle or marker board that doesn't show up or doesn't start.",
             ))
             .child(
-                button("usb-diagnostics", label, ButtonKind::Secondary, p).on_click(cx.listener(
-                    |this, _, _, cx| {
-                        if this.usb_diagnostics.take().is_none() {
-                            this.usb_diagnostics = Some(cx.new(UsbDiagnostics::new));
-                        }
-                        cx.notify();
-                    },
-                )),
+                div().flex().child(
+                    button("usb-diagnostics", label, ButtonKind::Secondary, p)
+                        .small()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if this.usb_diagnostics.take().is_none() {
+                                this.usb_diagnostics = Some(cx.new(UsbDiagnostics::new));
+                            }
+                            cx.notify();
+                        })),
+                ),
             )
             .children(self.usb_diagnostics.iter().cloned())
             .into_any_element()

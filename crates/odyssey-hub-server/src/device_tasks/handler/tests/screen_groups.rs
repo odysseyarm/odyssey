@@ -2,7 +2,7 @@
 
 use odyssey_common::{MarkerPower, ScreenCalibration};
 use odyssey_hub_common::config::{ExposureMode, ScreenExposurePreset};
-use odyssey_hub_server_interface::ScreenGroupsReply;
+use odyssey_hub_server_interface::{self as wire, ScreenGroupsReply};
 use tokio::sync::watch;
 
 use super::super::GroupChoice;
@@ -101,6 +101,17 @@ impl Room {
             .expect("handler replies")
     }
 
+    async fn take_exposure_from(&self, mode: ExposureMode) -> Result<(), String> {
+        let (reply, answer) = oneshot::channel();
+        self.harness
+            .send(DeviceTaskMessage::SetExposureMode { mode, reply })
+            .await;
+        tokio::time::timeout(WAIT, answer)
+            .await
+            .expect("handler answers")
+            .expect("handler replies")
+    }
+
     fn add_group(&self, name: &str, screens: &[u8]) -> u32 {
         let calibrated = screen_powers(&self.harness.context.screen_calibrations.load());
         self.store
@@ -189,6 +200,33 @@ async fn a_tracker_without_presets_switches_screens_but_not_exposure() {
         .await
         .expect_err("this tracker can't take a group's exposure");
     assert_eq!(room.exposures(), []);
+}
+
+/// A tracker that never saved a group still shows and keeps the choice.
+#[tokio::test]
+async fn a_new_tracker_keeps_where_its_exposure_comes_from() {
+    let mut room = Room::open(true).await;
+    let shown = |mode: wire::ExposureMode| {
+        move |reply: &ScreenGroupsReply| reply.exposure_mode == i32::from(mode)
+    };
+
+    room.take_exposure_from(ExposureMode::Group).await.unwrap();
+    assert!(room.store.current().tracker(super::UUID).is_none());
+    for (mode, wire) in [
+        (ExposureMode::Auto, wire::ExposureMode::Auto),
+        (ExposureMode::Fixed, wire::ExposureMode::Fixed),
+    ] {
+        room.take_exposure_from(mode).await.unwrap();
+        room.sees(shown(wire)).await;
+        let saved = room.store.current();
+        assert_eq!(saved.tracker(super::UUID).unwrap().exposure, mode);
+    }
+    assert_eq!(room.exposures(), []);
+
+    // The group had no exposure of its own, so it takes the tracker's: 100 µs at gain 5.
+    room.take_exposure_from(ExposureMode::Group).await.unwrap();
+    room.sees(shown(wire::ExposureMode::Group)).await;
+    assert_eq!(room.exposures(), [(1, 5)]);
 }
 
 #[tokio::test]

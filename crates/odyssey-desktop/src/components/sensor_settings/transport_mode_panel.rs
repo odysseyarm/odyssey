@@ -1,7 +1,5 @@
 //! The BLE or USB selector for trackers that can switch their events transport.
 
-use gpui::component::button::{Button, ButtonVariants as _};
-use gpui::component::{Disableable as _, Sizable as _};
 use gpui::{
     Context, IntoElement, ParentElement as _, Render, SharedString, Styled as _, Window, div,
 };
@@ -9,6 +7,7 @@ use odyssey_hub_common::device::{Device, EventsTransport};
 
 use super::op_status::{OpStatus, rpc_failure, status_line};
 use super::product_ids::supports_transport_switching;
+use crate::components::ui::{ButtonKind, button};
 use crate::hub::HubHandle;
 use crate::runtime;
 use crate::theme::palette;
@@ -136,16 +135,23 @@ impl Render for TransportModePanel {
         let key = &self.key;
         let mode_button = |name: &str, label: &'static str, usb_mode: bool| {
             let active = pending_usb == usb_mode;
-            let button = Button::new(SharedString::from(format!("transport-{name}-{key}")))
-                .label(label)
-                .small()
-                .disabled(self.switching || active)
-                .on_click(cx.listener(move |this, _, _, cx| this.switch_mode(usb_mode, cx)));
-            if active {
-                button.primary()
-            } else {
-                button.outline()
-            }
+            button(
+                SharedString::from(format!("transport-{name}-{key}")),
+                label,
+                if active {
+                    ButtonKind::Selected
+                } else {
+                    ButtonKind::Secondary
+                },
+                palette,
+            )
+            .small()
+            .disabled(self.switching)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if !active {
+                    this.switch_mode(usb_mode, cx);
+                }
+            }))
         };
 
         div()

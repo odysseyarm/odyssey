@@ -5,11 +5,13 @@ use odyssey_autocalib::camera::CameraInfo;
 use odyssey_common::MarkerPower;
 use odyssey_hub_common::config::MonitorKey;
 
-use super::init::{read_corrections, read_saved_screens};
+use super::init::read_corrections;
 use super::{CAMERA_POLL_INTERVAL, CameraList, Wizard};
 use crate::runtime;
 use crate::views::calibrate::automatic::kind::{self, DisplayKind, SizePlan};
-use crate::views::calibrate::automatic::screens::{SCREEN_COUNT, default_screen};
+use crate::views::calibrate::automatic::screens::{
+    SCREEN_COUNT, default_power, default_screen, high_power_screens, read_saved_screens,
+};
 use crate::views::calibrate::automatic::settings::{Entered, SizeError, SizeField, parse_entered};
 use crate::views::calibrate::automatic::worker::Command;
 
@@ -58,11 +60,13 @@ impl Wizard {
         kind::default_kind(remembered)
     }
 
-    /// The marker power Setup shows as chosen: the tech's answer, else the one that suits the
-    /// kind of display (high for a projector's long throw, low for a TV or monitor).
+    /// The marker power Setup shows as chosen: the tech's answer, else the one the screen had, else
+    /// the one that suits the kind of display (high for a projector's long throw, low for a TV or
+    /// monitor).
     pub(crate) fn marker_power(&self) -> MarkerPower {
+        let was_high = self.high_power[usize::from(self.screen_id())];
         self.power_choice
-            .unwrap_or_else(|| MarkerPower::suggested(self.kind() == DisplayKind::Projector))
+            .unwrap_or_else(|| default_power(was_high, self.kind() == DisplayKind::Projector))
     }
 
     /// Answers "How are the markers powered?".
@@ -159,10 +163,13 @@ impl Wizard {
     pub(super) fn refresh_saved_screens(cx: &mut Context<Self>) {
         Self::refresh_corrections(cx);
         let read = runtime::spawn(read_saved_screens());
+        let high_power = runtime::spawn(high_power_screens());
         cx.spawn(async move |this, cx| {
-            let found = read.await.ok().flatten().unwrap_or_default();
+            let found = read.await.unwrap_or_default();
+            let high_power = high_power.await.unwrap_or_default();
             let _ = this.update(cx, |this, cx| {
                 this.saved = found;
+                this.high_power = high_power;
                 cx.notify();
             });
         })

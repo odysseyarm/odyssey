@@ -81,7 +81,8 @@ pub(super) struct SettingsForm {
     pub(super) paj_wide_field: PajState,
     pub(super) pag: PagState,
     pag_loaded: Option<PagValues>,
-    pub(super) pag_force_current: bool,
+    /// Something was typed since the last load or write.
+    pub(super) edited: bool,
     pub(super) status: OpStatus,
     pub(super) loading: bool,
     pub(super) hydrated: bool,
@@ -142,7 +143,6 @@ pub(super) struct WriteJob {
     sensors: Option<SensorValues>,
     pag_loaded: Option<PagValues>,
     persist: bool,
-    force_exposure_gain: bool,
 }
 
 impl WriteJob {
@@ -182,7 +182,7 @@ impl SettingsForm {
     }
 
     /// Fills the form with factory values. Nothing reaches the device.
-    pub(super) fn restore_defaults(&mut self, sensors: Option<SensorFamily>, keep_exposure: bool) {
+    pub(super) fn restore_defaults(&mut self, sensors: Option<SensorFamily>) {
         if self.loading {
             return;
         }
@@ -194,18 +194,9 @@ impl SettingsForm {
                 self.paj_near_field = paj_load_defaults(NEAR_FIELD_PORT);
                 self.paj_wide_field = paj_load_defaults(WIDE_FIELD_PORT);
             }
-            Some(SensorFamily::Pag) => {
-                // Screen groups own exposure and gain, and the hub refuses writes to them.
-                let kept = (self.pag.exposure_us.clone(), self.pag.gain.clone());
-                self.pag = pag_load_defaults();
-                if keep_exposure {
-                    (self.pag.exposure_us, self.pag.gain) = kept;
-                } else {
-                    self.pag_loaded = None;
-                    self.pag_force_current = false;
-                }
-            }
+            Some(SensorFamily::Pag) => self.pag = pag_load_defaults(),
         }
+        self.edited = true;
         self.hydrated = true;
         self.status = OpStatus::Done(
             "Defaults filled in. To use them, select Try without saving or Save tracker settings."
@@ -246,7 +237,6 @@ impl SettingsForm {
             }
             Some(Ok(SensorFields::Pag(state))) => {
                 self.pag_loaded = pag_validate(&state).ok();
-                self.pag_force_current = false;
                 self.pag = state;
             }
             // A failed reload must not leave an apparently valid stale sensor
@@ -259,7 +249,6 @@ impl SettingsForm {
                 Some(SensorFamily::Pag) => {
                     self.pag = PagState::default();
                     self.pag_loaded = None;
-                    self.pag_force_current = false;
                 }
                 None => {}
             },
@@ -269,6 +258,7 @@ impl SettingsForm {
         self.status = outcome
             .failure
             .unwrap_or(OpStatus::Done("Current settings loaded".into()));
+        self.edited = false;
         self.loading = false;
     }
 
@@ -309,7 +299,6 @@ impl SettingsForm {
                 sensors,
                 pag_loaded: self.pag_loaded,
                 persist,
-                force_exposure_gain: self.pag_force_current,
             }),
             Err(issues) => {
                 self.status = invalid_status(&issues);
@@ -320,9 +309,11 @@ impl SettingsForm {
     }
 
     pub(super) fn finish_write(&mut self, status: OpStatus, written: Option<PagValues>) {
-        if matches!(status, OpStatus::Done(_)) && written.is_some() {
-            self.pag_loaded = written;
-            self.pag_force_current = false;
+        if matches!(status, OpStatus::Done(_)) {
+            self.edited = false;
+            if written.is_some() {
+                self.pag_loaded = written;
+            }
         }
         self.status = status;
         self.loading = false;
@@ -434,13 +425,7 @@ async fn try_write(job: WriteJob) -> Result<OpStatus, OpStatus> {
         .ok_or_else(|| not_connected("writing general config", "change the general settings"))?
         .device(job.device);
     // The hub rejects group-controlled registers before any other PAG or general setting changes.
-    write_sensors(
-        &client,
-        job.sensors,
-        job.pag_loaded.as_ref(),
-        job.force_exposure_gain,
-    )
-    .await?;
+    write_sensors(&client, job.sensors, job.pag_loaded.as_ref()).await?;
 
     write_general_config(&client, job.general)
         .await
@@ -470,7 +455,6 @@ async fn write_sensors(
     client: &DeviceClient,
     sensors: Option<SensorValues>,
     pag_loaded: Option<&PagValues>,
-    force_exposure_gain: bool,
 ) -> Result<(), OpStatus> {
     let sensor_failure = |error: eros::ErrorUnion| {
         write_failure(
@@ -492,7 +476,7 @@ async fn write_sensors(
             }
         }
         Some(SensorValues::Pag(values)) => {
-            pag_apply_to_device(client, &values, pag_loaded, force_exposure_gain)
+            pag_apply_to_device(client, &values, pag_loaded)
                 .await
                 .map_err(sensor_failure)?;
         }
@@ -545,7 +529,7 @@ mod tests {
             Ok(Some(SensorValues::Pag(_)))
         ));
         let mut invalid_pag = pag;
-        invalid_pag.exposure_us = "12701".into();
+        invalid_pag.fps = "0".into();
         assert!(
             SensorValues::validate(
                 Some(SensorFamily::Pag),

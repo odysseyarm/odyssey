@@ -5,7 +5,6 @@ mod camera_picker;
 mod flat_size;
 mod kind_chooser;
 mod projector_size;
-mod screen_number_picker;
 mod setup_step;
 mod size_box;
 mod size_section;

@@ -30,12 +30,12 @@ To use your own certificate, for example when the browser can't show the fingerp
 The sidebar has one page for each thing people come to do:
 
 - **Setup** chooses the display and tracker, then checks aim with Zero tracker. It shows a group switch when more than one group has screens.
-- **Screens** holds screen groups, the exposure each tracker uses for them, and every calibrated screen with its calibration history.
+- **Screens** holds screen groups, every exposure and gain a tracker uses, with or without a group, and every calibrated screen with its calibration history.
 - **Devices** holds connected trackers, then dongles and this computer's Bluetooth. Each one shows its own firmware, updates, pairings and settings. **Pair tracker** opens the pairing steps at the top of the page.
 - **Accessories** holds marker boards, which belong to a screen, and shot sensors, which belong to a tracker.
 - **Settings** holds everything about the app itself, and USB diagnostics for a device that doesn't show up on its own page.
 
-Calibration and Zero tracker open from Setup and have no sidebar entry. Zero tracker keeps zeroing, saving, undoing and removing together. The sight offset and shot delay are set once for a mount, so they come last. Put a new feature on the page for the thing it changes, and have other pages link to it instead of repeating its controls.
+Calibration and Zero tracker open from Setup and have no sidebar entry. Manual calibration asks its questions in the same order as automatic calibration, with the same words and pickers. Zero tracker keeps zeroing, saving, undoing and removing together. The sight offset and shot delay are set once for a mount, so they come last. Put a new feature on the page for the thing it changes, and have other pages link to it instead of repeating its controls.
 
 ## Screen groups
 
@@ -51,7 +51,9 @@ The hub keeps groups and calibrations consistent:
 - Marker power is fixed once a group exists. The last group can't be removed.
 - Removing a group moves each tracker that used it to the first group that has a screen.
 
-On the **Screens** page, start with **Use tracker's exposure**, or select **Edit exposure** to set exposure and gain. Applying a group turns off auto exposure and saves the settings for the selected tracker. From where you play, aim at each screen until it shows **Markers detected**. This confirms the tracker saw all six calibration markers there; repeat the check when the lighting or your position changes.
+On the **Screens** page, **Exposure** picks where the selected tracker takes its exposure and gain from: **From group**, **Auto**, which is experimental, or **Fixed**, which keeps one setting for every group. Older firmware offers only what it supports. The tracker settings on **Devices** link here instead of repeating the fields.
+
+For a group, start with **Save current exposure**, or select **Edit exposure** to set exposure and gain. Applying a group turns off auto exposure and saves the settings for the selected tracker. From where you play, aim at each screen until it shows **Markers detected**. This confirms the tracker saw all six calibration markers there; repeat the check when the lighting or your position changes.
 
 Applying a group's exposure requires firmware that supports fixed exposure presets. Other trackers can switch groups, but keep one exposure, so use the same marker wiring on every screen you want to track with them.
 

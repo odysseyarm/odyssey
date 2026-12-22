@@ -7,12 +7,11 @@ use odyssey_hub_common::config::{self, MonitorKey};
 #[cfg(all(test, feature = "sim"))]
 mod tests;
 
-use super::init::read_saved_screens;
 use super::{SavedInfo, Stage, Wizard};
 use crate::runtime;
 use crate::ui_state::UiStateWriter;
 use crate::views::calibrate::automatic::kind::DisplayKind;
-use crate::views::calibrate::automatic::screens::SCREEN_COUNT;
+use crate::views::calibrate::automatic::screens::{SCREEN_COUNT, read_saved_screens};
 use crate::views::calibrate::automatic::worker::Command;
 
 /// What a finished save leaves behind for the wizard to show.
@@ -53,7 +52,7 @@ async fn write_calibration(
     }
     Ok(Written {
         path: path.display().to_string(),
-        screens: read_saved_screens().await.unwrap_or([false; SCREEN_COUNT]),
+        screens: read_saved_screens().await,
     })
 }
 

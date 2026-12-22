@@ -5,7 +5,7 @@
 
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, AppContext as _, Context, Div, Entity,
+    Animation, AnimationExt as _, AnyElement, AppContext as _, Context, Div, Entity, EventEmitter,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled, Subscription, Window, div, pulsating_between, px,
 };
@@ -19,7 +19,7 @@ use crate::components::firmware_update::{
     FirmwareUpdateManager, UpdateTicker, device_firmware_update,
 };
 use crate::components::image_viewer::ImageViewer;
-use crate::components::sensor_settings::{SensorSettings, TransportModePanel};
+use crate::components::sensor_settings::{SensorSettings, SetExposure, TransportModePanel};
 use crate::components::ui::{ButtonKind, button};
 use crate::hub::Hub;
 use crate::runtime;
@@ -61,6 +61,8 @@ pub(super) struct ConnectedDeviceRow {
     _subscriptions: Vec<Subscription>,
 }
 
+impl EventEmitter<SetExposure> for ConnectedDeviceRow {}
+
 impl ConnectedDeviceRow {
     pub(super) fn new(
         device: Device,
@@ -84,6 +86,9 @@ impl ConnectedDeviceRow {
             // Battery and the net core reading arrive through the hub.
             cx.observe(&hub, |_, _, cx| cx.notify()),
             cx.observe(&manifest, |_, _, cx| cx.notify()),
+            cx.subscribe(&sensor_settings, |_, _, _: &SetExposure, cx| {
+                cx.emit(SetExposure);
+            }),
             cx.observe(&pairing, |_, _, cx| cx.notify()),
             cx.subscribe(&pairing, |this, _, _: &BondsChanged, cx| {
                 if let Some(bonds) = &this.bonds {
@@ -451,7 +456,7 @@ impl Render for ConnectedDeviceRow {
 }
 
 impl ConnectedDeviceRow {
-    /// What it pairs with and how it connects, then its camera and shot detection.
+    /// How it sees and detects shots, then how it connects and what it is paired with.
     fn settings(&self, p: &Palette, cx: &mut Context<'_, Self>) -> Div {
         let device = &self.device;
         let mut settings = div()
@@ -460,24 +465,7 @@ impl ConnectedDeviceRow {
             .gap_3()
             .border_t_1()
             .border_color(p.line)
-            .pt_3();
-        if let Some(bonds) = &self.bonds {
-            let (forget_all, status) = self.pairing.update(cx, |pairing, cx| {
-                (pairing.forget_all(p, cx), pairing.status().to_owned())
-            });
-            settings = settings.child(bonds.clone());
-            if bonds.read(cx).offers_forget_all() {
-                settings = settings.child(forget_all);
-            }
-            if !status.is_empty() {
-                settings = settings.child(div().text_xs().text_color(p.fg_muted).child(status));
-            }
-        }
-        settings = settings.child(self.transport_panel.clone());
-        if device.dfu != DfuMode::Application || device.control {
-            settings = settings.child(self.image_viewer.clone());
-        }
-        settings
+            .pt_3()
             .child(
                 if device.availability.camera_settings == Availability::Unavailable {
                     div()
@@ -490,12 +478,28 @@ impl ConnectedDeviceRow {
                 } else {
                     self.sensor_settings.clone().into_any_element()
                 },
-            )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(p.fg_muted)
-                    .child(format!("Address: {}", format_address(device.uuid))),
-            )
+            );
+        if device.dfu != DfuMode::Application || device.control {
+            settings = settings.child(self.image_viewer.clone());
+        }
+        settings = settings.child(self.transport_panel.clone());
+        if let Some(bonds) = &self.bonds {
+            let (forget_all, status) = self.pairing.update(cx, |pairing, cx| {
+                (pairing.forget_all(p, cx), pairing.status().to_owned())
+            });
+            settings = settings.child(bonds.clone());
+            if bonds.read(cx).offers_forget_all() {
+                settings = settings.child(forget_all);
+            }
+            if !status.is_empty() {
+                settings = settings.child(div().text_xs().text_color(p.fg_muted).child(status));
+            }
+        }
+        settings.child(
+            div()
+                .text_xs()
+                .text_color(p.fg_muted)
+                .child(format!("Address: {}", format_address(device.uuid))),
+        )
     }
 }

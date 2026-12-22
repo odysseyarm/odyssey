@@ -17,7 +17,9 @@ use crate::ui_state::UiStateWriter;
 use crate::views::calibrate::automatic::hand_measure::{HandMeasure, HandMeasureEvent};
 use crate::views::calibrate::automatic::kind::Finding;
 use crate::views::calibrate::automatic::pattern_window::PatternEvent;
-use crate::views::calibrate::automatic::screens::{SCREEN_COUNT, saved_screens};
+use crate::views::calibrate::automatic::screens::{
+    SCREEN_COUNT, high_power_screens, read_saved_screens,
+};
 use crate::views::calibrate::automatic::settings::SizeField;
 use crate::views::calibrate::automatic::worker::{
     Backend, DEMO_DIAGONAL_IN, Event, Worker, demo_scene,
@@ -101,6 +103,7 @@ impl Wizard {
             selected,
             screen_choice: args.screen_id,
             saved: [false; SCREEN_COUNT],
+            high_power: [false; SCREEN_COUNT],
             corrections: vec![Vec::new(); SCREEN_COUNT],
             ui_state: UiState::default(),
             ui_state_writer: cx.global::<UiStateWriter>().clone(),
@@ -202,12 +205,15 @@ impl Wizard {
             }
             let state = runtime::spawn(async { config::ui_state_async().await.into_value() });
             let saved = runtime::spawn(read_saved_screens());
+            let high_power = runtime::spawn(high_power_screens());
             let (Ok(state), Ok(saved)) = (state.await, saved.await) else {
                 return;
             };
+            let high_power = high_power.await.unwrap_or_default();
             let _ = this.update(cx, |this, cx| {
                 this.ui_state = state;
-                this.saved = saved.unwrap_or([false; SCREEN_COUNT]);
+                this.high_power = high_power;
+                this.saved = saved;
                 this.setup_ready = true;
                 Self::refresh_corrections(cx);
                 cx.notify();
@@ -245,14 +251,6 @@ impl Wizard {
         self.finding = None;
         self.finding_task = key.map(|key| Self::finding_task(key, self.demo, cx));
     }
-}
-
-pub(super) async fn read_saved_screens() -> Option<[bool; SCREEN_COUNT]> {
-    tokio::task::spawn_blocking(|| {
-        config::screens_dir().map_or([false; SCREEN_COUNT], |dir| saved_screens(&dir))
-    })
-    .await
-    .ok()
 }
 
 /// The hub's automatic corrections for every screen that has a calibration file.

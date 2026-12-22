@@ -33,6 +33,7 @@ pub(super) fn bind_text(
         move |this, input, event: &InputEvent, _, cx| {
             if matches!(event, InputEvent::Change) {
                 *slot(&mut this.form) = input.read(cx).value().to_string();
+                this.form.edited = true;
                 cx.notify();
             }
         },
@@ -60,6 +61,7 @@ pub(super) fn bind_select(
             };
             if let Some(index) = choices.iter().position(|option| option == chosen) {
                 *slot(&mut this.form) = index.to_string();
+                this.form.edited = true;
                 cx.notify();
             }
         },

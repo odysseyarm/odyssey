@@ -187,7 +187,7 @@ pub enum ExposureMode {
     Group,
     /// The firmware's auto exposure.
     Auto,
-    /// The tracker's own exposure and gain, set in Tracker settings.
+    /// The tracker's own exposure and gain, whichever group it follows.
     Fixed,
 }
 

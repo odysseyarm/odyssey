@@ -380,19 +380,17 @@ impl DeviceHandler {
         if self.held_exposure.is_some() {
             return Err("A calibration controls this tracker's exposure right now.".into());
         }
-        let Some(mut saved) = self.screen_groups.saved().cloned() else {
-            return match mode {
-                ExposureMode::Group => Ok(()),
-                _ => {
-                    self.set_firmware_auto_exposure(mode == ExposureMode::Auto)
-                        .await
-                }
-            };
-        };
-        if mode == ExposureMode::Group {
-            let Some(active) = self.screen_groups.active().map(|group| group.id) else {
-                return Err("Calibrate a screen first.".into());
-            };
+        let saved = self.screen_groups.saved().cloned();
+        if saved.is_none() && mode == ExposureMode::Group {
+            // Nothing was chosen yet, so the tracker already follows the group.
+            return Ok(());
+        }
+        let mut saved = saved.unwrap_or_else(|| TrackerGroups::new(self.device.uuid));
+        // Without a calibrated screen no group can supply an exposure yet, so only the choice is
+        // saved, and the tracker keeps its own until then.
+        if mode == ExposureMode::Group
+            && let Some(active) = self.screen_groups.active().map(|group| group.id)
+        {
             return self
                 .activate_screen_group(GroupChoice::Id(active), None)
                 .await;

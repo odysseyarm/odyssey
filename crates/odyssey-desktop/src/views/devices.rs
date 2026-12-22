@@ -20,8 +20,10 @@ use self::firmware_state::FirmwareManifestModel;
 use self::pairing::PairingControls;
 use crate::components::firmware_update::FirmwareUpdateManager;
 use crate::components::page::page;
+use crate::components::sensor_settings::SetExposure;
 use crate::hub::{Hub, HubHandle};
 use crate::theme;
+use crate::workspace::WorkspaceHandle;
 
 /// The font of ids and addresses.
 const MONO_FONT: &str = if cfg!(windows) {
@@ -34,6 +36,8 @@ const MONO_FONT: &str = if cfg!(windows) {
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum DevicesEvent {
     Accessories,
+    /// Screens, where the selected tracker's exposure is set.
+    Exposure,
     /// The USB diagnostics in Settings, for a device that doesn't show up here.
     UsbDiagnostics,
 }
@@ -104,6 +108,12 @@ impl DevicesView {
                 cx.new(|cx| ConnectedDeviceRow::new(device, hub, manifest, manager, window, cx));
             // The pairing steps show the row's pairing too.
             cx.observe(&row, |_, _, cx| cx.notify()).detach();
+            cx.subscribe(&row, move |_, _, _: &SetExposure, cx| {
+                let workspace = cx.global::<WorkspaceHandle>().0.clone();
+                workspace.update(cx, |workspace, cx| workspace.select_device(uuid, cx));
+                cx.emit(DevicesEvent::Exposure);
+            })
+            .detach();
             self.rows.insert(uuid, row);
         }
     }
