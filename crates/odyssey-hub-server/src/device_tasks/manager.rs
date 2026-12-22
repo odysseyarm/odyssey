@@ -601,7 +601,9 @@ impl UsbDeviceManager {
 mod tests {
     use arc_swap::ArcSwap;
     use arrayvec::ArrayVec;
-    use odyssey_sim::{Command, DONGLE_UUID, Simulator, Target, UNIT_UUID, dongle_uuid, unit_uuid};
+    use odyssey_sim::{
+        Command, DONGLE_UUID, Simulator, Target, UNIT_UUID, accessory_uuid, dongle_uuid, unit_uuid,
+    };
     use tokio::sync::RwLock;
 
     use super::*;
@@ -684,6 +686,102 @@ mod tests {
                 break;
             }
         }
+        manager.abort();
+    }
+
+    #[tokio::test]
+    async fn a_simulated_marker_board_pairs_through_the_dongle_and_lights_on_demand() {
+        use odyssey_hub_common::accessory::{AccessoryInfo, AccessoryRadio, AccessoryType};
+
+        use crate::accessories::{AccessoryRadios, MarkerDemand, accessory_manager};
+
+        const SCREEN: u8 = 2;
+        let board = accessory_uuid(0);
+        let simulator = Simulator::new();
+        let control = simulator.handle();
+        let (message_channel, mut messages) = mpsc::channel(64);
+        let events = broadcast::channel(16).0;
+        let manager = tokio::spawn(device_tasks(
+            message_channel,
+            Arc::new(ArcSwap::from_pointee(ArrayVec::default())),
+            crate::screen_group_store::ScreenGroupStore::default(),
+            Arc::new(Mutex::new(HashMap::default())),
+            Arc::new(RwLock::new(HashMap::default())),
+            Arc::new(RwLock::new(HashMap::default())),
+            events.clone(),
+            Simulation {
+                simulator: Some(simulator),
+                discovery: false,
+            },
+        ));
+        control
+            .execute(Command::DongleUsb { plugged: true })
+            .await
+            .unwrap();
+        control
+            .execute(Command::MarkerPairing { uuid: board })
+            .await
+            .unwrap();
+        let dongles = crate::dongle_list::DongleList::default();
+        let (dongle, commands) = loop {
+            if let Message::DongleConnect(dongle, commands) = next(&mut messages).await {
+                break (dongle, commands);
+            }
+        };
+        let radio = AccessoryRadio::Dongle {
+            id: dongle.id.clone(),
+        };
+        dongles.upsert(dongle, commands);
+
+        let demand = MarkerDemand::default();
+        let (radios, commands) = AccessoryRadios::new();
+        let (configured, info) = tokio::sync::watch::channel(HashMap::default());
+        let accessories = tokio::spawn(accessory_manager(
+            events,
+            info,
+            broadcast::channel(16).0,
+            crate::device_list::DeviceList::default(),
+            Arc::default(),
+            demand.subscribe(),
+            dongles,
+            radios.clone(),
+            commands,
+            false,
+            tokio_util::sync::CancellationToken::new(),
+        ));
+        let mut nearby = radios.snapshots.subscribe();
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            nearby.wait_for(|radios| {
+                radios
+                    .iter()
+                    .any(|radio| radio.nearby.iter().any(|found| found.address == board))
+            }),
+        )
+        .await
+        .expect("the dongle finds the board")
+        .unwrap();
+
+        let info = AccessoryInfo {
+            screen_id: Some(SCREEN),
+            radio,
+            ..AccessoryInfo::with_defaults("Board", AccessoryType::MarkerControlBoard)
+        };
+        radios.enroll(board, info.clone()).await.unwrap();
+        configured.send_replace([(board, info)].into());
+        let mut state = control.subscribe();
+        for expected in [true, false] {
+            let held = expected.then(|| demand.acquire(Some(SCREEN)));
+            tokio::time::timeout(
+                Duration::from_secs(5),
+                state.wait_for(|state| state.accessory(board).unwrap().lit == expected),
+            )
+            .await
+            .expect("the board follows the demand")
+            .unwrap();
+            drop(held);
+        }
+        accessories.abort();
         manager.abort();
     }
 }

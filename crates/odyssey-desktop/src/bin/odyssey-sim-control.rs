@@ -23,7 +23,7 @@ use gpui::{
 };
 use odyssey_hub_server::sim::Control;
 use odyssey_sim::{
-    Command, ScenarioStep, Snapshot, Target, Uuid, dongle_uuid, unit_uuid, uuid_text,
+    AccessoryKind, Command, ScenarioStep, Snapshot, Target, Uuid, dongle_uuid, unit_uuid, uuid_text,
 };
 
 const USAGE: &str = r#"Odyssey simulator controls (requires a running simulator-enabled hub)
@@ -54,7 +54,10 @@ Example:
 ]
 
 Commands: add_unit {uuid}, remove_unit {uuid}, add_dongle {uuid},
-remove_dongle {uuid} (addresses are twelve hex digits starting 53494d),
+remove_dongle {uuid}, add_accessory {uuid,kind} (kind: marker_board, dry_fire_mag or
+mantis_x), remove_accessory {uuid} (addresses are twelve hex digits starting 53494d),
+accessory_range {uuid,in_range}, accessory_shot {uuid}, marker_pairing {uuid} (opens a
+marker board's pairing window for three minutes),
 unit_usb {plugged}, dongle_usb {plugged}, ble_range {in_range},
 pair {timeout_ms}, cancel_pairing, clear_bonds, screens {screens},
 pose {position_m:[x,y,z],orientation_xyzw:[x,y,z,w],at_ms?} (at_ms: simulator time to be there; default now), aim {x,y} (normalized
@@ -491,6 +494,10 @@ impl Render for Controls {
         let dongle_usb = dongle.is_some_and(|dongle| dongle.usb);
         let in_range = unit.is_some_and(|unit| unit.ble_in_range);
         let known = known.is_some();
+        let accessories = self
+            .snapshot
+            .as_ref()
+            .map_or_else(Vec::new, |state| state.accessories.clone());
         let state_text = match self.snapshot.as_ref() {
             Some(state) => serde_json::to_string_pretty(state)
                 .unwrap_or_else(|error| format!("Cannot display state: {error}")),
@@ -668,6 +675,60 @@ impl Render for Controls {
                                             .on_click(cx.listener(fixed(Command::ClearBonds))),
                                     ),
                             ),
+                    ))
+                    .child(group(
+                        "Accessories",
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .children(accessories.into_iter().enumerate().map(
+                                |(index, accessory)| {
+                                    let uuid = accessory.uuid;
+                                    let (name, action, command) = match accessory.kind {
+                                        AccessoryKind::MarkerBoard => (
+                                            "Marker board",
+                                            "Open pairing window",
+                                            Command::MarkerPairing { uuid },
+                                        ),
+                                        AccessoryKind::DryFireMag => (
+                                            "DryFireMag",
+                                            "Trigger shot",
+                                            Command::AccessoryShot { uuid },
+                                        ),
+                                        AccessoryKind::MantisX => (
+                                            "MantisX",
+                                            "Trigger shot",
+                                            Command::AccessoryShot { uuid },
+                                        ),
+                                    };
+                                    row()
+                                        .child(
+                                            Checkbox::new(("accessory-range", index))
+                                                .label(format!(
+                                                    "{name} {} in range",
+                                                    uuid_text::format(&uuid)
+                                                ))
+                                                .checked(accessory.in_range)
+                                                .disabled(!known)
+                                                .on_click(cx.listener(
+                                                    move |this, checked: &bool, _, _| {
+                                                        this.send(Command::AccessoryRange {
+                                                            uuid,
+                                                            in_range: *checked,
+                                                        });
+                                                    },
+                                                )),
+                                        )
+                                        .child(
+                                            Button::new(("accessory-action", index))
+                                                .label(action)
+                                                .small()
+                                                .disabled(!known)
+                                                .on_click(cx.listener(fixed(command))),
+                                        )
+                                },
+                            )),
                     ))
                     .child(group(
                         "Aim and trigger",

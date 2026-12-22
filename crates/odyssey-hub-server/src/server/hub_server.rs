@@ -272,6 +272,19 @@ fn dongle_list_reply_from(dongles: &[DongleInfo]) -> DongleListReply {
     }
 }
 
+/// Saves the configured accessories, leaving simulated ones out of the user's own files.
+pub(super) async fn save_accessory_info(
+    info: &AccessoryInfoMap,
+) -> Result<(), common::config::ConfigError> {
+    #[cfg(feature = "sim")]
+    let info = &info
+        .iter()
+        .filter(|(address, _)| crate::sim::persists(**address))
+        .map(|(address, info)| (*address, info.clone()))
+        .collect();
+    common::config::accessory_map_save_async(info).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

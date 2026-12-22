@@ -13,16 +13,19 @@ use odyssey_protocol::v1::{
 };
 use tokio::sync::{broadcast, mpsc};
 
+use super::accessory::{self, Accessories, Accessory};
 use super::dongle::Dongle;
 use super::unit::{Io, Link, Unit};
 use super::world::World;
 use super::{
-    Command, DONGLE_UUID, SensorModel, SimError, Snapshot, Target, UNIT_UUID, Uuid, is_simulated,
+    AccessoryKind, Command, DONGLE_UUID, SensorModel, SimError, Snapshot, Target, UNIT_UUID, Uuid,
+    accessory_uuid, is_simulated,
 };
 use crate::dataset::ScenePose;
 
 const MAX_UNITS: usize = 32;
 const MAX_DONGLES: usize = 8;
+const MAX_ACCESSORIES: usize = 16;
 const BOND_KEY: [u8; 16] = [0x53; 16];
 
 pub(crate) struct Errors {
@@ -55,6 +58,7 @@ pub(crate) struct Model {
     pub(crate) time_ms: u64,
     pub(crate) units: BTreeMap<Uuid, Unit>,
     pub(crate) dongles: BTreeMap<Uuid, Dongle>,
+    pub(crate) accessories: Accessories,
     world: World,
     sensor: SensorModel,
     pub(crate) errors: Errors,
@@ -67,6 +71,15 @@ impl Model {
             time_ms: 0,
             units: BTreeMap::from([(UNIT_UUID, Unit::new(UNIT_UUID, sensor_model, &world))]),
             dongles: BTreeMap::from([(DONGLE_UUID, Dongle::new(DONGLE_UUID))]),
+            accessories: (0..)
+                .map(accessory_uuid)
+                .zip([
+                    AccessoryKind::MarkerBoard,
+                    AccessoryKind::DryFireMag,
+                    AccessoryKind::MantisX,
+                ])
+                .map(|(uuid, kind)| (uuid, Accessory::new(uuid, kind)))
+                .collect(),
             world,
             sensor: sensor_model,
             errors: Errors {
@@ -89,6 +102,16 @@ impl Model {
             .resize_with(self.dongles.len(), Default::default);
         for (state, dongle) in snapshot.dongles.iter_mut().zip(self.dongles.values()) {
             dongle.write(state);
+        }
+        snapshot
+            .accessories
+            .resize_with(self.accessories.len(), Default::default);
+        for (state, accessory) in snapshot
+            .accessories
+            .iter_mut()
+            .zip(self.accessories.values())
+        {
+            accessory.write(state, self.time_ms);
         }
         snapshot.last_error.clone_from(&self.errors.last);
     }
@@ -143,10 +166,29 @@ impl Model {
                 "a simulated address starts with 53494d",
             ));
         }
-        if self.units.contains_key(&uuid) || self.dongles.contains_key(&uuid) {
+        if self.units.contains_key(&uuid)
+            || self.dongles.contains_key(&uuid)
+            || self.accessories.contains_key(&uuid)
+        {
             return Err(SimError::InvalidInput("the address is already in use"));
         }
         Ok(())
+    }
+
+    fn accessory_mut(&mut self, uuid: Uuid) -> Result<&mut Accessory, SimError> {
+        self.accessories
+            .get_mut(&uuid)
+            .ok_or(SimError::InvalidInput("no such accessory"))
+    }
+
+    /// Drops the accessory's connection, if it has one, and tells the dongle's host.
+    fn drop_accessory(&mut self, uuid: Uuid) {
+        let dongle = self.accessories.get_mut(&uuid).and_then(Accessory::unlink);
+        if let Some(dongle) = dongle.and_then(|dongle| self.dongles.get(&dongle)) {
+            for message in accessory::dropped(uuid) {
+                dongle.emit(&message, &mut self.errors);
+            }
+        }
     }
 
     /// A transfer the host sent over the unit's USB endpoint.
@@ -166,7 +208,13 @@ impl Model {
             }
             match item {
                 Item::Message(HostToDongle::Request { id, body }) => {
-                    dongle.request(id, body, self.time_ms, &mut self.errors);
+                    dongle.request(
+                        id,
+                        body,
+                        &mut self.accessories,
+                        self.time_ms,
+                        &mut self.errors,
+                    );
                 }
                 Item::Message(HostToDongle::Relay {
                     unit,
@@ -230,6 +278,35 @@ impl Model {
                 self.dongles
                     .remove(&uuid)
                     .ok_or(SimError::InvalidInput("no such dongle"))?;
+            }
+            Command::AddAccessory { uuid, kind } => {
+                self.check_new(uuid)?;
+                if self.accessories.len() >= MAX_ACCESSORIES {
+                    return Err(SimError::InvalidInput("too many accessories"));
+                }
+                self.accessories.insert(uuid, Accessory::new(uuid, kind));
+            }
+            Command::RemoveAccessory { uuid } => {
+                self.accessory_mut(uuid)?;
+                self.drop_accessory(uuid);
+                self.accessories.remove(&uuid);
+            }
+            Command::AccessoryRange { uuid, in_range } => {
+                self.accessory_mut(uuid)?.in_range = in_range;
+                if !in_range {
+                    self.drop_accessory(uuid);
+                }
+            }
+            Command::AccessoryShot { uuid } => {
+                let accessory = self.accessory_mut(uuid)?;
+                let (event, link) = (accessory.shot()?, accessory.session());
+                if let Some(dongle) = link.and_then(|(dongle, _)| self.dongles.get(&dongle)) {
+                    dongle.emit(&DongleToHost::AccessoryEvent(event), &mut self.errors);
+                }
+            }
+            Command::MarkerPairing { uuid } => {
+                let now_ms = self.time_ms;
+                self.accessory_mut(uuid)?.open_pairing(now_ms)?;
             }
             Command::UnitUsb { plugged } => {
                 self.on_unit(target, |unit, _| unit.set_plugged(plugged))?;
@@ -371,6 +448,16 @@ impl Model {
             });
             dongle.emit(&paired, &mut self.errors);
         }
+        for accessory in self.accessories.values_mut() {
+            let open = accessory.session().is_none_or(|session| {
+                self.dongles
+                    .get(&session.0)
+                    .is_some_and(|dongle| dongle.session() == session)
+            });
+            if !open {
+                accessory.unlink();
+            }
+        }
         for unit in self.units.values_mut() {
             let dongle = unit
                 .bond
@@ -411,12 +498,21 @@ impl Model {
         for unit in self.units.values_mut() {
             unit.advance(dt_s, time, &mut self.errors);
         }
+        for accessory in self.accessories.values_mut() {
+            accessory.advance(time);
+        }
         for dongle in self.dongles.values_mut() {
             if dongle
                 .pairing_deadline
                 .is_some_and(|deadline| deadline <= time)
             {
                 dongle.cancel_pairing(PairingError::Timeout, &mut self.errors);
+            }
+            if dongle.next_advertisement.is_some_and(|due| due <= time) {
+                dongle.next_advertisement = Some(time.saturating_add(accessory::ADVERTISE_MS));
+                for message in Dongle::advertisements(&self.accessories, time) {
+                    dongle.emit(&message, &mut self.errors);
+                }
             }
         }
         self.reconcile();
@@ -437,13 +533,17 @@ impl Model {
 
 #[cfg(test)]
 mod tests {
-    use odyssey_protocol::accessory::{self, Profile};
+    use odyssey_protocol::accessory::{
+        self, Command as AccessoryCommand, Error as AccessoryError, Event as AccessoryEvent,
+        Profile, Reply, Request as AccessoryRequest,
+    };
     use odyssey_protocol::image::{ImageCommand, ImageStatusCode, ImageStreamConfig};
+    use odyssey_protocol::marker_control::Mode;
     use odyssey_protocol::v1::{
         BLE_SDU, Capabilities, DONGLE_RX, DeviceKind, DongleRequest, DongleResponse, HostHello,
-        Request, Response, Stream, StreamAction, StreamUpdate, UnitMsg,
+        MarkerOtaExchange, Request, Response, Stream, StreamAction, StreamUpdate, UnitMsg,
     };
-    use odyssey_protocol::{List, Port};
+    use odyssey_protocol::{List, Port, ota};
 
     use super::super::transfer::{ToHost, encode, encode_request, read_all};
     use super::super::{dongle_uuid, unit_uuid};
@@ -514,7 +614,13 @@ mod tests {
                 for item in Reader::<HostToDongle>::new(Channel::Control, &transfer) {
                     match item {
                         Item::Message(HostToDongle::Request { id, body }) => {
-                            bridge.request(id, body, model.time_ms, &mut model.errors);
+                            bridge.request(
+                                id,
+                                body,
+                                &mut model.accessories,
+                                model.time_ms,
+                                &mut model.errors,
+                            );
                         }
                         Item::Message(HostToDongle::Relay {
                             unit,
@@ -617,6 +723,7 @@ mod tests {
         assert_eq!(hello.serial, DONGLE_UUID);
         assert_eq!(hello.protocol, odyssey_protocol::DEVICE_PROTOCOL);
         assert_eq!(usize::from(hello.max_message), DONGLE_RX);
+        assert!(hello.firmware_version.known().is_some());
     }
 
     #[test]
@@ -741,60 +848,318 @@ mod tests {
         );
     }
 
-    #[test]
-    fn tracker_only_dongle_rejects_accessory_commands_without_timeout() {
-        let mut model = model();
-        let mut transfers = plugged_dongle(&mut model);
-        model.mux_transfer(
-            DONGLE_UUID,
-            &dongle_request(1, DongleRequest::Hello(host_hello())),
-        );
-        from_dongle(&mut transfers);
-        let address = [2, 0, 0, 0, 0, 1];
-        let commands = [
-            accessory::Command::Capabilities(),
-            accessory::Command::Scan { enabled: true },
-            accessory::Command::Connect {
-                address,
-                profile: Profile::MarkerControlBoard,
-                enroll: true,
-            },
-            accessory::Command::Disconnect { address },
-            accessory::Command::MarkerDemand {
-                address,
-                active: true,
-            },
-            accessory::Command::MarkerMode {
-                address,
-                mode: odyssey_protocol::marker_control::Mode::Auto,
-            },
-        ];
-        for (request_id, command) in (1_u16..).zip(commands) {
+    /// The host's side of a dongle that has answered `Hello`.
+    struct Host {
+        model: Model,
+        transfers: mpsc::Receiver<ToHost>,
+    }
+
+    const BOARD: Uuid = accessory_uuid(0);
+    const MAG: Uuid = accessory_uuid(1);
+    const MANTIS: Uuid = accessory_uuid(2);
+
+    impl Host {
+        fn new() -> Self {
+            let mut model = model();
+            let transfers = plugged_dongle(&mut model);
+            let mut host = Self { model, transfers };
+            host.request(DongleRequest::Hello(host_hello()));
+            host
+        }
+
+        fn request(&mut self, body: DongleRequest) -> Vec<DongleToHost> {
+            self.model
+                .mux_transfer(DONGLE_UUID, &dongle_request(1, body));
+            from_dongle(&mut self.transfers)
+        }
+
+        fn run(&mut self, command: Command) -> Vec<AccessoryEvent> {
+            run(&mut self.model, Target::default(), command);
+            self.events()
+        }
+
+        fn events(&mut self) -> Vec<AccessoryEvent> {
+            accessory_events(from_dongle(&mut self.transfers))
+        }
+
+        /// The completion of `command` and the events that came with it.
+        fn accessory(
+            &mut self,
+            command: AccessoryCommand,
+        ) -> (Result<Reply, AccessoryError>, Vec<AccessoryEvent>) {
             // The completion carries the accessory request's own id, not the wire request id.
-            let id = u32::from(request_id) * 7;
-            let request = accessory::Request { id, command };
-            let transfer = dongle_request(request_id, DongleRequest::Accessory(request));
-            model.mux_transfer(DONGLE_UUID, &transfer);
-            let messages = from_dongle(&mut transfers);
-            let [
-                DongleToHost::Response {
-                    id: answered,
-                    result: Ok(DongleResponse::Ok),
-                    ..
-                },
-                DongleToHost::AccessoryCompletion(completion),
-            ] = messages.as_slice()
-            else {
-                panic!("accessory request must be queued and completed: {messages:?}");
-            };
-            assert_eq!(*answered, request_id, "{command:?}");
-            assert_eq!(completion.id, id, "{command:?}");
-            assert_eq!(
-                completion.result,
-                Err(accessory::Error::Unsupported),
+            let request = AccessoryRequest { id: 700, command };
+            let mut messages = self.request(DongleRequest::Accessory(request));
+            assert!(
+                matches!(
+                    messages.remove(0),
+                    DongleToHost::Response {
+                        id: 1,
+                        result: Ok(DongleResponse::Ok),
+                        ..
+                    }
+                ),
                 "{command:?}"
             );
+            let at = messages
+                .iter()
+                .position(|message| matches!(message, DongleToHost::AccessoryCompletion(_)))
+                .expect("every accessory request completes");
+            let DongleToHost::AccessoryCompletion(completion) = messages.remove(at) else {
+                unreachable!()
+            };
+            assert_eq!(completion.id, 700);
+            (completion.result, accessory_events(messages))
         }
+
+        fn connect(
+            &mut self,
+            address: Uuid,
+            profile: Profile,
+            enroll: bool,
+        ) -> Result<Reply, AccessoryError> {
+            self.accessory(AccessoryCommand::Connect {
+                address,
+                profile,
+                enroll,
+            })
+            .0
+        }
+    }
+
+    fn accessory_events(messages: Vec<DongleToHost>) -> Vec<AccessoryEvent> {
+        messages
+            .into_iter()
+            .map(|message| match message {
+                DongleToHost::AccessoryEvent(event) => event,
+                other => panic!("not an accessory event: {other:?}"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_scanning_dongle_reports_every_accessory_in_range_until_it_connects() {
+        let discovered = |events: Vec<AccessoryEvent>| -> Vec<Uuid> {
+            events
+                .into_iter()
+                .filter_map(|event| match event {
+                    AccessoryEvent::Discovered { address, .. } => Some(address),
+                    _ => None,
+                })
+                .collect()
+        };
+        let mut host = Host::new();
+        assert_eq!(host.run(Command::Advance { millis: 2000 }), Vec::new());
+        let (result, events) = host.accessory(AccessoryCommand::Scan { enabled: true });
+        assert_eq!(result, Ok(Reply::Done()));
+        assert_eq!(discovered(events), [BOARD, MAG, MANTIS]);
+
+        host.connect(MAG, Profile::DryFireMag, false).unwrap();
+        host.run(Command::AccessoryRange {
+            uuid: MANTIS,
+            in_range: false,
+        });
+        let events = host.run(Command::Advance { millis: 1000 });
+        assert_eq!(discovered(events), [BOARD]);
+
+        host.accessory(AccessoryCommand::Scan { enabled: false })
+            .0
+            .unwrap();
+        assert_eq!(host.run(Command::Advance { millis: 2000 }), Vec::new());
+    }
+
+    #[test]
+    fn a_marker_board_bonds_only_while_its_pairing_window_is_open() {
+        let board = |enroll| (BOARD, Profile::MarkerControlBoard, enroll);
+        let mut host = Host::new();
+        let connect =
+            |host: &mut Host, (address, profile, enroll)| host.connect(address, profile, enroll);
+        for enroll in [false, true] {
+            assert_eq!(
+                connect(&mut host, board(enroll)),
+                Err(AccessoryError::Security)
+            );
+        }
+        host.run(Command::MarkerPairing { uuid: BOARD });
+        host.run(Command::Advance { millis: 180_000 });
+        assert_eq!(
+            connect(&mut host, board(true)),
+            Err(AccessoryError::Security)
+        );
+
+        host.run(Command::MarkerPairing { uuid: BOARD });
+        assert_eq!(connect(&mut host, board(true)), Ok(Reply::Done()));
+        assert_eq!(connect(&mut host, board(false)), Err(AccessoryError::Busy));
+        let (result, events) = host.accessory(AccessoryCommand::Disconnect { address: BOARD });
+        assert_eq!(result, Ok(Reply::Done()));
+        assert!(matches!(
+            events.as_slice(),
+            [
+                AccessoryEvent::Error {
+                    error: AccessoryError::Disconnected,
+                    ..
+                },
+                AccessoryEvent::Disconnected { .. }
+            ]
+        ));
+        // The bond outlives the connection.
+        assert_eq!(connect(&mut host, board(false)), Ok(Reply::Done()));
+    }
+
+    #[test]
+    fn a_marker_board_lights_while_demanded_and_follows_its_mode() {
+        let mut host = Host::new();
+        let lit = |host: &Host| {
+            let mut snapshot = Snapshot::default();
+            host.model.publish(&mut snapshot);
+            snapshot.accessory(BOARD).unwrap().lit
+        };
+        let demand = AccessoryCommand::MarkerDemand {
+            address: BOARD,
+            active: true,
+        };
+        assert_eq!(host.accessory(demand).0, Err(AccessoryError::NotConnected));
+        host.run(Command::MarkerPairing { uuid: BOARD });
+        host.connect(BOARD, Profile::MarkerControlBoard, true)
+            .unwrap();
+
+        host.accessory(demand).0.unwrap();
+        host.run(Command::Advance { millis: 5990 });
+        assert!(lit(&host));
+        host.run(Command::Advance { millis: 10 });
+        assert!(!lit(&host), "an unrenewed demand expires");
+
+        for (mode, expected) in [(Mode::On, true), (Mode::Off, false)] {
+            let set = AccessoryCommand::MarkerMode {
+                address: BOARD,
+                mode,
+            };
+            host.accessory(set).0.unwrap();
+            host.accessory(demand).0.unwrap();
+            assert_eq!(lit(&host), expected, "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn a_marker_board_reports_its_firmware_but_takes_no_image() {
+        let mut host = Host::new();
+        let exchange = |request: ota::Request<'_>| {
+            let mut frame = [0; ota::MAX_FRAME];
+            let len = request.encode(&mut frame).unwrap();
+            let mut bytes = List::default();
+            bytes.0.extend_from_slice(&frame[..len]).unwrap();
+            DongleRequest::MarkerOta(MarkerOtaExchange {
+                address: BOARD,
+                frame: bytes,
+            })
+        };
+        let answer = |messages: Vec<DongleToHost>| match messages.as_slice() {
+            [DongleToHost::Response { result, .. }] => result.clone(),
+            other => panic!("one answer: {other:?}"),
+        };
+        assert!(matches!(
+            answer(host.request(exchange(ota::Request::Query))),
+            Err(Error::InvalidArgument)
+        ));
+        host.run(Command::MarkerPairing { uuid: BOARD });
+        host.connect(BOARD, Profile::MarkerControlBoard, true)
+            .unwrap();
+        let begin = ota::Request::Begin {
+            image: ota::Image::Application,
+            size: 4,
+            crc32: 0,
+        };
+        for (request, expected) in [
+            (ota::Request::Query, ota::Code::Ok),
+            (begin, ota::Code::Unsupported),
+        ] {
+            let Ok(DongleResponse::MarkerOta(reply)) = answer(host.request(exchange(request)))
+            else {
+                panic!("a connected board answers {request:?}");
+            };
+            assert!(reply.firmware_version.known().is_some());
+            let status = ota::Status::decode(&reply.status.unwrap()).unwrap();
+            assert_eq!((status.error, status.supported), (expected, 0));
+        }
+    }
+
+    #[test]
+    fn a_connected_accessory_reports_shots_and_its_loss() {
+        let mut host = Host::new();
+        let shot = Command::AccessoryShot { uuid: MANTIS };
+        host.model
+            .command(Target::default(), shot.clone())
+            .unwrap_err();
+        assert_eq!(
+            host.connect(MANTIS, Profile::DryFireMag, false),
+            Err(AccessoryError::InvalidProfile)
+        );
+        host.connect(MANTIS, Profile::MantisX, false).unwrap();
+        let events = host.run(shot.clone());
+        assert!(
+            matches!(events.as_slice(), [AccessoryEvent::Notification { address: MANTIS, data, .. }]
+                if data.0.as_slice() == [accessory::MANTIS_SHOT_MARKER]),
+            "{events:?}"
+        );
+        let events = host.run(Command::AccessoryRange {
+            uuid: MANTIS,
+            in_range: false,
+        });
+        assert!(matches!(
+            events.last(),
+            Some(AccessoryEvent::Disconnected { address: MANTIS })
+        ));
+        assert_eq!(
+            host.connect(MANTIS, Profile::MantisX, false),
+            Err(AccessoryError::UnknownPeer)
+        );
+    }
+
+    #[test]
+    fn accessories_have_their_own_connection_slots() {
+        let mut host = Host::new();
+        for index in 1..=4 {
+            if index > 2 {
+                host.run(Command::AddAccessory {
+                    uuid: accessory_uuid(index),
+                    kind: AccessoryKind::DryFireMag,
+                });
+            }
+            let profile = if index == 2 {
+                Profile::MantisX
+            } else {
+                Profile::DryFireMag
+            };
+            let expected = if index <= 3 {
+                Ok(Reply::Done())
+            } else {
+                Err(AccessoryError::Capacity)
+            };
+            assert_eq!(
+                host.connect(accessory_uuid(index), profile, false),
+                expected
+            );
+        }
+        let Ok(Reply::Capabilities(capabilities)) =
+            host.accessory(AccessoryCommand::Capabilities()).0
+        else {
+            panic!("the dongle reports its capacity");
+        };
+        assert_eq!(capabilities.connected_accessories, 3);
+        assert_eq!(capabilities.connected_trackers, 0);
+
+        // Replugging closes every accessory link.
+        for plugged in [false, true] {
+            host.run(Command::DongleUsb { plugged });
+        }
+        let mut snapshot = Snapshot::default();
+        host.model.publish(&mut snapshot);
+        assert!(
+            snapshot
+                .accessories
+                .iter()
+                .all(|accessory| accessory.dongle.is_none())
+        );
     }
 
     /// What a host reads from the dongle's endpoint: each relayed unit message with its channel.
@@ -873,6 +1238,13 @@ mod tests {
         assert_eq!(hello.serial, UNIT_UUID);
         assert_eq!(usize::from(hello.max_message), BLE_SDU);
         assert!(!hello.capabilities.contains(Capabilities::OTA));
+        for version in [
+            hello.firmware_version,
+            hello.netcore_version,
+            hello.bootloader_version,
+        ] {
+            assert!(version.known().is_some());
+        }
 
         let capture = ImageCommand::Start {
             generation: 1,

@@ -10,14 +10,15 @@ use odyssey_protocol::v1::{
     BondedDevice, Capabilities, Channel, DONGLE_RX, DONGLE_TX, DeviceKind, DongleRequest,
     DongleResponse, DongleToHost, Error, Hello, MAX_DEVICES, PairingError, PairingResult, rpc,
 };
-use odyssey_protocol::{
-    DeviceName, FirmwareVersion, List, ProductId, USB_INTERFACE_PROTOCOL, accessory,
-};
+use odyssey_protocol::{DeviceName, FirmwareVersion, List, ProductId, USB_INTERFACE_PROTOCOL};
 use tokio::sync::mpsc;
 
+use super::accessory::{Accessories, HostSession};
 use super::model::{Errors, send};
 use super::transfer::{ToHost, encode};
 use super::{DongleState, Uuid};
+
+const FIRMWARE: FirmwareVersion = FirmwareVersion::Stable { core: [0, 1, 15] };
 
 pub(crate) struct Dongle {
     pub(crate) uuid: Uuid,
@@ -34,6 +35,10 @@ pub(crate) struct Dongle {
     pub(crate) connected: Vec<Uuid>,
     pub(crate) list_subscribed: bool,
     pub(crate) negotiated: bool,
+    /// When the dongle next reports the accessories it hears. `None` while it is not scanning.
+    pub(crate) next_advertisement: Option<u64>,
+    /// Counts host endpoints, so accessory links close with the one that opened them.
+    host_epoch: u64,
 }
 
 impl Dongle {
@@ -50,6 +55,8 @@ impl Dongle {
             connected: Vec::new(),
             list_subscribed: false,
             negotiated: false,
+            next_advertisement: None,
+            host_epoch: 0,
         }
     }
 
@@ -65,6 +72,12 @@ impl Dongle {
     pub(crate) fn disconnect_mux(&mut self) {
         self.mux = None;
         self.list_subscribed = false;
+        self.next_advertisement = None;
+        self.host_epoch = self.host_epoch.wrapping_add(1);
+    }
+
+    pub(crate) const fn session(&self) -> HostSession {
+        (self.uuid, self.host_epoch)
     }
 
     pub(crate) fn set_plugged(&mut self, plugged: bool) {
@@ -151,8 +164,8 @@ impl Dongle {
             DeviceKind::Dongle,
             ProductId::Mux as u16,
             self.uuid,
-            FirmwareVersion::Unknown,
-            Capabilities::default(),
+            FIRMWARE,
+            Capabilities::BOND_MANAGEMENT | Capabilities::FIRMWARE_IDENTITY,
             DONGLE_RX as u16,
         )
     }
@@ -162,6 +175,7 @@ impl Dongle {
         &mut self,
         id: u16,
         request: DongleRequest,
+        accessories: &mut Accessories,
         now_ms: u64,
         errors: &mut Errors,
     ) {
@@ -177,15 +191,12 @@ impl Dongle {
             );
             return;
         }
-        let mut follow_up = None;
+        let mut follow_up = Vec::new();
         let result = match request {
             DongleRequest::SupportedEndpoints => {
-                let unsupported = rpc::endpoint_key::<rpc::dongle_endpoints::MarkerOtaEp>();
                 let mut supported = List::default();
                 for endpoint in rpc::DONGLE_ENDPOINT_KEYS {
-                    if *endpoint != unsupported {
-                        let _ = supported.0.push(*endpoint);
-                    }
+                    let _ = supported.0.push(*endpoint);
                 }
                 Ok(DongleResponse::SupportedEndpoints(supported))
             }
@@ -196,7 +207,7 @@ impl Dongle {
             DongleRequest::ListDevices => Ok(DongleResponse::Devices(self.devices())),
             DongleRequest::SubscribeDevices => {
                 self.list_subscribed = true;
-                follow_up = Some(DongleToHost::DevicesChanged(self.devices()));
+                follow_up.push(DongleToHost::DevicesChanged(self.devices()));
                 Ok(DongleResponse::Ok)
             }
             DongleRequest::UnsubscribeDevices => {
@@ -242,20 +253,19 @@ impl Dongle {
                 Ok(DongleResponse::Ok)
             }
             DongleRequest::CancelPairing => {
-                follow_up = self.end_pairing(PairingError::Cancelled);
+                follow_up.extend(self.end_pairing(PairingError::Cancelled));
                 Ok(DongleResponse::Ok)
             }
             DongleRequest::Accessory(request) => {
-                follow_up = Some(DongleToHost::AccessoryCompletion(accessory::Completion {
-                    id: request.id,
-                    result: Err(accessory::Error::Unsupported),
-                }));
+                follow_up = self.accessory(request, accessories, now_ms);
                 Ok(DongleResponse::Ok)
             }
-            DongleRequest::MarkerOta(_) => Err(Error::Unsupported),
+            DongleRequest::MarkerOta(request) => self
+                .marker_ota(&request, accessories)
+                .map(DongleResponse::MarkerOta),
         };
         self.emit(&DongleToHost::Response { id, key, result }, errors);
-        if let Some(message) = follow_up {
+        for message in follow_up {
             self.emit(&message, errors);
         }
     }

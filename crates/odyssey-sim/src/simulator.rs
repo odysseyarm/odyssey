@@ -1,5 +1,6 @@
 //! Opt-in host model of the Odyssey device protocols, not a firmware emulator.
 
+mod accessory;
 mod dongle;
 mod image_stream;
 mod model;
@@ -23,7 +24,7 @@ use crate::dataset::SceneScreen;
 pub type Uuid = [u8; 6];
 
 const UUID_PREFIX: [u8; 3] = *b"SIM";
-/// The unit and the dongle every simulator starts with.
+/// The unit and the dongle every simulator starts with, next to one accessory of each kind.
 pub const UNIT_UUID: Uuid = unit_uuid(0);
 pub const DONGLE_UUID: Uuid = dongle_uuid(0);
 const CAPACITY: usize = 64;
@@ -36,6 +37,12 @@ pub const fn unit_uuid(index: u8) -> Uuid {
 /// Address of the `index`th simulated dongle.
 pub const fn dongle_uuid(index: u8) -> Uuid {
     [UUID_PREFIX[0], UUID_PREFIX[1], UUID_PREFIX[2], 0, index, 2]
+}
+
+/// Address of the `index`th simulated accessory. A simulator starts with a marker board, a
+/// `DryFireMag` and a `MantisX`, in that order.
+pub const fn accessory_uuid(index: u8) -> Uuid {
+    [UUID_PREFIX[0], UUID_PREFIX[1], UUID_PREFIX[2], 0, index, 3]
 }
 
 /// Every simulated address starts with `SIM`, which tells it from hardware.
@@ -177,6 +184,15 @@ pub enum Transport {
     Ble,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AccessoryKind {
+    #[default]
+    MarkerBoard,
+    DryFireMag,
+    MantisX,
+}
+
 /// Which unit and dongle a command acts on. An absent address means the one
 /// with the lowest address, which is the pair every simulator starts with.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -228,6 +244,32 @@ pub enum Command {
         uuid: Uuid,
     },
     RemoveDongle {
+        #[serde(with = "uuid_text")]
+        uuid: Uuid,
+    },
+    /// A new accessory, in range and unbonded. Its address must start with `SIM`.
+    AddAccessory {
+        #[serde(with = "uuid_text")]
+        uuid: Uuid,
+        kind: AccessoryKind,
+    },
+    RemoveAccessory {
+        #[serde(with = "uuid_text")]
+        uuid: Uuid,
+    },
+    /// Whether dongles can reach the accessory.
+    AccessoryRange {
+        #[serde(with = "uuid_text")]
+        uuid: Uuid,
+        in_range: bool,
+    },
+    /// A shot the `DryFireMag` or `MantisX` feels. It must be connected.
+    AccessoryShot {
+        #[serde(with = "uuid_text")]
+        uuid: Uuid,
+    },
+    /// Opens the marker board's pairing window, as holding its power button does.
+    MarkerPairing {
         #[serde(with = "uuid_text")]
         uuid: Uuid,
     },
@@ -343,12 +385,31 @@ pub struct DongleState {
     pub bonds: usize,
 }
 
-/// Units and dongles are ordered by address.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccessoryState {
+    #[serde(with = "uuid_text")]
+    pub uuid: Uuid,
+    pub kind: AccessoryKind,
+    pub in_range: bool,
+    /// The dongle that holds the connection.
+    #[serde(with = "uuid_text::option")]
+    pub dongle: Option<Uuid>,
+    /// The dongle a marker board is bonded with.
+    #[serde(with = "uuid_text::option")]
+    pub owner: Option<Uuid>,
+    /// What is left of a marker board's pairing window.
+    pub pairing_seconds: u8,
+    /// Whether a marker board's output is on.
+    pub lit: bool,
+}
+
+/// Units, dongles and accessories are ordered by address.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Snapshot {
     pub time_ms: u64,
     pub units: Vec<UnitState>,
     pub dongles: Vec<DongleState>,
+    pub accessories: Vec<AccessoryState>,
     pub last_error: Option<String>,
     pub running: bool,
 }
@@ -360,6 +421,12 @@ impl Snapshot {
 
     pub fn dongle(&self, uuid: Uuid) -> Option<&DongleState> {
         self.dongles.iter().find(|dongle| dongle.uuid == uuid)
+    }
+
+    pub fn accessory(&self, uuid: Uuid) -> Option<&AccessoryState> {
+        self.accessories
+            .iter()
+            .find(|accessory| accessory.uuid == uuid)
     }
 }
 
@@ -502,7 +569,8 @@ impl Simulator {
     /// Starts a simulator with a real-time clock and the default sensor model.
     ///
     /// Requires an entered Tokio runtime. The simulator starts with one unit and
-    /// one dongle, both physically unplugged, in front of a synthetic screen.
+    /// one dongle, both physically unplugged, in front of a synthetic screen, and one
+    /// accessory of each kind in range.
     pub fn new() -> Self {
         Self::with_clock(ClockMode::Realtime)
     }
@@ -634,6 +702,9 @@ fn mark_stopped(snapshot: &mut Snapshot) {
     snapshot.running = false;
     for unit in &mut snapshot.units {
         unit.dongle = None;
+    }
+    for accessory in &mut snapshot.accessories {
+        accessory.dongle = None;
     }
 }
 

@@ -17,8 +17,9 @@
 //! `--sim-legacy` selects the PAJ7025 image/reboot lifecycle in either application.
 //! Library consumers select it with [`Simulator::with_sensor_model`].
 //!
-//! A simulator starts with one unit and one dongle. [`Command::AddUnit`] and
-//! [`Command::AddDongle`] add more. A [`Target`] says which a command is for.
+//! A simulator starts with one unit, one dongle, and a marker board, a `DryFireMag` and a
+//! `MantisX` in range of it. [`Command::AddUnit`], [`Command::AddDongle`] and
+//! [`Command::AddAccessory`] add more. A [`Target`] says which a command is for.
 //! Units report the markers of the [`Command::Screens`] they are given, seen
 //! from their [`Command::Pose`], with motion readings that follow the poses.
 //!
@@ -37,7 +38,8 @@
 //! USB endpoint. Board pose changes across frames for calibration.
 //! This covers host capture and recovery only, with no physical sensor behavior.
 //! Firmware flashing and OTA stay unsupported: the unit claims no OTA capability and answers
-//! `Error::Unsupported` instead of a fabricated acknowledgement.
+//! `Error::Unsupported` instead of a fabricated acknowledgement. The marker board reports that
+//! it takes no image. Every device reports a fixed Stable version.
 
 pub mod dataset;
 pub mod scene_asset;
@@ -47,7 +49,8 @@ mod simulator;
 
 /// Simulator commands, handles and state snapshots.
 pub use simulator::{
-    ClockMode, Command, DONGLE_UUID, DongleState, ScenarioStep, SensorModel, SimError, Simulator,
-    SimulatorHandle, Snapshot, Target, Transport, UNIT_UUID, UnitState, Uuid, dongle_uuid,
-    is_simulated, synthetic_screen_calibration, unit_uuid, uuid_text,
+    AccessoryKind, AccessoryState, ClockMode, Command, DONGLE_UUID, DongleState, ScenarioStep,
+    SensorModel, SimError, Simulator, SimulatorHandle, Snapshot, Target, Transport, UNIT_UUID,
+    UnitState, Uuid, accessory_uuid, dongle_uuid, is_simulated, synthetic_screen_calibration,
+    unit_uuid, uuid_text,
 };
