@@ -636,6 +636,7 @@ dependencies = [
  "embedded-storage-async",
  "futures",
  "heapless 0.9.4",
+ "marker-link",
  "memory-spec",
  "minicbor",
  "nrf-mpsl",
@@ -1337,6 +1338,14 @@ dependencies = [
  "pin-project",
  "portable-atomic",
  "tracing",
+]
+
+[[package]]
+name = "marker-link"
+version = "0.0.0"
+dependencies = [
+ "odyssey-protocol",
+ "trouble-host",
 ]
 
 [[package]]

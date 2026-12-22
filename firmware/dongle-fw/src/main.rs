@@ -307,14 +307,14 @@ async fn main(mut spawner: Spawner) {
         let bonds = settings.get_all_bonds().await;
         for opt in bonds.slots.iter() {
             if let Some(bd) = opt {
-                let info = ble::security::info_from_bonddata(bd);
+                let info = marker_link::bond_information(bd);
                 let _ = stack.add_bond_information(info);
             }
         }
     }
     for bond in settings.get_accessory_bonds().await.slots.iter().flatten() {
         if stack
-            .add_bond_information(ble::security::info_from_bonddata(bond))
+            .add_bond_information(marker_link::bond_information(bond))
             .is_err()
         {
             warn!("Failed to preload accessory bond");
@@ -607,12 +607,12 @@ async fn host_mgmt_task(
                 }
                 defmt::info!("host_mgmt: purged {} bond(s) from host DB", purged);
                 for bond in settings.get_accessory_bonds().await.slots.iter().flatten() {
-                    let _ = stack.add_bond_information(ble::security::info_from_bonddata(bond));
+                    let _ = stack.add_bond_information(marker_link::bond_information(bond));
                 }
                 HOST_MGMT_DONE.signal(());
             }
             HostMgmtCmd::AddBond(bd) => {
-                let info = ble::security::info_from_bonddata(&bd);
+                let info = marker_link::bond_information(&bd);
                 let result = stack.add_bond_information(info).map_err(|_| ());
                 HOST_MGMT_ADD_RESULT.signal(result);
             }

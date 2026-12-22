@@ -21,6 +21,8 @@ mod ble;
 mod hardware;
 
 use core::cell::RefCell;
+#[cfg(feature = "dev-ble")]
+use core::sync::atomic::AtomicBool;
 use core::sync::atomic::{AtomicU8, Ordering};
 
 use better_dfu::consts::DfuAttributes;
@@ -43,6 +45,11 @@ use embassy_usb::types::StringIndex;
 use embassy_usb::{Builder, msos};
 use firmware_image::manufacturing::{Product, usb_serial_from_flash};
 use hardware::{DEVICE_INTERFACE_GUIDS, Irqs, Markers, force_markers_off, reset_safe};
+#[cfg(feature = "dev-ble")]
+use marker_control_board::link::{
+    OTA_COMMIT_REQUEST, OTA_COMMIT_RESULT, OTA_COMMITTING, OTA_CONFIRM_REQUEST, OTA_CONFIRMED,
+    OTA_RESET_REQUEST, OTA_TRIAL,
+};
 #[cfg(feature = "dev-ble")]
 use nrf_sdc::{self as sdc, mpsl};
 use odyssey_protocol::usb_diagnostics::{
@@ -100,29 +107,9 @@ struct DeferredDfuReset;
 static DFU_REQUEST: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 
 #[cfg(feature = "dev-ble")]
-use wireless::{
-    DFU_DEFERRED, DFU_PENDING, OTA_ACTIVE, OTA_COMMIT_REQUEST, OTA_COMMIT_RESULT, OTA_COMMITTING,
-    OTA_CONFIRM_REQUEST, OTA_CONFIRMED, OTA_RESET_REQUEST, OTA_TRIAL,
-};
-
+static DFU_PENDING: AtomicBool = AtomicBool::new(false);
 #[cfg(feature = "dev-ble")]
-mod wireless {
-    use core::sync::atomic::AtomicBool;
-
-    use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
-    use embassy_sync::signal::Signal;
-
-    pub(crate) static DFU_PENDING: AtomicBool = AtomicBool::new(false);
-    pub(crate) static OTA_ACTIVE: AtomicBool = AtomicBool::new(false);
-    pub(crate) static OTA_COMMITTING: AtomicBool = AtomicBool::new(false);
-    pub(crate) static DFU_DEFERRED: AtomicBool = AtomicBool::new(false);
-    pub(crate) static OTA_TRIAL: AtomicBool = AtomicBool::new(false);
-    pub(crate) static OTA_COMMIT_REQUEST: Signal<CriticalSectionRawMutex, ()> = Signal::new();
-    pub(crate) static OTA_COMMIT_RESULT: Signal<CriticalSectionRawMutex, bool> = Signal::new();
-    pub(crate) static OTA_CONFIRM_REQUEST: Signal<CriticalSectionRawMutex, ()> = Signal::new();
-    pub(crate) static OTA_CONFIRMED: Signal<CriticalSectionRawMutex, ()> = Signal::new();
-    pub(crate) static OTA_RESET_REQUEST: Signal<CriticalSectionRawMutex, ()> = Signal::new();
-}
+static DFU_DEFERRED: AtomicBool = AtomicBool::new(false);
 
 impl Reset for DeferredDfuReset {
     fn sys_reset(&self) {

@@ -592,10 +592,7 @@ async fn handle_pending_ship(
             pmic.lock().await.enter_ship_mode().await.unwrap();
             loop {}
         },
-        power_button::wait_for_power_button_full_press(
-            pwr_btn,
-            embassy_time::Duration::from_millis(96),
-        ),
+        power_button::wait_for_full_press(pwr_btn),
     )
     .await;
     Ok(())

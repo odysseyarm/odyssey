@@ -5,6 +5,39 @@ use tokio::sync::mpsc;
 
 use crate::device_tasks::{DongleInfo, DongleTaskMessage};
 
+/// Why a dongle accessory request failed.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum DongleRequestError {
+    #[error("Dongle '{0}' unavailable")]
+    Unavailable(String),
+    #[error("Dongle '{0}' disconnected")]
+    Disconnected(String),
+    #[error("Dongle '{0}' accessory request timed out")]
+    TimedOut(String),
+    #[error("{0}")]
+    Unexpected(&'static str),
+    #[error(transparent)]
+    Usb(#[from] odyssey_usb::Error),
+}
+
+impl DongleRequestError {
+    /// Whether the same request can succeed if sent again shortly: the accessory was not seen
+    /// yet, the link dropped during setup, or the dongle was busy. A timeout does not count,
+    /// because the request already spent its whole time on the radio.
+    pub(crate) fn retryable(&self) -> bool {
+        use odyssey_protocol::accessory::Error as Accessory;
+        matches!(
+            self,
+            Self::Usb(
+                odyssey_usb::Error::Busy
+                    | odyssey_usb::Error::Accessory(
+                        Accessory::UnknownPeer | Accessory::Disconnected | Accessory::Busy
+                    )
+            )
+        )
+    }
+}
+
 type Entry = (DongleInfo, mpsc::Sender<DongleTaskMessage>);
 
 /// The connected dongles, each with the channel that reaches its task.
@@ -33,7 +66,7 @@ impl DongleList {
         &self,
         id: &str,
         command: odyssey_protocol::accessory::Command,
-    ) -> Result<odyssey_protocol::accessory::Reply, String> {
+    ) -> Result<odyssey_protocol::accessory::Reply, DongleRequestError> {
         self.request(id, |reply| DongleTaskMessage::Accessory { command, reply })
             .await
     }
@@ -46,25 +79,26 @@ impl DongleList {
         let request = Box::new(request);
         self.request(id, |reply| DongleTaskMessage::MarkerOta { request, reply })
             .await
+            .map_err(|error| error.to_string())
     }
 
     async fn request<T>(
         &self,
         id: &str,
-        command: impl FnOnce(tokio::sync::oneshot::Sender<Result<T, String>>) -> DongleTaskMessage,
-    ) -> Result<T, String> {
+        command: impl FnOnce(tokio::sync::oneshot::Sender<odyssey_usb::Result<T>>) -> DongleTaskMessage,
+    ) -> Result<T, DongleRequestError> {
         let sender = self
             .task_sender(id)
-            .ok_or_else(|| format!("Dongle '{id}' unavailable"))?;
+            .ok_or_else(|| DongleRequestError::Unavailable(id.to_owned()))?;
         let (reply, response) = tokio::sync::oneshot::channel();
         let operation = async {
             sender
                 .send(command(reply))
                 .await
-                .map_err(|_closed| format!("Dongle '{id}' disconnected"))?;
-            response
+                .map_err(|_closed| DongleRequestError::Disconnected(id.to_owned()))?;
+            Ok(response
                 .await
-                .map_err(|_closed| format!("Dongle '{id}' disconnected"))?
+                .map_err(|_closed| DongleRequestError::Disconnected(id.to_owned()))??)
         };
         tokio::time::timeout(
             std::time::Duration::from_millis(
@@ -73,7 +107,7 @@ impl DongleList {
             operation,
         )
         .await
-        .map_err(|_elapsed| format!("Dongle '{id}' accessory request timed out"))?
+        .map_err(|_elapsed| DongleRequestError::TimedOut(id.to_owned()))?
     }
 
     pub(crate) async fn subscribe_accessory_events(
@@ -180,7 +214,7 @@ mod tests {
             )
             .await
             .unwrap_err();
-        assert!(error.contains("selected"));
+        assert!(error.to_string().contains("selected"));
         assert!(matches!(
             received.try_recv(),
             Err(mpsc::error::TryRecvError::Empty)
@@ -209,6 +243,18 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        assert!(result.unwrap_err().contains("disconnected"));
+        assert!(result.unwrap_err().to_string().contains("disconnected"));
+    }
+
+    #[test]
+    fn only_passing_accessory_failures_are_retried() {
+        use odyssey_protocol::accessory::Error as Accessory;
+        let failed = |error| DongleRequestError::Usb(odyssey_usb::Error::Accessory(error));
+        assert!(failed(Accessory::UnknownPeer).retryable());
+        assert!(failed(Accessory::Disconnected).retryable());
+        assert!(!failed(Accessory::Timeout).retryable());
+        assert!(!failed(Accessory::Security).retryable());
+        assert!(!failed(Accessory::InvalidProfile).retryable());
+        assert!(!DongleRequestError::Unavailable("gone".into()).retryable());
     }
 }

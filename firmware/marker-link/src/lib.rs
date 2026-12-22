@@ -1,0 +1,178 @@
+//! The dongle's side of a marker control board link: securing it, the form its bonds take in
+//! flash, and the Hello exchange. The dongle firmware and `firmware/ble-sim` share it, so the
+//! simulation pairs and reconnects with the code that ships.
+
+#![no_std]
+
+use odyssey_protocol::FirmwareVersion;
+use odyssey_protocol::accessory::Error;
+use odyssey_protocol::control::BondEntry;
+use odyssey_protocol::marker_control::{HELLO_UUID, MAX_OTA_WRITE};
+use odyssey_protocol::v1::frame::Writer;
+use odyssey_protocol::v1::rpc::{single_reply, tracker_endpoints};
+use odyssey_protocol::v1::{
+    DeviceKind, HostHello, HostMsg, MAX_HELLO_TRANSFER, MAX_OTA_FRAME, Request,
+};
+use trouble_host::prelude::{
+    Address, BondInformation, Characteristic, Connection, ConnectionEvent, Controller, GattClient,
+    Identity, IdentityResolvingKey, LongTermKey, PacketPool, SecurityLevel, ServiceHandle, Uuid,
+};
+
+/// Pairs with the board when `enroll`, otherwise re-encrypts the link with `known`.
+///
+/// Returns the new bond after enrolling, for the caller to persist, and `None` after
+/// re-encrypting.
+///
+/// # Errors
+///
+/// [`Error::Security`] when pairing fails, leaves the link unencrypted or yields a bond other
+/// than `known`. [`Error::Disconnected`] when the link drops first.
+pub async fn secure<P: PacketPool>(
+    conn: &Connection<'_, P>,
+    enroll: bool,
+    known: Option<&BondEntry>,
+) -> Result<Option<BondEntry>, Error> {
+    if !enroll && known.is_none() {
+        return Err(Error::Security);
+    }
+    conn.set_bondable(enroll).map_err(|_| Error::Security)?;
+    conn.request_security().map_err(|_| Error::Security)?;
+    loop {
+        match conn.next().await {
+            ConnectionEvent::PairingComplete {
+                security_level,
+                bond,
+            } => {
+                if security_level == SecurityLevel::NoEncryption {
+                    return Err(Error::Security);
+                }
+                let Some(bond) = bond else {
+                    return if enroll {
+                        Err(Error::Security)
+                    } else {
+                        Ok(None)
+                    };
+                };
+                let entry = bond_entry(&bond);
+                let same = known
+                    .is_some_and(|known| known.ltk == entry.ltk && known.bd_addr == entry.bd_addr);
+                return match (entry.is_bonded, enroll) {
+                    (true, true) => Ok(Some(entry)),
+                    (true, false) if same => Ok(None),
+                    _ => Err(Error::Security),
+                };
+            }
+            ConnectionEvent::PairingFailed(_) => return Err(Error::Security),
+            ConnectionEvent::Disconnected { .. } => return Err(Error::Disconnected),
+            _ => {}
+        }
+    }
+}
+
+/// Closes the link and returns once the controller has closed it, dropping any other event. The
+/// peer advertises again only after that.
+///
+/// `Connection::is_connected` cannot tell, because it turns false as soon as a disconnect is
+/// requested.
+pub async fn close<P: PacketPool>(conn: &Connection<'_, P>) {
+    if conn.is_connected() {
+        conn.disconnect();
+        while !matches!(conn.next().await, ConnectionEvent::Disconnected { .. }) {}
+    }
+}
+
+/// What a marker board reported in its Hello.
+#[derive(Clone, Debug)]
+pub struct Negotiated {
+    /// The board speaks another protocol version and only takes updates.
+    pub update_only: bool,
+    /// Largest OTA frame in bytes the link carries.
+    pub ota_frame: u16,
+    pub firmware_version: FirmwareVersion,
+}
+
+/// Exchanges Hello with the board, which accepts no other write before it.
+///
+/// # Errors
+///
+/// [`Error::Gatt`] when the exchange fails, or when the board can neither be controlled nor
+/// updated.
+pub async fn negotiate<C: Controller, P: PacketPool, const MAX: usize>(
+    client: &GattClient<'_, C, P, MAX>,
+    service: &ServiceHandle,
+) -> Result<Negotiated, Error> {
+    let characteristic: Characteristic<u8> = client
+        .characteristic_by_uuid(service, &Uuid::from(u128::from_be_bytes(HELLO_UUID)))
+        .await
+        .map_err(|_| Error::Gatt)?;
+    let mut request = [0; MAX_HELLO_TRANSFER];
+    let mut writer = Writer::new(&mut request, MAX_HELLO_TRANSFER);
+    writer
+        .push(&HostMsg::Request {
+            id: 1,
+            body: Request::Hello(HostHello::CURRENT),
+        })
+        .map_err(|_| Error::Gatt)?;
+    client
+        .write_characteristic(&characteristic, writer.finish())
+        .await
+        .map_err(|_| Error::Gatt)?;
+
+    let mut response = [0; MAX_HELLO_TRANSFER];
+    let len = client
+        .read_characteristic(&characteristic, &mut response)
+        .await
+        .map_err(|_| Error::Gatt)?;
+    let Some(Ok(hello)) = single_reply::<tracker_endpoints::HelloEp>(&response[..len], 1) else {
+        return Err(Error::Gatt);
+    };
+    if hello.kind != DeviceKind::MarkerBoard {
+        return Err(Error::Gatt);
+    }
+    let update_only = !hello.protocol_compatibility().is_eq();
+    if update_only && hello.ota_revision != odyssey_protocol::OTA_PROTOCOL_REVISION {
+        return Err(Error::Gatt);
+    }
+    Ok(Negotiated {
+        update_only,
+        ota_frame: hello
+            .max_message
+            .clamp(MAX_OTA_WRITE as u16, MAX_OTA_FRAME as u16),
+        firmware_version: hello.firmware_version,
+    })
+}
+
+/// Converts a trouble-host bond into the form persisted in flash.
+pub fn bond_entry(info: &BondInformation) -> BondEntry {
+    BondEntry {
+        bd_addr: info.identity.addr.addr.into_inner(),
+        ltk: info.ltk.to_le_bytes(),
+        security_level: match info.security_level {
+            SecurityLevel::NoEncryption => 0,
+            SecurityLevel::Encrypted => 1,
+            SecurityLevel::EncryptedAuthenticated => 2,
+        },
+        is_bonded: info.is_bonded,
+        irk: info.identity.irk.map(|irk| irk.to_le_bytes()),
+    }
+}
+
+/// Converts a persisted bond back into trouble-host's form. An unknown `security_level` maps to
+/// `NoEncryption`.
+pub fn bond_information(entry: &BondEntry) -> BondInformation {
+    BondInformation {
+        identity: Identity {
+            // Persisted bonds keep no address kind. Every Odyssey unit advertises a random
+            // static address.
+            addr: Address::random(entry.bd_addr),
+            irk: entry.irk.and_then(IdentityResolvingKey::from_le_bytes),
+        },
+        security_level: match entry.security_level {
+            1 => SecurityLevel::Encrypted,
+            2 => SecurityLevel::EncryptedAuthenticated,
+            _ => SecurityLevel::NoEncryption,
+        },
+        is_bonded: entry.is_bonded,
+        ltk: LongTermKey::from_le_bytes(entry.ltk),
+    }
+}

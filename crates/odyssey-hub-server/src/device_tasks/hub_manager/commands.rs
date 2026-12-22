@@ -6,7 +6,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 use tokio_util::sync::{CancellationToken, DropGuard};
 
-use super::super::messages::{DongleTaskMessage, Reply};
+use super::super::messages::{AccessoryReply, DongleTaskMessage, Reply};
 
 pub(super) enum ControlCommand {
     StartPairing { timeout_ms: u32, reply: Reply<()> },
@@ -85,20 +85,22 @@ pub(super) fn dispatch(
 
 fn dispatch_accessory<T: Send + 'static>(
     requests: &mut JoinSet<()>,
-    mut reply: Reply<T>,
+    mut reply: AccessoryReply<T>,
     operation: impl Future<Output = odyssey_usb::Result<T>> + Send + 'static,
 ) {
     if reply.is_closed() {
         return;
     }
     if requests.len() >= odyssey_protocol::accessory::MAX_PENDING_REQUESTS {
-        let _ = reply.send(Err(odyssey_protocol::accessory::Error::Busy.to_string()));
+        let _ = reply.send(Err(odyssey_usb::Error::Accessory(
+            odyssey_protocol::accessory::Error::Busy,
+        )));
         return;
     }
     requests.spawn(async move {
         let result = tokio::select! {
             () = reply.closed() => return,
-            result = operation => result.map_err(|error| error.to_string()),
+            result = operation => result,
         };
         let _ = reply.send(result);
     });
@@ -233,7 +235,7 @@ mod tests {
                 .await
                 .unwrap();
             let error = answer.await.unwrap().unwrap_err();
-            assert!(error.contains("not connected"));
+            assert!(error.to_string().contains("not connected"));
         };
         tokio::time::timeout(std::time::Duration::from_secs(1), proof)
             .await
