@@ -3,7 +3,7 @@
 
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::{
-    AppContext as _, Context, Div, Entity, FontWeight, IntoElement, ParentElement as _, Render,
+    App, AppContext as _, Context, Div, Entity, IntoElement, ParentElement as _, Render,
     Styled as _, Subscription, Window, div, px,
 };
 use odyssey_hub_client::client::Client;
@@ -13,7 +13,7 @@ use odyssey_hub_common::events::TrackingEvent;
 use tokio_util::sync::CancellationToken;
 
 use super::device_state::{DeviceState, Failure, Operation};
-use crate::components::sight_offset::{parse_origin, position, sight_offset};
+use crate::components::sight_offset::{Offset, SightOffset, parse_origin};
 use crate::components::ui::{AlertKind, ButtonKind, alert, button};
 use crate::hub::Hub;
 use crate::runtime;
@@ -33,14 +33,13 @@ pub(super) struct DeviceControls {
     pub(super) delay_loaded: bool,
     pub(super) delay_error: Option<String>,
     pub(super) delay_notice: Option<&'static str>,
-    /// The sight offset and shot delay are open.
-    mount_open: bool,
     confirmation: Option<Operation>,
     pub(super) disconnected: CancellationToken,
     /// The hub's sight origin, or `None` while it is assumed. Meaningless until `sight_loaded`.
     sight_offset: Option<[f32; 2]>,
     sight_loaded: bool,
     sight_inputs: Option<[Entity<InputState>; 2]>,
+    sight_drawing: Entity<SightOffset>,
     input_events: Subscription,
 }
 
@@ -67,12 +66,12 @@ impl DeviceControls {
             delay_loaded: false,
             delay_error: None,
             delay_notice: None,
-            mount_open: false,
             confirmation: None,
             disconnected: CancellationToken::new(),
             sight_offset: None,
             sight_loaded: false,
             sight_inputs: None,
+            sight_drawing: cx.new(|_| SightOffset::new()),
             input_events,
         };
         controls.load_shot_delay(cx);
@@ -411,8 +410,20 @@ impl Render for DeviceControls {
 }
 
 impl DeviceControls {
-    /// Where the tracker sits and when it takes a shot. Both are set once for a mount, so they
-    /// stay folded under a summary while zeroing.
+    /// What the drawing shows: the typed offset while it is edited, else the hub's.
+    fn shown_offset(&self, cx: &App) -> Offset {
+        if let Some([left, below]) = &self.sight_inputs
+            && let Ok(typed) = parse_origin(
+                left.read(cx).value().as_ref(),
+                below.read(cx).value().as_ref(),
+            )
+        {
+            return Offset::Typed(typed.map(|m| m as f32));
+        }
+        self.sight_offset.map_or(Offset::Assumed, Offset::Saved)
+    }
+
+    /// Where the tracker sits and when it takes a shot, which are both set once for a mount.
     fn mount(
         &mut self,
         busy: bool,
@@ -426,53 +437,12 @@ impl DeviceControls {
             .gap_3()
             .border_t_1()
             .border_color(p.line)
-            .pt_3()
-            .child(
-                div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(p.fg_strong)
-                    .child("Mount and shot timing"),
-            );
-        if !self.mount_open {
-            let muted = |text: String| div().text_sm().text_color(p.fg_muted).child(text);
-            if self.sight_loaded {
-                let (across, height) = position(
-                    self.sight_offset
-                        .unwrap_or_else(|| DEFAULT_SIGHT_ORIGIN.xy().into()),
-                );
-                body = body.child(muted(format!("Tracker: {across}, {height}")));
-            }
-            if self.delay_loaded {
-                body = body.child(muted(format!(
-                    "Shot delay: {} ms",
-                    self.state.shot_delay_ms()
-                )));
-            }
-        }
-        body = body.child(
-            button(
-                "zero-mount",
-                if self.mount_open {
-                    "Hide sight offset and shot delay"
-                } else {
-                    "Change sight offset or shot delay"
-                },
-                ButtonKind::Secondary,
-                p,
-            )
-            .small()
-            .on_click(cx.listener(|controls, _, _, cx| {
-                controls.mount_open = !controls.mount_open;
-                // An unfinished offset would block Save zero from out of sight.
-                controls.sight_inputs = None;
-                cx.notify();
-            })),
-        );
-        if !self.mount_open {
-            return body;
-        }
+            .pt_3();
         if self.sight_loaded {
-            body = body.child(sight_offset(p, self.sight_offset));
+            let shown = self.shown_offset(cx);
+            self.sight_drawing
+                .update(cx, |drawing, cx| drawing.show(shown, cx));
+            body = body.child(self.sight_drawing.clone());
             if let Some([left, below]) = &self.sight_inputs {
                 body = body
                     .child(
@@ -515,7 +485,7 @@ impl DeviceControls {
                             .sight_offset
                             .unwrap_or_else(|| DEFAULT_SIGHT_ORIGIN.xy().into());
                         controls.sight_inputs = Some([x, -y].map(|m| {
-                            cx.new(|cx| {
+                            let input = cx.new(|cx| {
                                 let mut input = InputState::new(window, cx);
                                 input.set_value(
                                     format!("{:.3}", f64::from(m) * 1000.0),
@@ -523,7 +493,10 @@ impl DeviceControls {
                                     cx,
                                 );
                                 input
-                            })
+                            });
+                            // The drawing follows what is typed.
+                            cx.observe(&input, |_, _, cx| cx.notify()).detach();
+                            input
                         }));
                         cx.notify();
                     })),

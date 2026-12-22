@@ -148,9 +148,7 @@ impl DevicesView {
         for (name, controls) in dongles {
             steps = steps.child(target(name, &controls, p, cx));
         }
-        steps = steps.child(step(
-            "3. Press the button on the tracker, or start pairing on it here.",
-        ));
+        steps = steps.child(step("3. Start pairing on the tracker."));
         for (name, controls) in trackers {
             steps = steps.child(target(name, &controls, p, cx));
         }
