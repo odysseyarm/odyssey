@@ -5,10 +5,27 @@ This file records user-visible changes in each release. The format follows [Keep
 <!-- next-header -->
 ## Unreleased - ReleaseDate
 
+## 0.1.2 - 2026-12-22
+
 ### Added
 
+- `ohc_Device` reports the full firmware version in `firmware_identity`, the Bluetooth controller version in `netcore_version`, and the bootloader version in `bootloader_version`. Each is an `ohc_FirmwareVersion` with the version numbers, the release channel, and the build date and commit.
+- `ohc_Device` has `gate`, which says why the hub limits a device, such as firmware that needs an update. Treat a value you do not recognize as a sign that your app needs a newer SDK.
 - `ohc_Transport` and `ohc_EventsTransport` have an `UNKNOWN` value for a transport added in a later version of Odyssey Desktop. Before, one such device made the whole device list fail and its events never arrived. A firmware version the SDK cannot read is also reported as unknown instead of failing the list.
 
 ### Changed
 
-- `AccelerometerEvent` is now `ImuEvent`, because it carries gyro and euler angles as well as acceleration. Rename `DeviceEventKind::AccelerometerEvent` to `DeviceEventKind::ImuEvent`, `OHC_DEVICE_EVENT_KIND_ACCELEROMETER_EVENT` to `OHC_DEVICE_EVENT_KIND_IMU_EVENT`, `ohc_AccelerometerEvent` to `ohc_ImuEvent`, and the `accelerometer_event` union member to `imu_event`.
+- **Breaking:** Rebuild every C and C++ app against this release. The layouts of `ohc_Device` and the event types changed.
+- **Breaking:** `ohc_Device` has separate fields in place of `capabilities` and `ohc_DeviceCapabilities`. Read `control`, `events_connected`, `dfu`, `netcore_known`, and `auto_transport`. Odyssey Desktop 0.7.5 and earlier do not send `control`, `dfu`, `netcore_known`, or `auto_transport`, so with those versions they stay `false` or `OHC_DFU_MODE_NONE`.
+- **Breaking:** `firmware_version` in `ohc_Device` holds `uint32_t` values instead of `uint16_t`.
+- **Breaking:** `AccelerometerEvent` is now `ImuEvent`, because it carries gyro and euler angles as well as acceleration. Rename `DeviceEventKind::AccelerometerEvent` to `DeviceEventKind::ImuEvent`, `OHC_DEVICE_EVENT_KIND_ACCELEROMETER_EVENT` to `OHC_DEVICE_EVENT_KIND_IMU_EVENT`, `ohc_AccelerometerEvent` to `ohc_ImuEvent`, and the `accelerometer_event` union member to `imu_event`.
+- **Breaking:** The `CapabilitiesChanged` event is now `StateChanged`. Rename `OHC_DEVICE_EVENT_KIND_CAPABILITIES_CHANGED` to `OHC_DEVICE_EVENT_KIND_STATE_CHANGED`, and `CAPABILITIES_CHANGED` to `STATE_CHANGED` in C++.
+
+### Removed
+
+- **Breaking:** `netcore_release` is gone from `ohc_Device`. Read `netcore_version`, where release `N` is `0.0.N`.
+- **Breaking:** `ohc_PacketEvent`, `ohc_PacketData`, `ohc_VendorEventPacketData`, and the packet event kind are gone, because the hub no longer forwards raw packets.
+
+### Fixed
+
+- `client_stop_stream` also stops subscriptions started with `client_subscribe_device_list` and `client_subscribe_shot_delay`. Before, it stopped only the event stream.
