@@ -5,7 +5,8 @@ selector=$(realpath "$(dirname "$0")/paths.sh")
 repo=$(realpath "$(dirname "$0")/../../..")
 shell=$(nix build --no-link --print-out-paths --inputs-from "$repo" nixpkgs#bash.out)/bin/bash
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+# Store directories are read-only, so rm alone cannot empty the isolated store.
+trap 'chmod -R u+w "$work"; rm -rf "$work"' EXIT
 cd "$work"
 mkdir source
 printf 'fn private_fixture() { let secret = 73; }\n' >source/private.rs
