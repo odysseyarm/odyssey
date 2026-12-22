@@ -290,19 +290,66 @@ pub(super) fn plate(outline: &[[f32; 2]], ends: [f32; 2], bevel: f32) -> Vec<Tri
     sweep(outline, ends, bevel, |[z, y], x| [x, y, z])
 }
 
-/// Turns an outline `[radius, z]` around the z axis at `center`. `cut` moves a point of it by
-/// its angle, for notches.
-pub(super) fn turned(
-    [x, y]: [f32; 2],
+/// A bar with a round opening in its front that narrows from `wide` to `narrow` over `deep`.
+/// `front` is how far forward the bar reaches at each height.
+pub(super) fn windowed(
     outline: &[[f32; 2]],
-    cut: impl Fn([f32; 2], f32) -> [f32; 2],
+    back: f32,
+    front: impl Fn(f32) -> f32,
+    [x, y]: [f32; 2],
+    [wide, narrow, deep]: [f32; 3],
 ) -> Vec<Triangle> {
-    const STEPS: usize = 60;
+    const BEVEL: f32 = 0.6;
+    let outline = divided(outline, 1.2);
+    let edge = |inward: f32, z: &dyn Fn(f32) -> f32| -> Vec<Vec3> {
+        inset(&outline, inward)
+            .into_iter()
+            .map(|[px, py]| [px, py, z(py)])
+            .collect()
+    };
+    let hole = |radius: f32, behind: f32| -> Vec<Vec3> {
+        outline
+            .iter()
+            .map(|[px, py]| {
+                let away = (px - x).hypot(py - y);
+                let py = y + (py - y) / away * radius;
+                [x + (px - x) / away * radius, py, front(py) - behind]
+            })
+            .collect()
+    };
+    let rings = [
+        edge(8.0, &|_| back),
+        edge(BEVEL, &|_| back),
+        edge(0.0, &|_| back + BEVEL),
+        edge(0.0, &|py| front(py) - BEVEL),
+        edge(BEVEL, &front),
+        hole(wide, 0.0),
+        hole(narrow, deep),
+    ];
+    smooth(join(&rings), area(&outline) < 0.0)
+}
+
+/// Adds points to an outline so that none are farther apart than `step`.
+fn divided(outline: &[[f32; 2]], step: f32) -> Outline {
+    (0..outline.len())
+        .flat_map(|at| {
+            let (a, b) = (outline[at], outline[(at + 1) % outline.len()]);
+            let parts = ((b[0] - a[0]).hypot(b[1] - a[1]) / step).ceil().max(1.0);
+            (0..parts as usize).map(move |part| {
+                let t = part as f32 / parts;
+                [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]
+            })
+        })
+        .collect()
+}
+
+/// Turns an outline `[radius, z]` around a line along z at `[x, y]`.
+pub(super) fn turned([x, y]: [f32; 2], outline: &[[f32; 2]]) -> Vec<Triangle> {
+    const STEPS: usize = 32;
     let ring = |[radius, z]: [f32; 2]| -> Vec<Vec3> {
         (0..STEPS)
             .map(|step| {
                 let angle = std::f32::consts::TAU * step as f32 / STEPS as f32;
-                let [radius, z] = cut([radius, z], angle);
                 [x + radius * angle.cos(), y + radius * angle.sin(), z]
             })
             .collect()
@@ -410,5 +457,5 @@ pub(super) fn ball([x, y, z]: Vec3, radius: f32) -> Vec<Triangle> {
             [radius * sin, z - radius * cos]
         })
         .collect();
-    turned([x, y], &arc, |point, _| point)
+    turned([x, y], &arc)
 }

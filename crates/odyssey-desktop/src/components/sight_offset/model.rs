@@ -2,7 +2,7 @@
 
 use super::mesh::{
     Triangle, Vec3, ball, band, bar, bent, circle, curve, plate, rectangle, rounded, stacked,
-    turned, wire,
+    turned, windowed, wire,
 };
 
 /// What a part is made of. The style guide gives each its color.
@@ -15,9 +15,9 @@ pub(super) enum Finish {
     /// Openings and the parts set into the slide and frame.
     Recess,
     Tracker,
-    /// The front ring of the ATS.
-    Bezel,
+    /// The window of the ATS.
     Glass,
+    Screw,
     /// The line of the sights.
     SightLine,
     /// The distances, and the line of the ATS.
@@ -38,8 +38,8 @@ pub(super) struct Part {
     pub(super) skin: Vec<Triangle>,
 }
 
-/// Front of the ATS, and of the pistol a little ahead of it.
-const ATS_FRONT: f32 = 90.0;
+/// How far forward the front of the ATS sits.
+const ATS_FRONT: f32 = 84.0;
 /// Where the distances are measured in the drawing: free of the muzzle.
 pub(super) const MEASURE_Z: f32 = 118.0;
 const LINE: f32 = 0.75;
@@ -95,13 +95,12 @@ pub(super) fn pistol() -> Vec<Part> {
                 [4.8, 98.4],
                 [0.0, 98.4],
             ],
-            |point, _| point,
         ),
     );
     add(
         Finish::Recess,
         2,
-        turned([0.0, 15.0], &[[4.6, 98.5], [0.0, 98.5]], |point, _| point),
+        turned([0.0, 15.0], &[[4.6, 98.5], [0.0, 98.5]]),
     );
 
     // Sights: a notch at the back and a post at the front.
@@ -214,128 +213,194 @@ pub(super) fn pistol() -> Vec<Part> {
     parts
 }
 
-/// The ATS with the middle of its lens at `[x, y]`: a black body that clamps to the rail, a
-/// round back, and an orange ring with notches around the lens. `rail` is the clamp's reach up.
+/// The ATS with the middle of its window at `[x, y]`, and the rail it clamps to: a black square
+/// housing with four grooves down each side, a slanted lower front, and a clamp on top.
 pub(super) fn ats([x, y]: [f32; 2]) -> Vec<Part> {
+    /// Half the width of the housing, and how far it reaches above and below the window.
+    const HALF: f32 = 11.5;
+    const ABOVE: f32 = 9.4;
+    const BELOW: f32 = 13.6;
+    const LENGTH: f32 = 37.8;
+    /// The bottom of the rail, above the top of the housing.
+    const RAIL: f32 = 4.4;
+    /// Holes along the left of the clamp, behind the front.
+    const SCREWS: [f32; 4] = [16.5, 20.0, 27.2, 32.0];
+
     let mut parts = Vec::new();
     let mut add = |finish, body, skin| parts.push(Part { finish, body, skin });
     let front = ATS_FRONT;
+    let (top, bottom) = (y - ABOVE, y + BELOW);
+    let along = |from: f32, to: f32| [front - to, front - from];
 
-    // The clamp reaches the rail when the ATS hangs under it, as it does on a pistol.
-    let under_rail = x.abs() < 6.0 && (50.0..90.0).contains(&y);
-    let top = if under_rail { 33.0 - y } else { -15.0 };
-    let body = rounded(&[
-        [x - 13.5, y + top, 1.5],
-        [x + 13.5, y + top, 1.5],
-        [x + 13.5, y + 9.0, 2.0],
-        [x + 9.0, y + 13.5, 2.0],
-        [x - 9.0, y + 13.5, 2.0],
-        [x - 13.5, y + 9.0, 2.0],
+    let housing = rounded(&[
+        [x - HALF, top, 0.6],
+        [x + HALF, top, 0.6],
+        [x + HALF, bottom - 1.5, 0.6],
+        [x + HALF - 1.5, bottom, 0.6],
+        [x - HALF + 1.5, bottom, 0.6],
+        [x - HALF, bottom - 1.5, 0.6],
     ]);
     add(
         Finish::Tracker,
         20,
-        bar(&body, [front - 52.0, front - 14.0], 1.0),
-    );
-    // Off to the side, a bracket carries it. The real mount isn't known, so this is a plain one.
-    if !under_rail && x.abs() < 45.0 && (56.0..110.0).contains(&y) {
-        let ends = [front - 46.0, front - 20.0];
-        let arm = [
-            [x.min(0.0) - 7.0, 35.0, 1.0],
-            [x.max(0.0) + 7.0, 35.0, 1.0],
-            [x.max(0.0) + 7.0, 41.0, 1.0],
-            [x.min(0.0) - 7.0, 41.0, 1.0],
-        ];
-        add(Finish::Slide, 26, bar(&rounded(&arm), ends, 0.8));
-        let post = [x, (38.0 + y + top) / 2.0];
-        add(
-            Finish::Slide,
-            26,
-            bar(
-                &rectangle(post, [14.0, y + top - 36.0], 1.0, 0.0),
-                ends,
-                0.8,
-            ),
-        );
-    }
-    for z in [front - 46.0, front - 35.0, front - 20.0] {
-        let screw = circle([z, y + top + 6.5], 2.7);
-        add(Finish::Frame, 21, plate(&screw, [x - 14.1, x + 14.1], 0.4));
-        let socket = circle([z, y + top + 6.5], 1.3);
-        add(
-            Finish::Recess,
-            21,
-            plate(&socket, [x - 14.3, x + 14.3], 0.1),
-        );
-    }
-    // The seam between the clamp and the body.
-    let seam = rectangle([front - 33.0, y - 13.5], [38.2, 1.0], 0.0, 0.0);
-    if under_rail {
-        add(Finish::Recess, 20, plate(&seam, [x - 13.6, x + 13.6], 0.02));
-    }
-    let same = |point: [f32; 2], _: f32| point;
-    add(
-        Finish::Tracker,
-        22,
-        turned(
+        windowed(
+            &housing,
+            front - LENGTH,
+            |py| front - 0.75 * (py - bottom + 4.0).max(0.0),
             [x, y],
-            &[
-                [0.0, front - 76.0],
-                [10.6, front - 76.0],
-                [12.2, front - 74.4],
-                [12.2, front - 68.0],
-                [11.2, front - 67.2],
-                [11.2, front - 65.6],
-                [12.2, front - 64.8],
-                [12.2, front - 50.0],
-            ],
-            same,
+            [6.4, 5.2, 1.6],
         ),
-    );
-    add(
-        Finish::Bezel,
-        23,
-        turned(
-            [x, y],
-            &[
-                [12.0, front - 16.0],
-                [12.9, front - 14.0],
-                [12.9, front - 9.4],
-                [12.1, front - 8.8],
-                [12.1, front - 8.0],
-                [12.9, front - 7.4],
-                [12.9, front - 0.8],
-                [12.2, front],
-                [10.4, front],
-                [9.6, front - 0.8],
-                [9.6, front - 6.0],
-            ],
-            |[radius, z], angle| {
-                // Six notches in the front edge.
-                let notch = (angle * 6.0).cos() > 0.62;
-                [radius, if notch { z.min(front - 3.6) } else { z }]
-            },
-        ),
-    );
-    add(
-        Finish::Recess,
-        24,
-        turned([x, y], &[[9.8, front - 5.4], [6.8, front - 5.4]], same),
     );
     add(
         Finish::Glass,
-        25,
+        21,
         turned(
             [x, y],
             &[
-                [6.9, front - 5.4],
-                [5.6, front - 4.2],
-                [3.4, front - 3.3],
-                [0.0, front - 3.0],
+                [5.4, front - 1.6],
+                [4.2, front - 1.2],
+                [2.4, front - 0.95],
+                [0.0, front - 0.85],
             ],
-            same,
         ),
     );
+    for groove in 0..4_u8 {
+        let z = front - 7.25 * f32::from(groove + 1);
+        let (high, low) = (top + 6.8, top + 21.9);
+        let slot = rounded(&[
+            [z - 1.55, high, 1.5],
+            [z + 1.55, high, 1.5],
+            [z + 1.55, low, 0.3],
+            [z - 1.55, low, 0.3],
+        ]);
+        add(
+            Finish::Recess,
+            20,
+            plate(&slot, [x - HALF - 0.05, x + HALF + 0.05], 0.02),
+        );
+    }
+    // The cover in the back, cut away at the corner for its screw.
+    let cover = rounded(&[
+        [x - 10.6, y - 6.7, 2.4],
+        [x + 10.6, y - 6.7, 2.4],
+        [x + 10.6, y + 8.0, 1.5],
+        [x + 6.0, y + 12.3, 1.5],
+        [x - 10.6, y + 12.3, 2.4],
+    ]);
+    add(
+        Finish::Tracker,
+        22,
+        bar(&cover, along(LENGTH - 1.0, LENGTH + 1.6), 0.4),
+    );
+    add(
+        Finish::Recess,
+        20,
+        bar(
+            &circle([x + 9.2, y + 11.2], 1.2),
+            along(LENGTH - 1.0, LENGTH + 0.1),
+            0.05,
+        ),
+    );
+
+    // The clamp: a block on the left, and a jaw on the right that hooks over the rail.
+    let clamp = along(11.8, LENGTH);
+    let corner = |[px, py]: [f32; 2]| [x + px, top + py, 0.35];
+    let block = [
+        [-12.4, -RAIL],
+        [-5.7, -RAIL],
+        [-5.7, -1.2],
+        [-6.5, 0.0],
+        [-6.5, 2.7],
+        [-11.5, 2.7],
+        [-12.4, 1.7],
+    ];
+    add(
+        Finish::Tracker,
+        23,
+        bar(&rounded(&block.map(corner)), clamp, 0.35),
+    );
+    let jaw = [
+        [5.8, 0.5],
+        [5.8, -RAIL],
+        [8.9, -RAIL],
+        [10.4, -6.2],
+        [8.6, -7.7],
+        [8.9, -8.5],
+        [11.5, -8.5],
+        [13.4, -6.6],
+        [13.4, 1.0],
+        [11.5, 2.7],
+        [11.0, 0.5],
+    ];
+    add(
+        Finish::Tracker,
+        24,
+        bar(&rounded(&jaw.map(corner)), clamp, 0.35),
+    );
+    let [low, high] = along(13.5, 35.2);
+    let channel = rounded(&[
+        [low, top - 4.0, 0.6],
+        [high, top - 4.0, 0.6],
+        [high, top + 0.9, 0.6],
+        [low, top + 0.9, 0.6],
+    ]);
+    add(
+        Finish::Recess,
+        23,
+        plate(&channel, [x - 12.45, x - 8.0], 0.02),
+    );
+    for (at, screw) in SCREWS.into_iter().enumerate() {
+        let head = |radius: f32| circle([front - screw, top - 1.7], radius);
+        add(
+            Finish::Screw,
+            25,
+            plate(&head(1.5), [x - 12.9, x - 8.0], 0.25),
+        );
+        // The middle two go through to the jaw.
+        if at == 1 || at == 2 {
+            add(
+                Finish::Screw,
+                25,
+                plate(&head(1.5), [x + 8.0, x + 13.8], 0.25),
+            );
+        }
+    }
+
+    // The rail, on a plain adapter that reaches from the pistol to wherever the ATS is. The real
+    // mount isn't known.
+    let rail = top - RAIL;
+    let shelf = 38.0;
+    if x.abs() < 45.0 && (shelf..95.0).contains(&rail) {
+        let ends = [front - 44.0, front];
+        let section = [
+            [x - 8.7, rail, 0.3],
+            [x + 8.7, rail, 0.3],
+            [x + 10.4, rail - 1.7, 0.3],
+            [x + 7.8, rail - 4.4, 0.3],
+            [x + 7.8, rail - 5.4, 0.0],
+            [x - 7.8, rail - 5.4, 0.0],
+            [x - 7.8, rail - 4.4, 0.3],
+            [x - 10.4, rail - 1.7, 0.3],
+        ];
+        add(Finish::Frame, 5, bar(&rounded(&section), ends, 0.3));
+        let post = rectangle(
+            [x, shelf.midpoint(rail) - 3.5],
+            [15.6, rail - shelf + 3.0],
+            0.5,
+            0.0,
+        );
+        add(Finish::Frame, 5, bar(&post, ends, 0.3));
+        if x.abs() > 6.0 {
+            let (left, right) = (x.min(0.0) - 7.8, x.max(0.0) + 7.8);
+            let arm = rounded(&[
+                [left, shelf - 4.0, 0.8],
+                [right, shelf - 4.0, 0.8],
+                [right, shelf + 2.0, 0.8],
+                [left, shelf + 2.0, 0.8],
+            ]);
+            add(Finish::Frame, 5, bar(&arm, ends, 0.6));
+        }
+    }
     parts
 }
 

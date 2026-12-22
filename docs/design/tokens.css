@@ -40,9 +40,10 @@
 	--oa-art-slide: #7a7270;
 	--oa-art-frame: #cfc7c3;
 	--oa-art-grip: #a8a09c;
-	--oa-art-recess: #3a3636;
-	--oa-art-tracker: #4a4443;
-	--oa-art-glass: #1f1d1d;
+	--oa-art-recess: #2b2828;
+	--oa-art-tracker: #45403f;
+	--oa-art-screw: #777170;
+	--oa-art-glass: #869296;
 
 	--oa-accent: var(--oa-brand-orange);
 	--oa-accent-strong: #ffb36b;

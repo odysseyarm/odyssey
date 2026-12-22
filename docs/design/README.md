@@ -197,7 +197,7 @@ The player should see what to correct without returning to the computer.
 
 A drawing should look like a small painted model: real shapes, few details,
 soft light and an ink outline. The ATS is the subject and the pistol is there
-to show where it goes, so only the ATS gets orange.
+to show where it goes, so the ATS is black and the pistol is light.
 
 [`sight_offset/model.rs`](../../crates/odyssey-desktop/src/components/sight_offset/model.rs)
 in Odyssey Desktop has both in 3D, in millimeters. Start from it, for flat
@@ -205,14 +205,16 @@ drawings too.
 
 ### Shapes
 
-- **ATS:** a black square body that clamps to the rail with three screws on each
-  side, a round back with one groove, and an orange front ring with six notches
-  around a dark lens. It is about 76 mm long and 25 mm across. The orange ring is
-  what people recognize, so keep it in view.
+- **ATS:** an all-black square housing about 23 mm wide, 23 mm tall and 39 mm
+  long. The front has one round opening with a small glass window, a little above
+  the middle, and slants back at the bottom. Each side has four upright grooves
+  with round tops. The rail clamp is on top toward the back: a block with a row of
+  screws on the left, and a jaw that hooks over the rail on the right. The window
+  and the grooves are what people recognize, so keep them in view.
 - **Pistol:** a compact pistol of no particular make. Give it a slide with angled
   grip cuts, two rear sights and a front post, a trigger guard, and a grip with a
   panel. Leave out logos, lettering, and anything that copies one brand.
-- Round every edge by 1 to 3 mm. A plain box or a sharp corner looks like a
+- Round or bevel every edge by 0.5 to 3 mm. A plain box or a sharp corner looks like a
   placeholder.
 - Draw them at true size next to each other. If a size or a mount isn't known,
   say in the caption that it is an example.
@@ -225,29 +227,30 @@ change.
 | Token | Value | Use |
 |---|---|---|
 | `--oa-art-slide` | `#7a7270` | Slide, trigger, controls, magazine base |
-| `--oa-art-frame` | `#cfc7c3` | Frame, grip, trigger guard, screws |
+| `--oa-art-frame` | `#cfc7c3` | Frame, grip, trigger guard, rail |
 | `--oa-art-grip` | `#a8a09c` | Grip panel |
-| `--oa-art-recess` | `#3a3636` | Sights, grip cuts, ejection port, seams |
-| `--oa-art-tracker` | `#4a4443` | ATS body |
-| `--oa-art-glass` | `#1f1d1d` | Lens |
+| `--oa-art-recess` | `#2b2828` | Sights, grip cuts, ejection port, ATS grooves |
+| `--oa-art-tracker` | `#45403f` | ATS housing and clamp. Lighter than real black, so its shape shows |
+| `--oa-art-screw` | `#777170` | Screws |
+| `--oa-art-glass` | `#869296` | Window of the ATS |
 | `--oa-art-outline` | `#2b2727` light, `#111111` dark | Outline |
-| `accent` | `#ffa44f` | The ATS front ring, and nothing else on the object |
 
-Put the drawing on `surface-alt` with 10 px corners.
+Put the drawing on `surface-alt` with 10 px corners. Use no orange on the
+objects. It is for the line of sight.
 
 ### Light and line
 
 - Light comes from the upper left, in front of the object. It stays there when the
   drawing turns.
 - Shade each surface softly from light to dark. Add a small highlight to the
-  orange ring and the lens. Use no cast shadow, texture or reflection.
+  window. Use no cast shadow, texture or reflection.
 - Outline the whole object at about 1.25 px. Use a thinner line where one part
   passes in front of another, and none for a bend within one part.
 
 ### View and measurements
 
-- Start from the shooter's left, a little behind and above, so left stays left and
-  the orange ring shows. If the drawing turns, let people drag it, and keep the
+- Start from the shooter's left, a little ahead and above, so the window and the
+  grooves show. If the drawing turns, let people drag it, and keep the
   size steady while it turns.
 - The line of sight is dashed in `accent-ink` and runs over the sights toward the
   screen. Everything else that measures is `fg-strong`.

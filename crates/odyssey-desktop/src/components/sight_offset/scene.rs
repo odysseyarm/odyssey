@@ -17,11 +17,11 @@ pub(super) struct View {
 }
 
 impl Default for View {
-    /// From the shooter's left, a little behind and above, where the ATS and its front show.
+    /// From the shooter's left, a little ahead and above, where the window of the ATS shows.
     fn default() -> Self {
         Self {
-            yaw: 1.05,
-            pitch: 0.3,
+            yaw: 2.05,
+            pitch: 0.24,
         }
     }
 }
@@ -169,7 +169,7 @@ mod tests {
                 grip: dark,
                 recess: dark,
                 tracker: dark,
-                bezel: dark,
+                screw: dark,
                 glass: RED,
                 sight_line: dark,
                 measure: GREEN,

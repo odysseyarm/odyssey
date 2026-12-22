@@ -19,7 +19,7 @@ pub(super) struct Inks {
     pub(super) grip: Color,
     pub(super) recess: Color,
     pub(super) tracker: Color,
-    pub(super) bezel: Color,
+    pub(super) screw: Color,
     pub(super) glass: Color,
     pub(super) sight_line: Color,
     pub(super) measure: Color,
@@ -33,7 +33,7 @@ impl Inks {
             Finish::Grip => self.grip,
             Finish::Recess => self.recess,
             Finish::Tracker => self.tracker,
-            Finish::Bezel => self.bezel,
+            Finish::Screw => self.screw,
             Finish::Glass => self.glass,
             Finish::SightLine => self.sight_line,
             Finish::Measure => self.measure,
@@ -93,7 +93,6 @@ fn shade(base: Color, normal: Vec3, finish: Finish) -> Color {
     let color = mix(color, [1.0, 0.98, 0.96], 0.10 * (-normal[1]).max(0.0));
     let (sharp, gloss) = match finish {
         Finish::Glass => (60.0, 0.9),
-        Finish::Bezel => (24.0, 0.28),
         _ => (18.0, 0.12),
     };
     mix(

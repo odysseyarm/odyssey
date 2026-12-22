@@ -247,7 +247,7 @@ fn inks(p: &Palette) -> Inks {
         grip: color(ART.grip),
         recess: color(ART.recess),
         tracker: color(ART.tracker),
-        bezel: color(p.accent),
+        screw: color(ART.screw),
         glass: color(ART.glass),
         sight_line: color(p.accent_ink),
         measure: color(p.fg_strong),

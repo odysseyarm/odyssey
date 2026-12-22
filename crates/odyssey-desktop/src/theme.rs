@@ -81,6 +81,7 @@ pub(crate) struct Art {
     pub grip: Rgba,
     pub recess: Rgba,
     pub tracker: Rgba,
+    pub screw: Rgba,
     pub glass: Rgba,
 }
 
@@ -88,9 +89,10 @@ pub(crate) const ART: Art = Art {
     slide: rgb(0x007a_7270),
     frame: rgb(0x00cf_c7c3),
     grip: rgb(0x00a8_a09c),
-    recess: rgb(0x003a_3636),
-    tracker: rgb(0x004a_4443),
-    glass: rgb(0x001f_1d1d),
+    recess: rgb(0x002b_2828),
+    tracker: rgb(0x0045_403f),
+    screw: rgb(0x0077_7170),
+    glass: rgb(0x0086_9296),
 };
 
 /// Corner radii from the tokens, in pixels.
