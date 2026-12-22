@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use odyssey_common::MarkerPower;
 use odyssey_hub_common::config::{
-    ConfigError, ScreenGroup, ScreenGroupError, ScreenGroups, ScreenPower, TrackerGroups,
-    ui_state_update_async,
+    ConfigError, ExposureMode, ScreenGroup, ScreenGroupError, ScreenGroups, ScreenPower,
+    TrackerGroups, ui_state_update_async,
 };
 use odyssey_hub_server_interface as wire;
 use tokio::sync::{Mutex, watch};
@@ -101,7 +101,8 @@ pub(crate) fn screen_powers(screens: &Calibrations) -> Vec<ScreenPower> {
         .collect()
 }
 
-/// A group as clients see it, with the exposure and gain `tracker` saved for it.
+/// A group as clients see it, with the exposure and gain `tracker` uses for it: what it saved, or
+/// what every tracker shares.
 pub(crate) fn wire_group(
     group: &ScreenGroup,
     tracker: Option<&TrackerGroups>,
@@ -113,10 +114,19 @@ pub(crate) fn wire_group(
         screen_ids: group.screens.iter().copied().map(u32::from).collect(),
         preset: tracker
             .and_then(|tracker| tracker.preset(group.id))
+            .or(group.exposure)
             .map(|preset| wire::TrackingExposurePreset {
                 exposure_us: u32::from(preset.exposure_us),
                 gain: u32::from(preset.gain),
             }),
+    }
+}
+
+pub(crate) fn wire_mode(mode: ExposureMode) -> wire::ExposureMode {
+    match mode {
+        ExposureMode::Group => wire::ExposureMode::Group,
+        ExposureMode::Auto => wire::ExposureMode::Auto,
+        ExposureMode::Fixed => wire::ExposureMode::Fixed,
     }
 }
 
@@ -144,6 +154,13 @@ pub(crate) fn wire_list(
             .map(|(id, power)| wire::CalibratedScreen {
                 id: u32::from(*id),
                 power: wire_power(*power).into(),
+            })
+            .collect(),
+        exposure_overrides: groups
+            .exposure_overrides()
+            .map(|(uuid, mode)| wire::ExposureOverride {
+                uuid: uuid.to_vec(),
+                mode: wire_mode(mode).into(),
             })
             .collect(),
     }

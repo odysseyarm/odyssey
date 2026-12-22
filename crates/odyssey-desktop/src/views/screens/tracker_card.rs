@@ -1,12 +1,12 @@
 //! The selected tracker: the group it follows, and where its exposure comes from.
 
 use gpui::prelude::FluentBuilder as _;
-use gpui::{Context, Div, FontWeight, ParentElement as _, Styled as _, div};
+use gpui::{Context, Div, FontWeight, ParentElement as _, SharedString, Styled as _, div};
 use odyssey_hub_server_interface::{ExposureMode, ScreenGroupsReply};
 
 use super::exposure::{active_preset, describe};
 use super::{ScreensEvent, ScreensView};
-use crate::components::sensor_settings::{exposure_mode, mode_name};
+use crate::components::sensor_settings::{exposure_mode, mode_name, override_badge};
 use crate::components::ui::{self, AlertKind, ButtonKind, button};
 use crate::screen_groups::ScreenGroups;
 use crate::theme::Palette;
@@ -60,7 +60,18 @@ impl ScreensView {
             || "It isn't following a group.".to_owned(),
             |group| format!("It follows the screens in {group}."),
         );
-        card.child(ui::card_title(p, label))
+        let badge = self
+            .selected_tracker(cx)
+            .and_then(|device| self.override_badge(device.uuid, p, cx));
+        card.child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .child(ui::card_title(p, label))
+                .children(badge),
+        )
             .child(div().text_sm().text_color(p.fg_muted).child(follows))
             .when(!reply.presets_supported && reply.groups.len() > 1, |card| {
                 card.child(ui::alert(
@@ -70,6 +81,59 @@ impl ScreensView {
                 ))
             })
             .children(self.exposure_in_use(&reply, group.as_deref(), p, cx))
+    }
+
+    fn override_badge(&self, uuid: [u8; 6], p: &Palette, cx: &Context<Self>) -> Option<Div> {
+        override_badge(p, self.groups.read(cx).exposure_override(uuid)?)
+    }
+
+    /// The other connected trackers that don't take their exposure from their group.
+    pub(super) fn other_trackers(&self, p: &Palette, cx: &mut Context<Self>) -> Option<Div> {
+        let selected = self.workspace.read(cx).selected_device;
+        let devices = self.hub.read(cx).devices.clone();
+        let rows: Vec<Div> = devices
+            .iter()
+            .filter(|device| Some(device.uuid) != selected)
+            .filter_map(|device| {
+                let badge = self.override_badge(device.uuid, p, cx)?;
+                let uuid = device.uuid;
+                Some(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(crate::views::device_label_in(device, &devices))
+                        .child(badge)
+                        .child(
+                            button(
+                                SharedString::from(format!("override-{}", hex::encode(uuid))),
+                                "Change in tracker settings",
+                                ButtonKind::Ghost,
+                                p,
+                            )
+                            .small()
+                            .on_click(cx.listener(
+                                move |_, _, _, cx| {
+                                    cx.emit(ScreensEvent::Tracker(uuid));
+                                },
+                            )),
+                        ),
+                )
+            })
+            .collect();
+        (!rows.is_empty()).then(|| {
+            ui::card(p)
+                .gap_3()
+                .child(ui::card_title(p, "Other trackers"))
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(p.fg_muted)
+                        .child("These don't take their exposure from their screen group."),
+                )
+                .children(rows)
+        })
     }
 
     /// Where the exposure comes from and what it is now. The tracker's settings change it. `None`

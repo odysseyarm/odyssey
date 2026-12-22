@@ -8,7 +8,8 @@ use gpui::{Context, Entity, EventEmitter, Subscription, Task};
 use odyssey_common::MarkerPower;
 use odyssey_hub_client::client::{Client, DeviceClient, RpcError};
 use odyssey_hub_server_interface::{
-    self as wire, ScreenGroup, ScreenGroupListReply, ScreenGroupsReply, TrackingExposurePreset,
+    self as wire, ExposureMode, ScreenGroup, ScreenGroupListReply, ScreenGroupsReply,
+    TrackingExposurePreset,
 };
 use tokio::sync::mpsc;
 
@@ -159,6 +160,17 @@ impl ScreenGroups {
         self.reply.as_ref()
     }
 
+    /// Where a tracker takes its exposure from, when that isn't its group. Works for every tracker,
+    /// not only the selected one.
+    pub(crate) fn exposure_override(&self, uuid: [u8; 6]) -> Option<ExposureMode> {
+        self.list
+            .as_ref()?
+            .exposure_overrides
+            .iter()
+            .find(|tracker| tracker.uuid == uuid)
+            .map(wire::ExposureOverride::mode)
+    }
+
     pub(crate) fn tracker_failed(&self) -> bool {
         self.reply_failed
     }
@@ -300,6 +312,21 @@ impl ScreenGroups {
         if let Some((_, device)) = self.device(cx) {
             self.change(
                 async move { device.activate_screen_group(group, preset).await },
+                cx,
+            );
+        }
+    }
+
+    /// Gives every tracker `preset` for `group` and has each take its exposure from its group.
+    pub(crate) fn share_exposure(
+        &mut self,
+        group: u32,
+        preset: TrackingExposurePreset,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(client) = self.hub.read(cx).client() {
+            self.change(
+                async move { client.share_group_exposure(group, preset).await },
                 cx,
             );
         }

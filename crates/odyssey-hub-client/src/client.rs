@@ -376,6 +376,30 @@ impl Client {
         Ok(reply.into_inner().id)
     }
 
+    /// Gives every tracker `preset` for a screen group and has each take its exposure from its
+    /// group, now or when it next connects.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the group doesn't exist, the values are out of range, the hub can't
+    /// save the groups, or a connected tracker didn't change.
+    ///
+    /// Since: Unreleased.
+    pub async fn share_group_exposure(
+        &self,
+        group: u32,
+        preset: proto::TrackingExposurePreset,
+    ) -> Result<(), RpcError> {
+        self.internal
+            .clone()
+            .share_group_exposure(proto::ShareGroupExposureRequest {
+                group,
+                preset: Some(preset),
+            })
+            .await?;
+        Ok(())
+    }
+
     /// Removes a screen group. Its screens keep their calibration, and a tracker that used it
     /// moves to another group.
     ///

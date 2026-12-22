@@ -16,7 +16,9 @@ use tokio::sync::watch;
 use super::{CALL_TIMEOUT, DeviceHandler, call_with_timeout};
 use crate::device_tasks::context::ScreenCalibrationList;
 use crate::device_tasks::tracking::{DeviceTracker, ScreenScope};
-use crate::screen_group_store::{ScreenGroupStore, screen_powers, wire_group, wire_power};
+use crate::screen_group_store::{
+    ScreenGroupStore, screen_powers, wire_group, wire_mode, wire_power,
+};
 
 /// Which group a request means.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -116,7 +118,11 @@ impl ScreenGroups {
                 if self.supported {
                     self.keep_own_exposure(device, store).await;
                     match apply(device, preset).await {
-                        Ok(()) => self.applied = Some((group, preset)),
+                        Ok(()) => {
+                            self.applied = Some((group, preset));
+                            self.edit_saved(store, |saved| saved.replaced_by = Some(preset))
+                                .await;
+                        }
                         Err(error) => self.error = Some(error),
                     }
                 } else {
@@ -125,6 +131,12 @@ impl ScreenGroups {
                             .into(),
                     );
                 }
+            } else if self.supported
+                && let Err((_, error)) =
+                    send_exposure(device, Request::SetAutoExposure(false)).await
+            {
+                // The tracker can have auto exposure saved from another computer.
+                tracing::warn!(%error, "Could not turn off auto exposure");
             }
         }
         tracker.select_screen_scope(self.scope());
@@ -140,12 +152,21 @@ impl ScreenGroups {
                 return;
             }
         };
-        let Some(before) = self.saved().cloned() else {
-            return;
-        };
-        let mut saved = before.clone();
-        saved.note_own(reported);
-        if saved != before {
+        self.edit_saved(store, |saved| saved.note_own(reported))
+            .await;
+    }
+
+    async fn edit_saved(
+        &mut self,
+        store: &ScreenGroupStore,
+        edit: impl FnOnce(&mut TrackerGroups),
+    ) {
+        let mut saved = self
+            .saved()
+            .cloned()
+            .unwrap_or_else(|| TrackerGroups::new(self.uuid));
+        edit(&mut saved);
+        if self.saved() != Some(&saved) {
             store.set_tracker(saved);
             self.shared = store.current();
             if let Err(error) = store.save().await {
@@ -164,7 +185,19 @@ impl ScreenGroups {
     /// on its own settings.
     fn active_preset(&self) -> Option<(u32, ScreenExposurePreset)> {
         let group = self.active()?.id;
-        Some((group, self.saved()?.preset(group)?))
+        Some((group, self.preset(group)?))
+    }
+
+    /// The exposure and gain this tracker uses for a group: what it saved, or what every tracker
+    /// shares. A tracker that can't apply one doesn't count the shared one as missing.
+    fn preset(&self, group: u32) -> Option<ScreenExposurePreset> {
+        self.saved()
+            .and_then(|saved| saved.preset(group))
+            .or_else(|| self.shared_preset(group).filter(|_| self.supported))
+    }
+
+    fn shared_preset(&self, group: u32) -> Option<ScreenExposurePreset> {
+        self.groups.iter().find(|known| known.id == group)?.exposure
     }
 
     /// The screens to follow: the group's, or none when no group has a screen. Also none while
@@ -357,7 +390,10 @@ impl DeviceHandler {
                 Err(error) => tracing::warn!(error, "Could not read the tracker's own exposure"),
             }
         }
-        let preset = match preset.or_else(|| saved.preset(group)).or(applied) {
+        let preset = match preset
+            .or_else(|| self.screen_groups.preset(group))
+            .or(applied)
+        {
             Some(preset) => preset,
             None => own?,
         };
@@ -386,6 +422,11 @@ impl DeviceHandler {
             }
         }
         saved.activate(group, preset);
+        if self.screen_groups.shared_preset(group) == Some(preset) {
+            // Nothing sets this tracker apart, so it keeps following what every tracker shares.
+            saved.presets.retain(|saved| saved.group != group);
+        }
+        saved.replaced_by = Some(preset);
         self.remember_groups(saved);
         self.screen_groups.applied = Some((group, preset));
         self.screen_groups.mode = ExposureMode::Group;
@@ -405,32 +446,39 @@ impl DeviceHandler {
     }
 
     /// Chooses where the tracker takes its exposure from and saves the choice. A group with no
-    /// saved exposure cannot supply it, so `Group` then applies the tracker's current values.
+    /// saved exposure can't supply one, so the tracker keeps its own until it does.
     pub(super) async fn set_exposure_mode(&mut self, mode: ExposureMode) -> Result<(), String> {
         if self.held_exposure.is_some() {
             return Err("A calibration controls this tracker's exposure right now.".into());
         }
-        let saved = self.screen_groups.saved().cloned();
-        if saved.is_none() && mode == ExposureMode::Group {
-            // Nothing was chosen yet, so the tracker already follows the group.
-            return Ok(());
+        self.screen_groups.refresh(
+            self.context.screen_groups.current(),
+            self.context.screen_calibrations.load_full(),
+        );
+        if mode == ExposureMode::Group {
+            if self.screen_groups.supported
+                && let Some((active, _)) = self.screen_groups.active_preset()
+            {
+                return self
+                    .activate_screen_group(GroupChoice::Id(active), None)
+                    .await;
+            }
+            if self.screen_groups.mode == ExposureMode::Group {
+                return Ok(());
+            }
         }
-        let mut saved = saved.unwrap_or_else(|| TrackerGroups::new(self.device.uuid));
-        // Without a calibrated screen no group can supply an exposure yet, so only the choice is
-        // saved, and the tracker keeps its own until then.
-        if mode == ExposureMode::Group
-            && let Some(active) = self.screen_groups.active().map(|group| group.id)
-        {
-            return self
-                .activate_screen_group(GroupChoice::Id(active), None)
-                .await;
-        }
+        let mut saved = self
+            .screen_groups
+            .saved()
+            .cloned()
+            .unwrap_or_else(|| TrackerGroups::new(self.device.uuid));
         if self.screen_groups.replaced_exposure().is_some()
             && let Some(own) = saved.own.take()
         {
             // Setting it also turns off auto exposure, so the tracker is on its own values even
             // when turning auto exposure on fails below.
             self.write_exposure(own).await?;
+            saved.replaced_by = None;
             saved.exposure = ExposureMode::Fixed;
             self.remember_groups(saved.clone());
             self.screen_groups
@@ -513,6 +561,11 @@ async fn save(groups: &ScreenGroupStore, failure: &str) -> Result<(), String> {
     })
 }
 
+/// Why no tracker can use this exposure and gain, if so.
+pub(crate) fn check_exposure(preset: ScreenExposurePreset) -> Result<(), String> {
+    exposure_request(preset).map(|_request| ())
+}
+
 pub(super) fn exposure_request(preset: ScreenExposurePreset) -> Result<Request, String> {
     if !(100..=12_700).contains(&preset.exposure_us)
         || !preset.exposure_us.is_multiple_of(100)
@@ -592,14 +645,6 @@ pub(super) async fn send_exposure(
             tracing::warn!(?other, "Tracker did not confirm the exposure change");
             Err((false, "The tracker didn't confirm the exposure change. Check the connection and select the group again.".into()))
         }
-    }
-}
-
-fn wire_mode(mode: ExposureMode) -> odyssey_hub_server_interface::ExposureMode {
-    match mode {
-        ExposureMode::Group => odyssey_hub_server_interface::ExposureMode::Group,
-        ExposureMode::Auto => odyssey_hub_server_interface::ExposureMode::Auto,
-        ExposureMode::Fixed => odyssey_hub_server_interface::ExposureMode::Fixed,
     }
 }
 

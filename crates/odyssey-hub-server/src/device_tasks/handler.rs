@@ -11,7 +11,7 @@ mod commands;
 mod connection_changes;
 mod images;
 mod screen_groups;
-pub(crate) use screen_groups::GroupChoice;
+pub(crate) use screen_groups::{GroupChoice, check_exposure};
 mod sensor_control;
 #[cfg(all(test, feature = "sim"))]
 mod tests;

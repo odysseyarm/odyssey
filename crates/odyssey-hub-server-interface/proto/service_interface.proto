@@ -50,6 +50,9 @@ service Internal {
   rpc RemoveScreenGroup(RemoveScreenGroupRequest) returns (EmptyReply) {}
   // Chooses where the tracker takes its exposure from. Saved for the tracker.
   rpc SetExposureMode(SetExposureModeRequest) returns (EmptyReply) {}
+  // Gives every tracker one exposure and gain for a group and has each take its exposure from its
+  // group. Trackers that aren't connected follow when they connect.
+  rpc ShareGroupExposure(ShareGroupExposureRequest) returns (EmptyReply) {}
   // Lets a calibration adjust the tracker's exposure and gain. The first reply is the setting at
   // the start. When the stream ends, the tracker gets that setting back.
   rpc HoldCalibrationExposure(Device) returns (stream ExposureState) {}
@@ -186,7 +189,8 @@ message SetExposureModeRequest {
 message ScreenGroup {
   MarkerPower power = 1;
   repeated uint32 screen_ids = 2;
-  TrackingExposurePreset preset = 3; // This tracker's own. Unset in ScreenGroupListReply.
+  // What this tracker uses, or in ScreenGroupListReply what every tracker shares.
+  TrackingExposurePreset preset = 3;
   uint32 id = 4;
   string name = 5;
 }
@@ -194,6 +198,18 @@ message ScreenGroup {
 message ScreenGroupListReply {
   repeated ScreenGroup groups = 1;
   repeated CalibratedScreen screens = 2;
+  repeated ExposureOverride exposure_overrides = 3;
+}
+
+// A tracker that doesn't take its exposure from its group, connected or not.
+message ExposureOverride {
+  bytes uuid = 1;
+  ExposureMode mode = 2;
+}
+
+message ShareGroupExposureRequest {
+  uint32 group = 1;
+  TrackingExposurePreset preset = 2;
 }
 
 message CalibratedScreen {

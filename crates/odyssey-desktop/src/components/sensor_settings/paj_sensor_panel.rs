@@ -2,8 +2,8 @@
 
 use gpui::component::input::InputState;
 use gpui::{
-    App, Context, Entity, IntoElement, ParentElement as _, SharedString, Styled as _, Subscription,
-    Window, div,
+    AnyElement, App, Context, Entity, IntoElement, ParentElement as _, SharedString, Styled as _,
+    Subscription, Window, div,
 };
 
 use super::field_issue::visible_issue;
@@ -125,14 +125,30 @@ impl PajPanel {
         push_text(&self.resolution_y, &state.resolution_y, window, cx);
     }
 
+    /// `advanced` wraps the thresholds, and is told whether one is wrong.
     pub(super) fn render(
         &self,
         state: &PajState,
         show_issues: bool,
+        advanced: impl FnOnce(bool, Vec<AnyElement>) -> AnyElement,
         palette: &Palette,
     ) -> impl IntoElement {
         let issues = paj_validate(state).err().unwrap_or_default();
         let issue = |field: &str| visible_issue(&issues, field, show_issues);
+        let thresholds = [
+            (PAJ_BRIGHTNESS, &self.brightness, None),
+            (PAJ_NOISE, &self.noise, None),
+            (PAJ_AREA_MIN, &self.area_min, Some("pixels")),
+            (PAJ_AREA_MAX, &self.area_max, Some("pixels")),
+        ];
+        let threshold_issue = thresholds.iter().any(|(field, ..)| issue(field).is_some());
+        let thresholds = thresholds
+            .into_iter()
+            .map(|(field, input, hint)| {
+                number_row(field, input, hint.map(str::to_owned), issue(field), palette)
+                    .into_any_element()
+            })
+            .collect();
 
         div()
             .flex()
@@ -150,34 +166,6 @@ impl PajPanel {
                     .flex()
                     .flex_col()
                     .gap_1p5()
-                    .child(number_row(
-                        PAJ_BRIGHTNESS,
-                        &self.brightness,
-                        None,
-                        issue(PAJ_BRIGHTNESS),
-                        palette,
-                    ))
-                    .child(number_row(
-                        PAJ_NOISE,
-                        &self.noise,
-                        None,
-                        issue(PAJ_NOISE),
-                        palette,
-                    ))
-                    .child(number_row(
-                        PAJ_AREA_MIN,
-                        &self.area_min,
-                        Some("pixels".into()),
-                        issue(PAJ_AREA_MIN),
-                        palette,
-                    ))
-                    .child(number_row(
-                        PAJ_AREA_MAX,
-                        &self.area_max,
-                        Some("pixels".into()),
-                        issue(PAJ_AREA_MAX),
-                        palette,
-                    ))
                     .child(number_row(
                         PAJ_MAX_OBJECTS,
                         &self.max_objects,
@@ -225,7 +213,8 @@ impl PajPanel {
                         None,
                         issue(PAJ_RESOLUTION_Y),
                         palette,
-                    )),
+                    ))
+                    .child(advanced(threshold_issue, thresholds)),
             )
     }
 }

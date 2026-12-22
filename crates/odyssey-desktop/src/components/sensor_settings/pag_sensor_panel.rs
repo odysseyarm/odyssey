@@ -2,7 +2,8 @@
 
 use gpui::component::input::InputState;
 use gpui::{
-    App, Context, Entity, IntoElement, ParentElement as _, Styled as _, Subscription, Window, div,
+    AnyElement, App, Context, Entity, IntoElement, ParentElement as _, Styled as _, Subscription,
+    Window, div,
 };
 
 use super::exposure_rows::{exposure_hint, gain_hint};
@@ -50,17 +51,56 @@ impl PagPanel {
         push_text(&self.area_max, &state.area_upper, window, cx);
     }
 
-    /// `exposure_choice` goes above the exposure and gain, and `exposure_tools` under them.
+    /// `exposure_choice` goes above the exposure and gain. Those show only with the `own_exposure`
+    /// buttons for them. `advanced` wraps the thresholds, and is told whether one is wrong.
     pub(super) fn render(
         &self,
         state: &PagState,
         show_issues: bool,
         exposure_choice: impl IntoElement,
-        exposure_tools: impl IntoElement,
+        own_exposure: Option<impl IntoElement>,
+        advanced: impl FnOnce(bool, Vec<AnyElement>) -> AnyElement,
         palette: &Palette,
     ) -> impl IntoElement {
         let issues = pag_validate(state).err().unwrap_or_default();
         let issue = |field: &str| visible_issue(&issues, field, show_issues);
+        let own_exposure = own_exposure.map(|tools| {
+            div()
+                .flex()
+                .flex_col()
+                .gap_1p5()
+                .child(number_row(
+                    PAG_EXPOSURE,
+                    &self.exposure,
+                    Some(format!(
+                        "microseconds ({})",
+                        exposure_hint(&state.exposure_us)
+                    )),
+                    issue(PAG_EXPOSURE),
+                    palette,
+                ))
+                .child(number_row(
+                    PAG_GAIN,
+                    &self.gain,
+                    Some(gain_hint(&state.gain)),
+                    issue(PAG_GAIN),
+                    palette,
+                ))
+                .child(tools)
+        });
+        let thresholds = [
+            (PAG_LIGHT, &self.light, None),
+            (PAG_AREA_MIN, &self.area_min, Some("pixels")),
+            (PAG_AREA_MAX, &self.area_max, Some("pixels")),
+        ];
+        let threshold_issue = thresholds.iter().any(|(field, ..)| issue(field).is_some());
+        let thresholds = thresholds
+            .into_iter()
+            .map(|(field, input, hint)| {
+                number_row(field, input, hint.map(str::to_owned), issue(field), palette)
+                    .into_any_element()
+            })
+            .collect();
         div()
             .flex()
             .flex_col()
@@ -85,45 +125,8 @@ impl PagPanel {
                         palette,
                     ))
                     .child(exposure_choice)
-                    .child(number_row(
-                        PAG_EXPOSURE,
-                        &self.exposure,
-                        Some(format!(
-                            "microseconds ({})",
-                            exposure_hint(&state.exposure_us)
-                        )),
-                        issue(PAG_EXPOSURE),
-                        palette,
-                    ))
-                    .child(number_row(
-                        PAG_GAIN,
-                        &self.gain,
-                        Some(gain_hint(&state.gain)),
-                        issue(PAG_GAIN),
-                        palette,
-                    ))
-                    .child(exposure_tools)
-                    .child(number_row(
-                        PAG_LIGHT,
-                        &self.light,
-                        None,
-                        issue(PAG_LIGHT),
-                        palette,
-                    ))
-                    .child(number_row(
-                        PAG_AREA_MIN,
-                        &self.area_min,
-                        Some("pixels".into()),
-                        issue(PAG_AREA_MIN),
-                        palette,
-                    ))
-                    .child(number_row(
-                        PAG_AREA_MAX,
-                        &self.area_max,
-                        Some("pixels".into()),
-                        issue(PAG_AREA_MAX),
-                        palette,
-                    )),
+                    .children(own_exposure)
+                    .child(advanced(threshold_issue, thresholds)),
             )
     }
 }

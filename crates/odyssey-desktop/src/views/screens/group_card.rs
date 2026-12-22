@@ -3,7 +3,9 @@
 use gpui::prelude::FluentBuilder as _;
 use gpui::{Context, Div, FontWeight, ParentElement as _, Styled as _, div};
 use odyssey_common::MarkerPower;
-use odyssey_hub_server_interface::{ExposureMode, ScreenGroup, ScreenGroupsReply};
+use odyssey_hub_server_interface::{
+    ExposureMode, ScreenGroup, ScreenGroupsReply, TrackingExposurePreset,
+};
 
 use super::ScreensView;
 use super::exposure::{DEFAULT_EXPOSURE, describe};
@@ -119,6 +121,12 @@ impl ScreensView {
         if self.confirming_remove == Some(id) {
             return card.child(self.remove_question(group, p, cx));
         }
+        if self.confirming_share == Some(id)
+            && let Some((exposure_us, gain)) = preset
+        {
+            let preset = TrackingExposurePreset { exposure_us, gain };
+            return card.child(self.share_question(id, preset, p, cx));
+        }
         let busy = self.groups.read(cx).pending() || self.form_open();
         let action = if group.screen_ids.is_empty() || reply.is_none() {
             None
@@ -188,8 +196,81 @@ impl ScreensView {
                             },
                         )),
                     )
+                })
+                .when(supported && preset.is_some(), |actions| {
+                    actions.child(
+                        button(
+                            ("screen-group-share", id as usize),
+                            "Apply to all trackers",
+                            ButtonKind::Ghost,
+                            p,
+                        )
+                        .small()
+                        .disabled(busy)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.cancel(cx);
+                            this.confirming_share = Some(id);
+                        })),
+                    )
                 }),
         )
+    }
+
+    fn share_question(
+        &self,
+        id: u32,
+        preset: TrackingExposurePreset,
+        p: &Palette,
+        cx: &Context<Self>,
+    ) -> Div {
+        let groups = self.groups.read(cx);
+        let pending = groups.pending();
+        let error = groups.error().map(ToOwned::to_owned);
+        let body = format!(
+            "Every tracker uses {} for this group and switches to From group, now or when it next connects. A tracker in another group stays there and uses that group's exposure. Each one keeps its own exposure for From tracker.",
+            describe(preset.exposure_us, preset.gain)
+        );
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .border_t_1()
+            .border_color(p.line)
+            .pt_3()
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Apply to all trackers?"),
+            )
+            .child(div().text_sm().text_color(p.fg_muted).child(body))
+            .children(error.map(|error| ui::alert(AlertKind::Danger, p, error)))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(
+                        button(
+                            "screen-group-confirm-share",
+                            "Apply to all",
+                            ButtonKind::Primary,
+                            p,
+                        )
+                        .small()
+                        .disabled(pending)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.groups.update(cx, |groups, cx| {
+                                groups.share_exposure(id, preset.clone(), cx);
+                            });
+                        })),
+                    )
+                    .child(
+                        button("screen-group-share-cancel", "Cancel", ButtonKind::Ghost, p)
+                            .small()
+                            .disabled(pending)
+                            .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
+                    ),
+            )
     }
 
     fn remove_question(&self, group: &ScreenGroup, p: &Palette, cx: &Context<Self>) -> Div {

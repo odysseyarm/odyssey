@@ -16,8 +16,11 @@ This file records user-visible changes in each release. The format follows [Keep
 - The Screens page shows which marker board lights each screen.
 - Zero tracker keeps **Save zero**, **Undo unsaved changes** and **Remove zero** together under the zero button. The sight offset and shot delay are below them.
 - The sight offset drawing on Zero tracker shows the tracker mounted on a pistol, with the distances to your line of sight. Drag it to look from another side. While you edit the sight offset, the drawing follows the numbers you type.
-- A tracker's own exposure and gain are in its settings on Devices with everything else saved in the tracker, and a screen group's are on the Screens page. The tracker's settings also pick which it uses: **From group** (the default), **From tracker**, or **Auto**, which is experimental. Each tracker saves its own choice, and reconnecting applies it. Each page shows the values in use and links to the other. A tracker with older firmware shows only the choices it supports.
-- A tracker keeps its own exposure and gain while a screen group's are in use. You can change them at any time, and **Save tracker settings** saves them instead of the group's. They come back when you choose **From tracker**.
+- A tracker's own exposure and gain are in its settings on Devices with everything else saved in the tracker, and a screen group's are on the Screens page. The tracker's settings also pick which it uses: **From group** (the default), **From tracker**, or **Auto**, which is experimental. Each tracker saves its own choice, and reconnecting applies it. The fields for a tracker's own exposure and gain show once you choose **From tracker**. Screens shows the values in use and links to the tracker's settings. A tracker with older firmware shows only the choices it supports.
+- A tracker keeps its own exposure and gain while a screen group's are in use. **Save tracker settings** saves them instead of the group's, and they come back when you choose **From tracker**.
+- **Apply to all trackers** on a screen group gives its exposure and gain to every tracker and switches them all to **From group**. Trackers that connect later use them too. A tracker in another group stays in it and uses that group's exposure.
+- Setup and Screens show a badge on each tracker that uses auto exposure or its own exposure instead of its group's.
+- The light, noise and area thresholds in tracker settings are under **Advanced**.
 - The camera and shot detection settings of a tracker come first in its **Settings**, with **Save tracker settings** and **Try without saving** after the fields. They stay open when you click elsewhere while you have unsaved changes.
 - Manual calibration asks its questions in the same order as automatic calibration: the display and the screen to save as, the markers, the screen size, then the tracker. It shows which screens already have a calibration.
 - In Settings, reduced motion is a checkbox, and the app version comes last.
@@ -53,6 +56,7 @@ This file records user-visible changes in each release. The format follows [Keep
 ### Fixed
 
 - Choosing where the exposure comes from for a tracker that never had a group's exposure saved now shows and stays after the tracker reconnects. Before, Desktop kept showing **From group**.
+- A tracker that had auto exposure turned on from another computer starts on **From group** like any other new tracker.
 - Recalibrating a screen with high-power markers starts with **High power** selected instead of **Low power**.
 - Setup and the manual calibration page mark manual calibration as experimental and low accuracy.
 - Calibration history shows for every calibrated screen, and a manual calibration keeps the calibration it replaces there, so you can restore it. The history says Recalibrated for those entries.

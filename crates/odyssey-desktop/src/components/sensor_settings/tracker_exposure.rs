@@ -2,11 +2,14 @@
 //! them and the Screens page shows them.
 
 use futures::StreamExt as _;
+use gpui::Div;
 use odyssey_hub_client::client::DeviceClient;
 use odyssey_hub_server_interface::{ExposureMode, ScreenGroupsReply};
 
 use super::product_ids::SensorFamily;
 use super::registers::{NEAR_FIELD_PORT, Register, Registers, WIDE_FIELD_PORT};
+use crate::components::ui;
+use crate::theme::Palette;
 
 const EXPOSURE: Register = Register::new(0x00, 0x67);
 const GAIN: Register = Register::new(0x00, 0x68);
@@ -120,6 +123,16 @@ pub(crate) const fn mode_name(mode: ExposureMode) -> &'static str {
     }
 }
 
+/// Marks a tracker that doesn't take its exposure from its group, so nobody has to remember it.
+pub(crate) fn override_badge(p: &Palette, mode: ExposureMode) -> Option<Div> {
+    let text = match mode {
+        ExposureMode::Group => return None,
+        ExposureMode::Fixed => "Exposure from tracker",
+        ExposureMode::Auto => "Auto exposure",
+    };
+    Some(ui::badge(p, text))
+}
+
 /// Where a tracker's exposure comes from, and what it can come from.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct ExposureSource {
@@ -143,13 +156,10 @@ impl ExposureSource {
         }
     }
 
-    /// Whether the tracker uses its own saved values.
-    pub(super) fn uses_own(&self) -> bool {
-        match self.mode {
-            ExposureMode::Group => !matches!(self.group, Some((_, true))),
-            ExposureMode::Fixed => true,
-            ExposureMode::Auto => false,
-        }
+    /// Whether the tracker's own exposure and gain are the ones to edit. While something else sets
+    /// them, a second pair of numbers only confuses.
+    pub(super) fn shows_own(&self) -> bool {
+        self.mode == ExposureMode::Fixed || self.choices().is_empty()
     }
 }
 
@@ -220,8 +230,10 @@ mod tests {
             auto,
         };
         let group = |saved| Some(("Living room".to_owned(), saved));
-        assert!(!source(ExposureMode::Group, group(true), true, true).uses_own());
-        assert!(source(ExposureMode::Group, group(false), true, true).uses_own());
+        assert!(!source(ExposureMode::Group, group(true), true, true).shows_own());
+        assert!(!source(ExposureMode::Group, group(false), true, true).shows_own());
+        assert!(!source(ExposureMode::Auto, None, false, true).shows_own());
+        assert!(source(ExposureMode::Fixed, group(true), true, true).shows_own());
         assert_eq!(
             source(ExposureMode::Fixed, None, false, false).choices(),
             []

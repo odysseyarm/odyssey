@@ -24,7 +24,7 @@ pub mod tracking_regression;
 mod transport_selection;
 mod usb_probe;
 
-pub(crate) use handler::GroupChoice;
+pub(crate) use handler::{GroupChoice, check_exposure};
 #[cfg(feature = "sim")]
 pub(crate) use manager::Simulation;
 pub(crate) use manager::device_tasks;

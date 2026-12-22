@@ -204,6 +204,15 @@ impl SettingsForm {
         );
     }
 
+    /// Puts back the tracker's own exposure and gain while their fields are hidden, so a save can't
+    /// send a change nobody sees.
+    pub(super) fn discard_own_exposure(&mut self) {
+        if let Some(loaded) = &self.pag_loaded {
+            self.pag.exposure_us = loaded.exposure.exposure_us.to_string();
+            self.pag.gain = loaded.exposure.gain.to_string();
+        }
+    }
+
     /// Marks the form busy and describes what to read from the device.
     pub(super) fn start_load(
         &mut self,

@@ -37,7 +37,7 @@ use super::rpc_error::RpcError;
 use super::service::{ok_empty, request_byte, tracking_event_from_proto};
 use crate::accessories::ResetMarkerModeError;
 use crate::device_tasks::{
-    DeviceTaskMessage, DongleTaskMessage, GroupChoice, SystemPairingOutcome,
+    DeviceTaskMessage, DongleTaskMessage, GroupChoice, SystemPairingOutcome, check_exposure,
 };
 use crate::screen_group_store::{screen_powers, wire_list};
 
@@ -48,6 +48,16 @@ fn marker_power(wire: i32) -> Result<odyssey_common::MarkerPower, RpcError> {
         Ok(MarkerPower::High) => Ok(odyssey_common::MarkerPower::High),
         Err(_) => Err(RpcError::InvalidField("marker power")),
     }
+}
+
+fn exposure_preset(
+    wire: &odyssey_hub_server_interface::TrackingExposurePreset,
+) -> Result<common::config::ScreenExposurePreset, RpcError> {
+    Ok(common::config::ScreenExposurePreset {
+        exposure_us: u16::try_from(wire.exposure_us)
+            .map_err(|_error| RpcError::InvalidField("exposure"))?,
+        gain: u8::try_from(wire.gain).map_err(|_error| RpcError::InvalidField("gain"))?,
+    })
 }
 
 impl HubServer {
@@ -164,16 +174,7 @@ impl Internal for HubServer {
             Some(id) => GroupChoice::Id(id),
             None => GroupChoice::Power(marker_power(request.power)?),
         };
-        let preset = request
-            .preset
-            .map(|preset| {
-                let exposure_us = u16::try_from(preset.exposure_us)
-                    .map_err(|_error| RpcError::InvalidField("exposure"))?;
-                let gain =
-                    u8::try_from(preset.gain).map_err(|_error| RpcError::InvalidField("gain"))?;
-                Ok::<_, RpcError>(common::config::ScreenExposurePreset { exposure_us, gain })
-            })
-            .transpose()?;
+        let preset = request.preset.as_ref().map(exposure_preset).transpose()?;
         let task = self.device_task("activate_screen_group", requested_uuid(request.device)?)?;
         task.request(|reply| DeviceTaskMessage::ActivateScreenGroup {
             choice,
@@ -267,6 +268,47 @@ impl Internal for HubServer {
         let task = self.device_task("set_exposure_mode", requested_uuid(request.device)?)?;
         task.request(|reply| DeviceTaskMessage::SetExposureMode { mode, reply })
             .await?;
+        Ok(ok_empty())
+    }
+
+    async fn share_group_exposure(
+        &self,
+        request: tonic::Request<odyssey_hub_server_interface::ShareGroupExposureRequest>,
+    ) -> Result<Response<EmptyReply>, Status> {
+        let request = request.into_inner();
+        let preset = exposure_preset(&request.preset.ok_or(RpcError::InvalidField("exposure"))?)?;
+        check_exposure(preset).map_err(Status::invalid_argument)?;
+        let screens = screen_powers(&self.screen_calibrations.load());
+        let connected = self.device_list.snapshot();
+        self.screen_groups
+            .edit(|groups| {
+                // A connected tracker's task changes its own choice below, once the tracker took it.
+                groups.share_exposure(request.group, preset, &screens, |uuid| {
+                    !connected.iter().any(|device| device.uuid == uuid)
+                })
+            })
+            .map_err(|error| Status::failed_precondition(error.to_string()))?;
+        self.save_screen_groups().await?;
+        let changes = connected.iter().map(|device| async move {
+            let task = self.device_task("share_group_exposure", device.uuid)?;
+            task.request(|reply| DeviceTaskMessage::SetExposureMode {
+                mode: common::config::ExposureMode::Group,
+                reply,
+            })
+            .await
+        });
+        let failures: Vec<String> = futures::future::join_all(changes)
+            .await
+            .into_iter()
+            .zip(&connected)
+            .filter_map(|(changed, device)| Some(format!("{}: {}", device.name(), changed.err()?)))
+            .collect();
+        if !failures.is_empty() {
+            return Err(Status::failed_precondition(format!(
+                "Saved, but not every connected tracker changed. {}",
+                failures.join(" ")
+            )));
+        }
         Ok(ok_empty())
     }
 

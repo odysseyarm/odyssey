@@ -53,6 +53,8 @@ pub(crate) struct ScreensView {
     exposure: Entity<InputState>,
     gain: Entity<InputState>,
     confirming_remove: Option<u32>,
+    /// The group whose exposure is about to go to every tracker.
+    confirming_share: Option<u32>,
     open_histories: HashSet<u8>,
     /// The screen another page linked to. The page scrolls to it once it is listed.
     linked: Option<u8>,
@@ -92,6 +94,7 @@ impl ScreensView {
             exposure: cx.new(|cx| InputState::new(window, cx)),
             gain: cx.new(|cx| InputState::new(window, cx)),
             confirming_remove: None,
+            confirming_share: None,
             open_histories: linked.into_iter().collect(),
             linked,
             linked_row: ScrollAnchor::for_handle(scroll.clone()),
@@ -109,10 +112,14 @@ impl ScreensView {
         self.editing_exposure = None;
         self.save_tried = false;
         self.confirming_remove = None;
+        self.confirming_share = None;
     }
 
     fn form_open(&self) -> bool {
-        self.editor.is_some() || self.editing_exposure.is_some() || self.confirming_remove.is_some()
+        self.editor.is_some()
+            || self.editing_exposure.is_some()
+            || self.confirming_remove.is_some()
+            || self.confirming_share.is_some()
     }
 
     fn cancel(&mut self, cx: &mut Context<Self>) {
@@ -259,6 +266,10 @@ impl Render for ScreensView {
             }
             Some(screens) => {
                 children.push(self.tracker_card(p, cx).into_any_element());
+                children.extend(
+                    self.other_trackers(p, cx)
+                        .map(IntoElement::into_any_element),
+                );
                 children.push(self.groups_section(&screens, p, cx).into_any_element());
                 if !screens.is_empty() {
                     children.push(self.screens_card(&screens, p, cx).into_any_element());

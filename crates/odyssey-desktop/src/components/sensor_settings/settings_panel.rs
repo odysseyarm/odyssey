@@ -54,6 +54,7 @@ pub(crate) struct SensorSettings {
     key: String,
     is_open: bool,
     details_open: bool,
+    advanced_open: bool,
     /// Serializes all form operations so a queued reload cannot race a save or
     /// overwrite defaults that the user filled after requesting that reload.
     queue: UnboundedSender<SettingsOperation>,
@@ -97,6 +98,7 @@ impl SensorSettings {
             target: target_for(device),
             is_open: false,
             details_open: false,
+            advanced_open: false,
             queue,
             impact_threshold: bind_text(window, cx, &mut subscriptions, |f| {
                 &mut f.impact_threshold
@@ -229,21 +231,17 @@ impl SensorSettings {
         let live = format!("{} µs · Gain {}", source.live.exposure_us, source.live.gain);
         let about = match (source.mode, &source.group) {
             (ExposureMode::Group, Some((name, true))) => {
-                format!(
-                    "{name} sets them: {live}. The values below apply when you choose From tracker."
-                )
+                format!("{name} sets them: {live}.")
             }
             (ExposureMode::Group, Some((name, false))) => {
-                format!(
-                    "No exposure is saved for {name} yet, so the tracker uses the values below."
-                )
+                format!("No exposure is saved for {name} yet, so the tracker uses its own: {live}.")
             }
             (ExposureMode::Group, None) => {
-                "The tracker uses the values below until it follows a screen group.".into()
+                format!("The tracker uses its own until it follows a screen group: {live}.")
             }
-            (ExposureMode::Auto, _) => format!(
-                "The tracker adjusts them itself: {live} when last read. The values below apply when you choose From tracker."
-            ),
+            (ExposureMode::Auto, _) => {
+                format!("The tracker adjusts them itself: {live} when last read.")
+            }
             (ExposureMode::Fixed, _) => "The tracker uses the values below.".into(),
         };
         let buttons = choices.iter().map(|&mode| {
@@ -289,40 +287,66 @@ impl SensorSettings {
         div().py_1().child(row("Exposure and gain", field, p))
     }
 
+    /// Whether the fields for the tracker's own exposure and gain show.
+    fn shows_own_exposure(&self) -> bool {
+        self.source
+            .as_ref()
+            .map_or(self.source_failed, ExposureSource::shows_own)
+    }
+
     /// Quick changes to the exposure and gain.
     fn exposure_tools(&self, p: &Palette, cx: &mut Context<Self>) -> Div {
-        let live = self
-            .source
-            .as_ref()
-            .filter(|source| !source.uses_own())
-            .map(|source| source.live);
+        let step = |id: &str, label: &'static str, step: isize| {
+            self.action(id, label, ButtonKind::Secondary, p).on_click(
+                cx.listener(move |this, _, window, cx| this.step_brightness(step, window, cx)),
+            )
+        };
         div()
             .flex()
             .flex_wrap()
             .gap_2()
+            .child(step("dimmer", "Dimmer", -1))
+            .child(step("brighter", "Brighter", 1))
+    }
+
+    /// Settings that rarely need a change. A bad value opens them, because it blocks saving.
+    fn advanced(
+        &self,
+        name: &str,
+        has_issue: bool,
+        rows: Vec<gpui::AnyElement>,
+        p: &Palette,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let open = self.advanced_open || has_issue;
+        let hover = p.accent_ink;
+        div()
+            .flex()
+            .flex_col()
+            .gap_1p5()
             .child(
-                self.action("dimmer", "Dimmer", ButtonKind::Secondary, p)
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.step_brightness(-1, window, cx)),
-                    ),
+                div()
+                    .id(SharedString::from(format!(
+                        "sensor-advanced-{name}-{}",
+                        self.key
+                    )))
+                    .py_1()
+                    .text_sm()
+                    .text_color(p.fg)
+                    .cursor_pointer()
+                    .hover(move |style| style.text_color(hover))
+                    .child(if open {
+                        "▾ Hide advanced"
+                    } else {
+                        "▸ Advanced"
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.advanced_open = !this.advanced_open;
+                        cx.notify();
+                    })),
             )
-            .child(
-                self.action("brighter", "Brighter", ButtonKind::Secondary, p)
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.step_brightness(1, window, cx)),
-                    ),
-            )
-            .children(live.map(|live| {
-                self.action(
-                    "use-current",
-                    "Use current values",
-                    ButtonKind::Secondary,
-                    p,
-                )
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.fill_exposure(live, window, cx);
-                }))
-            }))
+            .when(open, |section| section.children(rows))
+            .into_any_element()
     }
 
     /// Opens the panel for a link from another page.
@@ -451,25 +475,35 @@ impl SensorSettings {
                 .flex()
                 .flex_col()
                 .gap_3()
-                .child(
-                    self.paj_near_field
-                        .render(&self.form.paj_near_field, show_issues, palette),
-                )
-                .child(
-                    self.paj_wide_field
-                        .render(&self.form.paj_wide_field, show_issues, palette),
-                )
-                .into_any_element(),
-            Some(SensorFamily::Pag) => self
-                .pag
-                .render(
-                    &self.form.pag,
+                .child(self.paj_near_field.render(
+                    &self.form.paj_near_field,
                     show_issues,
-                    self.exposure_choice(palette, cx),
-                    self.exposure_tools(palette, cx),
+                    |has_issue, rows| self.advanced("near", has_issue, rows, palette, cx),
                     palette,
-                )
+                ))
+                .child(self.paj_wide_field.render(
+                    &self.form.paj_wide_field,
+                    show_issues,
+                    |has_issue, rows| self.advanced("wide", has_issue, rows, palette, cx),
+                    palette,
+                ))
                 .into_any_element(),
+            Some(SensorFamily::Pag) => {
+                let choice = self.exposure_choice(palette, cx);
+                let own_exposure = self
+                    .shows_own_exposure()
+                    .then(|| self.exposure_tools(palette, cx));
+                self.pag
+                    .render(
+                        &self.form.pag,
+                        show_issues,
+                        choice,
+                        own_exposure,
+                        |has_issue, rows| self.advanced("camera", has_issue, rows, palette, cx),
+                        palette,
+                    )
+                    .into_any_element()
+            }
             None => div()
                 .flex()
                 .flex_col()
@@ -609,7 +643,7 @@ async fn run_operation(
                 return Some(());
             };
             let source = runtime::spawn(async move { exposure_source(&device).await }).await;
-            this.update(cx, |this, cx| {
+            this.update_in(cx, |this, window, cx| {
                 this.source = match source {
                     Ok(Ok(source)) => Some(source),
                     Ok(Err(error)) => {
@@ -622,6 +656,10 @@ async fn run_operation(
                     }
                 };
                 this.source_failed = this.source.is_none();
+                if !this.shows_own_exposure() {
+                    this.form.discard_own_exposure();
+                    this.pag.push(&this.form.pag, window, cx);
+                }
                 cx.notify();
             })
             .ok()
@@ -664,6 +702,9 @@ async fn run_operation(
         SettingsOperation::RestoreDefaults => this
             .update_in(cx, |this, window, cx| {
                 this.form.restore_defaults(this.target.tunable_sensors());
+                if !this.shows_own_exposure() {
+                    this.form.discard_own_exposure();
+                }
                 this.push_all(window, cx);
                 cx.notify();
             })

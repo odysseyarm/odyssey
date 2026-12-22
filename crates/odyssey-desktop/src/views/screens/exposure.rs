@@ -274,7 +274,7 @@ impl ScreensView {
                     ),
             )
             .child(div().text_sm().text_color(p.fg_muted).child(
-                "Every screen in this group shares these values. They are saved for this tracker only. Exposure must fit the tracker's frame rate. Saving switches the tracker to this group and turns off auto exposure.",
+                "Every screen in this group shares these values. They are saved for this tracker only, until you select Apply to all trackers. Exposure must fit the tracker's frame rate. Saving switches the tracker to this group and turns off auto exposure.",
             ))
             .children(error.map(|error| ui::alert(AlertKind::Danger, p, error)))
             .child(
