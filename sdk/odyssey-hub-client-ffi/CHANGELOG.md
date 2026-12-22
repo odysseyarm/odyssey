@@ -11,6 +11,7 @@ This file records user-visible changes in each release. The format follows [Keep
 
 - `ohc_Device` reports the full firmware version in `firmware_identity`, the Bluetooth controller version in `netcore_version`, and the bootloader version in `bootloader_version`. Each is an `ohc_FirmwareVersion` with the version numbers, the release channel, and the build date and commit.
 - `ohc_Device` has `gate`, which says why the hub limits a device, such as firmware that needs an update. Treat a value you do not recognize as a sign that your app needs a newer SDK.
+- `ohc_Transport` and `ohc_EventsTransport` have an `UNKNOWN` value for a transport added in a later version of Odyssey Desktop. Before, one such device made the whole device list fail and its events never arrived. A firmware version the SDK cannot read is also reported as unknown instead of failing the list.
 
 ### Changed
 

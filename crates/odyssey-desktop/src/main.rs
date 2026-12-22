@@ -22,6 +22,7 @@ mod paths;
 mod remote;
 mod runtime;
 mod scale_board;
+mod screen_groups;
 mod sdk_install;
 mod server_status;
 mod shell;

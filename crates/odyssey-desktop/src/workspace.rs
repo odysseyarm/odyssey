@@ -31,6 +31,8 @@ pub(crate) struct Workspace {
     pub(crate) corrections: HashMap<u8, Vec<Correction>>,
     pub(crate) calibration_loading: bool,
     pub(crate) calibration_error: Option<String>,
+    /// The screen whose history the Screens page opens with, when another page links to it.
+    pub(crate) show_history: Option<u8>,
     calibration_task: Option<Task<()>>,
     alignments: HashMap<[u8; 6], Alignment>,
     _hub: Subscription,
@@ -66,6 +68,7 @@ impl Workspace {
             corrections: HashMap::new(),
             calibration_loading: true,
             calibration_error: None,
+            show_history: None,
             calibration_task: None,
             alignments: HashMap::new(),
             _hub: subscription,

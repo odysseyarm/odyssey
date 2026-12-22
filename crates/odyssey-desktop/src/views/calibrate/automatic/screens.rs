@@ -7,7 +7,7 @@
 
 use std::path::Path;
 
-use chrono::{DateTime, TimeZone};
+use chrono::{DateTime, Local, TimeZone};
 use gpui::{Div, Styled as _};
 use odyssey_autocalib::session::Correction;
 use odyssey_common::MAX_SCREEN_ID;
@@ -56,6 +56,20 @@ fn marker_numbers(correction: &Correction) -> Vec<String> {
         .iter()
         .map(|m| (m.marker + 1).to_string())
         .collect()
+}
+
+/// When and how a screen's calibration last changed, from its history, newest first.
+pub(crate) fn history_summary(history: &[Correction]) -> String {
+    match history.first() {
+        Some(newest) if newest.moved.is_empty() => {
+            format!("Recalibrated on {}", date_label(newest.at_unix_ms, &Local))
+        }
+        Some(newest) => format!(
+            "Updated automatically on {}",
+            date_label(newest.at_unix_ms, &Local)
+        ),
+        None => "No earlier versions yet".to_owned(),
+    }
 }
 
 /// The quiet line under a screen the hub corrected on its own.

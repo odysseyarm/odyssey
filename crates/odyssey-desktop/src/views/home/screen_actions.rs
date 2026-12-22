@@ -1,22 +1,18 @@
 //! The Setup page: display, tracker and aim, each a card with one status and
 //! one action.
 
-use chrono::{DateTime, Local};
 use gpui::{
-    AnyElement, Context, Div, FontWeight, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, Rgba, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
-    TestSupportExt as _, Toggled, div, px,
+    AnyElement, Context, Div, InteractiveElement as _, IntoElement as _, ParentElement as _, Rgba,
+    Role, SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Toggled,
+    div, px,
 };
-use odyssey_autocalib::session::Correction;
 use odyssey_hub_common::device::{Availability, Device, DeviceGate, DfuMode};
 
 use super::connected_device_row::transport_name;
 use super::{HomeEvent, HomeView};
 use crate::components::ui::{self, AlertKind, Button, ButtonKind, button};
 use crate::theme::{Palette, RADIUS};
-use crate::views::calibrate::automatic::screens::{
-    correction_diagram, correction_note, date_label, screen_label,
-};
+use crate::views::calibrate::automatic::screens::{history_summary, screen_label};
 use crate::views::device_label::format_address;
 use crate::workspace::{Alignment, Workspace};
 
@@ -111,6 +107,7 @@ impl HomeView {
                     .flex_col()
                     .gap_4()
                     .child(self.tracker_card(p, cx))
+                    .children(self.group_card(p, cx))
                     .child(self.zero_card(p, cx)),
             )
             .into_any_element()
@@ -221,12 +218,10 @@ impl HomeView {
                     .child("Calibration needs marker data this app can read. Choose another tracker or check for updates in Devices."),
             );
         }
-        if screen.is_some()
-            && !workspace.calibration_loading
-            && workspace.calibration_error.is_none()
+        if let Some(id) = screen
+            .copied()
+            .filter(|_| !workspace.calibration_loading && workspace.calibration_error.is_none())
         {
-            let history = history.map_or(&[][..], Vec::as_slice);
-            let open = self.correction_details_open;
             card = card.child(
                 div()
                     .flex()
@@ -239,45 +234,22 @@ impl HomeView {
                     .pt_3()
                     .text_sm()
                     .text_color(p.fg_muted)
-                    .child(match history.first() {
-                        _ if open => "Calibration history".to_owned(),
-                        Some(newest) if newest.moved.is_empty() => {
-                            format!("Recalibrated on {}", date_label(newest.at_unix_ms, &Local))
-                        }
-                        Some(newest) => format!(
-                            "Updated automatically on {}",
-                            date_label(newest.at_unix_ms, &Local)
-                        ),
-                        None => "No earlier versions yet".to_owned(),
-                    })
+                    .child(history_summary(history.map_or(&[][..], Vec::as_slice)))
                     .child(
                         button(
-                            "correction-details",
-                            if open {
-                                "Hide history"
-                            } else {
-                                "Calibration history"
-                            },
+                            "calibration-history",
+                            "Calibration history",
                             ButtonKind::Ghost,
                             p,
                         )
                         .small()
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.correction_details_open = !this.correction_details_open;
-                            this.confirming_restore = None;
-                            cx.notify();
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.workspace
+                                .update(cx, |workspace, _| workspace.show_history = Some(id));
+                            cx.emit(HomeEvent::Screens);
                         })),
                     ),
             );
-            if open {
-                card = card.child(if history.is_empty() {
-                    div().text_sm().text_color(p.fg_muted).child(
-                        "Odyssey keeps earlier versions here when you recalibrate this screen or it moves a marker automatically. None have been kept for this screen yet.",
-                    )
-                } else {
-                    self.correction_details(history, p, cx)
-                });
-            }
         }
         if let Some(error) = &workspace.calibration_error {
             card = card
@@ -296,94 +268,6 @@ impl HomeView {
                 );
         }
         card
-    }
-
-    /// The newest automatic correction in words and a picture, and the versions it replaced.
-    fn correction_details(&self, history: &[Correction], p: &Palette, cx: &Context<Self>) -> Div {
-        let mut details = div().flex().flex_col().gap_2().child(
-            div()
-                .text_sm()
-                .text_color(p.fg_muted)
-                .child(correction_note(&history[0], &Local)),
-        );
-        details = details.child(
-            div()
-                .max_w(px(320.0))
-                .child(correction_diagram(p, &history[0])),
-        );
-        details = details.child(
-            div()
-                .text_sm()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(p.fg)
-                .child("Earlier calibrations"),
-        );
-        for correction in history.iter().take(5) {
-            let key = (correction.screen_id, correction.at_unix_ms);
-            let Some(at) = i64::try_from(key.1)
-                .ok()
-                .and_then(DateTime::from_timestamp_millis)
-            else {
-                continue;
-            };
-            let before = at
-                .with_timezone(&Local)
-                .format("%b %-d, %Y at %H:%M:%S")
-                .to_string();
-            let mut row = div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap_2()
-                .text_sm()
-                .text_color(p.fg);
-            if self.confirming_restore == Some(key) {
-                let (id, at_unix_ms) = key;
-                row = row
-                    .child(div().w_full().child(format!(
-                        "Restore the calibration from before {before}? This replaces the current calibration and removes this adjustment and all later ones."
-                    )))
-                    .child(
-                        button("confirm-restore", "Restore calibration", ButtonKind::Danger, p)
-                            .small()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.confirming_restore = None;
-                                this.correction_details_open = false;
-                                this.workspace.update(cx, |workspace, cx| {
-                                    workspace.restore_correction(id, at_unix_ms, cx);
-                                });
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        button("cancel-restore", "Cancel", ButtonKind::Secondary, p)
-                            .small()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.confirming_restore = None;
-                                cx.notify();
-                            })),
-                    );
-            } else {
-                row = row
-                    .justify_between()
-                    .child(format!("Before {before}"))
-                    .child(
-                        button(
-                            ("restore-version", key.1),
-                            "Restore",
-                            ButtonKind::Secondary,
-                            p,
-                        )
-                        .small()
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.confirming_restore = Some(key);
-                            cx.notify();
-                        })),
-                    );
-            }
-            details = details.child(row);
-        }
-        details
     }
 
     /// Every tracker the hub lists, plus the selected one when it has dropped
@@ -464,12 +348,12 @@ impl HomeView {
                         p,
                     )
                     .small()
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(HomeEvent::OpenPairing))),
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(HomeEvent::Pairing))),
                 )
                 .child(
                     button("manage-devices", "Manage devices", ButtonKind::Ghost, p)
                         .small()
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(HomeEvent::OpenDevices))),
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(HomeEvent::Devices))),
                 ),
         )
     }
@@ -582,7 +466,14 @@ impl HomeView {
         };
         let mut card = ui::card(p)
             .gap_3()
-            .child(ui::card_title(p, "3. Check your aim"))
+            .child(ui::card_title(
+                p,
+                if self.offers_groups(cx) {
+                    "4. Check your aim"
+                } else {
+                    "3. Check your aim"
+                },
+            ))
             .child(status_and_action(
                 status(color, zero),
                 button(

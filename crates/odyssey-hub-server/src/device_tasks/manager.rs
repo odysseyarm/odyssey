@@ -70,9 +70,17 @@ pub(crate) struct Simulation {
 
 /// Runs the USB device manager: discovers USB devices, starts a handler task per unit and
 /// a hub manager per dongle. Never returns.
+#[cfg_attr(
+    feature = "sim",
+    expect(
+        clippy::too_many_arguments,
+        reason = "one handle per channel or list the tasks share; grouping would only rename them"
+    )
+)]
 pub(crate) async fn device_tasks(
     message_channel: mpsc::Sender<Message>,
     screen_calibrations: ScreenCalibrations,
+    screen_groups: crate::screen_group_store::ScreenGroupStore,
     device_offsets: DeviceOffsets,
     device_shot_delays: ShotDelays,
     shot_delay_watch: ShotDelayWatchers,
@@ -83,6 +91,7 @@ pub(crate) async fn device_tasks(
     let context = DeviceTaskContext {
         message_channel,
         screen_calibrations,
+        screen_groups,
         device_offsets,
         device_shot_delays,
         shot_delay_watch,
@@ -623,6 +632,7 @@ mod tests {
         let manager = tokio::spawn(device_tasks(
             message_channel,
             Arc::new(ArcSwap::from_pointee(ArrayVec::default())),
+            crate::screen_group_store::ScreenGroupStore::default(),
             Arc::new(Mutex::new(HashMap::default())),
             Arc::new(RwLock::new(HashMap::default())),
             Arc::new(RwLock::new(HashMap::default())),

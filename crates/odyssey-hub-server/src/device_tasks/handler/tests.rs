@@ -16,15 +16,18 @@ use odyssey_protocol::image::{ImageCommand, ImageStatus, ImageStatusCode};
 use odyssey_protocol::v1::frame::{Item, Reader, Writer};
 use odyssey_protocol::v1::{
     Capabilities, Channel, DeviceKind, Error as WireError, Hello, HostMsg, Request, Response,
-    StreamAction, TransportMode, UnitMsg,
+    StreamAction, TrackingExposure, TransportMode, UnitMsg,
 };
 use odyssey_usb::device::VmDevice;
 use tokio::sync::{Mutex, RwLock, broadcast, mpsc, oneshot};
 
 use super::{DeviceConnections, DeviceHandler, DeviceHandlerInit};
-use crate::device_tasks::context::DeviceTaskContext;
+use crate::device_tasks::context::{DeviceTaskContext, ScreenCalibrationList};
 use crate::device_tasks::messages::{DeviceTaskMessage, Message};
 use crate::device_tasks::transport_selection::TransportSelection;
+use crate::screen_group_store::ScreenGroupStore;
+
+mod screen_groups;
 
 const UUID: [u8; 6] = [1, 2, 3, 4, 5, 6];
 const WAIT: Duration = Duration::from_secs(5);
@@ -105,9 +108,18 @@ fn encode(message: &UnitMsg) -> (Channel, Vec<u8>) {
     (channel, writer.finish().to_vec())
 }
 
+/// What a fake unit can do beyond taking writes.
+#[derive(Clone, Copy, Debug, Default)]
+struct FakeUnit {
+    images: bool,
+    usb_mode: bool,
+    /// Whether it takes the exposure and gain of a screen group.
+    presets: bool,
+}
+
 /// What a fake unit answers a request: it takes writes, stream switches and OTA steps and
 /// refuses everything else at once, so reads fail fast instead of timing out.
-fn answer(request: &Request, usb_mode: bool) -> Result<Response, WireError> {
+fn answer(request: &Request, unit: FakeUnit) -> Result<Response, WireError> {
     match request {
         Request::Ota(_) => Ok(Response::Ota(
             odyssey_protocol::ota::Status {
@@ -144,23 +156,36 @@ fn answer(request: &Request, usb_mode: bool) -> Result<Response, WireError> {
                 data: if register.address == 0x67 { 0x81 } else { 5 },
             }))
         }
-        Request::GetTransportMode if usb_mode => Ok(Response::TransportMode(TransportMode::Usb)),
+        Request::GetTransportMode if unit.usb_mode => {
+            Ok(Response::TransportMode(TransportMode::Usb))
+        }
+        Request::SupportedEndpoints if unit.presets => {
+            let preset = Request::SetTrackingExposure(TrackingExposure {
+                exposure: 1,
+                gain: 1,
+            });
+            Ok(Response::SupportedEndpoints(
+                heapless::Vec::from_slice(&[preset.key()])
+                    .expect("one key fits")
+                    .into(),
+            ))
+        }
         _ => Err(WireError::Unsupported),
     }
 }
 
 /// The messages a fake unit sends for `request`. A unit that does not support images refuses
 /// image commands.
-fn respond(id: u16, request: &Request, images: bool, usb_mode: bool) -> Vec<UnitMsg> {
+fn respond(id: u16, request: &Request, unit: FakeUnit) -> Vec<UnitMsg> {
     let key = request.key();
     let Request::ImageCommand(command) = request else {
         return vec![UnitMsg::Response {
             id,
             key,
-            result: answer(request, usb_mode),
+            result: answer(request, unit),
         }];
     };
-    if !images {
+    if !unit.images {
         return vec![UnitMsg::Response {
             id,
             key,
@@ -206,15 +231,23 @@ impl FakeLink {
     }
 
     fn with_hello(images: bool, hello: Hello) -> Self {
-        Self::spawn(images, false, hello)
+        let unit = FakeUnit {
+            images,
+            ..FakeUnit::default()
+        };
+        Self::spawn(unit, hello)
     }
 
     /// A unit that reports its transport mode as USB, as manual-selection firmware does.
     fn with_usb_mode(hello: Hello) -> Self {
-        Self::spawn(false, true, hello)
+        let unit = FakeUnit {
+            usb_mode: true,
+            ..FakeUnit::default()
+        };
+        Self::spawn(unit, hello)
     }
 
-    fn spawn(images: bool, usb_mode: bool, hello: Hello) -> Self {
+    fn spawn(unit: FakeUnit, hello: Hello) -> Self {
         let (writer, mut written) = mpsc::channel::<Vec<u8>>(64);
         let (to_host, incoming) = mpsc::channel::<(Channel, Vec<u8>)>(64);
         let (log, sent) = mpsc::unbounded_channel();
@@ -225,7 +258,7 @@ impl FakeLink {
                     let Item::Message(HostMsg::Request { id, body }) = item else {
                         continue;
                     };
-                    for message in respond(id, &body, images, usb_mode) {
+                    for message in respond(id, &body, unit) {
                         let _ = replies.send(encode(&message)).await;
                     }
                     let _ = log.send(body);
@@ -302,11 +335,30 @@ fn start_handler_with_links(
     control_device: Option<VmDevice>,
     events_device: Option<VmDevice>,
 ) -> Harness {
+    start_handler_with_screens(
+        device,
+        owner,
+        control_device,
+        events_device,
+        arrayvec::ArrayVec::default(),
+        ScreenGroupStore::default(),
+    )
+}
+
+fn start_handler_with_screens(
+    device: Device,
+    owner: Option<Arc<()>>,
+    control_device: Option<VmDevice>,
+    events_device: Option<VmDevice>,
+    screens: ScreenCalibrationList,
+    screen_groups: ScreenGroupStore,
+) -> Harness {
     let (message_channel, messages) = mpsc::channel(16);
     let (event_sender, events) = broadcast::channel(64);
     let context = DeviceTaskContext {
         message_channel,
-        screen_calibrations: Arc::new(ArcSwap::from_pointee(arrayvec::ArrayVec::default())),
+        screen_calibrations: Arc::new(ArcSwap::from_pointee(screens)),
+        screen_groups,
         device_offsets: Arc::new(Mutex::new(HashMap::new())),
         device_shot_delays: Arc::new(RwLock::new(HashMap::new())),
         shot_delay_watch: Arc::new(RwLock::new(HashMap::new())),
@@ -1415,7 +1467,6 @@ mod bonds {
 
 mod calibration_exposure {
     use odyssey_hub_common::config::ScreenExposurePreset;
-    use odyssey_protocol::v1::TrackingExposure;
 
     use super::*;
 

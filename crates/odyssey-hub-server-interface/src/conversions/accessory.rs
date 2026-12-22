@@ -2,6 +2,7 @@ use std::num::NonZero;
 
 use odyssey_hub_common as common;
 
+use super::UNRECOGNIZED;
 use super::hardware_address::{address_from_key, address_to_key};
 use crate::{
     AccessoryFeature, AccessoryInfo, AccessoryInfoMap, AccessoryMapReply, AccessoryStatus,
@@ -22,13 +23,14 @@ impl From<AccessoryFeature> for common::accessory::AccessoryFeature {
         }
     }
 }
-impl From<common::accessory::AccessoryType> for AccessoryType {
-    fn from(v: common::accessory::AccessoryType) -> Self {
-        match v {
-            common::accessory::AccessoryType::DryFireMag => Self::DryFireMag,
-            common::accessory::AccessoryType::MantisX => Self::MantisX,
-            common::accessory::AccessoryType::MarkerControlBoard => Self::MarkerControlBoard,
+fn type_to_wire(ty: common::accessory::AccessoryType) -> i32 {
+    match ty {
+        common::accessory::AccessoryType::DryFireMag => AccessoryType::DryFireMag as i32,
+        common::accessory::AccessoryType::MantisX => AccessoryType::MantisX as i32,
+        common::accessory::AccessoryType::MarkerControlBoard => {
+            AccessoryType::MarkerControlBoard as i32
         }
+        common::accessory::AccessoryType::Unknown => UNRECOGNIZED,
     }
 }
 impl From<AccessoryType> for common::accessory::AccessoryType {
@@ -45,7 +47,7 @@ impl From<common::accessory::AccessoryInfo> for AccessoryInfo {
     fn from(v: common::accessory::AccessoryInfo) -> Self {
         Self {
             name: v.name,
-            ty: AccessoryType::from(v.ty) as i32,
+            ty: type_to_wire(v.ty),
             assignment: v.assignment.map_or(0, NonZero::get),
             screen_id: v.screen_id.map(u32::from),
             radio: Some(v.radio.into()),
@@ -64,8 +66,7 @@ impl TryFrom<AccessoryInfo> for common::accessory::AccessoryInfo {
         Ok(Self {
             name: v.name,
             ty: AccessoryType::try_from(v.ty)
-                .map_err(|_conversion_error| "unknown accessory type")?
-                .into(),
+                .map_or(common::accessory::AccessoryType::Unknown, Into::into),
             assignment: NonZero::new(v.assignment),
             radio: v
                 .radio
@@ -74,22 +75,15 @@ impl TryFrom<AccessoryInfo> for common::accessory::AccessoryInfo {
                 .unwrap_or_default(),
             screen_id: v
                 .screen_id
-                .map(|id| {
-                    u8::try_from(id)
-                        .ok()
-                        .filter(|id| *id <= odyssey_common::MAX_SCREEN_ID)
-                        .ok_or("screen id out of range")
-                })
+                .map(|id| u8::try_from(id).map_err(|_conversion_error| "screen id out of range"))
                 .transpose()?,
+            // An unknown feature is left out. The hub keeps the saved features on an update.
             features: v
                 .features
                 .into_iter()
-                .map(|f| {
-                    AccessoryFeature::try_from(f)
-                        .map(common::accessory::AccessoryFeature::from)
-                        .map_err(|_conversion_error| "unknown accessory feature")
-                })
-                .collect::<Result<_, _>>()?,
+                .filter_map(|f| AccessoryFeature::try_from(f).ok())
+                .map(common::accessory::AccessoryFeature::from)
+                .collect(),
         })
     }
 }
@@ -149,14 +143,12 @@ impl From<common::accessory::AccessoryRadio> for crate::AccessoryRadio {
     fn from(radio: common::accessory::AccessoryRadio) -> Self {
         use common::accessory::AccessoryRadio as Radio;
         let (kind, id) = match radio {
-            Radio::System => (crate::AccessoryRadioKind::System, String::new()),
-            Radio::Native { id } => (crate::AccessoryRadioKind::Native, id),
-            Radio::Dongle { id } => (crate::AccessoryRadioKind::Dongle, id),
+            Radio::System => (crate::AccessoryRadioKind::System as i32, String::new()),
+            Radio::Native { id } => (crate::AccessoryRadioKind::Native as i32, id),
+            Radio::Dongle { id } => (crate::AccessoryRadioKind::Dongle as i32, id),
+            Radio::Unknown => (UNRECOGNIZED, String::new()),
         };
-        Self {
-            kind: kind as i32,
-            id,
-        }
+        Self { kind, id }
     }
 }
 
@@ -165,8 +157,9 @@ impl TryFrom<crate::AccessoryRadio> for common::accessory::AccessoryRadio {
 
     fn try_from(value: crate::AccessoryRadio) -> Result<Self, Self::Error> {
         use crate::AccessoryRadioKind;
-        let kind = AccessoryRadioKind::try_from(value.kind)
-            .map_err(|_conversion_error| "unknown accessory radio kind")?;
+        let Ok(kind) = AccessoryRadioKind::try_from(value.kind) else {
+            return Ok(Self::Unknown);
+        };
         match kind {
             AccessoryRadioKind::System if value.id.is_empty() => Ok(Self::System),
             AccessoryRadioKind::Native if valid_radio_id(&value.id) => {
@@ -238,7 +231,7 @@ impl From<common::accessory::AccessoryRadioInfo> for crate::AccessoryRadioInfo {
                 .map(|nearby| crate::DiscoveredAccessory {
                     address: address_to_key(nearby.address),
                     name: nearby.name,
-                    ty: AccessoryType::from(nearby.ty) as i32,
+                    ty: type_to_wire(nearby.ty),
                     pairing_window_expires_at_ms: nearby.pairing_window_expires_at_ms,
                 })
                 .collect(),
@@ -300,8 +293,7 @@ impl TryFrom<crate::AccessoryRadioInfo> for common::accessory::AccessoryRadioInf
                         address: address_from_key(nearby.address)?,
                         name: nearby.name,
                         ty: AccessoryType::try_from(nearby.ty)
-                            .map_err(|_conversion_error| "unknown accessory type")?
-                            .into(),
+                            .map_or(common::accessory::AccessoryType::Unknown, Into::into),
                         pairing_window_expires_at_ms: nearby.pairing_window_expires_at_ms,
                     })
                 })
@@ -369,12 +361,8 @@ mod tests {
     }
 
     #[test]
-    fn radio_routes_reject_unknown_kinds_and_malformed_fixed_ids() {
+    fn radio_routes_reject_malformed_fixed_ids() {
         for radio in [
-            crate::AccessoryRadio {
-                kind: 99,
-                id: String::new(),
-            },
             crate::AccessoryRadio {
                 kind: crate::AccessoryRadioKind::System as i32,
                 id: "unexpected".into(),
@@ -427,33 +415,56 @@ mod tests {
     }
 
     #[test]
-    fn unknown_accessory_enums_reject_the_update() {
-        let map = AccessoryInfoMap {
-            accessory_info_map: [(
-                1,
-                AccessoryInfo {
-                    ty: i32::MAX,
-                    ..AccessoryInfo::default()
-                },
-            )]
-            .into(),
+    fn unknown_accessory_values_keep_the_whole_map() {
+        let status = |name: &str, ty, features, kind| AccessoryStatus {
+            accessory: Some(AccessoryInfo {
+                name: name.to_owned(),
+                ty,
+                features,
+                radio: Some(crate::AccessoryRadio {
+                    kind,
+                    id: String::new(),
+                }),
+                ..AccessoryInfo::default()
+            }),
+            connected: true,
         };
-        common::accessory::AccessoryInfoMap::try_from(map)
-            .expect_err("unknown accessory kind must be rejected");
-        common::accessory::AccessoryInfo::try_from(AccessoryInfo {
-            features: vec![i32::MAX],
-            ..AccessoryInfo::default()
+        let impact = AccessoryFeature::Impact as i32;
+        let map = common::accessory::AccessoryMap::try_from(AccessoryMapReply {
+            accessory_map: [
+                (1, status("known", 0, vec![impact], 0)),
+                (2, status("type", i32::MAX, vec![i32::MAX], 0)),
+                (3, status("feature", 0, vec![impact, i32::MAX], 0)),
+                (4, status("radio", 0, vec![impact], i32::MAX)),
+            ]
+            .into(),
         })
-        .expect_err("unknown accessory feature must be rejected");
+        .expect("added values do not invalidate the map");
+        assert_eq!(map.len(), 4);
+        let info = |key| &map[&address_from_key(key).unwrap()].0;
+        assert_eq!(info(1).ty, common::accessory::AccessoryType::DryFireMag);
+        assert_eq!(info(2).ty, common::accessory::AccessoryType::Unknown);
+        assert_eq!(info(2).name, "type");
+        assert!(info(2).features.is_empty());
+        assert_eq!(info(3).features, info(1).features);
+        assert_eq!(info(4).radio, common::accessory::AccessoryRadio::Unknown);
+
+        let sent = AccessoryInfoMap::from(common::accessory::AccessoryInfoMap::from([
+            ([1; 6], info(2).clone()),
+            ([2; 6], info(4).clone()),
+        ]));
+        let sent = common::accessory::AccessoryInfoMap::try_from(sent).unwrap();
+        assert_eq!(&sent[&[1; 6]], info(2));
+        assert_eq!(&sent[&[2; 6]], info(4));
     }
 
     #[test]
-    fn marker_screen_assignment_round_trips_and_rejects_out_of_range_screens() {
+    fn marker_screen_assignment_round_trips_and_rejects_oversized_ids() {
         let mut board = common::accessory::AccessoryInfo::with_defaults(
             "markers",
             common::accessory::AccessoryType::MarkerControlBoard,
         );
-        for screen in [None, Some(0), Some(odyssey_common::MAX_SCREEN_ID)] {
+        for screen in [None, Some(0), Some(u8::MAX)] {
             board.screen_id = screen;
             let encoded = AccessoryInfo::from(board.clone());
             assert_eq!(
@@ -461,7 +472,7 @@ mod tests {
                 board
             );
         }
-        for screen in [u32::from(odyssey_common::MAX_SCREEN_ID) + 1, 256, u32::MAX] {
+        for screen in [256, u32::MAX] {
             let mut encoded = AccessoryInfo::from(board.clone());
             encoded.screen_id = Some(screen);
             assert_eq!(

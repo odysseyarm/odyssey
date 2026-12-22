@@ -21,6 +21,7 @@ use tokio_stream::wrappers::{BroadcastStream, ReceiverStream};
 use tonic::{Response, Status};
 
 use super::HubServer;
+use super::accessory_info::accept_map;
 use super::device_uuid::{requested_uuid, uuid_from_bytes};
 use super::hub_server::SUBSCRIPTION_BUFFER;
 use super::rpc_error::RpcError;
@@ -165,11 +166,13 @@ impl Service for HubServer {
         &self,
         request: tonic::Request<AccessoryInfoMap>,
     ) -> Result<Response<EmptyReply>, Status> {
-        let incoming: common::accessory::AccessoryInfoMap = request
+        let mut incoming: common::accessory::AccessoryInfoMap = request
             .into_inner()
             .try_into()
             .map_err(Status::invalid_argument)?;
         let _guard = self.accessory_config_lock.lock().await;
+        accept_map(&mut incoming, &self.accessory_info_sender.borrow())
+            .map_err(Status::invalid_argument)?;
 
         common::config::accessory_map_save_async(&incoming)
             .await

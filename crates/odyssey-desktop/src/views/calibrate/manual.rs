@@ -22,7 +22,7 @@ use odyssey_autocalib::manual::{self, Fit, Quality};
 use odyssey_autocalib::session::KnownSize;
 use odyssey_hub_common::config::{self, MonitorKey};
 use odyssey_hub_common::device::Device;
-use odyssey_hub_server_interface::{MarkerPower as GroupPower, TrackingExposurePreset};
+use odyssey_hub_server_interface::{ScreenGroup, TrackingExposurePreset};
 use tokio::sync::{mpsc, watch};
 use tokio_util::task::AbortOnDropHandle;
 
@@ -155,8 +155,8 @@ pub(crate) struct ManualView {
     sight_saved: bool,
     /// The brightness the player ended on, when it differs from where the tracker started.
     used_brightness: Option<usize>,
-    /// What the marker power's screen group has saved, read when the fit arrives.
-    group_preset: Option<TrackingExposurePreset>,
+    /// The screen group this calibration belongs to, read when the fit arrives.
+    group: Option<ScreenGroup>,
     use_for_group: bool,
     sight_loaded_for: Option<[u8; 6]>,
     pattern: Option<PatternDisplay>,
@@ -244,7 +244,7 @@ impl ManualView {
             sight_left,
             sight_saved: false,
             used_brightness: None,
-            group_preset: None,
+            group: None,
             use_for_group: false,
             sight_loaded_for: None,
             pattern: None,
@@ -514,7 +514,7 @@ impl ManualView {
         self.placing = true;
         self.error = None;
         self.used_brightness = None;
-        self.group_preset = None;
+        self.group = None;
         self.use_for_group = false;
         self.session = Some(Session {
             device,
@@ -743,24 +743,17 @@ impl ManualView {
             return;
         }
         self.used_brightness = Some(used);
-        let power = match self.marker_power {
-            odyssey_common::MarkerPower::Low => GroupPower::Low,
-            odyssey_common::MarkerPower::High => GroupPower::High,
-        };
+        let (screen, power) = (self.screen_id, self.marker_power);
         let tracker = client.device(session.device.clone());
         let read = runtime::spawn(async move {
             let mut updates = tracker.subscribe_screen_groups().await.ok()?;
             let reply = updates.next().await?.ok()?;
-            reply
-                .groups
-                .into_iter()
-                .find(|g| g.power == i32::from(power))?
-                .preset
+            crate::screen_groups::group_for(&reply, screen, power).cloned()
         });
         cx.spawn(async move |this, cx| {
-            let preset = read.await.ok().flatten();
+            let group = read.await.ok().flatten();
             let _ = this.update(cx, |this, cx| {
-                this.group_preset = preset;
+                this.group = group;
                 cx.notify();
             });
         })
@@ -837,14 +830,11 @@ impl ManualView {
             .use_for_group
             .then_some(self.used_brightness)
             .flatten()
-            .map(|rung| {
+            .zip(self.group.as_ref())
+            .map(|(rung, group)| {
                 let (exposure_us, gain) = brightness::LADDER[rung];
-                let power = match self.marker_power {
-                    odyssey_common::MarkerPower::Low => GroupPower::Low,
-                    odyssey_common::MarkerPower::High => GroupPower::High,
-                };
                 (
-                    power,
+                    group.id,
                     TrackingExposurePreset {
                         exposure_us: u32::from(exposure_us),
                         gain: u32::from(gain),
@@ -863,8 +853,8 @@ impl ManualView {
             {
                 tracing::warn!("Could not remember the calibrated display: {error:?}");
             }
-            if let Some((power, preset)) = group
-                && let Err(error) = tracker.activate_screen_group(power, Some(preset)).await
+            if let Some((group, preset)) = group
+                && let Err(error) = tracker.activate_screen_group(group, Some(preset)).await
             {
                 tracing::warn!(%error, "Could not save the brightness for the screen group");
             }
@@ -944,23 +934,23 @@ impl Render for ManualView {
                         "Quality: Poor. You can save it, but it may aim off. Repeat it with steadier holds, different distances, and all six markers in view."
                     }
                 };
-                let group_choice = self.used_brightness.zip(self.group_preset.as_ref()).and_then(|(rung, saved)| {
-                    let (exposure_us, gain) = brightness::LADDER[rung];
-                    (saved.exposure_us != u32::from(exposure_us) || saved.gain != u32::from(gain))
+                let group_choice = self.used_brightness.zip(self.group.as_ref()).and_then(
+                    |(rung, group)| {
+                        let (exposure_us, gain) = brightness::LADDER[rung];
+                        let saved = group.preset.as_ref()?;
+                        (saved.exposure_us != u32::from(exposure_us)
+                            || saved.gain != u32::from(gain))
                         .then(|| {
-                            let power = match self.marker_power {
-                                odyssey_common::MarkerPower::Low => "Low power",
-                                odyssey_common::MarkerPower::High => "High power",
-                            };
                             (
                                 format!(
-                                    "You used {exposure_us} µs, gain {gain}. The {power} group has {} µs, gain {}.",
-                                    saved.exposure_us, saved.gain
+                                    "You used {exposure_us} µs, gain {gain}. The {} group has {} µs, gain {}.",
+                                    group.name, saved.exposure_us, saved.gain
                                 ),
-                                format!("Also use this brightness for the {power} group"),
+                                format!("Also use this brightness for the {} group", group.name),
                             )
                         })
-                });
+                    },
+                );
                 panel = panel
                     .child(format!(
                         "Screen fit: {:.1} mm RMS across six markers and 12 aims.",

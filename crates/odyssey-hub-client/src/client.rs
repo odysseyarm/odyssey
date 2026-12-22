@@ -325,6 +325,74 @@ impl Client {
         }))
     }
 
+    /// Streams every screen group and calibrated screen, once at the start and again after every
+    /// change. Unlike [`DeviceClient::subscribe_screen_groups`], it needs no tracker.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the subscription request fails.
+    ///
+    /// Since: Unreleased.
+    pub async fn subscribe_screen_group_list(
+        &self,
+    ) -> Result<
+        impl futures::Stream<Item = Result<proto::ScreenGroupListReply, RpcError>> + Unpin + use<>,
+        RpcError,
+    > {
+        let stream = self
+            .internal
+            .clone()
+            .subscribe_screen_group_list(proto::EmptyRequest {})
+            .await?
+            .into_inner();
+        Ok(stream.map(|reply| reply.map_err(Into::into)))
+    }
+
+    /// Adds a screen group when `id` is `None`, and otherwise renames that group and replaces its
+    /// screens. `power` is only read for a new group. Returns the group's id.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the hub refuses the name or a screen, or can't save the groups.
+    ///
+    /// Since: Unreleased.
+    pub async fn save_screen_group(
+        &self,
+        id: Option<u32>,
+        name: String,
+        power: proto::MarkerPower,
+        screens: &[u8],
+    ) -> Result<u32, RpcError> {
+        let reply = self
+            .internal
+            .clone()
+            .save_screen_group(proto::SaveScreenGroupRequest {
+                id,
+                name,
+                power: power.into(),
+                screen_ids: screens.iter().copied().map(u32::from).collect(),
+            })
+            .await?;
+        Ok(reply.into_inner().id)
+    }
+
+    /// Removes a screen group. Its screens keep their calibration, and a tracker that used it
+    /// moves to another group.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the group doesn't exist or is the only one, or the hub can't save the
+    /// groups.
+    ///
+    /// Since: Unreleased.
+    pub async fn remove_screen_group(&self, id: u32) -> Result<(), RpcError> {
+        self.internal
+            .clone()
+            .remove_screen_group(proto::RemoveScreenGroupRequest { id })
+            .await?;
+        Ok(())
+    }
+
     /// Enrolls the accessory securely on the selected radio, then saves it without replacing
     /// other accessories.
     ///
@@ -1207,25 +1275,26 @@ impl DeviceClient {
         Ok(stream.map(|reply| reply.map_err(Into::into)))
     }
 
-    /// Applies a fixed exposure before switching this tracker's active screen group.
-    /// `None` reuses the group's saved preset.
+    /// Switches this tracker to a screen group, with the exposure and gain it saved for that
+    /// group. A `preset` replaces them.
     ///
     /// # Errors
     ///
-    /// Returns an RPC error if the preset cannot be applied or saved.
+    /// Returns an RPC error if the group has no screen, or the preset cannot be applied or saved.
     ///
     /// Since: Unreleased.
     pub async fn activate_screen_group(
         &self,
-        power: proto::MarkerPower,
+        group: u32,
         preset: Option<proto::TrackingExposurePreset>,
     ) -> Result<(), RpcError> {
         self.internal
             .clone()
             .activate_screen_group(proto::ActivateScreenGroupRequest {
                 device: Some(self.device.clone()),
-                power: power.into(),
+                group: Some(group),
                 preset,
+                ..Default::default()
             })
             .await?;
         Ok(())
@@ -1526,8 +1595,19 @@ mod tests {
                 )),
             })),
         };
+        // An event kind added after this client decodes without its `oneof`.
+        let added_later = proto::Event {
+            event_oneof: Some(proto::event::EventOneof::Device(proto::DeviceEvent {
+                device: Some(proto::Device {
+                    uuid: vec![0; 6],
+                    ..proto::Device::default()
+                }),
+                device_event_oneof: None,
+            })),
+        };
         let mut events = event_stream(futures::stream::iter([
             Ok(proto::Event::default()),
+            Ok(added_later),
             Ok(valid),
             Err(tonic::Status::unavailable("peer disconnected")),
         ]));

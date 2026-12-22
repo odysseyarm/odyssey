@@ -87,7 +87,7 @@ pub(crate) enum DeviceTaskMessage {
     SubscribeAims(Reply<watch::Receiver<super::tracking::AimView>>),
     SubscribeScreenGroups(Reply<watch::Receiver<odyssey_hub_server_interface::ScreenGroupsReply>>),
     ActivateScreenGroup {
-        power: odyssey_common::MarkerPower,
+        choice: super::handler::GroupChoice,
         preset: Option<odyssey_hub_common::config::ScreenExposurePreset>,
         reply: Reply<()>,
     },

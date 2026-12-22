@@ -132,25 +132,55 @@ pub(super) struct DeviceTracker {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum ScreenScope {
+    /// Every screen with the first marker power any screen has.
     #[default]
     Automatic,
-    Group(MarkerPower),
+    Screens(ScreenSet),
     Inactive,
 }
 
 impl ScreenScope {
-    pub(super) fn power(self, screens: &ScreenCalibrationList) -> Option<MarkerPower> {
+    fn screens(self, screens: &ScreenCalibrationList) -> ScreenSet {
         match self {
             Self::Automatic => [MarkerPower::Low, MarkerPower::High]
                 .into_iter()
-                .find(|power| {
+                .map(|power| {
                     screens
                         .iter()
-                        .any(|(_, screen)| screen.marker_power == *power)
-                }),
-            Self::Group(power) => Some(power),
-            Self::Inactive => None,
+                        .filter(|(_, screen)| screen.marker_power == power)
+                        .map(|(id, _)| *id)
+                        .collect::<ScreenSet>()
+                })
+                .find(|set| *set != ScreenSet::default())
+                .unwrap_or_default(),
+            Self::Screens(set) => set,
+            Self::Inactive => ScreenSet::default(),
         }
+    }
+}
+
+/// Screen ids, one bit each.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct ScreenSet(u8);
+
+const _: () = assert!(
+    odyssey_common::MAX_SCREEN_ID < 8,
+    "every screen id has a bit"
+);
+
+impl ScreenSet {
+    fn contains(self, id: u8) -> bool {
+        1_u8.checked_shl(id.into())
+            .is_some_and(|bit| self.0 & bit != 0)
+    }
+}
+
+impl FromIterator<u8> for ScreenSet {
+    fn from_iter<T: IntoIterator<Item = u8>>(iter: T) -> Self {
+        Self(
+            iter.into_iter()
+                .fold(0, |set, id| set | 1_u8.checked_shl(id.into()).unwrap_or(0)),
+        )
     }
 }
 
@@ -682,10 +712,11 @@ impl DeviceTracker {
         let offset = offsets.get(&device.uuid).copied();
         drop(offsets);
         let screen_calibrations = context.screen_calibrations.load();
-        let power = self.screen_scope.power(&screen_calibrations);
-        if !screen_calibrations.iter().any(|(id, screen)| {
-            *id == self.foveated.screen_id && Some(screen.marker_power) == power
-        }) {
+        let followed = self.screen_scope.screens(&screen_calibrations);
+        if !screen_calibrations
+            .iter()
+            .any(|(id, _)| *id == self.foveated.screen_id && followed.contains(*id))
+        {
             return RaycastSolution {
                 pose: None,
                 aim: None,
@@ -776,15 +807,12 @@ impl DeviceTracker {
             .is_some_and(|source| Arc::ptr_eq(source, &loaded));
         if !current {
             self.cameras.near_field = self.configured_near_field.clone();
-            let power = self.screen_scope.power(&loaded);
-            let scoped = (!loaded
-                .iter()
-                .all(|(_, screen)| Some(screen.marker_power) == power))
-            .then(|| {
+            let followed = self.screen_scope.screens(&loaded);
+            let scoped = (!loaded.iter().all(|(id, _)| followed.contains(*id))).then(|| {
                 Arc::new(
                     loaded
                         .iter()
-                        .filter(|(_, screen)| Some(screen.marker_power) == power)
+                        .filter(|(id, _)| followed.contains(*id))
                         .cloned()
                         .collect(),
                 )
@@ -1169,7 +1197,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_the_selected_marker_power_is_matched() {
+    fn only_the_screens_in_scope_are_matched() {
         let screen = |marker_power| odyssey_common::ScreenCalibration {
             marker_power,
             surface: None,
@@ -1189,9 +1217,9 @@ mod tests {
         let mut tracker = DeviceTracker::new(None);
         for (scope, expected) in [
             (ScreenScope::Automatic, &[2, 3][..]),
-            (ScreenScope::Group(MarkerPower::High), &[1][..]),
+            (ScreenScope::Screens([1].into_iter().collect()), &[1][..]),
             (ScreenScope::Inactive, &[][..]),
-            (ScreenScope::Group(MarkerPower::Low), &[2, 3][..]),
+            (ScreenScope::Screens([3, 5].into_iter().collect()), &[3][..]),
         ] {
             tracker.select_screen_scope(scope);
             let active = tracker.calibrations_for_frame(Arc::clone(&screens));

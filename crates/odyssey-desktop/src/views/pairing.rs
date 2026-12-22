@@ -70,7 +70,7 @@ impl Render for PairingView {
         sections.push(
             div()
                 .child(
-                    button("pairing-done", "Back to Setup", ButtonKind::Secondary, p)
+                    button("pairing-done", "Done", ButtonKind::Secondary, p)
                         .on_click(cx.listener(|_, _, _, cx| cx.emit(PairingEvent::Done))),
                 )
                 .into_any_element(),
@@ -136,7 +136,7 @@ impl Render for PairingView {
                  2. Select Start pairing next to the dongle.\n\
                  3. Press the button on the tracker, or select Start pairing next to the tracker.\n\
                  4. Keep the tracker near the dongle. Pairing can take up to 2 minutes.\n\
-                 5. If pairing fails, select Pair again. When you're done, select Back to Setup."
+                 5. If pairing fails, select Pair again. When you're finished, select Done."
                     .into(),
             ),
             sections,

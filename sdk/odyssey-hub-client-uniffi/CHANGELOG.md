@@ -14,6 +14,8 @@ Python names are in snake case and C# names in Pascal case, such as `netcore_ver
 - `Device` reports the full firmware version in `firmware_version_string`, the Bluetooth controller version in `netcore_version`, and the bootloader version in `bootloader_version`.
 - `Device` has `gate`, which says why the hub limits a device, such as firmware that needs an update. Treat `Unknown` as a sign that your app needs a newer SDK.
 - `AccessoryType` includes `MarkerControlBoard`. `AccessoryInfo` has `screen_id`, the screen a marker board lights, and `radio`, the Bluetooth radio the accessory connects through. Both are optional.
+- `Transport`, `EventsTransport`, `AccessoryType`, and `AccessoryRadio` have an `Unknown` value for one added in a later version of Odyssey Desktop. Before, one such device or accessory made the whole list fail. A firmware version the SDK cannot read is also reported as unknown instead of failing the list.
+- You can pass an accessory with an `Unknown` type or radio back to `update_accessory_info_map`. Odyssey Desktop keeps the saved type and radio and applies your other changes.
 
 ### Changed
 

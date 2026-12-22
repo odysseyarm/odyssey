@@ -42,6 +42,12 @@ service Internal {
   rpc Rezero(ZeroRequest) returns (EmptyReply) {}
   rpc SubscribeScreenGroups(Device) returns (stream ScreenGroupsReply) {}
   rpc ActivateScreenGroup(ActivateScreenGroupRequest) returns (EmptyReply) {}
+  // Every screen group and calibrated screen, whether or not a tracker is connected.
+  rpc SubscribeScreenGroupList(EmptyRequest) returns (stream ScreenGroupListReply) {}
+  // Adds a screen group, or renames one and replaces its screens.
+  rpc SaveScreenGroup(SaveScreenGroupRequest) returns (SaveScreenGroupReply) {}
+  // Removes a screen group. Its screens keep their calibration.
+  rpc RemoveScreenGroup(RemoveScreenGroupRequest) returns (EmptyReply) {}
   // Chooses where the tracker takes its exposure from. Saved for the tracker.
   rpc SetExposureMode(SetExposureModeRequest) returns (EmptyReply) {}
   // Lets a calibration adjust the tracker's exposure and gain. The first reply is the setting at
@@ -156,12 +162,13 @@ enum MarkerPower {
 }
 
 message ScreenGroupsReply {
-  optional MarkerPower active_power = 1;
+  optional MarkerPower active_power = 1; // Marker power of the active group.
   repeated ScreenGroup groups = 2;
   bool presets_supported = 3;
   repeated uint32 detected_screens = 4;
   optional string apply_error = 5;
   ExposureMode exposure_mode = 6;
+  optional uint32 active_group = 7; // Unset when no screen is calibrated.
 }
 
 // Where a tracker takes its exposure and gain from. Every mode keeps the active group.
@@ -179,7 +186,34 @@ message SetExposureModeRequest {
 message ScreenGroup {
   MarkerPower power = 1;
   repeated uint32 screen_ids = 2;
-  TrackingExposurePreset preset = 3;
+  TrackingExposurePreset preset = 3; // This tracker's own. Unset in ScreenGroupListReply.
+  uint32 id = 4;
+  string name = 5;
+}
+
+message ScreenGroupListReply {
+  repeated ScreenGroup groups = 1;
+  repeated CalibratedScreen screens = 2;
+}
+
+message CalibratedScreen {
+  uint32 id = 1;
+  MarkerPower power = 2;
+}
+
+message SaveScreenGroupRequest {
+  optional uint32 id = 1; // Unset adds a group.
+  string name = 2;
+  MarkerPower power = 3; // Only read for a new group. An existing group keeps its marker power.
+  repeated uint32 screen_ids = 4;
+}
+
+message SaveScreenGroupReply {
+  uint32 id = 1;
+}
+
+message RemoveScreenGroupRequest {
+  uint32 id = 1;
 }
 
 message TrackingExposurePreset {
@@ -214,8 +248,9 @@ message MarkerView {
 
 message ActivateScreenGroupRequest {
   Device device = 1;
-  MarkerPower power = 2;
+  MarkerPower power = 2; // Picks the first group with this marker power when `group` is unset.
   TrackingExposurePreset preset = 3;
+  optional uint32 group = 4;
 }
 
 enum DfuMode {
@@ -406,6 +441,8 @@ enum AccessoryFeature {
   IMPACT = 0;
 }
 
+// A client that does not recognize the `ty` or `radio.kind` it read sends -1 for it in
+// UpdateAccessoryInfoMap, and the hub keeps the saved value.
 message AccessoryInfo {
   string name = 1;
   AccessoryType ty = 2;

@@ -18,6 +18,7 @@ use super::task_sender::TaskSender;
 use crate::device_list::DeviceList;
 use crate::device_tasks::{DeviceTaskMessage, DongleInfo, DongleState, DongleTaskMessage};
 use crate::dongle_list::DongleList;
+use crate::screen_group_store::ScreenGroupStore;
 use crate::screen_watch::Calibrations;
 
 /// Capacity of the channel that feeds one streaming RPC. A client that falls further
@@ -38,6 +39,7 @@ pub(crate) struct HubServer {
     pub device_list_change_sender: broadcast::Sender<()>,
 
     pub screen_calibrations: Arc<ArcSwap<Calibrations>>,
+    pub screen_groups: ScreenGroupStore,
 
     /// Shot delay per uuid, and the per-uuid watches behind `SubscribeShotDelay`.
     pub device_shot_delays: Arc<RwLock<HashMap<[u8; 6], u16>>>,
@@ -281,6 +283,7 @@ mod tests {
             marker_demand: crate::accessories::MarkerDemand::default(),
             device_list_change_sender: broadcast::channel(1).0,
             screen_calibrations: Arc::new(ArcSwap::from_pointee(Calibrations::default())),
+            screen_groups: ScreenGroupStore::default(),
             device_shot_delays: Arc::default(),
             shot_delay_watch: Arc::default(),
             accessory_map: Arc::default(),
