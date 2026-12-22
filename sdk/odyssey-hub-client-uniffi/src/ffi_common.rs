@@ -27,18 +27,18 @@ pub struct Device {
     pub transport: common::device::Transport,
     /// Whether the hub holds a control link.
     ///
-    /// Since: Unreleased.
+    /// Since: UniFFI SDK 0.4.0.
     pub control: bool,
     /// Whether the unit is in its bootloader or the application accepts a USB DFU detach.
     ///
-    /// Since: Unreleased.
+    /// Since: UniFFI SDK 0.4.0.
     pub dfu: common::device::DfuMode,
     /// Whether the device picks its event transport without host configuration.
     ///
-    /// Since: Unreleased.
+    /// Since: UniFFI SDK 0.4.0.
     pub auto_transport: bool,
     pub firmware_version: Option<Vec<u32>>,
-    /// Since: Unreleased.
+    /// Since: UniFFI SDK 0.4.0.
     pub firmware_version_string: Option<String>,
     pub events_transport: common::device::EventsTransport,
     pub events_connected: bool,
@@ -46,21 +46,21 @@ pub struct Device {
     pub name: String,
     /// Whether the hub has a settled reading for `netcore_version`.
     ///
-    /// Since: Unreleased.
+    /// Since: UniFFI SDK 0.4.0.
     pub netcore_known: bool,
     /// Version of the radio controller firmware in the format of `firmware_version_string`.
     /// It is absent when unknown, but its absence is meaningful only when `netcore_known` is true.
     ///
-    /// Since: Unreleased.
+    /// Since: UniFFI SDK 0.4.0.
     pub netcore_version: Option<String>,
     /// Version of the installed stage2 bootloader in the format of `firmware_version_string`.
     /// It is absent when unknown.
     ///
-    /// Since: Unreleased.
+    /// Since: UniFFI SDK 0.4.0.
     pub bootloader_version: Option<String>,
     /// Reason the hub limits service for this device.
     ///
-    /// Since: Unreleased.
+    /// Since: UniFFI SDK 0.4.0.
     pub gate: common::device::DeviceGate,
 }
 
@@ -107,7 +107,7 @@ pub enum DeviceEventKind {
     SaveZeroResult(bool),
     /// The device snapshot reflects a change in its state.
     ///
-    /// Since: Unreleased.
+    /// Since: UniFFI SDK 0.4.0.
     StateChanged,
     PairingResult(PairingResult),
     BatteryEvent(BatteryEvent),
@@ -211,13 +211,13 @@ pub struct ScreenInfo {
 pub enum AccessoryType {
     DryFireMag,
     MantisX,
-    /// Since: Unreleased.
+    /// Since: UniFFI SDK 0.4.0.
     MarkerControlBoard,
 }
 
 /// The radio an accessory connects through.
 ///
-/// Since: Unreleased.
+/// Since: UniFFI SDK 0.4.0.
 #[derive(uniffi::Enum, Clone, Debug, PartialEq, Eq)]
 pub enum AccessoryRadio {
     Native { id: String },
@@ -234,12 +234,12 @@ pub struct AccessoryInfo {
     pub assignment: Option<u64>,
     /// Zero-based screen index. `None` leaves a marker board unassigned.
     ///
-    /// Since: Unreleased.
+    /// Since: UniFFI SDK 0.4.0.
     #[uniffi(default = None)]
     pub screen_id: Option<u8>,
     /// `None` selects the system Bluetooth radio.
     ///
-    /// Since: Unreleased.
+    /// Since: UniFFI SDK 0.4.0.
     #[uniffi(default = None)]
     pub radio: Option<AccessoryRadio>,
 }

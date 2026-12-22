@@ -72,7 +72,7 @@ pub enum DeviceEventKind {
     SaveZeroResult(bool),
     /// The device snapshot reflects a change in its state.
     ///
-    /// Since: Unreleased.
+    /// Since: FFI SDK 0.1.2.
     StateChanged,
 }
 
