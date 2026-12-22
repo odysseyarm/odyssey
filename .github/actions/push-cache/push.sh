@@ -28,7 +28,7 @@ system=$(nix eval --impure --raw --expr builtins.currentSystem)
 declare -A checked=()
 saw_change=false
 while IFS= read -r line; do
-  [[ $line == *bookmark:* ]] || continue
+  [[ $line == *bookmark:* || $line == *tag:* ]] || continue
   saw_change=true
   [[ $line == *'[delete'* ]] && continue
   if [[ $line =~ to\ ([[:xdigit:]]{8,})\] ]]; then

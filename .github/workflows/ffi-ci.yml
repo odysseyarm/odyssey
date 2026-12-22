@@ -47,10 +47,13 @@ jobs:
     if: always()
     runs-on: ubuntu-latest
     steps:
-      - name: Fail when the build failed or was cancelled
+      # A job that never gets a runner makes the result "abandoned", so only the
+      # good results are listed.
+      - name: Fail unless the build succeeded or was not needed
         env:
           RESULTS: ${{ needs.changes.result }} ${{ needs.build.result }}
         run: |
-          case " $RESULTS " in
-            *" failure "*|*" cancelled "*) echo "::error::$RESULTS"; exit 1 ;;
+          case "$RESULTS" in
+            "success success"|"success skipped") ;;
+            *) echo "::error::$RESULTS"; exit 1 ;;
           esac

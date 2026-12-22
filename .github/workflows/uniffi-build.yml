@@ -177,52 +177,55 @@ jobs:
           name: python-windows-${{ matrix.target }}
           path: dist
 
-  python-macos:
-    name: Python macos ${{ matrix.target }}
+  # Everything that needs a Mac, in one job: hosted Macs are scarce, and a run
+  # fails when any of its jobs gets none.
+  macos:
+    name: Python + DotNet natives macos
     runs-on: macos-latest
-    strategy:
-      matrix:
-        target: [x86_64, aarch64]
     steps:
       - uses: actions/checkout@v5
       - uses: ./.github/actions/setup-nix
         with:
           signing-key: ${{ secrets.NIX_SIGNING_KEY }}
-      - name: Build wheels
-        id: build
+      - name: Build wheels and natives
         run: |
-          out=$(nix build -L --no-link --print-out-paths .#sdk-python-macos-${{ matrix.target }})
-          echo "out=$out" >> "$GITHUB_OUTPUT"
-      - name: Collect wheels
-        run: |
-          mkdir -p dist
-          cp -L "${{ steps.build.outputs.out }}"/dist/*.whl dist/
+          set -eu
+          for arch in x86_64 aarch64; do
+            wheel=$(nix build -L --no-link --print-out-paths ".#sdk-python-macos-$arch")
+            native=$(nix build -L --no-link --print-out-paths ".#sdk-dotnet-native-$arch-apple-darwin")
+            mkdir -p "dist/$arch" "natives/$arch"
+            cp -L "$wheel"/dist/*.whl "dist/$arch/"
+            cp -L "$native"/* "natives/$arch/"
+          done
+      - name: Test wheel
+        run: nix build -L --no-link .#checks.aarch64-darwin.sdk-python-wheel-import
       - uses: ./.github/actions/push-cache
         if: github.event_name != 'pull_request'
         with:
-          public-builds: .#sdk-python-macos-${{ matrix.target }}
+          public-builds: .#sdk-python-macos-x86_64 .#sdk-python-macos-aarch64 .#sdk-dotnet-native-x86_64-apple-darwin .#sdk-dotnet-native-aarch64-apple-darwin .#checks.aarch64-darwin.sdk-python-wheel-import
           signing-key: ${{ secrets.NIX_SIGNING_KEY }}
           access-key-id: ${{ secrets.R2_ACCESS_KEY_ID }}
           secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
-      - name: Test wheel
-        if: matrix.target == 'aarch64'
-        run: nix build -L --no-link .#checks.aarch64-darwin.sdk-python-wheel-import
-      - uses: ./.github/actions/push-cache
-        if: matrix.target == 'aarch64' && github.event_name != 'pull_request'
+      - uses: actions/upload-artifact@v6
         with:
-          public-builds: .#checks.aarch64-darwin.sdk-python-wheel-import
-          signing-key: ${{ secrets.NIX_SIGNING_KEY }}
-          access-key-id: ${{ secrets.R2_ACCESS_KEY_ID }}
-          secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
-      - name: Upload wheels
-        uses: actions/upload-artifact@v6
+          name: python-macos-x86_64
+          path: dist/x86_64
+      - uses: actions/upload-artifact@v6
         with:
-          name: python-macos-${{ matrix.target }}
-          path: dist
+          name: python-macos-aarch64
+          path: dist/aarch64
+      - uses: actions/upload-artifact@v6
+        with:
+          name: dotnet-native-x86_64-apple-darwin
+          path: natives/x86_64/libohc_uniffi.dylib
+      - uses: actions/upload-artifact@v6
+        with:
+          name: dotnet-native-aarch64-apple-darwin
+          path: natives/aarch64/libohc_uniffi.dylib
 
   # C# NuGet ships one package with all native libs (runtimes/<rid>/native).
   # Natives: linux via cargo-zigbuild and windows via cargo-xwin in Nix
-  # derivations on one linux runner, macos via Nix on the macos runner.
+  # derivations on one linux runner, macos in the macos job above.
   dotnet-natives-linux:
     name: DotNet natives linux + windows
     runs-on: ubuntu-latest
@@ -265,42 +268,10 @@ jobs:
           name: dotnet-native-x86_64-pc-windows-msvc
           path: natives/x86_64-pc-windows-msvc/ohc_uniffi.dll
 
-  dotnet-natives-macos:
-    name: DotNet natives macos
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v5
-      - uses: ./.github/actions/setup-nix
-        with:
-          signing-key: ${{ secrets.NIX_SIGNING_KEY }}
-      - name: Build macos natives (nix)
-        run: |
-          set -eu
-          for triple in aarch64-apple-darwin x86_64-apple-darwin; do
-            out=$(nix build -L --no-link --print-out-paths ".#sdk-dotnet-native-$triple")
-            mkdir -p "natives/$triple"
-            cp -L "$out"/* "natives/$triple/"
-          done
-      - uses: ./.github/actions/push-cache
-        if: github.event_name != 'pull_request'
-        with:
-          public-builds: .#sdk-dotnet-native-aarch64-apple-darwin .#sdk-dotnet-native-x86_64-apple-darwin
-          signing-key: ${{ secrets.NIX_SIGNING_KEY }}
-          access-key-id: ${{ secrets.R2_ACCESS_KEY_ID }}
-          secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
-      - uses: actions/upload-artifact@v6
-        with:
-          name: dotnet-native-aarch64-apple-darwin
-          path: natives/aarch64-apple-darwin/libohc_uniffi.dylib
-      - uses: actions/upload-artifact@v6
-        with:
-          name: dotnet-native-x86_64-apple-darwin
-          path: natives/x86_64-apple-darwin/libohc_uniffi.dylib
-
   dotnet-package:
     name: DotNet pack NuGet
     runs-on: ubuntu-latest
-    needs: [dotnet-natives-linux, dotnet-natives-macos]
+    needs: [macos, dotnet-natives-linux]
     steps:
       - uses: actions/checkout@v5
       - uses: ./.github/actions/setup-nix

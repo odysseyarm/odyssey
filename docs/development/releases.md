@@ -22,6 +22,15 @@ The full Windows installer includes Orbbec camera software, so you can install a
 
 Every Desktop package installs the firmware built from its own commit, so a firmware-only change on `master` also publishes a Nightly. Desktop never downloads firmware. See the [firmware release guide](../../firmware/releases.md).
 
+## Push a release tag
+
+Release workflows start when a tag is pushed. Set the tag on the merged release commit, then push it with the same command as a bookmark, so that the same checks run first. This needs `jj` 0.44 or later:
+
+```sh
+jj tag set <tag> -r <commit>
+jj push --remote origin --tag <tag>
+```
+
 ## Firmware and bootloader tags
 
 The [dongle release workflow](../../.github/workflows/dongle-release.yml) builds on `dongle-vX.Y.Z` tags. The tag version must match `firmware/dongle-fw/Cargo.toml`. A manual workflow run builds and uploads artifacts but does not publish a release. The tag workflow leaves an existing GitHub release untouched.
