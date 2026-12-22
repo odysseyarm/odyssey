@@ -169,6 +169,13 @@ if NIX_REMOTE="$isolated" nix-store --check-validity "$public_drv" 2>/dev/null; 
 fi
 NIX_REMOTE="$isolated" PATHS="$public" PUBLIC_BUILDS='' bash "$selector" >isolated-paths
 grep -qxF "$public" isolated-paths
+# A release uploads the layers it built and skips the ones it copied from a cache.
+layers=$(dirname "$selector")/build-layers.sh
+RUNNER_TEMP=$work GITHUB_OUTPUT=$work/built-layers bash "$layers" "$public_drv^*"
+grep -qxF "built=$public_drv" built-layers
+nix copy --no-check-sigs --to "$isolated" --derivation "$public_drv"
+NIX_REMOTE="$isolated" RUNNER_TEMP=$work GITHUB_OUTPUT=$work/copied-layers bash "$layers" "$public_drv^*"
+grep -qxF 'built=' copied-layers
 wrapper_drv=$(nix-instantiate fixture.nix --argstr shell "$shell" --argstr private "$private" -A wrapper)
 nix-store --realise "$wrapper_drv" >/dev/null
 wrapper=$(nix path-info "$wrapper_drv^out")
