@@ -114,7 +114,11 @@ impl DeviceHandler {
             SensorStreams::stopped()
         } else {
             self.screen_groups
-                .restore(Some(&events_device), &mut self.tracker)
+                .restore(
+                    Some(&events_device),
+                    &mut self.tracker,
+                    &self.context.screen_groups,
+                )
                 .await;
             SensorStreams::start(&events_device, uuid).await
         };
@@ -219,7 +223,11 @@ impl DeviceHandler {
                             SensorStreams::stopped()
                         } else {
                             self.screen_groups
-                                .restore(Some(&control_device), &mut self.tracker)
+                                .restore(
+                                    Some(&control_device),
+                                    &mut self.tracker,
+                                    &self.context.screen_groups,
+                                )
                                 .await;
                             SensorStreams::start(&control_device, uuid).await
                         };
@@ -275,7 +283,7 @@ impl DeviceHandler {
             SensorStreams::stopped()
         } else {
             self.screen_groups
-                .restore(Some(usb), &mut self.tracker)
+                .restore(Some(usb), &mut self.tracker, &self.context.screen_groups)
                 .await;
             SensorStreams::start(usb, uuid).await
         };

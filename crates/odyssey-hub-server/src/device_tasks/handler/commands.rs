@@ -14,6 +14,9 @@ use odyssey_usb::Error as UsbError;
 use odyssey_usb::device::VmDevice;
 use tracing::{debug, info, warn};
 
+use super::screen_groups::{
+    CONFIGURED_BANK, EXPOSURE_REGISTER, GAIN_REGISTER, exposure_register, exposure_us,
+};
 use super::{CALL_TIMEOUT, DeviceHandler, SLOW_CALL_TIMEOUT, call_over_links, call_with_timeout};
 use crate::device_tasks::messages::{BondInfo, Message, Reply, SystemPairingOutcome};
 use crate::device_tasks::native_ble;
@@ -152,6 +155,21 @@ impl DeviceHandler {
         address: u8,
         reply: Reply<u8>,
     ) {
+        // A group's exposure is in these registers right now. They answer for the tracker's own.
+        if port != 0
+            && bank == CONFIGURED_BANK
+            && let Some((own, _)) = self.screen_groups.replaced_exposure()
+        {
+            let value = match address {
+                EXPOSURE_REGISTER => Some(exposure_register(own.exposure_us)),
+                GAIN_REGISTER => Some(own.gain),
+                _ => None,
+            };
+            if let Some(value) = value {
+                let _ = reply.send(Ok(value));
+                return;
+            }
+        }
         let links = match self.register_access_links() {
             Ok(links) => links,
             Err(reason) => {
@@ -183,7 +201,24 @@ impl DeviceHandler {
     ) {
         if port == 0
             && bank == 0
-            && matches!(address, 0x13 | 0x67 | 0x68)
+            && matches!(address, EXPOSURE_REGISTER | GAIN_REGISTER)
+            && self.screen_groups.replaced_exposure().is_some()
+        {
+            let result = self
+                .edit_own_exposure(|own| {
+                    if address == GAIN_REGISTER {
+                        own.gain = data;
+                    } else {
+                        own.exposure_us = exposure_us(data);
+                    }
+                })
+                .await;
+            let _ = reply.send(result);
+            return;
+        }
+        if port == 0
+            && bank == 0
+            && matches!(address, 0x13 | EXPOSURE_REGISTER | GAIN_REGISTER)
             && self.screen_groups.has_fixed_exposure()
         {
             let _ = reply.send(Err(
@@ -277,6 +312,13 @@ impl DeviceHandler {
     }
 
     pub(super) async fn on_flash_settings(&mut self, reply: Reply<()>) {
+        let group_exposure = match self.own_exposure_for_saving().await {
+            Ok(group) => group,
+            Err(error) => {
+                let _ = reply.send(Err(error));
+                return;
+            }
+        };
         // flash_settings is a packet-protocol call and works over BLE and USB alike.
         let links = self.packet_links();
         let result = if !links.is_empty() {
@@ -292,6 +334,9 @@ impl DeviceHandler {
         } else {
             Err("no device available for flash_settings".into())
         };
+        if let Some(group) = group_exposure {
+            self.restore_group_exposure(group).await;
+        }
         let _ = reply.send(result);
     }
 

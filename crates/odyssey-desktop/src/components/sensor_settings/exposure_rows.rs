@@ -1,4 +1,4 @@
-//! The exposure and gain rows of the Screens page, for a screen group or the tracker's own values.
+//! The exposure and gain rows of a screen group on the Screens page.
 
 use gpui::component::input::InputState;
 use gpui::{App, Entity, IntoElement, ParentElement as _, Styled as _, div};
@@ -14,13 +14,13 @@ const GAIN_MULTIPLIER_PER_STEP: u8 = 4;
 const GAIN_ISSUE: &str = "Enter a whole number from 1 to 8.";
 
 /// The exposure in microseconds as milliseconds, for display next to the field.
-fn exposure_hint(raw: &str) -> String {
+pub(super) fn exposure_hint(raw: &str) -> String {
     let exposure_us: f64 = raw.trim().parse().unwrap_or(0.0);
     format!("{:.1} milliseconds", exposure_us / 1000.0)
 }
 
 /// The amplification a gain register value gives, for display next to the field.
-fn gain_hint(raw: &str) -> String {
+pub(super) fn gain_hint(raw: &str) -> String {
     match raw.trim().parse::<u8>() {
         Ok(value) if PAG_GAIN_RANGE.contains(&value) => {
             format!("1 to 8 ({}x)", value * GAIN_MULTIPLIER_PER_STEP)
@@ -29,7 +29,7 @@ fn gain_hint(raw: &str) -> String {
     }
 }
 
-/// The exposure and gain a group or a tracker can hold, or what is wrong with each typed value.
+/// The exposure and gain a group can hold, or what is wrong with each typed value.
 pub(crate) fn exposure_preset(
     exposure: &str,
     gain: &str,

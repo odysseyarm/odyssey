@@ -9,7 +9,7 @@ mod tracker_card;
 
 use std::collections::HashSet;
 
-use exposure::{ExposureOf, OwnExposure};
+use exposure::OwnExposure;
 use gpui::component::input::InputState;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -30,18 +30,23 @@ use crate::theme::{Palette, palette};
 use crate::views::calibrate::automatic::screens::screen_label;
 use crate::workspace::{Workspace, WorkspaceHandle};
 
-/// The page asks the shell to open Setup, where screens are calibrated and trackers chosen.
-pub(crate) struct OpenSetup;
+/// Where the page asks the shell to go.
+pub(crate) enum ScreensEvent {
+    /// Setup, where screens are calibrated and trackers chosen.
+    Setup,
+    /// A tracker's settings on Devices, which hold its own exposure.
+    Tracker([u8; 6]),
+}
 
-impl EventEmitter<OpenSetup> for ScreensView {}
+impl EventEmitter<ScreensEvent> for ScreensView {}
 
 pub(crate) struct ScreensView {
     hub: Entity<Hub>,
     workspace: Entity<Workspace>,
     groups: Entity<ScreenGroups>,
     editor: Option<GroupEditor>,
-    /// The group or tracker whose exposure is being edited.
-    editing_exposure: Option<ExposureOf>,
+    /// The group whose exposure is being edited.
+    editing_exposure: Option<u32>,
     own: OwnExposure,
     /// A save was tried with a bad value, so the fields show what to fix.
     save_tried: bool,
@@ -243,7 +248,7 @@ impl Render for ScreensView {
                         .child(
                             div().flex().child(
                                 button("screens-calibrate", "Go to Setup", ButtonKind::Primary, p)
-                                    .on_click(cx.listener(|_, _, _, cx| cx.emit(OpenSetup))),
+                                    .on_click(cx.listener(|_, _, _, cx| cx.emit(ScreensEvent::Setup))),
                             ),
                         )
                         .into_any_element(),
@@ -304,7 +309,7 @@ impl ScreensView {
         let cards: Vec<Div> = groups
             .iter()
             .map(|group| {
-                let wide = self.editing_exposure == Some(ExposureOf::Group(group.id));
+                let wide = self.editing_exposure == Some(group.id);
                 self.group_card(group, reply.as_ref(), screens, p, cx)
                     .flex_basis(px(if wide { 560. } else { 340. }))
                     .flex_grow(1.)

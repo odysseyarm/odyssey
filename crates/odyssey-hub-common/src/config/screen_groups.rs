@@ -65,6 +65,10 @@ pub struct TrackerGroups {
     pub presets: Vec<GroupPreset>,
     #[serde(default)]
     pub exposure: ExposureMode,
+    /// The tracker's own exposure and gain, while a group's replace them. The tracker holds only
+    /// one pair at a time, so they are kept here and put back when it leaves the group's.
+    #[serde(default)]
+    pub own: Option<ScreenExposurePreset>,
 }
 
 impl TrackerGroups {
@@ -74,6 +78,7 @@ impl TrackerGroups {
             active: None,
             presets: Vec::new(),
             exposure: ExposureMode::default(),
+            own: None,
         }
     }
 
@@ -82,6 +87,15 @@ impl TrackerGroups {
             .iter()
             .find(|saved| saved.group == group)
             .map(|saved| saved.preset)
+    }
+
+    /// Takes in what the tracker reports before a group's exposure is applied. A tracker that
+    /// stayed on still reports the group's from last time, which says nothing about its own.
+    pub fn note_own(&mut self, reported: ScreenExposurePreset) {
+        let from_group = self.presets.iter().any(|saved| saved.preset == reported);
+        if self.own.is_none() || !from_group {
+            self.own = Some(reported);
+        }
     }
 
     /// Uses `group` with its own exposure and gain, and remembers them for it.
@@ -312,6 +326,7 @@ impl ScreenGroups {
                     })
                     .collect(),
                 exposure: old.exposure,
+                own: None,
             });
         }
     }

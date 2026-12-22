@@ -6,7 +6,7 @@ use odyssey_common::MarkerPower;
 use odyssey_hub_server_interface::{ExposureMode, ScreenGroup, ScreenGroupsReply};
 
 use super::ScreensView;
-use super::exposure::{DEFAULT_EXPOSURE, ExposureOf, describe};
+use super::exposure::{DEFAULT_EXPOSURE, describe};
 use crate::components::marker_power;
 use crate::components::ui::{self, AlertKind, ButtonKind, button};
 use crate::screen_groups::power_of;
@@ -113,8 +113,8 @@ impl ScreensView {
         {
             return card.child(self.group_form(editor, screens, p, cx));
         }
-        if self.editing_exposure == Some(ExposureOf::Group(id)) {
-            return card.child(self.exposure_form(ExposureOf::Group(id), p, cx));
+        if self.editing_exposure == Some(id) {
+            return card.child(self.exposure_form(id, p, cx));
         }
         if self.confirming_remove == Some(id) {
             return card.child(self.remove_question(group, p, cx));
@@ -184,8 +184,7 @@ impl ScreensView {
                                     DEFAULT_EXPOSURE.exposure_us.into(),
                                     DEFAULT_EXPOSURE.gain.into(),
                                 ));
-                                let of = ExposureOf::Group(id);
-                                this.edit_exposure(of, exposure_us, gain, window, cx);
+                                this.edit_exposure(id, exposure_us, gain, window, cx);
                             },
                         )),
                     )

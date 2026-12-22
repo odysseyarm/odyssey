@@ -13,7 +13,7 @@ use odyssey_common::MarkerPower;
 use odyssey_hub_server_interface::ScreenGroup;
 
 use super::ScreensView;
-use crate::components::marker_power::{self, marker_power_buttons};
+use crate::components::marker_power::{self, marker_power_choice};
 use crate::components::ui::{self, AlertKind, ButtonKind, button};
 use crate::screen_groups::power_of;
 use crate::theme::Palette;
@@ -103,7 +103,7 @@ impl ScreensView {
                 .flex_col()
                 .gap_2()
                 .child(label("Marker power"))
-                .child(marker_power_buttons(p, power, move |power, cx| {
+                .child(marker_power_choice(p, power, move |power, cx| {
                     view.update(cx, |this, cx| {
                         if let Some(editor) = &mut this.editor
                             && editor.power != power

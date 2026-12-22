@@ -1,7 +1,7 @@
 //! Switching between named screen groups, and what happens to a tracker when its group changes.
 
 use odyssey_common::{MarkerPower, ScreenCalibration};
-use odyssey_hub_common::config::{ExposureMode, ScreenExposurePreset};
+use odyssey_hub_common::config::{ExposureMode, ScreenExposurePreset, TrackerGroups};
 use odyssey_hub_server_interface::{self as wire, ScreenGroupsReply};
 use tokio::sync::watch;
 
@@ -102,14 +102,48 @@ impl Room {
     }
 
     async fn take_exposure_from(&self, mode: ExposureMode) -> Result<(), String> {
+        self.ask(|reply| DeviceTaskMessage::SetExposureMode { mode, reply })
+            .await
+    }
+
+    async fn ask<T>(
+        &self,
+        message: impl FnOnce(oneshot::Sender<Result<T, String>>) -> DeviceTaskMessage,
+    ) -> Result<T, String> {
         let (reply, answer) = oneshot::channel();
-        self.harness
-            .send(DeviceTaskMessage::SetExposureMode { mode, reply })
-            .await;
+        self.harness.send(message(reply)).await;
         tokio::time::timeout(WAIT, answer)
             .await
             .expect("handler answers")
             .expect("handler replies")
+    }
+
+    /// What the tracker's settings show in this exposure or gain register.
+    async fn configured(&self, address: u8) -> u8 {
+        self.ask(|reply| DeviceTaskMessage::ReadRegister {
+            port: 1,
+            bank: 0xff,
+            address,
+            reply,
+        })
+        .await
+        .expect("the register is readable")
+    }
+
+    async fn write_register(&self, address: u8, data: u8) -> Result<(), String> {
+        self.ask(|reply| DeviceTaskMessage::WriteRegister {
+            port: 0,
+            bank: 0,
+            address,
+            data,
+            reply,
+        })
+        .await
+    }
+
+    async fn flash(&self) -> Result<(), String> {
+        self.ask(|reply| DeviceTaskMessage::FlashSettings { reply })
+            .await
     }
 
     fn add_group(&self, name: &str, screens: &[u8]) -> u32 {
@@ -227,6 +261,48 @@ async fn a_new_tracker_keeps_where_its_exposure_comes_from() {
     room.take_exposure_from(ExposureMode::Group).await.unwrap();
     room.sees(shown(wire::ExposureMode::Group)).await;
     assert_eq!(room.exposures(), [(1, 5)]);
+}
+
+/// The tracker holds one exposure at a time, so its own has to survive a group's.
+#[tokio::test]
+async fn a_groups_exposure_never_replaces_the_trackers_own_for_good() {
+    let mut room = Room::open(true).await;
+    room.activate(GroupChoice::Id(1), Some(DARK)).await.unwrap();
+    assert_eq!(room.exposures(), [(60, 5)]);
+
+    // The fake tracker started at 100 µs and gain 5, and its settings still say so.
+    assert_eq!(room.configured(0x67).await, 0x81);
+    room.write_register(0x67, 0x80 | 8).await.unwrap();
+    room.write_register(0x68, 3).await.unwrap();
+    assert_eq!(room.configured(0x67).await, 0x80 | 8);
+    assert_eq!(room.exposures(), [], "the group's exposure stays in use");
+
+    room.flash().await.unwrap();
+    assert_eq!(
+        room.exposures(),
+        [(8, 3), (60, 5)],
+        "the tracker saves its own, then goes back to the group's"
+    );
+
+    room.take_exposure_from(ExposureMode::Fixed).await.unwrap();
+    assert_eq!(room.exposures(), [(8, 3)]);
+    let saved = room.store.current();
+    assert_eq!(saved.tracker(super::UUID).unwrap().own, None);
+}
+
+#[test]
+fn a_tracker_that_stayed_on_still_reports_the_groups_exposure() {
+    let mut saved = TrackerGroups::new(super::UUID);
+    saved.activate(1, DARK);
+    saved.note_own(BRIGHT);
+    saved.note_own(DARK);
+    assert_eq!(saved.own, Some(BRIGHT));
+    let changed_elsewhere = ScreenExposurePreset {
+        exposure_us: 900,
+        gain: 1,
+    };
+    saved.note_own(changed_elsewhere);
+    assert_eq!(saved.own, Some(changed_elsewhere));
 }
 
 #[tokio::test]

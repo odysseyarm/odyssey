@@ -1,5 +1,5 @@
-//! The form that sets an exposure and gain, for a screen group or for the tracker itself, and what
-//! the tracker says it uses on its own.
+//! The form that sets a screen group's exposure and gain, and what the tracker says it uses on its
+//! own.
 
 use gpui::{Context, Div, FontWeight, ParentElement as _, Styled as _, Task, Window, div};
 use odyssey_hub_client::client::DeviceClient;
@@ -9,7 +9,7 @@ use odyssey_hub_server_interface::{ExposureMode, ScreenGroupsReply, TrackingExpo
 use super::ScreensView;
 use crate::components::sensor_settings::{
     ExposureGain, TrackerExposure, exposure_preset, exposure_rows, has_tracker_exposure,
-    read_live_exposure, read_tracker_exposure, save_tracker_exposure,
+    read_live_exposure, read_tracker_exposure,
 };
 use crate::components::ui::{self, AlertKind, ButtonKind, button};
 use crate::runtime;
@@ -21,13 +21,6 @@ pub(super) const DEFAULT_EXPOSURE: ExposureGain = ExposureGain {
     exposure_us: 4000,
     gain: 4,
 };
-
-/// Whose exposure the open form sets.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum ExposureOf {
-    Group(u32),
-    Tracker,
-}
 
 /// What decides a tracker's own exposure. It is read again when any of it changes.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -144,7 +137,7 @@ impl ScreensView {
 
     pub(super) fn edit_exposure(
         &mut self,
-        of: ExposureOf,
+        group: u32,
         exposure_us: u32,
         gain: u32,
         window: &mut Window,
@@ -152,7 +145,7 @@ impl ScreensView {
     ) {
         self.cancel(cx);
         self.fill_exposure(exposure_us, gain, window, cx);
-        self.editing_exposure = Some(of);
+        self.editing_exposure = Some(group);
     }
 
     /// Moves the typed exposure and gain `step` rungs along the brightness scale.
@@ -216,7 +209,7 @@ impl ScreensView {
         }));
     }
 
-    fn save_exposure(&mut self, of: ExposureOf, cx: &mut Context<Self>) {
+    fn save_exposure(&mut self, group: u32, cx: &mut Context<Self>) {
         let (exposure, gain) = (
             self.exposure.read(cx).value().to_string(),
             self.gain.read(cx).value().to_string(),
@@ -226,47 +219,11 @@ impl ScreensView {
             cx.notify();
             return;
         };
-        match of {
-            ExposureOf::Group(group) => self
-                .groups
-                .update(cx, |groups, cx| groups.activate(group, Some(preset), cx)),
-            ExposureOf::Tracker => self.save_own_exposure(preset, cx),
-        }
+        self.groups
+            .update(cx, |groups, cx| groups.activate(group, Some(preset), cx));
     }
 
-    fn save_own_exposure(&mut self, preset: TrackingExposurePreset, cx: &mut Context<Self>) {
-        let Some(client) = self.tracker_client(cx) else {
-            return;
-        };
-        self.own.busy = true;
-        self.own.error = None;
-        cx.notify();
-        let save = runtime::spawn(async move { save_tracker_exposure(&client, preset).await });
-        self.own.task = Some(cx.spawn(async move |this, cx| {
-            let result = save.await;
-            let _ = this.update(cx, |this, cx| {
-                this.own.busy = false;
-                match result {
-                    Ok(Ok(())) => {
-                        this.close_forms();
-                        this.read_own_exposure(cx);
-                    }
-                    Ok(Err(error)) => {
-                        tracing::warn!("Could not set the tracker's exposure: {error:#}");
-                        this.own.error =
-                            Some("Couldn't save the exposure and gain. Try again.".into());
-                    }
-                    Err(error) => {
-                        tracing::error!("Setting the tracker's exposure failed: {error}");
-                        this.own.error = Some("An unknown error occurred. Try again.".into());
-                    }
-                }
-                cx.notify();
-            });
-        }));
-    }
-
-    pub(super) fn exposure_form(&self, of: ExposureOf, p: &Palette, cx: &Context<Self>) -> Div {
+    pub(super) fn exposure_form(&self, group: u32, p: &Palette, cx: &Context<Self>) -> Div {
         let groups = self.groups.read(cx);
         let busy = groups.pending() || self.own.busy;
         let error = self
@@ -274,16 +231,6 @@ impl ScreensView {
             .error
             .clone()
             .or_else(|| groups.error().map(ToOwned::to_owned));
-        let (about, save) = match of {
-            ExposureOf::Group(_) => (
-                "Every screen in this group shares these values. They are saved for this tracker only. Exposure must fit the tracker's frame rate. Saving switches the tracker to this group and turns off auto exposure.",
-                "Save and use",
-            ),
-            ExposureOf::Tracker => (
-                "The tracker uses these values for every group and keeps them after you turn it off. Exposure must fit the tracker's frame rate.",
-                "Save",
-            ),
-        };
         let small = |id: &'static str, label: &'static str, kind: ButtonKind| {
             button(id, label, kind, p).small().disabled(busy)
         };
@@ -330,7 +277,9 @@ impl ScreensView {
                             })),
                     ),
             )
-            .child(div().text_sm().text_color(p.fg_muted).child(about))
+            .child(div().text_sm().text_color(p.fg_muted).child(
+                "Every screen in this group shares these values. They are saved for this tracker only. Exposure must fit the tracker's frame rate. Saving switches the tracker to this group and turns off auto exposure.",
+            ))
             .children(error.map(|error| ui::alert(AlertKind::Danger, p, error)))
             .child(
                 div()
@@ -338,8 +287,8 @@ impl ScreensView {
                     .flex_wrap()
                     .gap_2()
                     .child(
-                        small("exposure-save", save, ButtonKind::Primary).on_click(
-                            cx.listener(move |this, _, _, cx| this.save_exposure(of, cx)),
+                        small("exposure-save", "Save and use", ButtonKind::Primary).on_click(
+                            cx.listener(move |this, _, _, cx| this.save_exposure(group, cx)),
                         ),
                     )
                     .child(

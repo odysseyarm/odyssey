@@ -8,7 +8,7 @@ use futures::channel::mpsc::{UnboundedSender, unbounded};
 use gpui::component::input::InputState;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AsyncWindowContext, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement,
+    AsyncWindowContext, Context, Div, Entity, EventEmitter, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
     Subscription, Task, WeakEntity, Window, div, px,
 };
@@ -23,6 +23,7 @@ use super::pag_sensor_panel::PagPanel;
 use super::paj_sensor_panel::PajPanel;
 use super::product_ids::SensorFamily;
 use super::settings_form::{LoadTarget, SettingsForm, read_from_device, write_to_device};
+use super::tracker_exposure::{ExposureGain, ExposureSource, exposure_source};
 use crate::components::ui::{ButtonKind, button};
 use crate::hub::HubHandle;
 use crate::runtime;
@@ -32,14 +33,16 @@ use crate::theme::{Palette, RADIUS_SM, palette};
 enum SettingsOperation {
     Load,
     LoadSensors,
+    /// Finds out what sets the exposure now.
+    ReadSource,
     Write(bool),
     RestoreDefaults,
 }
 
-/// Asks for the Screens page, which sets this tracker's exposure and gain.
-pub(crate) struct SetExposure;
+/// Asks for the Screens page, which chooses where this tracker's exposure comes from.
+pub(crate) struct OpenScreens;
 
-impl EventEmitter<SetExposure> for SensorSettings {}
+impl EventEmitter<OpenScreens> for SensorSettings {}
 
 /// The "Camera and shot detection" disclosure of one device row.
 pub(crate) struct SensorSettings {
@@ -57,6 +60,7 @@ pub(crate) struct SensorSettings {
     paj_near_field: PajPanel,
     paj_wide_field: PajPanel,
     pag: PagPanel,
+    source: Option<ExposureSource>,
     _subscriptions: Vec<Subscription>,
     _queue_task: Task<()>,
 }
@@ -108,6 +112,7 @@ impl SensorSettings {
                 &mut subscriptions,
             ),
             pag: PagPanel::new(window, cx, &mut subscriptions),
+            source: None,
             _subscriptions: subscriptions,
             _queue_task: queue_task,
         };
@@ -130,6 +135,7 @@ impl SensorSettings {
             && (!self.target.can_tune_sensors
                 || self.target.device.product_id != target.device.product_id);
         self.target = target;
+        self.source = None;
         if panels_appeared && self.is_open {
             self.send(SettingsOperation::LoadSensors);
         }
@@ -157,6 +163,100 @@ impl SensorSettings {
         self.paj_wide_field
             .push(&self.form.paj_wide_field, window, cx);
         self.pag.push(&self.form.pag, window, cx);
+    }
+
+    /// Moves the form's exposure and gain `step` rungs along the brightness scale. Empty or
+    /// invalid fields start from the setting a tracker ships with.
+    fn step_brightness(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::views::calibrate::manual::brightness::{LADDER, nearest};
+        let exposure = self.form.pag.exposure_us.trim().parse::<u16>();
+        let gain = self.form.pag.gain.trim().parse::<u8>();
+        let next = nearest(exposure.unwrap_or(4000), gain.unwrap_or(4))
+            .saturating_add_signed(step)
+            .min(LADDER.len() - 1);
+        let (exposure_us, gain) = LADDER[next];
+        self.fill_exposure(ExposureGain { exposure_us, gain }, window, cx);
+    }
+
+    fn fill_exposure(&mut self, values: ExposureGain, window: &mut Window, cx: &mut Context<Self>) {
+        self.form.pag.exposure_us = values.exposure_us.to_string();
+        self.form.pag.gain = values.gain.to_string();
+        self.form.edited = true;
+        self.pag.push(&self.form.pag, window, cx);
+        cx.notify();
+    }
+
+    /// Quick changes to the exposure and gain, and what sets them when the tracker doesn't.
+    fn exposure_tools(&self, p: &Palette, cx: &mut Context<Self>) -> Div {
+        let busy = self.form.loading;
+        let action = |name: &str, label: &'static str, kind: ButtonKind| {
+            button(
+                SharedString::from(format!("sensor-{name}-{}", self.key)),
+                label,
+                kind,
+                p,
+            )
+            .small()
+            .disabled(busy)
+        };
+        let describe =
+            |values: &ExposureGain| format!("{} µs · Gain {}", values.exposure_us, values.gain);
+        let mut buttons =
+            div()
+                .flex()
+                .flex_wrap()
+                .gap_2()
+                .child(action("dimmer", "Dimmer", ButtonKind::Secondary).on_click(
+                    cx.listener(|this, _, window, cx| this.step_brightness(-1, window, cx)),
+                ))
+                .child(
+                    action("brighter", "Brighter", ButtonKind::Secondary).on_click(
+                        cx.listener(|this, _, window, cx| this.step_brightness(1, window, cx)),
+                    ),
+                );
+        let elsewhere = match &self.source {
+            None | Some(ExposureSource::Tracker) => None,
+            Some(ExposureSource::Group(name, live)) => Some((
+                format!(
+                    "{name} sets the exposure now: {}. To use the tracker's values above, choose From tracker on Screens.",
+                    describe(live)
+                ),
+                *live,
+            )),
+            Some(ExposureSource::Auto(live)) => Some((
+                format!(
+                    "Auto exposure is on: {} when last read. To use the tracker's values above, choose From tracker on Screens.",
+                    describe(live)
+                ),
+                *live,
+            )),
+        };
+        let Some((note, live)) = elsewhere else {
+            return buttons;
+        };
+        buttons = buttons
+            .child(
+                action("use-current", "Use current values", ButtonKind::Secondary).on_click(
+                    cx.listener(move |this, _, window, cx| this.fill_exposure(live, window, cx)),
+                ),
+            )
+            .child(
+                action("screens", "Change on Screens", ButtonKind::Secondary)
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(OpenScreens))),
+            );
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(buttons)
+            .child(div().text_xs().text_color(p.fg_muted).child(note))
+    }
+
+    /// Opens the panel for a link from another page.
+    pub(crate) fn open(&mut self, cx: &mut Context<Self>) {
+        self.is_open = true;
+        self.send(SettingsOperation::Load);
+        cx.notify();
     }
 
     fn hub_client(cx: &Context<Self>) -> Option<Client> {
@@ -287,34 +387,13 @@ impl SensorSettings {
                         .render(&self.form.paj_wide_field, show_issues, palette),
                 )
                 .into_any_element(),
-            Some(SensorFamily::Pag) => div()
-                .flex()
-                .flex_col()
-                .gap_3()
-                .child(self.pag.render(&self.form.pag, show_issues, palette))
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .justify_between()
-                        .gap_2()
-                        .child(
-                            div()
-                                .text_sm()
-                                .text_color(palette.fg_muted)
-                                .child("Exposure and gain are on the Screens page."),
-                        )
-                        .child(
-                            button(
-                                SharedString::from(format!("sensor-exposure-{}", self.key)),
-                                "Set exposure",
-                                ButtonKind::Secondary,
-                                palette,
-                            )
-                            .small()
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(SetExposure))),
-                        ),
+            Some(SensorFamily::Pag) => self
+                .pag
+                .render(
+                    &self.form.pag,
+                    show_issues,
+                    self.exposure_tools(palette, cx),
+                    palette,
                 )
                 .into_any_element(),
             None => div()
@@ -443,6 +522,35 @@ async fn run_operation(
     cx: &mut AsyncWindowContext,
 ) -> Option<()> {
     match operation {
+        SettingsOperation::ReadSource => {
+            let device = this
+                .update(cx, |this, cx| {
+                    if !this.is_open || this.target.tunable_sensors() != Some(SensorFamily::Pag) {
+                        return None;
+                    }
+                    Some(SensorSettings::hub_client(cx)?.device(this.target.device.clone()))
+                })
+                .ok()?;
+            let Some(device) = device else {
+                return Some(());
+            };
+            let source = runtime::spawn(async move { exposure_source(&device).await }).await;
+            this.update(cx, |this, cx| {
+                this.source = match source {
+                    Ok(Ok(source)) => Some(source),
+                    Ok(Err(error)) => {
+                        tracing::warn!("Could not read what sets the exposure: {error:#}");
+                        None
+                    }
+                    Err(error) => {
+                        tracing::error!("Reading what sets the exposure failed: {error}");
+                        None
+                    }
+                };
+                cx.notify();
+            })
+            .ok()
+        }
         SettingsOperation::RestoreDefaults => this
             .update_in(cx, |this, window, cx| {
                 this.form.restore_defaults(this.target.tunable_sensors());
@@ -467,6 +575,7 @@ async fn run_operation(
                     Ok(outcome) => {
                         this.form.finish_load(outcome);
                         this.push_all(window, cx);
+                        this.send(SettingsOperation::ReadSource);
                     }
                     Err(error) => {
                         tracing::error!("reading settings task failed: {error}");

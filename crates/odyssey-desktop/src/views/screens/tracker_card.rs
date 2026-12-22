@@ -4,8 +4,8 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::{Context, Div, FontWeight, ParentElement as _, Styled as _, div};
 use odyssey_hub_server_interface::{ExposureMode, ScreenGroupsReply};
 
-use super::exposure::{DEFAULT_EXPOSURE, ExposureOf, active_preset, describe, mode_of};
-use super::{OpenSetup, ScreensView};
+use super::exposure::{active_preset, describe, mode_of};
+use super::{ScreensEvent, ScreensView};
 use crate::components::ui::{self, AlertKind, ButtonKind, button};
 use crate::screen_groups::ScreenGroups;
 use crate::theme::Palette;
@@ -46,7 +46,7 @@ impl ScreensView {
                     div().flex().child(
                         button("screens-choose-tracker", "Go to Setup", ButtonKind::Secondary, p)
                             .small()
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(OpenSetup))),
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(ScreensEvent::Setup))),
                     ),
                 );
         };
@@ -65,7 +65,7 @@ impl ScreensView {
                 card.child(ui::alert(
                     AlertKind::Warning,
                     p,
-                    "This tracker can switch groups, but it keeps the same exposure for all of them. Check Devices for a firmware update. Until then, use the same marker wiring on every screen you want to track.",
+                    "This tracker can switch groups, but it keeps the same exposure for all of them. Check Devices for a firmware update. Until then, use the same marker power on every screen you want to track.",
                 ))
             })
             .children(self.exposure_choice(&reply, group.as_deref(), p, cx))
@@ -109,7 +109,6 @@ impl ScreensView {
                     .update(cx, |groups, cx| groups.set_mode(value, cx));
             }))
         };
-        let editing = self.editing_exposure == Some(ExposureOf::Tracker);
         let reading = self.own.reading.map(|reading| match mode {
             ExposureMode::Auto => describe(reading.live.exposure_us, reading.live.gain),
             _ => describe(reading.set.exposure_us, reading.set.gain),
@@ -126,13 +125,9 @@ impl ScreensView {
             }
             (ExposureMode::Auto, _) => "The tracker adjusts its own exposure and gain.".to_owned(),
             (ExposureMode::Fixed, _) => {
-                "The tracker keeps this exposure and gain, whichever group it follows.".to_owned()
+                "The tracker uses the exposure and gain in its own settings, whichever group it follows.".to_owned()
             }
         };
-        let set = self
-            .own
-            .reading
-            .map_or(DEFAULT_EXPOSURE, |reading| reading.set);
         let shows_own = mode != ExposureMode::Group || active_preset(reply).is_none();
         Some(
             div()
@@ -154,12 +149,20 @@ impl ScreensView {
                             ))
                         })
                         .when(reply.presets_supported || auto.is_some(), |row| {
-                            row.child(choice("exposure-mode-auto", "Auto", ExposureMode::Auto))
-                                .child(choice("exposure-mode-fixed", "Fixed", ExposureMode::Fixed))
+                            row.child(choice(
+                                "exposure-mode-fixed",
+                                "From tracker",
+                                ExposureMode::Fixed,
+                            ))
+                            .child(choice(
+                                "exposure-mode-auto",
+                                "Auto",
+                                ExposureMode::Auto,
+                            ))
                         }),
                 )
                 .child(div().text_sm().text_color(p.fg_muted).child(about))
-                .when(shows_own && !editing, |choices| {
+                .when(shows_own, |choices| {
                     choices.child(
                         div()
                             .flex()
@@ -185,33 +188,27 @@ impl ScreensView {
                                         })),
                                 )
                             })
-                            .when(mode == ExposureMode::Fixed && !self.own.failed, |row| {
+                            .when(mode == ExposureMode::Fixed, |row| {
                                 row.child(
                                     button(
-                                        "exposure-edit",
-                                        "Edit exposure",
+                                        "exposure-tracker-settings",
+                                        "Open tracker settings",
                                         ButtonKind::Secondary,
                                         p,
                                     )
                                     .small()
-                                    .disabled(busy)
                                     .on_click(cx.listener(
-                                        move |this, _, window, cx| {
-                                            this.edit_exposure(
-                                                ExposureOf::Tracker,
-                                                set.exposure_us.into(),
-                                                set.gain.into(),
-                                                window,
-                                                cx,
-                                            );
+                                        |this, _, _, cx| {
+                                            if let Some(uuid) =
+                                                this.workspace.read(cx).selected_device
+                                            {
+                                                cx.emit(ScreensEvent::Tracker(uuid));
+                                            }
                                         },
                                     )),
                                 )
                             }),
                     )
-                })
-                .when(editing, |choices| {
-                    choices.child(self.exposure_form(ExposureOf::Tracker, p, cx))
                 })
                 .when(mode == ExposureMode::Auto, |choices| {
                     choices.child(ui::experimental(

@@ -1140,7 +1140,7 @@ impl ManualView {
         let view = cx.entity();
         card(p)
             .gap_4()
-            .child(card_title(p, "2. Marker wiring and position"))
+            .child(card_title(p, "2. Marker power and position"))
             .child(marker_power_choice(p, self.marker_power(), move |power, cx| {
                 view.update(cx, |this, cx| {
                     this.power_choice = Some(power);

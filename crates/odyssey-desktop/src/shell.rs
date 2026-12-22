@@ -53,8 +53,7 @@ impl Page {
 /// A part of a page that another page links to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Link {
-    /// The pairing steps on Devices.
-    Pairing,
+    Devices(views::DevicesLink),
     /// USB diagnostics in Settings.
     UsbDiagnostics,
 }
@@ -126,7 +125,7 @@ impl Shell {
                     |this, _, event: &views::HomeEvent, window, cx| {
                         let page = match event {
                             views::HomeEvent::Pairing => {
-                                this.link = Some(Link::Pairing);
+                                this.link = Some(Link::Devices(views::DevicesLink::Pairing));
                                 Page::Devices
                             }
                             views::HomeEvent::Devices => Page::Devices,
@@ -139,15 +138,18 @@ impl Shell {
                 home.into()
             }
             Page::Devices => {
-                let devices =
-                    cx.new(|cx| views::DevicesView::new(link == Some(Link::Pairing), window, cx));
+                let link = match link {
+                    Some(Link::Devices(link)) => Some(link),
+                    _ => None,
+                };
+                let devices = cx.new(|cx| views::DevicesView::new(link, window, cx));
                 cx.subscribe_in(
                     &devices,
                     window,
                     |this, _, event: &views::DevicesEvent, window, cx| {
                         let page = match event {
                             views::DevicesEvent::Accessories => Page::Accessories,
-                            views::DevicesEvent::Exposure => Page::Screens,
+                            views::DevicesEvent::Screens => Page::Screens,
                             views::DevicesEvent::UsbDiagnostics => {
                                 this.link = Some(Link::UsbDiagnostics);
                                 Page::Settings
@@ -164,8 +166,15 @@ impl Shell {
                 cx.subscribe_in(
                     &screens,
                     window,
-                    |this, _, _: &views::screens::OpenSetup, window, cx| {
-                        this.navigate(Page::Home, window, cx);
+                    |this, _, event: &views::screens::ScreensEvent, window, cx| {
+                        let page = match event {
+                            views::screens::ScreensEvent::Setup => Page::Home,
+                            views::screens::ScreensEvent::Tracker(uuid) => {
+                                this.link = Some(Link::Devices(views::DevicesLink::Tracker(*uuid)));
+                                Page::Devices
+                            }
+                        };
+                        this.navigate(page, window, cx);
                     },
                 )
                 .detach();

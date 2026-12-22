@@ -30,8 +30,8 @@ To use your own certificate, for example when the browser can't show the fingerp
 The sidebar has one page for each thing people come to do:
 
 - **Setup** chooses the display and tracker, then checks aim with Zero tracker. It shows a group switch when more than one group has screens.
-- **Screens** holds screen groups, every exposure and gain a tracker uses, with or without a group, and every calibrated screen with its calibration history.
-- **Devices** holds connected trackers, then dongles and this computer's Bluetooth. Each one shows its own firmware, updates, pairings and settings. **Pair tracker** opens the pairing steps at the top of the page.
+- **Screens** holds screen groups with the exposure each tracker uses for them, which exposure the selected tracker uses, and every calibrated screen with its calibration history.
+- **Devices** holds connected trackers with everything saved in them, then dongles and this computer's Bluetooth. Each one shows its own firmware, updates, pairings and settings. **Pair tracker** opens the pairing steps at the top of the page.
 - **Accessories** holds marker boards, which belong to a screen, and shot sensors, which belong to a tracker.
 - **Settings** holds everything about the app itself, and USB diagnostics for a device that doesn't show up on its own page.
 
@@ -41,21 +41,23 @@ Calibration and Zero tracker open from Setup and have no sidebar entry. Manual c
 
 A screen group has a name, one marker power and the calibrated screens played on together. Every tracker shares the same groups. Each tracker saves which group it follows, and its own exposure and gain for each one. It tracks only the screens in that group, with one exposure and gain, so aiming at another screen in the group doesn't change its camera settings.
 
-When calibrating a screen, select the wiring your markers actually use. Two-wire markers use low power. Markers with the third wire connected use high power. Desk and TV setups start with low power selected; projectors start with high power selected. These are suggestions, not wiring detection.
+When calibrating a screen, select the power your markers use: **Low power** with two wires connected, or **High power** with the third wire connected too. Use these names everywhere, and leave the wiring to the question mark beside the choice. Desk and TV setups start with low power selected; projectors start with high power selected. These are suggestions, not wiring detection.
 
 The hub keeps groups and calibrations consistent:
 
 - A new calibration joins the first group with its marker power. If there is none, the hub adds **Low power** or **High power**.
-- Recalibrating with different wiring moves the screen out of groups that no longer match.
+- Recalibrating with another marker power moves the screen out of groups that no longer match.
 - A screen removed from every group stays out until someone adds it to one, and trackers don't follow it.
 - Marker power is fixed once a group exists. The last group can't be removed.
 - Removing a group moves each tracker that used it to the first group that has a screen.
 
-On the **Screens** page, **Exposure** picks where the selected tracker takes its exposure and gain from: **From group**, **Auto**, which is experimental, or **Fixed**, which keeps one setting for every group. Older firmware offers only what it supports. The tracker settings on **Devices** link here instead of repeating the fields.
+On the **Screens** page, **Exposure** picks where the selected tracker takes its exposure and gain from: **From group**, **From tracker**, which is the tracker's own saved pair, or **Auto**, which is experimental. Older firmware offers only what it supports.
+
+A tracker holds one exposure and gain at a time, so applying a group's replaces its own. The hub keeps the tracker's own pair in `named_screen_groups` meanwhile. It answers for that pair when the tracker's settings read or write it, puts it back when the tracker leaves the group's exposure, and swaps it in while the tracker saves its settings to flash.
 
 For a group, start with **Save current exposure**, or select **Edit exposure** to set exposure and gain. Applying a group turns off auto exposure and saves the settings for the selected tracker. From where you play, aim at each screen until it shows **Markers detected**. This confirms the tracker saw all six calibration markers there; repeat the check when the lighting or your position changes.
 
-Applying a group's exposure requires firmware that supports fixed exposure presets. Other trackers can switch groups, but keep one exposure, so use the same marker wiring on every screen you want to track with them.
+Applying a group's exposure requires firmware that supports fixed exposure presets. Other trackers can switch groups, but keep one exposure, so use the same marker power on every screen you want to track with them.
 
 The groups are saved in the hub's UI state as `named_screen_groups`. The older `screen_groups` entry, which had one group per marker power, is read once and converted.
 

@@ -19,7 +19,7 @@ use crate::components::firmware_update::{
     FirmwareUpdateManager, UpdateTicker, device_firmware_update,
 };
 use crate::components::image_viewer::ImageViewer;
-use crate::components::sensor_settings::{SensorSettings, SetExposure, TransportModePanel};
+use crate::components::sensor_settings::{OpenScreens, SensorSettings, TransportModePanel};
 use crate::components::ui::{ButtonKind, button};
 use crate::hub::Hub;
 use crate::runtime;
@@ -61,7 +61,7 @@ pub(super) struct ConnectedDeviceRow {
     _subscriptions: Vec<Subscription>,
 }
 
-impl EventEmitter<SetExposure> for ConnectedDeviceRow {}
+impl EventEmitter<OpenScreens> for ConnectedDeviceRow {}
 
 impl ConnectedDeviceRow {
     pub(super) fn new(
@@ -86,8 +86,8 @@ impl ConnectedDeviceRow {
             // Battery and the net core reading arrive through the hub.
             cx.observe(&hub, |_, _, cx| cx.notify()),
             cx.observe(&manifest, |_, _, cx| cx.notify()),
-            cx.subscribe(&sensor_settings, |_, _, _: &SetExposure, cx| {
-                cx.emit(SetExposure);
+            cx.subscribe(&sensor_settings, |_, _, _: &OpenScreens, cx| {
+                cx.emit(OpenScreens);
             }),
             cx.observe(&pairing, |_, _, cx| cx.notify()),
             cx.subscribe(&pairing, |this, _, _: &BondsChanged, cx| {
@@ -171,6 +171,14 @@ impl ConnectedDeviceRow {
             }
         }
         cx.notify();
+    }
+
+    /// Opens the camera and shot detection settings for a link from another page.
+    pub(super) fn open_camera_settings(&mut self, cx: &mut Context<'_, Self>) {
+        if !self.settings_open {
+            self.toggle_settings(cx);
+        }
+        self.sensor_settings.update(cx, SensorSettings::open);
     }
 
     fn start_rename(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
