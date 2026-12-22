@@ -364,6 +364,7 @@ message DeviceEvent {
     Pose pose = 3;
     float distance = 4;
     uint32 screen_id = 5;
+    Pose aim_pose = 6; // The zeroed sight line. Older hubs do not send it.
   }
 
   message ImpactEvent {

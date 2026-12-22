@@ -5,6 +5,14 @@ This file records user-visible changes in each release. The format follows [Keep
 <!-- next-header -->
 ## Unreleased - ReleaseDate
 
+### Added
+
+- `ohc_TrackingEvent` has `aim_pose`, which is where the zeroed sight line starts and which way it points. Use it to place a virtual gun, start a tracer, or cast a ray. `pose` still describes the tracker itself. With a version of Odyssey Desktop that doesn't send `aim_pose`, it is the same as `pose`.
+
+### Changed
+
+- **Breaking:** Rebuild every C and C++ app against this release. The layout of `ohc_TrackingEvent` changed.
+
 ## 0.1.2 - 2026-12-22
 
 ### Added

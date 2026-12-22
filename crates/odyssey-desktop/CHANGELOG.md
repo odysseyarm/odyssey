@@ -25,6 +25,7 @@ This file records user-visible changes in each release. The format follows [Keep
 
 ### Added
 
+- Odyssey sends apps the position and direction of each tracker's zeroed sight line, so games can draw a gun or a tracer where you really aim. Apps need an SDK that reads `aim_pose`.
 - Manual screen calibration places the markers at the saved calibration's positions when the slot has one, so freeform needs no moving.
 - Manual calibration uses the gap between the picture and the marker case. Desktop accounts for the LED position inside each case based on which numbered edge faces the picture.
 - Desktop repeats the final fit with tighter constraints if an LED moves more than 20 mm from its guide position. This limits how far the fit can shift all six markers to compensate for an error in the sight angle.

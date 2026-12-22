@@ -65,8 +65,25 @@ its axes line up with the screen's.
 
 > [!NOTE]
 > The tracker's line of sight is never exactly parallel to the bore.
-> [Zeroing](./zeroing.md) corrects the aimpoint for that, but not the pose, so
-> for scoring use the aimpoint.
+> [Zeroing](./zeroing.md) corrects the aimpoint and the [aim pose](#aim-pose)
+> for that, but not `pose`. For scoring, use the aimpoint.
+
+### Aim pose
+
+`aim_pose` is the device's sight line, with the same axes and units as `pose`:
+
+- `aim_pose.translation` is where the sight line starts. This is the offset
+  stored with the [zero](./zeroing.md), applied to the tracker's position. It is
+  not the muzzle, unless your app zeroes with the muzzle's position.
+- The −Z axis of `aim_pose.rotation` points along the sight line and meets the
+  screen at `aimpoint`.
+
+Use `aim_pose` to place a virtual gun, start a tracer, or cast a ray into your
+scene. The zero is already in it, so don't apply the sight offset again. Use
+`pose` when you need the tracker itself.
+
+`aim_pose` is the same as `pose` for a device that has never been zeroed, and
+with a version of Odyssey Desktop that doesn't send it.
 
 ## 2D: the aimpoint
 
@@ -223,5 +240,6 @@ camera with this transform looks where the device looks.
 | `aimpoint` | fractions of the screen, from its top-left corner | x right, y **down** |
 | `pose.translation` | meters, from the screen's top-left corner | x right, y **up**, z toward the shooter |
 | `pose.rotation` | its columns are the device's axes | right, up, back (line of sight is −Z) |
+| `aim_pose` | same as `pose` | same as `pose`, with −Z along the zeroed sight line |
 | Screen corners | meters, usually from the top-left corner | x right, y **down** |
 | `distance` | meters, from the device | along its line of sight |

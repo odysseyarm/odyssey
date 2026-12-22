@@ -68,22 +68,30 @@ pub(super) fn tracking_event_from_proto(
     let pose = event
         .pose
         .ok_or(RpcError::MissingField("tracking_event.pose"))?;
+    let pose = common::events::Pose {
+        rotation: pose
+            .rotation
+            .ok_or(RpcError::MissingField("tracking_event.pose.rotation"))?
+            .into(),
+        translation: pose
+            .translation
+            .ok_or(RpcError::MissingField("tracking_event.pose.translation"))?
+            .into(),
+    };
+    let aim_pose = match event.aim_pose {
+        Some(aim_pose) => aim_pose
+            .try_into()
+            .map_err(|()| RpcError::MissingField("tracking_event.aim_pose"))?,
+        None => pose,
+    };
     Ok(common::events::TrackingEvent {
         timestamp: event.timestamp,
         aimpoint: event
             .aimpoint
             .ok_or(RpcError::MissingField("tracking_event.aimpoint"))?
             .into(),
-        pose: common::events::Pose {
-            rotation: pose
-                .rotation
-                .ok_or(RpcError::MissingField("tracking_event.pose.rotation"))?
-                .into(),
-            translation: pose
-                .translation
-                .ok_or(RpcError::MissingField("tracking_event.pose.translation"))?
-                .into(),
-        },
+        pose,
+        aim_pose,
         distance: event.distance,
         screen_id: event.screen_id,
     })
