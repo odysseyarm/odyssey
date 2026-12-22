@@ -45,6 +45,12 @@
 	--oa-art-screw: #777170;
 	--oa-art-glass: #869296;
 
+	/* Players in a game, on dark backings only. */
+	--oa-player-1: var(--oa-brand-orange);
+	--oa-player-2: #6cb6ff;
+	--oa-player-3: #4ac26b;
+	--oa-player-4: #ff7b72;
+
 	--oa-accent: var(--oa-brand-orange);
 	--oa-accent-strong: #ffb36b;
 	--oa-on-accent: #111111;

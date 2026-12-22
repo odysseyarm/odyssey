@@ -1,0 +1,1229 @@
+//! Menus, the connection screen and the HUD. A screen is rebuilt when what it lists changes, and
+//! `Live` texts are refreshed every frame in between.
+
+use bevy::prelude::*;
+use bevy::ui::UiGlobalTransform;
+use odyssey_hub_common::device::DeviceGate;
+
+use crate::game::{Action, Screen};
+use crate::plates::{LABEL_GAP, LABEL_WIDTH, Plate};
+use crate::players::{Hub, Mouse, Shooter, Shot, aims};
+use crate::rules::{Mode, ROUND_SECONDS, Round, STEADY_SHOTS, Score};
+use crate::settings::{Setting, Settings};
+use crate::theme::{self, Fonts};
+use crate::trace::Supported;
+use crate::window::screen_point;
+
+/// A button that was shot, clicked or chosen with the keyboard.
+#[derive(Message, Debug, Clone, Copy)]
+pub(crate) struct Press(pub(crate) Action);
+
+/// The button the keyboard is on.
+#[derive(Resource, Debug, Default)]
+pub(crate) struct Focus(pub(crate) Option<usize>);
+
+#[derive(Component)]
+struct Root;
+
+#[derive(Component)]
+struct Choice {
+    index: usize,
+    primary: bool,
+}
+
+#[derive(Component, Clone, Copy)]
+enum Live {
+    Clock,
+    Countdown,
+    Score(Shooter),
+    /// Shots left in Steady, or how it ended.
+    Left(Shooter),
+    Number(Shooter),
+    Closing,
+    Tracker(Shooter),
+}
+
+#[derive(Component)]
+struct Crosshair(Shooter);
+
+/// A dot that travels along a link of the connection picture.
+#[derive(Component)]
+struct Packet {
+    offset: f32,
+    link: Hop,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Hop {
+    TrackerToDesktop,
+    DesktopToGame,
+}
+
+#[derive(Component)]
+struct Pulse;
+
+#[derive(Component)]
+pub(crate) struct Popup {
+    age: f32,
+}
+
+impl Popup {
+    pub(crate) fn bundle(aim: Vec2, points: u32, skips: u32, color: Color) -> impl Bundle {
+        let skip = if skips > 0 { " skip shot" } else { "" };
+        Self::note(aim, format!("+{points}{skip}"), color)
+    }
+
+    pub(crate) fn note(aim: Vec2, text: String, color: Color) -> impl Bundle {
+        (
+            Self { age: 0.0 },
+            Text::new(text),
+            TextFont {
+                font_size: FontSize::Vh(theme::BODY * 1.4),
+                ..default()
+            },
+            TextColor(color),
+            TextShadow::default(),
+            Node {
+                position_type: PositionType::Absolute,
+                left: percent(aim.x * 100.0 + 1.5),
+                top: percent(aim.y * 100.0 - 5.0),
+                ..default()
+            },
+        )
+    }
+}
+
+/// Shows where a shot met a plate. The plates are at the glass and the view is still, so a point
+/// on the screen stays on the plate. Several players' marks have numbers, because color alone
+/// would not tell them apart.
+pub(crate) fn mark(aim: Vec2, number: Option<usize>, color: Color) -> impl Bundle {
+    const SIZE: f32 = 2.8;
+    (
+        DespawnOnExit(Screen::Playing),
+        Node {
+            position_type: PositionType::Absolute,
+            left: percent(aim.x * 100.0),
+            top: percent(aim.y * 100.0),
+            margin: UiRect::new(vh(-SIZE / 2.0), Val::ZERO, vh(-SIZE / 2.0), Val::ZERO),
+            width: vh(SIZE),
+            height: vh(SIZE),
+            border: vh(0.3).all(),
+            border_radius: BorderRadius::MAX,
+            align_items: AlignItems::Center,
+            justify_content: JustifyContent::Center,
+            ..default()
+        },
+        BackgroundColor(color),
+        BorderColor::from(theme::ON_ACCENT),
+        children![(
+            Text::new(number.map_or_else(String::new, |number| number.to_string())),
+            TextFont {
+                font_size: FontSize::Vh(1.8),
+                ..default()
+            },
+            TextColor(theme::ON_ACCENT),
+        )],
+    )
+}
+
+pub(crate) struct UiPlugin;
+
+impl Plugin for UiPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<Focus>()
+            .init_resource::<Fonts>()
+            .add_message::<Press>()
+            .add_systems(PreUpdate, press.after(bevy::input::InputSystems))
+            .add_systems(
+                PostUpdate,
+                (
+                    rebuild,
+                    refresh,
+                    paint_buttons,
+                    place_crosshairs,
+                    animate_link,
+                    animate_popups,
+                )
+                    .before(bevy::ui::UiSystems::Prepare),
+            );
+    }
+}
+
+fn press(
+    screen: Res<State<Screen>>,
+    window: Single<&Window>,
+    keys: Res<ButtonInput<KeyCode>>,
+    mut shots: MessageReader<Shot>,
+    mut focus: ResMut<Focus>,
+    buttons: Query<(&Choice, &Action, &ComputedNode, &UiGlobalTransform)>,
+    mut presses: MessageWriter<Press>,
+) {
+    if *screen.get() == Screen::Playing {
+        shots.clear();
+        return;
+    }
+    let size = window.physical_size().as_vec2();
+    for shot in shots.read() {
+        let hit = buttons
+            .iter()
+            .find(|(_, _, node, at)| node.contains_point(**at, shot.aim * size));
+        if let Some((_, action, ..)) = hit {
+            presses.write(Press(*action));
+        }
+    }
+    let count = buttons.iter().len();
+    if count == 0 {
+        return;
+    }
+    let forward = [KeyCode::ArrowDown, KeyCode::ArrowRight, KeyCode::Tab];
+    let back = [KeyCode::ArrowUp, KeyCode::ArrowLeft];
+    if keys.any_just_pressed(forward) {
+        focus.0 = Some(focus.0.map_or(0, |index| (index + 1) % count));
+    } else if keys.any_just_pressed(back) {
+        focus.0 = Some(
+            focus
+                .0
+                .map_or(count - 1, |index| (index + count - 1) % count),
+        );
+    } else if keys.any_just_pressed([KeyCode::Enter, KeyCode::Space]) {
+        let chosen = buttons.iter().find(|(choice, ..)| {
+            focus
+                .0
+                .map_or(choice.primary, |index| choice.index == index)
+        });
+        if let Some((_, action, ..)) = chosen {
+            presses.write(Press(*action));
+        }
+    }
+}
+
+/// The inputs of a screen's nodes. The nodes are rebuilt when one changes.
+#[derive(PartialEq, Clone)]
+struct Layout {
+    screen: Screen,
+    settings: Settings,
+    online: bool,
+    calibrated: bool,
+    trackers: Vec<(String, bool, DeviceGate)>,
+    players: Vec<Shooter>,
+    /// Empty outside a round of Steady.
+    plates: Vec<Plate>,
+    winners: Vec<Shooter>,
+    closing: bool,
+    aspect: f32,
+}
+
+struct Builder<'a> {
+    fonts: &'a Fonts,
+    buttons: usize,
+}
+
+impl Builder<'_> {
+    fn text(&self, value: impl Into<String>, size: f32, color: Color, bold: bool) -> impl Bundle {
+        let font = match (bold, size >= theme::TITLE) {
+            (true, true) => &self.fonts.bold,
+            (true, false) => &self.fonts.semibold,
+            _ => &self.fonts.regular,
+        };
+        (
+            Text::new(value),
+            TextFont {
+                font: font.clone().into(),
+                font_size: FontSize::Vh(size),
+                ..default()
+            },
+            TextColor(color),
+        )
+    }
+
+    fn button(
+        &mut self,
+        parent: &mut ChildSpawnerCommands,
+        label: &str,
+        action: Action,
+        primary: bool,
+    ) {
+        self.sized_button(
+            parent,
+            label,
+            action,
+            primary,
+            vh(theme::BUTTON_HEIGHT),
+            vh(4.5),
+        );
+    }
+
+    fn sized_button(
+        &mut self,
+        parent: &mut ChildSpawnerCommands,
+        label: &str,
+        action: Action,
+        primary: bool,
+        height: Val,
+        padding: Val,
+    ) {
+        let index = self.buttons;
+        self.buttons += 1;
+        let color = if primary {
+            theme::ON_ACCENT
+        } else {
+            theme::FG_STRONG
+        };
+        parent
+            .spawn((
+                Choice { index, primary },
+                action,
+                Node {
+                    height,
+                    min_width: height,
+                    padding: UiRect::horizontal(padding),
+                    border: vh(0.3).all(),
+                    border_radius: BorderRadius::MAX,
+                    align_items: AlignItems::Center,
+                    justify_content: JustifyContent::Center,
+                    ..default()
+                },
+                BackgroundColor(theme::MENU),
+                BorderColor::from(theme::LINE_STRONG),
+                Outline {
+                    width: vh(0.4),
+                    offset: vh(0.4),
+                    color: Color::NONE,
+                },
+            ))
+            .with_child(self.text(label, theme::BODY, color, true));
+    }
+
+    fn card(&mut self, parent: &mut ChildSpawnerCommands, mode: Mode) {
+        let index = self.buttons;
+        self.buttons += 1;
+        parent
+            .spawn((
+                Choice {
+                    index,
+                    primary: false,
+                },
+                Action::Play(mode),
+                Node {
+                    min_height: vh(28.0),
+                    padding: vh(3.0).all(),
+                    border: vh(0.3).all(),
+                    border_radius: BorderRadius::all(vh(1.6)),
+                    ..column(1.5)
+                },
+                BackgroundColor(theme::MENU),
+                BorderColor::from(theme::LINE_STRONG),
+                Outline {
+                    width: vh(0.4),
+                    offset: vh(0.4),
+                    color: Color::NONE,
+                },
+            ))
+            .with_children(|card| {
+                card.spawn(self.text(mode.name(), theme::TITLE, theme::FG_STRONG, true));
+                card.spawn(self.text(mode.summary(), theme::BODY, theme::FG, false));
+                card.spawn(self.text(mode.length(), theme::CAPTION, theme::ACCENT, true));
+            });
+    }
+}
+
+fn column(gap: f32) -> Node {
+    Node {
+        flex_direction: FlexDirection::Column,
+        row_gap: vh(gap),
+        ..default()
+    }
+}
+
+fn row(gap: f32) -> Node {
+    Node {
+        column_gap: vh(gap),
+        align_items: AlignItems::Center,
+        ..default()
+    }
+}
+
+fn backed(node: Node, color: Color) -> impl Bundle {
+    (
+        Node {
+            padding: vh(3.0).all(),
+            border_radius: BorderRadius::all(vh(1.6)),
+            ..node
+        },
+        BackgroundColor(color),
+    )
+}
+
+/// Holds a menu. Almost solid, so the scene does not compete with the text.
+fn panel(node: Node) -> impl Bundle {
+    backed(node, theme::MENU)
+}
+
+/// Holds a label over the scene, which shows through.
+fn label(node: Node) -> impl Bundle {
+    backed(node, theme::BACKING)
+}
+
+fn rebuild(
+    mut commands: Commands,
+    screen: Res<State<Screen>>,
+    settings: Res<Settings>,
+    hub: Res<Hub>,
+    round: Option<Res<Round>>,
+    fonts: Res<Fonts>,
+    supported: Res<Supported>,
+    window: Single<&Window>,
+    roots: Query<Entity, With<Root>>,
+    mut built: Local<Option<Layout>>,
+) {
+    let scores = round
+        .as_ref()
+        .map_or_else(Vec::new, |round| round.scores.clone());
+    let steady = round
+        .as_ref()
+        .filter(|round| *screen.get() == Screen::Playing && round.mode == Mode::Steady);
+    let layout = Layout {
+        plates: steady.map_or_else(Vec::new, |round| round.plates()),
+        winners: steady.map_or_else(Vec::new, |round| round.winners()),
+        closing: steady.is_some_and(|round| round.closing().is_some()),
+        aspect: window.width() / window.height().max(1.0),
+        screen: *screen.get(),
+        settings: settings.clone(),
+        online: hub.online,
+        calibrated: hub.glass.is_some(),
+        trackers: hub
+            .trackers
+            .iter()
+            .map(|t| (hub.name(Shooter::Tracker(t.uuid)), t.wireless, t.gate))
+            .collect(),
+        players: players(&hub, &settings, &scores),
+    };
+    if built.as_ref() == Some(&layout) {
+        return;
+    }
+    for root in &roots {
+        commands.entity(root).despawn();
+    }
+    let mut ui = Builder {
+        fonts: &fonts,
+        buttons: 0,
+    };
+    commands
+        .spawn((
+            Root,
+            Node {
+                width: percent(100),
+                height: percent(100),
+                padding: UiRect::axes(vw(5.0), vh(5.0)),
+                justify_content: JustifyContent::SpaceBetween,
+                ..default()
+            },
+        ))
+        .with_children(|root| match layout.screen {
+            Screen::Title => title(root, &mut ui, &hub),
+            Screen::Games => games(root, &mut ui),
+            Screen::Connection => connection(root, &mut ui, &hub),
+            Screen::Settings => options(root, &mut ui, &settings, supported.0),
+            Screen::Playing if steady.is_some() => plates(root, &ui, &hub, &layout),
+            Screen::Playing => hud(root, &ui, &hub, &layout.players),
+            Screen::Results => {
+                let mode = round.as_ref().map_or(Mode::Skim, |round| round.mode);
+                results(root, &mut ui, &hub, &scores, mode);
+            }
+            Screen::Quit => quit(root, &mut ui),
+        });
+    *built = Some(layout);
+}
+
+/// The players in the HUD: everyone connected, and everyone with a score.
+fn players(hub: &Hub, settings: &Settings, scores: &[Score]) -> Vec<Shooter> {
+    let mut players = hub.present(settings);
+    for score in scores {
+        if !players.contains(&score.shooter) {
+            players.push(score.shooter);
+        }
+    }
+    players
+}
+
+fn status(hub: &Hub) -> (&'static str, Color) {
+    match (hub.online, hub.glass, hub.trackers.is_empty()) {
+        (false, ..) => ("Looking for Odyssey Desktop…", theme::WARNING_INK),
+        (true, None, _) => ("Screen not calibrated", theme::WARNING_INK),
+        (true, _, true) => ("No trackers connected", theme::WARNING_INK),
+        _ => ("Connected", theme::SUCCESS_INK),
+    }
+}
+
+fn dot(color: Color) -> impl Bundle {
+    (
+        Node {
+            width: vh(1.6),
+            height: vh(1.6),
+            border_radius: BorderRadius::MAX,
+            ..default()
+        },
+        BackgroundColor(color),
+    )
+}
+
+fn title(root: &mut ChildSpawnerCommands, ui: &mut Builder, hub: &Hub) {
+    root.spawn(Node {
+        justify_content: JustifyContent::Center,
+        ..column(2.4)
+    })
+    .with_children(|left| {
+        left.spawn(panel(column(1.0))).with_children(|head| {
+            head.spawn(ui.text("Odyssey", theme::BODY, theme::ACCENT, true));
+            head.spawn(ui.text("Playground", theme::HERO, theme::FG_STRONG, true));
+            head.spawn(ui.text(
+                "Small games for your Odyssey tracker.",
+                theme::BODY,
+                theme::FG,
+                false,
+            ));
+        });
+        ui.button(left, "Play", Action::Open(Screen::Games), true);
+        ui.button(left, "Connection", Action::Open(Screen::Connection), false);
+        ui.button(left, "Settings", Action::Open(Screen::Settings), false);
+        ui.button(left, "Quit", Action::Open(Screen::Quit), false);
+    });
+    let (label, color) = status(hub);
+    root.spawn(self::label(Node {
+        align_self: AlignSelf::FlexStart,
+        ..row(1.4)
+    }))
+    .with_children(|chip| {
+        chip.spawn(dot(color));
+        chip.spawn(ui.text(label, theme::CAPTION, theme::FG, false));
+    });
+}
+
+/// Every game as a card. The whole card is the button, so it is easy to hit from a distance.
+fn games(root: &mut ChildSpawnerCommands, ui: &mut Builder) {
+    root.spawn(panel(Node {
+        width: percent(100),
+        justify_content: JustifyContent::SpaceBetween,
+        ..column(3.0)
+    }))
+    .with_children(|page| {
+        page.spawn(ui.text("Choose a game", theme::TITLE, theme::FG_STRONG, true));
+        page.spawn(Node {
+            display: Display::Grid,
+            grid_template_columns: RepeatedGridTrack::flex(3, 1.0),
+            column_gap: vh(3.0),
+            row_gap: vh(3.0),
+            flex_grow: 1.0,
+            align_content: AlignContent::Start,
+            ..default()
+        })
+        .with_children(|grid| {
+            for mode in Mode::ALL {
+                ui.card(grid, mode);
+            }
+        });
+        page.spawn(row(0.0)).with_children(|bar| {
+            ui.button(bar, "Main menu", Action::Open(Screen::Title), false);
+        });
+    });
+}
+
+fn connection(root: &mut ChildSpawnerCommands, ui: &mut Builder, hub: &Hub) {
+    root.spawn(Node {
+        width: percent(100),
+        justify_content: JustifyContent::SpaceBetween,
+        ..column(2.0)
+    })
+    .with_children(|page| {
+        page.spawn(panel(Node {
+            width: percent(100),
+            ..column(3.0)
+        }))
+        .with_children(|card| {
+            card.spawn(ui.text("Connection", theme::TITLE, theme::FG_STRONG, true));
+            picture(card, ui, hub);
+            let (label, step) = next_step(hub);
+            card.spawn(ui.text(label, theme::BODY, theme::FG_STRONG, true));
+            card.spawn(ui.text(step, theme::BODY, theme::FG_MUTED, false));
+        });
+        page.spawn(Node {
+            flex_wrap: FlexWrap::Wrap,
+            row_gap: vh(1.5),
+            ..row(1.5)
+        })
+        .with_children(|list| {
+            for tracker in &hub.trackers {
+                let shooter = Shooter::Tracker(tracker.uuid);
+                list.spawn(panel(column(0.8))).with_children(|card| {
+                    card.spawn(ui.text(hub.name(shooter), theme::BODY, hub.color(shooter), true));
+                    card.spawn((
+                        ui.text("", theme::CAPTION, theme::FG, false),
+                        Live::Tracker(shooter),
+                    ));
+                });
+            }
+        });
+        page.spawn(row(2.0)).with_children(|bar| {
+            ui.button(bar, "Done", Action::Open(Screen::Title), true);
+        });
+    });
+}
+
+/// Tracker, Odyssey Desktop and the game, with dots moving along the links that carry data.
+fn picture(card: &mut ChildSpawnerCommands, ui: &Builder, hub: &Hub) {
+    let tracked = !hub.trackers.is_empty();
+    let node = |parent: &mut ChildSpawnerCommands, label: &str, on: bool| {
+        parent
+            .spawn(Node {
+                align_items: AlignItems::Center,
+                width: vh(24.0),
+                ..column(1.2)
+            })
+            .with_children(|stop| {
+                let color = if on {
+                    theme::SUCCESS_INK
+                } else {
+                    theme::FG_FAINT
+                };
+                let mut ring = stop.spawn((
+                    Node {
+                        width: vh(10.0),
+                        height: vh(10.0),
+                        border: vh(0.6).all(),
+                        border_radius: BorderRadius::MAX,
+                        align_items: AlignItems::Center,
+                        justify_content: JustifyContent::Center,
+                        ..default()
+                    },
+                    BorderColor::from(color),
+                    BackgroundColor(theme::SURFACE_ALT),
+                ));
+                ring.with_child(dot(color));
+                if !on {
+                    ring.insert(Pulse);
+                }
+                stop.spawn(ui.text(label, theme::CAPTION, theme::FG, true));
+                let state = if on { "Connected" } else { "Not connected" };
+                stop.spawn(ui.text(state, theme::CAPTION, color, false));
+            });
+    };
+    let link = |parent: &mut ChildSpawnerCommands, on: bool, hop: Hop| {
+        parent
+            .spawn((
+                Node {
+                    flex_grow: 1.0,
+                    height: vh(0.5),
+                    margin: UiRect::bottom(vh(8.0)),
+                    ..default()
+                },
+                BackgroundColor(if on {
+                    theme::SUCCESS_INK
+                } else {
+                    theme::LINE_STRONG
+                }),
+            ))
+            .with_children(|line| {
+                for i in 0..4 {
+                    line.spawn((
+                        Packet {
+                            offset: i as f32 / 4.0,
+                            link: hop,
+                        },
+                        Node {
+                            position_type: PositionType::Absolute,
+                            top: vh(-0.55),
+                            width: vh(1.6),
+                            height: vh(1.6),
+                            border_radius: BorderRadius::MAX,
+                            ..default()
+                        },
+                        BackgroundColor(theme::ACCENT),
+                        Visibility::Hidden,
+                    ));
+                }
+            });
+    };
+    card.spawn(Node {
+        width: percent(100),
+        ..row(0.0)
+    })
+    .with_children(|line| {
+        node(line, "Tracker", tracked);
+        link(line, tracked, Hop::TrackerToDesktop);
+        node(line, "Odyssey Desktop", hub.online);
+        link(line, hub.online, Hop::DesktopToGame);
+        node(line, "This game", hub.online);
+    });
+}
+
+fn next_step(hub: &Hub) -> (&'static str, &'static str) {
+    match (hub.online, hub.trackers.is_empty(), hub.glass) {
+        (false, ..) => (
+            "Looking for Odyssey Desktop…",
+            "Open Odyssey Desktop on this computer. The game connects by itself.",
+        ),
+        (true, true, _) => (
+            "No trackers connected",
+            "Turn on a tracker, or plug it in. Until then, play with the mouse.",
+        ),
+        (true, _, None) => (
+            "Screen not calibrated",
+            "Calibrate this screen in Odyssey Desktop, then come back.",
+        ),
+        _ => (
+            "Ready to play",
+            "Aim at the screen. Your tracker in the water turns with it.",
+        ),
+    }
+}
+
+fn options(
+    root: &mut ChildSpawnerCommands,
+    ui: &mut Builder,
+    settings: &Settings,
+    supported: bool,
+) {
+    root.spawn(panel(Node {
+        width: percent(100),
+        justify_content: JustifyContent::SpaceBetween,
+        ..column(2.0)
+    }))
+    .with_children(|page| {
+        page.spawn(ui.text("Settings", theme::TITLE, theme::FG_STRONG, true));
+        page.spawn(Node {
+            column_gap: vw(6.0),
+            ..default()
+        })
+        .with_children(|columns| {
+            for half in Setting::ALL.chunks(Setting::ALL.len().div_ceil(2)) {
+                columns
+                    .spawn(Node {
+                        flex_grow: 1.0,
+                        flex_basis: percent(0),
+                        ..column(3.0)
+                    })
+                    .with_children(|list| {
+                        for setting in half {
+                            option(list, ui, settings, *setting, supported);
+                        }
+                    });
+            }
+        });
+        page.spawn(row(0.0)).with_children(|bar| {
+            ui.button(bar, "Done", Action::Open(Screen::Title), true);
+        });
+    });
+}
+
+fn option(
+    list: &mut ChildSpawnerCommands,
+    ui: &mut Builder,
+    settings: &Settings,
+    setting: Setting,
+    supported: bool,
+) {
+    list.spawn(Node {
+        justify_content: JustifyContent::SpaceBetween,
+        min_height: vh(theme::STEPPER),
+        ..row(2.0)
+    })
+    .with_children(|line| {
+        line.spawn(ui.text(setting.label(), theme::BODY, theme::FG, false));
+        if setting == Setting::RayTracing && !supported {
+            let note = "This graphics card can't trace rays";
+            line.spawn(ui.text(note, theme::CAPTION, theme::FG_MUTED, false));
+            return;
+        }
+        line.spawn(row(1.0)).with_children(|step| {
+            let size = vh(theme::STEPPER);
+            let (down, up) = (Action::Step(setting, false), Action::Step(setting, true));
+            ui.sized_button(step, "-", down, false, size, vh(0.0));
+            step.spawn(Node {
+                width: vh(14.0),
+                justify_content: JustifyContent::Center,
+                ..default()
+            })
+            .with_child(ui.text(
+                settings.value(setting),
+                theme::BODY,
+                theme::FG_STRONG,
+                true,
+            ));
+            ui.sized_button(step, "+", up, false, size, vh(0.0));
+        });
+    });
+}
+
+fn hud(root: &mut ChildSpawnerCommands, ui: &Builder, hub: &Hub, players: &[Shooter]) {
+    root.spawn(Node {
+        align_self: AlignSelf::FlexStart,
+        flex_wrap: FlexWrap::Wrap,
+        row_gap: vh(1.0),
+        ..row(1.0)
+    })
+    .with_children(|list| {
+        for shooter in players {
+            list.spawn(label(column(0.2))).with_children(|chip| {
+                chip.spawn(ui.text(
+                    hub.name(*shooter),
+                    theme::CAPTION,
+                    hub.color(*shooter),
+                    true,
+                ));
+                chip.spawn((
+                    ui.text("0", theme::BODY * 1.5, theme::FG_STRONG, true),
+                    Live::Score(*shooter),
+                ));
+            });
+        }
+    });
+    root.spawn(label(Node {
+        align_self: AlignSelf::FlexStart,
+        ..default()
+    }))
+    .with_child((
+        ui.text("", theme::BODY * 1.5, theme::FG_STRONG, true),
+        Live::Clock,
+    ));
+    countdown(root, ui);
+}
+
+fn countdown(root: &mut ChildSpawnerCommands, ui: &Builder) {
+    root.spawn(Node {
+        position_type: PositionType::Absolute,
+        left: percent(0),
+        width: percent(100),
+        top: percent(32),
+        justify_content: JustifyContent::Center,
+        ..default()
+    })
+    .with_child((
+        ui.text("", theme::HERO * 1.6, theme::FG_STRONG, true),
+        TextShadow::default(),
+        Live::Countdown,
+    ));
+}
+
+/// Labels every plate with the people who shoot at it. `plates.rs` leaves the room for them.
+fn plates(root: &mut ChildSpawnerCommands, ui: &Builder, hub: &Hub, layout: &Layout) {
+    for plate in &layout.plates {
+        let below = plate.center - Vec3::Y * plate.radius;
+        let at = screen_point(below, layout.aspect);
+        let won = plate
+            .owners
+            .iter()
+            .find(|owner| layout.winners.contains(owner));
+        root.spawn(Node {
+            position_type: PositionType::Absolute,
+            left: percent(at.x * 100.0),
+            top: percent(at.y * 100.0),
+            margin: UiRect::new(vh(-LABEL_WIDTH / 2.0), Val::ZERO, vh(LABEL_GAP), Val::ZERO),
+            width: vh(LABEL_WIDTH),
+            justify_content: JustifyContent::Center,
+            ..default()
+        })
+        .with_children(|place| {
+            place
+                .spawn((
+                    Node {
+                        padding: UiRect::axes(vh(1.6), vh(0.5)),
+                        border: vh(0.3).all(),
+                        border_radius: BorderRadius::all(vh(1.2)),
+                        align_items: AlignItems::Center,
+                        max_width: percent(100),
+                        ..column(0.0)
+                    },
+                    BackgroundColor(theme::BACKING),
+                    BorderColor::from(won.map_or(Color::NONE, |owner| hub.color(*owner))),
+                ))
+                .with_children(|label| {
+                    let shared = plate.owners.len() > 1;
+                    if shared {
+                        let heading = format!("Shared by {}", plate.owners.len());
+                        label.spawn(ui.text(heading, theme::CAPTION, theme::FG, true));
+                    }
+                    for owner in &plate.owners {
+                        let name = |parent: &mut ChildSpawnerCommands| {
+                            // A long name is cut off, so that the score always fits.
+                            let cut = Node {
+                                min_width: Val::ZERO,
+                                max_width: percent(100),
+                                overflow: Overflow::clip(),
+                                ..row(0.8)
+                            };
+                            parent.spawn(cut).with_children(|line| {
+                                let color = hub.color(*owner);
+                                line.spawn((
+                                    ui.text("", theme::CAPTION, color, true),
+                                    Live::Number(*owner),
+                                ));
+                                line.spawn((
+                                    ui.text(hub.name(*owner), theme::CAPTION, color, true),
+                                    TextLayout::no_wrap(),
+                                ));
+                            });
+                        };
+                        if !shared {
+                            name(label);
+                        }
+                        let line = Node {
+                            max_width: percent(100),
+                            ..row(1.0)
+                        };
+                        label.spawn(line).with_children(|line| {
+                            if shared {
+                                name(line);
+                            }
+                            line.spawn((
+                                ui.text("0", theme::BODY, theme::FG_STRONG, true),
+                                Live::Score(*owner),
+                            ));
+                            line.spawn((
+                                ui.text("", theme::CAPTION, theme::FG, false),
+                                TextLayout::no_wrap(),
+                                Live::Left(*owner),
+                            ));
+                        });
+                    }
+                });
+        });
+    }
+    if layout.closing {
+        root.spawn(Node {
+            position_type: PositionType::Absolute,
+            left: percent(0),
+            width: percent(100),
+            top: vh(1.0),
+            justify_content: JustifyContent::Center,
+            ..default()
+        })
+        .with_children(|bar| {
+            bar.spawn((
+                Node {
+                    padding: UiRect::axes(vh(1.6), vh(0.6)),
+                    border_radius: BorderRadius::all(vh(1.2)),
+                    ..default()
+                },
+                BackgroundColor(theme::BACKING),
+            ))
+            .with_child((
+                ui.text("", theme::BODY, theme::WARNING_INK, true),
+                Live::Closing,
+            ));
+        });
+    }
+    countdown(root, ui);
+}
+
+fn quit(root: &mut ChildSpawnerCommands, ui: &mut Builder) {
+    root.spawn(Node {
+        width: percent(100),
+        align_items: AlignItems::Center,
+        justify_content: JustifyContent::Center,
+        ..default()
+    })
+    .with_children(|page| {
+        page.spawn(panel(column(3.0))).with_children(|card| {
+            card.spawn(ui.text(
+                "Quit Odyssey Playground?",
+                theme::TITLE,
+                theme::FG_STRONG,
+                true,
+            ));
+            card.spawn(row(2.0)).with_children(|bar| {
+                ui.button(bar, "Cancel", Action::Open(Screen::Title), true);
+                ui.button(bar, "Quit", Action::Quit, false);
+            });
+        });
+    });
+}
+
+fn results(
+    root: &mut ChildSpawnerCommands,
+    ui: &mut Builder,
+    hub: &Hub,
+    scores: &[Score],
+    mode: Mode,
+) {
+    let mut ranked = scores.to_vec();
+    ranked.sort_by_key(|score| std::cmp::Reverse(score.points));
+    root.spawn(panel(Node {
+        width: percent(100),
+        justify_content: JustifyContent::Center,
+        ..column(2.0)
+    }))
+    .with_children(|page| {
+        let heading = format!("{} results", mode.name());
+        page.spawn(ui.text(heading, theme::TITLE, theme::FG_STRONG, true));
+        if ranked.is_empty() {
+            page.spawn(ui.text("No shots fired", theme::BODY, theme::FG_MUTED, false));
+        }
+        for score in &ranked {
+            page.spawn(row(3.0)).with_children(|line| {
+                let color = hub.color(score.shooter);
+                let mut cell = |text: String, width: f32, color: Color, bold: bool| {
+                    line.spawn(Node {
+                        width: vh(width),
+                        ..default()
+                    })
+                    .with_child(ui.text(text, theme::BODY, color, bold));
+                };
+                cell(hub.name(score.shooter), 32.0, color, true);
+                cell(score.points.to_string(), 14.0, theme::FG_STRONG, true);
+                if mode == Mode::Steady {
+                    let average = score.points as f32 / score.shots.max(1) as f32;
+                    cell(format!("{average:.1} a shot"), 24.0, theme::FG, false);
+                    cell(count(score.bullseyes, "bullseye"), 24.0, theme::FG, false);
+                    return;
+                }
+                cell(
+                    format!("{}% accuracy", score.accuracy()),
+                    24.0,
+                    theme::FG,
+                    false,
+                );
+                cell(
+                    format!("{} in a row", score.best_streak),
+                    20.0,
+                    theme::FG,
+                    false,
+                );
+                cell(count(score.skip_hits, "skip shot"), 24.0, theme::FG, false);
+            });
+        }
+        page.spawn(row(2.0)).with_children(|bar| {
+            ui.button(bar, "Play again", Action::Play(mode), true);
+            ui.button(bar, "Choose a game", Action::Open(Screen::Games), false);
+            ui.button(bar, "Main menu", Action::Open(Screen::Title), false);
+        });
+    });
+}
+
+fn count(number: u32, thing: &str) -> String {
+    format!("{number} {thing}{}", if number == 1 { "" } else { "s" })
+}
+
+fn refresh(hub: Res<Hub>, round: Option<Res<Round>>, mut texts: Query<(&Live, &mut Text)>) {
+    for (live, mut text) in &mut texts {
+        let value = match *live {
+            Live::Tracker(shooter) => hub
+                .trackers
+                .iter()
+                .find(|tracker| Shooter::Tracker(tracker.uuid) == shooter)
+                .map(|tracker| {
+                    let link = if tracker.wireless { "Bluetooth" } else { "USB" };
+                    match (
+                        tracker.gate,
+                        tracker.latest.filter(|_| tracker.aim().is_some()),
+                    ) {
+                        (DeviceGate::None, Some(latest)) => format!(
+                            "{link}, {:.1} m away, {:.0} updates/s, {}",
+                            latest.distance,
+                            tracker.rate,
+                            count(tracker.shots, "shot")
+                        ),
+                        (DeviceGate::None, None) => format!("{link}, not aimed at the screen"),
+                        _ => "Needs attention in Odyssey Desktop".into(),
+                    }
+                }),
+            _ => round.as_ref().map(|round| match *live {
+                Live::Clock => {
+                    let left = (ROUND_SECONDS - round.clock.max(0.0)).ceil() as u32;
+                    format!("{}:{:02}", left / 60, left % 60)
+                }
+                Live::Countdown if round.clock < 0.0 => format!("{:.0}", (-round.clock).ceil()),
+                Live::Score(shooter) => round
+                    .scores
+                    .iter()
+                    .find(|score| score.shooter == shooter)
+                    .map_or_else(
+                        || "0".into(),
+                        |score| match score.multiplier() {
+                            1 => score.points.to_string(),
+                            times => format!("{} ×{times}", score.points),
+                        },
+                    ),
+                Live::Left(shooter) => {
+                    let winners = round.winners();
+                    match STEADY_SHOTS - round.shots(shooter) {
+                        _ if winners.contains(&shooter) => {
+                            if winners.len() > 1 { "Tie" } else { "Winner" }.into()
+                        }
+                        0 => "Done".into(),
+                        left => format!("{left} left"),
+                    }
+                }
+                Live::Number(shooter) if round.mode == Mode::Steady => {
+                    let number = round.number(shooter);
+                    number.map_or_else(String::new, |number| number.to_string())
+                }
+                Live::Closing => round.closing().map_or_else(String::new, |left| {
+                    format!("Nobody is shooting. Ending in {:.0}", left.ceil())
+                }),
+                _ => String::new(),
+            }),
+        }
+        .unwrap_or_default();
+        if text.0 != value {
+            text.0 = value;
+        }
+    }
+}
+
+fn paint_buttons(
+    hub: Res<Hub>,
+    mouse: Res<Mouse>,
+    focus: Res<Focus>,
+    window: Single<&Window>,
+    mut buttons: Query<(
+        &Choice,
+        &ComputedNode,
+        &UiGlobalTransform,
+        &mut BackgroundColor,
+        &mut BorderColor,
+        &mut Outline,
+    )>,
+) {
+    let size = window.physical_size().as_vec2();
+    let aims = aims(&hub, &mouse, false);
+    for (choice, node, at, mut fill, mut border, mut outline) in &mut buttons {
+        let aimed = aims
+            .iter()
+            .find(|(_, aim)| node.contains_point(*at, *aim * size));
+        fill.0 = match (choice.primary, aimed.is_some()) {
+            (true, true) => theme::ACCENT_STRONG,
+            (true, false) => theme::ACCENT,
+            (false, _) => theme::MENU,
+        };
+        let edge = aimed.map_or(theme::LINE_STRONG, |(shooter, _)| hub.color(*shooter));
+        *border = BorderColor::from(if choice.primary { fill.0 } else { edge });
+        let focused = focus.0 == Some(choice.index);
+        outline.color = if focused { theme::ACCENT } else { Color::NONE };
+    }
+}
+
+fn place_crosshairs(
+    mut commands: Commands,
+    hub: Res<Hub>,
+    mouse: Res<Mouse>,
+    settings: Res<Settings>,
+    screen: Res<State<Screen>>,
+    mut crosshairs: Query<(Entity, &Crosshair, &mut Node)>,
+) {
+    let playing = *screen.get() == Screen::Playing;
+    let mouse_plays = hub.mouse_plays(&settings);
+    let mut aims = aims(&hub, &mouse, playing && mouse_plays);
+    aims.retain(|(shooter, _)| {
+        (settings.crosshairs || !playing) && (*shooter != Shooter::Mouse || !playing || mouse_plays)
+    });
+    for (entity, crosshair, mut node) in &mut crosshairs {
+        let Some(index) = aims.iter().position(|(shooter, _)| *shooter == crosshair.0) else {
+            commands.entity(entity).despawn();
+            continue;
+        };
+        let (_, aim) = aims.swap_remove(index);
+        (node.left, node.top) = (percent(aim.x * 100.0), percent(aim.y * 100.0));
+    }
+    for (shooter, aim) in aims {
+        commands
+            .spawn((
+                Crosshair(shooter),
+                GlobalZIndex(10),
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: percent(aim.x * 100.0),
+                    top: percent(aim.y * 100.0),
+                    ..default()
+                },
+            ))
+            .with_children(|center| {
+                for (size, border, color) in [
+                    (4.2, 1.1, Color::BLACK.with_alpha(0.6)),
+                    (3.8, 0.45, hub.color(shooter)),
+                ] {
+                    center.spawn((
+                        Node {
+                            position_type: PositionType::Absolute,
+                            left: vh(-size / 2.0),
+                            top: vh(-size / 2.0),
+                            width: vh(size),
+                            height: vh(size),
+                            border: vh(border).all(),
+                            border_radius: BorderRadius::MAX,
+                            ..default()
+                        },
+                        BorderColor::from(color),
+                    ));
+                }
+                center.spawn((
+                    Node {
+                        position_type: PositionType::Absolute,
+                        left: vh(2.2),
+                        top: vh(-4.2),
+                        ..default()
+                    },
+                    Text::default(),
+                    TextFont {
+                        font_size: FontSize::Vh(theme::CAPTION),
+                        ..default()
+                    },
+                    TextColor(hub.color(shooter)),
+                    TextShadow {
+                        offset: Vec2::ONE,
+                        ..default()
+                    },
+                    Live::Number(shooter),
+                ));
+            });
+    }
+}
+
+fn animate_link(
+    hub: Res<Hub>,
+    settings: Res<Settings>,
+    time: Res<Time>,
+    mut packets: Query<(&Packet, &mut Node, &mut Visibility)>,
+    mut pulses: Query<&mut BorderColor, With<Pulse>>,
+) {
+    let flowing = hub.trackers.iter().any(|tracker| tracker.aim().is_some());
+    for (packet, mut node, mut visibility) in &mut packets {
+        let on = flowing && (packet.link == Hop::TrackerToDesktop || hub.online);
+        *visibility = if on {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        };
+        let moved = if settings.reduced_motion {
+            0.0
+        } else {
+            time.elapsed_secs() * 0.55
+        };
+        node.left = percent((packet.offset + moved).fract() * 97.0);
+    }
+    let level = if settings.reduced_motion {
+        1.0
+    } else {
+        0.65 + 0.35 * (time.elapsed_secs() * std::f32::consts::PI).sin()
+    };
+    for mut border in &mut pulses {
+        *border = BorderColor::from(theme::FG_FAINT.with_alpha(level));
+    }
+}
+
+fn animate_popups(
+    mut commands: Commands,
+    time: Res<Time>,
+    settings: Res<Settings>,
+    mut popups: Query<(Entity, &mut Popup, &mut Node, &mut TextColor)>,
+) {
+    for (entity, mut popup, mut node, mut color) in &mut popups {
+        popup.age += time.delta_secs();
+        if !settings.reduced_motion {
+            node.margin.top = vh(-6.0 * popup.age);
+        }
+        color.0.set_alpha((2.0 - 2.0 * popup.age).clamp(0.0, 1.0));
+        if popup.age > 1.0 {
+            commands.entity(entity).despawn();
+        }
+    }
+}

@@ -1,0 +1,43 @@
+name: Playground
+
+# The Playground is a Cargo workspace of its own, so Host CI does not build it.
+
+on:
+  push:
+    branches: [main, master]
+    paths: &paths
+      - games/playground/**
+      - crates/odyssey-common/**
+      - crates/odyssey-hub-client/**
+      - crates/odyssey-hub-common/**
+      - crates/odyssey-hub-server-interface/**
+      - crates/odyssey-desktop/fonts/**
+      - nix/default.nix
+      - flake.lock
+      - .github/workflows/playground.yml
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  playground:
+    runs-on: ubuntu-latest
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+    defaults:
+      run:
+        working-directory: games/playground
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/setup-nix
+      - name: Lint
+        run: nix develop ../..#games --command cargo clippy --locked --all-targets -- -D warnings
+      - name: Test
+        run: nix develop ../..#games --command cargo test --locked
