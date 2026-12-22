@@ -30,7 +30,7 @@ mod transport;
 use std::collections::HashMap;
 use std::fmt::Display;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use btleplug::platform::Peripheral;
 use odyssey_hub_common::accessory::{
@@ -42,7 +42,7 @@ use odyssey_protocol::{accessory as wire, marker_control};
 use parking_lot::Mutex;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
-use tokio::time;
+use tokio::time::{self, Instant};
 use tokio_util::sync::CancellationToken;
 use tracing::warn;
 use uuid::Uuid;
@@ -54,7 +54,13 @@ use crate::dongle_list::DongleList;
 const MANTIS_SHOT_MARKER: u8 = wire::MANTIS_SHOT_MARKER;
 const ACCESSORY_IMPACT_TIMESTAMP: u32 = u32::MAX;
 const MARKER_RENEW_INTERVAL: Duration = Duration::from_millis(marker_control::RENEW_MILLIS);
+/// First wait before a marker whose version is unknown is probed again. Each probe holds the
+/// radio for up to 10 s when the marker is off, so the wait doubles up to [`PROBE_RETRY_MAX`].
 const PROBE_RETRY: Duration = Duration::from_secs(10);
+const PROBE_RETRY_MAX: Duration = Duration::from_secs(300);
+/// Wait after a failed session, doubling up to [`SESSION_RETRY_MAX`] while the failures continue.
+const SESSION_RETRY_MIN: Duration = Duration::from_secs(2);
+const SESSION_RETRY_MAX: Duration = Duration::from_secs(15);
 pub(crate) type MarkerDemandCounts = [usize; (odyssey_common::MAX_SCREEN_ID + 1) as usize];
 
 #[derive(Clone)]
@@ -322,7 +328,13 @@ struct AccessoryManager {
     retired: Vec<JoinHandle<()>>,
     native_error: Option<String>,
     marker_updates: HashMap<[u8; 6], MarkerUpdateStatus>,
-    next_probe: HashMap<[u8; 6], Instant>,
+    probes: HashMap<[u8; 6], Probe>,
+}
+
+/// When a marker may be probed for its version again, and the wait that set that time.
+struct Probe {
+    due: Instant,
+    wait: Duration,
 }
 
 #[expect(
@@ -404,7 +416,7 @@ pub(crate) async fn accessory_manager(
         retired: Vec::new(),
         native_error: None,
         marker_updates: HashMap::new(),
-        next_probe: HashMap::new(),
+        probes: HashMap::new(),
     };
     manager.run().await;
     enumerator.abort();
@@ -666,6 +678,7 @@ impl AccessoryManager {
                 Some((command.action, command.reply)),
             );
         }
+        self.probes.retain(|address, _| info.contains_key(address));
         for (address, info) in info {
             let active = self
                 .states
@@ -682,13 +695,20 @@ impl AccessoryManager {
                     .get(&address)
                     .is_none_or(|status| status.advice.is_some())
                 && self
-                    .next_probe
+                    .probes
                     .get(&address)
-                    .is_none_or(|due| *due <= Instant::now())
+                    .is_none_or(|probe| probe.due <= Instant::now())
                 && !marker_active(address, &self.info.borrow(), &self.demand.borrow());
             if probe {
-                self.next_probe
-                    .insert(address, Instant::now() + PROBE_RETRY);
+                // A marker that has answered is in reach, so only an unheard one backs off.
+                let wait = match self.probes.get(&address) {
+                    Some(probe) if !self.marker_updates.contains_key(&address) => {
+                        (probe.wait * 2).min(PROBE_RETRY_MAX)
+                    }
+                    _ => PROBE_RETRY,
+                };
+                let due = Instant::now() + wait;
+                self.probes.insert(address, Probe { due, wait });
                 let (reply, _unused) = oneshot::channel();
                 // A parked command stops an idle session, then runs once the address is free.
                 if active {
@@ -1060,6 +1080,7 @@ impl SessionContext {
     }
 
     async fn run(mut self) {
+        let mut retry = SESSION_RETRY_MIN;
         loop {
             if self.stop.is_cancelled() {
                 return;
@@ -1111,6 +1132,7 @@ impl SessionContext {
                                         &self.demand.borrow(),
                                     )) =>
                         {
+                            retry = SESSION_RETRY_MIN;
                             self.connected(&mut link).await
                         }
                         Ok(_) => Ok(()),
@@ -1121,19 +1143,24 @@ impl SessionContext {
                 }
                 Err(error) => Err(error),
             };
+            let failed = result.is_err();
+            let mut pause = SESSION_RETRY_MIN;
             if let Err(error) = result {
                 tracing::warn!(?self.address, %error, "Accessory session failed");
                 self.state(AccessoryConnectionState::Failed, Some(error), false)
                     .await;
+                pause = retry;
+                retry = (retry * 2).min(SESSION_RETRY_MAX);
             } else {
                 self.state(AccessoryConnectionState::Idle, None, false)
                     .await;
             }
             tokio::select! {
                 () = self.stop.cancelled() => return,
-                _ = self.info_watch.changed() => {},
-                _ = self.demand.changed() => {},
-                () = time::sleep(Duration::from_secs(2)) => {}
+                _ = self.info_watch.changed() => retry = SESSION_RETRY_MIN,
+                _ = self.demand.changed() => retry = SESSION_RETRY_MIN,
+                () = self.backend.reappeared(self.address), if failed => retry = SESSION_RETRY_MIN,
+                () = time::sleep(pause) => {}
             }
         }
     }
@@ -1299,7 +1326,7 @@ mod tests {
                 retired: Vec::new(),
                 native_error: None,
                 marker_updates: HashMap::new(),
-                next_probe: HashMap::new(),
+                probes: HashMap::new(),
             },
             info_sender,
             demand,
@@ -1697,6 +1724,139 @@ mod tests {
             }
         }
         task.await.unwrap().unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn version_probes_back_off_until_the_marker_answers() {
+        let address = [1; 6];
+        let info = AccessoryInfo::with_defaults("markers", AccessoryType::MarkerControlBoard);
+        let (mut manager, info_sender, _demand) =
+            manager_for_state_test(HashMap::from([(address, info)]));
+        insert_state_radio(&mut manager, "test", true);
+        for expected in [10, 20, 40, 80, 160, 300, 300] {
+            manager.reconcile();
+            let probe = &manager.probes[&address];
+            assert_eq!(probe.wait.as_secs(), expected);
+            time::sleep_until(probe.due).await;
+        }
+        manager.apply(RadioEvent::MarkerUpdate {
+            address,
+            status: MarkerUpdateStatus {
+                ota_version: None,
+                advice: Some("Update marker board"),
+            },
+        });
+        manager.reconcile();
+        assert_eq!(manager.probes[&address].wait, PROBE_RETRY);
+
+        info_sender.send_replace(HashMap::new());
+        manager.reconcile();
+        assert!(manager.probes.is_empty());
+        manager.stop.cancel();
+    }
+
+    /// Serves a dongle that cannot reach the accessory, until the next connect attempt fails.
+    async fn fail_connect(
+        incoming: &mut mpsc::Receiver<crate::device_tasks::DongleTaskMessage>,
+        events: &broadcast::Sender<wire::Event>,
+    ) -> Instant {
+        use crate::device_tasks::DongleTaskMessage;
+        loop {
+            match incoming.recv().await.expect("the session keeps running") {
+                DongleTaskMessage::SubscribeAccessoryEvents { reply } => {
+                    reply.send(Ok(events.subscribe())).unwrap();
+                }
+                DongleTaskMessage::Accessory {
+                    command: wire::Command::Connect { .. },
+                    reply,
+                } => {
+                    let _ = reply.send(Err(odyssey_usb::Error::Accessory(wire::Error::Timeout)));
+                    return Instant::now();
+                }
+                DongleTaskMessage::Accessory { reply, .. } => {
+                    let _ = reply.send(Ok(wire::Reply::Done()));
+                }
+                _ => panic!("unexpected dongle request"),
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn failing_sessions_back_off_until_the_accessory_advertises_again() {
+        use crate::device_tasks::{DongleInfo, DongleState};
+        let address = [1; 6];
+        let mut info = AccessoryInfo::with_defaults("mag", AccessoryType::DryFireMag);
+        info.radio = AccessoryRadio::Dongle { id: "test".into() };
+        let list = DongleList::default();
+        let (commands, mut incoming) = mpsc::channel(8);
+        list.upsert(
+            DongleInfo {
+                id: "test".into(),
+                protocol_version: [0; 3],
+                firmware_version: [0; 3],
+                firmware_identity: FirmwareVersion::default(),
+                connected_devices: Vec::new(),
+                bonded_devices: Vec::new(),
+                state: DongleState::Ready,
+            },
+            commands,
+        );
+        let (_info_sender, info_watch) = watch::channel(HashMap::from([(address, info.clone())]));
+        let demand = MarkerDemand::default();
+        let stop = CancellationToken::new();
+        let context = SessionContext {
+            address,
+            generation: 1,
+            info,
+            backend: RadioBackend::Dongle(list, "test".into()),
+            nearby: watch::channel(HashMap::new()).1,
+            info_watch,
+            demand: demand.subscribe(),
+            updates: mpsc::channel(16).0,
+            event_tx: broadcast::channel(4).0,
+            device_list: DeviceList::default(),
+            stop: stop.clone(),
+        };
+        let task = tokio::spawn(context.run());
+        let events = broadcast::channel(4).0;
+        let advertise = || {
+            events
+                .send(wire::Event::Discovered {
+                    address,
+                    profile: wire::Profile::DryFireMag,
+                    name: odyssey_protocol::List::default(),
+                })
+                .unwrap();
+        };
+
+        let mut last = fail_connect(&mut incoming, &events).await;
+        for expected in [2, 4, 8, 15, 15] {
+            let next = fail_connect(&mut incoming, &events).await;
+            assert_eq!((next - last).as_secs(), expected);
+            last = next;
+        }
+
+        // It advertises throughout, so it is in reach and refusing: the wait stands.
+        for _ in 0..14 {
+            time::timeout(Duration::from_secs(1), fail_connect(&mut incoming, &events))
+                .await
+                .unwrap_err();
+            advertise();
+        }
+        let next = fail_connect(&mut incoming, &events).await;
+        assert_eq!((next - last).as_secs(), 15);
+
+        time::timeout(Duration::from_secs(5), fail_connect(&mut incoming, &events))
+            .await
+            .unwrap_err();
+        advertise();
+        let returned = fail_connect(&mut incoming, &events).await;
+        assert_eq!((returned - next).as_secs(), 5);
+        let after = fail_connect(&mut incoming, &events).await;
+        assert_eq!((after - returned).as_secs(), 2);
+
+        stop.cancel();
+        task.await.unwrap();
     }
 
     #[tokio::test]

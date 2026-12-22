@@ -84,6 +84,7 @@ winres = "0.1.12"
 expect-test = "1.5"
 odyssey-usb = { workspace = true, features = ["sim"] }
 odyssey-usb-power = { workspace = true }
+tokio = { workspace = true, features = ["test-util"] }
 
 postcard = { workspace = true, features = ["use-std"] }
 better-ota = { path = "../../firmware/better-ota" }

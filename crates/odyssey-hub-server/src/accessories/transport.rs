@@ -35,11 +35,13 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::{RadioEvent, io, native};
-use crate::dongle_list::DongleList;
+use crate::dongle_list::{DongleList, DongleRequestError};
 
 const CONNECT_ATTEMPTS: usize = 4;
 /// Wait between dongle connect attempts. The board only advertises again once its previous link has closed.
 const DONGLE_CONNECT_RETRY: Duration = Duration::from_millis(1500);
+/// How long an accessory goes unheard before its next advertisement counts as a return.
+const SILENCE: Duration = Duration::from_secs(2);
 /// Pairing, and the secure write that follows it, while enrolling a marker.
 const ENROLL_TIMEOUT: Duration = Duration::from_secs(28);
 /// Timeout for a single marker OTA operation.
@@ -147,6 +149,31 @@ impl RadioBackend {
                 ota_frame: marker_control::MAX_OTA_WRITE,
                 firmware_version: FirmwareVersion::Unknown,
             }),
+        }
+    }
+
+    /// Resolves when an accessory that has been silent for [`SILENCE`] advertises again, such as
+    /// a magazine that was switched on. One that keeps advertising while its connections fail
+    /// never resolves this. Pends forever on the system adapter, which reports no silence.
+    pub(super) async fn reappeared(&self, address: [u8; 6]) {
+        let Self::Dongle(list, id) = self else {
+            return std::future::pending().await;
+        };
+        let Ok(mut events) = list.subscribe_accessory_events(id).await else {
+            return std::future::pending().await;
+        };
+        let mut heard = tokio::time::Instant::now();
+        loop {
+            match events.recv().await {
+                Ok(Event::Discovered { address: peer, .. }) if peer == address => {
+                    if heard.elapsed() >= SILENCE {
+                        return;
+                    }
+                    heard = tokio::time::Instant::now();
+                }
+                Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
+                Err(broadcast::error::RecvError::Closed) => return std::future::pending().await,
+            }
         }
     }
 }
@@ -281,18 +308,16 @@ impl Link {
                 };
                 let mut attempt = 1;
                 loop {
-                    match done(list, id, connect).await {
+                    match request_done(list, id, connect).await {
+                        // Enrollment runs inside the marker's pairing window, so it is not repeated.
                         Err(error)
-                            if !enroll
-                                && attempt < CONNECT_ATTEMPTS
-                                && (error.contains("accessory disconnected")
-                                    || error.contains("not discovered")) =>
+                            if !enroll && attempt < CONNECT_ATTEMPTS && error.retryable() =>
                         {
                             tracing::info!(%error, attempt, "Retrying dongle connect");
                             attempt += 1;
                             tokio::time::sleep(DONGLE_CONNECT_RETRY).await;
                         }
-                        other => break other?,
+                        other => break other.map_err(|error| error.to_string())?,
                     }
                 }
                 if info.ty == AccessoryType::MarkerControlBoard && !update_only {
@@ -781,11 +806,23 @@ fn check_marker_protocol(hello: &MarkerHello, update_only: bool) -> Result<(), S
     Ok(())
 }
 
-async fn done(list: &DongleList, id: &str, command: Command) -> Result<(), String> {
+async fn request_done(
+    list: &DongleList,
+    id: &str,
+    command: Command,
+) -> Result<(), DongleRequestError> {
     match list.accessory_request(id, command).await? {
         Reply::Done() => Ok(()),
-        Reply::Capabilities(_) => Err("Unexpected dongle accessory reply".into()),
+        Reply::Capabilities(_) => Err(DongleRequestError::Unexpected(
+            "Unexpected dongle accessory reply",
+        )),
     }
+}
+
+async fn done(list: &DongleList, id: &str, command: Command) -> Result<(), String> {
+    request_done(list, id, command)
+        .await
+        .map_err(|error| error.to_string())
 }
 
 pub(super) async fn discover_dongle(
@@ -898,8 +935,10 @@ async fn publish_capabilities(
     radio: &AccessoryRadio,
     events: &mpsc::Sender<RadioEvent>,
 ) -> Result<(), String> {
-    let Reply::Capabilities(capabilities) =
-        list.accessory_request(id, Command::Capabilities()).await?
+    let Reply::Capabilities(capabilities) = list
+        .accessory_request(id, Command::Capabilities())
+        .await
+        .map_err(|error| error.to_string())?
     else {
         return Err("Dongle did not report accessory capabilities".into());
     };
