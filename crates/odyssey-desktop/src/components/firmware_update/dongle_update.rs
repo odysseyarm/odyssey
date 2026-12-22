@@ -1,5 +1,5 @@
-//! Dongle firmware updates: the dongles found on USB, the release each is offered, and the cards
-//! that show and start them.
+//! Dongle firmware updates: the dongles found on USB, the release each is offered, and what shows
+//! and starts them.
 
 use std::collections::HashMap;
 use std::time::Instant;
@@ -14,10 +14,10 @@ use tokio::sync::watch;
 
 use super::device_firmware_update::flash_progress;
 use super::dongle_task::{DongleOperation, start_update};
-use super::update_check::{desktop_version, format_version};
+use super::update_check::desktop_version;
 use super::update_manager::FirmwareUpdateManager;
 use super::update_state::FirmwareUpdateState;
-use crate::components::ui::{ButtonKind, button, card, card_title};
+use crate::components::ui::{ButtonKind, button};
 use crate::runtime;
 use crate::theme::Palette;
 use crate::views::dongle_message;
@@ -144,11 +144,22 @@ fn supports_setup(entry: &FirmwareEntry) -> bool {
         .all(|key| entry.files.contains_key(*key))
 }
 
-pub(crate) fn dongle_update_cards(
+/// The update offered to, needed by or running on one dongle.
+pub(crate) struct DongleUpdate {
+    pub(crate) id: String,
+    pub(crate) content: AnyElement,
+}
+
+/// Why dongles can't be found on USB, for the Devices page.
+pub(crate) fn dongle_discovery_error(manager: &FirmwareUpdateManager) -> Option<String> {
+    manager.dongles.lock().discovery_error.clone()
+}
+
+pub(crate) fn dongle_updates(
     manager: &FirmwareUpdateManager,
     manifest: Option<&FirmwareManifest>,
     p: &Palette,
-) -> Vec<AnyElement> {
+) -> Vec<DongleUpdate> {
     let updates = manager.dongles.lock();
     let mut rows: Vec<_> = updates
         .jobs
@@ -170,17 +181,8 @@ pub(crate) fn dongle_update_cards(
     }
     rows.sort_by(|(left, _, _), (right, _, _)| left.id.cmp(&right.id));
     let versions = updates.versions.borrow().dongles.clone();
-    let discovery_error = updates.discovery_error.clone();
     drop(updates);
-    let mut cards = Vec::new();
-    if let Some(error) = discovery_error {
-        cards.push(
-            card(p)
-                .child(card_title(p, "Dongle updates unavailable"))
-                .child(error)
-                .into_any_element(),
-        );
-    }
+    let mut shown = Vec::new();
     for (target, job, connected) in rows {
         let info = versions
             .iter()
@@ -221,35 +223,25 @@ pub(crate) fn dongle_update_cards(
             job.is_some() || target.factory_bootloader || dongle_state != DongleState::Unknown
         }) else {
             if let Some(message) = message {
-                cards.push(
-                    card(p)
-                        .gap_2()
-                        .child(card_title(p, "Dongle firmware"))
-                        .child(div().text_sm().child(format!("Dongle {}", target.id)))
-                        .child(div().text_xs().text_color(p.warning_ink).child(message))
+                shown.push(DongleUpdate {
+                    id: target.id,
+                    content: div()
+                        .text_sm()
+                        .text_color(p.warning_ink)
+                        .child(message)
                         .into_any_element(),
-                );
+                });
             }
             continue;
         };
-        let mut content = card(p)
-            .gap_2()
-            .child(card_title(p, "Dongle firmware"))
-            .child(
-                div()
-                    .text_sm()
-                    .child(format!("Dongle {} · Version {}", target.id, entry.version)),
-            );
+        let mut content = div().flex().flex_col().gap_2().child(
+            div()
+                .text_sm()
+                .text_color(p.fg)
+                .child(format!("Firmware update · Version {}", entry.version)),
+        );
         if let Some(message) = message {
             content = content.child(div().text_xs().text_color(p.warning_ink).child(message));
-        } else if let Some(installed) = info {
-            content = content.child(div().text_xs().text_color(p.fg_muted).child(format!(
-                "Installed version {}",
-                installed.firmware_identity.known().map_or_else(
-                    || format_version(installed.firmware_version),
-                    |version| version.to_string(),
-                )
-            )));
         }
         match state {
             Some(FirmwareUpdateState::Flashing { progress, total }) => {
@@ -334,20 +326,33 @@ pub(crate) fn dongle_update_cards(
             } else {
                 (ButtonKind::Secondary, DongleOperation::Update)
             };
+            let target = target.clone();
             content = content.child(
-                button(format!("update-dongle-{key}"), label, kind, p).on_click(move |_, _, _| {
-                    if done {
-                        manager.dongles.lock().jobs.remove(&key);
-                        manager.bump();
-                    } else {
-                        start_update(manager.clone(), target.clone(), entry.clone(), operation);
-                    }
-                }),
+                div().flex().child(
+                    button(format!("update-dongle-{key}"), label, kind, p)
+                        .small()
+                        .on_click(move |_, _, _| {
+                            if done {
+                                manager.dongles.lock().jobs.remove(&key);
+                                manager.bump();
+                            } else {
+                                start_update(
+                                    manager.clone(),
+                                    target.clone(),
+                                    entry.clone(),
+                                    operation,
+                                );
+                            }
+                        }),
+                ),
             );
         }
-        cards.push(content.into_any_element());
+        shown.push(DongleUpdate {
+            id: target.id,
+            content: content.into_any_element(),
+        });
     }
-    cards
+    shown
 }
 
 #[cfg(test)]

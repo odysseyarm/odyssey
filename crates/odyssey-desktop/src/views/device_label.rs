@@ -1,7 +1,7 @@
 //! How the app names a device or a Bluetooth address.
 
 use odyssey_hub_client::client::DongleState;
-use odyssey_hub_common::device::{Device, DeviceGate, DfuMode};
+use odyssey_hub_common::device::{Device, DeviceGate, DfuMode, Transport};
 
 const PRODUCT_ID_ATS_VM: u16 = 0x520F;
 const PRODUCT_ID_ATS_LITE: u16 = 0x5210;
@@ -18,6 +18,25 @@ pub(crate) fn device_type(device: &Device) -> &'static str {
         PRODUCT_ID_DONGLE => "Odyssey Dongle",
         PRODUCT_ID_MARKER_CONTROL_BOARD => "Marker Control Board",
         _ => "Unknown",
+    }
+}
+
+/// Whether a device has Bluetooth to pair. A tracker that is always wired and a marker board on
+/// USB don't pair from here.
+pub(crate) fn can_pair(device: &Device) -> bool {
+    matches!(
+        device.product_id,
+        PRODUCT_ID_ATS_LITE | PRODUCT_ID_ATS_LITE1
+    )
+}
+
+/// How this computer reaches a device.
+pub(crate) fn transport_name(transport: Transport) -> &'static str {
+    match transport {
+        Transport::Usb => "USB",
+        Transport::UsbMux => "Bluetooth",
+        Transport::UdpMux => "Network",
+        Transport::Unknown => "Unknown",
     }
 }
 
@@ -99,7 +118,7 @@ pub(crate) fn dongle_message(state: DongleState) -> Option<&'static str> {
     Some(match state {
         DongleState::Ready => return None,
         DongleState::UpdateRequired => {
-            "This dongle's firmware is too old for this version of the Odyssey app. Update it from its card on the Devices page."
+            "This dongle's firmware is too old for this version of the Odyssey app. Update it on the Devices page."
         }
         DongleState::DesktopUpdateRequired => {
             "This dongle's firmware is newer than this version of the Odyssey app. Update the Odyssey app to use it."
@@ -110,7 +129,7 @@ pub(crate) fn dongle_message(state: DongleState) -> Option<&'static str> {
 
 #[cfg(test)]
 mod tests {
-    use odyssey_hub_common::device::{DeviceAvailability, EventsTransport, Transport};
+    use odyssey_hub_common::device::{DeviceAvailability, EventsTransport};
     use odyssey_hub_common::firmware_version::FirmwareVersion;
 
     use super::*;

@@ -1,18 +1,15 @@
-//! The pairing commands of a row and the Pair/Cancel and clear-bonds buttons
-//! that run them.
+//! The pairing commands of one dongle or tracker, and the buttons that run them: pairing sits
+//! with the pairing steps, forgetting with the settings of what it forgets.
 
-use gpui::{
-    Context, Entity, EventEmitter, IntoElement, ParentElement as _, Render, Styled as _, Task,
-    Window, div,
-};
+use gpui::{Context, Div, Entity, EventEmitter, ParentElement as _, Styled as _, Task, div};
 use odyssey_hub_client::client::Client;
 use tokio::sync::broadcast::error::RecvError;
 
 use super::pairing_state::{NOT_CONNECTED, PairTarget, PairingState};
-use crate::components::ui::{ButtonKind, button};
+use crate::components::ui::{Button, ButtonKind, button};
 use crate::hub::Hub;
 use crate::runtime;
-use crate::theme::palette;
+use crate::theme::Palette;
 
 #[derive(Clone, Copy)]
 enum Op {
@@ -37,24 +34,27 @@ async fn call(op: Op, target: PairTarget, client: Client) -> Result<(), String> 
 }
 
 /// The unit's stored bonds changed: a pairing finished or they were cleared.
-pub(super) struct BondsChanged;
+pub(in crate::views::devices) struct BondsChanged;
 
 impl EventEmitter<BondsChanged> for PairingControls {}
 
-pub(super) struct PairingControls {
+pub(in crate::views::devices) struct PairingControls {
     hub: Entity<Hub>,
     target: PairTarget,
     state: PairingState,
     // Clearing forgets every bond, and re-pairing each device takes a trip to
     // it, so the first click only asks.
     confirming_clear: bool,
-    advanced_open: bool,
     /// Pairing results arrive once, so they come over their own channel.
     _results: Task<()>,
 }
 
 impl PairingControls {
-    pub(super) fn new(hub: Entity<Hub>, target: PairTarget, cx: &mut Context<'_, Self>) -> Self {
+    pub(in crate::views::devices) fn new(
+        hub: Entity<Hub>,
+        target: PairTarget,
+        cx: &mut Context<'_, Self>,
+    ) -> Self {
         let mut results = hub.read(cx).subscribe_pairing();
         cx.on_release(|this, cx| {
             if this.state.pairing
@@ -95,18 +95,17 @@ impl PairingControls {
             target,
             state: PairingState::default(),
             confirming_clear: false,
-            advanced_open: false,
             _results: task,
         }
     }
 
     /// Points the commands at the latest view of the same target.
-    pub(super) fn retarget(&mut self, target: PairTarget) {
+    pub(in crate::views::devices) fn retarget(&mut self, target: PairTarget) {
         self.target = target;
     }
 
     /// The last thing that happened, empty before the first command.
-    pub(super) fn status(&self) -> &str {
+    pub(in crate::views::devices) fn status(&self) -> &str {
         &self.state.status
     }
 
@@ -251,43 +250,24 @@ impl PairingControls {
     }
 }
 
-impl Render for PairingControls {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
-        let p = &palette(cx);
+impl PairingControls {
+    /// Stops a running pairing, for when the user leaves the pairing steps.
+    pub(in crate::views::devices) fn leave(&mut self, cx: &mut Context<'_, Self>) {
+        if self.state.pairing {
+            self.cancel(cx);
+        }
+    }
+
+    /// Starts pairing, or stops the one that is running.
+    pub(in crate::views::devices) fn pair_button(
+        &self,
+        p: &Palette,
+        cx: &mut Context<'_, Self>,
+    ) -> Button {
         let id = cx.entity_id();
         let pending = self.state.command_pending;
-        let row = div().flex().flex_shrink_0().items_center().gap_1();
-        let label = self.target.clear_label();
-
-        if self.confirming_clear {
-            return row
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(p.fg)
-                        .child(self.target.clear_prompt()),
-                )
-                .child(
-                    button(("confirm-clear", id), label, ButtonKind::Danger, p)
-                        .small()
-                        .disabled(pending)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.confirming_clear = false;
-                            this.clear(cx);
-                        })),
-                )
-                .child(
-                    button(("keep-bond", id), "Cancel", ButtonKind::Secondary, p)
-                        .small()
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.confirming_clear = false;
-                            cx.notify();
-                        })),
-                );
-        }
-
-        let pair = if self.state.pairing {
-            button(
+        if self.state.pairing {
+            return button(
                 ("cancel-pairing", id),
                 "Cancel pairing",
                 ButtonKind::Secondary,
@@ -295,41 +275,35 @@ impl Render for PairingControls {
             )
             .small()
             .disabled(pending)
-            .on_click(cx.listener(|this, _, _, cx| this.cancel(cx)))
-        } else {
-            button(
-                ("start-pairing", id),
-                if self.state.status.is_empty() {
-                    "Start pairing"
-                } else {
-                    "Pair again"
-                },
-                ButtonKind::Secondary,
-                p,
-            )
-            .small()
-            .disabled(pending)
-            .on_click(cx.listener(|this, _, _, cx| this.start(cx)))
-        };
-        let mut row = row.child(pair).child(
-            button(
-                ("pairing-advanced", id),
-                if self.advanced_open {
-                    "Hide advanced settings"
-                } else {
-                    "Advanced settings"
-                },
-                ButtonKind::Secondary,
-                p,
-            )
-            .small()
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.advanced_open = !this.advanced_open;
-                cx.notify();
-            })),
-        );
-        if self.advanced_open {
-            row = row.child(
+            .on_click(cx.listener(|this, _, _, cx| this.cancel(cx)));
+        }
+        button(
+            ("start-pairing", id),
+            if self.state.status.is_empty() {
+                "Start pairing"
+            } else {
+                "Pair again"
+            },
+            ButtonKind::Secondary,
+            p,
+        )
+        .small()
+        .disabled(pending)
+        .on_click(cx.listener(|this, _, _, cx| this.start(cx)))
+    }
+
+    /// Forgets every pairing of the target, after asking.
+    pub(in crate::views::devices) fn forget_all(
+        &self,
+        p: &Palette,
+        cx: &mut Context<'_, Self>,
+    ) -> Div {
+        let id = cx.entity_id();
+        let pending = self.state.command_pending;
+        let label = self.target.clear_label();
+        let row = div().flex().flex_wrap().items_center().gap_2();
+        if !self.confirming_clear {
+            return row.child(
                 button(("clear-bonds", id), label, ButtonKind::Secondary, p)
                     .small()
                     .disabled(pending)
@@ -339,6 +313,29 @@ impl Render for PairingControls {
                     })),
             );
         }
-        row
+        row.child(
+            div()
+                .w_full()
+                .text_xs()
+                .text_color(p.fg)
+                .child(self.target.clear_prompt()),
+        )
+        .child(
+            button(("confirm-clear", id), label, ButtonKind::Danger, p)
+                .small()
+                .disabled(pending)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.confirming_clear = false;
+                    this.clear(cx);
+                })),
+        )
+        .child(
+            button(("keep-bond", id), "Cancel", ButtonKind::Secondary, p)
+                .small()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.confirming_clear = false;
+                    cx.notify();
+                })),
+        )
     }
 }

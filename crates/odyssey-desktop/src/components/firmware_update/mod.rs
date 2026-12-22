@@ -29,6 +29,6 @@ mod update_task;
 mod updating_device_row;
 
 pub(crate) use device_firmware_update::device_firmware_update;
-pub(crate) use dongle_update::dongle_update_cards;
+pub(crate) use dongle_update::{dongle_discovery_error, dongle_updates};
 pub(crate) use update_manager::{FirmwareUpdateManager, UpdateTicker};
 pub(crate) use updating_device_row::updating_device_row;

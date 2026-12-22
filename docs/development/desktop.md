@@ -31,11 +31,11 @@ The sidebar has one page for each thing people come to do:
 
 - **Setup** chooses the display and tracker, then checks aim with Zero tracker. It shows a group switch when more than one group has screens.
 - **Screens** holds screen groups, the exposure each tracker uses for them, and every calibrated screen with its calibration history.
-- **Devices** holds trackers and dongles: pairing, settings and firmware. Connection details and USB diagnostics come last.
-- **Accessories** holds marker boards and other accessories.
-- **Settings** holds everything about the app itself.
+- **Devices** holds connected trackers, then dongles and this computer's Bluetooth. Each one shows its own firmware, updates, pairings and settings. **Pair tracker** opens the pairing steps at the top of the page.
+- **Accessories** holds marker boards, which belong to a screen, and shot sensors, which belong to a tracker.
+- **Settings** holds everything about the app itself, and USB diagnostics for a device that doesn't show up on its own page.
 
-Pairing, calibration and Zero tracker open from these pages and have no sidebar entry. Put a new feature on the page for the thing it changes, and have other pages link to it instead of repeating its controls.
+Calibration and Zero tracker open from Setup and have no sidebar entry. Zero tracker keeps zeroing, saving, undoing and removing together. The sight offset and shot delay are set once for a mount, so they fold away below. Put a new feature on the page for the thing it changes, and have other pages link to it instead of repeating its controls.
 
 ## Screen groups
 

@@ -1,10 +1,10 @@
-//! The zero window's controls for one tracker: zero, save, undo and remove, the shot delay, and
-//! the sight offset.
+//! The zero window's controls for one tracker: save, undo and remove the zero, then its mount: the
+//! sight offset and the shot delay.
 
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::{
-    AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _,
-    Subscription, Window, div, px,
+    AppContext as _, Context, Div, Entity, FontWeight, IntoElement, ParentElement as _, Render,
+    Styled as _, Subscription, Window, div, px,
 };
 use odyssey_hub_client::client::Client;
 use odyssey_hub_common::config::DEFAULT_SIGHT_ORIGIN;
@@ -13,11 +13,11 @@ use odyssey_hub_common::events::TrackingEvent;
 use tokio_util::sync::CancellationToken;
 
 use super::device_state::{DeviceState, Failure, Operation};
-use crate::components::sight_offset::{parse_origin, sight_offset};
+use crate::components::sight_offset::{parse_origin, position, sight_offset};
 use crate::components::ui::{AlertKind, ButtonKind, alert, button};
 use crate::hub::Hub;
 use crate::runtime;
-use crate::theme::palette;
+use crate::theme::{Palette, palette};
 use crate::workspace::{Workspace, WorkspaceHandle};
 
 pub(super) struct DeviceControls {
@@ -33,7 +33,8 @@ pub(super) struct DeviceControls {
     pub(super) delay_loaded: bool,
     pub(super) delay_error: Option<String>,
     pub(super) delay_notice: Option<&'static str>,
-    advanced: bool,
+    /// The sight offset and shot delay are open.
+    mount_open: bool,
     confirmation: Option<Operation>,
     pub(super) disconnected: CancellationToken,
     /// The hub's sight origin, or `None` while it is assumed. Meaningless until `sight_loaded`.
@@ -66,7 +67,7 @@ impl DeviceControls {
             delay_loaded: false,
             delay_error: None,
             delay_notice: None,
-            advanced: false,
+            mount_open: false,
             confirmation: None,
             disconnected: CancellationToken::new(),
             sight_offset: None,
@@ -280,6 +281,196 @@ impl Render for DeviceControls {
         let busy = self.pending || self.state.pending.is_some();
         let alignment_unavailable = self.device.availability.alignment == Availability::Unavailable;
         let mut body = div().flex().flex_col().gap_3();
+        if alignment_unavailable {
+            body = body.child(alert(
+                AlertKind::Warning,
+                p,
+                div().child("Zero needs compatible marker and motion data. Choose another tracker or check for updates in Devices."),
+            ));
+        }
+        if let Some(operation) = self.state.pending {
+            body = body.child(alert(AlertKind::Info, p, div().child(operation.label())));
+        }
+        if self.state.unsaved {
+            body = body.child(alert(AlertKind::Warning, p, div().child(if self.state.unknown {
+                "Odyssey couldn't confirm the last change, so the zero may be wrong. Zero again before you save."
+            } else {
+                "The zero has changed but isn't saved yet. To keep it, select Save zero."
+            })));
+            let locked = alignment_unavailable || busy || !self.connected || self.state.armed;
+            body = body.child(
+                button("zero-save", "Save zero", ButtonKind::Primary, p)
+                    .disabled(locked || self.state.unknown || self.sight_inputs.is_some())
+                    .on_click(cx.listener(|controls, _, _, cx| {
+                        controls.start_operation(Operation::Save, None, cx);
+                    })),
+            );
+            body = body.child(
+                button(
+                    "zero-reset",
+                    "Undo unsaved changes…",
+                    ButtonKind::Secondary,
+                    p,
+                )
+                .small()
+                .disabled(locked)
+                .on_click(cx.listener(|controls, _, _, cx| {
+                    controls.confirmation = Some(Operation::Reset);
+                    cx.notify();
+                })),
+            );
+        }
+        if let Some(notice) = self.state.notice {
+            body = body.child(div().text_sm().text_color(p.fg_muted).child(notice));
+        }
+        if self.state.armed {
+            body = body.child(alert(AlertKind::Info, p, div().child("Waiting for your shot… Fire at the center of the target. To zero now instead, press the Z key. To stop waiting, press Escape.")))
+                .child(button("zero-cancel-shot", "Stop waiting", ButtonKind::Secondary, p)
+                    .on_click(cx.listener(|controls, _, _, cx| {
+                        controls.state.cancel("Stopped waiting for a shot. The zero is unchanged.");
+                        cx.notify();
+                    })));
+        }
+        if let Some(error) = &self.state.error {
+            let mut content = div().flex().flex_col().gap_2().child(error.clone());
+            if self.state.retry.is_some() {
+                content = content.child(
+                    button("zero-retry", "Try again", ButtonKind::Secondary, p)
+                        .small()
+                        .disabled(alignment_unavailable || busy || !self.connected)
+                        .on_click(cx.listener(|controls, _, _, cx| controls.retry(cx))),
+                );
+            }
+            body = body.child(alert(AlertKind::Danger, p, content));
+        }
+        if let Some(error) = &self.delay_error {
+            body = body.child(alert(
+                AlertKind::Danger,
+                p,
+                div().flex().flex_col().gap_2().child(error.clone()).child(
+                    button(
+                        "zero-reload-delay",
+                        "Reload shot delay",
+                        ButtonKind::Secondary,
+                        p,
+                    )
+                    .small()
+                    .disabled(busy || !self.connected)
+                    .on_click(cx.listener(|controls, _, _, cx| controls.load_shot_delay(cx))),
+                ),
+            ));
+        }
+        if let Some(operation) = self.confirmation {
+            let (question, confirm, keep) = match operation {
+                Operation::Reset => (
+                    "Undo unsaved changes? The tracker goes back to the zero you last saved.",
+                    "Undo changes",
+                    "Cancel",
+                ),
+                _ => (
+                    "Remove this tracker's zero? To keep it removed, select Save zero afterward.",
+                    "Remove zero",
+                    "Cancel",
+                ),
+            };
+            body = body.child(alert(
+                AlertKind::Warning,
+                p,
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(question)
+                    .child(
+                        button("zero-confirm", confirm, ButtonKind::Danger, p)
+                            .small()
+                            .disabled(busy || !self.connected)
+                            .on_click(cx.listener(move |controls, _, _, cx| {
+                                controls.start_operation(operation, None, cx);
+                            })),
+                    )
+                    .child(
+                        button("zero-cancel-confirm", keep, ButtonKind::Secondary, p)
+                            .small()
+                            .on_click(cx.listener(|controls, _, _, cx| {
+                                controls.confirmation = None;
+                                cx.notify();
+                            })),
+                    ),
+            ));
+        } else {
+            body = body.child(
+                button("zero-clear", "Remove zero…", ButtonKind::Ghost, p)
+                    .small()
+                    .disabled(alignment_unavailable || busy || !self.connected || self.state.armed)
+                    .on_click(cx.listener(|controls, _, _, cx| controls.ask_to_remove(cx))),
+            );
+        }
+        body.child(self.mount(busy, alignment_unavailable, p, cx))
+    }
+}
+
+impl DeviceControls {
+    /// Where the tracker sits and when it takes a shot. Both are set once for a mount, so they
+    /// stay folded under a summary while zeroing.
+    fn mount(
+        &mut self,
+        busy: bool,
+        alignment_unavailable: bool,
+        p: &Palette,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .border_t_1()
+            .border_color(p.line)
+            .pt_3()
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(p.fg_strong)
+                    .child("Mount and shot timing"),
+            );
+        if !self.mount_open {
+            let muted = |text: String| div().text_sm().text_color(p.fg_muted).child(text);
+            if self.sight_loaded {
+                let (across, height) = position(
+                    self.sight_offset
+                        .unwrap_or_else(|| DEFAULT_SIGHT_ORIGIN.xy().into()),
+                );
+                body = body.child(muted(format!("Tracker: {across}, {height}")));
+            }
+            if self.delay_loaded {
+                body = body.child(muted(format!(
+                    "Shot delay: {} ms",
+                    self.state.shot_delay_ms()
+                )));
+            }
+        }
+        body = body.child(
+            button(
+                "zero-mount",
+                if self.mount_open {
+                    "Hide sight offset and shot delay"
+                } else {
+                    "Change sight offset or shot delay"
+                },
+                ButtonKind::Secondary,
+                p,
+            )
+            .small()
+            .on_click(cx.listener(|controls, _, _, cx| {
+                controls.mount_open = !controls.mount_open;
+                // An unfinished offset would block Save zero from out of sight.
+                controls.sight_inputs = None;
+                cx.notify();
+            })),
+        );
+        if !self.mount_open {
+            return body;
+        }
         if self.sight_loaded {
             body = body.child(sight_offset(p, self.sight_offset));
             if let Some([left, below]) = &self.sight_inputs {
@@ -339,183 +530,14 @@ impl Render for DeviceControls {
                 );
             }
         }
-        if alignment_unavailable {
-            body = body.child(alert(
-                AlertKind::Warning,
-                p,
-                div().child("Zero needs compatible marker and motion data. Choose another tracker or check for updates in Devices."),
-            ));
-        }
-        if let Some(operation) = self.state.pending {
-            body = body.child(alert(AlertKind::Info, p, div().child(operation.label())));
-        }
-        if self.state.unsaved {
-            body = body.child(alert(AlertKind::Warning, p, div().child(if self.state.unknown {
-                "Odyssey couldn't confirm the last change, so the zero may be wrong. Zero again before you save."
-            } else {
-                "The zero has changed but isn't saved yet. To keep it, select Save zero."
-            })));
-            body = body.child(
-                button("zero-save", "Save zero", ButtonKind::Primary, p)
-                    .disabled(
-                        alignment_unavailable
-                            || busy
-                            || !self.connected
-                            || self.state.unknown
-                            || self.sight_inputs.is_some()
-                            || self.state.armed,
-                    )
-                    .on_click(cx.listener(|controls, _, _, cx| {
-                        controls.start_operation(Operation::Save, None, cx);
-                    })),
-            );
-        }
-        if let Some(notice) = self.state.notice {
-            body = body.child(div().text_sm().text_color(p.fg_muted).child(notice));
-        }
-        if self.state.armed {
-            body = body.child(alert(AlertKind::Info, p, div().child("Waiting for your shot… Fire at the center of the target. To zero now instead, press the Z key. To stop waiting, press Escape.")))
-                .child(button("zero-cancel-shot", "Stop waiting", ButtonKind::Secondary, p)
-                    .on_click(cx.listener(|controls, _, _, cx| {
-                        controls.state.cancel("Stopped waiting for a shot. The zero is unchanged.");
-                        cx.notify();
-                    })));
-        }
-        if let Some(error) = &self.state.error {
-            let mut content = div().flex().flex_col().gap_2().child(error.clone());
-            if self.state.retry.is_some() {
-                content = content.child(
-                    button("zero-retry", "Try again", ButtonKind::Secondary, p)
-                        .small()
-                        .disabled(alignment_unavailable || busy || !self.connected)
-                        .on_click(cx.listener(|controls, _, _, cx| controls.retry(cx))),
-                );
-            }
-            body = body.child(alert(AlertKind::Danger, p, content));
-        }
-        if let Some(error) = &self.delay_error {
-            body = body.child(alert(
-                AlertKind::Danger,
-                p,
-                div().flex().flex_col().gap_2().child(error.clone()).child(
-                    button(
-                        "zero-reload-delay",
-                        "Reload shot delay",
-                        ButtonKind::Secondary,
-                        p,
-                    )
-                    .small()
-                    .disabled(busy || !self.connected)
-                    .on_click(cx.listener(|controls, _, _, cx| controls.load_shot_delay(cx))),
-                ),
-            ));
-        }
-        body = body.child(
-            button(
-                "zero-advanced",
-                if self.advanced {
-                    "Hide advanced settings"
-                } else {
-                    "Advanced settings"
-                },
-                ButtonKind::Ghost,
-                p,
-            )
-            .small()
-            .on_click(cx.listener(|controls, _, _, cx| {
-                controls.advanced = !controls.advanced;
-                controls.confirmation = None;
-                cx.notify();
-            })),
+        body = body.child(self.shot_delay_row(p, cx)).child(
+            div()
+                .text_sm()
+                .text_color(p.fg_muted)
+                .child("Odyssey reads your aim this many milliseconds before each shot."),
         );
-        if self.advanced {
-            body = body
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(p.fg_muted)
-                        .child("Odyssey reads your aim this many milliseconds before each shot."),
-                )
-                .child(self.shot_delay_row(p, cx))
-                .child({
-                    let mut actions = div().flex().flex_wrap().gap_2();
-                    if self.state.unsaved {
-                        actions = actions.child(
-                            button(
-                                "zero-reset",
-                                "Undo unsaved changes…",
-                                ButtonKind::Secondary,
-                                p,
-                            )
-                            .small()
-                            .disabled(
-                                alignment_unavailable
-                                    || busy
-                                    || !self.connected
-                                    || self.state.armed,
-                            )
-                            .on_click(cx.listener(
-                                |controls, _, _, cx| {
-                                    controls.confirmation = Some(Operation::Reset);
-                                    cx.notify();
-                                },
-                            )),
-                        );
-                    }
-                    actions.child(
-                        button("zero-clear", "Remove zero…", ButtonKind::Secondary, p)
-                            .small()
-                            .disabled(
-                                alignment_unavailable
-                                    || busy
-                                    || !self.connected
-                                    || self.state.armed,
-                            )
-                            .on_click(cx.listener(|controls, _, _, cx| controls.ask_to_remove(cx))),
-                    )
-                });
-            if let Some(notice) = self.delay_notice {
-                body = body.child(div().text_sm().text_color(p.fg_muted).child(notice));
-            }
-        }
-        if let Some(operation) = self.confirmation {
-            let (question, confirm, keep) = match operation {
-                Operation::Reset => (
-                    "Undo unsaved changes? The tracker goes back to the zero you last saved.",
-                    "Undo changes",
-                    "Cancel",
-                ),
-                _ => (
-                    "Remove this tracker's zero? To keep it removed, select Save zero afterward.",
-                    "Remove zero",
-                    "Cancel",
-                ),
-            };
-            body = body.child(alert(
-                AlertKind::Warning,
-                p,
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(question)
-                    .child(
-                        button("zero-confirm", confirm, ButtonKind::Danger, p)
-                            .small()
-                            .disabled(busy || !self.connected)
-                            .on_click(cx.listener(move |controls, _, _, cx| {
-                                controls.start_operation(operation, None, cx);
-                            })),
-                    )
-                    .child(
-                        button("zero-cancel-confirm", keep, ButtonKind::Secondary, p)
-                            .small()
-                            .on_click(cx.listener(|controls, _, _, cx| {
-                                controls.confirmation = None;
-                                cx.notify();
-                            })),
-                    ),
-            ));
+        if let Some(notice) = self.delay_notice {
+            body = body.child(div().text_sm().text_color(p.fg_muted).child(notice));
         }
         body
     }

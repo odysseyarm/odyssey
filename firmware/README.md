@@ -57,7 +57,7 @@ bootloader they carry, so Desktop installs it first.
 ### Read USB startup diagnostics
 
 To read startup status from a USB-connected ATS Lite1, Legacy ATS Lite,
-Odyssey Dongle, or Odyssey Marker Control Board, select **Devices** >
+Odyssey Dongle, or Odyssey Marker Control Board, select **Settings** >
 **Show USB diagnostics** in Odyssey Desktop. To copy the report for
 troubleshooting, select **Copy report**.
 
@@ -395,7 +395,8 @@ and the LED **green**. Press it again to turn them off. The application ignores
 a button held through startup until you release it.
 
 The standard build leaves out Bluetooth. No button sequence enables it. Desktop
-shows the board on Devices for USB diagnostics and firmware updates. During
+shows the board on Devices for firmware updates and reads it in USB diagnostics
+under Settings. During
 calibration, turn the markers on by hand. The USB DFU bootloader blinks white.
 
 ### Bluetooth development boards

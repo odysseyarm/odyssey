@@ -445,9 +445,9 @@ impl Render for SensorSettings {
             .cursor_pointer()
             .hover(|style| style.text_color(palette.accent_ink))
             .child(if self.is_open {
-                "▾ Hide tracker settings"
+                "▾ Hide camera and shot detection"
             } else {
-                "▸ Tracker settings"
+                "▸ Camera and shot detection"
             })
             .on_click(cx.listener(|this, _, _, cx| {
                 this.is_open = !this.is_open;

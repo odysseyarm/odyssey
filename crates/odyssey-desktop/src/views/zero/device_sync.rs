@@ -143,7 +143,7 @@ impl ZeroView {
         }
         let Some(screen) = workspace.calibrations.get(&self.monitor) else {
             return if workspace.saved_calibration_ids.is_empty() {
-                "This display isn't calibrated yet. Go back to Setup and select Calibrate screen."
+                "This display isn't calibrated yet. Go back to Setup and calibrate it."
             } else {
                 "This display isn't calibrated yet. Go back to Setup, then calibrate it or choose the display you calibrated."
             };

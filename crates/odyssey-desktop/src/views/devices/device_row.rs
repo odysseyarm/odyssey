@@ -1,11 +1,11 @@
-//! A single row in the connected devices list.
+//! A connected device: its name, firmware, battery and settings.
 //!
 //! An entity of its own so the rename field and the settings panels keep their
 //! state while the device list around them changes.
 
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, AppContext as _, Context, Entity,
+    Animation, AnimationExt as _, AnyElement, AppContext as _, Context, Div, Entity,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled, Subscription, Window, div, pulsating_between, px,
 };
@@ -14,6 +14,7 @@ use odyssey_hub_common::device::{
 };
 
 use super::firmware_state::FirmwareManifestModel;
+use super::pairing::{BondsChanged, BondsPanel, PairTarget, PairingControls};
 use crate::components::firmware_update::{
     FirmwareUpdateManager, UpdateTicker, device_firmware_update,
 };
@@ -23,19 +24,10 @@ use crate::components::ui::{ButtonKind, button};
 use crate::hub::Hub;
 use crate::runtime;
 use crate::theme::{self, MOTION_STATUS_PULSE, Palette, RADIUS};
-use crate::views::device_label::{format_address, gate_message};
+use crate::views::device_label::{can_pair, format_address, gate_message, transport_name};
 
 /// The firmware version shown for a device until it reports its own.
 const UNKNOWN_FIRMWARE_VERSION: [u32; 3] = [0, 0, 0];
-
-pub(super) fn transport_name(transport: Transport) -> &'static str {
-    match transport {
-        Transport::Usb => "USB",
-        Transport::UsbMux => "Bluetooth",
-        Transport::UdpMux => "Network",
-        Transport::Unknown => "Unknown",
-    }
-}
 
 /// What to add after the transport name when the device is reached some other
 /// way than the name says.
@@ -55,6 +47,9 @@ pub(super) struct ConnectedDeviceRow {
     is_updating: bool,
     sensor_settings: Entity<SensorSettings>,
     transport_panel: Entity<TransportModePanel>,
+    pairing: Entity<PairingControls>,
+    /// Read from the tracker the first time its settings open.
+    bonds: Option<Entity<BondsPanel>>,
     image_viewer: Entity<ImageViewer>,
     /// The rename field. Shown only while `editing`.
     name_input: Entity<InputState>,
@@ -62,7 +57,7 @@ pub(super) struct ConnectedDeviceRow {
     renamed: bool,
     rename_error: Option<String>,
     rename_pending: bool,
-    details_open: bool,
+    settings_open: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -82,10 +77,19 @@ impl ConnectedDeviceRow {
         let image_viewer = cx.new(|cx| ImageViewer::new(device.clone(), is_updating, cx));
         let (_, ticker): (_, Entity<UpdateTicker>) = FirmwareUpdateManager::global(cx);
 
+        let pairing =
+            cx.new(|cx| PairingControls::new(hub.clone(), PairTarget::Device(device.clone()), cx));
+
         let subscriptions = vec![
             // Battery and the net core reading arrive through the hub.
             cx.observe(&hub, |_, _, cx| cx.notify()),
             cx.observe(&manifest, |_, _, cx| cx.notify()),
+            cx.observe(&pairing, |_, _, cx| cx.notify()),
+            cx.subscribe(&pairing, |this, _, _: &BondsChanged, cx| {
+                if let Some(bonds) = &this.bonds {
+                    bonds.update(cx, BondsPanel::refresh);
+                }
+            }),
             cx.observe(&ticker, |this, _, cx| this.refresh_updating(cx)),
             cx.subscribe_in(&name_input, window, |this, _, event: &InputEvent, _, cx| {
                 if matches!(event, InputEvent::PressEnter { .. }) {
@@ -101,18 +105,32 @@ impl ConnectedDeviceRow {
             is_updating,
             sensor_settings,
             transport_panel,
+            pairing,
+            bonds: None,
             image_viewer,
             name_input,
             editing: false,
             renamed: false,
             rename_error: None,
             rename_pending: false,
-            details_open: false,
+            settings_open: false,
             _subscriptions: subscriptions,
         }
     }
 
+    pub(super) fn pairing(&self) -> Entity<PairingControls> {
+        self.pairing.clone()
+    }
+
     pub(super) fn set_device(&mut self, device: Device, cx: &mut Context<'_, Self>) {
+        if self.device != device {
+            self.pairing.update(cx, |pairing, _| {
+                pairing.retarget(PairTarget::Device(device.clone()));
+            });
+            if let Some(bonds) = &self.bonds {
+                bonds.update(cx, |bonds, cx| bonds.set_device(device.clone(), cx));
+            }
+        }
         self.device = device.clone();
         self.sensor_settings
             .update(cx, |panel, cx| panel.set_device(device.clone(), cx));
@@ -131,6 +149,21 @@ impl ConnectedDeviceRow {
             let device = self.device.clone();
             self.image_viewer
                 .update(cx, |viewer, cx| viewer.set_state(device, is_updating, cx));
+        }
+        cx.notify();
+    }
+
+    fn toggle_settings(&mut self, cx: &mut Context<'_, Self>) {
+        self.settings_open = !self.settings_open;
+        if self.settings_open {
+            if let Some(bonds) = &self.bonds {
+                bonds.update(cx, BondsPanel::refresh);
+            } else if can_pair(&self.device) {
+                let (hub, device) = (self.hub.clone(), self.device.clone());
+                let bonds = cx.new(|cx| BondsPanel::new(hub, device, cx));
+                cx.observe(&bonds, |_, _, cx| cx.notify()).detach();
+                self.bonds = Some(bonds);
+            }
         }
         cx.notify();
     }
@@ -332,7 +365,6 @@ impl Render for ConnectedDeviceRow {
             &self.manager,
             self.hub.read(cx).client(),
             p,
-            self.details_open,
         );
 
         let mut row = div()
@@ -396,39 +428,57 @@ impl Render for ConnectedDeviceRow {
             return row;
         }
         row = row.child(
-            button(
-                ("device-details", cx.entity_id()),
-                if self.details_open {
-                    "Hide advanced settings"
-                } else {
-                    "Advanced settings"
-                },
-                ButtonKind::Secondary,
-                p,
-            )
-            .small()
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.details_open = !this.details_open;
-                cx.notify();
-            })),
+            div().flex().child(
+                button(
+                    ("device-settings", cx.entity_id()),
+                    if self.settings_open {
+                        "Hide settings"
+                    } else {
+                        "Settings"
+                    },
+                    ButtonKind::Secondary,
+                    p,
+                )
+                .small()
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_settings(cx))),
+            ),
         );
-        if self.details_open {
-            let mut details = div().flex().flex_col().gap_2().child(
-                div()
-                    .text_xs()
-                    .text_color(p.fg_muted)
-                    .child("These settings are for troubleshooting. Changing how the tracker connects restarts it."),
-            );
-            details = details.child(
-                div()
-                    .text_xs()
-                    .text_color(p.fg_muted)
-                    .child(format!("Address: {}", format_address(device.uuid))),
-            );
-            if device.dfu != DfuMode::Application || device.control {
-                details = details.child(self.image_viewer.clone());
+        if self.settings_open {
+            row = row.child(self.settings(p, cx));
+        }
+        row
+    }
+}
+
+impl ConnectedDeviceRow {
+    /// What it pairs with and how it connects, then its camera and shot detection.
+    fn settings(&self, p: &Palette, cx: &mut Context<'_, Self>) -> Div {
+        let device = &self.device;
+        let mut settings = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .border_t_1()
+            .border_color(p.line)
+            .pt_3();
+        if let Some(bonds) = &self.bonds {
+            let (forget_all, status) = self.pairing.update(cx, |pairing, cx| {
+                (pairing.forget_all(p, cx), pairing.status().to_owned())
+            });
+            settings = settings.child(bonds.clone());
+            if bonds.read(cx).offers_forget_all() {
+                settings = settings.child(forget_all);
             }
-            row = row.child(details.child(self.transport_panel.clone()).child(
+            if !status.is_empty() {
+                settings = settings.child(div().text_xs().text_color(p.fg_muted).child(status));
+            }
+        }
+        settings = settings.child(self.transport_panel.clone());
+        if device.dfu != DfuMode::Application || device.control {
+            settings = settings.child(self.image_viewer.clone());
+        }
+        settings
+            .child(
                 if device.availability.camera_settings == Availability::Unavailable {
                     div()
                         .text_sm()
@@ -440,8 +490,12 @@ impl Render for ConnectedDeviceRow {
                 } else {
                     self.sensor_settings.clone().into_any_element()
                 },
-            ));
-        }
-        row
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(p.fg_muted)
+                    .child(format!("Address: {}", format_address(device.uuid))),
+            )
     }
 }

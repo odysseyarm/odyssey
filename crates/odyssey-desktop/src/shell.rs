@@ -34,7 +34,6 @@ use crate::{cli, runtime, tray, views, window_visibility};
 enum Page {
     Home,
     Screens,
-    Pairing,
     Accessories,
     Devices,
     Settings,
@@ -49,14 +48,15 @@ impl Page {
         ("Accessories", Self::Accessories),
         ("Settings", Self::Settings),
     ];
+}
 
-    /// The sidebar entry this page belongs to. Pairing has none of its own and is part of Devices.
-    fn section(self) -> Self {
-        match self {
-            Self::Pairing => Self::Devices,
-            page => page,
-        }
-    }
+/// A part of a page that another page links to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Link {
+    /// The pairing steps on Devices.
+    Pairing,
+    /// USB diagnostics in Settings.
+    UsbDiagnostics,
 }
 
 struct Shell {
@@ -67,8 +67,8 @@ struct Shell {
     wizard: Option<Entity<Wizard>>,
     calibration: Option<AnyView>,
     pending_page: Option<Page>,
-    /// The page that opened Pairing, where its Done button goes.
-    pairing_from: Page,
+    /// What the next page opens with.
+    link: Option<Link>,
     /// The window close waits on the leave prompt, or on the calibration still saving.
     close_requested: bool,
     _appearance: Subscription,
@@ -79,7 +79,7 @@ struct Shell {
 
 impl Shell {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let view = Self::build(Page::Home, window, cx);
+        let view = Self::build(Page::Home, None, window, cx);
         Self::around(view, window, cx)
     }
 
@@ -101,7 +101,7 @@ impl Shell {
             wizard: None,
             calibration: None,
             pending_page: None,
-            pairing_from: Page::Home,
+            link: None,
             close_requested: false,
             strip_width: Rc::default(),
             _context: context,
@@ -111,24 +111,25 @@ impl Shell {
 
     /// Builds the page fresh on every visit: pages own background work (BLE
     /// scans, device streams) that has to stop when the user leaves.
-    fn build(page: Page, window: &mut Window, cx: &mut Context<Self>) -> AnyView {
+    fn build(
+        page: Page,
+        link: Option<Link>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyView {
         match page {
-            Page::Home | Page::Devices => {
-                let home = cx.new(|cx| {
-                    if page == Page::Devices {
-                        views::HomeView::devices(window, cx)
-                    } else {
-                        views::HomeView::new(window, cx)
-                    }
-                });
+            Page::Home => {
+                let home = cx.new(|cx| views::HomeView::new(window, cx));
                 cx.subscribe_in(
                     &home,
                     window,
                     |this, _, event: &views::HomeEvent, window, cx| {
                         let page = match event {
-                            views::HomeEvent::Pairing => Page::Pairing,
+                            views::HomeEvent::Pairing => {
+                                this.link = Some(Link::Pairing);
+                                Page::Devices
+                            }
                             views::HomeEvent::Devices => Page::Devices,
-                            views::HomeEvent::Accessories => Page::Accessories,
                             views::HomeEvent::Screens => Page::Screens,
                         };
                         this.navigate(page, window, cx);
@@ -137,17 +138,25 @@ impl Shell {
                 .detach();
                 home.into()
             }
-            Page::Pairing => {
-                let pairing = cx.new(|cx| views::PairingView::new(window, cx));
+            Page::Devices => {
+                let devices =
+                    cx.new(|cx| views::DevicesView::new(link == Some(Link::Pairing), window, cx));
                 cx.subscribe_in(
-                    &pairing,
+                    &devices,
                     window,
-                    |this, _, _: &views::pairing::PairingEvent, window, cx| {
-                        this.navigate(this.pairing_from, window, cx);
+                    |this, _, event: &views::DevicesEvent, window, cx| {
+                        let page = match event {
+                            views::DevicesEvent::Accessories => Page::Accessories,
+                            views::DevicesEvent::UsbDiagnostics => {
+                                this.link = Some(Link::UsbDiagnostics);
+                                Page::Settings
+                            }
+                        };
+                        this.navigate(page, window, cx);
                     },
                 )
                 .detach();
-                pairing.into()
+                devices.into()
             }
             Page::Screens => {
                 let screens = cx.new(|cx| views::ScreensView::new(window, cx));
@@ -162,7 +171,9 @@ impl Shell {
                 screens.into()
             }
             Page::Accessories => cx.new(|cx| views::AccessoriesView::new(window, cx)).into(),
-            Page::Settings => cx.new(|cx| views::SettingsView::new(window, cx)).into(),
+            Page::Settings => cx
+                .new(|cx| views::SettingsView::new(link == Some(Link::UsbDiagnostics), cx))
+                .into(),
         }
     }
 
@@ -186,11 +197,8 @@ impl Shell {
             cx.notify();
             return;
         }
-        if page == Page::Pairing {
-            self.pairing_from = self.page;
-        }
         self.page = page;
-        self.view = Self::build(page, window, cx);
+        self.view = Self::build(page, self.link.take(), window, cx);
         cx.notify();
     }
 
@@ -279,7 +287,7 @@ impl Render for Shell {
         let links = Page::ALL.into_iter().fold(
             div().flex().flex_col().gap_1().text_sm(),
             |links, (label, page)| {
-                let active = self.page.section() == page;
+                let active = self.page == page;
                 links.child(
                     div()
                         .id(label)

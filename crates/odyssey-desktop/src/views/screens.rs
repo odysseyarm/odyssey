@@ -16,6 +16,7 @@ use gpui::{
 };
 use group_editor::GroupEditor;
 use odyssey_common::MarkerPower;
+use odyssey_hub_common::accessory::AccessoryType;
 use odyssey_hub_server_interface::ExposureMode;
 
 use crate::components::marker_power;
@@ -237,7 +238,23 @@ impl ScreensView {
         })
     }
 
-    /// Every calibrated screen, the groups it is in, and its earlier calibrations.
+    /// The marker boards that light a screen, by name.
+    fn marker_boards(&self, id: u8, cx: &Context<Self>) -> Option<String> {
+        let hub = self.hub.read(cx);
+        let mut names: Vec<&str> = hub
+            .accessories
+            .values()
+            .filter(|(info, _)| {
+                info.ty == AccessoryType::MarkerControlBoard && info.screen_id == Some(id)
+            })
+            .map(|(info, _)| info.name.as_str())
+            .collect();
+        names.sort_unstable();
+        (!names.is_empty()).then(|| format!("Marker board: {}", names.join(", ")))
+    }
+
+    /// Every calibrated screen, the groups it is in, its marker board, and its earlier
+    /// calibrations.
     fn screens_card(
         &self,
         screens: &[(u8, MarkerPower)],
@@ -267,33 +284,38 @@ impl ScreensView {
                     names.join(", ")
                 ))
             };
-            card =
-                card.child(
-                    div()
-                        .id(("calibrated-screen", usize::from(*id)))
-                        .anchor_scroll((self.linked == Some(*id)).then(|| self.linked_row.clone()))
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .when(index > 0, |row| {
-                            row.border_t_1().border_color(p.line).pt_3()
-                        })
-                        .child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .items_center()
-                                .justify_between()
-                                .gap_2()
-                                .child(div().min_w_0().child(self.screen_name(*id, cx)).child(
-                                    place.text_sm().when(!names.is_empty(), |place| {
+            card = card.child(
+                div()
+                    .id(("calibrated-screen", usize::from(*id)))
+                    .anchor_scroll((self.linked == Some(*id)).then(|| self.linked_row.clone()))
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .when(index > 0, |row| {
+                        row.border_t_1().border_color(p.line).pt_3()
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .child(self.screen_name(*id, cx))
+                                    .child(place.text_sm().when(!names.is_empty(), |place| {
                                         place.text_color(p.fg_muted)
-                                    }),
-                                ))
-                                .child(self.history_button(*id, p, cx)),
-                        )
-                        .children(self.history(*id, p, cx)),
-                );
+                                    }))
+                                    .children(self.marker_boards(*id, cx).map(|boards| {
+                                        div().text_sm().text_color(p.fg_muted).child(boards)
+                                    })),
+                            )
+                            .child(self.history_button(*id, p, cx)),
+                    )
+                    .children(self.history(*id, p, cx)),
+            );
         }
         card
     }

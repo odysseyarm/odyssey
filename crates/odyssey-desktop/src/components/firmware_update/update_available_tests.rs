@@ -58,7 +58,6 @@ impl Render for OfferPreview {
                 &manager,
                 None,
                 &p,
-                false,
             ));
         }
         card.child(update_available(

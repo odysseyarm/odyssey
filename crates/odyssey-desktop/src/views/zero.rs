@@ -119,6 +119,7 @@ impl ZeroView {
     fn new(monitor: MonitorKey, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let hub = cx.global::<HubHandle>().0.clone();
         let workspace = cx.global::<WorkspaceHandle>().0.clone();
+        window.set_window_title("Zero tracker");
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         let this = cx.entity().downgrade();
@@ -287,11 +288,26 @@ impl Render for ZeroView {
             .occlude()
             .bg(p.surface).text_color(p.fg)
             .child(card_title(p, "Zero tracker"))
-            .child(div().text_sm().text_color(p.fg_muted).child("Aim at the center and press Z to zero without firing. You can also fire while Keep zeroing on each shot is checked. When the red crosshair stays on the center, select Save zero."))
+            .child(div().text_sm().text_color(p.fg_muted).child("Zeroing makes the red crosshair match where you aim. When the crosshair stays on the center, select Save zero."))
             .child(button("zero-return", "Back to Setup", ButtonKind::Ghost, p).small()
                 .on_click(cx.listener(|zero, _, window, cx| zero.request_close(window, cx))));
-        for device in self.devices.iter().filter(|device| device.events_connected) {
+        let connected: Vec<_> = self
+            .devices
+            .iter()
+            .filter(|device| device.events_connected)
+            .collect();
+        for device in &connected {
             let uuid = device.uuid;
+            // With one tracker there is nothing to switch.
+            if connected.len() == 1 && self.selected_device == Some(uuid) {
+                sidebar = sidebar.child(
+                    div()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(p.fg_strong)
+                        .child(crate::views::device_label_in(device, &self.devices)),
+                );
+                continue;
+            }
             sidebar = sidebar.child(
                 button(
                     (
