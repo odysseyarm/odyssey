@@ -32,6 +32,9 @@ use crate::dataset::ScenePose;
 
 pub(crate) type Registers = BTreeMap<(u8, u8), u8>;
 
+const NETCORE: FirmwareVersion = FirmwareVersion::Stable { core: [0, 1, 0] };
+const BOOTLOADER: FirmwareVersion = FirmwareVersion::Stable { core: [0, 0, 6] };
+
 const GRAVITY_M_S2: f64 = 9.80665;
 /// Untimed poses further apart than this are a series of stops: the unit
 /// jumps to each.
@@ -588,8 +591,17 @@ impl Unit {
         }
     }
 
+    const fn firmware_version(&self) -> FirmwareVersion {
+        FirmwareVersion::Stable {
+            core: match self.sensor_model {
+                SensorModel::Pag7665qn => [0, 1, 24],
+                SensorModel::Paj7025 => [0, 1, 25],
+            },
+        }
+    }
+
     /// Features the simulated firmware has. No OTA: the simulator has no update slot to stage
-    /// an image in, and the firmware identity property is not modelled.
+    /// an image in.
     const CAPABILITIES: Capabilities = Capabilities::BATTERY_STREAM
         .union(Capabilities::NETCORE_VERSION)
         .union(Capabilities::AUTO_TRANSPORT)
@@ -597,22 +609,27 @@ impl Unit {
         .union(Capabilities::BOND_MANAGEMENT)
         .union(Capabilities::DERIVED_BLE_ADDRESS)
         .union(Capabilities::MARKER_HINT)
-        .union(Capabilities::DEVICE_CONTROL);
+        .union(Capabilities::DEVICE_CONTROL)
+        .union(Capabilities::FIRMWARE_IDENTITY);
 
     fn hello(&self, link: Link) -> Hello {
         let max_message = match link {
             Link::Usb => USB_TRANSFER,
             Link::Ble => BLE_SDU,
         };
-        Hello::new(
+        let mut hello = Hello::new(
             DeviceKind::Tracker,
             self.product_id() as u16,
             self.uuid,
-            FirmwareVersion::Unknown,
+            self.firmware_version(),
             Self::CAPABILITIES,
             max_message as u16,
-        )
+        );
+        hello.netcore_version = NETCORE;
+        hello.bootloader_version = BOOTLOADER;
+        hello
     }
+
     fn negotiated(&self, link: Link) -> bool {
         match link {
             Link::Usb => self.usb_negotiated,
@@ -625,9 +642,10 @@ impl Unit {
             PropId::Uuid => Prop::Uuid(self.uuid),
             PropId::ProductId => Prop::ProductId(self.product_id() as u16),
             PropId::Name => Prop::Name(DeviceName::from_str_lossy(&self.name)),
-            PropId::NetCoreVersion => Prop::NetCoreVersion(FirmwareVersion::Unknown),
-            PropId::BootloaderVersion => Prop::BootloaderVersion(FirmwareVersion::Unknown),
-            PropId::FirmwareVersion | PropId::Unknown(_) => return Err(Error::Unsupported),
+            PropId::NetCoreVersion => Prop::NetCoreVersion(NETCORE),
+            PropId::BootloaderVersion => Prop::BootloaderVersion(BOOTLOADER),
+            PropId::FirmwareVersion => Prop::FirmwareVersion(self.firmware_version()),
+            PropId::Unknown(_) => return Err(Error::Unsupported),
         })
     }
 
@@ -726,7 +744,11 @@ impl Unit {
             }
             Request::ReadProp(id) => Response::Prop(self.prop(id)?),
             Request::GetTransportMode | Request::SetTransportMode(_) => {
-                Response::TransportMode(TransportMode::Usb)
+                Response::TransportMode(if self.plugged {
+                    TransportMode::Usb
+                } else {
+                    TransportMode::Ble
+                })
             }
             Request::ReadConfig(id) => Response::Config(
                 self.configs

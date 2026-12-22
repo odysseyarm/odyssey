@@ -32,7 +32,7 @@ const MARKER_VIEW_INTERVAL: std::time::Duration = std::time::Duration::from_mill
 use super::HubServer;
 use super::accessory_info::accept;
 use super::device_uuid::{requested_uuid, uuid_from_bytes};
-use super::hub_server::SUBSCRIPTION_BUFFER;
+use super::hub_server::{SUBSCRIPTION_BUFFER, save_accessory_info};
 use super::rpc_error::RpcError;
 use super::service::{ok_empty, request_byte, tracking_event_from_proto};
 use crate::accessories::ResetMarkerModeError;
@@ -487,11 +487,9 @@ impl Internal for HubServer {
         let _guard = self.accessory_config_lock.lock().await;
         let mut incoming = self.accessory_info_sender.borrow().clone();
         incoming.insert(address, info);
-        common::config::accessory_map_save_async(&incoming)
-            .await
-            .map_err(|error| {
-                Status::internal(format!("failed to save accessory info map: {error}"))
-            })?;
+        save_accessory_info(&incoming).await.map_err(|error| {
+            Status::internal(format!("failed to save accessory info map: {error}"))
+        })?;
         self.merge_accessory_info(incoming.clone());
         self.accessory_info_sender.send_replace(incoming);
         let _ = self
