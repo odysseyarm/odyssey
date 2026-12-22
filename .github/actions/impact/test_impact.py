@@ -44,6 +44,13 @@ name='f'
 path = "../../crates/odyssey-protocol"
 """,
     "sdk/odyssey-hub-client-uniffi/Cargo.toml": "[package]\nname='u'\n[workspace]\n",
+    "firmware/ble-sim/Cargo.toml": """
+[package]
+name='b'
+[dependencies]
+marker-control-board = { path = "../marker-control-board" }
+""",
+    "firmware/marker-control-board/Cargo.toml": "[package]\nname='c'\n",
 }
 
 
@@ -131,6 +138,9 @@ class SelectionTests(unittest.TestCase):
 
     def test_ota_receiver_changes_run_protocol_checks(self) -> None:
         self.assertIn("protocols", select("firmware/better-ota/src/receiver.rs"))
+
+    def test_marker_board_changes_build_the_pairing_simulator(self) -> None:
+        self.assertIn("protocols", select("firmware/marker-control-board/src/link.rs"))
 
     def test_an_sdk_change_stays_inside_that_sdk(self) -> None:
         self.assertEqual(

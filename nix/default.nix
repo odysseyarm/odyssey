@@ -281,6 +281,7 @@ in
             nativeBuildInputs = [
               (pkgs.python3.withPackages (ps: [
                 ps.mypy
+                ps.pytest
               ]))
             ];
           }

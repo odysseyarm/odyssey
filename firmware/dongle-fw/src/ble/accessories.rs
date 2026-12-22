@@ -15,16 +15,13 @@ use odyssey_protocol::accessory::{
     self as wire, ACCESSORY_CAPACITY, Command, Completion, Error, Event, Profile, Reply, Request,
 };
 use odyssey_protocol::marker_control;
-use odyssey_protocol::v1::frame::Writer;
-use odyssey_protocol::v1::rpc::{WireKey, single_reply, tracker_endpoints};
+use odyssey_protocol::v1::rpc::WireKey;
 use odyssey_protocol::v1::{
-    DeviceKind, DongleResponse, DongleToHost, Error as WireError, HostHello, HostMsg,
-    MAX_HELLO_TRANSFER, MAX_OTA_FRAME, MarkerOtaExchange, MarkerOtaReply,
-    Request as TrackerRequest,
+    DongleResponse, DongleToHost, Error as WireError, MarkerOtaExchange, MarkerOtaReply,
 };
 use trouble_host::prelude::{
     Address, BdAddr, BleHostError, Characteristic, ConnectConfig, Connection, ConnectionEvent,
-    GattClient, RequestedConnParams, ScanConfig, SecurityLevel, ServiceHandle, Stack, Uuid,
+    GattClient, RequestedConnParams, ScanConfig, ServiceHandle, Stack, Uuid,
 };
 
 use crate::host::Link;
@@ -510,48 +507,16 @@ async fn secure_marker(
     slot: usize,
     token: u64,
 ) -> Result<(), Error> {
-    let old_bond = settings
+    let known = settings
         .get_accessory_bond(peer.address.addr.into_inner())
         .await
         .filter(|b| b.is_bonded && b.security_level > 0);
-    if !enroll && old_bond.is_none() {
-        return Err(Error::Security);
+    if let Some(bond) = marker_link::secure(conn, enroll, known.as_ref()).await? {
+        crate::storage::persist_accessory_bond(bond, slot, token)
+            .await
+            .map_err(|_| Error::BondStorage)?;
     }
-    conn.set_bondable(enroll).map_err(|_| Error::Security)?;
-    conn.request_security().map_err(|_| Error::Security)?;
-    loop {
-        match conn.next().await {
-            ConnectionEvent::PairingComplete {
-                security_level,
-                bond,
-            } => {
-                if security_level == SecurityLevel::NoEncryption {
-                    return Err(Error::Security);
-                }
-                if let Some(bond) = bond {
-                    if !bond.is_bonded {
-                        return Err(Error::Security);
-                    }
-                    let bond = super::security::bonddata_from_info(&bond);
-                    if enroll {
-                        crate::storage::persist_accessory_bond(bond, slot, token)
-                            .await
-                            .map_err(|_| Error::BondStorage)?;
-                    } else if !old_bond
-                        .is_some_and(|old| old.ltk == bond.ltk && old.bd_addr == bond.bd_addr)
-                    {
-                        return Err(Error::Security);
-                    }
-                } else if enroll || old_bond.is_none() {
-                    return Err(Error::Security);
-                }
-                return Ok(());
-            }
-            ConnectionEvent::PairingFailed(_) => return Err(Error::Security),
-            ConnectionEvent::Disconnected { .. } => return Err(Error::Disconnected),
-            _ => {}
-        }
-    }
+    Ok(())
 }
 
 /// Finds the marker board's OTA characteristic. `Ok(None)` means the board predates radio OTA.
@@ -570,55 +535,6 @@ async fn find_ota_characteristic(
         Err(BleHostError::BleHost(trouble_host::Error::NotFound)) => Ok(None),
         Err(_) => Err(Error::Gatt),
     }
-}
-
-/// Returns whether the board is update-only, the largest OTA frame its link carries, and the
-/// firmware identity the board reported.
-async fn negotiate_marker(
-    client: &GattClient<'_, crate::Controller, crate::Pool, 4>,
-    service: &ServiceHandle,
-) -> Result<(bool, u16, odyssey_protocol::FirmwareVersion), Error> {
-    let characteristic: Characteristic<u8> = client
-        .characteristic_by_uuid(
-            service,
-            &Uuid::from(u128::from_be_bytes(marker_control::HELLO_UUID)),
-        )
-        .await
-        .map_err(|_| Error::Gatt)?;
-    let mut request = [0; MAX_HELLO_TRANSFER];
-    let mut writer = Writer::new(&mut request, MAX_HELLO_TRANSFER);
-    writer
-        .push(&HostMsg::Request {
-            id: 1,
-            body: TrackerRequest::Hello(HostHello::CURRENT),
-        })
-        .map_err(|_| Error::Gatt)?;
-    client
-        .write_characteristic(&characteristic, writer.finish())
-        .await
-        .map_err(|_| Error::Gatt)?;
-
-    let mut response = [0; MAX_HELLO_TRANSFER];
-    let len = client
-        .read_characteristic(&characteristic, &mut response)
-        .await
-        .map_err(|_| Error::Gatt)?;
-    let Some(Ok(hello)) = single_reply::<tracker_endpoints::HelloEp>(&response[..len], 1) else {
-        return Err(Error::Gatt);
-    };
-    if hello.kind != DeviceKind::MarkerBoard {
-        return Err(Error::Gatt);
-    }
-    let max_frame = hello
-        .max_message
-        .clamp(marker_control::MAX_OTA_WRITE as u16, MAX_OTA_FRAME as u16);
-    if hello.protocol_compatibility().is_eq() {
-        return Ok((false, max_frame, hello.firmware_version));
-    }
-    if hello.ota_revision != odyssey_protocol::OTA_PROTOCOL_REVISION {
-        return Err(Error::Gatt);
-    }
-    Ok((true, max_frame, hello.firmware_version))
 }
 
 #[embassy_executor::task(pool_size = ACCESSORY_CAPACITY)]
@@ -709,10 +625,16 @@ async fn accessory_session(
                 .await
                 .map_err(|_| Error::Timeout)??;
             let mut listener = if peer.profile == Profile::MarkerControlBoard {
-                (marker_update_only, ota_frame, marker_version) =
-                    with_timeout(Duration::from_secs(5), negotiate_marker(&client, &service))
-                        .await
-                        .map_err(|_| Error::Timeout)??;
+                marker_link::Negotiated {
+                    update_only: marker_update_only,
+                    ota_frame,
+                    firmware_version: marker_version,
+                } = with_timeout(
+                    Duration::from_secs(5),
+                    marker_link::negotiate(&client, &service),
+                )
+                .await
+                .map_err(|_| Error::Timeout)??;
                 if !marker_update_only {
                     with_timeout(
                         Duration::from_secs(5),
@@ -987,15 +909,10 @@ async fn accessory_session(
         }
     });
     let disconnect_result = if let Some(connection) = conn.borrow_mut().take() {
-        connection.disconnect();
-        with_timeout(Duration::from_secs(3), async {
-            while connection.is_connected() {
-                embassy_time::Timer::after_millis(5).await;
-            }
-        })
-        .await
-        .map(|()| Reply::Done())
-        .map_err(|_| Error::Timeout)
+        with_timeout(Duration::from_secs(3), marker_link::close(&connection))
+            .await
+            .map(|()| Reply::Done())
+            .map_err(|_| Error::Timeout)
     } else {
         Ok(Reply::Done())
     };
@@ -1014,7 +931,7 @@ async fn accessory_session(
             }
         }
         if let Some(bond) = saved {
-            let _ = stack.add_bond_information(super::security::info_from_bonddata(&bond));
+            let _ = stack.add_bond_information(marker_link::bond_information(&bond));
         }
     }
     SESSIONS.lock(|s| {

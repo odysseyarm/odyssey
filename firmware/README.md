@@ -214,6 +214,11 @@ image is installed; check that the device re-enumerates instead.
 
 ## Test rig power control
 
+On both ATS Lites, a 304 ms press of the power button turns the unit on. To turn
+it off, release the button, then press it for another 304 ms. The unit powers
+off when you let go. The PMIC sets the hold time for waking from ship mode, and
+the application uses the same value everywhere else.
+
 `wake-lite1` and `off-lite1` power a Lite1 on and off when it sits on a YKUSH3
 port with an SWD probe attached:
 
@@ -481,6 +486,35 @@ The lease limits stale demand after a host failure. A host keeps its stale OS
 bond when a board is enrolled elsewhere, so forget the board in the OS before
 you enroll it again. Desktop connects to a board only while its screen has demand or
 during enrollment, and it disconnects after acknowledging OFF.
+
+### Pairing simulation
+
+`ble-sim` runs the board's Bluetooth code (`marker-control-board`, feature
+`link`) and the dongle's handshake (`marker-link`) as two Linux processes on a
+simulated radio. The test enrolls the board and then checks that it refuses a
+stranger, survives a power cut, follows mode and demand writes, installs an
+update, and forgets a cleared bond. It runs once with a fixed dongle address and
+once with private addresses. A run covers about 200 simulated seconds and takes
+a few seconds.
+
+The radio comes from [BSWorld](https://github.com/XiaoMi/bsworld) and BabbleSim.
+Follow the BSWorld README to set up a checkout and build BabbleSim, then run:
+
+```sh
+(cd firmware/ble-sim && cargo build)
+sim="$PWD/firmware/ble-sim"
+cd <bsworld-checkout>
+source .venv/bin/activate
+export BSWORLD_ROOT="$PWD" PYTHONPATH="$PWD"
+export BSIM_OUT_PATH="$PWD/.cache/babblesim/build"
+export BSIM_COMPONENTS_PATH="$PWD/.cache/babblesim/components"
+python -m pytest -p bsworld.plugin -c pyproject.toml --rootdir "$sim" \
+  "$sim/test_marker_pairing.py"
+```
+
+CI builds the simulator but does not run it, because BSWorld is not packaged
+there. The simulation leaves out the SoftDevice Controller, the USB link, and the
+rest of the dongle firmware.
 
 ### Standard builds and USB updates
 

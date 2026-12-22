@@ -46,6 +46,8 @@ jobs:
               .#checks.x86_64-linux.ota-channel-tests
               .#checks.x86_64-linux.firmware-image-tests
               .#checks.x86_64-linux.lite1-boot-tests
+              .#checks.x86_64-linux.marker-control-board-tests
+              .#checks.x86_64-linux.ble-sim
             cache: .#protocol-deps .#checks.x86_64-linux.postcard-compatibility
           - suite: xtask
             builds: >-

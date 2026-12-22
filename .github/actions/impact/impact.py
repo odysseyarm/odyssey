@@ -227,7 +227,7 @@ def build_rules(
             ]
         ),
         "protocols": Rule(
-            closure(graph, ["crates/odyssey-protocol"])
+            closure(graph, ["crates/odyssey-protocol", "firmware/ble-sim"])
             + [
                 "firmware/better-ota",
                 "firmware/ota-channel",

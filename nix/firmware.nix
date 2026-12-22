@@ -886,8 +886,16 @@ in
     marker-control-board-tests = testArgs {
       dir = "firmware/marker-control-board";
       pname = "marker-control-board-tests";
-      cargoExtraArgs = "--locked --offline --lib --target ${hostTriple}";
+      cargoExtraArgs = "--locked --offline --lib --features link --target ${hostTriple}";
     };
+    # Builds the pairing simulator. Running it needs a BSWorld checkout, see firmware/README.md.
+    ble-sim =
+      (testArgs {
+        dir = "firmware/ble-sim";
+        pname = "ble-sim";
+        cargoExtraArgs = "--locked --offline";
+      }).overrideAttrs
+        { doCheck = false; };
     # Host nextest check with dfu/integrity/application features enabled.
     better-dfu-tests = testArgs {
       dir = "firmware/better-dfu";

@@ -201,7 +201,7 @@ impl Device {
                         } => {
                             info!("Pairing complete: {:?}", security_level);
                             if let Some(bi) = bond {
-                                let bd = crate::ble::security::bonddata_from_info(&bi);
+                                let bd = marker_link::bond_entry(&bi);
                                 info!("Storing bond for {:02x}", bd.bd_addr);
                                 crate::ble::security::BOND_COMMANDS
                                     .send(crate::ble::security::BondCommand::Store(bd))
@@ -251,7 +251,7 @@ impl Device {
                             // A bonded peer may pair again and replace its LTK.
                             // Persist that replacement just like an initial bond.
                             if let Some(bi) = bond {
-                                let bd = crate::ble::security::bonddata_from_info(&bi);
+                                let bd = marker_link::bond_entry(&bi);
                                 crate::ble::security::BOND_COMMANDS
                                     .send(crate::ble::security::BondCommand::Store(bd))
                                     .await;
@@ -516,7 +516,7 @@ async fn run_connection(
                 } => {
                     info!("Pairing complete: {:?}", security_level);
                     if let Some(bi) = bond {
-                        let bd = crate::ble::security::bonddata_from_info(&bi);
+                        let bd = marker_link::bond_entry(&bi);
                         info!("Storing bond for {:02x}", bd.bd_addr);
                         crate::ble::security::BOND_COMMANDS
                             .send(crate::ble::security::BondCommand::Store(bd))
