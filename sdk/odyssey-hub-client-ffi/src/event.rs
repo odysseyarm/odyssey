@@ -46,7 +46,7 @@ pub struct TrackingEvent {
     /// Where the zeroed sight line starts and points. Its −Z axis meets the screen at `aimpoint`.
     /// Equal to `pose` without a zero, or with an Odyssey Desktop that does not send it.
     ///
-    /// Since: Unreleased.
+    /// Since: FFI SDK 0.1.3.
     pub aim_pose: Pose,
     pub distance: f32,
     pub screen_id: u32,
