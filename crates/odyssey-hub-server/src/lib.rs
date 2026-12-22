@@ -17,6 +17,7 @@ mod message_forwarder;
 mod migration;
 pub mod policy;
 mod run_server;
+mod screen_group_store;
 mod screen_watch;
 mod server;
 mod server_error;

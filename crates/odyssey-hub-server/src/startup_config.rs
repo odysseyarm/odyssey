@@ -8,10 +8,12 @@ use odyssey_hub_common::accessory::AccessoryInfoMap;
 use odyssey_hub_common::config::{
     ConfigCorruptionEvent, ConfigFileType, ConfigLoadResult, accessory_map_async,
     device_offsets_async, device_shot_delays_async, screen_calibrations_async, screens_dir,
+    ui_state_async,
 };
 use tokio::sync::{Mutex, RwLock};
 use tokio_util::sync::CancellationToken;
 
+use crate::screen_group_store::ScreenGroupStore;
 use crate::screen_watch::{Calibrations, ScreenCalibrationWatcher};
 
 /// What the hub reads from the user's config files at startup.
@@ -20,6 +22,7 @@ use crate::screen_watch::{Calibrations, ScreenCalibrationWatcher};
 /// is reported in `corruptions`, which the app shows to the user.
 pub(crate) struct StartupConfig {
     pub screen_calibrations: Arc<ArcSwap<Calibrations>>,
+    pub screen_groups: ScreenGroupStore,
     pub device_offsets: Arc<Mutex<HashMap<[u8; 6], Isometry3<f32>>>>,
     pub device_shot_delays: Arc<RwLock<HashMap<[u8; 6], u16>>>,
     pub accessory_info: AccessoryInfoMap,
@@ -80,6 +83,10 @@ impl StartupConfig {
 
         Self {
             screen_calibrations,
+            // Desktop reads the same file and reports a corrupted one.
+            screen_groups: ScreenGroupStore::saved(
+                ui_state_async().await.into_value().screen_groups,
+            ),
             device_offsets: Arc::new(Mutex::new(device_offsets)),
             device_shot_delays: Arc::new(RwLock::new(device_shot_delays)),
             accessory_info,

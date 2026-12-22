@@ -13,6 +13,7 @@ use odyssey_hub_common::events::{DeviceEvent, DeviceEventKind, Event};
 use tokio::sync::{Mutex, RwLock, broadcast, mpsc, watch};
 
 use super::messages::{DeviceTaskMessage, Message};
+use crate::screen_group_store::ScreenGroupStore;
 
 /// BLE address (or, for wired units, the device UUID that stands in for it).
 pub(super) type DeviceAddress = [u8; 6];
@@ -48,6 +49,7 @@ pub(super) type DirectUsbHandlerUuids = Arc<Mutex<HashSet<DeviceAddress>>>;
 pub(super) struct DeviceTaskContext {
     pub(super) message_channel: mpsc::Sender<Message>,
     pub(super) screen_calibrations: ScreenCalibrations,
+    pub(super) screen_groups: ScreenGroupStore,
     pub(super) device_offsets: DeviceOffsets,
     pub(super) device_shot_delays: ShotDelays,
     pub(super) shot_delay_watch: ShotDelayWatchers,

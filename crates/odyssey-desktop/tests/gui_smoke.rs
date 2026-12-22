@@ -264,6 +264,7 @@ fn calibration_input_dialog_and_sidebar_use_real_widgets() {
     let mut pages = Vec::new();
     for (navigation, page) in [
         ("Settings", "settings"),
+        ("Screens", "screens"),
         ("Devices", "devices"),
         ("Setup", "home"),
     ] {
@@ -282,7 +283,7 @@ fn calibration_input_dialog_and_sidebar_use_real_widgets() {
             client
                 .wait_visible(&Selector::id("firmware-status"), Duration::from_secs(5))
                 .expect("missing firmware pack is explained on Devices");
-        } else {
+        } else if page == "home" {
             let nodes = client.snapshot().expect("read setup status");
             let zero = nodes
                 .iter()
@@ -315,7 +316,7 @@ fn calibration_input_dialog_and_sidebar_use_real_widgets() {
     }
     assert_eq!(
         format!("size: {before} -> {after}\npages: {}", pages.join(" -> ")),
-        "size: 55 -> 48\npages: settings -> devices -> home"
+        "size: 55 -> 48\npages: settings -> screens -> devices -> home"
     );
     client
         .screenshot(&desktop.artifacts.join("setup.png"))

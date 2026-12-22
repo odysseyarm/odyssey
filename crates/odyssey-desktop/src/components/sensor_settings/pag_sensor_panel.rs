@@ -77,7 +77,7 @@ impl PagPanel {
             )
             .when(groups_own_exposure, |panel| {
                 panel.child(div().text_sm().text_color(palette.fg_muted).child(
-                    "Exposure and gain are set for each screen group in Setup → Screen groups. A group keeps its exposure and applies it whenever the tracker connects.",
+                    "Exposure and gain are set for each screen group on the Screens page. A group keeps its exposure and applies it whenever the tracker connects.",
                 ))
             })
             .child(

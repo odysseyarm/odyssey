@@ -15,6 +15,13 @@ use tokio::fs;
 use crate::accessory::AccessoryInfo;
 use crate::hexkeymap::HexKeyMapN;
 
+mod screen_groups;
+
+pub use screen_groups::{
+    GroupPreset, SCREEN_GROUP_NAME_MAX, ScreenGroup, ScreenGroupError, ScreenGroups, ScreenPower,
+    TrackerGroups,
+};
+
 pub const APP_INFO: AppInfo = AppInfo {
     name: "odyssey",
     author: "odysseyarm",
@@ -156,23 +163,18 @@ pub struct UiState {
     pub reduce_motion: Option<bool>,
     /// The user has seen that closing the window leaves Odyssey running in the tray.
     pub tray_notice_seen: bool,
-    pub screen_groups: Vec<TrackerScreenGroups>,
+    /// The user's screen groups and each tracker's choice among them. The hub is the only writer.
+    #[serde(rename = "named_screen_groups")]
+    pub screen_groups: ScreenGroups,
+    /// Choices from before groups had names. Reading the file moves them to `screen_groups`.
+    #[serde(rename = "screen_groups", skip_serializing_if = "Vec::is_empty")]
+    power_groups: Vec<screen_groups::PowerGroups>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ScreenExposurePreset {
     pub exposure_us: u16,
     pub gain: u8,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct TrackerScreenGroups {
-    pub uuid: [u8; 6],
-    pub active: odyssey_common::MarkerPower,
-    pub low: Option<ScreenExposurePreset>,
-    pub high: Option<ScreenExposurePreset>,
-    #[serde(default)]
-    pub exposure: ExposureMode,
 }
 
 /// Where a tracker takes its exposure and gain from. Every mode keeps the active group, so the
@@ -187,24 +189,6 @@ pub enum ExposureMode {
     Auto,
     /// The tracker's own exposure and gain, set in Tracker settings.
     Fixed,
-}
-
-impl TrackerScreenGroups {
-    pub fn preset(self, power: odyssey_common::MarkerPower) -> Option<ScreenExposurePreset> {
-        match power {
-            odyssey_common::MarkerPower::Low => self.low,
-            odyssey_common::MarkerPower::High => self.high,
-        }
-    }
-
-    pub fn activate(&mut self, power: odyssey_common::MarkerPower, preset: ScreenExposurePreset) {
-        self.active = power;
-        self.exposure = ExposureMode::Group;
-        match power {
-            odyssey_common::MarkerPower::Low => self.low = Some(preset),
-            odyssey_common::MarkerPower::High => self.high = Some(preset),
-        }
-    }
 }
 
 /// What a display is, as far as calibration cares: a flat panel has a known
@@ -371,7 +355,7 @@ fn update_ui_state_at(path: &Path, edit: impl FnOnce(&mut UiState)) -> std::io::
         std::io::Error::other(format!("UI state writer lock poisoned: {error}"))
     })?;
     let mut state = match std::fs::read_to_string(path) {
-        Ok(contents) => json5::from_str::<UiState>(&contents).map_err(|error| {
+        Ok(contents) => parse_ui_state(&contents).map_err(|error| {
             std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
                 format!(
@@ -408,7 +392,7 @@ async fn load_ui_state_from(path: PathBuf) -> ConfigLoadResult<UiState> {
         }
     };
 
-    match json5::from_str::<UiState>(&contents) {
+    match parse_ui_state(&contents) {
         Ok(state) => ConfigLoadResult::Success(state),
         Err(e) => {
             tracing::error!(
@@ -422,6 +406,14 @@ async fn load_ui_state_from(path: PathBuf) -> ConfigLoadResult<UiState> {
             }
         }
     }
+}
+
+fn parse_ui_state(contents: &str) -> Result<UiState, json5::Error> {
+    let mut state: UiState = json5::from_str(contents)?;
+    state
+        .screen_groups
+        .adopt(std::mem::take(&mut state.power_groups));
+    Ok(state)
 }
 
 fn save_ui_state_to(path: &Path, state: &UiState) -> std::io::Result<()> {
@@ -899,6 +891,19 @@ mod tests {
     fn ui_state_round_trips_through_disk() {
         let dir = std::env::temp_dir().join(format!("odyssey-ui-state-rt-{}", std::process::id()));
         let path = dir.join("nested").join("ui_state.json");
+        let mut screen_groups = ScreenGroups::default();
+        let group = screen_groups
+            .save_group(None, "Bay 1", odyssey_common::MarkerPower::High, &[], &[])
+            .unwrap();
+        let mut tracker = TrackerGroups::new([7; 6]);
+        tracker.activate(
+            group,
+            ScreenExposurePreset {
+                exposure_us: 200,
+                gain: 4,
+            },
+        );
+        screen_groups.set_tracker(tracker);
         let state = UiState {
             selected_monitor: Some(key()),
             calibration_screens: vec![MonitorScreen {
@@ -922,16 +927,8 @@ mod tests {
                 app_version: "0.1.3".into(),
                 reason: FirmwareFailure::MotionSensor,
             }],
-            screen_groups: vec![TrackerScreenGroups {
-                uuid: [7; 6],
-                active: odyssey_common::MarkerPower::High,
-                low: None,
-                high: Some(ScreenExposurePreset {
-                    exposure_us: 200,
-                    gain: 4,
-                }),
-                exposure: ExposureMode::Group,
-            }],
+            screen_groups,
+            power_groups: Vec::new(),
         };
 
         block_on(async {
@@ -960,6 +957,26 @@ mod tests {
             other => panic!("expected Success, got {other:?}"),
         }
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn ui_state_moves_power_groups_to_named_groups_once() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("ui_state.json");
+        std::fs::write(
+            &path,
+            r#"{"screen_groups":[{"uuid":[7,7,7,7,7,7],"active":"high","low":null,"high":{"exposure_us":200,"gain":4},"exposure":"auto"}]}"#,
+        )
+        .unwrap();
+        let state = update_ui_state_at(&path, |state| state.tray_notice_seen = true).unwrap();
+        let tracker = state.screen_groups.tracker([7; 6]).unwrap();
+        assert_eq!(tracker.exposure, ExposureMode::Auto);
+        assert_eq!(tracker.presets.len(), 1);
+        let saved: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert!(saved.get("screen_groups").is_none());
+        assert!(saved.get("named_screen_groups").is_some());
+        assert_eq!(update_ui_state_at(&path, |_| {}).unwrap(), state);
     }
 
     #[test]

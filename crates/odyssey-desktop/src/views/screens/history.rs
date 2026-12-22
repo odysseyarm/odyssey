@@ -1,0 +1,152 @@
+//! The earlier calibrations of a screen, with the way back to each.
+
+use chrono::{DateTime, Local};
+use gpui::{Context, Div, ElementId, FontWeight, ParentElement as _, Styled as _, div, px};
+use odyssey_autocalib::session::Correction;
+
+use super::ScreensView;
+use crate::components::ui::{ButtonKind, button};
+use crate::theme::Palette;
+use crate::views::calibrate::automatic::screens::{
+    correction_diagram, correction_note, history_summary,
+};
+
+impl ScreensView {
+    pub(super) fn history_button(&self, id: u8, p: &Palette, cx: &Context<Self>) -> Div {
+        let open = self.open_histories.contains(&id);
+        let history = self.workspace.read(cx).corrections.get(&id);
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .text_sm()
+            .text_color(p.fg_muted)
+            .child(history_summary(history.map_or(&[][..], Vec::as_slice)))
+            .child(
+                button(
+                    ("calibration-history", usize::from(id)),
+                    if open {
+                        "Hide history"
+                    } else {
+                        "Calibration history"
+                    },
+                    ButtonKind::Ghost,
+                    p,
+                )
+                .small()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if !this.open_histories.remove(&id) {
+                        this.open_histories.insert(id);
+                    }
+                    this.confirming_restore = None;
+                    cx.notify();
+                })),
+            )
+    }
+
+    pub(super) fn history(&self, id: u8, p: &Palette, cx: &Context<Self>) -> Option<Div> {
+        if !self.open_histories.contains(&id) {
+            return None;
+        }
+        Some(
+            match self.workspace.read(cx).corrections.get(&id) {
+                Some(history) if !history.is_empty() => self.correction_details(history, p, cx),
+                _ => div().text_sm().text_color(p.fg_muted).child(
+                    "Odyssey keeps earlier versions here when you recalibrate this screen or it moves a marker automatically. None have been kept for this screen yet.",
+                ),
+            },
+        )
+    }
+
+    /// The newest automatic correction in words and a picture, and the versions it replaced.
+    fn correction_details(&self, history: &[Correction], p: &Palette, cx: &Context<Self>) -> Div {
+        let mut details = div().flex().flex_col().gap_2().child(
+            div()
+                .text_sm()
+                .text_color(p.fg_muted)
+                .child(correction_note(&history[0], &Local)),
+        );
+        details = details.child(
+            div()
+                .max_w(px(320.0))
+                .child(correction_diagram(p, &history[0])),
+        );
+        details = details.child(
+            div()
+                .text_sm()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(p.fg)
+                .child("Earlier calibrations"),
+        );
+        for correction in history.iter().take(5) {
+            let key = (correction.screen_id, correction.at_unix_ms);
+            let Some(at) = i64::try_from(key.1)
+                .ok()
+                .and_then(DateTime::from_timestamp_millis)
+            else {
+                continue;
+            };
+            let before = at
+                .with_timezone(&Local)
+                .format("%b %-d, %Y at %H:%M:%S")
+                .to_string();
+            let mut row = div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .text_sm()
+                .text_color(p.fg);
+            if self.confirming_restore == Some(key) {
+                let (id, at_unix_ms) = key;
+                row = row
+                    .child(div().w_full().child(format!(
+                        "Restore the calibration from before {before}? This replaces the current calibration and removes this adjustment and all later ones."
+                    )))
+                    .child(
+                        button("confirm-restore", "Restore calibration", ButtonKind::Danger, p)
+                            .small()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.confirming_restore = None;
+                                this.open_histories.remove(&id);
+                                this.workspace.update(cx, |workspace, cx| {
+                                    workspace.restore_correction(id, at_unix_ms, cx);
+                                });
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        button("cancel-restore", "Cancel", ButtonKind::Secondary, p)
+                            .small()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.confirming_restore = None;
+                                cx.notify();
+                            })),
+                    );
+            } else {
+                row = row
+                    .justify_between()
+                    .child(format!("Before {before}"))
+                    .child(
+                        button(
+                            (
+                                ElementId::from(("restore-version", usize::from(key.0))),
+                                key.1.to_string(),
+                            ),
+                            "Restore",
+                            ButtonKind::Secondary,
+                            p,
+                        )
+                        .small()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.confirming_restore = Some(key);
+                            cx.notify();
+                        })),
+                    );
+            }
+            details = details.child(row);
+        }
+        details
+    }
+}

@@ -33,6 +33,7 @@ use crate::{cli, runtime, tray, views, window_visibility};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Page {
     Home,
+    Screens,
     Pairing,
     Accessories,
     Devices,
@@ -41,12 +42,21 @@ enum Page {
 
 impl Page {
     /// Every page in the sidebar, in order.
-    const ALL: [(&'static str, Self); 4] = [
+    const ALL: [(&'static str, Self); 5] = [
         ("Setup", Self::Home),
+        ("Screens", Self::Screens),
         ("Devices", Self::Devices),
         ("Accessories", Self::Accessories),
         ("Settings", Self::Settings),
     ];
+
+    /// The sidebar entry this page belongs to. Pairing has none of its own and is part of Devices.
+    fn section(self) -> Self {
+        match self {
+            Self::Pairing => Self::Devices,
+            page => page,
+        }
+    }
 }
 
 struct Shell {
@@ -57,6 +67,8 @@ struct Shell {
     wizard: Option<Entity<Wizard>>,
     calibration: Option<AnyView>,
     pending_page: Option<Page>,
+    /// The page that opened Pairing, where its Done button goes.
+    pairing_from: Page,
     /// The window close waits on the leave prompt, or on the calibration still saving.
     close_requested: bool,
     _appearance: Subscription,
@@ -89,6 +101,7 @@ impl Shell {
             wizard: None,
             calibration: None,
             pending_page: None,
+            pairing_from: Page::Home,
             close_requested: false,
             strip_width: Rc::default(),
             _context: context,
@@ -113,10 +126,10 @@ impl Shell {
                     window,
                     |this, _, event: &views::HomeEvent, window, cx| {
                         let page = match event {
-                            views::HomeEvent::OpenPairing => Page::Pairing,
-                            views::HomeEvent::OpenDevices => Page::Devices,
-                            views::HomeEvent::OpenAccessories => Page::Accessories,
-                            views::HomeEvent::BackToSetup => Page::Home,
+                            views::HomeEvent::Pairing => Page::Pairing,
+                            views::HomeEvent::Devices => Page::Devices,
+                            views::HomeEvent::Accessories => Page::Accessories,
+                            views::HomeEvent::Screens => Page::Screens,
                         };
                         this.navigate(page, window, cx);
                     },
@@ -130,11 +143,23 @@ impl Shell {
                     &pairing,
                     window,
                     |this, _, _: &views::pairing::PairingEvent, window, cx| {
-                        this.navigate(Page::Home, window, cx);
+                        this.navigate(this.pairing_from, window, cx);
                     },
                 )
                 .detach();
                 pairing.into()
+            }
+            Page::Screens => {
+                let screens = cx.new(|cx| views::ScreensView::new(window, cx));
+                cx.subscribe_in(
+                    &screens,
+                    window,
+                    |this, _, _: &views::screens::OpenSetup, window, cx| {
+                        this.navigate(Page::Home, window, cx);
+                    },
+                )
+                .detach();
+                screens.into()
             }
             Page::Accessories => cx.new(|cx| views::AccessoriesView::new(window, cx)).into(),
             Page::Settings => cx.new(|cx| views::SettingsView::new(window, cx)).into(),
@@ -160,6 +185,9 @@ impl Shell {
         if self.page == page {
             cx.notify();
             return;
+        }
+        if page == Page::Pairing {
+            self.pairing_from = self.page;
         }
         self.page = page;
         self.view = Self::build(page, window, cx);
@@ -251,7 +279,7 @@ impl Render for Shell {
         let links = Page::ALL.into_iter().fold(
             div().flex().flex_col().gap_1().text_sm(),
             |links, (label, page)| {
-                let active = self.page == page;
+                let active = self.page.section() == page;
                 links.child(
                     div()
                         .id(label)
@@ -336,15 +364,20 @@ impl Render for Shell {
                     .child(format!("{display_label} · {tracker_label}")),
             )
             .child(strip)
-            .child(
-                button(
-                    "change-context",
-                    "Change display or tracker",
-                    ButtonKind::Ghost,
-                    palette,
-                )
-                .small()
-                .on_click(cx.listener(|this, _, window, cx| this.navigate(Page::Home, window, cx))),
+            // Setup already shows both choices.
+            .children(
+                (self.page != Page::Home || self.calibration.is_some()).then(|| {
+                    button(
+                        "change-context",
+                        "Change display or tracker",
+                        ButtonKind::Ghost,
+                        palette,
+                    )
+                    .small()
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.navigate(Page::Home, window, cx)),
+                    )
+                }),
             );
 
         div()

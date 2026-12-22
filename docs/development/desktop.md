@@ -25,15 +25,37 @@ Desktop remembers approved browsers. To remove a browser's access, revoke it in 
 
 To use your own certificate, for example when the browser can't show the fingerprint or your network requires a trusted certificate, set `ODYSSEY_REMOTE_CERT` and `ODYSSEY_REMOTE_KEY` to PEM file paths before you start Desktop. The certificate must cover the selected IP address. Don't share the generated PEM file, because it contains the private key.
 
+## Pages
+
+The sidebar has one page for each thing people come to do:
+
+- **Setup** chooses the display and tracker, then checks aim with Zero tracker. It shows a group switch when more than one group has screens.
+- **Screens** holds screen groups, the exposure each tracker uses for them, and every calibrated screen with its calibration history.
+- **Devices** holds trackers and dongles: pairing, settings and firmware. Connection details and USB diagnostics come last.
+- **Accessories** holds marker boards and other accessories.
+- **Settings** holds everything about the app itself.
+
+Pairing, calibration and Zero tracker open from these pages and have no sidebar entry. Put a new feature on the page for the thing it changes, and have other pages link to it instead of repeating its controls.
+
 ## Screen groups
 
-When calibrating a screen, select the wiring your markers actually use. Two-wire markers belong to the low-power group. Markers with the third wire connected belong to the high-power group. Desk and TV setups start with low power selected; projectors start with high power selected. These are suggestions, not wiring detection.
+A screen group has a name, one marker power and the calibrated screens played on together. Every tracker shares the same groups. Each tracker saves which group it follows, and its own exposure and gain for each one. It tracks only the screens in that group, with one exposure and gain, so aiming at another screen in the group doesn't change its camera settings.
 
-In **Setup → Screen groups**, choose the group you want to play on. Odyssey uses one exposure and gain for every screen in that group, so aiming at another screen in the group doesn't trigger a camera settings change. To play on screens in the other group, switch groups in Setup before aiming at them.
+When calibrating a screen, select the wiring your markers actually use. Two-wire markers use low power. Markers with the third wire connected use high power. Desk and TV setups start with low power selected; projectors start with high power selected. These are suggestions, not wiring detection.
 
-Start with **Use tracker settings**, or select **Edit exposure** to set exposure and gain. Applying a group turns off auto exposure and saves the settings for the selected tracker. From where you play, aim at each screen until it shows **Markers detected**. This confirms the tracker saw all six calibration markers there; repeat the check when the lighting or your position changes.
+The hub keeps groups and calibrations consistent:
 
-Switching groups requires firmware that supports fixed exposure presets. If your tracker doesn't support them, use the same marker wiring on every screen you want to track.
+- A new calibration joins the first group with its marker power. If there is none, the hub adds **Low power** or **High power**.
+- Recalibrating with different wiring moves the screen out of groups that no longer match.
+- A screen removed from every group stays out until someone adds it to one, and trackers don't follow it.
+- Marker power is fixed once a group exists. The last group can't be removed.
+- Removing a group moves each tracker that used it to the first group that has a screen.
+
+On the **Screens** page, start with **Use tracker's exposure**, or select **Edit exposure** to set exposure and gain. Applying a group turns off auto exposure and saves the settings for the selected tracker. From where you play, aim at each screen until it shows **Markers detected**. This confirms the tracker saw all six calibration markers there; repeat the check when the lighting or your position changes.
+
+Applying a group's exposure requires firmware that supports fixed exposure presets. Other trackers can switch groups, but keep one exposure, so use the same marker wiring on every screen you want to track with them.
+
+The groups are saved in the hub's UI state as `named_screen_groups`. The older `screen_groups` entry, which had one group per marker power, is read once and converted.
 
 ## Simulator checks
 

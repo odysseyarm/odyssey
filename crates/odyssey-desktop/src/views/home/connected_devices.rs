@@ -54,7 +54,7 @@ impl HomeView {
                                         .underline()
                                         .text_color(p.accent_ink)
                                         .on_click(cx.listener(|_, _, _, cx| {
-                                            cx.emit(HomeEvent::OpenPairing);
+                                            cx.emit(HomeEvent::Pairing);
                                         }))
                                         .child("pair it with a dongle"),
                                 )
@@ -77,7 +77,21 @@ impl HomeView {
             list = list.child(updating_device_row(*uuid, &self.manager, p));
         }
         ui::card(p)
-            .child(div().mb_3().child(ui::card_title(p, "Connected devices")))
+            .child(
+                div()
+                    .mb_3()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(ui::card_title(p, "Connected devices"))
+                    .child(
+                        ui::button("pair-tracker", "Pair tracker", ui::ButtonKind::Secondary, p)
+                            .small()
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(HomeEvent::Pairing))),
+                    ),
+            )
             .child(list)
             .into_any_element()
     }
