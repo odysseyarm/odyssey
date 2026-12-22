@@ -52,7 +52,9 @@ service Internal {
   rpc SetExposureMode(SetExposureModeRequest) returns (EmptyReply) {}
   // Gives every tracker one exposure and gain for a group and has each take its exposure from its
   // group. Trackers that aren't connected follow when they connect.
-  rpc ShareGroupExposure(ShareGroupExposureRequest) returns (EmptyReply) {}
+  rpc ShareGroupExposure(ShareGroupExposureRequest) returns (ShareGroupExposureReply) {}
+  // Undoes ShareGroupExposure with what it replied. Trackers changed again since keep the change.
+  rpc UndoShareGroupExposure(GroupExposureUndo) returns (EmptyReply) {}
   // Lets a calibration adjust the tracker's exposure and gain. The first reply is the setting at
   // the start. When the stream ends, the tracker gets that setting back.
   rpc HoldCalibrationExposure(Device) returns (stream ExposureState) {}
@@ -210,6 +212,26 @@ message ExposureOverride {
 message ShareGroupExposureRequest {
   uint32 group = 1;
   TrackingExposurePreset preset = 2;
+}
+
+message ShareGroupExposureReply {
+  GroupExposureUndo undo = 1;
+  // Trackers that took their exposure from somewhere else before.
+  uint32 switched = 2;
+  uint32 switched_offline = 3; // How many of those aren't connected. They follow when they connect.
+  optional string problem = 4; // Which connected trackers didn't change, and why.
+}
+
+message GroupExposureUndo {
+  uint32 group = 1;
+  TrackingExposurePreset preset = 2; // What the group shared before, if anything.
+  repeated TrackerExposureUndo trackers = 3;
+}
+
+message TrackerExposureUndo {
+  bytes uuid = 1;
+  ExposureMode mode = 2;
+  TrackingExposurePreset preset = 3; // What the tracker had saved for the group, if anything.
 }
 
 message CalibratedScreen {

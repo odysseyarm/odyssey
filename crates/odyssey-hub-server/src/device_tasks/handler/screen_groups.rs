@@ -463,7 +463,9 @@ impl DeviceHandler {
                     .activate_screen_group(GroupChoice::Id(active), None)
                     .await;
             }
-            if self.screen_groups.mode == ExposureMode::Group {
+            if self.screen_groups.mode == ExposureMode::Group
+                && self.screen_groups.applied.is_none()
+            {
                 return Ok(());
             }
         }

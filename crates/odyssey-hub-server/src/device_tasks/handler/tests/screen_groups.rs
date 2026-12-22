@@ -1,7 +1,9 @@
 //! Switching between named screen groups, and what happens to a tracker when its group changes.
 
 use odyssey_common::{MarkerPower, ScreenCalibration};
-use odyssey_hub_common::config::{ExposureMode, ScreenExposurePreset, TrackerGroups};
+use odyssey_hub_common::config::{
+    ExposureMode, ScreenExposurePreset, SharedExposure, TrackerGroups,
+};
 use odyssey_hub_server_interface::{self as wire, ScreenGroupsReply};
 use tokio::sync::watch;
 
@@ -153,10 +155,17 @@ impl Room {
             .expect("the group is valid")
     }
 
-    fn share(&self, id: u32, exposure: ScreenExposurePreset) {
+    fn share(&self, id: u32, exposure: ScreenExposurePreset) -> SharedExposure {
         let calibrated = screen_powers(&self.harness.context.screen_calibrations.load());
         self.store
             .edit(|groups| groups.share_exposure(id, exposure, &calibrated, |_uuid| false))
+            .expect("the group exists")
+    }
+
+    fn unshare(&self, before: &SharedExposure) {
+        let calibrated = screen_powers(&self.harness.context.screen_calibrations.load());
+        self.store
+            .edit(|groups| groups.unshare_exposure(before, &calibrated, |_uuid| false))
             .expect("the group exists");
     }
 
@@ -313,6 +322,32 @@ async fn a_tracker_uses_what_its_group_shares() {
     room.take_exposure_from(ExposureMode::Group).await.unwrap();
     assert_eq!(room.exposures(), [(60, 5)]);
     assert_eq!(own(&room), (Some(factory), None));
+}
+
+/// Undoing a shared exposure gives a tracker on its group's the exposure it had before.
+#[tokio::test]
+async fn undoing_a_shared_exposure_gives_a_tracker_its_own_back() {
+    let mut room = Room::open(true).await;
+    let before = room.share(1, DARK);
+    room.take_exposure_from(ExposureMode::Group).await.unwrap();
+    assert_eq!(room.exposures(), [(60, 5)]);
+
+    room.unshare(&before);
+    room.take_exposure_from(ExposureMode::Group).await.unwrap();
+
+    // The group has no exposure again, and the fake tracker started at 100 µs and gain 5.
+    assert_eq!(room.exposures(), [(1, 5)]);
+    let reply = room
+        .sees(|reply| reply.groups.iter().all(|group| group.preset.is_none()))
+        .await;
+    assert_eq!(
+        reply.exposure_mode,
+        i32::from(wire::ExposureMode::Group),
+        "it still follows its group"
+    );
+    let saved = room.store.current();
+    let tracker = saved.tracker(super::UUID).unwrap();
+    assert_eq!((tracker.exposure, tracker.own), (ExposureMode::Group, None));
 }
 
 /// A tracker in another group stays there and takes that group's exposure.

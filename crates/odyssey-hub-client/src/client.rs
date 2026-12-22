@@ -377,25 +377,47 @@ impl Client {
     }
 
     /// Gives every tracker `preset` for a screen group and has each take its exposure from its
-    /// group, now or when it next connects.
+    /// group, now or when it next connects. The reply says which connected trackers didn't change,
+    /// and holds what [`Self::undo_share_group_exposure`] needs.
     ///
     /// # Errors
     ///
-    /// Returns an error if the group doesn't exist, the values are out of range, the hub can't
-    /// save the groups, or a connected tracker didn't change.
+    /// Returns an error if the group doesn't exist, the values are out of range, or the hub can't
+    /// save the groups.
     ///
     /// Since: Unreleased.
     pub async fn share_group_exposure(
         &self,
         group: u32,
         preset: proto::TrackingExposurePreset,
-    ) -> Result<(), RpcError> {
-        self.internal
+    ) -> Result<proto::ShareGroupExposureReply, RpcError> {
+        let reply = self
+            .internal
             .clone()
             .share_group_exposure(proto::ShareGroupExposureRequest {
                 group,
                 preset: Some(preset),
             })
+            .await?;
+        Ok(reply.into_inner())
+    }
+
+    /// Puts back what [`Self::share_group_exposure`] replaced. A tracker that was changed again
+    /// since keeps the change.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the group doesn't exist any more, the hub can't save the groups, or a
+    /// connected tracker didn't change.
+    ///
+    /// Since: Unreleased.
+    pub async fn undo_share_group_exposure(
+        &self,
+        undo: proto::GroupExposureUndo,
+    ) -> Result<(), RpcError> {
+        self.internal
+            .clone()
+            .undo_share_group_exposure(undo)
             .await?;
         Ok(())
     }

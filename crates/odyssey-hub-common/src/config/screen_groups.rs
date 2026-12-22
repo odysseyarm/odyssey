@@ -77,6 +77,25 @@ pub struct TrackerGroups {
     pub replaced_by: Option<ScreenExposurePreset>,
 }
 
+/// What sharing a group's exposure replaced, to undo it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SharedExposure {
+    pub group: u32,
+    /// What the group shared before.
+    pub exposure: Option<ScreenExposurePreset>,
+    /// Only the trackers it changed anything for.
+    pub trackers: Vec<ReplacedExposure>,
+}
+
+/// One tracker's choice before a group's exposure was shared.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReplacedExposure {
+    pub uuid: [u8; 6],
+    pub mode: ExposureMode,
+    /// The exposure and gain it had saved for the group.
+    pub preset: Option<ScreenExposurePreset>,
+}
+
 impl TrackerGroups {
     pub fn new(uuid: [u8; 6]) -> Self {
         Self {
@@ -290,7 +309,8 @@ impl ScreenGroups {
     }
 
     /// Makes `exposure` the group's for every tracker, including ones that connect later, and has
-    /// the trackers `choose` picks take their exposure from their group.
+    /// the trackers `choose` picks take their exposure from their group. Returns what to give
+    /// [`Self::unshare_exposure`] to undo it.
     ///
     /// # Errors
     ///
@@ -301,21 +321,81 @@ impl ScreenGroups {
         exposure: ScreenExposurePreset,
         screens: &[ScreenPower],
         choose: impl Fn([u8; 6]) -> bool,
-    ) -> Result<(), ScreenGroupError> {
-        let mut groups = self.settled(screens);
-        groups
-            .iter_mut()
-            .find(|group| group.id == id)
-            .ok_or(ScreenGroupError::NotFound)?
-            .exposure = Some(exposure);
-        self.replace_groups(groups, screens);
+    ) -> Result<SharedExposure, ScreenGroupError> {
+        let before = SharedExposure {
+            group: id,
+            exposure: self.set_shared(id, Some(exposure), screens)?,
+            trackers: self
+                .trackers
+                .iter()
+                .map(|tracker| ReplacedExposure {
+                    uuid: tracker.uuid,
+                    mode: tracker.exposure,
+                    preset: tracker.preset(id),
+                })
+                .filter(|before| before.mode != ExposureMode::Group || before.preset.is_some())
+                .collect(),
+        };
         for tracker in &mut self.trackers {
             tracker.presets.retain(|saved| saved.group != id);
             if choose(tracker.uuid) {
                 tracker.exposure = ExposureMode::Group;
             }
         }
+        Ok(before)
+    }
+
+    /// Undoes [`Self::share_exposure`]. A tracker that was changed again since keeps the change.
+    /// The trackers `choose` picks get their choice back too.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error, and changes nothing, if the group doesn't exist any more.
+    pub fn unshare_exposure(
+        &mut self,
+        before: &SharedExposure,
+        screens: &[ScreenPower],
+        choose: impl Fn([u8; 6]) -> bool,
+    ) -> Result<(), ScreenGroupError> {
+        self.set_shared(before.group, before.exposure, screens)?;
+        for old in &before.trackers {
+            let Some(tracker) = self
+                .trackers
+                .iter_mut()
+                .find(|tracker| tracker.uuid == old.uuid)
+            else {
+                continue;
+            };
+            if let Some(preset) = old.preset
+                && tracker.preset(before.group).is_none()
+            {
+                tracker.presets.push(GroupPreset {
+                    group: before.group,
+                    preset,
+                });
+            }
+            if tracker.exposure == ExposureMode::Group && choose(tracker.uuid) {
+                tracker.exposure = old.mode;
+            }
+        }
         Ok(())
+    }
+
+    /// Returns what the group shared before.
+    fn set_shared(
+        &mut self,
+        id: u32,
+        exposure: Option<ScreenExposurePreset>,
+        screens: &[ScreenPower],
+    ) -> Result<Option<ScreenExposurePreset>, ScreenGroupError> {
+        let mut groups = self.settled(screens);
+        let group = groups
+            .iter_mut()
+            .find(|group| group.id == id)
+            .ok_or(ScreenGroupError::NotFound)?;
+        let before = std::mem::replace(&mut group.exposure, exposure);
+        self.replace_groups(groups, screens);
+        Ok(before)
     }
 
     /// The trackers that don't take their exposure from their group.
@@ -464,7 +544,8 @@ mod tests {
             gain: 2,
         };
         let connected = [2; 6];
-        groups
+        let original = groups.clone();
+        let before = groups
             .share_exposure(1, shared, &screens, |uuid| uuid != connected)
             .unwrap();
 
@@ -479,6 +560,29 @@ mod tests {
             groups.exposure_overrides().collect::<Vec<_>>(),
             [(connected, ExposureMode::Fixed)]
         );
+        let mut undone = groups.clone();
+        undone
+            .unshare_exposure(&before, &screens, |_| true)
+            .unwrap();
+        assert_eq!(undone.resolved(&screens), original.resolved(&screens));
+        for uuid in [[1; 6], [2; 6]] {
+            let (undone, original) = (undone.tracker(uuid), original.tracker(uuid));
+            let (undone, original) = (undone.unwrap(), original.unwrap());
+            assert_eq!(undone.exposure, original.exposure);
+            for group in [1, 2] {
+                assert_eq!(undone.preset(group), original.preset(group));
+            }
+        }
+        // A tracker that got another exposure in the meantime keeps it.
+        let mut changed = groups.clone();
+        let mut tracker = changed.tracker([1; 6]).unwrap().clone();
+        tracker.activate(1, shared);
+        tracker.exposure = ExposureMode::Fixed;
+        changed.set_tracker(tracker.clone());
+        changed
+            .unshare_exposure(&before, &screens, |_| true)
+            .unwrap();
+        assert_eq!(changed.tracker([1; 6]), Some(&tracker));
         // Renaming the group keeps it.
         groups
             .save_group(Some(1), "Hall", LOW, &[0], &screens)

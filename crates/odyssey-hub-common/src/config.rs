@@ -18,8 +18,8 @@ use crate::hexkeymap::HexKeyMapN;
 mod screen_groups;
 
 pub use screen_groups::{
-    GroupPreset, SCREEN_GROUP_NAME_MAX, ScreenGroup, ScreenGroupError, ScreenGroups, ScreenPower,
-    TrackerGroups,
+    GroupPreset, ReplacedExposure, SCREEN_GROUP_NAME_MAX, ScreenGroup, ScreenGroupError,
+    ScreenGroups, ScreenPower, SharedExposure, TrackerGroups,
 };
 
 pub const APP_INFO: AppInfo = AppInfo {

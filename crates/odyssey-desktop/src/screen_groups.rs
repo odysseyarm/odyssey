@@ -71,7 +71,47 @@ pub(crate) struct ScreenGroups {
     tracker_stream: Option<Task<()>>,
     error: Option<String>,
     pending: bool,
+    shared: Option<Shared>,
     _subscriptions: [Subscription; 2],
+}
+
+/// An exposure that just went to every tracker, until the next change.
+pub(crate) struct Shared {
+    pub(crate) group: u32,
+    pub(crate) preset: TrackingExposurePreset,
+    reply: wire::ShareGroupExposureReply,
+}
+
+impl Shared {
+    /// What happened, in the words of the message that offers to undo it.
+    pub(crate) fn summary(&self) -> String {
+        let trackers = |count| format!("{count} tracker{}", if count == 1 { "" } else { "s" });
+        let mut text = format!(
+            "Every tracker now uses {} µs · Gain {} for this group.",
+            self.preset.exposure_us, self.preset.gain
+        );
+        let (switched, offline) = (self.reply.switched, self.reply.switched_offline);
+        if switched > 0 {
+            text = format!("{text} Switched {} to From group", trackers(switched));
+            text = match offline {
+                0 => format!("{text}."),
+                _ if offline == switched && switched == 1 => {
+                    format!("{text}. It isn't connected, so it changes when it connects.")
+                }
+                _ if offline == switched => {
+                    format!("{text}. They aren't connected, so they change when they connect.")
+                }
+                1 => format!("{text}. 1 of them will change when it connects."),
+                _ => format!("{text}. {offline} of them will change when they connect."),
+            };
+        }
+        text
+    }
+
+    /// Which connected trackers didn't change, and why.
+    pub(crate) fn problem(&self) -> Option<&str> {
+        self.reply.problem.as_deref()
+    }
 }
 
 /// Stops the stream's reader when the page that follows it goes away.
@@ -130,6 +170,7 @@ impl ScreenGroups {
             tracker_stream: None,
             error: None,
             pending: false,
+            shared: None,
             _subscriptions: subscriptions,
         };
         this.sync(cx);
@@ -218,6 +259,7 @@ impl ScreenGroups {
             self.tracker_stream = device.map(|(_, device)| Self::follow_tracker(device, cx));
             self.error = None;
             self.pending = false;
+            self.shared = None;
         }
         cx.notify();
     }
@@ -273,6 +315,16 @@ impl ScreenGroups {
         change: impl Future<Output = Result<(), RpcError>> + Send + 'static,
         cx: &mut Context<Self>,
     ) {
+        self.change_with(change, |this, ()| this.shared = None, cx);
+    }
+
+    /// Like [`Self::change`], and hands `done` what the hub answered.
+    fn change_with<T: Send + 'static>(
+        &mut self,
+        change: impl Future<Output = Result<T, RpcError>> + Send + 'static,
+        done_with: impl FnOnce(&mut Self, T) + 'static,
+        cx: &mut Context<Self>,
+    ) {
         if self.pending {
             return;
         }
@@ -289,7 +341,10 @@ impl ScreenGroups {
                 }
                 this.pending = false;
                 match result {
-                    Ok(Ok(())) => cx.emit(Changed),
+                    Ok(Ok(answer)) => {
+                        done_with(this, answer);
+                        cx.emit(Changed);
+                    }
                     Ok(Err(error)) => this.error = Some(error.to_string()),
                     Err(error) => {
                         tracing::error!("Changing the screen groups failed: {error}");
@@ -325,8 +380,35 @@ impl ScreenGroups {
         cx: &mut Context<Self>,
     ) {
         if let Some(client) = self.hub.read(cx).client() {
+            let sent = preset.clone();
+            self.change_with(
+                async move { client.share_group_exposure(group, sent).await },
+                move |this, reply| {
+                    this.shared = Some(Shared {
+                        group,
+                        preset,
+                        reply,
+                    });
+                },
+                cx,
+            );
+        }
+    }
+
+    /// The exposure that just went to every tracker, while it can be undone from here.
+    pub(crate) fn shared(&self) -> Option<&Shared> {
+        self.shared.as_ref()
+    }
+
+    /// Gives every tracker back what the last shared exposure replaced.
+    pub(crate) fn undo_share(&mut self, cx: &mut Context<Self>) {
+        let undo = self
+            .shared
+            .as_ref()
+            .and_then(|shared| shared.reply.undo.clone());
+        if let Some((client, undo)) = self.hub.read(cx).client().zip(undo) {
             self.change(
-                async move { client.share_group_exposure(group, preset).await },
+                async move { client.undo_share_group_exposure(undo).await },
                 cx,
             );
         }
@@ -364,6 +446,53 @@ impl ScreenGroups {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_undo_message_counts_the_trackers_that_switched() {
+        let summary = |switched, switched_offline| {
+            Shared {
+                group: 1,
+                preset: TrackingExposurePreset {
+                    exposure_us: 800,
+                    gain: 4,
+                },
+                reply: wire::ShareGroupExposureReply {
+                    switched,
+                    switched_offline,
+                    ..wire::ShareGroupExposureReply::default()
+                },
+            }
+            .summary()
+        };
+        let every = "Every tracker now uses 800 µs · Gain 4 for this group.";
+        assert_eq!(summary(0, 0), every);
+        for (switched, offline, text) in [
+            (1, 0, "Switched 1 tracker to From group."),
+            (3, 0, "Switched 3 trackers to From group."),
+            (
+                1,
+                1,
+                "Switched 1 tracker to From group. It isn't connected, so it changes when it connects.",
+            ),
+            (
+                2,
+                2,
+                "Switched 2 trackers to From group. They aren't connected, so they change when they connect.",
+            ),
+            (
+                3,
+                1,
+                "Switched 3 trackers to From group. 1 of them will change when it connects.",
+            ),
+            (
+                3,
+                2,
+                "Switched 3 trackers to From group. 2 of them will change when they connect.",
+            ),
+        ] {
+            assert_eq!(summary(switched, offline), format!("{every} {text}"));
+        }
+    }
 
     #[test]
     fn a_calibration_goes_to_the_group_in_use_before_any_other_that_fits() {
