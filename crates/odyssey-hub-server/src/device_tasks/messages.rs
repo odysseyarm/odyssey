@@ -14,6 +14,9 @@ use super::transport_selection::TransportSelection;
 
 /// Answer channel of a request: the value, or the reason it failed, as text for the RPC reply.
 pub(crate) type Reply<T> = oneshot::Sender<Result<T, String>>;
+/// Answer channel of a dongle accessory request. The error stays typed so callers can tell a
+/// passing failure from one that retrying cannot fix.
+pub(crate) type AccessoryReply<T> = oneshot::Sender<odyssey_usb::Result<T>>;
 
 /// Lease renewals from the image RPC's request stream.
 pub(crate) struct ImageRenewals(pub(crate) futures::stream::BoxStream<'static, ()>);
@@ -251,11 +254,11 @@ pub(crate) enum DongleTaskMessage {
     },
     Accessory {
         command: odyssey_protocol::accessory::Command,
-        reply: Reply<odyssey_protocol::accessory::Reply>,
+        reply: AccessoryReply<odyssey_protocol::accessory::Reply>,
     },
     MarkerOta {
         request: Box<odyssey_protocol::v1::MarkerOtaExchange>,
-        reply: Reply<odyssey_protocol::v1::MarkerOtaReply>,
+        reply: AccessoryReply<odyssey_protocol::v1::MarkerOtaReply>,
     },
     SubscribeAccessoryEvents {
         reply: Reply<tokio::sync::broadcast::Receiver<odyssey_protocol::accessory::Event>>,
