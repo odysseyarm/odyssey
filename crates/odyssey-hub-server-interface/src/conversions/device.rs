@@ -3,18 +3,18 @@ use odyssey_hub_common::device::{
     Availability as CommonAvailability, DeviceGate as CommonDeviceGate, DfuMode as CommonDfuMode,
 };
 
+use super::UNRECOGNIZED;
 use super::hardware_address::address_from_bytes;
 use crate::{
     Availability, Device, DeviceGate, DfuMode, EventsTransport, FirmwareVersion, Transport,
 };
 
-impl From<common::device::Transport> for Transport {
-    fn from(t: common::device::Transport) -> Self {
-        match t {
-            common::device::Transport::Usb => Self::Usb,
-            common::device::Transport::UsbMux => Self::UsbMux,
-            common::device::Transport::UdpMux => Self::UdpMux,
-        }
+fn transport_to_wire(transport: common::device::Transport) -> i32 {
+    match transport {
+        common::device::Transport::Usb => Transport::Usb as i32,
+        common::device::Transport::UsbMux => Transport::UsbMux as i32,
+        common::device::Transport::UdpMux => Transport::UdpMux as i32,
+        common::device::Transport::Unknown => UNRECOGNIZED,
     }
 }
 impl From<Transport> for common::device::Transport {
@@ -36,7 +36,7 @@ impl From<common::device::Device> for Device {
         let availability = d.availability;
         Self {
             uuid: d.uuid.to_vec(),
-            transport: Transport::from(d.transport) as i32,
+            transport: transport_to_wire(d.transport),
             name: d.name().to_owned(),
             firmware_version: if d.firmware_version == [0, 0, 0] {
                 None
@@ -64,6 +64,7 @@ impl From<common::device::Device> for Device {
             events_transport: match d.events_transport {
                 common::device::EventsTransport::Wired => EventsTransport::Wired as i32,
                 common::device::EventsTransport::Bluetooth => EventsTransport::Bluetooth as i32,
+                common::device::EventsTransport::Unknown => UNRECOGNIZED,
             },
             events_connected: d.events_connected,
             product_id: u32::from(d.product_id),
@@ -103,6 +104,12 @@ fn availability_from_wire(value: Availability) -> CommonAvailability {
         Availability::Available => CommonAvailability::Available,
         Availability::Unavailable => CommonAvailability::Unavailable,
     }
+}
+
+/// Reads a version string. Text this client cannot read, such as a release channel added later,
+/// is an unknown version.
+fn version_from_wire(text: Option<&str>) -> common::firmware_version::FirmwareVersion {
+    text.and_then(|text| text.parse().ok()).unwrap_or_default()
 }
 
 /// Returns the net-core release counter that released clients read: the `N` of a Stable
@@ -146,9 +153,8 @@ impl TryFrom<Device> for common::device::Device {
         };
         let counter = u16::try_from(d.netcore_release)
             .map_err(|_conversion_error| "net core release exceeds u16")?;
-        let netcore_version = if let Some(text) = d.netcore_version.as_deref() {
-            text.parse()
-                .map_err(|_conversion_error| "net core version is not an Odyssey release")?
+        let netcore_version = if d.netcore_version.is_some() {
+            version_from_wire(d.netcore_version.as_deref())
         } else if counter == 0 {
             common::firmware_version::FirmwareVersion::default()
         } else {
@@ -159,8 +165,7 @@ impl TryFrom<Device> for common::device::Device {
         Ok(Self {
             uuid: address_from_bytes(&d.uuid)?,
             transport: Transport::try_from(d.transport)
-                .map_err(|_conversion_error| "unknown device transport")?
-                .into(),
+                .map_or(common::device::Transport::Unknown, Into::into),
             control: d.control,
             dfu: match DfuMode::try_from(d.dfu).unwrap_or_default() {
                 DfuMode::None => CommonDfuMode::None,
@@ -177,32 +182,19 @@ impl TryFrom<Device> for common::device::Device {
                 Err(_unknown_gate) => CommonDeviceGate::Unknown,
             },
             firmware_version,
-            events_transport: match EventsTransport::try_from(d.events_transport)
-                .map_err(|_conversion_error| "unknown device events transport")?
-            {
-                EventsTransport::Wired => common::device::EventsTransport::Wired,
-                EventsTransport::Bluetooth => common::device::EventsTransport::Bluetooth,
+            events_transport: match EventsTransport::try_from(d.events_transport) {
+                Ok(EventsTransport::Wired) => common::device::EventsTransport::Wired,
+                Ok(EventsTransport::Bluetooth) => common::device::EventsTransport::Bluetooth,
+                Err(_unknown_transport) => common::device::EventsTransport::Unknown,
             },
             events_connected: d.events_connected,
             product_id: u16::try_from(d.product_id)
                 .map_err(|_conversion_error| "product id exceeds u16")?,
             name: Self::name_bytes(&d.name),
-            firmware_identity: d
-                .firmware_version_string
-                .as_deref()
-                .map(str::parse)
-                .transpose()
-                .map_err(|_conversion_error| "firmware version is not an Odyssey release")?
-                .unwrap_or_default(),
+            firmware_identity: version_from_wire(d.firmware_version_string.as_deref()),
             netcore_known: d.netcore_known,
             netcore_version,
-            bootloader_version: d
-                .bootloader_version
-                .as_deref()
-                .map(str::parse)
-                .transpose()
-                .map_err(|_conversion_error| "bootloader version is not an Odyssey release")?
-                .unwrap_or_default(),
+            bootloader_version: version_from_wire(d.bootloader_version.as_deref()),
             availability: common::device::DeviceAvailability {
                 tracking: Availability::try_from(d.tracking)
                     .map_or(CommonAvailability::Unknown, availability_from_wire),
@@ -231,19 +223,40 @@ mod tests {
     use super::*;
 
     #[test]
-    fn unknown_wire_transports_are_errors() {
-        common::device::Device::try_from(Device {
-            uuid: vec![0; 6],
+    fn unknown_transports_keep_the_device_and_round_trip() {
+        let device = common::device::Device::try_from(Device {
+            uuid: vec![1; 6],
             transport: i32::MAX,
-            ..Device::default()
-        })
-        .expect_err("unknown device transport must be rejected");
-        common::device::Device::try_from(Device {
-            uuid: vec![0; 6],
             events_transport: i32::MAX,
+            events_connected: true,
             ..Device::default()
         })
-        .expect_err("unknown events transport must be rejected");
+        .expect("an added transport does not invalidate the device");
+        assert_eq!(device.transport, common::device::Transport::Unknown);
+        assert_eq!(
+            device.events_transport,
+            common::device::EventsTransport::Unknown
+        );
+        assert!(device.events_connected);
+        assert_eq!(
+            common::device::Device::try_from(Device::from(device.clone())),
+            Ok(device)
+        );
+    }
+
+    #[test]
+    fn malformed_devices_are_still_errors() {
+        for device in [
+            Device::default(),
+            Device {
+                uuid: vec![0; 6],
+                product_id: u32::MAX,
+                ..Device::default()
+            },
+        ] {
+            common::device::Device::try_from(device)
+                .expect_err("a malformed device must be rejected");
+        }
     }
 
     #[test]
@@ -259,12 +272,6 @@ mod tests {
             Device::from(device).firmware_version_string.as_deref(),
             Some(text)
         );
-        common::device::Device::try_from(Device {
-            uuid: vec![0; 6],
-            firmware_version_string: Some("1.2.3-rc.1".to_owned()),
-            ..Device::default()
-        })
-        .expect_err("other version text must be rejected");
     }
 
     #[test]
@@ -385,19 +392,21 @@ mod tests {
     }
 
     #[test]
-    fn unreadable_component_versions_are_refused() {
-        for (netcore, bootloader) in [(Some("0.1"), None), (None, Some("one"))] {
-            assert!(
-                common::device::Device::try_from(Device {
-                    uuid: vec![0; 6],
-                    netcore_version: netcore.map(str::to_owned),
-                    bootloader_version: bootloader.map(str::to_owned),
-                    ..Device::default()
-                })
-                .is_err(),
-                "{netcore:?} {bootloader:?}"
-            );
-        }
+    fn unreadable_versions_are_unknown_and_keep_the_device() {
+        let unknown = common::firmware_version::FirmwareVersion::default();
+        let device = common::device::Device::try_from(Device {
+            uuid: vec![0; 6],
+            firmware_version_string: Some("1.2.3-rc.1".to_owned()),
+            netcore_version: Some("0.1".to_owned()),
+            bootloader_version: Some("one".to_owned()),
+            control: true,
+            ..Device::default()
+        })
+        .expect("version text does not invalidate the device");
+        assert_eq!(device.firmware_identity, unknown);
+        assert_eq!(device.netcore_version, unknown);
+        assert_eq!(device.bootloader_version, unknown);
+        assert!(device.control);
     }
 
     #[test]

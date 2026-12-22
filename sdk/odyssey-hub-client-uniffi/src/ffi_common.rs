@@ -27,18 +27,18 @@ pub struct Device {
     pub transport: common::device::Transport,
     /// Whether the hub holds a control link.
     ///
-    /// Since: Unreleased.
+    /// Since: UniFFI SDK 0.4.0.
     pub control: bool,
     /// Whether the unit is in its bootloader or the application accepts a USB DFU detach.
     ///
-    /// Since: Unreleased.
+    /// Since: UniFFI SDK 0.4.0.
     pub dfu: common::device::DfuMode,
     /// Whether the device picks its event transport without host configuration.
     ///
-    /// Since: Unreleased.
+    /// Since: UniFFI SDK 0.4.0.
     pub auto_transport: bool,
     pub firmware_version: Option<Vec<u32>>,
-    /// Since: Unreleased.
+    /// Since: UniFFI SDK 0.4.0.
     pub firmware_version_string: Option<String>,
     pub events_transport: common::device::EventsTransport,
     pub events_connected: bool,
@@ -46,21 +46,21 @@ pub struct Device {
     pub name: String,
     /// Whether the hub has a settled reading for `netcore_version`.
     ///
-    /// Since: Unreleased.
+    /// Since: UniFFI SDK 0.4.0.
     pub netcore_known: bool,
     /// Version of the radio controller firmware in the format of `firmware_version_string`.
     /// It is absent when unknown, but its absence is meaningful only when `netcore_known` is true.
     ///
-    /// Since: Unreleased.
+    /// Since: UniFFI SDK 0.4.0.
     pub netcore_version: Option<String>,
     /// Version of the installed stage2 bootloader in the format of `firmware_version_string`.
     /// It is absent when unknown.
     ///
-    /// Since: Unreleased.
+    /// Since: UniFFI SDK 0.4.0.
     pub bootloader_version: Option<String>,
     /// Reason the hub limits service for this device.
     ///
-    /// Since: Unreleased.
+    /// Since: UniFFI SDK 0.4.0.
     pub gate: common::device::DeviceGate,
 }
 
@@ -107,7 +107,7 @@ pub enum DeviceEventKind {
     SaveZeroResult(bool),
     /// The device snapshot reflects a change in its state.
     ///
-    /// Since: Unreleased.
+    /// Since: UniFFI SDK 0.4.0.
     StateChanged,
     PairingResult(PairingResult),
     BatteryEvent(BatteryEvent),
@@ -211,17 +211,29 @@ pub struct ScreenInfo {
 pub enum AccessoryType {
     DryFireMag,
     MantisX,
-    /// Since: Unreleased.
+    /// Since: UniFFI SDK 0.4.0.
     MarkerControlBoard,
+    /// Odyssey Desktop reported a type this SDK does not recognize. If you pass it to
+    /// `update_accessory_info_map`, the accessory keeps its type.
+    ///
+    /// Since: UniFFI SDK 0.4.0.
+    Unknown,
 }
 
 /// The radio an accessory connects through.
 ///
-/// Since: Unreleased.
+/// Since: UniFFI SDK 0.4.0.
 #[derive(uniffi::Enum, Clone, Debug, PartialEq, Eq)]
 pub enum AccessoryRadio {
-    Native { id: String },
-    Dongle { id: String },
+    Native {
+        id: String,
+    },
+    Dongle {
+        id: String,
+    },
+    /// Odyssey Desktop reported a radio this SDK does not recognize. If you pass it to
+    /// `update_accessory_info_map`, the accessory keeps its radio.
+    Unknown,
 }
 
 /// An accessory's settings.
@@ -234,12 +246,12 @@ pub struct AccessoryInfo {
     pub assignment: Option<u64>,
     /// Zero-based screen index. `None` leaves a marker board unassigned.
     ///
-    /// Since: Unreleased.
+    /// Since: UniFFI SDK 0.4.0.
     #[uniffi(default = None)]
     pub screen_id: Option<u8>,
     /// `None` selects the system Bluetooth radio.
     ///
-    /// Since: Unreleased.
+    /// Since: UniFFI SDK 0.4.0.
     #[uniffi(default = None)]
     pub radio: Option<AccessoryRadio>,
 }
@@ -282,6 +294,7 @@ impl From<common::accessory::AccessoryType> for AccessoryType {
             common::accessory::AccessoryType::DryFireMag => Self::DryFireMag,
             common::accessory::AccessoryType::MantisX => Self::MantisX,
             common::accessory::AccessoryType::MarkerControlBoard => Self::MarkerControlBoard,
+            common::accessory::AccessoryType::Unknown => Self::Unknown,
         }
     }
 }
@@ -301,6 +314,7 @@ impl From<common::accessory::AccessoryInfo> for AccessoryInfo {
                 common::accessory::AccessoryRadio::Dongle { id } => {
                     Some(AccessoryRadio::Dongle { id })
                 }
+                common::accessory::AccessoryRadio::Unknown => Some(AccessoryRadio::Unknown),
             },
         }
     }
@@ -312,6 +326,7 @@ impl From<AccessoryType> for common::accessory::AccessoryType {
             AccessoryType::DryFireMag => Self::DryFireMag,
             AccessoryType::MantisX => Self::MantisX,
             AccessoryType::MarkerControlBoard => Self::MarkerControlBoard,
+            AccessoryType::Unknown => Self::Unknown,
         }
     }
 }
@@ -320,14 +335,6 @@ impl TryFrom<AccessoryInfo> for common::accessory::AccessoryInfo {
     type Error = crate::client::ClientError;
 
     fn try_from(info: AccessoryInfo) -> Result<Self, Self::Error> {
-        if info
-            .screen_id
-            .is_some_and(|id| id > odyssey_common::MAX_SCREEN_ID)
-        {
-            return Err(Self::Error::InvalidArgument {
-                message: "accessory screen ID is out of range".to_string(),
-            });
-        }
         let mut result = Self::with_defaults(info.name, info.ty.into());
         result.assignment = info
             .assignment
@@ -342,6 +349,7 @@ impl TryFrom<AccessoryInfo> for common::accessory::AccessoryInfo {
             None => common::accessory::AccessoryRadio::System,
             Some(AccessoryRadio::Native { id }) => common::accessory::AccessoryRadio::Native { id },
             Some(AccessoryRadio::Dongle { id }) => common::accessory::AccessoryRadio::Dongle { id },
+            Some(AccessoryRadio::Unknown) => common::accessory::AccessoryRadio::Unknown,
         };
         if let common::accessory::AccessoryRadio::Native { id }
         | common::accessory::AccessoryRadio::Dongle { id } = &result.radio
@@ -652,31 +660,34 @@ mod tests {
     }
 
     #[test]
-    fn marker_screen_assignments_preserve_six_slots_and_reject_overflow() {
-        for screen_id in 0..=odyssey_common::MAX_SCREEN_ID {
-            let converted = common::accessory::AccessoryInfo::try_from(AccessoryInfo {
-                name: "markers".to_string(),
-                ty: AccessoryType::MarkerControlBoard,
-                assignment: None,
-                screen_id: Some(screen_id),
-                radio: None,
-            })
-            .expect("supported screen");
-            assert_eq!(converted.screen_id, Some(screen_id));
-        }
-        for screen_id in [odyssey_common::MAX_SCREEN_ID + 1, u8::MAX] {
-            let converted = common::accessory::AccessoryInfo::try_from(AccessoryInfo {
-                name: "markers".to_string(),
-                ty: AccessoryType::MarkerControlBoard,
-                assignment: None,
-                screen_id: Some(screen_id),
-                radio: None,
-            });
-            assert!(matches!(
-                converted,
-                Err(ClientError::InvalidArgument { .. })
-            ));
-        }
+    fn unknown_accessory_values_survive_a_read_and_a_save() {
+        // The hub checks the screen range, which a later Odyssey Desktop can extend.
+        let reported = common::accessory::AccessoryInfo {
+            radio: common::accessory::AccessoryRadio::Unknown,
+            screen_id: Some(u8::MAX),
+            ..common::accessory::AccessoryInfo::with_defaults(
+                "accessory",
+                common::accessory::AccessoryType::Unknown,
+            )
+        };
+        let read = AccessoryInfo::from(reported.clone());
+        assert!(matches!(read.ty, AccessoryType::Unknown));
+        assert_eq!(read.radio, Some(AccessoryRadio::Unknown));
+        assert!(
+            matches!(common::accessory::AccessoryInfo::try_from(read), Ok(saved) if saved == reported)
+        );
+    }
+
+    #[test]
+    fn unknown_transports_survive_a_round_trip() {
+        let mut sdk_device = device();
+        sdk_device.transport = common::device::Transport::Unknown;
+        sdk_device.events_transport = common::device::EventsTransport::Unknown;
+        let round_trip = Device::from(
+            common::device::Device::try_from(sdk_device.clone()).expect("valid device"),
+        );
+        assert_eq!(round_trip.transport, sdk_device.transport);
+        assert_eq!(round_trip.events_transport, sdk_device.events_transport);
     }
 
     #[test]

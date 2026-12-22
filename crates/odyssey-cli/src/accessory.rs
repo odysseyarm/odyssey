@@ -161,6 +161,7 @@ fn radio_value(radio: &AccessoryRadio) -> String {
         AccessoryRadio::System => "system".to_owned(),
         AccessoryRadio::Native { id } => format!("native:{id}"),
         AccessoryRadio::Dongle { id } => format!("dongle:{id}"),
+        AccessoryRadio::Unknown => "unknown".to_owned(),
     }
 }
 

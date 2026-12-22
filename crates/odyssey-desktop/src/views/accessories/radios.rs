@@ -10,6 +10,7 @@ pub(crate) fn radio_value(radio: &AccessoryRadio) -> String {
         AccessoryRadio::System => "system".into(),
         AccessoryRadio::Native { id } => format!("native:{id}"),
         AccessoryRadio::Dongle { id } => format!("dongle:{id}"),
+        AccessoryRadio::Unknown => "unknown".into(),
     }
 }
 
@@ -42,6 +43,7 @@ pub(crate) fn connection_name(radio: &AccessoryRadio) -> String {
         AccessoryRadio::System => "This computer's Bluetooth".into(),
         AccessoryRadio::Native { id } => format!("This computer's Bluetooth ({id})"),
         AccessoryRadio::Dongle { id } => format!("Odyssey Dongle ({id})"),
+        AccessoryRadio::Unknown => "Unknown radio".into(),
     }
 }
 

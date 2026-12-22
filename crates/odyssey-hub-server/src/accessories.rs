@@ -845,6 +845,7 @@ impl AccessoryManager {
                             AccessoryRadio::Dongle { id } => {
                                 format!("Odyssey dongle {id} (unavailable)")
                             }
+                            AccessoryRadio::Unknown => "Unknown radio (unavailable)".to_string(),
                         },
                     ));
                     radios.len() - 1
@@ -1226,7 +1227,7 @@ impl ShotForwarder {
         match self.ty {
             AccessoryType::DryFireMag => true,
             AccessoryType::MantisX => value == [MANTIS_SHOT_MARKER],
-            AccessoryType::MarkerControlBoard => false,
+            AccessoryType::MarkerControlBoard | AccessoryType::Unknown => false,
         }
     }
 

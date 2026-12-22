@@ -5,6 +5,29 @@ This file records user-visible changes in each release. The format follows [Keep
 <!-- next-header -->
 ## Unreleased - ReleaseDate
 
+## 0.4.0 - 2026-12-22
+
+Python names are in snake case and C# names in Pascal case, such as `netcore_version` and `NetcoreVersion`.
+
+### Added
+
+- `Device` reports the full firmware version in `firmware_version_string`, the Bluetooth controller version in `netcore_version`, and the bootloader version in `bootloader_version`.
+- `Device` has `gate`, which says why the hub limits a device, such as firmware that needs an update. Treat `Unknown` as a sign that your app needs a newer SDK.
+- `AccessoryType` includes `MarkerControlBoard`. `AccessoryInfo` has `screen_id`, the screen a marker board lights, and `radio`, the Bluetooth radio the accessory connects through. Both are optional.
+- `Transport`, `EventsTransport`, `AccessoryType`, and `AccessoryRadio` have an `Unknown` value for one added in a later version of Odyssey Desktop. Before, one such device or accessory made the whole list fail. A firmware version the SDK cannot read is also reported as unknown instead of failing the list.
+- You can pass an accessory with an `Unknown` type or radio back to `update_accessory_info_map`. Odyssey Desktop keeps the saved type and radio and applies your other changes.
+
 ### Changed
 
-- `AccelerometerEvent` is now `ImuEvent`, because it carries gyro and euler angles as well as acceleration. Rename `DeviceEventKind.AccelerometerEvent` to `DeviceEventKind.ImuEvent` and the `AccelerometerEvent` record type to `ImuEvent`.
+- **Breaking:** `Device` has separate fields in place of the `capabilities` bits. Read `control`, `events_connected`, `dfu`, `netcore_known`, and `auto_transport`. Odyssey Desktop 0.7.5 and earlier do not send `control`, `dfu`, `netcore_known`, or `auto_transport`, so with those versions they stay false or `None`.
+- **Breaking:** In C#, `Device.FirmwareVersion` is a `uint[]` instead of a `ushort[]`.
+- **Breaking:** `AccelerometerEvent` is now `ImuEvent`, because it carries gyro and euler angles as well as acceleration. In C#, rename `DeviceEventKind.AccelerometerEvent` to `DeviceEventKind.ImuEvent`. In Python, rename `DeviceEventKind.ACCELEROMETER_EVENT` to `DeviceEventKind.IMU_EVENT` and `is_accelerometer_event()` to `is_imu_event()`. Rename the `AccelerometerEvent` record type to `ImuEvent` in both.
+- **Breaking:** The `CapabilitiesChanged` event is now `StateChanged`. In Python, rename `DeviceEventKind.CAPABILITIES_CHANGED` to `DeviceEventKind.STATE_CHANGED` and `is_capabilities_changed()` to `is_state_changed()`.
+
+### Removed
+
+- **Breaking:** `PacketEvent`, `PacketData`, and `VendorEventPacketData` are gone, because the hub no longer forwards raw packets.
+
+### Fixed
+
+- Reading or subscribing to the accessory map works when a marker control board is set up in Odyssey Desktop. Before, one marker control board made the whole map fail with an error.

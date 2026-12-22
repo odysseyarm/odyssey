@@ -33,6 +33,7 @@ pub(super) fn transport_name(transport: Transport) -> &'static str {
         Transport::Usb => "USB",
         Transport::UsbMux => "Bluetooth",
         Transport::UdpMux => "Network",
+        Transport::Unknown => "Unknown",
     }
 }
 

@@ -1595,8 +1595,19 @@ mod tests {
                 )),
             })),
         };
+        // An event kind added after this client decodes without its `oneof`.
+        let added_later = proto::Event {
+            event_oneof: Some(proto::event::EventOneof::Device(proto::DeviceEvent {
+                device: Some(proto::Device {
+                    uuid: vec![0; 6],
+                    ..proto::Device::default()
+                }),
+                device_event_oneof: None,
+            })),
+        };
         let mut events = event_stream(futures::stream::iter([
             Ok(proto::Event::default()),
+            Ok(added_later),
             Ok(valid),
             Err(tonic::Status::unavailable("peer disconnected")),
         ]));

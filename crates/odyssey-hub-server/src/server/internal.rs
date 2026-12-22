@@ -30,6 +30,7 @@ use tonic::{Response, Status};
 const MARKER_VIEW_INTERVAL: std::time::Duration = std::time::Duration::from_millis(100);
 
 use super::HubServer;
+use super::accessory_info::accept;
 use super::device_uuid::{requested_uuid, uuid_from_bytes};
 use super::hub_server::SUBSCRIPTION_BUFFER;
 use super::rpc_error::RpcError;
@@ -477,6 +478,7 @@ impl Internal for HubServer {
             .into_inner()
             .try_into()
             .map_err(Status::invalid_argument)?;
+        accept(&mut info, None).map_err(Status::invalid_argument)?;
         info.radio = self
             .accessory_radios
             .enroll(address, info.clone())

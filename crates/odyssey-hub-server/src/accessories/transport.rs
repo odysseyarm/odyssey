@@ -100,6 +100,8 @@ pub(super) const fn profile(ty: AccessoryType) -> Profile {
         AccessoryType::MarkerControlBoard => Profile::MarkerControlBoard,
         AccessoryType::DryFireMag => Profile::DryFireMag,
         AccessoryType::MantisX => Profile::MantisX,
+        // Only a client older than the hub sees this type. The hub refuses to save it.
+        AccessoryType::Unknown => unreachable!(),
     }
 }
 

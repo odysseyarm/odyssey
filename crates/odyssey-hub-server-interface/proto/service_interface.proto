@@ -441,6 +441,8 @@ enum AccessoryFeature {
   IMPACT = 0;
 }
 
+// A client that does not recognize the `ty` or `radio.kind` it read sends -1 for it in
+// UpdateAccessoryInfoMap, and the hub keeps the saved value.
 message AccessoryInfo {
   string name = 1;
   AccessoryType ty = 2;
