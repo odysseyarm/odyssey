@@ -26,7 +26,8 @@ runs:
         install_url: https://releases.nixos.org/nix/nix-2.35.3/install
         extra_nix_config: |
           max-jobs = 2
-          cores = 2
+          # 0 gives each build every core. Most jobs run one large Cargo build at a time.
+          cores = 0
           # Any "experimental-features" text here stops the action adding its nix-command and
           # flakes default, so list them; drowse adds the dynamic-derivation features.
           experimental-features = nix-command flakes ca-derivations dynamic-derivations recursive-nix

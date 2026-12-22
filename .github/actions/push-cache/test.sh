@@ -5,7 +5,8 @@ selector=$(realpath "$(dirname "$0")/paths.sh")
 repo=$(realpath "$(dirname "$0")/../../..")
 shell=$(nix build --no-link --print-out-paths --inputs-from "$repo" nixpkgs#bash.out)/bin/bash
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+# Store directories are read-only, so rm alone cannot empty the isolated store.
+trap 'chmod -R u+w "$work"; rm -rf "$work"' EXIT
 cd "$work"
 mkdir source
 printf 'fn private_fixture() { let secret = 73; }\n' >source/private.rs
@@ -169,6 +170,13 @@ if NIX_REMOTE="$isolated" nix-store --check-validity "$public_drv" 2>/dev/null; 
 fi
 NIX_REMOTE="$isolated" PATHS="$public" PUBLIC_BUILDS='' bash "$selector" >isolated-paths
 grep -qxF "$public" isolated-paths
+# A release uploads the layers it built and skips the ones it copied from a cache.
+layers=$(dirname "$selector")/build-layers.sh
+RUNNER_TEMP=$work GITHUB_OUTPUT=$work/built-layers bash "$layers" "$public_drv^*"
+grep -qxF "built=$public_drv" built-layers
+nix copy --no-check-sigs --to "$isolated" --derivation "$public_drv"
+NIX_REMOTE="$isolated" RUNNER_TEMP=$work GITHUB_OUTPUT=$work/copied-layers bash "$layers" "$public_drv^*"
+grep -qxF 'built=' copied-layers
 wrapper_drv=$(nix-instantiate fixture.nix --argstr shell "$shell" --argstr private "$private" -A wrapper)
 nix-store --realise "$wrapper_drv" >/dev/null
 wrapper=$(nix path-info "$wrapper_drv^out")

@@ -40,7 +40,7 @@ jobs:
       - name: Evaluate desktop release targets
         if: steps.impact.outputs.desktop == 'true'
         run: |
-          for target in desktop-nixos desktop-appimage desktop-windows; do
+          for target in desktop-nixos desktop-appimage desktop-windows desktop-windows-gui; do
             nix eval --raw ".#$target.drvPath"
             echo
           done

@@ -119,31 +119,35 @@ let
     doCheck = false;
   };
   guiTest = "cargo xwin test --release --locked --offline --target ${target} -p odyssey-desktop --no-default-features --features ui-automation,sim --test gui_smoke --no-run";
-  # Third-party crates for all three builds, against stub workspace sources, so a commit that
-  # leaves the manifests and lockfile alone reuses them.
-  deps = crane.buildDepsOnly (
-    (removeAttrs appBase [ "src" ])
-    // {
-      pname = "odyssey-desktop-windows-deps";
-      inherit (desktopDeps) dummySrc;
-      buildPhaseCargoCommand = ''
-        ${cargoXwin} -p odyssey-desktop
-        ${cargoXwin} -p odyssey-desktop --no-default-features
-        ${guiTest}
-      '';
-    }
-  );
+  # Third-party crates against stub workspace sources, so a commit that leaves the manifests
+  # and lockfile alone reuses them.
+  depsFor =
+    pname: command:
+    crane.buildDepsOnly (
+      (removeAttrs appBase [ "src" ])
+      // {
+        inherit pname;
+        inherit (desktopDeps) dummySrc;
+        buildPhaseCargoCommand = command;
+      }
+    );
+  deps = depsFor "odyssey-desktop-windows-deps" ''
+    ${cargoXwin} -p odyssey-desktop
+    ${cargoXwin} -p odyssey-desktop --no-default-features
+  '';
+  # The GUI smoke build has its own layer so its job never waits for the installers' layer.
+  guiDeps = depsFor "odyssey-desktop-windows-gui" guiTest;
   build =
     {
       pname,
+      cargoArtifacts ? deps,
       command,
       install,
     }:
     crane.mkCargoDerivation (
       appBase
       // {
-        inherit pname;
-        cargoArtifacts = deps;
+        inherit pname cargoArtifacts;
         ODYSSEY_BUILD_VERSION = desktopVersion;
         buildPhaseCargoCommand = command;
         installPhaseCommand = install;
@@ -173,6 +177,7 @@ let
   };
   gui = build {
     pname = "odyssey-desktop-windows-gui";
+    cargoArtifacts = guiDeps;
     command = ''
       ${guiTest} --message-format=json-render-diagnostics > cargo-test-output.json
       jq -ers '[.[] | select(.reason == "compiler-artifact" and .target.name == "gui_smoke" and .executable != null) | .executable]
@@ -215,24 +220,33 @@ let
     workspace = "crates/xtask";
     pname = "odyssey-xtask-windows";
   };
-  xtask = pkgs.stdenv.mkDerivation (
-    xtaskArgs
+  xtaskBase = xtaskArgs // {
+    cargoVendorDir = null;
+    nativeBuildInputs = [
+      rustPlatform.cargoSetupHook
+      pkgs.removeReferencesTo
+    ]
+    ++ xwin.tools;
+    preBuild = sandbox + ''
+      find "$NIX_BUILD_TOP/cargo-vendor-dir" -exec touch -h -m -d @1 {} +
+    '';
+    buildPhaseCargoCommand = cargoXwin;
+    doCheck = false;
+  };
+  # xtask's source is the whole repository, so only this layer survives from one commit to the next.
+  xtaskDeps = crane.buildDepsOnly (
+    (removeAttrs xtaskBase [ "src" ])
     // {
-      nativeBuildInputs = [
-        toolchain
-        rustPlatform.cargoSetupHook
-        pkgs.removeReferencesTo
-      ]
-      ++ xwin.tools;
-      preBuild = sandbox;
-      doCheck = false;
+      dummySrc = desktopDeps.xtaskDummySrc;
+    }
+  );
+  xtask = crane.mkCargoDerivation (
+    xtaskBase
+    // {
+      cargoArtifacts = xtaskDeps;
+      doInstallCargoArtifacts = false;
       dontFixup = true;
-      buildPhase = ''
-        runHook preBuild
-        ${cargoXwin}
-        runHook postBuild
-      '';
-      installPhase = ''
+      installPhaseCommand = ''
         mkdir -p $out/bin
         cp target/${target}/release/xtask.exe $out/bin/
         remove-references-to -t ${toolchain} -t ${xtaskArgs.cargoDeps} "$out/bin/xtask.exe"
@@ -372,8 +386,10 @@ in
     desktop-windows-gui = desktopWindowsGui;
     desktop-windows-online = online;
     desktop-windows-deps = deps;
+    desktop-windows-gui-deps = guiDeps;
     desktop-windows-full = full;
     xtask-windows = xtask;
+    xtask-windows-deps = xtaskDeps;
     cargo-packager-windows = cargoPackager;
   };
   checks = { };

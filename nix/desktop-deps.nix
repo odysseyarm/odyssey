@@ -12,15 +12,32 @@ let
     removeAttrs (builtins.fromTOML (builtins.readFile ../.cargo/config.toml)) [ "alias" ]
   );
 
+  # The rewritten config replaces the original, which would otherwise still key the source.
+  sourceWithoutConfig = pkgs.lib.cleanSourceWith {
+    src = common.source;
+    filter = path: _: path != "${common.source.origSrc}/.cargo/config.toml";
+  };
+
+  # mkDummySrc keeps only the top-level Cargo.lock. A single-file path keeps the
+  # dependency build independent of source edits.
+  xtaskLock = builtins.path {
+    path = ../crates/xtask/Cargo.lock;
+    name = "xtask-Cargo.lock";
+  };
+  xtaskDummySrc = craneLib.mkDummySrc {
+    src = sourceWithoutConfig;
+    extraDummyScript = ''
+      mkdir -p "$out/crates/xtask" "$out/.cargo"
+      cp --no-preserve=mode ${xtaskLock} "$out/crates/xtask/Cargo.lock"
+      cp --no-preserve=mode ${cargoConfig} "$out/.cargo/config.toml"
+    '';
+  };
+
   # odyssey-cv builds against the real odyssey-common through the workspace path patch. Its
   # real manifest, and the root one it inherits lints and package fields from, keep the
   # crate's fingerprint equal to the app build's, so neither crate rebuilds there.
   dummySrc = craneLib.mkDummySrc {
-    # The rewritten config replaces the original, which would otherwise still key the source.
-    src = pkgs.lib.cleanSourceWith {
-      src = common.source;
-      filter = path: _: path != "${common.source.origSrc}/.cargo/config.toml";
-    };
+    src = sourceWithoutConfig;
     extraDummyScript = ''
       rm -rf "$out/crates/odyssey-common"
       cp -r ${../crates/odyssey-common} "$out/crates/odyssey-common"
@@ -33,7 +50,7 @@ let
   };
 in
 {
-  inherit dummySrc;
+  inherit dummySrc xtaskDummySrc;
 
   # `args` are the buildRustPackage arguments both builds share. Per-commit values (version,
   # install and fixup steps) belong to the app build, so a new commit reuses the layer.

@@ -158,32 +158,79 @@ jobs:
           private-signing-key: ${{ secrets.PRIVATE_CACHE_SIGNING_KEY }}
           private-access-key-id: ${{ secrets.PRIVATE_CACHE_ACCESS_KEY_ID }}
           private-secret-access-key: ${{ secrets.PRIVATE_CACHE_SECRET_ACCESS_KEY }}
-      - name: Build Windows dependency layer and cargo-packager
-        run: nix build --impure -L --no-link .#desktop-windows-deps .#cargo-packager-windows
-      - name: Cache Windows dependency layer and cargo-packager privately
+      - name: Build Windows dependency layers and cargo-packager
+        id: layers
+        run: bash .github/actions/push-cache/build-layers.sh .#desktop-windows-deps .#xtask-windows-deps .#cargo-packager-windows
+      - name: Cache new Windows dependency layers and cargo-packager privately
+        if: steps.layers.outputs.built != ''
         continue-on-error: true
         uses: ./.github/actions/push-cache
         with:
-          private-builds: .#desktop-windows-deps .#cargo-packager-windows
+          private-builds: ${{ steps.layers.outputs.built }}
           private-signing-key: ${{ secrets.PRIVATE_CACHE_SIGNING_KEY }}
           private-access-key-id: ${{ secrets.PRIVATE_CACHE_ACCESS_KEY_ID }}
           private-secret-access-key: ${{ secrets.PRIVATE_CACHE_SECRET_ACCESS_KEY }}
-      - name: Build Windows release and GUI smoke packages
+      - name: Build Windows release package
         id: build
         run: |
           out=$(nix build --impure -L --no-link --print-out-paths .#desktop-windows)
-          gui=$(nix build --impure -L --no-link --print-out-paths .#desktop-windows-gui)
           echo "out=$out" >> "$GITHUB_OUTPUT"
-          echo "gui=$gui" >> "$GITHUB_OUTPUT"
           mkdir prebuilt-windows
           cp -rL "$out"/. prebuilt-windows/
-          mkdir windows-gui-package
-          cp -rL "$gui"/. windows-gui-package/
       - uses: actions/upload-artifact@v6
         with:
           name: odyssey-desktop-windows-prebuilt
           path: prebuilt-windows
           if-no-files-found: error
+      - uses: ./.github/actions/push-cache
+        with:
+          paths: ${{ steps.build.outputs.out }}
+          signing-key: ${{ secrets.NIX_SIGNING_KEY }}
+          access-key-id: ${{ secrets.R2_ACCESS_KEY_ID }}
+          secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          private-signing-key: ${{ secrets.PRIVATE_CACHE_SIGNING_KEY }}
+          private-access-key-id: ${{ secrets.PRIVATE_CACHE_ACCESS_KEY_ID }}
+          private-secret-access-key: ${{ secrets.PRIVATE_CACHE_SECRET_ACCESS_KEY }}
+
+  # Only the isolated GUI check needs this package, so building it here keeps it off the
+  # path to the installers. It does not contain the firmware pack.
+  windows-gui-build:
+    name: Cross-build Windows GUI smoke test
+    needs: check-version
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.check-version.outputs.version }}
+      ODYSSEY_BUILD_VERSION: ${{ needs.check-version.outputs.version }}
+      GIT_CONFIG_COUNT: "1"
+      GIT_CONFIG_KEY_0: url.https://x-access-token:${{ secrets.ODYSSEY_CV_TOKEN }}@github.com/odysseyarm/odyssey-cv.git.insteadOf
+      GIT_CONFIG_VALUE_0: ssh://git@github.com/odysseyarm/odyssey-cv.git
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/setup-nix
+        with:
+          signing-key: ${{ secrets.NIX_SIGNING_KEY }}
+          private-signing-key: ${{ secrets.PRIVATE_CACHE_SIGNING_KEY }}
+          private-access-key-id: ${{ secrets.PRIVATE_CACHE_ACCESS_KEY_ID }}
+          private-secret-access-key: ${{ secrets.PRIVATE_CACHE_SECRET_ACCESS_KEY }}
+      - name: Build Windows GUI dependency layer
+        id: layers
+        run: bash .github/actions/push-cache/build-layers.sh .#desktop-windows-gui-deps
+      - name: Cache new Windows GUI dependency layer privately
+        if: steps.layers.outputs.built != ''
+        continue-on-error: true
+        uses: ./.github/actions/push-cache
+        with:
+          private-builds: ${{ steps.layers.outputs.built }}
+          private-signing-key: ${{ secrets.PRIVATE_CACHE_SIGNING_KEY }}
+          private-access-key-id: ${{ secrets.PRIVATE_CACHE_ACCESS_KEY_ID }}
+          private-secret-access-key: ${{ secrets.PRIVATE_CACHE_SECRET_ACCESS_KEY }}
+      - name: Build Windows GUI smoke package
+        id: build
+        run: |
+          out=$(nix build --impure -L --no-link --print-out-paths .#desktop-windows-gui)
+          echo "out=$out" >> "$GITHUB_OUTPUT"
+          mkdir windows-gui-package
+          cp -rL "$out"/. windows-gui-package/
       - uses: actions/upload-artifact@v6
         with:
           name: odyssey-desktop-windows-gui
@@ -191,7 +238,7 @@ jobs:
           if-no-files-found: error
       - uses: ./.github/actions/push-cache
         with:
-          paths: ${{ steps.build.outputs.out }} ${{ steps.build.outputs.gui }}
+          paths: ${{ steps.build.outputs.out }}
           signing-key: ${{ secrets.NIX_SIGNING_KEY }}
           access-key-id: ${{ secrets.R2_ACCESS_KEY_ID }}
           secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
@@ -262,7 +309,7 @@ jobs:
 
   windows-ui-smoke:
     name: Await isolated Windows GUI result
-    needs: [windows-build, windows-installer-smoke]
+    needs: [windows-gui-build, windows-installer-smoke]
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -319,12 +366,14 @@ jobs:
           private-access-key-id: ${{ secrets.PRIVATE_CACHE_ACCESS_KEY_ID }}
           private-secret-access-key: ${{ secrets.PRIVATE_CACHE_SECRET_ACCESS_KEY }}
       - name: Build AppImage dependency layer
-        run: nix build --impure -L --no-link .#desktop-appimage-deps
-      - name: Cache AppImage dependency layer privately
+        id: layers
+        run: bash .github/actions/push-cache/build-layers.sh .#desktop-appimage-deps
+      - name: Cache new AppImage dependency layer privately
+        if: steps.layers.outputs.built != ''
         continue-on-error: true
         uses: ./.github/actions/push-cache
         with:
-          private-builds: .#desktop-appimage-deps
+          private-builds: ${{ steps.layers.outputs.built }}
           private-signing-key: ${{ secrets.PRIVATE_CACHE_SIGNING_KEY }}
           private-access-key-id: ${{ secrets.PRIVATE_CACHE_ACCESS_KEY_ID }}
           private-secret-access-key: ${{ secrets.PRIVATE_CACHE_SECRET_ACCESS_KEY }}
@@ -371,12 +420,14 @@ jobs:
           private-access-key-id: ${{ secrets.PRIVATE_CACHE_ACCESS_KEY_ID }}
           private-secret-access-key: ${{ secrets.PRIVATE_CACHE_SECRET_ACCESS_KEY }}
       - name: Build NixOS dependency layer
-        run: nix build --impure -L --no-link .#desktop-nixos-deps
-      - name: Cache NixOS dependency layer privately
+        id: layers
+        run: bash .github/actions/push-cache/build-layers.sh .#desktop-nixos-deps
+      - name: Cache new NixOS dependency layer privately
+        if: steps.layers.outputs.built != ''
         continue-on-error: true
         uses: ./.github/actions/push-cache
         with:
-          private-builds: .#desktop-nixos-deps
+          private-builds: ${{ steps.layers.outputs.built }}
           private-signing-key: ${{ secrets.PRIVATE_CACHE_SIGNING_KEY }}
           private-access-key-id: ${{ secrets.PRIVATE_CACHE_ACCESS_KEY_ID }}
           private-secret-access-key: ${{ secrets.PRIVATE_CACHE_SECRET_ACCESS_KEY }}
