@@ -170,7 +170,13 @@ pub struct ImuEvent {
 pub struct TrackingEvent {
     pub timestamp: u32,
     pub aimpoint: crate::funny::Vector2f32,
+    /// The tracker, whatever its zero.
     pub pose: Pose,
+    /// Where the zeroed sight line starts and points. Its −Z axis meets the screen at `aimpoint`.
+    /// Equal to `pose` without a zero, or with an Odyssey Desktop that does not send it.
+    ///
+    /// Since: Unreleased.
+    pub aim_pose: Pose,
     pub distance: f32,
     pub screen_id: u32,
 }
@@ -381,6 +387,7 @@ impl From<common::events::TrackingEvent> for TrackingEvent {
             timestamp: e.timestamp,
             aimpoint: e.aimpoint.into(),
             pose: e.pose.into(),
+            aim_pose: e.aim_pose.into(),
             distance: e.distance,
             screen_id: e.screen_id,
         }
@@ -393,6 +400,7 @@ impl From<TrackingEvent> for common::events::TrackingEvent {
             timestamp: e.timestamp,
             aimpoint: e.aimpoint.into(),
             pose: e.pose.into(),
+            aim_pose: e.aim_pose.into(),
             distance: e.distance,
             screen_id: e.screen_id,
         }
@@ -511,13 +519,7 @@ impl From<common::events::Event> for Event {
                             DeviceEventKind::ImuEvent(e.into())
                         }
                         common::events::DeviceEventKind::TrackingEvent(e) => {
-                            DeviceEventKind::TrackingEvent(TrackingEvent {
-                                timestamp: e.timestamp,
-                                aimpoint: e.aimpoint.into(),
-                                pose: e.pose.into(),
-                                distance: e.distance,
-                                screen_id: e.screen_id,
-                            })
+                            DeviceEventKind::TrackingEvent(e.into())
                         }
                         common::events::DeviceEventKind::ImpactEvent(e) => {
                             DeviceEventKind::ImpactEvent(e.into())

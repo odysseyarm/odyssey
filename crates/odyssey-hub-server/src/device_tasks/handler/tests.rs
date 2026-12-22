@@ -858,13 +858,15 @@ async fn zero_scenarios() {
         reloaded.calibrations
     );
 
+    let pose = odyssey_hub_common::events::Pose {
+        rotation: nalgebra::Matrix3::identity(),
+        translation: nalgebra::Vector3::new(0.6, -0.34, 2.5),
+    };
     let event = odyssey_hub_common::events::TrackingEvent {
         timestamp: 0,
         aimpoint: nalgebra::Vector2::zeros(),
-        pose: odyssey_hub_common::events::Pose {
-            rotation: nalgebra::Matrix3::identity(),
-            translation: nalgebra::Vector3::new(0.6, -0.34, 2.5),
-        },
+        pose,
+        aim_pose: pose,
         distance: 2.5,
         screen_id: 1,
     };

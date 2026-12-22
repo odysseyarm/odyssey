@@ -312,10 +312,26 @@ fn manual_zero_from_client_pose_rotates_the_sight_origin_with_the_tracker() {
         let (rotation, translation, aim) =
             ats_helpers::get_raycast_aimpoint(&tracker.foveated, &screens[0].1, Some(zero));
         assert!((aim.unwrap().0 - target).norm() < 1e-5);
+        let pose = transform_pose_for_client(*rotation.matrix(), translation.vector);
+        let aim_pose = sight_pose(*rotation.matrix(), translation.vector, Some(zero));
+        let on_screen = client_axis_flip() * screens[0].1.point_at_uv(target).unwrap().coords;
+        let line = (on_screen - aim_pose.translation).normalize();
+        assert!(
+            (line + aim_pose.rotation.column(2)).norm() < 1e-5,
+            "the sight line misses the aimpoint at roll {roll}"
+        );
+        let start = client_axis_flip() * zero.translation.vector;
+        assert!((aim_pose.translation - pose.translation - pose.rotation * start).norm() < 1e-5);
+        let bare = sight_pose(*rotation.matrix(), translation.vector, None);
+        assert_eq!(
+            (bare.rotation, bare.translation),
+            (pose.rotation, pose.translation)
+        );
         let event = TrackingEvent {
             timestamp: 0,
             screen_id: 0,
-            pose: transform_pose_for_client(*rotation.matrix(), translation.vector),
+            pose,
+            aim_pose,
             distance: 2.5,
             aimpoint: target.coords,
         };
