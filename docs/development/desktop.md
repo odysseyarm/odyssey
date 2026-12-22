@@ -30,8 +30,8 @@ To use your own certificate, for example when the browser can't show the fingerp
 The sidebar has one page for each thing people come to do:
 
 - **Setup** chooses the display and tracker, then checks aim with Zero tracker. It shows a group switch when more than one group has screens.
-- **Screens** holds screen groups with the exposure each tracker uses for them, which exposure the selected tracker uses, and every calibrated screen with its calibration history.
-- **Devices** holds connected trackers with everything saved in them, then dongles and this computer's Bluetooth. Each one shows its own firmware, updates, pairings and settings. **Pair tracker** opens the pairing steps at the top of the page.
+- **Screens** holds screen groups with the exposure each tracker uses for them, and every calibrated screen with its calibration history.
+- **Devices** holds connected trackers with everything set for each one, including where its exposure comes from, then dongles and this computer's Bluetooth. Each one shows its own firmware, updates, pairings and settings. **Pair tracker** opens the pairing steps at the top of the page.
 - **Accessories** holds marker boards, which belong to a screen, and shot sensors, which belong to a tracker.
 - **Settings** holds everything about the app itself, and USB diagnostics for a device that doesn't show up on its own page.
 
@@ -51,7 +51,7 @@ The hub keeps groups and calibrations consistent:
 - Marker power is fixed once a group exists. The last group can't be removed.
 - Removing a group moves each tracker that used it to the first group that has a screen.
 
-On the **Screens** page, **Exposure** picks where the selected tracker takes its exposure and gain from: **From group**, **From tracker**, which is the tracker's own saved pair, or **Auto**, which is experimental. Older firmware offers only what it supports.
+In a tracker's settings on **Devices**, **Exposure and gain** picks where it takes them from: **From group**, **From tracker**, which is the tracker's own saved pair, or **Auto**, which is experimental. The choice applies and is saved at once. The **Screens** page shows which one the selected tracker uses and links to its settings. Older firmware offers only what it supports.
 
 A tracker holds one exposure and gain at a time, so applying a group's replaces its own. The hub keeps the tracker's own pair in `named_screen_groups` meanwhile. It answers for that pair when the tracker's settings read or write it, puts it back when the tracker leaves the group's exposure, and swaps it in while the tracker saves its settings to flash.
 

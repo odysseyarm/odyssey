@@ -45,7 +45,7 @@ pub(crate) enum DevicesLink {
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum DevicesEvent {
     Accessories,
-    /// Screens, which chooses where the selected tracker's exposure comes from.
+    /// Screens, which holds the exposure of each screen group.
     Screens,
     /// The USB diagnostics in Settings, for a device that doesn't show up here.
     UsbDiagnostics,

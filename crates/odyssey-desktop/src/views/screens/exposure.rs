@@ -8,8 +8,8 @@ use odyssey_hub_server_interface::{ExposureMode, ScreenGroupsReply, TrackingExpo
 
 use super::ScreensView;
 use crate::components::sensor_settings::{
-    ExposureGain, TrackerExposure, exposure_preset, exposure_rows, has_tracker_exposure,
-    read_live_exposure, read_tracker_exposure,
+    ExposureGain, TrackerExposure, exposure_mode, exposure_preset, exposure_rows,
+    has_tracker_exposure, read_live_exposure, read_tracker_exposure,
 };
 use crate::components::ui::{self, AlertKind, ButtonKind, button};
 use crate::runtime;
@@ -52,10 +52,6 @@ pub(super) fn active_preset(reply: &ScreenGroupsReply) -> Option<&TrackingExposu
         .as_ref()
 }
 
-pub(super) fn mode_of(reply: &ScreenGroupsReply) -> ExposureMode {
-    ExposureMode::try_from(reply.exposure_mode).unwrap_or(ExposureMode::Group)
-}
-
 pub(super) fn describe(
     exposure_us: impl std::fmt::Display,
     gain: impl std::fmt::Display,
@@ -88,7 +84,7 @@ impl ScreensView {
             .filter(|device| device.events_connected && has_tracker_exposure(device.product_id))
             .zip(self.groups.read(cx).tracker())
             .filter(|(_, reply)| {
-                mode_of(reply) != ExposureMode::Group || active_preset(reply).is_none()
+                exposure_mode(reply, None) != ExposureMode::Group || active_preset(reply).is_none()
             })
             .map(|(device, reply)| Source {
                 tracker: device.uuid,

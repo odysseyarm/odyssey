@@ -50,11 +50,12 @@ impl PagPanel {
         push_text(&self.area_max, &state.area_upper, window, cx);
     }
 
-    /// `exposure_tools` go under the exposure and gain.
+    /// `exposure_choice` goes above the exposure and gain, and `exposure_tools` under them.
     pub(super) fn render(
         &self,
         state: &PagState,
         show_issues: bool,
+        exposure_choice: impl IntoElement,
         exposure_tools: impl IntoElement,
         palette: &Palette,
     ) -> impl IntoElement {
@@ -83,6 +84,7 @@ impl PagPanel {
                         issue(PAG_FPS),
                         palette,
                     ))
+                    .child(exposure_choice)
                     .child(number_row(
                         PAG_EXPOSURE,
                         &self.exposure,

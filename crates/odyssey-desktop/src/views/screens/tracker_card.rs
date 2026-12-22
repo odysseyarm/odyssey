@@ -4,8 +4,9 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::{Context, Div, FontWeight, ParentElement as _, Styled as _, div};
 use odyssey_hub_server_interface::{ExposureMode, ScreenGroupsReply};
 
-use super::exposure::{active_preset, describe, mode_of};
+use super::exposure::{active_preset, describe};
 use super::{ScreensEvent, ScreensView};
+use crate::components::sensor_settings::{exposure_mode, mode_name};
 use crate::components::ui::{self, AlertKind, ButtonKind, button};
 use crate::screen_groups::ScreenGroups;
 use crate::theme::Palette;
@@ -40,7 +41,7 @@ impl ScreensView {
             }
             return card
                 .child(muted(
-                    "Connect and choose a tracker in Setup to pick the group it follows and set the exposure it uses.",
+                    "Connect and choose a tracker in Setup to see the group it follows and the exposure it uses.",
                 ))
                 .child(
                     div().flex().child(
@@ -68,47 +69,22 @@ impl ScreensView {
                     "This tracker can switch groups, but it keeps the same exposure for all of them. Check Devices for a firmware update. Until then, use the same marker power on every screen you want to track.",
                 ))
             })
-            .children(self.exposure_choice(&reply, group.as_deref(), p, cx))
+            .children(self.exposure_in_use(&reply, group.as_deref(), p, cx))
     }
 
-    /// Where the exposure comes from, what it is now, and how to change it. `None` for a tracker
-    /// whose exposure isn't set here.
-    fn exposure_choice(
+    /// Where the exposure comes from and what it is now. The tracker's settings change it. `None`
+    /// for a tracker whose exposure isn't known.
+    fn exposure_in_use(
         &self,
         reply: &ScreenGroupsReply,
         group: Option<&str>,
         p: &Palette,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
-        let auto = self.own.reading.and_then(|reading| reading.auto);
-        let mode = if reply.presets_supported {
-            mode_of(reply)
-        } else if auto == Some(true) {
-            ExposureMode::Auto
-        } else {
-            // Without group exposures, the tracker only has its own.
+        if !reply.presets_supported {
             self.own.reading?;
-            ExposureMode::Fixed
-        };
-        let busy = self.groups.read(cx).pending() || self.own.busy || self.form_open();
-        let choice = |id: &'static str, label: &'static str, value: ExposureMode| {
-            button(
-                id,
-                label,
-                if mode == value {
-                    ButtonKind::Selected
-                } else {
-                    ButtonKind::Secondary
-                },
-                p,
-            )
-            .small()
-            .disabled(busy)
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.groups
-                    .update(cx, |groups, cx| groups.set_mode(value, cx));
-            }))
-        };
+        }
+        let mode = exposure_mode(reply, self.own.reading.and_then(|reading| reading.auto));
         let reading = self.own.reading.map(|reading| match mode {
             ExposureMode::Auto => describe(reading.live.exposure_us, reading.live.gain),
             _ => describe(reading.set.exposure_us, reading.set.gain),
@@ -124,98 +100,71 @@ impl ScreensView {
                 "The tracker uses its own exposure and gain until it follows a group.".to_owned()
             }
             (ExposureMode::Auto, _) => "The tracker adjusts its own exposure and gain.".to_owned(),
-            (ExposureMode::Fixed, _) => {
-                "The tracker uses the exposure and gain in its own settings, whichever group it follows.".to_owned()
+            (ExposureMode::Fixed, _) if reply.presets_supported => {
+                "The tracker uses its own exposure and gain, whichever group it follows.".to_owned()
             }
+            (ExposureMode::Fixed, _) => "The tracker uses its own exposure and gain.".to_owned(),
         };
-        let shows_own = mode != ExposureMode::Group || active_preset(reply).is_none();
+        let values = match (mode, active_preset(reply)) {
+            (ExposureMode::Group, Some(preset)) => describe(preset.exposure_us, preset.gain),
+            _ => reading.unwrap_or_else(|| {
+                if self.own.failed {
+                    "Couldn't read the exposure and gain."
+                } else {
+                    "Reading the exposure and gain…"
+                }
+                .to_owned()
+            }),
+        };
+        let busy = self.groups.read(cx).pending() || self.own.busy;
         Some(
             div()
                 .flex()
                 .flex_col()
-                .gap_3()
+                .gap_2()
                 .child(
                     div()
                         .flex()
                         .flex_wrap()
-                        .items_center()
                         .gap_2()
-                        .child(div().font_weight(FontWeight::SEMIBOLD).child("Exposure"))
-                        .when(reply.presets_supported, |row| {
-                            row.child(choice(
-                                "exposure-mode-group",
-                                "From group",
-                                ExposureMode::Group,
-                            ))
-                        })
-                        .when(reply.presets_supported || auto.is_some(), |row| {
-                            row.child(choice(
-                                "exposure-mode-fixed",
-                                "From tracker",
-                                ExposureMode::Fixed,
-                            ))
-                            .child(choice(
-                                "exposure-mode-auto",
-                                "Auto",
-                                ExposureMode::Auto,
-                            ))
-                        }),
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(format!("Exposure: {}", mode_name(mode))),
+                        )
+                        .child(values),
                 )
                 .child(div().text_sm().text_color(p.fg_muted).child(about))
-                .when(shows_own, |choices| {
-                    choices.child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap_2()
-                            .text_sm()
-                            .child(reading.unwrap_or_else(|| {
-                                if self.own.failed {
-                                    "Couldn't read the exposure and gain."
-                                } else {
-                                    "Reading the exposure and gain…"
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .child(
+                            button(
+                                "exposure-tracker-settings",
+                                "Change in tracker settings",
+                                ButtonKind::Secondary,
+                                p,
+                            )
+                            .small()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(uuid) = this.workspace.read(cx).selected_device {
+                                    cx.emit(ScreensEvent::Tracker(uuid));
                                 }
-                                .to_owned()
-                            }))
-                            .when(mode == ExposureMode::Auto || self.own.failed, |row| {
-                                row.child(
-                                    button("exposure-read", "Read again", ButtonKind::Ghost, p)
-                                        .small()
-                                        .disabled(busy)
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.read_own_exposure(cx);
-                                        })),
-                                )
-                            })
-                            .when(mode == ExposureMode::Fixed, |row| {
-                                row.child(
-                                    button(
-                                        "exposure-tracker-settings",
-                                        "Open tracker settings",
-                                        ButtonKind::Secondary,
-                                        p,
-                                    )
+                            })),
+                        )
+                        .when(mode == ExposureMode::Auto || self.own.failed, |row| {
+                            row.child(
+                                button("exposure-read", "Read again", ButtonKind::Ghost, p)
                                     .small()
-                                    .on_click(cx.listener(
-                                        |this, _, _, cx| {
-                                            if let Some(uuid) =
-                                                this.workspace.read(cx).selected_device
-                                            {
-                                                cx.emit(ScreensEvent::Tracker(uuid));
-                                            }
-                                        },
-                                    )),
-                                )
-                            }),
-                    )
-                })
-                .when(mode == ExposureMode::Auto, |choices| {
-                    choices.child(ui::experimental(
-                        p,
-                        "Auto exposure can make tracking stutter.",
-                    ))
-                }),
+                                    .disabled(busy)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.read_own_exposure(cx);
+                                    })),
+                            )
+                        }),
+                ),
         )
     }
 }

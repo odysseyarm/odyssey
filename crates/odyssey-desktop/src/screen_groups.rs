@@ -8,8 +8,7 @@ use gpui::{Context, Entity, EventEmitter, Subscription, Task};
 use odyssey_common::MarkerPower;
 use odyssey_hub_client::client::{Client, DeviceClient, RpcError};
 use odyssey_hub_server_interface::{
-    self as wire, ExposureMode, ScreenGroup, ScreenGroupListReply, ScreenGroupsReply,
-    TrackingExposurePreset,
+    self as wire, ScreenGroup, ScreenGroupListReply, ScreenGroupsReply, TrackingExposurePreset,
 };
 use tokio::sync::mpsc;
 
@@ -303,12 +302,6 @@ impl ScreenGroups {
                 async move { device.activate_screen_group(group, preset).await },
                 cx,
             );
-        }
-    }
-
-    pub(crate) fn set_mode(&mut self, mode: ExposureMode, cx: &mut Context<Self>) {
-        if let Some((_, device)) = self.device(cx) {
-            self.change(async move { device.set_exposure_mode(mode).await }, cx);
         }
     }
 

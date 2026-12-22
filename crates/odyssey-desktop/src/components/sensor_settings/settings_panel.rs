@@ -14,17 +14,18 @@ use gpui::{
 };
 use odyssey_hub_client::client::Client;
 use odyssey_hub_common::device::Device;
+use odyssey_hub_server_interface::ExposureMode;
 
 use super::field_issue::{FieldIssue, visible_issue};
 use super::general_config::{IMPACT_THRESHOLD_FIELD, SUPPRESS_FIELD};
-use super::number_field::{bind_text, number_row, push_text};
-use super::op_status::{rpc_failure, status_line};
+use super::number_field::{bind_text, number_row, push_text, row};
+use super::op_status::{OpStatus, rpc_failure, status_line};
 use super::pag_sensor_panel::PagPanel;
 use super::paj_sensor_panel::PajPanel;
 use super::product_ids::SensorFamily;
 use super::settings_form::{LoadTarget, SettingsForm, read_from_device, write_to_device};
-use super::tracker_exposure::{ExposureGain, ExposureSource, exposure_source};
-use crate::components::ui::{ButtonKind, button};
+use super::tracker_exposure::{ExposureGain, ExposureSource, exposure_source, mode_name};
+use crate::components::ui::{self, Button, ButtonKind, button};
 use crate::hub::HubHandle;
 use crate::runtime;
 use crate::theme::{Palette, RADIUS_SM, palette};
@@ -33,13 +34,14 @@ use crate::theme::{Palette, RADIUS_SM, palette};
 enum SettingsOperation {
     Load,
     LoadSensors,
-    /// Finds out what sets the exposure now.
+    /// Finds out where the exposure comes from.
     ReadSource,
+    ChooseSource(ExposureMode),
     Write(bool),
     RestoreDefaults,
 }
 
-/// Asks for the Screens page, which chooses where this tracker's exposure comes from.
+/// Asks for the Screens page, which holds the exposure of each screen group.
 pub(crate) struct OpenScreens;
 
 impl EventEmitter<OpenScreens> for SensorSettings {}
@@ -61,6 +63,9 @@ pub(crate) struct SensorSettings {
     paj_wide_field: PajPanel,
     pag: PagPanel,
     source: Option<ExposureSource>,
+    source_failed: bool,
+    /// Why the last choice of where the exposure comes from didn't apply.
+    choice_error: Option<String>,
     _subscriptions: Vec<Subscription>,
     _queue_task: Task<()>,
 }
@@ -113,6 +118,8 @@ impl SensorSettings {
             ),
             pag: PagPanel::new(window, cx, &mut subscriptions),
             source: None,
+            source_failed: false,
+            choice_error: None,
             _subscriptions: subscriptions,
             _queue_task: queue_task,
         };
@@ -135,9 +142,15 @@ impl SensorSettings {
             && (!self.target.can_tune_sensors
                 || self.target.device.product_id != target.device.product_id);
         self.target = target;
-        self.source = None;
-        if panels_appeared && self.is_open {
-            self.send(SettingsOperation::LoadSensors);
+        if panels_appeared {
+            self.source = None;
+        }
+        if self.is_open {
+            self.send(if panels_appeared {
+                SettingsOperation::LoadSensors
+            } else {
+                SettingsOperation::ReadSource
+            });
         }
         cx.notify();
     }
@@ -186,70 +199,130 @@ impl SensorSettings {
         cx.notify();
     }
 
-    /// Quick changes to the exposure and gain, and what sets them when the tracker doesn't.
-    fn exposure_tools(&self, p: &Palette, cx: &mut Context<Self>) -> Div {
-        let busy = self.form.loading;
-        let action = |name: &str, label: &'static str, kind: ButtonKind| {
-            button(
-                SharedString::from(format!("sensor-{name}-{}", self.key)),
-                label,
-                kind,
-                p,
-            )
-            .small()
-            .disabled(busy)
-        };
-        let describe =
-            |values: &ExposureGain| format!("{} µs · Gain {}", values.exposure_us, values.gain);
-        let mut buttons =
-            div()
-                .flex()
-                .flex_wrap()
-                .gap_2()
-                .child(action("dimmer", "Dimmer", ButtonKind::Secondary).on_click(
-                    cx.listener(|this, _, window, cx| this.step_brightness(-1, window, cx)),
+    fn action(&self, name: &str, label: &'static str, kind: ButtonKind, p: &Palette) -> Button {
+        button(
+            SharedString::from(format!("sensor-{name}-{}", self.key)),
+            label,
+            kind,
+            p,
+        )
+        .small()
+        .disabled(self.form.loading)
+    }
+
+    /// Where the exposure and gain come from. A choice applies and is saved at once, so it needs
+    /// none of the buttons that save the fields.
+    fn exposure_choice(&self, p: &Palette, cx: &mut Context<Self>) -> Div {
+        let note = |text: String| div().text_xs().text_color(p.fg_muted).child(text);
+        let Some(source) = &self.source else {
+            return div().when(self.source_failed, |choice| {
+                choice.child(note(
+                    "Couldn't read where the exposure comes from. Select Reload settings to try again."
+                        .into(),
                 ))
-                .child(
-                    action("brighter", "Brighter", ButtonKind::Secondary).on_click(
-                        cx.listener(|this, _, window, cx| this.step_brightness(1, window, cx)),
-                    ),
-                );
-        let elsewhere = match &self.source {
-            None | Some(ExposureSource::Tracker) => None,
-            Some(ExposureSource::Group(name, live)) => Some((
-                format!(
-                    "{name} sets the exposure now: {}. To use the tracker's values above, choose From tracker on Screens.",
-                    describe(live)
-                ),
-                *live,
-            )),
-            Some(ExposureSource::Auto(live)) => Some((
-                format!(
-                    "Auto exposure is on: {} when last read. To use the tracker's values above, choose From tracker on Screens.",
-                    describe(live)
-                ),
-                *live,
-            )),
+            });
         };
-        let Some((note, live)) = elsewhere else {
-            return buttons;
+        let choices = source.choices();
+        if choices.is_empty() {
+            return div();
+        }
+        let live = format!("{} µs · Gain {}", source.live.exposure_us, source.live.gain);
+        let about = match (source.mode, &source.group) {
+            (ExposureMode::Group, Some((name, true))) => {
+                format!(
+                    "{name} sets them: {live}. The values below apply when you choose From tracker."
+                )
+            }
+            (ExposureMode::Group, Some((name, false))) => {
+                format!(
+                    "No exposure is saved for {name} yet, so the tracker uses the values below."
+                )
+            }
+            (ExposureMode::Group, None) => {
+                "The tracker uses the values below until it follows a screen group.".into()
+            }
+            (ExposureMode::Auto, _) => format!(
+                "The tracker adjusts them itself: {live} when last read. The values below apply when you choose From tracker."
+            ),
+            (ExposureMode::Fixed, _) => "The tracker uses the values below.".into(),
         };
-        buttons = buttons
-            .child(
-                action("use-current", "Use current values", ButtonKind::Secondary).on_click(
-                    cx.listener(move |this, _, window, cx| this.fill_exposure(live, window, cx)),
-                ),
-            )
-            .child(
-                action("screens", "Change on Screens", ButtonKind::Secondary)
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(OpenScreens))),
-            );
-        div()
+        let buttons = choices.iter().map(|&mode| {
+            let kind = if mode == source.mode {
+                ButtonKind::Selected
+            } else {
+                ButtonKind::Secondary
+            };
+            let id = match mode {
+                ExposureMode::Group => "exposure-group",
+                ExposureMode::Fixed => "exposure-tracker",
+                ExposureMode::Auto => "exposure-auto",
+            };
+            self.action(id, mode_name(mode), kind, p)
+                .on_click(cx.listener(move |this, _, _, _| {
+                    this.send(SettingsOperation::ChooseSource(mode));
+                }))
+        });
+        let field = div()
             .flex()
             .flex_col()
+            .gap_1p5()
+            .child(div().flex().flex_wrap().gap_2().children(buttons))
+            .children(self.choice_error.clone().map(|error| {
+                // Beside the choice, because the panel's status line can be out of view.
+                div().text_xs().text_color(p.danger_ink).child(error)
+            }))
+            .child(note(about))
+            .when(source.mode == ExposureMode::Auto, |field| {
+                field.child(ui::experimental(
+                    p,
+                    "Auto exposure can make tracking stutter.",
+                ))
+            })
+            .when(source.mode == ExposureMode::Group, |field| {
+                field.child(
+                    div().flex().child(
+                        self.action("screens", "Open screen groups", ButtonKind::Ghost, p)
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(OpenScreens))),
+                    ),
+                )
+            });
+        div().py_1().child(row("Exposure and gain", field, p))
+    }
+
+    /// Quick changes to the exposure and gain.
+    fn exposure_tools(&self, p: &Palette, cx: &mut Context<Self>) -> Div {
+        let live = self
+            .source
+            .as_ref()
+            .filter(|source| !source.uses_own())
+            .map(|source| source.live);
+        div()
+            .flex()
+            .flex_wrap()
             .gap_2()
-            .child(buttons)
-            .child(div().text_xs().text_color(p.fg_muted).child(note))
+            .child(
+                self.action("dimmer", "Dimmer", ButtonKind::Secondary, p)
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.step_brightness(-1, window, cx)),
+                    ),
+            )
+            .child(
+                self.action("brighter", "Brighter", ButtonKind::Secondary, p)
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.step_brightness(1, window, cx)),
+                    ),
+            )
+            .children(live.map(|live| {
+                self.action(
+                    "use-current",
+                    "Use current values",
+                    ButtonKind::Secondary,
+                    p,
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.fill_exposure(live, window, cx);
+                }))
+            }))
     }
 
     /// Opens the panel for a link from another page.
@@ -392,6 +465,7 @@ impl SensorSettings {
                 .render(
                     &self.form.pag,
                     show_issues,
+                    self.exposure_choice(palette, cx),
                     self.exposure_tools(palette, cx),
                     palette,
                 )
@@ -539,14 +613,50 @@ async fn run_operation(
                 this.source = match source {
                     Ok(Ok(source)) => Some(source),
                     Ok(Err(error)) => {
-                        tracing::warn!("Could not read what sets the exposure: {error:#}");
+                        tracing::warn!("Could not read where the exposure comes from: {error:#}");
                         None
                     }
                     Err(error) => {
-                        tracing::error!("Reading what sets the exposure failed: {error}");
+                        tracing::error!("Reading where the exposure comes from failed: {error}");
                         None
                     }
                 };
+                this.source_failed = this.source.is_none();
+                cx.notify();
+            })
+            .ok()
+        }
+        SettingsOperation::ChooseSource(mode) => {
+            let device = this
+                .update(cx, |this, cx| {
+                    this.form.loading = true;
+                    this.form.status = OpStatus::Busy("Changing the exposure…".into());
+                    this.choice_error = None;
+                    cx.notify();
+                    Some(SensorSettings::hub_client(cx)?.device(this.target.device.clone()))
+                })
+                .ok()?;
+            let changed = match device {
+                Some(device) => runtime::spawn(async move { device.set_exposure_mode(mode).await })
+                    .await
+                    .map_err(|error| error.to_string())
+                    .and_then(|changed| changed.map_err(|error| error.to_string())),
+                None => Err("not connected to the hub".into()),
+            };
+            this.update(cx, |this, cx| {
+                this.form.loading = false;
+                this.form.status = match changed {
+                    Ok(()) => OpStatus::Done("Exposure choice saved".into()),
+                    Err(error) => {
+                        tracing::warn!("Could not change where the exposure comes from: {error}");
+                        let failure = rpc_failure("change where the exposure comes from", &error);
+                        if let OpStatus::Failed { summary, .. } = &failure {
+                            this.choice_error = Some(summary.clone());
+                        }
+                        failure
+                    }
+                };
+                this.send(SettingsOperation::ReadSource);
                 cx.notify();
             })
             .ok()
@@ -565,6 +675,7 @@ async fn run_operation(
                     let client = SensorSettings::hub_client(cx);
                     let target = this.target.clone();
                     let job = this.form.start_load(&target, client, sensors_only);
+                    this.choice_error = None;
                     cx.notify();
                     job
                 })

@@ -3,7 +3,7 @@
 
 use futures::StreamExt as _;
 use odyssey_hub_client::client::DeviceClient;
-use odyssey_hub_server_interface::ExposureMode;
+use odyssey_hub_server_interface::{ExposureMode, ScreenGroupsReply};
 
 use super::product_ids::SensorFamily;
 use super::registers::{NEAR_FIELD_PORT, Register, Registers, WIDE_FIELD_PORT};
@@ -99,33 +99,78 @@ pub(super) async fn write_tracker_exposure(
     Ok(())
 }
 
-/// What sets a tracker's exposure right now.
+/// Where a tracker takes its exposure from. Its firmware has the last word on auto exposure, which
+/// can be on without a saved choice. Older firmware can't use a group's exposure, so it has its own
+/// when auto exposure is off.
+pub(crate) fn exposure_mode(reply: &ScreenGroupsReply, auto: Option<bool>) -> ExposureMode {
+    if auto == Some(true) {
+        ExposureMode::Auto
+    } else if reply.presets_supported {
+        ExposureMode::try_from(reply.exposure_mode).unwrap_or(ExposureMode::Group)
+    } else {
+        ExposureMode::Fixed
+    }
+}
+
+pub(crate) const fn mode_name(mode: ExposureMode) -> &'static str {
+    match mode {
+        ExposureMode::Group => "From group",
+        ExposureMode::Fixed => "From tracker",
+        ExposureMode::Auto => "Auto",
+    }
+}
+
+/// Where a tracker's exposure comes from, and what it can come from.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum ExposureSource {
-    Tracker,
-    /// The group in use, by name.
-    Group(String, ExposureGain),
-    Auto(ExposureGain),
+pub(super) struct ExposureSource {
+    pub(super) mode: ExposureMode,
+    /// What the camera used when this was read.
+    pub(super) live: ExposureGain,
+    /// The group the tracker follows, and whether it has a saved exposure.
+    pub(super) group: Option<(String, bool)>,
+    from_groups: bool,
+    auto: bool,
+}
+
+impl ExposureSource {
+    /// Empty when the firmware offers no choice.
+    pub(super) fn choices(&self) -> &'static [ExposureMode] {
+        match (self.from_groups, self.auto) {
+            (true, true) => &[ExposureMode::Group, ExposureMode::Fixed, ExposureMode::Auto],
+            (true, false) => &[ExposureMode::Group, ExposureMode::Fixed],
+            (false, true) => &[ExposureMode::Fixed, ExposureMode::Auto],
+            (false, false) => &[],
+        }
+    }
+
+    /// Whether the tracker uses its own saved values.
+    pub(super) fn uses_own(&self) -> bool {
+        match self.mode {
+            ExposureMode::Group => !matches!(self.group, Some((_, true))),
+            ExposureMode::Fixed => true,
+            ExposureMode::Auto => false,
+        }
+    }
 }
 
 pub(super) async fn exposure_source(client: &DeviceClient) -> eros::Result<ExposureSource> {
     let live = read_live_exposure(client).await?;
-    if client.auto_exposure().await.unwrap_or(false) {
-        return Ok(ExposureSource::Auto(live));
-    }
+    let auto = client.auto_exposure().await.ok();
     let mut updates = client.subscribe_screen_groups().await?;
     let reply = tokio::time::timeout(GROUPS_TIMEOUT, updates.next())
         .await?
         .ok_or_else(|| eros::error!("The hub sent no screen groups"))??;
-    let group = reply.groups.iter().find(|group| {
-        reply.presets_supported
-            && reply.exposure_mode == ExposureMode::Group as i32
-            && Some(group.id) == reply.active_group
-            && group.preset.is_some()
-    });
-    Ok(group.map_or(ExposureSource::Tracker, |group| {
-        ExposureSource::Group(group.name.clone(), live)
-    }))
+    Ok(ExposureSource {
+        mode: exposure_mode(&reply, auto),
+        live,
+        group: reply
+            .groups
+            .iter()
+            .find(|group| Some(group.id) == reply.active_group)
+            .map(|group| (group.name.clone(), group.preset.is_some())),
+        from_groups: reply.presets_supported,
+        auto: auto.is_some(),
+    })
 }
 
 fn decode_exposure_us(raw: u8) -> u16 {
@@ -146,6 +191,47 @@ fn encode_exposure(exposure_us: u16) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tracker_offers_and_shows_what_its_firmware_supports() {
+        let reply = |presets_supported, mode: ExposureMode| ScreenGroupsReply {
+            presets_supported,
+            exposure_mode: mode.into(),
+            ..ScreenGroupsReply::default()
+        };
+        for (supported, saved, auto, shown) in [
+            (true, ExposureMode::Group, Some(false), ExposureMode::Group),
+            (true, ExposureMode::Fixed, Some(false), ExposureMode::Fixed),
+            (true, ExposureMode::Group, Some(true), ExposureMode::Auto),
+            (false, ExposureMode::Group, Some(true), ExposureMode::Auto),
+            (false, ExposureMode::Group, None, ExposureMode::Fixed),
+        ] {
+            assert_eq!(exposure_mode(&reply(supported, saved), auto), shown);
+        }
+
+        let source = |mode, group, from_groups, auto| ExposureSource {
+            mode,
+            live: ExposureGain {
+                exposure_us: 4000,
+                gain: 4,
+            },
+            group,
+            from_groups,
+            auto,
+        };
+        let group = |saved| Some(("Living room".to_owned(), saved));
+        assert!(!source(ExposureMode::Group, group(true), true, true).uses_own());
+        assert!(source(ExposureMode::Group, group(false), true, true).uses_own());
+        assert_eq!(
+            source(ExposureMode::Fixed, None, false, false).choices(),
+            []
+        );
+        assert_eq!(
+            source(ExposureMode::Fixed, None, false, true).choices(),
+            [ExposureMode::Fixed, ExposureMode::Auto],
+            "older firmware can't use a group's",
+        );
+    }
 
     #[test]
     fn exposure_is_bounded_and_encoded_in_100us_units() {

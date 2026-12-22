@@ -95,7 +95,7 @@ pub(super) fn push_select(select: &OptionSelect, value: &str, window: &mut Windo
     select.update(cx, |state, cx| state.set_selected_index(index, window, cx));
 }
 
-fn row(label: &str, field: impl IntoElement, palette: &Palette) -> impl IntoElement {
+pub(super) fn row(label: &str, field: impl IntoElement, palette: &Palette) -> impl IntoElement {
     div()
         .flex()
         .items_start()
