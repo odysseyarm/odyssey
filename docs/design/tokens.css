@@ -36,6 +36,14 @@
 	--oa-data-y: #4ac26b;
 	--oa-data-z: #6cb6ff;
 
+	/* The pistol and the ATS in drawings. Objects keep their colour in both themes. */
+	--oa-art-slide: #7a7270;
+	--oa-art-frame: #cfc7c3;
+	--oa-art-grip: #a8a09c;
+	--oa-art-recess: #3a3636;
+	--oa-art-tracker: #4a4443;
+	--oa-art-glass: #1f1d1d;
+
 	--oa-accent: var(--oa-brand-orange);
 	--oa-accent-strong: #ffb36b;
 	--oa-on-accent: #111111;
@@ -71,6 +79,8 @@
 	--oa-info: #0b5cad;
 	--oa-info-ink: #0b5cad;
 	--oa-info-soft: #e5f1ff;
+
+	--oa-art-outline: #2b2727;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -101,6 +111,8 @@
 		--oa-info: #6cb6ff;
 		--oa-info-ink: #6cb6ff;
 		--oa-info-soft: #15263b;
+
+		--oa-art-outline: #111111;
 	}
 }
 
@@ -131,4 +143,6 @@
 	--oa-info: #6cb6ff;
 	--oa-info-ink: #6cb6ff;
 	--oa-info-soft: #15263b;
+
+	--oa-art-outline: #111111;
 }

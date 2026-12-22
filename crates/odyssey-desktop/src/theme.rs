@@ -70,7 +70,28 @@ pub(crate) struct Palette {
     pub info: Rgba,
     pub info_ink: Rgba,
     pub info_soft: Rgba,
+    /// Outline of a drawn object.
+    pub art_outline: Rgba,
 }
+
+/// Colors of the pistol and the ATS in drawings. Objects keep their color in both themes.
+pub(crate) struct Art {
+    pub slide: Rgba,
+    pub frame: Rgba,
+    pub grip: Rgba,
+    pub recess: Rgba,
+    pub tracker: Rgba,
+    pub glass: Rgba,
+}
+
+pub(crate) const ART: Art = Art {
+    slide: rgb(0x007a_7270),
+    frame: rgb(0x00cf_c7c3),
+    grip: rgb(0x00a8_a09c),
+    recess: rgb(0x003a_3636),
+    tracker: rgb(0x004a_4443),
+    glass: rgb(0x001f_1d1d),
+};
 
 /// Corner radii from the tokens, in pixels.
 pub(crate) const RADIUS_SM: f32 = 6.0;
@@ -114,6 +135,7 @@ impl Palette {
         info: rgb(0x000b_5cad),
         info_ink: rgb(0x000b_5cad),
         info_soft: rgb(0x00e5_f1ff),
+        art_outline: rgb(0x002b_2727),
     };
     const DARK: Self = Self {
         canvas: rgb(0x0027_2525),
@@ -145,6 +167,7 @@ impl Palette {
         info: rgb(0x006c_b6ff),
         info_ink: rgb(0x006c_b6ff),
         info_soft: rgb(0x0015_263b),
+        art_outline: rgb(0x0011_1111),
     };
 
     pub(crate) fn for_appearance(appearance: WindowAppearance) -> Self {
