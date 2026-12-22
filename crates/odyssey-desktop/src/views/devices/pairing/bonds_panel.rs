@@ -1,4 +1,4 @@
-//! The "Paired hosts" section of a tracker row: the unit's stored BLE bonds,
+//! The "Paired computers and dongles" part of a tracker's settings: the unit's stored BLE bonds,
 //! removing one, and pairing this computer's Bluetooth adapter.
 
 use gpui::{
@@ -8,13 +8,13 @@ use gpui::{
 use odyssey_hub_client::client::{Bond, ClientError, SystemPairingResult};
 use odyssey_hub_common::device::Device;
 
-use super::MONO_FONT;
 use super::pairing_state::{NOT_CONNECTED, PAIRING_TIMEOUT_MS};
 use crate::components::ui::{AlertKind, ButtonKind, alert, button};
 use crate::hub::Hub;
 use crate::runtime;
 use crate::theme::palette;
 use crate::views::device_label::format_address;
+use crate::views::devices::MONO_FONT;
 
 /// Bond slots of an ATS Lite.
 const MAX_BONDS: usize = 4;
@@ -47,7 +47,7 @@ fn pairing_notice(outcome: Result<SystemPairingResult, String>) -> Notice {
         ),
         Ok(SystemPairingResult::Cancelled) => Notice::Text("Pairing cancelled".into()),
         Ok(SystemPairingResult::NotBleMode) => Notice::Text(
-            "The tracker must use Bluetooth to pair with this computer. In Devices, open Advanced settings, then Connection settings, and select Use Bluetooth. Then select Pair this computer again."
+            "The tracker must use Bluetooth to pair with this computer. Under How the tracker connects, select Use Bluetooth. Then select Pair this computer again."
                 .into(),
         ),
         Err(error) => Notice::Text(format!(
@@ -68,7 +68,7 @@ fn bond_label(bond: Bond) -> String {
     format_address(address)
 }
 
-pub(super) struct BondsPanel {
+pub(in crate::views::devices) struct BondsPanel {
     hub: Entity<Hub>,
     device: Device,
     /// `None` until the first answer; an error is the hub's message.
@@ -83,7 +83,11 @@ pub(super) struct BondsPanel {
 }
 
 impl BondsPanel {
-    pub(super) fn new(hub: Entity<Hub>, device: Device, cx: &mut Context<'_, Self>) -> Self {
+    pub(in crate::views::devices) fn new(
+        hub: Entity<Hub>,
+        device: Device,
+        cx: &mut Context<'_, Self>,
+    ) -> Self {
         let mut panel = Self {
             hub,
             device,
@@ -99,13 +103,27 @@ impl BondsPanel {
 
     /// Follows the hub's latest view of the device and reloads its bonds,
     /// since its connection may have changed.
-    pub(super) fn set_device(&mut self, device: Device, cx: &mut Context<'_, Self>) {
+    pub(in crate::views::devices) fn set_device(
+        &mut self,
+        device: Device,
+        cx: &mut Context<'_, Self>,
+    ) {
         self.device = device;
         self.confirming_remove = None;
         self.refresh(cx);
     }
 
-    pub(super) fn refresh(&mut self, cx: &mut Context<'_, Self>) {
+    /// Whether forgetting everything at once does more than the list: for several pairings, or for
+    /// a tracker that can't list them.
+    pub(in crate::views::devices) fn offers_forget_all(&self) -> bool {
+        match &self.bonds {
+            None => false,
+            Some(Ok(bonds)) => bonds.len() > 1,
+            Some(Err(_)) => true,
+        }
+    }
+
+    pub(in crate::views::devices) fn refresh(&mut self, cx: &mut Context<'_, Self>) {
         self.refresh_seq += 1;
         let seq = self.refresh_seq;
         let Some(client) = self.hub.read(cx).client() else {
@@ -119,7 +137,7 @@ impl BondsPanel {
                 .await
                 .map_err(|error| {
                     format!(
-                        "Couldn't load paired computers and dongles. Make sure the tracker is turned on, then open Pair tracker again. ({error})"
+                        "Couldn't load paired computers and dongles. Make sure the tracker is turned on, then close the settings and open them again. ({error})"
                     )
                 });
             let _ = this.update(cx, |this, cx| {
@@ -300,7 +318,7 @@ impl Render for BondsPanel {
         }
 
         section = section.child(
-            div().child(
+            div().flex().child(
                 button(
                     "pair-this-computer",
                     "Pair this computer",

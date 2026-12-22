@@ -35,7 +35,6 @@ pub(crate) fn device_firmware_update(
     manager: &FirmwareUpdateManager,
     client: Option<Client>,
     p: &Palette,
-    expanded: bool,
 ) -> AnyElement {
     if device.gate == DeviceGate::Unknown {
         return div().into_any_element();
@@ -56,13 +55,6 @@ pub(crate) fn device_firmware_update(
     }
 
     let state = manager.get_state(device_uuid);
-    if !expanded && matches!(state, FirmwareUpdateState::Available { .. }) && device.control {
-        return div()
-            .text_xs()
-            .text_color(p.accent_ink)
-            .child("Firmware update available. To install it, select Advanced settings.")
-            .into_any_element();
-    }
     let update_required = device.gate == DeviceGate::UpdateRequired;
     match &state {
         FirmwareUpdateState::Idle if update_required => div()

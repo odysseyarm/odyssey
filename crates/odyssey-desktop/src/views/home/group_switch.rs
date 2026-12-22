@@ -17,18 +17,17 @@ impl HomeView {
     /// With one group that has the chosen display there is nothing to choose, so Setup doesn't
     /// mention groups.
     pub(super) fn offers_groups(&self, cx: &Context<Self>) -> bool {
-        self.screen_groups.as_ref().is_some_and(|groups| {
-            let groups = groups.read(cx);
-            groups.tracker().is_some_and(|reply| {
-                groups.error().is_some() || usable(&reply.groups).nth(1).is_some()
-            })
-        }) || self.unfollowed_screen(cx).is_some()
+        let groups = self.screen_groups.read(cx);
+        groups
+            .tracker()
+            .is_some_and(|reply| groups.error().is_some() || usable(&reply.groups).nth(1).is_some())
+            || self.unfollowed_screen(cx).is_some()
     }
 
     /// The chosen display's screen, when the tracker doesn't follow it. Zeroing and playing on
     /// that display need a group that has its screen.
     fn unfollowed_screen(&self, cx: &Context<Self>) -> Option<u32> {
-        let groups = self.screen_groups.as_ref()?.read(cx);
+        let groups = self.screen_groups.read(cx);
         let reply = groups.tracker()?;
         let key = self.selection.read(cx).selected_key()?;
         let screen = *self.workspace.read(cx).calibrations.get(&key)?;
@@ -45,7 +44,7 @@ impl HomeView {
         if !self.offers_groups(cx) {
             return None;
         }
-        let model = self.screen_groups.as_ref()?;
+        let model = &self.screen_groups;
         let groups = model.read(cx);
         let reply = groups.tracker()?.clone();
         let pending = groups.pending();

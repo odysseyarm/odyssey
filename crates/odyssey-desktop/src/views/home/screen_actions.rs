@@ -8,12 +8,11 @@ use gpui::{
 };
 use odyssey_hub_common::device::{Availability, Device, DeviceGate, DfuMode};
 
-use super::connected_device_row::transport_name;
 use super::{HomeEvent, HomeView};
 use crate::components::ui::{self, AlertKind, Button, ButtonKind, button};
 use crate::theme::{Palette, RADIUS};
 use crate::views::calibrate::automatic::screens::{history_summary, screen_label};
-use crate::views::device_label::format_address;
+use crate::views::device_label::{format_address, transport_name};
 use crate::workspace::{Alignment, Workspace};
 
 /// What the tracker list says about one tracker.

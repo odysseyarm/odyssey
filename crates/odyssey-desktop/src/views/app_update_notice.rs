@@ -1,4 +1,4 @@
-//! A quiet line on Setup when a newer Odyssey app has been published.
+//! A quiet line on Setup and in Settings when a newer Odyssey app has been published.
 
 use gpui::{
     AnyElement, Context, InteractiveElement as _, IntoElement as _, ParentElement as _,
@@ -10,12 +10,12 @@ use crate::runtime;
 use crate::theme::Palette;
 
 /// The newer app, once the lookup finds one. Offline mode never looks.
-pub(super) struct AppUpdateModel {
+pub(in crate::views) struct AppUpdateModel {
     newer: Option<Newer>,
 }
 
 impl AppUpdateModel {
-    pub(super) fn new(cx: &mut Context<'_, Self>) -> Self {
+    pub(in crate::views) fn new(cx: &mut Context<'_, Self>) -> Self {
         if !odyssey_hub_server::policy::offline() {
             let lookup = runtime::spawn(app_update::check());
             cx.spawn(async move |this, cx| {
@@ -31,7 +31,7 @@ impl AppUpdateModel {
         Self { newer: None }
     }
 
-    pub(super) fn notice(&self, p: &Palette) -> Option<AnyElement> {
+    pub(in crate::views) fn notice(&self, p: &Palette) -> Option<AnyElement> {
         let newer = self.newer.clone()?;
         Some(
             div()

@@ -266,6 +266,7 @@ fn calibration_input_dialog_and_sidebar_use_real_widgets() {
         ("Settings", "settings"),
         ("Screens", "screens"),
         ("Devices", "devices"),
+        ("Accessories", "accessories"),
         ("Setup", "home"),
     ] {
         client
@@ -316,11 +317,39 @@ fn calibration_input_dialog_and_sidebar_use_real_widgets() {
     }
     assert_eq!(
         format!("size: {before} -> {after}\npages: {}", pages.join(" -> ")),
-        "size: 55 -> 48\npages: settings -> screens -> devices -> home"
+        "size: 55 -> 48\npages: settings -> screens -> devices -> accessories -> home"
     );
     client
         .screenshot(&desktop.artifacts.join("setup.png"))
         .expect("capture actual setup page");
+    client
+        .click(Selector::id("pair-tracker"))
+        .expect("start pairing from Setup");
+    client
+        .wait_visible(&Selector::id("pairing"), Duration::from_secs(5))
+        .expect("Devices opens with the pairing steps");
+    client
+        .screenshot(&desktop.artifacts.join("pairing.png"))
+        .expect("capture pairing steps");
+    client
+        .click(Selector::id("pairing-done"))
+        .expect("close the pairing steps");
+    assert!(
+        client
+            .snapshot()
+            .expect("read closed pairing steps")
+            .iter()
+            .all(|node| !Selector::id("pairing").matches(node))
+    );
+    client
+        .click(Selector::id("open-usb-diagnostics"))
+        .expect("follow the link for a device that doesn't show up");
+    client
+        .wait_visible(
+            &Selector::id("usb-diagnostics-panel"),
+            Duration::from_secs(5),
+        )
+        .expect("USB diagnostics open in Settings");
     #[cfg(windows)]
     check_close_to_tray(&desktop.child, &runtime);
 }

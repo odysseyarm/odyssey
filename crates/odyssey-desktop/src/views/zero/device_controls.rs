@@ -1,10 +1,10 @@
-//! The zero window's controls for one tracker: zero, save, undo and remove, the shot delay, and
-//! the sight offset.
+//! The zero window's controls for one tracker: save, undo and remove the zero, then its mount: the
+//! sight offset and the shot delay.
 
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::{
-    AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _,
-    Subscription, Window, div, px,
+    App, AppContext as _, Context, Div, Entity, IntoElement, ParentElement as _, Render,
+    Styled as _, Subscription, Window, div, px,
 };
 use odyssey_hub_client::client::Client;
 use odyssey_hub_common::config::DEFAULT_SIGHT_ORIGIN;
@@ -13,11 +13,11 @@ use odyssey_hub_common::events::TrackingEvent;
 use tokio_util::sync::CancellationToken;
 
 use super::device_state::{DeviceState, Failure, Operation};
-use crate::components::sight_offset::{parse_origin, sight_offset};
+use crate::components::sight_offset::{Offset, SightOffset, parse_origin};
 use crate::components::ui::{AlertKind, ButtonKind, alert, button};
 use crate::hub::Hub;
 use crate::runtime;
-use crate::theme::palette;
+use crate::theme::{Palette, palette};
 use crate::workspace::{Workspace, WorkspaceHandle};
 
 pub(super) struct DeviceControls {
@@ -33,13 +33,13 @@ pub(super) struct DeviceControls {
     pub(super) delay_loaded: bool,
     pub(super) delay_error: Option<String>,
     pub(super) delay_notice: Option<&'static str>,
-    advanced: bool,
     confirmation: Option<Operation>,
     pub(super) disconnected: CancellationToken,
     /// The hub's sight origin, or `None` while it is assumed. Meaningless until `sight_loaded`.
     sight_offset: Option<[f32; 2]>,
     sight_loaded: bool,
     sight_inputs: Option<[Entity<InputState>; 2]>,
+    sight_drawing: Entity<SightOffset>,
     input_events: Subscription,
 }
 
@@ -66,12 +66,12 @@ impl DeviceControls {
             delay_loaded: false,
             delay_error: None,
             delay_notice: None,
-            advanced: false,
             confirmation: None,
             disconnected: CancellationToken::new(),
             sight_offset: None,
             sight_loaded: false,
             sight_inputs: None,
+            sight_drawing: cx.new(|_| SightOffset::new()),
             input_events,
         };
         controls.load_shot_delay(cx);
@@ -280,65 +280,6 @@ impl Render for DeviceControls {
         let busy = self.pending || self.state.pending.is_some();
         let alignment_unavailable = self.device.availability.alignment == Availability::Unavailable;
         let mut body = div().flex().flex_col().gap_3();
-        if self.sight_loaded {
-            body = body.child(sight_offset(p, self.sight_offset));
-            if let Some([left, below]) = &self.sight_inputs {
-                body = body
-                    .child(
-                        div()
-                            .flex()
-                            .gap_2()
-                            .children([("Left of sight (mm)", left), ("Below sight (mm)", below)].map(
-                                |(label, input)| {
-                                    div().flex_1().min_w_0().child(label).child(
-                                        Input::new(input).disabled(busy).h(px(36.)),
-                                    )
-                                },
-                            )),
-                    )
-                    .child(div().text_sm().text_color(p.fg_muted).child(
-                        "Use negative values for right or above. Zero again to apply the offset, then select Save zero to keep it.",
-                    ))
-                    .child(
-                        button("zero-cancel-sight", "Cancel sight offset edit", ButtonKind::Ghost, p)
-                            .small()
-                            .disabled(busy)
-                            .on_click(cx.listener(|controls, _, _, cx| {
-                                controls.sight_inputs = None;
-                                controls.state.error = None;
-                                cx.notify();
-                            })),
-                    );
-            } else {
-                body = body.child(
-                    button(
-                        "zero-edit-sight",
-                        "Edit sight offset",
-                        ButtonKind::Secondary,
-                        p,
-                    )
-                    .small()
-                    .disabled(alignment_unavailable || busy || !self.connected)
-                    .on_click(cx.listener(|controls, _, window, cx| {
-                        let [x, y] = controls
-                            .sight_offset
-                            .unwrap_or_else(|| DEFAULT_SIGHT_ORIGIN.xy().into());
-                        controls.sight_inputs = Some([x, -y].map(|m| {
-                            cx.new(|cx| {
-                                let mut input = InputState::new(window, cx);
-                                input.set_value(
-                                    format!("{:.3}", f64::from(m) * 1000.0),
-                                    window,
-                                    cx,
-                                );
-                                input
-                            })
-                        }));
-                        cx.notify();
-                    })),
-                );
-            }
-        }
         if alignment_unavailable {
             body = body.child(alert(
                 AlertKind::Warning,
@@ -355,19 +296,27 @@ impl Render for DeviceControls {
             } else {
                 "The zero has changed but isn't saved yet. To keep it, select Save zero."
             })));
+            let locked = alignment_unavailable || busy || !self.connected || self.state.armed;
             body = body.child(
                 button("zero-save", "Save zero", ButtonKind::Primary, p)
-                    .disabled(
-                        alignment_unavailable
-                            || busy
-                            || !self.connected
-                            || self.state.unknown
-                            || self.sight_inputs.is_some()
-                            || self.state.armed,
-                    )
+                    .disabled(locked || self.state.unknown || self.sight_inputs.is_some())
                     .on_click(cx.listener(|controls, _, _, cx| {
                         controls.start_operation(Operation::Save, None, cx);
                     })),
+            );
+            body = body.child(
+                button(
+                    "zero-reset",
+                    "Undo unsaved changes…",
+                    ButtonKind::Secondary,
+                    p,
+                )
+                .small()
+                .disabled(locked)
+                .on_click(cx.listener(|controls, _, _, cx| {
+                    controls.confirmation = Some(Operation::Reset);
+                    cx.notify();
+                })),
             );
         }
         if let Some(notice) = self.state.notice {
@@ -410,74 +359,6 @@ impl Render for DeviceControls {
                 ),
             ));
         }
-        body = body.child(
-            button(
-                "zero-advanced",
-                if self.advanced {
-                    "Hide advanced settings"
-                } else {
-                    "Advanced settings"
-                },
-                ButtonKind::Ghost,
-                p,
-            )
-            .small()
-            .on_click(cx.listener(|controls, _, _, cx| {
-                controls.advanced = !controls.advanced;
-                controls.confirmation = None;
-                cx.notify();
-            })),
-        );
-        if self.advanced {
-            body = body
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(p.fg_muted)
-                        .child("Odyssey reads your aim this many milliseconds before each shot."),
-                )
-                .child(self.shot_delay_row(p, cx))
-                .child({
-                    let mut actions = div().flex().flex_wrap().gap_2();
-                    if self.state.unsaved {
-                        actions = actions.child(
-                            button(
-                                "zero-reset",
-                                "Undo unsaved changes…",
-                                ButtonKind::Secondary,
-                                p,
-                            )
-                            .small()
-                            .disabled(
-                                alignment_unavailable
-                                    || busy
-                                    || !self.connected
-                                    || self.state.armed,
-                            )
-                            .on_click(cx.listener(
-                                |controls, _, _, cx| {
-                                    controls.confirmation = Some(Operation::Reset);
-                                    cx.notify();
-                                },
-                            )),
-                        );
-                    }
-                    actions.child(
-                        button("zero-clear", "Remove zero…", ButtonKind::Secondary, p)
-                            .small()
-                            .disabled(
-                                alignment_unavailable
-                                    || busy
-                                    || !self.connected
-                                    || self.state.armed,
-                            )
-                            .on_click(cx.listener(|controls, _, _, cx| controls.ask_to_remove(cx))),
-                    )
-                });
-            if let Some(notice) = self.delay_notice {
-                body = body.child(div().text_sm().text_color(p.fg_muted).child(notice));
-            }
-        }
         if let Some(operation) = self.confirmation {
             let (question, confirm, keep) = match operation {
                 Operation::Reset => (
@@ -516,6 +397,120 @@ impl Render for DeviceControls {
                             })),
                     ),
             ));
+        } else {
+            body = body.child(
+                button("zero-clear", "Remove zero…", ButtonKind::Ghost, p)
+                    .small()
+                    .disabled(alignment_unavailable || busy || !self.connected || self.state.armed)
+                    .on_click(cx.listener(|controls, _, _, cx| controls.ask_to_remove(cx))),
+            );
+        }
+        body.child(self.mount(busy, alignment_unavailable, p, cx))
+    }
+}
+
+impl DeviceControls {
+    /// What the drawing shows: the typed offset while it is edited, else the hub's.
+    fn shown_offset(&self, cx: &App) -> Offset {
+        if let Some([left, below]) = &self.sight_inputs
+            && let Ok(typed) = parse_origin(
+                left.read(cx).value().as_ref(),
+                below.read(cx).value().as_ref(),
+            )
+        {
+            return Offset::Typed(typed.map(|m| m as f32));
+        }
+        self.sight_offset.map_or(Offset::Assumed, Offset::Saved)
+    }
+
+    /// Where the tracker sits and when it takes a shot, which are both set once for a mount.
+    fn mount(
+        &mut self,
+        busy: bool,
+        alignment_unavailable: bool,
+        p: &Palette,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .border_t_1()
+            .border_color(p.line)
+            .pt_3();
+        if self.sight_loaded {
+            let shown = self.shown_offset(cx);
+            self.sight_drawing
+                .update(cx, |drawing, cx| drawing.show(shown, cx));
+            body = body.child(self.sight_drawing.clone());
+            if let Some([left, below]) = &self.sight_inputs {
+                body = body
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .children([("Left of sight (mm)", left), ("Below sight (mm)", below)].map(
+                                |(label, input)| {
+                                    div().flex_1().min_w_0().child(label).child(
+                                        Input::new(input).disabled(busy).h(px(36.)),
+                                    )
+                                },
+                            )),
+                    )
+                    .child(div().text_sm().text_color(p.fg_muted).child(
+                        "Use negative values for right or above. Zero again to apply the offset, then select Save zero to keep it.",
+                    ))
+                    .child(
+                        button("zero-cancel-sight", "Cancel sight offset edit", ButtonKind::Ghost, p)
+                            .small()
+                            .disabled(busy)
+                            .on_click(cx.listener(|controls, _, _, cx| {
+                                controls.sight_inputs = None;
+                                controls.state.error = None;
+                                cx.notify();
+                            })),
+                    );
+            } else {
+                body = body.child(
+                    button(
+                        "zero-edit-sight",
+                        "Edit sight offset",
+                        ButtonKind::Secondary,
+                        p,
+                    )
+                    .small()
+                    .disabled(alignment_unavailable || busy || !self.connected)
+                    .on_click(cx.listener(|controls, _, window, cx| {
+                        let [x, y] = controls
+                            .sight_offset
+                            .unwrap_or_else(|| DEFAULT_SIGHT_ORIGIN.xy().into());
+                        controls.sight_inputs = Some([x, -y].map(|m| {
+                            let input = cx.new(|cx| {
+                                let mut input = InputState::new(window, cx);
+                                input.set_value(
+                                    format!("{:.3}", f64::from(m) * 1000.0),
+                                    window,
+                                    cx,
+                                );
+                                input
+                            });
+                            // The drawing follows what is typed.
+                            cx.observe(&input, |_, _, cx| cx.notify()).detach();
+                            input
+                        }));
+                        cx.notify();
+                    })),
+                );
+            }
+        }
+        body = body.child(self.shot_delay_row(p, cx)).child(
+            div()
+                .text_sm()
+                .text_color(p.fg_muted)
+                .child("Odyssey reads your aim this many milliseconds before each shot."),
+        );
+        if let Some(notice) = self.delay_notice {
+            body = body.child(div().text_sm().text_color(p.fg_muted).child(notice));
         }
         body
     }

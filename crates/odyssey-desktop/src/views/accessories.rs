@@ -6,7 +6,7 @@ mod hub_sync;
 pub(super) mod radios;
 mod status_chip;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::num::NonZeroU64;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -15,9 +15,9 @@ use gpui::component::select::{Select, SelectEvent, SelectState};
 use gpui::component::{IndexPath, Sizable as _};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, AppContext as _, Context, ElementId, Entity, FontWeight, IntoElement,
-    ParentElement as _, Render, Rgba, SharedString, Styled as _, Subscription, Task, Window, div,
-    px,
+    AnyElement, AppContext as _, Context, ElementId, Entity, FontWeight, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, Rgba, SharedString, Styled as _, Subscription, Task,
+    TestSupportExt as _, Window, div, px,
 };
 use hub_sync::Known;
 use odyssey_hub_common::accessory::{
@@ -211,6 +211,8 @@ pub(crate) struct AccessoriesView {
     marker_ota_busy: Option<[u8; 6]>,
     marker_ota_result: Option<([u8; 6], Result<String, String>)>,
     marker_bundled: Option<FirmwareVersion>,
+    /// Paired accessories whose settings are open.
+    open_settings: HashSet<[u8; 6]>,
     selects: HashMap<[u8; 6], AssignSelect>,
     _hub_sync: Task<()>,
     _pairing_clock: Task<()>,
@@ -273,6 +275,7 @@ impl AccessoriesView {
             marker_ota_busy: None,
             marker_ota_result: None,
             marker_bundled: None,
+            open_settings: HashSet::new(),
             selects: HashMap::new(),
             _hub_sync: hub_sync::follow(cx),
             _pairing_clock: pairing_clock,
@@ -530,7 +533,36 @@ impl AccessoriesView {
             );
         }
         let marker = info.ty == AccessoryType::MarkerControlBoard;
-        let mut actions = div().flex().items_center().gap_2().child(forget);
+        let failed = matches!(
+            state,
+            AccessoryConnectionState::Failed | AccessoryConnectionState::RadioUnavailable
+        );
+        let settings_open = self.open_settings.contains(&id);
+        let mut actions = div().flex().items_center().gap_2().child(
+            button(
+                row_id("settings"),
+                if settings_open {
+                    "Hide settings"
+                } else {
+                    "Settings"
+                },
+                ButtonKind::Secondary,
+                p,
+            )
+            .small()
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if !this.open_settings.remove(&id) {
+                    this.open_settings.insert(id);
+                }
+                cx.notify();
+            })),
+        );
+        let mut settings_actions = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .child(forget);
         let installed = connection
             .and_then(|connection| connection.firmware_version.as_deref())
             .and_then(|version| version.parse::<FirmwareVersion>().ok());
@@ -560,7 +592,7 @@ impl AccessoriesView {
                     .on_click(cx.listener(move |this, _, _, cx| this.update_marker_ota(id, cx))),
                 );
             }
-            actions = actions.child(
+            settings_actions = settings_actions.child(
                 button(
                     row_id("reset-auto"),
                     if self.resetting == Some(id) {
@@ -608,12 +640,6 @@ impl AccessoriesView {
                         }),
                 );
             }
-            controls = controls.child(
-                div()
-                    .text_xs()
-                    .text_color(p.fg_muted)
-                    .child("If the markers stay on after you're done using the screen, select Reset automatic mode."),
-            );
         }
 
         div()
@@ -645,7 +671,7 @@ impl AccessoriesView {
                             div()
                                 .text_sm()
                                 .text_color(p.fg_muted)
-                                .child("In automatic mode, the markers turn on when you zero or use this screen for practice. They turn off when the screen isn't in use or no screen is chosen."),
+                                .child("The markers turn on when you zero or use the screen you choose, and turn off afterward."),
                         )
                     }),
             )
@@ -662,7 +688,17 @@ impl AccessoriesView {
                 row.child(div().text_sm().text_color(p.warning_ink).child("Marker board firmware update available."))
             })
             .child(controls)
-            .child(self.radio_controls(id, info, radios, p, cx))
+            // Choosing another connection or pairing again is how a failed one is fixed.
+            .when(settings_open || failed, |row| {
+                row.child(self.radio_controls(id, info, radios, p, cx))
+            })
+            .when(settings_open, |row| {
+                row.child(settings_actions).when(marker, |row| {
+                    row.child(div().text_xs().text_color(p.fg_muted).child(
+                        "If the markers stay on after you're done using the screen, select Reset automatic mode.",
+                    ))
+                })
+            })
             .into_any_element()
     }
 
@@ -795,22 +831,7 @@ impl Render for AccessoriesView {
         let marker_available = nearby
             .iter()
             .any(|entry| entry.accessory.ty == AccessoryType::MarkerControlBoard);
-        let pair_help = if marker_available {
-            "Find the accessory under Nearby, choose this computer's Bluetooth or an Odyssey dongle, then select Pair. For a marker board, first press and hold its power button for 3 seconds, until its light turns blue and Ready to pair appears. Keep the accessory within range until pairing finishes."
-        } else {
-            "Find the accessory under Nearby, choose this computer's Bluetooth or an Odyssey dongle, then select Pair. Keep the accessory within range until pairing finishes."
-        };
-        let mut groups = vec![
-            card(p)
-                .child(card_title(p, "Pair accessories"))
-                .child(empty(pair_help))
-                .when(marker_available, |card| {
-                    card.child(empty(
-                        "To see the status and limits of each Bluetooth connection, open Devices.",
-                    ))
-                })
-                .into_any_element(),
-        ];
+        let mut groups = Vec::new();
         if let Some(error) = &self.hub.read(cx).accessory_radio_error {
             groups.push(
                 card(p)
@@ -830,43 +851,47 @@ impl Render for AccessoriesView {
                     .into_any_element(),
             );
         }
-        for (first_party, title) in [(true, "Odyssey"), (false, "Other brands")] {
-            if first_party
+        for (marker_boards, title, use_for, pair_help) in [
+            (
+                true,
+                "Marker boards",
+                "A marker board turns a screen's markers on while you use that screen.",
+                "Choose the connection the board should use, then select Pair.",
+            ),
+            (
+                false,
+                "Shot sensors",
+                "A shot sensor tells Odyssey when you fire the tracker you assign it to. DryFireMag and MantisX work with Odyssey.",
+                "Choose the connection the sensor should use, then select Pair.",
+            ),
+        ] {
+            let belongs =
+                |ty: AccessoryType| (ty == AccessoryType::MarkerControlBoard) == marker_boards;
+            if marker_boards
                 && !marker_available
-                && !self.infos.values().any(|info| info.ty.is_first_party())
+                && !self.infos.values().any(|info| belongs(info.ty))
             {
                 continue;
             }
-            let supported = AccessoryType::ALL
-                .iter()
-                .filter(|ty| ty.is_first_party() == first_party)
-                .filter(|ty| **ty != AccessoryType::MarkerControlBoard || marker_available)
-                .map(|ty| ty.name())
-                .collect::<Vec<_>>()
-                .join(", ");
             let mut group = card(p)
                 .child(card_title(p, title))
-                .when(!supported.is_empty(), |card| {
-                    card.child(empty(&format!("Works with: {supported}")))
-                })
+                .child(empty(use_for))
                 .child(
                     div()
                         .mt_4()
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(p.fg_strong)
-                        .child("Paired accessories"),
+                        .child("Paired"),
                 );
             let mut added_ids: Vec<_> = self
                 .infos
                 .iter()
-                .filter(|(_, info)| info.ty.is_first_party() == first_party)
+                .filter(|(_, info)| belongs(info.ty))
                 .map(|(id, _)| *id)
                 .collect();
             added_ids.sort_by_key(|id| (!self.is_connected(*id), *id));
             if added_ids.is_empty() {
-                group = group.child(empty(
-                    "No paired accessories. To pair one, find it under Nearby.",
-                ));
+                group = group.child(empty("None yet. To pair one, find it under Nearby."));
             } else {
                 let rows: Vec<_> = added_ids
                     .iter()
@@ -884,11 +909,14 @@ impl Render for AccessoriesView {
             );
             let addable: Vec<_> = nearby
                 .iter()
-                .filter(|entry| entry.accessory.ty.is_first_party() == first_party)
+                .filter(|entry| belongs(entry.accessory.ty))
                 .collect();
             if addable.is_empty() {
-                group = group.child(empty("No new accessories found."));
+                group = group.child(empty(
+                    "None found. Turn on the accessory and keep it within range.",
+                ));
             } else {
+                group = group.child(empty(pair_help));
                 let rows: Vec<_> = addable
                     .into_iter()
                     .enumerate()
@@ -902,9 +930,11 @@ impl Render for AccessoriesView {
         page(
             p,
             "Accessories",
-            Some("Manage saved accessories and pair new ones.".into()),
+            Some("Marker boards for your screens and shot sensors for your trackers.".into()),
             groups,
         )
+        .id("accessories")
+        .test_support()
     }
 }
 

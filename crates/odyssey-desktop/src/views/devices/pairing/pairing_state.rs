@@ -81,7 +81,7 @@ impl PairingState {
 
 /// What a row pairs: a dongle by id, or a device that pairs with a controller.
 #[derive(Clone)]
-pub(super) enum PairTarget {
+pub(in crate::views::devices) enum PairTarget {
     Dongle(String),
     Device(Device),
 }

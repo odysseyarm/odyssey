@@ -18,34 +18,36 @@ use odyssey_protocol::usb_diagnostics::{
 };
 use tokio::time::timeout;
 
-use super::HomeView;
+use super::SettingsView;
+use crate::components::ui::{ButtonKind, button, card, card_title};
 use crate::runtime;
-use crate::theme::palette;
+use crate::theme::{Palette, palette};
 
 const VID: u16 = 0x1915;
 const USB_TIMEOUT: Duration = Duration::from_secs(2);
 
-impl HomeView {
-    pub(super) fn usb_diagnostics_panel(&self, cx: &mut Context<Self>) -> AnyElement {
+impl SettingsView {
+    pub(super) fn usb_diagnostics_card(&self, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
         let label = if self.usb_diagnostics.is_some() {
             "Hide USB diagnostics"
         } else {
             "Show USB diagnostics"
         };
-        div()
-            .flex()
-            .flex_col()
+        card(p)
             .gap_2()
+            .child(card_title(p, "USB diagnostics"))
+            .child(div().text_sm().text_color(p.fg_muted).child(
+                "Check a tracker, dongle or marker board that doesn't show up or doesn't start.",
+            ))
             .child(
-                Button::new("usb-diagnostics")
-                    .label(label)
-                    .outline()
-                    .on_click(cx.listener(|this, _, _, cx| {
+                button("usb-diagnostics", label, ButtonKind::Secondary, p).on_click(cx.listener(
+                    |this, _, _, cx| {
                         if this.usb_diagnostics.take().is_none() {
                             this.usb_diagnostics = Some(cx.new(UsbDiagnostics::new));
                         }
                         cx.notify();
-                    })),
+                    },
+                )),
             )
             .children(self.usb_diagnostics.iter().cloned())
             .into_any_element()
@@ -58,7 +60,7 @@ pub(super) struct UsbDiagnostics {
 }
 
 impl UsbDiagnostics {
-    fn new(cx: &mut Context<Self>) -> Self {
+    pub(super) fn new(cx: &mut Context<Self>) -> Self {
         let mut this = Self {
             report: None,
             copied: false,
@@ -95,9 +97,8 @@ impl Render for UsbDiagnostics {
             .flex()
             .flex_col()
             .gap_4()
-            .p_6()
-            .rounded_md()
-            .bg(p.surface)
+            .pt_2()
+            .text_sm()
             .text_color(p.fg)
             .child("Connect a tracker, dongle or marker board directly to this computer using a USB cable, then select Refresh report. The report shows how each device started.")
             .child(

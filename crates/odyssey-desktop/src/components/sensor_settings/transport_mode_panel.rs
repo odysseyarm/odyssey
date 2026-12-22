@@ -2,10 +2,8 @@
 
 use gpui::component::button::{Button, ButtonVariants as _};
 use gpui::component::{Disableable as _, Sizable as _};
-use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Context, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    Context, IntoElement, ParentElement as _, Render, SharedString, Styled as _, Window, div,
 };
 use odyssey_hub_common::device::{Device, EventsTransport};
 
@@ -13,7 +11,7 @@ use super::op_status::{OpStatus, rpc_failure, status_line};
 use super::product_ids::supports_transport_switching;
 use crate::hub::HubHandle;
 use crate::runtime;
-use crate::theme::{RADIUS_SM, palette};
+use crate::theme::palette;
 
 /// The transport mode selector (BLE or USB) for ATS Lite and Lite1 devices.
 ///
@@ -23,7 +21,6 @@ pub(crate) struct TransportModePanel {
     device: Device,
     /// Distinguishes this panel's element ids from other rows'.
     key: String,
-    is_open: bool,
     details_open: bool,
     status: OpStatus,
     /// The mode the user asked for, `None` when there is no override. Cleared
@@ -37,7 +34,6 @@ impl TransportModePanel {
         Self {
             key: hex::encode(device.uuid),
             device,
-            is_open: false,
             details_open: false,
             status: OpStatus::Idle,
             user_pending_usb: None,
@@ -153,62 +149,29 @@ impl Render for TransportModePanel {
         };
 
         div()
-            .mt_2()
+            .flex()
+            .flex_col()
+            .gap_2()
             .child(
                 div()
-                    .id(SharedString::from(format!("transport-toggle-{key}")))
-                    .text_sm()
-                    .font_weight(gpui::FontWeight::MEDIUM)
-                    .text_color(palette.fg)
-                    .cursor_pointer()
-                    .hover(|style| style.text_color(palette.accent_ink))
-                    .child(if self.is_open {
-                        "▾ Hide connection settings"
-                    } else {
-                        "▸ Connection settings"
-                    })
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.is_open = !this.is_open;
-                        cx.notify();
-                    })),
-            )
-            .when(self.is_open, |this| {
-                this.child(
-                div()
-                    .mt_2()
-                    .p_3()
                     .flex()
-                    .flex_col()
-                    .gap_2()
-                    .bg(palette.surface_alt)
-                    .rounded(px(RADIUS_SM))
+                    .flex_wrap()
+                    .items_center()
+                    .gap_3()
                     .child(
                         div()
-                            .flex()
-                            .items_center()
-                            .gap_3()
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .whitespace_nowrap()
-                                    .text_color(palette.fg_muted)
-                                    .child("How the tracker connects"),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .gap_3()
-                                    .child(mode_button("bluetooth", "Use Bluetooth", false))
-                                    .child(mode_button("usb", "Use USB", true)),
-                            ),
+                            .text_sm()
+                            .text_color(palette.fg)
+                            .child("How the tracker connects"),
                     )
-                    .child(div().text_xs().text_color(palette.fg_muted).child(if pending_usb {
-                        "Selecting Use Bluetooth restarts the tracker. Make sure it's paired with the Odyssey dongle first."
-                    } else {
-                        "Selecting Use USB restarts the tracker. Connect it directly to this computer using the USB cable first."
-                    }))
+                    .child(mode_button("bluetooth", "Use Bluetooth", false))
+                    .child(mode_button("usb", "Use USB", true)),
             )
-            })
+            .child(div().text_xs().text_color(palette.fg_muted).child(if pending_usb {
+                "Selecting Use Bluetooth restarts the tracker. Make sure it's paired with the Odyssey dongle first."
+            } else {
+                "Selecting Use USB restarts the tracker. Connect it directly to this computer using the USB cable first."
+            }))
             .child(status_line(
                 &self.status,
                 format!("transport-details-{key}"),
