@@ -187,7 +187,7 @@ impl DeviceHandler {
             && self.screen_groups.has_fixed_exposure()
         {
             let _ = reply.send(Err(
-                "Edit exposure and gain in Setup → Screen groups while a group is in use.".into(),
+                "Edit exposure and gain on the Screens page while a group is in use.".into(),
             ));
             return;
         }

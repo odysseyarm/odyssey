@@ -106,7 +106,7 @@ impl DeviceHandler {
             .handle_event(&self.device, event, &self.context)
             .await;
         if is_marker_frame {
-            self.update_screen_group_detection();
+            self.update_screen_group_detection().await;
         }
     }
 
@@ -132,13 +132,12 @@ impl DeviceHandler {
             .handle_event(&self.device, event, &self.context)
             .await;
         if is_marker_frame {
-            self.update_screen_group_detection();
+            self.update_screen_group_detection().await;
         }
     }
 
-    fn update_screen_group_detection(&mut self) {
-        self.screen_groups
-            .refresh(self.context.screen_calibrations.load_full());
+    async fn update_screen_group_detection(&mut self) {
+        self.sync_screen_groups().await;
         self.screen_groups.verify(&self.tracker);
     }
 }

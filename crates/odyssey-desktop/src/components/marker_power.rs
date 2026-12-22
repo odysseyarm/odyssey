@@ -9,7 +9,7 @@ use crate::components::ui::{ButtonKind, button};
 use crate::theme::Palette;
 
 /// Why the answer matters, shown under the choice.
-pub(crate) const EXPLANATION: &str = "Match this choice to your actual wiring. Two wires use low power; connecting the third wire switches the markers to high power. In Setup, this screen will be grouped with other screens that use the same marker power.";
+const EXPLANATION: &str = "Match this choice to your actual wiring. Two wires use low power; connecting the third wire switches the markers to high power. Every screen in a screen group uses the same marker power.";
 
 fn title(power: MarkerPower) -> &'static str {
     match power {
@@ -18,8 +18,30 @@ fn title(power: MarkerPower) -> &'static str {
     }
 }
 
-/// Two buttons, the chosen one highlighted. `on_pick` runs when one is selected.
+/// The marker power with the wiring that gives it.
+pub(crate) fn name(power: MarkerPower) -> &'static str {
+    match power {
+        MarkerPower::Low => "Low-power markers (two wires)",
+        MarkerPower::High => "High-power markers (third wire)",
+    }
+}
+
+/// The two buttons, with why the answer matters under them.
 pub(crate) fn marker_power_choice(
+    p: &Palette,
+    chosen: MarkerPower,
+    on_pick: impl Fn(MarkerPower, &mut App) + 'static,
+) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap_3()
+        .child(marker_power_buttons(p, chosen, on_pick))
+        .child(EXPLANATION)
+}
+
+/// Two buttons, the chosen one highlighted. `on_pick` runs when one is selected.
+pub(crate) fn marker_power_buttons(
     p: &Palette,
     chosen: MarkerPower,
     on_pick: impl Fn(MarkerPower, &mut App) + 'static,
@@ -45,10 +67,5 @@ pub(crate) fn marker_power_choice(
             .on_click(move |_, _, cx| on_pick(power, cx)),
         );
     }
-    div()
-        .flex()
-        .flex_col()
-        .gap_3()
-        .child(row)
-        .child(EXPLANATION)
+    row
 }

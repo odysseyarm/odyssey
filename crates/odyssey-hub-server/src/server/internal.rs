@@ -4,6 +4,8 @@
 //! They carry no compatibility promise. Most forward a command to a unit's handler or a
 //! dongle's hub manager and wait for its answer.
 
+use std::sync::Arc;
+
 use nalgebra::{Isometry3, Matrix3, Point2, Point3, Translation3, UnitQuaternion, Vector3};
 use odyssey_hub_common as common;
 use odyssey_hub_server_interface::internal_server::Internal;
@@ -13,7 +15,8 @@ use odyssey_hub_server_interface::{
     Device, DongleListReply, EmptyReply, EmptyRequest, ExchangeOtaReply, ExchangeOtaRequest,
     ExposureState, ListBondsReply, ListBondsRequest, MarkerOtaReply, MarkerOtaRequest, MarkerView,
     PairSystemBluetoothReply, PairSystemBluetoothRequest, ReadConfigReply, ReadConfigRequest,
-    RemoveBondRequest, ScreenGroupsReply, SetAutoExposureRequest, SetCalibrationExposureRequest,
+    RemoveBondRequest, RemoveScreenGroupRequest, SaveScreenGroupReply, SaveScreenGroupRequest,
+    ScreenGroupListReply, ScreenGroupsReply, SetAutoExposureRequest, SetCalibrationExposureRequest,
     SetDeviceNameRequest, SetTransportModeRequest, SightOffsetReply, StartDonglePairingRequest,
     StartPairingRequest, SubscribeDongleListRequest, SystemPairingResult, TransportModeReply,
     Vector2, WriteConfigRequest, ZeroRequest,
@@ -33,7 +36,30 @@ use super::hub_server::SUBSCRIPTION_BUFFER;
 use super::rpc_error::RpcError;
 use super::service::{ok_empty, request_byte, tracking_event_from_proto};
 use crate::accessories::ResetMarkerModeError;
-use crate::device_tasks::{DeviceTaskMessage, DongleTaskMessage, SystemPairingOutcome};
+use crate::device_tasks::{
+    DeviceTaskMessage, DongleTaskMessage, GroupChoice, SystemPairingOutcome,
+};
+use crate::screen_group_store::{screen_powers, wire_list};
+
+fn marker_power(wire: i32) -> Result<odyssey_common::MarkerPower, RpcError> {
+    use odyssey_hub_server_interface::MarkerPower;
+    match MarkerPower::try_from(wire) {
+        Ok(MarkerPower::Low) => Ok(odyssey_common::MarkerPower::Low),
+        Ok(MarkerPower::High) => Ok(odyssey_common::MarkerPower::High),
+        Err(_) => Err(RpcError::InvalidField("marker power")),
+    }
+}
+
+impl HubServer {
+    async fn save_screen_groups(&self) -> Result<(), RpcError> {
+        self.screen_groups.save().await.map_err(|error| {
+            tracing::warn!(%error, "Could not save the screen groups");
+            RpcError::TaskFailed(
+                "The groups changed, but Odyssey couldn't save them for next time. Make the change again to retry.".into(),
+            )
+        })
+    }
+}
 
 #[tonic::async_trait]
 impl Internal for HubServer {
@@ -45,6 +71,7 @@ impl Internal for HubServer {
     type SubscribeMarkerViewStream =
         futures::stream::BoxStream<'static, Result<MarkerView, Status>>;
     type SubscribeAimsStream = futures::stream::BoxStream<'static, Result<AimFrame, Status>>;
+    type SubscribeScreenGroupListStream = ReceiverStream<Result<ScreenGroupListReply, Status>>;
     type SubscribeScreenGroupsStream =
         futures::stream::BoxStream<'static, Result<ScreenGroupsReply, Status>>;
 
@@ -133,12 +160,9 @@ impl Internal for HubServer {
         request: tonic::Request<ActivateScreenGroupRequest>,
     ) -> Result<Response<EmptyReply>, Status> {
         let request = request.into_inner();
-        let power = match odyssey_hub_server_interface::MarkerPower::try_from(request.power) {
-            Ok(odyssey_hub_server_interface::MarkerPower::Low) => odyssey_common::MarkerPower::Low,
-            Ok(odyssey_hub_server_interface::MarkerPower::High) => {
-                odyssey_common::MarkerPower::High
-            }
-            Err(_) => return Err(RpcError::InvalidField("marker power").into()),
+        let choice = match request.group {
+            Some(id) => GroupChoice::Id(id),
+            None => GroupChoice::Power(marker_power(request.power)?),
         };
         let preset = request
             .preset
@@ -152,11 +176,74 @@ impl Internal for HubServer {
             .transpose()?;
         let task = self.device_task("activate_screen_group", requested_uuid(request.device)?)?;
         task.request(|reply| DeviceTaskMessage::ActivateScreenGroup {
-            power,
+            choice,
             preset,
             reply,
         })
         .await?;
+        Ok(ok_empty())
+    }
+
+    async fn subscribe_screen_group_list(
+        &self,
+        request: tonic::Request<EmptyRequest>,
+    ) -> Result<Response<Self::SubscribeScreenGroupListStream>, Status> {
+        let _ = request;
+        let mut groups = self.screen_groups.subscribe();
+        let calibrations = Arc::clone(&self.screen_calibrations);
+        let (tx, rx) = mpsc::channel(SUBSCRIPTION_BUFFER);
+        tokio::spawn(async move {
+            let mut sent = None;
+            loop {
+                let list = wire_list(&groups.borrow_and_update(), &calibrations.load());
+                if sent.as_ref() != Some(&list) {
+                    if tx.send(Ok(list.clone())).await.is_err() {
+                        break;
+                    }
+                    sent = Some(list);
+                }
+                // Calibrations are swapped without a signal, so they are looked at as often as
+                // the hub looks at their files.
+                tokio::select! {
+                    () = tx.closed() => break,
+                    changed = groups.changed() => if changed.is_err() { break; },
+                    () = tokio::time::sleep(crate::screen_watch::POLL_INTERVAL) => {}
+                }
+            }
+        });
+        Ok(Response::new(ReceiverStream::new(rx)))
+    }
+
+    async fn save_screen_group(
+        &self,
+        request: tonic::Request<SaveScreenGroupRequest>,
+    ) -> Result<Response<SaveScreenGroupReply>, Status> {
+        let request = request.into_inner();
+        let power = marker_power(request.power)?;
+        let chosen = request
+            .screen_ids
+            .iter()
+            .map(|id| u8::try_from(*id).map_err(|_error| RpcError::InvalidField("screen id")))
+            .collect::<Result<Vec<_>, _>>()?;
+        let screens = screen_powers(&self.screen_calibrations.load());
+        let id = self
+            .screen_groups
+            .edit(|groups| groups.save_group(request.id, &request.name, power, &chosen, &screens))
+            .map_err(|error| Status::failed_precondition(error.to_string()))?;
+        self.save_screen_groups().await?;
+        Ok(Response::new(SaveScreenGroupReply { id }))
+    }
+
+    async fn remove_screen_group(
+        &self,
+        request: tonic::Request<RemoveScreenGroupRequest>,
+    ) -> Result<Response<EmptyReply>, Status> {
+        let id = request.into_inner().id;
+        let screens = screen_powers(&self.screen_calibrations.load());
+        self.screen_groups
+            .edit(|groups| groups.remove_group(id, &screens))
+            .map_err(|error| Status::failed_precondition(error.to_string()))?;
+        self.save_screen_groups().await?;
         Ok(ok_empty())
     }
 

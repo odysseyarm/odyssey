@@ -2,7 +2,7 @@
 
 use gpui::{
     AnyElement, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div,
+    StatefulInteractiveElement, Styled as _, TestSupportExt as _, div,
 };
 
 use crate::components::ui;
@@ -17,7 +17,7 @@ pub(crate) fn page(
     title: impl Into<SharedString>,
     description: Option<SharedString>,
     children: impl IntoIterator<Item = AnyElement>,
-) -> impl IntoElement {
+) -> impl IntoElement + StatefulInteractiveElement {
     div()
         .id(id)
         .test_support()
