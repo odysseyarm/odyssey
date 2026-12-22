@@ -12,13 +12,16 @@ pub enum Transport {
     UsbMux,
     /// UDP through a mux. Not implemented.
     UdpMux,
+    /// The hub reported a transport this client does not recognize.
+    Unknown,
 }
 
 /// The USB firmware update mode available on the device.
 #[repr(u8)]
 #[derive(uniffi::Enum, Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum DfuMode {
-    /// The hub has no USB firmware update path for this device.
+    /// The hub has no USB firmware update path for this device, or reported one this client does
+    /// not recognize.
     #[default]
     None,
     /// The device is in its bootloader.
@@ -82,6 +85,8 @@ pub enum EventsTransport {
     Wired,
     /// Over BLE.
     Bluetooth,
+    /// The hub reported a transport this client does not recognize.
+    Unknown,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -1093,7 +1093,6 @@ version = "0.3.1"
 dependencies = [
  "futures",
  "nalgebra",
- "odyssey-common",
  "odyssey-hub-client",
  "odyssey-hub-common",
  "odyssey-hub-server-interface",
@@ -1130,7 +1129,6 @@ name = "odyssey-hub-server-interface"
 version = "0.0.0"
 dependencies = [
  "nalgebra",
- "odyssey-common",
  "odyssey-hub-common",
  "odyssey-protocol",
  "prost",

@@ -11,9 +11,13 @@ pub enum AccessoryType {
     DryFireMag,
     MantisX,
     MarkerControlBoard,
+    /// The hub reported a type this client does not recognize. The hub never saves it.
+    #[serde(skip)]
+    Unknown,
 }
 
 impl AccessoryType {
+    /// Every type a user can add.
     pub const ALL: [Self; 3] = [Self::MarkerControlBoard, Self::DryFireMag, Self::MantisX];
 
     pub const fn name(self) -> &'static str {
@@ -21,6 +25,7 @@ impl AccessoryType {
             Self::DryFireMag => "DryFireMag",
             Self::MantisX => "MantisX",
             Self::MarkerControlBoard => "Marker Control Board",
+            Self::Unknown => "Unknown accessory",
         }
     }
 
@@ -45,6 +50,9 @@ pub enum AccessoryRadio {
     Dongle {
         id: String,
     },
+    /// The hub reported a radio this client does not recognize. The hub never saves it.
+    #[serde(skip)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -112,7 +120,7 @@ impl AccessoryInfo {
             AccessoryType::DryFireMag | AccessoryType::MantisX => {
                 features.insert(AccessoryFeature::Impact);
             }
-            AccessoryType::MarkerControlBoard => {}
+            AccessoryType::MarkerControlBoard | AccessoryType::Unknown => {}
         }
         Self {
             name: name.into(),
