@@ -13,7 +13,7 @@ use odyssey_hub_common::events::TrackingEvent;
 use tokio_util::sync::CancellationToken;
 
 use super::device_state::{DeviceState, Failure, Operation};
-use crate::components::sight_offset::{Offset, SightOffset, parse_origin};
+use crate::components::sight_offset::{Offset, SightOffset, field_text, parse_origin, presets};
 use crate::components::ui::{AlertKind, ButtonKind, alert, button};
 use crate::hub::Hub;
 use crate::runtime;
@@ -128,7 +128,6 @@ impl DeviceControls {
                 self.load_sight_offset(cx);
             } else {
                 self.disconnected.cancel();
-                self.sight_inputs = None;
                 self.sight_loaded = false;
                 self.delay_loaded = false;
                 self.delay_error =
@@ -237,6 +236,7 @@ impl DeviceControls {
                     result.is_ok() || result.as_ref().is_err_and(|failure| failure.unknown);
                 if result.is_ok() {
                     controls.sight_inputs = None;
+                    controls.sight_offset = origin.or(controls.sight_offset);
                 }
                 controls.state.finish(operation, result);
                 if update_alignment {
@@ -445,6 +445,26 @@ impl DeviceControls {
             body = body.child(self.sight_drawing.clone());
             if let Some([left, below]) = &self.sight_inputs {
                 body = body
+                    .child(div().flex().flex_wrap().gap_2().children(presets().map(
+                        |(name, origin)| {
+                            let inputs = [left.clone(), below.clone()];
+                            let kind = if shown == Offset::Typed(origin) {
+                                ButtonKind::Selected
+                            } else {
+                                ButtonKind::Secondary
+                            };
+                            button(name, name, kind, p)
+                                .small()
+                                .disabled(busy)
+                                .on_click(move |_, window, cx| {
+                                    for (input, text) in inputs.iter().zip(field_text(origin)) {
+                                        input.update(cx, |input, cx| {
+                                            input.set_value(text, window, cx);
+                                        });
+                                    }
+                                })
+                        },
+                    )))
                     .child(
                         div()
                             .flex()
@@ -481,23 +501,20 @@ impl DeviceControls {
                     .small()
                     .disabled(alignment_unavailable || busy || !self.connected)
                     .on_click(cx.listener(|controls, _, window, cx| {
-                        let [x, y] = controls
-                            .sight_offset
-                            .unwrap_or_else(|| DEFAULT_SIGHT_ORIGIN.xy().into());
-                        controls.sight_inputs = Some([x, -y].map(|m| {
-                            let input = cx.new(|cx| {
-                                let mut input = InputState::new(window, cx);
-                                input.set_value(
-                                    format!("{:.3}", f64::from(m) * 1000.0),
-                                    window,
-                                    cx,
-                                );
+                        let default: [f32; 2] = DEFAULT_SIGHT_ORIGIN.xy().into();
+                        let [left, below] = field_text(controls.sight_offset.unwrap_or(default));
+                        let [no_left, no_below] = field_text(default);
+                        controls.sight_inputs =
+                            Some([(left, no_left), (below, no_below)].map(|(text, blank)| {
+                                let input = cx.new(|cx| {
+                                    let mut input = InputState::new(window, cx).placeholder(blank);
+                                    input.set_value(text, window, cx);
+                                    input
+                                });
+                                // The drawing follows what is typed.
+                                cx.observe(&input, |_, _, cx| cx.notify()).detach();
                                 input
-                            });
-                            // The drawing follows what is typed.
-                            cx.observe(&input, |_, _, cx| cx.notify()).detach();
-                            input
-                        }));
+                            }));
                         cx.notify();
                     })),
                 );

@@ -6,15 +6,33 @@ use crate::{
     Vector3, device_event, event,
 };
 
+impl From<common::events::Pose> for Pose {
+    fn from(pose: common::events::Pose) -> Self {
+        Self {
+            rotation: Some(Matrix3x3::from(pose.rotation)),
+            translation: Some(Matrix3x1::from(pose.translation)),
+        }
+    }
+}
+
+impl TryFrom<Pose> for common::events::Pose {
+    type Error = ();
+
+    fn try_from(pose: Pose) -> Result<Self, ()> {
+        Ok(Self {
+            rotation: pose.rotation.ok_or(())?.into(),
+            translation: pose.translation.ok_or(())?.into(),
+        })
+    }
+}
+
 impl From<common::events::TrackingEvent> for device_event::TrackingEvent {
     fn from(e: common::events::TrackingEvent) -> Self {
         Self {
             timestamp: e.timestamp,
             aimpoint: Some(Vector2::from(e.aimpoint)),
-            pose: Some(Pose {
-                rotation: Some(Matrix3x3::from(e.pose.rotation)),
-                translation: Some(Matrix3x1::from(e.pose.translation)),
-            }),
+            pose: Some(e.pose.into()),
+            aim_pose: Some(e.aim_pose.into()),
             distance: e.distance,
             screen_id: e.screen_id,
         }
@@ -135,17 +153,13 @@ impl TryFrom<Event> for common::events::Event {
                         })
                     }
                     device_event::DeviceEventOneof::Tracking(e) => {
+                        let pose = e.pose.ok_or(())?.try_into()?;
                         common::events::DeviceEventKind::TrackingEvent(
                             common::events::TrackingEvent {
                                 timestamp: e.timestamp,
                                 aimpoint: e.aimpoint.ok_or(())?.into(),
-                                pose: {
-                                    let p = e.pose.ok_or(())?;
-                                    common::events::Pose {
-                                        rotation: p.rotation.ok_or(())?.into(),
-                                        translation: p.translation.ok_or(())?.into(),
-                                    }
-                                },
+                                pose,
+                                aim_pose: e.aim_pose.map_or(Ok(pose), TryInto::try_into)?,
                                 distance: e.distance,
                                 screen_id: e.screen_id,
                             },
@@ -220,6 +234,40 @@ mod tests {
         ));
         common::events::Event::try_from(event)
             .expect_err("missing pose translation must be rejected");
+    }
+
+    #[test]
+    fn a_tracking_event_from_a_hub_without_aim_pose_uses_the_pose() {
+        let at = |m11| {
+            Some(Pose {
+                rotation: Some(Matrix3x3::default()),
+                translation: Some(Matrix3x1 {
+                    m11,
+                    ..Matrix3x1::default()
+                }),
+            })
+        };
+        for (aim_pose, expected) in [(None, 1.0), (at(2.0), 2.0)] {
+            let event = wire_event(device_event::DeviceEventOneof::Tracking(
+                device_event::TrackingEvent {
+                    aimpoint: Some(Vector2::default()),
+                    pose: at(1.0),
+                    aim_pose,
+                    ..device_event::TrackingEvent::default()
+                },
+            ));
+            let Ok(common::events::Event::DeviceEvent(common::events::DeviceEvent(
+                _,
+                common::events::DeviceEventKind::TrackingEvent(event),
+            ))) = event.try_into()
+            else {
+                panic!("a complete tracking event must convert");
+            };
+            assert_eq!(
+                [event.pose.translation.x, event.aim_pose.translation.x],
+                [1.0, expected]
+            );
+        }
     }
 
     #[test]

@@ -17,6 +17,7 @@
     clippy::allow_attributes,
     clippy::allow_attributes_without_reason,
     clippy::empty_structs_with_brackets,
+    clippy::large_enum_variant,
     clippy::result_large_err,
     clippy::unwrap_used,
     clippy::use_self,

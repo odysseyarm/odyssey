@@ -14,8 +14,9 @@ When a device is zeroed, the hub stores two values for it:
 - An offset: where the sight line starts, relative to the tracker.
 - An angle: the rotation that makes the sight line pass through the target.
 
-From then on, that device's `aimpoint` and `distance` are measured along the
-sight line. Its `pose` does not change: it always describes the tracker.
+From then on, that device's `aimpoint`, `distance`, and
+[`aim_pose`](./coordinate-systems.md#aim-pose) follow the sight line. Its `pose`
+does not change: it always describes the tracker.
 
 A zero belongs to the device, not to an app. Once saved, it applies to every
 app and survives restarts.
@@ -55,9 +56,10 @@ If your app leaves zeroing to Odyssey Desktop, it needs no zeroing code.
   | +Y | **down** |
   | +Z | **forward**, along the bore |
 
-  For example, a bore 6.35 cm above the tracker is `(0, -0.0635, 0)`. Odyssey
-  Desktop always sends this value. If the offset doesn't matter for your setup,
-  pass `(0, 0, 0)`.
+  For example, a bore 6.35 cm above the tracker is `(0, -0.0635, 0)`. That is
+  Odyssey Desktop's default, for a tracker on a handgun's Picatinny rail. Users
+  can choose or measure another offset there. If the offset doesn't matter for
+  your setup, pass `(0, 0, 0)`.
 
 If the device isn't tracking a screen when you call `zero`, the `ZeroResult` is
 `false`.

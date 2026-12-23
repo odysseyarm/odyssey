@@ -3,6 +3,10 @@
 
 #[repr(C)]
 #[derive(Clone, Debug)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "almost every event is a DeviceEvent, so a box would allocate on each tracking update"
+)]
 pub enum Event {
     DeviceEvent(DeviceEvent),
     DonglePairingResult {
@@ -58,7 +62,11 @@ pub struct ImuEvent {
 pub struct TrackingEvent {
     pub timestamp: u32,
     pub aimpoint: nalgebra::Vector2<f32>,
+    /// The tracker, whatever its zero.
     pub pose: Pose,
+    /// Where the zeroed sight line starts and points. Its −Z axis meets the screen at `aimpoint`.
+    /// Equal to `pose` without a zero, or from a hub that does not send it.
+    pub aim_pose: Pose,
     pub distance: f32,
     pub screen_id: u32,
 }

@@ -142,42 +142,35 @@ jobs:
           name: ohc-libs-win_x64
           path: libs
 
+  # One job for both targets: hosted Macs are scarce, and a run fails when any of
+  # its jobs gets none.
   ffi-macos:
-    name: FFI macos ${{ matrix.triplet }} (${{ matrix.target }})
+    name: FFI macos
     runs-on: macos-latest
-    strategy:
-      matrix:
-        include:
-          - target: x86_64-apple-darwin
-            triplet: macos_x64
-          - target: aarch64-apple-darwin
-            triplet: macos_arm64
     steps:
       - uses: actions/checkout@v5
       - uses: ./.github/actions/setup-nix
         with:
           signing-key: ${{ secrets.NIX_SIGNING_KEY }}
       - name: Build (nix)
-        id: build
-        run: |
-          out=$(nix build -L --no-link --print-out-paths .#sdk-ffi-${{ matrix.triplet }})
-          echo "out=$out" >> "$GITHUB_OUTPUT"
-      - uses: ./.github/actions/push-cache
-        if: github.event_name != 'pull_request'
-        with:
-          public-builds: .#sdk-ffi-${{ matrix.triplet }}
-          signing-key: ${{ secrets.NIX_SIGNING_KEY }}
-          access-key-id: ${{ secrets.R2_ACCESS_KEY_ID }}
-          secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
-      - name: Collect libs
         run: |
           set -eu
           mkdir -p libs
-          cp -L "${{ steps.build.outputs.out }}"/libs/* libs/
+          for triplet in macos_x64 macos_arm64; do
+            out=$(nix build -L --no-link --print-out-paths ".#sdk-ffi-$triplet")
+            cp -L "$out"/libs/* libs/
+          done
           chmod u+w libs/*
+      - uses: ./.github/actions/push-cache
+        if: github.event_name != 'pull_request'
+        with:
+          public-builds: .#sdk-ffi-macos_x64 .#sdk-ffi-macos_arm64
+          signing-key: ${{ secrets.NIX_SIGNING_KEY }}
+          access-key-id: ${{ secrets.R2_ACCESS_KEY_ID }}
+          secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
       - uses: actions/upload-artifact@v6
         with:
-          name: ohc-libs-${{ matrix.triplet }}
+          name: ohc-libs-macos
           path: libs
 
   bundle:

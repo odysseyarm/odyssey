@@ -135,6 +135,7 @@ mod tests {
             timestamp: 42,
             aimpoint: crate::funny::Vector2f32::default(),
             pose: crate::event::Pose::default(),
+            aim_pose: crate::event::Pose::default(),
             distance: 1.0,
             screen_id: 0,
         };
