@@ -27,7 +27,7 @@ cd games/playground
 nix develop ../..#games --command cargo run
 ```
 
-The game has not been built on Windows or macOS.
+The game has not been built on macOS.
 
 The game connects to Odyssey Desktop when it is running and calibrated. Without a
 tracker, play with the mouse, and press **A** and **D** to lean.
@@ -122,9 +122,10 @@ behavior the game follows.
 
 ## Release the game
 
-The [release workflow](../../.github/workflows/playground-release.yml) builds a zip file
-for Windows that Odyssey Desktop can install. Set `version` in `Cargo.toml`, merge the
-change, and push a tag named `playground-v<version>` on the merged commit.
+The [release workflow](../../.github/workflows/playground-release.yml) builds zip files
+for Windows and Linux that Odyssey Desktop can install. The Linux build needs glibc 2.35
+or newer. Set `version` in `Cargo.toml`, merge the change, and push a tag named
+`playground-v<version>` on the merged commit.
 
 ## Credits
 
