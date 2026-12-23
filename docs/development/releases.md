@@ -38,3 +38,76 @@ The [dongle release workflow](../../.github/workflows/dongle-release.yml) builds
 The [bootloader release workflow](../../.github/workflows/bootloader-release.yml) builds tags named `<device>-bootloader-v<version>` for supported bootloader devices. The version must match that device's firmware bootloader crate. A manual run takes a tag string and builds artifacts without publishing. A tag push skips publication if a release with that tag already exists, because a factory image may already contain its assets. Factory images are assembled from published bootloader assets, so do not delete those assets.
 
 Firmware images embed their source revision, so build release artifacts from a clean tree at the committed revision that CI should publish. The release workflows validate their inputs and versions.
+
+## Games
+
+Odyssey Desktop installs games from plain zip files. No installer bundles a game. A game releases on its own schedule: publish its zip files, then change [games.json](../../games/games.json).
+
+### Zip file
+
+The zip file holds the game's files, with `odyssey-game.json` at its root:
+
+```json
+{
+  "schema": 1,
+  "id": "playground",
+  "name": "Odyssey Playground",
+  "version": "0.1.0",
+  "platform": "windows-x86_64",
+  "program": "odyssey-playground.exe"
+}
+```
+
+| Field | Value |
+| --- | --- |
+| `id` | `[a-z0-9-]+`, at most 64 bytes. It names the installed folder, so it never changes. |
+| `version` | A [SemVer](https://semver.org) version. |
+| `platform` | `windows-x86_64`, `linux-x86_64`, or another `<os>-<arch>` pair as Rust names them. |
+| `program` | The program to start, relative to the root, with `/` separators. Desktop starts it in the game's folder. |
+
+Desktop refuses a zip file that holds an absolute path, `..`, a `:`, a name that ends in a dot or a space, a symbolic link, or the same path twice, or that unpacks to more than 8 GiB or 50,000 files. Entries must be stored or deflated. On Linux and macOS, Desktop keeps each file's executable bit and no other permissions, so build those zip files where the program's executable bit is set.
+
+Installed games are in `%LOCALAPPDATA%\Odyssey.Desktop\games\<id>` on Windows and `$XDG_DATA_HOME/odyssey-desktop/games/<id>` on Linux. An update replaces the whole folder, so a game must keep saves and settings elsewhere.
+
+Build Linux games for common distributions. The NixOS package of Desktop starts them in an environment that has the usual Linux libraries.
+
+### Games list
+
+Desktop reads `https://updates.odysseyarm.com/games/games.json` when the **Games** page opens:
+
+```json
+{
+  "schema": 1,
+  "games": [
+    {
+      "id": "playground",
+      "name": "Odyssey Playground",
+      "summary": "Small games for one or more trackers.",
+      "page": "https://github.com/odysseyarm/odyssey/releases",
+      "version": "0.1.0",
+      "builds": {
+        "windows-x86_64": {
+          "url": "https://github.com/odysseyarm/odyssey/releases/download/playground-v0.1.0/playground-0.1.0-windows-x86_64.zip",
+          "size": 123,
+          "sha256": "<64 hex digits>"
+        }
+      }
+    }
+  ]
+}
+```
+
+`builds` is keyed by platform. A game without a build for a computer shows as not available there. `size` is in bytes and at most 4 GiB. Each `url` must start with `https://github.com/odysseyarm/`. Desktop skips an entry it cannot use and keeps the others.
+
+### Release a game
+
+1. Build a zip file for each platform. Its `id`, `version`, and `platform` must match the list entry.
+2. Publish the zip files as assets of a GitHub release under `odysseyarm`. Do not replace a published asset, because Desktop checks its size and hash.
+3. Set the game's `version` and `builds` in `games/games.json`. `sha256sum` and `stat -c %s` print the hash and the size.
+4. Check the list:
+
+   ```sh
+   python3 .github/scripts/check-games.py games/games.json
+   ```
+
+5. Open a pull request. The [games list workflow](../../.github/workflows/games-list.yml) runs the same check. When the change merges to `master`, the workflow uploads the list to the `odyssey-updates` R2 bucket and checks that `https://updates.odysseyarm.com` serves the same file.

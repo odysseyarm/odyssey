@@ -23,7 +23,7 @@ semver = "1"
 backon = { workspace = true }
 futures = { version = "0.3.30", default-features = false, features = ["std", "async-await"] }
 futures-concurrency = { workspace = true }
-tokio = { workspace = true, features = ["macros", "net", "rt", "rt-multi-thread", "sync", "time"] }
+tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "rt", "rt-multi-thread", "sync", "time"] }
 odyssey-protocol = { workspace = true }
 tracing-subscriber = { workspace = true, features = ["env-filter"] }
 tracing = { workspace = true }
@@ -47,17 +47,20 @@ parking_lot = { workspace = true }
 rfd = { version = "0.17", default-features = false, features = ["xdg-portal"] }
 serde = { version = "1.0.197", features = ["derive"] }
 serde_json = { workspace = true }
-# The SDK downloader and the new-version notice (see the sdk-download and update-check features).
+# The SDK downloader, the games downloader, and the new-version notice (see the features below).
 reqwest = { workspace = true, optional = true }
 sha2 = { workspace = true }
 zip = { version = "8.6", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [features]
-default = ["sdk-download", "update-check"]
+default = ["games-download", "sdk-download", "update-check"]
 # Lets the app download the Orbbec camera SDK itself. The full installer is built
 # without it (--no-default-features): it carries the SDK instead and never opens a
 # network connection for it, for customers who may only run offline software.
 sdk-download = ["dep:reqwest"]
+# Lets the Games page load the games list and download games. Without it, games are added
+# from zip files only, so the full installer never opens a connection for them.
+games-download = ["dep:reqwest"]
 update-check = ["dep:reqwest"]
 sim = ["odyssey-hub-server/sim", "dep:odyssey-sim"]
 ui-automation = ["dep:gpui-goo"]
