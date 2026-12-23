@@ -68,6 +68,12 @@ moves the ATS, so a player leans with the ATS to look around an object.
 - While a player aims, their eye is on the sight line, behind the gun. Take the
   line from [`aim_pose`](../sdk/coordinate-systems.md#aim-pose), draw the scene for
   that point, and let the player adjust its distance from the ATS.
+  At the sights themselves, the view would swing whenever the player turns the ATS to
+  aim elsewhere.
+- Keep the view at rest while the measured point stays within 4 cm per meter to the
+  screen (starting value, tuned on synthetic marker noise). When the player moves
+  farther, glide to the new point in about a quarter of a second. Tracking noise moves
+  that point far more than it moves the aimpoint, and following it shakes the scene.
 - Build the projection from that point through the four corners of the calibrated
   screen. The camera always faces straight at the glass. Turning it toward the
   player's aim breaks the effect.
