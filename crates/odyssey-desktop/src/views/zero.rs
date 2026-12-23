@@ -509,13 +509,21 @@ impl Render for ZeroView {
                     ),
             );
         }
-        surface = surface.child(scroll_area(
-            "zero-sidebar-scroll",
-            div().absolute().top_0().left_0().h_full().w(px(320.)),
-            sidebar,
-        ));
+        surface = surface.child(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .h_full()
+                .w(px(320.))
+                .child(scroll_area(
+                    "zero-sidebar-scroll",
+                    div().size_full(),
+                    sidebar,
+                )),
+        );
         if self.exit_confirmation {
-            surface = surface.child(div().absolute().size_full().flex().items_center().justify_center()
+            surface = surface.child(div().absolute().inset_0().flex().items_center().justify_center()
                 .bg(gpui::black().opacity(0.6))
                 .child(div().w(px(480.)).p_5().rounded(px(crate::theme::RADIUS_LG)).bg(p.surface).text_color(p.fg).flex().flex_col().gap_3()
                     .child(card_title(p, "Unsaved zero"))
