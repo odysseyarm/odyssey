@@ -1,10 +1,10 @@
 # Odyssey Desktop in offline mode
 
 Offline mode is for computers that must not connect to the internet. When it is on, Odyssey Desktop
-opens no connection to the internet: it does not download the camera software, and it hides
-links to the web. Firmware updates come from the firmware installed with Odyssey,
-whether offline mode is on or off. Traffic between the app and the hub stays on this machine
-(localhost).
+opens no connection to the internet: it does not download the camera software, the games list, or
+games, and it hides links to the web. Firmware updates come from the firmware installed with
+Odyssey, whether offline mode is on or off. Traffic between the app and the hub stays on this
+machine (localhost).
 
 ## What Odyssey connects to when offline mode is off
 
@@ -12,8 +12,11 @@ whether offline mode is on or off. Traffic between the app and the hub stays on 
 | --- | --- | --- |
 | Orbbec camera software (online installer only) | `github.com/orbbec/OrbbecSDK_v2/releases/download/` and `raw.githubusercontent.com/orbbec/OrbbecSDK_v2/` | only when you select **Get camera software** |
 | Odyssey app update notice | `https://updates.odysseyarm.com/desktop/stable.json` and, for Nightly builds, `https://updates.odysseyarm.com/desktop/nightly.json` | once per launch on Windows, AppImage, and NixOS builds that include the update check |
+| Games list | `https://updates.odysseyarm.com/games/games.json` | when you open the **Games** page |
+| Game zip files | release downloads under `https://github.com/odysseyarm/`, which GitHub redirects to its download servers | only when you select **Install** or **Update** on the **Games** page |
 
-The full Windows installer and development builds skip the update check. Links to release
+The full Windows installer and development builds skip the update check. The full installer also
+has no games downloader, so it never loads the games list or downloads a game. Links to release
 pages open in your browser. Offline mode hides these links.
 
 ## Turn on offline mode
@@ -73,6 +76,13 @@ folder Odyssey uses. The **Setup** page shows no banner for it. If the firmware 
 can't be read, the **Devices** page says why, because that is where firmware updates are offered.
 A policy file that Odyssey cannot read or parse turns on offline mode, so the **Setup** page still
 shows a warning for it.
+
+The **Games** page says that offline mode is on. To add a game, download its zip file on a
+computer with internet access, copy it to this computer, then select **Add from file**. The page
+shows the address to download from as text. Odyssey can't check the file against the games list,
+so it asks you to confirm before it unpacks anything. Installed games start as usual.
+
+A game is a separate program. Offline mode does not restrict what a game connects to.
 
 ## The firmware pack
 

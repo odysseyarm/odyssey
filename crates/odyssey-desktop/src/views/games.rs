@@ -1,0 +1,355 @@
+//! The Games page: the games made for Odyssey trackers, and adding one from a zip file.
+
+use gpui::{
+    AnyElement, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render,
+    SharedString, Styled as _, TestSupportExt as _, Window, div,
+};
+
+use crate::components::ui::{
+    AlertKind, Button, ButtonKind, alert, button, card, card_title, page, progress_bar,
+};
+use crate::games::{Action, Catalog, FileStep, Games, Installed, Job, Listed, Pending, Reason};
+use crate::theme::{Palette, palette};
+
+/// The address shown to a computer that can't download games.
+const GAMES_PAGE: &str = "https://github.com/odysseyarm";
+
+pub(crate) struct GamesView {
+    games: Entity<Games>,
+}
+
+impl GamesView {
+    pub(crate) fn new(cx: &mut Context<'_, Self>) -> Self {
+        let games = Games::global(cx);
+        cx.observe(&games, |_, _, cx| cx.notify()).detach();
+        games.update(cx, Games::load_list);
+        Self { games }
+    }
+
+    fn on_click(
+        &self,
+        button: Button,
+        run: impl Fn(&mut Games, &mut Context<'_, Games>) + 'static,
+    ) -> Button {
+        let games = self.games.clone();
+        button.on_click(move |_, _, cx| games.update(cx, |games, cx| run(games, cx)))
+    }
+
+    fn add_button(&self, games: &Games, kind: ButtonKind, p: &Palette) -> Button {
+        let busy = games.installed.is_none()
+            || matches!(games.file, FileStep::Checking | FileStep::Confirm(_));
+        self.on_click(
+            button("add-from-file", "Add from file", kind, p).disabled(busy),
+            Games::add_from_file,
+        )
+    }
+
+    fn file_step(&self, games: &Games, p: &Palette) -> Option<AnyElement> {
+        match &games.file {
+            FileStep::Idle => None,
+            FileStep::Checking => Some(muted(p, "Checking the file…").into_any_element()),
+            FileStep::Confirm(pending) => Some(self.confirmation(pending, p)),
+            FileStep::Failed { file_name, failure } => Some(
+                alert(
+                    AlertKind::Danger,
+                    p,
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_start()
+                        .gap_2()
+                        .child(format!("Couldn't add {file_name}. {}", failure.advice()))
+                        .child(div().text_xs().child(failure.detail.clone()))
+                        .child(self.on_click(
+                            button("close-file-error", "Close", ButtonKind::Secondary, p).small(),
+                            Games::dismiss_file,
+                        )),
+                )
+                .into_any_element(),
+            ),
+        }
+    }
+
+    fn confirmation(&self, pending: &Pending, p: &Palette) -> AnyElement {
+        let manifest = &pending.manifest;
+        let mut body = card(p)
+            .id("confirm-game")
+            .test_support()
+            .gap_2()
+            .child(card_title(p, "Add this game?"));
+        if !pending.verified {
+            body = body.child(div().text_sm().child(format!(
+                "Odyssey couldn't verify {}. It says it is {} {}. Add it only if you trust where \
+                 it came from.",
+                pending.file_name, manifest.name, manifest.version
+            )));
+        }
+        if let Some(installed) = &pending.older_than {
+            body = body.child(div().text_sm().text_color(p.warning_ink).child(format!(
+                "This file has version {}, which is older than the installed version {installed}.",
+                manifest.version
+            )));
+        }
+        body.child(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap_3()
+                .child(self.on_click(
+                    button("confirm-add", "Add game", ButtonKind::Primary, p),
+                    Games::confirm_file,
+                ))
+                .child(self.on_click(
+                    button("cancel-add", "Cancel", ButtonKind::Secondary, p),
+                    Games::dismiss_file,
+                )),
+        )
+        .into_any_element()
+    }
+
+    /// Builds the card that makes adding a file the main action when the list can't be used.
+    fn file_card(&self, games: &Games, p: &Palette) -> Option<AnyElement> {
+        let (reason, failure) = match &games.catalog {
+            Catalog::Offline => ("Offline mode is on.", None),
+            Catalog::NoDownload => ("This copy of Odyssey doesn't download games.", None),
+            Catalog::Failed(failure) => ("Couldn't load the list of games.", Some(failure)),
+            Catalog::Loading | Catalog::Loaded(_) => return None,
+        };
+        let mut buttons =
+            div()
+                .flex()
+                .flex_wrap()
+                .gap_3()
+                .child(self.add_button(games, ButtonKind::Primary, p));
+        if failure.is_some() {
+            buttons = buttons.child(self.on_click(
+                button("reload-games", "Try again", ButtonKind::Secondary, p),
+                Games::load_list,
+            ));
+        }
+        let mut body = card(p)
+            .gap_2()
+            .child(card_title(p, "Add a game from a file"))
+            .child(div().text_sm().child(reason));
+        if let Some(failure) = failure {
+            body = body.child(muted(p, failure.detail.clone()).text_xs());
+        }
+        Some(
+            body.child(div().text_sm().child(format!(
+                "Download the game's zip file from {GAMES_PAGE} on a computer with internet \
+                 access, copy it to this computer, then select Add from file."
+            )))
+            .child(buttons)
+            .into_any_element(),
+        )
+    }
+
+    fn row(&self, games: &Games, id: &str, p: &Palette) -> AnyElement {
+        let listed = games.listed().iter().find(|game| game.id == id);
+        let installed = games.installed_game(id);
+        let running = games.jobs.get(id);
+        let failed = games.failures.get(id);
+        let name = listed
+            .map(|game| &game.name)
+            .or(installed.map(|game| &game.name))
+            .or(running.map(|running| &running.name))
+            .cloned()
+            .unwrap_or_default();
+
+        let mut heading = div().flex_1().min_w_0().child(card_title(p, name.clone()));
+        if let Some(game) = listed {
+            heading = heading.child(muted(p, game.summary.clone()));
+        }
+        let mut row = card(p).gap_3().child(heading);
+        let buttons = div().flex().flex_wrap().gap_3();
+        match running.map(|running| &running.job) {
+            Some(Job::Downloading {
+                received, total, ..
+            }) => {
+                let percent = received.saturating_mul(100) / (*total).max(1);
+                let game = id.to_owned();
+                row = row
+                    .child(muted(
+                        p,
+                        format!(
+                            "Downloading… {} of {}",
+                            received / BYTES_PER_MB,
+                            megabytes(*total)
+                        ),
+                    ))
+                    .child(progress_bar(p, usize::try_from(percent).unwrap_or(100)))
+                    .child(buttons.child(self.on_click(
+                        button(key("cancel", id), "Cancel", ButtonKind::Secondary, p),
+                        move |games, _| games.cancel(&game),
+                    )));
+            }
+            Some(Job::Installing) => row = row.child(muted(p, "Installing…")),
+            Some(Job::Removing) => row = row.child(muted(p, "Removing…")),
+            None => {
+                row = row
+                    .child(muted(p, status(listed, installed)))
+                    .child(self.actions(games, id, listed, installed, p));
+            }
+        }
+        if let Some((action, failure)) = failed {
+            let verb = match action {
+                Action::Install => "install",
+                Action::Update => "update",
+                Action::Remove => "remove",
+                Action::Play => "start",
+            };
+            let message = match failure.reason {
+                Reason::Crashed => format!("{name} closed unexpectedly."),
+                _ => format!("Couldn't {verb} {name}. {}", failure.advice()),
+            };
+            row = row.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .text_sm()
+                    .text_color(p.danger_ink)
+                    .child(message)
+                    .child(div().text_xs().child(failure.detail.clone())),
+            );
+        }
+        row.into_any_element()
+    }
+
+    fn actions(
+        &self,
+        games: &Games,
+        id: &str,
+        listed: Option<&Listed>,
+        installed: Option<&Installed>,
+        p: &Palette,
+    ) -> gpui::Div {
+        let failed = games.failures.get(id).map(|(action, _)| *action);
+        let install = |action: Action, label: &'static str, kind: ButtonKind| {
+            let label = if failed == Some(action) {
+                "Try again"
+            } else {
+                label
+            };
+            let game = id.to_owned();
+            self.on_click(
+                button(key("install", id), label, kind, p),
+                move |games, cx| games.install(&game, cx),
+            )
+        };
+        let mut buttons = div().flex().flex_wrap().gap_3();
+        let downloadable = listed.filter(|game| game.build.is_some());
+        let Some(installed) = installed else {
+            if downloadable.is_some() {
+                buttons = buttons.child(install(Action::Install, "Install", ButtonKind::Primary));
+            }
+            return buttons;
+        };
+        let game = id.to_owned();
+        buttons = buttons.child(self.on_click(
+            button(key("play", id), "Play", ButtonKind::Primary, p),
+            move |games, cx| games.play(&game, cx),
+        ));
+        if downloadable.is_some_and(|game| newer(game, installed)) {
+            buttons = buttons.child(install(Action::Update, "Update", ButtonKind::Secondary));
+        }
+        let game = id.to_owned();
+        buttons.child(self.on_click(
+            button(key("remove", id), "Remove", ButtonKind::Secondary, p),
+            move |games, cx| games.remove(&game, cx),
+        ))
+    }
+}
+
+const BYTES_PER_MB: u64 = 1_000_000;
+
+fn megabytes(bytes: u64) -> String {
+    format!("{} MB", bytes.div_ceil(BYTES_PER_MB))
+}
+
+fn newer(listed: &Listed, installed: &Installed) -> bool {
+    listed.version.cmp_precedence(&installed.version).is_gt()
+}
+
+/// The line under a game's name while nothing is running for it.
+fn status(listed: Option<&Listed>, installed: Option<&Installed>) -> String {
+    let build = listed.and_then(|game| game.build.as_ref());
+    match installed {
+        Some(installed) => match listed.filter(|game| newer(game, installed)).zip(build) {
+            Some((game, build)) => format!(
+                "Version {} installed. Version {} is available ({} download).",
+                installed.version,
+                game.version,
+                megabytes(build.size)
+            ),
+            None => format!("Version {} installed", installed.version),
+        },
+        None => build.map_or_else(
+            || "Not available for this computer".to_owned(),
+            |build| format!("Download size: {}", megabytes(build.size)),
+        ),
+    }
+}
+
+fn key(action: &str, id: &str) -> SharedString {
+    format!("{action}-{id}").into()
+}
+
+fn muted(p: &Palette, text: impl Into<SharedString>) -> gpui::Div {
+    div().text_sm().text_color(p.fg_muted).child(text.into())
+}
+
+/// Listed games in the list's order, then any other game that is installed or being installed.
+fn row_ids(games: &Games) -> Vec<&str> {
+    let Some(installed) = &games.installed else {
+        return Vec::new();
+    };
+    let mut ids: Vec<&str> = games.listed().iter().map(|game| game.id.as_str()).collect();
+    let others = installed
+        .iter()
+        .map(|game| game.id.as_str())
+        .chain(games.jobs.keys().map(String::as_str));
+    for id in others {
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    ids
+}
+
+impl Render for GamesView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let p = &palette(cx);
+        let games = self.games.read(cx);
+        let mut children: Vec<AnyElement> = Vec::new();
+        children.extend(self.file_step(games, p));
+        children.extend(self.file_card(games, p));
+        let ids = row_ids(games);
+        children.extend(ids.iter().map(|id| self.row(games, id, p)));
+        match &games.catalog {
+            Catalog::Loading => {
+                children.push(muted(p, "Checking for games…").into_any_element());
+            }
+            Catalog::Loaded(_) if ids.is_empty() => {
+                children.push(muted(p, "No games are available yet.").into_any_element());
+            }
+            _ => {}
+        }
+        if matches!(games.catalog, Catalog::Loading | Catalog::Loaded(_)) {
+            children.push(
+                div()
+                    .flex()
+                    .child(self.add_button(games, ButtonKind::Ghost, p).small())
+                    .into_any_element(),
+            );
+        }
+        page(
+            p,
+            "Games",
+            Some("Games made for Odyssey trackers.".into()),
+            children,
+        )
+        .id("games")
+        .test_support()
+    }
+}
