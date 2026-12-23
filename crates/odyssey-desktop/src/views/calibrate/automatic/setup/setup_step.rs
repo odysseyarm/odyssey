@@ -23,6 +23,7 @@ use crate::views::calibrate::automatic::sdk_download::{
 };
 use crate::views::calibrate::automatic::ui::{act, amber_alert, heading, plain_details, step_page};
 use crate::views::calibrate::automatic::wizard::Wizard;
+use crate::views::calibrate::group_choice::group_choice;
 use crate::views::calibrate::screen_number_picker::screen_number_picker;
 
 /// Open/closed state of the collapsible parts of the page.
@@ -109,7 +110,7 @@ impl Render for SetupStep {
         let p = &palette(cx);
         let wizard = self.wizard.clone();
         let state = wizard.read(cx);
-        let can_continue = state.can_continue();
+        let can_continue = state.can_continue(cx);
 
         let size_title = match state.kind() {
             DisplayKind::Flat => "5. How big is the screen?",
@@ -127,11 +128,18 @@ impl Render for SetupStep {
                 .into_any_element(),
         );
         content.push(
-            Self::section(p, "2. Marker power", true)
+            Self::section(p, "2. Marker power and screen group", true)
                 .child(marker_power_choice(p, state.marker_power(), {
                     let wizard = wizard.clone();
                     move |power, cx| wizard.update(cx, |w, cx| w.set_marker_power(power, cx))
                 }))
+                .child(group_choice(
+                    &state.group_choice,
+                    state.screen_id(),
+                    state.marker_power(),
+                    p,
+                    cx,
+                ))
                 .into_any_element(),
         );
         content.push(

@@ -2,13 +2,16 @@
 
 use gpui::Context;
 use odyssey_common::ScreenCalibration;
+use odyssey_hub_client::client::Client;
 use odyssey_hub_common::config::{self, MonitorKey};
 
 #[cfg(all(test, feature = "sim"))]
 mod tests;
 
 use super::{SavedInfo, Stage, Wizard};
+use crate::hub::HubHandle;
 use crate::runtime;
+use crate::screen_groups::Placement;
 use crate::ui_state::UiStateWriter;
 use crate::views::calibrate::automatic::kind::DisplayKind;
 use crate::views::calibrate::automatic::screens::{SCREEN_COUNT, read_saved_screens};
@@ -53,6 +56,15 @@ async fn write_calibration(
     Ok(Written {
         path: path.display().to_string(),
         screens: read_saved_screens().await,
+    })
+}
+
+/// Puts the saved screen in its group. The calibration stays saved when this fails.
+async fn place(placement: Placement, client: Option<Client>) -> Result<(), String> {
+    let client = client.ok_or("Odyssey isn't connected to its hub.")?;
+    placement.send(&client).await.map_err(|error| {
+        tracing::warn!(%error, "Could not put the screen in its group");
+        error.to_string()
     })
 }
 
@@ -121,12 +133,25 @@ impl Wizard {
             ..finished.outcome(self.use_measured).calibration.clone()
         };
         let session = self.session;
-        let write = runtime::spawn(write_calibration(
+        let placement = self
+            .group_choice
+            .read(cx)
+            .placement(screen_id, self.marker_power(), cx);
+        let client = cx.global::<HubHandle>().0.read(cx).client();
+        let write = write_calibration(
             calibration,
             screen_id,
             remember,
             self.ui_state_writer.clone(),
-        ));
+        );
+        let write = runtime::spawn(async move {
+            let written = write.await?;
+            let group = match placement {
+                None => None,
+                Some((placement, name)) => Some(place(placement, client).await.map(|()| name)),
+            };
+            Ok::<_, eros::ErrorUnion>((written, group))
+        });
         self.save_task = Some(cx.spawn(async move |this, cx| {
             let written = write
                 .await
@@ -138,7 +163,7 @@ impl Wizard {
                     return;
                 }
                 match written {
-                    Ok(written) => {
+                    Ok((written, group)) => {
                         if let Some(key) = key {
                             this.ui_state
                                 .remember_calibration_screen(key.clone(), screen_id);
@@ -149,6 +174,7 @@ impl Wizard {
                         this.saved_to = Some(SavedInfo {
                             screen_id,
                             path: written.path,
+                            group,
                         });
                         this.set_stage(Stage::Saved, cx);
                     }

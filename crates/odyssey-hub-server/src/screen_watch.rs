@@ -108,10 +108,7 @@ impl ScreenCalibrationWatcher {
         }
         self.pending = None;
 
-        let loaded = screen_calibrations_from_dir_async(&self.dir).await;
-        let has_unreadable = !loaded.corrupted_screens.is_empty();
-        let (merged, kept_previous) = merge(&target.load(), &loaded);
-        target.store(Arc::new(merged));
+        let (kept_previous, has_unreadable) = load_into(&self.dir, target).await;
         if has_unreadable {
             // Read failures can clear without changing mtime/length/inode (for
             // example permissions, or completing a same-sized partial write).
@@ -122,6 +119,22 @@ impl ScreenCalibrationWatcher {
         }
         Some(Reload { kept_previous })
     }
+}
+
+/// Reads the calibration files now, for a caller that can't wait for the watcher.
+pub(crate) async fn reload(dir: &Path, target: &ArcSwap<Calibrations>) {
+    let _write_guard = CALIBRATION_WRITE_LOCK.lock().await;
+    let (kept_previous, _) = load_into(dir, target).await;
+    log_reload(&target.load(), &Reload { kept_previous });
+}
+
+/// Returns the screens that kept their previous calibration, and whether any file is unreadable.
+/// The caller holds [`CALIBRATION_WRITE_LOCK`].
+async fn load_into(dir: &Path, target: &ArcSwap<Calibrations>) -> (Vec<u8>, bool) {
+    let loaded = screen_calibrations_from_dir_async(dir).await;
+    let (merged, kept_previous) = merge(&target.load(), &loaded);
+    target.store(Arc::new(merged));
+    (kept_previous, !loaded.corrupted_screens.is_empty())
 }
 
 fn log_reload(active: &Calibrations, reload: &Reload) {
@@ -259,6 +272,15 @@ mod tests {
 
     /// Starts a watcher over `dir` and an empty published set, the way
     /// `run_server` does with its initial load.
+    #[tokio::test]
+    async fn a_reload_does_not_wait_for_the_watcher() {
+        let dir = TempDir::new("reload");
+        let target = ArcSwap::from_pointee(Calibrations::new());
+        save(&dir.0, 3, 2.0);
+        reload(&dir.0, &target).await;
+        assert_eq!(scale_of(&target.load(), 3), Some(2.0));
+    }
+
     async fn start(dir: &TempDir) -> (ScreenCalibrationWatcher, Arc<ArcSwap<Calibrations>>) {
         let watcher = ScreenCalibrationWatcher::new(dir.0.clone()).await;
         let loaded = screen_calibrations_from_dir_async(&dir.0).await;

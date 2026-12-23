@@ -51,6 +51,7 @@ use crate::views::calibrate::automatic::reference::{self, Method, Unit};
 use crate::views::calibrate::automatic::screens::{
     SCREEN_COUNT, default_power, high_power_screens, read_saved_screens, screen_label,
 };
+use crate::views::calibrate::group_choice::{GroupChoice, group_choice};
 use crate::views::calibrate::screen_number_picker::screen_number_picker;
 use crate::views::device_label_in;
 use crate::workspace::{Alignment, Workspace, WorkspaceHandle};
@@ -166,6 +167,8 @@ pub(crate) struct ManualView {
     used_brightness: Option<usize>,
     /// The screen group this calibration belongs to, read when the fit arrives.
     group: Option<ScreenGroup>,
+    /// The screen group the calibration goes to.
+    group_choice: Entity<GroupChoice>,
     use_for_group: bool,
     sight_loaded_for: Option<[u8; 6]>,
     pattern: Option<PatternDisplay>,
@@ -235,6 +238,8 @@ impl ManualView {
         let sight_below = cx.new(|cx| InputState::new(window, cx).placeholder("64"));
         let sight_left = cx.new(|cx| InputState::new(window, cx).placeholder("0"));
         let edge_margin = cx.new(|cx| InputState::new(window, cx).placeholder("0"));
+        let group_choice = cx.new(|cx| GroupChoice::new(window, cx));
+        cx.observe(&group_choice, |_, _, cx| cx.notify()).detach();
         cx.on_release(Self::close_pattern).detach();
         let mut view = Self {
             hub,
@@ -257,6 +262,7 @@ impl ManualView {
             sight_saved: false,
             used_brightness: None,
             group: None,
+            group_choice,
             use_for_group: false,
             sight_loaded_for: None,
             pattern: None,
@@ -478,6 +484,11 @@ impl ManualView {
         }
         if let Err(error) = self.chosen_margin(cx) {
             self.error = Some(error);
+            return;
+        }
+        let group = self.group_choice.read(cx);
+        if let Some(problem) = group.problem(self.screen_id, self.marker_power(), cx) {
+            self.error = Some(problem);
             return;
         }
         let (tx, mut rx) = mpsc::unbounded_channel();
@@ -779,12 +790,16 @@ impl ManualView {
             return;
         }
         self.used_brightness = Some(used);
-        let (screen, power) = (self.screen_id, self.marker_power());
+        let group = self.group_choice.read(cx);
+        // A new group has no brightness of its own to compare with.
+        let Some(group) = group.existing(self.screen_id, self.marker_power(), cx) else {
+            return;
+        };
         let tracker = client.device(session.device.clone());
         let read = runtime::spawn(async move {
             let mut updates = tracker.subscribe_screen_groups().await.ok()?;
             let reply = updates.next().await?.ok()?;
-            crate::screen_groups::group_for(&reply, screen, power).cloned()
+            reply.groups.into_iter().find(|other| other.id == group)
         });
         cx.spawn(async move |this, cx| {
             let group = read.await.ok().flatten();
@@ -877,12 +892,25 @@ impl ManualView {
                     },
                 )
             });
+        let placement = self
+            .group_choice
+            .read(cx)
+            .placement(screen_id, self.marker_power(), cx);
         self.saving = true;
         self.error = None;
         let pending = runtime::spawn(async move {
             tracker
                 .save_aim_calibration(screen_id, &fit.screen, with_zero.then_some(&fit.zero))
-                .await?;
+                .await
+                .map_err(|error| error.to_string())?;
+            if let Some((placement, name)) = placement {
+                placement.send(&client).await.map_err(|error| {
+                    format!(
+                        "The calibration is saved, but {} didn't go to {name}. {error} Save again, or change its group on Screens.",
+                        screen_label(screen_id)
+                    )
+                })?;
+            }
             if let Err(error) = writer
                 .update(move |state| state.remember_calibration_screen(key, screen_id))
                 .await
@@ -894,13 +922,13 @@ impl ManualView {
             {
                 tracing::warn!(%error, "Could not save the brightness for the screen group");
             }
-            Ok::<_, odyssey_hub_client::client::RpcError>(())
+            Ok(())
         });
         cx.spawn(async move |this, cx| {
             let result = pending
                 .await
                 .map_err(|e| e.to_string())
-                .and_then(|result| result.map_err(|e| e.to_string()));
+                .and_then(|result: Result<(), String>| result);
             let _ = this.update(cx, |this, cx| {
                 this.saving = false;
                 match result {
@@ -996,7 +1024,13 @@ impl Render for ManualView {
                         "Aim check: {:.1} mm RMS from the three dots left out of the fit.",
                         fit.validation_mm
                     ))
-                    .child(quality);
+                    .child(quality)
+                    .children(
+                        self.group_choice
+                            .read(cx)
+                            .name(self.screen_id, self.marker_power(), cx)
+                            .map(|group| format!("Group: {group}")),
+                    );
                 if fit.quality >= Quality::Poor {
                     panel = panel
                     .children(group_choice.map(|(text, label)| {
@@ -1138,18 +1172,25 @@ impl ManualView {
             ))
     }
 
-    /// How the markers are wired and where they sit.
+    /// How the markers are wired, the group their screen goes to, and where they sit.
     fn markers_card(&self, p: &Palette, cx: &Context<Self>) -> Div {
         let view = cx.entity();
         card(p)
             .gap_4()
-            .child(card_title(p, "2. Marker power and position"))
+            .child(card_title(p, "2. Markers and screen group"))
             .child(marker_power_choice(p, self.marker_power(), move |power, cx| {
                 view.update(cx, |this, cx| {
                     this.power_choice = Some(power);
                     cx.notify();
                 });
             }))
+            .child(group_choice(
+                &self.group_choice,
+                self.screen_id,
+                self.marker_power(),
+                p,
+                cx,
+            ))
             .child(
                 field("Gap from the picture to the marker case (mm)", &self.edge_margin).child(
                     div().text_sm().text_color(p.fg_muted).child(

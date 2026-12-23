@@ -89,9 +89,14 @@ impl ScreensView {
                     div().text_color(p.fg_muted).child("Not checked")
                 }
             });
+            let move_to = self.place_menu(screen_id, power_of(group), Some(id), p, cx);
             card = card.child(match self.home_group(screen_id, cx) {
-                Some(home) if home != id => self.listed_elsewhere(screen_id, home, status, p, cx),
-                _ => self.screen_row(screen_id, status, p, cx).into_any_element(),
+                Some(home) if home != id => {
+                    self.listed_elsewhere(screen_id, home, status, move_to, p, cx)
+                }
+                _ => self
+                    .screen_row(screen_id, status, move_to, p, cx)
+                    .into_any_element(),
             });
         }
         let all_detected = !group.screen_ids.is_empty() && group.screen_ids.iter().all(detected);
@@ -210,6 +215,7 @@ impl ScreensView {
                 })),
         )
         .children(self.share_notice(id, p, cx))
+        .children(self.placed_notice(Some(id), p, cx))
     }
 
     /// A screen another group already shows in full.
@@ -218,6 +224,7 @@ impl ScreensView {
         screen: u8,
         home: u32,
         status: Option<Div>,
+        action: Option<AnyElement>,
         p: &Palette,
         cx: &Context<Self>,
     ) -> AnyElement {
@@ -230,12 +237,20 @@ impl ScreensView {
             .gap_2()
             .text_sm()
             .child(self.screen_name(screen, cx))
-            .children(status)
-            .children(home.map(|home| {
+            .child(
                 div()
-                    .text_color(p.fg_muted)
-                    .child(format!("Also in {}", home.name))
-            }))
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .children(status)
+                    .children(home.map(|home| {
+                        div()
+                            .text_color(p.fg_muted)
+                            .child(format!("Also in {}", home.name))
+                    }))
+                    .children(action),
+            )
             .into_any_element()
     }
 

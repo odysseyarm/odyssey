@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use nalgebra::{Isometry3, Matrix3, Point2, Point3, Translation3, UnitQuaternion, Vector3};
 use odyssey_hub_common as common;
+use odyssey_hub_common::config::ScreenPlace;
 use odyssey_hub_server_interface::internal_server::Internal;
 use odyssey_hub_server_interface::{
     ActivateScreenGroupRequest, AimCalibrationRequest, AimFrame, AutoExposureReply, Bond,
@@ -15,12 +16,12 @@ use odyssey_hub_server_interface::{
     Device, DongleListReply, EmptyReply, EmptyRequest, ExchangeOtaReply, ExchangeOtaRequest,
     ExposureState, GroupExposureUndo, ListBondsReply, ListBondsRequest, MarkerOtaReply,
     MarkerOtaRequest, MarkerView, PairSystemBluetoothReply, PairSystemBluetoothRequest,
-    ReadConfigReply, ReadConfigRequest, RemoveBondRequest, RemoveScreenGroupRequest,
-    SaveScreenGroupReply, SaveScreenGroupRequest, ScreenGroupListReply, ScreenGroupsReply,
-    SetAutoExposureRequest, SetCalibrationExposureRequest, SetDeviceNameRequest,
+    PlaceScreenReply, PlaceScreenRequest, ReadConfigReply, ReadConfigRequest, RemoveBondRequest,
+    RemoveScreenGroupRequest, SaveScreenGroupReply, SaveScreenGroupRequest, ScreenGroupListReply,
+    ScreenGroupsReply, SetAutoExposureRequest, SetCalibrationExposureRequest, SetDeviceNameRequest,
     SetTransportModeRequest, ShareGroupExposureReply, SightOffsetReply, StartDonglePairingRequest,
     StartPairingRequest, SubscribeDongleListRequest, SystemPairingResult, TrackerExposureUndo,
-    TransportModeReply, Vector2, WriteConfigRequest, ZeroRequest,
+    TransportModeReply, Vector2, WriteConfigRequest, ZeroRequest, place_screen_request,
 };
 use tokio::sync::mpsc;
 use tokio_stream::StreamExt as _;
@@ -328,6 +329,38 @@ impl Internal for HubServer {
             .map_err(|error| Status::failed_precondition(error.to_string()))?;
         self.save_screen_groups().await?;
         Ok(Response::new(SaveScreenGroupReply { id }))
+    }
+
+    async fn place_screen(
+        &self,
+        request: tonic::Request<PlaceScreenRequest>,
+    ) -> Result<Response<PlaceScreenReply>, Status> {
+        let request = request.into_inner();
+        let power = marker_power(request.power)?;
+        let screen = request_byte(
+            request.screen_id,
+            odyssey_common::MAX_SCREEN_ID,
+            "screen_id",
+        )?;
+        let mut screens = screen_powers(&self.screen_calibrations.load());
+        if !screens.contains(&(screen, power))
+            && let Ok(dir) = odyssey_hub_common::config::screens_dir()
+        {
+            // Desktop writes an automatic calibration to disk itself, and this can come before the
+            // watcher sees it.
+            crate::screen_watch::reload(&dir, &self.screen_calibrations).await;
+            screens = screen_powers(&self.screen_calibrations.load());
+        }
+        let to = request.to.as_ref().map(|to| match to {
+            place_screen_request::To::Group(id) => ScreenPlace::Group(*id),
+            place_screen_request::To::NewGroup(name) => ScreenPlace::New(name),
+        });
+        let group = self
+            .screen_groups
+            .edit(|groups| groups.place_screen(screen, request.from, to, &screens))
+            .map_err(|error| Status::failed_precondition(error.to_string()))?;
+        self.save_screen_groups().await?;
+        Ok(Response::new(PlaceScreenReply { group }))
     }
 
     async fn remove_screen_group(

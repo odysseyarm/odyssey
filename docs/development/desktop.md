@@ -45,13 +45,15 @@ When calibrating a screen, select the power your markers use: **Low power** with
 
 The hub keeps groups and calibrations consistent:
 
-- A new calibration joins the first group with its marker power. If there is none, the hub adds **Low power** or **High power**.
+- A calibration made without a group choice joins the first group with its marker power. If there is none, the hub adds **Low power** or **High power**.
 - Recalibrating with another marker power moves the screen out of groups that no longer match.
 - A screen removed from every group stays out until someone adds it to one, and trackers don't follow it.
 - Marker power is fixed once a group exists. The last group can't be removed.
 - Removing a group moves each tracker that used it to the first group that has a screen.
 
-The **Screens** page is about the room. Group cards come first, side by side when the window is wide. A card counts the connected trackers that follow the group and how many of them use another exposure, and the count opens **Devices**, or the tracker's settings when there is only one. It doesn't list them, because there can be dozens. Each calibrated screen shows once with its calibration history: in the first group that has it, or under **Not in a group**. Another group that has the same screen only names it. Trackers that follow no group, or whose group can't be read, get a warning at the top.
+The **Screens** page is about the room. Group cards come first, side by side when the window is wide. A card counts the connected trackers that follow the group and how many of them use another exposure, and the count opens **Devices**, or the tracker's settings when there is only one. It doesn't list them, because there can be dozens. Each calibrated screen shows once with its calibration history: in the first group that has it, or under **Unused screens**, which isn't a warning because a screen can stay calibrated without being used. **Add to group** there, and **Move to** in a group, list the groups with that screen's marker power that don't have it (`views/screens/place.rs`). Both call the hub's `PlaceScreen`, which changes only the group the screen leaves and the one it goes to. Another group that has the same screen only names it. Trackers that follow no group, or whose group can't be read, get a warning at the top.
+
+Manual and automatic calibration share the group choice in `views/calibrate/group_choice.rs`. It starts on the group that has the screen (the one the chosen tracker follows, if that has it), then the tracker's group, then the first with that marker power. When none fits and nobody names one, the hub adds **Low power** or **High power** itself. The groups change only after the calibration is saved, so leaving or a failed save adds no group. If only the group change fails, the calibration stays saved and the page says so.
 
 In a tracker's settings on **Devices**, **Exposure and gain** picks where it takes them from: **From group**, **From tracker**, which is the tracker's own saved pair, or **Auto**, which is experimental. The choice applies and is saved at once. New trackers start on **From group**. The fields for the tracker's own exposure and gain show only while it uses them, so a page never shows two pairs of values. **Setup** marks every tracker that isn't on **From group** with a badge, because someone has to know it is different. **Screens** counts them. Older firmware offers only what it supports.
 

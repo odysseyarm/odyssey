@@ -34,6 +34,8 @@ pub enum ScreenGroupError {
     WrongMarkers,
     #[error("This group no longer exists.")]
     NotFound,
+    #[error("This screen has no calibration any more.")]
+    NotCalibrated,
     #[error("Odyssey needs at least one group. Add another group before you remove this one.")]
     LastGroup,
 }
@@ -48,6 +50,14 @@ pub struct ScreenGroup {
     /// The exposure and gain of every tracker that saved none of its own for this group.
     #[serde(default)]
     pub exposure: Option<ScreenExposurePreset>,
+}
+
+/// The group [`ScreenGroups::place_screen`] puts a screen in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScreenPlace<'a> {
+    Group(u32),
+    /// A new group with this name and the screen's marker power.
+    New(&'a str),
 }
 
 /// The exposure and gain one tracker uses for one group.
@@ -221,20 +231,9 @@ impl ScreenGroups {
         chosen: &[u8],
         screens: &[ScreenPower],
     ) -> Result<u32, ScreenGroupError> {
-        let name = name.trim();
-        if name.is_empty() {
-            return Err(ScreenGroupError::NameEmpty);
-        }
-        if name.chars().count() > SCREEN_GROUP_NAME_MAX {
-            return Err(ScreenGroupError::NameTooLong);
-        }
         let mut groups = self.settled(screens);
-        if groups
-            .iter()
-            .any(|group| Some(group.id) != id && same_name(&group.name, name))
-        {
-            return Err(ScreenGroupError::NameTaken);
-        }
+        let others = groups.iter().filter(|group| Some(group.id) != id);
+        let name = check_group_name(name, others.map(|group| group.name.as_str()))?;
         let marker_power = match id {
             None => marker_power,
             Some(id) => {
@@ -263,19 +262,82 @@ impl ScreenGroups {
             group.screens = sorted(members);
             group.id
         } else {
-            let id = self.next_id.max(FIRST_ADDED_GROUP);
-            self.next_id = id + 1;
-            groups.push(ScreenGroup {
-                id,
-                name: name.to_owned(),
-                marker_power,
-                screens: sorted(members),
-                exposure: None,
-            });
-            id
+            self.push_group(&mut groups, name, marker_power, sorted(members))
         };
         self.replace_groups(groups, screens);
         Ok(id)
+    }
+
+    /// Takes a calibrated screen out of `from` and puts it in `to`. Its places in other groups stay.
+    /// With no `from`, a screen nobody has placed yet goes only to `to`, not also to the group it
+    /// would have joined by itself. Returns the group it is in now.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error, and changes nothing, if the screen has no calibration, `to` doesn't exist or
+    /// has another marker power, or the new group's name is empty, too long or taken.
+    pub fn place_screen(
+        &mut self,
+        screen: u8,
+        from: Option<u32>,
+        to: Option<ScreenPlace<'_>>,
+        screens: &[ScreenPower],
+    ) -> Result<Option<u32>, ScreenGroupError> {
+        let power = screens
+            .iter()
+            .find(|(id, _)| *id == screen)
+            .ok_or(ScreenGroupError::NotCalibrated)?
+            .1;
+        let mut next = self.clone();
+        if from.is_none() {
+            next.ungrouped.push(screen);
+        }
+        let mut groups = next.settled(screens);
+        if let Some(group) = groups.iter_mut().find(|group| Some(group.id) == from) {
+            group.screens.retain(|id| *id != screen);
+        }
+        let placed = match to {
+            None => None,
+            Some(ScreenPlace::New(name)) => {
+                let name = check_group_name(name, groups.iter().map(|group| group.name.as_str()))?;
+                Some(next.push_group(&mut groups, name, power, vec![screen]))
+            }
+            Some(ScreenPlace::Group(id)) => {
+                let group = groups
+                    .iter_mut()
+                    .find(|group| group.id == id)
+                    .ok_or(ScreenGroupError::NotFound)?;
+                if group.marker_power != power {
+                    return Err(ScreenGroupError::WrongMarkers);
+                }
+                group.screens.push(screen);
+                group.screens = sorted(std::mem::take(&mut group.screens));
+                Some(id)
+            }
+        };
+        next.replace_groups(groups, screens);
+        *self = next;
+        Ok(placed)
+    }
+
+    /// Adds a group with an id no group has had, and returns the id.
+    fn push_group(
+        &mut self,
+        groups: &mut Vec<ScreenGroup>,
+        name: &str,
+        marker_power: MarkerPower,
+        screens: Vec<u8>,
+    ) -> u32 {
+        let id = self.next_id.max(FIRST_ADDED_GROUP);
+        self.next_id = id + 1;
+        groups.push(ScreenGroup {
+            id,
+            name: name.to_owned(),
+            marker_power,
+            screens,
+            exposure: None,
+        });
+        id
     }
 
     /// Removes a group and what every tracker remembers about it. Its screens keep their
@@ -483,6 +545,28 @@ fn same_name(a: &str, b: &str) -> bool {
     a.to_lowercase() == b.to_lowercase()
 }
 
+/// `name` without the spaces around it, if a group can have it beside groups called `others`.
+///
+/// # Errors
+///
+/// Returns an error if the name is empty, too long, or one of `others` in any case.
+pub fn check_group_name<'a, 'b>(
+    name: &'a str,
+    mut others: impl Iterator<Item = &'b str>,
+) -> Result<&'a str, ScreenGroupError> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(ScreenGroupError::NameEmpty);
+    }
+    if name.chars().count() > SCREEN_GROUP_NAME_MAX {
+        return Err(ScreenGroupError::NameTooLong);
+    }
+    if others.any(|other| same_name(other, name)) {
+        return Err(ScreenGroupError::NameTaken);
+    }
+    Ok(name)
+}
+
 /// `name`, or `name 2` and so on when a group already has it.
 fn free_name(name: &str, groups: &[ScreenGroup]) -> String {
     let taken = |name: &str| groups.iter().any(|group| same_name(&group.name, name));
@@ -618,6 +702,71 @@ mod tests {
         let resolved = groups.resolved(&[(3, LOW)]);
         assert_eq!(members(&resolved)[0], (first, "Bay 1", &[3][..]));
         assert_eq!(resolved[1].screens, [0_u8; 0]);
+    }
+
+    #[test]
+    fn a_screen_goes_where_it_is_put_and_keeps_its_other_places() {
+        let screens = [(0, LOW), (1, LOW), (2, HIGH)];
+        let mut groups = ScreenGroups::default();
+        let one = groups
+            .save_group(None, "Bay 1", LOW, &[0], &screens[..1])
+            .unwrap();
+        let two = groups
+            .save_group(None, "Bay 2", LOW, &[0], &screens[..1])
+            .unwrap();
+        groups.remove_group(1, &screens[..1]).unwrap();
+        let members = |groups: &ScreenGroups, id: u32| {
+            let resolved = groups.resolved(&screens);
+            let group = resolved.iter().find(|group| group.id == id);
+            group.map(|group| group.screens.clone()).unwrap()
+        };
+
+        // A new screen goes to the group someone picked, not also to the first one that fits.
+        assert_eq!(members(&groups, one), [0, 1]);
+        assert_eq!(
+            groups.place_screen(1, None, Some(ScreenPlace::Group(two)), &screens),
+            Ok(Some(two))
+        );
+        assert_eq!(
+            (members(&groups, one), members(&groups, two)),
+            (vec![0], vec![0, 1])
+        );
+
+        // Moving it and moving it back leaves everything as it was.
+        let before = groups.clone();
+        let three = groups
+            .place_screen(1, Some(two), Some(ScreenPlace::New(" Bay 3 ")), &screens)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (members(&groups, two), members(&groups, three)),
+            (vec![0], vec![1])
+        );
+        groups
+            .place_screen(1, Some(three), Some(ScreenPlace::Group(two)), &screens)
+            .unwrap();
+        assert_eq!(members(&groups, two), members(&before, two));
+
+        // Out of its only group, it stays out.
+        assert_eq!(groups.place_screen(1, Some(two), None, &screens), Ok(None));
+        assert_eq!(
+            (members(&groups, one), members(&groups, two)),
+            (vec![0], vec![0])
+        );
+
+        let before = groups.clone();
+        for (screen, to, want) in [
+            (9, ScreenPlace::Group(one), ScreenGroupError::NotCalibrated),
+            (2, ScreenPlace::Group(one), ScreenGroupError::WrongMarkers),
+            (0, ScreenPlace::Group(99), ScreenGroupError::NotFound),
+            (0, ScreenPlace::New("bay 2"), ScreenGroupError::NameTaken),
+        ] {
+            assert_eq!(
+                groups.place_screen(screen, Some(one), Some(to), &screens),
+                Err(want)
+            );
+        }
+        assert_eq!(groups, before, "a refused change does nothing");
     }
 
     #[test]
