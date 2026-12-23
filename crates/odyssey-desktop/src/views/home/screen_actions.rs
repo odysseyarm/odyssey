@@ -1,6 +1,8 @@
 //! The Setup page: display, tracker and aim, each a card with one status and
 //! one action.
 
+use gpui::component::Sizable as _;
+use gpui::component::input::Input;
 use gpui::{
     AnyElement, Context, Div, InteractiveElement as _, IntoElement as _, ParentElement as _, Rgba,
     Role, SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Toggled,
@@ -9,12 +11,18 @@ use gpui::{
 use odyssey_hub_common::device::{Availability, Device, DeviceGate, DfuMode};
 
 use super::{HomeEvent, HomeView};
+use crate::components::scroll::scroll_area;
 use crate::components::sensor_settings::override_badge;
 use crate::components::ui::{self, AlertKind, Button, ButtonKind, button};
 use crate::theme::{Palette, RADIUS};
 use crate::views::calibrate::automatic::screens::{history_summary, screen_label};
-use crate::views::device_label::{format_address, transport_name};
+use crate::views::device_label::{format_address, matches_search, transport_name};
 use crate::workspace::{Alignment, Workspace};
+
+/// More trackers than this get a search and a list that scrolls in its own space.
+const FEW_TRACKERS: usize = 5;
+/// Shows about five trackers, and part of the next one.
+const TRACKER_LIST_HEIGHT: f32 = 250.;
 
 /// What the tracker list says about one tracker.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -294,21 +302,78 @@ impl HomeView {
                     }),
             );
         } else {
-            let mut list = div().flex().flex_col().gap_2();
-            for device in &hub.devices {
-                list = list.child(self.tracker_row(
+            let row = |device: &Device| {
+                let label = crate::views::device_label_in(device, &hub.devices);
+                self.tracker_row(
                     device.uuid,
                     Some(device),
-                    Some(crate::views::device_label_in(device, &hub.devices)),
+                    Some(label),
                     selected == Some(device.uuid),
                     p,
                     cx,
-                ));
-            }
-            if let Some(uuid) = selected_offline {
-                list = list.child(self.tracker_row(uuid, None, None, true, p, cx));
-            }
-            card = card.child(list);
+                )
+            };
+            let offline_row =
+                selected_offline.map(|uuid| self.tracker_row(uuid, None, None, true, p, cx));
+            card = if hub.devices.len() > FEW_TRACKERS {
+                // The chosen one stays in view, and the rest scroll in their own space.
+                let search = self.tracker_search.read(cx).value().to_string();
+                let chosen = hub
+                    .devices
+                    .iter()
+                    .find(|device| selected == Some(device.uuid))
+                    .map(row)
+                    .or(offline_row);
+                // By name, so a tracker keeps its place when it reconnects.
+                let mut others: Vec<(String, &Device)> = hub
+                    .devices
+                    .iter()
+                    .filter(|device| selected != Some(device.uuid))
+                    .map(|device| (crate::views::device_label_in(device, &hub.devices), device))
+                    .filter(|(label, device)| {
+                        matches_search(
+                            &search,
+                            &[
+                                label,
+                                &format_address(device.uuid),
+                                transport_name(device.transport),
+                            ],
+                        )
+                    })
+                    .collect();
+                others.sort_by_cached_key(|(label, _)| label.to_lowercase());
+                let others: Vec<AnyElement> =
+                    others.into_iter().map(|(_, device)| row(device)).collect();
+                let none = others.is_empty().then(|| {
+                    div()
+                        .text_sm()
+                        .text_color(p.fg_muted)
+                        .child("No other tracker matches.")
+                });
+                card.children(chosen)
+                    .child(Input::new(&self.tracker_search).small().cleanable(true))
+                    .children(none)
+                    .child(scroll_area(
+                        "setup-trackers-scroll",
+                        div(),
+                        div()
+                            .id("setup-trackers")
+                            .max_h(px(TRACKER_LIST_HEIGHT))
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .children(others),
+                    ))
+            } else {
+                card.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .children(hub.devices.iter().map(row))
+                        .children(offline_row),
+                )
+            };
         }
         if selected_offline.is_some() && hub_connected {
             card = card.child(div().text_sm().text_color(p.warning_ink).child(
@@ -420,14 +485,20 @@ impl HomeView {
             }))
             .child(mark)
             .child(
+                // Without room beside the name, the badge goes under it.
                 div()
                     .min_w_0()
                     .flex_1()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_x_2()
+                    .gap_y_1()
                     .text_sm()
                     .text_color(p.fg)
-                    .child(label),
+                    .child(label)
+                    .children(badge),
             )
-            .children(badge)
             .child(
                 status(tracker_status.color(p), state)
                     .flex_shrink_0()

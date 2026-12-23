@@ -11,7 +11,7 @@ mod settings;
 pub(crate) mod zero;
 
 pub(crate) use accessories::AccessoriesView;
-pub(crate) use device_label::{device_label_in, dongle_message, gate_message};
+pub(crate) use device_label::{device_label_in, dongle_message, gate_message, name_some};
 pub(crate) use devices::{DevicesEvent, DevicesLink, DevicesView};
 pub(crate) use home::{HomeEvent, HomeView};
 pub(crate) use screens::ScreensView;

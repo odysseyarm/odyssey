@@ -34,8 +34,8 @@ use crate::workspace::{Workspace, WorkspaceHandle};
 pub(crate) enum ScreensEvent {
     /// Setup, where screens are calibrated and trackers chosen.
     Setup,
-    /// The list of trackers on Devices.
-    Devices,
+    /// The trackers on Devices, or only the ones that follow a group.
+    Devices(Option<u32>),
     /// A tracker's settings on Devices, which choose where its exposure comes from.
     Tracker([u8; 6]),
 }

@@ -6,7 +6,7 @@
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::{
     Animation, AnimationExt as _, AnyElement, AppContext as _, Context, Div, Entity, EventEmitter,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
+    InteractiveElement as _, IntoElement as _, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled, Subscription, Window, div, pulsating_between, px,
 };
 use odyssey_hub_common::device::{
@@ -20,10 +20,9 @@ use crate::components::firmware_update::{
 };
 use crate::components::image_viewer::ImageViewer;
 use crate::components::sensor_settings::{OpenScreens, SensorSettings, TransportModePanel};
-use crate::components::ui::{ButtonKind, button};
 use crate::hub::Hub;
 use crate::runtime;
-use crate::theme::{self, MOTION_STATUS_PULSE, Palette, RADIUS};
+use crate::theme::{MOTION_STATUS_PULSE, Palette};
 use crate::views::device_label::{can_pair, format_address, gate_message, transport_name};
 
 /// The firmware version shown for a device until it reports its own.
@@ -57,7 +56,6 @@ pub(super) struct ConnectedDeviceRow {
     renamed: bool,
     rename_error: Option<String>,
     rename_pending: bool,
-    settings_open: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -118,7 +116,6 @@ impl ConnectedDeviceRow {
             renamed: false,
             rename_error: None,
             rename_pending: false,
-            settings_open: false,
             _subscriptions: subscriptions,
         }
     }
@@ -158,26 +155,21 @@ impl ConnectedDeviceRow {
         cx.notify();
     }
 
-    fn toggle_settings(&mut self, cx: &mut Context<'_, Self>) {
-        self.settings_open = !self.settings_open;
-        if self.settings_open {
-            if let Some(bonds) = &self.bonds {
-                bonds.update(cx, BondsPanel::refresh);
-            } else if can_pair(&self.device) {
-                let (hub, device) = (self.hub.clone(), self.device.clone());
-                let bonds = cx.new(|cx| BondsPanel::new(hub, device, cx));
-                cx.observe(&bonds, |_, _, cx| cx.notify()).detach();
-                self.bonds = Some(bonds);
-            }
+    /// Reads what the settings show, each time they open.
+    pub(super) fn open(&mut self, cx: &mut Context<'_, Self>) {
+        if let Some(bonds) = &self.bonds {
+            bonds.update(cx, BondsPanel::refresh);
+        } else if can_pair(&self.device) {
+            let (hub, device) = (self.hub.clone(), self.device.clone());
+            let bonds = cx.new(|cx| BondsPanel::new(hub, device, cx));
+            cx.observe(&bonds, |_, _, cx| cx.notify()).detach();
+            self.bonds = Some(bonds);
         }
         cx.notify();
     }
 
-    /// Opens the camera and shot detection settings for a link from another page.
+    /// Shows the camera and shot detection settings for a link from another page.
     pub(super) fn open_camera_settings(&mut self, cx: &mut Context<'_, Self>) {
-        if !self.settings_open {
-            self.toggle_settings(cx);
-        }
         self.sensor_settings.update(cx, SensorSettings::open);
     }
 
@@ -347,9 +339,9 @@ impl ConnectedDeviceRow {
     }
 }
 
-impl Render for ConnectedDeviceRow {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
-        let p = &theme::palette(cx);
+impl ConnectedDeviceRow {
+    /// Its name, how it connects, its firmware and any update, and its battery.
+    pub(super) fn summary(&self, p: &Palette, cx: &mut Context<'_, Self>) -> Div {
         let device = &self.device;
         let firmware_version = device.firmware_version;
         let battery = self.hub.read(cx).battery_states.get(&device.uuid).copied();
@@ -384,15 +376,13 @@ impl Render for ConnectedDeviceRow {
             .relative()
             .flex()
             .flex_col()
-            .p_3()
             .gap_2()
-            .rounded(px(RADIUS))
-            .bg(p.surface_alt)
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
-                    .justify_between()
+                    .gap_3()
                     .child(
                         div()
                             .flex()
@@ -436,37 +426,15 @@ impl Render for ConnectedDeviceRow {
                     .child("This tracker can’t report its battery level to this app."),
             );
         }
-        row = row.child(update);
-        if device.gate != DeviceGate::None {
-            return row;
-        }
-        row = row.child(
-            div().flex().child(
-                button(
-                    ("device-settings", cx.entity_id()),
-                    if self.settings_open {
-                        "Hide settings"
-                    } else {
-                        "Settings"
-                    },
-                    ButtonKind::Secondary,
-                    p,
-                )
-                .small()
-                .on_click(cx.listener(|this, _, _, cx| this.toggle_settings(cx))),
-            ),
-        );
-        if self.settings_open {
-            row = row.child(self.settings(p, cx));
-        }
-        row
+        row.child(update)
     }
-}
 
-impl ConnectedDeviceRow {
     /// How it sees and detects shots, then how it connects and what it is paired with.
-    fn settings(&self, p: &Palette, cx: &mut Context<'_, Self>) -> Div {
+    pub(super) fn settings(&self, p: &Palette, cx: &mut Context<'_, Self>) -> Option<Div> {
         let device = &self.device;
+        if device.gate != DeviceGate::None {
+            return None;
+        }
         let mut settings = div()
             .flex()
             .flex_col()
@@ -503,11 +471,13 @@ impl ConnectedDeviceRow {
                 settings = settings.child(div().text_xs().text_color(p.fg_muted).child(status));
             }
         }
-        settings.child(
-            div()
-                .text_xs()
-                .text_color(p.fg_muted)
-                .child(format!("Address: {}", format_address(device.uuid))),
+        Some(
+            settings.child(
+                div()
+                    .text_xs()
+                    .text_color(p.fg_muted)
+                    .child(format!("Address: {}", format_address(device.uuid))),
+            ),
         )
     }
 }

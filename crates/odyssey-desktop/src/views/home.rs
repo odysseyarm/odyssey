@@ -6,6 +6,7 @@ mod group_switch;
 mod offline_notice;
 mod screen_actions;
 
+use gpui::component::input::InputState;
 use gpui::{
     AppContext as _, Context, Entity, EventEmitter, IntoElement, Render, Subscription, Window,
 };
@@ -37,11 +38,12 @@ pub(crate) struct HomeView {
     selection: Entity<MonitorSelection>,
     picker: Entity<ScreenPicker>,
     screen_groups: Entity<ScreenGroups>,
+    tracker_search: Entity<InputState>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl HomeView {
-    pub(crate) fn new(_window: &mut Window, cx: &mut Context<'_, Self>) -> Self {
+    pub(crate) fn new(window: &mut Window, cx: &mut Context<'_, Self>) -> Self {
         let hub = cx.global::<HubHandle>().0.clone();
         let app_update = cx.new(AppUpdateModel::new);
         let workspace = cx.global::<WorkspaceHandle>().0.clone();
@@ -54,7 +56,10 @@ impl HomeView {
             )
         });
         let screen_groups = cx.new(|cx| ScreenGroups::new(hub.clone(), workspace.clone(), cx));
+        let tracker_search =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Search by name or address"));
         let subscriptions = vec![
+            cx.observe(&tracker_search, |_, _, cx| cx.notify()),
             cx.observe(&hub, |_, _, cx| cx.notify()),
             cx.observe(&app_update, |_, _, cx| cx.notify()),
             cx.observe(&selection, |_, _, cx| cx.notify()),
@@ -68,6 +73,7 @@ impl HomeView {
             selection,
             picker,
             screen_groups,
+            tracker_search,
             _subscriptions: subscriptions,
         }
     }

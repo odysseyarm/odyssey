@@ -70,6 +70,15 @@ fn connections<'a>(
     list
 }
 
+fn trackers_summary(paired: usize, connected: usize) -> String {
+    match paired {
+        0 => "No trackers paired".into(),
+        1 if connected == 1 => "1 paired tracker, connected".into(),
+        1 => "1 paired tracker, not connected".into(),
+        _ => format!("{connected} of {paired} paired trackers connected"),
+    }
+}
+
 impl DevicesView {
     pub(super) fn connections(&self, p: &Palette, cx: &mut Context<'_, Self>) -> AnyElement {
         let (radios, dongles) = {
@@ -104,7 +113,17 @@ impl DevicesView {
             };
             rows.push(self.connection(&connection, update, p, cx));
         }
-        panel.children(rows).into_any_element()
+        // Side by side where they fit, so several dongles take little height.
+        panel
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_start()
+                    .gap_3()
+                    .children(rows),
+            )
+            .into_any_element()
     }
 
     /// The trackers paired with a dongle, and whether each is connected.
@@ -149,6 +168,48 @@ impl DevicesView {
         list
     }
 
+    /// The buttons that pair something with this connection.
+    fn pair_buttons(
+        &self,
+        connection: &Connection<'_>,
+        stable_id: &str,
+        pairs_trackers: bool,
+        p: &Palette,
+        cx: &mut Context<'_, Self>,
+    ) -> Div {
+        let id = |name: &'static str| (ElementId::from(stable_id.to_owned()), name);
+        let mut buttons = div().flex().flex_wrap().gap_2();
+        if pairs_trackers {
+            buttons = buttons.child(
+                button(
+                    id("pair-tracker"),
+                    "Pair a tracker",
+                    ButtonKind::Secondary,
+                    p,
+                )
+                .small()
+                .disabled(self.pairing)
+                .on_click(cx.listener(|this, _, _, cx| this.open_pairing(cx))),
+            );
+        }
+        if connection
+            .info
+            .is_some_and(|info| info.available && info.accessory_supported)
+        {
+            buttons = buttons.child(
+                button(
+                    id("pair-accessory"),
+                    "Pair an accessory",
+                    ButtonKind::Secondary,
+                    p,
+                )
+                .small()
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(DevicesEvent::Accessories))),
+            );
+        }
+        buttons
+    }
+
     fn connection(
         &self,
         connection: &Connection<'_>,
@@ -174,9 +235,12 @@ impl DevicesView {
             cx.notify();
         }));
         let mut row = div()
+            .flex_basis(px(320.))
+            .flex_grow(1.0)
+            .min_w_0()
             .flex()
             .flex_col()
-            .gap_2()
+            .gap_1()
             .p_3()
             .rounded(px(RADIUS))
             .bg(p.surface_alt)
@@ -196,100 +260,63 @@ impl DevicesView {
                     .child(details_button),
             );
         let muted = |text: String| div().text_sm().text_color(p.fg_muted).child(text);
-        let warning = |text: String| div().text_sm().text_color(p.warning_ink).child(text);
 
-        if let Some(dongle) = connection.dongle {
-            if let Some(message) = dongle_message(dongle.state) {
-                // The update says the same thing.
-                if update.is_none() {
-                    row = row.child(warning(message.into()));
-                }
-            } else {
-                row = row
-                    .child(muted(
-                        if let Some(version) = dongle.firmware_identity.known() {
-                            format!("Firmware {version}")
-                        } else {
-                            let [major, minor, patch] = dongle.firmware_version;
-                            format!("Firmware {major}.{minor}.{patch}")
-                        },
-                    ))
-                    .child(if dongle.bonded_devices.is_empty() {
-                        muted("No trackers paired".into())
-                    } else {
-                        self.paired_trackers(dongle, p, cx)
-                    });
-            }
+        // One line says what it carries. The trackers, the pairing buttons and the rest are in its
+        // details, and anything to act on shows below the line.
+        let mut facts: Vec<String> = Vec::new();
+        let mut problems: Vec<String> = Vec::new();
+        let working = connection
+            .dongle
+            .filter(|dongle| dongle_message(dongle.state).is_none());
+        if let Some(message) = connection
+            .dongle
+            .and_then(|dongle| dongle_message(dongle.state))
+            // The update says the same thing.
+            .filter(|_| update.is_none())
+        {
+            problems.push(message.into());
+        }
+        if let Some(dongle) = working {
+            facts.push(trackers_summary(
+                dongle.bonded_devices.len(),
+                dongle
+                    .bonded_devices
+                    .iter()
+                    .filter(|address| dongle.connected_devices.contains(address))
+                    .count(),
+            ));
         }
         match connection.info {
             Some(info) => {
                 if !info.available {
-                    row = row.child(warning("Unavailable".into()));
+                    problems.push("Unavailable".into());
                 }
                 if info.accessory_supported {
                     let connected = info.connected_accessories;
-                    row = row.child(muted(match info.accessory_capacity.filter(|_| is_dongle) {
-                        Some(capacity) => {
-                            format!("{connected} of {capacity} accessories connected")
-                        }
+                    facts.push(match info.accessory_capacity.filter(|_| is_dongle) {
+                        Some(capacity) => format!("{connected} of {capacity} accessories"),
                         None => format!("{connected} accessories connected"),
-                    }));
+                    });
                 } else if is_dongle && info.available {
-                    row = row.child(warning(
+                    problems.push(
                         "To pair accessories with this dongle, update its firmware first.".into(),
-                    ));
+                    );
                 }
                 if let Some(error) = &info.error {
-                    row = row.child(warning(
-                        radio_error_summary(&connection.radio, error).into_owned(),
-                    ));
+                    problems.push(radio_error_summary(&connection.radio, error).into_owned());
                 }
             }
-            None if is_dongle
-                && connection
-                    .dongle
-                    .is_some_and(|dongle| dongle_message(dongle.state).is_none()) =>
-            {
-                row = row.child(muted("Starting…".into()));
-            }
+            None if working.is_some() => facts.push("Starting…".into()),
             None => {}
         }
-        row = row.children(update);
-
-        let mut actions = div().flex().flex_wrap().gap_2();
-        if is_dongle
-            && connection
-                .dongle
-                .is_some_and(|dongle| dongle_message(dongle.state).is_none())
-        {
-            actions = actions.child(
-                button(
-                    (ElementId::from(stable_id.clone()), "pair-tracker"),
-                    "Pair a tracker",
-                    ButtonKind::Secondary,
-                    p,
-                )
-                .small()
-                .disabled(self.pairing)
-                .on_click(cx.listener(|this, _, _, cx| this.open_pairing(cx))),
-            );
-        }
-        if connection
-            .info
-            .is_some_and(|info| info.available && info.accessory_supported)
-        {
-            actions = actions.child(
-                button(
-                    (ElementId::from(stable_id.clone()), "pair-accessory"),
-                    "Pair an accessory",
-                    ButtonKind::Secondary,
-                    p,
-                )
-                .small()
-                .on_click(cx.listener(|_, _, _, cx| cx.emit(DevicesEvent::Accessories))),
-            );
-        }
-        row = row.child(actions);
+        row = row
+            .children((!facts.is_empty()).then(|| muted(facts.join(" · "))))
+            .children(
+                problems
+                    .into_iter()
+                    .map(|text| div().text_sm().text_color(p.warning_ink).child(text)),
+            )
+            .children(update);
 
         if expanded {
             let mut details = div()
@@ -299,6 +326,20 @@ impl DevicesView {
                 .pt_3()
                 .border_t_1()
                 .border_color(p.line)
+                .children(
+                    working
+                        .filter(|dongle| !dongle.bonded_devices.is_empty())
+                        .map(|dongle| self.paired_trackers(dongle, p, cx)),
+                )
+                .child(self.pair_buttons(connection, &stable_id, working.is_some(), p, cx))
+                .children(working.map(|dongle| {
+                    muted(if let Some(version) = dongle.firmware_identity.known() {
+                        format!("Firmware {version}")
+                    } else {
+                        let [major, minor, patch] = dongle.firmware_version;
+                        format!("Firmware {major}.{minor}.{patch}")
+                    })
+                }))
                 .child(
                     div()
                         .id((ElementId::from(stable_id.clone()), "connection-stable-id"))
@@ -337,11 +378,10 @@ impl DevicesView {
                 }
             }
             let pairing = match &connection.radio {
-                AccessoryRadio::Dongle { id } => self.dongle_pairing.get(id).filter(|_| {
-                    connection.dongle.is_some_and(|dongle| {
-                        dongle_message(dongle.state).is_none() && !dongle.bonded_devices.is_empty()
-                    })
-                }),
+                AccessoryRadio::Dongle { id } => self
+                    .dongle_pairing
+                    .get(id)
+                    .filter(|_| working.is_some_and(|dongle| !dongle.bonded_devices.is_empty())),
                 _ => None,
             };
             if let Some(pairing) = pairing {
@@ -392,6 +432,13 @@ mod tests {
             bonded_devices: Vec::new(),
             state: odyssey_hub_client::client::DongleState::default(),
         }
+    }
+
+    #[test]
+    fn a_dongles_line_counts_its_trackers() {
+        assert_eq!(trackers_summary(0, 0), "No trackers paired");
+        assert_eq!(trackers_summary(1, 0), "1 paired tracker, not connected");
+        assert_eq!(trackers_summary(3, 2), "2 of 3 paired trackers connected");
     }
 
     #[test]

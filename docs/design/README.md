@@ -305,6 +305,10 @@ Avoid the need to scroll where it costs nothing: put cards side by side when the
 is wide, show each thing once, and show long instructions only during the step they are
 for. When there can be dozens of something, show a count that opens the list.
 
+When a list can hold dozens, give each item one line, put the ones with a problem first,
+and add a search. Let the list scroll in its own space, and open an item beside it.
+Buttons for ticked items go under the list, so ticking one doesn't move the others.
+
 ### Undo and confirm
 
 When someone selects a button, do what it says right away. Then say what changed and

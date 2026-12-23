@@ -1,4 +1,4 @@
-//! One screen group: its screens, whether the tracker uses it, and its actions.
+//! One screen group: its screens, how many trackers follow it, and its actions.
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -50,23 +50,9 @@ impl ScreensView {
             .gap_3()
             .child(
                 div()
-                    .flex()
-                    .flex_wrap()
-                    .justify_between()
-                    .gap_2()
-                    .child(
-                        div()
-                            .min_w_0()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.fg_strong)
-                            .child(group.name.clone()),
-                    )
-                    .children(reply.map(|_| {
-                        div()
-                            .text_sm()
-                            .text_color(if active { p.success_ink } else { p.fg_muted })
-                            .child(if active { "In use" } else { "Not in use" })
-                    })),
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(p.fg_strong)
+                    .child(group.name.clone()),
             )
             .child(div().text_sm().text_color(p.fg_muted).child(summary))
             .child(self.follower_count(id, p, cx));
@@ -116,10 +102,8 @@ impl ScreensView {
             return card.child(self.remove_question(group, p, cx));
         }
         let busy = self.groups.read(cx).pending() || self.form_open();
-        let action = if group.screen_ids.is_empty() || reply.is_none() {
+        let action = if group.screen_ids.is_empty() || !active {
             None
-        } else if !active {
-            Some("Use group")
         } else if confirms {
             Some(
                 if group.screen_ids.iter().any(detected) || self.checking == Some(id) {
@@ -143,11 +127,7 @@ impl ScreensView {
                     button(
                         ("screen-group-use", id as usize),
                         action,
-                        if active {
-                            ButtonKind::Secondary
-                        } else {
-                            ButtonKind::Primary
-                        },
+                        ButtonKind::Secondary,
                         p,
                     )
                     .small()
