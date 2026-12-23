@@ -55,7 +55,8 @@ shown on the button works each one.
 | Hide | F1 | Hides the controls. |
 
 **Zero** waits 3 seconds, and then zeroes that tracker at the center of the screen.
-**Reset zero** removes the zero. The period key fires a test shot.
+**Undo zero** goes back to the tracker's saved zero, or removes the zero if none is saved.
+The period key fires a test shot.
 
 ## Play with simulated trackers
 
@@ -94,6 +95,12 @@ the difference.
 
 The [game design rules](../../docs/design/games.md) explain the sizes, colors, and
 behavior the game follows.
+
+## Release the game
+
+The [release workflow](../../.github/workflows/playground-release.yml) builds a zip file
+for Windows that Odyssey Desktop can install. Set `version` in `Cargo.toml`, merge the
+change, and push a tag named `playground-v<version>` on the merged commit.
 
 ## Credits
 

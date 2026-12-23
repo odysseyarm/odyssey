@@ -1,6 +1,8 @@
 //! Odyssey Playground: small games in a ray-traced lagoon behind the glass of the player's
 //! screen, and a shooting range.
 
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod game;
 mod hub;
 mod optics;
