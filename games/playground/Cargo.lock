@@ -4475,7 +4475,7 @@ dependencies = [
 
 [[package]]
 name = "odyssey-playground"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "app_dirs2",
  "bevy",
