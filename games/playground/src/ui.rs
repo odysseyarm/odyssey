@@ -8,6 +8,7 @@ use odyssey_hub_common::device::DeviceGate;
 use crate::game::{Action, Screen};
 use crate::plates::{LABEL_GAP, LABEL_WIDTH, Plate};
 use crate::players::{Hub, Mouse, Shooter, Shot, aims};
+use crate::range::{Command, Hits, Place, Range, Targets, Zeroing};
 use crate::rules::{Mode, ROUND_SECONDS, Round, STEADY_SHOTS, Score};
 use crate::settings::{Setting, Settings};
 use crate::theme::{self, Fonts};
@@ -26,9 +27,11 @@ pub(crate) struct Focus(pub(crate) Option<usize>);
 struct Root;
 
 #[derive(Component)]
-struct Choice {
+pub(crate) struct Choice {
     index: usize,
     primary: bool,
+    /// Shows that this choice is in effect.
+    on: bool,
 }
 
 #[derive(Component, Clone, Copy)]
@@ -41,6 +44,10 @@ enum Live {
     Number(Shooter),
     Closing,
     Tracker(Shooter),
+    /// The state of a tracker in a range.
+    Aiming(Shooter),
+    /// The hits of a player in a range.
+    Hits(Shooter),
 }
 
 #[derive(Component)]
@@ -208,6 +215,9 @@ struct Layout {
     players: Vec<Shooter>,
     /// Empty outside a round of Steady.
     plates: Vec<Plate>,
+    range: Range,
+    zeroing: bool,
+    standing: bool,
     winners: Vec<Shooter>,
     closing: bool,
     aspect: f32,
@@ -271,7 +281,11 @@ impl Builder<'_> {
         };
         parent
             .spawn((
-                Choice { index, primary },
+                Choice {
+                    index,
+                    primary,
+                    on: false,
+                },
                 action,
                 Node {
                     height,
@@ -294,7 +308,60 @@ impl Builder<'_> {
             .with_child(self.text(label, theme::BODY, color, true));
     }
 
-    fn card(&mut self, parent: &mut ChildSpawnerCommands, mode: Mode) {
+    /// A small button for the controls of a range, with its key.
+    fn control(
+        &mut self,
+        parent: &mut ChildSpawnerCommands,
+        label: &str,
+        key: &str,
+        action: Action,
+        on: bool,
+    ) {
+        let index = self.buttons;
+        self.buttons += 1;
+        let (color, key_color) = if on {
+            (theme::ON_ACCENT, theme::ON_ACCENT)
+        } else {
+            (theme::FG_STRONG, theme::FG_MUTED)
+        };
+        parent
+            .spawn((
+                Choice {
+                    index,
+                    primary: false,
+                    on,
+                },
+                action,
+                Node {
+                    height: vh(5.6),
+                    padding: UiRect::horizontal(vh(1.8)),
+                    border: vh(0.25).all(),
+                    border_radius: BorderRadius::MAX,
+                    justify_content: JustifyContent::Center,
+                    ..row(1.0)
+                },
+                BackgroundColor(theme::MENU),
+                BorderColor::from(theme::LINE_STRONG),
+                Outline {
+                    width: vh(0.4),
+                    offset: vh(0.4),
+                    color: Color::NONE,
+                },
+            ))
+            .with_children(|button| {
+                button.spawn(self.text(label, theme::CAPTION, color, true));
+                if !key.is_empty() {
+                    button.spawn(self.text(key, theme::CAPTION * 0.8, key_color, false));
+                }
+            });
+    }
+
+    fn card(
+        &mut self,
+        parent: &mut ChildSpawnerCommands,
+        action: Action,
+        [name, summary, length]: [&str; 3],
+    ) {
         let index = self.buttons;
         self.buttons += 1;
         parent
@@ -302,8 +369,9 @@ impl Builder<'_> {
                 Choice {
                     index,
                     primary: false,
+                    on: false,
                 },
-                Action::Play(mode),
+                action,
                 Node {
                     min_height: vh(28.0),
                     padding: vh(3.0).all(),
@@ -320,9 +388,9 @@ impl Builder<'_> {
                 },
             ))
             .with_children(|card| {
-                card.spawn(self.text(mode.name(), theme::TITLE, theme::FG_STRONG, true));
-                card.spawn(self.text(mode.summary(), theme::BODY, theme::FG, false));
-                card.spawn(self.text(mode.length(), theme::CAPTION, theme::ACCENT, true));
+                card.spawn(self.text(name, theme::TITLE, theme::FG_STRONG, true));
+                card.spawn(self.text(summary, theme::BODY, theme::FG, false));
+                card.spawn(self.text(length, theme::CAPTION, theme::ACCENT, true));
             });
     }
 }
@@ -372,6 +440,8 @@ fn rebuild(
     round: Option<Res<Round>>,
     fonts: Res<Fonts>,
     supported: Res<Supported>,
+    range: Res<Range>,
+    zeroing: Res<Zeroing>,
     window: Single<&Window>,
     roots: Query<Entity, With<Root>>,
     mut built: Local<Option<Layout>>,
@@ -384,6 +454,9 @@ fn rebuild(
         .filter(|round| *screen.get() == Screen::Playing && round.mode == Mode::Steady);
     let layout = Layout {
         plates: steady.map_or_else(Vec::new, |round| round.plates()),
+        range: range.clone(),
+        zeroing: zeroing.0.is_some(),
+        standing: hub.standing().is_some(),
         winners: steady.map_or_else(Vec::new, |round| round.winners()),
         closing: steady.is_some_and(|round| round.closing().is_some()),
         aspect: window.width() / window.height().max(1.0),
@@ -426,6 +499,7 @@ fn rebuild(
             Screen::Settings => options(root, &mut ui, &settings, supported.0),
             Screen::Playing if steady.is_some() => plates(root, &ui, &hub, &layout),
             Screen::Playing => hud(root, &ui, &hub, &layout.players),
+            Screen::Range => range_controls(root, &mut ui, &hub, &layout),
             Screen::Results => {
                 let mode = round.as_ref().map_or(Mode::Skim, |round| round.mode);
                 results(root, &mut ui, &hub, &scores, mode);
@@ -519,8 +593,22 @@ fn games(root: &mut ChildSpawnerCommands, ui: &mut Builder) {
         })
         .with_children(|grid| {
             for mode in Mode::ALL {
-                ui.card(grid, mode);
+                let length = mode.length();
+                ui.card(
+                    grid,
+                    Action::Play(mode),
+                    [mode.name(), mode.summary(), &length],
+                );
             }
+            ui.card(
+                grid,
+                Action::Open(Screen::Range),
+                [
+                    "Range",
+                    "Shoot paper or steel at real distances, indoors or outdoors, by day or night.",
+                    "No time limit",
+                ],
+            );
         });
         page.spawn(row(0.0)).with_children(|bar| {
             ui.button(bar, "Main menu", Action::Open(Screen::Title), false);
@@ -999,11 +1087,177 @@ fn results(
     });
 }
 
+/// The controls of a range. Every button has a key, and every button can be shot.
+fn range_controls(root: &mut ChildSpawnerCommands, ui: &mut Builder, hub: &Hub, layout: &Layout) {
+    let range = &layout.range;
+    if range.zero_target || layout.zeroing {
+        zero_target(root);
+    }
+    let at_bottom = |align| Node {
+        position_type: PositionType::Absolute,
+        left: percent(0),
+        width: percent(100),
+        bottom: vh(2.5),
+        align_items: align,
+        ..column(1.0)
+    };
+    if !range.controls {
+        root.spawn(Node {
+            padding: UiRect::horizontal(vh(2.5)),
+            ..at_bottom(AlignItems::End)
+        })
+        .with_children(|corner| {
+            let show = Action::Range(Command::Controls);
+            ui.control(corner, "Controls", "F1", show, false);
+        });
+        return;
+    }
+    root.spawn(label(Node {
+        align_self: AlignSelf::FlexStart,
+        width: vh(44.0),
+        padding: vh(1.8).all(),
+        ..column(1.6)
+    }))
+    .with_children(|panel| {
+        if hub.trackers.is_empty() {
+            let (heading, step) = next_step(hub);
+            panel.spawn(ui.text(heading, theme::CAPTION, theme::FG_STRONG, true));
+            panel.spawn(ui.text(step, theme::CAPTION, theme::FG_MUTED, false));
+        }
+        for shooter in &layout.players {
+            panel.spawn(column(0.6)).with_children(|card| {
+                let name = hub.name(*shooter);
+                card.spawn(ui.text(name, theme::CAPTION, hub.color(*shooter), true));
+                card.spawn((
+                    ui.text("", theme::CAPTION, theme::FG_STRONG, true),
+                    Live::Hits(*shooter),
+                ));
+                let Shooter::Tracker(uuid) = *shooter else {
+                    return;
+                };
+                card.spawn((
+                    ui.text("", theme::CAPTION, theme::FG, false),
+                    Live::Aiming(*shooter),
+                ));
+                card.spawn(row(1.0)).with_children(|bar| {
+                    let zero = Action::Range(Command::Zero(uuid));
+                    let reset = Action::Range(Command::ResetZero(uuid));
+                    ui.control(bar, "Zero", "", zero, false);
+                    ui.control(bar, "Reset zero", "", reset, false);
+                });
+            });
+        }
+    });
+    root.spawn(at_bottom(AlignItems::Center))
+        .with_children(|page| {
+            let bar = || {
+                backed(
+                    Node {
+                        padding: UiRect::axes(vh(1.2), vh(1.0)),
+                        column_gap: vh(0.8),
+                        ..row(0.0)
+                    },
+                    theme::BACKING,
+                )
+            };
+            let paper = range.targets == Targets::Paper;
+            page.spawn(bar()).with_children(|bar| {
+                let targets = |targets| Action::Range(Command::Targets(targets));
+                ui.control(bar, "Paper", "X", targets(Targets::Paper), paper);
+                ui.control(bar, "Steel", "X", targets(Targets::Steel), !paper);
+                if !paper {
+                    return;
+                }
+                gap(bar);
+                for (yards, key) in Range::YARDS.into_iter().zip(["1", "2", "3"]) {
+                    let action = Action::Range(Command::Yards(yards));
+                    let on = range.yards == yards;
+                    ui.control(bar, &format!("{yards} yd"), key, action, on);
+                }
+                if !range.true_size && layout.standing {
+                    gap(bar);
+                    let action = Action::Range(Command::MatchDistance);
+                    let on = range.matched_from.is_some();
+                    ui.control(bar, "Match my distance", "R", action, on);
+                }
+            });
+            page.spawn(bar()).with_children(|bar| {
+                let indoor = range.place == Place::Indoor;
+                let place = |place| Action::Range(Command::Place(place));
+                let night = |night| Action::Range(Command::Night(night));
+                ui.control(bar, "Indoor", "F5", place(Place::Indoor), indoor);
+                ui.control(bar, "Outdoor", "F5", place(Place::Outdoor), !indoor);
+                gap(bar);
+                ui.control(bar, "Day", "F6", night(false), !range.night);
+                ui.control(bar, "Night", "F6", night(true), range.night);
+                gap(bar);
+                for (label, key, command, on) in [
+                    ("True size", "T", Command::TrueSize, range.true_size),
+                    (
+                        "Crosshairs",
+                        "F3",
+                        Command::Crosshairs,
+                        layout.settings.crosshairs,
+                    ),
+                    ("Zero target", "F4", Command::ZeroTarget, range.zero_target),
+                ] {
+                    ui.control(bar, label, key, Action::Range(command), on);
+                }
+                gap(bar);
+                ui.control(bar, "Clear", "F2", Action::Range(Command::Clear), false);
+                ui.control(bar, "Hide", "F1", Action::Range(Command::Controls), false);
+                ui.control(bar, "Leave", "Esc", Action::Open(Screen::Games), false);
+            });
+        });
+}
+
+fn gap(bar: &mut ChildSpawnerCommands) {
+    bar.spawn((
+        Node {
+            width: vh(0.2),
+            height: vh(3.4),
+            margin: UiRect::horizontal(vh(0.6)),
+            ..default()
+        },
+        BackgroundColor(theme::LINE_STRONG),
+    ));
+}
+
+/// Rings at the center of the screen, where a zero expects the aim.
+fn zero_target(root: &mut ChildSpawnerCommands) {
+    for (size, fill) in [
+        (26.0, theme::FG_STRONG),
+        (18.0, theme::ON_ACCENT),
+        (10.0, theme::FG_STRONG),
+        (3.0, theme::ACCENT),
+    ] {
+        root.spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                left: percent(50),
+                top: percent(50),
+                margin: UiRect::new(vh(-size / 2.0), Val::ZERO, vh(-size / 2.0), Val::ZERO),
+                width: vh(size),
+                height: vh(size),
+                border_radius: BorderRadius::MAX,
+                ..default()
+            },
+            BackgroundColor(fill),
+        ));
+    }
+}
+
 fn count(number: u32, thing: &str) -> String {
     format!("{number} {thing}{}", if number == 1 { "" } else { "s" })
 }
 
-fn refresh(hub: Res<Hub>, round: Option<Res<Round>>, mut texts: Query<(&Live, &mut Text)>) {
+fn refresh(
+    hub: Res<Hub>,
+    round: Option<Res<Round>>,
+    zeroing: Res<Zeroing>,
+    hits: Res<Hits>,
+    mut texts: Query<(&Live, &mut Text)>,
+) {
     for (live, mut text) in &mut texts {
         let value = match *live {
             Live::Tracker(shooter) => hub
@@ -1024,6 +1278,25 @@ fn refresh(hub: Res<Hub>, round: Option<Res<Round>>, mut texts: Query<(&Live, &m
                         ),
                         (DeviceGate::None, None) => format!("{link}, not aimed at the screen"),
                         _ => "Needs attention in Odyssey Desktop".into(),
+                    }
+                }),
+            Live::Hits(shooter) => Some(hits.text(shooter)),
+            Live::Aiming(shooter) => hub
+                .trackers
+                .iter()
+                .find(|tracker| Shooter::Tracker(tracker.uuid) == shooter)
+                .map(|tracker| {
+                    let zeroing = zeroing.0.filter(|(uuid, _)| *uuid == tracker.uuid);
+                    match (zeroing, tracker.zeroed) {
+                        (Some((_, left)), _) => {
+                            format!("Aim at the center. Zeroing in {:.0}", left.ceil())
+                        }
+                        (None, Some((true, since))) if since < 5.0 => "Zero updated".into(),
+                        (None, Some((false, since))) if since < 5.0 => {
+                            "Zero failed. Aim at the screen and try again.".into()
+                        }
+                        _ if tracker.aim().is_some() => "Tracking".into(),
+                        _ => "Not aimed at the screen".into(),
                     }
                 }),
             _ => round.as_ref().map(|round| match *live {
@@ -1090,13 +1363,14 @@ fn paint_buttons(
         let aimed = aims
             .iter()
             .find(|(_, aim)| node.contains_point(*at, *aim * size));
-        fill.0 = match (choice.primary, aimed.is_some()) {
+        let lit = choice.primary || choice.on;
+        fill.0 = match (lit, aimed.is_some()) {
             (true, true) => theme::ACCENT_STRONG,
             (true, false) => theme::ACCENT,
             (false, _) => theme::MENU,
         };
         let edge = aimed.map_or(theme::LINE_STRONG, |(shooter, _)| hub.color(*shooter));
-        *border = BorderColor::from(if choice.primary { fill.0 } else { edge });
+        *border = BorderColor::from(if lit { fill.0 } else { edge });
         let focused = focus.0 == Some(choice.index);
         outline.color = if focused { theme::ACCENT } else { Color::NONE };
     }
@@ -1110,7 +1384,7 @@ fn place_crosshairs(
     screen: Res<State<Screen>>,
     mut crosshairs: Query<(Entity, &Crosshair, &mut Node)>,
 ) {
-    let playing = *screen.get() == Screen::Playing;
+    let playing = matches!(screen.get(), Screen::Playing | Screen::Range);
     let mouse_plays = hub.mouse_plays(&settings);
     let mut aims = aims(&hub, &mouse, playing && mouse_plays);
     aims.retain(|(shooter, _)| {

@@ -89,6 +89,17 @@ moves the ATS, so a player leans with the ATS to look around an object.
   point behind a lowered gun is not their eye. Hold the view still until they aim
   again, and return it to the center after 5 seconds (starting value).
 
+## Ranges
+
+- Give targets their real size and distance in meters. Draw them from the player's eye by
+  default, so that a target covers the same angle as a real one.
+- Keep the lanes flat and the backstop plain, so that a player finds the target and their
+  hits at once.
+- Attach a hole to the target it hit, in the color of the tracker that fired.
+- Delay a zero that starts with a shot by 3 seconds (starting value), so that the player
+  has time to aim at the center again.
+- Let the player hide every control, and keep one small button that brings them back.
+
 ## Connection
 
 - The game starts, and can be played, without Odyssey Desktop. It connects by

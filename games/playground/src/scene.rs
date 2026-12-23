@@ -1,5 +1,6 @@
 //! The lagoon, and everything that moves in it.
 
+use bevy::camera::visibility::RenderLayers;
 use bevy::camera::{CameraMainTextureUsages, Hdr};
 use bevy::light::NotShadowCaster;
 use bevy::post_process::bloom::Bloom;
@@ -16,8 +17,15 @@ use crate::trace::{Frame, SUN, Supported};
 use crate::window::{Eye, WindowProjection};
 
 const TRACER_SPEED: f32 = 45.0;
-const TRACER_LENGTH: f32 = 1.4;
+/// Seconds from the head of a tracer to its tail.
+const TRACER_TAIL: f32 = 0.031;
 const TRACER_RADIUS: f32 = 0.006;
+/// A bullet hole appears at once, so a tracer to a far target has to hurry. Seconds beyond the
+/// glass.
+const TRACER_LONGEST: f32 = 0.12;
+/// Smallest apparent size of a far tracer, next to its size at the glass. Its real size would be
+/// thinner than a pixel.
+const TRACER_THINNEST: f32 = 0.25;
 /// Dim enough to keep the player's color. The core inside is bright enough to turn white and bloom.
 const TRACER_GLOW: f32 = 2.5;
 const TRACER_CORE_GLOW: f32 = 30.0;
@@ -74,8 +82,9 @@ struct Shard {
 struct Tracer {
     from: Vec3,
     to: Vec3,
-    /// Distance of the bullet past `from`. Negative until it gets there.
-    head: f32,
+    /// Seconds until the bullet is at `from`. Negative after that.
+    wait: f32,
+    speed: f32,
     radius: f32,
 }
 
@@ -91,21 +100,25 @@ struct Gate;
 #[derive(Component)]
 struct Beacon(Shooter);
 
+pub(crate) fn ambient() -> GlobalAmbientLight {
+    GlobalAmbientLight {
+        brightness: 900.0,
+        ..default()
+    }
+}
+
 pub(crate) struct ScenePlugin;
 
 impl Plugin for ScenePlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(ClearColor(Color::srgb(0.62, 0.55, 0.60)))
-            .insert_resource(GlobalAmbientLight {
-                brightness: 900.0,
-                ..default()
-            })
+            .insert_resource(ambient())
             .add_systems(Startup, setup)
             .add_systems(
                 Update,
                 (
                     move_camera,
-                    animate_water,
+                    animate_water.run_if(not(in_state(Screen::Range))),
                     animate_targets,
                     animate_shards,
                     animate_tracers,
@@ -337,7 +350,7 @@ fn move_camera(
     camera: Single<(&mut Transform, &mut Projection), With<Camera3d>>,
 ) {
     let (mut transform, mut projection) = camera.into_inner();
-    transform.translation = eye.position;
+    transform.translation = eye.in_scene();
     let aspect = window.width() / window.height().max(1.0);
     *projection = Projection::custom(WindowProjection {
         eye: eye.position,
@@ -447,26 +460,46 @@ pub(crate) fn burst(
     }
 }
 
+/// The part of a shot's path up to where it enters the water.
+pub(crate) fn above_water(path: &Path) -> Vec<Vec3> {
+    let dry = |(index, point): &(usize, &Vec3)| *index < 2 || point.y >= WATER_Y - 1e-3;
+    let points = path.points.iter().enumerate().take_while(dry);
+    points.map(|(_, point)| *point).collect()
+}
+
+pub(crate) struct Flight {
+    /// Start of the tracer, if the gun's position is known.
+    pub(crate) from: Option<Vec3>,
+    pub(crate) eye: Vec3,
+    pub(crate) color: Color,
+    /// Meters per world unit and the render layer, in a range.
+    pub(crate) range: Option<(f32, usize)>,
+}
+
+/// Draws a tracer that passes through `path`, which starts at the glass.
 pub(crate) fn spawn_tracer(
     commands: &mut Commands,
     kit: &Kit,
     materials: &mut Assets<StandardMaterial>,
-    from: Option<Vec3>,
-    eye: Vec3,
-    path: &Path,
-    color: Color,
+    flight: Flight,
+    path: &[Vec3],
 ) {
+    let Flight { eye, color, .. } = flight;
+    let (unit, layer) = flight.range.unwrap_or((1.0, 0));
+    let glass = path[0];
     // Without a tracked position, start below the eye: a line from the eye itself looks like a dot.
-    let muzzle = from.unwrap_or(Vec3::new(path.points[0].x * 0.4, eye.y - 0.42, 0.7));
-    let glass = path.points[0];
-    let mut points = approach(muzzle, glass, path.points[1]);
-    for (index, point) in path.points.iter().enumerate().skip(1) {
-        let entered = index > 1 && point.y < WATER_Y - 1e-3;
-        if entered {
-            break;
-        }
-        points.push(*point);
-    }
+    let below = Vec3::new(glass.x * 0.4, eye.y - 0.42 * unit, 0.7 * unit);
+    let muzzle = flight.from.unwrap_or(below);
+    let mut points = approach(muzzle, glass, path[1]);
+    let bends = points.len() - 1;
+    points.extend(&path[1..]);
+    let speed = TRACER_SPEED * unit;
+    let beyond: f32 = path.windows(2).map(|leg| leg[0].distance(leg[1])).sum();
+    let far_speed = if flight.range.is_some() {
+        speed.max(beyond / TRACER_LONGEST)
+    } else {
+        speed
+    };
     let shell = materials.add(StandardMaterial {
         base_color: Color::LinearRgba((color.to_linear() * TRACER_GLOW).with_alpha(1.0)),
         unlit: true,
@@ -481,23 +514,32 @@ pub(crate) fn spawn_tracer(
         depth_bias: 50.0,
         ..default()
     });
-    let mut head = 0.0;
-    for leg in points.windows(2) {
+    let mut wait = 0.0;
+    for (index, leg) in points.windows(2).enumerate() {
+        let speed = if index < bends { speed } else { far_speed };
+        let away = eye.distance(leg[0].midpoint(leg[1])) / eye.distance(glass).max(0.01);
+        let wide = if flight.range.is_some() {
+            unit * (away * TRACER_THINNEST).max(1.0)
+        } else {
+            1.0
+        };
         for (material, radius) in [(&shell, TRACER_RADIUS), (&core, TRACER_RADIUS * 0.35)] {
             commands.spawn((
                 Mesh3d(kit.streak.clone()),
                 MeshMaterial3d(material.clone()),
                 Transform::from_scale(Vec3::ZERO),
                 NotShadowCaster,
+                RenderLayers::layer(layer),
                 Tracer {
                     from: leg[0],
                     to: leg[1],
-                    head,
-                    radius,
+                    wait,
+                    speed,
+                    radius: radius * wide,
                 },
             ));
         }
-        head -= leg[0].distance(leg[1]);
+        wait += leg[0].distance(leg[1]) / speed;
     }
 }
 
@@ -567,18 +609,19 @@ fn animate_tracers(
     mut tracers: Query<(Entity, &mut Tracer, &mut Transform)>,
 ) {
     for (entity, mut tracer, mut transform) in &mut tracers {
-        tracer.head += time.delta_secs() * TRACER_SPEED;
+        tracer.wait -= time.delta_secs();
         let span = tracer.to - tracer.from;
         let length = span.length();
-        let tail = tracer.head - TRACER_LENGTH;
+        let head = -tracer.wait * tracer.speed;
+        let tail = head - TRACER_TAIL * tracer.speed;
         if tail >= length {
             commands.entity(entity).despawn();
             continue;
         }
-        if tracer.head <= 0.0 {
+        if head <= 0.0 {
             continue;
         }
-        let (start, end) = (tail.max(0.0), tracer.head.min(length));
+        let (start, end) = (tail.max(0.0), head.min(length));
         let dir = span.normalize_or(Vec3::NEG_Z);
         transform.translation = tracer.from + dir * f32::midpoint(start, end);
         transform.rotation = Quat::from_rotation_arc(Vec3::Y, dir);
