@@ -1,7 +1,7 @@
 //! The hub's screen groups as the pages see them, and the changes a page can ask for.
 //!
-//! The groups themselves arrive without a tracker. Which group is in use, its exposure and gain,
-//! and which screens the camera has seen belong to a tracker. Changes are for the selected one.
+//! The groups, their exposure, and which one is in use arrive without a tracker. Which screens the
+//! camera has seen belongs to a tracker.
 
 use std::collections::BTreeMap;
 
@@ -84,7 +84,6 @@ pub(crate) struct ScreenGroups {
     views: BTreeMap<[u8; 6], TrackerView>,
     error: Option<String>,
     pending: bool,
-    shared: Option<Shared>,
     removed: Option<Removed>,
     placed: Option<Placed>,
     /// The same while the hub makes the change.
@@ -110,45 +109,6 @@ pub(crate) struct Removed {
     pub(crate) left_out: Vec<u8>,
     /// Whether a connected tracker used it.
     pub(crate) followed: bool,
-}
-
-/// An exposure that just went to every tracker, until the next change.
-pub(crate) struct Shared {
-    pub(crate) group: u32,
-    pub(crate) preset: TrackingExposurePreset,
-    reply: wire::ShareGroupExposureReply,
-}
-
-impl Shared {
-    /// What happened, in the words of the message that offers to undo it.
-    pub(crate) fn summary(&self) -> String {
-        let trackers = |count| format!("{count} tracker{}", if count == 1 { "" } else { "s" });
-        let mut text = format!(
-            "Every tracker now uses {} µs · Gain {} for this group.",
-            self.preset.exposure_us, self.preset.gain
-        );
-        let (switched, offline) = (self.reply.switched, self.reply.switched_offline);
-        if switched > 0 {
-            text = format!("{text} Switched {} to From group", trackers(switched));
-            text = match offline {
-                0 => format!("{text}."),
-                _ if offline == switched && switched == 1 => {
-                    format!("{text}. It isn't connected, so it changes when it connects.")
-                }
-                _ if offline == switched => {
-                    format!("{text}. They aren't connected, so they change when they connect.")
-                }
-                1 => format!("{text}. 1 of them will change when it connects."),
-                _ => format!("{text}. {offline} of them will change when they connect."),
-            };
-        }
-        text
-    }
-
-    /// Which connected trackers didn't change, and why.
-    pub(crate) fn problem(&self) -> Option<&str> {
-        self.reply.problem.as_deref()
-    }
 }
 
 /// A screen that was just put in another group, until the next change.
@@ -273,7 +233,6 @@ impl ScreenGroups {
             views: BTreeMap::new(),
             error: None,
             pending: false,
-            shared: None,
             removed: None,
             placed: None,
             placing: None,
@@ -322,6 +281,21 @@ impl ScreenGroups {
     /// The hub stopped sending a connected tracker's view of the groups.
     pub(crate) fn view_failed(&self, uuid: [u8; 6]) -> bool {
         self.views.get(&uuid).is_some_and(|view| view.failed)
+    }
+
+    /// The group of every tracker without its own.
+    pub(crate) fn active(&self) -> Option<u32> {
+        self.list.as_ref()?.active_group
+    }
+
+    /// The trackers that always use `group`, connected or not.
+    pub(crate) fn own_followers(&self, group: u32) -> Vec<[u8; 6]> {
+        self.list
+            .iter()
+            .flat_map(|list| &list.own_groups)
+            .filter(|own| own.group == group)
+            .filter_map(|own| own.uuid.as_slice().try_into().ok())
+            .collect()
     }
 
     /// Where a tracker takes its exposure from, when that isn't its group. Works for every tracker,
@@ -392,7 +366,6 @@ impl ScreenGroups {
             self.tracker = tracker;
             self.error = None;
             self.pending = false;
-            self.shared = None;
         }
         cx.notify();
     }
@@ -481,7 +454,6 @@ impl ScreenGroups {
                 this.pending = false;
                 match result {
                     Ok(Ok(answer)) => {
-                        this.shared = None;
                         this.removed = None;
                         this.placed = None;
                         done_with(this, answer);
@@ -499,58 +471,46 @@ impl ScreenGroups {
         .detach();
     }
 
-    /// Switches the tracker to `group`. Selecting the group in use again checks its screens again.
-    pub(crate) fn activate(
-        &mut self,
-        group: u32,
-        preset: Option<TrackingExposurePreset>,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some((_, device)) = self.device(cx) {
-            self.change(
-                async move { device.activate_screen_group(group, preset).await },
-                cx,
-            );
+    /// Makes `group` the one every tracker uses, except the ones with their own.
+    pub(crate) fn use_group(&mut self, group: u32, cx: &mut Context<Self>) {
+        if let Some(client) = self.hub.read(cx).client() {
+            self.change(async move { client.use_screen_group(group).await }, cx);
         }
     }
 
-    /// Gives every tracker `preset` for `group` and has each take its exposure from its group.
-    pub(crate) fn share_exposure(
-        &mut self,
-        group: u32,
-        preset: TrackingExposurePreset,
-        cx: &mut Context<Self>,
-    ) {
+    /// Has every tracker that always uses `group` use the same one as everyone again.
+    pub(crate) fn release(&mut self, group: u32, cx: &mut Context<Self>) {
+        let trackers = self.own_followers(group);
         if let Some(client) = self.hub.read(cx).client() {
-            let sent = preset.clone();
-            self.change_with(
-                async move { client.share_group_exposure(group, sent).await },
-                move |this, reply| {
-                    this.shared = Some(Shared {
-                        group,
-                        preset,
-                        reply,
-                    });
+            self.change(
+                async move {
+                    for tracker in trackers {
+                        client.set_tracker_group(tracker, None).await?;
+                    }
+                    Ok(())
                 },
                 cx,
             );
         }
     }
 
-    /// The exposure that just went to every tracker, while it can be undone from here.
-    pub(crate) fn shared(&self) -> Option<&Shared> {
-        self.shared.as_ref()
+    /// Checks the screens of the selected tracker again.
+    pub(crate) fn check_screens(&mut self, cx: &mut Context<Self>) {
+        if let Some((_, device)) = self.device(cx) {
+            self.change(async move { device.check_screens().await }, cx);
+        }
     }
 
-    /// Gives every tracker back what the last shared exposure replaced.
-    pub(crate) fn undo_share(&mut self, cx: &mut Context<Self>) {
-        let undo = self
-            .shared
-            .as_ref()
-            .and_then(|shared| shared.reply.undo.clone());
-        if let Some((client, undo)) = self.hub.read(cx).client().zip(undo) {
+    /// Sets the exposure of every tracker that takes it from `group`.
+    pub(crate) fn set_exposure(
+        &mut self,
+        group: u32,
+        preset: TrackingExposurePreset,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(client) = self.hub.read(cx).client() {
             self.change(
-                async move { client.undo_share_group_exposure(undo).await },
+                async move { client.set_group_exposure(group, preset).await },
                 cx,
             );
         }
@@ -659,9 +619,10 @@ impl ScreenGroups {
                 .filter(|screen| !elsewhere(screen))
                 .filter_map(|screen| u8::try_from(*screen).ok())
                 .collect(),
-            followed: self
-                .views()
-                .any(|(_, reply)| reply.active_group == Some(id)),
+            followed: self.active() == Some(id)
+                || self
+                    .views()
+                    .any(|(_, reply)| reply.active_group == Some(id)),
         };
         if let Some(client) = self.hub.read(cx).client() {
             self.change_with(
@@ -693,53 +654,6 @@ impl ScreenGroups {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_undo_message_counts_the_trackers_that_switched() {
-        let summary = |switched, switched_offline| {
-            Shared {
-                group: 1,
-                preset: TrackingExposurePreset {
-                    exposure_us: 800,
-                    gain: 4,
-                },
-                reply: wire::ShareGroupExposureReply {
-                    switched,
-                    switched_offline,
-                    ..wire::ShareGroupExposureReply::default()
-                },
-            }
-            .summary()
-        };
-        let every = "Every tracker now uses 800 µs · Gain 4 for this group.";
-        assert_eq!(summary(0, 0), every);
-        for (switched, offline, text) in [
-            (1, 0, "Switched 1 tracker to From group."),
-            (3, 0, "Switched 3 trackers to From group."),
-            (
-                1,
-                1,
-                "Switched 1 tracker to From group. It isn't connected, so it changes when it connects.",
-            ),
-            (
-                2,
-                2,
-                "Switched 2 trackers to From group. They aren't connected, so they change when they connect.",
-            ),
-            (
-                3,
-                1,
-                "Switched 3 trackers to From group. 1 of them will change when it connects.",
-            ),
-            (
-                3,
-                2,
-                "Switched 3 trackers to From group. 2 of them will change when they connect.",
-            ),
-        ] {
-            assert_eq!(summary(switched, offline), format!("{every} {text}"));
-        }
-    }
 
     #[test]
     fn undoing_a_calibration_puts_the_screen_in_all_its_groups_again() {

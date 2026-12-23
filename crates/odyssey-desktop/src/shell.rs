@@ -153,7 +153,6 @@ impl Shell {
                     |this, _, event: &views::DevicesEvent, window, cx| {
                         let page = match event {
                             views::DevicesEvent::Accessories => Page::Accessories,
-                            views::DevicesEvent::Screens => Page::Screens,
                             views::DevicesEvent::UsbDiagnostics => {
                                 this.link = Some(Link::UsbDiagnostics);
                                 Page::Settings

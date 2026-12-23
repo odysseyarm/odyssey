@@ -928,7 +928,7 @@ impl ManualView {
                 tracing::warn!("Could not remember the calibrated display: {error:?}");
             }
             if let Some((group, preset)) = group
-                && let Err(error) = tracker.activate_screen_group(group, Some(preset)).await
+                && let Err(error) = client.set_group_exposure(group, preset).await
             {
                 tracing::warn!(%error, "Could not save the brightness for the screen group");
             }

@@ -2,12 +2,11 @@
 
 use odyssey_common::{MarkerPower, ScreenCalibration};
 use odyssey_hub_common::config::{
-    ExposureMode, ScreenExposurePreset, SharedExposure, TrackerGroups,
+    ExposureMode, ScreenExposurePreset, ScreenGroupError, ScreenGroups, ScreenPower, TrackerGroups,
 };
 use odyssey_hub_server_interface::{self as wire, ScreenGroupsReply};
 use tokio::sync::watch;
 
-use super::super::GroupChoice;
 use super::{
     ALL_CAPABILITIES, DeviceTaskMessage, FakeLink, FakeUnit, Harness, IDENTITY, Request,
     ScreenGroupStore, WAIT, device, hello, oneshot, start_handler_with_screens,
@@ -84,23 +83,9 @@ impl Room {
         }
     }
 
-    async fn activate(
-        &self,
-        choice: GroupChoice,
-        preset: Option<ScreenExposurePreset>,
-    ) -> Result<(), String> {
-        let (reply, answer) = oneshot::channel();
-        self.harness
-            .send(DeviceTaskMessage::ActivateScreenGroup {
-                choice,
-                preset,
-                reply,
-            })
-            .await;
-        tokio::time::timeout(WAIT, answer)
+    async fn follow(&self) -> Result<(), String> {
+        self.ask(|reply| DeviceTaskMessage::FollowScreenGroup { reply })
             .await
-            .expect("handler answers")
-            .expect("handler replies")
     }
 
     async fn take_exposure_from(&self, mode: ExposureMode) -> Result<(), String> {
@@ -155,18 +140,22 @@ impl Room {
             .expect("the group is valid")
     }
 
-    fn share(&self, id: u32, exposure: ScreenExposurePreset) -> SharedExposure {
+    fn edit(
+        &self,
+        edit: impl FnOnce(&mut ScreenGroups, &[ScreenPower]) -> Result<(), ScreenGroupError>,
+    ) {
         let calibrated = screen_powers(&self.harness.context.screen_calibrations.load());
         self.store
-            .edit(|groups| groups.share_exposure(id, exposure, &calibrated, |_uuid| false))
-            .expect("the group exists")
+            .edit(|groups| edit(groups, &calibrated))
+            .expect("the group exists");
     }
 
-    fn unshare(&self, before: &SharedExposure) {
-        let calibrated = screen_powers(&self.harness.context.screen_calibrations.load());
-        self.store
-            .edit(|groups| groups.unshare_exposure(before, &calibrated, |_uuid| false))
-            .expect("the group exists");
+    fn use_group(&self, id: u32) {
+        self.edit(|groups, screens| groups.use_group(id, screens));
+    }
+
+    fn set_exposure(&self, id: u32, exposure: ScreenExposurePreset) {
+        self.edit(|groups, screens| groups.set_exposure(id, exposure, screens));
     }
 
     fn remove_group(&self, id: u32) {
@@ -209,14 +198,13 @@ impl Room {
 async fn two_groups_with_the_same_markers_keep_their_own_exposure() {
     let mut room = Room::open(true).await;
     let evening = room.add_group("Evening", &[0, 1]);
+    room.set_exposure(1, BRIGHT);
+    room.set_exposure(evening, DARK);
 
-    room.activate(GroupChoice::Id(1), Some(BRIGHT))
-        .await
-        .unwrap();
-    room.activate(GroupChoice::Id(evening), Some(DARK))
-        .await
-        .unwrap();
-    room.activate(GroupChoice::Id(1), None).await.unwrap();
+    for group in [1, evening, 1] {
+        room.use_group(group);
+        room.follow().await.unwrap();
+    }
 
     assert_eq!(room.exposures(), [(20, 2), (60, 5), (20, 2)]);
     let reply = room.sees(|reply| reply.active_group == Some(1)).await;
@@ -227,13 +215,11 @@ async fn two_groups_with_the_same_markers_keep_their_own_exposure() {
 #[tokio::test]
 async fn removing_the_group_in_use_moves_the_tracker_to_another_one() {
     let mut room = Room::open(true).await;
-    room.activate(GroupChoice::Id(1), Some(BRIGHT))
-        .await
-        .unwrap();
     let evening = room.add_group("Evening", &[1]);
-    room.activate(GroupChoice::Id(evening), Some(DARK))
-        .await
-        .unwrap();
+    room.set_exposure(1, BRIGHT);
+    room.set_exposure(evening, DARK);
+    room.use_group(evening);
+    room.follow().await.unwrap();
     room.exposures();
 
     room.remove_group(evening);
@@ -249,20 +235,6 @@ async fn removing_the_group_in_use_moves_the_tracker_to_another_one() {
     room.sees(|reply| reply.active_group == Some(evening)).await;
     room.harness.barrier().await;
     assert_eq!(room.exposures(), [(60, 5)]);
-}
-
-#[tokio::test]
-async fn a_tracker_without_presets_switches_screens_but_not_exposure() {
-    let mut room = Room::open(false).await;
-
-    room.activate(GroupChoice::Id(2), None).await.unwrap();
-
-    let reply = room.sees(|reply| reply.active_group == Some(2)).await;
-    assert!(!reply.presets_supported);
-    room.activate(GroupChoice::Id(2), Some(DARK))
-        .await
-        .expect_err("this tracker can't take a group's exposure");
-    assert_eq!(room.exposures(), []);
 }
 
 /// A tracker that never saved a group still shows and keeps the choice.
@@ -307,93 +279,39 @@ async fn a_new_tracker_starts_without_auto_exposure() {
     );
 }
 
-/// What a group shares reaches a tracker that never saved anything, and its own values stay safe.
+/// A group's exposure reaches a tracker that never saved anything, and its own values stay safe.
 #[tokio::test]
-async fn a_tracker_uses_what_its_group_shares() {
+async fn a_tracker_follows_its_groups_exposure() {
     let mut room = Room::open(true).await;
-    room.share(1, DARK);
-    room.take_exposure_from(ExposureMode::Group).await.unwrap();
-    assert_eq!(room.exposures(), [(60, 5)]);
-    let own = |room: &Room| {
-        let saved = room.store.current();
-        let tracker = saved.tracker(super::UUID).unwrap().clone();
-        (tracker.own, tracker.preset(1))
-    };
+    room.set_exposure(1, DARK);
+    room.follow().await.unwrap();
+    room.set_exposure(1, BRIGHT);
+    room.follow().await.unwrap();
+    assert_eq!(room.exposures(), [(60, 5), (20, 2)]);
     let factory = ScreenExposurePreset {
         exposure_us: 100,
         gain: 5,
     };
-    assert_eq!(own(&room), (Some(factory), None));
+    let own = room.store.current().tracker(super::UUID).unwrap().own;
+    assert_eq!(own, Some(factory));
 
-    // Its own value for the group sets it apart until the next time someone shares one.
-    room.activate(GroupChoice::Id(1), Some(BRIGHT))
-        .await
-        .unwrap();
-    assert_eq!(own(&room), (Some(factory), Some(BRIGHT)));
-    room.exposures();
-    room.share(1, DARK);
-    room.take_exposure_from(ExposureMode::Group).await.unwrap();
-    assert_eq!(room.exposures(), [(60, 5)]);
-    assert_eq!(own(&room), (Some(factory), None));
-}
-
-/// Undoing a shared exposure gives a tracker on its group's the exposure it had before.
-#[tokio::test]
-async fn undoing_a_shared_exposure_gives_a_tracker_its_own_back() {
-    let mut room = Room::open(true).await;
-    let before = room.share(1, DARK);
-    room.take_exposure_from(ExposureMode::Group).await.unwrap();
-    assert_eq!(room.exposures(), [(60, 5)]);
-
-    room.unshare(&before);
-    room.take_exposure_from(ExposureMode::Group).await.unwrap();
-
-    // The group has no exposure again, and the fake tracker started at 100 µs and gain 5.
+    // High power has no exposure, so the tracker goes back to its own.
+    room.use_group(2);
+    room.follow().await.unwrap();
     assert_eq!(room.exposures(), [(1, 5)]);
-    let reply = room
-        .sees(|reply| reply.groups.iter().all(|group| group.preset.is_none()))
-        .await;
-    assert_eq!(
-        reply.exposure_mode,
-        i32::from(wire::ExposureMode::Group),
-        "it still follows its group"
-    );
-    let saved = room.store.current();
-    let tracker = saved.tracker(super::UUID).unwrap();
-    assert_eq!((tracker.exposure, tracker.own), (ExposureMode::Group, None));
+    let reply = room.sees(|reply| reply.active_group == Some(2)).await;
+    assert_eq!(reply.apply_error, None);
 }
 
-/// A tracker in another group stays there and takes that group's exposure.
+/// Older firmware can't apply a group's exposure, so having one must not stop its tracking.
 #[tokio::test]
-async fn sharing_an_exposure_leaves_trackers_in_their_group() {
-    let mut room = Room::open(true).await;
-    room.activate(GroupChoice::Id(2), Some(BRIGHT))
-        .await
-        .unwrap();
-    room.take_exposure_from(ExposureMode::Auto).await.unwrap();
-    room.exposures();
-
-    room.share(1, DARK);
-    room.take_exposure_from(ExposureMode::Group).await.unwrap();
-
-    let reply = room
-        .sees(|reply| reply.exposure_mode == i32::from(wire::ExposureMode::Group))
-        .await;
-    assert_eq!(reply.active_group, Some(2));
-    assert_eq!(room.exposures(), [(20, 2)]);
-}
-
-/// Older firmware can't apply a group's exposure, so a shared one must not stop its tracking.
-#[tokio::test]
-async fn a_shared_exposure_leaves_older_firmware_alone() {
+async fn a_groups_exposure_leaves_older_firmware_alone() {
     let mut room = Room::open(false).await;
-    room.share(1, DARK);
-    room.take_exposure_from(ExposureMode::Auto).await.unwrap();
-    room.take_exposure_from(ExposureMode::Group).await.unwrap();
-    let reply = room
-        .sees(|reply| reply.exposure_mode == i32::from(wire::ExposureMode::Group))
-        .await;
-    assert_eq!(reply.active_group, Some(1));
+    room.set_exposure(1, DARK);
+    room.follow().await.unwrap();
+    room.use_group(2);
+    let reply = room.sees(|reply| reply.active_group == Some(2)).await;
+    assert!(!reply.presets_supported);
     assert_eq!(reply.apply_error, None);
     assert_eq!(room.exposures(), []);
 }
@@ -402,7 +320,8 @@ async fn a_shared_exposure_leaves_older_firmware_alone() {
 #[tokio::test]
 async fn a_groups_exposure_never_replaces_the_trackers_own_for_good() {
     let mut room = Room::open(true).await;
-    room.activate(GroupChoice::Id(1), Some(DARK)).await.unwrap();
+    room.set_exposure(1, DARK);
+    room.follow().await.unwrap();
     assert_eq!(room.exposures(), [(60, 5)]);
 
     // The fake tracker started at 100 µs and gain 5, and its settings still say so.
@@ -421,8 +340,13 @@ async fn a_groups_exposure_never_replaces_the_trackers_own_for_good() {
 
     room.take_exposure_from(ExposureMode::Fixed).await.unwrap();
     assert_eq!(room.exposures(), [(8, 3)]);
-    let saved = room.store.current();
-    assert_eq!(saved.tracker(super::UUID).unwrap().own, None);
+    room.write_register(0x68, 2).await.unwrap();
+    let own = room.store.current().tracker(super::UUID).unwrap().own;
+    let edited = ScreenExposurePreset {
+        exposure_us: 800,
+        gain: 2,
+    };
+    assert_eq!(own, Some(edited), "kept for the next time it connects");
 }
 
 #[test]
@@ -440,32 +364,34 @@ fn a_tracker_that_stayed_on_still_reports_the_groups_exposure() {
     assert_eq!(saved.own, Some(changed_elsewhere));
 }
 
+/// A tracker with its own group and exposure isn't touched by what everyone else does.
 #[tokio::test]
-async fn a_removed_or_empty_group_is_refused() {
-    let room = Room::open(true).await;
-    let empty = room.add_group("Empty", &[]);
-
-    room.activate(GroupChoice::Id(empty), None)
-        .await
-        .expect_err("the group has no screen");
-    room.activate(GroupChoice::Id(99), None)
-        .await
-        .expect_err("the group doesn't exist");
-}
-
-#[tokio::test]
-async fn an_older_client_still_switches_by_marker_power() {
+async fn a_tracker_with_its_own_choices_keeps_them() {
     let mut room = Room::open(true).await;
+    room.set_exposure(1, BRIGHT);
+    room.edit(|groups, screens| groups.assign(super::UUID, Some(1), screens));
+    room.follow().await.unwrap();
+    assert_eq!(room.exposures(), [(20, 2)]);
 
-    room.activate(GroupChoice::Power(MarkerPower::High), Some(DARK))
-        .await
-        .unwrap();
+    room.use_group(2);
+    room.follow().await.unwrap();
+    let reply = room.sees(|reply| reply.own_group == Some(1)).await;
+    assert_eq!(reply.active_group, Some(1));
 
+    room.ask(|reply| DeviceTaskMessage::SetOwnExposure {
+        preset: DARK,
+        reply,
+    })
+    .await
+    .unwrap();
+    assert_eq!(room.exposures(), [(60, 5)]);
+    room.set_exposure(1, BRIGHT);
+    room.follow().await.unwrap();
+    assert_eq!(room.exposures(), []);
     let saved = room.store.current();
-    let tracker = saved
-        .tracker(super::UUID)
-        .expect("the choice is remembered");
-    assert_eq!(tracker.active, Some(2));
-    assert_eq!(tracker.exposure, ExposureMode::Group);
-    room.sees(|reply| reply.active_group == Some(2)).await;
+    let tracker = saved.tracker(super::UUID).unwrap();
+    assert_eq!(
+        (tracker.exposure, tracker.own),
+        (ExposureMode::Fixed, Some(DARK))
+    );
 }

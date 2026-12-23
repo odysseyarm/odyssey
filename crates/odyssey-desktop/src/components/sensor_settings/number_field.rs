@@ -147,6 +147,18 @@ pub(super) fn number_row(
     issue: Option<String>,
     palette: &Palette,
 ) -> impl IntoElement {
+    limited_row(label, input, hint, issue, false, palette)
+}
+
+/// [`number_row`] that can be `read_only`.
+pub(super) fn limited_row(
+    label: &str,
+    input: &Entity<InputState>,
+    hint: Option<String>,
+    issue: Option<String>,
+    read_only: bool,
+    palette: &Palette,
+) -> impl IntoElement {
     let field = div()
         .flex()
         .flex_col()
@@ -159,7 +171,7 @@ pub(super) fn number_row(
                 .child(outlined(
                     issue.is_some(),
                     palette,
-                    Input::new(input).small(),
+                    Input::new(input).small().disabled(read_only),
                 ))
                 .children(hint.map(|hint| {
                     div()

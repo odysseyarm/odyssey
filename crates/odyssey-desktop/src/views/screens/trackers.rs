@@ -11,61 +11,92 @@ use crate::screen_groups::ScreenGroups;
 use crate::theme::Palette;
 use crate::views::name_some;
 
-/// `12 trackers, 2 with their own exposure`.
 fn count_label(trackers: usize, own_exposure: usize) -> String {
+    let who = match trackers {
+        0 => return "No connected tracker uses this group.".to_owned(),
+        1 => "1 tracker uses this group".to_owned(),
+        _ => format!("{trackers} trackers use this group"),
+    };
     match (trackers, own_exposure) {
-        (1, 0) => "1 tracker".to_owned(),
-        (1, _) => "1 tracker, with its own exposure".to_owned(),
-        (_, 0) => format!("{trackers} trackers"),
-        (_, 1) => format!("{trackers} trackers, 1 with its own exposure"),
-        _ => format!("{trackers} trackers, {own_exposure} with their own exposure"),
+        (_, 0) => format!("{who}."),
+        (1, _) => format!("{who}, with its own exposure."),
+        (_, 1) => format!("{who}, 1 with its own exposure."),
+        _ => format!("{who}, {own_exposure} with their own exposure."),
     }
 }
 
+fn line(p: &Palette, text: String) -> Div {
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap_2()
+        .text_sm()
+        .text_color(p.fg_muted)
+        .child(text)
+}
+
 impl ScreensView {
-    /// How many connected trackers follow `group`, as the way to them on Devices.
-    pub(super) fn follower_count(
-        &self,
-        group: u32,
-        p: &Palette,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    /// How many connected trackers use `group`, and the way to them on Devices.
+    pub(super) fn followers(&self, group: u32, p: &Palette, cx: &mut Context<Self>) -> Div {
         let groups = self.groups.read(cx);
         let followers: Vec<[u8; 6]> = groups
             .views()
             .filter(|(_, reply)| reply.active_group == Some(group))
             .map(|(uuid, _)| uuid)
             .collect();
-        if followers.is_empty() {
-            return div()
-                .text_sm()
-                .text_color(p.fg_muted)
-                .child("No trackers")
-                .into_any_element();
-        }
         let own = followers
             .iter()
             .filter(|uuid| groups.exposure_override(**uuid).is_some())
             .count();
-        let label = count_label(followers.len(), own);
         // One tracker's settings are the whole answer. More of them need the list.
         let event = match followers[..] {
-            [uuid] => ScreensEvent::Tracker(uuid),
-            _ => ScreensEvent::Devices(Some(group)),
+            [] => None,
+            [uuid] => Some(ScreensEvent::Tracker(uuid)),
+            _ => Some(ScreensEvent::Devices(Some(group))),
         };
-        div()
-            .flex()
-            .child(
+        line(p, count_label(followers.len(), own)).children(event.map(|event| {
+            button(
+                ("screen-group-trackers", group as usize),
+                "Show on Devices",
+                ButtonKind::Ghost,
+                p,
+            )
+            .small()
+            .on_click(cx.listener(move |_, _, _, cx| cx.emit(event)))
+        }))
+    }
+
+    /// The trackers that stay on `group` when everyone else switches, and the way back.
+    pub(super) fn own_followers(
+        &self,
+        group: u32,
+        p: &Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let groups = self.groups.read(cx);
+        let text = match groups.own_followers(group).len() {
+            0 => return None,
+            1 => "1 tracker always uses this group.".to_owned(),
+            count => format!("{count} trackers always use this group."),
+        };
+        let busy = groups.pending() || self.form_open();
+        Some(
+            line(p, text).child(
                 button(
-                    ("screen-group-trackers", group as usize),
-                    label,
-                    ButtonKind::Secondary,
+                    ("screen-group-release", group as usize),
+                    "Same as everyone",
+                    ButtonKind::Ghost,
                     p,
                 )
                 .small()
-                .on_click(cx.listener(move |_, _, _, cx| cx.emit(event))),
-            )
-            .into_any_element()
+                .disabled(busy)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.groups
+                        .update(cx, |groups, cx| groups.release(group, cx));
+                })),
+            ),
+        )
     }
 
     /// Trackers that follow no group, whose group couldn't be read, or that keep one exposure.
@@ -187,37 +218,15 @@ impl ScreensView {
         warnings
     }
 
-    /// Which tracker the groups' buttons act on, when that isn't plain.
+    /// Which tracker checks the screens, when that isn't plain.
     pub(super) fn chosen_tracker(&self, p: &Palette, cx: &mut Context<Self>) -> Option<Div> {
-        let row = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_2()
-            .text_sm()
-            .text_color(p.fg_muted);
-        let Some(device) = self
+        let device = self
             .selected_tracker(cx)
-            .filter(|device| device.events_connected)
-        else {
-            return Some(
-                row.child("To set a group's exposure, connect a tracker and choose it in Setup.")
-                    .child(
-                        button(
-                            "screens-choose-tracker",
-                            "Go to Setup",
-                            ButtonKind::Secondary,
-                            p,
-                        )
-                        .small()
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(ScreensEvent::Setup))),
-                    ),
-            );
-        };
+            .filter(|device| device.events_connected)?;
         (self.groups.read(cx).views().count() > 1).then(|| {
             let label = crate::views::device_label_in(&device, &self.hub.read(cx).devices);
-            row.child(format!(
-                "Edit exposure and Check screens are for {label}, the tracker chosen in Setup."
+            div().text_sm().text_color(p.fg_muted).child(format!(
+                "Check screens uses {label}, the tracker chosen in Setup."
             ))
         })
     }
@@ -230,11 +239,20 @@ mod tests {
     #[test]
     fn a_group_counts_its_trackers_and_the_ones_with_their_own_exposure() {
         for (trackers, own, label) in [
-            (1, 0, "1 tracker"),
-            (1, 1, "1 tracker, with its own exposure"),
-            (12, 0, "12 trackers"),
-            (12, 1, "12 trackers, 1 with its own exposure"),
-            (12, 2, "12 trackers, 2 with their own exposure"),
+            (0, 0, "No connected tracker uses this group."),
+            (1, 0, "1 tracker uses this group."),
+            (1, 1, "1 tracker uses this group, with its own exposure."),
+            (12, 0, "12 trackers use this group."),
+            (
+                12,
+                1,
+                "12 trackers use this group, 1 with its own exposure.",
+            ),
+            (
+                12,
+                2,
+                "12 trackers use this group, 2 with their own exposure.",
+            ),
         ] {
             assert_eq!(count_label(trackers, own), label);
         }

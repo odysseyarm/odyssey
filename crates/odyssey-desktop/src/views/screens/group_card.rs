@@ -5,20 +5,18 @@ use gpui::{
     AnyElement, Context, Div, FontWeight, IntoElement as _, ParentElement as _, Styled as _, div,
 };
 use odyssey_common::MarkerPower;
-use odyssey_hub_server_interface::{
-    ExposureMode, ScreenGroup, ScreenGroupsReply, TrackingExposurePreset,
-};
+use odyssey_hub_server_interface::{ExposureMode, ScreenGroup, ScreenGroupsReply};
 
 use super::ScreensView;
-use super::exposure::{DEFAULT_EXPOSURE, describe};
+use super::exposure::describe;
 use crate::components::marker_power;
-use crate::components::ui::{self, AlertKind, ButtonKind, button};
+use crate::components::ui::{self, ButtonKind, button};
 use crate::screen_groups::{ScreenGroups, power_of};
 use crate::theme::Palette;
 use crate::views::calibrate::automatic::screens::screen_label;
 
 impl ScreensView {
-    /// `group` comes from the hub's list. `reply` adds what the selected tracker knows about it.
+    /// `reply` adds what the selected tracker has seen of the group.
     pub(super) fn group_card(
         &self,
         group: &ScreenGroup,
@@ -28,21 +26,21 @@ impl ScreensView {
         cx: &mut Context<Self>,
     ) -> Div {
         let id = group.id;
-        let active = reply.is_some_and(|reply| reply.active_group == Some(id));
-        let preset = reply
-            .and_then(|reply| reply.groups.iter().find(|group| group.id == id))
-            .and_then(|group| group.preset.as_ref())
+        let in_use = self.groups.read(cx).active() == Some(id);
+        let followed = reply.filter(|reply| reply.active_group == Some(id));
+        let preset = group
+            .preset
+            .as_ref()
             .map(|preset| (preset.exposure_us, preset.gain));
-        let released =
-            active && reply.is_some_and(|reply| reply.exposure_mode != ExposureMode::Group as i32);
-        let supported = reply.is_some_and(|reply| reply.presets_supported);
         // The camera only confirms screens while the group's exposure is applied.
-        let confirms = active && supported && preset.is_some() && !released;
+        let confirms = preset.is_some()
+            && followed.is_some_and(|reply| {
+                reply.presets_supported && reply.exposure_mode == ExposureMode::Group as i32
+            });
         let detected =
             |screen: &u32| reply.is_some_and(|reply| reply.detected_screens.contains(screen));
         let power = marker_power::name(power_of(group));
         let summary = match preset {
-            _ if !supported || group.screen_ids.is_empty() => power.to_owned(),
             Some((exposure_us, gain)) => format!("{power} · {}", describe(exposure_us, gain)),
             None => format!("{power} · No exposure saved yet"),
         };
@@ -50,12 +48,21 @@ impl ScreensView {
             .gap_3()
             .child(
                 div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(p.fg_strong)
-                    .child(group.name.clone()),
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .min_w_0()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(p.fg_strong)
+                            .child(group.name.clone()),
+                    )
+                    .children(in_use.then(|| ui::badge(p, "In use"))),
             )
             .child(div().text_sm().text_color(p.fg_muted).child(summary))
-            .child(self.follower_count(id, p, cx));
+            .child(self.followers(id, p, cx))
+            .children(self.own_followers(id, p, cx));
         if group.screen_ids.is_empty() {
             card = card.child(
                 div()
@@ -104,20 +111,10 @@ impl ScreensView {
             return card.child(self.exposure_form(id, p, cx));
         }
         let busy = self.groups.read(cx).pending() || self.form_open();
-        let action = if group.screen_ids.is_empty() || !active {
-            None
-        } else if confirms {
-            Some(
-                if group.screen_ids.iter().any(detected) || self.checking == Some(id) {
-                    "Check again"
-                } else {
-                    "Check screens"
-                },
-            )
-        } else if supported && !released {
-            Some("Save current exposure")
+        let check = if group.screen_ids.iter().any(detected) || self.checking == Some(id) {
+            "Check again"
         } else {
-            None
+            "Check screens"
         };
         let edited = group.clone();
         card.child(
@@ -125,21 +122,38 @@ impl ScreensView {
                 .flex()
                 .flex_wrap()
                 .gap_2()
-                .children(action.map(|action| {
-                    button(
-                        ("screen-group-use", id as usize),
-                        action,
-                        ButtonKind::Secondary,
-                        p,
+                .when(!in_use && !group.screen_ids.is_empty(), |actions| {
+                    actions.child(
+                        button(
+                            ("screen-group-use", id as usize),
+                            "Use group",
+                            ButtonKind::Secondary,
+                            p,
+                        )
+                        .small()
+                        .disabled(busy)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.groups
+                                .update(cx, |groups, cx| groups.use_group(id, cx));
+                        })),
                     )
-                    .small()
-                    .disabled(busy)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.checking = Some(id);
-                        this.groups
-                            .update(cx, |groups, cx| groups.activate(id, None, cx));
-                    }))
-                }))
+                })
+                .when(confirms, |actions| {
+                    actions.child(
+                        button(
+                            ("screen-group-check", id as usize),
+                            check,
+                            ButtonKind::Secondary,
+                            p,
+                        )
+                        .small()
+                        .disabled(busy)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.checking = Some(id);
+                            this.groups.update(cx, ScreenGroups::check_screens);
+                        })),
+                    )
+                })
                 .child(
                     button(
                         ("screen-group-edit", id as usize),
@@ -153,7 +167,7 @@ impl ScreensView {
                         this.edit_group(Some(&edited), window, cx);
                     })),
                 )
-                .when(supported && !group.screen_ids.is_empty(), |actions| {
+                .when(!group.screen_ids.is_empty(), |actions| {
                     actions.child(
                         button(
                             ("screen-group-exposure", id as usize),
@@ -165,33 +179,12 @@ impl ScreensView {
                         .disabled(busy)
                         .on_click(cx.listener(
                             move |this, _, window, cx| {
-                                let (exposure_us, gain) = preset.unwrap_or((
-                                    DEFAULT_EXPOSURE.exposure_us.into(),
-                                    DEFAULT_EXPOSURE.gain.into(),
-                                ));
-                                this.edit_exposure(id, exposure_us, gain, window, cx);
+                                this.edit_exposure(id, preset, window, cx);
                             },
                         )),
                     )
-                })
-                .children(preset.filter(|_| supported).map(|(exposure_us, gain)| {
-                    let preset = TrackingExposurePreset { exposure_us, gain };
-                    button(
-                        ("screen-group-share", id as usize),
-                        "Apply to all trackers",
-                        ButtonKind::Secondary,
-                        p,
-                    )
-                    .small()
-                    .disabled(busy)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.groups.update(cx, |groups, cx| {
-                            groups.share_exposure(id, preset.clone(), cx);
-                        });
-                    }))
-                })),
+                }),
         )
-        .children(self.share_notice(id, p, cx))
         .children(self.placed_notice(Some(id), p, cx))
     }
 
@@ -216,39 +209,6 @@ impl ScreensView {
             .child(self.screen_title(screen, status.into_iter().chain(shown_in), p, cx))
             .children(action)
             .into_any_element()
-    }
-
-    /// Says that this group's exposure went to every tracker, and offers to undo it.
-    fn share_notice(&self, id: u32, p: &Palette, cx: &Context<Self>) -> Option<Div> {
-        let groups = self.groups.read(cx);
-        let shared = groups.shared().filter(|shared| shared.group == id)?;
-        let problem = shared.problem().map(ToOwned::to_owned);
-        Some(
-            div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .border_t_1()
-                .border_color(p.line)
-                .pt_3()
-                .children(problem.map(|problem| ui::alert(AlertKind::Warning, p, problem)))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_3()
-                        .text_sm()
-                        .child(div().flex_1().min_w_0().child(shared.summary()))
-                        .child(
-                            button("screen-group-undo-share", "Undo", ButtonKind::Secondary, p)
-                                .small()
-                                .disabled(groups.pending() || self.form_open())
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.groups.update(cx, ScreenGroups::undo_share);
-                                })),
-                        ),
-                ),
-        )
     }
 
     /// Stands where a removed group was, and offers to put it back.

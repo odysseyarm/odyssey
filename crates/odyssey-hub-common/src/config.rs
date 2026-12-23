@@ -18,9 +18,8 @@ use crate::hexkeymap::HexKeyMapN;
 mod screen_groups;
 
 pub use screen_groups::{
-    GroupPreset, RemovedGroup, ReplacedExposure, SCREEN_GROUP_NAME_MAX, ScreenGroup,
-    ScreenGroupError, ScreenGroups, ScreenPlace, ScreenPower, SharedExposure, TrackerGroups,
-    check_group_name,
+    RemovedGroup, SCREEN_GROUP_NAME_MAX, ScreenGroup, ScreenGroupError, ScreenGroups, ScreenPlace,
+    ScreenPower, TrackerGroups, check_group_name,
 };
 
 pub const APP_INFO: AppInfo = AppInfo {
@@ -437,6 +436,7 @@ fn parse_ui_state(contents: &str) -> Result<UiState, json5::Error> {
     state
         .screen_groups
         .adopt(std::mem::take(&mut state.power_groups));
+    state.screen_groups.adopt_tracker_choices();
     Ok(state)
 }
 
@@ -919,14 +919,18 @@ mod tests {
         let group = screen_groups
             .save_group(None, "Bay 1", odyssey_common::MarkerPower::High, &[], &[])
             .unwrap();
+        screen_groups
+            .set_exposure(
+                group,
+                ScreenExposurePreset {
+                    exposure_us: 200,
+                    gain: 4,
+                },
+                &[],
+            )
+            .unwrap();
         let mut tracker = TrackerGroups::new([7; 6]);
-        tracker.activate(
-            group,
-            ScreenExposurePreset {
-                exposure_us: 200,
-                gain: 4,
-            },
-        );
+        tracker.active = Some(group);
         screen_groups.set_tracker(tracker);
         let state = UiState {
             selected_monitor: Some(key()),
@@ -999,7 +1003,18 @@ mod tests {
         let state = update_ui_state_at(&path, |state| state.tray_notice_seen = true).unwrap();
         let tracker = state.screen_groups.tracker([7; 6]).unwrap();
         assert_eq!(tracker.exposure, ExposureMode::Auto);
-        assert_eq!(tracker.presets.len(), 1);
+        let group = state.screen_groups.active();
+        let exposure = state
+            .screen_groups
+            .resolved(&[])
+            .iter()
+            .find(|saved| Some(saved.id) == group)
+            .and_then(|saved| saved.exposure);
+        let high = ScreenExposurePreset {
+            exposure_us: 200,
+            gain: 4,
+        };
+        assert_eq!(exposure, Some(high));
         let saved: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert!(saved.get("screen_groups").is_none());

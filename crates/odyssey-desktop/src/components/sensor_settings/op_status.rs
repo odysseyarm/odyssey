@@ -32,7 +32,7 @@ pub(super) fn rpc_failure(context: &str, err: &dyn std::fmt::Display) -> OpStatu
     let raw = format!("{err:#}");
     if raw.contains("Edit exposure and gain on the Screens page") {
         return OpStatus::Failed {
-            summary: "The frame rate can't change while a screen group sets the exposure. Choose From tracker above, then try again.".into(),
+            summary: "The frame rate can't change while a screen group sets the exposure. Choose Only this tracker under Exposure from, then try again.".into(),
             detail: None,
         };
     }

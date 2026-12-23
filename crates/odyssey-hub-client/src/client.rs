@@ -405,54 +405,75 @@ impl Client {
         Ok(reply.into_inner().group)
     }
 
-    /// Gives every tracker `preset` for a screen group and has each take its exposure from its
-    /// group, now or when it next connects. The reply says which connected trackers didn't change,
-    /// and holds what [`Self::undo_share_group_exposure`] needs.
+    /// Makes `group` the one every tracker uses, except the ones that were given their own.
     ///
     /// # Errors
     ///
-    /// Returns an error if the group doesn't exist, the values are out of range, or the hub can't
-    /// save the groups.
+    /// Returns an error if the group doesn't exist or has no screen, the hub can't save the
+    /// groups, or a connected tracker didn't change.
     ///
     /// Since: Unreleased.
-    pub async fn share_group_exposure(
-        &self,
-        group: u32,
-        preset: proto::TrackingExposurePreset,
-    ) -> Result<proto::ShareGroupExposureReply, RpcError> {
-        let reply = self
-            .internal
-            .clone()
-            .share_group_exposure(proto::ShareGroupExposureRequest {
-                group,
-                preset: Some(preset),
-            })
-            .await?;
-        Ok(reply.into_inner())
-    }
-
-    /// Puts back what [`Self::share_group_exposure`] replaced. A tracker that was changed again
-    /// since keeps the change.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the group doesn't exist any more, the hub can't save the groups, or a
-    /// connected tracker didn't change.
-    ///
-    /// Since: Unreleased.
-    pub async fn undo_share_group_exposure(
-        &self,
-        undo: proto::GroupExposureUndo,
-    ) -> Result<(), RpcError> {
+    pub async fn use_screen_group(&self, group: u32) -> Result<(), RpcError> {
         self.internal
             .clone()
-            .undo_share_group_exposure(undo)
+            .use_screen_group(proto::UseScreenGroupRequest { group })
             .await?;
         Ok(())
     }
 
-    /// Removes a screen group. Its screens keep their calibration, and a tracker that used it
-    /// moves to another group.
+    /// Sets the exposure and gain of every tracker that takes them from this group, now or when it
+    /// next connects.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the group doesn't exist, the values are out of range, the hub can't
+    /// save the groups, or a connected tracker didn't change.
+    ///
+    /// Since: Unreleased.
+    pub async fn set_group_exposure(
+        &self,
+        group: u32,
+        preset: proto::TrackingExposurePreset,
+    ) -> Result<(), RpcError> {
+        self.internal
+            .clone()
+            .set_group_exposure(proto::SetGroupExposureRequest {
+                group,
+                preset: Some(preset),
+            })
+            .await?;
+        Ok(())
+    }
+
+    /// Has one tracker always use a screen group, or the same as everyone with `None`. The tracker
+    /// doesn't have to be connected.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the group has no screen, the hub can't save the groups, or the tracker
+    /// can't take the group's exposure.
+    ///
+    /// Since: Unreleased.
+    pub async fn set_tracker_group(
+        &self,
+        tracker: [u8; 6],
+        group: Option<u32>,
+    ) -> Result<(), RpcError> {
+        self.internal
+            .clone()
+            .set_tracker_group(proto::SetTrackerGroupRequest {
+                device: Some(proto::Device {
+                    uuid: tracker.to_vec(),
+                    ..proto::Device::default()
+                }),
+                group,
+            })
+            .await?;
+        Ok(())
+    }
+
+    /// Removes a screen group. Its screens keep their calibration, and trackers that used it move
+    /// to another group.
     ///
     /// # Errors
     ///
@@ -1367,26 +1388,38 @@ impl DeviceClient {
         Ok(stream.map(|reply| reply.map_err(Into::into)))
     }
 
-    /// Switches this tracker to a screen group, with the exposure and gain it saved for that
-    /// group. A `preset` replaces them.
+    /// Checks this tracker's screens again from the start, and retries its group's exposure if
+    /// that failed.
     ///
     /// # Errors
     ///
-    /// Returns an RPC error if the group has no screen, or the preset cannot be applied or saved.
+    /// Returns an RPC error if the tracker can't take its group's exposure.
     ///
     /// Since: Unreleased.
-    pub async fn activate_screen_group(
+    pub async fn check_screens(&self) -> Result<(), RpcError> {
+        self.internal
+            .clone()
+            .check_screens(self.device.clone())
+            .await?;
+        Ok(())
+    }
+
+    /// Gives this tracker an exposure and gain of its own, whatever its group uses.
+    ///
+    /// # Errors
+    ///
+    /// Returns an RPC error if the values are out of range, or the tracker refuses them.
+    ///
+    /// Since: Unreleased.
+    pub async fn set_tracker_exposure(
         &self,
-        group: u32,
-        preset: Option<proto::TrackingExposurePreset>,
+        preset: proto::TrackingExposurePreset,
     ) -> Result<(), RpcError> {
         self.internal
             .clone()
-            .activate_screen_group(proto::ActivateScreenGroupRequest {
+            .set_tracker_exposure(proto::SetTrackerExposureRequest {
                 device: Some(self.device.clone()),
-                group: Some(group),
-                preset,
-                ..Default::default()
+                preset: Some(preset),
             })
             .await?;
         Ok(())

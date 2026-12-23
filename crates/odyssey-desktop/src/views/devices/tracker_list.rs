@@ -32,7 +32,9 @@ const LIST_MIN: f32 = 240.;
 const BULK_HEIGHT: f32 = 140.;
 const NOTICE_HEIGHT: f32 = 44.;
 const GROUP_WIDTH: f32 = 100.;
-const EXPOSURE_WIDTH: f32 = 96.;
+const EXPOSURE_WIDTH: f32 = 116.;
+/// How many group buttons there are in a room with one group.
+const SINGLE_GROUP: usize = 2;
 const BATTERY_WIDTH: f32 = 60.;
 const TRANSPORT_WIDTH: f32 = 76.;
 
@@ -209,7 +211,7 @@ impl DevicesView {
                         .text_color(p.fg_muted)
                         .child(match self.filter {
                             Filter::Group(_) if search.is_empty() => {
-                                "No connected tracker follows this group."
+                                "No connected tracker uses this group."
                             }
                             _ => "No device matches. Clear the search or select All.",
                         }),
@@ -467,7 +469,7 @@ impl DevicesView {
                     .child(name),
             )
         };
-        let groups = self.group_buttons("ticked", None, None, p, cx);
+        let groups = self.group_buttons("ticked", None, p, cx);
         let exposures =
             [ExposureMode::Group, ExposureMode::Fixed, ExposureMode::Auto].map(|mode| {
                 button(
@@ -511,37 +513,37 @@ impl DevicesView {
                                 })),
                         ),
                 )
-                .when(!groups.is_empty(), |bar| {
-                    bar.child(line("Move to").children(groups))
+                .when(groups.len() > SINGLE_GROUP, |bar| {
+                    bar.child(line("Group").children(groups))
                 })
                 .child(line("Exposure").children(exposures)),
         )
     }
 
-    /// A button for each group that has a screen. `one` is the tracker to move, or the ticked ones.
+    /// **Same as everyone**, and then a button for each group that has a screen. `one` is the
+    /// tracker to change with its own group, or `None` for the ticked ones.
     fn group_buttons(
         &self,
         id: &'static str,
-        one: Option<[u8; 6]>,
-        current: Option<u32>,
+        one: Option<([u8; 6], Option<u32>)>,
         p: &Palette,
         cx: &mut Context<'_, Self>,
     ) -> Vec<ui::Button> {
-        let groups: Vec<(u32, String)> = self
+        let groups: Vec<(Option<u32>, String)> = self
             .groups
             .read(cx)
             .groups()
             .iter()
             .filter(|group| !group.screen_ids.is_empty())
-            .map(|group| (group.id, group.name.clone()))
+            .map(|group| (Some(group.id), group.name.clone()))
             .collect();
-        groups
-            .into_iter()
+        std::iter::once((None, "Same as everyone".to_owned()))
+            .chain(groups)
             .map(|(group, name)| {
                 button(
-                    (id, group as usize),
+                    (id, group.map_or(usize::MAX, |group| group as usize)),
                     name,
-                    if current == Some(group) {
+                    if one.is_some_and(|(_, own)| own == group) {
                         ButtonKind::Selected
                     } else {
                         ButtonKind::Secondary
@@ -551,6 +553,7 @@ impl DevicesView {
                 .small()
                 .disabled(self.changing)
                 .on_click(cx.listener(move |this, _, _, cx| {
+                    let one = one.map(|(uuid, _)| uuid);
                     let uuids = one.map_or_else(|| this.ticked.clone(), |uuid| [uuid].into());
                     this.change(Change::Group(group), uuids, one, cx);
                 }))
@@ -567,11 +570,11 @@ impl DevicesView {
         let reply = self.groups.read(cx).view(uuid);
         let error = reply.and_then(|reply| reply.apply_error.clone());
         let known = reply.is_some();
-        let active = reply.and_then(|reply| reply.active_group);
-        let groups = self.group_buttons("follow-group", Some(uuid), active, p, cx);
-        // With one group, already in use, there is nothing to choose.
-        let offers_groups = known
-            && (groups.len() > 1 || (active.is_none() && !groups.is_empty()) || error.is_some());
+        let own = reply.and_then(|reply| reply.own_group);
+        let groups = self.group_buttons("follow-group", Some((uuid, own)), p, cx);
+        // With one group, there is nothing to choose.
+        let offers_groups =
+            known && (groups.len() > SINGLE_GROUP || own.is_some() || error.is_some());
         Some(
             ui::card(p)
                 .gap_3()

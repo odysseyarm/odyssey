@@ -265,7 +265,7 @@ impl Render for ScreensView {
             p,
             "Screens",
             Some(
-                "Sort your calibrated screens into groups. A tracker follows one group at a time. The screens in a group use the same marker power, exposure and gain."
+                "Sort your calibrated screens into groups. Every tracker uses the same group, unless you choose another one for it on Devices. The screens in a group use the same marker power, exposure, and gain."
                     .into(),
             ),
             children,

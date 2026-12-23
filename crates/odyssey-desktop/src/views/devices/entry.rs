@@ -31,8 +31,8 @@ pub(super) struct Entry {
 
 pub(super) const fn exposure_name(mode: ExposureMode) -> &'static str {
     match mode {
-        ExposureMode::Group => "From group",
-        ExposureMode::Fixed => "From tracker",
+        ExposureMode::Group => "Same as group",
+        ExposureMode::Fixed => "Only this tracker",
         ExposureMode::Auto => "Auto",
     }
 }

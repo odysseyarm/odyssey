@@ -5,7 +5,7 @@
 
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, AppContext as _, Context, Div, Entity, EventEmitter,
+    Animation, AnimationExt as _, AnyElement, AppContext as _, Context, Div, Entity,
     InteractiveElement as _, IntoElement as _, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled, Subscription, Window, div, pulsating_between, px,
 };
@@ -19,7 +19,7 @@ use crate::components::firmware_update::{
     FirmwareUpdateManager, UpdateTicker, device_firmware_update,
 };
 use crate::components::image_viewer::ImageViewer;
-use crate::components::sensor_settings::{OpenScreens, SensorSettings, TransportModePanel};
+use crate::components::sensor_settings::{SensorSettings, TransportModePanel};
 use crate::hub::Hub;
 use crate::runtime;
 use crate::theme::{MOTION_STATUS_PULSE, Palette};
@@ -59,8 +59,6 @@ pub(super) struct ConnectedDeviceRow {
     _subscriptions: Vec<Subscription>,
 }
 
-impl EventEmitter<OpenScreens> for ConnectedDeviceRow {}
-
 impl ConnectedDeviceRow {
     pub(super) fn new(
         device: Device,
@@ -84,9 +82,6 @@ impl ConnectedDeviceRow {
             // Battery and the net core reading arrive through the hub.
             cx.observe(&hub, |_, _, cx| cx.notify()),
             cx.observe(&manifest, |_, _, cx| cx.notify()),
-            cx.subscribe(&sensor_settings, |_, _, _: &OpenScreens, cx| {
-                cx.emit(OpenScreens);
-            }),
             cx.observe(&pairing, |_, _, cx| cx.notify()),
             cx.subscribe(&pairing, |this, _, _: &BondsChanged, cx| {
                 if let Some(bonds) = &this.bonds {
@@ -118,6 +113,10 @@ impl ConnectedDeviceRow {
             rename_pending: false,
             _subscriptions: subscriptions,
         }
+    }
+
+    pub(super) fn reread_exposure(&self, cx: &Context<'_, super::DevicesView>) {
+        self.sensor_settings.read(cx).reread_exposure();
     }
 
     pub(super) fn pairing(&self) -> Entity<PairingControls> {

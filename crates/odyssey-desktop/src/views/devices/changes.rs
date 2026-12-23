@@ -3,7 +3,7 @@
 
 use futures::StreamExt as _;
 use gpui::{Context, Div, IntoElement as _, ParentElement as _, Styled as _, div, px};
-use odyssey_hub_client::client::DeviceClient;
+use odyssey_hub_client::client::{Client, DeviceClient};
 use odyssey_hub_server_interface::ExposureMode;
 
 use super::DevicesView;
@@ -18,15 +18,21 @@ const AT_ONCE: usize = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Change {
-    /// Follow this group. The tracker keeps where it takes its exposure from.
-    Group(u32),
+    /// Always use this group, or the same as everyone. The tracker keeps where it takes its
+    /// exposure from.
+    Group(Option<u32>),
     Exposure(ExposureMode),
 }
 
 impl Change {
-    async fn apply(self, device: &DeviceClient) -> Result<(), String> {
+    async fn apply(
+        self,
+        uuid: [u8; 6],
+        client: &Client,
+        device: &DeviceClient,
+    ) -> Result<(), String> {
         match self {
-            Self::Group(id) => device.activate_screen_group(id, None).await,
+            Self::Group(id) => client.set_tracker_group(uuid, id).await,
             Self::Exposure(mode) => device.set_exposure_mode(mode).await,
         }
         .map_err(|error| error.to_string())
@@ -47,24 +53,24 @@ fn trackers(count: usize) -> String {
 }
 
 fn summary(change: Change, group: Option<&str>, changed: usize) -> String {
+    if changed == 0 {
+        return "Nothing changed.".to_owned();
+    }
     let who = trackers(changed);
+    let verb = |one: &'static str, more: &'static str| if changed == 1 { one } else { more };
     match change {
-        Change::Group(_) => {
-            let group = group.unwrap_or("the group");
-            if changed == 0 {
-                format!("No tracker had to move. They already follow {group}.")
-            } else {
-                format!("Moved {who} to {group}.")
-            }
+        Change::Group(None) => {
+            format!(
+                "{who} now {} the same group as everyone.",
+                verb("uses", "use")
+            )
         }
-        Change::Exposure(mode) => {
-            let mode = exposure_name(mode);
-            if changed == 0 {
-                format!("Nothing had to change. They already use {mode}.")
-            } else {
-                format!("Switched {who} to {mode}.")
-            }
-        }
+        Change::Group(Some(_)) => format!(
+            "{who} now always {} {}.",
+            verb("uses", "use"),
+            group.unwrap_or("that group")
+        ),
+        Change::Exposure(mode) => format!("Switched {who} to {}.", exposure_name(mode)),
     }
 }
 
@@ -86,12 +92,10 @@ impl DevicesView {
             };
             let before = match change {
                 // Choosing the group again is how to retry one that failed to apply.
-                Change::Group(id)
-                    if reply.active_group == Some(id) && reply.apply_error.is_none() =>
-                {
+                Change::Group(id) if reply.own_group == id && reply.apply_error.is_none() => {
                     continue;
                 }
-                Change::Group(_) => reply.active_group.map(Change::Group),
+                Change::Group(_) => Some(Change::Group(reply.own_group)),
                 Change::Exposure(mode) if reply.exposure_mode == mode as i32 => continue,
                 Change::Exposure(_) => ExposureMode::try_from(reply.exposure_mode)
                     .ok()
@@ -104,7 +108,7 @@ impl DevicesView {
             Change::Group(id) => groups
                 .groups()
                 .iter()
-                .find(|group| group.id == id)
+                .find(|group| Some(group.id) == id)
                 .map(|group| group.name.clone()),
             Change::Exposure(_) => None,
         };
@@ -159,7 +163,10 @@ impl DevicesView {
         cx.notify();
         let done = runtime::spawn(async move {
             futures::stream::iter(calls)
-                .map(|(uuid, change, device)| async move { (uuid, change.apply(&device).await) })
+                .map(|(uuid, change, device)| {
+                    let client = client.clone();
+                    async move { (uuid, change.apply(uuid, &client, &device).await) }
+                })
                 .buffer_unordered(AT_ONCE)
                 .filter_map(|(uuid, result)| async move { Some((uuid, result.err()?)) })
                 .collect::<Vec<_>>()
@@ -179,6 +186,9 @@ impl DevicesView {
                 let mut notice = notice(&failed, uuids.len());
                 notice.problem = this.failure_text(&failures, cx);
                 this.notice = Some(notice);
+                for row in this.rows.values() {
+                    row.read(cx).reread_exposure(cx);
+                }
                 cx.notify();
             });
         })
@@ -258,16 +268,20 @@ mod tests {
     #[test]
     fn the_message_says_how_many_trackers_changed() {
         assert_eq!(
-            summary(Change::Group(2), Some("Bay 2"), 12),
-            "Moved 12 trackers to Bay 2."
+            summary(Change::Group(Some(2)), Some("Bay 2"), 12),
+            "12 trackers now always use Bay 2."
+        );
+        assert_eq!(
+            summary(Change::Group(None), None, 1),
+            "1 tracker now uses the same group as everyone."
         );
         assert_eq!(
             summary(Change::Exposure(ExposureMode::Auto), None, 1),
             "Switched 1 tracker to Auto."
         );
         assert_eq!(
-            summary(Change::Group(2), Some("Bay 2"), 0),
-            "No tracker had to move. They already follow Bay 2."
+            summary(Change::Group(Some(2)), Some("Bay 2"), 0),
+            "Nothing changed."
         );
     }
 }

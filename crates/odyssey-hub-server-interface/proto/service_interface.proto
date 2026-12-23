@@ -44,7 +44,12 @@ service Internal {
   // ZeroResult event, which is false when there is nothing to put back.
   rpc UndoZeroChange(Device) returns (EmptyReply) {}
   rpc SubscribeScreenGroups(Device) returns (stream ScreenGroupsReply) {}
-  rpc ActivateScreenGroup(ActivateScreenGroupRequest) returns (EmptyReply) {}
+  // Makes this the group of every tracker that wasn't given its own.
+  rpc UseScreenGroup(UseScreenGroupRequest) returns (EmptyReply) {}
+  // Has one tracker always use a group, or the same as everyone.
+  rpc SetTrackerGroup(SetTrackerGroupRequest) returns (EmptyReply) {}
+  // Forgets which screens the tracker has seen, and retries its group's exposure if that failed.
+  rpc CheckScreens(Device) returns (EmptyReply) {}
   // Every screen group and calibrated screen, whether or not a tracker is connected.
   rpc SubscribeScreenGroupList(EmptyRequest) returns (stream ScreenGroupListReply) {}
   // Adds a screen group, or renames one and replaces its screens.
@@ -59,11 +64,11 @@ service Internal {
   rpc UndoRemoveScreenGroup(RemoveScreenGroupRequest) returns (EmptyReply) {}
   // Chooses where the tracker takes its exposure from. Saved for the tracker.
   rpc SetExposureMode(SetExposureModeRequest) returns (EmptyReply) {}
-  // Gives every tracker one exposure and gain for a group and has each take its exposure from its
-  // group. Trackers that aren't connected follow when they connect.
-  rpc ShareGroupExposure(ShareGroupExposureRequest) returns (ShareGroupExposureReply) {}
-  // Undoes ShareGroupExposure with what it replied. Trackers changed again since keep the change.
-  rpc UndoShareGroupExposure(GroupExposureUndo) returns (EmptyReply) {}
+  // Gives the tracker an exposure and gain of its own and has it use them.
+  rpc SetTrackerExposure(SetTrackerExposureRequest) returns (EmptyReply) {}
+  // Sets the exposure and gain of every tracker that takes them from this group. Trackers that
+  // aren't connected follow when they connect.
+  rpc SetGroupExposure(SetGroupExposureRequest) returns (EmptyReply) {}
   // Lets a calibration adjust the tracker's exposure and gain. The first reply is the setting at
   // the start. When the stream ends, the tracker gets that setting back.
   rpc HoldCalibrationExposure(Device) returns (stream ExposureState) {}
@@ -183,6 +188,7 @@ message ScreenGroupsReply {
   optional string apply_error = 5;
   ExposureMode exposure_mode = 6;
   optional uint32 active_group = 7; // Unset when no screen is calibrated.
+  optional uint32 own_group = 8; // Set when this tracker doesn't use the same group as everyone.
 }
 
 // Where a tracker takes its exposure and gain from. Every mode keeps the active group.
@@ -200,7 +206,7 @@ message SetExposureModeRequest {
 message ScreenGroup {
   MarkerPower power = 1;
   repeated uint32 screen_ids = 2;
-  // What this tracker uses, or in ScreenGroupListReply what every tracker shares.
+  // The exposure and gain of every tracker that takes them from this group.
   TrackingExposurePreset preset = 3;
   uint32 id = 4;
   string name = 5;
@@ -210,6 +216,8 @@ message ScreenGroupListReply {
   repeated ScreenGroup groups = 1;
   repeated CalibratedScreen screens = 2;
   repeated ExposureOverride exposure_overrides = 3;
+  optional uint32 active_group = 4; // The group in use. Unset when no screen is calibrated.
+  repeated TrackerGroup own_groups = 5;
 }
 
 // A tracker that doesn't take its exposure from its group, connected or not.
@@ -218,29 +226,10 @@ message ExposureOverride {
   ExposureMode mode = 2;
 }
 
-message ShareGroupExposureRequest {
-  uint32 group = 1;
-  TrackingExposurePreset preset = 2;
-}
-
-message ShareGroupExposureReply {
-  GroupExposureUndo undo = 1;
-  // Trackers that took their exposure from somewhere else before.
-  uint32 switched = 2;
-  uint32 switched_offline = 3; // How many of those aren't connected. They follow when they connect.
-  optional string problem = 4; // Which connected trackers didn't change, and why.
-}
-
-message GroupExposureUndo {
-  uint32 group = 1;
-  TrackingExposurePreset preset = 2; // What the group shared before, if anything.
-  repeated TrackerExposureUndo trackers = 3;
-}
-
-message TrackerExposureUndo {
+// A tracker that always uses its own group, connected or not.
+message TrackerGroup {
   bytes uuid = 1;
-  ExposureMode mode = 2;
-  TrackingExposurePreset preset = 3; // What the tracker had saved for the group, if anything.
+  uint32 group = 2;
 }
 
 message CalibratedScreen {
@@ -308,11 +297,23 @@ message MarkerView {
   repeated Vector2 spots = 1;
 }
 
-message ActivateScreenGroupRequest {
+message UseScreenGroupRequest {
+  uint32 group = 1;
+}
+
+message SetTrackerGroupRequest {
   Device device = 1;
-  MarkerPower power = 2; // Picks the first group with this marker power when `group` is unset.
-  TrackingExposurePreset preset = 3;
-  optional uint32 group = 4;
+  optional uint32 group = 2; // Unset uses the same group as everyone.
+}
+
+message SetGroupExposureRequest {
+  uint32 group = 1;
+  TrackingExposurePreset preset = 2;
+}
+
+message SetTrackerExposureRequest {
+  Device device = 1;
+  TrackingExposurePreset preset = 2;
 }
 
 enum DfuMode {

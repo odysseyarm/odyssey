@@ -48,11 +48,22 @@ impl HomeView {
         let groups = model.read(cx);
         let reply = groups.tracker()?.clone();
         let pending = groups.pending();
+        let active = groups.active();
         let error = groups.error().map(ToOwned::to_owned);
         let in_use = reply
             .groups
             .iter()
             .find(|group| Some(group.id) == reply.active_group);
+        let note = in_use.filter(|_| self.unfollowed_screen(cx).is_none()).map(|group| {
+            if reply.own_group == Some(group.id) {
+                format!(
+                    "The chosen tracker always uses {}. You can change that in its settings on Devices.",
+                    group.name
+                )
+            } else {
+                "Every tracker uses this group, unless you choose another one in its settings on Devices.".to_owned()
+            }
+        });
         // An error already says why the tracker follows nothing.
         let elsewhere = self.unfollowed_screen(cx).filter(|_| error.is_none()).map(|screen| {
             let others: Vec<&str> = usable(&reply.groups)
@@ -60,6 +71,10 @@ impl HomeView {
                 .map(|group| group.name.as_str())
                 .collect();
             match in_use {
+                Some(group) if reply.own_group == Some(group.id) => format!(
+                    "The chosen display isn't in {}, the group this tracker always uses. Change its group in its settings on Devices.",
+                    group.name
+                ),
                 Some(group) if !others.is_empty() => format!(
                     "The chosen display isn't in {}. To aim at it, select {}.",
                     group.name,
@@ -72,7 +87,7 @@ impl HomeView {
         let model = model.clone();
         let choices = usable(&reply.groups).map(|group| {
             let id = group.id;
-            let selected = reply.active_group == Some(id);
+            let selected = active == Some(id);
             let model = model.clone();
             button(
                 ("use-screen-group", id as usize),
@@ -89,7 +104,7 @@ impl HomeView {
             .on_click(move |_, _, cx| {
                 // Selecting the group in use again retries it.
                 if !selected || failed {
-                    model.update(cx, |groups, cx| groups.activate(id, None, cx));
+                    model.update(cx, |groups, cx| groups.use_group(id, cx));
                 }
             })
         });
@@ -98,12 +113,7 @@ impl HomeView {
                 .gap_3()
                 .child(ui::card_title(p, "3. Choose a screen group"))
                 .child(div().flex().flex_wrap().gap_2().children(choices))
-                .children(in_use.map(|_| {
-                    div()
-                        .text_sm()
-                        .text_color(p.fg_muted)
-                        .child("The tracker follows the screens in this group.")
-                }))
+                .children(note.map(|note| div().text_sm().text_color(p.fg_muted).child(note)))
                 .when_some(elsewhere, |card, text| {
                     card.child(div().text_sm().text_color(p.warning_ink).child(text))
                 })

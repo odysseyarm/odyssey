@@ -191,6 +191,18 @@ impl DeviceHandler {
         self.stream_timers.arm_resume();
     }
 
+    /// Changes the exposure and gain kept for the tracker the way this register write does.
+    async fn keep_register(&mut self, address: u8, data: u8) -> Result<(), String> {
+        match address {
+            GAIN_REGISTER => self.edit_own_exposure(|own| own.gain = data).await,
+            EXPOSURE_REGISTER => {
+                self.edit_own_exposure(|own| own.exposure_us = exposure_us(data))
+                    .await
+            }
+            _ => Ok(()),
+        }
+    }
+
     pub(super) async fn on_write_register(
         &mut self,
         port: u8,
@@ -204,16 +216,7 @@ impl DeviceHandler {
             && matches!(address, EXPOSURE_REGISTER | GAIN_REGISTER)
             && self.screen_groups.replaced_exposure().is_some()
         {
-            let result = self
-                .edit_own_exposure(|own| {
-                    if address == GAIN_REGISTER {
-                        own.gain = data;
-                    } else {
-                        own.exposure_us = exposure_us(data);
-                    }
-                })
-                .await;
-            let _ = reply.send(result);
+            let _ = reply.send(self.keep_register(address, data).await);
             return;
         }
         if port == 0
@@ -245,6 +248,11 @@ impl DeviceHandler {
             },
         )
         .await;
+        let result = match result {
+            // The tracker gets the kept pair back when it connects, so it has to match.
+            Ok(()) if port == 0 && bank == 0 => self.keep_register(address, data).await,
+            other => other,
+        };
         let _ = reply.send(result);
         self.stream_timers.arm_resume();
     }

@@ -133,24 +133,26 @@ pub(crate) fn screen_powers(screens: &Calibrations) -> Vec<ScreenPower> {
         .collect()
 }
 
-/// A group as clients see it, with the exposure and gain `tracker` uses for it: what it saved, or
-/// what every tracker shares.
-pub(crate) fn wire_group(
-    group: &ScreenGroup,
-    tracker: Option<&TrackerGroups>,
-) -> wire::ScreenGroup {
+/// The chosen group, or the first with a screen when that one is gone, has no screen, or nobody
+/// chose one.
+pub(crate) fn group_in_use(groups: &[ScreenGroup], chosen: Option<u32>) -> Option<&ScreenGroup> {
+    let mut usable = groups.iter().filter(|group| !group.screens.is_empty());
+    usable
+        .clone()
+        .find(|group| Some(group.id) == chosen)
+        .or_else(|| usable.next())
+}
+
+pub(crate) fn wire_group(group: &ScreenGroup) -> wire::ScreenGroup {
     wire::ScreenGroup {
         id: group.id,
         name: group.name.clone(),
         power: wire_power(group.marker_power).into(),
         screen_ids: group.screens.iter().copied().map(u32::from).collect(),
-        preset: tracker
-            .and_then(|tracker| tracker.preset(group.id))
-            .or(group.exposure)
-            .map(|preset| wire::TrackingExposurePreset {
-                exposure_us: u32::from(preset.exposure_us),
-                gain: u32::from(preset.gain),
-            }),
+        preset: group.exposure.map(|preset| wire::TrackingExposurePreset {
+            exposure_us: u32::from(preset.exposure_us),
+            gain: u32::from(preset.gain),
+        }),
     }
 }
 
@@ -175,12 +177,10 @@ pub(crate) fn wire_list(
     screens: &Calibrations,
 ) -> wire::ScreenGroupListReply {
     let screens = screen_powers(screens);
+    let resolved = groups.resolved(&screens);
     wire::ScreenGroupListReply {
-        groups: groups
-            .resolved(&screens)
-            .iter()
-            .map(|group| wire_group(group, None))
-            .collect(),
+        active_group: group_in_use(&resolved, groups.active()).map(|group| group.id),
+        groups: resolved.iter().map(wire_group).collect(),
         screens: screens
             .iter()
             .map(|(id, power)| wire::CalibratedScreen {
@@ -193,6 +193,13 @@ pub(crate) fn wire_list(
             .map(|(uuid, mode)| wire::ExposureOverride {
                 uuid: uuid.to_vec(),
                 mode: wire_mode(mode).into(),
+            })
+            .collect(),
+        own_groups: groups
+            .assigned()
+            .map(|(uuid, group)| wire::TrackerGroup {
+                uuid: uuid.to_vec(),
+                group,
             })
             .collect(),
     }

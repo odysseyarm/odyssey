@@ -1,19 +1,17 @@
-//! The exposure and gain saved in an ATS Lite1, and what uses them. The tracker's settings edit
-//! them and the Screens page shows them.
+//! The exposure and gain an ATS Lite1 uses, and whether its group, the tracker, or auto exposure
+//! sets them.
 
 use futures::StreamExt as _;
 use gpui::Div;
 use odyssey_hub_client::client::DeviceClient;
-use odyssey_hub_server_interface::{ExposureMode, ScreenGroupsReply};
+use odyssey_hub_server_interface::{ExposureMode, ScreenGroupsReply, TrackingExposurePreset};
 
-use super::registers::{NEAR_FIELD_PORT, Register, Registers, WIDE_FIELD_PORT};
+use super::registers::{NEAR_FIELD_PORT, Register, Registers};
 use crate::components::ui;
 use crate::theme::Palette;
 
 const EXPOSURE: Register = Register::new(0x00, 0x67);
 const GAIN: Register = Register::new(0x00, 0x68);
-const CONFIGURED_EXPOSURE: Register = Register::new(0xff, 0x67);
-const CONFIGURED_GAIN: Register = Register::new(0xff, 0x68);
 /// Register 0x68 accepts 1 to 8, and the sensor amplifies by 4x the value (PixArt, by email).
 pub(super) const PAG_GAIN_RANGE: core::ops::RangeInclusive<u8> = 1..=8;
 
@@ -48,25 +46,7 @@ pub(crate) async fn read_live_exposure(client: &DeviceClient) -> eros::Result<Ex
     Ok(ExposureGain { exposure_us, gain })
 }
 
-pub(super) async fn configured(client: &DeviceClient) -> eros::Result<ExposureGain> {
-    let registers = Registers::new(client, WIDE_FIELD_PORT);
-    let raw = registers.read(CONFIGURED_EXPOSURE).await?;
-    let gain = registers.read(CONFIGURED_GAIN).await?;
-    if raw & EXPOSURE_UNITS_MASK == 0 || !PAG_GAIN_RANGE.contains(&gain) {
-        eros::bail!("Invalid configured exposure or gain");
-    }
-    Ok(ExposureGain {
-        exposure_us: decode_exposure_us(raw),
-        gain,
-    })
-}
-
-/// Writes the tracker's own exposure and gain. While a screen group sets the exposure, the hub
-/// keeps them until the tracker leaves the group's.
-pub(super) async fn write_tracker_exposure(
-    client: &DeviceClient,
-    values: ExposureGain,
-) -> eros::Result<()> {
+async fn write_tracker_exposure(client: &DeviceClient, values: ExposureGain) -> eros::Result<()> {
     let registers = Registers::new(client, NEAR_FIELD_PORT);
     registers
         .write(EXPOSURE, encode_exposure(values.exposure_us))
@@ -88,22 +68,22 @@ pub(super) fn exposure_mode(reply: &ScreenGroupsReply, auto: Option<bool>) -> Ex
     }
 }
 
-pub(super) const fn mode_name(mode: ExposureMode) -> &'static str {
-    match mode {
-        ExposureMode::Group => "From group",
-        ExposureMode::Fixed => "From tracker",
-        ExposureMode::Auto => "Auto",
-    }
-}
-
 /// Marks a tracker that doesn't take its exposure from its group, so nobody has to remember it.
 pub(crate) fn override_badge(p: &Palette, mode: ExposureMode) -> Option<Div> {
     let text = match mode {
         ExposureMode::Group => return None,
-        ExposureMode::Fixed => "Exposure from tracker",
+        ExposureMode::Fixed => "Own exposure",
         ExposureMode::Auto => "Auto exposure",
     };
     Some(ui::badge(p, text))
+}
+
+/// The group a tracker uses, and the exposure it gives.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct SourceGroup {
+    pub(super) id: u32,
+    pub(super) name: String,
+    preset: Option<ExposureGain>,
 }
 
 /// Where a tracker's exposure comes from, and what it can come from.
@@ -111,9 +91,8 @@ pub(crate) fn override_badge(p: &Palette, mode: ExposureMode) -> Option<Div> {
 pub(super) struct ExposureSource {
     pub(super) mode: ExposureMode,
     /// What the camera used when this was read.
-    pub(super) live: ExposureGain,
-    /// The group the tracker follows, and whether it has a saved exposure.
-    pub(super) group: Option<(String, bool)>,
+    live: ExposureGain,
+    pub(super) group: Option<SourceGroup>,
     from_groups: bool,
     auto: bool,
 }
@@ -121,7 +100,7 @@ pub(super) struct ExposureSource {
 impl ExposureSource {
     /// Empty when the firmware offers no choice.
     pub(super) fn choices(&self) -> &'static [ExposureMode] {
-        match (self.from_groups, self.auto) {
+        match (self.from_groups && self.group.is_some(), self.auto) {
             (true, true) => &[ExposureMode::Group, ExposureMode::Fixed, ExposureMode::Auto],
             (true, false) => &[ExposureMode::Group, ExposureMode::Fixed],
             (false, true) => &[ExposureMode::Fixed, ExposureMode::Auto],
@@ -129,10 +108,38 @@ impl ExposureSource {
         }
     }
 
-    /// Whether the tracker's own exposure and gain are the ones to edit. While something else sets
-    /// them, a second pair of numbers only confuses.
-    pub(super) fn shows_own(&self) -> bool {
-        self.mode == ExposureMode::Fixed || self.choices().is_empty()
+    /// The group that a new exposure is saved for. `None` saves it for the tracker alone.
+    pub(super) fn shared_with(&self) -> Option<&SourceGroup> {
+        self.group
+            .as_ref()
+            .filter(|_| self.mode == ExposureMode::Group)
+    }
+
+    /// The exposure and gain to show.
+    pub(super) fn values(&self) -> ExposureGain {
+        self.shared_with()
+            .and_then(|group| group.preset)
+            .unwrap_or(self.live)
+    }
+
+    /// Saves the tracker's own exposure and gain, and has it use them.
+    pub(super) async fn save_own(
+        &self,
+        device: &DeviceClient,
+        preset: TrackingExposurePreset,
+    ) -> eros::Result<()> {
+        if self.from_groups {
+            device.set_tracker_exposure(preset).await?;
+            return Ok(());
+        }
+        // Older firmware takes them only through its registers, and keeps them only in flash.
+        let values = ExposureGain {
+            exposure_us: preset.exposure_us.try_into()?,
+            gain: preset.gain.try_into()?,
+        };
+        write_tracker_exposure(device, values).await?;
+        device.flash_settings().await?;
+        Ok(())
     }
 }
 
@@ -150,7 +157,16 @@ pub(super) async fn exposure_source(client: &DeviceClient) -> eros::Result<Expos
             .groups
             .iter()
             .find(|group| Some(group.id) == reply.active_group)
-            .map(|group| (group.name.clone(), group.preset.is_some())),
+            .map(|group| SourceGroup {
+                id: group.id,
+                name: group.name.clone(),
+                preset: group.preset.as_ref().and_then(|preset| {
+                    Some(ExposureGain {
+                        exposure_us: preset.exposure_us.try_into().ok()?,
+                        gain: preset.gain.try_into().ok()?,
+                    })
+                }),
+            }),
         from_groups: reply.presets_supported,
         auto: auto.is_some(),
     })
@@ -192,21 +208,36 @@ mod tests {
             assert_eq!(exposure_mode(&reply(supported, saved), auto), shown);
         }
 
-        let source = |mode, group, from_groups, auto| ExposureSource {
-            mode,
-            live: ExposureGain {
+        let (own, bay) = (
+            ExposureGain {
                 exposure_us: 4000,
                 gain: 4,
             },
-            group,
+            ExposureGain {
+                exposure_us: 800,
+                gain: 2,
+            },
+        );
+        let source = |mode, preset, from_groups, auto| ExposureSource {
+            mode,
+            live: own,
+            group: Some(SourceGroup {
+                id: 1,
+                name: "Bay 1".to_owned(),
+                preset,
+            }),
             from_groups,
             auto,
         };
-        let group = |saved| Some(("Living room".to_owned(), saved));
-        assert!(!source(ExposureMode::Group, group(true), true, true).shows_own());
-        assert!(!source(ExposureMode::Group, group(false), true, true).shows_own());
-        assert!(!source(ExposureMode::Auto, None, false, true).shows_own());
-        assert!(source(ExposureMode::Fixed, group(true), true, true).shows_own());
+        assert_eq!(
+            source(ExposureMode::Group, Some(bay), true, true).values(),
+            bay
+        );
+        assert_eq!(source(ExposureMode::Group, None, true, true).values(), own);
+        assert_eq!(
+            source(ExposureMode::Auto, Some(bay), true, true).values(),
+            own
+        );
         assert_eq!(
             source(ExposureMode::Fixed, None, false, false).choices(),
             []
@@ -215,6 +246,13 @@ mod tests {
             source(ExposureMode::Fixed, None, false, true).choices(),
             [ExposureMode::Fixed, ExposureMode::Auto],
             "older firmware can't use a group's",
+        );
+        let mut alone = source(ExposureMode::Fixed, None, true, true);
+        alone.group = None;
+        assert_eq!(
+            alone.choices(),
+            [ExposureMode::Fixed, ExposureMode::Auto],
+            "there is no group to follow",
         );
     }
 

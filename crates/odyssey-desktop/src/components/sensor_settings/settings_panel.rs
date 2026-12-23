@@ -8,7 +8,7 @@ use futures::channel::mpsc::{UnboundedSender, unbounded};
 use gpui::component::input::InputState;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AsyncWindowContext, Context, Div, Entity, EventEmitter, InteractiveElement as _, IntoElement,
+    AsyncWindowContext, Context, Div, Entity, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
     Subscription, Task, WeakEntity, Window, div, px,
 };
@@ -16,6 +16,7 @@ use odyssey_hub_client::client::Client;
 use odyssey_hub_common::device::Device;
 use odyssey_hub_server_interface::ExposureMode;
 
+use super::exposure_rows::{exposure_preset, exposure_rows};
 use super::field_issue::{FieldIssue, visible_issue};
 use super::general_config::{IMPACT_THRESHOLD_FIELD, SUPPRESS_FIELD};
 use super::number_field::{bind_text, number_row, push_text, row};
@@ -24,7 +25,7 @@ use super::pag_sensor_panel::PagPanel;
 use super::paj_sensor_panel::PajPanel;
 use super::product_ids::SensorFamily;
 use super::settings_form::{LoadTarget, SettingsForm, read_from_device, write_to_device};
-use super::tracker_exposure::{ExposureGain, ExposureSource, exposure_source, mode_name};
+use super::tracker_exposure::{ExposureSource, exposure_source};
 use crate::components::ui::{self, Button, ButtonKind, button};
 use crate::hub::HubHandle;
 use crate::runtime;
@@ -37,14 +38,10 @@ enum SettingsOperation {
     /// Finds out where the exposure comes from.
     ReadSource,
     ChooseSource(ExposureMode),
+    SaveExposure,
     Write(bool),
     RestoreDefaults,
 }
-
-/// Asks for the Screens page, which holds the exposure of each screen group.
-pub(crate) struct OpenScreens;
-
-impl EventEmitter<OpenScreens> for SensorSettings {}
 
 /// The "Camera and shot detection" disclosure of one device row.
 pub(crate) struct SensorSettings {
@@ -63,10 +60,12 @@ pub(crate) struct SensorSettings {
     paj_near_field: PajPanel,
     paj_wide_field: PajPanel,
     pag: PagPanel,
+    exposure: Entity<InputState>,
+    gain: Entity<InputState>,
     source: Option<ExposureSource>,
     source_failed: bool,
-    /// Why the last choice of where the exposure comes from didn't apply.
-    choice_error: Option<String>,
+    /// Why the last change to the exposure or where it comes from didn't apply.
+    exposure_error: Option<String>,
     _subscriptions: Vec<Subscription>,
     _queue_task: Task<()>,
 }
@@ -119,9 +118,11 @@ impl SensorSettings {
                 &mut subscriptions,
             ),
             pag: PagPanel::new(window, cx, &mut subscriptions),
+            exposure: bind_text(window, cx, &mut subscriptions, |f| &mut f.exposure_us),
+            gain: bind_text(window, cx, &mut subscriptions, |f| &mut f.gain),
             source: None,
             source_failed: false,
-            choice_error: None,
+            exposure_error: None,
             _subscriptions: subscriptions,
             _queue_task: queue_task,
         };
@@ -178,30 +179,38 @@ impl SensorSettings {
         self.paj_wide_field
             .push(&self.form.paj_wide_field, window, cx);
         self.pag.push(&self.form.pag, window, cx);
+        self.push_exposure(window, cx);
     }
 
     /// Moves the form's exposure and gain `step` rungs along the brightness scale. Empty or
     /// invalid fields start from the setting a tracker ships with.
     fn step_brightness(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
         use crate::views::calibrate::manual::brightness::{LADDER, nearest};
-        let exposure = self.form.pag.exposure_us.trim().parse::<u16>();
-        let gain = self.form.pag.gain.trim().parse::<u8>();
+        let exposure = self.form.exposure_us.trim().parse::<u16>();
+        let gain = self.form.gain.trim().parse::<u8>();
         let next = nearest(exposure.unwrap_or(4000), gain.unwrap_or(4))
             .saturating_add_signed(step)
             .min(LADDER.len() - 1);
         let (exposure_us, gain) = LADDER[next];
-        self.fill_exposure(ExposureGain { exposure_us, gain }, window, cx);
-    }
-
-    fn fill_exposure(&mut self, values: ExposureGain, window: &mut Window, cx: &mut Context<Self>) {
-        self.form.pag.exposure_us = values.exposure_us.to_string();
-        self.form.pag.gain = values.gain.to_string();
+        self.form.exposure_us = exposure_us.to_string();
+        self.form.gain = gain.to_string();
         self.form.edited = true;
-        self.pag.push(&self.form.pag, window, cx);
+        self.push_exposure(window, cx);
         cx.notify();
     }
 
-    fn action(&self, name: &str, label: &'static str, kind: ButtonKind, p: &Palette) -> Button {
+    fn push_exposure(&self, window: &mut Window, cx: &mut Context<Self>) {
+        push_text(&self.exposure, &self.form.exposure_us, window, cx);
+        push_text(&self.gain, &self.form.gain, window, cx);
+    }
+
+    fn action(
+        &self,
+        name: &str,
+        label: impl Into<SharedString>,
+        kind: ButtonKind,
+        p: &Palette,
+    ) -> Button {
         button(
             SharedString::from(format!("sensor-{name}-{}", self.key)),
             label,
@@ -212,101 +221,105 @@ impl SensorSettings {
         .disabled(self.form.loading)
     }
 
-    /// Where the exposure and gain come from. A choice applies and is saved at once, so it needs
-    /// none of the buttons that save the fields.
-    fn exposure_choice(&self, p: &Palette, cx: &mut Context<Self>) -> Div {
-        let note = |text: String| div().text_xs().text_color(p.fg_muted).child(text);
+    /// Where the exposure and gain come from, and their values. Both have their own buttons,
+    /// because they can belong to the group instead of the tracker.
+    fn exposure(&self, show_issues: bool, p: &Palette, cx: &mut Context<Self>) -> Div {
         let Some(source) = &self.source else {
-            return div().when(self.source_failed, |choice| {
-                choice.child(note(
-                    "Couldn't read where the exposure comes from. Select Reload settings to try again."
-                        .into(),
-                ))
+            return div().when(self.source_failed, |field| {
+                field.child(
+                    div()
+                        .text_xs()
+                        .text_color(p.fg_muted)
+                        .child("Couldn't read the exposure. Select Reload settings to try again."),
+                )
             });
         };
-        let choices = source.choices();
-        if choices.is_empty() {
-            return div();
-        }
-        let live = format!("{} µs · Gain {}", source.live.exposure_us, source.live.gain);
-        let about = match (source.mode, &source.group) {
-            (ExposureMode::Group, Some((name, true))) => {
-                format!("{name} sets them: {live}.")
-            }
-            (ExposureMode::Group, Some((name, false))) => {
-                format!("No exposure is saved for {name} yet, so the tracker uses its own: {live}.")
-            }
-            (ExposureMode::Group, None) => {
-                format!("The tracker uses its own until it follows a screen group: {live}.")
-            }
-            (ExposureMode::Auto, _) => {
-                format!("The tracker adjusts them itself: {live} when last read.")
-            }
-            (ExposureMode::Fixed, _) => "The tracker uses the values below.".into(),
-        };
-        let buttons = choices.iter().map(|&mode| {
-            let kind = if mode == source.mode {
-                ButtonKind::Selected
-            } else {
-                ButtonKind::Secondary
-            };
-            let id = match mode {
-                ExposureMode::Group => "exposure-group",
-                ExposureMode::Fixed => "exposure-tracker",
-                ExposureMode::Auto => "exposure-auto",
-            };
-            self.action(id, mode_name(mode), kind, p)
-                .on_click(cx.listener(move |this, _, _, _| {
-                    this.send(SettingsOperation::ChooseSource(mode));
-                }))
-        });
-        let field = div()
+        let auto = source.mode == ExposureMode::Auto;
+        let choices: Vec<Button> = source
+            .choices()
+            .iter()
+            .map(|&mode| {
+                let kind = if mode == source.mode {
+                    ButtonKind::Selected
+                } else {
+                    ButtonKind::Secondary
+                };
+                let (id, label) = match (mode, &source.group) {
+                    (ExposureMode::Group, Some(group)) => {
+                        ("exposure-group", format!("Same as {}", group.name))
+                    }
+                    (ExposureMode::Group, None) => ("exposure-group", "Same as group".into()),
+                    (ExposureMode::Fixed, _) => ("exposure-tracker", "Only this tracker".into()),
+                    (ExposureMode::Auto, _) => ("exposure-auto", "Auto".into()),
+                };
+                self.action(id, label, kind, p)
+                    .on_click(cx.listener(move |this, _, _, _| {
+                        this.send(SettingsOperation::ChooseSource(mode));
+                    }))
+            })
+            .collect();
+        let choice = div()
             .flex()
             .flex_col()
             .gap_1p5()
-            .child(div().flex().flex_wrap().gap_2().children(buttons))
-            .children(self.choice_error.clone().map(|error| {
-                // Beside the choice, because the panel's status line can be out of view.
-                div().text_xs().text_color(p.danger_ink).child(error)
-            }))
-            .child(note(about))
-            .when(source.mode == ExposureMode::Auto, |field| {
+            .child(div().flex().flex_wrap().gap_2().children(choices))
+            .when(auto, |field| {
                 field.child(ui::experimental(
                     p,
                     "Auto exposure can make tracking stutter.",
                 ))
-            })
-            .when(source.mode == ExposureMode::Group, |field| {
-                field.child(
-                    div().flex().child(
-                        self.action("screens", "Open screen groups", ButtonKind::Ghost, p)
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(OpenScreens))),
-                    ),
-                )
             });
-        div().py_1().child(row("Exposure and gain", field, p))
-    }
-
-    /// Whether the fields for the tracker's own exposure and gain show.
-    fn shows_own_exposure(&self) -> bool {
-        self.source
-            .as_ref()
-            .map_or(self.source_failed, ExposureSource::shows_own)
-    }
-
-    /// Quick changes to the exposure and gain.
-    fn exposure_tools(&self, p: &Palette, cx: &mut Context<Self>) -> Div {
         let step = |id: &str, label: &'static str, step: isize| {
             self.action(id, label, ButtonKind::Secondary, p).on_click(
                 cx.listener(move |this, _, window, cx| this.step_brightness(step, window, cx)),
             )
         };
-        div()
+        let save = source.shared_with().map_or_else(
+            || "Save for this tracker".to_owned(),
+            |group| format!("Save for {}", group.name),
+        );
+        let valid = exposure_preset(&self.form.exposure_us, &self.form.gain).is_ok();
+        let tools = div()
             .flex()
             .flex_wrap()
             .gap_2()
             .child(step("dimmer", "Dimmer", -1))
             .child(step("brighter", "Brighter", 1))
+            .child(
+                self.action("exposure-save", save, ButtonKind::Secondary, p)
+                    .disabled(self.form.loading || !valid)
+                    .on_click(
+                        cx.listener(|this, _, _, _| this.send(SettingsOperation::SaveExposure)),
+                    ),
+            );
+        div()
+            .flex()
+            .flex_col()
+            .gap_1p5()
+            .py_1()
+            .when(!source.choices().is_empty(), |field| {
+                field.child(row("Exposure from", choice, p))
+            })
+            .child(exposure_rows(
+                &self.exposure,
+                &self.gain,
+                show_issues,
+                auto,
+                p,
+                cx,
+            ))
+            .when(!auto, |field| field.child(row("", tools, p)))
+            // Beside the fields, because the panel's status line can be out of view.
+            .children(
+                self.exposure_error
+                    .clone()
+                    .map(|error| row("", div().text_xs().text_color(p.danger_ink).child(error), p)),
+            )
+    }
+
+    /// Reads the exposure again after the tracker's group changed.
+    pub(crate) fn reread_exposure(&self) {
+        self.send(SettingsOperation::ReadSource);
     }
 
     /// Settings that rarely need a change. A bad value opens them, because it blocks saving.
@@ -489,16 +502,12 @@ impl SensorSettings {
                 ))
                 .into_any_element(),
             Some(SensorFamily::Pag) => {
-                let choice = self.exposure_choice(palette, cx);
-                let own_exposure = self
-                    .shows_own_exposure()
-                    .then(|| self.exposure_tools(palette, cx));
+                let exposure = self.exposure(show_issues, palette, cx);
                 self.pag
                     .render(
                         &self.form.pag,
                         show_issues,
-                        choice,
-                        own_exposure,
+                        exposure,
                         |has_issue, rows| self.advanced("camera", has_issue, rows, palette, cx),
                         palette,
                     )
@@ -656,9 +665,15 @@ async fn run_operation(
                     }
                 };
                 this.source_failed = this.source.is_none();
-                if !this.shows_own_exposure() {
-                    this.form.discard_own_exposure();
-                    this.pag.push(&this.form.pag, window, cx);
+                let auto = this
+                    .source
+                    .as_ref()
+                    .is_some_and(|source| source.mode == ExposureMode::Auto);
+                if let Some(source) = &this.source
+                    && (auto || !this.form.exposure_edited())
+                {
+                    this.form.show_exposure(source.values());
+                    this.push_exposure(window, cx);
                 }
                 cx.notify();
             })
@@ -669,7 +684,7 @@ async fn run_operation(
                 .update(cx, |this, cx| {
                     this.form.loading = true;
                     this.form.status = OpStatus::Busy("Changing the exposure…".into());
-                    this.choice_error = None;
+                    this.exposure_error = None;
                     cx.notify();
                     Some(SensorSettings::hub_client(cx)?.device(this.target.device.clone()))
                 })
@@ -689,9 +704,63 @@ async fn run_operation(
                         tracing::warn!("Could not change where the exposure comes from: {error}");
                         let failure = rpc_failure("change where the exposure comes from", &error);
                         if let OpStatus::Failed { summary, .. } = &failure {
-                            this.choice_error = Some(summary.clone());
+                            this.exposure_error = Some(summary.clone());
                         }
                         failure
+                    }
+                };
+                this.send(SettingsOperation::ReadSource);
+                cx.notify();
+            })
+            .ok()
+        }
+        SettingsOperation::SaveExposure => {
+            let job = this
+                .update(cx, |this, cx| {
+                    let source = this.source.clone()?;
+                    let preset = exposure_preset(&this.form.exposure_us, &this.form.gain).ok()?;
+                    this.form.loading = true;
+                    this.form.status = OpStatus::Busy("Saving the exposure…".into());
+                    this.exposure_error = None;
+                    cx.notify();
+                    let client = SensorSettings::hub_client(cx);
+                    Some((client, this.target.device.clone(), source, preset))
+                })
+                .ok()?;
+            let Some((client, device, source, preset)) = job else {
+                return Some(());
+            };
+            let saved = match client {
+                Some(client) => runtime::spawn(async move {
+                    match source.shared_with() {
+                        Some(group) => client
+                            .set_group_exposure(group.id, preset)
+                            .await
+                            .map_err(|error| error.to_string()),
+                        None => source
+                            .save_own(&client.device(device), preset)
+                            .await
+                            .map_err(|error| error.to_string()),
+                    }
+                })
+                .await
+                .unwrap_or_else(|error| Err(error.to_string())),
+                None => Err("Odyssey isn't ready yet. Wait a moment and try again.".into()),
+            };
+            this.update(cx, |this, cx| {
+                this.form.loading = false;
+                this.form.status = match saved {
+                    Ok(()) => {
+                        this.form.forget_exposure();
+                        OpStatus::Done("Exposure saved".into())
+                    }
+                    Err(error) => {
+                        tracing::warn!("Could not save the exposure: {error}");
+                        this.exposure_error = Some(error.clone());
+                        OpStatus::Failed {
+                            summary: "Couldn't save the exposure.".into(),
+                            detail: Some(error),
+                        }
                     }
                 };
                 this.send(SettingsOperation::ReadSource);
@@ -702,9 +771,6 @@ async fn run_operation(
         SettingsOperation::RestoreDefaults => this
             .update_in(cx, |this, window, cx| {
                 this.form.restore_defaults(this.target.tunable_sensors());
-                if !this.shows_own_exposure() {
-                    this.form.discard_own_exposure();
-                }
                 this.push_all(window, cx);
                 cx.notify();
             })
@@ -716,7 +782,7 @@ async fn run_operation(
                     let client = SensorSettings::hub_client(cx);
                     let target = this.target.clone();
                     let job = this.form.start_load(&target, client, sensors_only);
-                    this.choice_error = None;
+                    this.exposure_error = None;
                     cx.notify();
                     job
                 })
