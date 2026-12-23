@@ -1,7 +1,7 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use nalgebra::{Matrix3, Point3, UnitQuaternion};
-use odyssey_autocalib::session::{load_calibration, save_calibration};
+use odyssey_autocalib::session::{corrections, load_calibration, save_calibration};
 use odyssey_common::ScreenCalibration;
 use odyssey_hub_common::config::{self, MonitorKey};
 
@@ -69,6 +69,13 @@ async fn save_scenarios() {
             .homography,
         calibration(2.0).homography
     );
+    let history = corrections(&dir, 0).expect("history is readable");
+    assert_eq!(
+        history.len(),
+        1,
+        "only the finished save adds to the history"
+    );
+    assert_eq!(history[0].previous.homography, original.homography);
 }
 
 #[test]

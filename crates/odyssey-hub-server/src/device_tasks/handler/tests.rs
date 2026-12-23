@@ -899,6 +899,33 @@ async fn zero_scenarios() {
         **harness.context.screen_calibrations.load(),
         reloaded.calibrations
     );
+
+    // A boresighted tracker has an offset of zero, which is a measurement like any other.
+    for translation in [Some(Translation3::identity()), None] {
+        harness
+            .send(DeviceTaskMessage::Zero(
+                translation,
+                Point2::new(0.5, 0.5),
+                Some(event),
+            ))
+            .await;
+        assert!(matches!(
+            harness.next_device_event().await,
+            DeviceEventKind::ZeroResult(true)
+        ));
+        let (reply, answer) = oneshot::channel();
+        harness.send(DeviceTaskMessage::GetSightOffset(reply)).await;
+        assert_eq!(answer.await.unwrap().unwrap(), Some([0.0, 0.0]));
+    }
+    harness.send(DeviceTaskMessage::SaveZero).await;
+    assert!(matches!(
+        harness.next_device_event().await,
+        DeviceEventKind::SaveZeroResult(true)
+    ));
+    let disk = odyssey_hub_common::config::device_offsets_async()
+        .await
+        .into_value();
+    assert_eq!(disk[&UUID].translation, Translation3::identity());
 }
 
 fn stops_a_stream(action: StreamAction) -> bool {
