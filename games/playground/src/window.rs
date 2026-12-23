@@ -30,6 +30,8 @@ const REACH_MAX: Vec3 = Vec3::new(1.1, 0.75, 4.5);
 #[derive(Resource, Debug, Clone, Copy)]
 pub(crate) struct Eye {
     pub(crate) position: Vec3,
+    /// Scene units per world unit. The lagoon is built in world units and the ranges in meters.
+    pub(crate) unit: f32,
     average: Vec3,
     velocity: Vec3,
     gliding: bool,
@@ -37,18 +39,27 @@ pub(crate) struct Eye {
 
 impl Default for Eye {
     fn default() -> Self {
-        Self {
-            position: DESIGN_EYE,
-            average: DESIGN_EYE,
-            velocity: Vec3::ZERO,
-            gliding: false,
-        }
+        Self::at(DESIGN_EYE, 1.0)
     }
 }
 
 impl Eye {
-    pub(crate) fn follow(&mut self, wanted: Vec3, slack: f32, seconds: f32) {
-        let goal = wanted.clamp(REACH_MIN, REACH_MAX);
+    pub(crate) const fn at(position: Vec3, unit: f32) -> Self {
+        Self {
+            position,
+            unit,
+            average: position,
+            velocity: Vec3::ZERO,
+            gliding: false,
+        }
+    }
+
+    /// The same point in scene units.
+    pub(crate) fn in_scene(&self) -> Vec3 {
+        self.position * self.unit
+    }
+
+    pub(crate) fn follow(&mut self, goal: Vec3, slack: f32, seconds: f32) {
         self.average = self.average.lerp(goal, 1.0 - (-FOLLOW * seconds).exp());
         let away = self.position.distance(self.average);
         self.gliding = away > slack || (self.gliding && away > slack * SETTLED);
@@ -64,6 +75,10 @@ impl Eye {
         self.position = self.average + (offset + push) * decay;
         self.velocity = (self.velocity - push * stiffness) * decay;
     }
+}
+
+pub(crate) fn within_lagoon(eye: Vec3) -> Vec3 {
+    eye.clamp(REACH_MIN, REACH_MAX)
 }
 
 /// The point on the glass at `aim`, a fraction of the screen from its top-left corner.
@@ -177,7 +192,7 @@ mod tests {
     fn the_view_never_reaches_the_glass() {
         let mut eye = Eye::default();
         for _ in 0..500 {
-            eye.follow(Vec3::new(9.0, 9.0, 0.0), 0.0, 0.016);
+            eye.follow(within_lagoon(Vec3::new(9.0, 9.0, 0.0)), 0.0, 0.016);
         }
         assert!(
             eye.position.distance(Vec3::new(1.1, 0.75, 0.9)) < 1e-3,

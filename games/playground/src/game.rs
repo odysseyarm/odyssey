@@ -4,6 +4,7 @@ use bevy::prelude::*;
 use bevy::window::{Monitor, MonitorSelection, OnMonitor, WindowMode};
 
 use crate::players::{Hub, Shooter, Shot, View};
+use crate::range;
 use crate::rules::{Event, Mode, Round, Rules};
 use crate::scene::{self, Kit, TargetBody};
 use crate::settings::{Setting, Settings};
@@ -20,6 +21,7 @@ pub(crate) enum Screen {
     Connection,
     Settings,
     Playing,
+    Range,
     Results,
     /// Asks before quitting, because a stray shot can hit the button.
     Quit,
@@ -30,6 +32,8 @@ pub(crate) enum Action {
     Open(Screen),
     Play(Mode),
     Step(Setting, bool),
+    /// Handled in `range`.
+    Range(range::Command),
     Quit,
 }
 
@@ -57,8 +61,13 @@ fn leave_with_escape(
     screen: Res<State<Screen>>,
     mut next: ResMut<NextState<Screen>>,
 ) {
-    if keys.just_pressed(KeyCode::Escape) && *screen.get() != Screen::Title {
-        next.set(Screen::Title);
+    if !keys.just_pressed(KeyCode::Escape) {
+        return;
+    }
+    match screen.get() {
+        Screen::Title => {}
+        Screen::Range => next.set(Screen::Games),
+        _ => next.set(Screen::Title),
     }
 }
 
@@ -96,6 +105,7 @@ fn act(
                     *settings = changed;
                 }
             }
+            Action::Range(_) => {}
             Action::Quit => {
                 exit.write(AppExit::Success);
             }
@@ -157,10 +167,13 @@ fn play(
             &mut commands,
             &kit,
             &mut materials,
-            shot.from,
-            eye.position,
-            &path,
-            color,
+            scene::Flight {
+                from: shot.from,
+                eye: eye.position,
+                color,
+                range: None,
+            },
+            &scene::above_water(&path),
         );
         for splash in &path.splashes {
             frame.splash(*splash, 0.5);

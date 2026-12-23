@@ -1,10 +1,12 @@
-//! Odyssey Playground: small games in a ray-traced lagoon behind the glass of the player's screen.
+//! Odyssey Playground: small games in a ray-traced lagoon behind the glass of the player's
+//! screen, and a shooting range.
 
 mod game;
 mod hub;
 mod optics;
 mod plates;
 mod players;
+mod range;
 mod rules;
 mod scene;
 mod settings;
@@ -36,6 +38,7 @@ fn main() -> AppExit {
         trace::TracePlugin,
         players::PlayersPlugin,
         game::GamePlugin,
+        range::RangePlugin,
         scene::ScenePlugin,
         ui::UiPlugin,
         sound::SoundPlugin,

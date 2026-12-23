@@ -1,8 +1,9 @@
 # Odyssey Playground
 
 The `games/playground/` directory contains Odyssey Playground, one app that holds small
-games for Odyssey trackers. It draws a lagoon behind the glass of the player's screen,
-and any number of people can play. Choose **Play** to pick a game:
+games for Odyssey trackers, and a shooting range. The small games take place in a lagoon
+behind the glass of the player's screen. Any number of people can play. Choose **Play**
+to pick a game:
 
 - **Skim** is a 60-second round. Targets float, sink, hide behind pillars, or show only
   in the water's reflection.
@@ -10,6 +11,8 @@ and any number of people can play. Choose **Play** to pick a game:
   to 10. The round ends when everyone has shot, or when nobody has shot for 30 seconds.
   Plates are sized from the calibrated screen and the player who stands farthest away.
   Players share a plate only when their own would be too small.
+- **Range** is an indoor and an outdoor range for practice. It has no score to beat and no
+  time limit. See [Shoot on the range](#shoot-on-the-range).
 
 It is a separate Cargo workspace built on Bevy, so Odyssey Desktop does not depend
 on Bevy.
@@ -32,6 +35,27 @@ tracker, play with the mouse, and press **A** and **D** to lean.
 Ray tracing needs a GPU and driver with ray query support. The game uses plain
 rendering on other GPUs. To log how long the GPU spends on each frame, add `-- --timing`
 to the command.
+
+## Shoot on the range
+
+The bars at the bottom of the screen hold every control. A shot, a click, or the key
+shown on the button works each one.
+
+| Control | Key | Effect |
+|---|---|---|
+| Paper, Steel | X | Paper shows a scored B27 target, the hits of each tracker, and the size of their group. Steel targets stand up by themselves. Shoot the red ones and leave the blue ones. |
+| 3 yd, 7 yd, 15 yd | 1, 2, 3 | Sets the distance of the paper target. |
+| Match my distance | R | Moves the paper target as the player walks, so that it always looks the same size to them. It is available with a tracker while **True size** is off. |
+| Indoor, Outdoor | F5 | Changes the range. |
+| Day, Night | F6 | Turns the lights off at night. Each tracker then has a flashlight. |
+| True size | T | Draws the range from the player's eye, so that a target looks as large as a real one at that distance. |
+| Crosshairs | F3 | Shows the crosshairs. |
+| Zero target | F4 | Shows a target at the center of the screen. |
+| Clear | F2 | Removes the holes. |
+| Hide | F1 | Hides the controls. |
+
+**Zero** waits 3 seconds, and then zeroes that tracker at the center of the screen.
+**Reset zero** removes the zero. The period key fires a test shot.
 
 ## Play with simulated trackers
 
@@ -70,3 +94,11 @@ the difference.
 
 The [game design rules](../../docs/design/games.md) explain the sizes, colors, and
 behavior the game follows.
+
+## Credits
+
+The outdoor range uses these CC0 assets from [Poly Haven](https://polyhaven.com):
+
+- Aerial Grass Rock by Rob Tuytel (`grass.jpg`, `grass_normal.jpg`)
+- Forest Ground 01 by Rob Tuytel (`dirt.jpg`, `dirt_normal.jpg`)
+- Kloofendal 48d Partly Cloudy (Pure Sky) by Greg Zaal and Jarod Guest (`sky.hdr`)

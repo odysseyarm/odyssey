@@ -9,10 +9,11 @@ use odyssey_hub_common::events::{Pose, TrackingEvent};
 use crate::game::Screen;
 use crate::hub::{Link, Update as HubUpdate, Uuid};
 use crate::plates::Sight;
+use crate::range::Range;
 use crate::rules::{DESIGN_EYE, Mode, Round};
 use crate::settings::Settings;
 use crate::theme;
-use crate::window::{Eye, WIDTH};
+use crate::window::{Eye, WIDTH, within_lagoon};
 
 /// A tracker that has sent no aim for this long is not aimed at the screen.
 const AIM_TIMEOUT: f32 = 0.5;
@@ -36,7 +37,14 @@ const TRACER_BACK: f32 = 0.5;
 /// `TRACER_DROP`.
 const TRACER_SIDE: f32 = 0.25;
 
-/// Whose eyes the scene is drawn for.
+/// The view of a range without a tracker or without true size. It is nearer than the lagoon's,
+/// so that a wide part of the range fits.
+const RANGE_EYE: Vec3 = Vec3::new(0.0, 0.08, 1.1);
+/// Meters per world unit in a range when the size of the screen is unknown or not used.
+const RANGE_UNIT: f32 = 0.75;
+/// Lowest eye in a range, in meters from the center of the screen. The floor is below it.
+const RANGE_LOWEST: f32 = -1.0;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum View {
     /// The mouse plays alone, and A and D lean.
@@ -46,7 +54,7 @@ pub(crate) enum View {
     Still,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Shooter {
     Mouse,
     Tracker(Uuid),
@@ -74,6 +82,8 @@ pub(crate) struct Tracker {
     /// Tracking events per second, averaged.
     pub(crate) rate: f32,
     pub(crate) shots: u32,
+    /// The result of the last zero, and the seconds since.
+    pub(crate) zeroed: Option<(bool, f32)>,
 }
 
 impl Tracker {
@@ -212,8 +222,42 @@ impl Hub {
         self.glass.zip(recent.latest)
     }
 
-    /// Where the scene should be seen from. `lean` is the keyboard's, from -1 to 1.
-    /// `None` holds the view where it is.
+    /// Distance of the first player's sights from the screen, in meters.
+    pub(crate) fn standing(&self) -> Option<f32> {
+        let latest = self.trackers.iter().find_map(|tracker| tracker.latest);
+        latest.map(|tracking| tracking.aim_pose.translation.z)
+    }
+
+    /// Eye and slack for a range, in world units. With true size it has the real distance, also
+    /// when the view stays centered for a group. `None` holds the view where it is.
+    fn range_eye(&self, settings: &Settings, true_size: bool, lean: f32) -> (Option<Vec3>, f32) {
+        let known = self.glass.zip(self.standing()).filter(|_| true_size);
+        let Some((glass, standing)) = known else {
+            let alone = f32::from(u8::from(self.view(settings) == View::Keyboard));
+            return (
+                Some(RANGE_EYE + Vec3::X * KEYBOARD_LEAN * lean * alone),
+                0.0,
+            );
+        };
+        let unit = glass.size.x / WIDTH;
+        let reach = settings.eye_distance as f32 / 100.0;
+        let slack = VIEW_SLACK * standing / unit;
+        let centered = Vec3::new(0.0, RANGE_EYE.y, (standing + reach) / unit);
+        let eye = match self.viewer(settings) {
+            Some((_, tracking)) if !near_screen(&tracking) => return (None, slack),
+            Some((glass, tracking)) => {
+                let eye = glass.eye(&tracking, reach);
+                let strength = settings.window_effect as f32 / 100.0;
+                centered.with_z(eye.z).lerp(eye, strength)
+            }
+            None => centered,
+        };
+        let lowest = Vec3::new(f32::MIN, RANGE_LOWEST / unit, 0.2);
+        (Some(eye.max(lowest)), slack)
+    }
+
+    /// The point to draw the scene from. `lean` is the keyboard's, from -1 to 1. `None` holds the
+    /// view where it is.
     fn eye(&self, settings: &Settings, lean: f32) -> Option<Vec3> {
         if self.view(settings) == View::Keyboard {
             return Some(DESIGN_EYE + Vec3::X * KEYBOARD_LEAN * lean);
@@ -322,6 +366,9 @@ fn read_hub(
         tracker.silent += seconds;
         tracker.away += seconds;
         tracker.rate -= tracker.rate * seconds.min(1.0);
+        if let Some((_, since)) = &mut tracker.zeroed {
+            *since += seconds;
+        }
     }
     for update in link.iter().flat_map(|link| link.drain()) {
         match update {
@@ -350,12 +397,18 @@ fn read_hub(
                             away: f32::INFINITY,
                             rate: 0.0,
                             shots: 0,
+                            zeroed: None,
                         });
                         hub.trackers.len() - 1
                     });
                     let tracker = &mut hub.trackers[index];
                     tracker.wireless = device.events_transport == EventsTransport::Bluetooth;
                     tracker.gate = device.gate;
+                }
+            }
+            HubUpdate::Zeroed(uuid, worked) => {
+                if let Some(tracker) = hub.trackers.iter_mut().find(|t| t.uuid == uuid) {
+                    tracker.zeroed = Some((worked, 0.0));
                 }
             }
             HubUpdate::Tracking(uuid, tracking) => {
@@ -410,17 +463,27 @@ fn move_eye(
     time: Res<Time>,
     screen: Res<State<Screen>>,
     round: Option<Res<Round>>,
+    range: Res<Range>,
     mut eye: ResMut<Eye>,
 ) {
     let held = |key| f32::from(u8::from(keys.pressed(key)));
     let lean = held(KeyCode::KeyD) - held(KeyCode::KeyA);
-    let steady = *screen.get() == Screen::Playing && round.is_some_and(|r| r.mode == Mode::Steady);
-    let (wanted, slack) = if steady {
-        (Some(DESIGN_EYE), 0.0)
-    } else {
-        (hub.eye(&settings, lean), hub.slack(&settings))
+    let steady = round.is_some_and(|round| round.mode == Mode::Steady);
+    let ((wanted, slack), unit) = match *screen.get() {
+        Screen::Range => {
+            let glass = hub.glass.filter(|_| range.true_size);
+            let unit = glass.map_or(RANGE_UNIT, |glass| glass.size.x / WIDTH);
+            (hub.range_eye(&settings, range.true_size, lean), unit)
+        }
+        Screen::Playing if steady => ((Some(DESIGN_EYE), 0.0), 1.0),
+        _ => {
+            let eye = hub.eye(&settings, lean).map(within_lagoon);
+            ((eye, hub.slack(&settings)), 1.0)
+        }
     };
-    if let Some(wanted) = wanted {
+    if (eye.unit - unit).abs() > 1e-6 {
+        *eye = Eye::at(wanted.unwrap_or(RANGE_EYE), unit);
+    } else if let Some(wanted) = wanted {
         eye.follow(wanted, slack, time.delta_secs());
     }
 }
@@ -464,6 +527,7 @@ mod tests {
             away: 0.0,
             rate: 0.0,
             shots: 0,
+            zeroed: None,
         }
     }
 
