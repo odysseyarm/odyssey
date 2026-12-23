@@ -36,6 +36,28 @@ pub fn take_pending_ship_flag() -> bool {
     v == GPREGRET_PENDING_SHIP
 }
 
+/// Powers off into PMIC ship mode. Returns only if VBUS is present.
+pub async fn power_off_unplugged<I2c, Delay>(
+    pmic: &embassy_sync::mutex::Mutex<
+        embassy_sync::blocking_mutex::raw::NoopRawMutex,
+        npm1300_rs::NPM1300<I2c, Delay>,
+    >,
+) -> Result<(), npm1300_rs::NPM1300Error<I2c::Error>>
+where
+    I2c: embedded_hal_async::i2c::I2c,
+    Delay: embedded_hal_async::delay::DelayNs,
+{
+    let mut pmic = pmic.lock().await;
+    if pmic.get_vbus_in_status().await?.is_vbus_in_present {
+        return Ok(());
+    }
+    defmt::trace!("Enter ship mode");
+    pmic.enter_ship_mode().await?;
+    loop {
+        cortex_m::asm::wfe();
+    }
+}
+
 /// Powers off after a long press. Without VBUS the PMIC enters ship mode. With VBUS present
 /// this sets the pending ship flag and resets into faux-off instead.
 pub async fn handle_long_press_power_off<I2c, Delay>(
@@ -50,18 +72,7 @@ where
 {
     use cortex_m::peripheral::SCB;
 
-    let vbus_present = {
-        let mut guard = pmic.lock().await;
-        guard.get_vbus_in_status().await?.is_vbus_in_present
-    };
-
-    if !vbus_present {
-        defmt::trace!("Enter ship mode");
-        pmic.lock().await.enter_ship_mode().await?;
-        loop {
-            cortex_m::asm::wfe();
-        }
-    }
+    power_off_unplugged(pmic).await?;
 
     set_pending_ship_flag();
 
