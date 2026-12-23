@@ -11,7 +11,7 @@ mod commands;
 mod connection_changes;
 mod images;
 mod screen_groups;
-pub(crate) use screen_groups::GroupChoice;
+pub(crate) use screen_groups::{GroupChoice, check_exposure};
 mod sensor_control;
 #[cfg(all(test, feature = "sim"))]
 mod tests;
@@ -150,7 +150,11 @@ impl DeviceHandler {
             context.screen_calibrations.load_full(),
         );
         screen_groups
-            .restore(connections.events_device.as_ref(), &mut tracker)
+            .restore(
+                connections.events_device.as_ref(),
+                &mut tracker,
+                &context.screen_groups,
+            )
             .await;
 
         info!("Starting sensor streams for device {uuid:02x?}");

@@ -376,6 +376,81 @@ impl Client {
         Ok(reply.into_inner().id)
     }
 
+    /// Takes a calibrated screen out of the group `from` and puts it in `to`, which can be a new
+    /// group. Returns the group it was put in.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the screen has no calibration with this marker power, the hub refuses the
+    /// group or its name, or it can't save the groups.
+    ///
+    /// Since: Unreleased.
+    pub async fn place_screen(
+        &self,
+        screen: u8,
+        power: proto::MarkerPower,
+        from: Option<u32>,
+        to: Option<proto::place_screen_request::To>,
+    ) -> Result<Option<u32>, RpcError> {
+        let reply = self
+            .internal
+            .clone()
+            .place_screen(proto::PlaceScreenRequest {
+                screen_id: screen.into(),
+                power: power.into(),
+                from,
+                to,
+            })
+            .await?;
+        Ok(reply.into_inner().group)
+    }
+
+    /// Gives every tracker `preset` for a screen group and has each take its exposure from its
+    /// group, now or when it next connects. The reply says which connected trackers didn't change,
+    /// and holds what [`Self::undo_share_group_exposure`] needs.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the group doesn't exist, the values are out of range, or the hub can't
+    /// save the groups.
+    ///
+    /// Since: Unreleased.
+    pub async fn share_group_exposure(
+        &self,
+        group: u32,
+        preset: proto::TrackingExposurePreset,
+    ) -> Result<proto::ShareGroupExposureReply, RpcError> {
+        let reply = self
+            .internal
+            .clone()
+            .share_group_exposure(proto::ShareGroupExposureRequest {
+                group,
+                preset: Some(preset),
+            })
+            .await?;
+        Ok(reply.into_inner())
+    }
+
+    /// Puts back what [`Self::share_group_exposure`] replaced. A tracker that was changed again
+    /// since keeps the change.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the group doesn't exist any more, the hub can't save the groups, or a
+    /// connected tracker didn't change.
+    ///
+    /// Since: Unreleased.
+    pub async fn undo_share_group_exposure(
+        &self,
+        undo: proto::GroupExposureUndo,
+    ) -> Result<(), RpcError> {
+        self.internal
+            .clone()
+            .undo_share_group_exposure(undo)
+            .await?;
+        Ok(())
+    }
+
     /// Removes a screen group. Its screens keep their calibration, and a tracker that used it
     /// moves to another group.
     ///

@@ -9,8 +9,6 @@ mod dialog;
 mod frame;
 mod session;
 
-use gpui::component::Sizable as _;
-use gpui::component::button::Button;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyWindowHandle, AppContext as _, Bounds, Context, Entity, IntoElement, ParentElement as _,
@@ -20,6 +18,7 @@ use gpui::{
 use odyssey_hub_common::device::Device;
 
 use self::dialog::ImageDialog;
+use crate::components::ui::{ButtonKind, button};
 use crate::hub::HubHandle;
 use crate::theme::palette;
 
@@ -153,11 +152,14 @@ impl Render for ImageViewer {
             .items_center()
             .gap_2()
             .child(
-                Button::new(SharedString::from(format!("image-ir-{}", self.key)))
-                    .label("Open camera preview")
-                    .small()
-                    .outline()
-                    .on_click(cx.listener(|this, _, _, cx| this.open(cx))),
+                button(
+                    SharedString::from(format!("image-ir-{}", self.key)),
+                    "Open camera preview",
+                    ButtonKind::Secondary,
+                    palette,
+                )
+                .small()
+                .on_click(cx.listener(|this, _, _, cx| this.open(cx))),
             )
             .when(*self.needs_reboot.read(cx), |this| {
                 this.child(

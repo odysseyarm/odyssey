@@ -8,18 +8,20 @@ use std::sync::Arc;
 
 use nalgebra::{Isometry3, Matrix3, Point2, Point3, Translation3, UnitQuaternion, Vector3};
 use odyssey_hub_common as common;
+use odyssey_hub_common::config::ScreenPlace;
 use odyssey_hub_server_interface::internal_server::Internal;
 use odyssey_hub_server_interface::{
     ActivateScreenGroupRequest, AimCalibrationRequest, AimFrame, AutoExposureReply, Bond,
     CancelDonglePairingRequest, CancelPairingRequest, ClearBondRequest, ClearDongleBondsRequest,
     Device, DongleListReply, EmptyReply, EmptyRequest, ExchangeOtaReply, ExchangeOtaRequest,
-    ExposureState, ListBondsReply, ListBondsRequest, MarkerOtaReply, MarkerOtaRequest, MarkerView,
-    PairSystemBluetoothReply, PairSystemBluetoothRequest, ReadConfigReply, ReadConfigRequest,
-    RemoveBondRequest, RemoveScreenGroupRequest, SaveScreenGroupReply, SaveScreenGroupRequest,
-    ScreenGroupListReply, ScreenGroupsReply, SetAutoExposureRequest, SetCalibrationExposureRequest,
-    SetDeviceNameRequest, SetTransportModeRequest, SightOffsetReply, StartDonglePairingRequest,
-    StartPairingRequest, SubscribeDongleListRequest, SystemPairingResult, TransportModeReply,
-    Vector2, WriteConfigRequest, ZeroRequest,
+    ExposureState, GroupExposureUndo, ListBondsReply, ListBondsRequest, MarkerOtaReply,
+    MarkerOtaRequest, MarkerView, PairSystemBluetoothReply, PairSystemBluetoothRequest,
+    PlaceScreenReply, PlaceScreenRequest, ReadConfigReply, ReadConfigRequest, RemoveBondRequest,
+    RemoveScreenGroupRequest, SaveScreenGroupReply, SaveScreenGroupRequest, ScreenGroupListReply,
+    ScreenGroupsReply, SetAutoExposureRequest, SetCalibrationExposureRequest, SetDeviceNameRequest,
+    SetTransportModeRequest, ShareGroupExposureReply, SightOffsetReply, StartDonglePairingRequest,
+    StartPairingRequest, SubscribeDongleListRequest, SystemPairingResult, TrackerExposureUndo,
+    TransportModeReply, Vector2, WriteConfigRequest, ZeroRequest, place_screen_request,
 };
 use tokio::sync::mpsc;
 use tokio_stream::StreamExt as _;
@@ -37,9 +39,9 @@ use super::rpc_error::RpcError;
 use super::service::{ok_empty, request_byte, tracking_event_from_proto};
 use crate::accessories::ResetMarkerModeError;
 use crate::device_tasks::{
-    DeviceTaskMessage, DongleTaskMessage, GroupChoice, SystemPairingOutcome,
+    DeviceTaskMessage, DongleTaskMessage, GroupChoice, SystemPairingOutcome, check_exposure,
 };
-use crate::screen_group_store::{screen_powers, wire_list};
+use crate::screen_group_store::{screen_powers, wire_list, wire_mode};
 
 fn marker_power(wire: i32) -> Result<odyssey_common::MarkerPower, RpcError> {
     use odyssey_hub_server_interface::MarkerPower;
@@ -50,7 +52,111 @@ fn marker_power(wire: i32) -> Result<odyssey_common::MarkerPower, RpcError> {
     }
 }
 
+fn exposure_preset(
+    wire: &odyssey_hub_server_interface::TrackingExposurePreset,
+) -> Result<common::config::ScreenExposurePreset, RpcError> {
+    Ok(common::config::ScreenExposurePreset {
+        exposure_us: u16::try_from(wire.exposure_us)
+            .map_err(|_error| RpcError::InvalidField("exposure"))?,
+        gain: u8::try_from(wire.gain).map_err(|_error| RpcError::InvalidField("gain"))?,
+    })
+}
+
+fn wire_preset(
+    preset: common::config::ScreenExposurePreset,
+) -> odyssey_hub_server_interface::TrackingExposurePreset {
+    odyssey_hub_server_interface::TrackingExposurePreset {
+        exposure_us: preset.exposure_us.into(),
+        gain: preset.gain.into(),
+    }
+}
+
+fn wire_undo(before: &common::config::SharedExposure) -> GroupExposureUndo {
+    GroupExposureUndo {
+        group: before.group,
+        preset: before.exposure.map(wire_preset),
+        trackers: before
+            .trackers
+            .iter()
+            .map(|tracker| TrackerExposureUndo {
+                uuid: tracker.uuid.to_vec(),
+                mode: wire_mode(tracker.mode).into(),
+                preset: tracker.preset.map(wire_preset),
+            })
+            .collect(),
+    }
+}
+
+fn shared_exposure(undo: &GroupExposureUndo) -> Result<common::config::SharedExposure, RpcError> {
+    Ok(common::config::SharedExposure {
+        group: undo.group,
+        exposure: undo.preset.as_ref().map(exposure_preset).transpose()?,
+        trackers: undo
+            .trackers
+            .iter()
+            .map(|tracker| {
+                Ok(common::config::ReplacedExposure {
+                    uuid: tracker
+                        .uuid
+                        .as_slice()
+                        .try_into()
+                        .map_err(|_error| RpcError::InvalidField("tracker"))?,
+                    mode: exposure_mode(tracker.mode)?,
+                    preset: tracker.preset.as_ref().map(exposure_preset).transpose()?,
+                })
+            })
+            .collect::<Result<_, RpcError>>()?,
+    })
+}
+
+fn exposure_mode(wire: i32) -> Result<common::config::ExposureMode, RpcError> {
+    use odyssey_hub_server_interface::ExposureMode;
+    match ExposureMode::try_from(wire) {
+        Ok(ExposureMode::Group) => Ok(common::config::ExposureMode::Group),
+        Ok(ExposureMode::Auto) => Ok(common::config::ExposureMode::Auto),
+        Ok(ExposureMode::Fixed) => Ok(common::config::ExposureMode::Fixed),
+        Err(_) => Err(RpcError::InvalidField("exposure mode")),
+    }
+}
+
+fn count<T>(items: impl Iterator<Item = T>) -> u32 {
+    u32::try_from(items.count()).unwrap_or(u32::MAX)
+}
+
+/// Which connected trackers didn't change, and why.
+fn problem(failures: &[([u8; 6], String)]) -> Option<String> {
+    let reasons: Vec<&str> = failures.iter().map(|(_, reason)| reason.as_str()).collect();
+    (!reasons.is_empty())
+        .then(|| format!("Not every connected tracker changed. {}", reasons.join(" ")))
+}
+
 impl HubServer {
+    /// Has each connected tracker take its exposure from where `mode` says. Returns the ones that
+    /// didn't, with their name and why.
+    async fn take_exposures(
+        &self,
+        devices: &[common::device::Device],
+        mode: impl Fn([u8; 6]) -> common::config::ExposureMode,
+    ) -> Vec<([u8; 6], String)> {
+        let changes = devices.iter().map(|device| {
+            let mode = mode(device.uuid);
+            async move {
+                let task = self.device_task("take_exposures", device.uuid)?;
+                task.request(|reply| DeviceTaskMessage::SetExposureMode { mode, reply })
+                    .await
+            }
+        });
+        futures::future::join_all(changes)
+            .await
+            .into_iter()
+            .zip(devices)
+            .filter_map(|(changed, device)| {
+                let error: RpcError = changed.err()?;
+                Some((device.uuid, format!("{}: {error}", device.name())))
+            })
+            .collect()
+    }
+
     async fn save_screen_groups(&self) -> Result<(), RpcError> {
         self.screen_groups.save().await.map_err(|error| {
             tracing::warn!(%error, "Could not save the screen groups");
@@ -164,16 +270,7 @@ impl Internal for HubServer {
             Some(id) => GroupChoice::Id(id),
             None => GroupChoice::Power(marker_power(request.power)?),
         };
-        let preset = request
-            .preset
-            .map(|preset| {
-                let exposure_us = u16::try_from(preset.exposure_us)
-                    .map_err(|_error| RpcError::InvalidField("exposure"))?;
-                let gain =
-                    u8::try_from(preset.gain).map_err(|_error| RpcError::InvalidField("gain"))?;
-                Ok::<_, RpcError>(common::config::ScreenExposurePreset { exposure_us, gain })
-            })
-            .transpose()?;
+        let preset = request.preset.as_ref().map(exposure_preset).transpose()?;
         let task = self.device_task("activate_screen_group", requested_uuid(request.device)?)?;
         task.request(|reply| DeviceTaskMessage::ActivateScreenGroup {
             choice,
@@ -234,6 +331,38 @@ impl Internal for HubServer {
         Ok(Response::new(SaveScreenGroupReply { id }))
     }
 
+    async fn place_screen(
+        &self,
+        request: tonic::Request<PlaceScreenRequest>,
+    ) -> Result<Response<PlaceScreenReply>, Status> {
+        let request = request.into_inner();
+        let power = marker_power(request.power)?;
+        let screen = request_byte(
+            request.screen_id,
+            odyssey_common::MAX_SCREEN_ID,
+            "screen_id",
+        )?;
+        let mut screens = screen_powers(&self.screen_calibrations.load());
+        if !screens.contains(&(screen, power))
+            && let Ok(dir) = odyssey_hub_common::config::screens_dir()
+        {
+            // Desktop writes an automatic calibration to disk itself, and this can come before the
+            // watcher sees it.
+            crate::screen_watch::reload(&dir, &self.screen_calibrations).await;
+            screens = screen_powers(&self.screen_calibrations.load());
+        }
+        let to = request.to.as_ref().map(|to| match to {
+            place_screen_request::To::Group(id) => ScreenPlace::Group(*id),
+            place_screen_request::To::NewGroup(name) => ScreenPlace::New(name),
+        });
+        let group = self
+            .screen_groups
+            .edit(|groups| groups.place_screen(screen, request.from, to, &screens))
+            .map_err(|error| Status::failed_precondition(error.to_string()))?;
+        self.save_screen_groups().await?;
+        Ok(Response::new(PlaceScreenReply { group }))
+    }
+
     async fn remove_screen_group(
         &self,
         request: tonic::Request<RemoveScreenGroupRequest>,
@@ -252,22 +381,87 @@ impl Internal for HubServer {
         request: tonic::Request<odyssey_hub_server_interface::SetExposureModeRequest>,
     ) -> Result<Response<EmptyReply>, Status> {
         let request = request.into_inner();
-        let mode = match odyssey_hub_server_interface::ExposureMode::try_from(request.mode) {
-            Ok(odyssey_hub_server_interface::ExposureMode::Group) => {
-                common::config::ExposureMode::Group
-            }
-            Ok(odyssey_hub_server_interface::ExposureMode::Auto) => {
-                common::config::ExposureMode::Auto
-            }
-            Ok(odyssey_hub_server_interface::ExposureMode::Fixed) => {
-                common::config::ExposureMode::Fixed
-            }
-            Err(_) => return Err(RpcError::InvalidField("exposure mode").into()),
-        };
+        let mode = exposure_mode(request.mode)?;
         let task = self.device_task("set_exposure_mode", requested_uuid(request.device)?)?;
         task.request(|reply| DeviceTaskMessage::SetExposureMode { mode, reply })
             .await?;
         Ok(ok_empty())
+    }
+
+    async fn share_group_exposure(
+        &self,
+        request: tonic::Request<odyssey_hub_server_interface::ShareGroupExposureRequest>,
+    ) -> Result<Response<ShareGroupExposureReply>, Status> {
+        let request = request.into_inner();
+        let preset = exposure_preset(&request.preset.ok_or(RpcError::InvalidField("exposure"))?)?;
+        check_exposure(preset).map_err(Status::invalid_argument)?;
+        let screens = screen_powers(&self.screen_calibrations.load());
+        let connected = self.device_list.snapshot();
+        let is_connected = |uuid| connected.iter().any(|device| device.uuid == uuid);
+        // A connected tracker's task changes its own choice below, once the tracker took it.
+        let before = self
+            .screen_groups
+            .edit(|groups| {
+                groups.share_exposure(request.group, preset, &screens, |uuid| !is_connected(uuid))
+            })
+            .map_err(|error| Status::failed_precondition(error.to_string()))?;
+        self.save_screen_groups().await?;
+        let failures = self
+            .take_exposures(&connected, |_uuid| common::config::ExposureMode::Group)
+            .await;
+        let switched = || {
+            before
+                .trackers
+                .iter()
+                .filter(|tracker| tracker.mode != common::config::ExposureMode::Group)
+                .filter(|tracker| failures.iter().all(|(uuid, _)| *uuid != tracker.uuid))
+        };
+        Ok(Response::new(ShareGroupExposureReply {
+            switched: count(switched()),
+            switched_offline: count(switched().filter(|tracker| !is_connected(tracker.uuid))),
+            problem: problem(&failures),
+            undo: Some(wire_undo(&before)),
+        }))
+    }
+
+    async fn undo_share_group_exposure(
+        &self,
+        request: tonic::Request<GroupExposureUndo>,
+    ) -> Result<Response<EmptyReply>, Status> {
+        let before = shared_exposure(&request.into_inner())?;
+        let screens = screen_powers(&self.screen_calibrations.load());
+        let connected = self.device_list.snapshot();
+        self.screen_groups
+            .edit(|groups| {
+                groups.unshare_exposure(&before, &screens, |uuid| {
+                    !connected.iter().any(|device| device.uuid == uuid)
+                })
+            })
+            .map_err(|error| Status::failed_precondition(error.to_string()))?;
+        self.save_screen_groups().await?;
+        // A tracker whose choice changed since keeps it, so only the ones on their group's follow.
+        let groups = self.screen_groups.current();
+        let followers: Vec<_> = connected
+            .into_iter()
+            .filter(|device| {
+                groups
+                    .tracker(device.uuid)
+                    .is_none_or(|tracker| tracker.exposure == common::config::ExposureMode::Group)
+            })
+            .collect();
+        let failures = self
+            .take_exposures(&followers, |uuid| {
+                before
+                    .trackers
+                    .iter()
+                    .find(|tracker| tracker.uuid == uuid)
+                    .map_or(common::config::ExposureMode::Group, |tracker| tracker.mode)
+            })
+            .await;
+        match problem(&failures) {
+            Some(problem) => Err(Status::failed_precondition(problem)),
+            None => Ok(ok_empty()),
+        }
     }
 
     async fn hold_calibration_exposure(

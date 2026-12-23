@@ -13,7 +13,7 @@ pub(crate) mod zero;
 
 pub(crate) use accessories::AccessoriesView;
 pub(crate) use device_label::{device_label_in, dongle_message, gate_message};
-pub(crate) use devices::{DevicesEvent, DevicesView};
+pub(crate) use devices::{DevicesEvent, DevicesLink, DevicesView};
 pub(crate) use games::GamesView;
 pub(crate) use home::{HomeEvent, HomeView};
 pub(crate) use screens::ScreensView;

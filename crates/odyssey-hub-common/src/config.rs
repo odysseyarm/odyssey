@@ -18,8 +18,8 @@ use crate::hexkeymap::HexKeyMapN;
 mod screen_groups;
 
 pub use screen_groups::{
-    GroupPreset, SCREEN_GROUP_NAME_MAX, ScreenGroup, ScreenGroupError, ScreenGroups, ScreenPower,
-    TrackerGroups,
+    GroupPreset, ReplacedExposure, SCREEN_GROUP_NAME_MAX, ScreenGroup, ScreenGroupError,
+    ScreenGroups, ScreenPlace, ScreenPower, SharedExposure, TrackerGroups, check_group_name,
 };
 
 pub const APP_INFO: AppInfo = AppInfo {
@@ -190,7 +190,7 @@ pub enum ExposureMode {
     Group,
     /// The firmware's auto exposure.
     Auto,
-    /// The tracker's own exposure and gain, set in Tracker settings.
+    /// The tracker's own exposure and gain, whichever group it follows.
     Fixed,
 }
 

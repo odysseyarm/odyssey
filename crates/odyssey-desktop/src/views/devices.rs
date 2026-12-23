@@ -11,7 +11,7 @@ use std::collections::{HashMap, HashSet};
 
 use gpui::{
     AppContext as _, Context, Entity, EventEmitter, IntoElement, Render, ScrollHandle,
-    StatefulInteractiveElement as _, Subscription, Window,
+    Subscription, Window,
 };
 use odyssey_hub_common::accessory::AccessoryRadio;
 
@@ -20,8 +20,10 @@ use self::firmware_state::FirmwareManifestModel;
 use self::pairing::PairingControls;
 use crate::components::firmware_update::FirmwareUpdateManager;
 use crate::components::page::page;
+use crate::components::sensor_settings::OpenScreens;
 use crate::hub::{Hub, HubHandle};
 use crate::theme;
+use crate::workspace::WorkspaceHandle;
 
 /// The font of ids and addresses.
 const MONO_FONT: &str = if cfg!(windows) {
@@ -30,10 +32,21 @@ const MONO_FONT: &str = if cfg!(windows) {
     "monospace"
 };
 
+/// A part of the page that another page links to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DevicesLink {
+    /// The pairing steps.
+    Pairing,
+    /// One tracker's camera and shot detection settings.
+    Tracker([u8; 6]),
+}
+
 /// Where the page asks the shell to go.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum DevicesEvent {
     Accessories,
+    /// Screens, which holds the exposure of each screen group.
+    Screens,
     /// The USB diagnostics in Settings, for a device that doesn't show up here.
     UsbDiagnostics,
 }
@@ -57,7 +70,12 @@ pub(crate) struct DevicesView {
 }
 
 impl DevicesView {
-    pub(crate) fn new(pairing: bool, window: &mut Window, cx: &mut Context<'_, Self>) -> Self {
+    /// `link` is the part of the page another page linked to.
+    pub(crate) fn new(
+        link: Option<DevicesLink>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Self {
         let hub = cx.global::<HubHandle>().0.clone();
         let (manager, ticker) = FirmwareUpdateManager::global(cx);
         let manifest = cx.new(FirmwareManifestModel::new);
@@ -72,12 +90,17 @@ impl DevicesView {
             manifest,
             rows: HashMap::new(),
             dongle_pairing: HashMap::new(),
-            pairing,
+            pairing: link == Some(DevicesLink::Pairing),
             expanded_connections: HashSet::new(),
             scroll: ScrollHandle::new(),
             _subscriptions: subscriptions,
         };
         this.sync(window, cx);
+        if let Some(DevicesLink::Tracker(uuid)) = link
+            && let Some(row) = this.rows.get(&uuid)
+        {
+            row.update(cx, ConnectedDeviceRow::open_camera_settings);
+        }
         this
     }
 
@@ -104,6 +127,12 @@ impl DevicesView {
                 cx.new(|cx| ConnectedDeviceRow::new(device, hub, manifest, manager, window, cx));
             // The pairing steps show the row's pairing too.
             cx.observe(&row, |_, _, cx| cx.notify()).detach();
+            cx.subscribe(&row, move |_, _, _: &OpenScreens, cx| {
+                let workspace = cx.global::<WorkspaceHandle>().0.clone();
+                workspace.update(cx, |workspace, cx| workspace.select_device(uuid, cx));
+                cx.emit(DevicesEvent::Screens);
+            })
+            .detach();
             self.rows.insert(uuid, row);
         }
     }

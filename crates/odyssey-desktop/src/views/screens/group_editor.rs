@@ -13,7 +13,7 @@ use odyssey_common::MarkerPower;
 use odyssey_hub_server_interface::ScreenGroup;
 
 use super::ScreensView;
-use crate::components::marker_power::{self, marker_power_buttons};
+use crate::components::marker_power::{self, marker_power_choice};
 use crate::components::ui::{self, AlertKind, ButtonKind, button};
 use crate::screen_groups::power_of;
 use crate::theme::Palette;
@@ -62,6 +62,23 @@ impl ScreensView {
         cx.notify();
     }
 
+    /// Opens the form to add a group that starts with `screen`.
+    pub(super) fn add_group_with(
+        &mut self,
+        screen: u8,
+        power: MarkerPower,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.edit_group(None, window, cx);
+        if let Some(editor) = &mut self.editor {
+            editor.power = power;
+            editor.chosen.insert(screen);
+        }
+        // The form opens above the groups, which can be out of view from here.
+        self.scroll.set_offset(gpui::Point::default());
+    }
+
     fn save_group(&mut self, cx: &mut Context<Self>) {
         let Some(editor) = &self.editor else {
             return;
@@ -103,7 +120,7 @@ impl ScreensView {
                 .flex_col()
                 .gap_2()
                 .child(label("Marker power"))
-                .child(marker_power_buttons(p, power, move |power, cx| {
+                .child(marker_power_choice(p, power, move |power, cx| {
                     view.update(cx, |this, cx| {
                         if let Some(editor) = &mut this.editor
                             && editor.power != power
@@ -138,7 +155,7 @@ impl ScreensView {
                 .gap_2()
                 .children(fitting.into_iter().map(|id| {
                     Checkbox::new(("screen-group-screen", usize::from(id)))
-                        .label(self.screen_name(id, cx))
+                        .label(self.workspace.read(cx).screen_name(id, cx))
                         .checked(editor.chosen.contains(&id))
                         .disabled(pending)
                         .on_click(cx.listener(move |this, checked: &bool, _, cx| {

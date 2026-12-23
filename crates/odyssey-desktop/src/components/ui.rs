@@ -153,6 +153,19 @@ pub(crate) fn card_title(p: &Palette, text: impl Into<SharedString>) -> Div {
         .child(text.into())
 }
 
+/// `badge badge-info`: a short fact about the thing beside it.
+pub(crate) fn badge(p: &Palette, text: impl Into<SharedString>) -> Div {
+    div()
+        .flex_shrink_0()
+        .rounded_full()
+        .px_2()
+        .bg(p.info_soft)
+        .text_xs()
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(p.info_ink)
+        .child(text.into())
+}
+
 /// The mark and warning for a feature that can change tracking in ways that are still being
 /// tested. It uses the warning colors, like the Experimental label in Vision Tool.
 pub(crate) fn experimental(p: &Palette, warning: impl Into<SharedString>) -> Div {

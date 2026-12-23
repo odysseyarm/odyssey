@@ -115,6 +115,10 @@ pub(in crate::views::calibrate::automatic) fn review_step(
     let confirming = state.confirm_replace;
     let saving = state.saving;
     let monitor = selected_monitor_name(state, cx);
+    let group = state
+        .group_choice
+        .read(cx)
+        .name(state.screen_id(), state.marker_power(), cx);
     let camera_sized_and_cropped = outcome.size_source == SizeSource::Measured
         && matches!(outcome.edges, EdgeCheck::Cropped { .. });
 
@@ -202,7 +206,15 @@ pub(in crate::views::calibrate::automatic) fn review_step(
                             .text_sm()
                             .text_color(p.fg_muted)
                             .child(monitor),
-                    ),
+                    )
+                    .children(group.map(|group| {
+                        div()
+                            .truncate()
+                            .text_sm()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(p.fg)
+                            .child(format!("Group: {group}"))
+                    })),
             )
             .into_any_element(),
     );

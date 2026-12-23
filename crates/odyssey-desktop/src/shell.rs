@@ -7,16 +7,18 @@ use std::sync::Arc;
 
 use futures::FutureExt as _;
 use futures::future::Shared;
+use gpui::component::scroll::ScrollbarMode;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyView, App, AppContext as _, Context, Entity, Image, ImageFormat, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, StatefulInteractiveElement as _, Styled, Subscription,
-    Task, TestSupportExt as _, Window, WindowOptions, div, img, px, size,
+    IntoElement, ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Task, TestSupportExt as _, Window, WindowOptions, div, img, px, size,
 };
 use odyssey_hub_common::config::ConfigCorruptionEvent;
 use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
+use crate::components::scroll::scroll_area;
 use crate::components::status_strip::{self, Open};
 use crate::components::ui::{self, ButtonKind, button};
 use crate::config_corruption::ConfigCorruptionModal;
@@ -55,8 +57,7 @@ impl Page {
 /// A part of a page that another page links to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Link {
-    /// The pairing steps on Devices.
-    Pairing,
+    Devices(views::DevicesLink),
     /// USB diagnostics in Settings.
     UsbDiagnostics,
 }
@@ -128,7 +129,7 @@ impl Shell {
                     |this, _, event: &views::HomeEvent, window, cx| {
                         let page = match event {
                             views::HomeEvent::Pairing => {
-                                this.link = Some(Link::Pairing);
+                                this.link = Some(Link::Devices(views::DevicesLink::Pairing));
                                 Page::Devices
                             }
                             views::HomeEvent::Devices => Page::Devices,
@@ -141,14 +142,18 @@ impl Shell {
                 home.into()
             }
             Page::Devices => {
-                let devices =
-                    cx.new(|cx| views::DevicesView::new(link == Some(Link::Pairing), window, cx));
+                let link = match link {
+                    Some(Link::Devices(link)) => Some(link),
+                    _ => None,
+                };
+                let devices = cx.new(|cx| views::DevicesView::new(link, window, cx));
                 cx.subscribe_in(
                     &devices,
                     window,
                     |this, _, event: &views::DevicesEvent, window, cx| {
                         let page = match event {
                             views::DevicesEvent::Accessories => Page::Accessories,
+                            views::DevicesEvent::Screens => Page::Screens,
                             views::DevicesEvent::UsbDiagnostics => {
                                 this.link = Some(Link::UsbDiagnostics);
                                 Page::Settings
@@ -165,8 +170,16 @@ impl Shell {
                 cx.subscribe_in(
                     &screens,
                     window,
-                    |this, _, _: &views::screens::OpenSetup, window, cx| {
-                        this.navigate(Page::Home, window, cx);
+                    |this, _, event: &views::screens::ScreensEvent, window, cx| {
+                        let page = match event {
+                            views::screens::ScreensEvent::Setup => Page::Home,
+                            views::screens::ScreensEvent::Devices => Page::Devices,
+                            views::screens::ScreensEvent::Tracker(uuid) => {
+                                this.link = Some(Link::Devices(views::DevicesLink::Tracker(*uuid)));
+                                Page::Devices
+                            }
+                        };
+                        this.navigate(page, window, cx);
                     },
                 )
                 .detach();
@@ -292,7 +305,14 @@ fn apply_appearance(window: &mut Window, cx: &mut App) {
     cx.set_global(ActivePalette(Palette::for_appearance(window.appearance())));
     gpui::component::Theme::sync_system_appearance(Some(window), cx);
     let input_border = theme::palette(cx).fg_muted.into();
-    gpui::component::Theme::update(cx, |theme| theme.colors.input = input_border);
+    gpui::component::Theme::update(cx, |theme| {
+        theme.colors.input = input_border;
+        // The rest of the time, or where the system hides scrollbars until something
+        // scrolls, pointing at the right edge shows the scrollbar.
+        if theme.scrollbar_mode == ScrollbarMode::Scrolling {
+            theme.scrollbar_mode = ScrollbarMode::Hover;
+        }
+    });
 }
 
 impl Render for Shell {
@@ -402,6 +422,8 @@ impl Render for Shell {
                 }),
             );
 
+        let frame = div().flex_1().min_h_0().h_0();
+        let body = div().id("page").size_full().child(content);
         div()
             .relative()
             .size_full()
@@ -434,16 +456,12 @@ impl Render for Shell {
                     .flex()
                     .flex_col()
                     .child(context_bar)
-                    .child(
-                        div()
-                            .id("page")
-                            .flex_1()
-                            .min_h_0()
-                            .h_0()
-                            .overflow_y_scroll()
-                            .when(self.calibration.is_some(), Styled::overflow_hidden)
-                            .child(content),
-                    ),
+                    .child(if self.calibration.is_some() {
+                        // Calibration scrolls itself.
+                        frame.child(body.overflow_hidden()).into_any_element()
+                    } else {
+                        scroll_area("page-scroll", frame, body).into_any_element()
+                    }),
             )
             .child(self.corruption.clone())
             .children(leave_prompt)

@@ -1,14 +1,15 @@
-//! The Settings page: remote control, reduced motion, USB diagnostics, and the app version.
+//! The Settings page: remote control, USB diagnostics, motion, and the app version.
 
 mod usb_diagnostics;
 
+use gpui::component::checkbox::Checkbox;
 use gpui::{
     AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
     Render, Styled as _, TestSupportExt as _, Window, div,
 };
 
 use self::usb_diagnostics::UsbDiagnostics;
-use crate::components::ui::{ButtonKind, button, card, card_title, page};
+use crate::components::ui::{card, card_title, page};
 use crate::theme::palette;
 use crate::views::app_update_notice::AppUpdateModel;
 
@@ -34,33 +35,12 @@ impl SettingsView {
 impl Render for SettingsView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let p = &palette(cx);
-        let reduce_motion = cx.reduce_motion();
-        let motion = card(p)
-            .gap_2()
-            .child(card_title(p, "Motion"))
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(p.fg_muted)
-                    .child("Reduce animation and transitions."),
-            )
-            .child(
-                button(
-                    "reduce-motion",
-                    if reduce_motion {
-                        "Reduced motion on"
-                    } else {
-                        "Reduced motion off"
-                    },
-                    if reduce_motion {
-                        ButtonKind::Selected
-                    } else {
-                        ButtonKind::Secondary
-                    },
-                    p,
-                )
-                .on_click(cx.listener(|_, _, _, cx| {
-                    let reduce_motion = !cx.reduce_motion();
+        let motion = card(p).gap_2().child(card_title(p, "Motion")).child(
+            Checkbox::new("reduce-motion")
+                .label("Reduce animation and transitions")
+                .checked(cx.reduce_motion())
+                .on_click(cx.listener(|_, checked: &bool, _, cx| {
+                    let reduce_motion = *checked;
                     cx.set_reduce_motion(reduce_motion);
                     let writer = cx.global::<crate::ui_state::UiStateWriter>().clone();
                     crate::runtime::spawn(async move {
@@ -71,8 +51,9 @@ impl Render for SettingsView {
                             tracing::error!("Could not save motion preference: {error:#}");
                         }
                     });
+                    cx.notify();
                 })),
-            );
+        );
 
         let mut about = card(p).gap_1().child(card_title(p, "About")).child(
             div()
@@ -98,16 +79,13 @@ impl Render for SettingsView {
         let remote = cx.global::<crate::remote::RemoteHandle>().0.clone();
         let mut cards = vec![
             remote.into_any_element(),
+            self.usb_diagnostics_card(p, cx),
             motion.into_any_element(),
             about.into_any_element(),
         ];
-        let diagnostics = self.usb_diagnostics_card(p, cx);
-        let place = if self.diagnostics_first {
-            0
-        } else {
-            cards.len()
-        };
-        cards.insert(place, diagnostics);
+        if self.diagnostics_first {
+            cards.swap(0, 1);
+        }
         page(p, "Settings", None, cards)
             .id("settings")
             .test_support()

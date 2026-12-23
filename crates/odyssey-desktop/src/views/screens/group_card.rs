@@ -1,72 +1,23 @@
 //! One screen group: its screens, whether the tracker uses it, and its actions.
 
 use gpui::prelude::FluentBuilder as _;
-use gpui::{Context, Div, FontWeight, ParentElement as _, Styled as _, Window, div};
+use gpui::{
+    AnyElement, Context, Div, FontWeight, IntoElement as _, ParentElement as _, Styled as _, div,
+};
 use odyssey_common::MarkerPower;
-use odyssey_hub_server_interface::{ExposureMode, ScreenGroup, ScreenGroupsReply};
+use odyssey_hub_server_interface::{
+    ExposureMode, ScreenGroup, ScreenGroupsReply, TrackingExposurePreset,
+};
 
 use super::ScreensView;
+use super::exposure::{DEFAULT_EXPOSURE, describe};
 use crate::components::marker_power;
-use crate::components::sensor_settings::{exposure_rows, group_preset};
 use crate::components::ui::{self, AlertKind, ButtonKind, button};
 use crate::screen_groups::{ScreenGroups, power_of};
 use crate::theme::Palette;
 use crate::views::calibrate::automatic::screens::screen_label;
 
-/// What a group without its own exposure and gain starts from: the setting a tracker ships with.
-const DEFAULT_EXPOSURE_US: u32 = 4000;
-const DEFAULT_GAIN: u32 = 4;
-
 impl ScreensView {
-    /// Moves the typed exposure and gain `step` rungs along the brightness scale.
-    fn step_brightness(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
-        use crate::views::calibrate::manual::brightness::{LADDER, nearest};
-        // Empty fields start from the setting a tracker ships with.
-        let exposure = self
-            .exposure
-            .read(cx)
-            .value()
-            .trim()
-            .parse::<u16>()
-            .unwrap_or(4000);
-        let gain = self.gain.read(cx).value().trim().parse::<u8>().unwrap_or(4);
-        let next = nearest(exposure, gain)
-            .saturating_add_signed(step)
-            .min(LADDER.len() - 1);
-        let (exposure, gain) = LADDER[next];
-        self.fill_exposure(exposure.into(), gain.into(), window, cx);
-        self.groups.update(cx, ScreenGroups::clear_error);
-    }
-
-    fn fill_exposure(
-        &self,
-        exposure_us: u32,
-        gain: u32,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.exposure.update(cx, |input, cx| {
-            input.set_value(exposure_us.to_string(), window, cx);
-        });
-        self.gain.update(cx, |input, cx| {
-            input.set_value(gain.to_string(), window, cx);
-        });
-    }
-
-    fn save_exposure(&mut self, group: u32, cx: &mut Context<Self>) {
-        let (exposure, gain) = (
-            self.exposure.read(cx).value().to_string(),
-            self.gain.read(cx).value().to_string(),
-        );
-        if let Ok(preset) = group_preset(&exposure, &gain) {
-            self.groups
-                .update(cx, |groups, cx| groups.activate(group, Some(preset), cx));
-        } else {
-            self.save_tried = true;
-            cx.notify();
-        }
-    }
-
     /// `group` comes from the hub's list. `reply` adds what the selected tracker knows about it.
     pub(super) fn group_card(
         &self,
@@ -86,20 +37,15 @@ impl ScreensView {
             active && reply.is_some_and(|reply| reply.exposure_mode != ExposureMode::Group as i32);
         let supported = reply.is_some_and(|reply| reply.presets_supported);
         // The camera only confirms screens while the group's exposure is applied.
-        let checking = active && supported && preset.is_some() && !released;
+        let confirms = active && supported && preset.is_some() && !released;
         let detected =
             |screen: &u32| reply.is_some_and(|reply| reply.detected_screens.contains(screen));
-        let summary = preset.filter(|_| supported).map_or_else(
-            || marker_power::name(power_of(group)).to_owned(),
-            |(exposure_us, gain)| {
-                format!(
-                    "{} · {} µs · Gain {}",
-                    marker_power::name(power_of(group)),
-                    exposure_us,
-                    gain
-                )
-            },
-        );
+        let power = marker_power::name(power_of(group));
+        let summary = match preset {
+            _ if !supported || group.screen_ids.is_empty() => power.to_owned(),
+            Some((exposure_us, gain)) => format!("{power} · {}", describe(exposure_us, gain)),
+            None => format!("{power} · No exposure saved yet"),
+        };
         let mut card = ui::card(p)
             .gap_3()
             .child(
@@ -122,7 +68,8 @@ impl ScreensView {
                             .child(if active { "In use" } else { "Not in use" })
                     })),
             )
-            .child(div().text_sm().text_color(p.fg_muted).child(summary));
+            .child(div().text_sm().text_color(p.fg_muted).child(summary))
+            .child(self.follower_count(id, p, cx));
         if group.screen_ids.is_empty() {
             card = card.child(
                 div()
@@ -131,34 +78,34 @@ impl ScreensView {
                     .child("No screens yet. To use this group, select Edit group and add one."),
             );
         }
-        card = card.children(group.screen_ids.iter().map(|screen| {
-            let name = u8::try_from(*screen).map_or_else(
-                |_| format!("Screen {screen}"),
-                |id| self.screen_name(id, cx),
-            );
-            div()
-                .flex()
-                .flex_wrap()
-                .justify_between()
-                .gap_2()
-                .text_sm()
-                .child(name)
-                .when(checking, |row| {
-                    row.child(if detected(screen) {
-                        div().text_color(p.success_ink).child("Markers detected")
-                    } else {
-                        div().text_color(p.fg_muted).child("Not checked yet")
-                    })
-                })
-        }));
-        if checking {
-            card = card.child(div().text_sm().text_color(p.fg_muted).child(
-                if group.screen_ids.iter().all(detected) {
-                    "The tracker saw all six markers on every screen. Check again if you change where you play or the room lighting."
+        for screen in &group.screen_ids {
+            let Ok(screen_id) = u8::try_from(*screen) else {
+                continue;
+            };
+            let status = confirms.then(|| {
+                if detected(screen) {
+                    div().text_color(p.success_ink).child("Markers detected")
                 } else {
-                    "From where you play, aim at the center of each screen. Keep all six markers in view until it says Markers detected. If a screen stays unchecked, check the wiring, keep sunlight away from the markers, or adjust exposure."
-                },
-            ));
+                    div().text_color(p.fg_muted).child("Not checked")
+                }
+            });
+            let move_to = self.place_menu(screen_id, power_of(group), Some(id), p, cx);
+            card = card.child(match self.home_group(screen_id, cx) {
+                Some(home) if home != id => {
+                    self.listed_elsewhere(screen_id, home, status, move_to, p, cx)
+                }
+                _ => self
+                    .screen_row(screen_id, status, move_to, p, cx)
+                    .into_any_element(),
+            });
+        }
+        let all_detected = !group.screen_ids.is_empty() && group.screen_ids.iter().all(detected);
+        if confirms && self.checking == Some(id) {
+            card = card.child(div().text_sm().text_color(p.fg_muted).child(if all_detected {
+                "The tracker saw all six markers on every screen. Check again if you change where you play or the room lighting."
+            } else {
+                "From where you play, aim at the center of each screen. Keep all six markers in view until it says Markers detected. If a screen stays unchecked, check the wiring, keep sunlight away from the markers, or adjust exposure."
+            }));
         }
         if let Some(editor) = self
             .editor
@@ -178,10 +125,16 @@ impl ScreensView {
             None
         } else if !active {
             Some("Use group")
-        } else if checking {
-            Some("Check again")
+        } else if confirms {
+            Some(
+                if group.screen_ids.iter().any(detected) || self.checking == Some(id) {
+                    "Check again"
+                } else {
+                    "Check screens"
+                },
+            )
         } else if supported && !released {
-            Some("Use tracker's exposure")
+            Some("Save current exposure")
         } else {
             None
         };
@@ -205,6 +158,7 @@ impl ScreensView {
                     .small()
                     .disabled(busy)
                     .on_click(cx.listener(move |this, _, _, cx| {
+                        this.checking = Some(id);
                         this.groups
                             .update(cx, |groups, cx| groups.activate(id, None, cx));
                     }))
@@ -234,88 +188,90 @@ impl ScreensView {
                         .disabled(busy)
                         .on_click(cx.listener(
                             move |this, _, window, cx| {
-                                this.cancel(cx);
-                                let (exposure_us, gain) =
-                                    preset.unwrap_or((DEFAULT_EXPOSURE_US, DEFAULT_GAIN));
-                                this.fill_exposure(exposure_us, gain, window, cx);
-                                this.editing_exposure = Some(id);
+                                let (exposure_us, gain) = preset.unwrap_or((
+                                    DEFAULT_EXPOSURE.exposure_us.into(),
+                                    DEFAULT_EXPOSURE.gain.into(),
+                                ));
+                                this.edit_exposure(id, exposure_us, gain, window, cx);
                             },
                         )),
                     )
-                }),
+                })
+                .children(preset.filter(|_| supported).map(|(exposure_us, gain)| {
+                    let preset = TrackingExposurePreset { exposure_us, gain };
+                    button(
+                        ("screen-group-share", id as usize),
+                        "Apply to all trackers",
+                        ButtonKind::Secondary,
+                        p,
+                    )
+                    .small()
+                    .disabled(busy)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.groups.update(cx, |groups, cx| {
+                            groups.share_exposure(id, preset.clone(), cx);
+                        });
+                    }))
+                })),
         )
+        .children(self.share_notice(id, p, cx))
+        .children(self.placed_notice(Some(id), p, cx))
     }
 
-    fn exposure_form(&self, group: u32, p: &Palette, cx: &Context<Self>) -> Div {
-        let pending = self.groups.read(cx).pending();
-        let error = self.groups.read(cx).error().map(ToOwned::to_owned);
+    /// A screen another group already shows in full.
+    fn listed_elsewhere(
+        &self,
+        screen: u8,
+        home: u32,
+        status: Option<Div>,
+        action: Option<AnyElement>,
+        p: &Palette,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let groups = self.groups.read(cx).groups();
+        let home = groups.iter().find(|group| group.id == home);
+        let shown_in = home.map(|home| div().child(format!("Also in {}", home.name)));
         div()
             .flex()
-            .flex_col()
+            .items_center()
             .gap_2()
-            .border_t_1()
-            .border_color(p.line)
-            .pt_3()
-            .child(
-                div()
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(p.fg_strong)
-                    .child("Camera brightness"),
-            )
-            .child(exposure_rows(
-                &self.exposure,
-                &self.gain,
-                self.save_tried,
-                p,
-                cx,
-            ))
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .child(
-                        button("screen-group-dimmer", "Dimmer", ButtonKind::Secondary, p)
-                            .small()
-                            .disabled(pending)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.step_brightness(-1, window, cx);
-                            })),
-                    )
-                    .child(
-                        button("screen-group-brighter", "Brighter", ButtonKind::Secondary, p)
-                            .small()
-                            .disabled(pending)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.step_brightness(1, window, cx);
-                            })),
-                    ),
-            )
-            .child(div().text_sm().text_color(p.fg_muted).child(
-                "Every screen in this group shares these values. They are saved for this tracker only. Exposure must fit the tracker's frame rate. Saving switches the tracker to this group and turns off auto exposure.",
-            ))
-            .children(error.map(|error| ui::alert(AlertKind::Danger, p, error)))
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .child(
-                        button("screen-group-save", "Save and use", ButtonKind::Primary, p)
-                            .small()
-                            .disabled(pending)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.save_exposure(group, cx);
-                            })),
-                    )
-                    .child(
-                        button("screen-group-cancel", "Cancel", ButtonKind::Ghost, p)
-                            .small()
-                            .disabled(pending)
-                            .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
-                    ),
-            )
+            .text_sm()
+            .child(self.screen_title(screen, status.into_iter().chain(shown_in), p, cx))
+            .children(action)
+            .into_any_element()
+    }
+
+    /// Says that this group's exposure went to every tracker, and offers to undo it.
+    fn share_notice(&self, id: u32, p: &Palette, cx: &Context<Self>) -> Option<Div> {
+        let groups = self.groups.read(cx);
+        let shared = groups.shared().filter(|shared| shared.group == id)?;
+        let problem = shared.problem().map(ToOwned::to_owned);
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .border_t_1()
+                .border_color(p.line)
+                .pt_3()
+                .children(problem.map(|problem| ui::alert(AlertKind::Warning, p, problem)))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .text_sm()
+                        .child(div().flex_1().min_w_0().child(shared.summary()))
+                        .child(
+                            button("screen-group-undo-share", "Undo", ButtonKind::Secondary, p)
+                                .small()
+                                .disabled(groups.pending() || self.form_open())
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.groups.update(cx, ScreenGroups::undo_share);
+                                })),
+                        ),
+                ),
+        )
     }
 
     fn remove_question(&self, group: &ScreenGroup, p: &Palette, cx: &Context<Self>) -> Div {

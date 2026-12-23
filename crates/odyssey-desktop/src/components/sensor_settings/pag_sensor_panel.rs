@@ -1,16 +1,16 @@
 //! The tuning widgets for the PAG sensor.
 
 use gpui::component::input::InputState;
-use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    App, Context, Entity, IntoElement, ParentElement as _, Styled as _, Subscription, Window, div,
+    AnyElement, App, Context, Entity, IntoElement, ParentElement as _, Styled as _, Subscription,
+    Window, div,
 };
 
+use super::exposure_rows::{exposure_hint, gain_hint};
 use super::field_issue::visible_issue;
 use super::number_field::{bind_text, number_row, push_text};
 use super::pag_state::{
-    PAG_AREA_MAX, PAG_AREA_MIN, PAG_EXPOSURE, PAG_FPS, PAG_GAIN, PAG_LIGHT, PagState,
-    exposure_hint, gain_hint, pag_validate,
+    PAG_AREA_MAX, PAG_AREA_MIN, PAG_EXPOSURE, PAG_FPS, PAG_GAIN, PAG_LIGHT, PagState, pag_validate,
 };
 use super::settings_panel::SensorSettings;
 use crate::theme::Palette;
@@ -51,19 +51,56 @@ impl PagPanel {
         push_text(&self.area_max, &state.area_upper, window, cx);
     }
 
-    /// With `groups_own_exposure`, exposure and gain are left out and the panel points to Screen
-    /// groups, which set them for each marker power.
+    /// `exposure_choice` goes above the exposure and gain. Those show only with the `own_exposure`
+    /// buttons for them. `advanced` wraps the thresholds, and is told whether one is wrong.
     pub(super) fn render(
         &self,
         state: &PagState,
         show_issues: bool,
-        groups_own_exposure: bool,
+        exposure_choice: impl IntoElement,
+        own_exposure: Option<impl IntoElement>,
+        advanced: impl FnOnce(bool, Vec<AnyElement>) -> AnyElement,
         palette: &Palette,
     ) -> impl IntoElement {
         let issues = pag_validate(state).err().unwrap_or_default();
         let issue = |field: &str| visible_issue(&issues, field, show_issues);
-        let exposure_hint = exposure_hint(&state.exposure_us);
-
+        let own_exposure = own_exposure.map(|tools| {
+            div()
+                .flex()
+                .flex_col()
+                .gap_1p5()
+                .child(number_row(
+                    PAG_EXPOSURE,
+                    &self.exposure,
+                    Some(format!(
+                        "microseconds ({})",
+                        exposure_hint(&state.exposure_us)
+                    )),
+                    issue(PAG_EXPOSURE),
+                    palette,
+                ))
+                .child(number_row(
+                    PAG_GAIN,
+                    &self.gain,
+                    Some(gain_hint(&state.gain)),
+                    issue(PAG_GAIN),
+                    palette,
+                ))
+                .child(tools)
+        });
+        let thresholds = [
+            (PAG_LIGHT, &self.light, None),
+            (PAG_AREA_MIN, &self.area_min, Some("pixels")),
+            (PAG_AREA_MAX, &self.area_max, Some("pixels")),
+        ];
+        let threshold_issue = thresholds.iter().any(|(field, ..)| issue(field).is_some());
+        let thresholds = thresholds
+            .into_iter()
+            .map(|(field, input, hint)| {
+                number_row(field, input, hint.map(str::to_owned), issue(field), palette)
+                    .into_any_element()
+            })
+            .collect();
         div()
             .flex()
             .flex_col()
@@ -73,13 +110,8 @@ impl PagPanel {
                     .text_sm()
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(palette.fg_strong)
-                    .child("Camera settings"),
+                    .child("Camera"),
             )
-            .when(groups_own_exposure, |panel| {
-                panel.child(div().text_sm().text_color(palette.fg_muted).child(
-                    "Exposure and gain are set for each screen group on the Screens page. A group keeps its exposure and applies it whenever the tracker connects.",
-                ))
-            })
             .child(
                 div()
                     .flex()
@@ -92,43 +124,9 @@ impl PagPanel {
                         issue(PAG_FPS),
                         palette,
                     ))
-                    .when(!groups_own_exposure, |rows| {
-                        rows.child(number_row(
-                            PAG_EXPOSURE,
-                            &self.exposure,
-                            Some(format!("microseconds ({exposure_hint})")),
-                            issue(PAG_EXPOSURE),
-                            palette,
-                        ))
-                        .child(number_row(
-                            PAG_GAIN,
-                            &self.gain,
-                            Some(gain_hint(&state.gain)),
-                            issue(PAG_GAIN),
-                            palette,
-                        ))
-                    })
-                    .child(number_row(
-                        PAG_LIGHT,
-                        &self.light,
-                        None,
-                        issue(PAG_LIGHT),
-                        palette,
-                    ))
-                    .child(number_row(
-                        PAG_AREA_MIN,
-                        &self.area_min,
-                        Some("pixels".into()),
-                        issue(PAG_AREA_MIN),
-                        palette,
-                    ))
-                    .child(number_row(
-                        PAG_AREA_MAX,
-                        &self.area_max,
-                        Some("pixels".into()),
-                        issue(PAG_AREA_MAX),
-                        palette,
-                    )),
+                    .child(exposure_choice)
+                    .children(own_exposure)
+                    .child(advanced(threshold_issue, thresholds)),
             )
     }
 }

@@ -9,6 +9,7 @@ use gpui::{
 use odyssey_hub_common::device::{Availability, Device, DeviceGate, DfuMode};
 
 use super::{HomeEvent, HomeView};
+use crate::components::sensor_settings::override_badge;
 use crate::components::ui::{self, AlertKind, Button, ButtonKind, button};
 use crate::theme::{Palette, RADIUS};
 use crate::views::calibrate::automatic::screens::{history_summary, screen_label};
@@ -488,26 +489,17 @@ impl HomeView {
         } else {
             let mut list = div().flex().flex_col().gap_2();
             for device in &hub.devices {
-                list = list.child(Self::tracker_row(
+                list = list.child(self.tracker_row(
                     device.uuid,
                     Some(device),
                     Some(crate::views::device_label_in(device, &hub.devices)),
                     selected == Some(device.uuid),
-                    hub_connected,
                     p,
                     cx,
                 ));
             }
             if let Some(uuid) = selected_offline {
-                list = list.child(Self::tracker_row(
-                    uuid,
-                    None,
-                    None,
-                    true,
-                    hub_connected,
-                    p,
-                    cx,
-                ));
+                list = list.child(self.tracker_row(uuid, None, None, true, p, cx));
             }
             card = card.child(list);
         }
@@ -553,15 +545,21 @@ impl HomeView {
     /// One selectable tracker. The radio mark and border say which tracker is
     /// selected; the dot and text say how it is connected.
     fn tracker_row(
+        &self,
         uuid: [u8; 6],
         device: Option<&Device>,
         label: Option<String>,
         selected: bool,
-        hub_connected: bool,
         p: &Palette,
         cx: &Context<Self>,
     ) -> AnyElement {
+        let hub_connected = self.hub.read(cx).client.is_some();
         let tracker_status = TrackerStatus::of(device, hub_connected);
+        let badge = self
+            .screen_groups
+            .read(cx)
+            .exposure_override(uuid)
+            .and_then(|mode| override_badge(p, mode));
         let label = label.unwrap_or_else(|| format!("Tracker ({})", format_address(uuid)));
         let state = match device {
             Some(device) if tracker_status != TrackerStatus::Unknown => format!(
@@ -622,6 +620,7 @@ impl HomeView {
                     .text_color(p.fg)
                     .child(label),
             )
+            .children(badge)
             .child(
                 status(tracker_status.color(p), state)
                     .flex_shrink_0()

@@ -403,7 +403,11 @@ impl Render for Remote {
             .gap_3()
             .child(ui::card_title(p, "Remote control"));
         if self.task.is_none() {
-            card = card.child("Choose a trusted private network. Approved browsers can control Setup until you disable remote control or quit Desktop.").children(self.error.clone());
+            card = card
+                .child(div().text_sm().text_color(p.fg_muted).child(
+                    "Set up and calibrate from a phone or laptop. Choose a trusted private network. Approved browsers can control Setup until you disable remote control or quit Desktop.",
+                ))
+                .children(self.error.clone());
             for (index, (name, ip)) in self.interfaces.iter().enumerate() {
                 let ip = *ip;
                 card = card.child(
@@ -417,30 +421,36 @@ impl Render for Remote {
                 );
             }
             return card.child(
-                button(
-                    "enable-remote",
-                    if self.interfaces.is_empty() {
-                        "Choose network"
-                    } else {
-                        "Refresh networks"
-                    },
-                    ButtonKind::Secondary,
-                    p,
-                )
-                .on_click(cx.listener(|this, _, _, cx| this.discover(cx))),
+                div().flex().child(
+                    button(
+                        "enable-remote",
+                        if self.interfaces.is_empty() {
+                            "Choose network"
+                        } else {
+                            "Refresh networks"
+                        },
+                        ButtonKind::Secondary,
+                        p,
+                    )
+                    .small()
+                    .on_click(cx.listener(|this, _, _, cx| this.discover(cx))),
+                ),
             );
         }
         card = card.child(
-            button(
-                "disable-remote",
-                "Disable and disconnect all",
-                ButtonKind::Secondary,
-                p,
-            )
-            .on_click(cx.listener(|this, _, _, cx| {
-                *this = Self::default();
-                cx.notify();
-            })),
+            div().flex().child(
+                button(
+                    "disable-remote",
+                    "Disable and disconnect all",
+                    ButtonKind::Secondary,
+                    p,
+                )
+                .small()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    *this = Self::default();
+                    cx.notify();
+                })),
+            ),
         );
         let Some((url, fingerprint)) = &self.address else {
             return card.child("Starting HTTPS…");

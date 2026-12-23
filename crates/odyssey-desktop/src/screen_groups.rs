@@ -1,12 +1,15 @@
 //! The hub's screen groups as the pages see them, and the changes a page can ask for.
 //!
 //! The groups themselves arrive without a tracker. Which group is in use, its exposure and gain,
-//! and which screens the camera has seen belong to the selected tracker.
+//! and which screens the camera has seen belong to a tracker. Changes are for the selected one.
+
+use std::collections::BTreeMap;
 
 use futures::StreamExt as _;
 use gpui::{Context, Entity, EventEmitter, Subscription, Task};
 use odyssey_common::MarkerPower;
 use odyssey_hub_client::client::{Client, DeviceClient, RpcError};
+use odyssey_hub_server_interface::place_screen_request::To;
 use odyssey_hub_server_interface::{
     self as wire, ExposureMode, ScreenGroup, ScreenGroupListReply, ScreenGroupsReply,
     TrackingExposurePreset,
@@ -36,22 +39,33 @@ pub(crate) fn power_of(group: &ScreenGroup) -> MarkerPower {
     from_wire(group.power())
 }
 
-/// The group a calibration of `screen` with `power` markers belongs to: the one in use if it has
-/// the screen, then any other that has it, then the first with that marker power, which is where
-/// the hub puts a new screen.
+/// The groups with this marker power.
+pub(crate) fn fitting(
+    groups: &[ScreenGroup],
+    power: MarkerPower,
+) -> impl Iterator<Item = &ScreenGroup> + Clone {
+    groups.iter().filter(move |group| power_of(group) == power)
+}
+
+pub(crate) fn has_screen(group: &ScreenGroup, screen: u8) -> bool {
+    group.screen_ids.contains(&u32::from(screen))
+}
+
+/// The group a calibration of `screen` with `power` markers starts on. One that has the screen
+/// comes first, then the one the tracker follows (`active`), then the first with that marker power.
 pub(crate) fn group_for(
-    reply: &ScreenGroupsReply,
+    groups: &[ScreenGroup],
+    active: Option<u32>,
     screen: u8,
     power: MarkerPower,
 ) -> Option<&ScreenGroup> {
-    let fits = |group: &&ScreenGroup| power_of(group) == power;
-    let has = |group: &&ScreenGroup| group.screen_ids.contains(&u32::from(screen));
-    let mut groups = reply.groups.iter().filter(fits);
-    groups
-        .clone()
-        .find(|group| Some(group.id) == reply.active_group && has(group))
-        .or_else(|| groups.clone().find(has))
-        .or_else(|| groups.next())
+    let mut fits = fitting(groups, power);
+    let in_use = fits.clone().find(|group| Some(group.id) == active);
+    in_use
+        .filter(|group| has_screen(group, screen))
+        .or_else(|| fits.clone().find(|group| has_screen(group, screen)))
+        .or(in_use)
+        .or_else(|| fits.next())
 }
 
 /// A change the page asked for has been made.
@@ -64,14 +78,90 @@ pub(crate) struct ScreenGroups {
     workspace: Entity<Workspace>,
     list: Option<ScreenGroupListReply>,
     list_stream: Option<Task<()>>,
-    /// The connected tracker `reply` is about.
+    /// The selected tracker, while it is connected.
     tracker: Option<[u8; 6]>,
-    reply: Option<ScreenGroupsReply>,
-    reply_failed: bool,
-    tracker_stream: Option<Task<()>>,
+    /// Every connected tracker's view of the groups.
+    views: BTreeMap<[u8; 6], TrackerView>,
     error: Option<String>,
     pending: bool,
+    shared: Option<Shared>,
+    placed: Option<Placed>,
+    /// The same while the hub makes the change.
+    placing: Option<Placed>,
     _subscriptions: [Subscription; 2],
+}
+
+/// What one connected tracker says about the groups.
+struct TrackerView {
+    reply: Option<ScreenGroupsReply>,
+    failed: bool,
+    _stream: Task<()>,
+}
+
+/// An exposure that just went to every tracker, until the next change.
+pub(crate) struct Shared {
+    pub(crate) group: u32,
+    pub(crate) preset: TrackingExposurePreset,
+    reply: wire::ShareGroupExposureReply,
+}
+
+impl Shared {
+    /// What happened, in the words of the message that offers to undo it.
+    pub(crate) fn summary(&self) -> String {
+        let trackers = |count| format!("{count} tracker{}", if count == 1 { "" } else { "s" });
+        let mut text = format!(
+            "Every tracker now uses {} µs · Gain {} for this group.",
+            self.preset.exposure_us, self.preset.gain
+        );
+        let (switched, offline) = (self.reply.switched, self.reply.switched_offline);
+        if switched > 0 {
+            text = format!("{text} Switched {} to From group", trackers(switched));
+            text = match offline {
+                0 => format!("{text}."),
+                _ if offline == switched && switched == 1 => {
+                    format!("{text}. It isn't connected, so it changes when it connects.")
+                }
+                _ if offline == switched => {
+                    format!("{text}. They aren't connected, so they change when they connect.")
+                }
+                1 => format!("{text}. 1 of them will change when it connects."),
+                _ => format!("{text}. {offline} of them will change when they connect."),
+            };
+        }
+        text
+    }
+
+    /// Which connected trackers didn't change, and why.
+    pub(crate) fn problem(&self) -> Option<&str> {
+        self.reply.problem.as_deref()
+    }
+}
+
+/// A screen that was just put in another group, until the next change.
+#[derive(Clone, Copy)]
+pub(crate) struct Placed {
+    pub(crate) screen: u8,
+    /// `None` when it was in no group.
+    pub(crate) from: Option<u32>,
+    pub(crate) to: u32,
+}
+
+/// A calibrated screen's way to a group. Its places in other groups stay.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Placement {
+    pub(crate) screen: u8,
+    pub(crate) power: MarkerPower,
+    pub(crate) from: Option<u32>,
+    pub(crate) to: Option<To>,
+}
+
+impl Placement {
+    pub(crate) async fn send(self, client: &Client) -> Result<(), RpcError> {
+        client
+            .place_screen(self.screen, to_wire(self.power), self.from, self.to)
+            .await
+            .map(|_group| ())
+    }
 }
 
 /// Stops the stream's reader when the page that follows it goes away.
@@ -125,11 +215,12 @@ impl ScreenGroups {
             list: None,
             list_stream: None,
             tracker: None,
-            reply: None,
-            reply_failed: false,
-            tracker_stream: None,
+            views: BTreeMap::new(),
             error: None,
             pending: false,
+            shared: None,
+            placed: None,
+            placing: None,
             _subscriptions: subscriptions,
         };
         this.sync(cx);
@@ -157,11 +248,35 @@ impl ScreenGroups {
 
     /// The selected tracker's view of the groups, while it is connected.
     pub(crate) fn tracker(&self) -> Option<&ScreenGroupsReply> {
-        self.reply.as_ref()
+        self.view(self.tracker?)
     }
 
-    pub(crate) fn tracker_failed(&self) -> bool {
-        self.reply_failed
+    /// A connected tracker's view of the groups, once the hub has sent it.
+    pub(crate) fn view(&self, uuid: [u8; 6]) -> Option<&ScreenGroupsReply> {
+        self.views.get(&uuid)?.reply.as_ref()
+    }
+
+    /// The connected trackers whose view of the groups is known.
+    pub(crate) fn views(&self) -> impl Iterator<Item = ([u8; 6], &ScreenGroupsReply)> {
+        self.views
+            .iter()
+            .filter_map(|(uuid, view)| Some((*uuid, view.reply.as_ref()?)))
+    }
+
+    /// The hub stopped sending a connected tracker's view of the groups.
+    pub(crate) fn view_failed(&self, uuid: [u8; 6]) -> bool {
+        self.views.get(&uuid).is_some_and(|view| view.failed)
+    }
+
+    /// Where a tracker takes its exposure from, when that isn't its group. Works for every tracker,
+    /// not only the selected one.
+    pub(crate) fn exposure_override(&self, uuid: [u8; 6]) -> Option<ExposureMode> {
+        self.list
+            .as_ref()?
+            .exposure_overrides
+            .iter()
+            .find(|tracker| tracker.uuid == uuid)
+            .map(wire::ExposureOverride::mode)
     }
 
     pub(crate) fn pending(&self) -> bool {
@@ -171,8 +286,7 @@ impl ScreenGroups {
     /// Why the last change failed, or why the group in use could not be applied.
     pub(crate) fn error(&self) -> Option<&str> {
         self.error.as_deref().or_else(|| {
-            self.reply
-                .as_ref()
+            self.tracker()
                 .and_then(|reply| reply.apply_error.as_deref())
         })
     }
@@ -198,15 +312,31 @@ impl ScreenGroups {
         {
             self.follow_list(client, cx);
         }
-        let device = self.device(cx);
-        let uuid = device.as_ref().map(|(uuid, _)| *uuid);
-        if uuid != self.tracker {
-            self.tracker = uuid;
-            self.reply = None;
-            self.reply_failed = false;
-            self.tracker_stream = device.map(|(_, device)| Self::follow_tracker(device, cx));
+        let hub = self.hub.read(cx);
+        let connected: Vec<([u8; 6], DeviceClient)> =
+            hub.client.as_ref().map_or_else(Vec::new, |client| {
+                hub.devices
+                    .iter()
+                    .filter(|device| device.events_connected)
+                    .map(|device| (device.uuid, client.device(device.clone())))
+                    .collect()
+            });
+        self.views
+            .retain(|uuid, _| connected.iter().any(|(other, _)| other == uuid));
+        for (uuid, device) in connected {
+            self.views.entry(uuid).or_insert_with(|| TrackerView {
+                reply: None,
+                failed: false,
+                _stream: Self::follow_tracker(uuid, device, cx),
+            });
+        }
+        let selected = self.workspace.read(cx).selected_device;
+        let tracker = selected.filter(|uuid| self.views.contains_key(uuid));
+        if tracker != self.tracker {
+            self.tracker = tracker;
             self.error = None;
             self.pending = false;
+            self.shared = None;
         }
         cx.notify();
     }
@@ -229,30 +359,34 @@ impl ScreenGroups {
         }));
     }
 
-    fn follow_tracker(device: DeviceClient, cx: &mut Context<Self>) -> Task<()> {
+    fn follow_tracker(uuid: [u8; 6], device: DeviceClient, cx: &mut Context<Self>) -> Task<()> {
         cx.spawn(async move |this, cx| {
             let (_reader, mut receive) =
                 follow(async move { device.subscribe_screen_groups().await });
             while let Some(reply) = receive.recv().await {
                 let update = this.update(cx, |this, cx| {
-                    this.reply = Some(reply);
-                    cx.notify();
+                    if let Some(view) = this.views.get_mut(&uuid) {
+                        view.reply = Some(reply);
+                        cx.notify();
+                    }
                 });
                 if update.is_err() {
                     return;
                 }
             }
             let _ = this.update(cx, |this, cx| {
-                this.reply = None;
-                this.reply_failed = true;
-                cx.notify();
+                if let Some(view) = this.views.get_mut(&uuid) {
+                    view.reply = None;
+                    view.failed = true;
+                    cx.notify();
+                }
             });
         })
     }
 
-    /// Reads the tracker's groups again after its stream ended.
+    /// Asks again about the trackers whose stream ended.
     pub(crate) fn retry(&mut self, cx: &mut Context<Self>) {
-        self.tracker = None;
+        self.views.retain(|_, view| !view.failed);
         self.sync(cx);
     }
 
@@ -260,6 +394,17 @@ impl ScreenGroups {
     fn change(
         &mut self,
         change: impl Future<Output = Result<(), RpcError>> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        self.change_with(change, |_, ()| {}, cx);
+    }
+
+    /// Like [`Self::change`], and hands `done_with` what the hub answered. Undo is for the last change,
+    /// so what an earlier one could undo is gone by then.
+    fn change_with<T: Send + 'static>(
+        &mut self,
+        change: impl Future<Output = Result<T, RpcError>> + Send + 'static,
+        done_with: impl FnOnce(&mut Self, T) + 'static,
         cx: &mut Context<Self>,
     ) {
         if self.pending {
@@ -273,12 +418,18 @@ impl ScreenGroups {
         cx.spawn(async move |this, cx| {
             let result = done.await;
             let _ = this.update(cx, |this, cx| {
+                this.placing = None;
                 if this.tracker != tracker {
                     return;
                 }
                 this.pending = false;
                 match result {
-                    Ok(Ok(())) => cx.emit(Changed),
+                    Ok(Ok(answer)) => {
+                        this.shared = None;
+                        this.placed = None;
+                        done_with(this, answer);
+                        cx.emit(Changed);
+                    }
                     Ok(Err(error)) => this.error = Some(error.to_string()),
                     Err(error) => {
                         tracing::error!("Changing the screen groups failed: {error}");
@@ -306,9 +457,45 @@ impl ScreenGroups {
         }
     }
 
-    pub(crate) fn set_mode(&mut self, mode: ExposureMode, cx: &mut Context<Self>) {
-        if let Some((_, device)) = self.device(cx) {
-            self.change(async move { device.set_exposure_mode(mode).await }, cx);
+    /// Gives every tracker `preset` for `group` and has each take its exposure from its group.
+    pub(crate) fn share_exposure(
+        &mut self,
+        group: u32,
+        preset: TrackingExposurePreset,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(client) = self.hub.read(cx).client() {
+            let sent = preset.clone();
+            self.change_with(
+                async move { client.share_group_exposure(group, sent).await },
+                move |this, reply| {
+                    this.shared = Some(Shared {
+                        group,
+                        preset,
+                        reply,
+                    });
+                },
+                cx,
+            );
+        }
+    }
+
+    /// The exposure that just went to every tracker, while it can be undone from here.
+    pub(crate) fn shared(&self) -> Option<&Shared> {
+        self.shared.as_ref()
+    }
+
+    /// Gives every tracker back what the last shared exposure replaced.
+    pub(crate) fn undo_share(&mut self, cx: &mut Context<Self>) {
+        let undo = self
+            .shared
+            .as_ref()
+            .and_then(|shared| shared.reply.undo.clone());
+        if let Some((client, undo)) = self.hub.read(cx).client().zip(undo) {
+            self.change(
+                async move { client.undo_share_group_exposure(undo).await },
+                cx,
+            );
         }
     }
 
@@ -334,6 +521,66 @@ impl ScreenGroups {
         }
     }
 
+    /// Moves a calibrated screen from one group to another, or from none.
+    pub(crate) fn place(&mut self, placed: Placed, cx: &mut Context<Self>) {
+        if self.pending {
+            return;
+        }
+        self.placing = Some(placed);
+        self.send_placement(
+            placed.screen,
+            placed.from,
+            Some(placed.to),
+            move |this| this.placed = Some(placed),
+            cx,
+        );
+    }
+
+    /// The screen that is on its way to another group.
+    pub(crate) fn placing(&self) -> Option<Placed> {
+        self.placing
+    }
+
+    /// The screen that was just put in another group, while it can be undone from here.
+    pub(crate) fn placed(&self) -> Option<Placed> {
+        self.placed
+    }
+
+    /// Puts the screen that was just moved back where it was.
+    pub(crate) fn undo_place(&mut self, cx: &mut Context<Self>) {
+        if let Some(Placed { screen, from, to }) = self.placed {
+            self.send_placement(screen, Some(to), from, |_| {}, cx);
+        }
+    }
+
+    fn send_placement(
+        &mut self,
+        screen: u8,
+        from: Option<u32>,
+        to: Option<u32>,
+        done: impl FnOnce(&mut Self) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let power = self
+            .screens()
+            .and_then(|screens| screens.into_iter().find(|(id, _)| *id == screen));
+        if let Some((client, (_, power))) = self.hub.read(cx).client().zip(power) {
+            let placement = Placement {
+                screen,
+                power,
+                from,
+                to: to.map(To::Group),
+            };
+            self.change_with(
+                async move { placement.send(&client).await },
+                |this, ()| done(this),
+                cx,
+            );
+        } else {
+            self.placing = None;
+        }
+    }
+
     pub(crate) fn remove(&mut self, id: u32, cx: &mut Context<Self>) {
         if let Some(client) = self.hub.read(cx).client() {
             self.change(async move { client.remove_screen_group(id).await }, cx);
@@ -346,31 +593,76 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_calibration_goes_to_the_group_in_use_before_any_other_that_fits() {
+    fn the_undo_message_counts_the_trackers_that_switched() {
+        let summary = |switched, switched_offline| {
+            Shared {
+                group: 1,
+                preset: TrackingExposurePreset {
+                    exposure_us: 800,
+                    gain: 4,
+                },
+                reply: wire::ShareGroupExposureReply {
+                    switched,
+                    switched_offline,
+                    ..wire::ShareGroupExposureReply::default()
+                },
+            }
+            .summary()
+        };
+        let every = "Every tracker now uses 800 µs · Gain 4 for this group.";
+        assert_eq!(summary(0, 0), every);
+        for (switched, offline, text) in [
+            (1, 0, "Switched 1 tracker to From group."),
+            (3, 0, "Switched 3 trackers to From group."),
+            (
+                1,
+                1,
+                "Switched 1 tracker to From group. It isn't connected, so it changes when it connects.",
+            ),
+            (
+                2,
+                2,
+                "Switched 2 trackers to From group. They aren't connected, so they change when they connect.",
+            ),
+            (
+                3,
+                1,
+                "Switched 3 trackers to From group. 1 of them will change when it connects.",
+            ),
+            (
+                3,
+                2,
+                "Switched 3 trackers to From group. 2 of them will change when they connect.",
+            ),
+        ] {
+            assert_eq!(summary(switched, offline), format!("{every} {text}"));
+        }
+    }
+
+    #[test]
+    fn a_calibration_starts_on_the_group_that_has_the_screen_then_the_one_in_use() {
         let group = |id, power: MarkerPower, screen_ids: &[u32]| ScreenGroup {
             id,
             power: to_wire(power).into(),
             screen_ids: screen_ids.to_vec(),
             ..ScreenGroup::default()
         };
-        let mut reply = ScreenGroupsReply {
-            groups: vec![
-                group(1, MarkerPower::Low, &[0]),
-                group(3, MarkerPower::Low, &[1, 2]),
-                group(4, MarkerPower::Low, &[1]),
-                group(5, MarkerPower::High, &[3]),
-            ],
-            active_group: Some(4),
-            ..ScreenGroupsReply::default()
+        let mut groups = vec![
+            group(1, MarkerPower::Low, &[0]),
+            group(3, MarkerPower::Low, &[1, 2]),
+            group(4, MarkerPower::Low, &[1]),
+            group(5, MarkerPower::High, &[3]),
+        ];
+        let id = |groups: &[ScreenGroup], active, screen, power| {
+            group_for(groups, active, screen, power).map(|group| group.id)
         };
-        let id = |reply: &ScreenGroupsReply, screen, power| {
-            group_for(reply, screen, power).map(|group| group.id)
-        };
-        assert_eq!(id(&reply, 1, MarkerPower::Low), Some(4));
-        assert_eq!(id(&reply, 2, MarkerPower::Low), Some(3));
-        assert_eq!(id(&reply, 5, MarkerPower::Low), Some(1), "a new screen");
-        assert_eq!(id(&reply, 1, MarkerPower::High), Some(5), "other markers");
-        reply.groups.pop();
-        assert_eq!(id(&reply, 3, MarkerPower::High), None);
+        let (low, high) = (MarkerPower::Low, MarkerPower::High);
+        assert_eq!(id(&groups, Some(4), 1, low), Some(4));
+        assert_eq!(id(&groups, Some(4), 2, low), Some(3));
+        assert_eq!(id(&groups, Some(4), 7, low), Some(4), "a new screen");
+        assert_eq!(id(&groups, None, 7, low), Some(1), "no tracker");
+        assert_eq!(id(&groups, Some(4), 1, high), Some(5), "other markers");
+        groups.pop();
+        assert_eq!(id(&groups, Some(4), 3, high), None);
     }
 }

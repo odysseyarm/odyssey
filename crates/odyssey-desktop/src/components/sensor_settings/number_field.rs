@@ -33,6 +33,7 @@ pub(super) fn bind_text(
         move |this, input, event: &InputEvent, _, cx| {
             if matches!(event, InputEvent::Change) {
                 *slot(&mut this.form) = input.read(cx).value().to_string();
+                this.form.edited = true;
                 cx.notify();
             }
         },
@@ -60,6 +61,7 @@ pub(super) fn bind_select(
             };
             if let Some(index) = choices.iter().position(|option| option == chosen) {
                 *slot(&mut this.form) = index.to_string();
+                this.form.edited = true;
                 cx.notify();
             }
         },
@@ -93,7 +95,7 @@ pub(super) fn push_select(select: &OptionSelect, value: &str, window: &mut Windo
     select.update(cx, |state, cx| state.set_selected_index(index, window, cx));
 }
 
-fn row(label: &str, field: impl IntoElement, palette: &Palette) -> impl IntoElement {
+pub(super) fn row(label: &str, field: impl IntoElement, palette: &Palette) -> impl IntoElement {
     div()
         .flex()
         .items_start()

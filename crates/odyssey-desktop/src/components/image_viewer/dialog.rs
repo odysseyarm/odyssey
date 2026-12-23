@@ -9,14 +9,15 @@ use gpui::component::{Disableable as _, IndexPath, Sizable as _};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement,
-    KeyDownEvent, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Task, Window, div, px,
+    KeyDownEvent, ParentElement as _, Render, SharedString, Styled as _, Subscription, Task,
+    Window, div, px,
 };
 use odyssey_hub_common::device::{Device, DfuMode, EventsTransport};
 use odyssey_protocol::Port;
 
 use super::frame::{PresentedFrame, frame_view};
 use super::session::{LiveSession, SessionEvent};
+use crate::components::scroll::scroll_area;
 use crate::hub::HubHandle;
 use crate::runtime;
 use crate::theme::palette;
@@ -353,7 +354,7 @@ impl Render for ImageDialog {
                 .on_click(cx.listener(|this, _, window, cx| this.start(window, cx)))
         };
 
-        div()
+        let area = div()
             .id("image-dialog")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|_, event: &KeyDownEvent, window, _| {
@@ -362,7 +363,6 @@ impl Render for ImageDialog {
                 }
             }))
             .size_full()
-            .overflow_y_scroll()
             .flex()
             .flex_col()
             .gap_4()
@@ -452,6 +452,7 @@ impl Render for ImageDialog {
                 )
                 .into_any_element(),
                 None => help("No picture yet".into()).into_any_element(),
-            })
+            });
+        scroll_area("image-dialog-scroll", div().size_full(), area)
     }
 }

@@ -50,6 +50,7 @@ use super::settings::SizeField;
 use super::worker::{Failure, Finished, MarkerFrame, PreviewFrame, SavedAttempt, Worker};
 use crate::components::screen_picker::{MonitorInfo, MonitorSelection};
 use crate::ui_state::UiStateWriter;
+use crate::views::calibrate::group_choice::GroupChoice;
 
 /// How long the screen must read "ready" before Next lights up, so a hint that
 /// flickers at the edge of acceptable never enables a measurement.
@@ -75,6 +76,8 @@ pub(crate) enum CameraList {
 pub(crate) struct SavedInfo {
     pub screen_id: u8,
     pub path: String,
+    /// The screen's new group, or why it couldn't go there. `None` when it didn't change.
+    pub group: Option<Result<String, String>>,
 }
 
 pub(crate) struct Wizard {
@@ -95,6 +98,8 @@ pub(crate) struct Wizard {
 
     pub screen_choice: Option<u8>,
     pub saved: [bool; SCREEN_COUNT],
+    /// Which saved screens have high-power markers.
+    pub high_power: [bool; SCREEN_COUNT],
     /// Automatic corrections the hub saved per screen id, newest first.
     pub corrections: Vec<Vec<Correction>>,
     ui_state: UiState,
@@ -109,8 +114,11 @@ pub(crate) struct Wizard {
     /// The tech's explicit answer to "What are you calibrating?" Until then
     /// the remembered or default kind shows. Set it with [`Wizard::set_kind`].
     kind_choice: Option<DisplayKind>,
-    /// The tech's answer to "How are the markers powered?"; until then Setup suggests one from the kind.
+    /// The tech's answer to "How are the markers powered?"; until then Setup
+    /// keeps the screen's own or suggests one from the kind.
     power_choice: Option<odyssey_common::MarkerPower>,
+    /// The screen group the calibration goes to.
+    pub group_choice: Entity<GroupChoice>,
     /// What the display's own information says about its size. `None` while
     /// it is being read.
     pub finding: Option<Finding>,

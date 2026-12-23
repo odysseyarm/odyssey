@@ -34,6 +34,8 @@ pub enum ScreenGroupError {
     WrongMarkers,
     #[error("This group no longer exists.")]
     NotFound,
+    #[error("This screen has no calibration any more.")]
+    NotCalibrated,
     #[error("Odyssey needs at least one group. Add another group before you remove this one.")]
     LastGroup,
 }
@@ -45,6 +47,17 @@ pub struct ScreenGroup {
     pub name: String,
     pub marker_power: MarkerPower,
     pub screens: Vec<u8>,
+    /// The exposure and gain of every tracker that saved none of its own for this group.
+    #[serde(default)]
+    pub exposure: Option<ScreenExposurePreset>,
+}
+
+/// The group [`ScreenGroups::place_screen`] puts a screen in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScreenPlace<'a> {
+    Group(u32),
+    /// A new group with this name and the screen's marker power.
+    New(&'a str),
 }
 
 /// The exposure and gain one tracker uses for one group.
@@ -65,6 +78,32 @@ pub struct TrackerGroups {
     pub presets: Vec<GroupPreset>,
     #[serde(default)]
     pub exposure: ExposureMode,
+    /// The tracker's own exposure and gain, while a group's replace them. The tracker holds only
+    /// one pair at a time, so they are kept here and put back when it leaves the group's.
+    #[serde(default)]
+    pub own: Option<ScreenExposurePreset>,
+    /// The group's exposure and gain that replaced `own`. A tracker that stayed on still has them.
+    #[serde(default)]
+    pub replaced_by: Option<ScreenExposurePreset>,
+}
+
+/// What sharing a group's exposure replaced, to undo it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SharedExposure {
+    pub group: u32,
+    /// What the group shared before.
+    pub exposure: Option<ScreenExposurePreset>,
+    /// Only the trackers it changed anything for.
+    pub trackers: Vec<ReplacedExposure>,
+}
+
+/// One tracker's choice before a group's exposure was shared.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReplacedExposure {
+    pub uuid: [u8; 6],
+    pub mode: ExposureMode,
+    /// The exposure and gain it had saved for the group.
+    pub preset: Option<ScreenExposurePreset>,
 }
 
 impl TrackerGroups {
@@ -74,6 +113,8 @@ impl TrackerGroups {
             active: None,
             presets: Vec::new(),
             exposure: ExposureMode::default(),
+            own: None,
+            replaced_by: None,
         }
     }
 
@@ -82,6 +123,14 @@ impl TrackerGroups {
             .iter()
             .find(|saved| saved.group == group)
             .map(|saved| saved.preset)
+    }
+
+    /// Takes in what the tracker reports before a group's exposure is applied. A tracker that
+    /// stayed on still reports the group's from last time, which says nothing about its own.
+    pub fn note_own(&mut self, reported: ScreenExposurePreset) {
+        if self.own.is_none() || self.replaced_by != Some(reported) {
+            self.own = Some(reported);
+        }
     }
 
     /// Uses `group` with its own exposure and gain, and remembers them for it.
@@ -160,6 +209,7 @@ impl ScreenGroups {
                     name,
                     marker_power: power,
                     screens: loose,
+                    exposure: None,
                 });
             }
         }
@@ -181,20 +231,9 @@ impl ScreenGroups {
         chosen: &[u8],
         screens: &[ScreenPower],
     ) -> Result<u32, ScreenGroupError> {
-        let name = name.trim();
-        if name.is_empty() {
-            return Err(ScreenGroupError::NameEmpty);
-        }
-        if name.chars().count() > SCREEN_GROUP_NAME_MAX {
-            return Err(ScreenGroupError::NameTooLong);
-        }
         let mut groups = self.settled(screens);
-        if groups
-            .iter()
-            .any(|group| Some(group.id) != id && same_name(&group.name, name))
-        {
-            return Err(ScreenGroupError::NameTaken);
-        }
+        let others = groups.iter().filter(|group| Some(group.id) != id);
+        let name = check_group_name(name, others.map(|group| group.name.as_str()))?;
         let marker_power = match id {
             None => marker_power,
             Some(id) => {
@@ -223,18 +262,82 @@ impl ScreenGroups {
             group.screens = sorted(members);
             group.id
         } else {
-            let id = self.next_id.max(FIRST_ADDED_GROUP);
-            self.next_id = id + 1;
-            groups.push(ScreenGroup {
-                id,
-                name: name.to_owned(),
-                marker_power,
-                screens: sorted(members),
-            });
-            id
+            self.push_group(&mut groups, name, marker_power, sorted(members))
         };
         self.replace_groups(groups, screens);
         Ok(id)
+    }
+
+    /// Takes a calibrated screen out of `from` and puts it in `to`. Its places in other groups stay.
+    /// With no `from`, a screen nobody has placed yet goes only to `to`, not also to the group it
+    /// would have joined by itself. Returns the group it is in now.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error, and changes nothing, if the screen has no calibration, `to` doesn't exist or
+    /// has another marker power, or the new group's name is empty, too long or taken.
+    pub fn place_screen(
+        &mut self,
+        screen: u8,
+        from: Option<u32>,
+        to: Option<ScreenPlace<'_>>,
+        screens: &[ScreenPower],
+    ) -> Result<Option<u32>, ScreenGroupError> {
+        let power = screens
+            .iter()
+            .find(|(id, _)| *id == screen)
+            .ok_or(ScreenGroupError::NotCalibrated)?
+            .1;
+        let mut next = self.clone();
+        if from.is_none() {
+            next.ungrouped.push(screen);
+        }
+        let mut groups = next.settled(screens);
+        if let Some(group) = groups.iter_mut().find(|group| Some(group.id) == from) {
+            group.screens.retain(|id| *id != screen);
+        }
+        let placed = match to {
+            None => None,
+            Some(ScreenPlace::New(name)) => {
+                let name = check_group_name(name, groups.iter().map(|group| group.name.as_str()))?;
+                Some(next.push_group(&mut groups, name, power, vec![screen]))
+            }
+            Some(ScreenPlace::Group(id)) => {
+                let group = groups
+                    .iter_mut()
+                    .find(|group| group.id == id)
+                    .ok_or(ScreenGroupError::NotFound)?;
+                if group.marker_power != power {
+                    return Err(ScreenGroupError::WrongMarkers);
+                }
+                group.screens.push(screen);
+                group.screens = sorted(std::mem::take(&mut group.screens));
+                Some(id)
+            }
+        };
+        next.replace_groups(groups, screens);
+        *self = next;
+        Ok(placed)
+    }
+
+    /// Adds a group with an id no group has had, and returns the id.
+    fn push_group(
+        &mut self,
+        groups: &mut Vec<ScreenGroup>,
+        name: &str,
+        marker_power: MarkerPower,
+        screens: Vec<u8>,
+    ) -> u32 {
+        let id = self.next_id.max(FIRST_ADDED_GROUP);
+        self.next_id = id + 1;
+        groups.push(ScreenGroup {
+            id,
+            name: name.to_owned(),
+            marker_power,
+            screens,
+            exposure: None,
+        });
+        id
     }
 
     /// Removes a group and what every tracker remembers about it. Its screens keep their
@@ -265,6 +368,104 @@ impl ScreenGroups {
         }
         self.replace_groups(groups, screens);
         Ok(())
+    }
+
+    /// Makes `exposure` the group's for every tracker, including ones that connect later, and has
+    /// the trackers `choose` picks take their exposure from their group. Returns what to give
+    /// [`Self::unshare_exposure`] to undo it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error, and changes nothing, if the group doesn't exist.
+    pub fn share_exposure(
+        &mut self,
+        id: u32,
+        exposure: ScreenExposurePreset,
+        screens: &[ScreenPower],
+        choose: impl Fn([u8; 6]) -> bool,
+    ) -> Result<SharedExposure, ScreenGroupError> {
+        let before = SharedExposure {
+            group: id,
+            exposure: self.set_shared(id, Some(exposure), screens)?,
+            trackers: self
+                .trackers
+                .iter()
+                .map(|tracker| ReplacedExposure {
+                    uuid: tracker.uuid,
+                    mode: tracker.exposure,
+                    preset: tracker.preset(id),
+                })
+                .filter(|before| before.mode != ExposureMode::Group || before.preset.is_some())
+                .collect(),
+        };
+        for tracker in &mut self.trackers {
+            tracker.presets.retain(|saved| saved.group != id);
+            if choose(tracker.uuid) {
+                tracker.exposure = ExposureMode::Group;
+            }
+        }
+        Ok(before)
+    }
+
+    /// Undoes [`Self::share_exposure`]. A tracker that was changed again since keeps the change.
+    /// The trackers `choose` picks get their choice back too.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error, and changes nothing, if the group doesn't exist any more.
+    pub fn unshare_exposure(
+        &mut self,
+        before: &SharedExposure,
+        screens: &[ScreenPower],
+        choose: impl Fn([u8; 6]) -> bool,
+    ) -> Result<(), ScreenGroupError> {
+        self.set_shared(before.group, before.exposure, screens)?;
+        for old in &before.trackers {
+            let Some(tracker) = self
+                .trackers
+                .iter_mut()
+                .find(|tracker| tracker.uuid == old.uuid)
+            else {
+                continue;
+            };
+            if let Some(preset) = old.preset
+                && tracker.preset(before.group).is_none()
+            {
+                tracker.presets.push(GroupPreset {
+                    group: before.group,
+                    preset,
+                });
+            }
+            if tracker.exposure == ExposureMode::Group && choose(tracker.uuid) {
+                tracker.exposure = old.mode;
+            }
+        }
+        Ok(())
+    }
+
+    /// Returns what the group shared before.
+    fn set_shared(
+        &mut self,
+        id: u32,
+        exposure: Option<ScreenExposurePreset>,
+        screens: &[ScreenPower],
+    ) -> Result<Option<ScreenExposurePreset>, ScreenGroupError> {
+        let mut groups = self.settled(screens);
+        let group = groups
+            .iter_mut()
+            .find(|group| group.id == id)
+            .ok_or(ScreenGroupError::NotFound)?;
+        let before = std::mem::replace(&mut group.exposure, exposure);
+        self.replace_groups(groups, screens);
+        Ok(before)
+    }
+
+    /// The trackers that don't take their exposure from their group.
+    pub fn exposure_overrides(&self) -> impl Iterator<Item = ([u8; 6], ExposureMode)> + '_ {
+        self.trackers
+            .iter()
+            .filter(|tracker| tracker.exposure != ExposureMode::Group)
+            .map(|tracker| (tracker.uuid, tracker.exposure))
     }
 
     fn replace_groups(&mut self, groups: Vec<ScreenGroup>, screens: &[ScreenPower]) {
@@ -312,6 +513,8 @@ impl ScreenGroups {
                     })
                     .collect(),
                 exposure: old.exposure,
+                own: None,
+                replaced_by: None,
             });
         }
     }
@@ -340,6 +543,28 @@ fn sorted(mut ids: Vec<u8>) -> Vec<u8> {
 
 fn same_name(a: &str, b: &str) -> bool {
     a.to_lowercase() == b.to_lowercase()
+}
+
+/// `name` without the spaces around it, if a group can have it beside groups called `others`.
+///
+/// # Errors
+///
+/// Returns an error if the name is empty, too long, or one of `others` in any case.
+pub fn check_group_name<'a, 'b>(
+    name: &'a str,
+    mut others: impl Iterator<Item = &'b str>,
+) -> Result<&'a str, ScreenGroupError> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(ScreenGroupError::NameEmpty);
+    }
+    if name.chars().count() > SCREEN_GROUP_NAME_MAX {
+        return Err(ScreenGroupError::NameTooLong);
+    }
+    if others.any(|other| same_name(other, name)) {
+        return Err(ScreenGroupError::NameTaken);
+    }
+    Ok(name)
 }
 
 /// `name`, or `name 2` and so on when a group already has it.
@@ -388,6 +613,72 @@ mod tests {
     }
 
     #[test]
+    fn a_shared_exposure_replaces_what_trackers_saved_for_the_group() {
+        let screens = [(0, LOW), (1, HIGH)];
+        let mut groups = ScreenGroups::default();
+        for (uuid, exposure) in [([1; 6], ExposureMode::Auto), ([2; 6], ExposureMode::Fixed)] {
+            let mut tracker = TrackerGroups::new(uuid);
+            tracker.activate(1, PRESET);
+            tracker.activate(2, PRESET);
+            tracker.exposure = exposure;
+            groups.set_tracker(tracker);
+        }
+        let shared = ScreenExposurePreset {
+            exposure_us: 800,
+            gain: 2,
+        };
+        let connected = [2; 6];
+        let original = groups.clone();
+        let before = groups
+            .share_exposure(1, shared, &screens, |uuid| uuid != connected)
+            .unwrap();
+
+        let saved = groups.resolved(&screens);
+        assert_eq!(saved[0].exposure, Some(shared));
+        assert_eq!(saved[1].exposure, None);
+        for uuid in [[1; 6], [2; 6]] {
+            let tracker = groups.tracker(uuid).unwrap();
+            assert_eq!((tracker.preset(1), tracker.preset(2)), (None, Some(PRESET)));
+        }
+        assert_eq!(
+            groups.exposure_overrides().collect::<Vec<_>>(),
+            [(connected, ExposureMode::Fixed)]
+        );
+        let mut undone = groups.clone();
+        undone
+            .unshare_exposure(&before, &screens, |_| true)
+            .unwrap();
+        assert_eq!(undone.resolved(&screens), original.resolved(&screens));
+        for uuid in [[1; 6], [2; 6]] {
+            let (undone, original) = (undone.tracker(uuid), original.tracker(uuid));
+            let (undone, original) = (undone.unwrap(), original.unwrap());
+            assert_eq!(undone.exposure, original.exposure);
+            for group in [1, 2] {
+                assert_eq!(undone.preset(group), original.preset(group));
+            }
+        }
+        // A tracker that got another exposure in the meantime keeps it.
+        let mut changed = groups.clone();
+        let mut tracker = changed.tracker([1; 6]).unwrap().clone();
+        tracker.activate(1, shared);
+        tracker.exposure = ExposureMode::Fixed;
+        changed.set_tracker(tracker.clone());
+        changed
+            .unshare_exposure(&before, &screens, |_| true)
+            .unwrap();
+        assert_eq!(changed.tracker([1; 6]), Some(&tracker));
+        // Renaming the group keeps it.
+        groups
+            .save_group(Some(1), "Hall", LOW, &[0], &screens)
+            .unwrap();
+        assert_eq!(groups.resolved(&screens)[0].exposure, Some(shared));
+        assert_eq!(
+            groups.share_exposure(9, shared, &screens, |_| true),
+            Err(ScreenGroupError::NotFound)
+        );
+    }
+
+    #[test]
     fn two_groups_can_use_the_same_markers_and_the_same_screen() {
         let screens = [(0, LOW), (1, LOW)];
         let mut groups = ScreenGroups::default();
@@ -411,6 +702,71 @@ mod tests {
         let resolved = groups.resolved(&[(3, LOW)]);
         assert_eq!(members(&resolved)[0], (first, "Bay 1", &[3][..]));
         assert_eq!(resolved[1].screens, [0_u8; 0]);
+    }
+
+    #[test]
+    fn a_screen_goes_where_it_is_put_and_keeps_its_other_places() {
+        let screens = [(0, LOW), (1, LOW), (2, HIGH)];
+        let mut groups = ScreenGroups::default();
+        let one = groups
+            .save_group(None, "Bay 1", LOW, &[0], &screens[..1])
+            .unwrap();
+        let two = groups
+            .save_group(None, "Bay 2", LOW, &[0], &screens[..1])
+            .unwrap();
+        groups.remove_group(1, &screens[..1]).unwrap();
+        let members = |groups: &ScreenGroups, id: u32| {
+            let resolved = groups.resolved(&screens);
+            let group = resolved.iter().find(|group| group.id == id);
+            group.map(|group| group.screens.clone()).unwrap()
+        };
+
+        // A new screen goes to the group someone picked, not also to the first one that fits.
+        assert_eq!(members(&groups, one), [0, 1]);
+        assert_eq!(
+            groups.place_screen(1, None, Some(ScreenPlace::Group(two)), &screens),
+            Ok(Some(two))
+        );
+        assert_eq!(
+            (members(&groups, one), members(&groups, two)),
+            (vec![0], vec![0, 1])
+        );
+
+        // Moving it and moving it back leaves everything as it was.
+        let before = groups.clone();
+        let three = groups
+            .place_screen(1, Some(two), Some(ScreenPlace::New(" Bay 3 ")), &screens)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (members(&groups, two), members(&groups, three)),
+            (vec![0], vec![1])
+        );
+        groups
+            .place_screen(1, Some(three), Some(ScreenPlace::Group(two)), &screens)
+            .unwrap();
+        assert_eq!(members(&groups, two), members(&before, two));
+
+        // Out of its only group, it stays out.
+        assert_eq!(groups.place_screen(1, Some(two), None, &screens), Ok(None));
+        assert_eq!(
+            (members(&groups, one), members(&groups, two)),
+            (vec![0], vec![0])
+        );
+
+        let before = groups.clone();
+        for (screen, to, want) in [
+            (9, ScreenPlace::Group(one), ScreenGroupError::NotCalibrated),
+            (2, ScreenPlace::Group(one), ScreenGroupError::WrongMarkers),
+            (0, ScreenPlace::Group(99), ScreenGroupError::NotFound),
+            (0, ScreenPlace::New("bay 2"), ScreenGroupError::NameTaken),
+        ] {
+            assert_eq!(
+                groups.place_screen(screen, Some(one), Some(to), &screens),
+                Err(want)
+            );
+        }
+        assert_eq!(groups, before, "a refused change does nothing");
     }
 
     #[test]

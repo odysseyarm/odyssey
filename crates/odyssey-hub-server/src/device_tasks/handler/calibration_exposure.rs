@@ -5,7 +5,9 @@ use odyssey_hub_common::config::ScreenExposurePreset;
 use odyssey_protocol::Port;
 use odyssey_protocol::v1::{Request, Response};
 
-use super::screen_groups::{exposure_request, send_exposure};
+use super::screen_groups::{
+    CONFIGURED_BANK, EXPOSURE_REGISTER, GAIN_REGISTER, exposure_request, exposure_us, send_exposure,
+};
 use super::{CALL_TIMEOUT, DeviceHandler, call_with_timeout};
 
 /// What the tracker had before a calibration took over its exposure.
@@ -17,12 +19,6 @@ pub(super) struct HeldExposure {
     /// Whether the calibration wrote anything, so there is something to restore.
     changed: bool,
 }
-
-/// Exposure register: bits 6:0 are the time in 100 µs steps, bit 7 is the LED flag.
-const EXPOSURE_REGISTER: u8 = 0x67;
-const GAIN_REGISTER: u8 = 0x68;
-/// Bank 0xff of the Wf port reads back the configured values rather than the live ones.
-const CONFIGURED_BANK: u8 = 0xff;
 
 impl DeviceHandler {
     pub(super) async fn hold_calibration_exposure(
@@ -52,7 +48,7 @@ impl DeviceHandler {
             );
             Ok::<_, odyssey_usb::Error>(HeldExposure {
                 before: ScreenExposurePreset {
-                    exposure_us: u16::from(exposure & 0x7f) * 100,
+                    exposure_us: exposure_us(exposure),
                     gain,
                 },
                 auto,

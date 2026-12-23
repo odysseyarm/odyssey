@@ -269,7 +269,7 @@ the colours in `crates/odyssey-desktop/src/theme.rs`, and the website's
 |---|---|---|
 | Primary button | `btn btn-primary` | Orange pill, near-black label. One per view or row: the action the user came for |
 | Secondary button | `btn btn-secondary` | Outline pill in `line-strong`. Everything else |
-| Destructive button | `btn btn-danger` | Red fill, white label. Only to confirm something that cannot be undone; otherwise a secondary button with `danger-ink` text |
+| Destructive button | `btn btn-danger` | Red fill, white label. Only to confirm something that cannot be undone (see [Undo and confirm](#undo-and-confirm)); otherwise a secondary button with `danger-ink` text |
 | Ghost button | `btn btn-ghost` | No border. Toolbars and inline actions inside content |
 | Sizes | `btn-sm`, `btn-lg` | Small in dense rows, large in the calibration wizard |
 | Link | `link` | `accent-ink`, underlined |
@@ -294,6 +294,33 @@ grep -rnE '\b(rgba?|hsla?)\(|0x[0-9a-fA-F]{6}\b' . | grep -v '^./theme.rs'
 A few things are left unbranded on purpose. The calibration patterns the camera
 photographs are pure black and white with exact geometry. Crosshair images and
 the zero target are unbranded too.
+
+### Scrolling
+
+A page or panel that scrolls has a thin scrollbar over its right edge. It shows while
+the person scrolls or points at the edge, and for a moment when the page opens with
+more below, so people can see that the page goes on. On Windows, it always shows if
+the person has turned off hidden scrollbars. In the desktop app, use `scroll_area` in
+`components/scroll.rs` instead of `overflow_y_scroll`.
+
+Avoid the need to scroll where it costs nothing: put cards side by side when the window
+is wide, show each thing once, and show long instructions only during the step they are
+for. When there can be dozens of something, show a count that opens the list.
+
+### Undo and confirm
+
+When someone selects a button, do what it says right away. Then say what changed and
+offer **Undo** next to it: "Switched 3 trackers to From group." Undo puts everything
+back as it was. People learn to dismiss a question they see every time, so it doesn't
+protect them. Undo does, and it doesn't slow down everyone else.
+
+- Show the message where the change was made, not in a separate window. Keep it at
+  least until the next change there or until the person leaves the page. Don't remove it on a timer.
+- If part of the change failed, say which part in the same message, and still offer
+  **Undo**.
+- Ask first only when the change can't be undone, such as forgetting a pairing, losing
+  work that isn't saved, or cutting power during an update. Say what will be lost, and
+  name the action on the button: "Forget pairing", not "Yes" or "OK".
 
 ### Firmware updates
 

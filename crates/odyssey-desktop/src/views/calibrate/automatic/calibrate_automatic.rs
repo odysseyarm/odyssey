@@ -12,6 +12,7 @@ use gpui::{
 use super::quality::{Verdict, assess};
 use super::wizard::{Stage, Wizard};
 use super::{markers, measuring, position, problem, review, setup};
+use crate::components::scroll::scroll_area;
 use crate::components::ui::{ButtonKind, button};
 use crate::components::wizard::{FrameSlot, stepper};
 use crate::theme::{Palette, palette};
@@ -145,7 +146,7 @@ impl Render for CalibrateAutomaticView {
         }
 
         let stage_view = self.stage_view(p, stage, cx);
-        div()
+        let area = div()
             .id("calibrate-automatic")
             .test_support()
             .track_focus(&self.focus)
@@ -154,7 +155,6 @@ impl Render for CalibrateAutomaticView {
             .flex()
             .flex_col()
             .bg(p.canvas)
-            .overflow_y_scroll()
             .child(
                 div()
                     .mx_auto()
@@ -169,8 +169,8 @@ impl Render for CalibrateAutomaticView {
                     .child(header(p, &wizard, demo))
                     .child(stepper(p, &Stage::STEPS, step))
                     .child(stage_view),
-            )
-            .into_any_element()
+            );
+        scroll_area("calibrate-automatic-scroll", div().size_full(), area).into_any_element()
     }
 }
 

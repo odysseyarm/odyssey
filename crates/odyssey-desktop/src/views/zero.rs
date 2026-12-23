@@ -27,6 +27,7 @@ use odyssey_hub_common::device::Device;
 use odyssey_hub_common::events::TrackingEvent;
 
 use crate::components::screen_picker::fullscreen_options;
+use crate::components::scroll::scroll_area;
 use crate::components::ui::{AlertKind, ButtonKind, alert, button, card_title};
 use crate::hub::{Hub, HubHandle};
 use crate::theme::palette;
@@ -282,8 +283,7 @@ impl Render for ZeroView {
                 controls.state.unsaved,
             )
         });
-        let mut sidebar = div().id("zero-sidebar").absolute().top_0().left_0().h_full()
-            .w(px(320.)).overflow_y_scroll().p_4().flex().flex_col().gap_3()
+        let mut sidebar = div().id("zero-sidebar").size_full().p_4().flex().flex_col().gap_3()
             .occlude()
             .bg(p.surface).text_color(p.fg)
             .child(card_title(p, "Zero tracker"))
@@ -508,9 +508,21 @@ impl Render for ZeroView {
                     ),
             );
         }
-        surface = surface.child(sidebar);
+        surface = surface.child(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .h_full()
+                .w(px(320.))
+                .child(scroll_area(
+                    "zero-sidebar-scroll",
+                    div().size_full(),
+                    sidebar,
+                )),
+        );
         if self.exit_confirmation {
-            surface = surface.child(div().absolute().size_full().flex().items_center().justify_center()
+            surface = surface.child(div().absolute().inset_0().flex().items_center().justify_center()
                 .bg(gpui::black().opacity(0.6))
                 .child(div().w(px(480.)).p_5().rounded(px(crate::theme::RADIUS_LG)).bg(p.surface).text_color(p.fg).flex().flex_col().gap_3()
                     .child(card_title(p, "Unsaved zero"))
