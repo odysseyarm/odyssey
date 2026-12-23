@@ -230,27 +230,14 @@ impl ScreensView {
     ) -> AnyElement {
         let groups = self.groups.read(cx).groups();
         let home = groups.iter().find(|group| group.id == home);
+        let shown_in = home.map(|home| div().child(format!("Also in {}", home.name)));
         div()
             .flex()
-            .flex_wrap()
-            .justify_between()
+            .items_center()
             .gap_2()
             .text_sm()
-            .child(self.screen_name(screen, cx))
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_2()
-                    .children(status)
-                    .children(home.map(|home| {
-                        div()
-                            .text_color(p.fg_muted)
-                            .child(format!("Also in {}", home.name))
-                    }))
-                    .children(action),
-            )
+            .child(self.screen_title(screen, status.into_iter().chain(shown_in), p, cx))
+            .children(action)
             .into_any_element()
     }
 

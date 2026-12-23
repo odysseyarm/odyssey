@@ -123,19 +123,26 @@ impl ScreensView {
         cx.notify();
     }
 
-    /// `Screen 1 · Display 2`, or only the screen when its display isn't attached.
-    fn screen_name(&self, id: u8, cx: &Context<Self>) -> String {
-        let workspace = self.workspace.read(cx);
-        let display = workspace
-            .monitors
-            .read(cx)
-            .monitors()
-            .iter()
-            .position(|monitor| workspace.calibrations.get(&monitor.id) == Some(&id));
-        match display {
-            Some(index) => format!("{} · Display {}", screen_label(id), index + 1),
-            None => screen_label(id),
-        }
+    /// A screen's name over its display and `details`. They wrap in their own column, so the row's
+    /// buttons stay beside the name.
+    fn screen_title(
+        &self,
+        id: u8,
+        details: impl IntoIterator<Item = Div>,
+        p: &Palette,
+        cx: &Context<Self>,
+    ) -> Div {
+        let display = self.workspace.read(cx).display_of_screen(id, cx);
+        div().flex_1().min_w_0().child(screen_label(id)).child(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap_x_2()
+                .text_xs()
+                .text_color(p.fg_muted)
+                .children(display.map(|(index, _)| div().child(format!("Display {}", index + 1))))
+                .children(details),
+        )
     }
 
     /// The marker boards that light a screen, by name.
@@ -183,24 +190,20 @@ impl ScreensView {
             .child(
                 div()
                     .flex()
-                    .flex_wrap()
                     .items_center()
-                    .justify_between()
                     .gap_2()
                     .child(
-                        div().min_w_0().child(self.screen_name(id, cx)).children(
+                        self.screen_title(id, status, p, cx).children(
                             self.marker_boards(id, cx)
                                 .map(|boards| div().text_color(p.fg_muted).child(boards)),
                         ),
                     )
                     .child(
                         div()
-                            .ml_auto()
+                            .flex_none()
                             .flex()
-                            .flex_wrap()
                             .items_center()
                             .gap_2()
-                            .children(status)
                             .child(self.history_button(id, p, cx))
                             .children(action),
                     ),
