@@ -13,31 +13,56 @@ pub(crate) const WIDTH: f32 = 1.6;
 pub(crate) const NEAR: f32 = 0.05;
 const FAR: f32 = 400.0;
 
-/// Rate at which the view follows the eye. Slower lags behind the player, faster shows jitter.
-const FOLLOW: f32 = 9.0;
+/// Rate at which the average of the measured eye follows it.
+const FOLLOW: f32 = 7.0;
+/// Seconds the view takes to glide to the eye.
+const GLIDE: f32 = 0.25;
+/// A glide ends when this share of the slack is left.
+const SETTLED: f32 = 0.2;
 
 /// Limits of the view in the lagoon. Past them the scene would show its edges.
 const REACH_MIN: Vec3 = Vec3::new(-1.1, -0.2, 0.9);
 const REACH_MAX: Vec3 = Vec3::new(1.1, 0.75, 4.5);
 
-/// The point the scene is drawn for, in world units.
+/// The point the scene is drawn for, in world units. It rests while the measured eye stays within
+/// a slack distance, because tracking noise would otherwise shake the whole scene. When the player
+/// moves farther, it glides after them.
 #[derive(Resource, Debug, Clone, Copy)]
 pub(crate) struct Eye {
     pub(crate) position: Vec3,
+    average: Vec3,
+    velocity: Vec3,
+    gliding: bool,
 }
 
 impl Default for Eye {
     fn default() -> Self {
         Self {
             position: DESIGN_EYE,
+            average: DESIGN_EYE,
+            velocity: Vec3::ZERO,
+            gliding: false,
         }
     }
 }
 
 impl Eye {
-    pub(crate) fn follow(&mut self, wanted: Vec3, seconds: f32) {
+    pub(crate) fn follow(&mut self, wanted: Vec3, slack: f32, seconds: f32) {
         let goal = wanted.clamp(REACH_MIN, REACH_MAX);
-        self.position = self.position.lerp(goal, 1.0 - (-FOLLOW * seconds).exp());
+        self.average = self.average.lerp(goal, 1.0 - (-FOLLOW * seconds).exp());
+        let away = self.position.distance(self.average);
+        self.gliding = away > slack || (self.gliding && away > slack * SETTLED);
+        if !self.gliding {
+            self.velocity = Vec3::ZERO;
+            return;
+        }
+        // A critically damped spring, which starts and stops without a jerk.
+        let stiffness = 2.0 / GLIDE;
+        let decay = (-stiffness * seconds).exp();
+        let offset = self.position - self.average;
+        let push = (self.velocity + offset * stiffness) * seconds;
+        self.position = self.average + (offset + push) * decay;
+        self.velocity = (self.velocity - push * stiffness) * decay;
     }
 }
 
@@ -152,12 +177,39 @@ mod tests {
     fn the_view_never_reaches_the_glass() {
         let mut eye = Eye::default();
         for _ in 0..500 {
-            eye.follow(Vec3::new(9.0, 9.0, 0.0), 0.016);
+            eye.follow(Vec3::new(9.0, 9.0, 0.0), 0.0, 0.016);
         }
         assert!(
             eye.position.distance(Vec3::new(1.1, 0.75, 0.9)) < 1e-3,
             "{}",
             eye.position
         );
+    }
+
+    #[test]
+    fn the_view_rests_through_noise_and_follows_a_lean() {
+        const SLACK: f32 = 0.08;
+        let mut eye = Eye::default();
+        for frame in 0..600 {
+            let noise = Vec3::X * 0.15 * (frame as f32 * 1.7).sin();
+            eye.follow(DESIGN_EYE + noise, SLACK, 1.0 / 60.0);
+        }
+        assert_eq!(eye.position, DESIGN_EYE);
+
+        let leaned = DESIGN_EYE + Vec3::X * 0.25;
+        let mut fastest = 0.0_f32;
+        for _ in 0..60 {
+            let before = eye.position;
+            eye.follow(leaned, SLACK, 1.0 / 60.0);
+            fastest = fastest.max(eye.position.distance(before));
+        }
+        assert!(eye.position.distance(leaned) < SLACK * 0.5, "{eye:?}");
+        assert!(fastest < 0.03, "the view jumped {fastest}");
+
+        let resting = eye.position;
+        for _ in 0..60 {
+            eye.follow(leaned + Vec3::Y * 0.05, SLACK, 1.0 / 60.0);
+        }
+        assert_eq!(eye.position, resting);
     }
 }

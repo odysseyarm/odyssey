@@ -21,6 +21,10 @@ const AIM_TIMEOUT: f32 = 0.5;
 const VIEW_MARGIN: f32 = 0.5;
 /// Seconds the view holds still after the gun leaves the screen, before it returns to the center.
 const VIEW_HOLD: f32 = 5.0;
+/// Slack of the view, per meter to the screen. Tracking noise turns the tracker about the
+/// aimpoint, so it moves the measured eye farther from farther away. Tuned on synthetic marker
+/// noise, not on a recording of a real tracker.
+const VIEW_SLACK: f32 = 0.04;
 /// Distance A and D move the view, in world units.
 const KEYBOARD_LEAN: f32 = 0.45;
 /// Start of a tracer, in meters below and behind the sights. The eye is on the sight line, so
@@ -198,26 +202,37 @@ impl Hub {
         })
     }
 
+    /// The only tracker, if the view follows it and it aimed near the screen recently.
+    fn viewer(&self, settings: &Settings) -> Option<(Glass, TrackingEvent)> {
+        let View::Tracker(uuid) = self.view(settings) else {
+            return None;
+        };
+        let tracker = self.trackers.iter().find(|tracker| tracker.uuid == uuid);
+        let recent = tracker.filter(|tracker| tracker.away < VIEW_HOLD)?;
+        self.glass.zip(recent.latest)
+    }
+
     /// Where the scene should be seen from. `lean` is the keyboard's, from -1 to 1.
     /// `None` holds the view where it is.
     fn eye(&self, settings: &Settings, lean: f32) -> Option<Vec3> {
-        match self.view(settings) {
-            View::Still => Some(DESIGN_EYE),
-            View::Keyboard => Some(DESIGN_EYE + Vec3::X * KEYBOARD_LEAN * lean),
-            View::Tracker(uuid) => {
-                let tracker = self.trackers.iter().find(|tracker| tracker.uuid == uuid);
-                let recent = tracker.filter(|tracker| tracker.away < VIEW_HOLD);
-                let tracking = recent.and_then(|tracker| tracker.latest);
-                let Some((glass, tracking)) = self.glass.zip(tracking) else {
-                    return Some(DESIGN_EYE);
-                };
-                if !near_screen(&tracking) {
-                    return None;
-                }
-                let eye = glass.eye(&tracking, settings.eye_distance as f32 / 100.0);
-                Some(DESIGN_EYE.lerp(eye, settings.window_effect as f32 / 100.0))
-            }
+        if self.view(settings) == View::Keyboard {
+            return Some(DESIGN_EYE + Vec3::X * KEYBOARD_LEAN * lean);
         }
+        let Some((glass, tracking)) = self.viewer(settings) else {
+            return Some(DESIGN_EYE);
+        };
+        near_screen(&tracking).then(|| {
+            let eye = glass.eye(&tracking, settings.eye_distance as f32 / 100.0);
+            DESIGN_EYE.lerp(eye, settings.window_effect as f32 / 100.0)
+        })
+    }
+
+    /// Slack of the view in world units.
+    fn slack(&self, settings: &Settings) -> f32 {
+        self.viewer(settings).map_or(0.0, |(glass, tracking)| {
+            let meters = VIEW_SLACK * tracking.distance;
+            meters * WIDTH / glass.size.x * settings.window_effect as f32 / 100.0
+        })
     }
 
     fn seat(&self, uuid: Uuid) -> Option<usize> {
@@ -400,13 +415,13 @@ fn move_eye(
     let held = |key| f32::from(u8::from(keys.pressed(key)));
     let lean = held(KeyCode::KeyD) - held(KeyCode::KeyA);
     let steady = *screen.get() == Screen::Playing && round.is_some_and(|r| r.mode == Mode::Steady);
-    let wanted = if steady {
-        Some(DESIGN_EYE)
+    let (wanted, slack) = if steady {
+        (Some(DESIGN_EYE), 0.0)
     } else {
-        hub.eye(&settings, lean)
+        (hub.eye(&settings, lean), hub.slack(&settings))
     };
     if let Some(wanted) = wanted {
-        eye.follow(wanted, time.delta_secs());
+        eye.follow(wanted, slack, time.delta_secs());
     }
 }
 
