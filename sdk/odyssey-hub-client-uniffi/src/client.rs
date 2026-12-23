@@ -580,6 +580,58 @@ impl Client {
         self.until_closed(self.device(device).await?.zero(translation, target, None))
             .await
     }
+    /// Zeroes `device` so that its aimpoint lands on `target`, keeping its sight offset.
+    ///
+    /// The hub changes only the angle of the zero. With `tracking_event`, it uses that event's
+    /// pose, such as the one your app checked the aim with. Without it, it uses the device's
+    /// current tracking. The outcome arrives as a `ZeroResult` device event.
+    ///
+    /// This call uses a hub service that has no compatibility promise, so a release of Odyssey
+    /// Desktop can remove it. Odyssey Desktop 0.7.5 and earlier don't have it. A hub without it
+    /// returns `RpcFailure` with gRPC status code 12 (`UNIMPLEMENTED`) and sends no
+    /// `ZeroResult`. Call `zero` in that case, which replaces the sight offset.
+    ///
+    /// # Errors
+    ///
+    /// Returns `InvalidArgument` if the device data is invalid, `NotConnected` if the client is
+    /// closed, or a typed RPC or connection failure.
+    ///
+    /// Since: Unreleased.
+    #[uniffi::method]
+    pub async fn rezero(
+        &self,
+        device: Device,
+        target: crate::funny::Vector2f32,
+        tracking_event: Option<crate::ffi_common::TrackingEvent>,
+    ) -> Result<(), ClientError> {
+        let target = odyssey_hub_server_interface::Vector2 {
+            x: target.x,
+            y: target.y,
+        };
+        self.until_closed(
+            self.device(device)
+                .await?
+                .rezero(target, tracking_event.map(Into::into)),
+        )
+        .await
+    }
+
+    /// Saves the current zero of `device` so that it survives restarts.
+    ///
+    /// The outcome arrives as a `SaveZeroResult` device event.
+    ///
+    /// # Errors
+    ///
+    /// Returns `InvalidArgument` if the device data is invalid, `NotConnected` if the client is
+    /// closed, or a typed RPC or connection failure.
+    ///
+    /// Since: Unreleased.
+    #[uniffi::method]
+    pub async fn save_zero(&self, device: Device) -> Result<(), ClientError> {
+        self.until_closed(self.device(device).await?.save_zero())
+            .await
+    }
+
     /// Sets the shot delay of `device` back to the default and returns it, in milliseconds.
     ///
     /// # Errors

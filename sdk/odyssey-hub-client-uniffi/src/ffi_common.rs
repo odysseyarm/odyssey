@@ -681,6 +681,39 @@ mod tests {
     }
 
     #[test]
+    fn tracking_events_reach_the_wire_without_loss() {
+        let pose = |base: f32| Pose {
+            rotation: nalgebra::Matrix3::from_fn(|row, column| base + (3 * row + column) as f32)
+                .into(),
+            translation: nalgebra::Vector3::new(base + 9.0, base + 10.0, base + 11.0).into(),
+        };
+        let event = TrackingEvent {
+            timestamp: u32::MAX,
+            aimpoint: nalgebra::Vector2::new(0.25, 0.75).into(),
+            pose: pose(1.0),
+            aim_pose: pose(20.0),
+            distance: 2.5,
+            screen_id: 7,
+        };
+        let wire = odyssey_hub_server_interface::device_event::TrackingEvent::from(
+            common::events::TrackingEvent::from(event.clone()),
+        );
+        assert_eq!(wire.timestamp, event.timestamp);
+        assert_eq!(wire.screen_id, event.screen_id);
+        assert_eq!(wire.distance.to_bits(), event.distance.to_bits());
+        assert_eq!(
+            nalgebra::Vector2::<f32>::from(wire.aimpoint.expect("aimpoint")),
+            event.aimpoint.into()
+        );
+        for (sent, original) in [(wire.pose, event.pose), (wire.aim_pose, event.aim_pose)] {
+            let sent = Pose::from(
+                common::events::Pose::try_from(sent.expect("pose")).expect("complete pose"),
+            );
+            assert_eq!(format!("{sent:?}"), format!("{original:?}"));
+        }
+    }
+
+    #[test]
     fn unknown_transports_survive_a_round_trip() {
         let mut sdk_device = device();
         sdk_device.transport = common::device::Transport::Unknown;

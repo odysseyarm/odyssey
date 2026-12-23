@@ -162,6 +162,9 @@ await Task.WhenAny(
                                     Console.WriteLine("Zero result: failure");
                                 }
                                 break;
+                            case Ohc.uniffi.DeviceEventKind.SaveZeroResult saveZeroResult:
+                                Console.WriteLine("Save zero result: {0}", saveZeroResult.V1 ? "success" : "failure");
+                                break;
                             case Ohc.uniffi.DeviceEventKind.StateChanged _:
                                 Console.WriteLine("Device state changed");
                                 break;
