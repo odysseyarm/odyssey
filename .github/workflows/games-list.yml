@@ -1,0 +1,52 @@
+name: Games list
+
+on:
+  pull_request:
+    paths:
+      - games/games.json
+      - .github/scripts/check-games.py
+      - .github/workflows/games-list.yml
+  push:
+    branches: [master]
+    paths:
+      - games/games.json
+      - .github/workflows/games-list.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Check the games list
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Download and check every build
+        run: python3 .github/scripts/check-games.py games/games.json
+
+  publish:
+    name: Publish the games list
+    runs-on: ubuntu-latest
+    needs: check
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
+    # With the comparison to master, one upload at a time keeps an older run from finishing last.
+    concurrency:
+      group: games-list-publish
+    steps:
+      - uses: actions/checkout@v5
+      - name: Publish to R2
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.UPDATES_R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.UPDATES_R2_SECRET_ACCESS_KEY }}
+        run: |
+          git fetch --depth 1 origin master
+          if ! git diff --quiet HEAD FETCH_HEAD -- games/games.json; then
+            echo "::notice::master has a different games list, so this one is not published."
+            exit 0
+          fi
+          key="games/games.json"
+          aws s3 cp games/games.json "s3://odyssey-updates/$key" \
+            --endpoint-url https://a3499d8c0c6b0de52bda690ab62c8ded.r2.cloudflarestorage.com \
+            --region auto --content-type application/json --cache-control no-store
+          curl --fail --silent --show-error "https://updates.odysseyarm.com/$key" | cmp games/games.json -

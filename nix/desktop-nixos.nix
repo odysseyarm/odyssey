@@ -38,6 +38,16 @@ let
     pkgs.libxrandr
   ];
   runtimeLibraryPath = lib.makeLibraryPath runtimeLibraries + ":/run/opengl-driver/lib";
+  # Games are built for other Linux systems, so they need libraries in the usual places.
+  gameRunner = pkgs.buildFHSEnv (
+    pkgs.appimageTools.defaultFhsEnvArgs
+    // {
+      name = "odyssey-game-runner";
+      runScript = pkgs.writeShellScript "run-game" ''exec "$@"'';
+      # A game keeps running when Desktop closes.
+      dieWithParent = false;
+    }
+  );
   cargoArgs = common.cargoArgs {
     pname = "odyssey-desktop-nixos";
   };
@@ -61,7 +71,8 @@ let
     meta.mainProgram = mainBinary;
     postInstall = ''
       wrapProgram "$out/bin/${mainBinary}" \
-        --prefix LD_LIBRARY_PATH : "${runtimeLibraryPath}"
+        --prefix LD_LIBRARY_PATH : "${runtimeLibraryPath}" \
+        --set ODYSSEY_GAME_RUNNER ${lib.getExe gameRunner}
       install -Dm644 ${icon} "$out/share/icons/hicolor/256x256/apps/${mainBinary}.png"
       install -Dm644 ${notices} "$out/share/licenses/odyssey/THIRD_PARTY_NOTICES.txt"
       mkdir -p "$out/share/odyssey"

@@ -10,6 +10,7 @@ Desktop, the SDK docs, firmware-facing tools, and the games. The values live in
 | Website and docs ([odysseyarm.github.io](https://github.com/odysseyarm/odysseyarm.github.io)) | `src/styles/tokens.css` and `site.css` carry the same values; copy changes there |
 | SDK diagrams (`docs/sdk/images/`) | The `--oa-dg-*` variables in the site's `docs.css` use the same palette |
 | Unity games and demos | Copy the values into a USS variables file or a C# palette, see [Games](#games) |
+| Bevy games (`games/`) | `games/playground/src/theme.rs` mirrors the dark values, see [Games](./games.md) |
 
 Change a value in `tokens.css` first, then in the copies, in the same week.
 
@@ -109,6 +110,7 @@ dark outline or backdrop. The soft and ink values are for UI surfaces.
 | `--oa-data-x` | `#ff7b72` | X axis, first series |
 | `--oa-data-y` | `#4ac26b` | Y axis, second series |
 | `--oa-data-z` | `#6cb6ff` | Z axis, third series |
+| `--oa-player-1` to `--oa-player-4` | orange, blue, green, red | Players in a game, on dark backings only. See [Games](./games.md#players) |
 
 ### Contrast
 
@@ -348,6 +350,9 @@ surface, the standard sentences, and their sources.
 
 ## Games
 
+[Games](./games.md) has the rules for sizes at a distance, input, players,
+ParaLXR, and the connection screen. The rules below apply to every game.
+
 Unity projects use UI Toolkit. Put the roles in one USS file and reference the
 variables from every stylesheet:
 
@@ -372,8 +377,9 @@ variables from every stylesheet:
   light or high-contrast option for accessibility is welcome.
 - HUD text over the scene always sits on a dark backing (`canvas` at 70 to 80%
   opacity) or carries a dark outline, so it reads over any background.
-- Orange is for the player's own reticle, score, and the next action. Status
-  colours keep their meaning (hit: success, miss: danger).
+- Orange is for the first player's reticle and score, and for the next action. In
+  a game with several players, the others take the next `--oa-player` colours.
+  Status colours keep their meaning (hit: success, miss: danger).
 - Menus follow the desktop components: pill buttons, one primary per screen,
   14 px card corners.
 - Use Inter through a TextMesh Pro or UI Toolkit font asset, and keep the OFL

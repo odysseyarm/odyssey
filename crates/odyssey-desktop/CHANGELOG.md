@@ -36,6 +36,7 @@ This file records user-visible changes in each release. The format follows [Keep
 
 ### Added
 
+- The sidebar has a new **Games** page for games made for Odyssey trackers. It lists each game, and you can install, update, play, and remove it there. On a computer without internet access, **Add from file** installs a game from a zip file you downloaded elsewhere, and Odyssey asks you to confirm a file it can't verify. The full Windows installer adds games from zip files only.
 - Odyssey sends apps the position and direction of each tracker's zeroed sight line, so games can draw a gun or a tracer where you really aim. Apps need an SDK that reads `aim_pose`.
 - Manual screen calibration places the markers at the saved calibration's positions when the slot has one, so freeform needs no moving.
 - Manual calibration uses the gap between the picture and the marker case. Desktop accounts for the LED position inside each case based on which numbered edge faces the picture.

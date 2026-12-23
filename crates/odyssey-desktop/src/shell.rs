@@ -38,16 +38,18 @@ enum Page {
     Screens,
     Accessories,
     Devices,
+    Games,
     Settings,
 }
 
 impl Page {
     /// Every page in the sidebar, in order.
-    const ALL: [(&'static str, Self); 5] = [
+    const ALL: [(&'static str, Self); 6] = [
         ("Setup", Self::Home),
         ("Screens", Self::Screens),
         ("Devices", Self::Devices),
         ("Accessories", Self::Accessories),
+        ("Games", Self::Games),
         ("Settings", Self::Settings),
     ];
 }
@@ -188,6 +190,7 @@ impl Shell {
                 screens.into()
             }
             Page::Accessories => cx.new(|cx| views::AccessoriesView::new(window, cx)).into(),
+            Page::Games => cx.new(views::GamesView::new).into(),
             Page::Settings => cx
                 .new(|cx| views::SettingsView::new(link == Some(Link::UsbDiagnostics), cx))
                 .into(),

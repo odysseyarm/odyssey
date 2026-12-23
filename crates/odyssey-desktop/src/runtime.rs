@@ -35,3 +35,10 @@ pub(crate) fn spawn<T: Send + 'static>(
 ) -> JoinHandle<T> {
     runtime().spawn(future)
 }
+
+/// Runs `work`, which blocks, on the tokio runtime's blocking threads.
+pub(crate) fn spawn_blocking<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> JoinHandle<T> {
+    runtime().spawn_blocking(work)
+}

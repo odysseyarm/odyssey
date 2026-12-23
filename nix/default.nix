@@ -310,5 +310,32 @@ in
         ];
       }
     );
+  }
+  # `pkgs`, and `lib` from it, fail on x86_64-darwin, where the shells can still be listed.
+  // inputs.nixpkgs.lib.optionalAttrs (inputs.nixpkgs.lib.hasSuffix "-linux" system) {
+    games =
+      let
+        libraries = with pkgs; [
+          alsa-lib
+          libx11
+          libxcb
+          libxcursor
+          libxi
+          libxkbcommon
+          libxrandr
+          vulkan-loader
+          wayland
+        ];
+      in
+      pkgs.mkShell {
+        packages = [
+          toolchain
+          pkgs.pkg-config
+          pkgs.protobuf
+        ];
+        buildInputs = libraries;
+        # winit, wgpu and the X11 libraries load these at run time.
+        LD_LIBRARY_PATH = lib.makeLibraryPath libraries;
+      };
   };
 }
