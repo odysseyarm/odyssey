@@ -30,7 +30,7 @@ use self::guide::guidance;
 use self::hold::{Hold, MAX_GAP};
 use crate::components::marker_power::marker_power_choice;
 use crate::components::screen_picker::ScreenPicker;
-use crate::components::sight_offset::{parse_origin, position as sight_position};
+use crate::components::sight_offset::{field_text, parse_origin, position as sight_position};
 use crate::components::ui::{AlertKind, ButtonKind, alert, button, card, card_title, page};
 use crate::components::wizard::{Icon, icon};
 use crate::hub::{Hub, HubHandle};
@@ -222,8 +222,9 @@ impl ManualView {
             cx.notify();
         })
         .detach();
-        let sight_below = cx.new(|cx| InputState::new(window, cx).placeholder("64"));
-        let sight_left = cx.new(|cx| InputState::new(window, cx).placeholder("0"));
+        let [left, below] = field_text(config::DEFAULT_SIGHT_ORIGIN.xy().into());
+        let sight_below = cx.new(|cx| InputState::new(window, cx).placeholder(below));
+        let sight_left = cx.new(|cx| InputState::new(window, cx).placeholder(left));
         let edge_margin = cx.new(|cx| InputState::new(window, cx).placeholder("0"));
         cx.on_release(Self::close_pattern).detach();
         let mut view = Self {

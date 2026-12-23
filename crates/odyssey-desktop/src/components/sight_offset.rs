@@ -27,15 +27,38 @@ const PLAUSIBLE_M: f32 = 0.15;
 /// Fills the width of the Zero tracker sidebar.
 const DRAWING_PX: [f32; 2] = [286.0, 200.0];
 
+/// The mounts whose sight origin needs no measuring.
+pub(crate) fn presets() -> [(&'static str, [f32; 2]); 2] {
+    [
+        ("Picatinny rail, handgun", DEFAULT_SIGHT_ORIGIN.xy().into()),
+        ("ATS boresighted", [0.0; 2]),
+    ]
+}
+
+/// The left and below fields for `origin_m`, in millimeters.
+pub(crate) fn field_text([x, y]: [f32; 2]) -> [String; 2] {
+    // Adding zero turns a negative zero positive, so the field never shows "-0".
+    [x, -y].map(|m| format!("{}", (f64::from(m) * 1e6).round() / 1e3 + 0.0))
+}
+
+/// The sight origin in meters. A blank field takes its value from [`DEFAULT_SIGHT_ORIGIN`], which
+/// is also what its placeholder shows.
 pub(crate) fn parse_origin(left: &str, below: &str) -> Result<[f64; 2], String> {
     const MAX_SIGHT_MM: f64 = 300.0;
-    let parse = |text: &str| {
-        text.trim()
-            .parse::<f64>()
+    let placeholders = field_text(DEFAULT_SIGHT_ORIGIN.xy().into());
+    let parse = |text: &str, placeholder: &str| {
+        let text = match text.trim() {
+            "" => placeholder,
+            typed => typed,
+        };
+        text.parse::<f64>()
             .ok()
             .filter(|mm| mm.abs() <= MAX_SIGHT_MM)
     };
-    match (parse(left), parse(below)) {
+    match (
+        parse(left, &placeholders[0]),
+        parse(below, &placeholders[1]),
+    ) {
         (Some(left), Some(below)) => Ok([left / 1000.0, -below / 1000.0]),
         _ => Err(format!(
             "Enter each sight offset within {MAX_SIGHT_MM} mm. Use a negative number for above or right."
@@ -313,10 +336,27 @@ mod tests {
     fn sight_edits_convert_signed_mm_and_reject_invalid_values() {
         assert_eq!(parse_origin(" -18.5 ", "64"), Ok([-0.0185, -0.064]));
         assert_eq!(parse_origin("300", "-300"), Ok([0.3, 0.3]));
-        for input in ["", "NaN", "inf", "300.1"] {
+        for input in ["NaN", "inf", "300.1"] {
             assert!(parse_origin(input, "0").is_err(), "{input:?}");
             assert!(parse_origin("0", input).is_err(), "{input:?}");
         }
+    }
+
+    #[test]
+    fn a_blank_field_uses_its_placeholder() {
+        assert_eq!(parse_origin("", " "), Ok([0.0, -0.0635]));
+        assert_eq!(parse_origin("12", ""), Ok([0.012, -0.0635]));
+        assert_eq!(parse_origin("", "20"), Ok([0.0, -0.02]));
+    }
+
+    #[test]
+    fn a_preset_fills_the_fields_with_its_own_origin() {
+        for (name, origin) in presets() {
+            let [left, below] = field_text(origin);
+            let parsed = parse_origin(&left, &below).unwrap().map(|m| m as f32);
+            assert_eq!(parsed, origin, "{name}: {left:?}, {below:?}");
+        }
+        assert_eq!(field_text([0.0; 2]), ["0", "0"]);
     }
 
     #[test]

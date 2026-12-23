@@ -1,6 +1,10 @@
 //! Writing the calibration and the diagnostic bundle.
 
+use std::io;
+use std::time::{SystemTime, UNIX_EPOCH};
+
 use gpui::Context;
+use odyssey_autocalib::session::{Correction, load_calibration, save_calibration, save_correction};
 use odyssey_common::ScreenCalibration;
 use odyssey_hub_common::config::{self, MonitorKey};
 
@@ -24,7 +28,8 @@ struct Written {
 
 /// Writes `calibration` as screen `screen_id`, remembers the screen and kind
 /// for `remember`'s monitor, and rereads which screens now hold a calibration.
-/// A failed write changes nothing on disk.
+/// The calibration it replaces goes into the screen's history.
+/// A failed write leaves the screen's calibration as it was.
 async fn write_calibration(
     calibration: ScreenCalibration<f32>,
     screen_id: u8,
@@ -33,11 +38,26 @@ async fn write_calibration(
 ) -> eros::Result<Written> {
     let path = tokio::task::spawn_blocking(move || -> eros::Result<_> {
         let dir = config::screens_dir()?;
-        Ok(odyssey_autocalib::session::save_calibration(
-            &dir,
-            screen_id,
-            &calibration,
-        )?)
+        calibration.validate()?;
+        match load_calibration(&dir, screen_id) {
+            Ok(previous) => {
+                let at_unix_ms = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map_or(0, |since| since.as_millis() as u64);
+                let correction = Correction {
+                    screen_id,
+                    at_unix_ms,
+                    moved: Vec::new(),
+                    previous,
+                };
+                return Ok(save_correction(&dir, &calibration, &correction)?);
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => {
+                tracing::warn!("could not keep the replaced calibration: {error}");
+            }
+        }
+        Ok(save_calibration(&dir, screen_id, &calibration)?)
     })
     .await
     .map_err(eros::ErrorUnion::from)
@@ -65,8 +85,8 @@ impl Wizard {
             return;
         }
         let session = self.session;
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());
         let dialog = runtime::spawn(async move {
             rfd::AsyncFileDialog::new()
