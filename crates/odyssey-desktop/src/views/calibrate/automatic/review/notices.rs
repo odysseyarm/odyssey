@@ -11,8 +11,9 @@ use crate::components::wizard::{Icon, icon};
 use crate::theme::Palette;
 use crate::views::calibrate::automatic::kind::SizeOrigin;
 use crate::views::calibrate::automatic::quality::disagreement_message;
+use crate::views::calibrate::automatic::screens::screen_label;
 use crate::views::calibrate::automatic::ui::{act, info_note, plain_details};
-use crate::views::calibrate::automatic::wizard::Wizard;
+use crate::views::calibrate::automatic::wizard::{Undone, Wizard};
 
 /// The camera and the declared size disagree: what that means and what to do.
 pub(super) fn disagreement_notice(
@@ -149,50 +150,27 @@ pub(super) fn using_measured_notice(p: &Palette, wizard: &Entity<Wizard>, cx: &A
     .into_any_element()
 }
 
-/// Saving would overwrite a calibration that is already stored for the screen.
-pub(super) fn replace_confirmation(
-    p: &Palette,
-    wizard: &Entity<Wizard>,
-    screen: &str,
-    cx: &App,
-) -> AnyElement {
-    let saving = wizard.read(cx).saving;
-    alert(
-        AlertKind::Warning,
-        p,
-        div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(
-                div()
-                    .text_lg()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(format!("{screen} already has a calibration")),
-            )
-            .child(div().text_base().child(
-                "Do you want to replace it? You won't be able to recover the old calibration.",
-            ))
-            .child(
-                div()
-                    .flex()
-                    .gap_3()
-                    .child(
-                        button("replace", "Replace", ButtonKind::Primary, p)
-                            .disabled(saving)
-                            .on_click(act(wizard, |w, cx| w.save(true, cx))),
-                    )
-                    .child(
-                        button("keep-old", "Cancel", ButtonKind::Secondary, p)
-                            .disabled(saving)
-                            .on_click(act(wizard, |w, cx| {
-                                w.confirm_replace = false;
-                                cx.notify();
-                            })),
-                    ),
+/// Saving replaces a calibration that is already stored for the screen.
+pub(super) fn replaces_notice(p: &Palette, screen: &str) -> Div {
+    div().text_base().text_color(p.fg_muted).child(format!(
+        "{screen} already has a calibration. Saving replaces it, and Calibration history keeps the old one."
+    ))
+}
+
+/// An undone save left the screen as it was.
+pub(super) fn undone_notice(p: &Palette, undone: &Undone) -> Div {
+    let screen = screen_label(undone.screen_id);
+    let text = format!("{screen} has its earlier calibration back. The new one isn't saved.");
+    let (kind, text) = match &undone.group_error {
+        None => (AlertKind::Info, text),
+        Some(error) => (
+            AlertKind::Warning,
+            format!(
+                "{text} Its screen group didn't change back. {error} You can change it on Screens."
             ),
-    )
-    .into_any_element()
+        ),
+    };
+    div().child(alert(kind, p, div().text_base().child(text)))
 }
 
 pub(super) fn save_error(p: &Palette, error: &str) -> Div {

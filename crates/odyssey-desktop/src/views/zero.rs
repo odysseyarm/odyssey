@@ -60,6 +60,19 @@ pub(crate) fn is_open(cx: &App) -> bool {
         .is_some_and(|state| state.0.is_some())
 }
 
+/// A tracker whose zero changed and wasn't saved before the Zero window closed. The change stays in
+/// use, and in the window if it opens again, until the app closes.
+pub(crate) fn left_unsaved(cx: &App) -> Option<[u8; 6]> {
+    let ZeroWindow(window, controls) = cx.try_global::<ZeroWindow>()?;
+    if window.is_some() {
+        return None;
+    }
+    controls
+        .iter()
+        .find(|(_, controls)| controls.read(cx).state.has_unsaved_zero())
+        .map(|(uuid, _)| *uuid)
+}
+
 pub(crate) fn open(monitor: DisplayId, cx: &mut App) {
     if cx.has_global::<OpeningZero>() {
         return;
@@ -105,7 +118,6 @@ struct ZeroView {
     target: Arc<Image>,
     focus: FocusHandle,
     tracker_search: Entity<InputState>,
-    exit_confirmation: bool,
     /// Keep zeroing on each shot. Only lasts while this window is open, so a later
     /// session never moves a saved zero by surprise.
     zero_on_each_shot: bool,
@@ -176,7 +188,6 @@ impl ZeroView {
             target: Arc::new(Image::from_bytes(ImageFormat::Png, TARGET_IMAGE.to_vec())),
             focus,
             tracker_search,
-            exit_confirmation: false,
             zero_on_each_shot: true,
             _hub_changed: hub_changed,
             _workspace_changed: workspace_changed,
@@ -198,13 +209,6 @@ impl ZeroView {
         zero
     }
 
-    fn needs_exit_warning(&self, cx: &App) -> bool {
-        self.controls.values().any(|controls| {
-            let controls = controls.read(cx);
-            controls.state.needs_exit_warning() || controls.pending
-        })
-    }
-
     fn request_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         for controls in self.controls.values() {
             controls.update(cx, |controls, cx| {
@@ -212,26 +216,19 @@ impl ZeroView {
                 cx.notify();
             });
         }
-        if self.needs_exit_warning(cx) {
-            self.exit_confirmation = true;
-            self.focus.focus(window, cx);
-            cx.notify();
-        } else {
-            self.leave(window, cx);
-        }
+        self.leave(window, cx);
     }
 
     fn leave(&mut self, window: &mut Window, cx: &mut App) {
         self.history_task.take();
         cx.set_global(ZeroWindow(None, std::mem::take(&mut self.controls)));
         window.remove_window();
+        // Setup says when a zero isn't saved, see `left_unsaved`.
+        self.workspace.update(cx, |_, cx| cx.notify());
         cx.defer(crate::shell::raise_main);
     }
 
     fn capture_now(&mut self, cx: &mut Context<Self>) {
-        if self.exit_confirmation {
-            return;
-        }
         self.refresh_readiness(cx);
         if let Some(controls) = self
             .selected_device
@@ -256,9 +253,6 @@ impl ZeroView {
                 self.tracker_search
                     .update(cx, |search, cx| search.set_value("", window, cx));
                 self.focus.focus(window, cx);
-            } else if self.exit_confirmation {
-                self.exit_confirmation = false;
-                cx.notify();
             } else if let Some(controls) = self
                 .selected_device
                 .and_then(|uuid| self.controls.get(&uuid))
@@ -307,7 +301,7 @@ impl Render for ZeroView {
                 .on_click(cx.listener(|zero, _, window, cx| zero.request_close(window, cx))));
         sidebar = self.tracker_choice(sidebar, p, cx);
         for (&uuid, controls) in &self.controls {
-            if self.selected_device != Some(uuid) && controls.read(cx).state.needs_exit_warning() {
+            if self.selected_device != Some(uuid) && controls.read(cx).state.has_unsaved_zero() {
                 sidebar = sidebar.child(
                     button(
                         (
@@ -350,9 +344,9 @@ impl Render for ZeroView {
             let controls = controls.clone();
             sidebar = sidebar
                 .child(div().text_sm().text_color(p.fg_muted).child("If this message stays while the tracker points at the screen, the tracker's zero may be the cause. Remove the zero, then zero again."))
-                .child(button("zero-remove-hint", "Remove zero…", ButtonKind::Secondary, p).small()
+                .child(button("zero-remove-hint", "Remove zero", ButtonKind::Secondary, p).small()
                     .disabled(busy)
-                    .on_click(move |_, _, cx| controls.update(cx, DeviceControls::ask_to_remove)));
+                    .on_click(move |_, _, cx| controls.update(cx, DeviceControls::remove_zero)));
         }
         if let Some(controls) = selected {
             let each_shot = self.zero_on_each_shot;
@@ -409,7 +403,7 @@ impl Render for ZeroView {
                         },
                         p,
                     )
-                    .disabled(!ready || busy || self.exit_confirmation)
+                    .disabled(!ready || busy)
                     .on_click(cx.listener(|zero, _, window, cx| {
                         zero.focus.focus(window, cx);
                         zero.capture_now(cx);
@@ -486,17 +480,6 @@ impl Render for ZeroView {
                     sidebar,
                 )),
         );
-        if self.exit_confirmation {
-            surface = surface.child(div().absolute().inset_0().flex().items_center().justify_center()
-                .bg(gpui::black().opacity(0.6))
-                .child(div().w(px(480.)).p_5().rounded(px(crate::theme::RADIUS_LG)).bg(p.surface).text_color(p.fg).flex().flex_col().gap_3()
-                    .child(card_title(p, "Unsaved zero"))
-                    .child("If you leave without saving, Odyssey forgets this zero when you close the app.")
-                    .child(button("zero-stay", "Cancel", ButtonKind::Primary, p)
-                        .on_click(cx.listener(|zero, _, window, cx| { zero.exit_confirmation = false; zero.focus.focus(window, cx); cx.notify(); })))
-                    .child(button("zero-leave", "Leave without saving", ButtonKind::Danger, p)
-                        .on_click(cx.listener(|zero, _, window, cx| zero.leave(window, cx))))));
-        }
         surface
     }
 }

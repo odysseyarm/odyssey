@@ -13,6 +13,8 @@ pub(super) enum Operation {
     Save,
     Reset,
     Clear,
+    /// Puts back what the last `Reset` or `Clear` replaced.
+    Undo,
 }
 
 impl Operation {
@@ -20,8 +22,9 @@ impl Operation {
         match self {
             Self::Apply => "Zeroing…",
             Self::Save => "Saving zero…",
-            Self::Reset => "Undoing changes…",
+            Self::Reset => "Going back to the saved zero…",
             Self::Clear => "Removing zero…",
+            Self::Undo => "Putting the zero back…",
         }
     }
 }
@@ -29,6 +32,12 @@ impl Operation {
 pub(super) struct Failure {
     pub(super) message: String,
     pub(super) unknown: bool,
+}
+
+#[derive(Clone, Copy)]
+struct Replaced {
+    alignment: Alignment,
+    unsaved: bool,
 }
 
 pub(super) struct DeviceState {
@@ -40,6 +49,8 @@ pub(super) struct DeviceState {
     pub(super) error: Option<String>,
     pub(super) retry: Option<Operation>,
     pub(super) notice: Option<&'static str>,
+    /// The state that a reset or removal replaced, while it can be undone.
+    replaced: Option<Replaced>,
     shot_delay: u16,
     shot_delay_revision: u64,
 }
@@ -55,6 +66,7 @@ impl DeviceState {
             error: None,
             retry: None,
             notice: None,
+            replaced: None,
             shot_delay: 0,
             shot_delay_revision: 0,
         }
@@ -92,28 +104,42 @@ impl DeviceState {
         self.pending = None;
         match result {
             Ok(()) => {
+                let before = Replaced {
+                    alignment: self.alignment,
+                    unsaved: self.unsaved,
+                };
+                let undoable =
+                    matches!(operation, Operation::Reset | Operation::Clear) && !self.unknown;
+                let replaced = std::mem::replace(&mut self.replaced, undoable.then_some(before));
                 self.unknown = false;
                 self.alignment = match operation {
                     Operation::Apply => Alignment::Applied,
                     Operation::Save => Alignment::Saved,
                     Operation::Reset | Operation::Clear => Alignment::NotVerified,
+                    Operation::Undo => {
+                        replaced.map_or(Alignment::NotVerified, |replaced| replaced.alignment)
+                    }
                 };
-                self.unsaved = matches!(operation, Operation::Apply | Operation::Clear);
+                self.unsaved = match operation {
+                    Operation::Apply | Operation::Clear => true,
+                    Operation::Save | Operation::Reset => false,
+                    Operation::Undo => replaced.is_some_and(|replaced| replaced.unsaved),
+                };
                 self.notice = Some(match operation {
                     Operation::Apply => {
                         "Zero set. To confirm, aim at the center of the target again. If the red crosshair is on the center, select Save zero. If not, zero again."
                     }
                     Operation::Save => "Zero saved.",
-                    Operation::Reset => {
-                        "Changes undone. The tracker is back to the zero you last saved."
-                    }
+                    Operation::Reset => "The tracker is back to the zero you last saved.",
                     Operation::Clear => {
                         "Zero removed. Select Save zero to keep it removed, or zero again."
                     }
+                    Operation::Undo => "The zero is back.",
                 });
             }
             Err(failure) => {
                 if failure.unknown {
+                    self.replaced = None;
                     self.alignment = Alignment::NotVerified;
                     self.unknown = true;
                     self.unsaved = true;
@@ -124,7 +150,13 @@ impl DeviceState {
         }
     }
 
-    pub(super) fn needs_exit_warning(&self) -> bool {
+    /// Whether the last change to the zero can be undone.
+    pub(super) fn can_undo(&self) -> bool {
+        self.replaced.is_some() && self.pending.is_none()
+    }
+
+    /// Whether something here is lost when the app closes.
+    pub(super) fn has_unsaved_zero(&self) -> bool {
         self.unsaved || self.unknown || self.pending.is_some()
     }
 
@@ -169,7 +201,7 @@ mod tests {
         let mut state = DeviceState::new(Alignment::NotVerified);
         state.begin(Operation::Apply);
         assert_eq!(state.alignment, Alignment::NotVerified);
-        assert!(state.needs_exit_warning());
+        assert!(state.has_unsaved_zero());
         state.finish(Operation::Apply, Ok(()));
         assert_eq!(state.alignment, Alignment::Applied);
         state.begin(Operation::Save);
@@ -181,12 +213,12 @@ mod tests {
             }),
         );
         assert_eq!(state.alignment, Alignment::Applied);
-        assert!(state.needs_exit_warning());
+        assert!(state.has_unsaved_zero());
         assert!(state.error.is_some());
         state.begin(Operation::Save);
         state.finish(Operation::Save, Ok(()));
         assert_eq!(state.alignment, Alignment::Saved);
-        assert!(!state.needs_exit_warning());
+        assert!(!state.has_unsaved_zero());
     }
 
     #[test]
@@ -213,7 +245,7 @@ mod tests {
         );
         assert_eq!(state.alignment, Alignment::NotVerified);
         assert!(state.unknown);
-        assert!(state.needs_exit_warning());
+        assert!(state.has_unsaved_zero());
     }
 
     #[test]
@@ -222,10 +254,10 @@ mod tests {
         state.begin(Operation::Clear);
         state.finish(Operation::Clear, Ok(()));
         assert_eq!(state.alignment, Alignment::NotVerified);
-        assert!(state.needs_exit_warning());
+        assert!(state.has_unsaved_zero());
         state.begin(Operation::Save);
         state.finish(Operation::Save, Ok(()));
-        assert!(!state.needs_exit_warning());
+        assert!(!state.has_unsaved_zero());
     }
 
     #[test]
@@ -237,6 +269,44 @@ mod tests {
         state.begin(Operation::Reset);
         state.finish(Operation::Reset, Ok(()));
         assert!(!state.unsaved);
-        assert!(!state.needs_exit_warning());
+        assert!(!state.has_unsaved_zero());
+    }
+
+    #[test]
+    fn undo_brings_back_the_state_that_a_reset_or_removal_replaced() {
+        for (start, operation) in [
+            (Alignment::Applied, Operation::Reset),
+            (Alignment::Saved, Operation::Clear),
+        ] {
+            let mut state = DeviceState::new(start);
+            let unsaved = state.unsaved;
+            assert!(!state.can_undo());
+            state.begin(operation);
+            state.finish(operation, Ok(()));
+            // A shot that couldn't zero changed nothing.
+            state.begin(Operation::Apply);
+            state.finish(
+                Operation::Apply,
+                Err(Failure {
+                    message: "No valid pose".into(),
+                    unknown: false,
+                }),
+            );
+            assert!(state.can_undo());
+            state.begin(Operation::Undo);
+            state.finish(Operation::Undo, Ok(()));
+            assert_eq!((state.alignment, state.unsaved), (start, unsaved));
+            assert!(!state.can_undo());
+        }
+    }
+
+    #[test]
+    fn a_new_zero_ends_the_undo() {
+        let mut state = DeviceState::new(Alignment::Saved);
+        for operation in [Operation::Clear, Operation::Apply] {
+            state.begin(operation);
+            state.finish(operation, Ok(()));
+        }
+        assert!(!state.can_undo());
     }
 }

@@ -808,6 +808,36 @@ async fn zero_scenarios() {
         .into_value();
     assert_eq!(on_disk.get(&UUID), Some(&saved));
 
+    // Undo brings back the removed zero once.
+    for (done, offset_after) in [(true, Some(saved)), (false, Some(saved))] {
+        harness.send(DeviceTaskMessage::UndoZeroChange).await;
+        assert!(matches!(
+            harness.next_device_event().await,
+            DeviceEventKind::ZeroResult(result) if result == done
+        ));
+        assert_eq!(offset(&harness).await, offset_after);
+    }
+
+    // It also brings back a zero that was never saved.
+    harness
+        .context
+        .device_offsets
+        .lock()
+        .await
+        .insert(UUID, unsaved);
+    for command in [
+        DeviceTaskMessage::ResetZero,
+        DeviceTaskMessage::UndoZeroChange,
+    ] {
+        harness.send(command).await;
+        assert!(matches!(
+            harness.next_device_event().await,
+            DeviceEventKind::ZeroResult(true)
+        ));
+    }
+    assert_eq!(offset(&harness).await, Some(unsaved));
+    harness.context.device_offsets.lock().await.remove(&UUID);
+
     let other = [42; 6];
     odyssey_hub_common::config::device_offsets_save_async(&HashMap::from([(other, saved)]))
         .await

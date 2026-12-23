@@ -172,8 +172,15 @@ impl Room {
     fn remove_group(&self, id: u32) {
         let calibrated = screen_powers(&self.harness.context.screen_calibrations.load());
         self.store
-            .edit(|groups| groups.remove_group(id, &calibrated))
+            .remove(id, &calibrated)
             .expect("another group is left");
+    }
+
+    fn undo_remove_group(&self, id: u32) {
+        let calibrated = screen_powers(&self.harness.context.screen_calibrations.load());
+        self.store
+            .undo_remove(id, &calibrated)
+            .expect("it was removed last");
     }
 
     /// Waits until the published groups match.
@@ -236,6 +243,12 @@ async fn removing_the_group_in_use_moves_the_tracker_to_another_one() {
     assert!(reply.groups.iter().all(|group| group.id != evening));
     room.harness.barrier().await;
     assert_eq!(room.exposures(), [(20, 2)]);
+
+    room.undo_remove_group(evening);
+
+    room.sees(|reply| reply.active_group == Some(evening)).await;
+    room.harness.barrier().await;
+    assert_eq!(room.exposures(), [(60, 5)]);
 }
 
 #[tokio::test]

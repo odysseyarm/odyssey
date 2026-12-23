@@ -213,6 +213,13 @@ struct ZeroAnchor {
     target: Point2<f32>,
 }
 
+/// How the zero in use was taken, which goes with it when it is replaced and put back.
+#[derive(Debug)]
+pub(super) struct ZeroBasis {
+    anchor: Option<ZeroAnchor>,
+    pending: Option<UnitQuaternion<f32>>,
+}
+
 /// What this connection has learned about its near-field camera and the marker pattern.
 /// The optics are never persisted. A marker shift that two independent accepted solves confirm
 /// is saved to the screen calibration, which reloads the server's list and starts this state
@@ -343,9 +350,17 @@ impl DeviceTracker {
     }
 
     /// The zero was cleared or replaced by a saved one, so no refinement may adjust it.
-    pub(super) fn forget_zero(&mut self) {
-        self.zero_anchor = None;
-        self.pending_zero = None;
+    /// Returns what [`Self::put_back_zero`] needs to bring it back.
+    pub(super) fn take_zero(&mut self) -> ZeroBasis {
+        ZeroBasis {
+            anchor: self.zero_anchor.take(),
+            pending: self.pending_zero.take(),
+        }
+    }
+
+    pub(super) fn put_back_zero(&mut self, basis: ZeroBasis) {
+        self.zero_anchor = basis.anchor;
+        self.pending_zero = basis.pending;
     }
 
     pub(super) fn set_cameras(&mut self, cameras: CameraModels) {
@@ -393,7 +408,7 @@ impl DeviceTracker {
     }
 
     pub(super) fn reset_after_calibration(&mut self) {
-        self.forget_zero();
+        self.take_zero();
         self.last_frame = None;
         self.foveated.reset();
         self.refinement = NearFieldRefinement::default();

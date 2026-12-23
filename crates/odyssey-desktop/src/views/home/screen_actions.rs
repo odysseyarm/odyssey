@@ -744,6 +744,40 @@ impl HomeView {
                     .text_color(p.fg_muted)
                     .child("Zeroing makes the point on the screen match where you aim."),
             );
+        if let Some(uuid) = crate::views::zero::left_unsaved(cx) {
+            let label = hub
+                .devices
+                .iter()
+                .find(|device| device.uuid == uuid)
+                .map_or_else(
+                    || format!("Tracker ({})", format_address(uuid)),
+                    |device| crate::views::device_label_in(device, &hub.devices),
+                );
+            card = card.child(ui::alert(
+                AlertKind::Warning,
+                p,
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_start()
+                    .gap_2()
+                    .child(format!(
+                        "The zero of {label} isn't saved. Odyssey forgets the change when you close the app."
+                    ))
+                    .child(
+                        button("zero-return", "Go back", ButtonKind::Secondary, p)
+                            .small()
+                            .disabled(display.is_none())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.workspace
+                                    .update(cx, |workspace, cx| workspace.select_device(uuid, cx));
+                                if let Some(monitor) = this.selection.read(cx).selected_display() {
+                                    crate::views::zero::open(monitor, cx);
+                                }
+                            })),
+                    ),
+            ));
+        }
         if alignment_unavailable {
             card = card.child(
                 div()

@@ -85,6 +85,7 @@ pub(crate) struct ScreenGroups {
     error: Option<String>,
     pending: bool,
     shared: Option<Shared>,
+    removed: Option<Removed>,
     placed: Option<Placed>,
     /// The same while the hub makes the change.
     placing: Option<Placed>,
@@ -96,6 +97,19 @@ struct TrackerView {
     reply: Option<ScreenGroupsReply>,
     failed: bool,
     _stream: Task<()>,
+}
+
+/// A group that was just removed, until the next change.
+#[derive(Clone)]
+pub(crate) struct Removed {
+    id: u32,
+    /// Where it was in the list.
+    pub(crate) index: usize,
+    pub(crate) name: String,
+    /// The screens that are in no other group.
+    pub(crate) left_out: Vec<u8>,
+    /// Whether a connected tracker used it.
+    pub(crate) followed: bool,
 }
 
 /// An exposure that just went to every tracker, until the next change.
@@ -156,11 +170,52 @@ pub(crate) struct Placement {
 }
 
 impl Placement {
-    pub(crate) async fn send(self, client: &Client) -> Result<(), RpcError> {
+    /// Returns the group the screen is in now.
+    pub(crate) async fn send(self, client: &Client) -> Result<Option<u32>, RpcError> {
         client
             .place_screen(self.screen, to_wire(self.power), self.from, self.to)
             .await
-            .map(|_group| ())
+    }
+}
+
+/// A screen that a calibration put in another group, to undo it.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Regrouped {
+    /// The groups that had it before, whatever their marker power.
+    pub(crate) before: Vec<u32>,
+    pub(crate) to: u32,
+    /// The calibration added `to`.
+    pub(crate) added: bool,
+}
+
+impl Regrouped {
+    /// Puts the screen back in its groups. `power` is the marker power it has again.
+    pub(crate) async fn undo(
+        self,
+        screen: u8,
+        power: MarkerPower,
+        client: &Client,
+    ) -> Result<(), RpcError> {
+        for placement in self.placements(screen, power) {
+            placement.send(client).await?;
+        }
+        if self.added {
+            client.remove_screen_group(self.to).await?;
+        }
+        Ok(())
+    }
+
+    fn placements(&self, screen: u8, power: MarkerPower) -> Vec<Placement> {
+        let place = |from, to: Option<u32>| Placement {
+            screen,
+            power,
+            from,
+            to: to.map(To::Group),
+        };
+        let mut before = self.before.iter().copied();
+        let mut placements = vec![place(Some(self.to), before.next())];
+        placements.extend(before.map(|group| place(None, Some(group))));
+        placements
     }
 }
 
@@ -219,6 +274,7 @@ impl ScreenGroups {
             error: None,
             pending: false,
             shared: None,
+            removed: None,
             placed: None,
             placing: None,
             _subscriptions: subscriptions,
@@ -426,6 +482,7 @@ impl ScreenGroups {
                 match result {
                     Ok(Ok(answer)) => {
                         this.shared = None;
+                        this.removed = None;
                         this.placed = None;
                         done_with(this, answer);
                         cx.emit(Changed);
@@ -573,7 +630,7 @@ impl ScreenGroups {
             };
             self.change_with(
                 async move { placement.send(&client).await },
-                |this, ()| done(this),
+                |this, _group| done(this),
                 cx,
             );
         } else {
@@ -582,8 +639,53 @@ impl ScreenGroups {
     }
 
     pub(crate) fn remove(&mut self, id: u32, cx: &mut Context<Self>) {
+        let groups = self.groups();
+        let Some((index, group)) = groups.iter().enumerate().find(|(_, group)| group.id == id)
+        else {
+            return;
+        };
+        let elsewhere = |screen: &u32| {
+            groups
+                .iter()
+                .any(|other| other.id != id && other.screen_ids.contains(screen))
+        };
+        let removed = Removed {
+            id,
+            index,
+            name: group.name.clone(),
+            left_out: group
+                .screen_ids
+                .iter()
+                .filter(|screen| !elsewhere(screen))
+                .filter_map(|screen| u8::try_from(*screen).ok())
+                .collect(),
+            followed: self
+                .views()
+                .any(|(_, reply)| reply.active_group == Some(id)),
+        };
         if let Some(client) = self.hub.read(cx).client() {
-            self.change(async move { client.remove_screen_group(id).await }, cx);
+            self.change_with(
+                async move { client.remove_screen_group(id).await },
+                |this, ()| this.removed = Some(removed),
+                cx,
+            );
+        }
+    }
+
+    /// The group that was just removed, while it can be put back from here.
+    pub(crate) fn removed(&self) -> Option<&Removed> {
+        self.removed.as_ref()
+    }
+
+    /// Puts the removed group back, with the trackers that used it.
+    pub(crate) fn undo_remove(&mut self, cx: &mut Context<Self>) {
+        if let Some((client, id)) = self
+            .hub
+            .read(cx)
+            .client()
+            .zip(self.removed.as_ref().map(|removed| removed.id))
+        {
+            self.change(async move { client.undo_remove_screen_group(id).await }, cx);
         }
     }
 }
@@ -637,6 +739,24 @@ mod tests {
         ] {
             assert_eq!(summary(switched, offline), format!("{every} {text}"));
         }
+    }
+
+    #[test]
+    fn undoing_a_calibration_puts_the_screen_in_all_its_groups_again() {
+        let moves = |before: &[u32]| {
+            Regrouped {
+                before: before.to_vec(),
+                to: 9,
+                added: false,
+            }
+            .placements(1, MarkerPower::Low)
+            .into_iter()
+            .map(|placement| (placement.from, placement.to))
+            .collect::<Vec<_>>()
+        };
+        let to = |id| Some(To::Group(id));
+        assert_eq!(moves(&[]), [(Some(9), None)], "it was unused");
+        assert_eq!(moves(&[3, 4]), [(Some(9), to(3)), (None, to(4))]);
     }
 
     #[test]

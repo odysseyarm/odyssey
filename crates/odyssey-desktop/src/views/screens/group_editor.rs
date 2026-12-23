@@ -230,8 +230,7 @@ impl ScreensView {
                                     .small()
                                     .disabled(pending)
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.cancel(cx);
-                                        this.confirming_remove = Some(id);
+                                        this.groups.update(cx, |groups, cx| groups.remove(id, cx));
                                     }))
                             }),
                     ),

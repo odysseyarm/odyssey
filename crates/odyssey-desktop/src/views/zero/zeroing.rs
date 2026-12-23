@@ -40,6 +40,7 @@ pub(super) async fn run_operation(
             Operation::Save => tracker.save_zero().await,
             Operation::Reset => tracker.reset_zero().await,
             Operation::Clear => tracker.clear_zero().await,
+            Operation::Undo => tracker.undo_zero_change().await,
         }.map_err(|error| error.to_string())?;
         loop {
             tokio::select! {
@@ -63,7 +64,8 @@ pub(super) async fn run_operation(
             message: match operation {
                 Operation::Apply => "Couldn't zero. Make sure the tracker can see the screen's markers, then zero again.",
                 Operation::Save => "Couldn't save the zero. Stay on this screen and select Try again.",
-                Operation::Reset => "Couldn't undo the changes. Make sure the tracker is connected, then select Try again.",
+                Operation::Reset => "Couldn't go back to the saved zero. Make sure the tracker is connected, then select Try again.",
+                Operation::Undo => "Couldn't put the zero back. Zero again, or select Go back to saved zero.",
                 Operation::Clear => "Couldn't remove the zero. Make sure the tracker is connected, then select Try again.",
             }.to_owned(),
             unknown: false,
@@ -79,7 +81,7 @@ pub(super) async fn run_operation(
 fn acknowledged_result(operation: Operation, event: &DeviceEventKind) -> Option<bool> {
     match (operation, event) {
         (
-            Operation::Apply | Operation::Reset | Operation::Clear,
+            Operation::Apply | Operation::Reset | Operation::Clear | Operation::Undo,
             DeviceEventKind::ZeroResult(success),
         )
         | (Operation::Save, DeviceEventKind::SaveZeroResult(success)) => Some(*success),
@@ -117,7 +119,7 @@ impl ZeroView {
     /// While Keep zeroing on each shot is checked, every shot zeroes the selected
     /// tracker and replaces its unsaved zero. Otherwise only an armed tracker zeroes.
     fn zero_on_shot(&mut self, device: &Device, impact_timestamp: u32, cx: &mut Context<Self>) {
-        if self.selected_device != Some(device.uuid) || self.exit_confirmation {
+        if self.selected_device != Some(device.uuid) {
             return;
         }
         if self.zero_on_each_shot

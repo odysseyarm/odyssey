@@ -58,13 +58,11 @@ pub(crate) struct ScreensView {
     save_tried: bool,
     exposure: Entity<InputState>,
     gain: Entity<InputState>,
-    confirming_remove: Option<u32>,
     open_histories: HashSet<u8>,
     /// The screen another page linked to. The page scrolls to it once it is listed.
     linked: Option<u8>,
     linked_row: ScrollAnchor,
     scroll: ScrollHandle,
-    confirming_restore: Option<(u8, u64)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -83,7 +81,10 @@ impl ScreensView {
             }),
         ];
         let scroll = ScrollHandle::new();
-        let linked = workspace.update(cx, |workspace, _| workspace.show_history.take());
+        let linked = workspace.update(cx, |workspace, _| {
+            workspace.restored = None;
+            workspace.show_history.take()
+        });
         Self {
             hub,
             workspace,
@@ -95,12 +96,10 @@ impl ScreensView {
             save_tried: false,
             exposure: cx.new(|cx| InputState::new(window, cx)),
             gain: cx.new(|cx| InputState::new(window, cx)),
-            confirming_remove: None,
             open_histories: linked.into_iter().collect(),
             linked,
             linked_row: ScrollAnchor::for_handle(scroll.clone()),
             scroll,
-            confirming_restore: None,
             _subscriptions: subscriptions,
         }
     }
@@ -110,11 +109,10 @@ impl ScreensView {
         self.editor = None;
         self.editing_exposure = None;
         self.save_tried = false;
-        self.confirming_remove = None;
     }
 
     fn form_open(&self) -> bool {
-        self.editor.is_some() || self.editing_exposure.is_some() || self.confirming_remove.is_some()
+        self.editor.is_some() || self.editing_exposure.is_some()
     }
 
     fn cancel(&mut self, cx: &mut Context<Self>) {
@@ -208,6 +206,7 @@ impl ScreensView {
                             .children(action),
                     ),
             )
+            .children(self.restore_notice(id, p, cx))
             .children(self.history(id, p, cx))
     }
 }
@@ -301,7 +300,7 @@ impl ScreensView {
             .error()
             .filter(|error| !self.form_open() && at_top != Some(*error))
             .map(ToOwned::to_owned);
-        let cards: Vec<Div> = groups
+        let mut cards: Vec<Div> = groups
             .iter()
             .map(|group| {
                 // Forms and calibration pictures need more room than a card at rest.
@@ -319,6 +318,20 @@ impl ScreensView {
                     .min_w_0()
             })
             .collect();
+        if let Some(card) = self.removed_card(p, cx) {
+            let at = self
+                .groups
+                .read(cx)
+                .removed()
+                .map_or(0, |removed| removed.index);
+            cards.insert(
+                at.min(cards.len()),
+                card.flex_basis(px(340.))
+                    .flex_grow(1.)
+                    .max_w(px(620.))
+                    .min_w_0(),
+            );
+        }
         div()
             .flex()
             .flex_col()

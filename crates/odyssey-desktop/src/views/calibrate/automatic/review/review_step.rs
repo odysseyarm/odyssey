@@ -10,7 +10,8 @@ use gpui::{
 use odyssey_autocalib::session::{EdgeCheck, SizeCheck, SizeSource};
 
 use super::notices::{
-    disagreement_notice, overscan_notice, replace_confirmation, save_error, using_measured_notice,
+    disagreement_notice, overscan_notice, replaces_notice, save_error, undone_notice,
+    using_measured_notice,
 };
 use super::result_overlay::{outline_color, result_overlay};
 use crate::components::ui::{ButtonKind, button, card};
@@ -47,7 +48,6 @@ fn review_footer(
     wizard: &Entity<Wizard>,
     poor: bool,
     saving: bool,
-    confirming: bool,
 ) -> Vec<AnyElement> {
     let (save_kind, redo_kind) = if poor {
         (ButtonKind::Secondary, ButtonKind::Primary)
@@ -62,8 +62,8 @@ fn review_footer(
         "Save calibration"
     };
     let save_button = button("save", save_label, save_kind, p)
-        .disabled(saving || confirming)
-        .on_click(act(wizard, |w, cx| w.save(false, cx)))
+        .disabled(saving)
+        .on_click(act(wizard, Wizard::save))
         .into_any_element();
     let redo_button = button("redo", "Recalibrate", redo_kind, p)
         .disabled(saving)
@@ -112,7 +112,6 @@ pub(in crate::views::calibrate::automatic) fn review_step(
     let (glyph, title) = headline(quality.verdict);
     let poor = quality.verdict == Verdict::Poor;
     let screen = screen_label(state.screen_id());
-    let confirming = state.confirm_replace;
     let saving = state.saving;
     let monitor = selected_monitor_name(state, cx);
     let group = state
@@ -219,8 +218,10 @@ pub(in crate::views::calibrate::automatic) fn review_step(
             .into_any_element(),
     );
 
-    if confirming {
-        content.push(replace_confirmation(p, wizard, &screen, cx));
+    if let Some(undone) = &state.undone {
+        content.push(undone_notice(p, undone).into_any_element());
+    } else if state.replaces() {
+        content.push(replaces_notice(p, &screen).into_any_element());
     }
     if let Some(error) = state.save_error.as_deref() {
         content.push(save_error(p, error).into_any_element());
@@ -256,6 +257,6 @@ pub(in crate::views::calibrate::automatic) fn review_step(
         "Check the result",
         Some("This is what the camera measured.".into()),
         content,
-        review_footer(p, wizard, poor, saving, confirming),
+        review_footer(p, wizard, poor, saving),
     )
 }

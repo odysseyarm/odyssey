@@ -28,6 +28,7 @@ const S = {
   stage: null, derived: null, presets: null, draft: null, selected: null, frame: null, frameRaw: null, lastFrameAt: performance.now(),
   hub: { connected: false, error: null, devices: [], sim: null, screen: null }, hubDirty: true,
   detailed: localStorage.getItem('odyssey.detailed') === '1', shade: true, tool: null,
+  removed: null,   // the device deleted last, with its place in the list
   drag: false, dragId: null, sliding: false, scrub: false, dirty: true, conn: true,
   trails: {}, ver: 0,
   eval: { device: null, ab: true, busy: false, msg: '', error: null, runs: [], stage: '', token: 0, ver: 0 },
@@ -134,6 +135,8 @@ async function flushNow() {
   if (S.draft && !putBusy) await flush();
 }
 function applyReply(r) {
+  const ids = (stage) => String(stage?.devices.map((d) => d.id));
+  if (ids(r.stage) !== ids(cur())) S.removed = null;   // another stage, so there is nothing to undo
   S.stage = r.stage; S.derived = r.derived; S.draft = null; S.error = null; seq++; S.ver++;
   ensureSelection(); markDirty(); refresh();
 }
@@ -266,13 +269,22 @@ function addDevice(kind) {
     ? { id, name: `Tracker ${n}`, kind, binding: { type: 'stage' }, position_m: [rnd(W / 2), rnd(H / 2), -2], pattern: structuredClone(S.presets.patterns.circle || { type: 'hold', at: [0.5, 0.5] }),
         handling: { tremor_deg: 0, tremor_hz: 9, drift_deg: 0, recoil_deg: 0, seed: 1 }, movement: { type: 'still' }, presses: [], roll_deg: 0 }
     : { id, name: `Dongle ${n}`, kind, binding: { type: 'stage' }, position_m: [rnd(W + 0.5), rnd(H / 2), -0.5] };
+  S.removed = null;
   edit((d) => { d.devices.push(dev); }, 'devices', true);
   selectDevice(id);
 }
 function removeDevice(dev) {
-  if (confirm(`Delete "${dev.name}"?`)) edit((d) => { d.devices = d.devices.filter((x) => x.id !== dev.id); }, 'devices', true);
+  const index = cur().devices.findIndex((x) => x.id === dev.id);
+  S.removed = { dev: structuredClone(dev), index };
+  edit((d) => { d.devices.splice(index, 1); }, 'devices', true);
 }
-zone($('#z-devices'), () => JSON.stringify([S.selected, cur().devices.map((d) => [d.id, d.name, d.kind])]), (root) => {
+function undoRemoveDevice() {
+  const { dev, index } = S.removed;
+  S.removed = null;
+  edit((d) => { d.devices.splice(index, 0, dev); }, 'devices', true);
+  selectDevice(dev.id);
+}
+zone($('#z-devices'), () => JSON.stringify([S.selected, S.removed?.dev.name, cur().devices.map((d) => [d.id, d.name, d.kind])]), (root) => {
   const list = mk('div', { role: 'list' });
   cur().devices.forEach((dev) => {
     const row = mk('div', { class: `dev-row${dev.id === S.selected ? ' sel' : ''}`, role: 'listitem' },
@@ -284,6 +296,7 @@ zone($('#z-devices'), () => JSON.stringify([S.selected, cur().devices.map((d) =>
     list.append(row);
   });
   root.append(list,
+    S.removed && mk('div', { class: 'row', role: 'status' }, `Deleted "${S.removed.dev.name}".`, btn('Undo', undoRemoveDevice, { title: `Put ${S.removed.dev.name} back` })),
     mk('div', { class: 'row' }, btn('+ Tracker', () => addDevice('tracker'), { title: 'Add a tracker (the thing you aim). Placed 2 m in front of the display.' }),
       btn('+ Dongle', () => addDevice('dongle'), { title: 'Add a dongle (radio receiver). Placed beside the display.' })),
     !trackers().length && mk('div', { class: 'note' }, 'Add a tracker to see something move.'));

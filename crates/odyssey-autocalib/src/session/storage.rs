@@ -187,22 +187,67 @@ pub fn corrections(screens_dir: &Path, id: u8) -> io::Result<Vec<Correction>> {
     Ok(found)
 }
 
+/// What [`restore`] replaced, for [`undo_restore`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct Restored {
+    screen_id: u8,
+    /// The calibration that was in use. `None` if it couldn't be read.
+    replaced: Option<ScreenCalibration<f32>>,
+    /// The corrections that were forgotten, newest first.
+    forgotten: Vec<Correction>,
+}
+
+impl Restored {
+    pub const fn screen_id(&self) -> u8 {
+        self.screen_id
+    }
+
+    /// Whether [`undo_restore`] can bring back the calibration that was in use.
+    pub const fn can_undo(&self) -> bool {
+        self.replaced.is_some()
+    }
+}
+
 /// Puts back the calibration `correction` replaced, and forgets it and every newer
 /// correction of that screen, since those built on it.
 ///
 /// # Errors
 ///
 /// Returns an I/O error when writing the calibration or removing history fails.
-pub fn restore(screens_dir: &Path, correction: &Correction) -> io::Result<PathBuf> {
+pub fn restore(screens_dir: &Path, correction: &Correction) -> io::Result<Restored> {
     let id = correction.screen_id;
-    let path = save_calibration(screens_dir, id, &correction.previous)?;
-    for newer in corrections(screens_dir, id)?
-        .iter()
-        .filter(|c| c.at_unix_ms >= correction.at_unix_ms)
-    {
+    let mut forgotten = corrections(screens_dir, id)?;
+    forgotten.retain(|c| c.at_unix_ms >= correction.at_unix_ms);
+    let replaced = load_calibration(screens_dir, id).ok();
+    save_calibration(screens_dir, id, &correction.previous)?;
+    for newer in &forgotten {
         std::fs::remove_file(history_path(screens_dir, id, newer.at_unix_ms))?;
     }
-    Ok(path)
+    Ok(Restored {
+        screen_id: id,
+        replaced,
+        forgotten,
+    })
+}
+
+/// Undoes [`restore`]: brings back the calibration it replaced and the corrections it forgot.
+///
+/// # Errors
+///
+/// Returns an I/O error when writing fails, or when the replaced calibration couldn't be read.
+pub fn undo_restore(screens_dir: &Path, restored: &Restored) -> io::Result<()> {
+    let replaced = restored.replaced.as_ref().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            "the calibration in use before couldn't be read",
+        )
+    })?;
+    // The history first, so a failure never leaves a calibration without its earlier versions.
+    for correction in restored.forgotten.iter().rev() {
+        save_history(screens_dir, correction)?;
+    }
+    save_calibration(screens_dir, restored.screen_id, replaced)?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -334,7 +379,7 @@ mod tests {
         );
         assert_eq!(corrections(screens, 2).unwrap(), Vec::new());
 
-        restore(screens, &kept[2]).unwrap();
+        let restored = restore(screens, &kept[2]).unwrap();
         assert_eq!(load_calibration(screens, 1).unwrap(), kept[2].previous);
         assert_eq!(
             corrections(screens, 1)
@@ -344,5 +389,9 @@ mod tests {
                 .collect::<Vec<_>>(),
             [4, 3]
         );
+
+        undo_restore(screens, &restored).unwrap();
+        assert_eq!(load_calibration(screens, 1).unwrap(), current);
+        assert_eq!(corrections(screens, 1).unwrap(), kept);
     }
 }

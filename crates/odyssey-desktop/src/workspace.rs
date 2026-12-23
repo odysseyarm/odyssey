@@ -5,9 +5,10 @@
 //! The shell makes it a GPUI global through [`WorkspaceHandle`].
 
 use std::collections::HashMap;
+use std::path::Path;
 
 use gpui::{App, AppContext as _, Context, DisplayId, Entity, Global, Subscription, Task};
-use odyssey_autocalib::session::{Correction, corrections, restore};
+use odyssey_autocalib::session::{Correction, Restored, corrections, restore, undo_restore};
 use odyssey_common::ScreenCalibration;
 use odyssey_hub_common::config::{self, MonitorKey, MonitorScreen};
 
@@ -46,6 +47,8 @@ pub(crate) struct Workspace {
     pub(crate) calibration_error: Option<String>,
     /// The screen whose history the Screens page opens with, when another page links to it.
     pub(crate) show_history: Option<u8>,
+    /// The calibration that was just restored, while Screens can undo it.
+    pub(crate) restored: Option<Restored>,
     pub(crate) linked: Option<Linked>,
     /// The saved links between displays and screens.
     links: Vec<MonitorScreen>,
@@ -90,6 +93,7 @@ impl Workspace {
             calibration_loading: true,
             calibration_error: None,
             show_history: None,
+            restored: None,
             linked: None,
             links: Vec::new(),
             picture_aspects: HashMap::new(),
@@ -326,24 +330,55 @@ impl Workspace {
         else {
             return;
         };
+        self.change_calibration(
+            move |dir| restore(dir, &correction).map(Some),
+            "Couldn't finish restoring the calibration.",
+            cx,
+        );
+    }
+
+    /// Brings back the calibration and the history that the last restore replaced.
+    pub(crate) fn undo_restore(&mut self, cx: &mut Context<Self>) {
+        let Some(restored) = self.restored.clone() else {
+            return;
+        };
+        self.change_calibration(
+            move |dir| undo_restore(dir, &restored).map(|()| None),
+            "Couldn't undo the restore.",
+            cx,
+        );
+    }
+
+    /// Runs `change` on the saved calibrations, then rereads them. It returns what can be undone.
+    fn change_calibration(
+        &mut self,
+        change: impl FnOnce(&Path) -> std::io::Result<Option<Restored>> + Send + 'static,
+        failure: &'static str,
+        cx: &mut Context<Self>,
+    ) {
         self.calibration_loading = true;
         cx.notify();
         let done = runtime::spawn(async move {
             tokio::task::spawn_blocking(move || {
-                let dir = config::screens_dir().map_err(std::io::Error::other)?;
-                restore(&dir, &correction)
+                change(&config::screens_dir().map_err(std::io::Error::other)?)
             })
             .await
             .map_err(std::io::Error::other)?
         });
         cx.spawn(async move |this, cx| {
-            let result = done.await.map_err(std::io::Error::other).and_then(|result| result);
+            let result = done
+                .await
+                .map_err(std::io::Error::other)
+                .and_then(|result| result);
             let _ = this.update(cx, |this, cx| match result {
-                Ok(_) => this.refresh_calibrations(cx),
+                Ok(restored) => {
+                    this.restored = restored;
+                    this.refresh_calibrations(cx);
+                }
                 Err(error) => {
                     this.calibration_loading = false;
                     this.calibration_error = Some(format!(
-                        "Couldn't finish restoring the calibration. Select Check again to see the saved calibration. ({error})"
+                        "{failure} Select Check again to see the saved calibration. ({error})"
                     ));
                     cx.notify();
                 }

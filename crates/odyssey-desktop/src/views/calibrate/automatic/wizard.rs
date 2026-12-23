@@ -49,6 +49,7 @@ use super::screens::SCREEN_COUNT;
 use super::settings::SizeField;
 use super::worker::{Failure, Finished, MarkerFrame, PreviewFrame, SavedAttempt, Worker};
 use crate::components::screen_picker::{MonitorInfo, MonitorSelection};
+use crate::screen_groups::Regrouped;
 use crate::ui_state::UiStateWriter;
 use crate::views::calibrate::group_choice::GroupChoice;
 
@@ -76,8 +77,22 @@ pub(crate) enum CameraList {
 pub(crate) struct SavedInfo {
     pub screen_id: u8,
     pub path: String,
+    /// The calibration it replaced, which can be put back.
+    pub replaced: Option<saving::Replaced>,
+    /// The screen the display was linked to before the save.
+    remembered_before: Option<u8>,
     /// The screen's new group, or why it couldn't go there. `None` when it didn't change.
     pub group: Option<Result<String, String>>,
+    /// What to undo about its groups.
+    pub regrouped: Option<Regrouped>,
+}
+
+/// A save that was just undone.
+#[derive(Clone, PartialEq, Debug)]
+pub(crate) struct Undone {
+    pub screen_id: u8,
+    /// Why the screen didn't go back to its groups.
+    pub group_error: Option<String>,
 }
 
 pub(crate) struct Wizard {
@@ -152,7 +167,8 @@ pub(crate) struct Wizard {
     pub finished: Option<Rc<Finished>>,
     pub failure: Option<Failure>,
     pub saved_to: Option<SavedInfo>,
-    pub confirm_replace: bool,
+    /// The screen whose earlier calibration was just put back.
+    pub undone: Option<Undone>,
     pub saving: bool,
     pub save_error: Option<String>,
     /// The diagnostic bundle: whether one is being written, and how the last save went.

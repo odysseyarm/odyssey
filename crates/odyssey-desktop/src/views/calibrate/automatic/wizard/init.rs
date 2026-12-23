@@ -143,7 +143,7 @@ impl Wizard {
             finished: None,
             failure: None,
             saved_to: None,
-            confirm_replace: false,
+            undone: None,
             saving: false,
             save_error: None,
             attempt_status: None,

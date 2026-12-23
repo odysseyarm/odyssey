@@ -33,7 +33,6 @@ pub(super) struct DeviceControls {
     pub(super) delay_loaded: bool,
     pub(super) delay_error: Option<String>,
     pub(super) delay_notice: Option<&'static str>,
-    confirmation: Option<Operation>,
     pub(super) disconnected: CancellationToken,
     /// The hub's sight origin, or `None` while it is assumed. Meaningless until `sight_loaded`.
     sight_offset: Option<[f32; 2]>,
@@ -66,7 +65,6 @@ impl DeviceControls {
             delay_loaded: false,
             delay_error: None,
             delay_notice: None,
-            confirmation: None,
             disconnected: CancellationToken::new(),
             sight_offset: None,
             sight_loaded: false,
@@ -105,7 +103,6 @@ impl DeviceControls {
         self.shown_revision = self.state.shot_delay_revision();
         self.ready = false;
         self.state.cancel("Stopped waiting for a shot.");
-        self.confirmation = None;
         if self.connected {
             self.load_shot_delay(cx);
             self.load_sight_offset(cx);
@@ -210,7 +207,6 @@ impl DeviceControls {
         if !self.state.begin(operation) {
             return;
         }
-        self.confirmation = None;
         cx.notify();
         let reply = runtime::spawn(super::zeroing::run_operation(
             client,
@@ -251,9 +247,8 @@ impl DeviceControls {
         .detach();
     }
 
-    pub(super) fn ask_to_remove(&mut self, cx: &mut Context<Self>) {
-        self.confirmation = Some(Operation::Clear);
-        cx.notify();
+    pub(super) fn remove_zero(&mut self, cx: &mut Context<Self>) {
+        self.start_operation(Operation::Clear, None, cx);
     }
 
     fn retry(&mut self, cx: &mut Context<Self>) {
@@ -263,10 +258,7 @@ impl DeviceControls {
                 self.state.retry = None;
                 self.state.notice = Some("Aim at the center of the target and zero again.");
             }
-            Some(operation @ (Operation::Reset | Operation::Clear)) => {
-                self.confirmation = Some(operation);
-            }
-            Some(Operation::Save) => self.start_operation(Operation::Save, None, cx),
+            Some(operation) => self.start_operation(operation, None, cx),
             None => {}
         }
         cx.notify();
@@ -307,20 +299,29 @@ impl Render for DeviceControls {
             body = body.child(
                 button(
                     "zero-reset",
-                    "Undo unsaved changes…",
+                    "Go back to saved zero",
                     ButtonKind::Secondary,
                     p,
                 )
                 .small()
                 .disabled(locked)
                 .on_click(cx.listener(|controls, _, _, cx| {
-                    controls.confirmation = Some(Operation::Reset);
-                    cx.notify();
+                    controls.start_operation(Operation::Reset, None, cx);
                 })),
             );
         }
         if let Some(notice) = self.state.notice {
             body = body.child(div().text_sm().text_color(p.fg_muted).child(notice));
+        }
+        if self.state.can_undo() {
+            body = body.child(
+                button("zero-undo", "Undo", ButtonKind::Secondary, p)
+                    .small()
+                    .disabled(alignment_unavailable || busy || !self.connected || self.state.armed)
+                    .on_click(cx.listener(|controls, _, _, cx| {
+                        controls.start_operation(Operation::Undo, None, cx);
+                    })),
+            );
         }
         if self.state.armed {
             body = body.child(alert(AlertKind::Info, p, div().child("Waiting for your shot… Fire at the center of the target. To zero now instead, press the Z key. To stop waiting, press Escape.")))
@@ -359,52 +360,12 @@ impl Render for DeviceControls {
                 ),
             ));
         }
-        if let Some(operation) = self.confirmation {
-            let (question, confirm, keep) = match operation {
-                Operation::Reset => (
-                    "Undo unsaved changes? The tracker goes back to the zero you last saved.",
-                    "Undo changes",
-                    "Cancel",
-                ),
-                _ => (
-                    "Remove this tracker's zero? To keep it removed, select Save zero afterward.",
-                    "Remove zero",
-                    "Cancel",
-                ),
-            };
-            body = body.child(alert(
-                AlertKind::Warning,
-                p,
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(question)
-                    .child(
-                        button("zero-confirm", confirm, ButtonKind::Danger, p)
-                            .small()
-                            .disabled(busy || !self.connected)
-                            .on_click(cx.listener(move |controls, _, _, cx| {
-                                controls.start_operation(operation, None, cx);
-                            })),
-                    )
-                    .child(
-                        button("zero-cancel-confirm", keep, ButtonKind::Secondary, p)
-                            .small()
-                            .on_click(cx.listener(|controls, _, _, cx| {
-                                controls.confirmation = None;
-                                cx.notify();
-                            })),
-                    ),
-            ));
-        } else {
-            body = body.child(
-                button("zero-clear", "Remove zero…", ButtonKind::Ghost, p)
-                    .small()
-                    .disabled(alignment_unavailable || busy || !self.connected || self.state.armed)
-                    .on_click(cx.listener(|controls, _, _, cx| controls.ask_to_remove(cx))),
-            );
-        }
+        body = body.child(
+            button("zero-clear", "Remove zero", ButtonKind::Ghost, p)
+                .small()
+                .disabled(alignment_unavailable || busy || !self.connected || self.state.armed)
+                .on_click(cx.listener(|controls, _, _, cx| controls.remove_zero(cx))),
+        );
         body.child(self.mount(busy, alignment_unavailable, p, cx))
     }
 }

@@ -325,6 +325,8 @@ protect them. Undo does, and it doesn't slow down everyone else.
 - Ask first only when the change can't be undone, such as forgetting a pairing, losing
   work that isn't saved, or cutting power during an update. Say what will be lost, and
   name the action on the button: "Forget pairing", not "Yes" or "OK".
+- When someone leaves a page with work that isn't saved, keep the work if you can. Say
+  that it isn't saved on the page they land on, with a button that goes back to it.
 
 ### Firmware updates
 
