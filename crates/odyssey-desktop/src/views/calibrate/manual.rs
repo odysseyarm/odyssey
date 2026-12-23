@@ -13,8 +13,7 @@ use gpui::component::checkbox::Checkbox;
 use gpui::component::input::{Input, InputState};
 use gpui::{
     AnyElement, App, AppContext as _, Context, Div, Entity, FontWeight, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Task,
-    Window, div, px,
+    IntoElement, ParentElement as _, Render, Styled as _, Task, Window, div, px,
 };
 use nalgebra::Point2;
 use odyssey_autocalib::display;
@@ -31,6 +30,7 @@ use self::guide::guidance;
 use self::hold::{Hold, MAX_GAP};
 use crate::components::marker_power::marker_power_choice;
 use crate::components::screen_picker::ScreenPicker;
+use crate::components::scroll::scroll_area;
 use crate::components::sight_offset::{parse_origin, position as sight_position};
 use crate::components::ui::{
     AlertKind, ButtonKind, alert, button, card, card_title, experimental, page,
@@ -1076,17 +1076,20 @@ impl Render for ManualView {
             );
         }
         body = body.child(footer);
-        div()
-            .id("calibrate-manual")
-            .size_full()
-            .overflow_y_scroll()
-            .text_color(p.fg)
-            .child(page(
-                p,
-                "Manual screen calibration",
-                Some("Calibrate the display without a depth camera.".into()),
-                [body.into_any_element()],
-            ))
+        scroll_area(
+            "calibrate-manual-scroll",
+            div().size_full(),
+            div()
+                .id("calibrate-manual")
+                .size_full()
+                .text_color(p.fg)
+                .child(page(
+                    p,
+                    "Manual screen calibration",
+                    Some("Calibrate the display without a depth camera.".into()),
+                    [body.into_any_element()],
+                )),
+        )
     }
 }
 

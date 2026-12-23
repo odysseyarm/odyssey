@@ -9,8 +9,7 @@ use gpui::component::Disableable as _;
 use gpui::component::button::Button;
 use gpui::{
     AnyElement, AppContext as _, ClipboardItem, Context, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
-    Window, div, px,
+    ParentElement as _, Render, Styled as _, TestSupportExt as _, Window, div, px,
 };
 use nusb::descriptors::language_id::US_ENGLISH;
 use odyssey_protocol::usb_diagnostics::{
@@ -19,6 +18,7 @@ use odyssey_protocol::usb_diagnostics::{
 use tokio::time::timeout;
 
 use super::SettingsView;
+use crate::components::scroll::scroll_area;
 use crate::components::ui::{ButtonKind, button, card, card_title};
 use crate::runtime;
 use crate::theme::{Palette, palette};
@@ -104,11 +104,10 @@ impl Render for UsbDiagnostics {
             .text_color(p.fg)
             .child("Connect a tracker, dongle or marker board directly to this computer using a USB cable, then select Refresh report. The report shows how each device started.")
             .child(
-                div()
+                scroll_area("usb-diagnostics-scroll", div(), div()
                     .id("usb-diagnostics-report")
                     .test_support()
                     .max_h(px(280.0))
-                    .overflow_y_scroll()
                     .rounded_md()
                     .bg(p.surface_alt)
                     .p_3()
@@ -118,7 +117,7 @@ impl Render for UsbDiagnostics {
                             .unwrap_or("Checking USB devices…")
                             .split('\n')
                             .map(|line| div().min_h(px(18.0)).child(line.to_owned())),
-                    ),
+                    )),
             )
             .child(
                 div()

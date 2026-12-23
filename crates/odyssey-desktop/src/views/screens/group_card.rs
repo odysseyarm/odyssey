@@ -1,7 +1,9 @@
 //! One screen group: its screens, whether the tracker uses it, and its actions.
 
 use gpui::prelude::FluentBuilder as _;
-use gpui::{Context, Div, FontWeight, ParentElement as _, Styled as _, div};
+use gpui::{
+    AnyElement, Context, Div, FontWeight, IntoElement as _, ParentElement as _, Styled as _, div,
+};
 use odyssey_common::MarkerPower;
 use odyssey_hub_server_interface::{
     ExposureMode, ScreenGroup, ScreenGroupsReply, TrackingExposurePreset,
@@ -35,19 +37,15 @@ impl ScreensView {
             active && reply.is_some_and(|reply| reply.exposure_mode != ExposureMode::Group as i32);
         let supported = reply.is_some_and(|reply| reply.presets_supported);
         // The camera only confirms screens while the group's exposure is applied.
-        let checking = active && supported && preset.is_some() && !released;
+        let confirms = active && supported && preset.is_some() && !released;
         let detected =
             |screen: &u32| reply.is_some_and(|reply| reply.detected_screens.contains(screen));
-        let summary = preset.filter(|_| supported).map_or_else(
-            || marker_power::name(power_of(group)).to_owned(),
-            |(exposure_us, gain)| {
-                format!(
-                    "{} · {}",
-                    marker_power::name(power_of(group)),
-                    describe(exposure_us, gain)
-                )
-            },
-        );
+        let power = marker_power::name(power_of(group));
+        let summary = match preset {
+            _ if !supported || group.screen_ids.is_empty() => power.to_owned(),
+            Some((exposure_us, gain)) => format!("{power} · {}", describe(exposure_us, gain)),
+            None => format!("{power} · No exposure saved yet"),
+        };
         let mut card = ui::card(p)
             .gap_3()
             .child(
@@ -70,7 +68,8 @@ impl ScreensView {
                             .child(if active { "In use" } else { "Not in use" })
                     })),
             )
-            .child(div().text_sm().text_color(p.fg_muted).child(summary));
+            .child(div().text_sm().text_color(p.fg_muted).child(summary))
+            .child(self.follower_count(id, p, cx));
         if group.screen_ids.is_empty() {
             card = card.child(
                 div()
@@ -79,34 +78,29 @@ impl ScreensView {
                     .child("No screens yet. To use this group, select Edit group and add one."),
             );
         }
-        card = card.children(group.screen_ids.iter().map(|screen| {
-            let name = u8::try_from(*screen).map_or_else(
-                |_| format!("Screen {screen}"),
-                |id| self.screen_name(id, cx),
-            );
-            div()
-                .flex()
-                .flex_wrap()
-                .justify_between()
-                .gap_2()
-                .text_sm()
-                .child(name)
-                .when(checking, |row| {
-                    row.child(if detected(screen) {
-                        div().text_color(p.success_ink).child("Markers detected")
-                    } else {
-                        div().text_color(p.fg_muted).child("Not checked yet")
-                    })
-                })
-        }));
-        if checking {
-            card = card.child(div().text_sm().text_color(p.fg_muted).child(
-                if group.screen_ids.iter().all(detected) {
-                    "The tracker saw all six markers on every screen. Check again if you change where you play or the room lighting."
+        for screen in &group.screen_ids {
+            let Ok(screen_id) = u8::try_from(*screen) else {
+                continue;
+            };
+            let status = confirms.then(|| {
+                if detected(screen) {
+                    div().text_color(p.success_ink).child("Markers detected")
                 } else {
-                    "From where you play, aim at the center of each screen. Keep all six markers in view until it says Markers detected. If a screen stays unchecked, check the wiring, keep sunlight away from the markers, or adjust exposure."
-                },
-            ));
+                    div().text_color(p.fg_muted).child("Not checked")
+                }
+            });
+            card = card.child(match self.home_group(screen_id, cx) {
+                Some(home) if home != id => self.listed_elsewhere(screen_id, home, status, p, cx),
+                _ => self.screen_row(screen_id, status, p, cx).into_any_element(),
+            });
+        }
+        let all_detected = !group.screen_ids.is_empty() && group.screen_ids.iter().all(detected);
+        if confirms && self.checking == Some(id) {
+            card = card.child(div().text_sm().text_color(p.fg_muted).child(if all_detected {
+                "The tracker saw all six markers on every screen. Check again if you change where you play or the room lighting."
+            } else {
+                "From where you play, aim at the center of each screen. Keep all six markers in view until it says Markers detected. If a screen stays unchecked, check the wiring, keep sunlight away from the markers, or adjust exposure."
+            }));
         }
         if let Some(editor) = self
             .editor
@@ -126,8 +120,14 @@ impl ScreensView {
             None
         } else if !active {
             Some("Use group")
-        } else if checking {
-            Some("Check again")
+        } else if confirms {
+            Some(
+                if group.screen_ids.iter().any(detected) || self.checking == Some(id) {
+                    "Check again"
+                } else {
+                    "Check screens"
+                },
+            )
         } else if supported && !released {
             Some("Save current exposure")
         } else {
@@ -153,6 +153,7 @@ impl ScreensView {
                     .small()
                     .disabled(busy)
                     .on_click(cx.listener(move |this, _, _, cx| {
+                        this.checking = Some(id);
                         this.groups
                             .update(cx, |groups, cx| groups.activate(id, None, cx));
                     }))
@@ -209,6 +210,33 @@ impl ScreensView {
                 })),
         )
         .children(self.share_notice(id, p, cx))
+    }
+
+    /// A screen another group already shows in full.
+    fn listed_elsewhere(
+        &self,
+        screen: u8,
+        home: u32,
+        status: Option<Div>,
+        p: &Palette,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let groups = self.groups.read(cx).groups();
+        let home = groups.iter().find(|group| group.id == home);
+        div()
+            .flex()
+            .flex_wrap()
+            .justify_between()
+            .gap_2()
+            .text_sm()
+            .child(self.screen_name(screen, cx))
+            .children(status)
+            .children(home.map(|home| {
+                div()
+                    .text_color(p.fg_muted)
+                    .child(format!("Also in {}", home.name))
+            }))
+            .into_any_element()
     }
 
     /// Says that this group's exposure went to every tracker, and offers to undo it.

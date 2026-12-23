@@ -22,15 +22,15 @@ impl ScreensView {
             .gap_2()
             .text_sm()
             .text_color(p.fg_muted)
-            .child(history_summary(history.map_or(&[][..], Vec::as_slice)))
+            .children(
+                history
+                    .filter(|history| !history.is_empty())
+                    .map(|history| history_summary(history)),
+            )
             .child(
                 button(
                     ("calibration-history", usize::from(id)),
-                    if open {
-                        "Hide history"
-                    } else {
-                        "Calibration history"
-                    },
+                    if open { "Hide history" } else { "History" },
                     ButtonKind::Ghost,
                     p,
                 )

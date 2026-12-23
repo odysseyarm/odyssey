@@ -1,7 +1,9 @@
 //! The hub's screen groups as the pages see them, and the changes a page can ask for.
 //!
 //! The groups themselves arrive without a tracker. Which group is in use, its exposure and gain,
-//! and which screens the camera has seen belong to the selected tracker.
+//! and which screens the camera has seen belong to a tracker. Changes are for the selected one.
+
+use std::collections::BTreeMap;
 
 use futures::StreamExt as _;
 use gpui::{Context, Entity, EventEmitter, Subscription, Task};
@@ -64,15 +66,21 @@ pub(crate) struct ScreenGroups {
     workspace: Entity<Workspace>,
     list: Option<ScreenGroupListReply>,
     list_stream: Option<Task<()>>,
-    /// The connected tracker `reply` is about.
+    /// The selected tracker, while it is connected.
     tracker: Option<[u8; 6]>,
-    reply: Option<ScreenGroupsReply>,
-    reply_failed: bool,
-    tracker_stream: Option<Task<()>>,
+    /// Every connected tracker's view of the groups.
+    views: BTreeMap<[u8; 6], TrackerView>,
     error: Option<String>,
     pending: bool,
     shared: Option<Shared>,
     _subscriptions: [Subscription; 2],
+}
+
+/// What one connected tracker says about the groups.
+struct TrackerView {
+    reply: Option<ScreenGroupsReply>,
+    failed: bool,
+    _stream: Task<()>,
 }
 
 /// An exposure that just went to every tracker, until the next change.
@@ -165,9 +173,7 @@ impl ScreenGroups {
             list: None,
             list_stream: None,
             tracker: None,
-            reply: None,
-            reply_failed: false,
-            tracker_stream: None,
+            views: BTreeMap::new(),
             error: None,
             pending: false,
             shared: None,
@@ -198,7 +204,24 @@ impl ScreenGroups {
 
     /// The selected tracker's view of the groups, while it is connected.
     pub(crate) fn tracker(&self) -> Option<&ScreenGroupsReply> {
-        self.reply.as_ref()
+        self.view(self.tracker?)
+    }
+
+    /// A connected tracker's view of the groups, once the hub has sent it.
+    pub(crate) fn view(&self, uuid: [u8; 6]) -> Option<&ScreenGroupsReply> {
+        self.views.get(&uuid)?.reply.as_ref()
+    }
+
+    /// The connected trackers whose view of the groups is known.
+    pub(crate) fn views(&self) -> impl Iterator<Item = ([u8; 6], &ScreenGroupsReply)> {
+        self.views
+            .iter()
+            .filter_map(|(uuid, view)| Some((*uuid, view.reply.as_ref()?)))
+    }
+
+    /// The hub stopped sending a connected tracker's view of the groups.
+    pub(crate) fn view_failed(&self, uuid: [u8; 6]) -> bool {
+        self.views.get(&uuid).is_some_and(|view| view.failed)
     }
 
     /// Where a tracker takes its exposure from, when that isn't its group. Works for every tracker,
@@ -212,10 +235,6 @@ impl ScreenGroups {
             .map(wire::ExposureOverride::mode)
     }
 
-    pub(crate) fn tracker_failed(&self) -> bool {
-        self.reply_failed
-    }
-
     pub(crate) fn pending(&self) -> bool {
         self.pending
     }
@@ -223,8 +242,7 @@ impl ScreenGroups {
     /// Why the last change failed, or why the group in use could not be applied.
     pub(crate) fn error(&self) -> Option<&str> {
         self.error.as_deref().or_else(|| {
-            self.reply
-                .as_ref()
+            self.tracker()
                 .and_then(|reply| reply.apply_error.as_deref())
         })
     }
@@ -250,13 +268,28 @@ impl ScreenGroups {
         {
             self.follow_list(client, cx);
         }
-        let device = self.device(cx);
-        let uuid = device.as_ref().map(|(uuid, _)| *uuid);
-        if uuid != self.tracker {
-            self.tracker = uuid;
-            self.reply = None;
-            self.reply_failed = false;
-            self.tracker_stream = device.map(|(_, device)| Self::follow_tracker(device, cx));
+        let hub = self.hub.read(cx);
+        let connected: Vec<([u8; 6], DeviceClient)> =
+            hub.client.as_ref().map_or_else(Vec::new, |client| {
+                hub.devices
+                    .iter()
+                    .filter(|device| device.events_connected)
+                    .map(|device| (device.uuid, client.device(device.clone())))
+                    .collect()
+            });
+        self.views
+            .retain(|uuid, _| connected.iter().any(|(other, _)| other == uuid));
+        for (uuid, device) in connected {
+            self.views.entry(uuid).or_insert_with(|| TrackerView {
+                reply: None,
+                failed: false,
+                _stream: Self::follow_tracker(uuid, device, cx),
+            });
+        }
+        let selected = self.workspace.read(cx).selected_device;
+        let tracker = selected.filter(|uuid| self.views.contains_key(uuid));
+        if tracker != self.tracker {
+            self.tracker = tracker;
             self.error = None;
             self.pending = false;
             self.shared = None;
@@ -282,30 +315,34 @@ impl ScreenGroups {
         }));
     }
 
-    fn follow_tracker(device: DeviceClient, cx: &mut Context<Self>) -> Task<()> {
+    fn follow_tracker(uuid: [u8; 6], device: DeviceClient, cx: &mut Context<Self>) -> Task<()> {
         cx.spawn(async move |this, cx| {
             let (_reader, mut receive) =
                 follow(async move { device.subscribe_screen_groups().await });
             while let Some(reply) = receive.recv().await {
                 let update = this.update(cx, |this, cx| {
-                    this.reply = Some(reply);
-                    cx.notify();
+                    if let Some(view) = this.views.get_mut(&uuid) {
+                        view.reply = Some(reply);
+                        cx.notify();
+                    }
                 });
                 if update.is_err() {
                     return;
                 }
             }
             let _ = this.update(cx, |this, cx| {
-                this.reply = None;
-                this.reply_failed = true;
-                cx.notify();
+                if let Some(view) = this.views.get_mut(&uuid) {
+                    view.reply = None;
+                    view.failed = true;
+                    cx.notify();
+                }
             });
         })
     }
 
-    /// Reads the tracker's groups again after its stream ended.
+    /// Asks again about the trackers whose stream ended.
     pub(crate) fn retry(&mut self, cx: &mut Context<Self>) {
-        self.tracker = None;
+        self.views.retain(|_, view| !view.failed);
         self.sync(cx);
     }
 

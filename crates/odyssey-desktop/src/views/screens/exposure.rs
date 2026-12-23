@@ -1,15 +1,12 @@
-//! The form that sets a screen group's exposure and gain, and what the tracker says it uses on its
-//! own.
+//! The form that sets a screen group's exposure and gain.
 
 use gpui::{Context, Div, FontWeight, ParentElement as _, Styled as _, Task, Window, div};
 use odyssey_hub_client::client::DeviceClient;
 use odyssey_hub_common::device::Device;
-use odyssey_hub_server_interface::{ExposureMode, ScreenGroupsReply, TrackingExposurePreset};
 
 use super::ScreensView;
 use crate::components::sensor_settings::{
-    ExposureGain, TrackerExposure, exposure_mode, exposure_preset, exposure_rows,
-    has_tracker_exposure, read_live_exposure, read_tracker_exposure,
+    ExposureGain, exposure_preset, exposure_rows, read_live_exposure,
 };
 use crate::components::ui::{self, AlertKind, ButtonKind, button};
 use crate::runtime;
@@ -22,34 +19,12 @@ pub(super) const DEFAULT_EXPOSURE: ExposureGain = ExposureGain {
     gain: 4,
 };
 
-/// What decides a tracker's own exposure. It is read again when any of it changes.
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct Source {
-    tracker: [u8; 6],
-    mode: i32,
-    group: Option<u32>,
-}
-
-/// The exposure of a tracker that doesn't take it from a group.
+/// Reading the exposure the camera uses right now, for the form.
 #[derive(Default)]
-pub(super) struct OwnExposure {
-    source: Option<Source>,
-    pub(super) reading: Option<TrackerExposure>,
-    pub(super) failed: bool,
-    pub(super) busy: bool,
+pub(super) struct CurrentExposure {
+    busy: bool,
     error: Option<String>,
     task: Option<Task<()>>,
-}
-
-/// The exposure and gain saved for the group in use, when the tracker can apply them.
-pub(super) fn active_preset(reply: &ScreenGroupsReply) -> Option<&TrackingExposurePreset> {
-    reply
-        .groups
-        .iter()
-        .find(|group| Some(group.id) == reply.active_group)
-        .filter(|_| reply.presets_supported)?
-        .preset
-        .as_ref()
 }
 
 pub(super) fn describe(
@@ -74,61 +49,6 @@ impl ScreensView {
             .selected_tracker(cx)
             .filter(|device| device.events_connected)?;
         Some(self.hub.read(cx).client()?.device(device))
-    }
-
-    /// Reads the tracker's own exposure when something other than a group sets it. Reading
-    /// pauses the tracker's data for a moment, so it happens once per change.
-    pub(super) fn sync_own_exposure(&mut self, cx: &mut Context<Self>) {
-        let source = self
-            .selected_tracker(cx)
-            .filter(|device| device.events_connected && has_tracker_exposure(device.product_id))
-            .zip(self.groups.read(cx).tracker())
-            .filter(|(_, reply)| {
-                exposure_mode(reply, None) != ExposureMode::Group || active_preset(reply).is_none()
-            })
-            .map(|(device, reply)| Source {
-                tracker: device.uuid,
-                mode: reply.exposure_mode,
-                group: reply.active_group,
-            });
-        if source == self.own.source {
-            return;
-        }
-        self.own = OwnExposure {
-            source,
-            ..OwnExposure::default()
-        };
-        if source.is_some() {
-            self.read_own_exposure(cx);
-        }
-    }
-
-    pub(super) fn read_own_exposure(&mut self, cx: &mut Context<Self>) {
-        let Some(client) = self.tracker_client(cx) else {
-            return;
-        };
-        self.own.busy = true;
-        self.own.failed = false;
-        cx.notify();
-        let read = runtime::spawn(async move { read_tracker_exposure(&client).await });
-        self.own.task = Some(cx.spawn(async move |this, cx| {
-            let result = read.await;
-            let _ = this.update(cx, |this, cx| {
-                this.own.busy = false;
-                match result {
-                    Ok(Ok(reading)) => this.own.reading = Some(reading),
-                    Ok(Err(error)) => {
-                        tracing::warn!("Could not read the tracker's exposure: {error:#}");
-                        this.own.failed = true;
-                    }
-                    Err(error) => {
-                        tracing::error!("Reading the tracker's exposure failed: {error}");
-                        this.own.failed = true;
-                    }
-                }
-                cx.notify();
-            });
-        }));
     }
 
     pub(super) fn edit_exposure(
@@ -161,7 +81,7 @@ impl ScreensView {
     }
 
     fn clear_exposure_error(&mut self, cx: &mut Context<Self>) {
-        self.own.error = None;
+        self.current.error = None;
         self.groups.update(cx, ScreenGroups::clear_error);
     }
 
@@ -185,19 +105,19 @@ impl ScreensView {
         let Some(client) = self.tracker_client(cx) else {
             return;
         };
-        self.own.busy = true;
+        self.current.busy = true;
         self.clear_exposure_error(cx);
         cx.notify();
         let read = runtime::spawn(async move { read_live_exposure(&client).await });
-        self.own.task = Some(cx.spawn_in(window, async move |this, cx| {
+        self.current.task = Some(cx.spawn_in(window, async move |this, cx| {
             let result = read.await;
             let _ = this.update_in(cx, |this, window, cx| {
-                this.own.busy = false;
+                this.current.busy = false;
                 if let Ok(Ok(live)) = result {
                     this.fill_exposure(live.exposure_us.into(), live.gain.into(), window, cx);
                 } else {
                     tracing::warn!("Could not read the exposure in use");
-                    this.own.error =
+                    this.current.error =
                         Some("Couldn't read the tracker's exposure. Try again.".into());
                 }
                 cx.notify();
@@ -215,15 +135,16 @@ impl ScreensView {
             cx.notify();
             return;
         };
+        self.checking = Some(group);
         self.groups
             .update(cx, |groups, cx| groups.activate(group, Some(preset), cx));
     }
 
     pub(super) fn exposure_form(&self, group: u32, p: &Palette, cx: &Context<Self>) -> Div {
         let groups = self.groups.read(cx);
-        let busy = groups.pending() || self.own.busy;
+        let busy = groups.pending() || self.current.busy;
         let error = self
-            .own
+            .current
             .error
             .clone()
             .or_else(|| groups.error().map(ToOwned::to_owned));

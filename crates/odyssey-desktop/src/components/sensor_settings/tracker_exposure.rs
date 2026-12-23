@@ -6,7 +6,6 @@ use gpui::Div;
 use odyssey_hub_client::client::DeviceClient;
 use odyssey_hub_server_interface::{ExposureMode, ScreenGroupsReply};
 
-use super::product_ids::SensorFamily;
 use super::registers::{NEAR_FIELD_PORT, Register, Registers, WIDE_FIELD_PORT};
 use crate::components::ui;
 use crate::theme::Palette;
@@ -39,23 +38,6 @@ pub(crate) struct ExposureGain {
     pub(crate) gain: u8,
 }
 
-/// What a tracker does without a group's exposure.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct TrackerExposure {
-    /// The values someone set. Older firmware can't tell them from the ones in use.
-    pub(crate) set: ExposureGain,
-    /// The values in use when they were read. Auto exposure moves them.
-    pub(crate) live: ExposureGain,
-    /// Whether the firmware's auto exposure is on, or `None` when it has none.
-    pub(crate) auto: Option<bool>,
-}
-
-/// Whether the tracker has one exposure and gain to set. The two-camera models keep their own
-/// values for each camera in their settings.
-pub(crate) fn has_tracker_exposure(product_id: u16) -> bool {
-    SensorFamily::for_product(product_id) == Some(SensorFamily::Pag)
-}
-
 pub(crate) async fn read_live_exposure(client: &DeviceClient) -> eros::Result<ExposureGain> {
     let registers = Registers::new(client, NEAR_FIELD_PORT);
     let exposure_us = decode_exposure_us(registers.read(EXPOSURE).await?);
@@ -79,15 +61,6 @@ pub(super) async fn configured(client: &DeviceClient) -> eros::Result<ExposureGa
     })
 }
 
-pub(crate) async fn read_tracker_exposure(client: &DeviceClient) -> eros::Result<TrackerExposure> {
-    let live = read_live_exposure(client).await?;
-    Ok(TrackerExposure {
-        set: configured(client).await.unwrap_or(live),
-        live,
-        auto: client.auto_exposure().await.ok(),
-    })
-}
-
 /// Writes the tracker's own exposure and gain. While a screen group sets the exposure, the hub
 /// keeps them until the tracker leaves the group's.
 pub(super) async fn write_tracker_exposure(
@@ -105,7 +78,7 @@ pub(super) async fn write_tracker_exposure(
 /// Where a tracker takes its exposure from. Its firmware has the last word on auto exposure, which
 /// can be on without a saved choice. Older firmware can't use a group's exposure, so it has its own
 /// when auto exposure is off.
-pub(crate) fn exposure_mode(reply: &ScreenGroupsReply, auto: Option<bool>) -> ExposureMode {
+pub(super) fn exposure_mode(reply: &ScreenGroupsReply, auto: Option<bool>) -> ExposureMode {
     if auto == Some(true) {
         ExposureMode::Auto
     } else if reply.presets_supported {
@@ -115,7 +88,7 @@ pub(crate) fn exposure_mode(reply: &ScreenGroupsReply, auto: Option<bool>) -> Ex
     }
 }
 
-pub(crate) const fn mode_name(mode: ExposureMode) -> &'static str {
+pub(super) const fn mode_name(mode: ExposureMode) -> &'static str {
     match mode {
         ExposureMode::Group => "From group",
         ExposureMode::Fixed => "From tracker",

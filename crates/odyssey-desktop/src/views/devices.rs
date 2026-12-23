@@ -11,7 +11,7 @@ use std::collections::{HashMap, HashSet};
 
 use gpui::{
     AppContext as _, Context, Entity, EventEmitter, IntoElement, Render, ScrollHandle,
-    StatefulInteractiveElement as _, Subscription, Window,
+    Subscription, Window,
 };
 use odyssey_hub_common::accessory::AccessoryRadio;
 

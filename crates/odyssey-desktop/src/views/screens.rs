@@ -5,16 +5,15 @@ mod exposure;
 mod group_card;
 mod group_editor;
 mod history;
-mod tracker_card;
+mod trackers;
 
 use std::collections::HashSet;
 
-use exposure::OwnExposure;
+use exposure::CurrentExposure;
 use gpui::component::input::InputState;
-use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, AppContext as _, Context, Div, Entity, EventEmitter, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, ScrollAnchor, ScrollHandle,
+    IntoElement, ParentElement as _, Render, ScrollAnchor, ScrollHandle, Stateful,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
 };
 use group_editor::GroupEditor;
@@ -31,9 +30,12 @@ use crate::views::calibrate::automatic::screens::screen_label;
 use crate::workspace::{Workspace, WorkspaceHandle};
 
 /// Where the page asks the shell to go.
+#[derive(Clone, Copy)]
 pub(crate) enum ScreensEvent {
     /// Setup, where screens are calibrated and trackers chosen.
     Setup,
+    /// The list of trackers on Devices.
+    Devices,
     /// A tracker's settings on Devices, which choose where its exposure comes from.
     Tracker([u8; 6]),
 }
@@ -45,9 +47,12 @@ pub(crate) struct ScreensView {
     workspace: Entity<Workspace>,
     groups: Entity<ScreenGroups>,
     editor: Option<GroupEditor>,
+    /// The group whose screens are being checked, from the button until the page closes. The camera
+    /// confirms screens all the time, but the person only needs the steps while they try it.
+    checking: Option<u32>,
     /// The group whose exposure is being edited.
     editing_exposure: Option<u32>,
-    own: OwnExposure,
+    current: CurrentExposure,
     /// A save was tried with a bad value, so the fields show what to fix.
     save_tried: bool,
     exposure: Entity<InputState>,
@@ -70,10 +75,7 @@ impl ScreensView {
         let subscriptions = vec![
             cx.observe(&hub, |_, _, cx| cx.notify()),
             cx.observe(&workspace, |_, _, cx| cx.notify()),
-            cx.observe(&groups, |this, _, cx| {
-                this.sync_own_exposure(cx);
-                cx.notify();
-            }),
+            cx.observe(&groups, |_, _, cx| cx.notify()),
             cx.subscribe(&groups, |this, _, _: &Changed, cx| {
                 this.close_forms();
                 cx.notify();
@@ -81,13 +83,14 @@ impl ScreensView {
         ];
         let scroll = ScrollHandle::new();
         let linked = workspace.update(cx, |workspace, _| workspace.show_history.take());
-        let mut this = Self {
+        Self {
             hub,
             workspace,
             groups,
             editor: None,
+            checking: None,
             editing_exposure: None,
-            own: OwnExposure::default(),
+            current: CurrentExposure::default(),
             save_tried: false,
             exposure: cx.new(|cx| InputState::new(window, cx)),
             gain: cx.new(|cx| InputState::new(window, cx)),
@@ -98,9 +101,7 @@ impl ScreensView {
             scroll,
             confirming_restore: None,
             _subscriptions: subscriptions,
-        };
-        this.sync_own_exposure(cx);
-        this
+        }
     }
 
     /// One form is open at a time, so its error and its buttons can't be taken for another's.
@@ -151,71 +152,87 @@ impl ScreensView {
         (!names.is_empty()).then(|| format!("Marker board: {}", names.join(", ")))
     }
 
-    /// Every calibrated screen, the groups it is in, its marker board, and its earlier
-    /// calibrations.
-    fn screens_card(
+    /// The first group a screen is in, which shows its calibration history.
+    fn home_group(&self, id: u8, cx: &Context<Self>) -> Option<u32> {
+        self.groups
+            .read(cx)
+            .groups()
+            .iter()
+            .find(|group| group.screen_ids.contains(&u32::from(id)))
+            .map(|group| group.id)
+    }
+
+    /// A screen with its display, its marker board, `status`, and its earlier calibrations.
+    fn screen_row(
         &self,
-        screens: &[(u8, MarkerPower)],
+        id: u8,
+        status: Option<Div>,
         p: &Palette,
         cx: &mut Context<Self>,
-    ) -> Div {
-        let mut card = ui::card(p)
-            .gap_3()
-            .child(ui::card_title(p, "Calibrated screens"));
-        for (index, (id, power)) in screens.iter().enumerate() {
-            let names: Vec<&str> = self
-                .groups
-                .read(cx)
-                .groups()
-                .iter()
-                .filter(|group| group.screen_ids.contains(&u32::from(*id)))
-                .map(|group| group.name.as_str())
-                .collect();
-            let place = if names.is_empty() {
+    ) -> Stateful<Div> {
+        div()
+            .id(("calibrated-screen", usize::from(id)))
+            .anchor_scroll((self.linked == Some(id)).then(|| self.linked_row.clone()))
+            .flex()
+            .flex_col()
+            .gap_2()
+            .text_sm()
+            .child(
                 div()
-                    .text_color(p.warning_ink)
-                    .child("Not in a group. Trackers don't follow this screen.")
-            } else {
-                div().child(format!(
-                    "{} · {}",
-                    marker_power::name(*power),
-                    names.join(", ")
-                ))
-            };
-            card = card.child(
-                div()
-                    .id(("calibrated-screen", usize::from(*id)))
-                    .anchor_scroll((self.linked == Some(*id)).then(|| self.linked_row.clone()))
                     .flex()
-                    .flex_col()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
                     .gap_2()
-                    .when(index > 0, |row| {
-                        row.border_t_1().border_color(p.line).pt_3()
-                    })
+                    .child(
+                        div().min_w_0().child(self.screen_name(id, cx)).children(
+                            self.marker_boards(id, cx)
+                                .map(|boards| div().text_color(p.fg_muted).child(boards)),
+                        ),
+                    )
                     .child(
                         div()
                             .flex()
                             .flex_wrap()
                             .items_center()
-                            .justify_between()
                             .gap_2()
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .child(self.screen_name(*id, cx))
-                                    .child(place.text_sm().when(!names.is_empty(), |place| {
-                                        place.text_color(p.fg_muted)
-                                    }))
-                                    .children(self.marker_boards(*id, cx).map(|boards| {
-                                        div().text_sm().text_color(p.fg_muted).child(boards)
-                                    })),
-                            )
-                            .child(self.history_button(*id, p, cx)),
-                    )
-                    .children(self.history(*id, p, cx)),
-            );
-        }
-        card
+                            .children(status)
+                            .child(self.history_button(id, p, cx)),
+                    ),
+            )
+            .children(self.history(id, p, cx))
+    }
+
+    /// Calibrated screens that no group has. No tracker follows them.
+    fn ungrouped_card(
+        &self,
+        screens: &[(u8, MarkerPower)],
+        p: &Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let loose: Vec<(u8, MarkerPower)> = screens
+            .iter()
+            .filter(|(id, _)| self.home_group(*id, cx).is_none())
+            .copied()
+            .collect();
+        (!loose.is_empty()).then(|| {
+            ui::card(p)
+                .max_w(px(620.))
+                .gap_3()
+                .child(ui::card_title(p, "Not in a group"))
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(p.warning_ink)
+                        .child("Trackers don't follow these screens. Edit a group to add them."),
+                )
+                .children(loose.into_iter().map(|(id, power)| {
+                    let power = div()
+                        .text_color(p.fg_muted)
+                        .child(marker_power::name(power));
+                    self.screen_row(id, Some(power), p, cx)
+                }))
+        })
     }
 }
 
@@ -237,7 +254,6 @@ impl Render for ScreensView {
                     .into_any_element(),
             ),
             Some(screens) if screens.is_empty() && self.groups.read(cx).groups().is_empty() => {
-                let tracker = self.groups.read(cx).tracker().is_some();
                 children.push(
                     ui::card(p)
                         .gap_3()
@@ -253,34 +269,28 @@ impl Render for ScreensView {
                         )
                         .into_any_element(),
                 );
-                if tracker {
-                    children.push(self.tracker_card(p, cx).into_any_element());
-                }
             }
             Some(screens) => {
-                children.push(self.tracker_card(p, cx).into_any_element());
+                children.extend(self.tracker_warnings(p, cx));
+                children.push(self.groups_section(&screens, p, cx).into_any_element());
                 children.extend(
-                    self.other_trackers(p, cx)
+                    self.ungrouped_card(&screens, p, cx)
                         .map(IntoElement::into_any_element),
                 );
-                children.push(self.groups_section(&screens, p, cx).into_any_element());
-                if !screens.is_empty() {
-                    children.push(self.screens_card(&screens, p, cx).into_any_element());
-                    if self.linked.take().is_some() {
-                        // The row's place is known once this frame is drawn.
-                        self.linked_row.scroll_to(window, cx);
-                        cx.on_next_frame(window, |_, _, cx| cx.notify());
-                    }
+                if !screens.is_empty() && self.linked.take().is_some() {
+                    // The row's place is known once this frame is drawn.
+                    self.linked_row.scroll_to(window, cx);
+                    cx.on_next_frame(window, |_, _, cx| cx.notify());
                 }
             }
         }
         page(
             "screens",
-            880.0,
+            1240.0,
             p,
             "Screens",
             Some(
-                "Sort your calibrated screens into groups. A tracker follows the screens of one group at a time."
+                "Sort your calibrated screens into groups. A tracker follows one group at a time. The screens in a group use the same marker power, exposure and gain."
                     .into(),
             ),
             children,
@@ -303,20 +313,33 @@ impl ScreensView {
             .editor
             .as_ref()
             .filter(|editor| editor.group().is_none());
-        // An error belongs to the form that caused it, when one is open.
+        // An error belongs to the form that caused it, when one is open. A tracker that follows no
+        // group has its reason at the top of the page.
+        let at_top = reply
+            .as_ref()
+            .filter(|reply| reply.active_group.is_none())
+            .and_then(|reply| reply.apply_error.as_deref());
         let error = self
             .groups
             .read(cx)
             .error()
-            .filter(|_| !self.form_open())
+            .filter(|error| !self.form_open() && at_top != Some(*error))
             .map(ToOwned::to_owned);
         let cards: Vec<Div> = groups
             .iter()
             .map(|group| {
-                let wide = self.editing_exposure == Some(group.id);
+                // Forms and calibration pictures need more room than a card at rest.
+                let wide = self.editing_exposure == Some(group.id)
+                    || group.screen_ids.iter().any(|screen| {
+                        u8::try_from(*screen).is_ok_and(|id| {
+                            self.open_histories.contains(&id)
+                                && self.home_group(id, cx) == Some(group.id)
+                        })
+                    });
                 self.group_card(group, reply.as_ref(), screens, p, cx)
                     .flex_basis(px(if wide { 560. } else { 340. }))
                     .flex_grow(1.)
+                    .max_w(px(620.))
                     .min_w_0()
             })
             .collect();
@@ -341,11 +364,16 @@ impl ScreensView {
                             })),
                     ),
             )
-            .child(div().text_sm().text_color(p.fg_muted).child(
-                "Every screen in a group uses the same marker power, and shares one exposure and gain. A screen can be in more than one group.",
-            ))
+            .children(self.chosen_tracker(p, cx))
             .children(error.map(|error| ui::alert(AlertKind::Danger, p, error)))
             .children(adding.map(|editor| self.group_form(editor, screens, p, cx)))
-            .child(div().flex().flex_wrap().items_start().gap_3().children(cards))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_start()
+                    .gap_3()
+                    .children(cards),
+            )
     }
 }

@@ -6,6 +6,7 @@ use gpui::{
 };
 use odyssey_hub_common::config::ConfigCorruptionEvent;
 
+use crate::components::scroll::scroll_area;
 use crate::components::ui;
 use crate::runtime;
 use crate::theme::{self, RADIUS, RADIUS_XL};
@@ -151,12 +152,10 @@ impl Render for ConfigCorruptionModal {
                 ),
             )
             .child(
-                div()
+                scroll_area("config-corruption-scroll", div().flex_1().min_h_0(), div()
                     .id("config-corruption-body")
                     .p_6()
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
+                    .size_full()
                     .text_color(palette.fg)
                     .child(div().mb_4().child(intro))
                     .child(list)
@@ -170,7 +169,7 @@ impl Render for ConfigCorruptionModal {
                             .text_sm()
                             .child("You can keep using Odyssey with the default settings.")
                             .child("To stop seeing this message, select Delete files. Odyssey deletes the damaged files and starts again with the default settings. You can't undo this."),
-                    )),
+                    ))),
             );
         if self.delete_failed {
             card = card.child(

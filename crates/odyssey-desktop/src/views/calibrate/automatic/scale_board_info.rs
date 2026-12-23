@@ -11,6 +11,7 @@ use gpui::{
 };
 
 use super::ui::link_button;
+use crate::components::scroll::scroll_area;
 use crate::components::ui::{ButtonKind, button};
 use crate::scale_board::{self, Board};
 use crate::theme::{Palette, RADIUS_XL, palette};
@@ -187,9 +188,7 @@ impl Render for ScaleBoardInfo {
             .flex_col()
             .gap_5()
             .w_full()
-            .max_w(px(768.0))
             .max_h(viewport.height - px(32.0))
-            .overflow_y_scroll()
             .rounded(px(RADIUS_XL))
             .bg(p.surface)
             .p_6()
@@ -285,7 +284,11 @@ impl Render for ScaleBoardInfo {
                 }
             }))
             .on_click(cx.listener(|this, _, _, cx| this.close(cx)))
-            .child(dialog);
+            .child(scroll_area(
+                "scale-board-scroll",
+                div().occlude().w_full().max_w(px(768.0)),
+                dialog,
+            ));
 
         root.child(
             deferred(anchored().position(point(px(0.0), px(0.0))).child(overlay)).with_priority(1),

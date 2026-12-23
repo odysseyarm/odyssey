@@ -293,6 +293,18 @@ A few things are left unbranded on purpose. The calibration patterns the camera
 photographs are pure black and white with exact geometry. Crosshair images and
 the zero target are unbranded too.
 
+### Scrolling
+
+A page or panel that scrolls has a thin scrollbar over its right edge. It shows while
+the person scrolls or points at the edge, and for a moment when the page opens with
+more below, so people can see that the page goes on. On Windows, it always shows if
+the person has turned off hidden scrollbars. In the desktop app, use `scroll_area` in
+`components/scroll.rs` instead of `overflow_y_scroll`.
+
+Avoid the need to scroll where it costs nothing: put cards side by side when the window
+is wide, show each thing once, and show long instructions only during the step they are
+for. When there can be dozens of something, show a count that opens the list.
+
 ### Undo and confirm
 
 When someone selects a button, do what it says right away. Then say what changed and
