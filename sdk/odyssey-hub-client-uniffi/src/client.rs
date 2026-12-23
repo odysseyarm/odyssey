@@ -596,7 +596,7 @@ impl Client {
     /// Returns `InvalidArgument` if the device data is invalid, `NotConnected` if the client is
     /// closed, or a typed RPC or connection failure.
     ///
-    /// Since: Unreleased.
+    /// Since: UniFFI SDK 0.4.2.
     #[uniffi::method]
     pub async fn rezero(
         &self,
@@ -625,7 +625,7 @@ impl Client {
     /// Returns `InvalidArgument` if the device data is invalid, `NotConnected` if the client is
     /// closed, or a typed RPC or connection failure.
     ///
-    /// Since: Unreleased.
+    /// Since: UniFFI SDK 0.4.2.
     #[uniffi::method]
     pub async fn save_zero(&self, device: Device) -> Result<(), ClientError> {
         self.until_closed(self.device(device).await?.save_zero())

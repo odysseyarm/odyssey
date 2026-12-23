@@ -5,6 +5,8 @@ This file records user-visible changes in each release. The format follows [Keep
 <!-- next-header -->
 ## Unreleased - ReleaseDate
 
+## 0.4.2 - 2026-12-22
+
 ### Added
 
 - `save_zero` (`SaveZero` in C#) saves a device's zero so that it survives restarts. The outcome arrives as a `SaveZeroResult` event.
