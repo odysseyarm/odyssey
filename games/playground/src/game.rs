@@ -3,6 +3,7 @@
 use bevy::prelude::*;
 use bevy::window::{Monitor, MonitorSelection, OnMonitor, WindowMode};
 
+use crate::dungeon::Fight;
 use crate::players::{Hub, Shooter, Shot, Target, View};
 use crate::rules::{Event, Mode, Round, Rules};
 use crate::scene::{self, Kit, TargetBody};
@@ -22,6 +23,7 @@ pub(crate) enum Screen {
     Settings,
     Playing,
     Range,
+    Dungeon,
     Results,
     /// Asks before quitting, because a stray shot can hit the button.
     Quit,
@@ -33,6 +35,7 @@ pub(crate) enum Screen {
 pub(crate) enum Action {
     Open(Screen),
     Play(Mode),
+    Fight,
     Step(Setting, bool),
     /// Handled in `range`.
     Range(range::Command),
@@ -73,7 +76,7 @@ fn leave_with_escape(
     }
     match screen.get() {
         Screen::Title => {}
-        Screen::Range => next.set(Screen::Games),
+        Screen::Range | Screen::Dungeon => next.set(Screen::Games),
         _ => next.set(Screen::Title),
     }
 }
@@ -123,7 +126,14 @@ fn act(
                 let mut round = Round::new(seed, rules(&hub, &settings, *supported));
                 round.mode = mode;
                 commands.insert_resource(round);
+                commands.remove_resource::<Fight>();
                 next.set(Screen::Playing);
+            }
+            Action::Fight => {
+                focus.0 = None;
+                commands.insert_resource(Fight::new(time.elapsed().subsec_nanos()));
+                commands.remove_resource::<Round>();
+                next.set(Screen::Dungeon);
             }
             Action::Step(setting, up) => {
                 if let Some(changed) = settings.stepped(setting, up) {

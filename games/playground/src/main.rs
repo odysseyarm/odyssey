@@ -1,8 +1,10 @@
 //! Odyssey Playground: small games in a ray-traced lagoon behind the glass of the player's
-//! screen, and a shooting range.
+//! screen, a dungeon, and a shooting range.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod dungeon;
+mod flashlight;
 mod game;
 mod hub;
 mod mips;
@@ -77,6 +79,7 @@ fn main() -> AppExit {
         players::PlayersPlugin,
         game::GamePlugin,
         range::RangePlugin,
+        dungeon::DungeonPlugin,
         scene::ScenePlugin,
         ui::UiPlugin,
         sound::SoundPlugin,

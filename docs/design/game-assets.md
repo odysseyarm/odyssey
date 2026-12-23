@@ -3,7 +3,8 @@
 This page covers the models, textures, clips, and sounds that the Bevy games use. It extends
 [Games](./games.md), which has the rules for play, players, ParaLXR, and light.
 
-Two games share the assets below. Neither game is built yet.
+Two games share the assets below. The sewer is not built yet. The dungeon has one room, with the
+fight against the [jailer](#jailer).
 
 - **Sewer** is a shooter in a dark tunnel. Rats, cockroaches, and worms come out of pipes, side
   passages, and the water. The gun light is almost the only light.
@@ -75,7 +76,7 @@ before it was animated, so a shot at a moving head would miss.
 - Names of parts stay the same when a model changes.
 - Walls, doors, and furniture have no hurtboxes. Test shots against their meshes.
 
-`examples/models/hurtbox.rs` reads the extras and tests a shot against them.
+`src/dungeon/hurtbox.rs` reads the extras and tests a shot against them.
 
 ### Files
 
@@ -98,15 +99,23 @@ every part that moves, so the game can start any clip after any other.
 ### Jailer
 
 The jailer is an ogre whose head is locked in a cage. It carries a lantern and fights with a giant
-key. The fight below is a proposal that has not been played.
+key. `src/dungeon/rules.rs` holds the rules of the fight. Its numbers are starting values that have
+not been tested with players.
 
 1. The room is dark, and the jailer sleeps. Players hear it snore and look for it with their beams.
-2. The first shot wakes it. Three brass locks hold its cage shut, and they shine in a beam. Shots at
-   the cage, the key, and the body do little.
-3. Every lock that breaks makes it stagger. When the last one breaks, the cage falls off, and the
-   head can be hit.
-4. A shot at the lantern puts it out. The jailer staggers, but from then on only the beams show
+   The first shot wakes it, or it wakes by itself after 20 seconds.
+2. Three brass locks hold its cage shut, and they shine in a beam. Each one breaks after 4 hits.
+   Shots at the cage do nothing, and shots at the body score a few points.
+3. The jailer walks up to the players and attacks with the key. A ring closes around the key for
+   about 1.6 seconds. Two hits on the key stop the attack. Otherwise the group loses one of its 5
+   hearts. The time between attacks gets shorter as the locks break.
+4. Every lock that breaks makes it stagger, which also stops an attack. When the last one breaks,
+   the cage falls off. The jailer is beaten after 16 hits on the head.
+5. A shot at the lantern puts it out. The jailer staggers, but from then on only the beams show
    where it is.
+
+Locks and the head take as many times more hits as there are players when the fight starts. An
+attack takes one more hit than there are players.
 
 | Clip | Length | Contents |
 |---|---|---|
@@ -118,9 +127,10 @@ key. The fight below is a proposal that has not been played.
 | `stagger` | 1.3 s | Reels back, and shows all three locks |
 | `die` | 2.4 s | Falls to its knees at 0.84 s, and onto its belly at 1.8 s |
 
-- To remove `lock_0` to `lock_2`, `cage`, or `glow`, scale its joint to 0.001. The hurtbox shrinks
-  with it. No clip moves these joints.
-- Put a point light at the hurtbox `lantern`, and remove it together with `glow`. The viewer uses
+- Every clip holds every joint, also the ones that it does not move. To move or hide `lock_0` to
+  `lock_2`, `cage`, or `glow`, first remove `AnimationTargetId` and `AnimatedBy` from its joint.
+- To drop a lock or the cage, take its joint out of the skeleton, and remove its hurtbox.
+- Put a point light at the hurtbox `lantern`, and remove it together with `glow`. The game uses
   20,000 lm (starting value), which shows the jailer and leaves the rest of the room to the beams.
 - The parts of its hurtboxes are `head`, `cage`, `lock_0` to `lock_2`, `lantern`, `key`, `body`,
   `arm`, and `leg`.
@@ -173,9 +183,9 @@ the dungeon reports `wall.stone`. Compare the part before the last period.
 
 ## Sounds
 
-`examples/models/sounds.rs` computes 42 sounds when the program starts, as `src/sound.rs` does for
-the Playground. No sound comes from a file or another source. To listen to them, write them to a
-folder as WAV files:
+`src/dungeon/sounds.rs` computes 42 sounds when a player first opens the dungeon, as `src/sound.rs`
+does for the Playground. No sound comes from a file or another source. To listen to them, write them
+to a folder as WAV files:
 
 ```sh
 nix develop ../..#games --command cargo run --example models -- sounds target/sounds
@@ -200,7 +210,7 @@ nix develop ../..#games --command cargo run --example models -- sounds target/so
   what is below.
 
 Bevy 0.20 makes a sound louder in the wrong ear when its distance times the `SpatialScale` is less
-than 1. The viewer uses a scale of 0.3 and ears that are 12 m apart, so that everything behind the
+than 1. The game uses a scale of 0.3 and ears that are 12 m apart, so that everything behind the
 glass is far enough away. The correct side is then about 3 dB louder. That tells a player left from
 right, but not the exact place, so keep the mark at the edge of the screen that
 [Dark scenes](./games.md#dark-scenes) asks for.

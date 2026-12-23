@@ -1,7 +1,7 @@
 # Odyssey Playground
 
 The `games/playground/` directory contains Odyssey Playground, one app that holds small
-games for Odyssey trackers, and a shooting range. The small games take place in a lagoon
+games for Odyssey trackers, and a shooting range. Skim and Steady take place in a lagoon
 behind the glass of the player's screen. Any number of people can play. Choose **Play**
 to pick a game:
 
@@ -11,6 +11,9 @@ to pick a game:
   to 10. The round ends when everyone has shot, or when nobody has shot for 30 seconds.
   Plates are sized from the calibrated screen and the player who stands farthest away.
   Players share a plate only when their own would be too small.
+- **Dungeon** is a fight that everyone plays together in the dark. Each tracker has a gun
+  light. Break the three locks on the jailer's cage, and then shoot its head. When a ring
+  closes around its key, shoot the key to stop the attack. The group shares five hearts.
 - **Range** is an indoor and an outdoor range for practice. It has no score to beat and no
   time limit. See [Shoot on the range](#shoot-on-the-range).
 
@@ -122,8 +125,8 @@ behavior the game follows.
 
 ## Build the models
 
-The scripts in `models/` build the models for two games that are not in the app yet, a
-sewer and a dungeon. [Game assets](../../docs/design/game-assets.md) explains how to
+The scripts in `models/` build the models of the dungeon, and of a sewer game that is not in
+the app yet. [Game assets](../../docs/design/game-assets.md) explains how to
 build, view, and load them.
 
 ## Release the game

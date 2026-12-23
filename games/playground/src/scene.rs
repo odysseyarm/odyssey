@@ -1,8 +1,10 @@
 //! The lagoon, and everything that moves in it.
 
+use bevy::anti_alias::smaa::Smaa;
 use bevy::camera::visibility::RenderLayers;
 use bevy::camera::{CameraMainTextureUsages, Hdr};
-use bevy::light::NotShadowCaster;
+use bevy::light::{EnvironmentMapLight, NotShadowCaster, Skybox};
+use bevy::pbr::ScreenSpaceAmbientOcclusion;
 use bevy::post_process::bloom::Bloom;
 use bevy::prelude::*;
 use bevy::render::render_resource::TextureUsages;
@@ -107,6 +109,30 @@ pub(crate) fn ambient() -> GlobalAmbientLight {
     }
 }
 
+/// Prepares the camera for a place that only the plain renderer draws.
+pub(crate) fn enter_room(camera: &mut EntityCommands, layer: usize) {
+    camera.insert((
+        RenderLayers::layer(layer),
+        ScreenSpaceAmbientOcclusion::default(),
+        Smaa::default(),
+    ));
+}
+
+/// Takes the camera back to the lagoon.
+pub(crate) fn leave_room(camera: &mut EntityCommands) {
+    camera.remove::<(
+        RenderLayers,
+        ScreenSpaceAmbientOcclusion,
+        bevy::core_pipeline::prepass::DepthPrepass,
+        bevy::core_pipeline::prepass::NormalPrepass,
+        Smaa,
+        Skybox,
+        GeneratedEnvironmentMapLight,
+        EnvironmentMapLight,
+        DistanceFog,
+    )>();
+}
+
 pub(crate) struct ScenePlugin;
 
 impl Plugin for ScenePlugin {
@@ -118,7 +144,9 @@ impl Plugin for ScenePlugin {
                 Update,
                 (
                     move_camera,
-                    animate_water.run_if(not(in_state(Screen::Range))),
+                    animate_water
+                        .run_if(not(in_state(Screen::Range)))
+                        .run_if(not(in_state(Screen::Dungeon))),
                     animate_targets,
                     animate_shards,
                     animate_tracers,
@@ -467,12 +495,18 @@ pub(crate) fn above_water(path: &Path) -> Vec<Vec3> {
     points.map(|(_, point)| *point).collect()
 }
 
+/// The path of a shot that does not bend. It has short legs near the glass, where the tracer looks
+/// thick, and long ones far away.
+pub(crate) fn straight(glass: Vec3, end: Vec3) -> [Vec3; 6] {
+    [0.0, 0.03, 0.08, 0.2, 0.45, 1.0].map(|part| glass.lerp(end, part))
+}
+
 pub(crate) struct Flight {
     /// Start of the tracer, if the gun's position is known.
     pub(crate) from: Option<Vec3>,
     pub(crate) eye: Vec3,
     pub(crate) color: Color,
-    /// Meters per world unit and the render layer, in a range.
+    /// Meters per world unit and the render layer, outside the lagoon.
     pub(crate) range: Option<(f32, usize)>,
 }
 

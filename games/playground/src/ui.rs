@@ -7,6 +7,7 @@ use bevy::prelude::*;
 use bevy::ui::UiGlobalTransform;
 use odyssey_hub_common::device::DeviceGate;
 
+use crate::dungeon::{Fight, HEARTS, KeyMark, KeyRing, Strength, Wound};
 use crate::game::{Action, Screen};
 use crate::hub::SCREENS;
 use crate::plates::{LABEL_GAP, LABEL_WIDTH, Plate};
@@ -51,6 +52,9 @@ enum Live {
     Aiming(Shooter),
     /// The hits of a player in a range.
     Hits(Shooter),
+    /// What to do now in a fight.
+    Goal,
+    Hearts,
 }
 
 #[derive(Component)]
@@ -168,7 +172,7 @@ fn press(
     buttons: Query<(&Choice, &Action, &ComputedNode, &UiGlobalTransform)>,
     mut presses: MessageWriter<Press>,
 ) {
-    if *screen.get() == Screen::Playing {
+    if matches!(screen.get(), Screen::Playing | Screen::Dungeon) {
         shots.clear();
         return;
     }
@@ -442,6 +446,7 @@ fn rebuild(
     settings: Res<Settings>,
     hub: Res<Hub>,
     round: Option<Res<Round>>,
+    fight: Option<Res<Fight>>,
     fonts: Res<Fonts>,
     supported: Res<Supported>,
     range: Res<Range>,
@@ -450,9 +455,11 @@ fn rebuild(
     roots: Query<Entity, With<Root>>,
     mut built: Local<Option<Layout>>,
 ) {
-    let scores = round
-        .as_ref()
-        .map_or_else(Vec::new, |round| round.scores.clone());
+    let scores = match (&round, &fight) {
+        (_, Some(fight)) => fight.scores.clone(),
+        (Some(round), None) => round.scores.clone(),
+        (None, None) => Vec::new(),
+    };
     let steady = round
         .as_ref()
         .filter(|round| *screen.get() == Screen::Playing && round.mode == Mode::Steady);
@@ -505,9 +512,14 @@ fn rebuild(
             Screen::Playing if steady.is_some() => plates(root, &ui, &hub, &layout),
             Screen::Playing => hud(root, &ui, &hub, &layout.players),
             Screen::Range => range_controls(root, &mut ui, &hub, &layout),
+            Screen::Dungeon => self::fight(root, &ui, &hub, &layout.players),
             Screen::Results => {
-                let mode = round.as_ref().map_or(Mode::Skim, |round| round.mode);
-                results(root, &mut ui, &hub, &scores, mode);
+                let game = match (&round, &fight) {
+                    (_, Some(fight)) => Played::Fight { won: fight.won() },
+                    (Some(round), None) => Played::Round(round.mode),
+                    (None, None) => Played::Round(Mode::Skim),
+                };
+                results(root, &mut ui, &hub, &scores, game);
             }
             Screen::Quit => quit(root, &mut ui),
             Screen::Choose => choose(root, &mut ui, &hub),
@@ -627,6 +639,15 @@ fn games(root: &mut ChildSpawnerCommands, ui: &mut Builder) {
                     [mode.name(), mode.summary(), &length],
                 );
             }
+            ui.card(
+                grid,
+                Action::Fight,
+                [
+                    "Dungeon",
+                    "Find the jailer in the dark with your gun light, and break its locks together.",
+                    "One fight",
+                ],
+            );
             ui.card(
                 grid,
                 Action::Open(Screen::Range),
@@ -903,7 +924,8 @@ fn option(
     });
 }
 
-fn hud(root: &mut ChildSpawnerCommands, ui: &Builder, hub: &Hub, players: &[Shooter]) {
+/// The score of every player.
+fn scores(root: &mut ChildSpawnerCommands, ui: &Builder, hub: &Hub, players: &[Shooter]) {
     root.spawn(Node {
         align_self: AlignSelf::FlexStart,
         flex_wrap: FlexWrap::Wrap,
@@ -926,6 +948,10 @@ fn hud(root: &mut ChildSpawnerCommands, ui: &Builder, hub: &Hub, players: &[Shoo
             });
         }
     });
+}
+
+fn hud(root: &mut ChildSpawnerCommands, ui: &Builder, hub: &Hub, players: &[Shooter]) {
+    scores(root, ui, hub, players);
     root.spawn(label(Node {
         align_self: AlignSelf::FlexStart,
         ..default()
@@ -935,6 +961,91 @@ fn hud(root: &mut ChildSpawnerCommands, ui: &Builder, hub: &Hub, players: &[Shoo
         Live::Clock,
     ));
     countdown(root, ui);
+}
+
+/// The jailer's head is near the top of the screen, so what to do is written at the bottom.
+fn fight(root: &mut ChildSpawnerCommands, ui: &Builder, hub: &Hub, players: &[Shooter]) {
+    const BAR: f32 = 60.0;
+    scores(root, ui, hub, players);
+    root.spawn(label(Node {
+        align_self: AlignSelf::FlexStart,
+        ..default()
+    }))
+    .with_child((
+        ui.text("", theme::TITLE, theme::DANGER_INK, true),
+        Live::Hearts,
+    ));
+    root.spawn(Node {
+        position_type: PositionType::Absolute,
+        left: percent(0),
+        width: percent(100),
+        bottom: vh(4.0),
+        justify_content: JustifyContent::Center,
+        ..default()
+    })
+    .with_children(|bottom| {
+        let card = Node {
+            align_items: AlignItems::Center,
+            ..column(1.2)
+        };
+        bottom.spawn(label(card)).with_children(|card| {
+            card.spawn((
+                ui.text("", theme::BODY * 1.2, theme::FG_STRONG, true),
+                Live::Goal,
+            ));
+            card.spawn((
+                Node {
+                    width: vh(BAR),
+                    height: vh(1.4),
+                    border_radius: BorderRadius::MAX,
+                    ..default()
+                },
+                BackgroundColor(theme::LINE_STRONG),
+            ))
+            .with_child((
+                Strength,
+                Node {
+                    height: percent(100),
+                    border_radius: BorderRadius::MAX,
+                    ..default()
+                },
+                BackgroundColor(theme::DANGER_INK),
+            ));
+        });
+    });
+    root.spawn((
+        KeyMark,
+        Visibility::Hidden,
+        Node {
+            position_type: PositionType::Absolute,
+            ..default()
+        },
+    ))
+    .with_children(|center| {
+        center.spawn((
+            KeyRing,
+            Node {
+                position_type: PositionType::Absolute,
+                border: vh(0.7).all(),
+                border_radius: BorderRadius::MAX,
+                ..default()
+            },
+            BorderColor::from(theme::WARNING_INK),
+        ));
+    });
+    root.spawn((
+        Wound,
+        Node {
+            position_type: PositionType::Absolute,
+            left: percent(0),
+            top: percent(0),
+            width: percent(100),
+            height: percent(100),
+            border: vh(2.5).all(),
+            ..default()
+        },
+        BorderColor::from(Color::NONE),
+    ));
 }
 
 fn countdown(root: &mut ChildSpawnerCommands, ui: &Builder) {
@@ -1087,12 +1198,19 @@ fn quit(root: &mut ChildSpawnerCommands, ui: &mut Builder) {
     });
 }
 
+/// The game that the results belong to.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Played {
+    Round(Mode),
+    Fight { won: bool },
+}
+
 fn results(
     root: &mut ChildSpawnerCommands,
     ui: &mut Builder,
     hub: &Hub,
     scores: &[Score],
-    mode: Mode,
+    game: Played,
 ) {
     let mut ranked = scores.to_vec();
     ranked.sort_by_key(|score| std::cmp::Reverse(score.points));
@@ -1102,7 +1220,11 @@ fn results(
         ..column(2.0)
     }))
     .with_children(|page| {
-        let heading = format!("{} results", mode.name());
+        let (heading, again) = match game {
+            Played::Round(mode) => (format!("{} results", mode.name()), Action::Play(mode)),
+            Played::Fight { won: true } => ("The jailer is beaten".into(), Action::Fight),
+            Played::Fight { won: false } => ("The jailer wins".into(), Action::Fight),
+        };
         page.spawn(ui.text(heading, theme::TITLE, theme::FG_STRONG, true));
         if ranked.is_empty() {
             page.spawn(ui.text("No shots fired", theme::BODY, theme::FG_MUTED, false));
@@ -1119,7 +1241,7 @@ fn results(
                 };
                 cell(hub.name(score.shooter), 32.0, color, true);
                 cell(score.points.to_string(), 14.0, theme::FG_STRONG, true);
-                if mode == Mode::Steady {
+                if game == Played::Round(Mode::Steady) {
                     let average = score.points as f32 / score.shots.max(1) as f32;
                     cell(format!("{average:.1} a shot"), 24.0, theme::FG, false);
                     cell(count(score.bullseyes, "bullseye"), 24.0, theme::FG, false);
@@ -1137,11 +1259,13 @@ fn results(
                     theme::FG,
                     false,
                 );
-                cell(count(score.skip_hits, "skip shot"), 24.0, theme::FG, false);
+                if game == Played::Round(Mode::Skim) {
+                    cell(count(score.skip_hits, "skip shot"), 24.0, theme::FG, false);
+                }
             });
         }
         page.spawn(row(2.0)).with_children(|bar| {
-            ui.button(bar, "Play again", Action::Play(mode), true);
+            ui.button(bar, "Play again", again, true);
             ui.button(bar, "Choose a game", Action::Open(Screen::Games), false);
             ui.button(bar, "Main menu", Action::Open(Screen::Title), false);
         });
@@ -1315,6 +1439,7 @@ fn count(number: u32, thing: &str) -> String {
 fn refresh(
     hub: Res<Hub>,
     round: Option<Res<Round>>,
+    fight: Option<Res<Fight>>,
     zeroing: Res<Zeroing>,
     hits: Res<Hits>,
     mut texts: Query<(&Live, &mut Text)>,
@@ -1342,6 +1467,15 @@ fn refresh(
                     }
                 }),
             Live::Hits(shooter) => Some(hits.text(shooter)),
+            Live::Goal => fight.as_ref().map(|fight| fight.goal()),
+            Live::Hearts => fight.as_ref().map(|fight| {
+                let left = fight.hearts as usize;
+                "♥".repeat(left) + &"♡".repeat(HEARTS as usize - left)
+            }),
+            Live::Score(shooter) if fight.is_some() => fight.as_ref().map(|fight| {
+                let score = fight.scores.iter().find(|score| score.shooter == shooter);
+                score.map_or(0, |score| score.points).to_string()
+            }),
             Live::Aiming(shooter) => hub
                 .trackers
                 .iter()
@@ -1445,7 +1579,10 @@ fn place_crosshairs(
     screen: Res<State<Screen>>,
     mut crosshairs: Query<(Entity, &Crosshair, &mut Node)>,
 ) {
-    let playing = matches!(screen.get(), Screen::Playing | Screen::Range);
+    let playing = matches!(
+        screen.get(),
+        Screen::Playing | Screen::Range | Screen::Dungeon
+    );
     let mouse_plays = hub.mouse_plays(&settings);
     let mut aims = aims(&hub, &mouse, playing && mouse_plays);
     aims.retain(|(shooter, _)| {

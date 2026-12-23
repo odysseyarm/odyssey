@@ -176,6 +176,16 @@ impl Score {
         }
     }
 
+    /// The score of a player, which starts with their first shot.
+    pub(crate) fn of(scores: &mut Vec<Self>, shooter: Shooter) -> &mut Self {
+        let index = scores.iter().position(|score| score.shooter == shooter);
+        let index = index.unwrap_or_else(|| {
+            scores.push(Self::new(shooter));
+            scores.len() - 1
+        });
+        &mut scores[index]
+    }
+
     pub(crate) fn multiplier(&self) -> u32 {
         (1 + self.streak / HITS_PER_MULTIPLIER).min(MAX_MULTIPLIER)
     }
@@ -339,15 +349,7 @@ impl Round {
     }
 
     fn score(&mut self, shooter: Shooter) -> &mut Score {
-        let index = self
-            .scores
-            .iter()
-            .position(|score| score.shooter == shooter);
-        let index = index.unwrap_or_else(|| {
-            self.scores.push(Score::new(shooter));
-            self.scores.len() - 1
-        });
-        &mut self.scores[index]
+        Score::of(&mut self.scores, shooter)
     }
 
     pub(crate) fn advance(&mut self, seconds: f32) -> Vec<Event> {

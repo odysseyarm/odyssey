@@ -17,6 +17,7 @@ bevy = { version = "0.20.1", default-features = false, features = [
     "async_executor",
     "bevy_anti_alias",
     "bevy_audio",
+    "bevy_gltf",
     "bevy_log",
     "bevy_pbr",
     "bevy_post_process",
@@ -26,12 +27,14 @@ bevy = { version = "0.20.1", default-features = false, features = [
     "bevy_ui_render",
     "bevy_window",
     "bevy_winit",
+    "gltf_animation",
     "hdr",
     "jpeg",
     "ktx2",
     "mesh_picking",
     "multi_threaded",
     "png",
+    "reflect_auto_register",
     "smaa_luts",
     "tonemapping_luts",
     "wav",
@@ -50,8 +53,6 @@ tokio = { version = "1.54.2", features = ["macros", "rt-multi-thread", "sync", "
 tonic = "0.11.0"
 
 [dev-dependencies]
-# The models example loads the sewer and the dungeon. The game does not yet.
-bevy = { version = "0.20.1", default-features = false, features = ["bevy_gltf", "gltf_animation", "reflect_auto_register"] }
 expect-test = "1.5"
 
 [[example]]

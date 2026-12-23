@@ -5,12 +5,86 @@
 
 use std::f32::consts::{PI, TAU};
 
-#[path = "../../src/wav.rs"]
-mod wav;
+use bevy::audio::{SpatialScale, Volume};
+use bevy::prelude::*;
 
-pub(crate) use wav::encode;
+use crate::wav;
 
 const RATE: f32 = wav::RATE as f32;
+
+/// Bevy's output makes a sound louder in the wrong ear when its distance, times this scale, is less
+/// than 1. With this scale, everything behind the glass stays beyond that. The ears are far apart,
+/// because closer ones hardly tell the sides apart.
+const HEARING: f32 = 0.3;
+pub(crate) const EARS: f32 = 12.0;
+/// Makes up for what `HEARING` takes away at the distance of the creatures.
+const GAIN: f32 = 8.0;
+
+/// Every sound, ready to play.
+#[derive(Resource)]
+pub(crate) struct Bank(Vec<Handle<AudioSource>>);
+
+impl Bank {
+    pub(crate) fn new(sources: &mut Assets<AudioSource>) -> Self {
+        let made = SOUNDS
+            .iter()
+            .map(|sound| sources.add(wav::encode((sound.make)().into_iter())));
+        Self(made.collect())
+    }
+
+    fn find(&self, wanted: impl Fn(&Sound) -> bool) -> Handle<AudioSource> {
+        let index = SOUNDS.iter().position(wanted);
+        self.0[index.expect("the sounds are listed in `SOUNDS`")].clone()
+    }
+
+    pub(crate) fn get(&self, name: &str) -> Handle<AudioSource> {
+        self.find(|sound| sound.name == name)
+    }
+
+    /// The background of a place, which repeats.
+    pub(crate) fn air(&self, place: &str) -> Handle<AudioSource> {
+        self.find(|sound| sound.repeats && sound.name.starts_with(place))
+    }
+}
+
+/// Plays a sound at a place in the room. `seconds` is the time now. It changes the speed a little,
+/// because a sound that repeats exactly sounds like a machine.
+pub(crate) fn placed(
+    source: Handle<AudioSource>,
+    at: Vec3,
+    seconds: f32,
+    volume: f32,
+) -> impl Bundle {
+    (
+        AudioPlayer::new(source),
+        PlaybackSettings::DESPAWN
+            .with_spatial(true)
+            .with_spatial_scale(SpatialScale::new(HEARING))
+            .with_volume(Volume::Linear(GAIN * volume))
+            .with_speed(0.94 + 0.12 * (seconds * 7.3).fract()),
+        Transform::from_translation(at),
+    )
+}
+
+/// The sounds that a clip makes between two of its moments. `now` is smaller than `from` after the
+/// clip has started again.
+pub(crate) fn cues(
+    creature: &str,
+    clip: &str,
+    from: f32,
+    now: f32,
+) -> impl Iterator<Item = &'static str> {
+    let passed = move |moment: f32| {
+        if from <= now {
+            (from..now).contains(&moment)
+        } else {
+            moment >= from || moment < now
+        }
+    };
+    CUES.into_iter()
+        .filter(move |cue| cue.0 == creature && cue.1 == clip && passed(cue.2))
+        .map(|cue| cue.3)
+}
 
 pub(crate) struct Sound {
     pub(crate) name: &'static str,
@@ -958,7 +1032,7 @@ fn dungeon_air() -> Vec<f32> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -979,7 +1053,7 @@ mod tests {
     }
 
     /// The names and lengths of the clips in a model.
-    fn clips(model: &str) -> Vec<(String, f64)> {
+    pub(crate) fn clips(model: &str) -> Vec<(String, f64)> {
         let path = format!("{}/assets/{model}.glb", env!("CARGO_MANIFEST_DIR"));
         let file = std::fs::read(path).unwrap();
         let size = u32::from_le_bytes(file[12..16].try_into().unwrap()) as usize;

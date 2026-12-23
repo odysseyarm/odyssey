@@ -477,6 +477,14 @@ pub(crate) fn aims(hub: &Hub, mouse: &Mouse, mouse_plays: bool) -> Vec<(Shooter,
     aims
 }
 
+/// The current aims of the people who play now.
+pub(crate) fn playing_aims(hub: &Hub, mouse: &Mouse, settings: &Settings) -> Vec<(Shooter, Vec2)> {
+    let mouse_plays = hub.mouse_plays(settings);
+    let mut aims = aims(hub, mouse, mouse_plays);
+    aims.retain(|(shooter, _)| *shooter != Shooter::Mouse || mouse_plays);
+    aims
+}
+
 pub(crate) struct PlayersPlugin;
 
 impl Plugin for PlayersPlugin {

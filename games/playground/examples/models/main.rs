@@ -5,8 +5,9 @@
 //! `cargo run --example models -- sounds [folder]`
 //!
 //! The mouse aims, A and D lean, L turns on the room light, Space plays the next clip with its
-//! sounds, and a click logs the part that a shot hits. With a picture, it saves one frame and quits. `x` and `y` are
-//! the aim as a fraction of the screen, `lean` is in meters, and `light` is 1 for the room light.
+//! sounds, and a click logs the part that a shot hits. With a picture, it saves one frame and quits.
+//! `x` and `y` are the aim as a fraction of the screen, `lean` is in meters, and `light` is 1 for
+//! the room light.
 //!
 //! `crowd` fills the dungeon with creatures, sweeps the gun lights over them, logs how long frames
 //! take without vertical sync, and quits. `sounds` writes every sound to a WAV file.
@@ -14,7 +15,6 @@
 use std::f32::consts::{FRAC_PI_2, PI};
 
 use bevy::anti_alias::smaa::Smaa;
-use bevy::audio::{SpatialScale, Volume};
 use bevy::camera::Hdr;
 use bevy::diagnostic::DiagnosticsStore;
 use bevy::gltf::{Gltf, GltfExtras};
@@ -30,10 +30,14 @@ use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured, save_to_dis
 use bevy::window::PresentMode;
 use bevy::world_serialization::WorldInstanceReady;
 
+#[path = "../../src/dungeon/hurtbox.rs"]
 mod hurtbox;
 #[path = "../../src/mips.rs"]
 mod mips;
+#[path = "../../src/dungeon/sounds.rs"]
 mod sounds;
+#[path = "../../src/wav.rs"]
+mod wav;
 #[expect(dead_code, reason = "the viewer needs only the projection")]
 #[path = "../../src/window.rs"]
 mod window;
@@ -44,7 +48,7 @@ mod rules {
 
 use hurtbox::Hurtbox;
 use rules::DESIGN_EYE;
-use sounds::{CUES, SOUNDS};
+use sounds::{Bank, EARS, SOUNDS};
 use window::{WindowProjection, glass_point};
 
 /// These match the night range, so that the models look here as they do in the game.
@@ -55,18 +59,9 @@ const LANTERN: f32 = 20_000.0;
 const NIGHT: f32 = 8.0;
 const DAY: f32 = 700.0;
 
-/// Bevy's output makes a sound louder in the wrong ear when its distance, times this scale, is less
-/// than 1. With this scale, everything behind the glass stays beyond that. The ears are far apart,
-/// because closer ones hardly tell the sides apart.
-const HEARING: f32 = 0.3;
-const EARS: f32 = 12.0;
-
 const CREATURES: [&str; 8] = [
     "rat", "roach", "worm", "spider", "bat", "slime", "skeleton", "chest",
 ];
-
-#[derive(Resource)]
-struct Bank(Vec<(&'static str, Handle<AudioSource>)>);
 
 #[derive(Resource)]
 struct Files(Vec<(&'static str, Handle<Gltf>)>);
@@ -184,7 +179,7 @@ fn main() -> AppExit {
 fn write_sounds(folder: &str) -> AppExit {
     let written = std::fs::create_dir_all(folder).and_then(|()| {
         SOUNDS.iter().try_for_each(|sound| {
-            let file = sounds::encode((sound.make)().into_iter());
+            let file = wav::encode((sound.make)().into_iter());
             std::fs::write(format!("{folder}/{}.wav", sound.name), &file.bytes)
         })
     });
@@ -210,15 +205,9 @@ fn fill_bank(
     } else {
         "dungeon"
     };
-    let bank = SOUNDS.iter().map(|sound| {
-        let source = sources.add(sounds::encode((sound.make)().into_iter()));
-        if sound.repeats && sound.name.starts_with(place) {
-            commands.spawn((AudioPlayer::new(source.clone()), PlaybackSettings::LOOP));
-        }
-        (sound.name, source)
-    });
-    let bank = bank.collect();
-    commands.insert_resource(Bank(bank));
+    let bank = Bank::new(&mut sources);
+    commands.spawn((AudioPlayer::new(bank.air(place)), PlaybackSettings::LOOP));
+    commands.insert_resource(bank);
 }
 
 /// Plays the sounds of every clip when it reaches them.
@@ -240,28 +229,12 @@ fn speak(
         };
         let (from, now) = (clips.heard, active.seek_time());
         clips.heard = now;
-        for (creature, name, moment, sound) in CUES {
-            // `now` is smaller than `from` after the clip has started again.
-            let passed = if from <= now {
-                (from..now).contains(&moment)
-            } else {
-                moment >= from || moment < now
-            };
-            if creature != clips.creature || name != clip || !passed {
-                continue;
-            }
-            let source = bank.0.iter().find(|(name, _)| *name == sound);
-            let (_, source) = source.expect("a test checks the names in the cues");
-            // A small change of speed keeps a sound that repeats from sounding like a machine.
-            let speed = 0.94 + 0.12 * (time.elapsed_secs() * 7.3).fract();
-            commands.spawn((
-                AudioPlayer::new(source.clone()),
-                PlaybackSettings::DESPAWN
-                    .with_spatial(true)
-                    .with_spatial_scale(SpatialScale::new(HEARING))
-                    .with_volume(Volume::Linear(4.0))
-                    .with_speed(speed),
-                Transform::from_translation(at.translation()),
+        for sound in sounds::cues(clips.creature, &clip, from, now) {
+            commands.spawn(sounds::placed(
+                bank.get(sound),
+                at.translation(),
+                time.elapsed_secs(),
+                0.7,
             ));
         }
     }
