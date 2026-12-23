@@ -155,13 +155,15 @@ mod tests {
     use super::*;
 
     fn event_at(timestamp: u32) -> TrackingEvent {
+        let pose = odyssey_hub_common::events::Pose {
+            rotation: nalgebra::Matrix3::identity(),
+            translation: nalgebra::Matrix3x1::zeros(),
+        };
         TrackingEvent {
             timestamp,
             aimpoint: nalgebra::Vector2::zeros(),
-            pose: odyssey_hub_common::events::Pose {
-                rotation: nalgebra::Matrix3::identity(),
-                translation: nalgebra::Matrix3x1::zeros(),
-            },
+            pose,
+            aim_pose: pose,
             distance: 0.0,
             screen_id: 0,
         }

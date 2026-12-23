@@ -31,7 +31,7 @@ use self::hold::{Hold, MAX_GAP};
 use crate::components::marker_power::marker_power_choice;
 use crate::components::screen_picker::ScreenPicker;
 use crate::components::scroll::scroll_area;
-use crate::components::sight_offset::{parse_origin, position as sight_position};
+use crate::components::sight_offset::{field_text, parse_origin, position as sight_position};
 use crate::components::ui::{
     AlertKind, ButtonKind, alert, button, card, card_title, experimental, page,
 };
@@ -235,8 +235,9 @@ impl ManualView {
             cx.notify();
         })
         .detach();
-        let sight_below = cx.new(|cx| InputState::new(window, cx).placeholder("64"));
-        let sight_left = cx.new(|cx| InputState::new(window, cx).placeholder("0"));
+        let [left, below] = field_text(config::DEFAULT_SIGHT_ORIGIN.xy().into());
+        let sight_below = cx.new(|cx| InputState::new(window, cx).placeholder(below));
+        let sight_left = cx.new(|cx| InputState::new(window, cx).placeholder(left));
         let edge_margin = cx.new(|cx| InputState::new(window, cx).placeholder("0"));
         let group_choice = cx.new(|cx| GroupChoice::new(window, cx));
         cx.observe(&group_choice, |_, _, cx| cx.notify()).detach();

@@ -15,8 +15,9 @@ calibrated screen.
 |---|---|---|
 | `aimpoint` | 2D vector | Where the device is aimed, as a fraction of the screen: `(0, 0)` is the top-left corner, `(1, 1)` the bottom-right. See [the aimpoint](./coordinate-systems.md#2d-the-aimpoint). |
 | `distance` | meters | How far the device is from the screen, along its line of sight. |
-| `pose` | 3×3 rotation, 3D translation | Where the device is in front of the screen and which way it points. See [the 3D frame](./coordinate-systems.md#3d-right-handed-y-up). |
-| `screen_id` | integer, 0 to 5 | Which calibrated screen `aimpoint` and `pose` refer to. |
+| `pose` | 3×3 rotation, 3D translation | Where the tracker is in front of the screen and which way it points. See [the 3D frame](./coordinate-systems.md#3d-right-handed-y-up). |
+| `aim_pose` | 3×3 rotation, 3D translation | Where the zeroed sight line starts and which way it points, in the same frame as `pose`. See [Aim pose](./coordinate-systems.md#aim-pose). |
+| `screen_id` | integer, 0 to 5 | Which calibrated screen `aimpoint`, `pose`, and `aim_pose` refer to. |
 | `timestamp` | microseconds | The device's clock for this update. See [Timestamps](#timestamps). |
 
 > [!NOTE]
@@ -27,8 +28,8 @@ A few more details:
 
 - An `aimpoint` of `(0, 0)` with a `distance` of 0 means the device was tracked
   but no aim could be calculated for that update. Treat it as "no aim".
-- Zeroing moves the aimpoint, not the pose. A device's [zero](./zeroing.md)
-  changes `aimpoint` and `distance`, and `pose` always describes the device
+- A device's [zero](./zeroing.md) changes `aimpoint`, `distance`, and
+  `aim_pose`. It does not change `pose`, which always describes the tracker
   itself.
 - With more than one screen, when a device is aimed well past the left or right
   edge of the current screen, the hub looks for it on the other screens.

@@ -17,7 +17,7 @@
          odyssey-hub-client-uniffi-v* tag via -p:Version. Keep the prefix in
          sync with odyssey_hub_client_uniffi/Cargo.toml. -->
     <PropertyGroup>
-        <VersionPrefix>0.4.0</VersionPrefix>
+        <VersionPrefix>0.4.1</VersionPrefix>
         <VersionSuffix>dev</VersionSuffix>
     </PropertyGroup>
 

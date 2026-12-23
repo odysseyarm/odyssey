@@ -89,13 +89,15 @@ mod tests {
         reason = "the vector and matrix types belong to nalgebra, which this crate does not depend on"
     )]
     fn event_at(timestamp: u32) -> TrackingEvent {
+        let pose = odyssey_hub_common::events::Pose {
+            rotation: Default::default(),
+            translation: Default::default(),
+        };
         TrackingEvent {
             timestamp,
             aimpoint: Default::default(),
-            pose: odyssey_hub_common::events::Pose {
-                rotation: Default::default(),
-                translation: Default::default(),
-            },
+            pose,
+            aim_pose: pose,
             distance: 0.0,
             screen_id: 0,
         }

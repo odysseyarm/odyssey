@@ -41,7 +41,13 @@ pub struct Pose {
 pub struct TrackingEvent {
     pub timestamp: u32,
     pub aimpoint: Vector2f32,
+    /// The tracker, whatever its zero.
     pub pose: Pose,
+    /// Where the zeroed sight line starts and points. Its −Z axis meets the screen at `aimpoint`.
+    /// Equal to `pose` without a zero, or with an Odyssey Desktop that does not send it.
+    ///
+    /// Since: FFI SDK 0.1.3.
+    pub aim_pose: Pose,
     pub distance: f32,
     pub screen_id: u32,
 }
@@ -96,12 +102,22 @@ impl From<common::events::Pose> for Pose {
     }
 }
 
+impl From<Pose> for common::events::Pose {
+    fn from(p: Pose) -> Self {
+        Self {
+            rotation: p.rotation.into(),
+            translation: p.translation.into(),
+        }
+    }
+}
+
 impl From<common::events::TrackingEvent> for TrackingEvent {
     fn from(e: common::events::TrackingEvent) -> Self {
         Self {
             timestamp: e.timestamp,
             aimpoint: e.aimpoint.into(),
             pose: e.pose.into(),
+            aim_pose: e.aim_pose.into(),
             distance: e.distance,
             screen_id: e.screen_id,
         }
@@ -113,10 +129,8 @@ impl From<TrackingEvent> for common::events::TrackingEvent {
         Self {
             timestamp: e.timestamp,
             aimpoint: e.aimpoint.into(),
-            pose: common::events::Pose {
-                rotation: e.pose.rotation.into(),
-                translation: e.pose.translation.into(),
-            },
+            pose: e.pose.into(),
+            aim_pose: e.aim_pose.into(),
             distance: e.distance,
             screen_id: e.screen_id,
         }

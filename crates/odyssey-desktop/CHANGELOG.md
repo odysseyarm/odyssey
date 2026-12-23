@@ -34,6 +34,7 @@ This file records user-visible changes in each release. The format follows [Keep
 
 ### Added
 
+- Odyssey sends apps the position and direction of each tracker's zeroed sight line, so games can draw a gun or a tracer where you really aim. Apps need an SDK that reads `aim_pose`.
 - Manual screen calibration places the markers at the saved calibration's positions when the slot has one, so freeform needs no moving.
 - Manual calibration uses the gap between the picture and the marker case. Desktop accounts for the LED position inside each case based on which numbered edge faces the picture.
 - Desktop repeats the final fit with tighter constraints if an LED moves more than 20 mm from its guide position. This limits how far the fit can shift all six markers to compensate for an error in the sight angle.
@@ -62,12 +63,13 @@ This file records user-visible changes in each release. The format follows [Keep
 - A tracker that had auto exposure turned on from another computer starts on **From group** like any other new tracker.
 - Recalibrating a screen with high-power markers starts with **High power** selected instead of **Low power**.
 - Setup and the manual calibration page mark manual calibration as experimental and low accuracy.
-- Calibration history shows for every calibrated screen, and a manual calibration keeps the calibration it replaces there, so you can restore it. The history says Recalibrated for those entries.
+- Calibration history shows for every calibrated screen, and both manual and automatic calibration keep the calibration they replace there, so you can restore it. The history says Recalibrated for those entries.
 - Manual calibration names each target by where its dot is, for example Left edge or Top right corner, and says No tilt instead of Keep level. Before, it described where to hold the tracker, which contradicted the dot.
 - The exposure and gain fields on Screens and in tracker settings have Dimmer and Brighter buttons. They step both values along the same brightness scale as manual calibration. A screen group without saved values starts from 4000 µs and gain 4.
 - Tracker settings no longer read the exposure every half second, which paused the tracker's data and made Zero tracker stutter.
 - Desktop waits longer between attempts to reach a marker board or accessory that is switched off, so the attempts take less radio time from your trackers. An accessory paired with an Odyssey dongle connects as soon as you switch it on.
-- Zero tracker lets you edit the selected tracker's sight offset without running manual screen calibration. The next zero uses the edited offset, and **Save zero** keeps it.
+- Zero tracker lets you edit the selected tracker's sight offset without running manual screen calibration. Select a mount preset or enter your measurements, including 0. The next zero uses the edited offset, and **Save zero** keeps it. Your edit stays in place if the tracker disconnects before you zero.
+- A sight offset field you leave blank uses the value shown in gray, on Zero tracker and in manual calibration.
 - One screen group is always in use, and it decides which screens the tracker follows. Select **Use group** on another group to switch screens.
 - Manual calibration lets you change the tracker's brightness while you aim. Select the Up and Down keys on the target screen to step through one brightness scale that raises exposure first and then gain, and the target shows the exposure and gain behind it. Odyssey gives the tracker its own settings back when the calibration ends or you cancel it. Trackers without fixed exposure support show no brightness control.
 - Manual calibration keeps each LED at least as far outside the picture as the case orientation and bezel gap require.

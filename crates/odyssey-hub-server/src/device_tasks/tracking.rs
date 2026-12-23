@@ -278,9 +278,15 @@ struct Aim {
     distance: f32,
 }
 
+/// The tracker and its zeroed sight line, in the client's convention.
+struct Poses {
+    tracker: Pose,
+    sight: Pose,
+}
+
 /// Outcome of one raycast against the screen calibrations.
 struct RaycastSolution {
-    pose: Option<Pose>,
+    poses: Option<Poses>,
     aim: Option<Aim>,
     screen_id: u32,
 }
@@ -534,7 +540,7 @@ impl DeviceTracker {
 
         // Re-solve the pose from the IMU-predicted state.
         let solution = self.raycast(device, context).await;
-        let (Some(pose), Some(aim)) = (solution.pose, solution.aim) else {
+        let (Some(poses), Some(aim)) = (solution.poses, solution.aim) else {
             return;
         };
         context.emit_device_event(
@@ -542,7 +548,8 @@ impl DeviceTracker {
             DeviceEventKind::TrackingEvent(TrackingEvent {
                 timestamp: report.timestamp,
                 aimpoint: aim.aimpoint,
-                pose,
+                pose: poses.tracker,
+                aim_pose: poses.sight,
                 distance: aim.distance,
                 screen_id: solution.screen_id,
             }),
@@ -718,7 +725,7 @@ impl DeviceTracker {
             .any(|(id, _)| *id == self.foveated.screen_id && followed.contains(*id))
         {
             return RaycastSolution {
-                pose: None,
+                poses: None,
                 aim: None,
                 screen_id: u32::from(self.foveated.screen_id),
             };
@@ -736,8 +743,10 @@ impl DeviceTracker {
         }
 
         RaycastSolution {
-            pose: pose
-                .map(|(rotation, translation)| transform_pose_for_client(rotation, translation)),
+            poses: pose.map(|(rotation, translation)| Poses {
+                tracker: transform_pose_for_client(rotation, translation),
+                sight: sight_pose(rotation, translation, offset),
+            }),
             aim: aimpoint_and_distance.map(|(point, distance)| Aim {
                 aimpoint: point.coords,
                 distance,
@@ -752,7 +761,7 @@ impl DeviceTracker {
         solution: RaycastSolution,
         context: &DeviceTaskContext,
     ) {
-        let Some(pose) = solution.pose else {
+        let Some(poses) = solution.poses else {
             trace!(
                 "Raycast failed to produce pose for device {:02x?}, skipping tracking event",
                 device.uuid
@@ -773,7 +782,8 @@ impl DeviceTracker {
             DeviceEventKind::TrackingEvent(TrackingEvent {
                 timestamp: 0,
                 aimpoint: aim.aimpoint,
-                pose,
+                pose: poses.tracker,
+                aim_pose: poses.sight,
                 distance: aim.distance,
                 screen_id: solution.screen_id,
             }),
@@ -1082,6 +1092,20 @@ fn transform_pose_for_client(rotmat: Matrix3<f32>, transvec: Vector3<f32>) -> Po
     }
 }
 
+/// The line the aimpoint is measured along, from a tracker pose in the vision pipeline's
+/// convention. A unit without a zero aims along its own forward axis.
+fn sight_pose(
+    rotation: Matrix3<f32>,
+    translation: Vector3<f32>,
+    offset: Option<Isometry3<f32>>,
+) -> Pose {
+    let offset = offset.unwrap_or_else(Isometry3::identity);
+    transform_pose_for_client(
+        rotation * offset.rotation.to_rotation_matrix().matrix(),
+        rotation * offset.translation.vector + translation,
+    )
+}
+
 /// Zero offset quaternion from a client-side `TrackingEvent`. Its pose has been through
 /// `transform_pose_for_client`, so the flip is undone to recover the raw orientation and
 /// position before the offset is computed.
@@ -1254,13 +1278,15 @@ mod tests {
                 object_points: [Point3::origin(); odyssey_common::MARKER_PATTERN_LEN],
             },
         ));
+        let pose = Pose {
+            rotation: Matrix3::identity(),
+            translation: Vector3::new(0.0, 0.0, -1.0),
+        };
         let event = TrackingEvent {
             timestamp: 0,
             aimpoint: Vector2::zeros(),
-            pose: Pose {
-                rotation: Matrix3::identity(),
-                translation: Vector3::new(0.0, 0.0, -1.0),
-            },
+            pose,
+            aim_pose: pose,
             distance: 1.0,
             screen_id: 0,
         };
@@ -1288,13 +1314,15 @@ mod tests {
                 object_points: [Point3::origin(); odyssey_common::MARKER_PATTERN_LEN],
             },
         ));
+        let pose = Pose {
+            rotation: Matrix3::identity(),
+            translation: Vector3::new(0.0, 0.0, -1.0),
+        };
         let mut event = TrackingEvent {
             timestamp: 0,
             aimpoint: Vector2::zeros(),
-            pose: Pose {
-                rotation: Matrix3::identity(),
-                translation: Vector3::new(0.0, 0.0, -1.0),
-            },
+            pose,
+            aim_pose: pose,
             distance: 1.0,
             screen_id: 0,
         };
