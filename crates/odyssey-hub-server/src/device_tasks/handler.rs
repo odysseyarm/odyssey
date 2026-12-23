@@ -88,6 +88,8 @@ pub(super) struct DeviceHandler {
     events_owner: Option<Arc<()>>,
     self_tx: mpsc::WeakSender<DeviceTaskMessage>,
     tracker: DeviceTracker,
+    /// What the last reset or removal of the zero replaced, until the zero changes again.
+    replaced_zero: Option<zero_offset::ReplacedZero>,
     screen_groups: screen_groups::ScreenGroups,
     /// Set while a calibration controls the exposure.
     held_exposure: Option<calibration_exposure::HeldExposure>,
@@ -184,6 +186,7 @@ impl DeviceHandler {
             events_owner: None,
             self_tx,
             tracker,
+            replaced_zero: None,
             sensors,
             screen_groups,
             held_exposure: None,
@@ -399,6 +402,7 @@ impl DeviceHandler {
                 self.on_zero(translation, target, tracking_event).await;
             }
             DeviceTaskMessage::ClearZero => self.on_clear_zero().await,
+            DeviceTaskMessage::UndoZeroChange => self.on_undo_zero_change().await,
             DeviceTaskMessage::SetShotDelay(ms) => self.on_set_shot_delay(ms).await,
             DeviceTaskMessage::WriteVendor(tag, data) => self.on_write_vendor(tag, &data).await,
             DeviceTaskMessage::MarkerHint(hint) => self.on_marker_hint(hint).await,

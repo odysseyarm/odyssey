@@ -370,9 +370,32 @@ impl Internal for HubServer {
         let id = request.into_inner().id;
         let screens = screen_powers(&self.screen_calibrations.load());
         self.screen_groups
-            .edit(|groups| groups.remove_group(id, &screens))
+            .remove(id, &screens)
             .map_err(|error| Status::failed_precondition(error.to_string()))?;
         self.save_screen_groups().await?;
+        Ok(ok_empty())
+    }
+
+    async fn undo_remove_screen_group(
+        &self,
+        request: tonic::Request<RemoveScreenGroupRequest>,
+    ) -> Result<Response<EmptyReply>, Status> {
+        let id = request.into_inner().id;
+        let screens = screen_powers(&self.screen_calibrations.load());
+        self.screen_groups
+            .undo_remove(id, &screens)
+            .map_err(|error| Status::failed_precondition(error.to_string()))?;
+        self.save_screen_groups().await?;
+        Ok(ok_empty())
+    }
+
+    async fn undo_zero_change(
+        &self,
+        request: tonic::Request<Device>,
+    ) -> Result<Response<EmptyReply>, Status> {
+        let uuid = requested_uuid(Some(request.into_inner()))?;
+        let task = self.device_task("undo_zero_change", uuid)?;
+        task.send_now(DeviceTaskMessage::UndoZeroChange)?;
         Ok(ok_empty())
     }
 

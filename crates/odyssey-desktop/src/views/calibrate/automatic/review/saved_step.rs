@@ -15,9 +15,38 @@ pub(in crate::views::calibrate::automatic) fn saved_step(
     details_open: &Entity<bool>,
     cx: &App,
 ) -> Div {
-    let Some(saved) = wizard.read(cx).saved_to.clone() else {
+    let state = wizard.read(cx);
+    let Some(saved) = state.saved_to.clone() else {
         return div();
     };
+    let undo = saved.replaced.is_some().then(|| {
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_3()
+            .text_base()
+            .child(div().min_w_0().child(format!(
+                "This replaced an earlier calibration of {}.",
+                screen_label(saved.screen_id)
+            )))
+            .child(
+                button("undo-save", "Undo", ButtonKind::Secondary, p)
+                    .disabled(state.saving)
+                    .on_click(act(wizard, Wizard::undo_save)),
+            )
+            .into_any_element()
+    });
+    let undo_error = state.save_error.as_deref().map(|error| {
+        alert(
+            AlertKind::Danger,
+            p,
+            div().text_base().child(format!(
+                "Couldn't put back the earlier calibration. Try again. ({error})"
+            )),
+        )
+        .into_any_element()
+    });
     let screen = screen_label(saved.screen_id);
     let ready = match &saved.group {
         Some(Ok(group)) => format!("{screen} is in {group} and ready to use."),
@@ -39,32 +68,34 @@ pub(in crate::views::calibrate::automatic) fn saved_step(
         Some(ready.into()),
         misplaced
             .into_iter()
+            .chain([alert(
+                AlertKind::Success,
+                p,
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap_3()
+                    .px_6()
+                    .py_8()
+                    .text_center()
+                    .child(icon(Icon::Check, 64.0, p.success_ink))
+                    .child(
+                        div()
+                            .text_2xl()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("All done"),
+                    )
+                    .child(
+                        div()
+                            .text_base()
+                            .child("Odyssey starts using the new calibration within 2 seconds."),
+                    ),
+            )
+            .into_any_element()])
+            .chain(undo)
+            .chain(undo_error)
             .chain([
-                alert(
-                    AlertKind::Success,
-                    p,
-                    div()
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .gap_3()
-                        .px_6()
-                        .py_8()
-                        .text_center()
-                        .child(icon(Icon::Check, 64.0, p.success_ink))
-                        .child(
-                            div()
-                                .text_2xl()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child("All done"),
-                        )
-                        .child(
-                            div().text_base().child(
-                                "Odyssey starts using the new calibration within 2 seconds.",
-                            ),
-                        ),
-                )
-                .into_any_element(),
                 card(p)
                     .flex_row()
                     .items_center()

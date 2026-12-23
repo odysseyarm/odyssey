@@ -6,7 +6,7 @@ use odyssey_autocalib::session::{corrections, load_calibration, save_calibration
 use odyssey_common::ScreenCalibration;
 use odyssey_hub_common::config::{self, MonitorKey};
 
-use super::write_calibration;
+use super::{undo_save, write_calibration};
 use crate::components::screen_picker::MonitorInfo;
 use crate::ui_state::UiStateWriter;
 use crate::views::calibrate::automatic::kind::DisplayKind;
@@ -69,7 +69,7 @@ async fn save_scenarios() {
         homography: Matrix3::zeros(),
         ..calibration(1.0)
     };
-    write_calibration(invalid, 0, None, writer)
+    write_calibration(invalid, 0, None, writer.clone())
         .await
         .expect_err("an invalid calibration is rejected");
     assert_eq!(
@@ -78,13 +78,25 @@ async fn save_scenarios() {
             .homography,
         calibration(2.0).homography
     );
-    let history = corrections(&dir, 0).expect("history is readable");
+
+    let kept = corrections(&dir, 0).expect("the history is readable");
     assert_eq!(
-        history.len(),
+        kept.len(),
         1,
-        "only the finished save adds to the history"
+        "only a saved calibration adds to the history"
     );
-    assert_eq!(history[0].previous.homography, original.homography);
+    assert_eq!(kept[0].previous, original);
+    undo_save(written.replaced.expect("the original was kept"), writer)
+        .await
+        .expect("the original comes back");
+    assert_eq!(
+        load_calibration(&dir, 0).expect("the original is readable"),
+        original
+    );
+    assert_eq!(corrections(&dir, 0).expect("the history is readable"), []);
+    let state = config::ui_state_async().await.into_value();
+    assert_eq!(state.calibration_screens, []);
+    assert_eq!(state.display_kind(&monitor().key), None);
 }
 
 #[test]

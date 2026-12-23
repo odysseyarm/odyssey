@@ -86,7 +86,7 @@ impl Wizard {
         self.finished = None;
         self.use_measured = false;
         self.saved_to = None;
-        self.confirm_replace = false;
+        self.undone = None;
         self.saving = false;
         self.save_task = None;
         self.attempt_saving = false;

@@ -133,6 +133,8 @@ pub(crate) enum DeviceTaskMessage {
         Option<TrackingEvent>,
     ),
     ClearZero,
+    /// Puts back the zero that the last `ResetZero` or `ClearZero` replaced.
+    UndoZeroChange,
     /// Read a sensor register.
     ReadRegister {
         port: u8,

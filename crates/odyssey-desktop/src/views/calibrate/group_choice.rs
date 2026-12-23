@@ -104,6 +104,15 @@ impl GroupChoice {
         self.state(screen, power, cx)?.placement()
     }
 
+    /// Every group that has the screen now, whatever its marker power.
+    pub(crate) fn groups_with(&self, screen: u8, cx: &App) -> Vec<u32> {
+        let groups = self.groups.read(cx).groups().iter();
+        groups
+            .filter(|group| has_screen(group, screen))
+            .map(|group| group.id)
+            .collect()
+    }
+
     fn pick(&mut self, pick: Pick, window: &mut Window, cx: &mut Context<Self>) {
         if pick == Pick::New && self.picked != Some(Pick::New) {
             self.name.update(cx, |name, cx| {

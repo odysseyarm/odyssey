@@ -468,6 +468,23 @@ impl Client {
         Ok(())
     }
 
+    /// Puts back the screen group removed last, and the trackers that used it. A tracker that was
+    /// given another group since stays there.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `id` isn't the group removed last, another group has taken its name, or
+    /// the hub can't save the groups.
+    ///
+    /// Since: Unreleased.
+    pub async fn undo_remove_screen_group(&self, id: u32) -> Result<(), RpcError> {
+        self.internal
+            .clone()
+            .undo_remove_screen_group(proto::RemoveScreenGroupRequest { id })
+            .await?;
+        Ok(())
+    }
+
     /// Enrolls the accessory securely on the selected radio, then saves it without replacing
     /// other accessories.
     ///
@@ -1534,6 +1551,25 @@ impl DeviceClient {
     /// Since: Odyssey Desktop 0.7.0.
     pub async fn clear_zero(&self) -> Result<(), ClientError> {
         self.rpc.clone().clear_zero(self.device.clone()).await?;
+        Ok(())
+    }
+
+    /// Puts back the zero that the last [`reset_zero`](Self::reset_zero) or
+    /// [`clear_zero`](Self::clear_zero) replaced.
+    ///
+    /// The hub reports the outcome as a `ZeroResult` event, which is `false` when there is nothing
+    /// to put back.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the hub RPC fails.
+    ///
+    /// Since: Unreleased.
+    pub async fn undo_zero_change(&self) -> Result<(), ClientError> {
+        self.internal
+            .clone()
+            .undo_zero_change(self.device.clone())
+            .await?;
         Ok(())
     }
 

@@ -32,8 +32,9 @@ mod analysis;
 mod storage;
 
 pub use storage::{
-    Correction, HISTORY_DIR, MovedMarker, calibration_from_json, calibration_to_json, corrections,
-    load_calibration, restore, save_calibration, save_correction, save_history, screen_file_name,
+    Correction, HISTORY_DIR, MovedMarker, Restored, calibration_from_json, calibration_to_json,
+    corrections, load_calibration, restore, save_calibration, save_correction, save_history,
+    screen_file_name, undo_restore,
 };
 
 /// Infrared frames averaged when measuring markers.

@@ -103,9 +103,6 @@ impl ScreensView {
         if self.editing_exposure == Some(id) {
             return card.child(self.exposure_form(id, p, cx));
         }
-        if self.confirming_remove == Some(id) {
-            return card.child(self.remove_question(group, p, cx));
-        }
         let busy = self.groups.read(cx).pending() || self.form_open();
         let action = if group.screen_ids.is_empty() || !active {
             None
@@ -254,70 +251,72 @@ impl ScreensView {
         )
     }
 
-    fn remove_question(&self, group: &ScreenGroup, p: &Palette, cx: &Context<Self>) -> Div {
+    /// Stands where a removed group was, and offers to put it back.
+    pub(super) fn removed_card(&self, p: &Palette, cx: &Context<Self>) -> Option<Div> {
         let groups = self.groups.read(cx);
-        let pending = groups.pending();
-        let error = groups.error().map(ToOwned::to_owned);
-        let id = group.id;
-        let left_out: Vec<String> = group
-            .screen_ids
-            .iter()
-            .filter(|screen| {
-                !groups
-                    .groups()
-                    .iter()
-                    .any(|other| other.id != id && other.screen_ids.contains(screen))
-            })
-            .filter_map(|screen| u8::try_from(*screen).ok().map(screen_label))
-            .collect();
-        let mut body =
-            "Screens keep their calibration. A tracker that uses this group switches to another one."
-                .to_owned();
-        if !left_out.is_empty() {
-            body = format!(
-                "{body} Trackers stop following {} until you add {} to another group.",
-                left_out.join(", "),
-                if left_out.len() == 1 { "it" } else { "them" }
-            );
-        }
-        div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .border_t_1()
-            .border_color(p.line)
-            .pt_3()
-            .child(
-                div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("Remove this group?"),
+        let removed = groups.removed()?;
+        let left_out: Vec<String> = removed.left_out.iter().copied().map(screen_label).collect();
+        Some(
+            ui::card(p)
+                .gap_3()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_3()
+                        .text_sm()
+                        .child(div().min_w_0().child(format!("Removed {}.", removed.name)))
+                        .child(
+                            button("screen-group-undo-remove", "Undo", ButtonKind::Secondary, p)
+                                .small()
+                                .disabled(groups.pending() || self.form_open())
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.groups.update(cx, ScreenGroups::undo_remove);
+                                })),
+                        ),
+                )
+                .children(
+                    removed_effect(removed.followed, &left_out)
+                        .map(|effect| div().text_sm().text_color(p.fg_muted).child(effect)),
+                ),
+        )
+    }
+}
+
+/// What removing a group changed besides the group.
+fn removed_effect(followed: bool, left_out: &[String]) -> Option<String> {
+    let moved = followed.then(|| "Its trackers switched to another group.".to_owned());
+    let left_out = match left_out {
+        [] => None,
+        [screen] => Some(format!(
+            "No tracker follows {screen} until you add it to a group."
+        )),
+        [screens @ .., last] => Some(format!(
+            "No tracker follows {} and {last} until you add them to a group.",
+            screens.join(", ")
+        )),
+    };
+    let effects: Vec<String> = moved.into_iter().chain(left_out).collect();
+    (!effects.is_empty()).then(|| effects.join(" "))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::removed_effect;
+
+    #[test]
+    fn a_removed_group_says_what_else_changed() {
+        assert_eq!(removed_effect(false, &[]), None);
+        assert_eq!(
+            removed_effect(
+                true,
+                &["Screen 2".into(), "Screen 3".into(), "Screen 4".into()]
             )
-            .child(div().text_sm().text_color(p.fg_muted).child(body))
-            .children(error.map(|error| ui::alert(AlertKind::Danger, p, error)))
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .child(
-                        button(
-                            "screen-group-confirm-remove",
-                            "Remove group",
-                            ButtonKind::Danger,
-                            p,
-                        )
-                        .small()
-                        .disabled(pending)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.groups.update(cx, |groups, cx| groups.remove(id, cx));
-                        })),
-                    )
-                    .child(
-                        button("screen-group-keep", "Cancel", ButtonKind::Secondary, p)
-                            .small()
-                            .disabled(pending)
-                            .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
-                    ),
+            .as_deref(),
+            Some(
+                "Its trackers switched to another group. No tracker follows Screen 2, Screen 3 and Screen 4 until you add them to a group."
             )
+        );
     }
 }

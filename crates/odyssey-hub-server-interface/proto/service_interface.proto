@@ -40,6 +40,9 @@ service Internal {
   rpc GetSightOffset(Device) returns (SightOffsetReply) {}
   // Keeps the active sight translation. Desktop supplies only a target and optional pose.
   rpc Rezero(ZeroRequest) returns (EmptyReply) {}
+  // Puts back the zero that the last ResetZero or ClearZero replaced. The result comes as a
+  // ZeroResult event, which is false when there is nothing to put back.
+  rpc UndoZeroChange(Device) returns (EmptyReply) {}
   rpc SubscribeScreenGroups(Device) returns (stream ScreenGroupsReply) {}
   rpc ActivateScreenGroup(ActivateScreenGroupRequest) returns (EmptyReply) {}
   // Every screen group and calibrated screen, whether or not a tracker is connected.
@@ -51,6 +54,9 @@ service Internal {
   rpc PlaceScreen(PlaceScreenRequest) returns (PlaceScreenReply) {}
   // Removes a screen group. Its screens keep their calibration.
   rpc RemoveScreenGroup(RemoveScreenGroupRequest) returns (EmptyReply) {}
+  // Puts back the group removed last, if it is this one, and the trackers that used it. A tracker
+  // that was given another group since stays there.
+  rpc UndoRemoveScreenGroup(RemoveScreenGroupRequest) returns (EmptyReply) {}
   // Chooses where the tracker takes its exposure from. Saved for the tracker.
   rpc SetExposureMode(SetExposureModeRequest) returns (EmptyReply) {}
   // Gives every tracker one exposure and gain for a group and has each take its exposure from its

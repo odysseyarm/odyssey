@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use odyssey_common::MarkerPower;
 use odyssey_hub_common::config::{
-    ConfigError, ExposureMode, ScreenGroup, ScreenGroupError, ScreenGroups, ScreenPower,
-    TrackerGroups, ui_state_update_async,
+    ConfigError, ExposureMode, RemovedGroup, ScreenGroup, ScreenGroupError, ScreenGroups,
+    ScreenPower, TrackerGroups, ui_state_update_async,
 };
 use odyssey_hub_server_interface as wire;
 use tokio::sync::{Mutex, watch};
@@ -23,6 +23,8 @@ pub(crate) struct ScreenGroupStore {
     saving: Arc<Mutex<()>>,
     /// False keeps the groups in memory, as tests and the tracking regression need.
     persistent: bool,
+    /// The group removed last, until it is put back.
+    removed: Arc<std::sync::Mutex<Option<RemovedGroup>>>,
 }
 
 impl Default for ScreenGroupStore {
@@ -31,6 +33,7 @@ impl Default for ScreenGroupStore {
             groups: watch::Sender::new(Arc::default()),
             saving: Arc::default(),
             persistent: false,
+            removed: Arc::default(),
         }
     }
 }
@@ -69,6 +72,35 @@ impl ScreenGroupStore {
             changed
         });
         outcome
+    }
+
+    /// Removes a group and keeps it for [`Self::undo_remove`].
+    pub(crate) fn remove(&self, id: u32, screens: &[ScreenPower]) -> Result<(), ScreenGroupError> {
+        let removed = self.edit(|groups| groups.remove_group(id, screens))?;
+        *self.last_removed() = Some(removed);
+        Ok(())
+    }
+
+    /// Puts back the group removed last, if it is this one.
+    pub(crate) fn undo_remove(
+        &self,
+        id: u32,
+        screens: &[ScreenPower],
+    ) -> Result<(), ScreenGroupError> {
+        let mut last = self.last_removed();
+        let removed = last
+            .as_ref()
+            .filter(|removed| removed.id() == id)
+            .ok_or(ScreenGroupError::NotFound)?;
+        self.edit(|groups| groups.put_back_group(removed, screens))?;
+        *last = None;
+        Ok(())
+    }
+
+    fn last_removed(&self) -> std::sync::MutexGuard<'_, Option<RemovedGroup>> {
+        self.removed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// Replaces what one tracker remembers about the groups.

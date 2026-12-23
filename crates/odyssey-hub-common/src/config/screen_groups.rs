@@ -97,6 +97,26 @@ pub struct SharedExposure {
     pub trackers: Vec<ReplacedExposure>,
 }
 
+/// A group that was removed and what the trackers knew about it, to put it back.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RemovedGroup {
+    /// Where it was in the list.
+    index: usize,
+    group: ScreenGroup,
+    /// The trackers that used it, as they were.
+    followers: Vec<TrackerGroups>,
+    /// Where they went: the first group left that has a calibrated screen.
+    fallback: Option<u32>,
+    /// The exposure and gain trackers had saved for it.
+    presets: Vec<([u8; 6], ScreenExposurePreset)>,
+}
+
+impl RemovedGroup {
+    pub const fn id(&self) -> u32 {
+        self.group.id
+    }
+}
+
 /// One tracker's choice before a group's exposure was shared.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ReplacedExposure {
@@ -341,7 +361,8 @@ impl ScreenGroups {
     }
 
     /// Removes a group and what every tracker remembers about it. Its screens keep their
-    /// calibration. One that was in no other group is then in none.
+    /// calibration. One that was in no other group is then in none. Returns what to give
+    /// [`Self::put_back_group`] to undo it.
     ///
     /// # Errors
     ///
@@ -350,7 +371,7 @@ impl ScreenGroups {
         &mut self,
         id: u32,
         screens: &[ScreenPower],
-    ) -> Result<(), ScreenGroupError> {
+    ) -> Result<RemovedGroup, ScreenGroupError> {
         let mut groups = self.settled(screens);
         let index = groups
             .iter()
@@ -359,11 +380,75 @@ impl ScreenGroups {
         if groups.len() == 1 {
             return Err(ScreenGroupError::LastGroup);
         }
-        groups.remove(index);
+        let mut removed = RemovedGroup {
+            index,
+            group: groups.remove(index),
+            followers: Vec::new(),
+            fallback: None,
+            presets: Vec::new(),
+        };
         for tracker in &mut self.trackers {
+            if tracker.active == Some(id) {
+                removed.followers.push(tracker.clone());
+            }
+            let preset = tracker.preset(id);
+            removed
+                .presets
+                .extend(preset.map(|preset| (tracker.uuid, preset)));
             tracker.presets.retain(|saved| saved.group != id);
             if tracker.active == Some(id) {
                 tracker.active = None;
+            }
+        }
+        self.replace_groups(groups, screens);
+        removed.fallback = self
+            .resolved(screens)
+            .iter()
+            .find(|group| !group.screens.is_empty())
+            .map(|group| group.id);
+        Ok(removed)
+    }
+
+    /// Undoes [`Self::remove_group`]. A tracker that was given another group since stays there.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error, and changes nothing, if another group has taken the name.
+    pub fn put_back_group(
+        &mut self,
+        removed: &RemovedGroup,
+        screens: &[ScreenPower],
+    ) -> Result<(), ScreenGroupError> {
+        let id = removed.id();
+        let mut groups = self.settled(screens);
+        if groups
+            .iter()
+            .any(|group| group.id == id || same_name(&group.name, &removed.group.name))
+        {
+            return Err(ScreenGroupError::NameTaken);
+        }
+        groups.insert(removed.index.min(groups.len()), removed.group.clone());
+        for tracker in &mut self.trackers {
+            let follower = removed
+                .followers
+                .iter()
+                .find(|before| before.uuid == tracker.uuid)
+                .filter(|_| tracker.active.is_none() || tracker.active == removed.fallback);
+            if let Some(before) = follower {
+                // Moving to the other group may have saved an exposure for it.
+                tracker.active = Some(id);
+                tracker.presets.clone_from(&before.presets);
+                continue;
+            }
+            let preset = removed
+                .presets
+                .iter()
+                .find(|(uuid, _)| *uuid == tracker.uuid);
+            if let Some((_, preset)) = preset {
+                tracker.presets.push(GroupPreset {
+                    group: id,
+                    preset: *preset,
+                });
             }
         }
         self.replace_groups(groups, screens);
@@ -864,6 +949,46 @@ mod tests {
         assert_eq!(tracker.preset(1), Some(PRESET));
         let next = groups.save_group(None, "Bay", LOW, &[], &screens).unwrap();
         assert_ne!(next, bay, "ids are not reused");
+    }
+
+    #[test]
+    fn putting_a_group_back_leaves_everything_as_it_was() {
+        let screens = [(0, LOW), (1, LOW)];
+        let mut groups = ScreenGroups::default();
+        let bay = groups.save_group(None, "Bay", LOW, &[1], &screens).unwrap();
+        let hall = groups
+            .save_group(None, "Hall", LOW, &[0], &screens)
+            .unwrap();
+        let mut follower = TrackerGroups::new(UUID);
+        follower.activate(bay, PRESET);
+        groups.set_tracker(follower);
+        let mut mover = TrackerGroups::new([9; 6]);
+        mover.active = Some(bay);
+        groups.set_tracker(mover);
+        let before = groups.clone();
+
+        let removed = groups.remove_group(bay, &screens).unwrap();
+        assert_ne!(groups, before);
+        let mut undone = groups.clone();
+        undone.put_back_group(&removed, &screens).unwrap();
+        assert_eq!(undone, before);
+
+        // A connected tracker moves to the first group with a screen and saves that.
+        let mut follower = groups.tracker(UUID).unwrap().clone();
+        follower.activate(LOW_POWER_GROUP, PRESET);
+        groups.set_tracker(follower);
+
+        // Someone chose another group for one of its trackers in the meantime.
+        let mut moved = groups.tracker([9; 6]).unwrap().clone();
+        moved.active = Some(hall);
+        groups.set_tracker(moved);
+        groups.put_back_group(&removed, &screens).unwrap();
+        assert_eq!(groups.tracker(UUID), before.tracker(UUID));
+        assert_eq!(groups.tracker([9; 6]).unwrap().active, Some(hall));
+        assert_eq!(
+            groups.put_back_group(&removed, &screens),
+            Err(ScreenGroupError::NameTaken)
+        );
     }
 
     #[test]

@@ -7,21 +7,19 @@ use odyssey_hub_common::events::{DeviceEventKind, TrackingEvent};
 use tracing::{debug, info, warn};
 
 use super::DeviceHandler;
-use crate::device_tasks::tracking::calculate_zero_offset_from_tracking_event;
+use crate::device_tasks::tracking::{ZeroBasis, calculate_zero_offset_from_tracking_event};
+
+/// A zero that was replaced, with what the tracker knew about how it was taken.
+pub(super) struct ReplacedZero {
+    offset: Option<Isometry3<f32>>,
+    basis: ZeroBasis,
+}
 
 impl DeviceHandler {
     pub(super) async fn on_reset_zero(&mut self) {
         debug!("ResetZero requested for {:02x?}", self.device.uuid);
         let saved = Self::saved_offset(self.device.uuid).await;
-        let mut offsets = self.context.device_offsets.lock().await;
-        match saved {
-            Some(offset) => offsets.insert(self.device.uuid, offset),
-            None => offsets.remove(&self.device.uuid),
-        };
-        drop(offsets);
-        self.tracker.forget_zero();
-        self.context
-            .emit_device_event(&self.device, DeviceEventKind::ZeroResult(true));
+        self.replace_zero(saved).await;
     }
 
     pub(super) async fn on_clear_zero(&mut self) {
@@ -29,14 +27,39 @@ impl DeviceHandler {
             "ClearZero - removing stored device offset for {:02x?}",
             self.device.uuid
         );
-        self.context
-            .device_offsets
-            .lock()
-            .await
-            .remove(&self.device.uuid);
-        self.tracker.forget_zero();
+        self.replace_zero(None).await;
+    }
+
+    /// Puts `offset` in place of the zero in use, which [`Self::on_undo_zero_change`] can bring
+    /// back.
+    async fn replace_zero(&mut self, offset: Option<Isometry3<f32>>) {
+        let replaced = self.set_offset(offset).await;
+        self.replaced_zero = Some(ReplacedZero {
+            offset: replaced,
+            basis: self.tracker.take_zero(),
+        });
         self.context
             .emit_device_event(&self.device, DeviceEventKind::ZeroResult(true));
+    }
+
+    pub(super) async fn on_undo_zero_change(&mut self) {
+        let replaced = self.replaced_zero.take();
+        let done = replaced.is_some();
+        if let Some(ReplacedZero { offset, basis }) = replaced {
+            self.set_offset(offset).await;
+            self.tracker.put_back_zero(basis);
+        }
+        self.context
+            .emit_device_event(&self.device, DeviceEventKind::ZeroResult(done));
+    }
+
+    /// Returns the offset that was in use.
+    async fn set_offset(&mut self, offset: Option<Isometry3<f32>>) -> Option<Isometry3<f32>> {
+        let mut offsets = self.context.device_offsets.lock().await;
+        match offset {
+            Some(offset) => offsets.insert(self.device.uuid, offset),
+            None => offsets.remove(&self.device.uuid),
+        }
     }
 
     pub(super) async fn on_save_aim_calibration(
@@ -96,6 +119,7 @@ impl DeviceHandler {
 
         if let Some(zero) = zero {
             offsets.insert(self.device.uuid, zero);
+            self.replaced_zero = None;
         }
         self.tracker.reset_after_calibration();
         Ok(())
@@ -166,6 +190,7 @@ impl DeviceHandler {
             .await
             .insert(uuid, offset);
         self.tracker.record_zero(translation, target);
+        self.replaced_zero = None;
         self.context
             .emit_device_event(&self.device, DeviceEventKind::ZeroResult(true));
     }

@@ -106,8 +106,8 @@ impl CalibrateAutomaticView {
                     .map(|f| assess(&f.outcome(w.use_measured).measures).verdict);
                 if verdict == Some(Verdict::Poor) {
                     w.begin_position(cx);
-                } else if !w.saving && !w.confirm_replace {
-                    w.save(false, cx);
+                } else if !w.saving {
+                    w.save(cx);
                 }
             }
             _ => {}

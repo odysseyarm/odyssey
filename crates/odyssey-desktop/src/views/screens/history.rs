@@ -10,6 +10,7 @@ use crate::theme::Palette;
 use crate::views::calibrate::automatic::screens::{
     correction_diagram, correction_note, history_summary,
 };
+use crate::workspace::Workspace;
 
 impl ScreensView {
     pub(super) fn history_button(&self, id: u8, p: &Palette, cx: &Context<Self>) -> Div {
@@ -39,10 +40,34 @@ impl ScreensView {
                     if !this.open_histories.remove(&id) {
                         this.open_histories.insert(id);
                     }
-                    this.confirming_restore = None;
                     cx.notify();
                 })),
             )
+    }
+
+    /// Says which earlier calibration was put back, and offers to undo it.
+    pub(super) fn restore_notice(&self, id: u8, p: &Palette, cx: &Context<Self>) -> Option<Div> {
+        let workspace = self.workspace.read(cx);
+        let restored = workspace
+            .restored
+            .as_ref()
+            .filter(|restored| restored.screen_id() == id)?;
+        Some(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_3()
+                .child(div().min_w_0().child("Restored the earlier calibration."))
+                .children(restored.can_undo().then(|| {
+                    button("undo-restore", "Undo", ButtonKind::Secondary, p)
+                        .small()
+                        .disabled(workspace.calibration_loading)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.workspace.update(cx, Workspace::undo_restore);
+                        }))
+                })),
+        )
     }
 
     pub(super) fn history(&self, id: u8, p: &Palette, cx: &Context<Self>) -> Option<Div> {
@@ -53,7 +78,7 @@ impl ScreensView {
             match self.workspace.read(cx).corrections.get(&id) {
                 Some(history) if !history.is_empty() => self.correction_details(history, p, cx),
                 _ => div().text_sm().text_color(p.fg_muted).child(
-                    "Odyssey keeps earlier versions here when you recalibrate this screen or it moves a marker automatically. None have been kept for this screen yet.",
+                    "Odyssey keeps earlier versions here when you recalibrate this screen or it moves a marker automatically. This screen has none now.",
                 ),
             },
         )
@@ -72,13 +97,20 @@ impl ScreensView {
                 .max_w(px(320.0))
                 .child(correction_diagram(p, &history[0])),
         );
-        details = details.child(
-            div()
-                .text_sm()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(p.fg)
-                .child("Earlier calibrations"),
-        );
+        details = details
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(p.fg)
+                    .child("Earlier calibrations"),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(p.fg_muted)
+                    .child("Restoring one removes it and the newer ones from this list."),
+            );
         for correction in history.iter().take(5) {
             let key = (correction.screen_id, correction.at_unix_ms);
             let Some(at) = i64::try_from(key.1)
@@ -91,61 +123,36 @@ impl ScreensView {
                 .with_timezone(&Local)
                 .format("%b %-d, %Y at %H:%M:%S")
                 .to_string();
-            let mut row = div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap_2()
-                .text_sm()
-                .text_color(p.fg);
-            if self.confirming_restore == Some(key) {
-                let (id, at_unix_ms) = key;
-                row = row
-                    .child(div().w_full().child(format!(
-                        "Restore the calibration from before {before}? This replaces the current calibration and removes this adjustment and all later ones."
-                    )))
-                    .child(
-                        button("confirm-restore", "Restore calibration", ButtonKind::Danger, p)
-                            .small()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.confirming_restore = None;
-                                this.open_histories.remove(&id);
-                                this.workspace.update(cx, |workspace, cx| {
-                                    workspace.restore_correction(id, at_unix_ms, cx);
-                                });
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        button("cancel-restore", "Cancel", ButtonKind::Secondary, p)
-                            .small()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.confirming_restore = None;
-                                cx.notify();
-                            })),
-                    );
-            } else {
-                row = row
+            let (id, at_unix_ms) = key;
+            details = details.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
                     .justify_between()
+                    .gap_2()
+                    .text_sm()
+                    .text_color(p.fg)
                     .child(format!("Before {before}"))
                     .child(
                         button(
                             (
-                                ElementId::from(("restore-version", usize::from(key.0))),
-                                key.1.to_string(),
+                                ElementId::from(("restore-version", usize::from(id))),
+                                at_unix_ms.to_string(),
                             ),
                             "Restore",
                             ButtonKind::Secondary,
                             p,
                         )
                         .small()
+                        .disabled(self.workspace.read(cx).calibration_loading)
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.confirming_restore = Some(key);
-                            cx.notify();
+                            this.workspace.update(cx, |workspace, cx| {
+                                workspace.restore_correction(id, at_unix_ms, cx);
+                            });
                         })),
-                    );
-            }
-            details = details.child(row);
+                    ),
+            );
         }
         details
     }

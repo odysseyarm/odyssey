@@ -75,6 +75,17 @@ Applying a group's exposure requires firmware that supports fixed exposure prese
 
 The groups are saved in the hub's UI state as `named_screen_groups`. The older `screen_groups` entry, which had one group per marker power, is read once and converted.
 
+## Undo
+
+The style guide's [Undo and confirm](../design/README.md#undo-and-confirm) section says when to offer **Undo** and when to ask first. What each **Undo** needs is kept until the next change of the same kind:
+
+- **Removed screen group:** the hub keeps the last one with the trackers that used it (`ScreenGroupStore::undo_remove`). A tracker that was given another group since stays there.
+- **Restored calibration:** `session::restore` returns the calibration and the history entries it replaced, and `session::undo_restore` writes them back.
+- **Replaced calibration:** automatic calibration adds the old one to the history before it saves. **Undo** restores it, puts back which screen each display had and which groups had the screen, and returns to the result, which isn't saved any more.
+- **Zero:** the hub keeps the zero that the last reset or removal replaced until the tracker is zeroed again (`UndoZeroChange`).
+
+Closing Zero tracker keeps every tracker's state in memory, so opening it again continues where it was. Setup shows a zero that isn't saved.
+
 ## Simulator checks
 
 Simulator support requires the `sim` feature at build time and `--sim` or `ODYSSEY_SIM=1` at runtime. The `--no-discovery` option leaves physical devices, dongles, and Bluetooth discovery untouched. GUI automation uses simulator mode with discovery disabled, isolated temporary configuration, and private runtime directories.

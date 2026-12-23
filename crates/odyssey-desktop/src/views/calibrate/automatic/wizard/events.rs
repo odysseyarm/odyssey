@@ -99,7 +99,7 @@ impl Wizard {
                 self.finished = Some(Rc::new(*finished));
                 self.use_measured = false;
                 self.saved_to = None;
-                self.confirm_replace = false;
+                self.undone = None;
                 self.save_error = None;
                 self.attempt_status = None;
                 self.attempt_saving = false;
