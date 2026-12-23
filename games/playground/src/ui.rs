@@ -1143,7 +1143,7 @@ fn range_controls(root: &mut ChildSpawnerCommands, ui: &mut Builder, hub: &Hub, 
                     let zero = Action::Range(Command::Zero(uuid));
                     let reset = Action::Range(Command::ResetZero(uuid));
                     ui.control(bar, "Zero", "", zero, false);
-                    ui.control(bar, "Reset zero", "", reset, false);
+                    ui.control(bar, "Undo zero", "", reset, false);
                 });
             });
         }
