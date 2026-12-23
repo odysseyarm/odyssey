@@ -196,8 +196,8 @@ pub(crate) struct Unit {
     persisted_auto_exposure: bool,
     registers: Registers,
     persisted_registers: Registers,
-    /// Battery reports need no subscription. Other streams use `stream_index`.
-    streams: [bool; 4],
+    /// Enabled report streams, by `stream_index`.
+    streams: [bool; 5],
     last_shot: Option<u64>,
     last_imu: u64,
     last_markers: u64,
@@ -216,7 +216,8 @@ fn stream_index(stream: Stream) -> Option<usize> {
         Stream::Imu => Some(1),
         Stream::Impact => Some(2),
         Stream::Spots => Some(3),
-        Stream::Battery | Stream::Unknown(_) => None,
+        Stream::Battery => Some(4),
+        Stream::Unknown(_) => None,
     }
 }
 
@@ -269,7 +270,7 @@ impl Unit {
             configs,
             registers: reset_registers(sensor_model),
             persisted_registers: reset_registers(sensor_model),
-            streams: [false; 4],
+            streams: [false; 5],
             last_shot: None,
             last_imu: 0,
             last_markers: 0,
@@ -535,7 +536,7 @@ impl Unit {
                 &UnitMsg::ImpactReport(ImpactReport {
                     timestamp: timestamp(io.now_ms),
                 }),
-                Some(Stream::Impact),
+                Stream::Impact,
                 io,
             );
         }
@@ -841,12 +842,6 @@ impl Unit {
                                 return Err(Error::Unsupported);
                             }
                             Some(index) => self.streams[index] = enable,
-                            // Battery reports need no enable. Enabling one asks for a report now.
-                            None if update.stream == Stream::Battery => {
-                                if enable {
-                                    self.last_battery = None;
-                                }
-                            }
                             None => return Err(Error::InvalidArgument),
                         }
                     }
@@ -1075,8 +1070,8 @@ impl Unit {
     }
 
     /// Sends a stream report to whichever host holds the unit: USB when plugged, else its
-    /// dongle. `stream` is the enable the report waits for; battery reports wait for none.
-    fn report(&self, message: &UnitMsg, stream: Option<Stream>, io: &mut Io<'_>) {
+    /// dongle, if the host enabled `stream`.
+    fn report(&self, message: &UnitMsg, stream: Stream, io: &mut Io<'_>) {
         let link = if self.plugged {
             Link::Usb
         } else if self.link.is_some() {
@@ -1084,10 +1079,7 @@ impl Unit {
         } else {
             return;
         };
-        if !self.negotiated(link)
-            || stream.is_some_and(|stream| {
-                !stream_index(stream).is_some_and(|index| self.streams[index])
-            })
+        if !self.negotiated(link) || !stream_index(stream).is_some_and(|index| self.streams[index])
         {
             return;
         }
@@ -1122,7 +1114,7 @@ impl Unit {
                 gyro: gyro.into(),
                 duration_us: u32::try_from(duration_us).unwrap_or(u32::MAX),
             }),
-            Some(Stream::Imu),
+            Stream::Imu,
             io,
         );
     }
@@ -1164,7 +1156,7 @@ impl Unit {
                             })
                             .expect("the plant limits each frame to 16 detections");
                     }
-                    self.report(&UnitMsg::SpotsReport(diagnostic), Some(Stream::Spots), io);
+                    self.report(&UnitMsg::SpotsReport(diagnostic), Stream::Spots, io);
                 }
                 frame.report()
             }
@@ -1172,7 +1164,7 @@ impl Unit {
                 .world
                 .markers(&self.pose, &camera, self.sensor_model.report_grid()),
         };
-        self.report(&UnitMsg::from(report), Some(Stream::Markers), io);
+        self.report(&UnitMsg::from(report), Stream::Markers, io);
     }
 
     fn emit_battery(&mut self, io: &mut Io<'_>) {
@@ -1182,7 +1174,7 @@ impl Unit {
                 percent: self.battery_percent,
                 charging: self.charging,
             }),
-            None,
+            Stream::Battery,
             io,
         );
     }

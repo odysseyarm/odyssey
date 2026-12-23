@@ -6,17 +6,17 @@
       "name": "ATS Screen Shooter",
       "summary": "An indoor and an outdoor shooting range for one or more trackers.",
       "page": "https://github.com/odysseyarm/ats-screen-shooter",
-      "version": "5.0.1",
+      "version": "5.1.1",
       "builds": {
         "windows-x86_64": {
-          "url": "https://github.com/odysseyarm/ats-screen-shooter/releases/download/v5.0.1/ats-screen-shooter-5.0.1-windows-x86_64.zip",
-          "size": 80821067,
-          "sha256": "471045906de11e92bb1be1cb8c0ed97976cb40dd2d5d5c594ee384735607d5e7"
+          "url": "https://github.com/odysseyarm/ats-screen-shooter/releases/download/v5.1.1/ats-screen-shooter-5.1.1-windows-x86_64.zip",
+          "size": 80841897,
+          "sha256": "b2ce87bff6af21f096677f6c3b30e3dba23dc2e9f6b794010dcee74959a5a540"
         },
         "linux-x86_64": {
-          "url": "https://github.com/odysseyarm/ats-screen-shooter/releases/download/v5.0.1/ats-screen-shooter-5.0.1-linux-x86_64.zip",
-          "size": 83998170,
-          "sha256": "65ee40b90e1fd0db8030c5be3183ee4f075e07de9e23ea577e7b310897eacb0d"
+          "url": "https://github.com/odysseyarm/ats-screen-shooter/releases/download/v5.1.1/ats-screen-shooter-5.1.1-linux-x86_64.zip",
+          "size": 85536700,
+          "sha256": "95d4a12cfbe6af7016baf4c2f3dd571c2156b7f01461dffc3645f196ceff814f"
         }
       }
     }

@@ -1,0 +1,121 @@
+name: Playground Release
+
+on:
+  push:
+    tags: ['playground-v*']
+  pull_request:
+    paths:
+      - games/playground/Cargo.*
+      - games/playground/about.*
+      - .github/workflows/playground-release.yml
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - platform: windows-x86_64
+            runner: windows-latest
+            target: x86_64-pc-windows-msvc
+            program: odyssey-playground.exe
+            about: cargo-about-0.9.3-x86_64-pc-windows-msvc
+            about_sha256: 9e2942533ef1c592c4a70bdb384cae1550a3f5fc9ae40379b6662e3d2f16fe02
+          # The oldest hosted Ubuntu. A build runs only where glibc is at least as new.
+          - platform: linux-x86_64
+            runner: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            program: odyssey-playground
+            about: cargo-about-0.9.3-x86_64-unknown-linux-musl
+            about_sha256: 3ad1e94ea1e63d69d1961f4fb15ccbbe9575d906111f96d2cb4dce6df48f71b4
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: games/playground
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Read the version
+        id: version
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "playground-v$version" ]; then
+            echo "::error::$GITHUB_REF_NAME does not match version $version in Cargo.toml"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Install the audio and window libraries
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libwayland-dev libxkbcommon-dev
+      - uses: arduino/setup-protoc@v3
+        with:
+          version: "29.3"
+          repo-token: ${{ github.token }}
+      - name: Build
+        run: cargo build --locked --release
+      - name: Generate license notices
+        env:
+          ABOUT: ${{ matrix.about }}
+          ABOUT_SHA256: ${{ matrix.about_sha256 }}
+        run: |
+          curl -fsSLO "https://github.com/EmbarkStudios/cargo-about/releases/download/0.9.3/$ABOUT.tar.gz"
+          echo "$ABOUT_SHA256  $ABOUT.tar.gz" | sha256sum -c
+          tar xzf "$ABOUT.tar.gz"
+          mkdir -p dist/game
+          "$ABOUT/cargo-about" generate --locked --fail --target ${{ matrix.target }} \
+            -o dist/game/THIRD_PARTY_NOTICES.txt about.hbs
+      - name: Package
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          PLATFORM: ${{ matrix.platform }}
+          PROGRAM: ${{ matrix.program }}
+        run: |
+          cp "target/release/$PROGRAM" dist/game/
+          cp ../../LICENSE dist/game/LICENSE.txt
+          cp ../../crates/odyssey-desktop/fonts/LICENSE.txt dist/game/Inter-LICENSE.txt
+          cat > dist/game/odyssey-game.json <<EOF
+          {
+            "schema": 1,
+            "id": "playground",
+            "name": "Odyssey Playground",
+            "version": "$VERSION",
+            "platform": "$PLATFORM",
+            "program": "$PROGRAM"
+          }
+          EOF
+          cd dist/game
+          7z a -tzip "../playground-$VERSION-$PLATFORM.zip" .
+      - uses: actions/upload-artifact@v6
+        with:
+          name: playground-${{ matrix.platform }}
+          path: games/playground/dist/*.zip
+          if-no-files-found: error
+
+  release:
+    runs-on: ubuntu-latest
+    needs: build
+    if: github.ref_type == 'tag'
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v6
+        with:
+          pattern: playground-*
+          merge-multiple: true
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "Odyssey Playground $VERSION" --generate-notes --latest=false \
+            "playground-$VERSION-windows-x86_64.zip" "playground-$VERSION-linux-x86_64.zip"

@@ -412,41 +412,49 @@ struct SysfsDisplay {
     modes: Vec<(u32, u32)>,
 }
 
+/// Lists the connectors under a sysfs DRM directory, each with its own directory.
+///
+/// # Errors
+///
+/// Fails if `root` can't be read.
+pub fn sysfs_connectors(root: &Path) -> io::Result<impl Iterator<Item = (String, PathBuf)>> {
+    Ok(fs::read_dir(root)?.filter_map(|entry| {
+        let entry = entry.ok()?;
+        // Entries are `card<N>-<connector>`. Bare `card<N>` and `renderD*` are not connectors.
+        let file_name = entry.file_name();
+        let (card, connector) = file_name.to_str()?.split_once('-')?;
+        card.starts_with("card")
+            .then(|| (connector.to_owned(), entry.path()))
+    }))
+}
+
 fn read_sysfs_displays(root: &Path) -> Result<Vec<SysfsDisplay>, io::Error> {
     let mut found = Vec::new();
-    for entry in fs::read_dir(root)? {
-        let Ok(entry) = entry else { continue };
-        let file_name = entry.file_name();
-        let Some(file_name) = file_name.to_str() else {
+    for (connector, directory) in sysfs_connectors(root)? {
+        let Some(Ok(edid)) = sysfs_edid(&directory).map(|bytes| parse_edid(&bytes)) else {
             continue;
         };
-        // Entries are `card<N>-<connector>`. Bare `card<N>` and `renderD*` are not connectors.
-        let Some((card, connector)) = file_name.split_once('-') else {
-            continue;
-        };
-        if !card.starts_with("card") {
-            continue;
-        }
-        let edid_path = entry.path().join("edid");
-        let Ok(bytes) = fs::read(&edid_path) else {
-            continue;
-        };
-        // A disconnected connector exposes an empty file.
-        let Ok(edid) = parse_edid(&bytes) else {
-            continue;
-        };
-        let modes = fs::read_to_string(entry.path().join("modes")).map_or_else(
+        let edid_path = directory.join("edid");
+        let modes = fs::read_to_string(directory.join("modes")).map_or_else(
             |_| Vec::new(),
             |text| text.lines().filter_map(parse_mode).collect(),
         );
         found.push(SysfsDisplay {
-            connector: connector.to_owned(),
+            connector,
             path: edid_path,
             edid,
             modes,
         });
     }
     Ok(found)
+}
+
+/// The EDID bytes in a connector's sysfs directory. `None` when there are none, as on a
+/// disconnected connector or a virtual output.
+pub fn sysfs_edid(directory: &Path) -> Option<Vec<u8>> {
+    fs::read(directory.join("edid"))
+        .ok()
+        .filter(|edid| !edid.is_empty())
 }
 
 /// Finds the EDID for `monitor_name` under a sysfs DRM directory.
@@ -497,15 +505,14 @@ pub fn lookup_in_sysfs(
     }
 }
 
-/// Splits `MONITOR\DELA0A1\{4d36e96e-e325-11ce-bfc1-08002be10318}\0004` into
-/// the hardware id (`DELA0A1`) that names the monitor's `Enum\DISPLAY` key and
-/// the driver value (`{4d36e96e-...}\0004`) that picks the instance under it.
+/// Splits `\\?\DISPLAY#DELA0A1#5&10a2aa7&0&UID4357#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7}`, a
+/// monitor's device interface path, into the hardware id and instance that name its
+/// `Enum\DISPLAY` key.
 #[cfg(any(windows, test))]
-fn parse_monitor_device_id(device_id: &str) -> Option<(String, String)> {
-    let mut parts = device_id.splitn(3, '\\');
-    let (class, hardware_id, driver) = (parts.next()?, parts.next()?, parts.next()?);
-    (class.eq_ignore_ascii_case("MONITOR") && !hardware_id.is_empty() && !driver.is_empty())
-        .then(|| (hardware_id.to_owned(), driver.to_owned()))
+fn parse_monitor_path(path: &str) -> Option<(&str, &str)> {
+    let mut parts = path.strip_prefix(r"\\?\DISPLAY#")?.split('#');
+    let (hardware_id, instance) = (parts.next()?, parts.next()?);
+    (!hardware_id.is_empty() && !instance.is_empty()).then_some((hardware_id, instance))
 }
 
 #[cfg(windows)]
@@ -521,19 +528,17 @@ mod windows_registry {
         DISPLAY_DEVICE_ACTIVE, DISPLAY_DEVICEW, EnumDisplayDevicesW,
     };
     use windows_sys::Win32::System::Registry::{
-        HKEY, HKEY_LOCAL_MACHINE, KEY_READ, REG_BINARY, REG_SZ, RegCloseKey, RegEnumKeyExW,
-        RegOpenKeyExW, RegQueryValueExW,
+        HKEY, HKEY_LOCAL_MACHINE, KEY_READ, REG_BINARY, RegCloseKey, RegOpenKeyExW,
+        RegQueryValueExW,
     };
+    use windows_sys::Win32::UI::WindowsAndMessaging::EDD_GET_DEVICE_INTERFACE_NAME;
 
     use super::{
-        DisplayLookup, LookupNote, LookupSource, check_consistency, parse_edid,
-        parse_monitor_device_id,
+        DisplayLookup, LookupNote, LookupSource, check_consistency, parse_edid, parse_monitor_path,
     };
 
     /// Registry values here are a few hundred bytes. Anything larger is not an EDID.
     const MAX_VALUE_BYTES: u32 = 64 * 1024;
-    /// Registry key names are at most 255 characters.
-    const MAX_KEY_NAME: usize = 256;
     const MAX_ADAPTERS: u32 = 64;
     const MAX_MONITORS_PER_ADAPTER: u32 = 16;
 
@@ -604,47 +609,6 @@ mod windows_registry {
             data.truncate(size as usize);
             Some(data)
         }
-
-        fn string(&self, name: &str) -> Option<String> {
-            let bytes = self.value(name, REG_SZ)?;
-            if bytes.len() % 2 != 0 {
-                return None;
-            }
-            let units: Vec<u16> = bytes
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|c| u16::from_le_bytes(*c))
-                .collect();
-            Some(from_wide(&units))
-        }
-
-        fn subkeys(&self) -> Vec<String> {
-            let mut names = Vec::new();
-            for index in 0..1024u32 {
-                let mut buffer = [0u16; MAX_KEY_NAME];
-                let mut len = MAX_KEY_NAME as u32;
-                // SAFETY: `self.0` is open, `buffer` holds `len` UTF-16 units,
-                // and the optional outputs are null.
-                let status = unsafe {
-                    RegEnumKeyExW(
-                        self.0,
-                        index,
-                        buffer.as_mut_ptr(),
-                        &mut len,
-                        null(),
-                        null_mut(),
-                        null_mut(),
-                        null_mut(),
-                    )
-                };
-                if status != ERROR_SUCCESS {
-                    break;
-                }
-                names.push(from_wide(&buffer[..len as usize]));
-            }
-            names
-        }
     }
 
     impl Drop for Key {
@@ -657,25 +621,36 @@ mod windows_registry {
     fn display_device() -> DISPLAY_DEVICEW {
         // SAFETY: DISPLAY_DEVICEW is plain integers and arrays, for which all-zero is valid.
         let mut device: DISPLAY_DEVICEW = unsafe { std::mem::zeroed() };
-        device.cb = std::mem::size_of::<DISPLAY_DEVICEW>() as u32;
+        device.cb = size_of::<DISPLAY_DEVICEW>() as u32;
         device
     }
 
-    /// Device ids of the active monitors attached to the adapter called `adapter_name`.
-    fn monitors_of(adapter_name: &[u16; 32]) -> Vec<String> {
-        let mut ids = Vec::new();
+    /// The device interface paths of the active monitors showing the display source `name`,
+    /// such as `\\.\DISPLAY1`. Mirrored monitors share one source. Empty when there is none.
+    pub fn monitor_paths(name: &str) -> Vec<String> {
+        let mut paths = Vec::new();
+        let Some(adapter) = adapter_named(name) else {
+            return paths;
+        };
         for index in 0..MAX_MONITORS_PER_ADAPTER {
             let mut monitor = display_device();
-            // SAFETY: `adapter_name` is the NUL-terminated name Windows returned and `monitor` has `cb` set.
-            let ok = unsafe { EnumDisplayDevicesW(adapter_name.as_ptr(), index, &mut monitor, 0) };
+            // SAFETY: `DeviceName` is the NUL-terminated name Windows returned and `monitor` has `cb` set.
+            let ok = unsafe {
+                EnumDisplayDevicesW(
+                    adapter.DeviceName.as_ptr(),
+                    index,
+                    &mut monitor,
+                    EDD_GET_DEVICE_INTERFACE_NAME,
+                )
+            };
             if ok == 0 {
                 break;
             }
             if monitor.StateFlags & DISPLAY_DEVICE_ACTIVE != 0 {
-                ids.push(from_wide(&monitor.DeviceID));
+                paths.push(from_wide(&monitor.DeviceID));
             }
         }
-        ids
+        paths
     }
 
     fn adapter_named(name: &str) -> Option<DISPLAY_DEVICEW> {
@@ -693,37 +668,25 @@ mod windows_registry {
         None
     }
 
-    /// Reads the `EDID` value of the monitor instance whose `Driver` value is `driver`.
-    fn read_edid(hardware_id: &str, driver: &str) -> Option<Vec<u8>> {
-        let display = Key::open(
+    /// Reads the `EDID` value of the monitor instance at `path`. Instances of the same model
+    /// that were attached before have keys of their own, so theirs are not read.
+    pub fn read_edid(path: &str) -> Option<Vec<u8>> {
+        let (hardware_id, instance) = parse_monitor_path(path)?;
+        Key::open(
             HKEY_LOCAL_MACHINE,
-            &format!(r"SYSTEM\CurrentControlSet\Enum\DISPLAY\{hardware_id}"),
-        )?;
-        for instance in display.subkeys() {
-            let Some(key) = Key::open(display.0, &instance) else {
-                continue;
-            };
-            if !key
-                .string("Driver")
-                .is_some_and(|d| d.eq_ignore_ascii_case(driver))
-            {
-                continue;
-            }
-            let parameters = Key::open(key.0, "Device Parameters")?;
-            return parameters.value("EDID", REG_BINARY);
-        }
-        None
+            &format!(
+                r"SYSTEM\CurrentControlSet\Enum\DISPLAY\{hardware_id}\{instance}\Device Parameters"
+            ),
+        )?
+        .value("EDID", REG_BINARY)
     }
 
-    pub fn lookup(monitor_name: Option<&str>, size_px: (u32, u32)) -> DisplayLookup {
+    pub(super) fn lookup(monitor_name: Option<&str>, size_px: (u32, u32)) -> DisplayLookup {
         let Some(name) = monitor_name.map(str::trim).filter(|n| !n.is_empty()) else {
             return DisplayLookup::none(LookupNote::NoMonitorName);
         };
-        let Some(adapter) = adapter_named(name) else {
-            return DisplayLookup::none(LookupNote::NotFound);
-        };
-        let ids = monitors_of(&adapter.DeviceName);
-        let device_id = match ids.as_slice() {
+        let paths = monitor_paths(name);
+        let path = match paths.as_slice() {
             [] => return DisplayLookup::none(LookupNote::NotFound),
             [one] => one.clone(),
             // Mirrored displays share the adapter name and may differ in size.
@@ -733,10 +696,7 @@ mod windows_registry {
                 });
             }
         };
-        let Some((hardware_id, driver)) = parse_monitor_device_id(&device_id) else {
-            return DisplayLookup::none(LookupNote::NotFound);
-        };
-        let Some(bytes) = read_edid(&hardware_id, &driver) else {
+        let Some(bytes) = read_edid(&path) else {
             return DisplayLookup::none(LookupNote::NotFound);
         };
         let edid = match parse_edid(&bytes) {
@@ -746,13 +706,17 @@ mod windows_registry {
         match check_consistency(&edid, size_px, &[]) {
             Ok(()) => DisplayLookup {
                 edid: Some(edid),
-                source: LookupSource::WindowsRegistry(device_id),
+                source: LookupSource::WindowsRegistry(path),
                 note: None,
             },
             Err(note) => DisplayLookup::none(note),
         }
     }
 }
+
+/// Reading a monitor's raw EDID on Windows, by its device interface path.
+#[cfg(windows)]
+pub use windows_registry::{monitor_paths, read_edid};
 
 /// Looks up EDID for `monitor_name`.
 ///
@@ -1122,6 +1086,20 @@ mod tests {
     }
 
     #[test]
+    fn raw_edid_is_read_at_a_shape_that_the_size_lookup_rejects() {
+        let spec = Spec::default();
+        let dir = sysfs(&[("card1-DP-1", &spec, "1920x1080\n")]);
+        // A 16:10 picture on a 16:9 panel says nothing about its size.
+        let rejected = lookup_in_sysfs(dir.path(), Some("DP-1"), (1920, 1200));
+        assert!(rejected.edid.is_none());
+        assert_eq!(
+            sysfs_edid(&dir.path().join("card1-DP-1")),
+            Some(build(&spec))
+        );
+        assert_eq!(sysfs_edid(&dir.path().join("card1-DP-2")), None);
+    }
+
+    #[test]
     fn sysfs_lookup_accepts_other_listed_modes_and_scaled_sizes() {
         let dir = sysfs(&[("card1-DP-1", &Spec::default(), "1920x1080\n1280x1024\n")]);
         assert!(
@@ -1192,17 +1170,15 @@ mod tests {
     }
 
     #[test]
-    fn windows_device_ids_split_into_hardware_id_and_driver() {
-        let id = r"MONITOR\DELA0A1\{4d36e96e-e325-11ce-bfc1-08002be10318}\0004";
+    fn windows_monitor_paths_split_into_hardware_id_and_instance() {
+        let path =
+            r"\\?\DISPLAY#DELA0A1#5&10a2aa7&0&UID4357#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7}";
         assert_eq!(
-            parse_monitor_device_id(id),
-            Some((
-                "DELA0A1".to_owned(),
-                r"{4d36e96e-e325-11ce-bfc1-08002be10318}\0004".to_owned()
-            ))
+            parse_monitor_path(path),
+            Some(("DELA0A1", "5&10a2aa7&0&UID4357"))
         );
-        assert_eq!(parse_monitor_device_id(r"PCI\VEN_10DE"), None);
-        assert_eq!(parse_monitor_device_id(r"MONITOR\\x"), None);
+        assert_eq!(parse_monitor_path(r"\\?\PCI#VEN_10DE#4"), None);
+        assert_eq!(parse_monitor_path(r"\\?\DISPLAY##x"), None);
     }
 
     #[test]

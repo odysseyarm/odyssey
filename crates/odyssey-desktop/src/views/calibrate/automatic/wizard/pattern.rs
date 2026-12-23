@@ -16,7 +16,7 @@ impl Wizard {
         let Some(display) = self
             .monitors
             .read(cx)
-            .selected_display(cx)
+            .selected_display()
             .and_then(|id| cx.find_display(id))
         else {
             return false;
@@ -25,16 +25,12 @@ impl Wizard {
     }
 
     pub(super) fn open_pattern(&mut self, mode: PatternMode, cx: &mut Context<Self>) -> bool {
-        let (Some(key), Some(display), Some(aspect)) = (
-            self.selected.clone(),
-            self.monitors.read(cx).selected_display(cx),
-            self.aspect(),
-        ) else {
+        let (Some(monitor), Some(aspect)) = (self.selected.clone(), self.aspect()) else {
             return false;
         };
         let Some(opened) = pattern_window::open(
-            display,
-            (key.width, key.height),
+            monitor.id,
+            (monitor.key.width, monitor.key.height),
             Pattern::new(aspect),
             mode,
             self.pattern_loss.clone(),

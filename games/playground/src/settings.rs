@@ -1,6 +1,6 @@
 //! Player settings, saved as JSON in the user's configuration directory.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use app_dirs2::{AppDataType, AppInfo};
 use bevy::prelude::Resource;
@@ -28,6 +28,8 @@ pub(crate) struct Settings {
     pub(crate) fullscreen: bool,
     /// The mouse is a player of its own next to the trackers.
     pub(crate) mouse_player: bool,
+    /// Screen id the player last chose among several calibrated ones.
+    pub(crate) screen: Option<u8>,
 }
 
 impl Default for Settings {
@@ -42,6 +44,7 @@ impl Default for Settings {
             reduced_motion: false,
             fullscreen: true,
             mouse_player: false,
+            screen: None,
         }
     }
 }
@@ -96,10 +99,7 @@ impl Settings {
     }
 
     pub(crate) fn save(&self) {
-        let written = path().map(|path| {
-            path.parent().map_or(Ok(()), std::fs::create_dir_all)?;
-            std::fs::write(path, serde_json::to_vec_pretty(self)?)
-        });
+        let written = path().map(|path| write(&path, &serde_json::to_vec_pretty(self)?));
         if let Some(Err(error)) = written {
             bevy::log::warn!("settings were not saved: {error}");
         }
@@ -157,6 +157,17 @@ impl Settings {
         }
         (next != *self).then_some(next)
     }
+}
+
+/// Replaces the file by renaming a complete one over it, because two copies of the game may
+/// save and load it at once.
+fn write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if let Some(directory) = path.parent() {
+        std::fs::create_dir_all(directory)?;
+    }
+    let complete = path.with_extension(format!("{}.tmp", std::process::id()));
+    std::fs::write(&complete, bytes)?;
+    std::fs::rename(complete, path)
 }
 
 fn path() -> Option<PathBuf> {

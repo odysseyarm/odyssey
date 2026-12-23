@@ -6,13 +6,16 @@
 
 use std::collections::HashMap;
 
-use gpui::{AppContext as _, Context, Entity, Global, Subscription, Task};
+use gpui::{App, AppContext as _, Context, DisplayId, Entity, Global, Subscription, Task};
 use odyssey_autocalib::session::{Correction, corrections, restore};
-use odyssey_hub_common::config::{self, MonitorKey};
+use odyssey_common::ScreenCalibration;
+use odyssey_hub_common::config::{self, MonitorKey, MonitorScreen};
 
-use crate::components::screen_picker::MonitorSelection;
+use crate::components::screen_picker::{MonitorInfo, MonitorSelection};
 use crate::hub::HubHandle;
 use crate::runtime;
+use crate::ui_state::UiStateWriter;
+use crate::views::calibrate::automatic::screens::screen_label;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Alignment {
@@ -22,10 +25,20 @@ pub(crate) enum Alignment {
     Saved,
 }
 
+/// The last link the user made on Setup, kept while it can be undone.
+pub(crate) struct Linked {
+    pub(crate) monitor: DisplayId,
+    pub(crate) screen: u8,
+    /// The number of the display that had the screen before.
+    pub(crate) taken_from: Option<usize>,
+    before: Vec<MonitorScreen>,
+}
+
 pub(crate) struct Workspace {
     pub(crate) monitors: Entity<MonitorSelection>,
     pub(crate) selected_device: Option<[u8; 6]>,
-    pub(crate) calibrations: HashMap<MonitorKey, u8>,
+    /// The screen each attached display is linked to.
+    pub(crate) calibrations: HashMap<DisplayId, u8>,
     pub(crate) saved_calibration_ids: Vec<u8>,
     /// The hub's automatic corrections per calibrated screen id, newest first.
     pub(crate) corrections: HashMap<u8, Vec<Correction>>,
@@ -33,9 +46,15 @@ pub(crate) struct Workspace {
     pub(crate) calibration_error: Option<String>,
     /// The screen whose history the Screens page opens with, when another page links to it.
     pub(crate) show_history: Option<u8>,
+    pub(crate) linked: Option<Linked>,
+    /// The saved links between displays and screens.
+    links: Vec<MonitorScreen>,
+    /// Width over height of the picture each screen was calibrated on.
+    picture_aspects: HashMap<u8, f64>,
     calibration_task: Option<Task<()>>,
     alignments: HashMap<[u8; 6], Alignment>,
     _hub: Subscription,
+    _monitors: Subscription,
 }
 
 #[derive(Clone)]
@@ -60,8 +79,10 @@ impl Workspace {
             [device] => Some(device.uuid),
             _ => None,
         };
+        let monitors = cx.new(MonitorSelection::new);
+        let monitors_changed = cx.observe(&monitors, |this, _, cx| this.relink(cx));
         let mut workspace = Self {
-            monitors: cx.new(MonitorSelection::new),
+            monitors,
             selected_device,
             calibrations: HashMap::new(),
             saved_calibration_ids: Vec::new(),
@@ -69,9 +90,13 @@ impl Workspace {
             calibration_loading: true,
             calibration_error: None,
             show_history: None,
+            linked: None,
+            links: Vec::new(),
+            picture_aspects: HashMap::new(),
             calibration_task: None,
             alignments: HashMap::new(),
             _hub: subscription,
+            _monitors: monitors_changed,
         };
         workspace.refresh_calibrations(cx);
         workspace
@@ -96,9 +121,28 @@ impl Workspace {
         cx.notify();
     }
 
+    /// The attached display linked to screen `id`, with its index in the display list.
+    pub(crate) fn display_of_screen<'a>(
+        &self,
+        id: u8,
+        cx: &'a App,
+    ) -> Option<(usize, &'a MonitorInfo)> {
+        linked_display(self.monitors.read(cx).monitors(), &self.calibrations, id)
+    }
+
+    /// `Screen 1 · Display 2`, or only the screen when no attached display is linked to it.
+    pub(crate) fn screen_name(&self, id: u8, cx: &App) -> String {
+        match self.display_of_screen(id, cx) {
+            Some((index, _)) => format!("{} · Display {}", screen_label(id), index + 1),
+            None => screen_label(id),
+        }
+    }
+
     pub(crate) fn refresh_calibrations(&mut self, cx: &mut Context<Self>) {
         self.calibration_loading = true;
         self.calibration_error = None;
+        // A calibration or restore since then would be lost if the earlier links came back.
+        self.linked = None;
         let load = runtime::spawn(async {
             let state = config::ui_state_async().await;
             let error = state.corruption_info().map(|(path, error)| {
@@ -107,12 +151,16 @@ impl Workspace {
                     path.display()
                 )
             });
-            let state = state.into_value();
+            let links = state.into_value().calibration_screens;
             let saved = config::screen_calibrations_async().await;
             let corrupt = !saved.corrupted_screens.is_empty();
             let saved_calibration_ids: Vec<_> =
                 saved.calibrations.iter().map(|(id, _)| *id).collect();
-            let calibrations = calibration_assignments(state, &saved_calibration_ids);
+            let picture_aspects: HashMap<u8, f64> = saved
+                .calibrations
+                .iter()
+                .filter_map(|(id, calibration)| Some((*id, picture_aspect(calibration)?)))
+                .collect();
             let (saved_calibration_ids, found) = tokio::task::spawn_blocking(move || {
                 let found = config::screens_dir().map_or_else(
                     |_| HashMap::new(),
@@ -134,17 +182,25 @@ impl Workspace {
                         .to_owned()
                 })
             });
-            Ok::<_, tokio::task::JoinError>((calibrations, saved_calibration_ids, found, error))
+            Ok::<_, tokio::task::JoinError>((
+                links,
+                saved_calibration_ids,
+                picture_aspects,
+                found,
+                error,
+            ))
         });
         self.calibration_task = Some(cx.spawn(async move |this, cx| {
             let result = load.await;
             let _ = this.update(cx, |this, cx| {
                 match result {
-                    Ok(Ok((calibrations, saved_calibration_ids, found, error))) => {
-                        this.calibrations = calibrations;
+                    Ok(Ok((links, saved_calibration_ids, picture_aspects, found, error))) => {
+                        this.links = links;
                         this.saved_calibration_ids = saved_calibration_ids;
+                        this.picture_aspects = picture_aspects;
                         this.corrections = found;
                         this.calibration_error = error;
+                        this.relink(cx);
                     }
                     Err(error) | Ok(Err(error)) => {
                         this.calibration_error = Some(format!(
@@ -156,6 +212,107 @@ impl Workspace {
                 cx.notify();
             });
         }));
+    }
+
+    /// Works out which screen each attached display shows, and saves the links that changed.
+    fn relink(&mut self, cx: &mut Context<Self>) {
+        let (calibrations, relinks) = calibration_assignments(
+            &self.links,
+            self.monitors.read(cx).monitors(),
+            &self.saved_calibration_ids,
+        );
+        self.calibrations = calibrations;
+        if !relinks.is_empty() {
+            rewrite(&mut self.links, &relinks);
+            let save = cx
+                .global::<UiStateWriter>()
+                .update(move |state| rewrite(&mut state.calibration_screens, &relinks));
+            cx.spawn(async move |_, _| {
+                if let Err(error) = save.await {
+                    tracing::warn!("Failed to save UI state: {error:?}");
+                }
+            })
+            .detach();
+        }
+        cx.notify();
+    }
+
+    /// Links the display `monitor` to the calibrated screen `screen`, as the user asked.
+    pub(crate) fn link_screen(&mut self, monitor: DisplayId, screen: u8, cx: &mut Context<Self>) {
+        let monitors = self.monitors.read(cx).monitors();
+        let Some(link) = monitors
+            .iter()
+            .find(|info| info.id == monitor)
+            .map(|info| info.link(screen))
+        else {
+            return;
+        };
+        let linked = Linked {
+            monitor,
+            screen,
+            taken_from: self
+                .display_of_screen(screen, cx)
+                .map(|(index, _)| index + 1),
+            before: self.links.clone(),
+        };
+        Self::change_links(
+            move |state| state.remember_calibration_screen(link),
+            Some(linked),
+            cx,
+        );
+    }
+
+    /// Puts the links back as they were before the last [`Self::link_screen`].
+    pub(crate) fn undo_link(&mut self, cx: &mut Context<Self>) {
+        let Some(linked) = self.linked.take() else {
+            return;
+        };
+        Self::change_links(
+            move |state| state.calibration_screens = linked.before,
+            None,
+            cx,
+        );
+    }
+
+    /// Saves `change` to the links, then keeps `linked` to undo it.
+    fn change_links(
+        change: impl FnOnce(&mut config::UiState) + Send + 'static,
+        linked: Option<Linked>,
+        cx: &mut Context<Self>,
+    ) {
+        let save = cx.global::<UiStateWriter>().update(change);
+        cx.spawn(async move |this, cx| {
+            let saved = save.await;
+            let _ = this.update(cx, |this, cx| match saved {
+                Ok(state) => {
+                    this.links = state.calibration_screens;
+                    this.linked = linked;
+                    this.relink(cx);
+                }
+                Err(error) => {
+                    this.calibration_error = Some(format!(
+                        "Couldn't save which display the calibration belongs to. Select Check again, then try again. ({error})"
+                    ));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Checks whether `monitor` has a different shape from the picture `screen` was calibrated on.
+    pub(crate) fn shape_differs(&self, screen: u8, monitor: &MonitorKey) -> bool {
+        self.picture_aspects.get(&screen).is_some_and(|picture| {
+            (aspect(monitor) / picture - 1.0).abs() > MEASURED_ASPECT_TOLERANCE
+        })
+    }
+
+    /// What Setup asks about `display`, which no screen is linked to.
+    pub(crate) fn unlinked(&self, display: &MonitorInfo, cx: &App) -> Unlinked {
+        let attached = self.monitors.read(cx).monitors();
+        Unlinked::new(&self.saved_calibration_ids, &self.calibrations, |lost| {
+            reshaped_screen(&self.links, attached, lost, display)
+        })
     }
 
     /// Puts an earlier calibration back, then rereads the calibrations. The hub reloads the
@@ -196,130 +353,282 @@ impl Workspace {
     }
 }
 
-fn calibration_assignments(
-    state: config::UiState,
-    saved_calibration_ids: &[u8],
-) -> HashMap<MonitorKey, u8> {
-    let mut candidates = HashMap::new();
-    for entry in state.calibration_screens {
-        let mut monitor = entry.monitor;
-        let exact = monitor.name.take().is_none();
-        let screen = Some(entry.screen_id);
-        candidates
-            .entry(monitor)
-            .and_modify(|(existing, has_exact): &mut (Option<u8>, bool)| {
-                if exact && !*has_exact {
-                    *existing = screen;
-                    *has_exact = true;
-                } else if exact == *has_exact && *existing != screen {
-                    *existing = None;
-                }
-            })
-            .or_insert((screen, exact));
+/// The largest relative difference between two resolutions' aspect ratios that rounding
+/// explains, such as 1366 × 768 against 1920 × 1080.
+const ROUNDED_ASPECT_TOLERANCE: f64 = 0.005;
+/// The same for the shape of a calibrated picture, which is measured and carries that error.
+const MEASURED_ASPECT_TOLERANCE: f64 = 0.05;
+
+/// A saved link to rewrite: what was read, and what replaces it.
+struct Relink {
+    from: MonitorScreen,
+    to: MonitorScreen,
+}
+
+fn aspect(monitor: &MonitorKey) -> f64 {
+    f64::from(monitor.width) / f64::from(monitor.height)
+}
+
+fn same_shape(a: &MonitorKey, b: &MonitorKey) -> bool {
+    (aspect(a) / aspect(b) - 1.0).abs() < ROUNDED_ASPECT_TOLERANCE
+}
+
+/// Width over height of the picture a screen was calibrated on.
+fn picture_aspect(calibration: &ScreenCalibration<f32>) -> Option<f64> {
+    let [top_left, top_right, bottom_left, bottom_right] = calibration.bounds()?;
+    let width = (top_right - top_left).norm() + (bottom_right - bottom_left).norm();
+    let height = (bottom_left - top_left).norm() + (bottom_right - top_right).norm();
+    Some(f64::from(width / height))
+}
+
+fn same_place(a: &MonitorKey, b: &MonitorKey) -> bool {
+    (a.x, a.y, a.width, a.height) == (b.x, b.y, b.width, b.height)
+}
+
+/// The display name a link was saved under. Older settings files keep it in the key.
+fn saved_name(link: &MonitorScreen) -> Option<&str> {
+    link.display
+        .as_deref()
+        .or(link.monitor.name.as_deref())
+        .filter(|name| !name.is_empty())
+}
+
+/// Checks whether `link` was saved on the port that `display` is on.
+fn same_port(link: &MonitorScreen, display: &MonitorInfo) -> bool {
+    match &display.device_path {
+        Some(path) => link.device_path.as_ref() == Some(path),
+        None => display.os_name.is_some() && link.display == display.os_name,
     }
-    candidates
-        .into_iter()
-        .filter_map(|(monitor, (screen, _))| {
-            screen
-                .filter(|screen| saved_calibration_ids.contains(screen))
-                .map(|screen| (monitor, screen))
-        })
-        .collect()
+}
+
+/// The one item of `items`, or `None` when there are none or several.
+fn only<T>(mut items: impl Iterator<Item = T>) -> Option<T> {
+    let first = items.next()?;
+    items.next().is_none().then_some(first)
+}
+
+/// The one candidate of the highest rank.
+fn only_best<R: Ord>(
+    candidates: impl Iterator<Item = usize> + Clone,
+    rank: impl Fn(usize) -> R,
+) -> Option<usize> {
+    let top = candidates.clone().map(&rank).max()?;
+    only(candidates.filter(|&index| rank(index) == top))
+}
+
+/// Gives each display the link that names its monitor, if the picture keeps its shape. Monitors
+/// that share an identity are told apart by their port, then their name, then their place.
+///
+/// After `OutputConfigurationStore::findOutputIndex` in `KWin`.
+fn claim_by_identity(
+    links: &[MonitorScreen],
+    attached: &[MonitorInfo],
+    claims: &mut [Option<usize>],
+) {
+    #[derive(Clone, Copy)]
+    enum By {
+        Identity,
+        DevicePath,
+        Name,
+        Place,
+    }
+    for by in [By::Identity, By::DevicePath, By::Name, By::Place] {
+        for (number, display) in attached.iter().enumerate() {
+            if claims[number].is_some() || display.identity.is_none() {
+                continue;
+            }
+            let twins = || {
+                attached
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, other)| other.identity == display.identity)
+            };
+            let candidates = (0..links.len()).filter(|&index| {
+                links[index].identity == display.identity
+                    && same_shape(&links[index].monitor, &display.key)
+                    && !claims.contains(&Some(index))
+            });
+            let claim = match by {
+                By::Identity => only(candidates).filter(|_| twins().count() == 1),
+                By::DevicePath => only(candidates.filter(|&index| {
+                    display.device_path.is_some() && links[index].device_path == display.device_path
+                })),
+                By::Name => only(candidates.filter(|&index| {
+                    display.os_name.is_some() && links[index].display == display.os_name
+                })),
+                By::Place => only(
+                    candidates.filter(|&index| same_place(&links[index].monitor, &display.key)),
+                )
+                .filter(|_| {
+                    let here = twins().filter(|(other, info)| {
+                        claims[*other].is_none() && same_place(&info.key, &display.key)
+                    });
+                    here.count() == 1
+                }),
+            };
+            claims[number] = claim;
+        }
+    }
+}
+
+/// Gives the displays that are still without a link the one saved for their place without an
+/// identity: under their name first, then under none or that of a display that is not attached,
+/// if no other display is in that place. A platform that tells nothing about a display takes
+/// whatever was saved for its place.
+fn claim_by_place(links: &[MonitorScreen], attached: &[MonitorInfo], claims: &mut [Option<usize>]) {
+    for by_name in [true, false] {
+        for (number, display) in attached.iter().enumerate() {
+            if claims[number].is_some() {
+                continue;
+            }
+            let here =
+                (0..links.len()).filter(|&index| same_place(&links[index].monitor, &display.key));
+            let claim = if display.os_name.is_none() && display.identity.is_none() {
+                only_best(here, |index| {
+                    let link = &links[index];
+                    (
+                        link.display.is_none() && link.identity.is_none(),
+                        link.monitor.name.is_none(),
+                    )
+                })
+            } else {
+                let old = here.filter(|&index| {
+                    links[index].identity.is_none() && !claims.contains(&Some(index))
+                });
+                if by_name {
+                    only(old.filter(|&index| {
+                        display.os_name.is_some()
+                            && saved_name(&links[index]) == display.os_name.as_deref()
+                    }))
+                } else {
+                    let alone = attached
+                        .iter()
+                        .filter(|other| same_place(&other.key, &display.key))
+                        .count()
+                        == 1;
+                    let unclaimed_name = old.filter(|&index| {
+                        saved_name(&links[index]).is_none_or(|name| {
+                            attached
+                                .iter()
+                                .all(|other| other.os_name.as_deref() != Some(name))
+                        })
+                    });
+                    only_best(unclaimed_name, |index| links[index].monitor.name.is_none())
+                        .filter(|_| alone)
+                }
+            };
+            claims[number] = claim;
+        }
+    }
+}
+
+/// Links the attached displays to calibrated screens. The second value lists the saved links to
+/// rewrite, so that each records its display's monitor, place, and name.
+fn calibration_assignments(
+    links: &[MonitorScreen],
+    attached: &[MonitorInfo],
+    saved_calibration_ids: &[u8],
+) -> (HashMap<DisplayId, u8>, Vec<Relink>) {
+    let mut claims = vec![None; attached.len()];
+    claim_by_identity(links, attached, &mut claims);
+    claim_by_place(links, attached, &mut claims);
+
+    let mut assignments = HashMap::new();
+    let mut relinks = Vec::new();
+    for (display, claim) in attached.iter().zip(claims) {
+        let Some(index) = claim else {
+            continue;
+        };
+        let link = &links[index];
+        if !saved_calibration_ids.contains(&link.screen_id) {
+            continue;
+        }
+        assignments.insert(display.id, link.screen_id);
+        let new = display.link(link.screen_id);
+        // A name alone never replaces what was saved with a link.
+        let learned = display.identity.is_some()
+            || (display.os_name.is_some() && link.display.is_none() && link.identity.is_none());
+        if learned && new != *link {
+            relinks.push(Relink {
+                from: link.clone(),
+                to: new,
+            });
+        }
+    }
+    (assignments, relinks)
+}
+
+/// Applies `relinks` to the links that are still as they were read.
+fn rewrite(links: &mut [MonitorScreen], relinks: &[Relink]) {
+    for relink in relinks {
+        if let Some(link) = links.iter_mut().find(|link| **link == relink.from) {
+            *link = relink.to.clone();
+        }
+    }
+}
+
+/// The screen among `lost` that was calibrated on `display`'s monitor, when its shape has changed
+/// since. `None` when the monitor can't be told from another.
+fn reshaped_screen(
+    links: &[MonitorScreen],
+    attached: &[MonitorInfo],
+    lost: &[u8],
+    display: &MonitorInfo,
+) -> Option<u8> {
+    display.identity.as_ref()?;
+    let twins = attached
+        .iter()
+        .filter(|other| other.identity == display.identity)
+        .count();
+    let changed = links.iter().filter(|link| {
+        link.identity == display.identity
+            && lost.contains(&link.screen_id)
+            && !same_shape(&link.monitor, &display.key)
+    });
+    only(changed.filter(|link| twins == 1 || same_port(link, display))).map(|link| link.screen_id)
+}
+
+/// The attached display linked to screen `id`, with its index in the display list.
+pub(crate) fn linked_display<'a>(
+    monitors: &'a [MonitorInfo],
+    calibrations: &HashMap<DisplayId, u8>,
+    id: u8,
+) -> Option<(usize, &'a MonitorInfo)> {
+    monitors
+        .iter()
+        .enumerate()
+        .find(|(_, monitor)| calibrations.get(&monitor.id) == Some(&id))
+}
+
+/// What Setup asks about a display that no screen is linked to.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Unlinked {
+    /// Every calibrated screen has its display, so this one is new.
+    New,
+    /// This display's monitor was calibrated as this screen, at another shape.
+    Reshaped(u8),
+    /// These calibrated screens have no display, and any of them could be this one.
+    Lost(Vec<u8>),
+}
+
+impl Unlinked {
+    pub(crate) fn new(
+        saved: &[u8],
+        calibrations: &HashMap<DisplayId, u8>,
+        reshaped: impl FnOnce(&[u8]) -> Option<u8>,
+    ) -> Self {
+        let lost: Vec<u8> = saved
+            .iter()
+            .copied()
+            .filter(|id| !calibrations.values().any(|linked| linked == id))
+            .collect();
+        if lost.is_empty() {
+            Self::New
+        } else {
+            reshaped(&lost).map_or(Self::Lost(lost), Self::Reshaped)
+        }
+    }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn monitor() -> MonitorKey {
-        MonitorKey {
-            name: None,
-            x: 0,
-            y: 0,
-            width: 1920,
-            height: 1080,
-        }
-    }
-
-    #[test]
-    fn saved_calibration_does_not_require_or_infer_monitor_assignment() {
-        let assignments = calibration_assignments(config::UiState::default(), &[0]);
-        assert_eq!(assignments.get(&monitor()), None);
-    }
-
-    #[test]
-    fn explicit_assignment_requires_valid_saved_screen() {
-        let mut state = config::UiState::default();
-        state.remember_calibration_screen(monitor(), 2);
-        assert_eq!(
-            calibration_assignments(state.clone(), &[2]).get(&monitor()),
-            Some(&2)
-        );
-        assert_eq!(calibration_assignments(state, &[0]).get(&monitor()), None);
-    }
-
-    #[test]
-    fn legacy_named_assignment_matches_current_gpui_identity() {
-        let mut state = config::UiState::default();
-        let mut legacy = monitor();
-        legacy.name = Some("Display".into());
-        state.remember_calibration_screen(legacy, 2);
-        assert_eq!(
-            calibration_assignments(state, &[2]).get(&monitor()),
-            Some(&2)
-        );
-    }
-
-    #[test]
-    fn conflicting_legacy_assignments_remain_unknown() {
-        let mut state = config::UiState::default();
-        let mut first = monitor();
-        first.name = Some("First".into());
-        let mut second = monitor();
-        second.name = Some("Second".into());
-        state.remember_calibration_screen(first, 1);
-        state.remember_calibration_screen(second, 2);
-        assert_eq!(
-            calibration_assignments(state, &[1, 2]).get(&monitor()),
-            None
-        );
-    }
-
-    #[test]
-    fn current_assignment_takes_precedence_over_legacy_in_either_order() {
-        let mut state = config::UiState::default();
-        let mut legacy = monitor();
-        legacy.name = Some("Legacy".into());
-        state.remember_calibration_screen(legacy, 1);
-        state.remember_calibration_screen(monitor(), 2);
-        assert_eq!(
-            calibration_assignments(state.clone(), &[1, 2]).get(&monitor()),
-            Some(&2)
-        );
-        state.calibration_screens.reverse();
-        assert_eq!(
-            calibration_assignments(state, &[1, 2]).get(&monitor()),
-            Some(&2)
-        );
-    }
-
-    #[test]
-    fn missing_current_assignment_does_not_revive_legacy_assignment() {
-        let mut state = config::UiState::default();
-        let mut legacy = monitor();
-        legacy.name = Some("Legacy".into());
-        state.remember_calibration_screen(legacy, 1);
-        state.remember_calibration_screen(monitor(), 2);
-        assert_eq!(calibration_assignments(state, &[1]).get(&monitor()), None);
-    }
-
-    #[test]
-    fn legacy_assignment_does_not_follow_changed_bounds() {
-        let mut state = config::UiState::default();
-        let mut legacy = monitor();
-        legacy.name = Some("Legacy".into());
-        legacy.x += 1920;
-        state.remember_calibration_screen(legacy, 2);
-        assert_eq!(calibration_assignments(state, &[2]).get(&monitor()), None);
-    }
-}
+mod tests;

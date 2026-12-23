@@ -1,7 +1,4 @@
-//! The attached displays, the one the user picked, and the keys that identify a display across
-//! launches.
-
-use std::rc::Rc;
+//! The attached displays, the one the user picked, and what is saved about them across launches.
 
 use gpui::{
     App, Context, DisplayId, PlatformDisplay, Subscription, WindowBounds, WindowKind, WindowOptions,
@@ -9,16 +6,18 @@ use gpui::{
 use odyssey_hub_common::config::{self, MonitorKey};
 
 use super::monitor_layout::{MonitorInfo, resolve_selected};
+use super::platform;
 use crate::runtime;
 use crate::ui_state::UiStateWriter;
 
-/// Identity of a display, from the logical bounds GPUI reports.
+/// The place and size of a display, which saved settings are filed under.
 ///
 /// GPUI exposes neither a display's name nor its scale factor, so the key is in
 /// logical pixels with no name. Physical pixels would need the scale of a window
 /// already on that display, which would make the key change when a window
 /// opens there. Callers that need physical pixels use their own window's scale.
-pub(crate) fn monitor_key_of(display: &dyn PlatformDisplay) -> MonitorKey {
+/// Two displays can share a key, so it does not tell attached displays apart.
+fn monitor_key_of(display: &dyn PlatformDisplay) -> MonitorKey {
     let bounds = display.bounds();
     MonitorKey {
         name: None,
@@ -29,11 +28,20 @@ pub(crate) fn monitor_key_of(display: &dyn PlatformDisplay) -> MonitorKey {
     }
 }
 
-/// The attached display that `key` identifies, if it is still attached.
-pub(crate) fn display_for_key(key: &MonitorKey, cx: &App) -> Option<Rc<dyn PlatformDisplay>> {
-    cx.displays()
-        .into_iter()
-        .find(|display| monitor_key_of(display.as_ref()) == *key)
+pub(super) fn monitor_info(display: &dyn PlatformDisplay, primary: bool) -> MonitorInfo {
+    let platform::SystemNames {
+        os_name,
+        identity,
+        device_path,
+    } = platform::identify(display);
+    MonitorInfo {
+        id: display.id(),
+        key: monitor_key_of(display),
+        primary,
+        os_name,
+        identity,
+        device_path,
+    }
 }
 
 /// Options for a borderless window covering `display`.
@@ -48,16 +56,10 @@ pub(crate) fn fullscreen_options(display: &dyn PlatformDisplay, kind: WindowKind
 }
 
 fn enumerate_monitors(cx: &App) -> Vec<MonitorInfo> {
-    let primary = cx
-        .primary_display()
-        .map(|display| monitor_key_of(display.as_ref()));
+    let primary = cx.primary_display().map(|display| display.id());
     cx.displays()
         .iter()
-        .map(|display| {
-            let key = monitor_key_of(display.as_ref());
-            let primary = primary.as_ref() == Some(&key);
-            MonitorInfo { key, primary }
-        })
+        .map(|display| monitor_info(display.as_ref(), primary == Some(display.id())))
         .collect()
 }
 
@@ -65,11 +67,13 @@ fn enumerate_monitors(cx: &App) -> Vec<MonitorInfo> {
 /// persistence queue. Share it as an `Entity`.
 pub(crate) struct MonitorSelection {
     monitors: Vec<MonitorInfo>,
-    chosen: Option<MonitorKey>,
+    /// The display picked while it stays attached.
+    chosen: Option<DisplayId>,
+    /// Where the picked display was, which finds it again after a restart or reconnection.
+    remembered: Option<MonitorKey>,
     writer: UiStateWriter,
     _displays: Option<Subscription>,
 }
-
 impl MonitorSelection {
     /// Tracks the attached displays (including hot-plug) and restores the
     /// display the user picked last time.
@@ -91,8 +95,8 @@ impl MonitorSelection {
             };
             let _ = this.update(cx, |selection, cx| {
                 // A click that lands before the file loads wins over the stale value.
-                if selection.chosen.is_none() && remembered.is_some() {
-                    selection.chosen = remembered;
+                if selection.remembered.is_none() && remembered.is_some() {
+                    selection.remembered = remembered;
                     cx.notify();
                 }
             });
@@ -102,6 +106,7 @@ impl MonitorSelection {
         Self {
             monitors: enumerate_monitors(cx),
             chosen: None,
+            remembered: None,
             writer: cx.global::<UiStateWriter>().clone(),
             _displays: Some(displays),
         }
@@ -121,24 +126,26 @@ impl MonitorSelection {
 
     /// Index into [`Self::monitors`] of the selected monitor, if any are attached.
     pub(crate) fn selected(&self) -> Option<usize> {
-        resolve_selected(&self.monitors, self.chosen.as_ref())
+        resolve_selected(&self.monitors, self.chosen, self.remembered.as_ref())
     }
 
-    pub(crate) fn selected_key(&self) -> Option<MonitorKey> {
-        Some(self.monitors.get(self.selected()?)?.key.clone())
+    pub(crate) fn selected_monitor(&self) -> Option<&MonitorInfo> {
+        self.monitors.get(self.selected()?)
     }
 
     /// The GPUI display of the selected monitor, for placing windows on it.
-    pub(crate) fn selected_display(&self, cx: &App) -> Option<DisplayId> {
-        Some(display_for_key(&self.selected_key()?, cx)?.id())
+    pub(crate) fn selected_display(&self) -> Option<DisplayId> {
+        Some(self.selected_monitor()?.id)
     }
 
     /// Selects the monitor at `index` and remembers it across launches.
     pub(crate) fn select(&mut self, index: usize, cx: &mut Context<Self>) {
-        let Some(key) = self.monitors.get(index).map(|m| m.key.clone()) else {
+        let Some(monitor) = self.monitors.get(index) else {
             return;
         };
-        self.chosen = Some(key.clone());
+        let key = monitor.key.clone();
+        self.chosen = Some(monitor.id);
+        self.remembered = Some(key.clone());
         cx.notify();
 
         // Queue at the click, before spawning a waiter. The shared writer

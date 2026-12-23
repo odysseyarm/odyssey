@@ -131,7 +131,7 @@ impl ScreensView {
             .read(cx)
             .monitors()
             .iter()
-            .position(|monitor| workspace.calibrations.get(&monitor.key) == Some(&id));
+            .position(|monitor| workspace.calibrations.get(&monitor.id) == Some(&id));
         match display {
             Some(index) => format!("{} · Display {}", screen_label(id), index + 1),
             None => screen_label(id),

@@ -29,7 +29,7 @@ impl HomeView {
     fn unfollowed_screen(&self, cx: &Context<Self>) -> Option<u32> {
         let groups = self.screen_groups.read(cx);
         let reply = groups.tracker()?;
-        let key = self.selection.read(cx).selected_key()?;
+        let key = self.selection.read(cx).selected_display()?;
         let screen = *self.workspace.read(cx).calibrations.get(&key)?;
         // The hub loads a new calibration a moment after it is saved.
         let known = groups.screens()?.iter().any(|(id, _)| *id == screen);

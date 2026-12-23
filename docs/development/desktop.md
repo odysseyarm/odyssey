@@ -41,6 +41,8 @@ Calibration and Zero tracker open from Setup and have no sidebar entry. Manual c
 
 A screen group has a name, one marker power and the calibrated screens played on together. Every tracker shares the same groups. Each tracker saves which group it follows. A group has an exposure and gain that every tracker shares, and a tracker can save different ones for itself. It tracks only the screens in that group, with one exposure and gain, so aiming at another screen in the group doesn't change its camera settings.
 
+Arrange the markers differently on each screen in a group, so that the tracker can tell the screens apart. [Placement for several screens](../../crates/odyssey-autocalib/MARKERS.md#placement-for-several-screens) has the rules.
+
 When calibrating a screen, select the power your markers use: **Low power** with two wires connected, or **High power** with the third wire connected too. Use these names everywhere, and leave the wiring to the question mark beside the choice. Desk and TV setups start with low power selected; projectors start with high power selected. These are suggestions, not wiring detection.
 
 The hub keeps groups and calibrations consistent:

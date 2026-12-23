@@ -240,6 +240,8 @@ fn monitor_tile(
         .gap_0p5()
         .text_center()
         .cursor_pointer()
+        // A tile under this one must not take the same click.
+        .occlude()
         .hover(move |s| s.bg(hover_bg).border_color(hover_border))
         .on_click(move |_, _, cx| select(cx))
         .child(

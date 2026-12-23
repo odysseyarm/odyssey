@@ -9,13 +9,19 @@ use std::time::Duration;
 
 use bevy::prelude::Resource;
 use futures::StreamExt as _;
+use odyssey_common::MAX_SCREEN_ID;
 use odyssey_hub_client::client::{Client, ClientError};
 use odyssey_hub_client::tracking_history::TrackingHistory;
 use odyssey_hub_common::ScreenInfo;
 use odyssey_hub_common::device::Device;
 use odyssey_hub_common::events::{DeviceEvent, DeviceEventKind, Event, TrackingEvent};
+use odyssey_hub_server_interface::Vector2;
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
+use tonic::Code;
+
+/// Number of screen ids.
+pub(crate) const SCREENS: usize = MAX_SCREEN_ID as usize + 1;
 
 pub(crate) type Uuid = [u8; 6];
 
@@ -32,62 +38,87 @@ pub(crate) enum Update {
     Online,
     Offline,
     Devices(Vec<Device>),
-    /// `None` while the screen is not calibrated.
-    Screen(Option<ScreenInfo>),
+    /// Every screen by id, `None` while it is not calibrated.
+    Screens([Option<ScreenInfo>; SCREENS]),
     Tracking(Uuid, TrackingEvent),
     /// The tracking event from the moment the trigger broke.
     Shot(Uuid, TrackingEvent),
+    /// A zero ended, and `true` means that it worked.
+    Zeroed(Uuid, bool),
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Request {
+    /// Zeroes a tracker from its report of aiming at the center of the screen.
+    Zero(Uuid, TrackingEvent),
+    ResetZero(Uuid),
 }
 
 #[derive(Resource)]
-pub(crate) struct Link(Mutex<Receiver<Update>>);
+pub(crate) struct Link {
+    updates: Mutex<Receiver<Update>>,
+    requests: mpsc::UnboundedSender<Request>,
+}
 
 impl Link {
     pub(crate) fn open() -> std::io::Result<Self> {
         let (updates, receiver) = channel();
+        let (requests, asked) = mpsc::unbounded_channel();
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .enable_all()
             .build()?;
         std::thread::Builder::new()
             .name("hub-link".into())
-            .spawn(move || runtime.block_on(run(updates)))?;
-        Ok(Self(Mutex::new(receiver)))
+            .spawn(move || runtime.block_on(run(updates, asked)))?;
+        Ok(Self {
+            updates: Mutex::new(receiver),
+            requests,
+        })
+    }
+
+    pub(crate) fn request(&self, request: Request) {
+        let _ = self.requests.send(request);
     }
 
     pub(crate) fn drain(&self) -> Vec<Update> {
-        self.0
+        self.updates
             .lock()
             .map_or_else(|_| Vec::new(), |updates| updates.try_iter().collect())
     }
 }
 
-async fn run(updates: Sender<Update>) {
+async fn run(updates: Sender<Update>, mut requests: mpsc::UnboundedReceiver<Request>) {
     loop {
-        if let Err(error) = session(&updates).await {
+        if let Err(error) = session(&updates, &mut requests).await {
             bevy::log::debug!("hub session ended: {error}");
         }
         if updates.send(Update::Offline).is_err() {
             return;
         }
         tokio::time::sleep(RETRY).await;
+        // A zero asked for while disconnected must not happen later, aimed somewhere else.
+        while requests.try_recv().is_ok() {}
     }
 }
 
 struct Track {
+    device: Device,
     history: TrackingHistory,
     delay_ms: u16,
     /// Dropping it ends the shot delay subscription.
     _delay: JoinSet<()>,
 }
 
-async fn session(updates: &Sender<Update>) -> Result<(), ClientError> {
+async fn session(
+    updates: &Sender<Update>,
+    requests: &mut mpsc::UnboundedReceiver<Request>,
+) -> Result<(), ClientError> {
     let client = Client::connect().await?;
     let mut lists = pin!(client.subscribe_device_list().await?);
     let mut events = client.subscribe_events().await?;
     let (delay_sender, mut delays) = mpsc::unbounded_channel();
     let mut tracks: HashMap<Uuid, Track> = HashMap::new();
-    let mut screen = 0;
     let mut poll = tokio::time::interval(SCREEN_POLL);
     let _ = updates.send(Update::Online);
     loop {
@@ -97,6 +128,7 @@ async fn session(updates: &Sender<Update>) -> Result<(), ClientError> {
                 tracks.retain(|uuid, _| list.iter().any(|device| device.uuid == *uuid));
                 for device in &list {
                     tracks.entry(device.uuid).or_insert_with(|| Track {
+                        device: device.clone(),
                         history: TrackingHistory::new(HISTORY),
                         delay_ms: 0,
                         _delay: follow_delay(&client, device, &delay_sender),
@@ -114,10 +146,6 @@ async fn session(updates: &Sender<Update>) -> Result<(), ClientError> {
                         if tracking.timestamp != 0 {
                             track.history.push(tracking);
                         }
-                        if let Ok(id) = u8::try_from(tracking.screen_id) && id != screen {
-                            screen = id;
-                            poll.reset_immediately();
-                        }
                         Update::Tracking(device.uuid, tracking)
                     }
                     DeviceEventKind::ImpactEvent(impact) => {
@@ -126,6 +154,7 @@ async fn session(updates: &Sender<Update>) -> Result<(), ClientError> {
                         let Some(aimed) = track.history.get_closest(at) else { continue };
                         Update::Shot(device.uuid, aimed)
                     }
+                    DeviceEventKind::ZeroResult(worked) => Update::Zeroed(device.uuid, worked),
                     _ => continue,
                 }
             }
@@ -135,12 +164,44 @@ async fn session(updates: &Sender<Update>) -> Result<(), ClientError> {
                 }
                 continue;
             }
-            _ = poll.tick() => Update::Screen(client.get_screen_info_by_id(screen).await.ok()),
+            Some(request) = requests.recv() => {
+                let (Request::Zero(uuid, _) | Request::ResetZero(uuid)) = request;
+                let Some(track) = tracks.get(&uuid) else { continue };
+                let device = client.device(track.device.clone());
+                let sent = match request {
+                    Request::Zero(_, aimed) => {
+                        device.rezero(Vector2 { x: 0.5, y: 0.5 }, Some(aimed)).await
+                    }
+                    Request::ResetZero(_) => device.reset_zero().await,
+                };
+                let Err(error) = sent else { continue };
+                bevy::log::warn!("could not zero {uuid:02x?}: {error}");
+                Update::Zeroed(uuid, false)
+            }
+            _ = poll.tick() => Update::Screens(screens(&client).await?),
         };
         if updates.send(update).is_err() {
             return Ok(());
         }
     }
+}
+
+async fn screens(client: &Client) -> Result<[Option<ScreenInfo>; SCREENS], ClientError> {
+    let mut screens = [const { None }; SCREENS];
+    for (id, screen) in (0..).zip(&mut screens) {
+        *screen = match client.get_screen_info_by_id(id).await {
+            Ok(info) => Some(info),
+            Err(ClientError::Rpc(error)) => {
+                let status = error.into_status();
+                match status.code() {
+                    Code::NotFound | Code::FailedPrecondition => None,
+                    _ => return Err(status.into()),
+                }
+            }
+            Err(error) => return Err(error),
+        };
+    }
+    Ok(screens)
 }
 
 fn follow_delay(

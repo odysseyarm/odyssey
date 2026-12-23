@@ -6,6 +6,7 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 
 use gpui::{AppContext as _, Context, Entity, Task};
+use odyssey_hub_common::config;
 use semver::Version;
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
@@ -15,6 +16,9 @@ use super::download;
 use super::failure::{Failure, Reason};
 use super::library::{self, Installed, rename_fs};
 use super::list::{Build, Listed};
+use crate::components::screen_picker::MonitorInfo;
+use crate::ui_state::UiStateWriter;
+use crate::workspace::WorkspaceHandle;
 use crate::{paths, runtime};
 
 #[derive(Debug)]
@@ -91,6 +95,8 @@ pub(crate) struct Games {
     pub jobs: BTreeMap<String, Running>,
     pub failures: HashMap<String, (Action, Failure)>,
     pub file: FileStep,
+    /// The screen chosen last for each game, by game id.
+    screens: BTreeMap<String, u8>,
     listing: Option<Task<()>>,
 }
 
@@ -177,6 +183,21 @@ impl Games {
             })
             .detach();
         }
+        let remembered =
+            runtime::spawn(async { config::ui_state_async().await.into_value().game_screens });
+        cx.spawn(async move |this, cx| {
+            let Ok(remembered) = remembered.await else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                // A choice made before the file loads wins over the saved one.
+                for (game, screen) in remembered {
+                    this.screens.entry(game).or_insert(screen);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
         Self {
             installed: root.is_none().then(Vec::new),
             root,
@@ -185,6 +206,7 @@ impl Games {
             failures: HashMap::new(),
             file: FileStep::Idle,
             listing: None,
+            screens: BTreeMap::new(),
         }
     }
 
@@ -375,12 +397,47 @@ impl Games {
         cx.notify();
     }
 
+    /// The screen `game` starts on: the one chosen for it last if it is still calibrated, or else
+    /// the first calibrated one.
+    pub(crate) fn screen_for(&self, game: &str, calibrated: &[u8]) -> Option<u8> {
+        self.screens
+            .get(game)
+            .filter(|screen| calibrated.contains(screen))
+            .or(calibrated.first())
+            .copied()
+    }
+
+    pub(crate) fn choose_screen(&mut self, game: &str, screen: u8, cx: &mut Context<Self>) {
+        self.screens.insert(game.to_owned(), screen);
+        let game = game.to_owned();
+        let save = cx.global::<UiStateWriter>().update(move |state| {
+            state.game_screens.insert(game, screen);
+        });
+        cx.spawn(async move |_, _| {
+            if let Err(error) = save.await {
+                tracing::warn!("Failed to save UI state: {error:?}");
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// The arguments that tell `game` which screen to use and which display to open on.
+    fn launch_arguments(&self, game: &str, cx: &Context<Self>) -> Vec<String> {
+        let workspace = cx.global::<WorkspaceHandle>().0.read(cx);
+        let Some(screen) = self.screen_for(game, &workspace.saved_calibration_ids) else {
+            return Vec::new();
+        };
+        let display = workspace.display_of_screen(screen, cx);
+        screen_arguments(screen, display.map(|(_, display)| display))
+    }
+
     pub(crate) fn play(&mut self, id: &str, cx: &mut Context<Self>) {
         let Some(game) = self.installed_game(id).cloned() else {
             return;
         };
         self.failures.remove(id);
-        match library::launch(&game) {
+        match library::launch(&game, &self.launch_arguments(id, cx)) {
             Ok(crash) => cx
                 .spawn(async move |this, cx| {
                     let Ok(status) = crash.await else {
@@ -542,5 +599,50 @@ impl Games {
             });
         })
         .detach();
+    }
+}
+
+fn screen_arguments(screen: u8, display: Option<&MonitorInfo>) -> Vec<String> {
+    let mut arguments = vec!["--odyssey-screen".to_owned(), screen.to_string()];
+    if let Some(name) = display.and_then(|display| display.os_name.clone()) {
+        arguments.extend(["--odyssey-display".to_owned(), name]);
+    }
+    arguments
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::DisplayId;
+    use odyssey_hub_common::config::MonitorKey;
+
+    use super::*;
+    use crate::workspace::linked_display;
+
+    #[test]
+    fn each_screen_names_its_own_display_among_displays_of_equal_bounds() {
+        let monitor = |id, port: &str| MonitorInfo {
+            id: DisplayId::new(id),
+            key: MonitorKey {
+                name: None,
+                x: 0,
+                y: 0,
+                width: 1920,
+                height: 1080,
+            },
+            primary: false,
+            os_name: Some(port.into()),
+            identity: None,
+            device_path: None,
+        };
+        let monitors = [monitor(1, "DP-1"), monitor(2, "DP-2")];
+        let links = HashMap::from([(DisplayId::new(1), 0), (DisplayId::new(2), 1)]);
+        for (screen, port) in [(0, Some("DP-1")), (1, Some("DP-2")), (2, None)] {
+            let display = linked_display(&monitors, &links, screen).map(|(_, display)| display);
+            let mut expected = vec!["--odyssey-screen".to_owned(), screen.to_string()];
+            if let Some(port) = port {
+                expected.extend(["--odyssey-display".to_owned(), port.to_owned()]);
+            }
+            assert_eq!(screen_arguments(screen, display), expected);
+        }
     }
 }

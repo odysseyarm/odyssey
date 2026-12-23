@@ -66,9 +66,38 @@ moves the ATS, so a player leans with the ATS to look around an object.
 - ParaLXR follows the ATS, not the player's head. Write "Lean with your ATS", and
   never ask the player to move only their head.
 - While a player aims, their eye is on the sight line, behind the gun. Take the
-  line from [`aim_pose`](../sdk/coordinate-systems.md#aim-pose), draw the scene for
-  that point, and let the player adjust its distance from the ATS.
-- Build the projection from that point through the four corners of the calibrated
+  line from [`aim_pose`](../sdk/coordinate-systems.md#aim-pose) and draw the scene for
+  that point. Put the eye 60 cm behind the sights by default (starting value), and let
+  the player adjust the distance. At the sights themselves, the view would swing
+  whenever the player turns the ATS to aim elsewhere.
+- Keep the view at rest while the measured point stays within 4 cm per meter to the
+  screen (starting value, tuned on synthetic marker noise). Tracking noise moves that
+  point far more than it moves the aimpoint, and following it shakes the scene.
+- Average the measured point before you compare it with that distance, which is the
+  slack. Use an exponential average with a time constant of 0.14 s (starting value).
+  Compare the view with the average, never with a single report.
+- Start to glide when the average is farther from the view than the slack. Continue
+  until the average is within 20% of the slack (starting value). A view that stops at
+  the edge of the slack soon has to start again.
+- Glide with a critically damped spring, so that the view starts and stops without a
+  jerk. Use an angular frequency of 8 rad/s, which makes a glide of about a quarter of
+  a second (starting value). Step the average and the spring with their exponential
+  solutions, so that the motion does not depend on the frame rate. With `dt` as the
+  frame time in seconds, run the first line in every frame and the rest while the view
+  glides:
+
+  ```text
+  average += (report - average) * (1 - exp(-7 * dt))
+  offset = view - average
+  push = (velocity + 8 * offset) * dt
+  view = average + (offset + push) * exp(-8 * dt)
+  velocity = (velocity - 8 * push) * exp(-8 * dt)
+  ```
+
+  Set the velocity to zero while the view rests.
+- The price of a steady view is delay. Following a lean takes about 0.8 s instead of
+  0.4 s, measured on synthetic noise as the time to cover 80% of a 25 cm lean at 2 m.
+- Build the projection from the view point through the four corners of the calibrated
   screen. The camera always faces straight at the glass. Turning it toward the
   player's aim breaks the effect.
 - A point on the glass must stay at the same pixel wherever the ATS is. Test this.
@@ -82,6 +111,44 @@ moves the ATS, so a player leans with the ATS to look around an object.
   its edge. Tracking can continue for seconds after a player lowers the gun, and the
   point behind a lowered gun is not their eye. Hold the view still until they aim
   again, and return it to the center after 5 seconds (starting value).
+
+## Ranges
+
+- Give targets their real size and distance in meters. Draw them from the player's eye by
+  default, so that a target covers the same angle as a real one.
+- Keep the lanes flat and the backstop plain, so that a player finds the target and their
+  hits at once.
+- Attach a hole to the target it hit, in the color of the tracker that fired.
+- Delay a zero that starts with a shot by 3 seconds (starting value), so that the player
+  has time to aim at the center again.
+- Let the player hide every control, and keep one small button that brings them back.
+
+## Screens
+
+A computer can have several calibrated screens, and each screen can run its own game. A
+game plays on one screen.
+
+- Choose the screen in this order: the `--odyssey-screen <id>` argument, the only
+  calibrated screen, and then the player's answer to "Which screen is this game on?".
+  Label the ids 0 to 5 "Screen 1" to "Screen 6", as Odyssey Desktop does. Never choose
+  from the first aim.
+- Take the answer from the mouse or the keyboard. Do not take it from a shot, because no
+  aim can be trusted before the choice.
+- Remember the answer, let the player change it, and use it only while that screen is
+  calibrated. The argument wins over the answer and is not saved.
+- Stay on the screen in play while it is calibrated, so that a calibration that appears
+  does not interrupt a round. Ask again only when that screen loses its calibration and
+  several others remain.
+- When the argument names a screen without a calibration, say that this screen is not
+  calibrated and keep checking. Do not use another screen instead.
+- Treat a tracker that aims at another screen as not aimed at this one: no crosshair, no
+  hit, no menu press, and no effect on the view. Judge a shot by the tracking at the
+  moment it was fired. After 5 seconds (starting value), stop counting that tracker as a
+  player of this game.
+- Keep running, drawing, and accepting shots while the window has no focus.
+- Open on the monitor that the `--odyssey-display <name>` argument names.
+- Save shared settings by renaming a complete file over the old one, so that a second
+  copy never reads half a file.
 
 ## Connection
 

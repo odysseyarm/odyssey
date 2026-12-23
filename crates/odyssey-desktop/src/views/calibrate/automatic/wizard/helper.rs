@@ -11,16 +11,15 @@ use crate::views::calibrate::automatic::reference::{Method, Reference};
 
 impl Wizard {
     pub(crate) fn reference(&self) -> Option<Reference> {
-        let key = self.selected.as_ref()?;
+        let id = self.selected.as_ref()?.id;
         self.reference
-            .as_ref()
-            .filter(|(monitor, _)| monitor == key)
-            .map(|(_, reference)| *reference)
+            .filter(|(monitor, _)| *monitor == id)
+            .map(|(_, reference)| reference)
     }
 
     /// The whole picture's size from the hand measurement.
     pub(super) fn reference_size(&self) -> Option<KnownSize> {
-        let key = self.selected.as_ref()?;
+        let key = &self.selected.as_ref()?.key;
         Some(self.reference()?.known_size(key.width, key.height))
     }
 
@@ -39,7 +38,7 @@ impl Wizard {
 
     /// Opens the helper for the selected display.
     pub(crate) fn open_helper(&mut self, method: Method, cx: &mut Context<Self>) {
-        let Some(key) = self.selected.clone() else {
+        let Some(monitor) = self.selected.clone() else {
             self.measure.update(cx, |measure, cx| {
                 measure.fail("First, choose a display in step 2.", cx);
             });
@@ -51,7 +50,7 @@ impl Wizard {
         };
         self.close_pattern(cx);
         self.measure
-            .update(cx, |measure, cx| measure.open(method, key, target, cx));
+            .update(cx, |measure, cx| measure.open(method, monitor, target, cx));
     }
 
     /// Takes the helper's reading as the screen's size, or reports that the
@@ -59,7 +58,7 @@ impl Wizard {
     pub(super) fn on_measure_event(&mut self, event: &HandMeasureEvent, cx: &mut Context<Self>) {
         match event {
             HandMeasureEvent::Applied(monitor, reading) => {
-                self.reference = Some((monitor.clone(), *reading));
+                self.reference = Some((monitor.id, *reading));
                 // A hand measurement replaces anything typed before it.
                 self.size_text.clear();
                 self.manual_size = false;
