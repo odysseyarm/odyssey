@@ -195,7 +195,7 @@ namespace OdysseyArm.HubClient
         /// Odyssey Desktop 0.7.5 or earlier, throws ClientException.RpcFailure with status code
         /// 12 (UNIMPLEMENTED), and Zero is the fallback.
         /// </summary>
-        /// <since>Unreleased.</since>
+        /// <since>UniFFI SDK 0.4.2.</since>
         public Task Rezero(uniffi.Device device, uniffi.Vector2f32 target, uniffi.TrackingEvent? trackingEvent = null)
         {
             return _inner.Rezero(device, target, trackingEvent);
@@ -205,7 +205,7 @@ namespace OdysseyArm.HubClient
         /// Saves the device's zero so that it survives restarts. The outcome arrives as a
         /// SaveZeroResult device event.
         /// </summary>
-        /// <since>Unreleased.</since>
+        /// <since>UniFFI SDK 0.4.2.</since>
         public Task SaveZero(uniffi.Device device)
         {
             return _inner.SaveZero(device);
