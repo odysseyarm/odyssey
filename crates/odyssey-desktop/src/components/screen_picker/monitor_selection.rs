@@ -7,6 +7,7 @@ use gpui::{
     App, Context, DisplayId, PlatformDisplay, Subscription, WindowBounds, WindowKind, WindowOptions,
 };
 use odyssey_hub_common::config::{self, MonitorKey};
+use uuid::Uuid;
 
 use super::monitor_layout::{MonitorInfo, resolve_selected};
 use crate::runtime;
@@ -34,6 +35,54 @@ pub(crate) fn display_for_key(key: &MonitorKey, cx: &App) -> Option<Rc<dyn Platf
     cx.displays()
         .into_iter()
         .find(|display| monitor_key_of(display.as_ref()) == *key)
+}
+
+/// The highest GDI display number tried when naming a display on Windows.
+const MAX_GDI_DISPLAYS: u32 = 64;
+
+/// The operating system's name for `display`, which game engines report too: the GDI device name
+/// on Windows and the connector name under Wayland. `None` elsewhere, including X11, where GPUI
+/// lists X screens and not monitors.
+pub(crate) fn display_name(display: &dyn PlatformDisplay) -> Option<String> {
+    let uuid = display.uuid().ok()?;
+    if cfg!(windows) {
+        let names = (1..=MAX_GDI_DISPLAYS).map(|number| format!(r"\\.\DISPLAY{number}"));
+        name_hashed_as(uuid, names, gdi_bytes)
+    } else if cfg!(target_os = "linux") {
+        let names = std::fs::read_dir("/sys/class/drm")
+            .ok()?
+            .flatten()
+            .filter_map(|entry| Some(connector(entry.file_name().to_str()?)?.to_owned()));
+        name_hashed_as(uuid, names, |name| name.as_bytes().to_vec())
+    } else {
+        None
+    }
+}
+
+/// Finds the name whose UUID is `uuid`. GPUI keeps a display's name only as that hash.
+fn name_hashed_as(
+    uuid: Uuid,
+    names: impl IntoIterator<Item = String>,
+    bytes: impl Fn(&str) -> Vec<u8>,
+) -> Option<String> {
+    names
+        .into_iter()
+        .find(|name| Uuid::new_v5(&Uuid::NAMESPACE_DNS, &bytes(name)) == uuid)
+}
+
+/// The bytes GPUI hashes on Windows: the 32 UTF-16 units of `MONITORINFOEXW::szDevice`,
+/// big-endian.
+fn gdi_bytes(name: &str) -> Vec<u8> {
+    name.encode_utf16()
+        .chain(std::iter::repeat(0))
+        .take(32)
+        .flat_map(u16::to_be_bytes)
+        .collect()
+}
+
+/// The connector of a `/sys/class/drm` entry: `HDMI-A-1` for `card1-HDMI-A-1`.
+fn connector(entry: &str) -> Option<&str> {
+    Some(entry.strip_prefix("card")?.split_once('-')?.1)
 }
 
 /// Options for a borderless window covering `display`.
@@ -152,5 +201,28 @@ impl MonitorSelection {
             }
         })
         .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_connector_name_is_recovered_from_its_uuid() {
+        let names = [
+            "card1",
+            "renderD128",
+            "version",
+            "card1-DP-1",
+            "card1-HDMI-A-1",
+        ]
+        .into_iter()
+        .filter_map(|entry| Some(connector(entry)?.to_owned()));
+        let uuid = Uuid::new_v5(&Uuid::NAMESPACE_DNS, b"HDMI-A-1");
+
+        let name = name_hashed_as(uuid, names, |name| name.as_bytes().to_vec());
+
+        assert_eq!(name.as_deref(), Some("HDMI-A-1"));
     }
 }

@@ -237,11 +237,14 @@ pub(super) fn remove(root: &Path, id: &str) -> Result<(), Failure> {
     Ok(())
 }
 
-/// Starts the game in its own folder and does not wait for it. A package can set
+/// Starts the game in its own folder with `arguments` and does not wait for it. A package can set
 /// `ODYSSEY_GAME_RUNNER` to a program that runs the game in an environment it needs.
 ///
 /// The receiver yields the exit status if the game crashes, and closes without one otherwise.
-pub(super) fn launch(game: &Installed) -> Result<oneshot::Receiver<ExitStatus>, Failure> {
+pub(super) fn launch(
+    game: &Installed,
+    arguments: &[String],
+) -> Result<oneshot::Receiver<ExitStatus>, Failure> {
     let program = game.dir.join(&game.program);
     let mut command = match std::env::var_os("ODYSSEY_GAME_RUNNER") {
         Some(runner) => {
@@ -252,6 +255,7 @@ pub(super) fn launch(game: &Installed) -> Result<oneshot::Receiver<ExitStatus>, 
         None => Command::new(program),
     };
     command
+        .args(arguments)
         .current_dir(&game.dir)
         .stdin(Stdio::null())
         .stdout(Stdio::null())

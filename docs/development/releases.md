@@ -71,6 +71,17 @@ Installed games are in `%LOCALAPPDATA%\Odyssey.Desktop\games\<id>` on Windows an
 
 Build Linux games for common distributions. The NixOS package of Desktop starts them in an environment that has the usual Linux libraries.
 
+### Launch arguments
+
+Desktop starts a game with these arguments. Each value is the argument after its name. Either argument can be absent, and a game ignores arguments it does not know.
+
+| Argument | Value |
+| --- | --- |
+| `--odyssey-screen <id>` | The calibrated screen to use, from 0 to 5. The game uses only that screen. It is absent when no screen is calibrated. |
+| `--odyssey-display <name>` | The operating system's name for the display linked to that screen: the GDI device name on Windows, such as `\\.\DISPLAY2`, or the connector name in a Wayland session, such as `DP-1`. XWayland uses the same connector names. The game opens on the monitor with that name. It is absent on X11 and macOS, and when the display is not attached. |
+
+With more than one calibrated screen, the player chooses the screen on the game's row on the **Games** page, and Desktop remembers the choice for each game. The same game can run twice, on different screens.
+
 ### Games list
 
 Desktop reads `https://updates.odysseyarm.com/games/games.json` when the **Games** page opens:

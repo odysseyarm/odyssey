@@ -10,5 +10,7 @@ mod monitor_layout;
 mod monitor_selection;
 mod picker;
 
-pub(crate) use monitor_selection::{MonitorSelection, display_for_key, fullscreen_options};
+pub(crate) use monitor_selection::{
+    MonitorSelection, display_for_key, display_name, fullscreen_options,
+};
 pub(crate) use picker::ScreenPicker;

@@ -5,7 +5,7 @@
 //! instead of failing. The UI state and aim calibration writers replace their files through a
 //! staged temporary file, so a failed write leaves the old contents in place.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 use app_dirs2::{AppDataType, AppInfo, get_app_root};
@@ -163,6 +163,9 @@ pub struct UiState {
     pub reduce_motion: Option<bool>,
     /// The user has seen that closing the window leaves Odyssey running in the tray.
     pub tray_notice_seen: bool,
+    /// The screen last chosen on the Games page for each game, by game id.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub game_screens: BTreeMap<String, u8>,
     /// The user's screen groups and each tracker's choice among them. The hub is the only writer.
     #[serde(rename = "named_screen_groups")]
     pub screen_groups: ScreenGroups,
@@ -917,6 +920,7 @@ mod tests {
             prefer_camera_size: true,
             reduce_motion: Some(true),
             tray_notice_seen: true,
+            game_screens: BTreeMap::from([("game".into(), 3)]),
             firmware_updates: vec![FirmwareUpdateRecord {
                 uuid: [7; 6],
                 app_version: "0.1.2".into(),
