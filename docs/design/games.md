@@ -1,0 +1,134 @@
+# Games
+
+These rules cover the games and demos that people play with an Odyssey tracker.
+They extend the [style guide](./README.md) and [Writing](./writing.md), which
+still apply. The first game that follows them is
+[`games/playground`](../../games/playground/README.md).
+
+Values marked "starting value" come from the first game and have not been tested
+with players at a real screen.
+
+## Distance
+
+Players stand back from the screen, often several meters, and the screen can be a
+monitor or a projected wall. Size everything by the height of the screen, never in
+pixels.
+
+| Element | Height, as a share of the screen (starting values) |
+|---|---|
+| Caption | 2.4% |
+| Body text and button labels | 3% |
+| Screen title | 7% |
+| Game title | 14% |
+| Button | 9% |
+| Stepper button | 7% |
+
+Give each player a crosshair with a dark ring behind the color, so that it reads
+over bright and dark scenes.
+
+## Input
+
+- Every button accepts a shot, a click, and the keyboard. A player never has to
+  walk to the computer to use a menu.
+- When an app holds several games, show each one as a large card with its name, what
+  to do, and how long it lasts. Make the whole card the button.
+- A shot counts at the moment the trigger broke, as
+  [Scoring shots](../sdk/shots.md) describes. Do not score the latest aim.
+- The mouse always works menus. During play, the mouse is a player when no tracker
+  is connected. A setting, off by default, lets it join as a separate player next
+  to the trackers.
+- The mouse never shares a score with a tracker.
+
+## Players
+
+- Do not limit the number of players. Lay out scores so that they wrap.
+- Keep points, streak, and accuracy per player. One player's miss never affects
+  another player.
+- Take player colors from `--oa-player-1` to `--oa-player-4`, in the order the
+  trackers connect. A mouse that plays next to trackers is white. Show the player's
+  name wherever color identifies them, because colors repeat after four players.
+- A tracker that disconnects during a round keeps its score.
+- When players can get in each other's way, give each one their own target and put
+  their name, score, and remaining shots under it.
+- If players must share a target, say so on its label and list everyone with their own
+  score. Put each player's number on their crosshair and on the marks of their shots.
+- A shot at another player's target costs nothing. Point the player to their own.
+- Size precision targets by the angle they cover from where the farthest player
+  stands, using the width of the calibrated screen. Make each scoring ring at least
+  4 MOA wide (tentative), and aim for 8 MOA (starting value).
+- Keep the layout for the whole round, even when a player steps back or joins.
+
+## ParaLXR
+
+ParaLXR makes the screen look like a pane of glass. The scene shifts as the player
+moves the ATS, so a player leans with the ATS to look around an object.
+
+- ParaLXR follows the ATS, not the player's head. Write "Lean with your ATS", and
+  never ask the player to move only their head.
+- While a player aims, their eye is on the sight line, behind the gun. Take the
+  line from [`aim_pose`](../sdk/coordinate-systems.md#aim-pose), draw the scene for
+  that point, and let the player adjust its distance from the ATS.
+- Build the projection from that point through the four corners of the calibrated
+  screen. The camera always faces straight at the glass. Turning it toward the
+  player's aim breaks the effect.
+- A point on the glass must stay at the same pixel wherever the ATS is. Test this.
+- The view can match only one ATS. Hold it still when two or more people play, and
+  leave out targets that need a player to lean.
+- Offer a strength setting that goes down to off.
+- Hold the view still in a precision game too, so that the target does not drift.
+- Limit how far the view travels, so that the player never sees the edge of the
+  scene.
+- Move the view only while the aimpoint is on the screen or within half a screen of
+  its edge. Tracking can continue for seconds after a player lowers the gun, and the
+  point behind a lowered gun is not their eye. Hold the view still until they aim
+  again, and return it to the center after 5 seconds (starting value).
+
+## Connection
+
+- The game starts, and can be played, without Odyssey Desktop. It connects by
+  itself and keeps trying.
+- Draw the path the data takes: tracker, Odyssey Desktop, game. Move dots along a
+  link only while real tracking data arrives.
+- Show each connected tracker in the scene, turned the way the real one is. The
+  player can then tell which tracker is which.
+- Name one problem at a time and one step that fixes it, starting with the problem
+  nearest to the game.
+- Pair every status color with a word.
+
+## Scene
+
+- Aim for simple shapes, rich materials, and strong light. Do not imitate a
+  photograph.
+- Put the sun on the player's side of the scene, so that the faces they see are lit.
+- Make menu panels and menu buttons almost solid, at 96% opacity. Labels shown
+  during play stay at 80%, so that they hide less of the scene.
+- What a player sees is what a shot hits. A shot follows the same reflection and
+  refraction as the picture.
+- Ray tracing is an improvement and never a requirement. Leave out targets that can
+  be found only in a ray-traced reflection when it is off.
+- Fly a tracer in from the player's side of the glass. Start it at the gun, from the
+  shot's `aim_pose`, but below the sight line and far enough back to be outside the
+  view. Curve it onto the line that scored, so that it passes the glass at the aimpoint
+  without a kink and follows the exact path beyond it. The player sees it cross the
+  edge of the screen and shrink into the crosshair. For a mouse, or before
+  calibration, start it below the view.
+- Give a tracer a thin, white-hot core inside a wider streak in the player's color. Keep
+  the streak dim enough that its color does not wash out.
+- Exaggerate the angle of a shot. The more a player shoots across the screen, the
+  farther to their side the tracer starts, so a shot from the left sweeps in from the
+  left. A straight shot comes from below.
+- Keep orange for the first player and the next action. Do not give targets the
+  exact accent color.
+
+## Motion and sound
+
+- With reduced motion, the scene calms its waves, targets appear at full size, and
+  score labels stay in place.
+- Answer every shot with light and sound in the same frame, hits and misses alike.
+- Never convey something by sound alone.
+
+## Tests
+
+- Keep the rules of a game apart from drawing, and give them a clock and a random
+  seed. Record a round as text with an expect test.
+- Try each screen with the simulator, once with one tracker and once with several.
