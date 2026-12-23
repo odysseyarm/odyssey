@@ -235,7 +235,7 @@ mod tests {
         assert_eq!(names(Some(devices[2].uuid), ""), ["Left", "right"]);
         assert_eq!(names(None, "le"), ["Left", "Middle"]);
         assert_eq!(names(None, "00:03"), ["right"]);
-        assert!(names(Some(devices[1].uuid), "left").is_empty());
+        assert_eq!(names(Some(devices[1].uuid), "left"), [""; 0]);
     }
 
     #[test]
