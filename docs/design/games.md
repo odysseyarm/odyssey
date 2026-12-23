@@ -4,6 +4,7 @@ These rules cover the games and demos that people play with an Odyssey tracker.
 They extend the [style guide](./README.md) and [Writing](./writing.md), which
 still apply. The first game that follows them is
 [`games/playground`](../../games/playground/README.md).
+[Game assets](./game-assets.md) covers models, textures, clips, and sounds.
 
 Values marked "starting value" come from the first game and have not been tested
 with players at a real screen.
@@ -186,6 +187,38 @@ game plays on one screen.
   left. A straight shot comes from below.
 - Keep orange for the first player and the next action. Do not give targets the
   exact accent color.
+
+## Dark scenes
+
+A dark scene shows off the gun light: the place a player aims at is the place they see.
+
+- Give each tracker its own gun light, and point it at the aimpoint. A beam 24° wide with a bright
+  center of 8° (starting value) lights about 2.5 m at a distance of 6 m.
+- Start the light beside the eye, 0.1 m to the right and 0.15 m down, so that every object throws a
+  shadow that the player can see. A light at the eye hides its own shadows.
+- Keep beams white. Player colors stay on crosshairs, tracers, and scores, because a colored beam
+  would change the colors of the scene.
+- Keep a trace of light everywhere, so that a player sees large shapes at the edge of the beam. A
+  brightness of 8 cd/m² (starting value) is about a third of the indoor range at night. Never let a
+  screen turn fully black. It looks like a fault.
+- Warn before anything attacks from the dark. Show eyes, a shadow, or a ripple, and play a sound.
+  The player needs time to turn the beam. Start with 1.5 seconds.
+- Let the player see where a threat comes from without sound too. Put a mark at the edge of the
+  screen on that side.
+- Light menus and scores on their own. They never depend on a beam.
+- Do not flash the whole screen. Between two shots, a muzzle flash lights only what is near.
+- When several people play, let their beams overlap. Two beams on one target are a reason to
+  play together.
+
+## Moving through a place
+
+- Hold the scene still while the player shoots. The screen is a pane of glass, and a scene that
+  moves behind it works against ParaLXR.
+- Between fights, move the scene straight toward the player. Do not turn it or tilt it. With
+  reduced motion, fade to the next place.
+- Let the player choose a way by shooting a door or a sign. Give each way the size of a button.
+- A run ends within 10 minutes (starting value), because the player stands and holds a gun.
+- Build random rooms from a seed, as in [Tests](#tests), so that a run can be repeated.
 
 ## Motion and sound
 

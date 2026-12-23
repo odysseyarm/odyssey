@@ -5,6 +5,7 @@
 
 mod game;
 mod hub;
+mod mips;
 mod optics;
 mod plates;
 mod players;
@@ -16,6 +17,7 @@ mod sound;
 mod theme;
 mod trace;
 mod ui;
+mod wav;
 mod window;
 
 use bevy::diagnostic::LogDiagnosticsPlugin;

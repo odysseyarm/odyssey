@@ -120,6 +120,12 @@ the difference.
 The [game design rules](../../docs/design/games.md) explain the sizes, colors, and
 behavior the game follows.
 
+## Build the models
+
+The scripts in `models/` build the models for two games that are not in the app yet, a
+sewer and a dungeon. [Game assets](../../docs/design/game-assets.md) explains how to
+build, view, and load them.
+
 ## Release the game
 
 The [release workflow](../../.github/workflows/playground-release.yml) builds zip files

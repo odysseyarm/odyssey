@@ -16,6 +16,7 @@ This directory contains Odyssey's developer documentation: contributor guides, d
 | Publish Desktop or SDK releases | [Releases](development/releases.md) |
 | Change cross-component contracts or design decisions | [Specification](../spec/README.md) |
 | Change visual styling | [Style guide](design/README.md) and [tokens](design/tokens.css) |
+| Design a game, or build its models | [Games](design/games.md) and [game assets](design/game-assets.md) |
 | Write or change app text, help pages, or docs | [Writing](design/writing.md) |
 
 ## Install, integrate, and test
