@@ -2,7 +2,7 @@
 
 use std::rc::Rc;
 
-use gpui::{AppContext as _, Context, Task, Window};
+use gpui::{App, AppContext as _, Context, Task, Window};
 use odyssey_autocalib::camera::CaptureSettings;
 use odyssey_autocalib::display::{self, DisplayLookup, LookupNote, LookupSource};
 use odyssey_autocalib::session::{Correction, SessionOptions, corrections};
@@ -11,6 +11,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
 use super::{CameraList, Stage, Wizard};
 use crate::cli::CalibrateArgs;
+use crate::components::screen_picker::MonitorInfo;
 use crate::hub::HubHandle;
 use crate::runtime;
 use crate::ui_state::UiStateWriter;
@@ -50,10 +51,13 @@ impl Wizard {
         };
         let worker = Rc::new(Worker::spawn(backend, camera_events));
 
-        let selected = monitors.read(cx).selected_key();
+        let selected = monitors.read(cx).selected_monitor().cloned();
+        let remembered_screen = selected
+            .as_ref()
+            .and_then(|monitor| linked_screen(monitor, cx));
         let finding_task = selected
             .clone()
-            .map(|key| Self::finding_task(key, demo, cx));
+            .map(|monitor| Self::finding_task(monitor, demo, cx));
 
         let measure = cx.new(|cx| HandMeasure::new(monitors.clone(), window, cx));
         cx.subscribe(&measure, |this, _, event: &HandMeasureEvent, cx| {
@@ -99,6 +103,7 @@ impl Wizard {
             host_bounds: window.bounds(),
             host_display: window.display(cx).map(|display| display.id()),
             selected,
+            remembered_screen,
             screen_choice: args.screen_id,
             saved: [false; SCREEN_COUNT],
             corrections: vec![Vec::new(); SCREEN_COUNT],
@@ -218,13 +223,13 @@ impl Wizard {
 
     /// Reads the selected display's own size. The lookup reads files, so it
     /// stays off the UI thread.
-    fn finding_task(key: MonitorKey, demo: bool, cx: &mut Context<Self>) -> Task<()> {
-        let read = runtime::spawn(read_finding(key.clone(), demo));
+    fn finding_task(monitor: MonitorInfo, demo: bool, cx: &mut Context<Self>) -> Task<()> {
+        let read = runtime::spawn(read_finding(monitor.key.clone(), demo));
         cx.spawn(async move |this, cx| {
             let Ok(finding) = read.await else { return };
             let _ = this.update(cx, |this, cx| {
                 // The selection may have moved on while the files were read.
-                if this.selected.as_ref() == Some(&key) {
+                if this.selected.as_ref() == Some(&monitor) {
                     this.finding = Some(finding);
                     cx.notify();
                     this.maybe_auto_start(cx);
@@ -236,15 +241,23 @@ impl Wizard {
     /// Follows the monitor choice: a new monitor needs its own size read. A list refresh that
     /// leaves the choice alone changes nothing.
     pub(super) fn sync_selection(&mut self, cx: &mut Context<Self>) {
-        let key = self.monitors.read(cx).selected_key();
+        let monitor = self.monitors.read(cx).selected_monitor().cloned();
         cx.notify();
-        if key == self.selected {
+        if monitor == self.selected {
             return;
         }
-        self.selected.clone_from(&key);
+        self.selected.clone_from(&monitor);
+        self.remembered_screen = monitor
+            .as_ref()
+            .and_then(|monitor| linked_screen(monitor, cx));
         self.finding = None;
-        self.finding_task = key.map(|key| Self::finding_task(key, self.demo, cx));
+        self.finding_task = monitor.map(|monitor| Self::finding_task(monitor, self.demo, cx));
     }
+}
+
+fn linked_screen(monitor: &MonitorInfo, cx: &App) -> Option<u8> {
+    let workspace = cx.global::<WorkspaceHandle>().0.read(cx);
+    workspace.calibrations.get(&monitor.id).copied()
 }
 
 pub(super) async fn read_saved_screens() -> Option<[bool; SCREEN_COUNT]> {

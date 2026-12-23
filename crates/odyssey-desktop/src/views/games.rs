@@ -1,8 +1,8 @@
 //! The Games page: the games made for Odyssey trackers, and adding one from a zip file.
 
 use gpui::{
-    AnyElement, App, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, SharedString, Styled as _, TestSupportExt as _, Window, div,
+    AnyElement, App, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, SharedString, Styled as _, TestSupportExt as _, Window, div,
 };
 
 use crate::components::ui::{
@@ -10,14 +10,20 @@ use crate::components::ui::{
 };
 use crate::games::{Action, Catalog, FileStep, Games, Installed, Job, Listed, Pending, Reason};
 use crate::theme::{Palette, palette};
+use crate::views::calibrate::automatic::screens::screen_label;
 use crate::workspace::WorkspaceHandle;
 
 /// The address shown to a computer that can't download games.
 const GAMES_PAGE: &str = "https://github.com/odysseyarm";
 
+/// The page asks the shell to open Setup, where a display is given its screen.
+pub(crate) struct OpenSetup;
+
 pub(crate) struct GamesView {
     games: Entity<Games>,
 }
+
+impl EventEmitter<OpenSetup> for GamesView {}
 
 impl GamesView {
     pub(crate) fn new(cx: &mut Context<'_, Self>) -> Self {
@@ -180,7 +186,41 @@ impl GamesView {
         Some(choice)
     }
 
-    fn row(&self, games: &Games, id: &str, p: &Palette, cx: &App) -> AnyElement {
+    /// Says that the screen `id` is set to play on has no display.
+    fn missing_display(
+        games: &Games,
+        id: &str,
+        p: &Palette,
+        cx: &Context<Self>,
+    ) -> Option<gpui::Div> {
+        let workspace = cx.global::<WorkspaceHandle>().0.read(cx);
+        if workspace.calibration_loading || workspace.calibration_error.is_some() {
+            return None;
+        }
+        let screen = games.screen_for(id, &workspace.saved_calibration_ids)?;
+        if workspace.display_of_screen(screen, cx).is_some() {
+            return None;
+        }
+        let line = format!(
+            "{} has no display. Choose it in Setup.",
+            screen_label(screen)
+        );
+        Some(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .child(muted(p, line))
+                .child(
+                    button(key("setup", id), "Go to Setup", ButtonKind::Ghost, p)
+                        .small()
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(OpenSetup))),
+                ),
+        )
+    }
+
+    fn row(&self, games: &Games, id: &str, p: &Palette, cx: &Context<Self>) -> AnyElement {
         let listed = games.listed().iter().find(|game| game.id == id);
         let installed = games.installed_game(id);
         let running = games.jobs.get(id);
@@ -224,7 +264,9 @@ impl GamesView {
             None => {
                 row = row.child(muted(p, status(listed, installed)));
                 if installed.is_some() {
-                    row = row.children(self.screen_choice(games, id, p, cx));
+                    row = row
+                        .children(self.screen_choice(games, id, p, cx))
+                        .children(Self::missing_display(games, id, p, cx));
                 }
                 row = row.child(self.actions(games, id, listed, installed, p));
             }

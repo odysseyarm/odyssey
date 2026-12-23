@@ -173,7 +173,18 @@ impl Shell {
                 screens.into()
             }
             Page::Accessories => cx.new(|cx| views::AccessoriesView::new(window, cx)).into(),
-            Page::Games => cx.new(views::GamesView::new).into(),
+            Page::Games => {
+                let games = cx.new(views::GamesView::new);
+                cx.subscribe_in(
+                    &games,
+                    window,
+                    |this, _, _: &views::games::OpenSetup, window, cx| {
+                        this.navigate(Page::Home, window, cx);
+                    },
+                )
+                .detach();
+                games.into()
+            }
             Page::Settings => cx
                 .new(|cx| views::SettingsView::new(link == Some(Link::UsbDiagnostics), cx))
                 .into(),
