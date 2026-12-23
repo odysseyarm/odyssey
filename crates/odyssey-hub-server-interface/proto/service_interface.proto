@@ -46,6 +46,9 @@ service Internal {
   rpc SubscribeScreenGroupList(EmptyRequest) returns (stream ScreenGroupListReply) {}
   // Adds a screen group, or renames one and replaces its screens.
   rpc SaveScreenGroup(SaveScreenGroupRequest) returns (SaveScreenGroupReply) {}
+  // Takes a calibrated screen out of one group and puts it in another. Reads the calibration files
+  // first when the hub hasn't seen one with this marker power yet.
+  rpc PlaceScreen(PlaceScreenRequest) returns (PlaceScreenReply) {}
   // Removes a screen group. Its screens keep their calibration.
   rpc RemoveScreenGroup(RemoveScreenGroupRequest) returns (EmptyReply) {}
   // Chooses where the tracker takes its exposure from. Saved for the tracker.
@@ -248,6 +251,21 @@ message SaveScreenGroupRequest {
 
 message SaveScreenGroupReply {
   uint32 id = 1;
+}
+
+message PlaceScreenRequest {
+  uint32 screen_id = 1;
+  MarkerPower power = 2;
+  optional uint32 from = 3; // Its places in other groups stay.
+  // Unset only takes the screen out of `from`.
+  oneof to {
+    uint32 group = 4;
+    string new_group = 5; // The name of a group to add, with the screen's marker power.
+  }
+}
+
+message PlaceScreenReply {
+  optional uint32 group = 1; // The group the screen was put in.
 }
 
 message RemoveScreenGroupRequest {

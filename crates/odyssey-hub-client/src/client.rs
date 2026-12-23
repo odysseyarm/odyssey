@@ -376,6 +376,35 @@ impl Client {
         Ok(reply.into_inner().id)
     }
 
+    /// Takes a calibrated screen out of the group `from` and puts it in `to`, which can be a new
+    /// group. Returns the group it was put in.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the screen has no calibration with this marker power, the hub refuses the
+    /// group or its name, or it can't save the groups.
+    ///
+    /// Since: Unreleased.
+    pub async fn place_screen(
+        &self,
+        screen: u8,
+        power: proto::MarkerPower,
+        from: Option<u32>,
+        to: Option<proto::place_screen_request::To>,
+    ) -> Result<Option<u32>, RpcError> {
+        let reply = self
+            .internal
+            .clone()
+            .place_screen(proto::PlaceScreenRequest {
+                screen_id: screen.into(),
+                power: power.into(),
+                from,
+                to,
+            })
+            .await?;
+        Ok(reply.into_inner().group)
+    }
+
     /// Gives every tracker `preset` for a screen group and has each take its exposure from its
     /// group, now or when it next connects. The reply says which connected trackers didn't change,
     /// and holds what [`Self::undo_share_group_exposure`] needs.

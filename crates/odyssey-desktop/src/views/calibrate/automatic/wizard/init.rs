@@ -24,6 +24,7 @@ use crate::views::calibrate::automatic::settings::SizeField;
 use crate::views::calibrate::automatic::worker::{
     Backend, DEMO_DIAGONAL_IN, Event, Worker, demo_scene,
 };
+use crate::views::calibrate::group_choice::GroupChoice;
 use crate::workspace::WorkspaceHandle;
 
 impl Wizard {
@@ -62,6 +63,8 @@ impl Wizard {
             this.on_measure_event(event, cx);
         })
         .detach();
+        let group_choice = cx.new(|cx| GroupChoice::new(window, cx));
+        cx.observe(&group_choice, |_, _, cx| cx.notify()).detach();
         cx.observe(&monitors, |this, _, cx| this.sync_selection(cx))
             .detach();
         // Auto-start waits for the hub to connect, which follows server start.
@@ -113,6 +116,7 @@ impl Wizard {
             size_field: SizeField::Diagonal,
             kind_choice: args.kind,
             power_choice: None,
+            group_choice,
             finding: None,
             manual_size: args.diagonal_in.is_some(),
             reference: None,

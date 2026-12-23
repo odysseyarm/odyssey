@@ -19,7 +19,7 @@ mod screen_groups;
 
 pub use screen_groups::{
     GroupPreset, ReplacedExposure, SCREEN_GROUP_NAME_MAX, ScreenGroup, ScreenGroupError,
-    ScreenGroups, ScreenPower, SharedExposure, TrackerGroups,
+    ScreenGroups, ScreenPlace, ScreenPower, SharedExposure, TrackerGroups, check_group_name,
 };
 
 pub const APP_INFO: AppInfo = AppInfo {

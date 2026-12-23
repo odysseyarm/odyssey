@@ -5,7 +5,9 @@ mod exposure;
 mod group_card;
 mod group_editor;
 mod history;
+mod place;
 mod trackers;
+mod unused;
 
 use std::collections::HashSet;
 
@@ -20,7 +22,6 @@ use group_editor::GroupEditor;
 use odyssey_common::MarkerPower;
 use odyssey_hub_common::accessory::AccessoryType;
 
-use crate::components::marker_power;
 use crate::components::page::page;
 use crate::components::ui::{self, AlertKind, ButtonKind, button};
 use crate::hub::{Hub, HubHandle};
@@ -162,11 +163,13 @@ impl ScreensView {
             .map(|group| group.id)
     }
 
-    /// A screen with its display, its marker board, `status`, and its earlier calibrations.
+    /// A screen with its display, its marker board, `status`, its earlier calibrations, and
+    /// `action`, which changes the group it is in.
     fn screen_row(
         &self,
         id: u8,
         status: Option<Div>,
+        action: Option<AnyElement>,
         p: &Palette,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
@@ -192,47 +195,17 @@ impl ScreensView {
                     )
                     .child(
                         div()
+                            .ml_auto()
                             .flex()
                             .flex_wrap()
                             .items_center()
                             .gap_2()
                             .children(status)
-                            .child(self.history_button(id, p, cx)),
+                            .child(self.history_button(id, p, cx))
+                            .children(action),
                     ),
             )
             .children(self.history(id, p, cx))
-    }
-
-    /// Calibrated screens that no group has. No tracker follows them.
-    fn ungrouped_card(
-        &self,
-        screens: &[(u8, MarkerPower)],
-        p: &Palette,
-        cx: &mut Context<Self>,
-    ) -> Option<Div> {
-        let loose: Vec<(u8, MarkerPower)> = screens
-            .iter()
-            .filter(|(id, _)| self.home_group(*id, cx).is_none())
-            .copied()
-            .collect();
-        (!loose.is_empty()).then(|| {
-            ui::card(p)
-                .max_w(px(620.))
-                .gap_3()
-                .child(ui::card_title(p, "Not in a group"))
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(p.warning_ink)
-                        .child("Trackers don't follow these screens. Edit a group to add them."),
-                )
-                .children(loose.into_iter().map(|(id, power)| {
-                    let power = div()
-                        .text_color(p.fg_muted)
-                        .child(marker_power::name(power));
-                    self.screen_row(id, Some(power), p, cx)
-                }))
-        })
     }
 }
 
@@ -274,7 +247,7 @@ impl Render for ScreensView {
                 children.extend(self.tracker_warnings(p, cx));
                 children.push(self.groups_section(&screens, p, cx).into_any_element());
                 children.extend(
-                    self.ungrouped_card(&screens, p, cx)
+                    self.unused_card(&screens, p, cx)
                         .map(IntoElement::into_any_element),
                 );
                 if !screens.is_empty() && self.linked.take().is_some() {

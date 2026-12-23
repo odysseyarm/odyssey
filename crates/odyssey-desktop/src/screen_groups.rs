@@ -9,6 +9,7 @@ use futures::StreamExt as _;
 use gpui::{Context, Entity, EventEmitter, Subscription, Task};
 use odyssey_common::MarkerPower;
 use odyssey_hub_client::client::{Client, DeviceClient, RpcError};
+use odyssey_hub_server_interface::place_screen_request::To;
 use odyssey_hub_server_interface::{
     self as wire, ExposureMode, ScreenGroup, ScreenGroupListReply, ScreenGroupsReply,
     TrackingExposurePreset,
@@ -38,22 +39,33 @@ pub(crate) fn power_of(group: &ScreenGroup) -> MarkerPower {
     from_wire(group.power())
 }
 
-/// The group a calibration of `screen` with `power` markers belongs to: the one in use if it has
-/// the screen, then any other that has it, then the first with that marker power, which is where
-/// the hub puts a new screen.
+/// The groups with this marker power.
+pub(crate) fn fitting(
+    groups: &[ScreenGroup],
+    power: MarkerPower,
+) -> impl Iterator<Item = &ScreenGroup> + Clone {
+    groups.iter().filter(move |group| power_of(group) == power)
+}
+
+pub(crate) fn has_screen(group: &ScreenGroup, screen: u8) -> bool {
+    group.screen_ids.contains(&u32::from(screen))
+}
+
+/// The group a calibration of `screen` with `power` markers starts on. One that has the screen
+/// comes first, then the one the tracker follows (`active`), then the first with that marker power.
 pub(crate) fn group_for(
-    reply: &ScreenGroupsReply,
+    groups: &[ScreenGroup],
+    active: Option<u32>,
     screen: u8,
     power: MarkerPower,
 ) -> Option<&ScreenGroup> {
-    let fits = |group: &&ScreenGroup| power_of(group) == power;
-    let has = |group: &&ScreenGroup| group.screen_ids.contains(&u32::from(screen));
-    let mut groups = reply.groups.iter().filter(fits);
-    groups
-        .clone()
-        .find(|group| Some(group.id) == reply.active_group && has(group))
-        .or_else(|| groups.clone().find(has))
-        .or_else(|| groups.next())
+    let mut fits = fitting(groups, power);
+    let in_use = fits.clone().find(|group| Some(group.id) == active);
+    in_use
+        .filter(|group| has_screen(group, screen))
+        .or_else(|| fits.clone().find(|group| has_screen(group, screen)))
+        .or(in_use)
+        .or_else(|| fits.next())
 }
 
 /// A change the page asked for has been made.
@@ -73,6 +85,9 @@ pub(crate) struct ScreenGroups {
     error: Option<String>,
     pending: bool,
     shared: Option<Shared>,
+    placed: Option<Placed>,
+    /// The same while the hub makes the change.
+    placing: Option<Placed>,
     _subscriptions: [Subscription; 2],
 }
 
@@ -119,6 +134,33 @@ impl Shared {
     /// Which connected trackers didn't change, and why.
     pub(crate) fn problem(&self) -> Option<&str> {
         self.reply.problem.as_deref()
+    }
+}
+
+/// A screen that was just put in another group, until the next change.
+#[derive(Clone, Copy)]
+pub(crate) struct Placed {
+    pub(crate) screen: u8,
+    /// `None` when it was in no group.
+    pub(crate) from: Option<u32>,
+    pub(crate) to: u32,
+}
+
+/// A calibrated screen's way to a group. Its places in other groups stay.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Placement {
+    pub(crate) screen: u8,
+    pub(crate) power: MarkerPower,
+    pub(crate) from: Option<u32>,
+    pub(crate) to: Option<To>,
+}
+
+impl Placement {
+    pub(crate) async fn send(self, client: &Client) -> Result<(), RpcError> {
+        client
+            .place_screen(self.screen, to_wire(self.power), self.from, self.to)
+            .await
+            .map(|_group| ())
     }
 }
 
@@ -177,6 +219,8 @@ impl ScreenGroups {
             error: None,
             pending: false,
             shared: None,
+            placed: None,
+            placing: None,
             _subscriptions: subscriptions,
         };
         this.sync(cx);
@@ -352,10 +396,11 @@ impl ScreenGroups {
         change: impl Future<Output = Result<(), RpcError>> + Send + 'static,
         cx: &mut Context<Self>,
     ) {
-        self.change_with(change, |this, ()| this.shared = None, cx);
+        self.change_with(change, |_, ()| {}, cx);
     }
 
-    /// Like [`Self::change`], and hands `done` what the hub answered.
+    /// Like [`Self::change`], and hands `done_with` what the hub answered. Undo is for the last change,
+    /// so what an earlier one could undo is gone by then.
     fn change_with<T: Send + 'static>(
         &mut self,
         change: impl Future<Output = Result<T, RpcError>> + Send + 'static,
@@ -373,12 +418,15 @@ impl ScreenGroups {
         cx.spawn(async move |this, cx| {
             let result = done.await;
             let _ = this.update(cx, |this, cx| {
+                this.placing = None;
                 if this.tracker != tracker {
                     return;
                 }
                 this.pending = false;
                 match result {
                     Ok(Ok(answer)) => {
+                        this.shared = None;
+                        this.placed = None;
                         done_with(this, answer);
                         cx.emit(Changed);
                     }
@@ -473,6 +521,66 @@ impl ScreenGroups {
         }
     }
 
+    /// Moves a calibrated screen from one group to another, or from none.
+    pub(crate) fn place(&mut self, placed: Placed, cx: &mut Context<Self>) {
+        if self.pending {
+            return;
+        }
+        self.placing = Some(placed);
+        self.send_placement(
+            placed.screen,
+            placed.from,
+            Some(placed.to),
+            move |this| this.placed = Some(placed),
+            cx,
+        );
+    }
+
+    /// The screen that is on its way to another group.
+    pub(crate) fn placing(&self) -> Option<Placed> {
+        self.placing
+    }
+
+    /// The screen that was just put in another group, while it can be undone from here.
+    pub(crate) fn placed(&self) -> Option<Placed> {
+        self.placed
+    }
+
+    /// Puts the screen that was just moved back where it was.
+    pub(crate) fn undo_place(&mut self, cx: &mut Context<Self>) {
+        if let Some(Placed { screen, from, to }) = self.placed {
+            self.send_placement(screen, Some(to), from, |_| {}, cx);
+        }
+    }
+
+    fn send_placement(
+        &mut self,
+        screen: u8,
+        from: Option<u32>,
+        to: Option<u32>,
+        done: impl FnOnce(&mut Self) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let power = self
+            .screens()
+            .and_then(|screens| screens.into_iter().find(|(id, _)| *id == screen));
+        if let Some((client, (_, power))) = self.hub.read(cx).client().zip(power) {
+            let placement = Placement {
+                screen,
+                power,
+                from,
+                to: to.map(To::Group),
+            };
+            self.change_with(
+                async move { placement.send(&client).await },
+                |this, ()| done(this),
+                cx,
+            );
+        } else {
+            self.placing = None;
+        }
+    }
+
     pub(crate) fn remove(&mut self, id: u32, cx: &mut Context<Self>) {
         if let Some(client) = self.hub.read(cx).client() {
             self.change(async move { client.remove_screen_group(id).await }, cx);
@@ -532,31 +640,29 @@ mod tests {
     }
 
     #[test]
-    fn a_calibration_goes_to_the_group_in_use_before_any_other_that_fits() {
+    fn a_calibration_starts_on_the_group_that_has_the_screen_then_the_one_in_use() {
         let group = |id, power: MarkerPower, screen_ids: &[u32]| ScreenGroup {
             id,
             power: to_wire(power).into(),
             screen_ids: screen_ids.to_vec(),
             ..ScreenGroup::default()
         };
-        let mut reply = ScreenGroupsReply {
-            groups: vec![
-                group(1, MarkerPower::Low, &[0]),
-                group(3, MarkerPower::Low, &[1, 2]),
-                group(4, MarkerPower::Low, &[1]),
-                group(5, MarkerPower::High, &[3]),
-            ],
-            active_group: Some(4),
-            ..ScreenGroupsReply::default()
+        let mut groups = vec![
+            group(1, MarkerPower::Low, &[0]),
+            group(3, MarkerPower::Low, &[1, 2]),
+            group(4, MarkerPower::Low, &[1]),
+            group(5, MarkerPower::High, &[3]),
+        ];
+        let id = |groups: &[ScreenGroup], active, screen, power| {
+            group_for(groups, active, screen, power).map(|group| group.id)
         };
-        let id = |reply: &ScreenGroupsReply, screen, power| {
-            group_for(reply, screen, power).map(|group| group.id)
-        };
-        assert_eq!(id(&reply, 1, MarkerPower::Low), Some(4));
-        assert_eq!(id(&reply, 2, MarkerPower::Low), Some(3));
-        assert_eq!(id(&reply, 5, MarkerPower::Low), Some(1), "a new screen");
-        assert_eq!(id(&reply, 1, MarkerPower::High), Some(5), "other markers");
-        reply.groups.pop();
-        assert_eq!(id(&reply, 3, MarkerPower::High), None);
+        let (low, high) = (MarkerPower::Low, MarkerPower::High);
+        assert_eq!(id(&groups, Some(4), 1, low), Some(4));
+        assert_eq!(id(&groups, Some(4), 2, low), Some(3));
+        assert_eq!(id(&groups, Some(4), 7, low), Some(4), "a new screen");
+        assert_eq!(id(&groups, None, 7, low), Some(1), "no tracker");
+        assert_eq!(id(&groups, Some(4), 1, high), Some(5), "other markers");
+        groups.pop();
+        assert_eq!(id(&groups, Some(4), 3, high), None);
     }
 }

@@ -62,6 +62,23 @@ impl ScreensView {
         cx.notify();
     }
 
+    /// Opens the form to add a group that starts with `screen`.
+    pub(super) fn add_group_with(
+        &mut self,
+        screen: u8,
+        power: MarkerPower,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.edit_group(None, window, cx);
+        if let Some(editor) = &mut self.editor {
+            editor.power = power;
+            editor.chosen.insert(screen);
+        }
+        // The form opens above the groups, which can be out of view from here.
+        self.scroll.set_offset(gpui::Point::default());
+    }
+
     fn save_group(&mut self, cx: &mut Context<Self>) {
         let Some(editor) = &self.editor else {
             return;
