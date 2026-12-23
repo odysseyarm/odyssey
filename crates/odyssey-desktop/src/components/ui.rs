@@ -36,6 +36,7 @@ pub(crate) struct Button {
     palette: Palette,
     disabled: bool,
     small: bool,
+    align_start: bool,
     on_click: Option<ClickHandler>,
 }
 
@@ -52,6 +53,7 @@ pub(crate) fn button(
         palette: *palette,
         disabled: false,
         small: false,
+        align_start: false,
         on_click: None,
     }
 }
@@ -65,6 +67,12 @@ impl Button {
     /// The compact `btn-sm` size.
     pub(crate) fn small(mut self) -> Self {
         self.small = true;
+        self
+    }
+
+    /// Puts the label at the left, for buttons listed one under the other.
+    pub(crate) fn align_start(mut self) -> Self {
+        self.align_start = true;
         self
     }
 
@@ -108,6 +116,9 @@ impl RenderOnce for Button {
         } else {
             el.px_5().py_2p5().text_sm()
         };
+        if self.align_start {
+            el = el.justify_start();
+        }
         if self.kind == ButtonKind::Ghost {
             el = el.border_0();
         }

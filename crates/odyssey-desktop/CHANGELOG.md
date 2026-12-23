@@ -12,7 +12,7 @@ This file records user-visible changes in each release. The format follows [Keep
 - Devices shows each dongle once, in one line with its paired trackers and accessories counted. A firmware update or a problem shows under that line, and the rest is in its **Details**. Before, they were spread over a firmware card, a connection card and the pairing page.
 - Devices lists trackers one per line with their group, exposure, battery and connection. Trackers with a problem or a low battery come first. With more than five trackers you can search the list or show one group. Select a tracker to open it beside the list, with its firmware update, its screen group and its settings: pairings, how the tracker connects, the camera preview, and camera and shot detection.
 - To change several trackers at once, tick them on Devices and choose a screen group or where their exposure comes from. **Undo** puts each one back to what it had. Choosing the group a tracker follows moved here from Screens.
-- With more than five trackers, Setup's list has a search and keeps the chosen tracker at the top.
+- With more than five trackers, the lists in Setup and Zero tracker have a search, scroll in their own space and keep the chosen tracker at the top.
 - USB diagnostics moved from Devices to Settings. Devices links to them when nothing is connected. Settings also shows when a newer Odyssey app is available.
 - Accessories sorts by what an accessory does: marker boards light a screen, and shot sensors report shots for a tracker. Your paired ones come first. The connection, **Pair again**, **Reset automatic mode** and **Forget accessory** are under each accessory's **Settings**.
 - The Screens page starts with the screen groups, side by side when the window is wide. Each group shows how many connected trackers follow it and how many use their own exposure, and that count opens those trackers on Devices. Each calibrated screen shows once, with its marker board and its calibration history. Screens that are in no group are under **Unused screens**. The steps for checking screens show after you select **Check screens**. Trackers that follow no group get a warning at the top of the page.
@@ -60,6 +60,7 @@ This file records user-visible changes in each release. The format follows [Keep
 
 ### Fixed
 
+- Escape closes Zero tracker. It had no effect before.
 - Choosing where the exposure comes from for a tracker that never had a group's exposure saved now shows and stays after the tracker reconnects. Before, Desktop kept showing **From group**.
 - A tracker that had auto exposure turned on from another computer starts on **From group** like any other new tracker.
 - Recalibrating a screen with high-power markers starts with **High power** selected instead of **Low power**.

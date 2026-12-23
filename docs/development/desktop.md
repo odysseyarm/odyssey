@@ -29,7 +29,7 @@ To use your own certificate, for example when the browser can't show the fingerp
 
 The sidebar has one page for each thing people come to do:
 
-- **Setup** chooses the display and tracker, then checks aim with Zero tracker. It shows a group switch when more than one group has screens. With more than five trackers, the list gets a search and scrolls in its own space, and the chosen tracker stays above it.
+- **Setup** chooses the display and tracker, then checks aim with Zero tracker. It shows a group switch when more than one group has screens. With more than five trackers, the list gets a search and scrolls in its own space, and the chosen tracker stays above it. The list in Zero tracker works the same way (`views/zero/tracker_choice.rs`), so its controls stay on the screen.
 - **Screens** holds screen groups with the exposure their trackers share, and every calibrated screen with its calibration history.
 - **Devices** holds connected trackers with everything set for each one, including the group it follows and where its exposure comes from, then dongles and this computer's Bluetooth. Each one shows its own firmware, updates, pairings and settings. **Pair tracker** opens the pairing steps at the top of the page.
 - **Accessories** holds marker boards, which belong to a screen, and shot sensors, which belong to a tracker.

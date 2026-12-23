@@ -81,6 +81,35 @@ pub(crate) fn matches_search(search: &str, parts: &[&str]) -> bool {
         .all(|word| text.contains(word))
 }
 
+/// More trackers than this get a search and a list that scrolls in its own space.
+pub(crate) const FEW_TRACKERS: usize = 5;
+
+/// The trackers besides `chosen` that match `search`, with their labels. They are in order of name,
+/// so a tracker keeps its place when it reconnects.
+pub(crate) fn other_trackers<'a>(
+    devices: &'a [Device],
+    chosen: Option<[u8; 6]>,
+    search: &str,
+) -> Vec<(String, &'a Device)> {
+    let mut others: Vec<(String, &Device)> = devices
+        .iter()
+        .filter(|device| chosen != Some(device.uuid))
+        .map(|device| (device_label_in(device, devices), device))
+        .filter(|(label, device)| {
+            matches_search(
+                search,
+                &[
+                    label,
+                    &format_address(device.uuid),
+                    transport_name(device.transport),
+                ],
+            )
+        })
+        .collect();
+    others.sort_by_cached_key(|(label, _)| label.to_lowercase());
+    others
+}
+
 /// Names a few trackers and counts the rest: `A, B and 10 more`.
 pub(crate) fn name_some(names: &[&str]) -> String {
     match names {
@@ -184,6 +213,29 @@ mod tests {
             netcore_known: false,
             bootloader_version: FirmwareVersion::default(),
         }
+    }
+
+    #[test]
+    fn the_other_trackers_are_in_order_of_name_and_match_the_search() {
+        let named = |last: u8, name: &str| {
+            let mut device = device(DeviceGate::None);
+            device.control = true;
+            device.dfu = DfuMode::None;
+            device.uuid[5] = last;
+            device.name = Device::name_bytes(name);
+            device
+        };
+        let devices = [named(3, "right"), named(1, "Left"), named(2, "Middle")];
+        let names = |chosen, search| -> Vec<String> {
+            other_trackers(&devices, chosen, search)
+                .into_iter()
+                .map(|(label, _)| label)
+                .collect()
+        };
+        assert_eq!(names(Some(devices[2].uuid), ""), ["Left", "right"]);
+        assert_eq!(names(None, "le"), ["Left", "Middle"]);
+        assert_eq!(names(None, "00:03"), ["right"]);
+        assert!(names(Some(devices[1].uuid), "left").is_empty());
     }
 
     #[test]

@@ -16,11 +16,9 @@ use crate::components::sensor_settings::override_badge;
 use crate::components::ui::{self, AlertKind, Button, ButtonKind, button};
 use crate::theme::{Palette, RADIUS};
 use crate::views::calibrate::automatic::screens::{history_summary, screen_label};
-use crate::views::device_label::{format_address, matches_search, transport_name};
+use crate::views::device_label::{FEW_TRACKERS, format_address, other_trackers, transport_name};
 use crate::workspace::{Alignment, Workspace};
 
-/// More trackers than this get a search and a list that scrolls in its own space.
-const FEW_TRACKERS: usize = 5;
 /// Shows about five trackers, and part of the next one.
 const TRACKER_LIST_HEIGHT: f32 = 250.;
 
@@ -324,24 +322,7 @@ impl HomeView {
                     .find(|device| selected == Some(device.uuid))
                     .map(row)
                     .or(offline_row);
-                // By name, so a tracker keeps its place when it reconnects.
-                let mut others: Vec<(String, &Device)> = hub
-                    .devices
-                    .iter()
-                    .filter(|device| selected != Some(device.uuid))
-                    .map(|device| (crate::views::device_label_in(device, &hub.devices), device))
-                    .filter(|(label, device)| {
-                        matches_search(
-                            &search,
-                            &[
-                                label,
-                                &format_address(device.uuid),
-                                transport_name(device.transport),
-                            ],
-                        )
-                    })
-                    .collect();
-                others.sort_by_cached_key(|(label, _)| label.to_lowercase());
+                let others = other_trackers(&hub.devices, selected, &search);
                 let others: Vec<AnyElement> =
                     others.into_iter().map(|(_, device)| row(device)).collect();
                 let none = others.is_empty().then(|| {
@@ -479,9 +460,11 @@ impl HomeView {
             .border_color(if selected { p.accent } else { p.line })
             .bg(p.surface_alt)
             .cursor_pointer()
-            .on_click(cx.listener(move |this, _, _, cx| {
+            .on_click(cx.listener(move |this, _, window, cx| {
                 this.workspace
                     .update(cx, |workspace, cx| workspace.select_device(uuid, cx));
+                this.tracker_search
+                    .update(cx, |search, cx| search.set_value("", window, cx));
             }))
             .child(mark)
             .child(
