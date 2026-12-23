@@ -43,6 +43,8 @@ If your app leaves zeroing to Odyssey Desktop, it needs no zeroing code.
 | Call | Effect |
 |---|---|
 | `zero(device, translation, target)` | Zero `device` against `target`, using its current tracking. The hub answers with a `ZeroResult` event. |
+| `rezero(device, target, tracking_event)` | Zero `device` against `target` and keep its sight offset. C#, Python, and Rust only. The hub answers with `ZeroResult`. |
+| `save_zero(device)` | Save the device's zero so that it survives restarts. C#, Python, and Rust only. The hub answers with a `SaveZeroResult` event. |
 | `reset_zero(device)` | Undo any zero set since the last save: restore the device's saved zero, or remove its zero if none is saved. The hub answers with `ZeroResult`. |
 
 - `target` is the point being aimed at, in aimpoint coordinates:
@@ -133,6 +135,27 @@ client
 
 > [!NOTE]
 > A zero set from your app lasts until Odyssey Desktop restarts. To keep it,
-> the user must select **Save zero** in Odyssey Desktop. Rust apps can
-> also save it with `save_zero`, and the hub replies with a `SaveZeroResult`
-> event. The C#, Python, C, and C++ bindings can't save a zero.
+> call `save_zero`, or ask the user to select **Save zero** in Odyssey Desktop.
+> The C and C++ bindings can't save a zero.
+
+### Keep the sight offset
+
+`zero` replaces the sight offset with `translation`, including an offset the
+user measured. `rezero` changes only the angle. It also accepts the tracking
+event your app aimed with, so that the hub zeroes on that exact pose.
+
+`rezero` uses a hub service that has no compatibility promise, so a release of
+Odyssey Desktop can remove it. Odyssey Desktop 0.7.5 and earlier don't have it.
+A hub without it fails the call with gRPC status 12 (`UNIMPLEMENTED`) and sends
+no `ZeroResult`. Fall back to `zero` in that case:
+
+```csharp
+try
+{
+    await client.Rezero(device, target, trackingEvent);
+}
+catch (Ohc.uniffi.ClientException.RpcFailure error) when (error.source.Code() == 12)
+{
+    await client.Zero(device, translation, target);
+}
+```

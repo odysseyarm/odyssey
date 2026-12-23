@@ -189,6 +189,28 @@ namespace OdysseyArm.HubClient
             return _inner.Zero(device, translation, target);
         }
 
+        /// <summary>
+        /// Zeroes against target, keeping the device's sight offset. trackingEvent is the aim to
+        /// use; null means the device's current tracking. A hub without this call, such as
+        /// Odyssey Desktop 0.7.5 or earlier, throws ClientException.RpcFailure with status code
+        /// 12 (UNIMPLEMENTED), and Zero is the fallback.
+        /// </summary>
+        /// <since>Unreleased.</since>
+        public Task Rezero(uniffi.Device device, uniffi.Vector2f32 target, uniffi.TrackingEvent? trackingEvent = null)
+        {
+            return _inner.Rezero(device, target, trackingEvent);
+        }
+
+        /// <summary>
+        /// Saves the device's zero so that it survives restarts. The outcome arrives as a
+        /// SaveZeroResult device event.
+        /// </summary>
+        /// <since>Unreleased.</since>
+        public Task SaveZero(uniffi.Device device)
+        {
+            return _inner.SaveZero(device);
+        }
+
         /// <summary>Resets device shot delay.</summary>
         /// <since>UniFFI SDK 0.2.1 (earliest tagged release).</since>
         public Task<ushort> ResetShotDelay(uniffi.Device device)
