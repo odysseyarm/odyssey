@@ -7,13 +7,13 @@ use odyssey_hub_common::device::{DeviceGate, EventsTransport};
 use odyssey_hub_common::events::{Pose, TrackingEvent};
 
 use crate::game::Screen;
-use crate::hub::{Link, Update as HubUpdate, Uuid};
+use crate::hub::{Link, SCREENS, Update as HubUpdate, Uuid};
 use crate::plates::Sight;
 use crate::range::Range;
 use crate::rules::{DESIGN_EYE, Mode, Round};
 use crate::settings::Settings;
-use crate::theme;
 use crate::window::{Eye, WIDTH, within_lagoon};
+use crate::{Arguments, theme};
 
 /// A tracker that has sent no aim for this long is not aimed at the screen.
 const AIM_TIMEOUT: f32 = 0.5;
@@ -60,6 +60,51 @@ pub(crate) enum Shooter {
     Tracker(Uuid),
 }
 
+/// The screen the game plays on, as far as it is known.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Target {
+    Screen(u8),
+    /// Several screens are calibrated, and the player has not chosen one.
+    Ask,
+    /// The screen named by the launch argument, or every screen, is not calibrated.
+    Uncalibrated(Option<u8>),
+}
+
+impl Default for Target {
+    fn default() -> Self {
+        Self::Uncalibrated(None)
+    }
+}
+
+/// Picks a screen from the launch argument, the screen in play, the saved choice and the
+/// calibrations.
+fn target(
+    argument: Option<u8>,
+    held: Option<u8>,
+    saved: Option<u8>,
+    calibrated: [bool; SCREENS],
+) -> Target {
+    let ready = |id: u8| calibrated.get(usize::from(id)) == Some(&true);
+    if let Some(id) = argument {
+        return if ready(id) {
+            Target::Screen(id)
+        } else {
+            Target::Uncalibrated(Some(id))
+        };
+    }
+    if let Some(id) = [held, saved].into_iter().flatten().find(|id| ready(*id)) {
+        return Target::Screen(id);
+    }
+    let mut ids = (0..)
+        .zip(calibrated)
+        .filter_map(|(id, is)| is.then_some(id));
+    match (ids.next(), ids.next()) {
+        (None, _) => Target::Uncalibrated(None),
+        (Some(only), None) => Target::Screen(only),
+        _ => Target::Ask,
+    }
+}
+
 /// Aims are fractions of the screen from its top-left corner, and may be outside it.
 #[derive(Message, Debug, Clone, Copy)]
 pub(crate) struct Shot {
@@ -79,6 +124,8 @@ pub(crate) struct Tracker {
     pub(crate) silent: f32,
     /// Seconds since the last aim on or near the screen.
     away: f32,
+    /// The last aim was at another screen.
+    elsewhere: bool,
     /// Tracking events per second, averaged.
     pub(crate) rate: f32,
     pub(crate) shots: u32,
@@ -96,8 +143,13 @@ impl Tracker {
         }
     }
 
+    /// The latest report, while the tracker is aimed at this screen.
+    pub(crate) fn aimed(&self) -> Option<TrackingEvent> {
+        self.latest.filter(|_| self.silent < AIM_TIMEOUT)
+    }
+
     pub(crate) fn aim(&self) -> Option<Vec2> {
-        let latest = self.latest.filter(|_| self.silent < AIM_TIMEOUT)?;
+        let latest = self.aimed()?;
         Some(Vec2::new(latest.aimpoint.x, latest.aimpoint.y))
     }
 
@@ -164,6 +216,15 @@ impl Glass {
 #[derive(Resource, Debug, Default)]
 pub(crate) struct Hub {
     pub(crate) online: bool,
+    /// Every screen by id, `None` while it is not calibrated.
+    screens: [Option<Glass>; SCREENS],
+    pub(crate) target: Target,
+    /// The last screen the game played on. It stays in play while it is calibrated, also after
+    /// the hub restarts.
+    held: Option<u8>,
+    /// The screen that aims and shots count on. `None` also while the player is asked.
+    chosen: Option<u8>,
+    /// The chosen screen's calibration.
     pub(crate) glass: Option<Glass>,
     pub(crate) trackers: Vec<Tracker>,
     /// Names in the order people connected. Scores outlive a connection, and so do the name and
@@ -172,18 +233,99 @@ pub(crate) struct Hub {
 }
 
 impl Hub {
+    pub(crate) fn calibrated(&self) -> [bool; SCREENS] {
+        self.screens.map(|screen| screen.is_some())
+    }
+
+    /// Reports whether there is more than one screen to choose from.
+    pub(crate) fn several_screens(&self) -> bool {
+        self.screens.iter().flatten().count() > 1
+    }
+
+    /// Takes the player's choice of screen.
+    pub(crate) fn play_on(&mut self, id: u8) {
+        self.held = Some(id);
+    }
+
+    /// Picks the screen again. A change drops every aim, because it was on another screen.
+    /// While the player is `asked`, no aim or shot can be trusted.
+    fn retarget(&mut self, argument: Option<u8>, saved: Option<u8>, asked: bool) {
+        self.target = target(argument, self.held, saved, self.calibrated());
+        if let Target::Screen(id) = self.target {
+            self.held = Some(id);
+        }
+        let chosen = match self.target {
+            Target::Screen(id) if !asked => Some(id),
+            _ => None,
+        };
+        self.glass = chosen.and_then(|id| self.screens[usize::from(id)]);
+        if chosen == self.chosen {
+            return;
+        }
+        info!("playing on screen id {chosen:?}");
+        self.chosen = chosen;
+        for tracker in &mut self.trackers {
+            tracker.latest = None;
+            tracker.away = f32::INFINITY;
+            tracker.elsewhere = false;
+        }
+    }
+
+    fn on_screen(&self, tracking: &TrackingEvent) -> bool {
+        self.chosen.map(u32::from) == Some(tracking.screen_id)
+    }
+
+    /// Takes a report. One for another screen means the tracker is not aimed at this one.
+    fn track(&mut self, uuid: Uuid, tracking: TrackingEvent) {
+        let on_screen = self.on_screen(&tracking);
+        let chosen = self.chosen.is_some();
+        let Some(tracker) = self.trackers.iter_mut().find(|t| t.uuid == uuid) else {
+            return;
+        };
+        if on_screen {
+            tracker.elsewhere = false;
+            tracker.track(tracking);
+        } else {
+            tracker.silent = AIM_TIMEOUT;
+            tracker.elsewhere = chosen;
+        }
+    }
+
+    /// The shot to play, unless the tracker was aimed at another screen when it fired.
+    fn shot(&mut self, uuid: Uuid, aimed: &TrackingEvent) -> Option<Shot> {
+        if !self.on_screen(aimed) {
+            return None;
+        }
+        if let Some(tracker) = self.trackers.iter_mut().find(|t| t.uuid == uuid) {
+            tracker.shots += 1;
+        }
+        Some(Shot {
+            shooter: Shooter::Tracker(uuid),
+            aim: Vec2::new(aimed.aimpoint.x, aimed.aimpoint.y),
+            from: self.glass.map(|glass| glass.tracer_start(aimed)),
+        })
+    }
+
+    /// The trackers that play on this screen. One that has aimed at another screen for a while
+    /// plays over there.
+    fn here(&self) -> impl Iterator<Item = &Tracker> {
+        let trackers = self.trackers.iter();
+        trackers.filter(|tracker| !tracker.elsewhere || tracker.away < VIEW_HOLD)
+    }
+
     /// The mouse always works menus. In a game it is a player of its own if the setting says so,
     /// or if there is no tracker to play with.
     pub(crate) fn mouse_plays(&self, settings: &Settings) -> bool {
-        settings.mouse_player || self.trackers.is_empty()
+        settings.mouse_player || self.here().next().is_none()
     }
 
-    /// The camera and the choice of targets both follow this. It depends on who is connected,
+    /// The camera and the choice of targets both follow this. It depends on who plays here,
     /// not on who aims at this moment.
     pub(crate) fn view(&self, settings: &Settings) -> View {
-        match &self.trackers[..] {
-            [] => View::Keyboard,
-            [tracker]
+        let mut here = self.here();
+        match (here.next(), here.next()) {
+            (None, _) => View::Keyboard,
+            (Some(tracker), None)
                 if !settings.mouse_player && settings.window_effect > 0 && self.glass.is_some() =>
             {
                 View::Tracker(tracker.uuid)
@@ -193,7 +335,7 @@ impl Hub {
     }
 
     pub(crate) fn present(&self, settings: &Settings) -> Vec<Shooter> {
-        let trackers = self.trackers.iter().map(|t| Shooter::Tracker(t.uuid));
+        let trackers = self.here().map(|t| Shooter::Tracker(t.uuid));
         let mouse = self.mouse_plays(settings).then_some(Shooter::Mouse);
         trackers.chain(mouse).collect()
     }
@@ -201,10 +343,7 @@ impl Hub {
     /// The apparent size of things for the farthest player. `share` is the part of the screen's
     /// width that the window covers.
     pub(crate) fn sight(&self, share: f32) -> Option<Sight> {
-        let distances = self
-            .trackers
-            .iter()
-            .filter_map(|t| Some(t.latest?.distance));
+        let distances = self.here().filter_map(|t| Some(t.latest?.distance));
         let farthest = distances.filter(|distance| *distance > 0.0);
         Some(Sight {
             width: self.glass?.size.x * share,
@@ -224,7 +363,7 @@ impl Hub {
 
     /// Distance of the first player's sights from the screen, in meters.
     pub(crate) fn standing(&self) -> Option<f32> {
-        let latest = self.trackers.iter().find_map(|tracker| tracker.latest);
+        let latest = self.here().find_map(|tracker| tracker.latest);
         latest.map(|tracking| tracking.aim_pose.translation.z)
     }
 
@@ -358,9 +497,14 @@ impl Plugin for PlayersPlugin {
 fn read_hub(
     link: Option<Res<Link>>,
     time: Res<Time>,
+    arguments: Res<Arguments>,
+    settings: Res<Settings>,
+    screen: Res<State<Screen>>,
     mut hub: ResMut<Hub>,
     mut shots: MessageWriter<Shot>,
 ) {
+    let asked = *screen.get() == Screen::Choose;
+    hub.retarget(arguments.screen, settings.screen, asked);
     let seconds = time.delta_secs();
     for tracker in &mut hub.trackers {
         tracker.silent += seconds;
@@ -376,11 +520,15 @@ fn read_hub(
             HubUpdate::Offline => {
                 let players = std::mem::take(&mut hub.players);
                 *hub = Hub {
+                    held: hub.held,
                     players,
                     ..default()
                 };
             }
-            HubUpdate::Screen(info) => hub.glass = info.as_ref().and_then(Glass::new),
+            HubUpdate::Screens(infos) => {
+                hub.screens = infos.map(|info| info.as_ref().and_then(Glass::new));
+                hub.retarget(arguments.screen, settings.screen, asked);
+            }
             HubUpdate::Devices(devices) => {
                 hub.trackers
                     .retain(|t| devices.iter().any(|device| device.uuid == t.uuid));
@@ -395,6 +543,7 @@ fn read_hub(
                             latest: None,
                             silent: 0.0,
                             away: f32::INFINITY,
+                            elsewhere: false,
                             rate: 0.0,
                             shots: 0,
                             zeroed: None,
@@ -411,21 +560,15 @@ fn read_hub(
                     tracker.zeroed = Some((worked, 0.0));
                 }
             }
-            HubUpdate::Tracking(uuid, tracking) => {
-                if let Some(tracker) = hub.trackers.iter_mut().find(|t| t.uuid == uuid) {
-                    tracker.track(tracking);
-                }
-            }
+            HubUpdate::Tracking(uuid, tracking) => hub.track(uuid, tracking),
             HubUpdate::Shot(uuid, aimed) => {
-                if let Some(tracker) = hub.trackers.iter_mut().find(|t| t.uuid == uuid) {
-                    tracker.shots += 1;
+                let shot = hub.shot(uuid, &aimed);
+                let counted = shot.is_some();
+                let screen = aimed.screen_id;
+                debug!("shot from {uuid:02x?} on screen id {screen}, counted: {counted}");
+                if let Some(shot) = shot {
+                    shots.write(shot);
                 }
-                debug!("shot from {uuid:02x?}");
-                shots.write(Shot {
-                    shooter: Shooter::Tracker(uuid),
-                    aim: Vec2::new(aimed.aimpoint.x, aimed.aimpoint.y),
-                    from: hub.glass.map(|glass| glass.tracer_start(&aimed)),
-                });
             }
         }
     }
@@ -525,6 +668,7 @@ mod tests {
             latest: Some(latest),
             silent: 0.0,
             away: 0.0,
+            elsewhere: false,
             rate: 0.0,
             shots: 0,
             zeroed: None,
@@ -539,9 +683,83 @@ mod tests {
         Hub {
             online: true,
             glass: Some(glass),
+            chosen: Some(0),
             trackers,
-            players: Vec::new(),
+            ..Hub::default()
         }
+    }
+
+    #[test]
+    fn the_argument_wins_then_the_screen_in_play_then_the_saved_choice() {
+        let calibrated = |ids: &[u8]| std::array::from_fn(|id| ids.contains(&(id as u8)));
+        for (argument, held, saved, ids, want) in [
+            (None, None, None, &[][..], Target::Uncalibrated(None)),
+            (None, Some(0), Some(1), &[], Target::Uncalibrated(None)),
+            (None, None, None, &[1], Target::Screen(1)),
+            (None, None, Some(0), &[5], Target::Screen(5)),
+            (None, None, None, &[0, 1], Target::Ask),
+            (None, None, Some(1), &[0, 1], Target::Screen(1)),
+            (None, None, Some(2), &[0, 1], Target::Ask),
+            (None, None, Some(u8::MAX), &[0, 1], Target::Ask),
+            (None, Some(0), None, &[0, 1], Target::Screen(0)),
+            (None, Some(0), Some(1), &[0, 1], Target::Screen(0)),
+            (None, Some(0), None, &[1], Target::Screen(1)),
+            (None, Some(0), None, &[1, 2], Target::Ask),
+            (None, Some(0), Some(2), &[1, 2], Target::Screen(2)),
+            (Some(1), None, Some(0), &[0, 1], Target::Screen(1)),
+            (Some(1), Some(0), None, &[0, 1], Target::Screen(1)),
+            (Some(1), None, None, &[1], Target::Screen(1)),
+            (Some(1), None, None, &[0], Target::Uncalibrated(Some(1))),
+            (
+                Some(1),
+                Some(0),
+                Some(0),
+                &[0, 2],
+                Target::Uncalibrated(Some(1)),
+            ),
+            (Some(1), None, None, &[], Target::Uncalibrated(Some(1))),
+        ] {
+            assert_eq!(
+                target(argument, held, saved, calibrated(ids)),
+                want,
+                "argument {argument:?}, held {held:?}, saved {saved:?}, calibrated {ids:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_shot_counts_only_from_the_chosen_screen() {
+        let mut hub = hub(vec![tracker(1)]);
+        let ours = hub.trackers[0].latest.unwrap();
+        let theirs = TrackingEvent {
+            screen_id: 1,
+            ..ours
+        };
+        assert!(hub.shot([1; 6], &theirs).is_none());
+        assert!(hub.shot([1; 6], &ours).is_some());
+        assert_eq!(hub.trackers[0].shots, 1);
+        hub.chosen = None;
+        assert!(hub.shot([1; 6], &ours).is_none());
+    }
+
+    #[test]
+    fn a_tracker_aimed_at_another_screen_stops_aiming_and_later_leaves() {
+        let settings = Settings::default();
+        let mut hub = hub(vec![tracker(1), tracker(2)]);
+        let ours = hub.trackers[1].latest.unwrap();
+        let theirs = TrackingEvent {
+            screen_id: 1,
+            ..ours
+        };
+        hub.track([2; 6], theirs);
+        assert_eq!(hub.trackers[1].aim(), None);
+        assert_eq!(hub.view(&settings), View::Still);
+        hub.trackers[1].away = VIEW_HOLD;
+        assert_eq!(hub.view(&settings), View::Tracker([1; 6]));
+        assert_eq!(hub.present(&settings), [Shooter::Tracker([1; 6])]);
+        hub.track([2; 6], ours);
+        assert!(hub.trackers[1].aim().is_some());
+        assert_eq!(hub.present(&settings).len(), 2);
     }
 
     #[test]

@@ -40,12 +40,14 @@ bevy = { version = "0.20.1", default-features = false, features = [
     "zstd_rust",
 ] }
 futures = "0.3.31"
+odyssey-common = { path = "../../crates/odyssey-common" }
 odyssey-hub-client = { path = "../../crates/odyssey-hub-client" }
 odyssey-hub-common = { path = "../../crates/odyssey-hub-common" }
 odyssey-hub-server-interface = { path = "../../crates/odyssey-hub-server-interface" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1.0.128"
 tokio = { version = "1.54.2", features = ["macros", "rt-multi-thread", "sync", "time"] }
+tonic = "0.11.0"
 
 [dev-dependencies]
 expect-test = "1.5"
