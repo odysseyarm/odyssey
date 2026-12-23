@@ -1,25 +1,23 @@
-//! The attached displays, the one the user picked, and the keys that identify a display across
-//! launches.
-
-use std::rc::Rc;
+//! The attached displays, the one the user picked, and what is saved about them across launches.
 
 use gpui::{
     App, Context, DisplayId, PlatformDisplay, Subscription, WindowBounds, WindowKind, WindowOptions,
 };
 use odyssey_hub_common::config::{self, MonitorKey};
-use uuid::Uuid;
 
 use super::monitor_layout::{MonitorInfo, resolve_selected};
+use super::platform;
 use crate::runtime;
 use crate::ui_state::UiStateWriter;
 
-/// Identity of a display, from the logical bounds GPUI reports.
+/// The place and size of a display, which saved settings are filed under.
 ///
 /// GPUI exposes neither a display's name nor its scale factor, so the key is in
 /// logical pixels with no name. Physical pixels would need the scale of a window
 /// already on that display, which would make the key change when a window
 /// opens there. Callers that need physical pixels use their own window's scale.
-pub(crate) fn monitor_key_of(display: &dyn PlatformDisplay) -> MonitorKey {
+/// Two displays can share a key, so it does not tell attached displays apart.
+fn monitor_key_of(display: &dyn PlatformDisplay) -> MonitorKey {
     let bounds = display.bounds();
     MonitorKey {
         name: None,
@@ -30,59 +28,20 @@ pub(crate) fn monitor_key_of(display: &dyn PlatformDisplay) -> MonitorKey {
     }
 }
 
-/// The attached display that `key` identifies, if it is still attached.
-pub(crate) fn display_for_key(key: &MonitorKey, cx: &App) -> Option<Rc<dyn PlatformDisplay>> {
-    cx.displays()
-        .into_iter()
-        .find(|display| monitor_key_of(display.as_ref()) == *key)
-}
-
-/// The highest GDI display number tried when naming a display on Windows.
-const MAX_GDI_DISPLAYS: u32 = 64;
-
-/// The operating system's name for `display`, which game engines report too: the GDI device name
-/// on Windows and the connector name under Wayland. `None` elsewhere, including X11, where GPUI
-/// lists X screens and not monitors.
-pub(crate) fn display_name(display: &dyn PlatformDisplay) -> Option<String> {
-    let uuid = display.uuid().ok()?;
-    if cfg!(windows) {
-        let names = (1..=MAX_GDI_DISPLAYS).map(|number| format!(r"\\.\DISPLAY{number}"));
-        name_hashed_as(uuid, names, gdi_bytes)
-    } else if cfg!(target_os = "linux") {
-        let names = std::fs::read_dir("/sys/class/drm")
-            .ok()?
-            .flatten()
-            .filter_map(|entry| Some(connector(entry.file_name().to_str()?)?.to_owned()));
-        name_hashed_as(uuid, names, |name| name.as_bytes().to_vec())
-    } else {
-        None
+pub(super) fn monitor_info(display: &dyn PlatformDisplay, primary: bool) -> MonitorInfo {
+    let platform::SystemNames {
+        os_name,
+        identity,
+        device_path,
+    } = platform::identify(display);
+    MonitorInfo {
+        id: display.id(),
+        key: monitor_key_of(display),
+        primary,
+        os_name,
+        identity,
+        device_path,
     }
-}
-
-/// Finds the name whose UUID is `uuid`. GPUI keeps a display's name only as that hash.
-fn name_hashed_as(
-    uuid: Uuid,
-    names: impl IntoIterator<Item = String>,
-    bytes: impl Fn(&str) -> Vec<u8>,
-) -> Option<String> {
-    names
-        .into_iter()
-        .find(|name| Uuid::new_v5(&Uuid::NAMESPACE_DNS, &bytes(name)) == uuid)
-}
-
-/// The bytes GPUI hashes on Windows: the 32 UTF-16 units of `MONITORINFOEXW::szDevice`,
-/// big-endian.
-fn gdi_bytes(name: &str) -> Vec<u8> {
-    name.encode_utf16()
-        .chain(std::iter::repeat(0))
-        .take(32)
-        .flat_map(u16::to_be_bytes)
-        .collect()
-}
-
-/// The connector of a `/sys/class/drm` entry: `HDMI-A-1` for `card1-HDMI-A-1`.
-fn connector(entry: &str) -> Option<&str> {
-    Some(entry.strip_prefix("card")?.split_once('-')?.1)
 }
 
 /// Options for a borderless window covering `display`.
@@ -97,16 +56,10 @@ pub(crate) fn fullscreen_options(display: &dyn PlatformDisplay, kind: WindowKind
 }
 
 fn enumerate_monitors(cx: &App) -> Vec<MonitorInfo> {
-    let primary = cx
-        .primary_display()
-        .map(|display| monitor_key_of(display.as_ref()));
+    let primary = cx.primary_display().map(|display| display.id());
     cx.displays()
         .iter()
-        .map(|display| {
-            let key = monitor_key_of(display.as_ref());
-            let primary = primary.as_ref() == Some(&key);
-            MonitorInfo { key, primary }
-        })
+        .map(|display| monitor_info(display.as_ref(), primary == Some(display.id())))
         .collect()
 }
 
@@ -114,11 +67,13 @@ fn enumerate_monitors(cx: &App) -> Vec<MonitorInfo> {
 /// persistence queue. Share it as an `Entity`.
 pub(crate) struct MonitorSelection {
     monitors: Vec<MonitorInfo>,
-    chosen: Option<MonitorKey>,
+    /// The display picked while it stays attached.
+    chosen: Option<DisplayId>,
+    /// Where the picked display was, which finds it again after a restart or reconnection.
+    remembered: Option<MonitorKey>,
     writer: UiStateWriter,
     _displays: Option<Subscription>,
 }
-
 impl MonitorSelection {
     /// Tracks the attached displays (including hot-plug) and restores the
     /// display the user picked last time.
@@ -140,8 +95,8 @@ impl MonitorSelection {
             };
             let _ = this.update(cx, |selection, cx| {
                 // A click that lands before the file loads wins over the stale value.
-                if selection.chosen.is_none() && remembered.is_some() {
-                    selection.chosen = remembered;
+                if selection.remembered.is_none() && remembered.is_some() {
+                    selection.remembered = remembered;
                     cx.notify();
                 }
             });
@@ -151,6 +106,7 @@ impl MonitorSelection {
         Self {
             monitors: enumerate_monitors(cx),
             chosen: None,
+            remembered: None,
             writer: cx.global::<UiStateWriter>().clone(),
             _displays: Some(displays),
         }
@@ -170,24 +126,26 @@ impl MonitorSelection {
 
     /// Index into [`Self::monitors`] of the selected monitor, if any are attached.
     pub(crate) fn selected(&self) -> Option<usize> {
-        resolve_selected(&self.monitors, self.chosen.as_ref())
+        resolve_selected(&self.monitors, self.chosen, self.remembered.as_ref())
     }
 
-    pub(crate) fn selected_key(&self) -> Option<MonitorKey> {
-        Some(self.monitors.get(self.selected()?)?.key.clone())
+    pub(crate) fn selected_monitor(&self) -> Option<&MonitorInfo> {
+        self.monitors.get(self.selected()?)
     }
 
     /// The GPUI display of the selected monitor, for placing windows on it.
-    pub(crate) fn selected_display(&self, cx: &App) -> Option<DisplayId> {
-        Some(display_for_key(&self.selected_key()?, cx)?.id())
+    pub(crate) fn selected_display(&self) -> Option<DisplayId> {
+        Some(self.selected_monitor()?.id)
     }
 
     /// Selects the monitor at `index` and remembers it across launches.
     pub(crate) fn select(&mut self, index: usize, cx: &mut Context<Self>) {
-        let Some(key) = self.monitors.get(index).map(|m| m.key.clone()) else {
+        let Some(monitor) = self.monitors.get(index) else {
             return;
         };
-        self.chosen = Some(key.clone());
+        let key = monitor.key.clone();
+        self.chosen = Some(monitor.id);
+        self.remembered = Some(key.clone());
         cx.notify();
 
         // Queue at the click, before spawning a waiter. The shared writer
@@ -201,28 +159,5 @@ impl MonitorSelection {
             }
         })
         .detach();
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_connector_name_is_recovered_from_its_uuid() {
-        let names = [
-            "card1",
-            "renderD128",
-            "version",
-            "card1-DP-1",
-            "card1-HDMI-A-1",
-        ]
-        .into_iter()
-        .filter_map(|entry| Some(connector(entry)?.to_owned()));
-        let uuid = Uuid::new_v5(&Uuid::NAMESPACE_DNS, b"HDMI-A-1");
-
-        let name = name_hashed_as(uuid, names, |name| name.as_bytes().to_vec());
-
-        assert_eq!(name.as_deref(), Some("HDMI-A-1"));
     }
 }

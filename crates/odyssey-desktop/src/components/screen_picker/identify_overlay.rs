@@ -8,8 +8,7 @@ use gpui::{
     relative,
 };
 
-use super::monitor_layout::MonitorInfo;
-use super::monitor_selection::{fullscreen_options, monitor_key_of};
+use super::monitor_selection::{fullscreen_options, monitor_info};
 use crate::theme::palette;
 
 /// How long the numbered overlay stays on each monitor.
@@ -19,10 +18,7 @@ pub(super) const IDENTIFY_DURATION: Duration = Duration::from_millis(1800);
 /// match the ones on the picker's tiles because both follow the OS's order.
 pub(super) fn identify_monitors(cx: &mut App) {
     for (index, display) in cx.displays().into_iter().enumerate() {
-        let info = MonitorInfo {
-            key: monitor_key_of(display.as_ref()),
-            primary: false,
-        };
+        let info = monitor_info(display.as_ref(), false);
         let number = index + 1;
         let label = format!("{} · {}", info.display_name(), info.resolution());
         let options = fullscreen_options(display.as_ref(), WindowKind::Normal);

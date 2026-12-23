@@ -1,21 +1,30 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use gpui::DisplayId;
 use nalgebra::{Matrix3, Point3, UnitQuaternion};
 use odyssey_autocalib::session::{corrections, load_calibration, save_calibration};
 use odyssey_common::ScreenCalibration;
 use odyssey_hub_common::config::{self, MonitorKey};
 
 use super::write_calibration;
+use crate::components::screen_picker::MonitorInfo;
 use crate::ui_state::UiStateWriter;
 use crate::views::calibrate::automatic::kind::DisplayKind;
 
-fn monitor() -> MonitorKey {
-    MonitorKey {
-        name: Some("Save regression".into()),
-        x: 0,
-        y: 0,
-        width: 1280,
-        height: 720,
+fn monitor() -> MonitorInfo {
+    MonitorInfo {
+        id: DisplayId::new(1),
+        key: MonitorKey {
+            name: Some("Save regression".into()),
+            x: 0,
+            y: 0,
+            width: 1280,
+            height: 720,
+        },
+        primary: true,
+        os_name: None,
+        identity: None,
+        device_path: None,
     }
 }
 
@@ -52,8 +61,8 @@ async fn save_scenarios() {
     assert!(written.screens[0], "the saved screen is reported as taken");
     assert!(written.path.contains(&dir.display().to_string()));
     let state = config::ui_state_async().await.into_value();
-    assert_eq!(state.calibration_screen(&monitor()), Some(0));
-    assert_eq!(state.display_kind(&monitor()), Some(DisplayKind::Flat));
+    assert_eq!(state.calibration_screens, [monitor().link(0)]);
+    assert_eq!(state.display_kind(&monitor().key), Some(DisplayKind::Flat));
 
     let invalid = ScreenCalibration {
         marker_power: odyssey_common::MarkerPower::default(),

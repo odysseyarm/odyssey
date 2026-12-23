@@ -37,7 +37,7 @@ use gpui::{AnyWindowHandle, Bounds, DisplayId, Entity, Pixels, Task};
 use odyssey_autocalib::camera::CameraInfo;
 use odyssey_autocalib::orbbec::RuntimeStatus;
 use odyssey_autocalib::session::{Correction, Step};
-use odyssey_hub_common::config::{MonitorKey, UiState};
+use odyssey_hub_common::config::UiState;
 pub(crate) use stage::Stage;
 use tokio::sync::mpsc::UnboundedSender;
 
@@ -48,7 +48,7 @@ use super::reference::Reference;
 use super::screens::SCREEN_COUNT;
 use super::settings::SizeField;
 use super::worker::{Failure, Finished, MarkerFrame, PreviewFrame, SavedAttempt, Worker};
-use crate::components::screen_picker::MonitorSelection;
+use crate::components::screen_picker::{MonitorInfo, MonitorSelection};
 use crate::ui_state::UiStateWriter;
 
 /// How long the screen must read "ready" before Next lights up, so a hint that
@@ -89,7 +89,9 @@ pub(crate) struct Wizard {
     host_bounds: Bounds<Pixels>,
     host_display: Option<DisplayId>,
     /// The selected monitor, mirrored from `monitors` so getters need no `cx`.
-    selected: Option<MonitorKey>,
+    selected: Option<MonitorInfo>,
+    /// The screen linked to the selected monitor, which Setup starts on.
+    remembered_screen: Option<u8>,
 
     pub screen_choice: Option<u8>,
     pub saved: [bool; SCREEN_COUNT],
@@ -116,7 +118,7 @@ pub(crate) struct Wizard {
     pub manual_size: bool,
     /// A size the tech measured by hand with the tape or card, and the
     /// monitor it describes.
-    pub reference: Option<(MonitorKey, Reference)>,
+    pub reference: Option<(DisplayId, Reference)>,
     /// The tape and card helper, which owns its own picture window.
     pub measure: Entity<HandMeasure>,
     /// Show the camera's own measurement on the review instead of the declared

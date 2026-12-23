@@ -9,8 +9,8 @@ mod identify_overlay;
 mod monitor_layout;
 mod monitor_selection;
 mod picker;
+mod platform;
 
-pub(crate) use monitor_selection::{
-    MonitorSelection, display_for_key, display_name, fullscreen_options,
-};
+pub(crate) use monitor_layout::MonitorInfo;
+pub(crate) use monitor_selection::{MonitorSelection, fullscreen_options};
 pub(crate) use picker::ScreenPicker;

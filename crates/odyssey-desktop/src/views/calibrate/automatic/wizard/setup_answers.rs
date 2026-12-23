@@ -15,19 +15,13 @@ use crate::views::calibrate::automatic::worker::Command;
 
 impl Wizard {
     pub(crate) fn selected_monitor(&self) -> Option<MonitorKey> {
-        self.selected.clone()
+        self.selected.as_ref().map(|monitor| monitor.key.clone())
     }
 
     /// The screen id Setup shows as chosen.
     pub(crate) fn screen_id(&self) -> u8 {
-        if let Some(chosen) = self.screen_choice {
-            return chosen;
-        }
-        let remembered = self
-            .selected
-            .as_ref()
-            .and_then(|key| self.ui_state.calibration_screen(key));
-        default_screen(remembered)
+        self.screen_choice
+            .unwrap_or_else(|| default_screen(self.remembered_screen))
     }
 
     /// The camera Setup shows as chosen: the picked one if it is attached, or
@@ -54,7 +48,7 @@ impl Wizard {
         let remembered = self
             .selected
             .as_ref()
-            .and_then(|key| self.ui_state.display_kind(key));
+            .and_then(|monitor| self.ui_state.display_kind(&monitor.key));
         kind::default_kind(remembered)
     }
 

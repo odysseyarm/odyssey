@@ -16,7 +16,7 @@ use super::download;
 use super::failure::{Failure, Reason};
 use super::library::{self, Installed, rename_fs};
 use super::list::{Build, Listed};
-use crate::components::screen_picker::{display_for_key, display_name};
+use crate::components::screen_picker::MonitorInfo;
 use crate::ui_state::UiStateWriter;
 use crate::workspace::WorkspaceHandle;
 use crate::{paths, runtime};
@@ -428,15 +428,8 @@ impl Games {
         let Some(screen) = self.screen_for(game, &workspace.saved_calibration_ids) else {
             return Vec::new();
         };
-        let mut arguments = vec!["--odyssey-screen".to_owned(), screen.to_string()];
-        let name = workspace
-            .display_of_screen(screen, cx)
-            .and_then(|(_, key)| display_for_key(&key, cx))
-            .and_then(|display| display_name(display.as_ref()));
-        if let Some(name) = name {
-            arguments.extend(["--odyssey-display".to_owned(), name]);
-        }
-        arguments
+        let display = workspace.display_of_screen(screen, cx);
+        screen_arguments(screen, display.map(|(_, display)| display))
     }
 
     pub(crate) fn play(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -606,5 +599,50 @@ impl Games {
             });
         })
         .detach();
+    }
+}
+
+fn screen_arguments(screen: u8, display: Option<&MonitorInfo>) -> Vec<String> {
+    let mut arguments = vec!["--odyssey-screen".to_owned(), screen.to_string()];
+    if let Some(name) = display.and_then(|display| display.os_name.clone()) {
+        arguments.extend(["--odyssey-display".to_owned(), name]);
+    }
+    arguments
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::DisplayId;
+    use odyssey_hub_common::config::MonitorKey;
+
+    use super::*;
+    use crate::workspace::linked_display;
+
+    #[test]
+    fn each_screen_names_its_own_display_among_displays_of_equal_bounds() {
+        let monitor = |id, port: &str| MonitorInfo {
+            id: DisplayId::new(id),
+            key: MonitorKey {
+                name: None,
+                x: 0,
+                y: 0,
+                width: 1920,
+                height: 1080,
+            },
+            primary: false,
+            os_name: Some(port.into()),
+            identity: None,
+            device_path: None,
+        };
+        let monitors = [monitor(1, "DP-1"), monitor(2, "DP-2")];
+        let links = HashMap::from([(DisplayId::new(1), 0), (DisplayId::new(2), 1)]);
+        for (screen, port) in [(0, Some("DP-1")), (1, Some("DP-2")), (2, None)] {
+            let display = linked_display(&monitors, &links, screen).map(|(_, display)| display);
+            let mut expected = vec!["--odyssey-screen".to_owned(), screen.to_string()];
+            if let Some(port) = port {
+                expected.extend(["--odyssey-display".to_owned(), port.to_owned()]);
+            }
+            assert_eq!(screen_arguments(screen, display), expected);
+        }
     }
 }

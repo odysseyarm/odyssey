@@ -12,7 +12,7 @@ use futures::StreamExt as _;
 use gpui::component::checkbox::Checkbox;
 use gpui::component::input::{Input, InputState};
 use gpui::{
-    App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
+    App, AppContext as _, Context, DisplayId, Entity, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Task, Window, div,
     px,
 };
@@ -29,7 +29,7 @@ use tokio_util::task::AbortOnDropHandle;
 use self::guide::guidance;
 use self::hold::{Hold, MAX_GAP};
 use crate::components::marker_power::marker_power_choice;
-use crate::components::screen_picker::ScreenPicker;
+use crate::components::screen_picker::{MonitorInfo, ScreenPicker};
 use crate::components::sight_offset::{field_text, parse_origin, position as sight_position};
 use crate::components::ui::{AlertKind, ButtonKind, alert, button, card, card_title, page};
 use crate::components::wizard::{Icon, icon};
@@ -57,7 +57,7 @@ struct Session {
     device: Device,
     /// The sight offset the player chose, in meters, held fixed by the fit.
     sight: [f64; 2],
-    display: MonitorKey,
+    display: MonitorInfo,
     size_m: [f64; 2],
     /// The screen size needs to be inferred from the measured sight offset.
     guessed: bool,
@@ -136,7 +136,7 @@ pub(crate) struct ManualView {
     /// The by-hand size measurement, for a display that reports no size or a wrong one.
     measure: Entity<HandMeasure>,
     /// The display whose EDID size was last read.
-    size_source: Option<MonitorKey>,
+    size_source: Option<(DisplayId, MonitorKey)>,
     size_read: Option<Task<()>>,
     /// The prefilled field text and the exact size in meters it was rounded from.
     size_exact: Option<(String, [f64; 2])>,
@@ -179,8 +179,8 @@ impl ManualView {
         let size = cx.new(|cx| InputState::new(window, cx).placeholder("65"));
         let measure = cx.new(|cx| HandMeasure::new(monitors.clone(), window, cx));
         cx.subscribe_in(&measure, window, |this, _, event, window, cx| match event {
-            HandMeasureEvent::Applied(key, reading) => {
-                let [width_m, height_m] = reading.size_m(key.width, key.height);
+            HandMeasureEvent::Applied(monitor, reading) => {
+                let [width_m, height_m] = reading.size_m(monitor.key.width, monitor.key.height);
                 let text = format!("{:.1}", width_m.hypot(height_m) / 0.0254);
                 this.size
                     .update(cx, |input, cx| input.set_value(text, window, cx));
@@ -197,14 +197,14 @@ impl ManualView {
         cx.observe(&measure, |_, _, cx| cx.notify()).detach();
         let screen_id = monitors
             .read(cx)
-            .selected_key()
+            .selected_display()
             .and_then(|key| workspace.read(cx).calibrations.get(&key).copied())
             .unwrap_or(0);
         cx.observe_in(&monitors, window, |this, monitors, window, cx| {
             if this.session.is_none() {
                 this.screen_id = monitors
                     .read(cx)
-                    .selected_key()
+                    .selected_display()
                     .and_then(|key| this.workspace.read(cx).calibrations.get(&key).copied())
                     .unwrap_or(0);
                 this.read_size(window, cx);
@@ -326,17 +326,18 @@ impl ManualView {
     /// Fills the diagonal from the display's saved calibration, else its EDID, unless the player
     /// typed one first.
     fn read_size(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let key = self.workspace.read(cx).monitors.read(cx).selected_key();
-        if key == self.size_source {
+        let selected = self.workspace.read(cx).monitors.read(cx).selected_monitor();
+        let source = selected.map(|monitor| (monitor.id, monitor.key.clone()));
+        if source == self.size_source {
             return;
         }
         // A size entered for the previous display would be wrong for this one.
         self.size
             .update(cx, |input, cx| input.set_value("", window, cx));
-        self.size_source.clone_from(&key);
+        self.size_source.clone_from(&source);
         self.size_exact = None;
-        let Some(key) = key else { return };
-        let saved = self.workspace.read(cx).calibrations.get(&key).copied();
+        let Some((id, key)) = source else { return };
+        let saved = self.workspace.read(cx).calibrations.get(&id).copied();
         let read = runtime::spawn(async move {
             if let Some(id) = saved {
                 let screens = config::screen_calibrations_async().await;
@@ -399,11 +400,11 @@ impl ManualView {
         // Only one picture may be up on the display at a time.
         self.measure.update(cx, HandMeasure::cancel);
         let monitors = self.workspace.read(cx).monitors.read(cx);
-        let (Some(key), Some(display)) = (monitors.selected_key(), monitors.selected_display(cx))
-        else {
+        let Some(monitor) = monitors.selected_monitor().cloned() else {
             self.error = Some("Select a connected display.".into());
             return;
         };
+        let key = &monitor.key;
         let aspect = f64::from(key.width) / f64::from(key.height);
         let mut guessed = false;
         let size_m = {
@@ -447,7 +448,7 @@ impl ManualView {
         }
         let (tx, mut rx) = mpsc::unbounded_channel();
         let Some(pattern) = pattern_window::open(
-            display,
+            monitor.id,
             (key.width, key.height),
             odyssey_autocalib::pattern::Pattern::new(aspect),
             PatternMode::ManualPlacement,
@@ -520,7 +521,7 @@ impl ManualView {
         self.session = Some(Session {
             device,
             sight,
-            display: key,
+            display: monitor,
             size_m,
             guessed,
             index: 0,
@@ -529,14 +530,21 @@ impl ManualView {
     }
 
     fn open_measure(&mut self, method: Method, cx: &mut Context<Self>) {
-        let Some(key) = self.workspace.read(cx).monitors.read(cx).selected_key() else {
+        let Some(monitor) = self
+            .workspace
+            .read(cx)
+            .monitors
+            .read(cx)
+            .selected_monitor()
+            .cloned()
+        else {
             self.error = Some("Select a connected display.".into());
             cx.notify();
             return;
         };
         self.error = None;
         self.measure.update(cx, |measure, cx| {
-            measure.open(method, key, Target::default(), cx);
+            measure.open(method, monitor, Target::default(), cx);
         });
     }
 
@@ -822,7 +830,7 @@ impl ManualView {
         };
         let uuid = session.device.uuid;
         let tracker = client.device(session.device.clone());
-        let key = session.display.clone();
+        let display = session.display.clone();
         let screen_id = self.screen_id;
         let writer = cx.global::<UiStateWriter>().clone();
         let mut fit = fit.clone();
@@ -849,7 +857,7 @@ impl ManualView {
                 .save_aim_calibration(screen_id, &fit.screen, with_zero.then_some(&fit.zero))
                 .await?;
             if let Err(error) = writer
-                .update(move |state| state.remember_calibration_screen(key, screen_id))
+                .update(move |state| state.remember_calibration_screen(display.link(screen_id)))
                 .await
             {
                 tracing::warn!("Could not remember the calibrated display: {error:?}");

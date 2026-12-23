@@ -6,13 +6,14 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use gpui::Context;
 use odyssey_autocalib::session::{Correction, load_calibration, save_calibration, save_correction};
 use odyssey_common::ScreenCalibration;
-use odyssey_hub_common::config::{self, MonitorKey};
+use odyssey_hub_common::config;
 
 #[cfg(all(test, feature = "sim"))]
 mod tests;
 
 use super::init::read_saved_screens;
 use super::{SavedInfo, Stage, Wizard};
+use crate::components::screen_picker::MonitorInfo;
 use crate::runtime;
 use crate::ui_state::UiStateWriter;
 use crate::views::calibrate::automatic::kind::DisplayKind;
@@ -33,7 +34,7 @@ struct Written {
 async fn write_calibration(
     calibration: ScreenCalibration<f32>,
     screen_id: u8,
-    remember: Option<(MonitorKey, DisplayKind)>,
+    remember: Option<(MonitorInfo, DisplayKind)>,
     writer: UiStateWriter,
 ) -> eros::Result<Written> {
     let path = tokio::task::spawn_blocking(move || -> eros::Result<_> {
@@ -62,10 +63,10 @@ async fn write_calibration(
     .await
     .map_err(eros::ErrorUnion::from)
     .and_then(|result| result)?;
-    if let Some((key, kind)) = remember {
+    if let Some((monitor, kind)) = remember {
         let update = writer.update(move |state| {
-            state.remember_calibration_screen(key.clone(), screen_id);
-            state.remember_display_kind(key, kind);
+            state.remember_calibration_screen(monitor.link(screen_id));
+            state.remember_display_kind(monitor.key, kind);
         });
         if let Err(e) = update.await {
             tracing::warn!("could not remember the screen: {e:?}");
@@ -160,10 +161,9 @@ impl Wizard {
                 }
                 match written {
                     Ok(written) => {
-                        if let Some(key) = key {
-                            this.ui_state
-                                .remember_calibration_screen(key.clone(), screen_id);
-                            this.ui_state.remember_display_kind(key, kind);
+                        if let Some(monitor) = key {
+                            this.remembered_screen = Some(screen_id);
+                            this.ui_state.remember_display_kind(monitor.key, kind);
                         }
                         this.saved = written.screens;
                         this.saving = false;
