@@ -16,13 +16,12 @@ use gpui::{
     Styled as _, Subscription, Task, Window, div, px,
 };
 use odyssey_autocalib::pattern::Pattern;
-use odyssey_hub_common::config::MonitorKey;
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 
 use super::pattern_window::{self, PatternDisplay, PatternEvent, PatternLoss, PatternMode};
 use super::reference::{self, Agreement, CARD_STEP_PX, Method, Reference, ReferenceError, Unit};
 use super::ui::{amber_alert, segmented};
-use crate::components::screen_picker::MonitorSelection;
+use crate::components::screen_picker::{MonitorInfo, MonitorSelection};
 use crate::components::ui::{ButtonKind, button};
 use crate::components::wizard::{Icon, icon, with_alpha};
 use crate::theme::{Palette, RADIUS_LG, palette};
@@ -36,7 +35,7 @@ pub(super) const WRONG_MONITOR_ADVICE: &str = "The pattern opened on the wrong d
 /// What the host learns from the helper.
 pub(crate) enum HandMeasureEvent {
     /// The tech took the reading as the size of this monitor's picture.
-    Applied(MonitorKey, Reference),
+    Applied(MonitorInfo, Reference),
     /// The picture was closed from outside, so the measurement stopped.
     Stopped,
 }
@@ -53,7 +52,7 @@ pub(crate) struct Target {
 #[derive(Clone)]
 struct Open {
     /// The monitor showing the line or card.
-    monitor: MonitorKey,
+    monitor: MonitorInfo,
     method: Method,
     /// The card frame's width on the screen, in pixels.
     card_px: f64,
@@ -71,7 +70,7 @@ impl Open {
     fn mode(&self) -> PatternMode {
         match self.method {
             Method::Tape => PatternMode::Ruler {
-                line_px: reference::tape_line_px(self.monitor.width),
+                line_px: reference::tape_line_px(self.monitor.key.width),
                 covers_wizard: self.covers,
             },
             Method::Card => PatternMode::Card {
@@ -128,11 +127,11 @@ impl HandMeasure {
         let subscriptions = vec![
             // A picture on the old monitor means nothing for the new one.
             cx.observe(&monitors, |this, monitors, cx| {
-                let key = monitors.read(cx).selected_key();
+                let id = monitors.read(cx).selected_display();
                 if this
                     .open
                     .as_ref()
-                    .is_some_and(|open| Some(&open.monitor) != key.as_ref())
+                    .is_some_and(|open| Some(open.monitor.id) != id)
                 {
                     this.cancel(cx);
                 }
@@ -203,7 +202,7 @@ impl HandMeasure {
         let Some(display) = self
             .monitors
             .read(cx)
-            .selected_display(cx)
+            .selected_display()
             .and_then(|id| cx.find_display(id))
         else {
             return false;
@@ -218,17 +217,18 @@ impl HandMeasure {
     pub(crate) fn open(
         &mut self,
         method: Method,
-        key: MonitorKey,
+        monitor: MonitorInfo,
         target: Target,
         cx: &mut Context<Self>,
     ) {
         self.problem = None;
         let covers = self.covers_host(cx);
         let width_mm = target.panel_size_m.map(|[width_m, _]| width_m * 1000.0);
+        let key = &monitor.key;
         let start = reference::card_start_px(width_mm, key.width, target.projected);
         let card_bounds = reference::card_bounds_px(start, key.width, key.height);
         let open = Open {
-            monitor: key,
+            monitor,
             method,
             card_px: start.clamp(card_bounds.0, card_bounds.1),
             card_bounds,
@@ -247,14 +247,14 @@ impl HandMeasure {
         cx.notify();
     }
 
-    fn put_up(&mut self, key: &MonitorKey, mode: PatternMode, cx: &mut Context<Self>) -> bool {
-        let (Some(display), true) = (self.monitors.read(cx).selected_display(cx), key.height > 0)
-        else {
+    fn put_up(&mut self, monitor: &MonitorInfo, mode: PatternMode, cx: &mut Context<Self>) -> bool {
+        let key = &monitor.key;
+        if key.height == 0 {
             return false;
-        };
+        }
         let aspect = f64::from(key.width) / f64::from(key.height);
         let Some(opened) = pattern_window::open(
-            display,
+            monitor.id,
             (key.width, key.height),
             Pattern::new(aspect),
             mode,
@@ -343,7 +343,10 @@ impl HandMeasure {
             Method::Card => Reference::from_card(open.card_px),
             Method::Tape => {
                 reference::parse_length_mm(&open.tape_text, open.tape_unit).and_then(|mm| {
-                    Reference::from_tape(f64::from(reference::tape_line_px(open.monitor.width)), mm)
+                    Reference::from_tape(
+                        f64::from(reference::tape_line_px(open.monitor.key.width)),
+                        mm,
+                    )
                 })
             }
         })
@@ -623,7 +626,7 @@ impl HandMeasure {
         let usable = matches!(reading, Some(Ok(_))) && (method == Method::Card || typed);
         let preview = match &reading {
             Some(Ok(r)) if method == Method::Card || typed => {
-                let size = r.size_m(open.monitor.width, open.monitor.height);
+                let size = r.size_m(open.monitor.key.width, open.monitor.key.height);
                 Some((width_words(size), agreement_note(self.panel_size_m, size)))
             }
             _ => None,

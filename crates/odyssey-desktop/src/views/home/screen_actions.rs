@@ -17,7 +17,7 @@ use crate::components::ui::{self, AlertKind, Button, ButtonKind, button};
 use crate::theme::{Palette, RADIUS};
 use crate::views::calibrate::automatic::screens::{history_summary, screen_label};
 use crate::views::device_label::{FEW_TRACKERS, format_address, other_trackers, transport_name};
-use crate::workspace::{Alignment, Workspace};
+use crate::workspace::{Alignment, Unlinked, Workspace};
 
 /// Shows about five trackers, and part of the next one.
 const TRACKER_LIST_HEIGHT: f32 = 250.;
@@ -120,7 +120,7 @@ impl HomeView {
     }
 
     fn display_card(&self, p: &Palette, cx: &mut Context<Self>) -> Div {
-        let selected = self.selection.read(cx).selected_key();
+        let selected = self.selection.read(cx).selected_display();
         let workspace = self.workspace.read(cx);
         let tracker = workspace.selected_device.and_then(|uuid| {
             self.hub
@@ -151,26 +151,30 @@ impl HomeView {
             && !workspace.calibration_loading
             && workspace.calibration_error.is_none()
             && !tracking_unavailable;
-        let mut card = ui::card(p)
-            .gap_4()
-            .child(self.picker.clone())
-            .child(status_and_action(
-                status(color, calibration),
-                button(
-                    "open-automatic-calibration",
-                    "Automatic calibration",
-                    if needs_calibration {
-                        ButtonKind::Primary
-                    } else {
-                        ButtonKind::Secondary
-                    },
-                    p,
-                )
-                .disabled(selected.is_none() || tracking_unavailable)
-                .on_click(|_, _, cx| {
-                    crate::views::calibrate::automatic::open(None, cx);
-                }),
-            ))
+        let mut card = ui::card(p).gap_4().child(self.picker.clone());
+        card = match self.screen_question(p, tracking_unavailable, cx) {
+            Some(question) => card.child(question),
+            None => card
+                .child(status_and_action(
+                    status(color, calibration),
+                    button(
+                        "open-automatic-calibration",
+                        "Automatic calibration",
+                        if needs_calibration {
+                            ButtonKind::Primary
+                        } else {
+                            ButtonKind::Secondary
+                        },
+                        p,
+                    )
+                    .disabled(selected.is_none() || tracking_unavailable)
+                    .on_click(|_, _, cx| {
+                        crate::views::calibrate::automatic::open(None, cx);
+                    }),
+                ))
+                .children(self.screen_links(p, cx)),
+        };
+        card = card
             .child(
                 div()
                     .flex()
@@ -276,6 +280,195 @@ impl HomeView {
         card
     }
 
+    /// Asks whether the selected display, which no screen is linked to, is one of the calibrated
+    /// screens that have none. `None` when there is nothing to ask.
+    fn screen_question(
+        &self,
+        p: &Palette,
+        tracking_unavailable: bool,
+        cx: &Context<Self>,
+    ) -> Option<Div> {
+        let selected = self.selection.read(cx).selected_monitor()?;
+        let workspace = self.workspace.read(cx);
+        if workspace.calibration_loading
+            || workspace.calibration_error.is_some()
+            || workspace.calibrations.contains_key(&selected.id)
+        {
+            return None;
+        }
+        let unrecognized = "Odyssey doesn't recognize it. It may be on a different port, or it may be a different display.";
+        let (heading, explanation, screens, reshaped) = match workspace.unlinked(selected, cx) {
+            Unlinked::New => return None,
+            Unlinked::Reshaped(id) => (
+                "This display's shape changed".to_owned(),
+                format!("You calibrated it as {}.", screen_label(id)),
+                vec![id],
+                true,
+            ),
+            Unlinked::Lost(screens) => {
+                let heading = match screens[..] {
+                    [id] => format!(
+                        "Is this the display you calibrated as {}?",
+                        screen_label(id)
+                    ),
+                    _ => "Is this a display you already calibrated?".to_owned(),
+                };
+                (heading, unrecognized.to_owned(), screens, false)
+            }
+        };
+        let only = screens.len() == 1;
+        let mut block = div()
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap_2()
+            .child(status(p.warning, heading))
+            .child(div().text_sm().text_color(p.fg_muted).child(explanation));
+        for &id in &screens {
+            if !workspace.shape_differs(id, &selected.key) {
+                continue;
+            }
+            let screen = screen_label(id);
+            let advice = if reshaped {
+                "If your aim is off, calibrate this display."
+            } else {
+                "It may be a different display."
+            };
+            block = block.child(div().text_sm().text_color(p.warning_ink).child(format!(
+                "{screen} was calibrated on a picture with a different shape from this display. {advice}"
+            )));
+        }
+        let display = selected.id;
+        let mut answers = div().flex().flex_wrap().items_center().gap_3();
+        for id in screens {
+            let screen = screen_label(id);
+            let (label, kind) = if reshaped {
+                (format!("Use {screen}"), ButtonKind::Primary)
+            } else if only {
+                (format!("Yes, use {screen}"), ButtonKind::Primary)
+            } else {
+                (screen, ButtonKind::Secondary)
+            };
+            answers = answers.child(
+                button(
+                    SharedString::from(format!("use-screen-{id}")),
+                    label,
+                    kind,
+                    p,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.workspace
+                        .update(cx, |workspace, cx| workspace.link_screen(display, id, cx));
+                })),
+            );
+        }
+        let calibrate = if reshaped {
+            "Calibrate this display"
+        } else {
+            "No, calibrate this display"
+        };
+        answers = answers.child(
+            button(
+                "open-automatic-calibration",
+                calibrate,
+                ButtonKind::Secondary,
+                p,
+            )
+            .disabled(tracking_unavailable)
+            .on_click(|_, _, cx| {
+                crate::views::calibrate::automatic::open(None, cx);
+            }),
+        );
+        Some(block.child(answers))
+    }
+
+    /// Warns about a linked screen of another shape, and offers the other calibrated screens for
+    /// the selected display.
+    fn screen_links(&self, p: &Palette, cx: &Context<Self>) -> Option<Div> {
+        let selected = self.selection.read(cx).selected_monitor()?;
+        let (monitor, key) = (selected.id, selected.key.clone());
+        let workspace = self.workspace.read(cx);
+        if workspace.calibration_loading || workspace.calibration_error.is_some() {
+            return None;
+        }
+        let linked = workspace.calibrations.get(&monitor).copied();
+        let others: Vec<u8> = workspace
+            .saved_calibration_ids
+            .iter()
+            .copied()
+            .filter(|id| Some(*id) != linked)
+            .collect();
+        let misshapen = linked.filter(|id| workspace.shape_differs(*id, &key));
+        let done = workspace
+            .linked
+            .as_ref()
+            .filter(|done| done.monitor == monitor && linked == Some(done.screen));
+        if others.is_empty() && misshapen.is_none() && done.is_none() {
+            return None;
+        }
+        let mut block = div().flex().flex_col().items_start().gap_2();
+        if let Some(done) = done {
+            let now = screen_label(done.screen);
+            let said = match done.taken_from {
+                Some(number) => {
+                    format!("This display now uses {now}. Display {number} no longer does.")
+                }
+                None => format!("This display now uses {now}."),
+            };
+            block = block.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_3()
+                    .child(div().min_w_0().text_sm().child(said))
+                    .child(
+                        button("undo-link", "Undo", ButtonKind::Secondary, p)
+                            .small()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.workspace.update(cx, Workspace::undo_link);
+                            })),
+                    ),
+            );
+        }
+        if let Some(id) = misshapen {
+            block = block.child(div().text_sm().text_color(p.warning_ink).child(format!(
+                "{} was calibrated on a picture with a different shape from this display. If your aim is off, calibrate this display.",
+                screen_label(id)
+            )));
+        }
+        if others.is_empty() {
+            return Some(block);
+        }
+        let prompt = if linked.is_none() {
+            "Or use a calibrated screen:"
+        } else {
+            "Use another calibrated screen:"
+        };
+        let mut row = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .child(div().text_sm().text_color(p.fg_muted).child(prompt));
+        for id in others {
+            row = row.child(
+                button(
+                    SharedString::from(format!("link-screen-{id}")),
+                    workspace.screen_name(id, cx),
+                    ButtonKind::Secondary,
+                    p,
+                )
+                .small()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.workspace
+                        .update(cx, |workspace, cx| workspace.link_screen(monitor, id, cx));
+                })),
+            );
+        }
+        Some(block.child(row))
+    }
+
     /// Every tracker the hub lists, plus the selected one when it has dropped
     /// off that list, so a missing tracker reads as offline instead of vanishing.
     fn tracker_card(&self, p: &Palette, cx: &mut Context<Self>) -> Div {
@@ -366,7 +559,7 @@ impl HomeView {
             && self
                 .selection
                 .read(cx)
-                .selected_key()
+                .selected_display()
                 .is_some_and(|key| self.workspace.read(cx).calibrations.contains_key(&key));
         card.child(
             div()
@@ -495,7 +688,7 @@ impl HomeView {
     }
 
     fn zero_card(&self, p: &Palette, cx: &mut Context<Self>) -> Div {
-        let display = self.selection.read(cx).selected_key();
+        let display = self.selection.read(cx).selected_display();
         let workspace = self.workspace.read(cx);
         let hub = self.hub.read(cx);
         let tracker = workspace
@@ -540,7 +733,7 @@ impl HomeView {
                 )
                 .disabled(display.is_none() || alignment_unavailable)
                 .on_click(cx.listener(|this, _, _, cx| {
-                    if let Some(monitor) = this.selection.read(cx).selected_key() {
+                    if let Some(monitor) = this.selection.read(cx).selected_display() {
                         crate::views::zero::open(monitor, cx);
                     }
                 })),

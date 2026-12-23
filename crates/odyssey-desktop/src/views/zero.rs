@@ -19,17 +19,16 @@ use device_controls::DeviceControls;
 use gpui::component::checkbox::Checkbox;
 use gpui::component::input::InputState;
 use gpui::{
-    App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, Global, Image, ImageFormat,
-    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render,
+    App, AppContext as _, Context, DisplayId, Entity, FocusHandle, Focusable as _, Global, Image,
+    ImageFormat, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, WindowHandle,
     WindowKind, div, img, px, relative,
 };
 use history::HistoryByDevice;
-use odyssey_hub_common::config::MonitorKey;
 use odyssey_hub_common::device::Device;
 use odyssey_hub_common::events::TrackingEvent;
 
-use crate::components::screen_picker::{display_for_key, fullscreen_options};
+use crate::components::screen_picker::fullscreen_options;
 use crate::components::scroll::scroll_area;
 use crate::components::ui::{AlertKind, ButtonKind, alert, button, card_title};
 use crate::hub::{Hub, HubHandle};
@@ -61,7 +60,7 @@ pub(crate) fn is_open(cx: &App) -> bool {
         .is_some_and(|state| state.0.is_some())
 }
 
-pub(crate) fn open(monitor: MonitorKey, cx: &mut App) {
+pub(crate) fn open(monitor: DisplayId, cx: &mut App) {
     if cx.has_global::<OpeningZero>() {
         return;
     }
@@ -72,7 +71,7 @@ pub(crate) fn open(monitor: MonitorKey, cx: &mut App) {
     {
         return;
     }
-    let Some(display) = display_for_key(&monitor, cx) else {
+    let Some(display) = cx.find_display(monitor) else {
         tracing::warn!("Cannot open Zero: display {monitor:?} is no longer attached");
         return;
     };
@@ -97,7 +96,7 @@ pub(crate) fn open(monitor: MonitorKey, cx: &mut App) {
 struct ZeroView {
     hub: Entity<Hub>,
     workspace: Entity<Workspace>,
-    monitor: MonitorKey,
+    monitor: DisplayId,
     devices: Vec<Device>,
     controls: HashMap<[u8; 6], Entity<DeviceControls>>,
     selected_device: Option<[u8; 6]>,
@@ -120,7 +119,7 @@ struct ZeroView {
 }
 
 impl ZeroView {
-    fn new(monitor: MonitorKey, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(monitor: DisplayId, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let hub = cx.global::<HubHandle>().0.clone();
         let workspace = cx.global::<WorkspaceHandle>().0.clone();
         window.set_window_title("Zero tracker");

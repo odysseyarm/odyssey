@@ -32,7 +32,6 @@ pub enum StreamKind {
     Markers,
     Imu,
     Impact,
-    /// Battery reports, sent without being enabled.
     Battery,
     Spots,
 }
@@ -42,14 +41,13 @@ impl StreamKind {
         self as usize
     }
 
-    /// The stream the unit enables, if the kind has a switch.
-    const fn wire(self) -> Option<WireStream> {
+    const fn wire(self) -> WireStream {
         match self {
-            Self::Markers => Some(WireStream::Markers),
-            Self::Imu => Some(WireStream::Imu),
-            Self::Impact => Some(WireStream::Impact),
-            Self::Battery => None,
-            Self::Spots => Some(WireStream::Spots),
+            Self::Markers => WireStream::Markers,
+            Self::Imu => WireStream::Imu,
+            Self::Impact => WireStream::Impact,
+            Self::Battery => WireStream::Battery,
+            Self::Spots => WireStream::Spots,
         }
     }
 }
@@ -143,13 +141,11 @@ impl Core {
                 generation,
             },
         };
-        if let Some(wire) = kind.wire() {
-            self.request_ok(Request::StreamUpdate(StreamUpdate {
-                stream: wire,
-                action: StreamAction::Enable,
-            }))
-            .await?;
-        }
+        self.request_ok(Request::StreamUpdate(StreamUpdate {
+            stream: kind.wire(),
+            action: StreamAction::Enable,
+        }))
+        .await?;
         Ok(stream)
     }
 
@@ -199,14 +195,10 @@ impl Drop for StreamGuard {
         if !self.is_current(slots[self.kind.index()].as_ref()) {
             return;
         }
-        let Some(wire) = self.kind.wire() else {
-            slots[self.kind.index()] = None;
-            return;
-        };
         let disable = core.tx.encode(&HostMsg::Request {
             id: core.requests.detached_id(),
             body: Request::StreamUpdate(StreamUpdate {
-                stream: wire,
+                stream: self.kind.wire(),
                 action: StreamAction::Disable,
             }),
         });

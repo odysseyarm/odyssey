@@ -3,7 +3,7 @@
 use bevy::prelude::*;
 use bevy::window::{Monitor, MonitorSelection, OnMonitor, WindowMode};
 
-use crate::players::{Hub, Shooter, Shot, View};
+use crate::players::{Hub, Shooter, Shot, Target, View};
 use crate::rules::{Event, Mode, Round, Rules};
 use crate::scene::{self, Kit, TargetBody};
 use crate::settings::{Setting, Settings};
@@ -11,6 +11,7 @@ use crate::sound::Sound;
 use crate::trace::{Frame, Supported};
 use crate::ui::{self, Focus, Popup, Press};
 use crate::window::{Eye, glass_point, screen_point};
+use crate::{Arguments, range};
 
 #[derive(States, Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub(crate) enum Screen {
@@ -20,9 +21,12 @@ pub(crate) enum Screen {
     Connection,
     Settings,
     Playing,
+    Range,
     Results,
     /// Asks before quitting, because a stray shot can hit the button.
     Quit,
+    /// Asks which screen the game is on. No shot works here, because no aim can be trusted.
+    Choose,
 }
 
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,6 +34,10 @@ pub(crate) enum Action {
     Open(Screen),
     Play(Mode),
     Step(Setting, bool),
+    /// Handled in `range`.
+    Range(range::Command),
+    /// The screen the game is on, by id.
+    Choose(u8),
     Quit,
 }
 
@@ -42,9 +50,12 @@ impl Plugin for GamePlugin {
                 Update,
                 (
                     leave_with_escape,
+                    ask,
                     act,
                     play.run_if(in_state(Screen::Playing)),
-                    apply_window_mode.run_if(resource_changed::<Settings>),
+                    apply_window_mode.run_if(
+                        resource_changed::<Settings>.or_else(any_match_filter::<Added<Monitor>>),
+                    ),
                 )
                     .chain(),
             )
@@ -57,7 +68,30 @@ fn leave_with_escape(
     screen: Res<State<Screen>>,
     mut next: ResMut<NextState<Screen>>,
 ) {
-    if keys.just_pressed(KeyCode::Escape) && *screen.get() != Screen::Title {
+    if !keys.just_pressed(KeyCode::Escape) {
+        return;
+    }
+    match screen.get() {
+        Screen::Title => {}
+        Screen::Range => next.set(Screen::Games),
+        _ => next.set(Screen::Title),
+    }
+}
+
+/// Opens the question while the screen is unknown, and closes it once only one is left.
+fn ask(
+    hub: Res<Hub>,
+    screen: Res<State<Screen>>,
+    mut focus: ResMut<Focus>,
+    mut next: ResMut<NextState<Screen>>,
+) {
+    if hub.target == Target::Ask {
+        if *screen.get() != Screen::Choose {
+            focus.0 = None;
+        }
+        next.set_if_different(Screen::Choose);
+    } else if *screen.get() == Screen::Choose && !hub.several_screens() {
+        focus.0 = None;
         next.set(Screen::Title);
     }
 }
@@ -65,10 +99,11 @@ fn leave_with_escape(
 fn act(
     mut presses: MessageReader<Press>,
     mut commands: Commands,
-    hub: Res<Hub>,
+    mut hub: ResMut<Hub>,
     supported: Res<Supported>,
     time: Res<Time<Real>>,
     mut settings: ResMut<Settings>,
+    mut arguments: ResMut<Arguments>,
     mut next: ResMut<NextState<Screen>>,
     mut focus: ResMut<Focus>,
     mut sounds: MessageWriter<Sound>,
@@ -95,6 +130,16 @@ fn act(
                     changed.save();
                     *settings = changed;
                 }
+            }
+            Action::Range(_) => {}
+            Action::Choose(id) => {
+                // The player's choice also replaces the screen the game was launched for.
+                arguments.screen = None;
+                hub.play_on(id);
+                settings.screen = Some(id);
+                settings.save();
+                focus.0 = None;
+                next.set(Screen::Title);
             }
             Action::Quit => {
                 exit.write(AppExit::Success);
@@ -157,10 +202,13 @@ fn play(
             &mut commands,
             &kit,
             &mut materials,
-            shot.from,
-            eye.position,
-            &path,
-            color,
+            scene::Flight {
+                from: shot.from,
+                eye: eye.position,
+                color,
+                range: None,
+            },
+            &scene::above_water(&path),
         );
         for splash in &path.splashes {
             frame.splash(*splash, 0.5);
@@ -217,13 +265,29 @@ fn clear_targets(mut commands: Commands, bodies: Query<Entity, With<TargetBody>>
     }
 }
 
-fn apply_window_mode(settings: Res<Settings>, mut window: Single<&mut Window>) {
+fn apply_window_mode(
+    settings: Res<Settings>,
+    arguments: Res<Arguments>,
+    monitors: Query<(Entity, &Monitor)>,
+    mut window: Single<&mut Window>,
+) {
+    let name = arguments.display.as_deref();
+    let wanted = monitors
+        .iter()
+        .find(|(_, monitor)| name.is_some() && monitor.name.as_deref() == name)
+        .map(|(entity, _)| MonitorSelection::Entity(entity));
     let mode = if settings.fullscreen {
-        WindowMode::BorderlessFullscreen(MonitorSelection::Current)
+        WindowMode::BorderlessFullscreen(wanted.unwrap_or(MonitorSelection::Current))
     } else {
         WindowMode::Windowed
     };
     if window.mode != mode {
         window.mode = mode;
+    }
+    if let Some(monitor) = wanted
+        && !settings.fullscreen
+        && window.position == WindowPosition::Automatic
+    {
+        window.position = WindowPosition::Centered(monitor);
     }
 }

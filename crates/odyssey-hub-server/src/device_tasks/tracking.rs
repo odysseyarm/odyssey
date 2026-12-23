@@ -50,6 +50,9 @@ use super::marker_hint_sender::MarkerHintSender;
 use super::messages::DeviceTaskMessage;
 use super::sensor_streams::DeviceStreamEvent;
 
+mod unmatched;
+use unmatched::UnmatchedFrames;
+
 /// Madgwick filter sample period before the real one is measured, and its gain.
 const MADGWICK_INITIAL_SAMPLE_PERIOD_S: f32 = 1.0 / 100.0;
 const MADGWICK_BETA: f32 = 0.1;
@@ -110,6 +113,8 @@ pub(super) struct DeviceTracker {
     pub(super) foveated: FoveatedAimpointState,
     prev_imu_timestamp: Option<u32>,
     previous_gyro: Vector3<f32>,
+    /// The latest accelerometer sample, in m/s².
+    accel: Vector3<f32>,
     madgwick: ahrs::Madgwick<f32>,
     orientation: Rotation3<f32>,
     cameras: CameraModels,
@@ -128,6 +133,7 @@ pub(super) struct DeviceTracker {
     zero_anchor: Option<ZeroAnchor>,
     /// Zero rotation recomputed after a refinement, written to the offsets on the next raycast.
     pending_zero: Option<UnitQuaternion<f32>>,
+    unmatched: UnmatchedFrames,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -298,6 +304,7 @@ impl DeviceTracker {
             foveated: FoveatedAimpointState::new(),
             prev_imu_timestamp: None,
             previous_gyro: Vector3::zeros(),
+            accel: Vector3::zeros(),
             madgwick: ahrs::Madgwick::<f32>::new(MADGWICK_INITIAL_SAMPLE_PERIOD_S, MADGWICK_BETA),
             orientation: Rotation3::identity(),
             configured_near_field: cameras.near_field.clone(),
@@ -311,6 +318,7 @@ impl DeviceTracker {
             last_frame: None,
             zero_anchor: None,
             pending_zero: None,
+            unmatched: UnmatchedFrames::default(),
         }
     }
 
@@ -442,7 +450,7 @@ impl DeviceTracker {
                 );
             }
             DeviceStreamEvent::Battery(report) => {
-                info!(
+                trace!(
                     "Battery event dispatched for {:02x?}: {}% charging={}",
                     device.uuid, report.percent, report.charging
                 );
@@ -474,6 +482,7 @@ impl DeviceTracker {
         {
             return false;
         }
+        self.accel = report.accel;
         let gap_us = match self.prev_imu_timestamp {
             Some(previous) => {
                 let elapsed = report.timestamp.wrapping_sub(previous);
@@ -596,12 +605,50 @@ impl DeviceTracker {
         let near_points = detected_points(&report.points);
         let matched = self.observe_markers(&near_points, &[], MarkersReport::UNITS_PER_PX, context);
         self.save_pending_correction(context);
+        self.log_unmatched(device, &near_points, context);
         // Only a tracking filter yields enough matched points; otherwise the sender holds back
         // and the firmware's hint expires on its own.
         self.hints
             .send(Instant::now(), &matched, self.marker_brightness);
         let solution = self.raycast(device, context).await;
         Self::publish_marker_solution(device, solution, context);
+    }
+
+    /// Logs what the matcher got when a full pattern is in view and the filter has no pose, so a
+    /// log is enough to repeat the match offline.
+    fn log_unmatched(
+        &mut self,
+        device: &Device,
+        near_points: &[Point2<f32>],
+        context: &DeviceTaskContext,
+    ) {
+        let unmatched = near_points.len() >= MARKERS && !self.foveated.init();
+        let Some(elapsed) = self.unmatched.record(unmatched, Instant::now()) else {
+            return;
+        };
+        let calibrations = self.calibrations_for_frame(context.screen_calibrations.load_full());
+        if calibrations.is_empty() {
+            return;
+        }
+        let camera = &self.cameras.near_field;
+        let points = build_markers_from_points(near_points, camera, None)
+            .iter()
+            .map(|marker| marker.position)
+            .collect();
+        let gravity = gravity_in_sensor_frame(&self.orientation);
+        tracing::warn!(
+            uuid = ?device.uuid,
+            points = ?near_points.iter().map(|p| [p.x, p.y]).collect::<Vec<_>>(),
+            gravity = ?gravity.as_slice(),
+            accel = ?self.accel.as_slice(),
+            gyro = ?self.previous_gyro.as_slice(),
+            camera = ?[camera.p.m11, camera.p.m22, camera.p.m13, camera.p.m23],
+            refined = self.refinement.calibrations.is_some(),
+            screens = ?calibrations.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+            "Markers in view but no tracking for {:.1} s: {}",
+            elapsed.as_secs_f32(),
+            unmatched::reason(&points, gravity, self.accel, &calibrations),
+        );
     }
 
     /// Feeds one near-field frame to the filter, then, if the filter is tracking, gives the
@@ -1417,6 +1464,24 @@ mod tests {
         expected.sort_unstable();
         got.sort_unstable();
         assert_eq!(got, expected);
+    }
+
+    #[test]
+    fn an_unmatched_pattern_is_blamed_on_the_tilt_only_when_the_accelerometer_fits() {
+        let calibrations = edge_calibrations();
+        let tracker = lite1_tracker();
+        let seen = seen_from_front(&calibrations);
+        let points = build_markers_from_points(&seen, &tracker.cameras.near_field, None)
+            .iter()
+            .map(|marker| marker.position)
+            .collect();
+        let level = gravity_in_sensor_frame(&Rotation3::identity());
+        let tilted = gravity_in_sensor_frame(&Rotation3::from_axis_angle(&Vector3::y_axis(), 0.5));
+        let (still, falling) = (Vector3::new(0.0, 0.0, 9.8), Vector3::zeros());
+        let reason = |gravity, accel| unmatched::reason(&points, gravity, accel, &calibrations);
+        assert!(reason(level, still).contains("tracking did not start"));
+        assert!(reason(tilted, still).contains("filtered tilt is wrong"));
+        assert!(reason(tilted, falling).contains("fit no screen"));
     }
 
     /// An sd that passes the limit with room to spare.

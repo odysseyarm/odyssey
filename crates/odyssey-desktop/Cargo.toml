@@ -50,6 +50,7 @@ serde_json = { workspace = true }
 # The SDK downloader, the games downloader, and the new-version notice (see the features below).
 reqwest = { workspace = true, optional = true }
 sha2 = { workspace = true }
+uuid = { workspace = true, features = ["v5"] }
 zip = { version = "8.6", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [features]

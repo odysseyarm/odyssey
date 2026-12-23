@@ -115,7 +115,7 @@ impl Wizard {
         if self.stage != Stage::Saved || self.saving {
             return;
         }
-        let monitor = self.monitors.read(cx).selected_key();
+        let monitor = self.monitors.read(cx).selected_display();
         cx.defer(move |cx| {
             crate::shell::show_home(cx);
             if let Some(monitor) = monitor {

@@ -1,0 +1,18 @@
+Third-party notices for Odyssey Playground
+==========================================
+
+Odyssey Playground includes the packages in this file. The source code of each
+package is at the address after its name. The Inter font has its own license
+file. The outdoor ground and sky are CC0 assets from https://polyhaven.com.
+
+{{#each licenses}}
+------------------------------------------------------------------------
+{{{name}}}
+
+{{#each used_by}}
+- {{{crate.name}}} {{{crate.version}}} ({{#if crate.repository}}{{{crate.repository}}}{{else}}https://crates.io/crates/{{{crate.name}}}{{/if}})
+{{/each}}
+
+{{{text}}}
+
+{{/each}}

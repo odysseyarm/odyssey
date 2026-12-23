@@ -337,6 +337,29 @@ async fn sparse_marker_reports_arrive_as_dense_reports() {
 }
 
 #[tokio::test]
+async fn battery_reports_are_enabled_like_every_other_stream() {
+    let (device, mut peer) = link();
+    let opening = tokio::spawn({
+        let device = device.clone();
+        async move { device.stream_battery().await }
+    });
+    let (id, body) = peer.request().await;
+    assert!(matches!(
+        body,
+        Request::StreamUpdate(update)
+            if update.stream == Stream::Battery && update.action == StreamAction::Enable
+    ));
+    peer.ok(id).await;
+    let mut battery = Box::pin(opening.await.unwrap().unwrap());
+    let report = BatteryReport {
+        percent: 45,
+        charging: false,
+    };
+    peer.send(&UnitMsg::BatteryReport(report)).await;
+    assert_eq!(battery.next().await.unwrap().percent, 45);
+}
+
+#[tokio::test]
 async fn dropping_a_stream_tells_the_unit_to_stop_before_a_replacement_enables() {
     let (device, mut peer) = link();
     let opening = tokio::spawn({

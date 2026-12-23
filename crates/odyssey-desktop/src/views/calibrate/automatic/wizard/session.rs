@@ -12,7 +12,7 @@ use crate::views::calibrate::automatic::worker::{Command, Failure, FailureKind, 
 
 impl Wizard {
     pub(super) fn aspect(&self) -> Option<f64> {
-        let key = self.selected.as_ref()?;
+        let key = &self.selected.as_ref()?.key;
         (key.height > 0).then(|| f64::from(key.width) / f64::from(key.height))
     }
 

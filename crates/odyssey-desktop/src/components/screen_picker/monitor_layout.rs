@@ -1,13 +1,22 @@
 //! The picker's diagram geometry: which monitor starts selected, each tile's place and size, and
 //! how much text fits on a tile.
 
-use odyssey_hub_common::config::MonitorKey;
+use gpui::DisplayId;
+use odyssey_hub_common::config::{MonitorKey, MonitorScreen};
 
 /// What the picker knows about one monitor.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct MonitorInfo {
+    /// Which attached display this is. It does not outlive the display's connection.
+    pub(crate) id: DisplayId,
     pub(crate) key: MonitorKey,
     pub(crate) primary: bool,
+    /// The operating system's name, which game engines report too.
+    pub(crate) os_name: Option<String>,
+    /// What stays with the monitor when it moves or reconnects.
+    pub(crate) identity: Option<String>,
+    /// The Windows device path, which tells apart monitors that share an identity.
+    pub(crate) device_path: Option<String>,
 }
 
 impl MonitorInfo {
@@ -20,16 +29,29 @@ impl MonitorInfo {
     pub(crate) fn resolution(&self) -> String {
         format!("{} × {}", self.key.width, self.key.height)
     }
+
+    /// The saved link from this display to screen `screen_id`.
+    pub(crate) fn link(&self, screen_id: u8) -> MonitorScreen {
+        MonitorScreen {
+            monitor: self.key.clone(),
+            screen_id,
+            display: self.os_name.clone(),
+            identity: self.identity.clone(),
+            device_path: self.device_path.clone(),
+        }
+    }
 }
 
-/// Index of the monitor to show as selected: the remembered one if it is still
-/// attached, otherwise the primary monitor, otherwise the first.
+/// Index of the monitor to show as selected: the chosen one while it is attached, otherwise one
+/// where the remembered one was, otherwise the primary monitor, otherwise the first.
 pub(super) fn resolve_selected(
     monitors: &[MonitorInfo],
+    chosen: Option<DisplayId>,
     remembered: Option<&MonitorKey>,
 ) -> Option<usize> {
-    remembered
-        .and_then(|key| monitors.iter().position(|m| &m.key == key))
+    chosen
+        .and_then(|id| monitors.iter().position(|m| m.id == id))
+        .or_else(|| remembered.and_then(|key| monitors.iter().position(|m| &m.key == key)))
         .or_else(|| monitors.iter().position(|m| m.primary))
         .or(if monitors.is_empty() { None } else { Some(0) })
 }
@@ -83,20 +105,36 @@ pub(super) fn layout(monitors: &[MonitorInfo], max_w: f64, max_h: f64) -> Option
     let span_h = (max_y - min_y) as f64;
 
     let scale = (max_w / span_w).min(max_h / span_h).min(1.0);
-    Some(Layout {
-        width: span_w * scale,
-        height: span_h * scale,
-        tiles: rects
+    let mut tiles: Vec<Tile> = rects
+        .iter()
+        .map(|&(x, y, w, h)| Tile {
+            x: (x - min_x) as f64 * scale,
+            y: (y - min_y) as f64 * scale,
+            w: w as f64 * scale,
+            h: h as f64 * scale,
+        })
+        .collect();
+    // Displays that report the same position are fanned out, so that each can be clicked.
+    let mut fan = 0.0_f64;
+    for (index, tile) in tiles.iter_mut().enumerate() {
+        let beneath = rects[..index]
             .iter()
-            .map(|&(x, y, w, h)| Tile {
-                x: (x - min_x) as f64 * scale,
-                y: (y - min_y) as f64 * scale,
-                w: w as f64 * scale,
-                h: h as f64 * scale,
-            })
-            .collect(),
+            .filter(|rect| (rect.0, rect.1) == (rects[index].0, rects[index].1))
+            .count();
+        let offset = beneath as f64 * FAN_STEP;
+        tile.x += offset;
+        tile.y += offset;
+        fan = fan.max(offset);
+    }
+    Some(Layout {
+        width: span_w * scale + fan,
+        height: span_h * scale + fan,
+        tiles,
     })
 }
+
+/// How far a tile is moved off one in the same place, in diagram pixels.
+const FAN_STEP: f64 = 14.0;
 
 /// How much a tile can say about its monitor before the text overflows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -138,6 +176,7 @@ mod tests {
         primary: bool,
     ) -> MonitorInfo {
         MonitorInfo {
+            id: DisplayId::new(0),
             key: MonitorKey {
                 name: name.map(str::to_string),
                 x,
@@ -146,6 +185,9 @@ mod tests {
                 height,
             },
             primary,
+            os_name: None,
+            identity: None,
+            device_path: None,
         }
     }
 
@@ -160,7 +202,7 @@ mod tests {
         assert_ne!(left.key, right.key);
 
         let monitors = [left, right.clone()];
-        assert_eq!(resolve_selected(&monitors, Some(&right.key)), Some(1));
+        assert_eq!(resolve_selected(&monitors, None, Some(&right.key)), Some(1));
     }
 
     #[test]
@@ -169,7 +211,10 @@ mod tests {
             monitor(Some("A"), 0, 0, 1920, 1080, true),
             monitor(Some("B"), 1920, 0, 1920, 1080, false),
         ];
-        assert_eq!(resolve_selected(&monitors, Some(&monitors[1].key)), Some(1));
+        assert_eq!(
+            resolve_selected(&monitors, None, Some(&monitors[1].key)),
+            Some(1)
+        );
     }
 
     #[test]
@@ -179,8 +224,8 @@ mod tests {
             monitor(Some("B"), 0, 0, 1920, 1080, true),
         ];
         let gone = monitor(Some("C"), 1920, 0, 1920, 1080, false).key;
-        assert_eq!(resolve_selected(&monitors, Some(&gone)), Some(1));
-        assert_eq!(resolve_selected(&monitors, None), Some(1));
+        assert_eq!(resolve_selected(&monitors, None, Some(&gone)), Some(1));
+        assert_eq!(resolve_selected(&monitors, None, None), Some(1));
     }
 
     #[test]
@@ -191,7 +236,7 @@ mod tests {
         ];
         let before_rearranging = monitor(Some("B"), 1920, 0, 1920, 1080, false).key;
         assert_eq!(
-            resolve_selected(&monitors, Some(&before_rearranging)),
+            resolve_selected(&monitors, None, Some(&before_rearranging)),
             Some(0)
         );
     }
@@ -202,8 +247,19 @@ mod tests {
             monitor(None, 0, 0, 1920, 1080, false),
             monitor(None, 1920, 0, 1920, 1080, false),
         ];
-        assert_eq!(resolve_selected(&monitors, None), Some(0));
-        assert_eq!(resolve_selected(&[], None), None);
+        assert_eq!(resolve_selected(&monitors, None, None), Some(0));
+        assert_eq!(resolve_selected(&[], None, None), None);
+    }
+
+    #[test]
+    fn the_chosen_display_stays_selected_among_displays_in_one_place() {
+        let mut monitors = [
+            monitor(None, 0, 0, 1920, 1080, true),
+            monitor(None, 0, 0, 1920, 1080, false),
+        ];
+        monitors[1].id = DisplayId::new(1);
+        let chosen = resolve_selected(&monitors, Some(DisplayId::new(1)), Some(&monitors[1].key));
+        assert_eq!(chosen, Some(1));
     }
 
     #[test]
@@ -289,6 +345,19 @@ mod tests {
                 h: 1000.0
             }
         );
+    }
+
+    #[test]
+    fn displays_that_report_one_place_each_keep_a_part_to_click() {
+        let monitors = [
+            monitor(None, 0, 0, 1920, 1080, true),
+            monitor(None, 0, 0, 1920, 1080, false),
+        ];
+        let l = layout(&monitors, 192.0, 200.0).unwrap();
+        assert_close(l.tiles[1].x - l.tiles[0].x, FAN_STEP);
+        assert_close(l.tiles[1].y - l.tiles[0].y, FAN_STEP);
+        assert_close(l.width, 192.0 + FAN_STEP);
+        assert_close(l.height, 108.0 + FAN_STEP);
     }
 
     #[test]

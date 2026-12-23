@@ -297,7 +297,7 @@ fn state(cx: &App) -> Setup {
         .iter()
         .enumerate()
         .map(|(index, m)| Choice {
-            id: serde_json::to_string(&m.key).expect("serializable monitor key"),
+            id: u64::from(m.id).to_string(),
             label: format!("{} {} · {}", m.display_name(), index + 1, m.resolution()),
             selected: Some(index) == selection.selected(),
         })
@@ -317,7 +317,7 @@ fn state(cx: &App) -> Setup {
         connected: hub.client.is_some(),
         busy: busy(cx),
         calibrated: selection
-            .selected_key()
+            .selected_display()
             .is_some_and(|key| workspace.calibrations.contains_key(&key)),
     }
 }
@@ -335,7 +335,7 @@ fn perform(action: &str, id: Option<&str>, cx: &mut App) -> Reply {
                 .read(cx)
                 .monitors()
                 .iter()
-                .position(|m| serde_json::to_string(&m.key).is_ok_and(|value| value == key))
+                .position(|m| u64::from(m.id).to_string() == key)
             else {
                 return invalid();
             };
@@ -356,7 +356,7 @@ fn perform(action: &str, id: Option<&str>, cx: &mut App) -> Reply {
             workspace.update(cx, |workspace, cx| workspace.select_device(uuid, cx));
         }
         ("calibrate" | "zero", None) => {
-            let Some(key) = monitors.read(cx).selected_key() else {
+            let Some(key) = monitors.read(cx).selected_display() else {
                 return invalid();
             };
             if action == "calibrate" {

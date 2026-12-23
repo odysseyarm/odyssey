@@ -1,10 +1,14 @@
-//! Odyssey Playground: small games in a ray-traced lagoon behind the glass of the player's screen.
+//! Odyssey Playground: small games in a ray-traced lagoon behind the glass of the player's
+//! screen, and a shooting range.
+
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod game;
 mod hub;
 mod optics;
 mod plates;
 mod players;
+mod range;
 mod rules;
 mod scene;
 mod settings;
@@ -19,6 +23,39 @@ use bevy::prelude::*;
 use bevy::render::diagnostic::RenderDiagnosticsPlugin;
 use bevy::window::PresentMode;
 
+/// The launch arguments Odyssey Desktop passes to a game.
+#[derive(Resource, Debug, Default, PartialEq)]
+pub(crate) struct Arguments {
+    /// Screen id to play on. It wins over the saved choice.
+    pub(crate) screen: Option<u8>,
+    /// Operating system name of the monitor to open on.
+    pub(crate) display: Option<String>,
+}
+
+impl Arguments {
+    fn parse(arguments: impl Iterator<Item = String>) -> Self {
+        let mut parsed = Self::default();
+        let mut arguments = arguments.peekable();
+        while let Some(argument) = arguments.next() {
+            let mut value = || arguments.next_if(|value| !value.starts_with("--"));
+            match argument.as_str() {
+                "--odyssey-screen" => {
+                    let value = value();
+                    let id = value.as_deref().and_then(|value| value.parse().ok());
+                    let id = id.filter(|id| usize::from(*id) < hub::SCREENS);
+                    if id.is_none() {
+                        warn!("ignoring --odyssey-screen {value:?}: not a screen id");
+                    }
+                    parsed.screen = id.or(parsed.screen);
+                }
+                "--odyssey-display" => parsed.display = value(),
+                _ => {}
+            }
+        }
+        parsed
+    }
+}
+
 fn main() -> AppExit {
     let mut app = App::new();
     app.add_plugins(DefaultPlugins.set(WindowPlugin {
@@ -32,10 +69,12 @@ fn main() -> AppExit {
         ..default()
     }))
     .insert_resource(settings::Settings::load())
+    .insert_resource(Arguments::parse(std::env::args().skip(1)))
     .add_plugins((
         trace::TracePlugin,
         players::PlayersPlugin,
         game::GamePlugin,
+        range::RangePlugin,
         scene::ScenePlugin,
         ui::UiPlugin,
         sound::SoundPlugin,
@@ -50,4 +89,36 @@ fn main() -> AppExit {
         app.add_plugins((RenderDiagnosticsPlugin, LogDiagnosticsPlugin::default()));
     }
     app.run()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_invalid_screen_argument_is_ignored() {
+        for (line, screen, display) in [
+            ("", None, None),
+            ("--odyssey-screen 0", Some(0), None),
+            ("--timing --odyssey-screen 5", Some(5), None),
+            ("--odyssey-screen 6", None, None),
+            ("--odyssey-screen -1", None, None),
+            ("--odyssey-screen two", None, None),
+            ("--odyssey-screen", None, None),
+            (
+                "--odyssey-screen --odyssey-display DP-1",
+                None,
+                Some("DP-1"),
+            ),
+            (
+                "--odyssey-display DP-1 --odyssey-screen 1",
+                Some(1),
+                Some("DP-1"),
+            ),
+        ] {
+            let parsed = Arguments::parse(line.split_whitespace().map(str::to_owned));
+            let display = display.map(str::to_owned);
+            assert_eq!(parsed, Arguments { screen, display }, "{line:?}");
+        }
+    }
 }

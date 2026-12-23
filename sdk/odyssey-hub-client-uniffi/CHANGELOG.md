@@ -5,6 +5,13 @@ This file records user-visible changes in each release. The format follows [Keep
 <!-- next-header -->
 ## Unreleased - ReleaseDate
 
+## 0.4.2 - 2026-12-22
+
+### Added
+
+- `save_zero` (`SaveZero` in C#) saves a device's zero so that it survives restarts. The outcome arrives as a `SaveZeroResult` event.
+- `rezero` (`Rezero` in C#) zeroes a device without replacing its sight offset, and can take the tracking event your app aimed with. It needs an Odyssey Desktop newer than 0.7.5 and has no compatibility promise. A hub without it fails the call with gRPC status 12 (`UNIMPLEMENTED`), so call `zero` instead.
+
 ## 0.4.1 - 2026-12-22
 
 ### Added

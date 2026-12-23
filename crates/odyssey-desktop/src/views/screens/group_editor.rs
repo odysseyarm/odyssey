@@ -155,7 +155,7 @@ impl ScreensView {
                 .gap_2()
                 .children(fitting.into_iter().map(|id| {
                     Checkbox::new(("screen-group-screen", usize::from(id)))
-                        .label(self.screen_name(id, cx))
+                        .label(self.workspace.read(cx).screen_name(id, cx))
                         .checked(editor.chosen.contains(&id))
                         .disabled(pending)
                         .on_click(cx.listener(move |this, checked: &bool, _, cx| {

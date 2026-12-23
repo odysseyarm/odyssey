@@ -5,7 +5,7 @@
 //! instead of failing. The UI state and aim calibration writers replace their files through a
 //! staged temporary file, so a failed write leaves the old contents in place.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 use app_dirs2::{AppDataType, AppInfo, get_app_root};
@@ -163,6 +163,9 @@ pub struct UiState {
     pub reduce_motion: Option<bool>,
     /// The user has seen that closing the window leaves Odyssey running in the tray.
     pub tray_notice_seen: bool,
+    /// The screen last chosen on the Games page for each game, by game id.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub game_screens: BTreeMap<String, u8>,
     /// The user's screen groups and each tracker's choice among them. The hub is the only writer.
     #[serde(rename = "named_screen_groups")]
     pub screen_groups: ScreenGroups,
@@ -214,6 +217,36 @@ pub struct MonitorDisplayKind {
 pub struct MonitorScreen {
     pub monitor: MonitorKey,
     pub screen_id: u8,
+    /// The operating system's name for the display, which tells apart monitors that share an
+    /// identity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display: Option<String>,
+    /// What stays with the monitor, which lets the link follow it to another port, place, or
+    /// resolution.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity: Option<String>,
+    /// The Windows device path, which tells apart monitors that share an identity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_path: Option<String>,
+}
+
+impl MonitorScreen {
+    /// Checks whether `self` links the display that `new` does, so that `new` replaces it.
+    fn is_replaced_by(&self, new: &Self) -> bool {
+        if new.display.is_none() && new.identity.is_none() {
+            return self.monitor == new.monitor;
+        }
+        // Where the system names the monitor's port, that says more than the display's name.
+        let same_port = match &new.device_path {
+            Some(path) => self.device_path.as_ref() == Some(path),
+            None => self.display == new.display,
+        };
+        let same_display = self.identity == new.identity && same_port;
+        // Saved before displays were told apart, under this place alone.
+        let from_this_place =
+            self.identity.is_none() && self.display.is_none() && self.monitor == new.monitor;
+        same_display || from_this_place
+    }
 }
 
 /// An image a firmware update writes to a unit.
@@ -256,22 +289,12 @@ pub struct FailedFirmware {
 }
 
 impl UiState {
-    /// Returns the screen id last calibrated for `monitor`, if any.
-    pub fn calibration_screen(&self, monitor: &MonitorKey) -> Option<u8> {
+    /// Records `link`. A screen id holds one screen and a display one link, so an earlier link
+    /// for the same screen id or display is dropped.
+    pub fn remember_calibration_screen(&mut self, link: MonitorScreen) {
         self.calibration_screens
-            .iter()
-            .find(|s| &s.monitor == monitor)
-            .map(|s| s.screen_id)
-    }
-
-    /// Records that `screen_id` holds `monitor`'s calibration. A screen id
-    /// holds one screen, so any other monitor that pointed at it loses the
-    /// claim.
-    pub fn remember_calibration_screen(&mut self, monitor: MonitorKey, screen_id: u8) {
-        self.calibration_screens
-            .retain(|s| s.monitor != monitor && s.screen_id != screen_id);
-        self.calibration_screens
-            .push(MonitorScreen { monitor, screen_id });
+            .retain(|saved| saved.screen_id != link.screen_id && !saved.is_replaced_by(&link));
+        self.calibration_screens.push(link);
     }
 
     /// Returns the kind of display last calibrated on `monitor`, if any.
@@ -909,6 +932,9 @@ mod tests {
             calibration_screens: vec![MonitorScreen {
                 monitor: key(),
                 screen_id: 3,
+                display: Some("DP-1".into()),
+                identity: Some("edid".into()),
+                device_path: Some("path".into()),
             }],
             display_kinds: vec![MonitorDisplayKind {
                 monitor: key(),
@@ -917,6 +943,7 @@ mod tests {
             prefer_camera_size: true,
             reduce_motion: Some(true),
             tray_notice_seen: true,
+            game_screens: BTreeMap::from([("game".into(), 3)]),
             firmware_updates: vec![FirmwareUpdateRecord {
                 uuid: [7; 6],
                 app_version: "0.1.2".into(),
@@ -1010,11 +1037,11 @@ mod tests {
         .unwrap();
         let second = update_ui_state_at(&path, |state| {
             state.prefer_camera_size = true;
-            state.remember_calibration_screen(key(), 2);
+            state.remember_calibration_screen(link(key(), 2));
         })
         .unwrap();
         assert_eq!(second.selected_monitor, first.selected_monitor);
-        assert_eq!(second.calibration_screen(&key()), Some(2));
+        assert_eq!(screen_of(&second, &key()), Some(2));
         assert!(second.prefer_camera_size);
 
         let invalid = "{ selected_monitor: [oops";
@@ -1062,28 +1089,61 @@ mod tests {
         }
     }
 
+    fn link(monitor: MonitorKey, screen_id: u8) -> MonitorScreen {
+        MonitorScreen {
+            monitor,
+            screen_id,
+            display: None,
+            identity: None,
+            device_path: None,
+        }
+    }
+
+    fn screen_of(state: &UiState, monitor: &MonitorKey) -> Option<u8> {
+        state
+            .calibration_screens
+            .iter()
+            .find(|link| &link.monitor == monitor)
+            .map(|link| link.screen_id)
+    }
+
     #[test]
     fn remembered_screen_is_per_monitor_and_replaced_on_recalibration() {
         let mut state = UiState::default();
-        assert_eq!(state.calibration_screen(&key()), None);
 
-        state.remember_calibration_screen(key(), 2);
-        state.remember_calibration_screen(other_key(), 4);
-        assert_eq!(state.calibration_screen(&key()), Some(2));
-        assert_eq!(state.calibration_screen(&other_key()), Some(4));
+        state.remember_calibration_screen(link(key(), 2));
+        state.remember_calibration_screen(link(other_key(), 4));
+        assert_eq!(screen_of(&state, &key()), Some(2));
+        assert_eq!(screen_of(&state, &other_key()), Some(4));
 
-        state.remember_calibration_screen(key(), 1);
-        assert_eq!(state.calibration_screen(&key()), Some(1));
+        state.remember_calibration_screen(link(key(), 1));
+        assert_eq!(screen_of(&state, &key()), Some(1));
         assert_eq!(state.calibration_screens.len(), 2);
     }
 
     #[test]
     fn saving_over_a_screen_takes_it_from_the_monitor_that_had_it() {
         let mut state = UiState::default();
-        state.remember_calibration_screen(key(), 2);
-        state.remember_calibration_screen(other_key(), 2);
-        assert_eq!(state.calibration_screen(&key()), None);
-        assert_eq!(state.calibration_screen(&other_key()), Some(2));
+        state.remember_calibration_screen(link(key(), 2));
+        state.remember_calibration_screen(link(other_key(), 2));
+        assert_eq!(screen_of(&state, &key()), None);
+        assert_eq!(screen_of(&state, &other_key()), Some(2));
+    }
+
+    #[test]
+    fn monitors_in_one_place_each_keep_their_link() {
+        let on = |connector: &str, screen_id| MonitorScreen {
+            display: Some(connector.into()),
+            ..link(key(), screen_id)
+        };
+        let mut state = UiState::default();
+        state.remember_calibration_screen(link(key(), 0));
+        state.remember_calibration_screen(on("DP-1", 1));
+        assert_eq!(state.calibration_screens, [on("DP-1", 1)]);
+        state.remember_calibration_screen(on("DP-2", 2));
+        assert_eq!(state.calibration_screens, [on("DP-1", 1), on("DP-2", 2)]);
+        state.remember_calibration_screen(on("DP-1", 3));
+        assert_eq!(state.calibration_screens, [on("DP-2", 2), on("DP-1", 3)]);
     }
 
     #[test]

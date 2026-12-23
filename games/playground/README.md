@@ -1,8 +1,9 @@
 # Odyssey Playground
 
 The `games/playground/` directory contains Odyssey Playground, one app that holds small
-games for Odyssey trackers. It draws a lagoon behind the glass of the player's screen,
-and any number of people can play. Choose **Play** to pick a game:
+games for Odyssey trackers, and a shooting range. The small games take place in a lagoon
+behind the glass of the player's screen. Any number of people can play. Choose **Play**
+to pick a game:
 
 - **Skim** is a 60-second round. Targets float, sink, hide behind pillars, or show only
   in the water's reflection.
@@ -10,6 +11,8 @@ and any number of people can play. Choose **Play** to pick a game:
   to 10. The round ends when everyone has shot, or when nobody has shot for 30 seconds.
   Plates are sized from the calibrated screen and the player who stands farthest away.
   Players share a plate only when their own would be too small.
+- **Range** is an indoor and an outdoor range for practice. It has no score to beat and no
+  time limit. See [Shoot on the range](#shoot-on-the-range).
 
 It is a separate Cargo workspace built on Bevy, so Odyssey Desktop does not depend
 on Bevy.
@@ -24,7 +27,7 @@ cd games/playground
 nix develop ../..#games --command cargo run
 ```
 
-The game has not been built on Windows or macOS.
+The game has not been built on macOS.
 
 The game connects to Odyssey Desktop when it is running and calibrated. Without a
 tracker, play with the mouse, and press **A** and **D** to lean.
@@ -32,6 +35,52 @@ tracker, play with the mouse, and press **A** and **D** to lean.
 Ray tracing needs a GPU and driver with ray query support. The game uses plain
 rendering on other GPUs. To log how long the GPU spends on each frame, add `-- --timing`
 to the command.
+
+## Choose the screen
+
+With one calibrated screen, the game plays on it. With several, the game asks which
+screen it is on when it starts, and remembers the answer. A screen that is calibrated
+later does not interrupt the game. To change the answer, choose **Connection**, and then
+**Change screen**. A tracker that aims at another screen has no crosshair here, and its
+shots do not count.
+
+The game takes two arguments:
+
+| Argument | Effect |
+|---|---|
+| `--odyssey-screen <id>` | Plays on the screen with this id, from 0 to 5. Id 0 is **Screen 1** in Odyssey Desktop. The argument wins over the remembered answer. |
+| `--odyssey-display <name>` | Opens on the monitor that the operating system knows by this name, such as `DP-1`. |
+
+To run two games at once, start one for each screen, each in its own terminal:
+
+```sh
+nix develop ../..#games --command cargo run -- --odyssey-screen 0
+nix develop ../..#games --command cargo run -- --odyssey-screen 1
+```
+
+The two games share their settings file, and the last change wins.
+
+## Shoot on the range
+
+The bars at the bottom of the screen hold every control. A shot, a click, or the key
+shown on the button works each one.
+
+| Control | Key | Effect |
+|---|---|---|
+| Paper, Steel | X | Paper shows a scored B27 target, the hits of each tracker, and the size of their group. Steel targets stand up by themselves. Shoot the red ones and leave the blue ones. |
+| 3 yd, 7 yd, 15 yd | 1, 2, 3 | Sets the distance of the paper target. |
+| Match my distance | R | Moves the paper target as the player walks, so that it always looks the same size to them. It is available with a tracker while **True size** is off. |
+| Indoor, Outdoor | F5 | Changes the range. |
+| Day, Night | F6 | Turns the lights off at night. Each tracker then has a flashlight. |
+| True size | T | Draws the range from the player's eye, so that a target looks as large as a real one at that distance. |
+| Crosshairs | F3 | Shows the crosshairs. |
+| Zero target | F4 | Shows a target at the center of the screen. |
+| Clear | F2 | Removes the holes. |
+| Hide | F1 | Hides the controls. |
+
+**Zero** waits 3 seconds, and then zeroes that tracker at the center of the screen.
+**Undo zero** goes back to the tracker's saved zero, or removes the zero if none is saved.
+The period key fires a test shot.
 
 ## Play with simulated trackers
 
@@ -70,3 +119,18 @@ the difference.
 
 The [game design rules](../../docs/design/games.md) explain the sizes, colors, and
 behavior the game follows.
+
+## Release the game
+
+The [release workflow](../../.github/workflows/playground-release.yml) builds zip files
+for Windows and Linux that Odyssey Desktop can install. The Linux build needs glibc 2.35
+or newer. Set `version` in `Cargo.toml`, merge the change, and push a tag named
+`playground-v<version>` on the merged commit.
+
+## Credits
+
+The outdoor range uses these CC0 assets from [Poly Haven](https://polyhaven.com):
+
+- Aerial Grass Rock by Rob Tuytel (`grass.jpg`, `grass_normal.jpg`)
+- Forest Ground 01 by Rob Tuytel (`dirt.jpg`, `dirt_normal.jpg`)
+- Kloofendal 48d Partly Cloudy (Pure Sky) by Greg Zaal and Jarod Guest (`sky.hdr`)
