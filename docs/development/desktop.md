@@ -29,13 +29,21 @@ To use your own certificate, for example when the browser can't show the fingerp
 
 The sidebar has one page for each thing people come to do:
 
-- **Setup** chooses the display and tracker, then checks aim with Zero tracker. It shows a group switch when more than one group has screens.
-- **Screens** holds screen groups with the exposure each tracker uses for them, and every calibrated screen with its calibration history.
-- **Devices** holds connected trackers with everything set for each one, including where its exposure comes from, then dongles and this computer's Bluetooth. Each one shows its own firmware, updates, pairings and settings. **Pair tracker** opens the pairing steps at the top of the page.
+- **Setup** chooses the display and tracker, then checks aim with Zero tracker. It shows a group switch when more than one group has screens. With more than five trackers, the list gets a search and scrolls in its own space, and the chosen tracker stays above it. The list in Zero tracker works the same way (`views/zero/tracker_choice.rs`), so its controls stay on the screen.
+- **Screens** holds screen groups with the exposure their trackers share, and every calibrated screen with its calibration history.
+- **Devices** holds connected trackers with everything set for each one, including the group it follows and where its exposure comes from, then dongles and this computer's Bluetooth. Each one shows its own firmware, updates, pairings and settings. **Pair tracker** opens the pairing steps at the top of the page.
 - **Accessories** holds marker boards, which belong to a screen, and shot sensors, which belong to a tracker.
 - **Settings** holds everything about the app itself, and USB diagnostics for a device that doesn't show up on its own page.
 
 Calibration and Zero tracker open from Setup and have no sidebar entry. Manual calibration asks its questions in the same order as automatic calibration, with the same words and pickers. Zero tracker keeps zeroing, saving, undoing and removing together. The sight offset and shot delay are set once for a mount, so they come last. Put a new feature on the page for the thing it changes, and have other pages link to it instead of repeating its controls.
+
+## The list of trackers
+
+**Devices** has to work with dozens of trackers, so a tracker takes one line: its name, group, exposure, battery and connection. Trackers with a problem come first and say what it is. The rest are in order of name, so a line stays in place when a tracker reconnects. With more than five trackers there is a search, and a button for each group and for the trackers with a problem.
+
+Selecting a line opens that tracker's settings beside the list, or above it in a narrow window. A tracker that is the only one opens by itself. Ticking lines shows buttons under the list that change the group or the exposure of all of them. Those changes apply right away and leave a message with **Undo**, which puts each tracker back to what it had. A tracker that already has the chosen group or exposure is left alone. In particular, the hub takes choosing the group a tracker already follows as a request to use that group's exposure, so Desktop doesn't send it unless the group failed to apply. `views/devices/entry.rs` decides what a line says and the order, and `views/devices/changes.rs` makes the changes.
+
+A dongle or Bluetooth connection shows one line with what it carries, plus anything to act on. **Details** has its trackers, firmware version, pairing buttons and limits.
 
 ## Screen groups
 
@@ -53,7 +61,7 @@ The hub keeps groups and calibrations consistent:
 - Marker power is fixed once a group exists. The last group can't be removed.
 - Removing a group moves each tracker that used it to the first group that has a screen.
 
-The **Screens** page is about the room. Group cards come first, side by side when the window is wide. A card counts the connected trackers that follow the group and how many of them use another exposure, and the count opens **Devices**, or the tracker's settings when there is only one. It doesn't list them, because there can be dozens. Each calibrated screen shows once with its calibration history: in the first group that has it, or under **Unused screens**, which isn't a warning because a screen can stay calibrated without being used. **Add to group** there, and **Move to** in a group, list the groups with that screen's marker power that don't have it (`views/screens/place.rs`). Both call the hub's `PlaceScreen`, which changes only the group the screen leaves and the one it goes to. Another group that has the same screen only names it. Trackers that follow no group, or whose group can't be read, get a warning at the top.
+The **Screens** page is about the room. Group cards come first, side by side when the window is wide. A card counts the connected trackers that follow the group and how many of them use another exposure, and the count opens **Devices** with only those trackers, or the tracker's settings when there is only one. It doesn't list them, because there can be dozens. Each calibrated screen shows once with its calibration history: in the first group that has it, or under **Unused screens**, which isn't a warning because a screen can stay calibrated without being used. **Add to group** there, and **Move to** in a group, list the groups with that screen's marker power that don't have it (`views/screens/place.rs`). Both call the hub's `PlaceScreen`, which changes only the group the screen leaves and the one it goes to. Another group that has the same screen only names it. Trackers that follow no group, or whose group can't be read, get a warning at the top.
 
 Manual and automatic calibration share the group choice in `views/calibrate/group_choice.rs`. It starts on the group that has the screen (the one the chosen tracker follows, if that has it), then the tracker's group, then the first with that marker power. When none fits and nobody names one, the hub adds **Low power** or **High power** itself. The groups change only after the calibration is saved, so leaving or a failed save adds no group. If only the group change fails, the calibration stays saved and the page says so.
 

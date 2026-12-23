@@ -9,6 +9,7 @@ use super::{ScreensEvent, ScreensView};
 use crate::components::ui::{self, AlertKind, ButtonKind, button};
 use crate::screen_groups::ScreenGroups;
 use crate::theme::Palette;
+use crate::views::name_some;
 
 /// `12 trackers, 2 with their own exposure`.
 fn count_label(trackers: usize, own_exposure: usize) -> String {
@@ -18,16 +19,6 @@ fn count_label(trackers: usize, own_exposure: usize) -> String {
         (_, 0) => format!("{trackers} trackers"),
         (_, 1) => format!("{trackers} trackers, 1 with its own exposure"),
         _ => format!("{trackers} trackers, {own_exposure} with their own exposure"),
-    }
-}
-
-/// Names a few trackers and counts the rest: `A, B and 10 more`.
-fn name_some(names: &[&str]) -> String {
-    match names {
-        [] => String::new(),
-        [only] => (*only).to_owned(),
-        [first, second] => format!("{first} and {second}"),
-        [first, second, rest @ ..] => format!("{first}, {second} and {} more", rest.len()),
     }
 }
 
@@ -60,7 +51,7 @@ impl ScreensView {
         // One tracker's settings are the whole answer. More of them need the list.
         let event = match followers[..] {
             [uuid] => ScreensEvent::Tracker(uuid),
-            _ => ScreensEvent::Devices,
+            _ => ScreensEvent::Devices(Some(group)),
         };
         div()
             .flex()
@@ -114,19 +105,35 @@ impl ScreensView {
         if !lost.is_empty() {
             let names: Vec<&str> = lost.iter().map(String::as_str).collect();
             let verb = if lost.len() == 1 { "isn't" } else { "aren't" };
-            warnings.push(ui::alert(
-                AlertKind::Warning,
-                p,
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(format!("{} {verb} following a group.", name_some(&names)))
-                    .children(reasons)
-                    .child(div().text_sm().child(
-                        "Choose the tracker in Setup, then select Use group on one of the groups here.",
-                    )),
-            ).into_any_element());
+            warnings.push(
+                ui::alert(
+                    AlertKind::Warning,
+                    p,
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(format!("{} {verb} following a group.", name_some(&names)))
+                        .children(reasons)
+                        .child(
+                            div().flex().child(
+                                button(
+                                    "screens-lost-trackers",
+                                    "Choose a group on Devices",
+                                    ButtonKind::Secondary,
+                                    p,
+                                )
+                                .small()
+                                .on_click(cx.listener(
+                                    |_, _, _, cx| {
+                                        cx.emit(ScreensEvent::Devices(None));
+                                    },
+                                )),
+                            ),
+                        ),
+                )
+                .into_any_element(),
+            );
         }
         if !unread.is_empty() {
             let names: Vec<&str> = unread.iter().map(String::as_str).collect();
@@ -194,25 +201,23 @@ impl ScreensView {
             .filter(|device| device.events_connected)
         else {
             return Some(
-                row.child(
-                    "To use a group or set its exposure, connect a tracker and choose it in Setup.",
-                )
-                .child(
-                    button(
-                        "screens-choose-tracker",
-                        "Go to Setup",
-                        ButtonKind::Secondary,
-                        p,
-                    )
-                    .small()
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(ScreensEvent::Setup))),
-                ),
+                row.child("To set a group's exposure, connect a tracker and choose it in Setup.")
+                    .child(
+                        button(
+                            "screens-choose-tracker",
+                            "Go to Setup",
+                            ButtonKind::Secondary,
+                            p,
+                        )
+                        .small()
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(ScreensEvent::Setup))),
+                    ),
             );
         };
         (self.groups.read(cx).views().count() > 1).then(|| {
             let label = crate::views::device_label_in(&device, &self.hub.read(cx).devices);
             row.child(format!(
-                "Use group, Edit exposure and Check screens are for {label}, the tracker chosen in Setup."
+                "Edit exposure and Check screens are for {label}, the tracker chosen in Setup."
             ))
         })
     }
@@ -220,7 +225,7 @@ impl ScreensView {
 
 #[cfg(test)]
 mod tests {
-    use super::{count_label, name_some};
+    use super::count_label;
 
     #[test]
     fn a_group_counts_its_trackers_and_the_ones_with_their_own_exposure() {
@@ -233,12 +238,5 @@ mod tests {
         ] {
             assert_eq!(count_label(trackers, own), label);
         }
-    }
-
-    #[test]
-    fn a_warning_names_two_trackers_at_most() {
-        assert_eq!(name_some(&["A"]), "A");
-        assert_eq!(name_some(&["A", "B"]), "A and B");
-        assert_eq!(name_some(&["A", "B", "C"]), "A, B and 1 more");
     }
 }

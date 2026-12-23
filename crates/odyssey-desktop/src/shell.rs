@@ -173,7 +173,11 @@ impl Shell {
                     |this, _, event: &views::screens::ScreensEvent, window, cx| {
                         let page = match event {
                             views::screens::ScreensEvent::Setup => Page::Home,
-                            views::screens::ScreensEvent::Devices => Page::Devices,
+                            views::screens::ScreensEvent::Devices(group) => {
+                                this.link = group
+                                    .map(|group| Link::Devices(views::DevicesLink::Group(group)));
+                                Page::Devices
+                            }
                             views::screens::ScreensEvent::Tracker(uuid) => {
                                 this.link = Some(Link::Devices(views::DevicesLink::Tracker(*uuid)));
                                 Page::Devices

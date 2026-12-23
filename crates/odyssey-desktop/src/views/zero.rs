@@ -8,6 +8,7 @@ mod device_state;
 mod device_sync;
 mod history;
 mod shot_delay_control;
+mod tracker_choice;
 mod zeroing;
 
 use std::collections::HashMap;
@@ -16,9 +17,10 @@ use std::time::{Duration, Instant};
 
 use device_controls::DeviceControls;
 use gpui::component::checkbox::Checkbox;
+use gpui::component::input::InputState;
 use gpui::{
-    App, AppContext as _, Context, DisplayId, Entity, FocusHandle, Global, Image, ImageFormat,
-    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render,
+    App, AppContext as _, Context, DisplayId, Entity, FocusHandle, Focusable as _, Global, Image,
+    ImageFormat, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, WindowHandle,
     WindowKind, div, img, px, relative,
 };
@@ -102,6 +104,7 @@ struct ZeroView {
     tracking: HashMap<[u8; 6], (TrackingEvent, Instant)>,
     target: Arc<Image>,
     focus: FocusHandle,
+    tracker_search: Entity<InputState>,
     exit_confirmation: bool,
     /// Keep zeroing on each shot. Only lasts while this window is open, so a later
     /// session never moves a saved zero by surprise.
@@ -132,6 +135,9 @@ impl ZeroView {
                 true
             }
         });
+        let tracker_search =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Search trackers"));
+        cx.observe(&tracker_search, |_, _, cx| cx.notify()).detach();
         let hub_changed = cx.observe_in(&hub, window, |zero, _, window, cx| {
             zero.sync_devices(window, cx);
         });
@@ -169,6 +175,7 @@ impl ZeroView {
             tracking: HashMap::new(),
             target: Arc::new(Image::from_bytes(ImageFormat::Png, TARGET_IMAGE.to_vec())),
             focus,
+            tracker_search,
             exit_confirmation: false,
             zero_on_each_shot: true,
             _hub_changed: hub_changed,
@@ -240,8 +247,16 @@ impl ZeroView {
     }
 
     fn key_down(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if key == "Escape" {
-            if self.exit_confirmation {
+        if key == "escape" {
+            if self
+                .tracker_search
+                .focus_handle(cx)
+                .contains_focused(window, cx)
+            {
+                self.tracker_search
+                    .update(cx, |search, cx| search.set_value("", window, cx));
+                self.focus.focus(window, cx);
+            } else if self.exit_confirmation {
                 self.exit_confirmation = false;
                 cx.notify();
             } else if let Some(controls) = self
@@ -290,57 +305,7 @@ impl Render for ZeroView {
             .child(div().text_sm().text_color(p.fg_muted).child("Zeroing makes the red crosshair match where you aim. When the crosshair stays on the center, select Save zero."))
             .child(button("zero-return", "Back to Setup", ButtonKind::Ghost, p).small()
                 .on_click(cx.listener(|zero, _, window, cx| zero.request_close(window, cx))));
-        let connected: Vec<_> = self
-            .devices
-            .iter()
-            .filter(|device| device.events_connected)
-            .collect();
-        for device in &connected {
-            let uuid = device.uuid;
-            // With one tracker there is nothing to switch.
-            if connected.len() == 1 && self.selected_device == Some(uuid) {
-                sidebar = sidebar.child(
-                    div()
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(p.fg_strong)
-                        .child(crate::views::device_label_in(device, &self.devices)),
-                );
-                continue;
-            }
-            sidebar = sidebar.child(
-                button(
-                    (
-                        "zero-tracker",
-                        u64::from_le_bytes([
-                            uuid[0], uuid[1], uuid[2], uuid[3], uuid[4], uuid[5], 0, 0,
-                        ]),
-                    ),
-                    format!(
-                        "{}{}",
-                        if self.selected_device == Some(uuid) {
-                            "Zeroing: "
-                        } else {
-                            "Switch to "
-                        },
-                        crate::views::device_label_in(device, &self.devices)
-                    ),
-                    if self.selected_device == Some(uuid) {
-                        ButtonKind::Secondary
-                    } else {
-                        ButtonKind::Ghost
-                    },
-                    p,
-                )
-                .small()
-                .on_click(cx.listener(move |zero, _, window, cx| {
-                    zero.workspace
-                        .update(cx, |workspace, cx| workspace.select_device(uuid, cx));
-                    zero.sync_selection(cx);
-                    zero.refresh_readiness(cx);
-                    zero.focus.focus(window, cx);
-                })),
-            );
-        }
+        sidebar = self.tracker_choice(sidebar, p, cx);
         for (&uuid, controls) in &self.controls {
             if self.selected_device != Some(uuid) && controls.read(cx).state.needs_exit_warning() {
                 sidebar = sidebar.child(

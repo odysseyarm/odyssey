@@ -24,6 +24,55 @@ use super::update_state::{
 use crate::components::ui;
 use crate::theme::Palette;
 
+/// The device's update state, with availability checked again.
+fn checked_state(
+    device: &Device,
+    manifest: Option<&FirmwareManifest>,
+    manager: &FirmwareUpdateManager,
+) -> FirmwareUpdateState {
+    let device_uuid = device.uuid;
+    let current_state = manager.get_state(device_uuid);
+    if current_state.is_before_update() {
+        let next_state = match manifest {
+            Some(manifest) => {
+                let actual = odyssey_hub_server::firmware::device_info_from_pid(device.product_id)
+                    .and_then(|(vid, pid, _)| manager.actual_bootloader_version(device, vid, pid));
+                check_for_update_with_bootloader(manifest, device, &current_state, actual.as_ref())
+            }
+            None => FirmwareUpdateState::Idle,
+        };
+        manager.set_before_update_state(device_uuid, next_state);
+    }
+    manager.get_state(device_uuid)
+}
+
+/// A device's update in a few words, for a list with one line per device.
+#[derive(Clone, Copy)]
+pub(crate) enum UpdateNote {
+    /// The last update failed, so someone has to look at it.
+    Failed(&'static str),
+    Info(&'static str),
+}
+
+pub(crate) fn update_note(
+    device: &Device,
+    manifest: Option<&FirmwareManifest>,
+    manager: &FirmwareUpdateManager,
+) -> Option<UpdateNote> {
+    if device.gate == DeviceGate::Unknown {
+        return None;
+    }
+    Some(match checked_state(device, manifest, manager) {
+        FirmwareUpdateState::Failed(_) => UpdateNote::Failed("Update failed"),
+        FirmwareUpdateState::Complete => UpdateNote::Info("Updated"),
+        FirmwareUpdateState::Available { .. } | FirmwareUpdateState::NeedsUsbConnection { .. } => {
+            UpdateNote::Info("Update available")
+        }
+        state if !state.is_before_update() => UpdateNote::Info("Updating…"),
+        _ => return None,
+    })
+}
+
 /// Firmware update status for one device, with the button that starts the update.
 ///
 /// Availability is computed on every render rather than cached: the manifest
@@ -41,20 +90,7 @@ pub(crate) fn device_firmware_update(
     }
 
     let device_uuid = device.uuid;
-    let current_state = manager.get_state(device_uuid);
-    if current_state.is_before_update() {
-        let next_state = match manifest {
-            Some(manifest) => {
-                let actual = odyssey_hub_server::firmware::device_info_from_pid(device.product_id)
-                    .and_then(|(vid, pid, _)| manager.actual_bootloader_version(device, vid, pid));
-                check_for_update_with_bootloader(manifest, device, &current_state, actual.as_ref())
-            }
-            None => FirmwareUpdateState::Idle,
-        };
-        manager.set_before_update_state(device_uuid, next_state);
-    }
-
-    let state = manager.get_state(device_uuid);
+    let state = checked_state(device, manifest, manager);
     let update_required = device.gate == DeviceGate::UpdateRequired;
     match &state {
         FirmwareUpdateState::Idle if update_required => div()
