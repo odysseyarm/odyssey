@@ -38,6 +38,9 @@ impl Hint {
 ///
 /// The scrollbar shows while scrolling and near the right edge, and for a moment whenever
 /// the content becomes taller than the area.
+///
+/// The bar needs `frame` to be positioned relatively, so an area that floats over others goes inside
+/// an absolute parent.
 pub(crate) fn scroll_area<E>(id: impl Into<ElementId>, frame: Div, area: E) -> ScrollArea<E>
 where
     E: StatefulInteractiveElement + IntoElement + 'static,
