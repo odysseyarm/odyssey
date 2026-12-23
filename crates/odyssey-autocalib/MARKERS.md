@@ -41,6 +41,21 @@ other two in order of x. The margins are ours, not the tracker's. They make an o
 the controller's image and not only in the screen's frame, and they can reject an arrangement that
 the tracker would accept.
 
+## Placement for several screens
+
+Give each screen in a [screen group](../../docs/development/desktop.md#screen-groups) a different
+arrangement of its six markers. A tracker that follows a group uses the measured marker positions to
+find out which screen it sees.
+
+Change the proportions of the arrangement, such as the position of the middle marker in the row or
+the height of a lower marker. The same arrangement at a larger size is not different enough, because
+it looks the same to the tracker from farther away. Each arrangement must still follow the rules in
+[The order is the contract](#the-order-is-the-contract). The smallest difference that works has not
+been measured.
+
+Screens in separate groups can use the same arrangement, because a tracker follows one group at a
+time.
+
 ## What was tested
 
 `crates/odyssey-hub-server/tests/marker_order.rs` builds a `ScreenCalibration` and runs the
