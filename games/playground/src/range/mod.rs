@@ -23,7 +23,7 @@ use world::{Built, Hinge, LAYER, Lane, Lit, Look, Only, Plate, Sheet, Solid};
 
 use crate::game::{Action, Screen};
 use crate::hub::{Link, Request, Uuid};
-use crate::players::{Hub, Mouse, Shooter, Shot, aims};
+use crate::players::{Hub, Mouse, Shooter, Shot, Tracker, aims};
 use crate::scene::{self, Kit};
 use crate::settings::{Setting, Settings};
 use crate::sound::Sound;
@@ -308,7 +308,7 @@ fn relight(
     commands.insert_resource(wanted);
 }
 
-fn zero(time: Res<Time>, link: Option<Res<Link>>, mut zeroing: ResMut<Zeroing>) {
+fn zero(time: Res<Time>, hub: Res<Hub>, link: Option<Res<Link>>, mut zeroing: ResMut<Zeroing>) {
     let Some((uuid, left)) = &mut zeroing.0 else {
         return;
     };
@@ -316,8 +316,11 @@ fn zero(time: Res<Time>, link: Option<Res<Link>>, mut zeroing: ResMut<Zeroing>) 
     if *left > 0.0 {
         return;
     }
-    if let Some(link) = link {
-        link.request(Request::Zero(*uuid));
+    // The hub solves the zero from this report, because by the time the request arrives the
+    // tracker may be aimed at another screen.
+    let tracker = hub.trackers.iter().find(|tracker| tracker.uuid == *uuid);
+    if let Some((link, aimed)) = link.zip(tracker.and_then(Tracker::aimed)) {
+        link.request(Request::Zero(*uuid, aimed));
     }
     zeroing.0 = None;
 }

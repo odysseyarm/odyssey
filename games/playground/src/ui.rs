@@ -1,13 +1,16 @@
 //! Menus, the connection screen and the HUD. A screen is rebuilt when what it lists changes, and
 //! `Live` texts are refreshed every frame in between.
 
+use std::borrow::Cow;
+
 use bevy::prelude::*;
 use bevy::ui::UiGlobalTransform;
 use odyssey_hub_common::device::DeviceGate;
 
 use crate::game::{Action, Screen};
+use crate::hub::SCREENS;
 use crate::plates::{LABEL_GAP, LABEL_WIDTH, Plate};
-use crate::players::{Hub, Mouse, Shooter, Shot, aims};
+use crate::players::{Hub, Mouse, Shooter, Shot, Target, aims};
 use crate::range::{Command, Hits, Place, Range, Targets, Zeroing};
 use crate::rules::{Mode, ROUND_SECONDS, Round, STEADY_SHOTS, Score};
 use crate::settings::{Setting, Settings};
@@ -210,7 +213,8 @@ struct Layout {
     screen: Screen,
     settings: Settings,
     online: bool,
-    calibrated: bool,
+    target: Target,
+    screens: [bool; SCREENS],
     trackers: Vec<(String, bool, DeviceGate)>,
     players: Vec<Shooter>,
     /// Empty outside a round of Steady.
@@ -463,7 +467,8 @@ fn rebuild(
         screen: *screen.get(),
         settings: settings.clone(),
         online: hub.online,
-        calibrated: hub.glass.is_some(),
+        target: hub.target,
+        screens: hub.calibrated(),
         trackers: hub
             .trackers
             .iter()
@@ -505,6 +510,7 @@ fn rebuild(
                 results(root, &mut ui, &hub, &scores, mode);
             }
             Screen::Quit => quit(root, &mut ui),
+            Screen::Choose => choose(root, &mut ui, &hub),
         });
     *built = Some(layout);
 }
@@ -520,13 +526,34 @@ fn players(hub: &Hub, settings: &Settings, scores: &[Score]) -> Vec<Shooter> {
     players
 }
 
-fn status(hub: &Hub) -> (&'static str, Color) {
+/// The name Odyssey Desktop gives a screen id.
+fn screen_label(id: u8) -> String {
+    format!("Screen {}", id + 1)
+}
+
+fn status(hub: &Hub) -> (Cow<'static, str>, Color) {
     match (hub.online, hub.glass, hub.trackers.is_empty()) {
-        (false, ..) => ("Looking for Odyssey Desktop…", theme::WARNING_INK),
-        (true, None, _) => ("Screen not calibrated", theme::WARNING_INK),
-        (true, _, true) => ("No trackers connected", theme::WARNING_INK),
-        _ => ("Connected", theme::SUCCESS_INK),
+        (false, ..) => ("Looking for Odyssey Desktop…".into(), theme::WARNING_INK),
+        (true, None, _) => (not_calibrated(hub).0, theme::WARNING_INK),
+        (true, _, true) => ("No trackers connected".into(), theme::WARNING_INK),
+        _ => ("Connected".into(), theme::SUCCESS_INK),
     }
+}
+
+/// The heading and the step for a screen without a calibration. It names a screen that the launch
+/// argument asked for.
+fn not_calibrated(hub: &Hub) -> (Cow<'static, str>, Cow<'static, str>) {
+    let Target::Uncalibrated(Some(id)) = hub.target else {
+        return (
+            "Screen not calibrated".into(),
+            "Calibrate this screen in Odyssey Desktop, then come back.".into(),
+        );
+    };
+    let name = screen_label(id);
+    (
+        format!("{name} not calibrated").into(),
+        format!("Calibrate {name} in Odyssey Desktop, then come back.").into(),
+    )
 }
 
 fn dot(color: Color) -> impl Bundle {
@@ -653,6 +680,9 @@ fn connection(root: &mut ChildSpawnerCommands, ui: &mut Builder, hub: &Hub) {
         });
         page.spawn(row(2.0)).with_children(|bar| {
             ui.button(bar, "Done", Action::Open(Screen::Title), true);
+            if hub.several_screens() {
+                ui.button(bar, "Change screen", Action::Open(Screen::Choose), false);
+            }
         });
     });
 }
@@ -744,25 +774,56 @@ fn picture(card: &mut ChildSpawnerCommands, ui: &Builder, hub: &Hub) {
     });
 }
 
-fn next_step(hub: &Hub) -> (&'static str, &'static str) {
+fn next_step(hub: &Hub) -> (Cow<'static, str>, Cow<'static, str>) {
     match (hub.online, hub.trackers.is_empty(), hub.glass) {
         (false, ..) => (
-            "Looking for Odyssey Desktop…",
-            "Open Odyssey Desktop on this computer. The game connects by itself.",
+            "Looking for Odyssey Desktop…".into(),
+            "Open Odyssey Desktop on this computer. The game connects by itself.".into(),
         ),
         (true, true, _) => (
-            "No trackers connected",
-            "Turn on a tracker, or plug it in. Until then, play with the mouse.",
+            "No trackers connected".into(),
+            "Turn on a tracker, or plug it in. Until then, play with the mouse.".into(),
         ),
-        (true, _, None) => (
-            "Screen not calibrated",
-            "Calibrate this screen in Odyssey Desktop, then come back.",
-        ),
+        (true, _, None) => not_calibrated(hub),
         _ => (
-            "Ready to play",
-            "Aim at the screen. Your tracker in the water turns with it.",
+            "Ready to play".into(),
+            "Aim at the screen. Your tracker in the water turns with it.".into(),
         ),
     }
+}
+
+fn choose(root: &mut ChildSpawnerCommands, ui: &mut Builder, hub: &Hub) {
+    root.spawn(Node {
+        width: percent(100),
+        align_items: AlignItems::Center,
+        justify_content: JustifyContent::Center,
+        ..default()
+    })
+    .with_children(|page| {
+        page.spawn(panel(column(3.0))).with_children(|card| {
+            card.spawn(ui.text(
+                "Which screen is this game on?",
+                theme::TITLE,
+                theme::FG_STRONG,
+                true,
+            ));
+            let step = "Choose with the mouse or the keyboard.";
+            card.spawn(ui.text(step, theme::BODY, theme::FG_MUTED, false));
+            card.spawn(Node {
+                flex_wrap: FlexWrap::Wrap,
+                row_gap: vh(1.5),
+                ..row(2.0)
+            })
+            .with_children(|bar| {
+                for (id, calibrated) in (0..).zip(hub.calibrated()) {
+                    if calibrated {
+                        let current = hub.target == Target::Screen(id);
+                        ui.button(bar, &screen_label(id), Action::Choose(id), current);
+                    }
+                }
+            });
+        });
+    });
 }
 
 fn options(

@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use bevy::prelude::Resource;
 use futures::StreamExt as _;
+use odyssey_common::MAX_SCREEN_ID;
 use odyssey_hub_client::client::{Client, ClientError};
 use odyssey_hub_client::tracking_history::TrackingHistory;
 use odyssey_hub_common::ScreenInfo;
@@ -17,6 +18,10 @@ use odyssey_hub_common::events::{DeviceEvent, DeviceEventKind, Event, TrackingEv
 use odyssey_hub_server_interface::Vector2;
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
+use tonic::Code;
+
+/// Number of screen ids.
+pub(crate) const SCREENS: usize = MAX_SCREEN_ID as usize + 1;
 
 pub(crate) type Uuid = [u8; 6];
 
@@ -33,8 +38,8 @@ pub(crate) enum Update {
     Online,
     Offline,
     Devices(Vec<Device>),
-    /// `None` while the screen is not calibrated.
-    Screen(Option<ScreenInfo>),
+    /// Every screen by id, `None` while it is not calibrated.
+    Screens([Option<ScreenInfo>; SCREENS]),
     Tracking(Uuid, TrackingEvent),
     /// The tracking event from the moment the trigger broke.
     Shot(Uuid, TrackingEvent),
@@ -44,8 +49,8 @@ pub(crate) enum Update {
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Request {
-    /// Zeroes a tracker that is aimed at the center of the screen.
-    Zero(Uuid),
+    /// Zeroes a tracker from its report of aiming at the center of the screen.
+    Zero(Uuid, TrackingEvent),
     ResetZero(Uuid),
 }
 
@@ -114,7 +119,6 @@ async fn session(
     let mut events = client.subscribe_events().await?;
     let (delay_sender, mut delays) = mpsc::unbounded_channel();
     let mut tracks: HashMap<Uuid, Track> = HashMap::new();
-    let mut screen = 0;
     let mut poll = tokio::time::interval(SCREEN_POLL);
     let _ = updates.send(Update::Online);
     loop {
@@ -142,10 +146,6 @@ async fn session(
                         if tracking.timestamp != 0 {
                             track.history.push(tracking);
                         }
-                        if let Ok(id) = u8::try_from(tracking.screen_id) && id != screen {
-                            screen = id;
-                            poll.reset_immediately();
-                        }
                         Update::Tracking(device.uuid, tracking)
                     }
                     DeviceEventKind::ImpactEvent(impact) => {
@@ -165,23 +165,43 @@ async fn session(
                 continue;
             }
             Some(request) = requests.recv() => {
-                let (Request::Zero(uuid) | Request::ResetZero(uuid)) = request;
+                let (Request::Zero(uuid, _) | Request::ResetZero(uuid)) = request;
                 let Some(track) = tracks.get(&uuid) else { continue };
                 let device = client.device(track.device.clone());
                 let sent = match request {
-                    Request::Zero(_) => device.rezero(Vector2 { x: 0.5, y: 0.5 }, None).await,
+                    Request::Zero(_, aimed) => {
+                        device.rezero(Vector2 { x: 0.5, y: 0.5 }, Some(aimed)).await
+                    }
                     Request::ResetZero(_) => device.reset_zero().await,
                 };
                 let Err(error) = sent else { continue };
                 bevy::log::warn!("could not zero {uuid:02x?}: {error}");
                 Update::Zeroed(uuid, false)
             }
-            _ = poll.tick() => Update::Screen(client.get_screen_info_by_id(screen).await.ok()),
+            _ = poll.tick() => Update::Screens(screens(&client).await?),
         };
         if updates.send(update).is_err() {
             return Ok(());
         }
     }
+}
+
+async fn screens(client: &Client) -> Result<[Option<ScreenInfo>; SCREENS], ClientError> {
+    let mut screens = [const { None }; SCREENS];
+    for (id, screen) in (0..).zip(&mut screens) {
+        *screen = match client.get_screen_info_by_id(id).await {
+            Ok(info) => Some(info),
+            Err(ClientError::Rpc(error)) => {
+                let status = error.into_status();
+                match status.code() {
+                    Code::NotFound | Code::FailedPrecondition => None,
+                    _ => return Err(status.into()),
+                }
+            }
+            Err(error) => return Err(error),
+        };
+    }
+    Ok(screens)
 }
 
 fn follow_delay(

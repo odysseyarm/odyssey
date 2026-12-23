@@ -36,6 +36,30 @@ Ray tracing needs a GPU and driver with ray query support. The game uses plain
 rendering on other GPUs. To log how long the GPU spends on each frame, add `-- --timing`
 to the command.
 
+## Choose the screen
+
+With one calibrated screen, the game plays on it. With several, the game asks which
+screen it is on when it starts, and remembers the answer. A screen that is calibrated
+later does not interrupt the game. To change the answer, choose **Connection**, and then
+**Change screen**. A tracker that aims at another screen has no crosshair here, and its
+shots do not count.
+
+The game takes two arguments:
+
+| Argument | Effect |
+|---|---|
+| `--odyssey-screen <id>` | Plays on the screen with this id, from 0 to 5. Id 0 is **Screen 1** in Odyssey Desktop. The argument wins over the remembered answer. |
+| `--odyssey-display <name>` | Opens on the monitor that the operating system knows by this name, such as `DP-1`. |
+
+To run two games at once, start one for each screen, each in its own terminal:
+
+```sh
+nix develop ../..#games --command cargo run -- --odyssey-screen 0
+nix develop ../..#games --command cargo run -- --odyssey-screen 1
+```
+
+The two games share their settings file, and the last change wins.
+
 ## Shoot on the range
 
 The bars at the bottom of the screen hold every control. A shot, a click, or the key
