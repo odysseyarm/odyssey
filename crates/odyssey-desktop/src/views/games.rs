@@ -1,8 +1,8 @@
 //! The Games page: the games made for Odyssey trackers, and adding one from a zip file.
 
 use gpui::{
-    AnyElement, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    SharedString, Styled as _, TestSupportExt as _, Window, div,
+    AnyElement, App, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
+    Render, SharedString, Styled as _, TestSupportExt as _, Window, div,
 };
 
 use crate::components::ui::{
@@ -10,6 +10,7 @@ use crate::components::ui::{
 };
 use crate::games::{Action, Catalog, FileStep, Games, Installed, Job, Listed, Pending, Reason};
 use crate::theme::{Palette, palette};
+use crate::workspace::WorkspaceHandle;
 
 /// The address shown to a computer that can't download games.
 const GAMES_PAGE: &str = "https://github.com/odysseyarm";
@@ -23,6 +24,8 @@ impl GamesView {
         let games = Games::global(cx);
         cx.observe(&games, |_, _, cx| cx.notify()).detach();
         games.update(cx, Games::load_list);
+        let workspace = cx.global::<WorkspaceHandle>().0.clone();
+        cx.observe(&workspace, |_, _, cx| cx.notify()).detach();
         Self { games }
     }
 
@@ -144,7 +147,40 @@ impl GamesView {
         )
     }
 
-    fn row(&self, games: &Games, id: &str, p: &Palette) -> AnyElement {
+    /// The buttons that pick a game's screen, when more than one screen is calibrated.
+    fn screen_choice(&self, games: &Games, id: &str, p: &Palette, cx: &App) -> Option<gpui::Div> {
+        let workspace = cx.global::<WorkspaceHandle>().0.read(cx);
+        let calibrated = &workspace.saved_calibration_ids;
+        if calibrated.len() < 2 {
+            return None;
+        }
+        let chosen = games.screen_for(id, calibrated);
+        let mut choice = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .child(muted(p, "Play on:"));
+        for &screen in calibrated {
+            let kind = if chosen == Some(screen) {
+                ButtonKind::Selected
+            } else {
+                ButtonKind::Secondary
+            };
+            let game = id.to_owned();
+            let label = workspace.screen_name(screen, cx);
+            choice = choice.child(
+                self.on_click(
+                    button(key(&format!("screen-{screen}"), id), label, kind, p),
+                    move |games, cx| games.choose_screen(&game, screen, cx),
+                )
+                .small(),
+            );
+        }
+        Some(choice)
+    }
+
+    fn row(&self, games: &Games, id: &str, p: &Palette, cx: &App) -> AnyElement {
         let listed = games.listed().iter().find(|game| game.id == id);
         let installed = games.installed_game(id);
         let running = games.jobs.get(id);
@@ -186,9 +222,11 @@ impl GamesView {
             Some(Job::Installing) => row = row.child(muted(p, "Installing…")),
             Some(Job::Removing) => row = row.child(muted(p, "Removing…")),
             None => {
-                row = row
-                    .child(muted(p, status(listed, installed)))
-                    .child(self.actions(games, id, listed, installed, p));
+                row = row.child(muted(p, status(listed, installed)));
+                if installed.is_some() {
+                    row = row.children(self.screen_choice(games, id, p, cx));
+                }
+                row = row.child(self.actions(games, id, listed, installed, p));
             }
         }
         if let Some((action, failure)) = failed {
@@ -325,7 +363,7 @@ impl Render for GamesView {
         children.extend(self.file_step(games, p));
         children.extend(self.file_card(games, p));
         let ids = row_ids(games);
-        children.extend(ids.iter().map(|id| self.row(games, id, p)));
+        children.extend(ids.iter().map(|id| self.row(games, id, p, cx)));
         match &games.catalog {
             Catalog::Loading => {
                 children.push(muted(p, "Checking for games…").into_any_element());

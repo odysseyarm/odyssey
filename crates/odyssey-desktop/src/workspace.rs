@@ -6,13 +6,14 @@
 
 use std::collections::HashMap;
 
-use gpui::{AppContext as _, Context, Entity, Global, Subscription, Task};
+use gpui::{App, AppContext as _, Context, Entity, Global, Subscription, Task};
 use odyssey_autocalib::session::{Correction, corrections, restore};
 use odyssey_hub_common::config::{self, MonitorKey};
 
 use crate::components::screen_picker::MonitorSelection;
 use crate::hub::HubHandle;
 use crate::runtime;
+use crate::views::calibrate::automatic::screens::screen_label;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Alignment {
@@ -94,6 +95,23 @@ impl Workspace {
     ) {
         self.alignments.insert(uuid, state);
         cx.notify();
+    }
+
+    /// The attached display linked to screen `id`, with its index in the display list.
+    pub(crate) fn display_of_screen(&self, id: u8, cx: &App) -> Option<(usize, MonitorKey)> {
+        let monitors = self.monitors.read(cx).monitors();
+        let index = monitors
+            .iter()
+            .position(|monitor| self.calibrations.get(&monitor.key) == Some(&id))?;
+        Some((index, monitors[index].key.clone()))
+    }
+
+    /// `Screen 1 · Display 2`, or only the screen when no attached display is linked to it.
+    pub(crate) fn screen_name(&self, id: u8, cx: &App) -> String {
+        match self.display_of_screen(id, cx) {
+            Some((index, _)) => format!("{} · Display {}", screen_label(id), index + 1),
+            None => screen_label(id),
+        }
     }
 
     pub(crate) fn refresh_calibrations(&mut self, cx: &mut Context<Self>) {
