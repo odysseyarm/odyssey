@@ -1,12 +1,13 @@
 //! Battery monitoring: samples the NPM1300 every 500 ms, runs the nRF fuel gauge, publishes
-//! the state of charge, VBUS and charge state, and sets the status LED from them.
+//! the state of charge, VBUS and charge state, and sets the status LED from them. Powers off
+//! when the battery is empty.
 
 use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use backon::{ConstantBuilder, EmbassySleeper, Retryable};
 use embassy_nrf::mode::Async;
 use embassy_nrf::twim::Twim;
-use embassy_time::{Delay, Duration, Ticker};
+use embassy_time::{Delay, Duration, Ticker, Timer};
 use npm1300_rs::NPM1300;
 use nrf_fuel_gauge as fg;
 
@@ -35,9 +36,33 @@ fn elapsed_secs(last_us: u64, now_us: u64) -> f32 {
     now_us.saturating_sub(last_us) as f32 / 1_000_000.0
 }
 
+/// The LP852040 cell is rated down to 3.0 V. The margin covers ADC error.
+const EMPTY_BATTERY_VOLTS: f32 = 3.1;
+
+/// A load dip is shorter than this.
+const EMPTY_BATTERY_US: u64 = 5_000_000;
+
+/// Returns when the battery became low without USB, or `None` if it is not low. `since_us` is
+/// the result for the previous sample.
+fn low_since(since_us: Option<u64>, now_us: u64, volts: f32, vbus_present: bool) -> Option<u64> {
+    (volts < EMPTY_BATTERY_VOLTS && !vbus_present).then_some(since_us.unwrap_or(now_us))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::elapsed_secs;
+    use super::{EMPTY_BATTERY_US, elapsed_secs, low_since};
+
+    #[test]
+    fn only_a_battery_that_stays_low_without_usb_is_empty() {
+        let start = 7_000_000;
+        let end = start + EMPTY_BATTERY_US;
+        let first = low_since(None, start, 3.05, false);
+        assert_eq!(first, Some(start));
+        assert_eq!(low_since(first, end, 3.05, false), Some(start));
+        assert_eq!(low_since(first, end, 3.1, false), None);
+        assert_eq!(low_since(first, end, 3.05, true), None);
+        assert_eq!(low_since(None, end, 3.05, false), Some(end));
+    }
 
     #[test]
     fn skipped_samples_accumulate_until_success_resets_clock() {
@@ -107,6 +132,7 @@ pub async fn power_state_task(
     let mut tick = Ticker::every(Duration::from_millis(500));
     let mut last_us = Instant::now().as_micros();
 
+    let mut battery_low_since = None;
     (|| async {
         pmic.lock()
             .await
@@ -132,6 +158,8 @@ pub async fn power_state_task(
         tick.next().await;
         let now = Instant::now();
         let dt = elapsed_secs(last_us, now.as_micros());
+        // A failed read below leaves this empty, so it ends the run of low samples.
+        let low_before = battery_low_since.take();
 
         let (v, i, t) = {
             let mut pm = pmic.lock().await;
@@ -176,6 +204,21 @@ pub async fn power_state_task(
                 }
             }
         };
+
+        battery_low_since = low_since(low_before, now.as_micros(), v, vbus_present);
+        if battery_low_since.is_some_and(|since| now.as_micros() - since >= EMPTY_BATTERY_US) {
+            defmt::warn!("Battery empty at {} V - powering off", v);
+            leds.lock_and_set_state(crate::pmic_leds::LedState::TurningOff)
+                .await;
+            Timer::after_millis(1000).await;
+            match power::power_off_unplugged(pmic).await {
+                Ok(()) => defmt::info!("USB connected - staying on"),
+                Err(error) => {
+                    defmt::error!("Power-off failed: {:?}", defmt::Debug2Format(&error));
+                }
+            }
+            leds.unlock_state().await;
+        }
 
         // A failed read leaves the light on plain charging; the fuel gauge sample is still valid.
         let charged = match pmic.lock().await.get_charger_status().await {

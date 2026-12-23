@@ -52,6 +52,8 @@ This file records user-visible changes in each release. The format follows [Keep
 
 ### Fixed
 
+- Devices shows the battery level of ATS Lite trackers again.
+- When a tracker sees a screen's markers but doesn't track, the log records the marker positions and the tracker's tilt, so the cause can be found from the log alone.
 - Setup and the manual calibration page mark manual calibration as experimental and low accuracy.
 - Calibration history shows for every calibrated screen, and both manual and automatic calibration keep the calibration they replace there, so you can restore it. The history says Recalibrated for those entries.
 - Manual calibration names each target by where its dot is, for example Left edge or Top right corner, and says No tilt instead of Keep level. Before, it described where to hold the tracker, which contradicted the dot.

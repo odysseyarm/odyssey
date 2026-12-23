@@ -420,7 +420,7 @@ impl Hub {
                 percent,
                 charging,
             } => {
-                tracing::info!(
+                tracing::debug!(
                     "BatteryEvent received for {uuid:02x?}: {percent}% charging={charging}"
                 );
                 self.battery_states.insert(uuid, (percent, charging));
