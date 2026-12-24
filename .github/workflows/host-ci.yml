@@ -42,6 +42,7 @@ jobs:
           - suite: protocols
             builds: >-
               .#checks.x86_64-linux.postcard-compatibility
+              .#checks.x86_64-linux.better-dfu-tests
               .#checks.x86_64-linux.better-ota-tests
               .#checks.x86_64-linux.ota-channel-tests
               .#checks.x86_64-linux.firmware-image-tests

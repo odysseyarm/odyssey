@@ -4,13 +4,13 @@ Odyssey publishes desktop releases and firmware assets from GitHub Actions. Chan
 
 ## Desktop channels
 
-[Desktop Release](../../.github/workflows/desktop-release.yml) builds Stable releases from tags named `odyssey-desktop-vX.Y.Z`. The tag version must match `crates/odyssey-desktop/Cargo.toml` and be a plain `X.Y.Z` SemVer version. Pushes to `master` that change paths listed in the workflow publish Nightly; a manual run on `master` can publish one on demand. A manual run with `publish_release=false` builds and checks without publishing. Manual runs from other branches never publish.
+[Desktop Release](../../.github/workflows/desktop-release.yml) builds Stable releases from tags named `odyssey-desktop-vX.Y.Z`. The tag version must match `crates/odyssey-desktop/Cargo.toml` and be a plain `X.Y.Z` SemVer version. Pushes to `master` that change paths listed in the workflow publish Nightly; a manual run on `master` can publish one on demand. A new push replaces a Nightly that is still building, so when commits land close together only the last one gets a Nightly. A Nightly that has started to publish finishes first. A manual run with `publish_release=false` builds and checks without publishing. Manual runs from other branches never publish.
 
 Nightly uses one rolling prerelease, `odyssey-desktop-nightly`. Its version is the next patch after the crate version, with the source commit's UTC timestamp and short hash. Runs publish one at a time, and only the newest queued run is kept. Rebuilding the same commit reproduces its version. Stable tags keep the package version unchanged. Windows installers compare only the numeric `X.Y.Z` part for MSI upgrade checks. Firmware compatibility compares the full SemVer version, so a Nightly stays below the version floor of the matching Stable release.
 
 The release job waits for Windows installer bundling and install/uninstall smoke checks, the isolated Windows GUI result, the AppImage build and contract check, and the NixOS build and glibc check. When all of those jobs succeed, it publishes the Windows installers, AppImage, and NixOS store-path asset. Stable releases also publish the matching Rust API docs. Publishing a Nightly refreshes the website's downloads. Both Stable and Nightly update the public Nix channels after the GitHub release is published.
 
-The rolling Nightly release includes `Odyssey-<version>-swd.zip`. It contains a full SWD HEX image for each of ATS Lite1, legacy ATS Lite, and the marker control board. Flash only the image for the connected board. Full-image flashing replaces the bootloader and can erase settings or bonds. Use Desktop for routine updates on provisioned units and the versioned firmware releases for factory images. See [board flashing](../../firmware/README.md#board-flashing).
+Every Stable and Nightly release includes `Odyssey-<version>-swd.zip`. It contains a full SWD HEX image for each of ATS Lite1, legacy ATS Lite, and the marker control board. Flash only the image for the connected board. Full-image flashing replaces the bootloader and can erase settings or bonds. Use Desktop for routine updates on provisioned units. The website's manufacturing page adds a unit's serial number to the Stable image, so keep the ZIP and HEX file names. `Odyssey-<version>-symbols.zip` holds the matching ELF files for debugging. See [board flashing](../../firmware/README.md#board-flashing).
 
 After GitHub publishes the release, the workflow writes `desktop/stable.json` or `desktop/nightly.json` to the `odyssey-updates` R2 bucket. Each file contains the release `version`, the UTC publication time `released_at`, and the GitHub release `url`. The workflow checks that `https://updates.odysseyarm.com` serves the same file. The Actions secrets `UPDATES_R2_ACCESS_KEY_ID` and `UPDATES_R2_SECRET_ACCESS_KEY` grant object access only to this bucket.
 
@@ -33,11 +33,9 @@ jj push --remote origin --tag <tag>
 
 ## Firmware and bootloader tags
 
-The [dongle release workflow](../../.github/workflows/dongle-release.yml) builds on `dongle-vX.Y.Z` tags. The tag version must match `firmware/dongle-fw/Cargo.toml`. A manual workflow run builds and uploads artifacts but does not publish a release. The tag workflow leaves an existing GitHub release untouched.
+Firmware has tags but no GitHub releases of its own. The Desktop release carries its images and lists its changes. See the [firmware release guide](../../firmware/releases.md).
 
-The [bootloader release workflow](../../.github/workflows/bootloader-release.yml) builds tags named `<device>-bootloader-v<version>` for supported bootloader devices. The version must match that device's firmware bootloader crate. A manual run takes a tag string and builds artifacts without publishing. A tag push skips publication if a release with that tag already exists, because a factory image may already contain its assets. Factory images are assembled from published bootloader assets, so do not delete those assets.
-
-Firmware images embed their source revision, so build release artifacts from a clean tree at the committed revision that CI should publish. The release workflows validate their inputs and versions.
+Firmware images embed their source revision, so build release artifacts from a clean tree at the committed revision that CI should publish. The release workflows check that the tag matches the source version.
 
 ## Games
 

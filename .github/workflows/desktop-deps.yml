@@ -1,0 +1,49 @@
+name: Desktop dependencies
+
+# Builds the dependency layers of one Desktop package and sends new ones to the private cache.
+# The package job needs the firmware pack too, so this runs next to the firmware build.
+
+on:
+  workflow_call:
+    inputs:
+      layers:
+        description: Whitespace-separated installables
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build and cache
+    runs-on: ubuntu-latest
+    env:
+      GIT_CONFIG_COUNT: "1"
+      GIT_CONFIG_KEY_0: url.https://x-access-token:${{ secrets.ODYSSEY_CV_TOKEN }}@github.com/odysseyarm/odyssey-cv.git.insteadOf
+      GIT_CONFIG_VALUE_0: ssh://git@github.com/odysseyarm/odyssey-cv.git
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/setup-nix
+        with:
+          signing-key: ${{ secrets.NIX_SIGNING_KEY }}
+          private-signing-key: ${{ secrets.PRIVATE_CACHE_SIGNING_KEY }}
+          private-access-key-id: ${{ secrets.PRIVATE_CACHE_ACCESS_KEY_ID }}
+          private-secret-access-key: ${{ secrets.PRIVATE_CACHE_SECRET_ACCESS_KEY }}
+      - name: Build dependency layers
+        id: layers
+        env:
+          LAYERS: ${{ inputs.layers }}
+        run: |
+          read -ra layers <<< "$LAYERS"
+          bash .github/actions/push-cache/build-layers.sh "${layers[@]}"
+      # A failed upload only costs time: the package job then builds the layer itself.
+      - name: Cache new layers privately
+        if: steps.layers.outputs.built != ''
+        continue-on-error: true
+        uses: ./.github/actions/push-cache
+        with:
+          private-builds: ${{ steps.layers.outputs.built }}
+          private-signing-key: ${{ secrets.PRIVATE_CACHE_SIGNING_KEY }}
+          private-access-key-id: ${{ secrets.PRIVATE_CACHE_ACCESS_KEY_ID }}
+          private-secret-access-key: ${{ secrets.PRIVATE_CACHE_SECRET_ACCESS_KEY }}

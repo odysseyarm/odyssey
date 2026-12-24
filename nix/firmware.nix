@@ -630,37 +630,6 @@ let
       );
     };
 
-  # `cargo xtask firmware <board> dist-bootloader` / `dist-netcore`, the
-  # commands the release workflows run.
-  bootloaderDist = board: stem: elf: {
-    "bootloader-dist-${board}" = xtaskRun {
-      name = "bootloader-dist-${board}";
-      elfs = [ elf ];
-      boardDir = "firmware/${board}";
-      command = "firmware ${board} dist-bootloader";
-      outDir = "dist-bootloader";
-      expect = map (ext: "${stem}.${ext}") [
-        "bin"
-        "hex"
-        "elf"
-      ];
-    };
-  };
-  netcoreDist = board: elf: {
-    "netcore-dist-${board}" = xtaskRun {
-      name = "netcore-dist-${board}";
-      elfs = [ elf ];
-      boardDir = "firmware/${board}";
-      command = "firmware ${board} dist-netcore";
-      outDir = "dist-netcore";
-      expect = map (ext: "net-core.${ext}") [
-        "bin"
-        "hex"
-        "elf"
-      ];
-    };
-  };
-
   dongleDist = xtaskRun {
     name = "dongle-dist";
     elfs = [
@@ -670,7 +639,7 @@ let
     boardDir = "firmware/dongle-fw";
     command = "dongle dist";
     outDir = "dist";
-    # What the release workflow checks before it uploads.
+    # Every file the firmware pack needs.
     expect = [
       "app.bin"
       "bridge-fanstel.zip"
@@ -778,7 +747,7 @@ let
     ];
   };
 
-  # Host tests the marker release workflow gates on. Dev profile keeps debug
+  # Host tests that Host CI runs. Dev profile keeps debug
   # assertions and overflow checks enabled.
   testArgs =
     {
@@ -851,12 +820,7 @@ in
     }
     // localPacks
     // dualCoreImages "lite1" lite1
-    // dualCoreImages "legacy-atslite" legacyAtslite
-    // bootloaderDist "lite1" "stage2-bootloader" lite1.bootloader
-    // bootloaderDist "legacy-atslite" "stage2-bootloader" legacyAtslite.bootloader
-    // bootloaderDist "marker-control-board" "bootloader" marker.bootloader
-    // netcoreDist "lite1" lite1.net-core
-    // netcoreDist "legacy-atslite" legacyAtslite.net-core;
+    // dualCoreImages "legacy-atslite" legacyAtslite;
 
   checks = {
     firmware-sysroot-tests =

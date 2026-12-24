@@ -524,7 +524,6 @@ To build without writing to hardware, run this from the repository root:
 ```sh
 cargo xtask firmware marker-control-board check
 cargo xtask firmware marker-control-board build
-cargo xtask firmware marker-control-board dist-bootloader
 ```
 
 `firmware/marker-control-board/build/merged.hex` combines the factory bootloader
