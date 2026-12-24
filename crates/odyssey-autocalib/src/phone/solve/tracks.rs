@@ -152,6 +152,7 @@ pub(super) fn six_alike(
         .into_iter()
         .map(|i| Marker {
             start: points[i].place,
+            lights: points[i].lights.clone(),
             pixels: photos
                 .iter()
                 .zip(&points[i].lights)

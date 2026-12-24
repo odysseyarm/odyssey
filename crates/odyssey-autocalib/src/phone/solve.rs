@@ -115,6 +115,9 @@ pub struct PhoneFit {
     /// Marker positions in meters in the order of `ScreenCalibration::object_points`: x to
     /// the right and y down from the screen's top left corner, z away from the viewer.
     pub markers_m: [Point3<f64>; MARKER_PATTERN_LEN],
+    /// Which light of each photo each marker is, as an index into [`Photo::lights`], in the order
+    /// of `markers_m`. A photo may miss one.
+    pub lights: Vec<[Option<usize>; MARKER_PATTERN_LEN]>,
     /// See [`crate::session::Review::seed_circle`].
     pub seed_circle: Option<Circle>,
     /// Expected error of the least certain marker's position in meters, one standard deviation.
@@ -201,11 +204,25 @@ pub fn solve(size_m: [f64; 2], photos: &[Photo]) -> Result<PhoneFit, PhoneError>
     Ok(PhoneFit {
         size_m,
         markers_m: order.order.map(|i| markers[i]),
+        lights: (0..photos.len())
+            .map(|photo| order.order.map(|i| fit.markers[i].lights[photo]))
+            .collect(),
         seed_circle: order.seed_circle,
         error_m,
         rms_px: (squares / misses.len() as f64).sqrt(),
         spread_deg,
     })
+}
+
+/// How far to the side of the screen's middle `photo` was taken from, in degrees.
+///
+/// 0 is straight in front and positive is to the right. This is good to a few degrees, because
+/// one photo can't measure the lens. `None` if the photo's screen makes no sense.
+pub fn viewing_angle(size_m: [f64; 2], photo: &Photo) -> Option<f64> {
+    let camera = View::new(size_m, photo)?.pose.camera();
+    // The viewer's side of the screen is toward negative z.
+    let angle = (camera.x - size_m[0] / 2.0).atan2(-camera.z);
+    angle.is_finite().then(|| angle.to_degrees())
 }
 
 fn long_side(photo: &Photo) -> f64 {
@@ -302,6 +319,8 @@ fn spread_deg(size_m: [f64; 2], views: &[View]) -> f64 {
 struct Marker {
     /// Where its rays first met, in meters.
     start: Point3<f64>,
+    /// Its index among each photo's lights.
+    lights: Vec<Option<usize>>,
     /// Its light's pixel in each photo, where the photo shows it.
     pixels: Vec<Option<Point2<f64>>>,
 }

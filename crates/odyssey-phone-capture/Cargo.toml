@@ -1,0 +1,26 @@
+[package]
+name = "odyssey-phone-capture"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "The web page and server a phone takes calibration photos with"
+
+[lints]
+workspace = true
+
+[dependencies]
+axum = "0.6"
+hex = { workspace = true }
+hyper = { version = "0.14", features = ["server", "http1"] }
+image = { version = "0.25.6", default-features = false, features = ["jpeg"] }
+nalgebra = "0.35"
+odyssey-autocalib = { workspace = true }
+rand = "0.9"
+serde = { version = "1.0.197", features = ["derive"] }
+serde_json = { workspace = true }
+tokio = { workspace = true, features = ["macros", "net", "rt", "sync", "time"] }
+tracing = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["io-util", "rt-multi-thread"] }

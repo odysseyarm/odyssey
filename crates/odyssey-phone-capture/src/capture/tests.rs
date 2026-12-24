@@ -1,0 +1,145 @@
+use image::codecs::jpeg::JpegEncoder;
+use nalgebra::{Matrix3, Rotation3, Vector2, Vector3};
+use odyssey_autocalib::pattern::Pattern;
+
+use super::*;
+
+/// A 65 inch TV with three markers above and three below, in meters.
+pub(crate) const SIZE_M: [f64; 2] = [1.44, 0.81];
+const MARKERS: [[f64; 2]; 6] = [
+    [0.27, -0.032],
+    [0.73, -0.045],
+    [1.16, -0.030],
+    [1.14, 0.846],
+    [0.70, 0.851],
+    [0.30, 0.842],
+];
+
+pub(crate) fn screen() -> Screen {
+    Screen {
+        size_m: SIZE_M,
+        pattern: Pattern::with_code(SIZE_M[0] / SIZE_M[1]),
+    }
+}
+
+/// A photo of the screen and `markers` from `side` degrees to the right, as the page sends it.
+fn photo_of(side: f64, markers: &[[f64; 2]]) -> Vec<u8> {
+    let (width, height) = (1600, 1200);
+    let pattern = screen().pattern;
+    let turn = Rotation3::from_euler_angles(0.04, side.to_radians(), 0.02);
+    let focal = 0.72 * f64::from(width);
+    // Takes a point on the screen's plane, in meters from its middle, to pixels.
+    let lens = Matrix3::new(focal, 0.0, 799.5, 0.0, focal, 599.5, 0.0, 0.0, 1.0);
+    let across = turn.matrix().column(0).into_owned();
+    let down = turn.matrix().column(1).into_owned();
+    let to_pixels = lens * Matrix3::from_columns(&[across, down, Vector3::new(0.0, 0.0, 1.9)]);
+    let to_screen = to_pixels.try_inverse().expect("the camera is in front");
+    let color = |x: f64, y: f64| -> [f64; 3] {
+        let p = to_screen * Vector3::new(x, y, 1.0);
+        let p = Vector2::new(p.x / p.z + SIZE_M[0] / 2.0, p.y / p.z + SIZE_M[1] / 2.0);
+        for marker in markers {
+            let distance = (p - Vector2::from(*marker)).norm();
+            if distance < 0.003 {
+                return [255.0; 3];
+            }
+            if distance < 0.006 {
+                return [170.0, 90.0, 190.0];
+            }
+            if distance < 0.02 {
+                return [40.0; 3];
+            }
+        }
+        let [w, h] = SIZE_M;
+        if !(0.0..=w).contains(&p.x) || !(0.0..=h).contains(&p.y) {
+            return [110.0, 104.0, 98.0];
+        }
+        let lit = pattern.dots().iter().any(|dot| {
+            !dot.covered && (p - Vector2::new(dot.u * w, dot.v * h)).norm() <= dot.radius_h * h
+        });
+        if lit { [245.0; 3] } else { [8.0; 3] }
+    };
+    let image = RgbImage::from_fn(width, height, |x, y| {
+        let (x, y) = (f64::from(x), f64::from(y));
+        let samples = [(-0.25, -0.25), (0.25, -0.25), (-0.25, 0.25), (0.25, 0.25)]
+            .map(|(dx, dy)| Vector3::from(color(x + dx, y + dy)));
+        let mean = samples.iter().sum::<Vector3<f64>>() / 4.0;
+        image::Rgb([mean.x, mean.y, mean.z].map(|c| c as u8))
+    });
+    let mut jpeg = Vec::new();
+    JpegEncoder::new_with_quality(&mut jpeg, 92)
+        .encode_image(&image)
+        .expect("the photo can be encoded");
+    jpeg
+}
+
+pub(crate) fn photo(side: f64) -> Vec<u8> {
+    photo_of(side, &MARKERS)
+}
+
+#[test]
+fn three_photos_measure_the_screen() {
+    let mut capture = Capture::new(screen());
+    for (place, side) in [(Place::Left, -35.0), (Place::Middle, 0.0)] {
+        let (report, fit) = capture.add(place, &photo(side));
+        assert_eq!(report.problem, None);
+        assert!(fit.is_none());
+        assert_eq!(capture.progress().result, None);
+    }
+    let (report, fit) = capture.add(Place::Right, &photo(35.0));
+    assert_eq!(report.problem, None);
+    assert_eq!(report.lights.len(), 6);
+    let fit = fit.expect("the photos fit together");
+    for marker in &fit.markers_m {
+        let error = MARKERS
+            .iter()
+            .map(|m| (marker.coords - Vector3::new(m[0], m[1], 0.0)).norm())
+            .fold(f64::INFINITY, f64::min);
+        assert!(error < 0.002, "{marker:?} is {error} m off");
+    }
+    let progress = capture.progress();
+    assert_eq!(progress.result, Some(Outcome { problem: None }));
+    assert_eq!(progress.photos.len(), 3);
+
+    // A bad photo in place of a good one takes the result back.
+    let (report, fit) = capture.add(Place::Left, b"not a photo");
+    assert!(report.problem.is_some() && fit.is_none());
+    assert_eq!(capture.progress().result, None);
+}
+
+#[test]
+fn says_what_is_wrong_with_a_photo() {
+    let mut capture = Capture::new(screen());
+    let mut problem = |place, jpeg: &[u8]| capture.add(place, jpeg).0.problem.unwrap_or_default();
+    assert!(problem(Place::Left, &photo(0.0)).contains("farther to the left"));
+    assert!(problem(Place::Right, &photo(-30.0)).contains("from the left"));
+    assert!(problem(Place::Middle, &photo(30.0)).contains("in front of"));
+    let five = photo_of(0.0, &MARKERS[..5]);
+    assert!(problem(Place::Middle, &five).contains("Only 5 marker lights"));
+
+    let mut blank = Vec::new();
+    JpegEncoder::new(&mut blank)
+        .encode_image(&RgbImage::new(640, 480))
+        .expect("the photo can be encoded");
+    assert!(problem(Place::Middle, &blank).contains("find the dots"));
+}
+
+#[test]
+fn a_phone_held_sideways_works_too() {
+    let mut capture = Capture::new(screen());
+    let mut fit = None;
+    for (place, side) in [
+        (Place::Left, -35.0),
+        (Place::Middle, 0.0),
+        (Place::Right, 35.0),
+    ] {
+        let upright = decode(&photo(side)).expect("the photo can be read");
+        let mut jpeg = Vec::new();
+        JpegEncoder::new_with_quality(&mut jpeg, 92)
+            .encode_image(&image::imageops::rotate90(&upright))
+            .expect("the photo can be encoded");
+        let (report, solved) = capture.add(place, &jpeg);
+        assert_eq!(report.problem, None);
+        fit = solved;
+    }
+    assert!(fit.is_some(), "{:?}", capture.progress().result);
+}

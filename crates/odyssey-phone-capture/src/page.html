@@ -1,0 +1,223 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Calibrate the screen</title>
+<style>
+/* The values are from docs/design/tokens.css. */
+:root {
+  color-scheme: light dark;
+  --canvas: #faf8f7; --surface: #ffffff; --line: #e5e0df; --line-strong: #cfc9c8;
+  --fg: #2b2727; --fg-strong: #111111; --fg-muted: #5f5957;
+  --accent: #ffa44f; --on-accent: #111111; --accent-ink: #994a00;
+  --success-ink: #176f30; --warning-ink: #8a5a00; --danger-ink: #b42823;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --canvas: #272525; --surface: #2f2c2c; --line: #45403f; --line-strong: #5f5957;
+    --fg: #e5e0df; --fg-strong: #ffffff; --fg-muted: #b5b0af;
+    --accent-ink: #ffa44f; --success-ink: #4ac26b; --warning-ink: #fbbf24; --danger-ink: #ff7b72;
+  }
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body {
+  margin: 0; background: var(--canvas); color: var(--fg);
+  font: 17px/1.45 Inter, system-ui, -apple-system, 'Segoe UI', sans-serif;
+}
+main { max-width: 34rem; margin: 0 auto; padding: 24px 16px 48px; }
+h1 { margin: 0 0 8px; color: var(--fg-strong); font-size: 1.65rem; line-height: 1.2; letter-spacing: -0.03em; }
+h2 { margin: 0; color: var(--fg-strong); font-size: 1.1rem; }
+p { margin: 0; }
+.muted { color: var(--fg-muted); }
+ol { list-style: none; margin: 24px 0; padding: 0; display: grid; gap: 12px; }
+li {
+  padding: 16px; display: grid; gap: 12px;
+  background: var(--surface); border: 1px solid var(--line); border-radius: 14px;
+}
+.head { display: flex; align-items: center; gap: 14px; }
+.head svg { flex: none; width: 72px; height: 54px; }
+.where { stroke: var(--line-strong); fill: none; stroke-width: 2; }
+.tv { fill: var(--fg-muted); }
+.you { fill: var(--accent); }
+.shot { position: relative; border-radius: 10px; overflow: hidden; background: #000; }
+.shot canvas, .shot svg { display: block; width: 100%; height: auto; }
+.shot svg { position: absolute; inset: 0; height: 100%; }
+.outline { fill: none; stroke: #6cb6ff; }
+.light { fill: none; stroke: #ffa44f; }
+.button {
+  display: block; width: 100%; min-height: 48px; padding: 12px 20px; text-align: center;
+  color: var(--on-accent); background: var(--accent); font-weight: 600;
+  border: 1px solid transparent; border-radius: 999px; cursor: pointer;
+}
+.button.again { color: var(--fg); background: transparent; border-color: var(--line-strong); }
+input[type=file] { position: absolute; width: 1px; height: 1px; opacity: 0; }
+input:focus-visible + .button { outline: 3px solid var(--accent-ink); outline-offset: 2px; }
+input:disabled + .button { opacity: 0.5; cursor: default; }
+.message { font-weight: 500; }
+.good { color: var(--success-ink); }
+.warn { color: var(--warning-ink); }
+.bad { color: var(--danger-ink); }
+</style>
+</head>
+<body>
+<main>
+  <h1 id="title">Take three photos of the screen</h1>
+  <p id="intro" class="muted">Fit the whole screen and all six markers in each photo. Stand as close as that allows, and turn off the flash and the zoom.</p>
+  <ol id="steps"></ol>
+  <p id="result" class="message" role="status"></p>
+</main>
+<template id="step">
+  <li>
+    <div class="head">
+      <svg viewBox="0 0 72 54" aria-hidden="true">
+        <rect class="tv" x="16" y="4" width="40" height="5" rx="2"/>
+        <path class="where" d="M6 34 Q36 62 66 34" stroke-dasharray="3 4"/>
+        <circle class="you" r="6"/>
+      </svg>
+      <div><h2></h2><p class="muted"></p></div>
+    </div>
+    <div class="shot" hidden><canvas></canvas><svg></svg></div>
+    <p class="message" role="status" hidden></p>
+    <div>
+      <input type="file" accept="image/*" capture="environment">
+      <label class="button">Take photo</label>
+    </div>
+  </li>
+</template>
+<script>
+'use strict';
+const PLACES = [
+  { id: 'left', title: 'From the left', hint: 'Stand to the left and point the phone at the middle of the screen.', at: [12, 39] },
+  { id: 'middle', title: 'From the middle', hint: 'Stand in front of the screen.', at: [36, 47] },
+  { id: 'right', title: 'From the right', hint: 'Stand as far to the right as you did to the left.', at: [60, 39] },
+];
+// Enough detail for the markers, and a small enough photo for a slow network.
+const LONG_SIDE = 3200;
+const base = location.pathname.replace(/\/+$/, '');
+const steps = new Map();
+let sending = 0;
+
+for (const [index, place] of PLACES.entries()) {
+  const item = document.getElementById('step').content.cloneNode(true).querySelector('li');
+  const input = item.querySelector('input');
+  item.querySelector('h2').textContent = `${index + 1}. ${place.title}`;
+  item.querySelector('.head p').textContent = place.hint;
+  item.querySelector('.you').setAttribute('cx', place.at[0]);
+  item.querySelector('.you').setAttribute('cy', place.at[1]);
+  input.id = `photo-${place.id}`;
+  item.querySelector('label').htmlFor = input.id;
+  input.addEventListener('change', () => {
+    const file = input.files[0];
+    input.value = '';
+    if (file) send(place.id, file);
+  });
+  document.getElementById('steps').append(item);
+  steps.set(place.id, item);
+}
+
+function say(element, kind, text) {
+  element.className = `message ${kind}`;
+  element.textContent = text;
+  element.hidden = !text;
+}
+
+function setBusy(change) {
+  sending += change;
+  for (const item of steps.values()) item.querySelector('input').disabled = sending > 0;
+}
+
+// Draws the photo upright and small enough. What is sent is the drawing, so the place and time
+// the phone stores in its photos stay on the phone.
+async function draw(file, canvas) {
+  const url = URL.createObjectURL(file);
+  try {
+    const image = new Image();
+    image.src = url;
+    await image.decode();
+    const scale = Math.min(1, LONG_SIDE / Math.max(image.naturalWidth, image.naturalHeight));
+    canvas.width = Math.round(image.naturalWidth * scale);
+    canvas.height = Math.round(image.naturalHeight * scale);
+    canvas.getContext('2d').drawImage(image, 0, 0, canvas.width, canvas.height);
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+  return new Promise((resolve, reject) =>
+    canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error('no photo'))), 'image/jpeg', 0.92));
+}
+
+async function send(place, file) {
+  const item = steps.get(place);
+  const message = item.querySelector('.message');
+  const shot = item.querySelector('.shot');
+  setBusy(1);
+  say(document.getElementById('result'), '', '');
+  shot.querySelector('svg').replaceChildren();
+  say(message, 'muted', 'Checking the photo…');
+  let photo;
+  try {
+    photo = await draw(file, shot.querySelector('canvas'));
+    shot.hidden = false;
+  } catch {
+    say(message, 'bad', "Couldn't read this photo. Take it again.");
+    setBusy(-1);
+    return;
+  }
+  try {
+    const answer = await fetch(`${base}/photo/${place}`, { method: 'POST', body: photo });
+    if (!answer.ok) throw new Error(answer.status);
+    show(await answer.json());
+  } catch {
+    say(message, 'bad', "Couldn't send the photo. Make sure the phone is on the same network as the computer and the dots are still on the screen, then take it again.");
+  }
+  setBusy(-1);
+}
+
+function outline(svg, report, circles) {
+  const shape = (name, attributes) => {
+    const element = document.createElementNS('http://www.w3.org/2000/svg', name);
+    for (const [key, value] of Object.entries(attributes)) element.setAttribute(key, value);
+    return element;
+  };
+  const [width, height] = report.size;
+  const unit = Math.max(width, height) / 100;
+  svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
+  svg.replaceChildren();
+  if (report.screen) {
+    svg.append(shape('polygon', { class: 'outline', points: report.screen.map((p) => p.join()).join(' '), 'stroke-width': unit * 0.5 }));
+  }
+  for (const [cx, cy] of circles ? report.lights : []) {
+    svg.append(shape('circle', { class: 'light', cx, cy, r: unit * 1.6, 'stroke-width': unit * 0.5 }));
+  }
+}
+
+function show(progress) {
+  for (const report of progress.photos) {
+    const item = steps.get(report.place);
+    const message = item.querySelector('.message');
+    const button = item.querySelector('.button');
+    // Before all three photos are in, a circle would also be on lights that aren't markers.
+    outline(item.querySelector('.shot svg'), report, Boolean(report.problem || progress.result));
+    if (report.problem) say(message, 'warn', report.problem);
+    else say(message, 'good', 'Photo saved');
+    button.textContent = report.problem ? 'Take again' : 'Take a different photo';
+    button.classList.toggle('again', !report.problem);
+  }
+  const { result } = progress;
+  const solved = Boolean(result && !result.problem);
+  document.getElementById('title').textContent = solved ? 'Finish on the computer' : 'Take three photos of the screen';
+  document.getElementById('intro').textContent = solved
+    ? 'Check that every circle is on a marker. If one is on something else, turn that light off or cover it and take the photos again.'
+    : 'Fit the whole screen and all six markers in each photo. Stand as close as that allows, and turn off the flash and the zoom.';
+  const text = document.getElementById('result');
+  if (solved) say(text, 'good', 'Screen measured');
+  else say(text, 'warn', result ? result.problem : '');
+  if (result) document.getElementById(solved ? 'title' : 'result').scrollIntoView({ behavior: 'smooth', block: 'center' });
+}
+
+// A page opened again picks up where it was.
+fetch(`${base}/progress`).then((answer) => (answer.ok ? answer.json() : null)).then((progress) => progress && show(progress)).catch(() => {});
+</script>
+</body>
+</html>

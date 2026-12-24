@@ -10215,6 +10215,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "odyssey-phone-capture"
+version = "0.0.0"
+dependencies = [
+ "axum",
+ "hex",
+ "hyper 0.14.32",
+ "image",
+ "nalgebra 0.35.0",
+ "odyssey-autocalib",
+ "rand 0.9.5",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "odyssey-playback"
 version = "0.0.0"
 dependencies = [

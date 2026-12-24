@@ -312,3 +312,27 @@ fn notices_a_marker_that_moved_between_photos() {
         Err(PhoneError::Markers { found: 5 })
     );
 }
+
+#[test]
+fn tells_which_side_a_photo_was_taken_from() {
+    let sides = [-35.0, 0.0, 35.0];
+    for (side, photo) in sides.iter().zip(PHONE.photos(&sides, &MARKERS, 2)) {
+        let angle = viewing_angle(SIZE_M, &photo).unwrap();
+        assert!((angle - side).abs() < 5.0, "{angle} instead of {side}");
+    }
+}
+
+#[test]
+fn says_which_light_is_which_marker() {
+    let mut photos = PHONE.photos(&[-35.0, 0.0, 35.0], &MARKERS, 9);
+    photos[1].lights.reverse();
+    let fit = solve(SIZE_M, &photos).unwrap();
+    for (marker, place) in fit.markers_m.iter().enumerate() {
+        let truth = |i: usize| (place - Point3::from(MARKERS[i])).norm();
+        let which = (0..6)
+            .min_by(|&a, &b| truth(a).total_cmp(&truth(b)))
+            .unwrap();
+        assert_eq!(fit.lights[0][marker], Some(which));
+        assert_eq!(fit.lights[1][marker], Some(5 - which));
+    }
+}
