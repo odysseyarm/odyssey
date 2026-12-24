@@ -99,6 +99,9 @@ pub enum PhoneError {
     Markers { found: usize },
     #[error("other lights around the screen look like markers")]
     LookAlikes,
+    /// `photo` is its index among the photos.
+    #[error("photo {photo} may not show one of the markers")]
+    Hidden { photo: usize },
     #[error("the photos are only {degrees:.0} degrees apart")]
     TooClose { degrees: f64 },
     #[error("the photos don't fit one flat screen, its dots are {miss_px:.1} px off")]
@@ -216,12 +219,23 @@ impl Survey {
         fit.dot_sd = miss_px.max(DOT_SD_PX);
 
         let points = tracks::meeting_points(photos, &fit, &cameras, size_m[1]);
+        let hidden_in = |six| tracks::hidden_in(photos, &fit, &cameras, size_m[1], &points, six);
+        let six = match tracks::six_alike(photos, &points) {
+            Ok(six) => {
+                hidden_in(Some(&six)).map_or(Ok(six), |photo| Err(PhoneError::Hidden { photo }))
+            }
+            Err(PhoneError::Markers { found }) => Err(hidden_in(None)
+                .map_or(PhoneError::Markers { found }, |photo| PhoneError::Hidden {
+                    photo,
+                })),
+            Err(error) => Err(error),
+        };
         Ok(Self {
             size_m,
-            six: tracks::six_alike(photos, &points),
             fit,
             cameras,
             points,
+            six,
             spread_deg,
         })
     }
@@ -237,8 +251,8 @@ impl Survey {
     ///
     /// # Errors
     ///
-    /// Returns [`PhoneError::Markers`] or [`PhoneError::LookAlikes`] when there is no clear
-    /// answer.
+    /// Returns [`PhoneError::Markers`], [`PhoneError::LookAlikes`] or [`PhoneError::Hidden`] when
+    /// there is no clear answer.
     pub fn markers(&self) -> Result<[usize; MARKER_PATTERN_LEN], PhoneError> {
         self.six.clone()
     }

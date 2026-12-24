@@ -222,3 +222,29 @@ fn a_person_can_choose_when_another_light_looks_like_a_marker() {
     assert_eq!((result.problem, result.choose), (None, false));
     assert_eq!(result.chosen, right);
 }
+
+#[test]
+fn names_the_photo_that_misses_a_marker() {
+    // Another light in the row above takes the place of the hidden marker.
+    let lamp = [0.5, -0.04];
+    let photos = [
+        (Place::Left, -35.0),
+        (Place::Middle, 0.0),
+        (Place::Right, 35.0),
+    ]
+    .map(|(place, side)| {
+        let hidden = usize::from(place == Place::Left);
+        let shown: Vec<_> = MARKERS.into_iter().skip(hidden).chain([lamp]).collect();
+        (place, photo_of(side, &shown, 1.0))
+    });
+    let mut capture = Capture::new(screen());
+    for (place, jpeg) in photos {
+        let (report, solved) = capture.add(place, jpeg.into());
+        assert_eq!(report.problem, None);
+        assert!(solved.is_none());
+    }
+    let result = capture.progress().result.expect("three good photos");
+    assert!(result.choose);
+    let problem = result.problem.expect("a marker is hidden");
+    assert!(problem.contains("in the photo from the left"), "{problem}");
+}
