@@ -50,6 +50,7 @@ icons! {
     FaceOn => "M7.5 21L3 16.5m0 0L7.5 12M3 16.5h13.5m0-13.5L21 7.5m0 0L16.5 12M21 7.5H7.5",
     Bulb => "M12 18v-5.25m0 0a6.01 6.01 0 001.5-.189m-1.5.189a6.01 6.01 0 01-1.5-.189m3.75 7.478a12.06 12.06 0 01-4.5 0m3.75 2.383a14.406 14.406 0 01-3 0M14.25 18v-.192c0-.983.658-1.823 1.508-2.316a7.5 7.5 0 10-7.517 0c.85.493 1.509 1.333 1.509 2.316V18",
     Warning => "M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126zM12 15.75h.007v.008H12v-.008z",
+    Info => "M11.25 11.25l.041-.02a.75.75 0 011.063.852l-.708 2.836a.75.75 0 001.063.853l.041-.021M21 12a9 9 0 11-18 0 9 9 0 0118 0zm-9-3.75h.008v.008H12V8.25z",
     Crop => "M6 3v13.5A1.5 1.5 0 007.5 18H21M3 6h13.5A1.5 1.5 0 0118 7.5V21",
     Cross => "M9.75 9.75l4.5 4.5m0-4.5l-4.5 4.5M21 12a9 9 0 11-18 0 9 9 0 0118 0z",
     ScreenSize => "M3.75 5.25h16.5v11.25H3.75zM9 20.25h6M12 16.5v3.75M6 7.5l12 6.75M6 7.5h2.25M6 7.5l1.1 1.95M18 14.25h-2.25M18 14.25l-1.1-1.95",
@@ -73,12 +74,11 @@ pub(crate) enum Tone {
 }
 
 impl Tone {
-    /// Background, border and ink.
-    fn colors(self, p: &Palette) -> (Rgba, Rgba, Rgba) {
+    fn ink(self, p: &Palette) -> Rgba {
         match self {
-            Self::Good => (p.success_soft, with_alpha(p.success, 0.4), p.success_ink),
-            Self::Attention => (p.warning_soft, with_alpha(p.warning, 0.5), p.warning_ink),
-            Self::Bad => (p.danger_soft, with_alpha(p.danger, 0.5), p.danger_ink),
+            Self::Good => p.success_ink,
+            Self::Attention => p.warning_ink,
+            Self::Bad => p.danger_ink,
         }
     }
 }
@@ -88,7 +88,8 @@ pub(crate) fn with_alpha(mut color: Rgba, alpha: f32) -> Rgba {
     color
 }
 
-/// A large status message: an icon, a headline and one sentence of advice.
+/// A large status message: an icon, a headline and one sentence of advice. Like `ui::alert`, it
+/// has no box.
 pub(crate) fn status_banner(
     p: &Palette,
     tone: Tone,
@@ -96,18 +97,12 @@ pub(crate) fn status_banner(
     title: impl Into<SharedString>,
     detail: impl Into<SharedString>,
 ) -> Div {
-    let (bg, border, ink) = tone.colors(p);
+    let ink = tone.ink(p);
     div()
         .flex()
         .items_center()
         .gap_4()
-        .rounded(px(RADIUS_LG))
-        .border_2()
-        .border_color(border)
-        .bg(bg)
-        .px_5()
-        .py_4()
-        .text_color(ink)
+        .py_2()
         .child(icon(glyph, 40.0, ink))
         .child(
             div()
@@ -117,9 +112,16 @@ pub(crate) fn status_banner(
                     div()
                         .text_xl()
                         .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(ink)
                         .child(title.into()),
                 )
-                .child(div().mt_0p5().text_base().opacity(0.9).child(detail.into())),
+                .child(
+                    div()
+                        .mt_0p5()
+                        .text_base()
+                        .text_color(p.fg)
+                        .child(detail.into()),
+                ),
         )
 }
 

@@ -7,6 +7,7 @@ This file records user-visible changes in each release. The format follows [Keep
 
 ### Changed
 
+- Messages, such as warnings and errors, show as text with an icon instead of in a tinted box, so they no longer look like something to select. The **Experimental** labels lost their border for the same reason.
 - The sidebar has a new **Screens** page for calibrated screens, the trackers on them and their exposure. Setup is for choosing a display and tracker and checking your aim. Calibration history moved from Setup to Screens, and Setup still has a **Calibration history** button.
 - Pairing a tracker is part of Devices instead of a page of its own. **Pair tracker** opens the steps at the top of the page, with the buttons for each step beside it. The steps no longer tell you to press a button on the tracker, because its button only turns it on and off. The computers and dongles a tracker is paired with are in its **Advanced settings**.
 - Devices shows each dongle once, in one line with its paired trackers and accessories counted. A firmware update or a problem shows under that line, and the rest is in its **Details**. Before, they were spread over a firmware card, a connection card and the pairing page.

@@ -140,7 +140,7 @@ shipping it.
 |---|---|---|
 | `--oa-radius-sm` | 6 px | Small inner elements |
 | `--oa-radius` | 10 px | Inputs, menus, small panels |
-| `--oa-radius-lg` | 14 px | Cards, alerts, camera stages |
+| `--oa-radius-lg` | 14 px | Cards, camera stages |
 | `--oa-radius-xl` | 22 px | Hero panels, large media |
 | (pill) | 999 px | Buttons, badges, status dots |
 
@@ -276,7 +276,7 @@ the colours in `crates/odyssey-desktop/src/theme.rs`, and the website's
 | Card | `card`, `card-title` | `surface`, `line` border, 14 px corners, 20 px padding |
 | Field | `field`, `field-invalid`, `label`, `help` | `surface-alt` fill, `fg-faint` edge, orange edge when focused, danger edge when invalid |
 | Badge | `badge badge-{neutral,accent,success,warning,danger,info}` | Soft pill with ink text |
-| Alert | `alert alert-{info,success,warning,danger}` | Soft fill, faint border in the status colour, ink text |
+| Alert | `alert alert-{info,success,warning,danger}` | Icon in the status ink beside `fg` text. No fill and no border, because a tinted box with a border looks like a choice to select |
 | Eyebrow | `eyebrow` | Small uppercase label above a title |
 | Stage | `stage` | Black, rounded area for camera pictures and captured images in either theme |
 | Progress | `progress`, `progress-fill` | `surface-alt` track, orange fill, pill ends |

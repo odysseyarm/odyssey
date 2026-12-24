@@ -1,4 +1,4 @@
-//! The boxes the review shows above and below the camera picture.
+//! The messages the review shows above and below the camera picture.
 
 use gpui::{
     AnyElement, App, Div, Entity, FontWeight, IntoElement as _, ParentElement as _, Styled as _,
@@ -7,7 +7,6 @@ use gpui::{
 use odyssey_autocalib::session::SizeCheck;
 
 use crate::components::ui::{AlertKind, ButtonKind, alert, button};
-use crate::components::wizard::{Icon, icon};
 use crate::theme::Palette;
 use crate::views::calibrate::automatic::kind::SizeOrigin;
 use crate::views::calibrate::automatic::quality::disagreement_message;
@@ -29,32 +28,18 @@ pub(super) fn disagreement_notice(
     let mut body = div().flex().flex_col().gap_3().child(
         div()
             .flex()
-            .items_start()
-            .gap_3()
+            .flex_col()
+            .gap_1()
             .child(
                 div()
-                    .mt_0p5()
-                    .flex_shrink_0()
-                    .child(icon(Icon::Warning, 24.0, p.warning_ink)),
+                    .text_lg()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("The camera's measurement doesn't match the screen size"),
             )
             .child(
                 div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w_0()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_lg()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("The camera's measurement doesn't match the screen size"),
-                    )
-                    .child(
-                        div()
-                            .text_base()
-                            .child(disagreement_message(check, size_origin)),
-                    ),
+                    .text_base()
+                    .child(disagreement_message(check, size_origin)),
             ),
     );
     if can_use_measured {

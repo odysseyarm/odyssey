@@ -9,7 +9,7 @@ use gpui::{
 
 use super::wizard::Wizard;
 use crate::components::ui::{AlertKind, alert};
-use crate::components::wizard::{Icon, icon, spinner};
+use crate::components::wizard::spinner;
 use crate::theme::{Palette, RADIUS, RADIUS_LG};
 
 pub(super) type Handler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
@@ -214,7 +214,7 @@ pub(super) fn link_button(
         .on_click(on_click)
 }
 
-/// A one-line warning box.
+/// A one-line warning.
 pub(super) fn amber_alert(p: &Palette, text: impl Into<SharedString>) -> AnyElement {
     alert(AlertKind::Warning, p, div().text_base().child(text.into())).into_any_element()
 }
@@ -231,25 +231,9 @@ pub(super) fn working_row(p: &Palette, text: impl Into<SharedString>) -> Div {
         .child(text.into())
 }
 
-/// A one-line hint box with an icon.
+/// A one-line hint.
 pub(super) fn info_note(p: &Palette, body: Div) -> AnyElement {
-    alert(
-        AlertKind::Info,
-        p,
-        div()
-            .flex()
-            .items_start()
-            .gap_3()
-            .text_base()
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .mt_0p5()
-                    .child(icon(Icon::Bulb, 24.0, p.info_ink)),
-            )
-            .child(body.flex_1().min_w_0()),
-    )
-    .into_any_element()
+    alert(AlertKind::Info, p, body.text_base()).into_any_element()
 }
 
 /// The empty stage where the live camera picture goes.
