@@ -145,6 +145,7 @@ impl Plugin for ScenePlugin {
                 (
                     move_camera,
                     animate_water
+                        .run_if(not(in_state(Screen::Shotgun)))
                         .run_if(not(in_state(Screen::Range)))
                         .run_if(not(in_state(Screen::Dungeon))),
                     animate_targets,

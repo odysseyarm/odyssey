@@ -8,6 +8,7 @@ use crate::players::{Hub, Shooter, Shot, Target, View};
 use crate::rules::{Event, Mode, Round, Rules};
 use crate::scene::{self, Kit, TargetBody};
 use crate::settings::{Setting, Settings};
+use crate::shotgun::{self, Load};
 use crate::sound::Sound;
 use crate::trace::{Frame, Supported};
 use crate::ui::{self, Focus, Popup, Press};
@@ -23,6 +24,9 @@ pub(crate) enum Screen {
     Settings,
     Playing,
     Range,
+    /// Asks which shells the shotgun game uses.
+    Loads,
+    Shotgun,
     /// A run through the dungeon or the sewer.
     Dungeon,
     Results,
@@ -37,6 +41,7 @@ pub(crate) enum Action {
     Open(Screen),
     Play(Mode),
     Explore(Site),
+    Shotgun(Load),
     Step(Setting, bool),
     /// Handled in `range`.
     Range(range::Command),
@@ -77,7 +82,9 @@ fn leave_with_escape(
     }
     match screen.get() {
         Screen::Title => {}
-        Screen::Range | Screen::Dungeon => next.set(Screen::Games),
+        Screen::Range | Screen::Dungeon | Screen::Loads | Screen::Shotgun => {
+            next.set(Screen::Games);
+        }
         _ => next.set(Screen::Title),
     }
 }
@@ -128,7 +135,16 @@ fn act(
                 round.mode = mode;
                 commands.insert_resource(round);
                 commands.remove_resource::<Run>();
+                commands.remove_resource::<shotgun::Round>();
                 next.set(Screen::Playing);
+            }
+            Action::Shotgun(load) => {
+                focus.0 = None;
+                let seed = time.elapsed().subsec_nanos();
+                commands.insert_resource(shotgun::Round::new(load, seed));
+                commands.remove_resource::<Round>();
+                commands.remove_resource::<Run>();
+                next.set(Screen::Shotgun);
             }
             Action::Explore(site) => {
                 focus.0 = None;
@@ -136,6 +152,7 @@ fn act(
                 let seed = time.elapsed().subsec_nanos();
                 commands.insert_resource(Run::new(site, seed, players));
                 commands.remove_resource::<Round>();
+                commands.remove_resource::<shotgun::Round>();
                 next.set(Screen::Dungeon);
             }
             Action::Step(setting, up) => {
@@ -234,7 +251,10 @@ fn play(
                 }
                 Event::Marked { ring, .. } => {
                     commands.spawn(Popup::bundle(shot.aim, *ring, 0, color));
-                    commands.spawn(ui::mark(shot.aim, round.number(shot.shooter), color));
+                    commands.spawn((
+                        DespawnOnExit(Screen::Playing),
+                        ui::mark(shot.aim, round.number(shot.shooter), color),
+                    ));
                 }
                 Event::WrongPlate { by } => {
                     commands.spawn(Popup::note(shot.aim, "Not your plate".into(), color));

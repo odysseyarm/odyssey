@@ -15,9 +15,10 @@ use bevy::picking::mesh_picking::ray_cast::{
 };
 use bevy::prelude::*;
 use bevy::ui::UiGlobalTransform;
-pub(crate) use rules::{Command, Place, Range, Targets};
+pub(crate) use rules::{Command, INCH, Place, Range, Targets, YARD};
 use rules::{Mark, Steel, SteelRange, group, mark};
-use world::{Built, Hinge, LAYER, Lane, Lit, Look, Only, Plate, Sheet, Solid};
+use world::{Built, Hinge, Lane, Only, Plate, Sheet, Solid};
+pub(crate) use world::{FLOOR, Grounds, LAYER, Lit, Look, build as build_grounds, light};
 
 use crate::flashlight::{self, Flashlights};
 use crate::game::{Action, Screen};
@@ -243,13 +244,14 @@ fn build(
     }
     let stands = world::steel_spots(range.place).len();
     *steel = SteelRange::new(time.elapsed().subsec_nanos(), stands);
-    world::build(
-        range.place,
+    let look = build_grounds(
+        Grounds::Range(range.place),
         &mut commands,
         &mut meshes,
         &mut materials,
         &mut images,
     );
+    commands.insert_resource(look);
     commands.remove_resource::<Shown>();
 }
 
@@ -270,7 +272,7 @@ fn relight(
     let Some(look) = look.filter(|_| shown.is_none_or(|shown| *shown != wanted)) else {
         return;
     };
-    world::light(
+    light(
         range.night,
         range.place,
         &look,

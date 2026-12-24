@@ -20,6 +20,10 @@ to pick a game:
   Dungeon. Rats come out of the pipes, roaches crawl on the walls, and worms rise where rings
   spread on the water. Shoot a grate to choose the next tunnel. The giant worm waits in the
   last one.
+- **Shotgun** shows how shot spreads and drops. Choose buckshot, birdshot, or a slug, and
+  shoot two shells at each of four targets at different distances. Every pellet flies on its
+  own, with gravity and air drag. After each shot you see the holes, the pattern width, the
+  drop, and the flight from the side. Pellets inside the 30-inch circle score.
 - **Range** is an indoor and an outdoor range for practice. It has no score to beat and no
   time limit. See [Shoot on the range](#shoot-on-the-range).
 

@@ -13,7 +13,7 @@ use crate::range::Range;
 use crate::rules::{DESIGN_EYE, Mode, Round};
 use crate::settings::Settings;
 use crate::window::{Eye, WIDTH, within_lagoon};
-use crate::{Arguments, theme};
+use crate::{Arguments, shotgun, theme};
 
 /// A tracker that has sent no aim for this long is not aimed at the screen.
 const AIM_TIMEOUT: f32 = 0.5;
@@ -621,10 +621,14 @@ fn move_eye(
     let lean = held(KeyCode::KeyD) - held(KeyCode::KeyA);
     let steady = round.is_some_and(|round| round.mode == Mode::Steady);
     let ((wanted, slack), unit) = match *screen.get() {
-        Screen::Range => {
-            let glass = hub.glass.filter(|_| range.true_size);
+        Screen::Shotgun if hub.glass.zip(hub.standing()).is_none() => {
+            ((Some(shotgun::EYE), 0.0), RANGE_UNIT)
+        }
+        shown @ (Screen::Range | Screen::Shotgun) => {
+            let true_size = shown == Screen::Shotgun || range.true_size;
+            let glass = hub.glass.filter(|_| true_size);
             let unit = glass.map_or(RANGE_UNIT, |glass| glass.size.x / WIDTH);
-            (hub.range_eye(&settings, range.true_size, lean), unit)
+            (hub.range_eye(&settings, true_size, lean), unit)
         }
         Screen::Playing if steady => ((Some(DESIGN_EYE), 0.0), 1.0),
         _ => {

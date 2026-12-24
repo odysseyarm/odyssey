@@ -17,6 +17,7 @@ use crate::players::{Hub, Mouse, Shooter, Shot, Target, aims};
 use crate::range::{Command, Hits, Place, Range, Targets, Zeroing};
 use crate::rules::{Mode, ROUND_SECONDS, Round, STEADY_SHOTS, Score};
 use crate::settings::{Setting, Settings};
+use crate::shotgun::{self, Load, STAGES};
 use crate::theme::{self, Fonts};
 use crate::trace::Supported;
 use crate::window::screen_point;
@@ -54,6 +55,11 @@ enum Live {
     Aiming(Shooter),
     /// The hits of a player in a range.
     Hits(Shooter),
+    /// The load and target of a shotgun round.
+    Stage,
+    /// Distance of the shotgun target.
+    Yards,
+    Shells(Shooter),
     /// The number of the room in the dungeon.
     Room,
     /// What to do now in the dungeon.
@@ -149,7 +155,6 @@ pub(crate) fn tag(text: &str) -> impl Bundle {
 pub(crate) fn mark(aim: Vec2, number: Option<usize>, color: Color) -> impl Bundle {
     const SIZE: f32 = 2.8;
     (
-        DespawnOnExit(Screen::Playing),
         Node {
             position_type: PositionType::Absolute,
             left: percent(aim.x * 100.0),
@@ -208,7 +213,10 @@ fn press(
     buttons: Query<(&Choice, &Action, &ComputedNode, &UiGlobalTransform)>,
     mut presses: MessageWriter<Press>,
 ) {
-    if matches!(screen.get(), Screen::Playing | Screen::Dungeon) {
+    if matches!(
+        screen.get(),
+        Screen::Playing | Screen::Shotgun | Screen::Dungeon
+    ) {
         shots.clear();
         return;
     }
@@ -485,6 +493,7 @@ fn rebuild(
     hub: Res<Hub>,
     round: Option<Res<Round>>,
     run: Option<Res<Run>>,
+    shooting: Option<Res<shotgun::Round>>,
     fonts: Res<Fonts>,
     supported: Res<Supported>,
     range: Res<Range>,
@@ -493,10 +502,11 @@ fn rebuild(
     roots: Query<Entity, With<Root>>,
     mut built: Local<Option<Layout>>,
 ) {
-    let scores = match (&round, &run) {
-        (_, Some(run)) => run.group().scores.clone(),
-        (Some(round), None) => round.scores.clone(),
-        (None, None) => Vec::new(),
+    let scores = match (&round, &run, &shooting) {
+        (_, Some(run), _) => run.group().scores.clone(),
+        (Some(round), None, _) => round.scores.clone(),
+        (None, None, Some(shooting)) => shooting.scores.clone(),
+        (None, None, None) => Vec::new(),
     };
     let steady = round
         .as_ref()
@@ -551,12 +561,15 @@ fn rebuild(
             Screen::Playing if steady.is_some() => plates(root, &ui, &hub, &layout),
             Screen::Playing => hud(root, &ui, &hub, &layout.players),
             Screen::Range => range_controls(root, &mut ui, &hub, &layout),
+            Screen::Loads => loads(root, &mut ui),
+            Screen::Shotgun => shotgun_hud(root, &ui, &hub, &layout.players),
             Screen::Dungeon => dungeon(root, &ui, &hub, &layout),
             Screen::Results => {
-                let game = match (&round, &run) {
-                    (_, Some(run)) => Played::Run(run.site, run.outcome()),
-                    (Some(round), None) => Played::Round(round.mode),
-                    (None, None) => Played::Round(Mode::Skim),
+                let game = match (&round, &run, &shooting) {
+                    (_, Some(run), _) => Played::Run(run.site, run.outcome()),
+                    (Some(round), None, _) => Played::Round(round.mode),
+                    (None, None, Some(shooting)) => Played::Shotgun(shooting.load),
+                    (None, None, None) => Played::Round(Mode::Skim),
                 };
                 results(root, &mut ui, &hub, &scores, game);
             }
@@ -705,10 +718,114 @@ fn games(root: &mut ChildSpawnerCommands, ui: &mut Builder) {
                     "No time limit",
                 ],
             );
+            ui.card(
+                grid,
+                Action::Open(Screen::Loads),
+                [
+                    "Shotgun",
+                    "Learn how shot spreads and drops. Put the most pellets on far targets.",
+                    &format!("{STAGES} targets"),
+                ],
+            );
         });
         page.spawn(row(0.0)).with_children(|bar| {
             ui.button(bar, "Main menu", Action::Open(Screen::Title), false);
         });
+    });
+}
+
+/// The shells of the shotgun game, each a card.
+fn loads(root: &mut ChildSpawnerCommands, ui: &mut Builder) {
+    root.spawn(panel(Node {
+        width: percent(100),
+        justify_content: JustifyContent::SpaceBetween,
+        ..column(3.0)
+    }))
+    .with_children(|page| {
+        page.spawn(ui.text("Choose your shells", theme::TITLE, theme::FG_STRONG, true));
+        page.spawn(Node {
+            display: Display::Grid,
+            grid_template_columns: RepeatedGridTrack::flex(3, 1.0),
+            column_gap: vh(3.0),
+            flex_grow: 1.0,
+            align_content: AlignContent::Start,
+            ..default()
+        })
+        .with_children(|grid| {
+            for load in Load::ALL {
+                let (near, far) = load.yards();
+                ui.card(
+                    grid,
+                    Action::Shotgun(load),
+                    [load.name(), load.summary(), &format!("{near} to {far} yd")],
+                );
+            }
+        });
+        page.spawn(row(2.0)).with_children(|bar| {
+            ui.button(bar, "Choose a game", Action::Open(Screen::Games), false);
+        });
+    });
+}
+
+fn shotgun_hud(root: &mut ChildSpawnerCommands, ui: &Builder, hub: &Hub, players: &[Shooter]) {
+    root.spawn(Node {
+        align_self: AlignSelf::FlexStart,
+        flex_wrap: FlexWrap::Wrap,
+        max_width: percent(32),
+        row_gap: vh(1.0),
+        ..row(1.0)
+    })
+    .with_children(|list| {
+        for shooter in players {
+            list.spawn(label(column(0.2))).with_children(|chip| {
+                let color = hub.color(*shooter);
+                chip.spawn(ui.text(hub.name(*shooter), theme::CAPTION, color, true));
+                chip.spawn((
+                    ui.text("0", theme::BODY * 1.5, theme::FG_STRONG, true),
+                    Live::Score(*shooter),
+                ));
+                chip.spawn((
+                    ui.text("", theme::CAPTION, theme::FG, false),
+                    Live::Shells(*shooter),
+                ));
+            });
+        }
+    });
+    root.spawn(Node {
+        position_type: PositionType::Absolute,
+        left: percent(0),
+        width: percent(100),
+        top: vh(2.0),
+        justify_content: JustifyContent::Center,
+        ..default()
+    })
+    .with_children(|middle| {
+        let card = Node {
+            align_items: AlignItems::Center,
+            padding: UiRect::axes(vh(2.5), vh(1.0)),
+            border_radius: BorderRadius::all(vh(1.6)),
+            ..column(0.2)
+        };
+        middle
+            .spawn((card, BackgroundColor(theme::BACKING)))
+            .with_children(|card| {
+                card.spawn((
+                    ui.text("", theme::CAPTION, theme::FG_MUTED, true),
+                    Live::Stage,
+                ));
+                card.spawn((
+                    ui.text("", theme::TITLE, theme::FG_STRONG, true),
+                    Live::Yards,
+                ));
+                if players.len() > 1 {
+                    let note = "Everyone shares this target";
+                    card.spawn(ui.text(note, theme::CAPTION, theme::FG, false));
+                }
+                card.spawn((
+                    ui.text("", theme::CAPTION, theme::WARNING_INK, true),
+                    Live::Closing,
+                ));
+            });
     });
 }
 
@@ -972,11 +1089,18 @@ fn option(
     });
 }
 
-/// The score of every player.
-fn scores(root: &mut ChildSpawnerCommands, ui: &Builder, hub: &Hub, players: &[Shooter]) {
+/// The score of every player. They continue in the next row at `width`.
+fn scores(
+    root: &mut ChildSpawnerCommands,
+    ui: &Builder,
+    hub: &Hub,
+    players: &[Shooter],
+    width: Val,
+) {
     root.spawn(Node {
         align_self: AlignSelf::FlexStart,
         flex_wrap: FlexWrap::Wrap,
+        max_width: width,
         row_gap: vh(1.0),
         ..row(1.0)
     })
@@ -999,7 +1123,7 @@ fn scores(root: &mut ChildSpawnerCommands, ui: &Builder, hub: &Hub, players: &[S
 }
 
 fn hud(root: &mut ChildSpawnerCommands, ui: &Builder, hub: &Hub, players: &[Shooter]) {
-    scores(root, ui, hub, players);
+    scores(root, ui, hub, players, Val::Auto);
     root.spawn(label(Node {
         align_self: AlignSelf::FlexStart,
         ..default()
@@ -1032,7 +1156,8 @@ fn dungeon(root: &mut ChildSpawnerCommands, ui: &Builder, hub: &Hub, layout: &La
         },
         BackgroundColor(Color::BLACK),
     ));
-    scores(root, ui, hub, &layout.players);
+    // The goal is written beside them.
+    scores(root, ui, hub, &layout.players, percent(24));
     root.spawn(label(Node {
         align_self: AlignSelf::FlexStart,
         ..default()
@@ -1279,6 +1404,7 @@ enum Played {
     Round(Mode),
     /// With the way it ended.
     Run(Site, String),
+    Shotgun(Load),
 }
 
 fn results(
@@ -1299,6 +1425,7 @@ fn results(
         let (heading, again) = match &game {
             Played::Round(mode) => (format!("{} results", mode.name()), Action::Play(*mode)),
             Played::Run(site, outcome) => (outcome.clone(), Action::Explore(*site)),
+            Played::Shotgun(load) => (format!("{} results", load.name()), Action::Shotgun(*load)),
         };
         page.spawn(ui.text(heading, theme::TITLE, theme::FG_STRONG, true));
         if ranked.is_empty() {
@@ -1315,6 +1442,16 @@ fn results(
                     .with_child(ui.text(text, theme::BODY, color, bold));
                 };
                 cell(hub.name(score.shooter), 32.0, color, true);
+                if let Played::Shotgun(load) = game {
+                    let thing = if load == Load::Slug { "slug" } else { "pellet" };
+                    let on = format!("{} on target", count(score.points, thing));
+                    cell(on, 36.0, theme::FG_STRONG, true);
+                    let fired = score.shots * load.shell().pellets;
+                    let share = (score.points * 100).checked_div(fired).unwrap_or(0);
+                    cell(format!("{share}% of {thing}s"), 24.0, theme::FG, false);
+                    cell(count(score.shots, "shell"), 18.0, theme::FG, false);
+                    return;
+                }
                 cell(score.points.to_string(), 14.0, theme::FG_STRONG, true);
                 if game == Played::Round(Mode::Steady) {
                     let average = score.points as f32 / score.shots.max(1) as f32;
@@ -1515,6 +1652,7 @@ fn refresh(
     hub: Res<Hub>,
     round: Option<Res<Round>>,
     run: Option<Res<Run>>,
+    shooting: Option<Res<shotgun::Round>>,
     zeroing: Res<Zeroing>,
     hits: Res<Hits>,
     mut texts: Query<(&Live, &mut Text)>,
@@ -1542,11 +1680,41 @@ fn refresh(
                     }
                 }),
             Live::Hits(shooter) => Some(hits.text(shooter)),
+            Live::Stage => shooting.as_ref().map(|shooting| {
+                let target = shooting.stage + 1;
+                format!("{}, target {target} of {STAGES}", shooting.load.name())
+            }),
+            Live::Yards => shooting
+                .as_ref()
+                .map(|shooting| format!("{} yd", shooting.yards())),
+            Live::Shells(shooter) => shooting.as_ref().map(|shooting| {
+                let left = shooting.left(shooter);
+                format!("{} left", count(u32::from(left), "shell"))
+            }),
+            Live::Closing if shooting.is_some() => shooting.as_ref().map(|shooting| {
+                shooting.closing().map_or_else(String::new, |left| {
+                    format!("Nobody is shooting. Moving on in {:.0}", left.ceil())
+                })
+            }),
+            Live::Number(shooter) if shooting.is_some() => shooting
+                .as_ref()
+                .and_then(|shooting| shooting.number(shooter))
+                .map(|number| number.to_string()),
+            Live::Score(shooter) if shooting.is_some() => shooting.as_ref().map(|shooting| {
+                let mut scores = shooting.scores.iter();
+                let score = scores.find(|score| score.shooter == shooter);
+                score.map_or(0, |score| score.points).to_string()
+            }),
             Live::Room => run.as_ref().map(|run| run.place()),
             Live::Goal => run.as_ref().map(|run| run.goal()),
             Live::Hearts => run.as_ref().map(|run| {
                 let (left, most) = (run.group().hearts as usize, run.group().most as usize);
-                "♥".repeat(left) + &"♡".repeat(most - left)
+                // A longer row would cover the goal.
+                let hearts: Vec<_> = (0..most)
+                    .map(|heart| if heart < left { '♥' } else { '♡' })
+                    .collect();
+                let rows: Vec<String> = hearts.chunks(5).map(|row| row.iter().collect()).collect();
+                rows.join("\n")
             }),
             Live::Score(shooter) if run.is_some() => run.as_ref().map(|run| {
                 let mut scores = run.group().scores.iter();
@@ -1658,7 +1826,7 @@ fn place_crosshairs(
 ) {
     let playing = matches!(
         screen.get(),
-        Screen::Playing | Screen::Range | Screen::Dungeon
+        Screen::Playing | Screen::Range | Screen::Shotgun | Screen::Dungeon
     );
     let mouse_plays = hub.mouse_plays(&settings);
     let mut aims = aims(&hub, &mouse, playing && mouse_plays);
