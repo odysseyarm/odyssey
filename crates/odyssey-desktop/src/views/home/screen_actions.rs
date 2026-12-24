@@ -207,17 +207,7 @@ impl HomeView {
                                     crate::shell::show_manual_calibration(cx);
                                 }),
                             )
-                            .child(
-                                div()
-                                    .px_2()
-                                    .rounded(px(crate::theme::RADIUS_SM))
-                                    .border_1()
-                                    .border_color(p.warning_ink)
-                                    .bg(p.warning_soft)
-                                    .text_xs()
-                                    .text_color(p.warning_ink)
-                                    .child("Experimental, low accuracy"),
-                            ),
+                            .child(ui::warning_badge(p, "Experimental, low accuracy")),
                     ),
             );
         if tracking_unavailable {

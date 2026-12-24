@@ -6,7 +6,8 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div, px, relative,
 };
 
-use crate::theme::{Palette, RADIUS_LG, RADIUS_SM};
+use super::wizard::{Icon, icon};
+use crate::theme::{Palette, RADIUS_LG};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ButtonKind {
@@ -166,14 +167,23 @@ pub(crate) fn card_title(p: &Palette, text: impl Into<SharedString>) -> Div {
 
 /// `badge badge-info`: a short fact about the thing beside it.
 pub(crate) fn badge(p: &Palette, text: impl Into<SharedString>) -> Div {
+    tinted_badge(p.info_soft, p.info_ink, text)
+}
+
+/// `badge badge-warning`: marks something with a catch, such as an experimental feature.
+pub(crate) fn warning_badge(p: &Palette, text: impl Into<SharedString>) -> Div {
+    tinted_badge(p.warning_soft, p.warning_ink, text)
+}
+
+fn tinted_badge(bg: gpui::Rgba, ink: gpui::Rgba, text: impl Into<SharedString>) -> Div {
     div()
         .flex_shrink_0()
         .rounded_full()
         .px_2()
-        .bg(p.info_soft)
+        .bg(bg)
         .text_xs()
         .font_weight(FontWeight::MEDIUM)
-        .text_color(p.info_ink)
+        .text_color(ink)
         .child(text.into())
 }
 
@@ -184,19 +194,7 @@ pub(crate) fn experimental(p: &Palette, warning: impl Into<SharedString>) -> Div
         .flex()
         .flex_col()
         .gap_1()
-        .child(
-            div().flex().items_center().gap_2().child(
-                div()
-                    .px_2()
-                    .rounded(px(RADIUS_SM))
-                    .border_1()
-                    .border_color(p.warning_ink)
-                    .bg(p.warning_soft)
-                    .text_xs()
-                    .text_color(p.warning_ink)
-                    .child("Experimental"),
-            ),
-        )
+        .child(div().flex().child(warning_badge(p, "Experimental")))
         .child(
             div()
                 .text_xs()
@@ -205,28 +203,23 @@ pub(crate) fn experimental(p: &Palette, warning: impl Into<SharedString>) -> Div
         )
 }
 
-/// A tinted, bordered message box.
+/// A message: an icon in the status colour beside the text. It has no box, because a bordered,
+/// tinted box looks like a choice to select.
 pub(crate) fn alert(kind: AlertKind, p: &Palette, content: impl IntoElement) -> impl IntoElement {
-    let (bg, ink) = tint(kind, p);
+    let (glyph, ink) = match kind {
+        AlertKind::Info => (Icon::Info, p.info_ink),
+        AlertKind::Success => (Icon::Check, p.success_ink),
+        AlertKind::Warning => (Icon::Warning, p.warning_ink),
+        AlertKind::Danger => (Icon::Cross, p.danger_ink),
+    };
     div()
-        .rounded(px(RADIUS_LG))
-        .border_1()
-        .border_color(ink)
-        .bg(bg)
-        .text_color(ink)
-        .px_4()
-        .py_3()
+        .flex()
+        .items_start()
+        .gap_2()
         .text_sm()
-        .child(content)
-}
-
-fn tint(kind: AlertKind, p: &Palette) -> (gpui::Rgba, gpui::Rgba) {
-    match kind {
-        AlertKind::Info => (p.info_soft, p.info_ink),
-        AlertKind::Success => (p.success_soft, p.success_ink),
-        AlertKind::Warning => (p.warning_soft, p.warning_ink),
-        AlertKind::Danger => (p.danger_soft, p.danger_ink),
-    }
+        .text_color(p.fg)
+        .child(icon(glyph, 20.0, ink))
+        .child(div().flex_1().min_w_0().child(content))
 }
 
 /// A horizontal progress bar filled to `percent` (clamped to 100).

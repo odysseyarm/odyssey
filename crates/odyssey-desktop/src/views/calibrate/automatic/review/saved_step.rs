@@ -68,31 +68,29 @@ pub(in crate::views::calibrate::automatic) fn saved_step(
         Some(ready.into()),
         misplaced
             .into_iter()
-            .chain([alert(
-                AlertKind::Success,
-                p,
-                div()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap_3()
-                    .px_6()
-                    .py_8()
-                    .text_center()
-                    .child(icon(Icon::Check, 64.0, p.success_ink))
-                    .child(
-                        div()
-                            .text_2xl()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("All done"),
-                    )
-                    .child(
-                        div()
-                            .text_base()
-                            .child("Odyssey starts using the new calibration within 2 seconds."),
-                    ),
-            )
-            .into_any_element()])
+            .chain([div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap_3()
+                .px_6()
+                .py_8()
+                .text_center()
+                .text_color(p.fg)
+                .child(icon(Icon::Check, 64.0, p.success_ink))
+                .child(
+                    div()
+                        .text_2xl()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(p.fg_strong)
+                        .child("All done"),
+                )
+                .child(
+                    div()
+                        .text_base()
+                        .child("Odyssey starts using the new calibration within 2 seconds."),
+                )
+                .into_any_element()])
             .chain(undo)
             .chain(undo_error)
             .chain([

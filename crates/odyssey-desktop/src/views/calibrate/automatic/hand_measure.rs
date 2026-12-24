@@ -546,7 +546,7 @@ fn steps(p: &Palette, items: Vec<&'static str>) -> Div {
 }
 
 /// The invitation to measure by hand, with a button per method. `silent` makes
-/// it louder, for a display that gave no usable size.
+/// it a warning, for a display that gave no usable size.
 pub(crate) fn prompt(
     p: &Palette,
     title: &'static str,
@@ -554,25 +554,20 @@ pub(crate) fn prompt(
     silent: bool,
     open: impl Fn(Method, &mut App) + Clone + 'static,
 ) -> AnyElement {
-    let (border, bg) = if silent {
-        (with_alpha(p.warning, 0.4), p.warning_soft)
+    let (glyph, ink) = if silent {
+        (Icon::Warning, p.warning_ink)
     } else {
-        (p.line, p.surface_alt)
+        (Icon::Bulb, p.info_ink)
     };
     let (tape, card) = (open.clone(), open);
-    frame(border, bg)
+    frame(p.line, p.surface_alt)
         .gap_3()
         .child(
             div()
                 .flex()
                 .items_start()
                 .gap_3()
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .mt_0p5()
-                        .child(icon(Icon::Bulb, 24.0, p.info_ink)),
-                )
+                .child(div().flex_shrink_0().mt_0p5().child(icon(glyph, 24.0, ink)))
                 .child(
                     div()
                         .flex_1()
