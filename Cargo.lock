@@ -12896,7 +12896,7 @@ dependencies = [
 [[package]]
 name = "serialport"
 version = "4.10.1"
-source = "git+https://github.com/a6b6f64a/serialport-rs?branch=windows-property-size-4.10.1#f2c7aab8cb93b24bb229ad52269d8f19ce1a0e5a"
+source = "git+https://github.com/a6b6f64a/serialport-rs?branch=windows-property-size-4.10.1#7e13692da4747fa217918e65dd5a2bd4c8e4a8ec"
 dependencies = [
  "bitflags 2.13.2",
  "cfg-if",
