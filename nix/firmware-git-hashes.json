@@ -18,6 +18,7 @@
   "git+https://github.com/a6b6f64a/opencv-ros-camera#f105e8a556da7dd3d5ee90556f1582e5c4231588": "sha256-7kSCv29VqZV5lbH+bKNfWHF33o3aEEus7pL2W0Go6Pk=",
   "git+https://github.com/a6b6f64a/opencv-ros-camera?branch=pod-minicbor-repro#3a9e6072708f7a4c773a0344f14765622087ce2d": "sha256-4gtLUaEQOi+g/efgrP/+L7+HJKxe27wQCJuMGbLnG+c=",
   "git+https://github.com/a6b6f64a/pure-release#59ac60649dd0b5f3aad98ab0dfce5586487de259": "sha256-fo2sQnzMgqX/E8FR/hy+2FXYQthKngdVa4YdS3dgzFs=",
+  "git+https://github.com/a6b6f64a/serialport-rs?branch=windows-property-size-4.10.1#f2c7aab8cb93b24bb229ad52269d8f19ce1a0e5a": "sha256-b3tVGTDWbfAoRYIPTLxFJQE7aIZLQ7tic+55S3Ipus8=",
   "git+https://github.com/alexmoon/nrf-sdc.git?rev=fc5a943384a7a4f026051bc6f76f0d353484d402#fc5a943384a7a4f026051bc6f76f0d353484d402": "sha256-ELV3wNvUvYJhrflLqrgROaBzZUX02xKp910QVZ9t3No=",
   "git+https://github.com/argmin-rs/argmin?rev=b35808a12abbf1e5ed4047a1e408cfae997a0063#b35808a12abbf1e5ed4047a1e408cfae997a0063": "sha256-+67Ripj5wJDYLJ1ybOMrjxayVaLgpmEK65kYSfLqKpQ=",
   "git+https://github.com/embassy-rs/bt-hci#c6d5f4ea4e747669b99968c8dc84b79ec51016de": "sha256-vNTozG4echjxnxh2VhQUnCbY/NyRHtBKwRPzYvr8Zh0=",

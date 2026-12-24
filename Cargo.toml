@@ -217,6 +217,9 @@ opencv-ros-camera = { git = "https://github.com/a6b6f64a/opencv-ros-camera", bra
 [patch.crates-io]
 # GPUI #567 relaxes the unicode-properties pin that conflicts with epaint.
 gpui_platform_web = { git = "https://github.com/zed-industries/gpui", rev = "caca30157250c60601844cf71fe7319fc75059d8" }
+# 4.10.1 finds no USB location on Windows when the location paths are longer than 130 characters.
+# Delete once a release has https://github.com/serialport/serialport-rs/pull/386.
+serialport = { git = "https://github.com/a6b6f64a/serialport-rs", branch = "windows-property-size-4.10.1" }
 
 [patch."https://github.com/zed-industries/gpui"]
 gpui = "=0.3.0"

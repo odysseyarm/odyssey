@@ -69,6 +69,7 @@ This file records user-visible changes in each release. The format follows [Keep
 
 ### Fixed
 
+- **Set up dongle** no longer stops with "No unique factory DFU serial port was found on the selected USB port" on some Windows computers, depending on which USB port the dongle was plugged into.
 - Escape closes Zero tracker. It had no effect before.
 - Choosing where the exposure comes from for a tracker that never had a shared exposure now shows and stays after the tracker reconnects.
 - A tracker that had auto exposure turned on from another computer starts on the shared exposure like any other new tracker.
