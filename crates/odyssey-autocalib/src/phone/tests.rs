@@ -41,8 +41,12 @@ struct Scene {
     markers: Vec<[(f64, f64); 2]>,
     /// White lamps on dark boxes, which are not markers.
     lamps: Vec<(f64, f64)>,
+    /// Reflections on dark, glossy knobs. They have a violet rim but are dimmer than a light.
+    reflections: Vec<(f64, f64)>,
     /// Violet spots with nothing dark around them, which are not markers either.
     glints: Vec<(f64, f64)>,
+    /// White spots on the wall and their radii.
+    wall_spots: Vec<(f64, f64, f64)>,
 }
 
 impl Scene {
@@ -54,7 +58,9 @@ impl Scene {
             code: (29, 7),
             markers: TOP_AND_BOTTOM.to_vec(),
             lamps: Vec::new(),
+            reflections: Vec::new(),
             glints: Vec::new(),
+            wall_spots: Vec::new(),
         }
     }
 
@@ -79,6 +85,15 @@ impl Scene {
                 return HOUSING_COLOR;
             }
         }
+        for &knob in &self.reflections {
+            let distance = (x - knob.0).hypot(y - knob.1);
+            if distance <= 2.0 * LIGHT_RADIUS {
+                return spot(distance, HOUSING_COLOR).map(|c| c.min(180.0));
+            }
+            if distance <= 0.04 {
+                return HOUSING_COLOR;
+            }
+        }
         for &glint in &self.glints {
             let distance = (x - glint.0).hypot(y - glint.1);
             if distance <= 2.0 * LIGHT_RADIUS {
@@ -91,6 +106,10 @@ impl Scene {
         let bezel = 0.012;
         if (-bezel..=ASPECT + bezel).contains(&x) && (-bezel..=1.0 + bezel).contains(&y) {
             return [20.0; 3];
+        }
+        let on_spot = |&(cx, cy, r): &(f64, f64, f64)| (x - cx).hypot(y - cy) <= r;
+        if self.wall_spots.iter().any(on_spot) {
+            return [250.0; 3];
         }
         WALL
     }
@@ -246,6 +265,28 @@ fn the_contents_and_size_of_the_code_do_not_matter() {
     }
 }
 
+/// More spots stand out from their neighbors in this room than the search tries as corner dots,
+/// and they stand out more than the real corner dots do.
+#[test]
+fn a_room_full_of_bright_spots_does_not_hide_the_screen() {
+    let mut scene = Scene::new();
+    scene.markers.clear();
+    for y in [-0.3, 1.3] {
+        scene
+            .wall_spots
+            .extend((0..12).map(|i| (-0.2 + 0.19 * f64::from(i), y, 0.03)));
+    }
+    for y in [-0.1, 1.1] {
+        scene
+            .wall_spots
+            .extend((0..22).map(|i| (-0.2 + 0.1 * f64::from(i), y, 0.0135)));
+    }
+    let view = view(0.0);
+    let (screen, lights) = find(&scene, &view);
+    assert_eq!(screen.quality.matched, scene.pattern.shown_dots());
+    assert_eq!(lights, []);
+}
+
 #[test]
 fn finds_markers_on_every_side() {
     let scene = Scene {
@@ -270,6 +311,7 @@ fn ignores_spots_that_are_not_markers() {
     // A marker on another screen, too far from this one.
     scene.markers.push([(0.6, 1.4), (0.6, 1.4)]);
     scene.lamps = vec![(1.2, -0.06), (-0.08, 0.5)];
+    scene.reflections = vec![(1.75, -0.08)];
     scene.glints = vec![(0.6, -0.1), (ASPECT + 0.1, 0.5)];
     let view = view(0.2);
     let (_, lights) = find(&scene, &view);

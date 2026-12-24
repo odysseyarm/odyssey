@@ -25,6 +25,9 @@ const WINDOW_HALF_H: f64 = 0.02;
 const MAX_DIAMETER_H: f64 = 0.04;
 /// The smallest radius used to look around a light, in pixels.
 const MIN_RADIUS_PX: f64 = 1.5;
+/// The least brightness of a light's middle, in 8-bit levels. The light overexposes the photo,
+/// which sets it apart from a reflection on something dark and glossy.
+const MIN_LIGHT: u8 = 205;
 /// Directions sampled around a light.
 const DIRECTIONS: usize = 24;
 /// Where the violet rim is sampled, in radii of the light.
@@ -142,9 +145,12 @@ fn is_marker(image: &RgbImage, center: Point2<f64>, radius: f64) -> bool {
             center + radius * radii * Vector2::new(angle.cos(), angle.sin()),
         )
     };
-    let Some(light) = pixel(image, center) else {
+    let Some(light) = pixel(image, center).map(pixel_luma) else {
         return false;
     };
+    if light < MIN_LIGHT {
+        return false;
+    }
 
     let mut rim = [0.0; 3];
     let mut samples = 0.0;
@@ -159,7 +165,7 @@ fn is_marker(image: &RgbImage, center: Point2<f64>, radius: f64) -> bool {
         return false;
     }
 
-    let darkest_light = MAX_HOUSING_SHARE * f64::from(pixel_luma(light));
+    let darkest_light = MAX_HOUSING_SHARE * f64::from(light);
     let dark = (0..DIRECTIONS)
         .filter(|&d| {
             HOUSING.iter().all(|&r| {
