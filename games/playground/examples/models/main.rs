@@ -30,6 +30,7 @@ use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured, save_to_dis
 use bevy::window::PresentMode;
 use bevy::world_serialization::WorldInstanceReady;
 
+#[expect(dead_code, reason = "the viewer has no doors or prizes to shoot")]
 #[path = "../../src/dungeon/hurtbox.rs"]
 mod hurtbox;
 #[path = "../../src/mips.rs"]

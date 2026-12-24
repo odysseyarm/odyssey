@@ -7,7 +7,7 @@ use bevy::prelude::*;
 use bevy::ui::UiGlobalTransform;
 use odyssey_hub_common::device::DeviceGate;
 
-use crate::dungeon::{Fight, HEARTS, KeyMark, KeyRing, Strength, Wound};
+use crate::dungeon::{ROOMS, Run, Shade, Strength, THREATS, ThreatMark, ThreatRing, Trough, Wound};
 use crate::game::{Action, Screen};
 use crate::hub::SCREENS;
 use crate::plates::{LABEL_GAP, LABEL_WIDTH, Plate};
@@ -52,7 +52,9 @@ enum Live {
     Aiming(Shooter),
     /// The hits of a player in a range.
     Hits(Shooter),
-    /// What to do now in a fight.
+    /// The number of the room in the dungeon.
+    Room,
+    /// What to do now in the dungeon.
     Goal,
     Hearts,
 }
@@ -105,6 +107,38 @@ impl Popup {
             },
         )
     }
+}
+
+/// A sign in the scene. Its middle is at the point that `left` and `top` give.
+pub(crate) fn tag(text: &str) -> impl Bundle {
+    const WIDTH: f32 = 50.0;
+    (
+        Visibility::Hidden,
+        Node {
+            position_type: PositionType::Absolute,
+            width: vh(WIDTH),
+            margin: UiRect::left(vh(-WIDTH / 2.0)),
+            justify_content: JustifyContent::Center,
+            ..default()
+        },
+        children![(
+            backed(
+                Node {
+                    padding: UiRect::axes(vh(2.0), vh(1.2)),
+                    ..default()
+                },
+                theme::BACKING,
+            ),
+            children![(
+                Text::new(text),
+                TextFont {
+                    font_size: FontSize::Vh(theme::BODY),
+                    ..default()
+                },
+                TextColor(theme::FG_STRONG),
+            )],
+        )],
+    )
 }
 
 /// Shows where a shot met a plate. The plates are at the glass and the view is still, so a point
@@ -226,6 +260,8 @@ struct Layout {
     range: Range,
     zeroing: bool,
     standing: bool,
+    /// The jailer is in the room.
+    jailer: bool,
     winners: Vec<Shooter>,
     closing: bool,
     aspect: f32,
@@ -446,7 +482,7 @@ fn rebuild(
     settings: Res<Settings>,
     hub: Res<Hub>,
     round: Option<Res<Round>>,
-    fight: Option<Res<Fight>>,
+    run: Option<Res<Run>>,
     fonts: Res<Fonts>,
     supported: Res<Supported>,
     range: Res<Range>,
@@ -455,8 +491,8 @@ fn rebuild(
     roots: Query<Entity, With<Root>>,
     mut built: Local<Option<Layout>>,
 ) {
-    let scores = match (&round, &fight) {
-        (_, Some(fight)) => fight.scores.clone(),
+    let scores = match (&round, &run) {
+        (_, Some(run)) => run.group().scores.clone(),
         (Some(round), None) => round.scores.clone(),
         (None, None) => Vec::new(),
     };
@@ -468,6 +504,7 @@ fn rebuild(
         range: range.clone(),
         zeroing: zeroing.0.is_some(),
         standing: hub.standing().is_some(),
+        jailer: run.as_ref().is_some_and(|run| run.fight.is_some()),
         winners: steady.map_or_else(Vec::new, |round| round.winners()),
         closing: steady.is_some_and(|round| round.closing().is_some()),
         aspect: window.width() / window.height().max(1.0),
@@ -512,10 +549,13 @@ fn rebuild(
             Screen::Playing if steady.is_some() => plates(root, &ui, &hub, &layout),
             Screen::Playing => hud(root, &ui, &hub, &layout.players),
             Screen::Range => range_controls(root, &mut ui, &hub, &layout),
-            Screen::Dungeon => self::fight(root, &ui, &hub, &layout.players),
+            Screen::Dungeon => dungeon(root, &ui, &hub, &layout),
             Screen::Results => {
-                let game = match (&round, &fight) {
-                    (_, Some(fight)) => Played::Fight { won: fight.won() },
+                let game = match (&round, &run) {
+                    (_, Some(run)) => Played::Dungeon {
+                        won: run.won(),
+                        room: run.room,
+                    },
                     (Some(round), None) => Played::Round(round.mode),
                     (None, None) => Played::Round(Mode::Skim),
                 };
@@ -641,11 +681,11 @@ fn games(root: &mut ChildSpawnerCommands, ui: &mut Builder) {
             }
             ui.card(
                 grid,
-                Action::Fight,
+                Action::Explore,
                 [
                     "Dungeon",
-                    "Find the jailer in the dark with your gun light, and break its locks together.",
-                    "One fight",
+                    "Clear dark rooms with your gun light, choose prizes, and beat the jailer together.",
+                    &format!("{} rooms", ROOMS + 1),
                 ],
             );
             ui.card(
@@ -963,10 +1003,28 @@ fn hud(root: &mut ChildSpawnerCommands, ui: &Builder, hub: &Hub, players: &[Shoo
     countdown(root, ui);
 }
 
-/// The jailer's head is near the top of the screen, so what to do is written at the bottom.
-fn fight(root: &mut ChildSpawnerCommands, ui: &Builder, hub: &Hub, players: &[Shooter]) {
-    const BAR: f32 = 60.0;
-    scores(root, ui, hub, players);
+/// What to do is written at the top, because creatures attack from the floor. The jailer's head is
+/// near the top, so it moves to the bottom there.
+fn dungeon(root: &mut ChildSpawnerCommands, ui: &Builder, hub: &Hub, layout: &Layout) {
+    const BAR: f32 = 50.0;
+    let (top, bottom) = if layout.jailer {
+        (Val::Auto, vh(4.0))
+    } else {
+        (vh(2.5), Val::Auto)
+    };
+    root.spawn((
+        Shade,
+        Node {
+            position_type: PositionType::Absolute,
+            left: percent(0),
+            top: percent(0),
+            width: percent(100),
+            height: percent(100),
+            ..default()
+        },
+        BackgroundColor(Color::BLACK),
+    ));
+    scores(root, ui, hub, &layout.players);
     root.spawn(label(Node {
         align_self: AlignSelf::FlexStart,
         ..default()
@@ -979,21 +1037,30 @@ fn fight(root: &mut ChildSpawnerCommands, ui: &Builder, hub: &Hub, players: &[Sh
         position_type: PositionType::Absolute,
         left: percent(0),
         width: percent(100),
-        bottom: vh(4.0),
+        top,
+        bottom,
         justify_content: JustifyContent::Center,
         ..default()
     })
-    .with_children(|bottom| {
+    .with_children(|middle| {
         let card = Node {
             align_items: AlignItems::Center,
-            ..column(1.2)
+            padding: UiRect::axes(vh(2.5), vh(1.4)),
+            border_radius: BorderRadius::all(vh(1.6)),
+            ..column(0.6)
         };
-        bottom.spawn(label(card)).with_children(|card| {
+        let card = (card, BackgroundColor(theme::BACKING));
+        middle.spawn(card).with_children(|card| {
+            card.spawn((
+                ui.text("", theme::CAPTION, theme::FG_MUTED, true),
+                Live::Room,
+            ));
             card.spawn((
                 ui.text("", theme::BODY * 1.2, theme::FG_STRONG, true),
                 Live::Goal,
             ));
             card.spawn((
+                Trough,
                 Node {
                     width: vh(BAR),
                     height: vh(1.4),
@@ -1013,17 +1080,17 @@ fn fight(root: &mut ChildSpawnerCommands, ui: &Builder, hub: &Hub, players: &[Sh
             ));
         });
     });
-    root.spawn((
-        KeyMark,
-        Visibility::Hidden,
-        Node {
-            position_type: PositionType::Absolute,
-            ..default()
-        },
-    ))
-    .with_children(|center| {
-        center.spawn((
-            KeyRing,
+    for threat in 0..THREATS {
+        root.spawn((
+            ThreatMark(threat),
+            Visibility::Hidden,
+            Node {
+                position_type: PositionType::Absolute,
+                ..default()
+            },
+        ))
+        .with_child((
+            ThreatRing(threat),
             Node {
                 position_type: PositionType::Absolute,
                 border: vh(0.7).all(),
@@ -1032,7 +1099,7 @@ fn fight(root: &mut ChildSpawnerCommands, ui: &Builder, hub: &Hub, players: &[Sh
             },
             BorderColor::from(theme::WARNING_INK),
         ));
-    });
+    }
     root.spawn((
         Wound,
         Node {
@@ -1202,7 +1269,11 @@ fn quit(root: &mut ChildSpawnerCommands, ui: &mut Builder) {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Played {
     Round(Mode),
-    Fight { won: bool },
+    /// `room` is the last one, counted from 0.
+    Dungeon {
+        won: bool,
+        room: usize,
+    },
 }
 
 fn results(
@@ -1222,8 +1293,12 @@ fn results(
     .with_children(|page| {
         let (heading, again) = match game {
             Played::Round(mode) => (format!("{} results", mode.name()), Action::Play(mode)),
-            Played::Fight { won: true } => ("The jailer is beaten".into(), Action::Fight),
-            Played::Fight { won: false } => ("The jailer wins".into(), Action::Fight),
+            Played::Dungeon { won: true, .. } => ("The jailer is beaten".into(), Action::Explore),
+            Played::Dungeon { room: ROOMS, .. } => ("The jailer wins".into(), Action::Explore),
+            Played::Dungeon { room, .. } => (
+                format!("You reached room {} of {}", room + 1, ROOMS + 1),
+                Action::Explore,
+            ),
         };
         page.spawn(ui.text(heading, theme::TITLE, theme::FG_STRONG, true));
         if ranked.is_empty() {
@@ -1439,7 +1514,7 @@ fn count(number: u32, thing: &str) -> String {
 fn refresh(
     hub: Res<Hub>,
     round: Option<Res<Round>>,
-    fight: Option<Res<Fight>>,
+    run: Option<Res<Run>>,
     zeroing: Res<Zeroing>,
     hits: Res<Hits>,
     mut texts: Query<(&Live, &mut Text)>,
@@ -1467,13 +1542,15 @@ fn refresh(
                     }
                 }),
             Live::Hits(shooter) => Some(hits.text(shooter)),
-            Live::Goal => fight.as_ref().map(|fight| fight.goal()),
-            Live::Hearts => fight.as_ref().map(|fight| {
-                let left = fight.hearts as usize;
-                "♥".repeat(left) + &"♡".repeat(HEARTS as usize - left)
+            Live::Room => run.as_ref().map(|run| run.place()),
+            Live::Goal => run.as_ref().map(|run| run.goal()),
+            Live::Hearts => run.as_ref().map(|run| {
+                let (left, most) = (run.group().hearts as usize, run.group().most as usize);
+                "♥".repeat(left) + &"♡".repeat(most - left)
             }),
-            Live::Score(shooter) if fight.is_some() => fight.as_ref().map(|fight| {
-                let score = fight.scores.iter().find(|score| score.shooter == shooter);
+            Live::Score(shooter) if run.is_some() => run.as_ref().map(|run| {
+                let mut scores = run.group().scores.iter();
+                let score = scores.find(|score| score.shooter == shooter);
                 score.map_or(0, |score| score.points).to_string()
             }),
             Live::Aiming(shooter) => hub

@@ -3,7 +3,7 @@
 use bevy::prelude::*;
 use bevy::window::{Monitor, MonitorSelection, OnMonitor, WindowMode};
 
-use crate::dungeon::Fight;
+use crate::dungeon::Run;
 use crate::players::{Hub, Shooter, Shot, Target, View};
 use crate::rules::{Event, Mode, Round, Rules};
 use crate::scene::{self, Kit, TargetBody};
@@ -35,7 +35,7 @@ pub(crate) enum Screen {
 pub(crate) enum Action {
     Open(Screen),
     Play(Mode),
-    Fight,
+    Explore,
     Step(Setting, bool),
     /// Handled in `range`.
     Range(range::Command),
@@ -126,12 +126,13 @@ fn act(
                 let mut round = Round::new(seed, rules(&hub, &settings, *supported));
                 round.mode = mode;
                 commands.insert_resource(round);
-                commands.remove_resource::<Fight>();
+                commands.remove_resource::<Run>();
                 next.set(Screen::Playing);
             }
-            Action::Fight => {
+            Action::Explore => {
                 focus.0 = None;
-                commands.insert_resource(Fight::new(time.elapsed().subsec_nanos()));
+                let players = hub.present(&settings).len();
+                commands.insert_resource(Run::new(time.elapsed().subsec_nanos(), players));
                 commands.remove_resource::<Round>();
                 next.set(Screen::Dungeon);
             }

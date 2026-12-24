@@ -11,9 +11,11 @@ to pick a game:
   to 10. The round ends when everyone has shot, or when nobody has shot for 30 seconds.
   Plates are sized from the calibrated screen and the player who stands farthest away.
   Players share a plate only when their own would be too small.
-- **Dungeon** is a fight that everyone plays together in the dark. Each tracker has a gun
-  light. Break the three locks on the jailer's cage, and then shoot its head. When a ring
-  closes around its key, shoot the key to stop the attack. The group shares five hearts.
+- **Dungeon** is a run through five dark rooms that everyone plays together. Each tracker has
+  a gun light. Clear a room, shoot one of three prizes, and shoot a door to choose the next
+  room. When a ring closes around an attacker, shoot it to stop the attack. The group shares
+  its hearts, and starts with five. The jailer waits in the last room. Break the three
+  locks on its cage, and then shoot its head. The rooms are different in every run.
 - **Range** is an indoor and an outdoor range for practice. It has no score to beat and no
   time limit. See [Shoot on the range](#shoot-on-the-range).
 

@@ -1,7 +1,10 @@
-//! The dungeon. It has one room so far, where the jailer waits in the dark.
+//! The dungeon: dark rooms in a random order, and the jailer in the last one.
 
+mod group;
 mod hurtbox;
+mod rooms;
 mod rules;
+mod run;
 mod sounds;
 
 use std::collections::HashMap;
@@ -12,7 +15,7 @@ use bevy::animation::{AnimatedBy, AnimationTargetId};
 use bevy::asset::io::embedded::EmbeddedAssetRegistry;
 use bevy::audio::Volume;
 use bevy::camera::visibility::RenderLayers;
-use bevy::ecs::system::SystemParam;
+use bevy::ecs::system::{EntityCommands, SystemParam};
 use bevy::gltf::{Gltf, GltfExtras};
 use bevy::image::ImageAddressMode;
 use bevy::mesh::skinning::SkinnedMesh;
@@ -20,8 +23,10 @@ use bevy::picking::mesh_picking::ray_cast::MeshRayCast;
 use bevy::prelude::*;
 use bevy::world_serialization::WorldInstanceReady;
 use hurtbox::Hurtbox;
+use rooms::{Lives, Passed};
 use rules::{Event, Part};
-pub(crate) use rules::{Fight, HEARTS};
+use run::Aimed;
+pub(crate) use run::{ROOMS, Run, THREATS};
 use sounds::{Bank, EARS};
 
 use crate::flashlight::{self, Flashlights};
@@ -42,12 +47,21 @@ const FLOOR: f32 = -1.35;
 /// About a third of the brightness of the indoor range at night.
 const NIGHT: f32 = 8.0;
 const LANTERN: f32 = 20_000.0;
-const JAILER: &str = "embedded://dungeon/jailer.glb";
-const ROOM: &str = "embedded://dungeon/dungeon.glb";
+/// Distance of the far wall from the glass.
+const BACK: f32 = 12.0;
+static FILES: [(&str, &[u8]); 7] = [
+    ("dungeon", include_bytes!("../../assets/dungeon.glb")),
+    ("jailer", include_bytes!("../../assets/jailer.glb")),
+    ("spider", include_bytes!("../../assets/spider.glb")),
+    ("bat", include_bytes!("../../assets/bat.glb")),
+    ("slime", include_bytes!("../../assets/slime.glb")),
+    ("skeleton", include_bytes!("../../assets/skeleton.glb")),
+    ("chest", include_bytes!("../../assets/chest.glb")),
+];
 /// Seconds in which one clip replaces another.
 const BLEND: Duration = Duration::from_millis(150);
 
-/// Pieces of the kit, with their place on the floor and their turn in quarters.
+/// Pieces of the jailer's room, with their place on the floor and their turn in quarters.
 const FURNITURE: [(&str, Vec3, f32); 20] = [
     ("wall", Vec3::new(-6.0, 0.0, 2.0), 1.0),
     ("wall", Vec3::new(-6.0, 0.0, -2.0), 1.0),
@@ -71,25 +85,89 @@ const FURNITURE: [(&str, Vec3, f32); 20] = [
     ("bones", Vec3::new(1.9, 0.0, -4.4), 0.3),
 ];
 
+/// The files by name, as in `FILES`.
 #[derive(Resource)]
-struct Models {
-    jailer: Handle<Gltf>,
-    room: Handle<Gltf>,
+struct Models(Vec<(&'static str, Handle<Gltf>)>);
+
+impl Models {
+    fn get(&self, name: &str) -> &Handle<Gltf> {
+        let model = self.0.iter().find(|(other, _)| *other == name);
+        &model.expect("`FILES` lists every model").1
+    }
 }
 
-/// A mesh that stops shots. Shots at the jailer meet its hurtboxes instead.
+/// A mesh that stops shots. Shots at creatures meet their hurtboxes instead.
 #[derive(Component)]
 struct Wall;
 
-#[derive(Component, Default)]
-struct Jailer {
+/// Everything in the room with this number.
+#[derive(Component)]
+struct Place(usize);
+
+/// What a hurtbox belongs to.
+#[derive(Component, Debug, Clone, Copy, PartialEq)]
+enum Target {
+    Jailer(Part),
+    Room(Aimed),
+}
+
+#[derive(Component)]
+struct Jailer;
+
+/// A model with clips.
+#[derive(Component)]
+struct Body {
+    model: &'static str,
     clips: HashMap<String, AnimationNodeIndex>,
     joints: HashMap<String, Entity>,
     player: Option<Entity>,
-    /// The turn of the fight whose clip plays.
+    /// The turn of the pose whose clip plays.
     turn: Option<u32>,
     /// The time in the clip up to which its sounds have been played.
     heard: f32,
+}
+
+impl Body {
+    fn new(model: &'static str) -> Self {
+        Self {
+            model,
+            clips: HashMap::new(),
+            joints: HashMap::new(),
+            player: None,
+            turn: None,
+            heard: 0.0,
+        }
+    }
+}
+
+/// The clip that the rules want.
+#[derive(Component)]
+struct Pose {
+    /// Changes when the clip has to start again.
+    turn: u32,
+    clip: &'static str,
+    /// Seconds at the start of the clip that are left out.
+    skipped: f32,
+    repeats: bool,
+}
+
+/// Puts pieces of the kit into a room.
+struct Pieces<'a, 'w, 's> {
+    commands: &'a mut Commands<'w, 's>,
+    kit: &'a Gltf,
+}
+
+impl Pieces<'_, '_, '_> {
+    fn put(&mut self, parent: Entity, name: &str, at: Vec3, quarters: f32) -> EntityCommands<'_> {
+        let turn = Quat::from_rotation_y(quarters * std::f32::consts::FRAC_PI_2);
+        let mut piece = self.commands.spawn((
+            ChildOf(parent),
+            WorldAssetRoot(self.kit.named_scenes[name].clone()),
+            Transform::from_translation(at).with_rotation(turn),
+        ));
+        piece.observe(furnish);
+        piece
+    }
 }
 
 /// A broken part that falls to the floor.
@@ -107,17 +185,25 @@ struct Happened {
     shot: Option<(Vec2, Vec3)>,
 }
 
-/// Follows the key while an attack can be stopped.
+/// Follows an attacker, or the key of the jailer, while the attack can be stopped.
 #[derive(Component)]
-pub(crate) struct KeyMark;
+pub(crate) struct ThreatMark(pub(crate) usize);
 
-/// Closes around the key until the attack arrives.
+/// Closes around the mark with the same number until the attack arrives.
 #[derive(Component)]
-pub(crate) struct KeyRing;
+pub(crate) struct ThreatRing(pub(crate) usize);
 
-/// The strength of the jailer, as the width of a bar.
+/// The strength that the enemies have left, as the width of a bar.
 #[derive(Component)]
 pub(crate) struct Strength;
+
+/// Holds `Strength`, and shows only while there are enemies.
+#[derive(Component)]
+pub(crate) struct Trough;
+
+/// Covers the scene between two rooms.
+#[derive(Component)]
+pub(crate) struct Shade;
 
 /// The edge of the screen, which lights up when the group loses a heart.
 #[derive(Component)]
@@ -128,24 +214,39 @@ pub(crate) struct DungeonPlugin;
 impl Plugin for DungeonPlugin {
     fn build(&self, app: &mut App) {
         let files = app.world().resource::<EmbeddedAssetRegistry>();
-        let embed = |url: &str, bytes: &'static [u8]| {
-            let path = url.trim_start_matches("embedded://");
-            files.insert_asset(PathBuf::new(), Path::new(path), bytes);
-        };
-        embed(JAILER, include_bytes!("../../assets/jailer.glb"));
-        embed(ROOM, include_bytes!("../../assets/dungeon.glb"));
+        for (name, bytes) in FILES {
+            let path = format!("dungeon/{name}.glb");
+            files.insert_asset(PathBuf::new(), Path::new(&path), bytes);
+        }
         app.add_message::<Happened>()
+            .add_message::<Passed>()
             .add_systems(OnEnter(Screen::Dungeon), enter)
             .add_systems(OnExit(Screen::Dungeon), leave)
             .add_systems(
                 Update,
-                (build, play, react, act, speak, fall, shine)
+                (
+                    build,
+                    play,
+                    (react, rooms::respond),
+                    (
+                        pose,
+                        rooms::follow,
+                        rooms::glide,
+                        rooms::swing,
+                        rooms::raise,
+                    ),
+                    act,
+                    speak,
+                    fall,
+                    shine,
+                )
                     .chain()
                     .run_if(in_state(Screen::Dungeon)),
             )
             .add_systems(
                 PostUpdate,
-                show.after(TransformSystems::Propagate)
+                (show, rooms::place_tags)
+                    .after(TransformSystems::Propagate)
                     .run_if(in_state(Screen::Dungeon)),
             );
     }
@@ -174,10 +275,8 @@ fn enter(
         ..default()
     };
     if models.is_none() {
-        commands.insert_resource(Models {
-            jailer: assets.load(JAILER),
-            room: assets.load(ROOM),
-        });
+        let load = |(name, _)| (name, assets.load(format!("embedded://dungeon/{name}.glb")));
+        commands.insert_resource(Models(FILES.into_iter().map(load).collect()));
     }
     let mut air = |bank: &Bank| {
         commands.spawn((
@@ -212,49 +311,62 @@ fn build(
     models: Res<Models>,
     gltfs: Res<Assets<Gltf>>,
     assets: Res<AssetServer>,
-    fight: Res<Fight>,
-    built: Query<(), With<Jailer>>,
+    run: Res<Run>,
+    places: Query<(Entity, &Place)>,
     mut images: ResMut<Assets<Image>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut sharpened: Local<bool>,
 ) {
-    let loaded = |model| assets.is_loaded_with_dependencies(model);
-    if !built.is_empty() || !loaded(&models.jailer) || !loaded(&models.room) {
+    let loaded = |(_, model): &(_, Handle<Gltf>)| assets.is_loaded_with_dependencies(model);
+    let built = places.iter().any(|(_, place)| place.0 == run.room);
+    if built || !models.0.iter().all(loaded) {
         return;
     }
-    let (Some(jailer), Some(room)) = (gltfs.get(&models.jailer), gltfs.get(&models.room)) else {
+    let (Some(jailer), Some(kit)) = (
+        gltfs.get(models.get("jailer")),
+        gltfs.get(models.get("dungeon")),
+    ) else {
         return;
     };
     if !*sharpened {
         *sharpened = true;
         sharpen(&assets, &mut images, &mut materials);
     }
-    let mut piece = |name: &str, at: Vec3, quarters: f32| {
-        let turn = Quat::from_rotation_y(quarters * std::f32::consts::FRAC_PI_2);
-        let at = Transform::from_translation(at + Vec3::Y * FLOOR).with_rotation(turn);
-        commands
-            .spawn((
-                DespawnOnExit(Screen::Dungeon),
-                WorldAssetRoot(room.named_scenes[name].clone()),
-                at,
-            ))
-            .observe(furnish);
+    for (old, _) in &places {
+        commands.entity(old).despawn();
+    }
+    let place = commands.spawn((
+        DespawnOnExit(Screen::Dungeon),
+        Place(run.room),
+        Transform::from_xyz(0.0, FLOOR, 0.0),
+        Visibility::default(),
+    ));
+    let place = place.id();
+    let mut pieces = Pieces {
+        commands: &mut commands,
+        kit,
     };
     for x in [-4.0, 0.0, 4.0] {
         for z in [2.0, -2.0, -6.0, -10.0] {
-            piece("floor", Vec3::new(x, 0.0, z), 0.0);
-            piece("ceiling", Vec3::new(x, 3.2, z), 0.0);
+            pieces.put(place, "floor", Vec3::new(x, 0.0, z), 0.0);
+            pieces.put(place, "ceiling", Vec3::new(x, 3.2, z), 0.0);
         }
     }
+    let Some(fight) = &run.fight else {
+        rooms::fill(&mut pieces, place, &run);
+        return;
+    };
     for (name, at, quarters) in FURNITURE {
-        piece(name, at, quarters);
+        pieces.put(place, name, at, quarters);
     }
     commands
         .spawn((
-            DespawnOnExit(Screen::Dungeon),
-            Jailer::default(),
+            ChildOf(place),
+            Jailer,
+            Body::new("jailer"),
+            jailer_pose(fight),
             WorldAssetRoot(jailer.scenes[0].clone()),
-            Transform::from_xyz(0.0, FLOOR, -fight.away),
+            Transform::from_xyz(0.0, 0.0, -fight.away),
         ))
         .observe(furnish)
         .observe(assemble);
@@ -290,12 +402,14 @@ fn furnish(
     ready: On<WorldInstanceReady>,
     mut commands: Commands,
     children: Query<&Children>,
+    bodies: Query<(), With<Body>>,
     solid: Query<(), (With<Mesh3d>, Without<SkinnedMesh>)>,
 ) {
+    let furniture = !bodies.contains(ready.entity);
     for part in children.iter_descendants(ready.entity) {
         let mut part_commands = commands.entity(part);
         part_commands.insert(RenderLayers::layer(LAYER));
-        if solid.contains(part) {
+        if furniture && solid.contains(part) {
             part_commands.insert(Wall);
         }
     }
@@ -309,10 +423,12 @@ fn assemble(
     mut graphs: ResMut<Assets<AnimationGraph>>,
     children: Query<&Children>,
     parts: Query<(Option<&Name>, Option<&GltfExtras>, Has<AnimationPlayer>)>,
-    mut jailers: Query<&mut Jailer>,
+    mut bodies: Query<(&mut Body, Option<&Lives>)>,
 ) {
-    let (Ok(mut jailer), Some(gltf)) = (jailers.get_mut(ready.entity), gltfs.get(&models.jailer))
-    else {
+    let Ok((mut body, lives)) = bodies.get_mut(ready.entity) else {
+        return;
+    };
+    let Some(gltf) = gltfs.get(models.get(body.model)) else {
         return;
     };
     let (names, clips): (Vec<_>, Vec<_>) = gltf
@@ -321,17 +437,17 @@ fn assemble(
         .map(|(name, clip)| (name.to_string(), clip.clone()))
         .unzip();
     let (graph, nodes) = AnimationGraph::from_clips(clips);
-    jailer.clips = names.into_iter().zip(nodes).collect();
+    body.clips = names.into_iter().zip(nodes).collect();
     let graph = graphs.add(graph);
     for part in children.iter_descendants(ready.entity) {
         let Ok((name, extras, plays)) = parts.get(part) else {
             continue;
         };
         if let Some(name) = name {
-            jailer.joints.insert(name.to_string(), part);
+            body.joints.insert(name.to_string(), part);
         }
         if plays {
-            jailer.player = Some(part);
+            body.player = Some(part);
             commands.entity(part).insert((
                 AnimationGraphHandle(graph.clone()),
                 AnimationTransitions::new(),
@@ -340,7 +456,14 @@ fn assemble(
         let Some(hurtbox) = extras.and_then(|extras| Hurtbox::read(&extras.value)) else {
             continue;
         };
-        if Part::named(&hurtbox.part) == Part::Lantern {
+        let target = match lives {
+            Some(Lives(id)) => Target::Room(Aimed::Creature {
+                id: *id,
+                shield: hurtbox.part == "shield",
+            }),
+            None => Target::Jailer(Part::named(&hurtbox.part)),
+        };
+        if target == Target::Jailer(Part::Lantern) {
             commands.entity(part).with_child((
                 RenderLayers::layer(LAYER),
                 PointLight {
@@ -351,23 +474,23 @@ fn assemble(
                 },
             ));
         }
-        commands.entity(part).insert(hurtbox);
+        commands.entity(part).insert((hurtbox, target));
     }
 }
 
-/// What an aim meets: the jailer, or the room.
+/// What an aim meets: something with a hurtbox, or the room.
 #[derive(SystemParam)]
 struct Sight<'w, 's> {
     rays: MeshRayCast<'w, 's>,
     eye: Res<'w, Eye>,
     window: Single<'w, 's, &'static Window>,
     walls: Query<'w, 's, (), With<Wall>>,
-    hurtboxes: Query<'w, 's, (&'static Hurtbox, &'static GlobalTransform)>,
+    hurtboxes: Query<'w, 's, (&'static Hurtbox, &'static GlobalTransform, &'static Target)>,
 }
 
 impl Sight<'_, '_> {
-    /// The points on the glass and at the end of the line, and the part of the jailer there.
-    fn along(&mut self, aim: Vec2) -> (Vec3, Vec3, Option<Part>) {
+    /// The points on the glass and at the end of the line, and what is there.
+    fn along(&mut self, aim: Vec2) -> (Vec3, Vec3, Option<Target>) {
         let aspect = self.window.width() / self.window.height().max(1.0);
         let walls = &self.walls;
         let solid = |entity: Entity| walls.contains(entity);
@@ -378,13 +501,13 @@ impl Sight<'_, '_> {
         let hit = self
             .hurtboxes
             .iter()
-            .filter_map(|(hurtbox, at)| {
+            .filter_map(|(hurtbox, at, target)| {
                 let far = hurtbox.enters(&at.affine(), from, line)?;
-                (far < 1.0).then(|| (far, Part::named(&hurtbox.part)))
+                (far < 1.0).then_some((far, *target))
             })
             .min_by(|a, b| a.0.total_cmp(&b.0));
         match hit {
-            Some((far, part)) => (glass, from + line * far, Some(part)),
+            Some((far, target)) => (glass, from + line * far, Some(target)),
             None => (glass, end, None),
         }
     }
@@ -396,27 +519,43 @@ fn play(
     hub: Res<Hub>,
     settings: Res<Settings>,
     kit: Res<Kit>,
-    built: Query<&Jailer>,
-    mut fight: ResMut<Fight>,
+    places: Query<&Place>,
+    bodies: Query<&Body>,
+    mut run: ResMut<Run>,
     mut sight: Sight,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut shots: MessageReader<Shot>,
     mut sounds: MessageWriter<Sound>,
     mut happened: MessageWriter<Happened>,
+    mut passed: MessageWriter<Passed>,
 ) {
-    if built.iter().all(|jailer| jailer.player.is_none()) {
+    let built = places.iter().any(|place| place.0 == run.room);
+    let stands = !bodies.is_empty() && bodies.iter().all(|body| body.player.is_some());
+    if !built || !(run.started || stands) {
         shots.clear();
         return;
     }
     let players = hub.present(&settings).len();
-    for event in fight.advance(time.delta_secs(), players) {
-        happened.write(Happened { event, shot: None });
+    let events = run.advance(time.delta_secs(), players);
+    let entered = events.contains(&run::Event::Entered);
+    for event in events {
+        passed.write(Passed { event, shot: None });
+    }
+    if entered {
+        // What the shots would meet belongs to the last room.
+        shots.clear();
+        return;
+    }
+    if let Some(fight) = &mut run.fight {
+        for event in fight.advance(time.delta_secs(), players) {
+            happened.write(Happened { event, shot: None });
+        }
     }
     for shot in shots.read() {
         if shot.shooter == Shooter::Mouse && !hub.mouse_plays(&settings) {
             continue;
         }
-        let (glass, end, part) = sight.along(shot.aim);
+        let (glass, end, target) = sight.along(shot.aim);
         scene::spawn_tracer(
             &mut commands,
             &kit,
@@ -430,9 +569,23 @@ fn play(
             &scene::straight(glass, end),
         );
         sounds.write(Sound::Shot);
-        for event in fight.shoot(shot.shooter, part) {
-            let shot = Some((shot.aim, end));
-            happened.write(Happened { event, shot });
+        let at = Some((shot.aim, end));
+        if let Some(fight) = &mut run.fight {
+            let part = match target {
+                Some(Target::Jailer(part)) => Some(part),
+                _ => None,
+            };
+            for event in fight.shoot(shot.shooter, part) {
+                happened.write(Happened { event, shot: at });
+            }
+        } else {
+            let aimed = match target {
+                Some(Target::Room(aimed)) => Some(aimed),
+                _ => None,
+            };
+            for event in run.shoot(shot.shooter, aimed) {
+                passed.write(Passed { event, shot: at });
+            }
         }
     }
 }
@@ -443,7 +596,7 @@ fn react(
     bank: Res<Bank>,
     hub: Res<Hub>,
     settings: Res<Settings>,
-    jailer: Single<(&Jailer, &GlobalTransform)>,
+    jailer: Single<(&Body, &GlobalTransform), With<Jailer>>,
     places: Query<&GlobalTransform>,
     children: Query<&Children>,
     hurtboxes: Query<(), With<Hurtbox>>,
@@ -547,67 +700,77 @@ fn react(
     }
 }
 
-/// Moves the jailer, and plays the clip of its act.
+const fn jailer_pose(fight: &rules::Fight) -> Pose {
+    Pose {
+        turn: fight.turn,
+        clip: fight.act.clip(),
+        skipped: fight.act.skipped(),
+        repeats: fight.act.repeats(),
+    }
+}
+
+fn pose(run: Res<Run>, jailer: Single<(&mut Pose, &mut Transform), With<Jailer>>) {
+    let (mut pose, mut at) = jailer.into_inner();
+    if let Some(fight) = &run.fight {
+        at.translation.z = -fight.away;
+        *pose = jailer_pose(fight);
+    }
+}
+
+/// Starts the clip of a pose.
 fn act(
-    fight: Res<Fight>,
-    jailer: Single<(&mut Jailer, &mut Transform)>,
+    mut bodies: Query<(&mut Body, &Pose)>,
     mut players: Query<(&mut AnimationPlayer, &mut AnimationTransitions)>,
 ) {
-    let (mut jailer, mut at) = jailer.into_inner();
-    at.translation.z = -fight.away;
-    if jailer.turn == Some(fight.turn) {
-        return;
+    for (mut body, pose) in &mut bodies {
+        if body.turn == Some(pose.turn) {
+            continue;
+        }
+        let player = body.player.and_then(|player| players.get_mut(player).ok());
+        let Some((mut player, mut transitions)) = player else {
+            continue;
+        };
+        let clip = body.clips[pose.clip];
+        let blend = if body.turn.is_some() {
+            BLEND
+        } else {
+            Duration::ZERO
+        };
+        let playing = transitions.play(&mut player, clip, blend);
+        if pose.repeats {
+            playing.repeat();
+        }
+        playing.seek_to(pose.skipped);
+        body.turn = Some(pose.turn);
+        body.heard = pose.skipped;
     }
-    let Some((mut player, mut transitions)) = jailer
-        .player
-        .and_then(|player| players.get_mut(player).ok())
-    else {
-        return;
-    };
-    let clip = jailer.clips[fight.act.clip()];
-    let blend = if jailer.turn.is_some() {
-        BLEND
-    } else {
-        Duration::ZERO
-    };
-    let playing = transitions.play(&mut player, clip, blend);
-    if fight.act.repeats() {
-        playing.repeat();
-    }
-    playing.seek_to(fight.act.skipped());
-    jailer.turn = Some(fight.turn);
-    jailer.heard = fight.act.skipped();
 }
 
 fn speak(
     mut commands: Commands,
     bank: Res<Bank>,
-    fight: Res<Fight>,
     settings: Res<Settings>,
     time: Res<Time>,
-    jailer: Single<(&mut Jailer, &GlobalTransform)>,
+    mut bodies: Query<(&mut Body, &Pose, &GlobalTransform)>,
     players: Query<&AnimationPlayer>,
 ) {
-    let (mut jailer, at) = jailer.into_inner();
-    let clip = fight.act.clip();
-    let playing = jailer.player.and_then(|player| {
-        players
-            .get(player)
-            .ok()?
-            .animation(*jailer.clips.get(clip)?)
-    });
-    let Some(playing) = playing else { return };
-    let (from, now) = (jailer.heard, playing.seek_time());
-    jailer.heard = now;
-    let at = at.translation() + Vec3::Y * 1.5;
-    for sound in sounds::cues("jailer", clip, from, now) {
-        let volume = settings.volume as f32 / 100.0;
-        commands.spawn(sounds::placed(
-            bank.get(sound),
-            at,
-            time.elapsed_secs(),
-            volume,
-        ));
+    let volume = settings.volume as f32 / 100.0;
+    for (mut body, pose, at) in &mut bodies {
+        let playing = body.player.and_then(|player| {
+            let clip = body.clips.get(pose.clip)?;
+            players.get(player).ok()?.animation(*clip)
+        });
+        let Some(playing) = playing else { continue };
+        let (from, now) = (body.heard, playing.seek_time());
+        body.heard = now;
+        for sound in sounds::cues(body.model, pose.clip, from, now) {
+            commands.spawn(sounds::placed(
+                bank.get(sound),
+                at.translation() + Vec3::Y,
+                time.elapsed_secs(),
+                volume,
+            ));
+        }
     }
 }
 
@@ -649,45 +812,75 @@ fn shine(
     );
 }
 
-/// Shows the state of the fight in the nodes that `ui` made.
+/// The point on the glass through which the eye sees `at`.
+fn on_glass(eye: &Eye, at: Vec3) -> Vec3 {
+    let from = eye.in_scene();
+    let line = at - from;
+    from + line * (from.z / -line.z)
+}
+
+/// Shows the state of the run in the nodes that `ui` made.
 fn show(
-    fight: Res<Fight>,
+    run: Res<Run>,
     eye: Res<Eye>,
     window: Single<&Window>,
-    hurtboxes: Query<(&Hurtbox, &GlobalTransform)>,
-    marks: Query<(&mut Node, &mut Visibility), With<KeyMark>>,
-    rings: Query<&mut Node, (With<KeyRing>, Without<KeyMark>)>,
-    bars: Query<&mut Node, (With<Strength>, Without<KeyMark>, Without<KeyRing>)>,
+    places: Query<&Place>,
+    targets: Query<(&Target, &GlobalTransform)>,
+    marks: Query<(&ThreatMark, &mut Node, &mut Visibility)>,
+    rings: Query<(&ThreatRing, &mut Node), Without<ThreatMark>>,
+    bars: Query<&mut Node, (With<Strength>, Without<ThreatMark>, Without<ThreatRing>)>,
+    troughs: Query<&mut Visibility, (With<Trough>, Without<ThreatMark>)>,
     edges: Query<&mut BorderColor, With<Wound>>,
+    shades: Query<&mut BackgroundColor, With<Shade>>,
 ) {
-    let warning = fight.warning();
-    let key = hurtboxes
-        .iter()
-        .filter(|(hurtbox, _)| Part::named(&hurtbox.part) == Part::Key);
-    let (sum, count) = key.fold((Vec3::ZERO, 0.0), |(sum, count), (_, at)| {
-        (sum + at.translation(), count + 1.0)
-    });
-    let from = eye.in_scene();
-    let line = sum / f32::max(count, 1.0) - from;
-    let glass = from + line * (from.z / -line.z);
-    let at = screen_point(glass, window.width() / window.height().max(1.0));
-    for (mut node, mut visibility) in marks {
-        (node.left, node.top) = (percent(at.x * 100.0), percent(at.y * 100.0));
-        visibility.set_if_neq(if warning.is_some() {
+    let mut threats: Vec<_> = run
+        .threats()
+        .map(|(at, left)| (at + Vec3::Y * FLOOR, left))
+        .collect();
+    if let Some(left) = run.fight.as_ref().and_then(rules::Fight::warning) {
+        let key = targets
+            .iter()
+            .filter(|(target, _)| **target == Target::Jailer(Part::Key));
+        let (sum, count) = key.fold((Vec3::ZERO, 0.0), |(sum, count), (_, at)| {
+            (sum + at.translation(), count + 1.0)
+        });
+        threats.push((sum / f32::max(count, 1.0), left));
+    }
+    let aspect = window.width() / window.height().max(1.0);
+    for (mark, mut node, mut visibility) in marks {
+        let threat = threats.get(mark.0);
+        if let Some((at, _)) = threat {
+            let at = screen_point(on_glass(&eye, *at), aspect);
+            (node.left, node.top) = (percent(at.x * 100.0), percent(at.y * 100.0));
+        }
+        visibility.set_if_neq(if threat.is_some() {
             Visibility::Inherited
         } else {
             Visibility::Hidden
         });
     }
-    for mut node in rings {
-        let size = 14.0 + 22.0 * warning.unwrap_or_default();
+    for (ring, mut node) in rings {
+        let size = 14.0 + 22.0 * threats.get(ring.0).map_or(0.0, |(_, left)| *left);
         (node.width, node.height) = (vh(size), vh(size));
         (node.left, node.top) = (vh(-size / 2.0), vh(-size / 2.0));
     }
+    let strength = run.strength();
     for mut node in bars {
-        node.width = percent(fight.strength() * 100.0);
+        node.width = percent(strength.unwrap_or_default() * 100.0);
+    }
+    for mut visibility in troughs {
+        visibility.set_if_neq(if strength.is_some() {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        });
     }
     for mut edge in edges {
-        *edge = BorderColor::from(crate::theme::DANGER_INK.with_alpha(fight.wound()));
+        *edge = BorderColor::from(crate::theme::DANGER_INK.with_alpha(run.group().wound));
+    }
+    let built = places.iter().any(|place| place.0 == run.room);
+    for mut shade in shades {
+        let dark = if built { run.shade() } else { 1.0 };
+        shade.0 = Color::BLACK.with_alpha(dark);
     }
 }

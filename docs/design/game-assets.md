@@ -3,14 +3,14 @@
 This page covers the models, textures, clips, and sounds that the Bevy games use. It extends
 [Games](./games.md), which has the rules for play, players, ParaLXR, and light.
 
-Two games share the assets below. The sewer is not built yet. The dungeon has one room, with the
-fight against the [jailer](#jailer).
+Two games share the assets below. The sewer is not built yet. The dungeon is in the Playground.
 
 - **Sewer** is a shooter in a dark tunnel. Rats, cockroaches, and worms come out of pipes, side
   passages, and the water. The gun light is almost the only light.
-- **Dungeon** is a roguelike. The game joins rooms from a kit in a new order for every run. The
-  player clears a room, picks one of the prizes on the pedestals, and shoots a door to choose the
-  next room.
+- **Dungeon** is a roguelike. The game builds rooms from a kit, and they differ in every run. The
+  players clear a room, pick one of the prizes on the pedestals, and shoot a door to choose the
+  next room. [Dungeon rooms](#dungeon-rooms) has the rules, and the [jailer](#jailer) is in the
+  last room.
 
 Values marked "starting value" have not been tested with players at a real screen.
 
@@ -100,15 +100,15 @@ every part that moves, so the game can start any clip after any other.
 
 The jailer is an ogre whose head is locked in a cage. It carries a lantern and fights with a giant
 key. `src/dungeon/rules.rs` holds the rules of the fight. Its numbers are starting values that have
-not been tested with players.
+not been tested with players. The group brings its hearts and prizes from the rooms before it.
 
 1. The room is dark, and the jailer sleeps. Players hear it snore and look for it with their beams.
    The first shot wakes it, or it wakes by itself after 20 seconds.
 2. Three brass locks hold its cage shut, and they shine in a beam. Each one breaks after 4 hits.
    Shots at the cage do nothing, and shots at the body score a few points.
 3. The jailer walks up to the players and attacks with the key. A ring closes around the key for
-   about 1.6 seconds. Two hits on the key stop the attack. Otherwise the group loses one of its 5
-   hearts. The time between attacks gets shorter as the locks break.
+   about 1.6 seconds. Two hits on the key stop the attack. Otherwise the group loses a heart. The
+   time between attacks gets shorter as the locks break.
 4. Every lock that breaks makes it stagger, which also stops an attack. When the last one breaks,
    the cage falls off. The jailer is beaten after 16 hits on the head.
 5. A shot at the lantern puts it out. The jailer staggers, but from then on only the beams show
@@ -172,8 +172,56 @@ edge of a cell, and face the room.
 | `shards`, `splinters` | Pieces of broken pots, and of barrels and crates |
 | `heart`, `potion`, `key`, `coin`, `scroll` | Prizes. `prize` in `niche` and `pedestal` is the place for one |
 
-Hide the `coals` of a brazier until a shot lights it. `flame` is the place for its light. A lit
-brazier shows a cleared part of the room to every player, also after their beams move on.
+Hide the `coals` of a brazier until the room is clear. `flame` is the place for its light. The lit
+braziers show the prizes and the doors to every player. They stand behind the prizes, so the game
+adds a light near the glass that has no visible source.
+
+## Dungeon rooms
+
+A run has four rooms and then the jailer. `src/dungeon/run.rs` holds the rules. All numbers are
+starting values that have not been tested with players.
+
+1. Every creature is in the room from the start, asleep in the dark. The beams find it. It wakes when
+   it is shot, or by itself after a while, so nothing appears out of thin air.
+2. Creatures walk on lanes that lead to the eye, so each one keeps its place on the screen. The
+   furniture stands beside the lanes. Creatures wait behind each other, and attack in turns.
+3. A ring closes around an attacker for 1.6 seconds. Any hit stops the attack. Otherwise the group
+   loses a heart. One creature attacks at a time, or two when two or more people play.
+4. When the last creature falls, the braziers light up and three pedestals rise. The first shot at a
+   prize takes it for the whole group, and the others sink.
+5. Two doors show what lives behind them. The fourth room has only the gate to the jailer.
+
+| Room | Creatures |
+|---|---|
+| Spiders and bats | Two thirds spiders, one third bats |
+| Slimes and bats | Two thirds slimes, one third bats |
+| Skeletons and spiders | Two thirds skeletons, one third spiders |
+| Treasure and mimics | Three chests, of which one or two are mimics, and skeletons |
+
+| Creature | Hits | Behavior |
+|---|---|---|
+| Spider | 2 | Hangs from the ceiling, and drops to the floor when it wakes |
+| Bat | 1 | Flies above the others |
+| Slime | 2 | Splits into two small slimes, which take one hit each |
+| Skeleton | 4 | Its shield stops shots |
+| Mimic | 4 | Looks like a chest until it wakes |
+| Chest | None | Opens for 200 points |
+
+| Prize | Effect |
+|---|---|
+| `heart` | One more heart |
+| `potion` | Heals three hearts. It is offered only when the group has lost some |
+| `key` | Opens one lock of the jailer, for at most two locks |
+| `scroll` | Every hit counts for one more, up to three |
+| `coin` | 300 points for every player who has shot |
+
+The creatures of the first room take about 8 hits for one player, and each room after it takes 4
+more. Every further player adds half of that. A room holds at most 12 creatures. When it is full,
+its creatures take more hits instead. The time between two attacks falls from 2.2 seconds in the
+first room to 1.15 seconds in the fourth.
+
+The goal is written at the top of the screen, because low creatures attack in front of the bottom
+edge. In the room of the jailer, it is written at the bottom.
 
 ## Names in a file
 
