@@ -18,9 +18,8 @@ use crate::hexkeymap::HexKeyMapN;
 mod screen_groups;
 
 pub use screen_groups::{
-    GroupPreset, RemovedGroup, ReplacedExposure, SCREEN_GROUP_NAME_MAX, ScreenGroup,
-    ScreenGroupError, ScreenGroups, ScreenPlace, ScreenPower, SharedExposure, TrackerGroups,
-    check_group_name,
+    Arrangement, CalibratedScreens, ScreenGroup, ScreenGroupError, ScreenGroups, ScreenPower,
+    TrackerGroups, screens_label,
 };
 
 pub const APP_INFO: AppInfo = AppInfo {
@@ -167,8 +166,11 @@ pub struct UiState {
     /// The screen last chosen on the Games page for each game, by game id.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub game_screens: BTreeMap<String, u8>,
-    /// The user's screen groups and each tracker's choice among them. The hub is the only writer.
-    #[serde(rename = "named_screen_groups")]
+    /// Which screens go together and where each tracker is. The hub is the only writer.
+    #[serde(
+        rename = "named_screen_groups",
+        default = "ScreenGroups::from_older_file"
+    )]
     pub screen_groups: ScreenGroups,
     /// Choices from before groups had names. Reading the file moves them to `screen_groups`.
     #[serde(rename = "screen_groups", skip_serializing_if = "Vec::is_empty")]
@@ -437,6 +439,7 @@ fn parse_ui_state(contents: &str) -> Result<UiState, json5::Error> {
     state
         .screen_groups
         .adopt(std::mem::take(&mut state.power_groups));
+    state.screen_groups.adopt_tracker_choices();
     Ok(state)
 }
 
@@ -916,17 +919,22 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("odyssey-ui-state-rt-{}", std::process::id()));
         let path = dir.join("nested").join("ui_state.json");
         let mut screen_groups = ScreenGroups::default();
-        let group = screen_groups
-            .save_group(None, "Bay 1", odyssey_common::MarkerPower::High, &[], &[])
+        let screens =
+            CalibratedScreens::new(vec![(0, odyssey_common::MarkerPower::High)], Vec::new());
+        screen_groups.keep_up(&screens);
+        let group = screen_groups.start().unwrap();
+        screen_groups
+            .set_exposure(
+                group,
+                ScreenExposurePreset {
+                    exposure_us: 200,
+                    gain: 4,
+                },
+                &screens,
+            )
             .unwrap();
         let mut tracker = TrackerGroups::new([7; 6]);
-        tracker.activate(
-            group,
-            ScreenExposurePreset {
-                exposure_us: 200,
-                gain: 4,
-            },
-        );
+        tracker.group = Some(group);
         screen_groups.set_tracker(tracker);
         let state = UiState {
             selected_monitor: Some(key()),
@@ -999,7 +1007,18 @@ mod tests {
         let state = update_ui_state_at(&path, |state| state.tray_notice_seen = true).unwrap();
         let tracker = state.screen_groups.tracker([7; 6]).unwrap();
         assert_eq!(tracker.exposure, ExposureMode::Auto);
-        assert_eq!(tracker.presets.len(), 1);
+        let group = state.screen_groups.start();
+        let exposure = state
+            .screen_groups
+            .resolved(&CalibratedScreens::default())
+            .iter()
+            .find(|saved| Some(saved.id) == group)
+            .and_then(|saved| saved.exposure);
+        let high = ScreenExposurePreset {
+            exposure_us: 200,
+            gain: 4,
+        };
+        assert_eq!(exposure, Some(high));
         let saved: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert!(saved.get("screen_groups").is_none());
@@ -1074,12 +1093,14 @@ mod tests {
 
     #[test]
     fn ui_state_tolerates_missing_and_unknown_fields() {
-        assert_eq!(
-            json5::from_str::<UiState>("{}").unwrap(),
-            UiState::default()
-        );
+        // Screens that shared a group before groups were saved stay together.
+        let expected = UiState {
+            screen_groups: ScreenGroups::from_older_file(),
+            ..UiState::default()
+        };
+        assert_eq!(json5::from_str::<UiState>("{}").unwrap(), expected);
         let state: UiState = json5::from_str(r#"{ "from_a_newer_version": 3 }"#).unwrap();
-        assert_eq!(state, UiState::default());
+        assert_eq!(state, expected);
     }
 
     fn other_key() -> MonitorKey {

@@ -410,9 +410,7 @@ fn same_shape(a: &MonitorKey, b: &MonitorKey) -> bool {
 
 /// Width over height of the picture a screen was calibrated on.
 fn picture_aspect(calibration: &ScreenCalibration<f32>) -> Option<f64> {
-    let [top_left, top_right, bottom_left, bottom_right] = calibration.bounds()?;
-    let width = (top_right - top_left).norm() + (bottom_right - bottom_left).norm();
-    let height = (bottom_left - top_left).norm() + (bottom_right - top_right).norm();
+    let (width, height) = calibration.picture_size()?;
     Some(f64::from(width / height))
 }
 

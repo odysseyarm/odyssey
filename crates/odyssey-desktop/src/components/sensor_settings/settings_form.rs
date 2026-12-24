@@ -22,6 +22,7 @@ use super::paj_state::{
 };
 use super::product_ids::SensorFamily;
 use super::registers::{NEAR_FIELD_PORT, WIDE_FIELD_PORT};
+use super::tracker_exposure::ExposureGain;
 
 /// Factory value the form is filled with for both general config fields.
 const DEFAULT_GENERAL_VALUE: &str = "25";
@@ -81,8 +82,10 @@ pub(super) struct SettingsForm {
     pub(super) paj_wide_field: PajState,
     pub(super) pag: PagState,
     pag_loaded: Option<PagValues>,
-    /// Something was typed since the last load or write.
-    pub(super) edited: bool,
+    /// The exposure and gain have their own save, because they can be the group's.
+    pub(super) exposure_us: String,
+    pub(super) gain: String,
+    shown_exposure: Option<ExposureGain>,
     pub(super) status: OpStatus,
     pub(super) loading: bool,
     pub(super) hydrated: bool,
@@ -196,7 +199,6 @@ impl SettingsForm {
             }
             Some(SensorFamily::Pag) => self.pag = pag_load_defaults(),
         }
-        self.edited = true;
         self.hydrated = true;
         self.status = OpStatus::Done(
             "Defaults filled in. To use them, select Try without saving or Save tracker settings."
@@ -204,13 +206,23 @@ impl SettingsForm {
         );
     }
 
-    /// Puts back the tracker's own exposure and gain while their fields are hidden, so a save can't
-    /// send a change nobody sees.
-    pub(super) fn discard_own_exposure(&mut self) {
-        if let Some(loaded) = &self.pag_loaded {
-            self.pag.exposure_us = loaded.exposure.exposure_us.to_string();
-            self.pag.gain = loaded.exposure.gain.to_string();
-        }
+    /// Puts what the tracker or its group uses in the exposure and gain fields.
+    pub(super) fn show_exposure(&mut self, values: ExposureGain) {
+        self.exposure_us = values.exposure_us.to_string();
+        self.gain = values.gain.to_string();
+        self.shown_exposure = Some(values);
+    }
+
+    /// Lets the next read replace what is in the exposure and gain fields.
+    pub(super) fn forget_exposure(&mut self) {
+        self.shown_exposure = None;
+    }
+
+    /// Whether the exposure or gain was changed and not saved.
+    pub(super) fn exposure_edited(&self) -> bool {
+        self.shown_exposure.is_some_and(|shown| {
+            self.exposure_us != shown.exposure_us.to_string() || self.gain != shown.gain.to_string()
+        })
     }
 
     /// Marks the form busy and describes what to read from the device.
@@ -267,7 +279,6 @@ impl SettingsForm {
         self.status = outcome
             .failure
             .unwrap_or(OpStatus::Done("Current settings loaded".into()));
-        self.edited = false;
         self.loading = false;
     }
 
@@ -318,11 +329,8 @@ impl SettingsForm {
     }
 
     pub(super) fn finish_write(&mut self, status: OpStatus, written: Option<PagValues>) {
-        if matches!(status, OpStatus::Done(_)) {
-            self.edited = false;
-            if written.is_some() {
-                self.pag_loaded = written;
-            }
+        if matches!(status, OpStatus::Done(_)) && written.is_some() {
+            self.pag_loaded = written;
         }
         self.status = status;
         self.loading = false;

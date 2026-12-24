@@ -4,8 +4,9 @@
 //! state while the device list around them changes.
 
 use gpui::component::input::{Input, InputEvent, InputState};
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, AppContext as _, Context, Div, Entity, EventEmitter,
+    Animation, AnimationExt as _, AnyElement, AppContext as _, Context, Div, Entity,
     InteractiveElement as _, IntoElement as _, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled, Subscription, Window, div, pulsating_between, px,
 };
@@ -14,12 +15,14 @@ use odyssey_hub_common::device::{
 };
 
 use super::firmware_state::FirmwareManifestModel;
+use super::mount::Mount;
 use super::pairing::{BondsChanged, BondsPanel, PairTarget, PairingControls};
 use crate::components::firmware_update::{
     FirmwareUpdateManager, UpdateTicker, device_firmware_update,
 };
 use crate::components::image_viewer::ImageViewer;
-use crate::components::sensor_settings::{OpenScreens, SensorSettings, TransportModePanel};
+use crate::components::sensor_settings::{SensorSettings, TransportModePanel};
+use crate::components::ui::{Button, ButtonKind, button};
 use crate::hub::Hub;
 use crate::runtime;
 use crate::theme::{MOTION_STATUS_PULSE, Palette};
@@ -49,6 +52,9 @@ pub(super) struct ConnectedDeviceRow {
     pairing: Entity<PairingControls>,
     /// Read from the tracker the first time its settings open.
     bonds: Option<Entity<BondsPanel>>,
+    mount: Option<Entity<Mount>>,
+    /// The settings that most people never need show.
+    advanced_open: bool,
     image_viewer: Entity<ImageViewer>,
     /// The rename field. Shown only while `editing`.
     name_input: Entity<InputState>,
@@ -58,8 +64,6 @@ pub(super) struct ConnectedDeviceRow {
     rename_pending: bool,
     _subscriptions: Vec<Subscription>,
 }
-
-impl EventEmitter<OpenScreens> for ConnectedDeviceRow {}
 
 impl ConnectedDeviceRow {
     pub(super) fn new(
@@ -84,10 +88,8 @@ impl ConnectedDeviceRow {
             // Battery and the net core reading arrive through the hub.
             cx.observe(&hub, |_, _, cx| cx.notify()),
             cx.observe(&manifest, |_, _, cx| cx.notify()),
-            cx.subscribe(&sensor_settings, |_, _, _: &OpenScreens, cx| {
-                cx.emit(OpenScreens);
-            }),
             cx.observe(&pairing, |_, _, cx| cx.notify()),
+            cx.observe(&sensor_settings, |_, _, cx| cx.notify()),
             cx.subscribe(&pairing, |this, _, _: &BondsChanged, cx| {
                 if let Some(bonds) = &this.bonds {
                     bonds.update(cx, BondsPanel::refresh);
@@ -110,6 +112,8 @@ impl ConnectedDeviceRow {
             transport_panel,
             pairing,
             bonds: None,
+            mount: None,
+            advanced_open: false,
             image_viewer,
             name_input,
             editing: false,
@@ -118,6 +122,10 @@ impl ConnectedDeviceRow {
             rename_pending: false,
             _subscriptions: subscriptions,
         }
+    }
+
+    pub(super) fn reread_exposure(&self, cx: &Context<'_, super::DevicesView>) {
+        self.sensor_settings.read(cx).reread_exposure();
     }
 
     pub(super) fn pairing(&self) -> Entity<PairingControls> {
@@ -132,6 +140,9 @@ impl ConnectedDeviceRow {
             if let Some(bonds) = &self.bonds {
                 bonds.update(cx, |bonds, cx| bonds.set_device(device.clone(), cx));
             }
+        }
+        if let Some(mount) = &self.mount {
+            mount.update(cx, |mount, cx| mount.set_device(device.clone(), cx));
         }
         self.device = device.clone();
         self.sensor_settings
@@ -165,12 +176,28 @@ impl ConnectedDeviceRow {
             cx.observe(&bonds, |_, _, cx| cx.notify()).detach();
             self.bonds = Some(bonds);
         }
+        if let Some(mount) = &self.mount {
+            mount.update(cx, Mount::refresh);
+        } else {
+            let (hub, device) = (self.hub.clone(), self.device.clone());
+            let mount = cx.new(|cx| Mount::new(hub, device, cx));
+            cx.observe(&mount, |_, _, cx| cx.notify()).detach();
+            self.mount = Some(mount);
+        }
+        self.advanced_open = false;
+        self.sensor_settings.update(cx, |settings, _| {
+            settings.set_open(false);
+            settings.show_exposure();
+        });
         cx.notify();
     }
 
-    /// Shows the camera and shot detection settings for a link from another page.
-    pub(super) fn open_camera_settings(&mut self, cx: &mut Context<'_, Self>) {
-        self.sensor_settings.update(cx, SensorSettings::open);
+    fn toggle_advanced(&mut self, cx: &mut Context<'_, Self>) {
+        self.advanced_open = !self.advanced_open;
+        let open = self.advanced_open;
+        self.sensor_settings
+            .update(cx, |settings, _| settings.set_open(open));
+        cx.notify();
     }
 
     fn start_rename(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
@@ -429,55 +456,84 @@ impl ConnectedDeviceRow {
         row.child(update)
     }
 
-    /// How it sees and detects shots, then how it connects and what it is paired with.
-    pub(super) fn settings(&self, p: &Palette, cx: &mut Context<'_, Self>) -> Option<Div> {
+    /// Its exposure and mount, then everything most people never need. `zero` opens Zero tracker, and
+    /// `screens` chooses the screens it uses.
+    pub(super) fn settings(
+        &self,
+        zero: Button,
+        screens: Option<Div>,
+        p: &Palette,
+        cx: &mut Context<'_, Self>,
+    ) -> Option<Div> {
         let device = &self.device;
         if device.gate != DeviceGate::None {
             return None;
         }
-        let mut settings = div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .border_t_1()
-            .border_color(p.line)
-            .pt_3()
-            .child(
-                if device.availability.camera_settings == Availability::Unavailable {
-                    div()
-                        .text_sm()
-                        .text_color(p.warning_ink)
-                        .child(
-                            "This firmware doesn’t support changing camera settings in this app.",
-                        )
-                        .into_any_element()
-                } else {
-                    self.sensor_settings.clone().into_any_element()
-                },
-            );
-        if device.dfu != DfuMode::Application || device.control {
-            settings = settings.child(self.image_viewer.clone());
+        let exposure = if device.availability.camera_settings == Availability::Unavailable {
+            Some(
+                div()
+                    .text_sm()
+                    .text_color(p.warning_ink)
+                    .child("This firmware doesn’t support changing camera settings in this app."),
+            )
+        } else {
+            self.sensor_settings
+                .update(cx, |settings, cx| settings.exposure(p, cx))
+        };
+        let mount = self
+            .mount
+            .as_ref()
+            .and_then(|mount| mount.read(cx).show(zero, p));
+        let label = if self.advanced_open {
+            "▾ Advanced settings"
+        } else {
+            "▸ Advanced settings"
+        };
+        let toggle = button("advanced-settings", label, ButtonKind::Secondary, p)
+            .small()
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_advanced(cx)));
+        let divided = || div().border_t_1().border_color(p.line).pt_3();
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .children(exposure.map(|exposure| divided().child(exposure)))
+                .children(mount.map(|mount| divided().child(mount)))
+                .child(divided().flex().child(toggle))
+                .when(self.advanced_open, |settings| {
+                    settings.children(screens).children(self.advanced(p, cx))
+                }),
+        )
+    }
+
+    /// How it sees and detects shots, then how it connects and what it is paired with.
+    fn advanced(&self, p: &Palette, cx: &mut Context<'_, Self>) -> Vec<AnyElement> {
+        let device = &self.device;
+        let mut parts = Vec::new();
+        if device.availability.camera_settings != Availability::Unavailable {
+            parts.push(self.sensor_settings.clone().into_any_element());
         }
-        settings = settings.child(self.transport_panel.clone());
+        if device.dfu != DfuMode::Application || device.control {
+            parts.push(self.image_viewer.clone().into_any_element());
+        }
+        parts.push(self.transport_panel.clone().into_any_element());
         if let Some(bonds) = &self.bonds {
             let (forget_all, status) = self.pairing.update(cx, |pairing, cx| {
                 (pairing.forget_all(p, cx), pairing.status().to_owned())
             });
-            settings = settings.child(bonds.clone());
+            parts.push(bonds.clone().into_any_element());
             if bonds.read(cx).offers_forget_all() {
-                settings = settings.child(forget_all);
+                parts.push(forget_all.into_any_element());
             }
             if !status.is_empty() {
-                settings = settings.child(div().text_xs().text_color(p.fg_muted).child(status));
+                let status = div().text_xs().text_color(p.fg_muted).child(status);
+                parts.push(status.into_any_element());
             }
         }
-        Some(
-            settings.child(
-                div()
-                    .text_xs()
-                    .text_color(p.fg_muted)
-                    .child(format!("Address: {}", format_address(device.uuid))),
-            ),
-        )
+        let address = format!("Address: {}", format_address(device.uuid));
+        let address = div().text_xs().text_color(p.fg_muted).child(address);
+        parts.push(address.into_any_element());
+        parts
     }
 }

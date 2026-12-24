@@ -1,10 +1,10 @@
-//! The exposure and gain rows of a screen group on the Screens page.
+//! The exposure and gain rows of a screen group or a tracker.
 
 use gpui::component::input::InputState;
 use gpui::{App, Entity, IntoElement, ParentElement as _, Styled as _, div};
 use odyssey_hub_server_interface::TrackingExposurePreset;
 
-use super::number_field::number_row;
+use super::number_field::limited_row;
 use super::tracker_exposure::{PAG_GAIN_RANGE, PAG_MAX_EXPOSURE_US};
 use crate::theme::Palette;
 
@@ -14,13 +14,13 @@ const GAIN_MULTIPLIER_PER_STEP: u8 = 4;
 const GAIN_ISSUE: &str = "Enter a whole number from 1 to 8.";
 
 /// The exposure in microseconds as milliseconds, for display next to the field.
-pub(super) fn exposure_hint(raw: &str) -> String {
+fn exposure_hint(raw: &str) -> String {
     let exposure_us: f64 = raw.trim().parse().unwrap_or(0.0);
     format!("{:.1} milliseconds", exposure_us / 1000.0)
 }
 
 /// The amplification a gain register value gives, for display next to the field.
-pub(super) fn gain_hint(raw: &str) -> String {
+fn gain_hint(raw: &str) -> String {
     match raw.trim().parse::<u8>() {
         Ok(value) if PAG_GAIN_RANGE.contains(&value) => {
             format!("1 to 8 ({}x)", value * GAIN_MULTIPLIER_PER_STEP)
@@ -58,6 +58,7 @@ pub(crate) fn exposure_rows(
     exposure: &Entity<InputState>,
     gain: &Entity<InputState>,
     show_issues: bool,
+    read_only: bool,
     palette: &Palette,
     cx: &App,
 ) -> impl IntoElement {
@@ -73,18 +74,20 @@ pub(crate) fn exposure_rows(
         .flex()
         .flex_col()
         .gap_1p5()
-        .child(number_row(
+        .child(limited_row(
             "Exposure",
             exposure,
             Some(format!("microseconds ({})", exposure_hint(&exposure_text))),
             exposure_issue.map(Into::into),
+            read_only,
             palette,
         ))
-        .child(number_row(
+        .child(limited_row(
             "Gain",
             gain,
             Some(gain_hint(&gain_text)),
             gain_issue.map(Into::into),
+            read_only,
             palette,
         ))
 }

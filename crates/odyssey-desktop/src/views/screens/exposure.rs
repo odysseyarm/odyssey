@@ -1,4 +1,4 @@
-//! The form that sets a screen group's exposure and gain.
+//! The form that sets the exposure and gain that trackers on a screen share.
 
 use gpui::{Context, Div, FontWeight, ParentElement as _, Styled as _, Task, Window, div};
 use odyssey_hub_client::client::DeviceClient;
@@ -14,7 +14,7 @@ use crate::screen_groups::ScreenGroups;
 use crate::theme::Palette;
 
 /// What empty fields start from: the setting a tracker ships with.
-pub(super) const DEFAULT_EXPOSURE: ExposureGain = ExposureGain {
+const DEFAULT_EXPOSURE: ExposureGain = ExposureGain {
     exposure_us: 4000,
     gain: 4,
 };
@@ -51,17 +51,24 @@ impl ScreensView {
         Some(self.hub.read(cx).client()?.device(device))
     }
 
+    /// A group without an exposure starts from what the tracker chosen in Setup uses.
     pub(super) fn edit_exposure(
         &mut self,
         group: u32,
-        exposure_us: u32,
-        gain: u32,
+        preset: Option<(u32, u32)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.cancel(cx);
+        let (exposure_us, gain) = preset.unwrap_or((
+            DEFAULT_EXPOSURE.exposure_us.into(),
+            DEFAULT_EXPOSURE.gain.into(),
+        ));
         self.fill_exposure(exposure_us, gain, window, cx);
         self.editing_exposure = Some(group);
+        if preset.is_none() {
+            self.use_current_values(window, cx);
+        }
     }
 
     /// Moves the typed exposure and gain `step` rungs along the brightness scale.
@@ -137,7 +144,7 @@ impl ScreensView {
         };
         self.checking = Some(group);
         self.groups
-            .update(cx, |groups, cx| groups.activate(group, Some(preset), cx));
+            .update(cx, |groups, cx| groups.set_exposure(group, preset, cx));
     }
 
     pub(super) fn exposure_form(&self, group: u32, p: &Palette, cx: &Context<Self>) -> Div {
@@ -169,6 +176,7 @@ impl ScreensView {
                 &self.exposure,
                 &self.gain,
                 self.save_tried,
+                false,
                 p,
                 cx,
             ))
@@ -189,13 +197,14 @@ impl ScreensView {
                     )
                     .child(
                         small("exposure-current", "Use current values", ButtonKind::Ghost)
+                            .disabled(busy || self.tracker_client(cx).is_none())
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.use_current_values(window, cx);
                             })),
                     ),
             )
             .child(div().text_sm().text_color(p.fg_muted).child(
-                "Every screen in this group shares these values. They are saved for this tracker only, until you select Apply to all trackers. Exposure must fit the tracker's frame rate. Saving switches the tracker to this group and turns off auto exposure.",
+                "Every tracker here uses these values, unless it has a custom exposure. Exposure must fit the tracker's frame rate.",
             ))
             .children(error.map(|error| ui::alert(AlertKind::Danger, p, error)))
             .child(
@@ -204,7 +213,7 @@ impl ScreensView {
                     .flex_wrap()
                     .gap_2()
                     .child(
-                        small("exposure-save", "Save and use", ButtonKind::Primary).on_click(
+                        small("exposure-save", "Save exposure", ButtonKind::Primary).on_click(
                             cx.listener(move |this, _, _, cx| this.save_exposure(group, cx)),
                         ),
                     )

@@ -11,7 +11,7 @@ mod commands;
 mod connection_changes;
 mod images;
 mod screen_groups;
-pub(crate) use screen_groups::{GroupChoice, check_exposure};
+pub(crate) use screen_groups::check_exposure;
 mod sensor_control;
 #[cfg(all(test, feature = "sim"))]
 mod tests;
@@ -352,12 +352,11 @@ impl DeviceHandler {
                 self.sync_screen_groups().await;
                 let _ = reply.send(Ok(self.screen_groups.subscribe()));
             }
-            DeviceTaskMessage::ActivateScreenGroup {
-                choice,
-                preset,
-                reply,
-            } => {
-                let _ = reply.send(self.activate_screen_group(choice, preset).await);
+            DeviceTaskMessage::FollowScreenGroup { reply } => {
+                let _ = reply.send(self.follow_screen_group().await);
+            }
+            DeviceTaskMessage::SetOwnExposure { preset, reply } => {
+                let _ = reply.send(self.set_own_exposure(preset).await);
             }
             DeviceTaskMessage::SetExposureMode { mode, reply } => {
                 let _ = reply.send(self.set_exposure_mode(mode).await);

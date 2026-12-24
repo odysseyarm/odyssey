@@ -139,6 +139,7 @@ fn answer(request: &Request, unit: FakeUnit) -> Result<Response, WireError> {
         )),
         Request::RemoveBond(_)
         | Request::WriteConfig(_)
+        | Request::WriteRegister(_)
         | Request::FlashSettings
         | Request::Reboot
         | Request::PowerOff

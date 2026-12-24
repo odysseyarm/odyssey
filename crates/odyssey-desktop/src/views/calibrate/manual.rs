@@ -39,6 +39,7 @@ use crate::components::ui::{
 use crate::components::wizard::{Icon, icon};
 use crate::hub::{Hub, HubHandle};
 use crate::runtime;
+use crate::screen_groups::{ScreenGroups, new_place, power_of};
 use crate::theme::{MOTION_FEEDBACK, Palette, palette};
 use crate::ui_state::UiStateWriter;
 use crate::views::calibrate::automatic::hand_measure::{
@@ -52,7 +53,6 @@ use crate::views::calibrate::automatic::reference::{self, Method, Unit};
 use crate::views::calibrate::automatic::screens::{
     SCREEN_COUNT, default_power, high_power_screens, read_saved_screens, screen_label,
 };
-use crate::views::calibrate::group_choice::{GroupChoice, group_choice};
 use crate::views::calibrate::screen_number_picker::screen_number_picker;
 use crate::views::device_label_in;
 use crate::workspace::{Alignment, Workspace, WorkspaceHandle};
@@ -166,10 +166,7 @@ pub(crate) struct ManualView {
     sight_saved: bool,
     /// The brightness the player ended on, when it differs from where the tracker started.
     used_brightness: Option<usize>,
-    /// The screen group this calibration belongs to, read when the fit arrives.
-    group: Option<ScreenGroup>,
-    /// The screen group the calibration goes to.
-    group_choice: Entity<GroupChoice>,
+    screen_groups: Entity<ScreenGroups>,
     use_for_group: bool,
     sight_loaded_for: Option<[u8; 6]>,
     pattern: Option<PatternDisplay>,
@@ -240,8 +237,8 @@ impl ManualView {
         let sight_below = cx.new(|cx| InputState::new(window, cx).placeholder(below));
         let sight_left = cx.new(|cx| InputState::new(window, cx).placeholder(left));
         let edge_margin = cx.new(|cx| InputState::new(window, cx).placeholder("0"));
-        let group_choice = cx.new(|cx| GroupChoice::new(window, cx));
-        cx.observe(&group_choice, |_, _, cx| cx.notify()).detach();
+        let screen_groups = cx.new(|cx| ScreenGroups::new(hub.clone(), workspace.clone(), cx));
+        cx.observe(&screen_groups, |_, _, cx| cx.notify()).detach();
         cx.on_release(Self::close_pattern).detach();
         let mut view = Self {
             hub,
@@ -263,8 +260,7 @@ impl ManualView {
             sight_left,
             sight_saved: false,
             used_brightness: None,
-            group: None,
-            group_choice,
+            screen_groups,
             use_for_group: false,
             sight_loaded_for: None,
             pattern: None,
@@ -489,11 +485,6 @@ impl ManualView {
             self.error = Some(error);
             return;
         }
-        let group = self.group_choice.read(cx);
-        if let Some(problem) = group.problem(self.screen_id, self.marker_power(), cx) {
-            self.error = Some(problem);
-            return;
-        }
         let (tx, mut rx) = mpsc::unbounded_channel();
         let Some(pattern) = pattern_window::open(
             monitor.id,
@@ -564,7 +555,6 @@ impl ManualView {
         self.placing = true;
         self.error = None;
         self.used_brightness = None;
-        self.group = None;
         self.use_for_group = false;
         self.session = Some(Session {
             device,
@@ -771,7 +761,7 @@ impl ManualView {
                         if let Some(session) = &mut this.session {
                             session.fit = Some(fit);
                         }
-                        this.read_group_preset(cx);
+                        this.note_brightness();
                     }
                     Err(error) => this.error = Some(error),
                 }
@@ -780,14 +770,9 @@ impl ManualView {
         }));
     }
 
-    /// Remembers a changed brightness and reads the preset its screen group has, so the result
-    /// page can offer the new brightness to the group.
-    fn read_group_preset(&mut self, cx: &mut Context<Self>) {
-        let (Some(live), Some(session), Some(client)) =
-            (self.live.clone(), &self.session, self.hub.read(cx).client())
-        else {
-            return;
-        };
+    /// Remembers a changed brightness, so that the other trackers on the screen can get it too.
+    fn note_brightness(&mut self) {
+        let Some(live) = &self.live else { return };
         let Live {
             brightness: Some(used),
             started_at: Some(started),
@@ -796,29 +781,35 @@ impl ManualView {
         else {
             return;
         };
-        if used == started {
-            return;
+        if used != started {
+            self.used_brightness = Some(used);
         }
-        self.used_brightness = Some(used);
-        let group = self.group_choice.read(cx);
-        // A new group has no brightness of its own to compare with.
-        let Some(group) = group.existing(self.screen_id, self.marker_power(), cx) else {
-            return;
+    }
+
+    /// The brightness that this calibration needed, when trackers on the screen don't share it yet.
+    /// `None` as well while the hub's screens aren't known.
+    fn new_shared_exposure(&self, cx: &App) -> Option<SharedExposure> {
+        let (exposure_us, gain) = brightness::LADDER[self.used_brightness?];
+        let groups = self.screen_groups.read(cx);
+        groups.screens()?;
+        // With other markers, the screen starts over like a new one. A new one shares its exposure
+        // with the screens that have the same markers.
+        let same_markers = |group: &&ScreenGroup| {
+            power_of(group) == self.marker_power() && !group.screen_ids.is_empty()
         };
-        let tracker = client.device(session.device.clone());
-        let read = runtime::spawn(async move {
-            let mut updates = tracker.subscribe_screen_groups().await.ok()?;
-            let reply = updates.next().await?.ok()?;
-            reply.groups.into_iter().find(|other| other.id == group)
-        });
-        cx.spawn(async move |this, cx| {
-            let group = read.await.ok().flatten();
-            let _ = this.update(cx, |this, cx| {
-                this.group = group;
-                cx.notify();
-            });
+        let place = groups
+            .group_with(self.screen_id)
+            .filter(same_markers)
+            .or_else(|| groups.groups().iter().find(same_markers));
+        let now = place
+            .and_then(|group| group.preset.as_ref())
+            .map(|preset| (preset.exposure_us, preset.gain));
+        (now != Some((exposure_us.into(), gain.into()))).then(|| SharedExposure {
+            exposure_us,
+            gain,
+            place: place.map(|group| (group.id, group.name.clone())),
+            now,
         })
-        .detach();
     }
 
     /// Moves the tracker `step` rungs along the brightness scale.
@@ -850,6 +841,34 @@ impl ManualView {
                 });
             }
         });
+    }
+
+    /// What saving does with the changed brightness. The first screen with its markers gets it. Later
+    /// it would change every tracker on the screens that share it, so that is up to the person.
+    fn shared_exposure_choice(&self, shared: &SharedExposure, cx: &Context<Self>) -> Div {
+        let used = format!("You used {} µs, gain {}.", shared.exposure_us, shared.gain);
+        let block = div().flex().flex_col().gap_2();
+        let Some((_, place)) = &shared.place else {
+            return block.child(format!(
+                "{used} Saving sets this for every tracker on {}.",
+                screen_label(self.screen_id)
+            ));
+        };
+        let now = match shared.now {
+            Some((exposure_us, gain)) => {
+                format!("Trackers on {place} share {exposure_us} µs, gain {gain}.")
+            }
+            None => format!("Trackers on {place} have no shared exposure yet."),
+        };
+        block.child(format!("{used} {now}")).child(
+            Checkbox::new("manual-use-for-group")
+                .label("Also use this for every tracker there")
+                .checked(self.use_for_group)
+                .on_click(cx.listener(|this, checked, _, cx| {
+                    this.use_for_group = *checked;
+                    cx.notify();
+                })),
+        )
     }
 
     fn close_pattern(&mut self, cx: &mut App) {
@@ -887,25 +906,15 @@ impl ManualView {
         let writer = cx.global::<UiStateWriter>().clone();
         let mut fit = fit.clone();
         fit.screen.marker_power = self.marker_power();
-        let group = self
-            .use_for_group
-            .then_some(self.used_brightness)
-            .flatten()
-            .zip(self.group.as_ref())
-            .map(|(rung, group)| {
-                let (exposure_us, gain) = brightness::LADDER[rung];
-                (
-                    group.id,
-                    TrackingExposurePreset {
-                        exposure_us: u32::from(exposure_us),
-                        gain: u32::from(gain),
-                    },
-                )
-            });
-        let placement = self
-            .group_choice
-            .read(cx)
-            .placement(screen_id, self.marker_power(), cx);
+        let shared = self.new_shared_exposure(cx).and_then(|shared| {
+            (shared.place.is_none() || self.use_for_group).then_some((
+                shared.place.map(|(id, _)| id),
+                TrackingExposurePreset {
+                    exposure_us: u32::from(shared.exposure_us),
+                    gain: u32::from(shared.gain),
+                },
+            ))
+        });
         self.saving = true;
         self.error = None;
         let pending = runtime::spawn(async move {
@@ -913,24 +922,24 @@ impl ManualView {
                 .save_aim_calibration(screen_id, &fit.screen, with_zero.then_some(&fit.zero))
                 .await
                 .map_err(|error| error.to_string())?;
-            if let Some((placement, name)) = placement {
-                placement.send(&client).await.map_err(|error| {
-                    format!(
-                        "The calibration is saved, but {} didn't go to {name}. {error} Save again, or change its group on Screens.",
-                        screen_label(screen_id)
-                    )
-                })?;
-            }
             if let Err(error) = writer
                 .update(move |state| state.remember_calibration_screen(display.link(screen_id)))
                 .await
             {
                 tracing::warn!("Could not remember the calibrated display: {error:?}");
             }
-            if let Some((group, preset)) = group
-                && let Err(error) = tracker.activate_screen_group(group, Some(preset)).await
-            {
-                tracing::warn!(%error, "Could not save the brightness for the screen group");
+            if let Some((place, preset)) = shared {
+                let place = match place {
+                    Some(place) => Some(place),
+                    None => new_place(&client, screen_id).await,
+                };
+                if let Some(place) = place {
+                    if let Err(error) = client.set_group_exposure(place, preset).await {
+                        tracing::warn!(%error, "Could not save the brightness for the screen");
+                    }
+                } else {
+                    tracing::warn!("The hub did not take in the new screen in time");
+                }
             }
             Ok(())
         });
@@ -956,6 +965,16 @@ impl ManualView {
         })
         .detach();
     }
+}
+
+/// A brightness to share with every tracker on the screen.
+struct SharedExposure {
+    exposure_us: u16,
+    gain: u8,
+    /// The group that has the screen already, and its name.
+    place: Option<(u32, String)>,
+    /// What trackers there share now.
+    now: Option<(u32, u32)>,
 }
 
 impl Render for ManualView {
@@ -1008,23 +1027,9 @@ impl Render for ManualView {
                         "Quality: Poor. You can save it, but it may aim off. Repeat it with steadier holds, different distances, and all six markers in view."
                     }
                 };
-                let group_choice = self.used_brightness.zip(self.group.as_ref()).and_then(
-                    |(rung, group)| {
-                        let (exposure_us, gain) = brightness::LADDER[rung];
-                        let saved = group.preset.as_ref()?;
-                        (saved.exposure_us != u32::from(exposure_us)
-                            || saved.gain != u32::from(gain))
-                        .then(|| {
-                            (
-                                format!(
-                                    "You used {exposure_us} µs, gain {gain}. The {} group has {} µs, gain {}.",
-                                    group.name, saved.exposure_us, saved.gain
-                                ),
-                                format!("Also use this brightness for the {} group", group.name),
-                            )
-                        })
-                    },
-                );
+                let brightness = self
+                    .new_shared_exposure(cx)
+                    .map(|shared| self.shared_exposure_choice(&shared, cx));
                 panel = panel
                     .child(format!(
                         "Screen fit: {:.1} mm RMS across six markers and 12 aims.",
@@ -1034,26 +1039,10 @@ impl Render for ManualView {
                         "Aim check: {:.1} mm RMS from the three dots left out of the fit.",
                         fit.validation_mm
                     ))
-                    .child(quality)
-                    .children(
-                        self.group_choice
-                            .read(cx)
-                            .name(self.screen_id, self.marker_power(), cx)
-                            .map(|group| format!("Group: {group}")),
-                    );
+                    .child(quality);
                 if fit.quality >= Quality::Poor {
                     panel = panel
-                    .children(group_choice.map(|(text, label)| {
-                        div().flex().flex_col().gap_2().child(text).child(
-                            Checkbox::new("manual-use-for-group")
-                                .label(label)
-                                .checked(self.use_for_group)
-                                .on_click(cx.listener(|this, checked, _, cx| {
-                                    this.use_for_group = *checked;
-                                    cx.notify();
-                                })),
-                        )
-                    }))
+                    .children(brightness)
                     .child(
                         button(
                             "manual-accept-zero",
@@ -1182,25 +1171,18 @@ impl ManualView {
             ))
     }
 
-    /// How the markers are wired, the group their screen goes to, and where they sit.
+    /// How the markers are wired and where they sit.
     fn markers_card(&self, p: &Palette, cx: &Context<Self>) -> Div {
         let view = cx.entity();
         card(p)
             .gap_4()
-            .child(card_title(p, "2. Markers and screen group"))
+            .child(card_title(p, "2. Markers"))
             .child(marker_power_choice(p, self.marker_power(), move |power, cx| {
                 view.update(cx, |this, cx| {
                     this.power_choice = Some(power);
                     cx.notify();
                 });
             }))
-            .child(group_choice(
-                &self.group_choice,
-                self.screen_id,
-                self.marker_power(),
-                p,
-                cx,
-            ))
             .child(
                 field("Gap from the picture to the marker case (mm)", &self.edge_margin).child(
                     div().text_sm().text_color(p.fg_muted).child(

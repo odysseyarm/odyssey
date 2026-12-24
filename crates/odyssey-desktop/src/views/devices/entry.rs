@@ -16,8 +16,10 @@ const LOW_BATTERY: u8 = 15;
 pub(super) struct Entry {
     pub(super) uuid: [u8; 6],
     pub(super) name: String,
-    pub(super) group: Option<u32>,
-    pub(super) group_name: String,
+    /// The screen groups it is on.
+    pub(super) groups: Vec<u32>,
+    /// The screens it uses.
+    pub(super) place: String,
     /// Where the tracker takes its exposure from. `None` until the hub has said.
     pub(super) exposure: Option<ExposureMode>,
     /// Percent, and whether it is charging.
@@ -31,8 +33,8 @@ pub(super) struct Entry {
 
 pub(super) const fn exposure_name(mode: ExposureMode) -> &'static str {
     match mode {
-        ExposureMode::Group => "From group",
-        ExposureMode::Fixed => "From tracker",
+        ExposureMode::Group => "Shared",
+        ExposureMode::Fixed => "Custom",
         ExposureMode::Auto => "Auto",
     }
 }
@@ -56,7 +58,6 @@ impl Entry {
         update: Option<UpdateNote>,
     ) -> Self {
         let reply = groups.view(device.uuid);
-        let group = reply.and_then(|reply| reply.active_group);
         let battery = batteries.get(&device.uuid).copied();
         let has_screens = groups
             .groups()
@@ -75,11 +76,11 @@ impl Entry {
             .or_else(|| {
                 groups
                     .view_failed(device.uuid)
-                    .then_some("Couldn't read its group")
+                    .then_some("Couldn't read its screen")
             })
             .or_else(|| {
-                (has_screens && reply.is_some() && group.is_none())
-                    .then_some("Not following a group")
+                (has_screens && reply.is_some_and(|reply| reply.active_group.is_none()))
+                    .then_some("Not aiming at any screen")
             })
             .or_else(|| {
                 battery
@@ -89,10 +90,10 @@ impl Entry {
         Self {
             uuid: device.uuid,
             name: device_name_in(device, devices),
-            group,
-            group_name: group
-                .and_then(|id| groups.groups().iter().find(|group| group.id == id))
-                .map_or_else(String::new, |group| group.name.clone()),
+            groups: groups.groups_of(device.uuid),
+            place: groups
+                .place(device.uuid)
+                .map_or_else(String::new, |place| place.name.clone()),
             exposure: reply.map(|reply| {
                 if reply.presets_supported {
                     ExposureMode::try_from(reply.exposure_mode).unwrap_or_default()
@@ -116,7 +117,7 @@ impl Entry {
             &[
                 &self.name,
                 &format_address(self.uuid),
-                &self.group_name,
+                &self.place,
                 self.exposure.map_or("", exposure_name),
                 self.transport,
                 self.problem.as_deref().unwrap_or_default(),
@@ -140,7 +141,7 @@ impl Filter {
         match self {
             Self::All => true,
             Self::Problems => entry.problem.is_some(),
-            Self::Group(id) => entry.group == Some(id),
+            Self::Group(id) => entry.groups.contains(&id),
         }
     }
 }
@@ -164,8 +165,8 @@ mod tests {
         Entry {
             uuid: [0, 0, 0, 0, 0, id],
             name: name.into(),
-            group: Some(group),
-            group_name: format!("Bay {group}"),
+            groups: vec![group],
+            place: format!("Bay {group}"),
             exposure: Some(if id == 3 {
                 ExposureMode::Auto
             } else {

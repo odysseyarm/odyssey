@@ -12,7 +12,7 @@ use crate::views::calibrate::automatic::kind::SizeOrigin;
 use crate::views::calibrate::automatic::quality::disagreement_message;
 use crate::views::calibrate::automatic::screens::screen_label;
 use crate::views::calibrate::automatic::ui::{act, info_note, plain_details};
-use crate::views::calibrate::automatic::wizard::{Undone, Wizard};
+use crate::views::calibrate::automatic::wizard::Wizard;
 
 /// The camera and the declared size disagree: what that means and what to do.
 pub(super) fn disagreement_notice(
@@ -143,19 +143,12 @@ pub(super) fn replaces_notice(p: &Palette, screen: &str) -> Div {
 }
 
 /// An undone save left the screen as it was.
-pub(super) fn undone_notice(p: &Palette, undone: &Undone) -> Div {
-    let screen = screen_label(undone.screen_id);
-    let text = format!("{screen} has its earlier calibration back. The new one isn't saved.");
-    let (kind, text) = match &undone.group_error {
-        None => (AlertKind::Info, text),
-        Some(error) => (
-            AlertKind::Warning,
-            format!(
-                "{text} Its screen group didn't change back. {error} You can change it on Screens."
-            ),
-        ),
-    };
-    div().child(alert(kind, p, div().text_base().child(text)))
+pub(super) fn undone_notice(p: &Palette, screen: u8) -> Div {
+    let text = format!(
+        "{} has its earlier calibration back. The new one isn't saved.",
+        screen_label(screen)
+    );
+    div().child(alert(AlertKind::Info, p, div().text_base().child(text)))
 }
 
 pub(super) fn save_error(p: &Palette, error: &str) -> Div {

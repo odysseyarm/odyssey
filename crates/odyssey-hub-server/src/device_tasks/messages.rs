@@ -89,9 +89,13 @@ pub(crate) enum DeviceTaskMessage {
     },
     SubscribeAims(Reply<watch::Receiver<super::tracking::AimView>>),
     SubscribeScreenGroups(Reply<watch::Receiver<odyssey_hub_server_interface::ScreenGroupsReply>>),
-    ActivateScreenGroup {
-        choice: super::handler::GroupChoice,
-        preset: Option<odyssey_hub_common::config::ScreenExposurePreset>,
+    /// Brings the tracker in line with its group. Its screens have to be checked again.
+    FollowScreenGroup {
+        reply: Reply<()>,
+    },
+    /// Gives the tracker an exposure and gain of its own.
+    SetOwnExposure {
+        preset: odyssey_hub_common::config::ScreenExposurePreset,
         reply: Reply<()>,
     },
     SetExposureMode {

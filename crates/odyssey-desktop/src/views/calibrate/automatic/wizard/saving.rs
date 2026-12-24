@@ -7,19 +7,15 @@ use gpui::Context;
 use odyssey_autocalib::session::{
     Correction, load_calibration, restore, save_calibration, save_correction,
 };
-use odyssey_common::{MarkerPower, ScreenCalibration};
-use odyssey_hub_client::client::Client;
+use odyssey_common::ScreenCalibration;
 use odyssey_hub_common::config::{self, MonitorDisplayKind, MonitorScreen, UiState};
-use odyssey_hub_server_interface::place_screen_request::To;
 
 #[cfg(all(test, feature = "sim"))]
 mod tests;
 
-use super::{SavedInfo, Stage, Undone, Wizard};
+use super::{SavedInfo, Stage, Wizard};
 use crate::components::screen_picker::MonitorInfo;
-use crate::hub::HubHandle;
 use crate::runtime;
-use crate::screen_groups::{Placement, Regrouped};
 use crate::ui_state::UiStateWriter;
 use crate::views::calibrate::automatic::kind::DisplayKind;
 use crate::views::calibrate::automatic::screens::{SCREEN_COUNT, read_saved_screens};
@@ -142,39 +138,6 @@ async fn undo_save(
     Ok(read_saved_screens().await)
 }
 
-const NO_HUB: &str = "Odyssey isn't connected to its hub.";
-
-/// Puts the saved screen in its group. `before` are the groups that had it. The calibration stays
-/// saved when this fails.
-async fn place(
-    placement: Placement,
-    before: Vec<u32>,
-    client: Option<Client>,
-) -> Result<Option<Regrouped>, String> {
-    let client = client.ok_or(NO_HUB)?;
-    let added = matches!(placement.to, Some(To::NewGroup(_)));
-    let to = placement.send(&client).await.map_err(|error| {
-        tracing::warn!(%error, "Could not put the screen in its group");
-        error.to_string()
-    })?;
-    Ok(to.map(|to| Regrouped { before, to, added }))
-}
-
-/// Puts the screen back in the groups it had before the save.
-async fn undo_place(
-    regrouped: Regrouped,
-    screen_id: u8,
-    power: MarkerPower,
-    client: Option<Client>,
-) -> Result<(), String> {
-    let client = client.ok_or(NO_HUB)?;
-    let undone = regrouped.undo(screen_id, power, &client).await;
-    undone.map_err(|error| {
-        tracing::warn!(%error, "Could not put the screen back in its groups");
-        error.to_string()
-    })
-}
-
 impl Wizard {
     /// Asks where to save the latest attempt's diagnostic bundle, then has the
     /// camera thread write it. Nothing is written unless the user picks a place.
@@ -239,29 +202,12 @@ impl Wizard {
             ..finished.outcome(self.use_measured).calibration.clone()
         };
         let session = self.session;
-        let placement = self
-            .group_choice
-            .read(cx)
-            .placement(screen_id, self.marker_power(), cx);
-        let before = self.group_choice.read(cx).groups_with(screen_id, cx);
-        let client = cx.global::<HubHandle>().0.read(cx).client();
-        let write = write_calibration(
+        let write = runtime::spawn(write_calibration(
             calibration,
             screen_id,
             remember,
             self.ui_state_writer.clone(),
-        );
-        let write = runtime::spawn(async move {
-            let written = write.await?;
-            let (group, regrouped) = match placement {
-                None => (None, None),
-                Some((placement, name)) => match place(placement, before, client).await {
-                    Ok(regrouped) => (Some(Ok(name)), regrouped),
-                    Err(error) => (Some(Err(error)), None),
-                },
-            };
-            Ok::<_, eros::ErrorUnion>((written, group, regrouped))
-        });
+        ));
         self.save_task = Some(cx.spawn(async move |this, cx| {
             let written = write
                 .await
@@ -273,7 +219,7 @@ impl Wizard {
                     return;
                 }
                 match written {
-                    Ok((written, group, regrouped)) => {
+                    Ok(written) => {
                         let remembered_before = this.remembered_screen;
                         if let Some(monitor) = key {
                             this.remembered_screen = Some(screen_id);
@@ -286,8 +232,6 @@ impl Wizard {
                             path: written.path,
                             replaced: written.replaced,
                             remembered_before,
-                            group,
-                            regrouped,
                         });
                         this.set_stage(Stage::Saved, cx);
                     }
@@ -308,13 +252,12 @@ impl Wizard {
         if self.saving {
             return;
         }
-        let Some((screen_id, replaced, remembered_before, regrouped)) =
+        let Some((screen_id, replaced, remembered_before)) =
             self.saved_to.as_ref().and_then(|saved| {
                 Some((
                     saved.screen_id,
                     saved.replaced.clone()?,
                     saved.remembered_before,
-                    saved.regrouped.clone(),
                 ))
             })
         else {
@@ -325,18 +268,7 @@ impl Wizard {
         cx.notify();
         let session = self.session;
         let displays = replaced.displays.clone();
-        let client = cx.global::<HubHandle>().0.read(cx).client();
-        let power = replaced.correction.previous.marker_power;
-        let undo = undo_save(replaced, self.ui_state_writer.clone());
-        let undo = runtime::spawn(async move {
-            let screens = undo.await?;
-            // The hub needs the earlier calibration first, in case its marker power was different.
-            let group_error = match regrouped {
-                None => None,
-                Some(regrouped) => undo_place(regrouped, screen_id, power, client).await.err(),
-            };
-            Ok::<_, eros::ErrorUnion>((screens, group_error))
-        });
+        let undo = runtime::spawn(undo_save(replaced, self.ui_state_writer.clone()));
         self.save_task = Some(cx.spawn(async move |this, cx| {
             let undone = undo
                 .await
@@ -348,17 +280,14 @@ impl Wizard {
                 }
                 this.saving = false;
                 match undone {
-                    Ok((screens, group_error)) => {
+                    Ok(screens) => {
                         if let Some(displays) = displays {
                             displays.put_back(&mut this.ui_state);
                             this.remembered_screen = remembered_before;
                         }
                         this.saved = screens;
                         this.saved_to = None;
-                        this.undone = Some(Undone {
-                            screen_id,
-                            group_error,
-                        });
+                        this.undone = Some(screen_id);
                         this.set_stage(Stage::Review, cx);
                     }
                     Err(e) => {

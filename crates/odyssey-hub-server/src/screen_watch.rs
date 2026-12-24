@@ -17,6 +17,8 @@ use odyssey_hub_common::config::{
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
+use crate::look_alikes::calibrated_screens;
+
 pub(crate) static CALIBRATION_WRITE_LOCK: Mutex<()> = Mutex::const_new(());
 
 const SLOTS: usize = odyssey_common::MAX_SCREEN_ID as usize + 1;
@@ -121,19 +123,16 @@ impl ScreenCalibrationWatcher {
     }
 }
 
-/// Reads the calibration files now, for a caller that can't wait for the watcher.
-pub(crate) async fn reload(dir: &Path, target: &ArcSwap<Calibrations>) {
-    let _write_guard = CALIBRATION_WRITE_LOCK.lock().await;
-    let (kept_previous, _) = load_into(dir, target).await;
-    log_reload(&target.load(), &Reload { kept_previous });
-}
-
 /// Returns the screens that kept their previous calibration, and whether any file is unreadable.
 /// The caller holds [`CALIBRATION_WRITE_LOCK`].
 async fn load_into(dir: &Path, target: &ArcSwap<Calibrations>) -> (Vec<u8>, bool) {
     let loaded = screen_calibrations_from_dir_async(dir).await;
     let (merged, kept_previous) = merge(&target.load(), &loaded);
-    target.store(Arc::new(merged));
+    let merged = Arc::new(merged);
+    // Comparing the screens takes a while the first time. Do it here, so no tracker waits for it.
+    let screens = Arc::clone(&merged);
+    let _ = tokio::task::spawn_blocking(move || calibrated_screens(&screens)).await;
+    target.store(merged);
     (kept_previous, !loaded.corrupted_screens.is_empty())
 }
 
@@ -272,15 +271,6 @@ mod tests {
 
     /// Starts a watcher over `dir` and an empty published set, the way
     /// `run_server` does with its initial load.
-    #[tokio::test]
-    async fn a_reload_does_not_wait_for_the_watcher() {
-        let dir = TempDir::new("reload");
-        let target = ArcSwap::from_pointee(Calibrations::new());
-        save(&dir.0, 3, 2.0);
-        reload(&dir.0, &target).await;
-        assert_eq!(scale_of(&target.load(), 3), Some(2.0));
-    }
-
     async fn start(dir: &TempDir) -> (ScreenCalibrationWatcher, Arc<ArcSwap<Calibrations>>) {
         let watcher = ScreenCalibrationWatcher::new(dir.0.clone()).await;
         let loaded = screen_calibrations_from_dir_async(&dir.0).await;
