@@ -601,9 +601,9 @@ impl HomeView {
     ) -> AnyElement {
         let hub_connected = self.hub.read(cx).client.is_some();
         let tracker_status = TrackerStatus::of(device, hub_connected);
-        let badge = self
-            .screen_groups
-            .read(cx)
+        let groups = self.screen_groups.read(cx);
+        let own_group = groups.own_group(uuid).map(|_| ui::badge(p, "Own group"));
+        let own_exposure = groups
             .exposure_override(uuid)
             .and_then(|mode| override_badge(p, mode));
         let label = label.unwrap_or_else(|| format!("Tracker ({})", format_address(uuid)));
@@ -673,7 +673,8 @@ impl HomeView {
                     .text_sm()
                     .text_color(p.fg)
                     .child(label)
-                    .children(badge),
+                    .children(own_group)
+                    .children(own_exposure),
             )
             .child(
                 status(tracker_status.color(p), state)

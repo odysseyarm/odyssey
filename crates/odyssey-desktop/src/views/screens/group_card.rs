@@ -27,6 +27,7 @@ impl ScreensView {
     ) -> Div {
         let id = group.id;
         let in_use = self.groups.read(cx).active() == Some(id);
+        let trackers = self.groups.read(cx).followers(id).count();
         let followed = reply.filter(|reply| reply.active_group == Some(id));
         let preset = group
             .preset
@@ -58,7 +59,7 @@ impl ScreensView {
                             .text_color(p.fg_strong)
                             .child(group.name.clone()),
                     )
-                    .children(in_use.then(|| ui::badge(p, "In use"))),
+                    .children(usage(in_use, trackers).map(|usage| ui::badge(p, usage))),
             )
             .child(div().text_sm().text_color(p.fg_muted).child(summary))
             .child(self.followers(id, p, cx))
@@ -244,6 +245,17 @@ impl ScreensView {
     }
 }
 
+/// Whether trackers use a group. More than one can be in use at once, because a tracker can always
+/// use its own. `shared` is the group of every tracker without one.
+fn usage(shared: bool, trackers: usize) -> Option<String> {
+    match (shared, trackers) {
+        (true, _) => Some("In use".to_owned()),
+        (false, 0) => None,
+        (false, 1) => Some("In use by 1 tracker".to_owned()),
+        (false, _) => Some(format!("In use by {trackers} trackers")),
+    }
+}
+
 /// What removing a group changed besides the group.
 fn removed_effect(followed: bool, left_out: &[String]) -> Option<String> {
     let moved = followed.then(|| "Its trackers switched to another group.".to_owned());
@@ -263,7 +275,16 @@ fn removed_effect(followed: bool, left_out: &[String]) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::removed_effect;
+    use super::{removed_effect, usage};
+
+    #[test]
+    fn a_group_that_only_some_trackers_use_is_in_use_too() {
+        assert_eq!(usage(true, 0).as_deref(), Some("In use"));
+        assert_eq!(usage(true, 3).as_deref(), Some("In use"));
+        assert_eq!(usage(false, 0), None);
+        assert_eq!(usage(false, 1).as_deref(), Some("In use by 1 tracker"));
+        assert_eq!(usage(false, 2).as_deref(), Some("In use by 2 trackers"));
+    }
 
     #[test]
     fn a_removed_group_says_what_else_changed() {

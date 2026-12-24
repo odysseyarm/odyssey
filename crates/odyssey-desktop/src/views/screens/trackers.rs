@@ -40,11 +40,7 @@ impl ScreensView {
     /// How many connected trackers use `group`, and the way to them on Devices.
     pub(super) fn followers(&self, group: u32, p: &Palette, cx: &mut Context<Self>) -> Div {
         let groups = self.groups.read(cx);
-        let followers: Vec<[u8; 6]> = groups
-            .views()
-            .filter(|(_, reply)| reply.active_group == Some(group))
-            .map(|(uuid, _)| uuid)
-            .collect();
+        let followers: Vec<[u8; 6]> = groups.followers(group).collect();
         let own = followers
             .iter()
             .filter(|uuid| groups.exposure_override(**uuid).is_some())

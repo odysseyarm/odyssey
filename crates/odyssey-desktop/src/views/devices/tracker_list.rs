@@ -38,6 +38,21 @@ const SINGLE_GROUP: usize = 2;
 const BATTERY_WIDTH: f32 = 60.;
 const TRANSPORT_WIDTH: f32 = 76.;
 
+/// What a tracker's choice of group does when everyone switches. The two choices can lead to the same
+/// group now, and only differ then.
+fn group_meaning(own: Option<&str>, shared: Option<&str>) -> Option<String> {
+    let shared = shared?;
+    Some(match own {
+        None => format!("Uses {shared} now, and switches when you switch everyone."),
+        Some(own) if own == shared => format!(
+            "Always uses {own}. Everyone uses it now too, but this tracker stays when you switch everyone."
+        ),
+        Some(own) => {
+            format!("Always uses {own}, even when you switch everyone. Everyone uses {shared} now.")
+        }
+    })
+}
+
 impl DevicesView {
     /// Why no update can be offered. It comes last, because everything else still works.
     pub(super) fn updates_unavailable(
@@ -334,8 +349,14 @@ impl DevicesView {
         let warned = entry.problem.is_some();
         let mark = entry.problem.or(entry.note).or_else(|| {
             // The narrow list has no exposure column.
-            let mode = own_exposure.filter(|_| compact)?;
-            Some(exposure_name(mode).to_owned())
+            let exposure = own_exposure.filter(|_| compact);
+            // One short mark leaves room for the name.
+            let mark = match (entry.own_group, exposure) {
+                (true, Some(_)) => "Own settings",
+                (true, None) => "Own group",
+                (false, exposure) => exposure_name(exposure?),
+            };
+            Some(mark.to_owned())
         });
         let column = |width: f32| div().w(px(width)).flex_none().truncate();
         let label = SharedString::from(entry.name);
@@ -398,7 +419,11 @@ impl DevicesView {
             )
             .child(
                 column(GROUP_WIDTH)
-                    .text_color(p.fg_muted)
+                    .text_color(if entry.own_group {
+                        p.info_ink
+                    } else {
+                        p.fg_muted
+                    })
                     .child(entry.group_name),
             )
             .when(!compact, |row| {
@@ -571,6 +596,13 @@ impl DevicesView {
         let error = reply.and_then(|reply| reply.apply_error.clone());
         let known = reply.is_some();
         let own = reply.and_then(|reply| reply.own_group);
+        let name = |id: Option<u32>| {
+            let groups = self.groups.read(cx).groups();
+            let group = groups.iter().find(|group| Some(group.id) == id)?;
+            Some(group.name.as_str())
+        };
+        let shared = name(self.groups.read(cx).active());
+        let meaning = group_meaning(name(own), shared);
         let groups = self.group_buttons("follow-group", Some((uuid, own)), p, cx);
         // With one group, there is nothing to choose.
         let offers_groups =
@@ -602,6 +634,9 @@ impl DevicesView {
                             .gap_2()
                             .child(div().text_sm().child("Screen group"))
                             .child(div().flex().flex_wrap().gap_1().children(groups))
+                            .children(meaning.map(|meaning| {
+                                div().text_xs().text_color(p.fg_muted).child(meaning)
+                            }))
                             .children(
                                 error.map(|error| ui::alert(ui::AlertKind::Warning, p, error)),
                             )
@@ -622,5 +657,29 @@ impl DevicesView {
             .small()
             .disabled(self.pairing)
             .on_click(cx.listener(|this, _, _, cx| this.open_pairing(cx)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::group_meaning;
+
+    #[test]
+    fn choosing_the_group_everyone_uses_says_that_the_tracker_stays() {
+        assert_eq!(
+            group_meaning(None, Some("Bay 1")).as_deref(),
+            Some("Uses Bay 1 now, and switches when you switch everyone.")
+        );
+        assert_eq!(
+            group_meaning(Some("Bay 1"), Some("Bay 1")).as_deref(),
+            Some(
+                "Always uses Bay 1. Everyone uses it now too, but this tracker stays when you switch everyone."
+            )
+        );
+        assert_eq!(
+            group_meaning(Some("Bay 2"), Some("Bay 1")).as_deref(),
+            Some("Always uses Bay 2, even when you switch everyone. Everyone uses Bay 1 now.")
+        );
+        assert_eq!(group_meaning(None, None), None, "nothing to use yet");
     }
 }

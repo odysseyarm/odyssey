@@ -18,6 +18,8 @@ pub(super) struct Entry {
     pub(super) name: String,
     pub(super) group: Option<u32>,
     pub(super) group_name: String,
+    /// The tracker always uses its group, and stays when everyone else switches.
+    pub(super) own_group: bool,
     /// Where the tracker takes its exposure from. `None` until the hub has said.
     pub(super) exposure: Option<ExposureMode>,
     /// Percent, and whether it is charging.
@@ -93,6 +95,7 @@ impl Entry {
             group_name: group
                 .and_then(|id| groups.groups().iter().find(|group| group.id == id))
                 .map_or_else(String::new, |group| group.name.clone()),
+            own_group: group.is_some() && groups.own_group(device.uuid) == group,
             exposure: reply.map(|reply| {
                 if reply.presets_supported {
                     ExposureMode::try_from(reply.exposure_mode).unwrap_or_default()
@@ -166,6 +169,7 @@ mod tests {
             name: name.into(),
             group: Some(group),
             group_name: format!("Bay {group}"),
+            own_group: false,
             exposure: Some(if id == 3 {
                 ExposureMode::Auto
             } else {

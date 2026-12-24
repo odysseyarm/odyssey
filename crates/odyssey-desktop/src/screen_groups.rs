@@ -288,6 +288,23 @@ impl ScreenGroups {
         self.list.as_ref()?.active_group
     }
 
+    /// The connected trackers that use `group` now.
+    pub(crate) fn followers(&self, group: u32) -> impl Iterator<Item = [u8; 6]> {
+        self.views()
+            .filter(move |(_, reply)| reply.active_group == Some(group))
+            .map(|(uuid, _)| uuid)
+    }
+
+    /// The group a tracker always uses, when it has one of its own. Connected or not.
+    pub(crate) fn own_group(&self, uuid: [u8; 6]) -> Option<u32> {
+        self.list
+            .as_ref()?
+            .own_groups
+            .iter()
+            .find(|own| own.uuid == uuid)
+            .map(|own| own.group)
+    }
+
     /// The trackers that always use `group`, connected or not.
     pub(crate) fn own_followers(&self, group: u32) -> Vec<[u8; 6]> {
         self.list
