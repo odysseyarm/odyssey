@@ -14,6 +14,8 @@
 //! Every step that finds too little or too much evidence is an error, so a doubtful
 //! calibration is never returned.
 
+use std::collections::BTreeSet;
+
 use nalgebra::{
     DMatrix, DVector, Matrix3, Point2, Point3, Rotation3, UnitQuaternion, Vector2, Vector3,
 };
@@ -153,65 +155,134 @@ impl PhoneFit {
 /// together or don't fit one flat screen, when they don't show exactly six markers, or when
 /// the result would not be accurate enough.
 pub fn solve(size_m: [f64; 2], photos: &[Photo]) -> Result<PhoneFit, PhoneError> {
-    if !size_m.iter().all(|s| s.is_finite() && *s > 0.0) {
-        return Err(PhoneError::Size);
-    }
-    let unreadable = PhoneError::Inconsistent {
-        miss_px: f64::INFINITY,
-    };
-    let views: Vec<View> = photos
-        .iter()
-        .map(|photo| View::new(size_m, photo))
-        .collect::<Option<_>>()
-        .ok_or(unreadable)?;
-    let spread_deg = spread_deg(size_m, &views);
-    if spread_deg < MIN_SPREAD_DEG {
-        return Err(PhoneError::TooClose {
-            degrees: spread_deg,
-        });
+    let survey = Survey::new(size_m, photos)?;
+    survey.measure(survey.markers()?)
+}
+
+/// What photos of one screen show together, before six of the lights are taken for the markers.
+///
+/// Usually [`solve`] is enough. When another light looks like a marker, a person can pick the
+/// six from [`Survey::lights`] instead.
+#[derive(Debug, Clone)]
+pub struct Survey {
+    size_m: [f64; 2],
+    fit: Fit,
+    cameras: DVector<f64>,
+    points: Vec<tracks::MeetingPoint>,
+    /// The six that [`tracks::six_alike`] finds among `points`.
+    six: Result<[usize; MARKER_PATTERN_LEN], PhoneError>,
+    spread_deg: f64,
+}
+
+impl Survey {
+    /// Finds where the photos were taken from and which lights stay in place near the glass.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PhoneError`] when the size is unusable, or when the photos were taken too close
+    /// together or don't fit one flat screen.
+    pub fn new(size_m: [f64; 2], photos: &[Photo]) -> Result<Self, PhoneError> {
+        if !size_m.iter().all(|s| s.is_finite() && *s > 0.0) {
+            return Err(PhoneError::Size);
+        }
+        let unreadable = PhoneError::Inconsistent {
+            miss_px: f64::INFINITY,
+        };
+        let views: Vec<View> = photos
+            .iter()
+            .map(|photo| View::new(size_m, photo))
+            .collect::<Option<_>>()
+            .ok_or(unreadable)?;
+        let spread_deg = spread_deg(size_m, &views);
+        if spread_deg < MIN_SPREAD_DEG {
+            return Err(PhoneError::TooClose {
+                degrees: spread_deg,
+            });
+        }
+
+        let mut fit = Fit {
+            views,
+            markers: Vec::new(),
+            dot_sd: DOT_SD_PX,
+        };
+        let cameras = fit.run();
+        let miss_px = fit.typical_dot_miss(&cameras);
+        let long_side = photos.iter().map(long_side).fold(f64::INFINITY, f64::min);
+        // Comparisons with NaN are false, so a miss that is not a number fails too.
+        let flat = miss_px <= MAX_DOT_SD * long_side;
+        if !flat {
+            return Err(PhoneError::Inconsistent { miss_px });
+        }
+        fit.dot_sd = miss_px.max(DOT_SD_PX);
+
+        let points = tracks::meeting_points(photos, &fit, &cameras, size_m[1]);
+        Ok(Self {
+            size_m,
+            six: tracks::six_alike(photos, &points),
+            fit,
+            cameras,
+            points,
+            spread_deg,
+        })
     }
 
-    let mut fit = Fit {
-        views,
-        markers: Vec::new(),
-        dot_sd: DOT_SD_PX,
-    };
-    let cameras = fit.run();
-    let miss_px = fit.typical_dot_miss(&cameras);
-    let long_side = photos.iter().map(long_side).fold(f64::INFINITY, f64::min);
-    // Comparisons with NaN are false, so a miss that is not a number fails too.
-    let flat = miss_px <= MAX_DOT_SD * long_side;
-    if !flat {
-        return Err(PhoneError::Inconsistent { miss_px });
+    /// The lights that stay in place near the glass: which light of each photo each one is, as an
+    /// index into [`Photo::lights`].
+    pub fn lights(&self) -> impl ExactSizeIterator<Item = &[Option<usize>]> {
+        self.points.iter().map(|point| &*point.lights)
     }
-    fit.dot_sd = miss_px.max(DOT_SD_PX);
 
-    let points = tracks::meeting_points(photos, &fit, &cameras, size_m[1]);
-    fit.markers = tracks::six_alike(photos, &points)?;
-    let start = cameras.resize_vertically(fit.unknowns(), 0.0);
-    let unknowns = fit.run_from(start);
-
-    let error_m = fit.marker_error(&unknowns);
-    let accurate = error_m <= MAX_ERROR_M;
-    if !accurate {
-        return Err(PhoneError::Uncertain { error_m });
+    /// The six of [`Survey::lights`] that are the markers, because they look alike and nothing
+    /// else does.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PhoneError::Markers`] or [`PhoneError::LookAlikes`] when there is no clear
+    /// answer.
+    pub fn markers(&self) -> Result<[usize; MARKER_PATTERN_LEN], PhoneError> {
+        self.six.clone()
     }
-    let markers = fit.marker_places(&unknowns);
-    let markers: [Point3<f64>; MARKER_PATTERN_LEN] = std::array::from_fn(|i| markers[i]);
-    let order = tracker_order(&markers.map(|m| m.xy()))?;
-    let misses = fit.misses(&unknowns);
-    let squares: f64 = misses.iter().map(Vector2::norm_squared).sum();
-    Ok(PhoneFit {
-        size_m,
-        markers_m: order.order.map(|i| markers[i]),
-        lights: (0..photos.len())
-            .map(|photo| order.order.map(|i| fit.markers[i].lights[photo]))
-            .collect(),
-        seed_circle: order.seed_circle,
-        error_m,
-        rms_px: (squares / misses.len() as f64).sqrt(),
-        spread_deg,
-    })
+
+    /// Measures `markers`, six different ones of [`Survey::lights`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PhoneError`] when these are not six of the lights, can't be told apart for
+    /// tracking, or would not be accurate enough.
+    pub fn measure(&self, markers: [usize; MARKER_PATTERN_LEN]) -> Result<PhoneFit, PhoneError> {
+        let distinct: BTreeSet<usize> = markers.into_iter().collect();
+        if distinct.len() < MARKER_PATTERN_LEN || distinct.last() >= Some(&self.points.len()) {
+            return Err(PhoneError::Markers {
+                found: distinct.len().min(MARKER_PATTERN_LEN - 1),
+            });
+        }
+        let mut fit = self.fit.clone();
+        fit.markers = markers.map(|i| self.points[i].marker()).into();
+        let start = self.cameras.clone().resize_vertically(fit.unknowns(), 0.0);
+        let unknowns = fit.run_from(start);
+
+        let error_m = fit.marker_error(&unknowns);
+        let accurate = error_m <= MAX_ERROR_M;
+        if !accurate {
+            return Err(PhoneError::Uncertain { error_m });
+        }
+        let places = fit.marker_places(&unknowns);
+        let places: [Point3<f64>; MARKER_PATTERN_LEN] = std::array::from_fn(|i| places[i]);
+        let order = tracker_order(&places.map(|m| m.xy()))?;
+        let misses = fit.misses(&unknowns);
+        let squares: f64 = misses.iter().map(Vector2::norm_squared).sum();
+        Ok(PhoneFit {
+            size_m: self.size_m,
+            markers_m: order.order.map(|i| places[i]),
+            lights: (0..fit.views.len())
+                .map(|photo| order.order.map(|i| fit.markers[i].lights[photo]))
+                .collect(),
+            seed_circle: order.seed_circle,
+            error_m,
+            rms_px: (squares / misses.len() as f64).sqrt(),
+            spread_deg: self.spread_deg,
+        })
+    }
 }
 
 /// How far to the side of the screen's middle `photo` was taken from, in degrees.
@@ -359,6 +430,7 @@ impl Camera {
 
 /// The least-squares problem. Each unknown is stored as its distance from a starting value: the
 /// lens, then each photo's, then each marker's.
+#[derive(Debug, Clone)]
 struct Fit {
     views: Vec<View>,
     markers: Vec<Marker>,

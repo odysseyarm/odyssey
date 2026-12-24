@@ -16,8 +16,8 @@ use tokio::sync::{Mutex, mpsc};
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 
-use crate::capture::{Capture, Place};
-use crate::{Event, Screen};
+use crate::capture::{Capture, MARKERS, Place};
+use crate::{Event, Report, Screen, Solved};
 
 const PAGE: &str = include_str!("page.html");
 /// The page asks for nothing from anywhere else.
@@ -74,7 +74,8 @@ pub async fn run(ip: Ipv4Addr, screen: Screen, events: mpsc::Sender<Event>) -> R
     let page = Router::new()
         .route("/", get(open))
         .route("/progress", get(progress))
-        .route("/photo/:place", post(photo));
+        .route("/photo/:place", get(taken).post(photo))
+        .route("/markers", post(markers));
     let router = Router::new()
         .nest(&format!("/{key}"), page)
         .layer(DefaultBodyLimit::max(MAX_PHOTO_BYTES))
@@ -151,18 +152,45 @@ async fn progress(State(app): State<App>) -> Response {
     Json(app.capture.lock().await.progress()).into_response()
 }
 
+/// A photo that was sent before, for a page that was opened again.
+async fn taken(State(app): State<App>, Path(place): Path<Place>) -> Response {
+    match app.capture.lock().await.jpeg(place) {
+        Some(jpeg) => ([(header::CONTENT_TYPE, "image/jpeg")], jpeg).into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
 async fn photo(State(app): State<App>, Path(place): Path<Place>, jpeg: Bytes) -> Response {
-    // One photo at a time: each search uses a whole core.
+    work(app, move |capture| {
+        let (report, solved) = capture.add(place, jpeg);
+        (Some(report), solved)
+    })
+    .await
+}
+
+/// Takes the lights that a person chose as the markers.
+async fn markers(State(app): State<App>, Json(chosen): Json<[usize; MARKERS]>) -> Response {
+    work(app, move |capture| (None, capture.choose(chosen))).await
+}
+
+/// Does `job` and tells the computer and the page what came out.
+async fn work(
+    app: App,
+    job: impl FnOnce(&mut Capture) -> (Option<Report>, Option<Solved>) + Send + 'static,
+) -> Response {
+    // One at a time: each search uses a whole core.
     let mut capture = Arc::clone(&app.capture).lock_owned().await;
-    let checked = tokio::task::spawn_blocking(move || {
-        let (report, solved) = capture.add(place, &jpeg);
+    let done = tokio::task::spawn_blocking(move || {
+        let (report, solved) = job(&mut capture);
         (report, solved, capture.progress())
     })
     .await;
-    let Ok((report, solved, progress)) = checked else {
+    let Ok((report, solved, progress)) = done else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
-    let _ = app.events.send(Event::Photo(report)).await;
+    if let Some(report) = report {
+        let _ = app.events.send(Event::Photo(report)).await;
+    }
     if let Some(solved) = solved {
         let _ = app.events.send(Event::Solved(Box::new(solved))).await;
     } else if let Some(problem) = progress.problem() {

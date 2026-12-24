@@ -55,7 +55,26 @@ li {
 input[type=file] { position: absolute; width: 1px; height: 1px; opacity: 0; }
 input:focus-visible + .button { outline: 3px solid var(--accent-ink); outline-offset: 2px; }
 input:disabled + .button { opacity: 0.5; cursor: default; }
+.button:disabled { opacity: 0.5; cursor: default; }
 .message { font-weight: 500; }
+#chooser {
+  margin-top: 24px; padding: 16px; display: grid; gap: 12px;
+  background: var(--surface); border: 1px solid var(--line); border-radius: 14px;
+}
+.number { fill: #ffa44f; font-weight: 700; text-anchor: middle; paint-order: stroke; stroke: #000; }
+.light.off { stroke: #ffffff; }
+.number.off { fill: #ffffff; }
+#lights { display: grid; grid-template-columns: repeat(auto-fill, minmax(88px, 1fr)); gap: 10px; }
+#lights label { position: relative; display: block; cursor: pointer; }
+#lights input { position: absolute; opacity: 0; }
+#lights canvas { display: block; width: 100%; border-radius: 10px; border: 3px solid var(--line-strong); }
+#lights input:checked + canvas { border-color: var(--accent); }
+#lights input:focus-visible + canvas { outline: 3px solid var(--accent-ink); outline-offset: 2px; }
+#lights span {
+  position: absolute; top: 8px; left: 8px; min-width: 26px; padding: 2px 6px; text-align: center;
+  color: #fff; background: #000a; border-radius: 999px; font-size: 14px; font-weight: 700;
+}
+#lights input:checked ~ span { color: var(--on-accent); background: var(--accent); }
 .good { color: var(--success-ink); }
 .warn { color: var(--warning-ink); }
 .bad { color: var(--danger-ink); }
@@ -67,6 +86,14 @@ input:disabled + .button { opacity: 0.5; cursor: default; }
   <p id="intro" class="muted">Fit the whole screen and all six markers in each photo. Stand as close as that allows, and turn off the flash and the zoom.</p>
   <ol id="steps"></ol>
   <p id="result" class="message" role="status"></p>
+  <button id="correct" class="button again" type="button" hidden>A circle is on the wrong light</button>
+  <section id="chooser" hidden>
+    <h2>Choose the six markers</h2>
+    <p class="muted">Select the six lights that are markers. If a marker isn't here, take the photo again where it is hidden or hard to see.</p>
+    <div class="shot"><canvas></canvas><svg></svg></div>
+    <div id="lights"></div>
+    <button id="use" class="button" type="button"></button>
+  </section>
 </main>
 <template id="step">
   <li>
@@ -126,11 +153,18 @@ function say(element, kind, text) {
 function setBusy(change) {
   sending += change;
   for (const item of steps.values()) item.querySelector('input').disabled = sending > 0;
+  countChosen();
 }
 
 // Draws the photo upright and small enough. What is sent is the drawing, so the place and time
 // the phone stores in its photos stay on the phone.
 async function draw(file, canvas) {
+  await paint(file, canvas);
+  return new Promise((resolve, reject) =>
+    canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error('no photo'))), 'image/jpeg', 0.92));
+}
+
+async function paint(file, canvas) {
   const url = URL.createObjectURL(file);
   try {
     const image = new Image();
@@ -143,8 +177,6 @@ async function draw(file, canvas) {
   } finally {
     URL.revokeObjectURL(url);
   }
-  return new Promise((resolve, reject) =>
-    canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error('no photo'))), 'image/jpeg', 0.92));
 }
 
 async function send(place, file) {
@@ -153,6 +185,8 @@ async function send(place, file) {
   const shot = item.querySelector('.shot');
   setBusy(1);
   say(document.getElementById('result'), '', '');
+  chooser.hidden = true;
+  correct.hidden = true;
   shot.querySelector('svg').replaceChildren();
   say(message, 'muted', 'Checking the photo…');
   let photo;
@@ -174,12 +208,13 @@ async function send(place, file) {
   setBusy(-1);
 }
 
+function shape(name, attributes) {
+  const element = document.createElementNS('http://www.w3.org/2000/svg', name);
+  for (const [key, value] of Object.entries(attributes)) element.setAttribute(key, value);
+  return element;
+}
+
 function outline(svg, report, circles) {
-  const shape = (name, attributes) => {
-    const element = document.createElementNS('http://www.w3.org/2000/svg', name);
-    for (const [key, value] of Object.entries(attributes)) element.setAttribute(key, value);
-    return element;
-  };
   const [width, height] = report.size;
   const unit = Math.max(width, height) / 100;
   svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
@@ -192,13 +227,95 @@ function outline(svg, report, circles) {
   }
 }
 
+const chooser = document.getElementById('chooser');
+const correct = document.getElementById('correct');
+const use = document.getElementById('use');
+let last;
+
+function chosenLights() {
+  return [...document.querySelectorAll('#lights input')].flatMap((box, i) => (box.checked ? [i] : []));
+}
+
+function countChosen() {
+  const missing = 6 - chosenLights().length;
+  use.disabled = missing !== 0 || sending > 0;
+  if (missing > 0) use.textContent = `Select ${missing} more`;
+  else if (missing < 0) use.textContent = `Unselect ${-missing}`;
+  else use.textContent = 'Use these six';
+}
+
+// Shows every light that could be a marker: numbered in the photo from the middle, and enlarged.
+function openChooser() {
+  const { choices, chosen } = last.result;
+  const { size: [width, height] } = last.photos.find((photo) => photo.place === 'middle');
+  const photo = steps.get('middle').querySelector('canvas');
+  const [canvas, svg] = chooser.querySelector('.shot').children;
+  canvas.width = photo.width;
+  canvas.height = photo.height;
+  if (photo.width) canvas.getContext('2d').drawImage(photo, 0, 0);
+  const unit = Math.max(width, height) / 100;
+  svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
+  svg.replaceChildren();
+  const list = document.getElementById('lights');
+  list.replaceChildren();
+  for (const [i, [cx, cy]] of choices.entries()) {
+    const circle = shape('circle', { cx, cy, r: unit * 1.6, 'stroke-width': unit * 0.5 });
+    const number = shape('text', { x: cx, y: cy + unit * (cy < height / 2 ? -2.4 : 5), 'font-size': unit * 3.6, 'stroke-width': unit * 0.7 });
+    number.textContent = i + 1;
+    svg.append(circle, number);
+
+    const tile = document.createElement('label');
+    const box = Object.assign(document.createElement('input'), { type: 'checkbox', checked: chosen.includes(i) });
+    box.setAttribute('aria-label', `Light ${i + 1}`);
+    const close = Object.assign(document.createElement('canvas'), { width: 200, height: 200 });
+    if (photo.width) {
+      // The photo is as wide as the server says, unless it was opened again.
+      const scale = photo.width / width;
+      const side = unit * 9 * scale;
+      close.getContext('2d').drawImage(photo, cx * scale - side / 2, cy * scale - side / 2, side, side, 0, 0, 200, 200);
+    }
+    const label = document.createElement('span');
+    label.textContent = i + 1;
+    const mark = () => {
+      circle.setAttribute('class', box.checked ? 'light' : 'light off');
+      number.setAttribute('class', box.checked ? 'number' : 'number off');
+      countChosen();
+    };
+    box.addEventListener('change', mark);
+    tile.append(box, close, label);
+    list.append(tile);
+    mark();
+  }
+  correct.hidden = true;
+  chooser.hidden = false;
+}
+
+correct.addEventListener('click', () => {
+  openChooser();
+  chooser.scrollIntoView({ behavior: 'smooth', block: 'start' });
+});
+
+use.addEventListener('click', async () => {
+  const body = JSON.stringify(chosenLights());
+  setBusy(1);
+  try {
+    const answer = await fetch(`${base}/markers`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body });
+    if (!answer.ok) throw new Error(answer.status);
+    show(await answer.json());
+  } catch {
+    say(document.getElementById('result'), 'bad', "Couldn't reach the computer. Make sure the phone is on the same network and the dots are still on the screen, then try again.");
+  }
+  setBusy(-1);
+});
+
 function show(progress) {
+  last = progress;
   for (const report of progress.photos) {
     const item = steps.get(report.place);
     const message = item.querySelector('.message');
     const button = item.querySelector('.button');
-    // Before all three photos are in, a circle would also be on lights that aren't markers.
-    outline(item.querySelector('.shot svg'), report, Boolean(report.problem || progress.result));
+    // Until the markers are known, a circle would also be on lights that aren't markers.
+    outline(item.querySelector('.shot svg'), report, Boolean(report.problem || (progress.result && !progress.result.choose)));
     if (report.problem) say(message, 'warn', report.problem);
     else say(message, 'good', 'Photo saved');
     button.textContent = report.problem ? 'Take again' : 'Take a different photo';
@@ -208,16 +325,32 @@ function show(progress) {
   const solved = Boolean(result && !result.problem);
   document.getElementById('title').textContent = solved ? 'Finish on the computer' : 'Take three photos of the screen';
   document.getElementById('intro').textContent = solved
-    ? 'Check that every circle is on a marker. If one is on something else, turn that light off or cover it and take the photos again.'
+    ? `Check that every circle is on a marker. If one is on something else, ${result.choices.length > 6 ? 'choose the markers yourself' : 'turn that light off or cover it and take the photos again'}.`
     : 'Fit the whole screen and all six markers in each photo. Stand as close as that allows, and turn off the flash and the zoom.';
   const text = document.getElementById('result');
   if (solved) say(text, 'good', 'Screen measured');
   else say(text, 'warn', result ? result.problem : '');
+  chooser.hidden = true;
+  correct.hidden = !(solved && result.choices.length > 6);
+  if (result && result.choose) openChooser();
   if (result) document.getElementById(solved ? 'title' : 'result').scrollIntoView({ behavior: 'smooth', block: 'center' });
 }
 
-// A page opened again picks up where it was.
-fetch(`${base}/progress`).then((answer) => (answer.ok ? answer.json() : null)).then((progress) => progress && show(progress)).catch(() => {});
+// Phones often reload a page after the camera app. It then picks up where it was, photos included.
+async function resume() {
+  const answer = await fetch(`${base}/progress`);
+  if (!answer.ok) return;
+  const progress = await answer.json();
+  await Promise.all(progress.photos.filter((photo) => !photo.problem).map(async ({ place }) => {
+    const photo = await fetch(`${base}/photo/${place}`);
+    if (!photo.ok) return;
+    const shot = steps.get(place).querySelector('.shot');
+    await paint(await photo.blob(), shot.querySelector('canvas'));
+    shot.hidden = false;
+  }));
+  if (!sending) show(progress);
+}
+resume().catch(() => {});
 </script>
 </body>
 </html>

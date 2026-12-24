@@ -86,12 +86,12 @@ pub(crate) fn photo(side: f64) -> Vec<u8> {
 fn three_photos_measure_the_screen() {
     let mut capture = Capture::new(screen());
     for (place, side) in [(Place::Left, -35.0), (Place::Middle, 0.0)] {
-        let (report, solved) = capture.add(place, &photo(side));
+        let (report, solved) = capture.add(place, photo(side).into());
         assert_eq!(report.problem, None);
         assert!(solved.is_none());
         assert_eq!(capture.progress().result, None);
     }
-    let (report, solved) = capture.add(Place::Right, &photo(35.0));
+    let (report, solved) = capture.add(Place::Right, photo(35.0).into());
     assert_eq!(report.problem, None);
     assert_eq!(report.lights.len(), 6);
     let Solved { fit, photos } = solved.expect("the photos fit together");
@@ -104,11 +104,13 @@ fn three_photos_measure_the_screen() {
         assert!(error < 0.002, "{marker:?} is {error} m off");
     }
     let progress = capture.progress();
-    assert_eq!(progress.result, Some(Outcome { problem: None }));
+    let result = progress.result.expect("the photos fit together");
+    assert_eq!(result.problem, None);
+    assert_eq!(result.chosen, [0, 1, 2, 3, 4, 5]);
     assert_eq!(progress.photos.len(), 3);
 
     // A bad photo in place of a good one takes the result back.
-    let (report, solved) = capture.add(Place::Left, b"not a photo");
+    let (report, solved) = capture.add(Place::Left, Bytes::from_static(b"not a photo"));
     assert!(report.problem.is_some() && solved.is_none());
     assert_eq!(capture.progress().result, None);
 }
@@ -116,7 +118,13 @@ fn three_photos_measure_the_screen() {
 #[test]
 fn says_what_is_wrong_with_a_photo() {
     let mut capture = Capture::new(screen());
-    let mut problem = |place, jpeg: &[u8]| capture.add(place, jpeg).0.problem.unwrap_or_default();
+    let mut problem = |place, jpeg: &[u8]| {
+        capture
+            .add(place, jpeg.to_vec().into())
+            .0
+            .problem
+            .unwrap_or_default()
+    };
     assert!(problem(Place::Left, &photo(0.0)).contains("farther to the left"));
     assert!(problem(Place::Right, &photo(-30.0)).contains("from the left"));
     assert!(problem(Place::Middle, &photo(30.0)).contains("in front of"));
@@ -144,7 +152,7 @@ fn a_phone_held_sideways_works_too() {
         JpegEncoder::new_with_quality(&mut jpeg, 92)
             .encode_image(&image::imageops::rotate90(&upright))
             .expect("the photo can be encoded");
-        let (report, solved) = capture.add(place, &jpeg);
+        let (report, solved) = capture.add(place, jpeg.into());
         assert_eq!(report.problem, None);
         fit = solved;
     }
@@ -161,7 +169,7 @@ fn notices_a_tv_that_crops_the_picture() {
     .map(|(place, side)| (place, photo_of(side, &MARKERS, 1.04)));
     let mut capture = Capture::new(screen());
     for (place, jpeg) in &photos {
-        capture.add(*place, jpeg);
+        capture.add(*place, jpeg.clone().into());
     }
     let problem = capture.progress().result.and_then(|result| result.problem);
     assert_eq!(problem.as_deref(), Some(CROPPED));
@@ -173,7 +181,44 @@ fn notices_a_tv_that_crops_the_picture() {
     });
     let mut solved = None;
     for (place, jpeg) in &photos {
-        solved = capture.add(*place, jpeg).1;
+        solved = capture.add(*place, jpeg.clone().into()).1;
     }
     assert!(solved.is_some());
+}
+
+#[test]
+fn a_person_can_choose_when_another_light_looks_like_a_marker() {
+    let mut markers = MARKERS.to_vec();
+    // In the row below the screen, between the first and the second marker from the left.
+    markers.push([0.45, 0.845]);
+    let mut capture = Capture::new(screen());
+    for (place, side) in [
+        (Place::Left, -35.0),
+        (Place::Middle, 0.0),
+        (Place::Right, 35.0),
+    ] {
+        let jpeg = photo_of(side, &markers, 1.0);
+        let (report, solved) = capture.add(place, jpeg.clone().into());
+        assert_eq!(report.problem, None);
+        assert!(solved.is_none());
+        assert_eq!(capture.jpeg(place), Some(jpeg.into()));
+    }
+    let result = capture.progress().result.expect("three good photos");
+    assert!(result.choose);
+    assert_eq!(result.problem.as_deref(), Some(CHOOSE));
+    assert_eq!((result.choices.len(), result.chosen.len()), (7, 0));
+
+    // The top row comes first, and each row starts at the left.
+    let right = [0, 1, 2, 3, 5, 6];
+    assert!(capture.choose([0, 1, 2, 3, 5, 7]).is_none());
+    assert!(capture.choose([0, 1, 2, 3, 5, 5]).is_none());
+    assert!(capture.progress().result.expect("still asks").choose);
+    let solved = capture.choose(right).expect("these are the markers");
+    for marker in &solved.fit.markers_m {
+        let near = |m: &[f64; 2]| (marker.coords - Vector3::new(m[0], m[1], 0.0)).norm() < 0.002;
+        assert!(MARKERS.iter().any(near), "{marker:?}");
+    }
+    let result = capture.progress().result.expect("solved");
+    assert_eq!((result.problem, result.choose), (None, false));
+    assert_eq!(result.chosen, right);
 }

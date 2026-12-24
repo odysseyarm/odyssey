@@ -2,14 +2,17 @@
 
 use std::sync::Arc;
 
+use axum::body::Bytes;
 use image::{ImageError, ImageFormat, ImageReader, Limits, RgbImage};
 use nalgebra::Point2;
 use odyssey_autocalib::pattern::{DetectFailure, EdgeCheck, SideSet};
-use odyssey_autocalib::phone::{self, PhoneError, Photo};
+use odyssey_autocalib::phone::{self, PhoneError, PhoneFit, Photo, Survey};
 use serde::{Deserialize, Serialize};
 
 use crate::{Screen, Solved};
 
+/// The markers of a screen.
+pub(crate) const MARKERS: usize = 6;
 /// A photo from the side must be at least this far to it, in degrees. The page asks for about
 /// 35, and the solver needs 20 between the outer two.
 const MIN_SIDE_DEG: f64 = 15.0;
@@ -64,17 +67,33 @@ impl Progress {
 pub(crate) struct Outcome {
     /// Why the photos give no calibration and what to do, or `None` if they do.
     pub problem: Option<String>,
+    /// Lights in the photo from the middle that stay in place, in pixels: top row first, each row
+    /// from the left. Six of them can be chosen as the markers.
+    pub choices: Vec<[f64; 2]>,
+    /// Which of `choices` count as the markers.
+    pub chosen: Vec<usize>,
+    /// Whether choosing the markers is what is left to do.
+    pub choose: bool,
 }
 
 /// A photo that can be used.
 struct Good {
     photo: Photo,
     image: Arc<RgbImage>,
+    jpeg: Bytes,
+}
+
+/// What three good photos show together.
+struct Together {
+    survey: Survey,
+    /// Which light of the survey each choice is.
+    choices: Vec<usize>,
 }
 
 pub(crate) struct Capture {
     screen: Screen,
     photos: [Option<(Report, Option<Good>)>; 3],
+    together: Option<Together>,
     outcome: Option<Outcome>,
 }
 
@@ -83,6 +102,7 @@ impl Capture {
         Self {
             screen,
             photos: [None, None, None],
+            together: None,
             outcome: None,
         }
     }
@@ -94,14 +114,21 @@ impl Capture {
         }
     }
 
+    /// The photo from `place` as it arrived, if it can be used. The page asks for it when the
+    /// phone reloads it.
+    pub(crate) fn jpeg(&self, place: Place) -> Option<Bytes> {
+        let (_, good) = self.photos[place as usize].as_ref()?;
+        Some(good.as_ref()?.jpeg.clone())
+    }
+
     /// Checks a photo in JPEG format and keeps it in place of an earlier one from the same
     /// `place`. Returns the calibration once the photos give one.
-    pub(crate) fn add(&mut self, place: Place, jpeg: &[u8]) -> (Report, Option<Solved>) {
-        let (report, good) = match decode(jpeg) {
+    pub(crate) fn add(&mut self, place: Place, jpeg: Bytes) -> (Report, Option<Solved>) {
+        let (report, good) = match decode(&jpeg) {
             Ok(image) => {
                 let (report, photo) = self.check(place, &image);
                 let image = Arc::new(image);
-                (report, photo.map(|photo| Good { photo, image }))
+                (report, photo.map(|photo| Good { photo, image, jpeg }))
             }
             Err(error) => {
                 tracing::warn!("a photo from the phone can't be read: {error}");
@@ -156,41 +183,149 @@ impl Capture {
     /// Puts the photos together once all three are good.
     fn solve(&mut self) -> Option<Solved> {
         self.outcome = None;
-        let [Some((_, Some(a))), Some((_, Some(b))), Some((_, Some(c)))] = &self.photos else {
-            return None;
-        };
-        let photos = [a, b, c].map(|good| good.photo.clone());
-        let images = [a, b, c].map(|good| Arc::clone(&good.image));
+        self.together = None;
+        let photos = self.good()?.map(|good| good.photo.clone());
         if self.screen.whole_picture && is_cropped(&photos) {
-            self.outcome = Some(Outcome {
-                problem: Some(CROPPED.to_owned()),
-            });
+            self.outcome = Some(Outcome::problem(CROPPED));
             return None;
         }
-        let fit = match phone::solve(self.screen.size_m, &photos) {
-            Ok(fit) => fit,
+        let survey = match Survey::new(self.screen.size_m, &photos) {
+            Ok(survey) => survey,
             Err(error) => {
-                tracing::info!("the photos give no calibration: {error}");
-                self.outcome = Some(Outcome {
-                    problem: Some(advice(&error).to_owned()),
-                });
+                self.refuse(&error);
                 return None;
             }
         };
-        for ((slot, photo), picked) in self.photos.iter_mut().zip(&photos).zip(&fit.lights) {
-            if let Some((report, _)) = slot {
-                report.lights = picked
-                    .iter()
-                    .flatten()
-                    .map(|&light| photo.lights[light].center)
-                    .map(|p| [p.x, p.y])
-                    .collect();
+        let found = survey.markers();
+        let choices = choices(&survey, &photos[Place::Middle as usize]);
+        self.together = Some(Together { survey, choices });
+        match found {
+            Ok(markers) => self.measure(markers),
+            Err(error) => {
+                self.refuse(&error);
+                None
             }
         }
-        self.outcome = Some(Outcome { problem: None });
+    }
+
+    /// Takes six of [`Outcome::choices`] as the markers. Returns the calibration if they give
+    /// one, and `None` too if there is nothing to choose from.
+    pub(crate) fn choose(&mut self, chosen: [usize; MARKERS]) -> Option<Solved> {
+        let choices = &self.together.as_ref()?.choices;
+        let markers = chosen.map(|i| choices.get(i).copied());
+        if markers.contains(&None) {
+            return None;
+        }
+        self.measure(markers.map(|marker| marker.expect("checked above")))
+    }
+
+    fn measure(&mut self, markers: [usize; MARKERS]) -> Option<Solved> {
+        match self.together.as_ref()?.survey.measure(markers) {
+            Ok(fit) => {
+                self.outcome = Some(self.outcome(None, &markers));
+                self.solved(fit)
+            }
+            Err(error) => {
+                self.refuse(&error);
+                None
+            }
+        }
+    }
+
+    fn solved(&mut self, fit: PhoneFit) -> Option<Solved> {
+        let good = self.good()?;
+        let picked: Vec<Vec<[f64; 2]>> = good
+            .iter()
+            .zip(&fit.lights)
+            .map(|(good, lights)| {
+                let light = |&i: &usize| good.photo.lights[i].center;
+                let centers = lights.iter().flatten().map(light);
+                centers.map(|p| [p.x, p.y]).collect()
+            })
+            .collect();
+        let images = good.map(|good| Arc::clone(&good.image));
+        for (slot, lights) in self.photos.iter_mut().zip(picked) {
+            if let Some((report, _)) = slot {
+                report.lights = lights;
+            }
+        }
         let mut reports = self.photos.iter().flatten().map(|p| p.0.clone());
         let photos = images.map(|image| (image, reports.next().expect("there are three")));
         Some(Solved { fit, photos })
+    }
+
+    /// The three photos, once all are good.
+    fn good(&self) -> Option<[&Good; 3]> {
+        match &self.photos {
+            [
+                Some((_, Some(left))),
+                Some((_, Some(middle))),
+                Some((_, Some(right))),
+            ] => Some([left, middle, right]),
+            _ => None,
+        }
+    }
+
+    fn refuse(&mut self, error: &PhoneError) {
+        tracing::info!("the photos give no calibration: {error}");
+        let mut outcome = self.outcome(Some(advice(error).to_owned()), &[]);
+        let unclear = matches!(error, PhoneError::Markers { .. } | PhoneError::LookAlikes);
+        if unclear && outcome.choices.len() >= MARKERS {
+            outcome.choose = true;
+            outcome.problem = Some(CHOOSE.to_owned());
+        }
+        self.outcome = Some(outcome);
+    }
+
+    fn outcome(&self, problem: Option<String>, markers: &[usize]) -> Outcome {
+        let mut outcome = Outcome {
+            problem,
+            choices: Vec::new(),
+            chosen: Vec::new(),
+            choose: false,
+        };
+        let middle = self.good().map(|good| &good[Place::Middle as usize].photo);
+        if let (Some(together), Some(photo)) = (&self.together, middle) {
+            for (i, choice) in together.choices.iter().enumerate() {
+                let place = place_in(&together.survey, Place::Middle, *choice, photo);
+                outcome.choices.extend(place.map(|p| [p.x, p.y]));
+                if markers.contains(choice) {
+                    outcome.chosen.push(i);
+                }
+            }
+        }
+        outcome
+    }
+}
+
+/// Where `light` of the survey is in the photo from `place`, in pixels.
+fn place_in(survey: &Survey, place: Place, light: usize, photo: &Photo) -> Option<Point2<f64>> {
+    let light = survey.lights().nth(light)?[place as usize]?;
+    Some(photo.lights[light].center)
+}
+
+/// The lights of `survey` in the order of [`Outcome::choices`].
+fn choices(survey: &Survey, middle: &Photo) -> Vec<usize> {
+    let [_, _, bottom, _] = middle.screen.quad_px;
+    let [top, ..] = middle.screen.quad_px;
+    let mut choices: Vec<(usize, Point2<f64>)> = (0..survey.lights().len())
+        .filter_map(|light| Some((light, place_in(survey, Place::Middle, light, middle)?)))
+        .collect();
+    choices.sort_by(|(_, a), (_, b)| {
+        let is_low = |p: &Point2<f64>| p.y > f64::midpoint(top.y, bottom.y);
+        is_low(a).cmp(&is_low(b)).then(a.x.total_cmp(&b.x))
+    });
+    choices.into_iter().map(|(light, _)| light).collect()
+}
+
+impl Outcome {
+    fn problem(problem: &str) -> Self {
+        Self {
+            problem: Some(problem.to_owned()),
+            choices: Vec::new(),
+            chosen: Vec::new(),
+            choose: false,
+        }
     }
 }
 
@@ -215,6 +350,7 @@ fn decode(jpeg: &[u8]) -> Result<RgbImage, ImageError> {
     Ok(reader.decode()?.into_rgb8())
 }
 
+const CHOOSE: &str = "Another light near the screen looks like a marker. Choose the six markers.";
 const CROPPED: &str = "The TV cuts off the edges of the picture. In its picture settings, turn on Just Scan, Screen Fit or PC mode, then take all three photos again.";
 
 /// Whether the same side of the picture is cut off in enough of the photos.

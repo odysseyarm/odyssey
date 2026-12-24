@@ -1,6 +1,6 @@
 //! Which light in one photo is which in another, and which six of them are the markers.
 
-use nalgebra::{DVector, Matrix3, Point3, Vector3};
+use nalgebra::{DVector, Matrix3, Point2, Point3, Vector3};
 use odyssey_common::MARKER_PATTERN_LEN;
 
 use super::{
@@ -14,9 +14,21 @@ use crate::phone::Photo;
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct MeetingPoint {
     place: Point3<f64>,
-    lights: Vec<Option<usize>>,
+    pub(super) lights: Vec<Option<usize>>,
+    /// The light's pixel in each photo that shows it.
+    pixels: Vec<Option<Point2<f64>>>,
     /// Mean squared miss in pixels.
     miss: f64,
+}
+
+impl MeetingPoint {
+    pub(super) fn marker(&self) -> Marker {
+        Marker {
+            start: self.place,
+            lights: self.lights.clone(),
+            pixels: self.pixels.clone(),
+        }
+    }
 }
 
 /// The points near the glass where rays toward lights in enough of the photos meet.
@@ -103,6 +115,11 @@ fn follow(
     let seen = lights.iter().flatten().count();
     Some(MeetingPoint {
         place,
+        pixels: photos
+            .iter()
+            .zip(&lights)
+            .map(|(photo, light)| light.map(|l| photo.lights[l].center))
+            .collect(),
         miss: squares / seen as f64,
         lights,
     })
@@ -127,7 +144,7 @@ fn meet(photos: &[Photo], cameras: &[Camera], lights: &[Option<usize>]) -> Optio
 pub(super) fn six_alike(
     photos: &[Photo],
     points: &[MeetingPoint],
-) -> Result<Vec<Marker>, PhoneError> {
+) -> Result<[usize; MARKER_PATTERN_LEN], PhoneError> {
     let differences: Vec<Vec<f64>> = points
         .iter()
         .map(|a| points.iter().map(|b| difference(photos, a, b)).collect())
@@ -148,18 +165,7 @@ pub(super) fn six_alike(
     if search.next_best - difference < MIN_LEAD {
         return Err(PhoneError::LookAlikes);
     }
-    Ok(six
-        .into_iter()
-        .map(|i| Marker {
-            start: points[i].place,
-            lights: points[i].lights.clone(),
-            pixels: photos
-                .iter()
-                .zip(&points[i].lights)
-                .map(|(photo, light)| light.map(|l| photo.lights[l].center))
-                .collect(),
-        })
-        .collect())
+    Ok(six)
 }
 
 /// How different two lights look in the photos that show both, squared and in units of what is
@@ -195,7 +201,7 @@ struct Search {
     differences: Vec<Vec<f64>>,
     /// Squared distance of each point from the glass, in units of what is expected.
     depths: Vec<f64>,
-    best: Option<(f64, Vec<usize>)>,
+    best: Option<(f64, [usize; MARKER_PATTERN_LEN])>,
     /// Difference of the second best set.
     next_best: f64,
 }
@@ -207,10 +213,10 @@ impl Search {
         if difference > MAX_DIFFERENCE || difference >= best + MIN_LEAD {
             return;
         }
-        if chosen.len() == MARKER_PATTERN_LEN {
+        if let Ok(six) = <[usize; MARKER_PATTERN_LEN]>::try_from(chosen.as_slice()) {
             if self.best.is_none() || difference < best {
                 self.next_best = self.best.as_ref().map_or(f64::INFINITY, |b| b.0);
-                self.best = Some((difference, chosen.clone()));
+                self.best = Some((difference, six));
             } else {
                 self.next_best = self.next_best.min(difference);
             }

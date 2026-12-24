@@ -25,7 +25,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use image::{Rgb, RgbImage};
 use nalgebra::{Point2, Point3, Rotation3, Vector2, Vector3};
 use odyssey_autocalib::pattern::{EdgeCheck, Pattern};
-use odyssey_autocalib::phone::{PhoneError, Photo, read_photo, solve};
+use odyssey_autocalib::phone::{PhoneError, PhoneFit, Photo, Survey, read_photo};
 use rand::rngs::StdRng;
 use rand::{Rng as _, SeedableRng as _};
 
@@ -633,6 +633,8 @@ struct Tally {
     /// The worst marker's error in units of what the solver expected.
     against_expected: Vec<f64>,
     refused: Vec<String>,
+    /// Refused calibrations that work once a person picks the markers.
+    picked: usize,
     notes: Vec<String>,
 }
 
@@ -642,6 +644,7 @@ fn run_room(seed: u64, tally: &mut Tally) {
     let phone = Phone::new(&mut rng);
     let side = rng.random_range(0.35..0.75);
     let mut photos: Vec<Photo> = Vec::new();
+    let mut middle_lights = Vec::new();
     for (shot_number, yaw) in [-side, 0.0, side].into_iter().enumerate() {
         let yaw = yaw + rng.random_range(-0.08..0.08);
         let shot = phone.shoot(&room, yaw, &mut rng);
@@ -651,6 +654,12 @@ fn run_room(seed: u64, tally: &mut Tally) {
             let mut ppm = format!("P6 {w} {h} 255\n").into_bytes();
             ppm.extend_from_slice(shot.photo.as_raw());
             std::fs::write(format!("{folder}/{seed}_{shot_number}.ppm"), ppm).expect("save");
+            let [width, height] = room.size;
+            std::fs::write(
+                format!("{folder}/{seed}.txt"),
+                format!("{width} {height}\n"),
+            )
+            .expect("save");
         }
         let photo = match read_photo(&room.pattern, &shot.photo, room.size[1]) {
             Ok(photo) => photo,
@@ -686,43 +695,95 @@ fn run_room(seed: u64, tally: &mut Tally) {
                 photo.lights.len()
             ));
         }
+        if shot_number == 1 {
+            middle_lights.clone_from(&shot.lights);
+        }
         photos.push(photo);
     }
     if photos.len() < 3 {
         tally.refused.push("no screen".into());
         return;
     }
-    match solve(room.size, &photos) {
-        Ok(fit) => {
-            let error = |m: &Point3<f64>| {
-                room.markers
-                    .iter()
-                    .map(|t| (t.light - m).norm())
-                    .fold(f64::INFINITY, f64::min)
-            };
-            let errors: Vec<f64> = fit.markers_m.iter().map(error).collect();
-            let worst = errors.iter().copied().fold(0.0, f64::max);
-            tally.solved += 1;
-            tally.against_expected.push(worst / fit.error_m);
-            tally.marker_errors.push(errors.iter().sum::<f64>() / 6.0);
-            if worst > WRONG_M {
-                tally.wrong += 1;
-                tally.notes.push(format!(
-                    "{seed}: WRONG, a marker is {:.1} mm off, {:.0} inch, rms {:.2}, expected {:.1} mm",
-                    worst * 1e3,
-                    room.size[0].hypot(room.size[1]) / 0.0254,
-                    fit.rms_px,
-                    fit.error_m * 1e3
-                ));
-            }
-        }
+    let survey = match Survey::new(room.size, &photos) {
+        Ok(survey) => survey,
+        Err(why) => return tally.refuse(seed, &why),
+    };
+    match survey.markers().and_then(|six| survey.measure(six)) {
+        Ok(fit) => tally.solve(seed, &room, &fit),
         Err(why) => {
-            tally.notes.push(format!("{seed}: refused, {why}"));
-            tally.refused.push(match why {
-                PhoneError::Markers { .. } => "markers".into(),
-                other => other.to_string(),
-            });
+            tally.refuse(seed, &why);
+            // Someone looking at the middle photo would pick the lights closest to the markers.
+            let truth = &middle_lights;
+            let near = FOUND_WITHIN * f64::from(phone.size.0.max(phone.size.1));
+            let offered: Vec<Option<Point2<f64>>> = survey
+                .lights()
+                .map(|lights| lights[1].map(|light| photos[1].lights[light].center))
+                .collect();
+            let pick = |truth: &Point2<f64>| {
+                offered
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, light)| Some((i, (light.as_ref()? - truth).norm())))
+                    .filter(|(_, miss)| *miss <= near)
+                    .min_by(|a, b| a.1.total_cmp(&b.1))
+                    .map(|(i, _)| i)
+            };
+            let picked: Option<Vec<usize>> = truth.iter().map(pick).collect();
+            let result = match picked.and_then(|six| six.try_into().ok()) {
+                Some(six) => survey.measure(six).map_err(|why| why.to_string()),
+                None => Err("a marker is not offered".to_owned()),
+            };
+            let outcome = match result {
+                Ok(fit) => {
+                    tally.picked += 1;
+                    format!("{:.1} mm off", 1e3 * worst_error(&room, &fit))
+                }
+                Err(why) => why,
+            };
+            tally.notes.push(format!(
+                "{seed}: picked by hand from {}: {outcome}",
+                offered.len()
+            ));
         }
+    }
+}
+
+/// How far the worst marker is from its true place, in meters.
+fn worst_error(room: &Room, fit: &PhoneFit) -> f64 {
+    marker_errors(room, fit).into_iter().fold(0.0, f64::max)
+}
+
+fn marker_errors(room: &Room, fit: &PhoneFit) -> [f64; 6] {
+    fit.markers_m.map(|marker| {
+        room.markers
+            .iter()
+            .map(|truth| (truth.light - marker).norm())
+            .fold(f64::INFINITY, f64::min)
+    })
+}
+
+impl Tally {
+    fn solve(&mut self, seed: u64, room: &Room, fit: &PhoneFit) {
+        let worst = worst_error(room, fit);
+        self.solved += 1;
+        self.against_expected.push(worst / fit.error_m);
+        self.marker_errors
+            .push(marker_errors(room, fit).iter().sum::<f64>() / 6.0);
+        if worst > WRONG_M {
+            self.wrong += 1;
+            self.notes.push(format!(
+                "{seed}: WRONG, a marker is {:.1} mm off, {:.0} inch, rms {:.2}, expected {:.1} mm",
+                worst * 1e3,
+                room.size[0].hypot(room.size[1]) / 0.0254,
+                fit.rms_px,
+                fit.error_m * 1e3
+            ));
+        }
+    }
+
+    fn refuse(&mut self, seed: u64, why: &PhoneError) {
+        self.notes.push(format!("{seed}: refused, {why}"));
+        self.refused.push(why.to_string());
     }
 }
 
@@ -780,6 +841,7 @@ fn main() {
         all.marker_errors.extend(t.marker_errors);
         all.against_expected.extend(t.against_expected);
         all.refused.extend(t.refused);
+        all.picked += t.picked;
         all.notes.extend(t.notes);
     }
     all.notes.sort();
@@ -805,10 +867,11 @@ fn main() {
         percentile(&mut all.light_errors, 0.95)
     );
     println!(
-        "calibrations       {} of {count}, {} wrong, {} refused",
+        "calibrations       {} of {count}, {} wrong, {} refused, {} of those work with the markers picked by hand",
         all.solved,
         all.wrong,
-        all.refused.len()
+        all.refused.len(),
+        all.picked
     );
     println!(
         "marker error       {:.2} mm median, {:.2} mm at 95 %",

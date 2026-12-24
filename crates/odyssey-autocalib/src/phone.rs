@@ -6,7 +6,8 @@
 //! phone and the room, so a light only has to stand out from what is right around it, and one
 //! photo can't tell a marker from a standby light.
 //!
-//! [`solve()`] puts photos from different places together and tells them apart. The
+//! [`solve()`] puts photos from different places together and tells them apart, or [`Survey`] lets a
+//! person do it. The
 //! `phone_bench` example measures all of it on simulated photos.
 
 use image::{Rgb, RgbImage};
@@ -18,7 +19,7 @@ use crate::plane::{apply_homography, undistort_pixel};
 
 mod solve;
 
-pub use solve::{PhoneError, PhoneFit, solve, viewing_angle};
+pub use solve::{PhoneError, PhoneFit, Survey, solve, viewing_angle};
 
 /// How far beyond the picture's edge a light may be, in meters: across a wide bezel and to the
 /// far side of a marker's housing.
