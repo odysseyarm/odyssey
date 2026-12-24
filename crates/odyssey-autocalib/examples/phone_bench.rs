@@ -24,7 +24,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use image::{Rgb, RgbImage};
 use nalgebra::{Point2, Point3, Rotation3, Vector2, Vector3};
-use odyssey_autocalib::pattern::Pattern;
+use odyssey_autocalib::pattern::{EdgeCheck, Pattern};
 use odyssey_autocalib::phone::{PhoneError, Photo, read_photo, solve};
 use rand::rngs::StdRng;
 use rand::{Rng as _, SeedableRng as _};
@@ -621,6 +621,8 @@ struct Tally {
     photos: usize,
     screens: usize,
     dots: Vec<f64>,
+    /// Photos whose border looks cut off. None is.
+    cropped: usize,
     lights: usize,
     lights_found: usize,
     extra: usize,
@@ -661,6 +663,7 @@ fn run_room(seed: u64, tally: &mut Tally) {
         };
         let near = FOUND_WITHIN * f64::from(phone.size.0.max(phone.size.1));
         tally.screens += 1;
+        tally.cropped += usize::from(matches!(photo.edges, EdgeCheck::Cropped { .. }));
         tally.dots.push(photo.screen.quality.completeness());
         let mut found = 0;
         for truth in &shot.lights {
@@ -766,6 +769,7 @@ fn main() {
     for t in tallies {
         all.photos += t.photos;
         all.screens += t.screens;
+        all.cropped += t.cropped;
         all.dots.extend(t.dots);
         all.lights += t.lights;
         all.lights_found += t.lights_found;
@@ -790,6 +794,7 @@ fn main() {
         "fewest dots seen   {:.0} %",
         100.0 * percentile(&mut all.dots, 0.0)
     );
+    println!("border misjudged   {}", all.cropped);
     println!(
         "lights found       {} of {}, {} extra",
         all.lights_found, all.lights, all.extra

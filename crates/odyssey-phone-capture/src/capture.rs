@@ -1,18 +1,23 @@
 //! The three photos: what each one shows, and what they give together.
 
+use std::sync::Arc;
+
 use image::{ImageError, ImageFormat, ImageReader, Limits, RgbImage};
 use nalgebra::Point2;
-use odyssey_autocalib::pattern::DetectFailure;
-use odyssey_autocalib::phone::{self, PhoneError, PhoneFit, Photo};
+use odyssey_autocalib::pattern::{DetectFailure, EdgeCheck, SideSet};
+use odyssey_autocalib::phone::{self, PhoneError, Photo};
 use serde::{Deserialize, Serialize};
 
-use crate::Screen;
+use crate::{Screen, Solved};
 
 /// A photo from the side must be at least this far to it, in degrees. The page asks for about
 /// 35, and the solver needs 20 between the outer two.
 const MIN_SIDE_DEG: f64 = 15.0;
 /// Farther to the side than this, in degrees, the dots get too narrow to trust.
 const MAX_SIDE_DEG: f64 = 60.0;
+/// A side of the picture counts as cut off when this many photos show it so. In one photo,
+/// something in front of the screen can hide its border.
+const PHOTOS_THAT_SHOW_CROPPING: usize = 2;
 /// The most pixels along a photo's side. The page shrinks photos below this before sending.
 const MAX_SIDE_PX: u32 = 4096;
 
@@ -23,10 +28,6 @@ pub enum Place {
     Left,
     Middle,
     Right,
-}
-
-impl Place {
-    const ALL: [Self; 3] = [Self::Left, Self::Middle, Self::Right];
 }
 
 /// What one photo shows, for the page to draw over it.
@@ -52,15 +53,28 @@ pub(crate) struct Progress {
     pub result: Option<Outcome>,
 }
 
+impl Progress {
+    /// Why three good photos give no calibration, if that is so.
+    pub(crate) fn problem(&self) -> Option<&str> {
+        self.result.as_ref()?.problem.as_deref()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub(crate) struct Outcome {
     /// Why the photos give no calibration and what to do, or `None` if they do.
     pub problem: Option<String>,
 }
 
+/// A photo that can be used.
+struct Good {
+    photo: Photo,
+    image: Arc<RgbImage>,
+}
+
 pub(crate) struct Capture {
     screen: Screen,
-    photos: [Option<(Report, Option<Photo>)>; 3],
+    photos: [Option<(Report, Option<Good>)>; 3],
     outcome: Option<Outcome>,
 }
 
@@ -82,23 +96,29 @@ impl Capture {
 
     /// Checks a photo in JPEG format and keeps it in place of an earlier one from the same
     /// `place`. Returns the calibration once the photos give one.
-    pub(crate) fn add(&mut self, place: Place, jpeg: &[u8]) -> (Report, Option<PhoneFit>) {
-        let (report, photo) = match decode(jpeg) {
-            Ok(image) => self.check(place, &image),
+    pub(crate) fn add(&mut self, place: Place, jpeg: &[u8]) -> (Report, Option<Solved>) {
+        let (report, good) = match decode(jpeg) {
+            Ok(image) => {
+                let (report, photo) = self.check(place, &image);
+                let image = Arc::new(image);
+                (report, photo.map(|photo| Good { photo, image }))
+            }
             Err(error) => {
                 tracing::warn!("a photo from the phone can't be read: {error}");
                 let problem = "Couldn't read this photo. Take it again.".to_owned();
                 (Report::unusable(place, problem, (0, 0)), None)
             }
         };
-        self.photos[place as usize] = Some((report, photo));
-        let fit = self.solve();
+        self.photos[place as usize] = Some((report, good));
+        let solved = self.solve();
         let report = self.photos[place as usize].as_ref().map(|p| p.0.clone());
-        (report.expect("the photo was just stored"), fit)
+        (report.expect("the photo was just stored"), solved)
     }
 
     fn check(&self, place: Place, image: &RgbImage) -> (Report, Option<Photo>) {
-        let Screen { size_m, pattern } = &self.screen;
+        let Screen {
+            size_m, pattern, ..
+        } = &self.screen;
         let photo = match phone::read_photo(pattern, image, size_m[1]) {
             Ok(photo) => photo,
             Err(failure) => {
@@ -134,36 +154,43 @@ impl Capture {
     }
 
     /// Puts the photos together once all three are good.
-    fn solve(&mut self) -> Option<PhoneFit> {
+    fn solve(&mut self) -> Option<Solved> {
         self.outcome = None;
-        let photos: Vec<Photo> = Place::ALL
-            .iter()
-            .map(|&place| self.photos[place as usize].as_ref()?.1.clone())
-            .collect::<Option<_>>()?;
-        match phone::solve(self.screen.size_m, &photos) {
-            Ok(fit) => {
-                for ((slot, photo), picked) in self.photos.iter_mut().zip(&photos).zip(&fit.lights)
-                {
-                    if let Some((report, _)) = slot {
-                        report.lights = picked
-                            .iter()
-                            .flatten()
-                            .map(|&light| photo.lights[light].center)
-                            .map(|p| [p.x, p.y])
-                            .collect();
-                    }
-                }
-                self.outcome = Some(Outcome { problem: None });
-                Some(fit)
-            }
+        let [Some((_, Some(a))), Some((_, Some(b))), Some((_, Some(c)))] = &self.photos else {
+            return None;
+        };
+        let photos = [a, b, c].map(|good| good.photo.clone());
+        let images = [a, b, c].map(|good| Arc::clone(&good.image));
+        if self.screen.whole_picture && is_cropped(&photos) {
+            self.outcome = Some(Outcome {
+                problem: Some(CROPPED.to_owned()),
+            });
+            return None;
+        }
+        let fit = match phone::solve(self.screen.size_m, &photos) {
+            Ok(fit) => fit,
             Err(error) => {
                 tracing::info!("the photos give no calibration: {error}");
                 self.outcome = Some(Outcome {
                     problem: Some(advice(&error).to_owned()),
                 });
-                None
+                return None;
+            }
+        };
+        for ((slot, photo), picked) in self.photos.iter_mut().zip(&photos).zip(&fit.lights) {
+            if let Some((report, _)) = slot {
+                report.lights = picked
+                    .iter()
+                    .flatten()
+                    .map(|&light| photo.lights[light].center)
+                    .map(|p| [p.x, p.y])
+                    .collect();
             }
         }
+        self.outcome = Some(Outcome { problem: None });
+        let mut reports = self.photos.iter().flatten().map(|p| p.0.clone());
+        let photos = images.map(|image| (image, reports.next().expect("there are three")));
+        Some(Solved { fit, photos })
     }
 }
 
@@ -186,6 +213,18 @@ fn decode(jpeg: &[u8]) -> Result<RgbImage, ImageError> {
     let mut reader = ImageReader::with_format(std::io::Cursor::new(jpeg), ImageFormat::Jpeg);
     reader.limits(limits);
     Ok(reader.decode()?.into_rgb8())
+}
+
+const CROPPED: &str = "The TV cuts off the edges of the picture. In its picture settings, turn on Just Scan, Screen Fit or PC mode, then take all three photos again.";
+
+/// Whether the same side of the picture is cut off in enough of the photos.
+fn is_cropped(photos: &[Photo]) -> bool {
+    let sides: [fn(&SideSet) -> bool; 4] = [|s| s.top, |s| s.right, |s| s.bottom, |s| s.left];
+    sides.iter().any(|side| {
+        let cut_off =
+            |photo: &&Photo| matches!(&photo.edges, EdgeCheck::Cropped { sides } if side(sides));
+        photos.iter().filter(cut_off).count() >= PHOTOS_THAT_SHOW_CROPPING
+    })
 }
 
 /// What is wrong with taking the photo of `place` at `angle` degrees to the right.

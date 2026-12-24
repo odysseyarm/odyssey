@@ -2,7 +2,7 @@ use rand::rngs::StdRng;
 use rand::{Rng as _, SeedableRng as _};
 
 use super::*;
-use crate::pattern::{Correspondence, Detection, DetectionQuality, Pattern};
+use crate::pattern::{Correspondence, Detection, DetectionQuality, EdgeCheck, Pattern};
 use crate::phone::MarkerLight;
 use crate::plane::fit_homography;
 
@@ -112,6 +112,7 @@ impl Phone {
                 quad_px: [Point2::origin(); 4],
             },
             lights,
+            edges: EdgeCheck::Visible,
             size_px: PHOTO_PX,
         }
     }

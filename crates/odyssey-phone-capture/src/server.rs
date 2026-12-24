@@ -155,16 +155,18 @@ async fn photo(State(app): State<App>, Path(place): Path<Place>, jpeg: Bytes) ->
     // One photo at a time: each search uses a whole core.
     let mut capture = Arc::clone(&app.capture).lock_owned().await;
     let checked = tokio::task::spawn_blocking(move || {
-        let (report, fit) = capture.add(place, &jpeg);
-        (report, fit, capture.progress())
+        let (report, solved) = capture.add(place, &jpeg);
+        (report, solved, capture.progress())
     })
     .await;
-    let Ok((report, fit, progress)) = checked else {
+    let Ok((report, solved, progress)) = checked else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
     let _ = app.events.send(Event::Photo(report)).await;
-    if let Some(fit) = fit {
-        let _ = app.events.send(Event::Solved(Box::new(fit))).await;
+    if let Some(solved) = solved {
+        let _ = app.events.send(Event::Solved(Box::new(solved))).await;
+    } else if let Some(problem) = progress.problem() {
+        let _ = app.events.send(Event::Refused(problem.to_owned())).await;
     }
     Json(progress).into_response()
 }

@@ -68,10 +68,10 @@ async fn a_phone_sends_three_photos_and_the_computer_gets_a_calibration() {
         assert_eq!(status, 200, "{answer}");
         assert!(matches!(events.recv().await, Some(Event::Photo(r)) if r.problem.is_none()));
     }
-    let Some(Event::Solved(fit)) = events.recv().await else {
+    let Some(Event::Solved(solved)) = events.recv().await else {
         panic!("no calibration");
     };
-    fit.calibration().validate().unwrap();
+    solved.fit.calibration().validate().unwrap();
     let (_, progress) = phone.get(&format!("{}/progress", phone.path)).await;
     let progress: serde_json::Value = serde_json::from_str(&progress).unwrap();
     assert_eq!(progress["result"]["problem"], serde_json::Value::Null);

@@ -13,7 +13,7 @@ use image::{Rgb, RgbImage};
 use nalgebra::{Matrix2, Matrix3, Point2, Vector2};
 
 use crate::camera::Intrinsics;
-use crate::pattern::{DetectFailure, Detection, Pattern, detect};
+use crate::pattern::{DetectFailure, Detection, EdgeCheck, Pattern, check_edges, detect};
 use crate::plane::{apply_homography, undistort_pixel};
 
 mod solve;
@@ -75,6 +75,9 @@ pub struct Photo {
     /// Lights around the screen, clockwise from the top left: the markers, and anything that
     /// looks like one.
     pub lights: Vec<MarkerLight>,
+    /// Whether the screen shows the whole picture. A TV that crops it also enlarges it, so the
+    /// picture is bigger than the screen.
+    pub edges: EdgeCheck,
     /// Width and height in pixels.
     pub size_px: (u32, u32),
 }
@@ -99,7 +102,9 @@ pub fn read_photo(
         pattern.aspect(),
         screen_height_m,
     );
+    let edges = check_edges(pattern, image, &intrinsics, &screen.homography);
     Ok(Photo {
+        edges,
         screen,
         lights,
         size_px: image.dimensions(),

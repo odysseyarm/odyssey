@@ -16,7 +16,10 @@
 mod capture;
 mod server;
 
+use std::sync::Arc;
+
 pub use capture::{Place, Report};
+use image::RgbImage;
 use odyssey_autocalib::pattern::Pattern;
 use odyssey_autocalib::phone::PhoneFit;
 pub use server::run;
@@ -28,6 +31,9 @@ pub struct Screen {
     pub size_m: [f64; 2],
     /// What the screen shows, from [`Pattern::with_code`].
     pub pattern: Pattern,
+    /// Whether `size_m` is the size of the panel. The screen must then show the whole picture,
+    /// because a TV that crops the picture also enlarges it.
+    pub whole_picture: bool,
 }
 
 /// What happens on the phone.
@@ -39,6 +45,17 @@ pub enum Event {
     Opened,
     /// A photo arrived and was checked.
     Photo(Report),
-    /// The three photos give this calibration. A photo taken again can bring another one.
-    Solved(Box<PhoneFit>),
+    /// All three photos are good, but they give no calibration. Says why and what to do.
+    Refused(String),
+    /// The three photos give a calibration. A photo taken again can bring another one.
+    Solved(Box<Solved>),
+}
+
+/// A calibration and the photos it comes from.
+#[derive(Debug)]
+pub struct Solved {
+    pub fit: PhoneFit,
+    /// The photos from the left, the middle and the right, with the picked lights in
+    /// [`Report::lights`] in the order of [`PhoneFit::markers_m`].
+    pub photos: [(Arc<RgbImage>, Report); 3],
 }

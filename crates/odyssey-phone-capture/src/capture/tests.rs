@@ -19,11 +19,13 @@ pub(crate) fn screen() -> Screen {
     Screen {
         size_m: SIZE_M,
         pattern: Pattern::with_code(SIZE_M[0] / SIZE_M[1]),
+        whole_picture: true,
     }
 }
 
 /// A photo of the screen and `markers` from `side` degrees to the right, as the page sends it.
-fn photo_of(side: f64, markers: &[[f64; 2]]) -> Vec<u8> {
+/// The screen enlarges the picture by `zoom` and cuts off the rest.
+fn photo_of(side: f64, markers: &[[f64; 2]], zoom: f64) -> Vec<u8> {
     let (width, height) = (1600, 1200);
     let pattern = screen().pattern;
     let turn = Rotation3::from_euler_angles(0.04, side.to_radians(), 0.02);
@@ -53,8 +55,12 @@ fn photo_of(side: f64, markers: &[[f64; 2]]) -> Vec<u8> {
         if !(0.0..=w).contains(&p.x) || !(0.0..=h).contains(&p.y) {
             return [110.0, 104.0, 98.0];
         }
+        let shown = Vector2::new(w, h) / 2.0 + (p - Vector2::new(w, h) / 2.0) / zoom;
         let lit = pattern.dots().iter().any(|dot| {
-            !dot.covered && (p - Vector2::new(dot.u * w, dot.v * h)).norm() <= dot.radius_h * h
+            !dot.covered && (shown - Vector2::new(dot.u * w, dot.v * h)).norm() <= dot.radius_h * h
+        }) || pattern.frame_rects().iter().any(|r| {
+            let (x, y) = (shown.x / h, shown.y / h);
+            (r.x..=r.x + r.width).contains(&x) && (r.y..=r.y + r.height).contains(&y)
         });
         if lit { [245.0; 3] } else { [8.0; 3] }
     };
@@ -73,22 +79,23 @@ fn photo_of(side: f64, markers: &[[f64; 2]]) -> Vec<u8> {
 }
 
 pub(crate) fn photo(side: f64) -> Vec<u8> {
-    photo_of(side, &MARKERS)
+    photo_of(side, &MARKERS, 1.0)
 }
 
 #[test]
 fn three_photos_measure_the_screen() {
     let mut capture = Capture::new(screen());
     for (place, side) in [(Place::Left, -35.0), (Place::Middle, 0.0)] {
-        let (report, fit) = capture.add(place, &photo(side));
+        let (report, solved) = capture.add(place, &photo(side));
         assert_eq!(report.problem, None);
-        assert!(fit.is_none());
+        assert!(solved.is_none());
         assert_eq!(capture.progress().result, None);
     }
-    let (report, fit) = capture.add(Place::Right, &photo(35.0));
+    let (report, solved) = capture.add(Place::Right, &photo(35.0));
     assert_eq!(report.problem, None);
     assert_eq!(report.lights.len(), 6);
-    let fit = fit.expect("the photos fit together");
+    let Solved { fit, photos } = solved.expect("the photos fit together");
+    assert!(photos.iter().all(|(_, report)| report.lights.len() == 6));
     for marker in &fit.markers_m {
         let error = MARKERS
             .iter()
@@ -101,8 +108,8 @@ fn three_photos_measure_the_screen() {
     assert_eq!(progress.photos.len(), 3);
 
     // A bad photo in place of a good one takes the result back.
-    let (report, fit) = capture.add(Place::Left, b"not a photo");
-    assert!(report.problem.is_some() && fit.is_none());
+    let (report, solved) = capture.add(Place::Left, b"not a photo");
+    assert!(report.problem.is_some() && solved.is_none());
     assert_eq!(capture.progress().result, None);
 }
 
@@ -113,7 +120,7 @@ fn says_what_is_wrong_with_a_photo() {
     assert!(problem(Place::Left, &photo(0.0)).contains("farther to the left"));
     assert!(problem(Place::Right, &photo(-30.0)).contains("from the left"));
     assert!(problem(Place::Middle, &photo(30.0)).contains("in front of"));
-    let five = photo_of(0.0, &MARKERS[..5]);
+    let five = photo_of(0.0, &MARKERS[..5], 1.0);
     assert!(problem(Place::Middle, &five).contains("Only 5 marker lights"));
 
     let mut blank = Vec::new();
@@ -142,4 +149,31 @@ fn a_phone_held_sideways_works_too() {
         fit = solved;
     }
     assert!(fit.is_some(), "{:?}", capture.progress().result);
+}
+
+#[test]
+fn notices_a_tv_that_crops_the_picture() {
+    let photos = [
+        (Place::Left, -35.0),
+        (Place::Middle, 0.0),
+        (Place::Right, 35.0),
+    ]
+    .map(|(place, side)| (place, photo_of(side, &MARKERS, 1.04)));
+    let mut capture = Capture::new(screen());
+    for (place, jpeg) in &photos {
+        capture.add(*place, jpeg);
+    }
+    let problem = capture.progress().result.and_then(|result| result.problem);
+    assert_eq!(problem.as_deref(), Some(CROPPED));
+
+    // The size of a projected picture is the picture's own.
+    let mut capture = Capture::new(Screen {
+        whole_picture: false,
+        ..screen()
+    });
+    let mut solved = None;
+    for (place, jpeg) in &photos {
+        solved = capture.add(*place, jpeg).1;
+    }
+    assert!(solved.is_some());
 }

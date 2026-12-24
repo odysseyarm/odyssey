@@ -29,6 +29,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let screen = Screen {
         size_m,
         pattern: Pattern::with_code(size_m[0] / size_m[1]),
+        whole_picture: true,
     };
     let (events, mut received) = mpsc::channel(16);
     let server = tokio::spawn(run(ip, screen, events));
@@ -37,7 +38,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             Event::Ready { url } => println!("open {url}"),
             Event::Opened => println!("a phone opened the page"),
             Event::Photo(report) => println!("{report:?}"),
-            Event::Solved(fit) => {
+            Event::Refused(problem) => println!("no calibration: {problem}"),
+            Event::Solved(solved) => {
+                let fit = solved.fit;
                 println!(
                     "solved, the least certain marker is good to {:.1} mm",
                     fit.error_m * 1e3
