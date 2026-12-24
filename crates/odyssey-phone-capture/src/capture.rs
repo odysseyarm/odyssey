@@ -268,11 +268,19 @@ impl Capture {
 
     fn refuse(&mut self, error: &PhoneError) {
         tracing::info!("the photos give no calibration: {error}");
-        let mut outcome = self.outcome(Some(advice(error).to_owned()), &[]);
-        let unclear = matches!(error, PhoneError::Markers { .. } | PhoneError::LookAlikes);
+        let mut outcome = self.outcome(Some(advice(error)), &[]);
+        let unclear = matches!(
+            error,
+            PhoneError::Markers { .. } | PhoneError::LookAlikes | PhoneError::Hidden { .. }
+        );
         if unclear && outcome.choices.len() >= MARKERS {
             outcome.choose = true;
-            outcome.problem = Some(CHOOSE.to_owned());
+            outcome.problem = Some(match hidden_place(error) {
+                Some(place) => format!(
+                    "A marker may be hidden in the photo from {place}. Take that photo again, or choose the six markers."
+                ),
+                None => CHOOSE.to_owned(),
+            });
         }
         self.outcome = Some(outcome);
     }
@@ -407,11 +415,27 @@ fn lights_problem(lights: usize) -> Option<String> {
     ))
 }
 
-/// What to do about photos that don't fit together.
-fn advice(error: &PhoneError) -> &'static str {
+/// Where the photo that may miss a marker was taken from, in words.
+fn hidden_place(error: &PhoneError) -> Option<&'static str> {
     match error {
+        PhoneError::Hidden { photo } => {
+            ["the left", "the middle", "the right"].get(*photo).copied()
+        }
+        _ => None,
+    }
+}
+
+/// What to do about photos that don't fit together.
+fn advice(error: &PhoneError) -> String {
+    let advice = match error {
         PhoneError::Markers { .. } => {
             "Couldn't find the same six markers in all three photos. Take the photo again where a marker has no circle."
+        }
+        PhoneError::Hidden { .. } => {
+            let place = hidden_place(error).unwrap_or("one side");
+            return format!(
+                "A marker is missing in the photo from {place}. Make sure nothing hides it, then take that photo again."
+            );
         }
         PhoneError::LookAlikes => {
             "Another light near the screen looks like a marker. Turn it off or cover it, then take all three photos again."
@@ -431,7 +455,8 @@ fn advice(error: &PhoneError) -> &'static str {
         PhoneError::Size => {
             "The screen's size is missing. Enter it on the computer, then start again."
         }
-    }
+    };
+    advice.to_owned()
 }
 
 #[cfg(test)]

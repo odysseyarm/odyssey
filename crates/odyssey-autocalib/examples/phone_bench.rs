@@ -1,13 +1,16 @@
 //! Measures phone calibration on simulated photos of random rooms, screens and phones.
 //!
 //! ```text
-//! cargo run --release -p odyssey-autocalib --example phone_bench -- [set] [count]
+//! cargo run --release -p odyssey-autocalib --example phone_bench -- [set] [count] [hide]
 //! ```
 //!
 //! `set` is `tune` or `judge`. The two never share a room, so limits chosen with one can be
 //! checked on the other. A number instead runs that one room. Each room gets three photos, from
 //! the left, the middle and the right. With `PHONE_BENCH_SAVE` set to a folder, the photos are
 //! saved there.
+//!
+//! `hide` takes one marker out of one photo of each room, which must never give a calibration with
+//! another light in its place.
 //!
 //! Light is simulated in linear units, where white on the screen is 1, and then goes through
 //! what a phone does to it: blur, exposure, clipping, noise, sharpening and JPEG compression.
@@ -638,7 +641,7 @@ struct Tally {
     notes: Vec<String>,
 }
 
-fn run_room(seed: u64, tally: &mut Tally) {
+fn run_room(seed: u64, hide: bool, tally: &mut Tally) {
     let mut rng = StdRng::seed_from_u64(seed);
     let room = Room::new(&mut rng);
     let phone = Phone::new(&mut rng);
@@ -661,7 +664,7 @@ fn run_room(seed: u64, tally: &mut Tally) {
             )
             .expect("save");
         }
-        let photo = match read_photo(&room.pattern, &shot.photo, room.size[1]) {
+        let mut photo = match read_photo(&room.pattern, &shot.photo, room.size[1]) {
             Ok(photo) => photo,
             Err(why) => {
                 tally
@@ -671,6 +674,12 @@ fn run_room(seed: u64, tally: &mut Tally) {
             }
         };
         let near = FOUND_WITHIN * f64::from(phone.size.0.max(phone.size.1));
+        if hide && shot_number as u64 == seed % 3 {
+            let hidden = shot.lights[(seed / 3 % 6) as usize];
+            photo
+                .lights
+                .retain(|l| (l.center - hidden).norm() > 4.0 * near);
+        }
         tally.screens += 1;
         tally.cropped += usize::from(matches!(photo.edges, EdgeCheck::Cropped { .. }));
         tally.dots.push(photo.screen.quality.completeness());
@@ -804,6 +813,7 @@ fn main() {
         one => one.parse().expect("tune, judge or a room's number"),
     };
     let count: u64 = arguments.get(1).map_or(40, |n| n.parse().expect("a count"));
+    let hide = arguments.get(2).is_some_and(|word| word == "hide");
     let next = AtomicU64::new(first);
     let threads = std::thread::available_parallelism().map_or(1, usize::from);
     let tallies: Vec<Tally> = std::thread::scope(|scope| {
@@ -816,7 +826,7 @@ fn main() {
                         if seed >= first + count {
                             return tally;
                         }
-                        run_room(seed, &mut tally);
+                        run_room(seed, hide, &mut tally);
                     }
                 })
             })
