@@ -97,18 +97,27 @@ selected_installables() {
 }
 public_installables=$(selected_installables "$closure" "${PUBLIC_BUILDS:-}")
 private_installables=$(selected_installables "$private_closure" "${PRIVATE_BUILDS:-}")
-# Prints "drv output..." for each derivation whose outputs are known locally. Input-addressed
-# outputs come from one batched read; content-addressed ones need a realisation each, and a
-# single unbuilt one would fail a batched query. Uploads need only local paths, hence --offline.
+# Prints "drv output..." for each derivation whose outputs are known. Input-addressed outputs
+# come from one batched read. Fixed outputs, which are the sources of every crate, come from
+# another: nix-store prints the one path each has, built or not. Other content-addressed outputs
+# need a realisation each, and a single unbuilt one would fail a batched query. Uploads need only
+# local paths, hence --offline.
 # shellcheck disable=SC2016
 derivation_outputs() {
-  local shown known unknown
+  local shown known fixed fixed_outputs unknown
   shown=$(nix derivation show --stdin) || return
   known=$(jq -r '.derivations | to_entries[]
     | select([.value.outputs[] | has("path")] | all)
     | ([.key] + [.value.outputs[].path] | map("/nix/store/" + ltrimstr("/nix/store/")) | join(" "))' <<<"$shown") || return
+  fixed=$(jq -r '.derivations | to_entries[]
+    | select([.value.outputs[] | has("hash")] | all)
+    | "/nix/store/" + (.key | ltrimstr("/nix/store/"))' <<<"$shown") || return
+  if [ -n "$fixed" ]; then
+    fixed_outputs=$(xargs nix-store --query --outputs <<<"$fixed") || return
+    paste -d ' ' <(printf '%s\n' "$fixed") <(printf '%s\n' "$fixed_outputs")
+  fi
   unknown=$(jq -r '.derivations | to_entries[]
-    | select([.value.outputs[] | has("path")] | all | not)
+    | select([.value.outputs[] | has("path") or has("hash")] | all | not)
     | "/nix/store/" + (.key | ltrimstr("/nix/store/"))' <<<"$shown") || return
   printf '%s\n' "$known"
   if [ -n "$unknown" ]; then

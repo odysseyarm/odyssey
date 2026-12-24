@@ -1,6 +1,6 @@
 # Firmware releases
 
-Odyssey Desktop installs the firmware built from its own source commit and offers it to connected devices. A firmware release therefore reaches users only through a Desktop release. Each Desktop package carries a firmware pack whose `releases.json` lists one release per device and pins every image by SHA-256 and size. See [the firmware pack](../crates/odyssey-desktop/OFFLINE.md#the-firmware-pack) for its layout and location.
+Odyssey Desktop installs the firmware built from its own source commit and offers it to connected devices. Firmware therefore reaches users only through a Desktop release, and has no GitHub release of its own. Each component keeps a version, a changelog and a tag. Each Desktop package carries a firmware pack whose `releases.json` lists one release per device and pins every image by SHA-256 and size. See [the firmware pack](../crates/odyssey-desktop/OFFLINE.md#the-firmware-pack) for its layout and location.
 
 ## Firmware version identity
 
@@ -40,33 +40,41 @@ Before publishing, merge the bump:
 2. Open a pull request and get it reviewed.
 3. Pass the required checks, then squash-merge the pull request.
 
-Every release uses its component's dated changelog section as GitHub release notes. An ATS Lite application release also includes the sections for the net core and stage2 bootloader published with it. Release workflows and `cargo xtask` call the same [`release-notes.py`](../.github/scripts/release-notes.py), which rejects a missing or empty section.
+Desktop's release notes come from [`desktop-release-notes.py`](../.github/scripts/desktop-release-notes.py). They list everything since the last Stable: the app's changes, then each device whose firmware changed. Skipped versions are included. The net core and bootloader changelogs are for developers and stay out of those notes, so describe anything a user notices in the changelog of the application that carries them.
+
+A version that is raised but still has its changes under Unreleased can't be published. Run `bump` again to date its section without raising the version.
 
 After the pull request is squash-merged, fetch `master` and run `publish` from its merged SHA. `publish` needs a clean tree and validates its commit against remote `master` through GitHub. Release tags point to merged `master` SHAs, never to pre-squash branch SHAs.
 
-`publish` tags net cores and bootloaders and waits for their workflows. It then builds and publishes the ATS Lite application assets. Last, it tags the dongle, the marker board, Desktop, and the SDKs. To publish only some components, name them. `--dry-run` prints the tags.
+`publish` first checks that every component has a dated changelog section. It then tags the firmware, Desktop, and the SDKs. The Desktop and SDK workflows build and publish from their tags. A firmware tag only marks its commit. To publish only some components, name them. `--dry-run` prints the tags.
 
 ## Components and tags
 
-Each image is released under its own tag. The GitHub release assets serve factory programming, recovery, and provenance. Desktop does not download them.
+| Component | Tag | Version is |
+|---|---|---|
+| Application | `<device>-v<semver>` | Cargo version |
+| Stage2 bootloader | `<device>-bootloader-v<semver>` | bootloader Cargo version |
+| Net core | `<device>-netcore-v<semver>` | net core Cargo version |
+| Marker application | `marker-control-board-v<semver>` | Cargo version |
+| Dongle application | `dongle-v<semver>` | `firmware/dongle-fw` Cargo version |
 
-| Component | Tag | Version is | Assets |
-|---|---|---|---|
-| Application | `<device>-v<semver>` | Cargo version | `app-a.bin`, `app-b.bin`, factory `merged.hex` |
-| Stage2 bootloader | `<device>-bootloader-v<semver>` | bootloader Cargo version | `stage2-bootloader.{bin,hex,elf}` |
-| Net core | `<device>-netcore-v<semver>` | net core Cargo version | `net-core.{bin,hex,elf}` |
-| Marker application | `marker-control-board-v<semver>` | Cargo version | `app.{bin,hex,elf}`, `merged.hex`, factory `bootloader.{hex,elf}` |
-| Marker factory bootloader | `marker-control-board-bootloader-v<semver>` | bootloader Cargo version | `bootloader.{bin,hex,elf}` (SWD only) |
-| Dongle application | `dongle-v<semver>` | `firmware/dongle-fw` Cargo version | `app.bin` |
-| Dongle update stage | `dongle-bootloader-v<semver>` | `firmware/dongle-bootloader` Cargo version | `bootloader-{fanstel,laird}.zip`, `bridge-{fanstel,laird}.zip` |
+Every Desktop release carries the images built from its commit:
+
+- The Desktop packages hold the firmware pack, which updates devices and sets up dongles.
+- `Odyssey-<version>-swd.zip` holds a full factory image for ATS Lite1, legacy ATS Lite, and the marker board.
+- `Odyssey-<version>-symbols.zip` holds the ELF file of every image, in a folder per board.
+
+To decode logs or a crash address from a unit, use the ELF file from the release it runs. A different build's ELF gives wrong text and wrong lines. For example, find the source line of a crash address with `llvm-addr2line -e lite1/app-a.elf -f <address>`. A Nightly's files are deleted when the next Nightly replaces it.
+
+Do not delete the firmware releases published before Desktop 0.7.6. Desktop 0.7.5 and older download their firmware from them.
 
 `<device>` is the device key in `releases.json`: `atslite1` (board `lite1`) or `legacy-atslite1` (board `legacy-atslite`). Run every command from the repository root.
 
 `marker-control-board` is both the board name and the device key. Its nRF52833 has one application image, no net core, and one USB DFU bootloader. Its pack entry lists only `app`, and `requires_netcore` is `0.0.0`. Its bootloader cannot update itself through DFU.
 
-The dongle pack entry lists five assets. The `app` key resolves to `app.bin` in `dongle-v<semver>`. The `bridge-laird`, `bridge-fanstel`, `bootloader-laird`, and `bootloader-fanstel` keys resolve to their vendor ZIPs in `dongle-bootloader-v<semver>`, using the entry's `requires_bootloader` version.
+The dongle pack entry lists five files. The `app` key resolves to `app.bin` under `dongle-v<semver>`. The `bridge-laird`, `bridge-fanstel`, `bootloader-laird`, and `bootloader-fanstel` keys resolve to their vendor ZIPs under `dongle-bootloader-v<semver>`, using the entry's `requires_bootloader` version.
 
-`requires_bootloader` pins the required Odyssey update stage release, and `requires_netcore` is `0.0.0`. **Set up dongle** uses the factory bootloader to install the Odyssey stage as a Nordic application. The factory bootloader stays in place. The pinhole button returns the dongle to factory DFU, where setup can run again over USB.
+`requires_bootloader` pins the required Odyssey update stage, and `requires_netcore` is `0.0.0`. **Set up dongle** uses the factory bootloader to install the Odyssey stage as a Nordic application. The factory bootloader stays in place. The pinhole button returns the dongle to factory DFU, where setup can run again over USB.
 
 Routine dongle updates use `app.bin`. The host verifies the complete image before requesting buttonless Odyssey DFU, follows the USB device through the update, and checks the reported application version after reconnection. The stage writes a single application slot. If the image fails to install or confirm, the stage waits in Odyssey DFU for **Recover dongle**. It does not return to the previous application version, and USB recovery does not need SWD.
 
@@ -78,23 +86,11 @@ Both ATS Lite stage2 bootloaders validate each bank's initial stack pointer and 
 
 ## Release a bootloader
 
-1. Patch-bump `firmware/<board>-bootloader/Cargo.toml` and merge to `master`. `cargo xtask release bump <component>` does this for selected bootloaders.
-2. Publish the release in one of two ways:
-   - To publish locally, run `cargo xtask firmware <board> release-bootloader`. With `DRY_RUN=1`, it runs the checks and stops. The command builds the bootloader and refuses a dirty tree, a commit that is not on `origin/master`, or an existing tag. It creates the release as a draft and publishes it last.
-   - To publish from CI, push the tag `<device>-bootloader-v<semver>`. The workflow checks the complete tag version against Cargo.toml, builds with `cargo xtask firmware <board> dist-bootloader`, then publishes. It leaves an existing release untouched.
-
-Do not delete a published bootloader release. Factory images are assembled from it.
+`bump` raises a bootloader only when you name it: `cargo xtask release bump <component>`. That also raises the application that carries it. Merge, then publish as in [Releasing everything that changed](#releasing-everything-that-changed).
 
 ## Release a net core
 
-The net core (the nRF5340 BLE controller) is released on its own under `<device>-netcore-v<semver>`, with assets `net-core.{bin,hex,elf}`. Its version is the `version` in `firmware/<board>-net-core/Cargo.toml`.
-
-1. Patch-bump the net core's Cargo version and merge to `master`. `cargo xtask release bump <component>` does this with `cargo-release`, like any other component.
-2. Publish the release in one of two ways:
-   - To publish locally, run `cargo xtask firmware <board> release-netcore`. With `DRY_RUN=1`, it runs the checks and stops. It has the same checks and draft-then-publish order as `release-bootloader`.
-   - To publish from CI, push the tag `<device>-netcore-v<semver>`. The *Net Core Release* workflow checks the complete tag version against Cargo.toml, builds with the same `cargo xtask firmware <board> dist-netcore`, and publishes. It stops if a release for the tag already exists.
-
-Every publishing path builds with `ODYSSEY_BUILD_VERSION` set to the component's Cargo version, so a published net core reports exactly that plain `X.Y.Z`. Test builds report a stamped identity instead, as described in [Firmware version identity](#firmware-version-identity).
+The net core (the nRF5340 BLE controller) has its own version, the `version` in `firmware/<board>-net-core/Cargo.toml`. `cargo xtask release bump` raises it with the application that carries it. A Stable Desktop build reports exactly that plain `X.Y.Z`. Test builds report a stamped identity instead, as described in [Firmware version identity](#firmware-version-identity).
 
 Versions `0.0.1` through `0.0.3` are reserved aliases for the historical counter releases, which resolve to the existing `-netcore-v1` through `-netcore-v3` tags. A net core that answers only the counter command with `N` is version `0.0.N`. Every other version uses its full SemVer in the tag.
 
@@ -102,17 +98,11 @@ The net core reports its version over HCI, and the application relays it in `Hel
 
 The net core has no second copy, so nothing rolls it back. When an update installs a new net core and the new application then fails its trial, the unit returns to its previous application with the new net core still installed. Every application release must therefore run with any newer net core. The updater has no way to stop an older application from running with a newer net core, so a net-core change that breaks older applications cannot ship.
 
-Do not delete a published net-core release. Factory images are assembled from it.
-
-## ATS Lite application assets
-
-`cargo xtask release publish` builds each ATS Lite application and runs `cargo xtask firmware <board> assemble-release`. That command assembles the factory `build/merged.hex` from the local application banks and the **published** stage2 bootloader and net core, because builds made elsewhere are not bit-identical. The command then creates the GitHub release with both banks and the factory image.
-
 ## Marker control board
 
 Initial installation requires SWD when the device has no compatible USB DFU loader. For build and flashing commands, memory bounds, and how to keep the owner bond, see [the firmware guide](README.md#marker-control-board).
 
-*Marker Control Board Release* builds application and factory images on a `marker-control-board-v<semver>` tag and publishes immutable GitHub assets. A manual dispatch builds and uploads artifacts only. The factory bootloader release uses the *Bootloader Release* workflow with `marker-control-board-bootloader-v1.0.0`. Factory images install through SWD only.
+The factory image is `marker-control-board-merged.hex` in the Desktop release's SWD ZIP. It installs through SWD only.
 
 ## Image integrity and OTA compatibility
 

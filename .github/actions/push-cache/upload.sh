@@ -5,6 +5,20 @@ set -f
 cache_action_path=$(dirname "$(realpath "$0")")
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
+# Everything a job copied from a cache is still there, and jobs that read the private cache read
+# the public ones too. So a job that built nothing has nothing to add to the private cache.
+# setup-nix lists what the runner had built before the job's own steps.
+if [ -n "${PRIVATE_BUILDS:-}" ] && [ -f "${BUILT_BEFORE:-}" ]; then
+  bash "$cache_action_path/built-here.sh" >"$tmp/built-here"
+  LC_ALL=C comm -13 "$BUILT_BEFORE" "$tmp/built-here" >"$tmp/built-by-job"
+  if [ ! -s "$tmp/built-by-job" ]; then
+    echo 'This job built nothing, so there is nothing to add to the private cache.'
+    PRIVATE_BUILDS=
+    [ -n "${PATHS:-}${PUBLIC_BUILDS:-}" ] || exit 0
+  fi
+fi
+phase() { printf '%(%T)T %s\n' -1 "$1"; }
+phase 'Selecting store paths'
 selection=$(PUBLIC_SELECTION="$tmp/public-installables" PRIVATE_SELECTION="$tmp/private-paths" PRIVATE_INSTALLABLE_SELECTION="$tmp/private-installables" bash "$cache_action_path/paths.sh")
 if [ -n "${PRIVATE_BUILDS:-}" ] && [ ! -s "$tmp/private-paths" ]; then
   echo 'No eligible paths for requested private upload' >&2
@@ -49,9 +63,12 @@ if [ -n "$selection" ]; then
   fi
 fi
 if [ -n "$private_key" ] && [ -s "$tmp/private-paths" ]; then
+  phase "Signing $(wc -l <"$tmp/private-paths") private paths"
   nix store sign -k "$private_key" --stdin <"$tmp/private-paths"
+  phase 'Uploading the private paths that are new'
   private_copy <"$tmp/private-paths"
   if [ -s "$tmp/private-installables" ]; then
+    phase "Uploading build records for $(wc -l <"$tmp/private-installables") installables"
     private_copy <"$tmp/private-installables"
   fi
 fi

@@ -78,3 +78,5 @@ runs:
           sudo tee -a /etc/nix/nix.conf >/dev/null
         sudo systemctl daemon-reload
         sudo systemctl restart nix-daemon
+        # push-cache compares with this to see whether the job built anything.
+        bash "$GITHUB_ACTION_PATH/../push-cache/built-here.sh" >"$RUNNER_TEMP/built-before-job"
