@@ -1,8 +1,8 @@
 //! Dot-shaped bright blobs in a color image: connected components of the pixels that stand
 //! out from their neighborhood, filtered by shape.
 
-use image::RgbImage;
-use nalgebra::Point2;
+use image::{Rgb, RgbImage};
+use nalgebra::{Point2, Vector2};
 
 use super::LUMA_WEIGHTS;
 use crate::camera::Intrinsics;
@@ -34,6 +34,10 @@ const BBOX_ASPECT: std::ops::RangeInclusive<f64> = 0.4..=2.5;
 const MIN_AXIS_RATIO: f64 = 0.25;
 /// Allowed share of the bounding box a blob fills. A disc fills pi/4, about 0.79.
 const FILL_RATIO: std::ops::RangeInclusive<f64> = 0.5..=0.95;
+
+/// [`recenter`] looks this many blob radii around a blob. The next dot is five radii away and
+/// a QR code at least two.
+const RECENTER_REACH: f64 = 1.4;
 
 /// Connected region of bright pixels.
 #[derive(Debug, Clone, Copy)]
@@ -180,12 +184,14 @@ pub(crate) fn components(
     out
 }
 
-fn luma(image: &RgbImage) -> Vec<u8> {
+/// The brightness of a pixel, 0 to 255.
+pub(crate) fn pixel_luma(p: Rgb<u8>) -> u8 {
     let [r, g, b] = LUMA_WEIGHTS;
-    image
-        .pixels()
-        .map(|p| ((r * u32::from(p[0]) + g * u32::from(p[1]) + b * u32::from(p[2])) >> 8) as u8)
-        .collect()
+    ((r * u32::from(p[0]) + g * u32::from(p[1]) + b * u32::from(p[2])) >> 8) as u8
+}
+
+fn luma(image: &RgbImage) -> Vec<u8> {
+    image.pixels().map(|p| pixel_luma(*p)).collect()
 }
 
 /// Integral image for windowed means.
@@ -221,7 +227,7 @@ impl Integral {
 
 /// A dot-shaped blob in the raw image.
 #[derive(Debug, Clone, Copy)]
-pub(super) struct Blob {
+pub(crate) struct Blob {
     pub raw: Point2<f64>,
     pub undistorted: Point2<f64>,
     pub area: f64,
@@ -267,15 +273,26 @@ fn is_dot_shaped(c: &Component, max_area: f64) -> bool {
         && (tiny || FILL_RATIO.contains(&fill))
 }
 
+/// The neighborhood window that suits the pattern's dots in an image `height` pixels high.
+pub(super) fn dot_window_half(height: u32) -> usize {
+    height as usize / WINDOW_HEIGHT_DIVISOR
+}
+
 /// Finds bright round blobs. A pixel is foreground when it exceeds the mean of
 /// its neighborhood by a margin tied to the image contrast, which keeps dots
 /// detectable across screen brightness and room lighting without a global
 /// threshold.
-pub(super) fn find_blobs(image: &RgbImage, intrinsics: &Intrinsics) -> Vec<Blob> {
+///
+/// `window_half` is the neighborhood's half-size in pixels. See [`dot_window_half`].
+pub(crate) fn find_blobs(
+    image: &RgbImage,
+    intrinsics: &Intrinsics,
+    window_half: usize,
+) -> Vec<Blob> {
     let (w, h) = (image.width() as usize, image.height() as usize);
+    let half = window_half.max(MIN_WINDOW_HALF);
     let gray = luma(image);
     let margin = foreground_margin(&gray);
-    let half = (h / WINDOW_HEIGHT_DIVISOR).max(MIN_WINDOW_HALF);
     let integral = Integral::new(&gray, w, h);
 
     let weight = |x: u32, y: u32| {
@@ -300,6 +317,47 @@ pub(super) fn find_blobs(image: &RgbImage, intrinsics: &Intrinsics) -> Vec<Blob>
         });
     }
     blobs
+}
+
+/// Measures the center of `blob` again, against the black directly around it.
+///
+/// [`find_blobs`] weighs pixels against the mean of a wide neighborhood. Beside something as
+/// bright as a QR code that mean rises on one side of the dot, which pulls its center away.
+pub(super) fn recenter(image: &RgbImage, intrinsics: &Intrinsics, blob: &mut Blob) {
+    let reach = RECENTER_REACH * (blob.area / std::f64::consts::PI).sqrt() + 1.0;
+    let columns = pixel_range(blob.raw.x, reach, image.width());
+    let rows = pixel_range(blob.raw.y, reach, image.height());
+    let disc: Vec<(f64, Vector2<f64>)> = rows
+        .flat_map(|y| columns.clone().map(move |x| (x, y)))
+        .filter_map(|(x, y)| {
+            let offset = Point2::new(f64::from(x), f64::from(y)) - blob.raw;
+            let level = f64::from(pixel_luma(*image.get_pixel(x, y)));
+            (offset.norm() <= reach).then_some((level, offset))
+        })
+        .collect();
+    let black = disc.iter().map(|d| d.0).fold(f64::INFINITY, f64::min);
+    let weight: f64 = disc.iter().map(|d| d.0 - black).sum();
+    if weight <= 0.0 {
+        return;
+    }
+    let shift = disc
+        .iter()
+        .map(|d| d.1 * (d.0 - black))
+        .sum::<Vector2<f64>>()
+        / weight;
+    let raw = blob.raw + shift;
+    if let Some(undistorted) = undistort_pixel(intrinsics, raw) {
+        blob.raw = raw;
+        blob.undistorted = undistorted;
+    }
+}
+
+/// The pixels within `reach` of `center` along an axis of `length` pixels.
+fn pixel_range(center: f64, reach: f64, length: u32) -> std::ops::Range<u32> {
+    // Float to integer casts saturate, so a position outside the image gives an empty range.
+    let start = (center - reach).ceil().max(0.0) as u32;
+    let end = ((center + reach).floor() + 1.0).max(0.0) as u32;
+    start..end.min(length)
 }
 
 #[cfg(test)]

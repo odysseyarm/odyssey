@@ -140,6 +140,9 @@ impl Matcher<'_> {
         let (mut tried, mut hit) = (0usize, 0usize);
         for r in (0..p.rows).step_by(PLAUSIBLE_STRIDE) {
             for c in (0..p.cols).step_by(PLAUSIBLE_STRIDE) {
+                if p.dot_at(c, r).covered {
+                    continue;
+                }
                 // The last row and column have no successor, so use the predecessor.
                 let c_next = if c + 1 < p.cols { c + 1 } else { c - 1 };
                 let r_next = if r + 1 < p.rows { r + 1 } else { r - 1 };
@@ -220,6 +223,9 @@ impl Matcher<'_> {
         for r in 0..p.rows {
             for c in 0..p.cols {
                 let i = p.index(c, r);
+                if p.dots[i].covered {
+                    continue;
+                }
                 let radius = gate * self.neighbor_spacing(&predicted, c, r);
                 if let Some((blob, d)) = self
                     .index
@@ -365,7 +371,7 @@ impl SeedSearch<'_, '_> {
     fn try_fourth_corners(&mut self, used: [usize; 3], [a, b, c]: [Point2<f64>; 3]) -> bool {
         let matcher = self.matcher;
         let pattern = matcher.pattern;
-        let total = pattern.dots.len();
+        let total = pattern.shown_dots();
         for (index, blob) in matcher.blobs.iter().enumerate() {
             if used.contains(&index) {
                 continue;
@@ -438,7 +444,7 @@ pub(super) fn find_seed(matcher: &Matcher<'_>) -> Option<Matrix3<f64>> {
     }
 
     let (score, h) = search.best?;
-    let min_score = (MIN_MATCH_SHARE * pattern.dots.len() as f64).max(MIN_DOTS as f64);
+    let min_score = (MIN_MATCH_SHARE * pattern.shown_dots() as f64).max(MIN_DOTS as f64);
     if score < min_score {
         return None;
     }
@@ -475,7 +481,7 @@ pub(super) fn refine(
             break;
         }
     }
-    let min_matches = (MIN_MATCH_SHARE * pattern.dots.len() as f64) as usize;
+    let min_matches = (MIN_MATCH_SHARE * pattern.shown_dots() as f64) as usize;
     if matches.len() < min_matches || matches.len() < MIN_DOTS {
         return None;
     }

@@ -135,6 +135,25 @@ fn pattern_grid_matches_aspect() {
 }
 
 #[test]
+fn the_code_covers_only_middle_dots() {
+    for aspect in [0.5625, 4.0 / 3.0, 16.0 / 9.0, 3.6] {
+        let p = Pattern::with_code(aspect);
+        let code = p.code_rect().unwrap();
+        let center = (code.x + code.width / 2.0, code.y + code.height / 2.0);
+        assert!((center.0 - p.aspect() / 2.0).abs() < 1e-9 && (center.1 - 0.5).abs() < 1e-9);
+        for d in p.dots() {
+            let gap = code.distance(d.u * p.aspect(), d.v) - d.radius_h;
+            assert_eq!(d.covered, gap < 0.02, "aspect {aspect}, {d:?}");
+            assert!(!(d.covered && d.anchor), "aspect {aspect}, {d:?}");
+        }
+        assert!(p.shown_dots() * 2 > p.dots().len(), "aspect {aspect}");
+    }
+    assert_eq!(Pattern::with_code(16.0 / 9.0).shown_dots(), 114);
+    let plain = Pattern::new(16.0 / 9.0);
+    assert_eq!((plain.shown_dots(), plain.code_rect()), (144, None));
+}
+
+#[test]
 fn detects_a_tilted_pattern_and_orders_it_by_the_anchors() {
     let pattern = Pattern::new(16.0 / 9.0);
     let intr = intrinsics();
