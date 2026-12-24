@@ -131,16 +131,17 @@ let
     path = ../crates/odyssey-common/src;
     name = "odyssey-common-source";
   };
+  copyCommonSource = ''
+    rm -rf "$out/crates/odyssey-common/src"
+    cp -r ${commonSource} "$out/crates/odyssey-common/src"
+    chmod -R u+w "$out/crates/odyssey-common/src"
+  '';
   host-lint-deps = crane.buildDepsOnly (
     (removeAttrs lintArgs [ "src" ])
     // {
       dummySrc = crane.mkDummySrc {
         src = common.workspaceSource common.hostCrates;
-        extraDummyScript = ''
-          rm -rf "$out/crates/odyssey-common/src"
-          cp -r ${commonSource} "$out/crates/odyssey-common/src"
-          chmod -R u+w "$out/crates/odyssey-common/src"
-        '';
+        extraDummyScript = copyCommonSource;
       };
       doCheck = false;
       buildPhaseCargoCommand = "cargo check --release ${lintFlags}";
@@ -167,18 +168,13 @@ let
       '';
     };
   depsOnly =
-    crates: args: extraScript: command:
+    crates: args: extraDummyScript: command:
     crane.buildDepsOnly (
       (removeAttrs args [ "src" ])
       // {
         dummySrc = crane.mkDummySrc {
+          inherit extraDummyScript;
           src = common.workspaceSource crates;
-          extraDummyScript = ''
-            rm -rf "$out/crates/odyssey-common/src"
-            cp -r ${commonSource} "$out/crates/odyssey-common/src"
-            chmod -R u+w "$out/crates/odyssey-common/src"
-            ${extraScript}
-          '';
         };
         doCheck = false;
         buildPhaseCargoCommand = command;
@@ -206,7 +202,7 @@ let
   };
   protocolFeatures = "-p odyssey-protocol -p odyssey-protocol-macros --features odyssey-protocol/schema,odyssey-protocol/minicbor";
   protocolNoStd = "-p odyssey-protocol --no-default-features --features schema,serde-no-std,device,minicbor";
-  protocol-deps = depsOnly common.hostCrates protocolArgs "" ''
+  protocol-deps = depsOnly common.hostCrates protocolArgs copyCommonSource ''
     cargo test --release --locked --offline ${protocolFeatures} --lib --tests --no-run
     cargo test --release --locked --offline ${protocolNoStd} --lib --tests --no-run
     cargo check --release --locked --offline ${protocolFeatures} --all-targets
