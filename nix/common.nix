@@ -100,6 +100,58 @@ let
         ]
       );
   };
+  # What Cargo reads to resolve `crates`: them, the crates they use by path, and the files at
+  # the root. The SDKs and most firmware are other workspaces, so a dependency layer built from
+  # this does not rebuild when only their manifests change.
+  workspaceSource =
+    crates:
+    let
+      root = ../.;
+      relative = path: lib.removePrefix "${toString root}/" (toString path);
+      pathDependencies =
+        crate:
+        let
+          manifest = builtins.fromTOML (builtins.readFile (root + "/${crate}/Cargo.toml"));
+          tables = [ manifest ] ++ builtins.attrValues (manifest.target or { });
+          dependencies = lib.concatMap (
+            table:
+            lib.concatMap (kind: builtins.attrValues (table.${kind} or { })) [
+              "dependencies"
+              "dev-dependencies"
+              "build-dependencies"
+            ]
+          ) tables;
+        in
+        map (dependency: relative (root + "/${crate}/${dependency.path}")) (
+          lib.filter (dependency: dependency ? path) dependencies
+        );
+      directories = [
+        ".cargo"
+      ]
+      ++ map (item: item.key) (
+        builtins.genericClosure {
+          startSet = map (key: { inherit key; }) crates;
+          operator = item: map (key: { inherit key; }) (pathDependencies item.key);
+        }
+      );
+      within = directory: path: path == directory || lib.hasPrefix "${directory}/" path;
+    in
+    lib.cleanSourceWith {
+      src = source;
+      filter =
+        path: type:
+        let
+          name = lib.removePrefix "${src}/" path;
+        in
+        (type != "directory" && !lib.hasInfix "/" name)
+        || lib.any (directory: within directory name || within name directory) directories;
+    };
+  # The members of the root workspace, which leaves out xtask.
+  hostCrates = map (name: "crates/${name}") (
+    lib.remove "xtask" (
+      builtins.attrNames (lib.filterAttrs (_: type: type == "directory") (builtins.readDir ../crates))
+    )
+  );
   gitHashes = builtins.fromJSON (builtins.readFile ./firmware-git-hashes.json);
   isPrivate = url: lib.hasInfix "github.com/odysseyarm/odyssey-cv" url;
   fetchgit =
@@ -176,6 +228,8 @@ in
     firmwareVersionFor
     firmwareTemplateFor
     source
+    workspaceSource
+    hostCrates
     vendor
     cargoArgs
     rustPlatformFor

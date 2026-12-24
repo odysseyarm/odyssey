@@ -57,6 +57,12 @@ in rec {
     args = [ "-c" "printf '%s' \"$inner\" > $out" ];
   };
   caPrivate = ca "cache-ca-private" { source = builtins.storePath private; };
+  fetched = mk "cache-fetched" {
+    outputHashAlgo = "sha256";
+    outputHashMode = "flat";
+    outputHash = builtins.hashString "sha256" "fixture";
+  };
+  fetchedConsumer = mk "cache-fetched-consumer" { buildOnly = fetched; };
 }
 NIX
 public_drv=$(nix-instantiate fixture.nix --argstr shell "$shell" --argstr private "$private" -A public)
@@ -126,6 +132,13 @@ PUBLIC_SELECTION="$work/public-installables" PRIVATE_SELECTION="$work/private-pa
   PATHS='' PUBLIC_BUILDS="$dynamic_wrapper_drv" PRIVATE_BUILDS="$ca_private_drv" bash "$selector" >build-paths
 grep -qxF "$dynamic_public" build-paths
 grep -qxF "$ca_private" "$work/private-paths"
+consumer_drv=$(nix-instantiate fixture.nix --argstr shell "$shell" --argstr private "$private" -A fetchedConsumer)
+fetched_drv=$(nix-instantiate fixture.nix --argstr shell "$shell" --argstr private "$private" -A fetched)
+nix-store --realise "$consumer_drv" >/dev/null
+PRIVATE_SELECTION=fetched-paths PRIVATE_INSTALLABLE_SELECTION=fetched-installables \
+  PATHS='' PUBLIC_BUILDS='' PRIVATE_BUILDS="$consumer_drv" bash "$selector" >/dev/null
+grep -qxF "$(nix-store --query --outputs "$fetched_drv")" fetched-paths
+grep -qxF "$fetched_drv^*" fetched-installables
 failing_nix=$work/failing-nix
 mkdir -p "$failing_nix"
 real_nix=$(command -v nix)
