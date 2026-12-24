@@ -44,24 +44,22 @@ service Internal {
   // ZeroResult event, which is false when there is nothing to put back.
   rpc UndoZeroChange(Device) returns (EmptyReply) {}
   rpc SubscribeScreenGroups(Device) returns (stream ScreenGroupsReply) {}
-  // Makes this the group of every tracker that wasn't given its own.
-  rpc UseScreenGroup(UseScreenGroupRequest) returns (EmptyReply) {}
-  // Has one tracker always use a group, or the same as everyone.
-  rpc SetTrackerGroup(SetTrackerGroupRequest) returns (EmptyReply) {}
+  // Moves every tracker to a group, connected or not. New trackers start there too.
+  rpc MoveAllTrackers(MoveAllTrackersRequest) returns (ScreenGroupChangeReply) {}
+  // Moves some trackers to a group, connected or not. The others stay.
+  rpc MoveTrackers(MoveTrackersRequest) returns (ScreenGroupChangeReply) {}
   // Forgets which screens the tracker has seen, and retries its group's exposure if that failed.
   rpc CheckScreens(Device) returns (EmptyReply) {}
   // Every screen group and calibrated screen, whether or not a tracker is connected.
   rpc SubscribeScreenGroupList(EmptyRequest) returns (stream ScreenGroupListReply) {}
-  // Adds a screen group, or renames one and replaces its screens.
-  rpc SaveScreenGroup(SaveScreenGroupRequest) returns (SaveScreenGroupReply) {}
-  // Takes a calibrated screen out of one group and puts it in another. Reads the calibration files
-  // first when the hub hasn't seen one with this marker power yet.
-  rpc PlaceScreen(PlaceScreenRequest) returns (PlaceScreenReply) {}
-  // Removes a screen group. Its screens keep their calibration.
-  rpc RemoveScreenGroup(RemoveScreenGroupRequest) returns (EmptyReply) {}
-  // Puts back the group removed last, if it is this one, and the trackers that used it. A tracker
-  // that was given another group since stays there.
-  rpc UndoRemoveScreenGroup(RemoveScreenGroupRequest) returns (EmptyReply) {}
+  // Puts screens together in a new group, or renames one and replaces its screens. A screen that
+  // joins leaves its other groups and brings their trackers when it was the last one there. A
+  // screen that leaves gets a group of its own.
+  rpc SaveScreenGroup(SaveScreenGroupRequest) returns (ScreenGroupChangeReply) {}
+  // Takes a group apart. Its screens get their own groups, and its trackers go to the first one.
+  rpc RemoveScreenGroup(RemoveScreenGroupRequest) returns (ScreenGroupChangeReply) {}
+  // Undoes the last of these changes, if it is this one and no screen or tracker moved since.
+  rpc UndoScreenGroupChange(UndoScreenGroupChangeRequest) returns (EmptyReply) {}
   // Chooses where the tracker takes its exposure from. Saved for the tracker.
   rpc SetExposureMode(SetExposureModeRequest) returns (EmptyReply) {}
   // Gives the tracker an exposure and gain of its own and has it use them.
@@ -187,8 +185,7 @@ message ScreenGroupsReply {
   repeated uint32 detected_screens = 4;
   optional string apply_error = 5;
   ExposureMode exposure_mode = 6;
-  optional uint32 active_group = 7; // Unset when no screen is calibrated.
-  optional uint32 own_group = 8; // Set when this tracker doesn't use the same group as everyone.
+  optional uint32 active_group = 7; // The group it is in. Unset when no screen is calibrated.
 }
 
 // Where a tracker takes its exposure and gain from. Every mode keeps the active group.
@@ -203,33 +200,28 @@ message SetExposureModeRequest {
   ExposureMode mode = 2;
 }
 
+// One screen, or several that are played on together.
 message ScreenGroup {
   MarkerPower power = 1;
   repeated uint32 screen_ids = 2;
   // The exposure and gain of every tracker that takes them from this group.
   TrackingExposurePreset preset = 3;
   uint32 id = 4;
-  string name = 5;
+  string name = 5; // The screens' numbers when nobody named it.
 }
 
 message ScreenGroupListReply {
   repeated ScreenGroup groups = 1;
   repeated CalibratedScreen screens = 2;
   repeated ExposureOverride exposure_overrides = 3;
-  optional uint32 active_group = 4; // The group in use. Unset when no screen is calibrated.
-  repeated TrackerGroup own_groups = 5;
+  // Where new trackers start. Unset when no screen is calibrated.
+  optional uint32 start_group = 4;
 }
 
 // A tracker that doesn't take its exposure from its group, connected or not.
 message ExposureOverride {
   bytes uuid = 1;
   ExposureMode mode = 2;
-}
-
-// A tracker that always uses its own group, connected or not.
-message TrackerGroup {
-  bytes uuid = 1;
-  uint32 group = 2;
 }
 
 message CalibratedScreen {
@@ -239,28 +231,19 @@ message CalibratedScreen {
 
 message SaveScreenGroupRequest {
   optional uint32 id = 1; // Unset adds a group.
-  string name = 2;
-  MarkerPower power = 3; // Only read for a new group. An existing group keeps its marker power.
-  repeated uint32 screen_ids = 4;
+  string name = 2; // Empty shows the screens' numbers.
+  reserved 3;
+  repeated uint32 screen_ids = 4; // All with the same marker power.
 }
 
-message SaveScreenGroupReply {
-  uint32 id = 1;
+message ScreenGroupChangeReply {
+  uint32 group = 1;
+  uint64 change = 2; // For UndoScreenGroupChange.
+  optional string problem = 3; // The change is made, but a connected tracker couldn't follow it.
 }
 
-message PlaceScreenRequest {
-  uint32 screen_id = 1;
-  MarkerPower power = 2;
-  optional uint32 from = 3; // Its places in other groups stay.
-  // Unset only takes the screen out of `from`.
-  oneof to {
-    uint32 group = 4;
-    string new_group = 5; // The name of a group to add, with the screen's marker power.
-  }
-}
-
-message PlaceScreenReply {
-  optional uint32 group = 1; // The group the screen was put in.
+message UndoScreenGroupChangeRequest {
+  uint64 change = 1;
 }
 
 message RemoveScreenGroupRequest {
@@ -297,13 +280,13 @@ message MarkerView {
   repeated Vector2 spots = 1;
 }
 
-message UseScreenGroupRequest {
+message MoveAllTrackersRequest {
   uint32 group = 1;
 }
 
-message SetTrackerGroupRequest {
-  Device device = 1;
-  optional uint32 group = 2; // Unset uses the same group as everyone.
+message MoveTrackersRequest {
+  repeated bytes trackers = 1; // Uuids. At least one.
+  uint32 group = 2;
 }
 
 message SetGroupExposureRequest {

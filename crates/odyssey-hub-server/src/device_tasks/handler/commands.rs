@@ -225,7 +225,7 @@ impl DeviceHandler {
             && self.screen_groups.has_fixed_exposure()
         {
             let _ = reply.send(Err(
-                "Edit exposure and gain on the Screens page while a group is in use.".into(),
+                "This tracker uses the shared exposure. Change it on Screens, or give the tracker a custom one.".into(),
             ));
             return;
         }

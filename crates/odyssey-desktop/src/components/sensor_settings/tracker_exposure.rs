@@ -1,5 +1,5 @@
-//! The exposure and gain an ATS Lite1 uses, and whether its group, the tracker, or auto exposure
-//! sets them.
+//! The exposure and gain an ATS Lite1 uses, and whether it shares them, has custom ones, or leaves
+//! them to auto exposure.
 
 use futures::StreamExt as _;
 use gpui::Div;
@@ -68,14 +68,18 @@ pub(super) fn exposure_mode(reply: &ScreenGroupsReply, auto: Option<bool>) -> Ex
     }
 }
 
-/// Marks a tracker that doesn't take its exposure from its group, so nobody has to remember it.
+/// Marks a tracker that doesn't share the exposure of its screen, so nobody has to remember it.
+pub(crate) const fn override_label(mode: ExposureMode) -> Option<&'static str> {
+    match mode {
+        ExposureMode::Group => None,
+        ExposureMode::Fixed => Some("Custom exposure"),
+        ExposureMode::Auto => Some("Auto exposure"),
+    }
+}
+
+/// [`override_label`] as a badge.
 pub(crate) fn override_badge(p: &Palette, mode: ExposureMode) -> Option<Div> {
-    let text = match mode {
-        ExposureMode::Group => return None,
-        ExposureMode::Fixed => "Own exposure",
-        ExposureMode::Auto => "Auto exposure",
-    };
-    Some(ui::badge(p, text))
+    override_label(mode).map(|text| ui::badge(p, text))
 }
 
 /// The group a tracker uses, and the exposure it gives.

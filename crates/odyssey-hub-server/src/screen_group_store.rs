@@ -2,15 +2,17 @@
 
 use std::sync::Arc;
 
+use arc_swap::ArcSwap;
 use odyssey_common::MarkerPower;
 use odyssey_hub_common::config::{
-    ConfigError, ExposureMode, RemovedGroup, ScreenGroup, ScreenGroupError, ScreenGroups,
+    Arrangement, ConfigError, ExposureMode, ScreenGroup, ScreenGroupError, ScreenGroups,
     ScreenPower, TrackerGroups, ui_state_update_async,
 };
 use odyssey_hub_server_interface as wire;
 use tokio::sync::{Mutex, watch};
+use tokio_util::sync::CancellationToken;
 
-use crate::screen_watch::Calibrations;
+use crate::screen_watch::{Calibrations, POLL_INTERVAL};
 
 /// The one writer of the saved screen groups. Clones share the same groups.
 ///
@@ -23,8 +25,16 @@ pub(crate) struct ScreenGroupStore {
     saving: Arc<Mutex<()>>,
     /// False keeps the groups in memory, as tests and the tracking regression need.
     persistent: bool,
-    /// The group removed last, until it is put back.
-    removed: Arc<std::sync::Mutex<Option<RemovedGroup>>>,
+    /// The last change that can be undone.
+    last: Arc<std::sync::Mutex<LastChange>>,
+}
+
+#[derive(Debug, Default)]
+struct LastChange {
+    /// Counts the changes. Zero is none.
+    id: u64,
+    before: Arrangement,
+    after: Arrangement,
 }
 
 impl Default for ScreenGroupStore {
@@ -33,7 +43,7 @@ impl Default for ScreenGroupStore {
             groups: watch::Sender::new(Arc::default()),
             saving: Arc::default(),
             persistent: false,
-            removed: Arc::default(),
+            last: Arc::default(),
         }
     }
 }
@@ -74,33 +84,81 @@ impl ScreenGroupStore {
         outcome
     }
 
-    /// Removes a group and keeps it for [`Self::undo_remove`].
-    pub(crate) fn remove(&self, id: u32, screens: &[ScreenPower]) -> Result<(), ScreenGroupError> {
-        let removed = self.edit(|groups| groups.remove_group(id, screens))?;
-        *self.last_removed() = Some(removed);
-        Ok(())
-    }
-
-    /// Puts back the group removed last, if it is this one.
-    pub(crate) fn undo_remove(
+    /// Applies `edit`, which moves screens or trackers, and remembers how to undo it. Returns what
+    /// [`Self::undo`] needs along with the answer.
+    pub(crate) fn change<T>(
         &self,
-        id: u32,
-        screens: &[ScreenPower],
-    ) -> Result<(), ScreenGroupError> {
-        let mut last = self.last_removed();
-        let removed = last
-            .as_ref()
-            .filter(|removed| removed.id() == id)
-            .ok_or(ScreenGroupError::NotFound)?;
-        self.edit(|groups| groups.put_back_group(removed, screens))?;
-        *last = None;
-        Ok(())
+        edit: impl FnOnce(&mut ScreenGroups) -> Result<T, ScreenGroupError>,
+    ) -> Result<(T, u64), ScreenGroupError> {
+        let mut last = self.last_change();
+        let mut arranged = None;
+        let answer = self.edit(|groups| {
+            let before = groups.arrangement();
+            let answer = edit(groups)?;
+            arranged = Some((before, groups.arrangement()));
+            Ok(answer)
+        })?;
+        let (before, after) = arranged.unwrap_or_default();
+        *last = LastChange {
+            id: last.id + 1,
+            before,
+            after,
+        };
+        Ok((answer, last.id))
     }
 
-    fn last_removed(&self) -> std::sync::MutexGuard<'_, Option<RemovedGroup>> {
-        self.removed
+    /// Undoes the last change, if it is this one and nothing moved since.
+    pub(crate) fn undo(&self, change: u64) -> Result<(), ScreenGroupError> {
+        let last = self.last_change();
+        self.edit(|groups| {
+            if last.id != change || groups.arrangement() != last.after {
+                return Err(ScreenGroupError::ChangedSince);
+            }
+            groups.put_back(&last.before);
+            Ok(())
+        })
+    }
+
+    fn last_change(&self) -> std::sync::MutexGuard<'_, LastChange> {
+        self.last
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Gives newly calibrated screens a place, until `cancel` fires. Calibrations are swapped
+    /// without a signal, so this looks as often as the hub looks at their files.
+    pub(crate) async fn keep_up_with(
+        self,
+        calibrations: Arc<ArcSwap<Calibrations>>,
+        cancel: CancellationToken,
+    ) {
+        let mut seen = None;
+        loop {
+            let screens = screen_powers(&calibrations.load());
+            if seen.as_ref() != Some(&screens) {
+                self.keep_up(&screens).await;
+                seen = Some(screens);
+            }
+            tokio::select! {
+                () = cancel.cancelled() => return,
+                () = tokio::time::sleep(POLL_INTERVAL) => {}
+            }
+        }
+    }
+
+    /// Gives newly calibrated screens a place now.
+    pub(crate) async fn keep_up(&self, screens: &[ScreenPower]) {
+        let before = self.current();
+        // Nothing here can be refused.
+        let _ = self.edit(|groups| {
+            groups.keep_up(screens);
+            Ok(())
+        });
+        if !Arc::ptr_eq(&before, &self.current())
+            && let Err(error) = self.save().await
+        {
+            tracing::warn!(%error, "Could not save where the calibrated screens go");
+        }
     }
 
     /// Replaces what one tracker remembers about the groups.
@@ -133,9 +191,8 @@ pub(crate) fn screen_powers(screens: &Calibrations) -> Vec<ScreenPower> {
         .collect()
 }
 
-/// The chosen group, or the first with a screen when that one is gone, has no screen, or nobody
-/// chose one.
-pub(crate) fn group_in_use(groups: &[ScreenGroup], chosen: Option<u32>) -> Option<&ScreenGroup> {
+/// The group a tracker is in, or the first with a screen when that one is gone or has no screen.
+pub(crate) fn usable_group(groups: &[ScreenGroup], chosen: Option<u32>) -> Option<&ScreenGroup> {
     let mut usable = groups.iter().filter(|group| !group.screens.is_empty());
     usable
         .clone()
@@ -179,7 +236,7 @@ pub(crate) fn wire_list(
     let screens = screen_powers(screens);
     let resolved = groups.resolved(&screens);
     wire::ScreenGroupListReply {
-        active_group: group_in_use(&resolved, groups.active()).map(|group| group.id),
+        start_group: usable_group(&resolved, groups.start()).map(|group| group.id),
         groups: resolved.iter().map(wire_group).collect(),
         screens: screens
             .iter()
@@ -195,13 +252,6 @@ pub(crate) fn wire_list(
                 mode: wire_mode(mode).into(),
             })
             .collect(),
-        own_groups: groups
-            .assigned()
-            .map(|(uuid, group)| wire::TrackerGroup {
-                uuid: uuid.to_vec(),
-                group,
-            })
-            .collect(),
     }
 }
 
@@ -209,19 +259,45 @@ pub(crate) fn wire_list(
 mod tests {
     use super::*;
 
+    const SCREENS: [ScreenPower; 2] = [(0, MarkerPower::Low), (1, MarkerPower::Low)];
+
     #[tokio::test]
     async fn subscribers_see_an_edit_but_not_a_refused_one() {
         let store = ScreenGroupStore::default();
         let mut changes = store.subscribe();
         store
-            .edit(|groups| groups.remove_group(1, &[]))
-            .expect_err("there is no group");
+            .edit(|groups| groups.remove_group(1, &SCREENS))
+            .expect_err("there is no such group");
         assert!(!changes.has_changed().unwrap());
         let id = store
             .clone()
-            .edit(|groups| groups.save_group(None, "Bay 1", MarkerPower::Low, &[], &[]))
+            .edit(|groups| groups.save_group(None, "Bay 1", &[0], &SCREENS))
             .unwrap();
-        assert_eq!(changes.borrow_and_update().resolved(&[])[0].id, id);
+        assert_eq!(changes.borrow_and_update().resolved(&SCREENS)[0].id, id);
         store.save().await.expect("memory only");
+    }
+
+    #[tokio::test]
+    async fn only_the_last_change_is_undone_and_only_while_nothing_moved() {
+        let store = ScreenGroupStore::default();
+        store.keep_up(&SCREENS).await;
+        let start = store.current().arrangement();
+        let (both, grouped) = store
+            .change(|groups| groups.save_group(None, "", &[0, 1], &SCREENS))
+            .unwrap();
+        // What a tracker remembers about its exposure isn't a move.
+        store.set_tracker(TrackerGroups::new([7; 6]));
+        store.undo(grouped).unwrap();
+        assert_eq!(store.current().arrangement(), start);
+        assert_eq!(store.undo(grouped), Err(ScreenGroupError::ChangedSince));
+
+        let (_, first) = store
+            .change(|groups| groups.save_group(None, "", &[0, 1], &SCREENS))
+            .unwrap();
+        let ((), second) = store
+            .change(|groups| groups.remove_group(both + 1, &SCREENS))
+            .unwrap();
+        assert_eq!(store.undo(first), Err(ScreenGroupError::ChangedSince));
+        store.undo(second).unwrap();
     }
 }

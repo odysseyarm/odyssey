@@ -1,4 +1,4 @@
-//! The form that sets a screen group's exposure and gain.
+//! The form that sets the exposure and gain that trackers on a screen share.
 
 use gpui::{Context, Div, FontWeight, ParentElement as _, Styled as _, Task, Window, div};
 use odyssey_hub_client::client::DeviceClient;
@@ -204,7 +204,7 @@ impl ScreensView {
                     ),
             )
             .child(div().text_sm().text_color(p.fg_muted).child(
-                "Every tracker using this group gets these values, unless it has its own. Exposure must fit the tracker's frame rate.",
+                "Every tracker here uses these values, unless it has a custom exposure. Exposure must fit the tracker's frame rate.",
             ))
             .children(error.map(|error| ui::alert(AlertKind::Danger, p, error)))
             .child(

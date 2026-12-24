@@ -10,7 +10,6 @@ use crate::runtime;
 use crate::views::calibrate::automatic::hand_measure::HandMeasure;
 use crate::views::calibrate::automatic::pattern_window::PatternMode;
 use crate::views::calibrate::automatic::worker::{Command, Failure, FailureKind};
-use crate::views::calibrate::group_choice::GroupChoice;
 
 impl Wizard {
     pub(crate) fn set_stage(&mut self, stage: Stage, cx: &mut Context<Self>) {
@@ -102,7 +101,6 @@ impl Wizard {
         self.screen_choice = None;
         self.size_text.clear();
         self.manual_size = false;
-        self.group_choice.update(cx, GroupChoice::clear);
         self.back_to_setup(cx);
     }
 

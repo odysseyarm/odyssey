@@ -1,9 +1,10 @@
-//! What Screens says about trackers: how many follow a group, and which ones need attention.
+//! What Screens says about trackers: how many are on each screen, and which ones need attention.
 //! Devices has the trackers themselves.
 
 use std::collections::BTreeSet;
 
 use gpui::{AnyElement, Context, Div, IntoElement as _, ParentElement as _, Styled as _, div};
+use odyssey_hub_server_interface::ExposureMode;
 
 use super::{ScreensEvent, ScreensView};
 use crate::components::ui::{self, AlertKind, ButtonKind, button};
@@ -11,94 +12,58 @@ use crate::screen_groups::ScreenGroups;
 use crate::theme::Palette;
 use crate::views::name_some;
 
-fn count_label(trackers: usize, own_exposure: usize) -> String {
-    let who = match trackers {
-        0 => return "No connected tracker uses this group.".to_owned(),
-        1 => "1 tracker uses this group".to_owned(),
-        _ => format!("{trackers} trackers use this group"),
+fn count_label(trackers: usize, custom_exposure: usize) -> String {
+    let count = match trackers {
+        0 => return "No connected trackers".to_owned(),
+        1 => "1 tracker".to_owned(),
+        _ => format!("{trackers} trackers"),
     };
-    match (trackers, own_exposure) {
-        (_, 0) => format!("{who}."),
-        (1, _) => format!("{who}, with its own exposure."),
-        (_, 1) => format!("{who}, 1 with its own exposure."),
-        _ => format!("{who}, {own_exposure} with their own exposure."),
+    match (trackers, custom_exposure) {
+        (_, 0) => count,
+        (1, _) => format!("{count}, with a custom exposure"),
+        _ => format!("{count}, {custom_exposure} with a custom exposure"),
     }
 }
 
-fn line(p: &Palette, text: String) -> Div {
-    div()
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .gap_2()
-        .text_sm()
-        .text_color(p.fg_muted)
-        .child(text)
-}
-
 impl ScreensView {
-    /// How many connected trackers use `group`, and the way to them on Devices.
-    pub(super) fn followers(&self, group: u32, p: &Palette, cx: &mut Context<Self>) -> Div {
+    /// How many connected trackers are in `group`, and the way to them on Devices.
+    pub(super) fn tracker_count(&self, group: u32, p: &Palette, cx: &mut Context<Self>) -> Div {
         let groups = self.groups.read(cx);
-        let followers: Vec<[u8; 6]> = groups.followers(group).collect();
-        let own = followers
+        let here: Vec<[u8; 6]> = groups.trackers_in(group).collect();
+        let custom = here
             .iter()
-            .filter(|uuid| groups.exposure_override(**uuid).is_some())
+            .filter(|uuid| groups.exposure_override(**uuid) == Some(ExposureMode::Fixed))
             .count();
         // One tracker's settings are the whole answer. More of them need the list.
-        let event = match followers[..] {
+        let event = match here[..] {
             [] => None,
             [uuid] => Some(ScreensEvent::Tracker(uuid)),
             _ => Some(ScreensEvent::Devices(Some(group))),
         };
-        line(p, count_label(followers.len(), own)).children(event.map(|event| {
-            button(
-                ("screen-group-trackers", group as usize),
-                "Show on Devices",
-                ButtonKind::Ghost,
-                p,
-            )
-            .small()
-            .on_click(cx.listener(move |_, _, _, cx| cx.emit(event)))
-        }))
-    }
-
-    /// The trackers that stay on `group` when everyone else switches, and the way back.
-    pub(super) fn own_followers(
-        &self,
-        group: u32,
-        p: &Palette,
-        cx: &mut Context<Self>,
-    ) -> Option<Div> {
-        let groups = self.groups.read(cx);
-        let text = match groups.own_followers(group).len() {
-            0 => return None,
-            1 => "1 tracker always uses this group.".to_owned(),
-            count => format!("{count} trackers always use this group."),
-        };
-        let busy = groups.pending() || self.form_open();
-        Some(
-            line(p, text).child(
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .text_sm()
+            .text_color(if here.is_empty() { p.fg_muted } else { p.fg })
+            .child(count_label(here.len(), custom))
+            .children(event.map(|event| {
                 button(
-                    ("screen-group-release", group as usize),
-                    "Same as everyone",
+                    ("screen-group-trackers", group as usize),
+                    "Show on Devices",
                     ButtonKind::Ghost,
                     p,
                 )
                 .small()
-                .disabled(busy)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.groups
-                        .update(cx, |groups, cx| groups.release(group, cx));
-                })),
-            ),
-        )
+                .on_click(cx.listener(move |_, _, _, cx| cx.emit(event)))
+            }))
     }
 
-    /// Trackers that follow no group, whose group couldn't be read, or that keep one exposure.
+    /// Trackers that aim at no screen, whose screen couldn't be read, or that keep one exposure.
     pub(super) fn tracker_warnings(&self, p: &Palette, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let groups = self.groups.read(cx);
-        // Without a screen there is nothing to follow, and the cards say to add one.
+        // Without a screen there is nothing to aim at.
         if groups
             .groups()
             .iter()
@@ -140,13 +105,16 @@ impl ScreensView {
                         .flex()
                         .flex_col()
                         .gap_1()
-                        .child(format!("{} {verb} following a group.", name_some(&names)))
+                        .child(format!(
+                            "{} {verb} aiming at any screen.",
+                            name_some(&names)
+                        ))
                         .children(reasons)
                         .child(
                             div().flex().child(
                                 button(
                                     "screens-lost-trackers",
-                                    "Choose a group on Devices",
+                                    "Choose a screen on Devices",
                                     ButtonKind::Secondary,
                                     p,
                                 )
@@ -164,7 +132,7 @@ impl ScreensView {
         }
         if !unread.is_empty() {
             let names: Vec<&str> = unread.iter().map(String::as_str).collect();
-            let verb = if unread.len() == 1 { "uses" } else { "use" };
+            let verb = if unread.len() == 1 { "is" } else { "are" };
             warnings.push(
                 ui::alert(
                     AlertKind::Warning,
@@ -176,7 +144,7 @@ impl ScreensView {
                         .justify_between()
                         .gap_2()
                         .child(format!(
-                            "Couldn't read which group {} {verb}.",
+                            "Couldn't read which screen {} {verb} on.",
                             name_some(&names)
                         ))
                         .child(
@@ -206,7 +174,7 @@ impl ScreensView {
                 AlertKind::Warning,
                 p,
                 div().child(format!(
-                    "{} {verb} the same exposure in every group. Check Devices for a firmware update. Until then, use the same marker power on every screen you want to track.",
+                    "{} {verb} the same exposure on every screen. Check Devices for a firmware update. Until then, use the same marker power on every screen you want to track.",
                     name_some(&names)
                 )),
             ).into_any_element());
@@ -221,9 +189,10 @@ impl ScreensView {
             .filter(|device| device.events_connected)?;
         (self.groups.read(cx).views().count() > 1).then(|| {
             let label = crate::views::device_label_in(&device, &self.hub.read(cx).devices);
-            div().text_sm().text_color(p.fg_muted).child(format!(
-                "Check screens uses {label}, the tracker chosen in Setup."
-            ))
+            div()
+                .text_sm()
+                .text_color(p.fg_muted)
+                .child(format!("Check uses {label}, the tracker chosen in Setup."))
         })
     }
 }
@@ -233,24 +202,15 @@ mod tests {
     use super::count_label;
 
     #[test]
-    fn a_group_counts_its_trackers_and_the_ones_with_their_own_exposure() {
-        for (trackers, own, label) in [
-            (0, 0, "No connected tracker uses this group."),
-            (1, 0, "1 tracker uses this group."),
-            (1, 1, "1 tracker uses this group, with its own exposure."),
-            (12, 0, "12 trackers use this group."),
-            (
-                12,
-                1,
-                "12 trackers use this group, 1 with its own exposure.",
-            ),
-            (
-                12,
-                2,
-                "12 trackers use this group, 2 with their own exposure.",
-            ),
+    fn a_screen_counts_its_trackers_and_the_ones_with_a_custom_exposure() {
+        for (trackers, custom, label) in [
+            (0, 0, "No connected trackers"),
+            (1, 0, "1 tracker"),
+            (1, 1, "1 tracker, with a custom exposure"),
+            (12, 0, "12 trackers"),
+            (12, 2, "12 trackers, 2 with a custom exposure"),
         ] {
-            assert_eq!(count_label(trackers, own), label);
+            assert_eq!(count_label(trackers, custom), label);
         }
     }
 }

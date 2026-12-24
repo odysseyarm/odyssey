@@ -8,21 +8,20 @@ use std::sync::Arc;
 
 use nalgebra::{Isometry3, Matrix3, Point2, Point3, Translation3, UnitQuaternion, Vector3};
 use odyssey_hub_common as common;
-use odyssey_hub_common::config::ScreenPlace;
 use odyssey_hub_server_interface::internal_server::Internal;
 use odyssey_hub_server_interface::{
     AimCalibrationRequest, AimFrame, AutoExposureReply, Bond, CancelDonglePairingRequest,
     CancelPairingRequest, ClearBondRequest, ClearDongleBondsRequest, Device, DongleListReply,
     EmptyReply, EmptyRequest, ExchangeOtaReply, ExchangeOtaRequest, ExposureState, ListBondsReply,
-    ListBondsRequest, MarkerOtaReply, MarkerOtaRequest, MarkerView, PairSystemBluetoothReply,
-    PairSystemBluetoothRequest, PlaceScreenReply, PlaceScreenRequest, ReadConfigReply,
-    ReadConfigRequest, RemoveBondRequest, RemoveScreenGroupRequest, SaveScreenGroupReply,
-    SaveScreenGroupRequest, ScreenGroupListReply, ScreenGroupsReply, SetAutoExposureRequest,
+    ListBondsRequest, MarkerOtaReply, MarkerOtaRequest, MarkerView, MoveAllTrackersRequest,
+    MoveTrackersRequest, PairSystemBluetoothReply, PairSystemBluetoothRequest, ReadConfigReply,
+    ReadConfigRequest, RemoveBondRequest, RemoveScreenGroupRequest, SaveScreenGroupRequest,
+    ScreenGroupChangeReply, ScreenGroupListReply, ScreenGroupsReply, SetAutoExposureRequest,
     SetCalibrationExposureRequest, SetDeviceNameRequest, SetGroupExposureRequest,
-    SetTrackerExposureRequest, SetTrackerGroupRequest, SetTransportModeRequest, SightOffsetReply,
+    SetTrackerExposureRequest, SetTransportModeRequest, SightOffsetReply,
     StartDonglePairingRequest, StartPairingRequest, SubscribeDongleListRequest,
-    SystemPairingResult, TransportModeReply, UseScreenGroupRequest, Vector2, WriteConfigRequest,
-    ZeroRequest, place_screen_request,
+    SystemPairingResult, TransportModeReply, UndoScreenGroupChangeRequest, Vector2,
+    WriteConfigRequest, ZeroRequest,
 };
 use tokio::sync::mpsc;
 use tokio_stream::StreamExt as _;
@@ -43,15 +42,6 @@ use crate::device_tasks::{
     DeviceTaskMessage, DongleTaskMessage, SystemPairingOutcome, check_exposure,
 };
 use crate::screen_group_store::{screen_powers, wire_list};
-
-fn marker_power(wire: i32) -> Result<odyssey_common::MarkerPower, RpcError> {
-    use odyssey_hub_server_interface::MarkerPower;
-    match MarkerPower::try_from(wire) {
-        Ok(MarkerPower::Low) => Ok(odyssey_common::MarkerPower::Low),
-        Ok(MarkerPower::High) => Ok(odyssey_common::MarkerPower::High),
-        Err(_) => Err(RpcError::InvalidField("marker power")),
-    }
-}
 
 fn exposure_preset(
     wire: &odyssey_hub_server_interface::TrackingExposurePreset,
@@ -101,11 +91,26 @@ impl HubServer {
         )))
     }
 
+    /// Has the connected trackers follow a change to the groups that is already made and saved.
+    async fn changed_groups(
+        &self,
+        group: u32,
+        change: u64,
+    ) -> Result<ScreenGroupChangeReply, RpcError> {
+        self.save_screen_groups().await?;
+        let problem = self.follow_groups().await.err();
+        Ok(ScreenGroupChangeReply {
+            group,
+            change,
+            problem: problem.map(|error| error.to_string()),
+        })
+    }
+
     async fn save_screen_groups(&self) -> Result<(), RpcError> {
         self.screen_groups.save().await.map_err(|error| {
             tracing::warn!(%error, "Could not save the screen groups");
             RpcError::TaskFailed(
-                "The groups changed, but Odyssey couldn't save them for next time. Make the change again to retry.".into(),
+                "The change is made, but Odyssey couldn't save it for next time. Make it again to retry.".into(),
             )
         })
     }
@@ -205,38 +210,40 @@ impl Internal for HubServer {
         Ok(Response::new(Box::pin(WatchStream::new(groups).map(Ok))))
     }
 
-    async fn use_screen_group(
+    async fn move_all_trackers(
         &self,
-        request: tonic::Request<UseScreenGroupRequest>,
-    ) -> Result<Response<EmptyReply>, Status> {
+        request: tonic::Request<MoveAllTrackersRequest>,
+    ) -> Result<Response<ScreenGroupChangeReply>, Status> {
         let group = request.into_inner().group;
         let screens = screen_powers(&self.screen_calibrations.load());
-        self.screen_groups
-            .edit(|groups| groups.use_group(group, &screens))
+        let ((), change) = self
+            .screen_groups
+            .change(|groups| groups.move_all(group, &screens))
             .map_err(|error| Status::failed_precondition(error.to_string()))?;
-        self.save_screen_groups().await?;
-        self.follow_groups().await?;
-        Ok(ok_empty())
+        Ok(Response::new(self.changed_groups(group, change).await?))
     }
 
-    async fn set_tracker_group(
+    async fn move_trackers(
         &self,
-        request: tonic::Request<SetTrackerGroupRequest>,
-    ) -> Result<Response<EmptyReply>, Status> {
+        request: tonic::Request<MoveTrackersRequest>,
+    ) -> Result<Response<ScreenGroupChangeReply>, Status> {
         let request = request.into_inner();
-        let uuid = requested_uuid(request.device)?;
-        let screens = screen_powers(&self.screen_calibrations.load());
-        self.screen_groups
-            .edit(|groups| groups.assign(uuid, request.group, &screens))
-            .map_err(|error| Status::failed_precondition(error.to_string()))?;
-        self.save_screen_groups().await?;
-        // A tracker that isn't connected follows its group when it connects.
-        if self.device_list.task_sender(uuid).is_some() {
-            self.device_task("set_tracker_group", uuid)?
-                .request(|reply| DeviceTaskMessage::FollowScreenGroup { reply })
-                .await?;
+        let trackers = request
+            .trackers
+            .iter()
+            .map(|uuid| uuid_from_bytes(uuid))
+            .collect::<Result<Vec<_>, _>>()?;
+        if trackers.is_empty() {
+            return Err(RpcError::InvalidField("trackers").into());
         }
-        Ok(ok_empty())
+        let screens = screen_powers(&self.screen_calibrations.load());
+        let ((), change) = self
+            .screen_groups
+            .change(|groups| groups.move_trackers(&trackers, request.group, &screens))
+            .map_err(|error| Status::failed_precondition(error.to_string()))?;
+        Ok(Response::new(
+            self.changed_groups(request.group, change).await?,
+        ))
     }
 
     async fn check_screens(
@@ -283,78 +290,43 @@ impl Internal for HubServer {
     async fn save_screen_group(
         &self,
         request: tonic::Request<SaveScreenGroupRequest>,
-    ) -> Result<Response<SaveScreenGroupReply>, Status> {
+    ) -> Result<Response<ScreenGroupChangeReply>, Status> {
         let request = request.into_inner();
-        let power = marker_power(request.power)?;
         let chosen = request
             .screen_ids
             .iter()
             .map(|id| u8::try_from(*id).map_err(|_error| RpcError::InvalidField("screen id")))
             .collect::<Result<Vec<_>, _>>()?;
         let screens = screen_powers(&self.screen_calibrations.load());
-        let id = self
+        let (group, change) = self
             .screen_groups
-            .edit(|groups| groups.save_group(request.id, &request.name, power, &chosen, &screens))
+            .change(|groups| groups.save_group(request.id, &request.name, &chosen, &screens))
             .map_err(|error| Status::failed_precondition(error.to_string()))?;
-        self.save_screen_groups().await?;
-        Ok(Response::new(SaveScreenGroupReply { id }))
-    }
-
-    async fn place_screen(
-        &self,
-        request: tonic::Request<PlaceScreenRequest>,
-    ) -> Result<Response<PlaceScreenReply>, Status> {
-        let request = request.into_inner();
-        let power = marker_power(request.power)?;
-        let screen = request_byte(
-            request.screen_id,
-            odyssey_common::MAX_SCREEN_ID,
-            "screen_id",
-        )?;
-        let mut screens = screen_powers(&self.screen_calibrations.load());
-        if !screens.contains(&(screen, power))
-            && let Ok(dir) = odyssey_hub_common::config::screens_dir()
-        {
-            // Desktop writes an automatic calibration to disk itself, and this can come before the
-            // watcher sees it.
-            crate::screen_watch::reload(&dir, &self.screen_calibrations).await;
-            screens = screen_powers(&self.screen_calibrations.load());
-        }
-        let to = request.to.as_ref().map(|to| match to {
-            place_screen_request::To::Group(id) => ScreenPlace::Group(*id),
-            place_screen_request::To::NewGroup(name) => ScreenPlace::New(name),
-        });
-        let group = self
-            .screen_groups
-            .edit(|groups| groups.place_screen(screen, request.from, to, &screens))
-            .map_err(|error| Status::failed_precondition(error.to_string()))?;
-        self.save_screen_groups().await?;
-        Ok(Response::new(PlaceScreenReply { group }))
+        Ok(Response::new(self.changed_groups(group, change).await?))
     }
 
     async fn remove_screen_group(
         &self,
         request: tonic::Request<RemoveScreenGroupRequest>,
-    ) -> Result<Response<EmptyReply>, Status> {
+    ) -> Result<Response<ScreenGroupChangeReply>, Status> {
         let id = request.into_inner().id;
         let screens = screen_powers(&self.screen_calibrations.load());
-        self.screen_groups
-            .remove(id, &screens)
+        let ((), change) = self
+            .screen_groups
+            .change(|groups| groups.remove_group(id, &screens))
             .map_err(|error| Status::failed_precondition(error.to_string()))?;
-        self.save_screen_groups().await?;
-        Ok(ok_empty())
+        Ok(Response::new(self.changed_groups(id, change).await?))
     }
 
-    async fn undo_remove_screen_group(
+    async fn undo_screen_group_change(
         &self,
-        request: tonic::Request<RemoveScreenGroupRequest>,
+        request: tonic::Request<UndoScreenGroupChangeRequest>,
     ) -> Result<Response<EmptyReply>, Status> {
-        let id = request.into_inner().id;
-        let screens = screen_powers(&self.screen_calibrations.load());
         self.screen_groups
-            .undo_remove(id, &screens)
+            .undo(request.into_inner().change)
             .map_err(|error| Status::failed_precondition(error.to_string()))?;
         self.save_screen_groups().await?;
+        self.follow_groups().await?;
         Ok(ok_empty())
     }
 

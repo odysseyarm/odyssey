@@ -222,7 +222,7 @@ impl SensorSettings {
     }
 
     /// Where the exposure and gain come from, and their values. Both have their own buttons,
-    /// because they can belong to the group instead of the tracker.
+    /// because every tracker on the screen can share them.
     fn exposure(&self, show_issues: bool, p: &Palette, cx: &mut Context<Self>) -> Div {
         let Some(source) = &self.source else {
             return div().when(self.source_failed, |field| {
@@ -244,13 +244,10 @@ impl SensorSettings {
                 } else {
                     ButtonKind::Secondary
                 };
-                let (id, label) = match (mode, &source.group) {
-                    (ExposureMode::Group, Some(group)) => {
-                        ("exposure-group", format!("Same as {}", group.name))
-                    }
-                    (ExposureMode::Group, None) => ("exposure-group", "Same as group".into()),
-                    (ExposureMode::Fixed, _) => ("exposure-tracker", "Only this tracker".into()),
-                    (ExposureMode::Auto, _) => ("exposure-auto", "Auto".into()),
+                let (id, label) = match mode {
+                    ExposureMode::Group => ("exposure-group", "Shared"),
+                    ExposureMode::Fixed => ("exposure-tracker", "Custom"),
+                    ExposureMode::Auto => ("exposure-auto", "Auto"),
                 };
                 self.action(id, label, kind, p)
                     .on_click(cx.listener(move |this, _, _, _| {
@@ -276,7 +273,7 @@ impl SensorSettings {
         };
         let save = source.shared_with().map_or_else(
             || "Save for this tracker".to_owned(),
-            |group| format!("Save for {}", group.name),
+            |group| format!("Save for every tracker on {}", group.name),
         );
         let valid = exposure_preset(&self.form.exposure_us, &self.form.gain).is_ok();
         let tools = div()
@@ -298,7 +295,7 @@ impl SensorSettings {
             .gap_1p5()
             .py_1()
             .when(!source.choices().is_empty(), |field| {
-                field.child(row("Exposure from", choice, p))
+                field.child(row("Exposure mode", choice, p))
             })
             .child(exposure_rows(
                 &self.exposure,
@@ -317,7 +314,7 @@ impl SensorSettings {
             )
     }
 
-    /// Reads the exposure again after the tracker's group changed.
+    /// Reads the exposure again after the tracker moved.
     pub(crate) fn reread_exposure(&self) {
         self.send(SettingsOperation::ReadSource);
     }

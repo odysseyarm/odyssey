@@ -348,8 +348,9 @@ impl Client {
         Ok(stream.map(|reply| reply.map_err(Into::into)))
     }
 
-    /// Adds a screen group when `id` is `None`, and otherwise renames that group and replaces its
-    /// screens. `power` is only read for a new group. Returns the group's id.
+    /// Puts calibrated screens together in a new group when `id` is `None`, and otherwise renames
+    /// that group and replaces its screens. An empty name shows the screens' numbers. A screen that
+    /// joins leaves its other groups and brings their trackers when it was the last one there.
     ///
     /// # Errors
     ///
@@ -360,65 +361,38 @@ impl Client {
         &self,
         id: Option<u32>,
         name: String,
-        power: proto::MarkerPower,
         screens: &[u8],
-    ) -> Result<u32, RpcError> {
+    ) -> Result<proto::ScreenGroupChangeReply, RpcError> {
         let reply = self
             .internal
             .clone()
             .save_screen_group(proto::SaveScreenGroupRequest {
                 id,
                 name,
-                power: power.into(),
                 screen_ids: screens.iter().copied().map(u32::from).collect(),
             })
             .await?;
-        Ok(reply.into_inner().id)
+        Ok(reply.into_inner())
     }
 
-    /// Takes a calibrated screen out of the group `from` and puts it in `to`, which can be a new
-    /// group. Returns the group it was put in.
+    /// Moves every tracker to `group`, connected or not. New trackers start there too.
     ///
     /// # Errors
     ///
-    /// Returns an error if the screen has no calibration with this marker power, the hub refuses the
-    /// group or its name, or it can't save the groups.
+    /// Returns an error if the group doesn't exist or has no screen, or the hub can't save the
+    /// groups. The reply says when a connected tracker didn't follow.
     ///
     /// Since: Unreleased.
-    pub async fn place_screen(
+    pub async fn move_all_trackers(
         &self,
-        screen: u8,
-        power: proto::MarkerPower,
-        from: Option<u32>,
-        to: Option<proto::place_screen_request::To>,
-    ) -> Result<Option<u32>, RpcError> {
+        group: u32,
+    ) -> Result<proto::ScreenGroupChangeReply, RpcError> {
         let reply = self
             .internal
             .clone()
-            .place_screen(proto::PlaceScreenRequest {
-                screen_id: screen.into(),
-                power: power.into(),
-                from,
-                to,
-            })
+            .move_all_trackers(proto::MoveAllTrackersRequest { group })
             .await?;
-        Ok(reply.into_inner().group)
-    }
-
-    /// Makes `group` the one every tracker uses, except the ones that were given their own.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the group doesn't exist or has no screen, the hub can't save the
-    /// groups, or a connected tracker didn't change.
-    ///
-    /// Since: Unreleased.
-    pub async fn use_screen_group(&self, group: u32) -> Result<(), RpcError> {
-        self.internal
-            .clone()
-            .use_screen_group(proto::UseScreenGroupRequest { group })
-            .await?;
-        Ok(())
+        Ok(reply.into_inner())
     }
 
     /// Sets the exposure and gain of every tracker that takes them from this group, now or when it
@@ -445,63 +419,62 @@ impl Client {
         Ok(())
     }
 
-    /// Has one tracker always use a screen group, or the same as everyone with `None`. The tracker
-    /// doesn't have to be connected.
+    /// Moves some trackers to a screen group. The others stay, and none has to be connected.
     ///
     /// # Errors
     ///
-    /// Returns an error if the group has no screen, the hub can't save the groups, or the tracker
-    /// can't take the group's exposure.
+    /// Returns an error if `trackers` is empty, the group doesn't exist or has no screen, or the
+    /// hub can't save the groups. The reply says when a connected tracker didn't follow.
     ///
     /// Since: Unreleased.
-    pub async fn set_tracker_group(
+    pub async fn move_trackers(
         &self,
-        tracker: [u8; 6],
-        group: Option<u32>,
-    ) -> Result<(), RpcError> {
-        self.internal
+        trackers: &[[u8; 6]],
+        group: u32,
+    ) -> Result<proto::ScreenGroupChangeReply, RpcError> {
+        let reply = self
+            .internal
             .clone()
-            .set_tracker_group(proto::SetTrackerGroupRequest {
-                device: Some(proto::Device {
-                    uuid: tracker.to_vec(),
-                    ..proto::Device::default()
-                }),
+            .move_trackers(proto::MoveTrackersRequest {
+                trackers: trackers.iter().map(|uuid| uuid.to_vec()).collect(),
                 group,
             })
             .await?;
-        Ok(())
+        Ok(reply.into_inner())
     }
 
-    /// Removes a screen group. Its screens keep their calibration, and trackers that used it move
-    /// to another group.
+    /// Takes a screen group apart. Its screens keep their calibration and get their own groups, and
+    /// its trackers go to the first one.
     ///
     /// # Errors
     ///
-    /// Returns an error if the group doesn't exist or is the only one, or the hub can't save the
-    /// groups.
+    /// Returns an error if the group doesn't exist, or the hub can't save the groups.
     ///
     /// Since: Unreleased.
-    pub async fn remove_screen_group(&self, id: u32) -> Result<(), RpcError> {
-        self.internal
+    pub async fn remove_screen_group(
+        &self,
+        id: u32,
+    ) -> Result<proto::ScreenGroupChangeReply, RpcError> {
+        let reply = self
+            .internal
             .clone()
             .remove_screen_group(proto::RemoveScreenGroupRequest { id })
             .await?;
-        Ok(())
+        Ok(reply.into_inner())
     }
 
-    /// Puts back the screen group removed last, and the trackers that used it. A tracker that was
-    /// given another group since stays there.
+    /// Undoes a change to the screen groups. `change` comes from the reply to it.
     ///
     /// # Errors
     ///
-    /// Returns an error if `id` isn't the group removed last, another group has taken its name, or
-    /// the hub can't save the groups.
+    /// Returns an error if it isn't the last change, a screen or tracker moved since, the hub can't
+    /// save the groups, or a connected tracker didn't follow.
     ///
     /// Since: Unreleased.
-    pub async fn undo_remove_screen_group(&self, id: u32) -> Result<(), RpcError> {
+    pub async fn undo_screen_group_change(&self, change: u64) -> Result<(), RpcError> {
         self.internal
             .clone()
-            .undo_remove_screen_group(proto::RemoveScreenGroupRequest { id })
+            .undo_screen_group_change(proto::UndoScreenGroupChangeRequest { change })
             .await?;
         Ok(())
     }

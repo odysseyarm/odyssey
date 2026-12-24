@@ -1,4 +1,4 @@
-//! The screen group a tracker uses: which screens it follows, and the exposure and gain it needs
+//! The screen group a tracker is in: which screens it follows, and the exposure and gain it needs
 //! to see their markers.
 
 use std::sync::Arc;
@@ -16,7 +16,7 @@ use super::{CALL_TIMEOUT, DeviceHandler, call_with_timeout};
 use crate::device_tasks::context::ScreenCalibrationList;
 use crate::device_tasks::tracking::{DeviceTracker, ScreenScope};
 use crate::screen_group_store::{
-    ScreenGroupStore, group_in_use, screen_powers, wire_group, wire_mode, wire_power,
+    ScreenGroupStore, screen_powers, usable_group, wire_group, wire_mode, wire_power,
 };
 
 pub(super) struct ScreenGroups {
@@ -55,10 +55,10 @@ impl ScreenGroups {
         self.shared.tracker(self.uuid)
     }
 
-    /// The group in use: the one chosen, or the first with a screen when that one was removed, has
-    /// no screen left, or was never chosen. `None` when no group has a screen.
+    /// The group the tracker is in, or the first with a screen when that one has none left. `None`
+    /// when no group has a screen.
     fn active(&self) -> Option<&ScreenGroup> {
-        group_in_use(&self.groups, self.shared.chosen(self.uuid))
+        usable_group(&self.groups, self.shared.group_of(self.uuid))
     }
 
     pub(super) async fn restore(
@@ -67,6 +67,8 @@ impl ScreenGroups {
         tracker: &mut DeviceTracker,
         store: &ScreenGroupStore,
     ) {
+        // A tracker that was here once stays where it is when others are moved.
+        self.edit_saved(store, |_| {}).await;
         self.supported = false;
         self.mode = self
             .saved()
@@ -157,7 +159,7 @@ impl ScreenGroups {
             store.set_tracker(saved);
             self.shared = store.current();
             if let Err(error) = store.save().await {
-                tracing::warn!(%error, "Could not save the tracker's own exposure");
+                tracing::warn!(%error, "Could not save what the tracker uses");
             }
         }
     }
@@ -196,7 +198,6 @@ impl ScreenGroups {
         self.reply.send_replace(ScreenGroupsReply {
             active_power: active.map(|group| i32::from(wire_power(group.marker_power))),
             active_group: active.map(|group| group.id),
-            own_group: self.saved().and_then(|saved| saved.active),
             exposure_mode: wire_mode(self.mode).into(),
             groups: self.groups.iter().map(wire_group).collect(),
             presets_supported: self.supported,
@@ -323,7 +324,7 @@ impl DeviceHandler {
                         .packet_links()
                         .first()
                         .cloned()
-                        .ok_or("Reconnect the tracker before switching screen groups.")?;
+                        .ok_or("Reconnect the tracker before you move it to another screen.")?;
                     match read_configured(&link).await {
                         Ok(own) => saved.note_own(own),
                         Err(error) => {
@@ -584,7 +585,7 @@ pub(super) async fn send_exposure(
         )),
         other => {
             tracing::warn!(?other, "Tracker did not confirm the exposure change");
-            Err((false, "The tracker didn't confirm the exposure change. Check the connection and select the group again.".into()))
+            Err((false, "The tracker didn't confirm the exposure change. Check the connection and try again.".into()))
         }
     }
 }
@@ -596,33 +597,34 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_screen_outside_every_group_is_not_followed() {
-        let screens: Arc<ScreenCalibrationList> = Arc::new(
-            [(
-                0,
-                ScreenCalibration {
-                    rotation: nalgebra::UnitQuaternion::identity(),
-                    homography: nalgebra::Matrix3::identity(),
-                    object_points: [nalgebra::Point3::origin(); odyssey_common::MARKER_PATTERN_LEN],
-                    marker_power: MarkerPower::Low,
-                    surface: None,
-                },
-            )]
-            .into_iter()
-            .collect(),
-        );
-        let powers = screen_powers(&screens);
-        let mut shared = SharedGroups::default();
-        let follow = |shared: &SharedGroups| {
-            ScreenGroups::new([0; 6], Arc::new(shared.clone()), Arc::clone(&screens)).scope()
+    fn a_tracker_follows_only_the_screens_it_is_on() {
+        let screen = |id| {
+            let screen = ScreenCalibration {
+                rotation: nalgebra::UnitQuaternion::identity(),
+                homography: nalgebra::Matrix3::identity(),
+                object_points: [nalgebra::Point3::origin(); odyssey_common::MARKER_PATTERN_LEN],
+                marker_power: MarkerPower::Low,
+                surface: None,
+            };
+            (id, screen)
         };
+        let scope = |shared: &SharedGroups, ids: &[u8]| {
+            let screens: ScreenCalibrationList = ids.iter().copied().map(screen).collect();
+            ScreenGroups::new([0; 6], Arc::new(shared.clone()), Arc::new(screens)).scope()
+        };
+        let mut shared = SharedGroups::default();
+        assert_eq!(scope(&shared, &[]), ScreenScope::Inactive);
         assert_eq!(
-            follow(&shared),
+            scope(&shared, &[0, 1]),
             ScreenScope::Screens([0].into_iter().collect())
         );
+        let powers = [(0, MarkerPower::Low), (1, MarkerPower::Low)];
         shared
-            .save_group(Some(1), "Low power", MarkerPower::Low, &[], &powers)
-            .expect("a group can be empty");
-        assert_eq!(follow(&shared), ScreenScope::Inactive);
+            .save_group(None, "", &[0, 1], &powers)
+            .expect("they have the same markers");
+        assert_eq!(
+            scope(&shared, &[0, 1]),
+            ScreenScope::Screens([0, 1].into_iter().collect())
+        );
     }
 }

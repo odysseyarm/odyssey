@@ -18,8 +18,6 @@ pub(super) struct Entry {
     pub(super) name: String,
     pub(super) group: Option<u32>,
     pub(super) group_name: String,
-    /// The tracker always uses its group, and stays when everyone else switches.
-    pub(super) own_group: bool,
     /// Where the tracker takes its exposure from. `None` until the hub has said.
     pub(super) exposure: Option<ExposureMode>,
     /// Percent, and whether it is charging.
@@ -33,8 +31,8 @@ pub(super) struct Entry {
 
 pub(super) const fn exposure_name(mode: ExposureMode) -> &'static str {
     match mode {
-        ExposureMode::Group => "Same as group",
-        ExposureMode::Fixed => "Only this tracker",
+        ExposureMode::Group => "Shared",
+        ExposureMode::Fixed => "Custom",
         ExposureMode::Auto => "Auto",
     }
 }
@@ -77,11 +75,11 @@ impl Entry {
             .or_else(|| {
                 groups
                     .view_failed(device.uuid)
-                    .then_some("Couldn't read its group")
+                    .then_some("Couldn't read its screen")
             })
             .or_else(|| {
                 (has_screens && reply.is_some() && group.is_none())
-                    .then_some("Not following a group")
+                    .then_some("Not aiming at any screen")
             })
             .or_else(|| {
                 battery
@@ -93,9 +91,8 @@ impl Entry {
             name: device_name_in(device, devices),
             group,
             group_name: group
-                .and_then(|id| groups.groups().iter().find(|group| group.id == id))
+                .and_then(|id| groups.group(id))
                 .map_or_else(String::new, |group| group.name.clone()),
-            own_group: group.is_some() && groups.own_group(device.uuid) == group,
             exposure: reply.map(|reply| {
                 if reply.presets_supported {
                     ExposureMode::try_from(reply.exposure_mode).unwrap_or_default()
@@ -169,7 +166,6 @@ mod tests {
             name: name.into(),
             group: Some(group),
             group_name: format!("Bay {group}"),
-            own_group: false,
             exposure: Some(if id == 3 {
                 ExposureMode::Auto
             } else {

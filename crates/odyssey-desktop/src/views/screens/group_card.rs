@@ -1,19 +1,19 @@
-//! One screen group: its screens, how many trackers follow it, and its actions.
+//! One line of the page: a screen, or several that are grouped, with how many trackers are on it and
+//! its actions.
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, Context, Div, FontWeight, IntoElement as _, ParentElement as _, Styled as _, div,
 };
-use odyssey_common::MarkerPower;
 use odyssey_hub_server_interface::{ExposureMode, ScreenGroup, ScreenGroupsReply};
 
 use super::ScreensView;
 use super::exposure::describe;
 use crate::components::marker_power;
 use crate::components::ui::{self, ButtonKind, button};
-use crate::screen_groups::{ScreenGroups, power_of};
+use crate::screen_groups::{ScreenGroups, given_name, power_of, screens_of};
 use crate::theme::Palette;
-use crate::views::calibrate::automatic::screens::screen_label;
+use crate::views::moves::done_notice;
 
 impl ScreensView {
     /// `reply` adds what the selected tracker has seen of the group.
@@ -21,21 +21,18 @@ impl ScreensView {
         &self,
         group: &ScreenGroup,
         reply: Option<&ScreenGroupsReply>,
-        screens: &[(u8, MarkerPower)],
         p: &Palette,
         cx: &mut Context<Self>,
     ) -> Div {
         let id = group.id;
-        let in_use = self.groups.read(cx).active() == Some(id);
-        let trackers = self.groups.read(cx).followers(id).count();
-        let followed = reply.filter(|reply| reply.active_group == Some(id));
+        let here = reply.filter(|reply| reply.active_group == Some(id));
         let preset = group
             .preset
             .as_ref()
             .map(|preset| (preset.exposure_us, preset.gain));
         // The camera only confirms screens while the group's exposure is applied.
         let confirms = preset.is_some()
-            && followed.is_some_and(|reply| {
+            && here.is_some_and(|reply| {
                 reply.presets_supported && reply.exposure_mode == ExposureMode::Group as i32
             });
         let detected =
@@ -43,53 +40,40 @@ impl ScreensView {
         let power = marker_power::name(power_of(group));
         let summary = match preset {
             Some((exposure_us, gain)) => format!("{power} · {}", describe(exposure_us, gain)),
-            None => format!("{power} · No exposure saved yet"),
+            None => format!("{power} · No shared exposure yet"),
         };
         let mut card = ui::card(p)
             .gap_3()
             .child(
                 div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .min_w_0()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.fg_strong)
-                            .child(group.name.clone()),
-                    )
-                    .children(usage(in_use, trackers).map(|usage| ui::badge(p, usage))),
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(p.fg_strong)
+                    .child(group.name.clone()),
             )
-            .child(div().text_sm().text_color(p.fg_muted).child(summary))
-            .child(self.followers(id, p, cx))
-            .children(self.own_followers(id, p, cx));
+            .child(self.tracker_count(id, p, cx))
+            .child(div().text_sm().text_color(p.fg_muted).child(summary));
         if group.screen_ids.is_empty() {
             card = card.child(
                 div()
                     .text_sm()
                     .text_color(p.fg_muted)
-                    .child("No screens yet. To use this group, select Edit group and add one."),
+                    .child("No screens. Trackers can't aim here."),
             );
         }
-        for screen in &group.screen_ids {
-            let Ok(screen_id) = u8::try_from(*screen) else {
-                continue;
-            };
+        // A screen that has the card to itself is named by its title.
+        let titled = given_name(group).is_none() && group.screen_ids.len() == 1;
+        for screen in screens_of(group) {
             let status = confirms.then(|| {
-                if detected(screen) {
+                if detected(&u32::from(screen)) {
                     div().text_color(p.success_ink).child("Markers detected")
                 } else {
                     div().text_color(p.fg_muted).child("Not checked")
                 }
             });
-            let move_to = self.place_menu(screen_id, power_of(group), Some(id), p, cx);
-            card = card.child(match self.home_group(screen_id, cx) {
-                Some(home) if home != id => {
-                    self.listed_elsewhere(screen_id, home, status, move_to, p, cx)
-                }
+            card = card.child(match self.home_group(screen, cx) {
+                Some(home) if home != id => self.listed_elsewhere(screen, home, status, p, cx),
                 _ => self
-                    .screen_row(screen_id, status, move_to, p, cx)
+                    .screen_row(screen, titled, status, p, cx)
                     .into_any_element(),
             });
         }
@@ -106,87 +90,97 @@ impl ScreensView {
             .as_ref()
             .filter(|editor| editor.group() == Some(id))
         {
-            return card.child(self.group_form(editor, screens, p, cx));
+            return card.child(self.group_form(editor, p, cx));
         }
         if self.editing_exposure == Some(id) {
             return card.child(self.exposure_form(id, p, cx));
         }
-        let busy = self.groups.read(cx).pending() || self.form_open();
-        let check = if group.screen_ids.iter().any(detected) || self.checking == Some(id) {
-            "Check again"
-        } else {
-            "Check screens"
+        let groups = self.groups.read(cx);
+        let done = (groups.done_at() == Some(id))
+            .then(|| done_notice(&self.groups, p, cx))
+            .flatten()
+            .map(|done| div().border_t_1().border_color(p.line).pt_3().child(done));
+        card.child(self.actions(group, confirms, preset, p, cx))
+            .children(done)
+    }
+
+    fn actions(
+        &self,
+        group: &ScreenGroup,
+        confirms: bool,
+        preset: Option<(u32, u32)>,
+        p: &Palette,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let id = group.id;
+        let groups = self.groups.read(cx);
+        let busy = groups.pending() || self.form_open();
+        let has_screens = !group.screen_ids.is_empty();
+        let move_here = has_screens && !groups.everyone_in(id);
+        let take_apart = take_apart(group, groups.groups());
+        let checked = self.checking == Some(id)
+            || groups.tracker().is_some_and(|reply| {
+                group
+                    .screen_ids
+                    .iter()
+                    .any(|screen| reply.detected_screens.contains(screen))
+            });
+        let action = |name: &'static str, label: &'static str, kind: ButtonKind| {
+            button((name, id as usize), label, kind, p)
+                .small()
+                .disabled(busy)
         };
         let edited = group.clone();
-        card.child(
-            div()
-                .flex()
-                .flex_wrap()
-                .gap_2()
-                .when(!in_use && !group.screen_ids.is_empty(), |actions| {
-                    actions.child(
-                        button(
-                            ("screen-group-use", id as usize),
-                            "Use group",
-                            ButtonKind::Secondary,
-                            p,
-                        )
-                        .small()
-                        .disabled(busy)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.groups
-                                .update(cx, |groups, cx| groups.use_group(id, cx));
-                        })),
+        div()
+            .flex()
+            .flex_wrap()
+            .gap_2()
+            .when(move_here, |actions| {
+                actions.child(
+                    action(
+                        "screens-move-all",
+                        "Move all trackers here",
+                        ButtonKind::Secondary,
                     )
-                })
-                .when(confirms, |actions| {
-                    actions.child(
-                        button(
-                            ("screen-group-check", id as usize),
-                            check,
-                            ButtonKind::Secondary,
-                            p,
-                        )
-                        .small()
-                        .disabled(busy)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.checking = Some(id);
-                            this.groups.update(cx, ScreenGroups::check_screens);
-                        })),
-                    )
-                })
-                .child(
-                    button(
-                        ("screen-group-edit", id as usize),
-                        "Edit group",
-                        ButtonKind::Ghost,
-                        p,
-                    )
-                    .small()
-                    .disabled(busy)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.edit_group(Some(&edited), window, cx);
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.groups.update(cx, |groups, cx| groups.move_all(id, cx));
                     })),
                 )
-                .when(!group.screen_ids.is_empty(), |actions| {
-                    actions.child(
-                        button(
-                            ("screen-group-exposure", id as usize),
-                            "Edit exposure",
-                            ButtonKind::Ghost,
-                            p,
-                        )
-                        .small()
-                        .disabled(busy)
-                        .on_click(cx.listener(
-                            move |this, _, window, cx| {
-                                this.edit_exposure(id, preset, window, cx);
-                            },
-                        )),
+            })
+            .when(confirms, |actions| {
+                actions.child(
+                    action(
+                        "screen-group-check",
+                        if checked { "Check again" } else { "Check" },
+                        ButtonKind::Secondary,
                     )
-                }),
-        )
-        .children(self.placed_notice(Some(id), p, cx))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.checking = Some(id);
+                        this.groups.update(cx, ScreenGroups::check_screens);
+                    })),
+                )
+            })
+            .child(
+                action("screen-group-edit", "Edit", ButtonKind::Ghost).on_click(cx.listener(
+                    move |this, _, window, cx| this.edit_group(Some(&edited), window, cx),
+                )),
+            )
+            .when(has_screens, |actions| {
+                actions.child(
+                    action("screen-group-exposure", "Edit exposure", ButtonKind::Ghost).on_click(
+                        cx.listener(move |this, _, window, cx| {
+                            this.edit_exposure(id, preset, window, cx);
+                        }),
+                    ),
+                )
+            })
+            .children(take_apart.map(|label| {
+                action("screen-group-remove", label, ButtonKind::Ghost).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.groups.update(cx, |groups, cx| groups.remove(id, cx));
+                    },
+                ))
+            }))
     }
 
     /// A screen another group already shows in full.
@@ -195,109 +189,60 @@ impl ScreensView {
         screen: u8,
         home: u32,
         status: Option<Div>,
-        action: Option<AnyElement>,
         p: &Palette,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let groups = self.groups.read(cx).groups();
-        let home = groups.iter().find(|group| group.id == home);
+        let home = self.groups.read(cx).group(home);
         let shown_in = home.map(|home| div().child(format!("Also in {}", home.name)));
         div()
-            .flex()
-            .items_center()
-            .gap_2()
             .text_sm()
-            .child(self.screen_title(screen, status.into_iter().chain(shown_in), p, cx))
-            .children(action)
+            .child(self.screen_title(screen, false, status.into_iter().chain(shown_in), p, cx))
             .into_any_element()
     }
-
-    /// Stands where a removed group was, and offers to put it back.
-    pub(super) fn removed_card(&self, p: &Palette, cx: &Context<Self>) -> Option<Div> {
-        let groups = self.groups.read(cx);
-        let removed = groups.removed()?;
-        let left_out: Vec<String> = removed.left_out.iter().copied().map(screen_label).collect();
-        Some(
-            ui::card(p)
-                .gap_3()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap_3()
-                        .text_sm()
-                        .child(div().min_w_0().child(format!("Removed {}.", removed.name)))
-                        .child(
-                            button("screen-group-undo-remove", "Undo", ButtonKind::Secondary, p)
-                                .small()
-                                .disabled(groups.pending() || self.form_open())
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.groups.update(cx, ScreenGroups::undo_remove);
-                                })),
-                        ),
-                )
-                .children(
-                    removed_effect(removed.followed, &left_out)
-                        .map(|effect| div().text_sm().text_color(p.fg_muted).child(effect)),
-                ),
-        )
-    }
 }
 
-/// Whether trackers use a group. More than one can be in use at once, because a tracker can always
-/// use its own. `shared` is the group of every tracker without one.
-fn usage(shared: bool, trackers: usize) -> Option<String> {
-    match (shared, trackers) {
-        (true, _) => Some("In use".to_owned()),
-        (false, 0) => None,
-        (false, 1) => Some("In use by 1 tracker".to_owned()),
-        (false, _) => Some(format!("In use by {trackers} trackers")),
-    }
-}
-
-/// What removing a group changed besides the group.
-fn removed_effect(followed: bool, left_out: &[String]) -> Option<String> {
-    let moved = followed.then(|| "Its trackers switched to another group.".to_owned());
-    let left_out = match left_out {
-        [] => None,
-        [screen] => Some(format!(
-            "No tracker follows {screen} until you add it to a group."
-        )),
-        [screens @ .., last] => Some(format!(
-            "No tracker follows {} and {last} until you add them to a group.",
-            screens.join(", ")
-        )),
+/// What the button that takes `group` apart is called. A screen on its own has none, because it
+/// always has a place. An earlier version could make groups without a screen, or several with the
+/// same one, and those can go.
+fn take_apart(group: &ScreenGroup, groups: &[ScreenGroup]) -> Option<&'static str> {
+    let elsewhere = |screen: &u32| {
+        groups
+            .iter()
+            .any(|other| other.id != group.id && other.screen_ids.contains(screen))
     };
-    let effects: Vec<String> = moved.into_iter().chain(left_out).collect();
-    (!effects.is_empty()).then(|| effects.join(" "))
+    if group.screen_ids.iter().all(elsewhere) {
+        Some("Remove")
+    } else {
+        (group.screen_ids.len() > 1).then_some("Separate")
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{removed_effect, usage};
+    use odyssey_hub_server_interface::ScreenGroup;
+
+    use super::take_apart;
 
     #[test]
-    fn a_group_that_only_some_trackers_use_is_in_use_too() {
-        assert_eq!(usage(true, 0).as_deref(), Some("In use"));
-        assert_eq!(usage(true, 3).as_deref(), Some("In use"));
-        assert_eq!(usage(false, 0), None);
-        assert_eq!(usage(false, 1).as_deref(), Some("In use by 1 tracker"));
-        assert_eq!(usage(false, 2).as_deref(), Some("In use by 2 trackers"));
-    }
-
-    #[test]
-    fn a_removed_group_says_what_else_changed() {
-        assert_eq!(removed_effect(false, &[]), None);
+    fn only_a_group_that_leaves_every_screen_a_place_can_go() {
+        let group = |id, screen_ids: &[u32]| ScreenGroup {
+            id,
+            screen_ids: screen_ids.to_vec(),
+            ..ScreenGroup::default()
+        };
+        let groups = [
+            group(1, &[0]),
+            group(2, &[1, 2]),
+            group(3, &[]),
+            group(4, &[2]),
+        ];
+        let labels: Vec<_> = groups
+            .iter()
+            .map(|group| take_apart(group, &groups))
+            .collect();
         assert_eq!(
-            removed_effect(
-                true,
-                &["Screen 2".into(), "Screen 3".into(), "Screen 4".into()]
-            )
-            .as_deref(),
-            Some(
-                "Its trackers switched to another group. No tracker follows Screen 2, Screen 3 and Screen 4 until you add them to a group."
-            )
+            labels,
+            [None, Some("Separate"), Some("Remove"), Some("Remove")]
         );
     }
 }

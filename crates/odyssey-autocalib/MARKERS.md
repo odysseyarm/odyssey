@@ -44,7 +44,7 @@ the tracker would accept.
 ## Placement for several screens
 
 Give each screen in a [screen group](../../docs/development/desktop.md#screen-groups) a different
-arrangement of its six markers. A tracker that follows a group uses the measured marker positions to
+arrangement of its six markers. A tracker on a group uses the measured marker positions to
 find out which screen it sees.
 
 Change the proportions of the arrangement, such as the position of the middle marker in the row or
@@ -53,8 +53,8 @@ it looks the same to the tracker from farther away. Each arrangement must still 
 [The order is the contract](#the-order-is-the-contract). The smallest difference that works has not
 been measured.
 
-Screens in separate groups can use the same arrangement, because a tracker follows one group at a
-time.
+Screens that aren't grouped can use the same arrangement, because a tracker looks only for the
+screens it is on.
 
 ## What was tested
 
