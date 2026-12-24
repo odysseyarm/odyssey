@@ -1,0 +1,212 @@
+use rand::rngs::StdRng;
+use rand::{Rng as _, SeedableRng as _};
+
+use super::*;
+use crate::pattern::{Correspondence, Detection, DetectionQuality, Pattern};
+use crate::phone::MarkerLight;
+use crate::plane::fit_homography;
+
+/// A 65 inch TV.
+const SIZE_M: [f64; 2] = [1.44, 0.81];
+const PHOTO_PX: (u32, u32) = (4032, 3024);
+
+/// Six markers on the top and bottom edges, a little in front of or behind the glass.
+const MARKERS: [[f64; 3]; 6] = [
+    [0.27, -0.032, 0.004],
+    [0.73, -0.045, -0.006],
+    [1.16, -0.030, 0.008],
+    [1.14, 0.846, -0.003],
+    [0.70, 0.851, 0.010],
+    [0.30, 0.842, -0.008],
+];
+
+/// A phone unlike the nominal one, and how well its photos are read.
+struct Phone {
+    focal_share: f64,
+    distortion: [f64; 2],
+    dot_noise_px: f64,
+    light_noise_px: f64,
+}
+
+const PHONE: Phone = Phone {
+    focal_share: 0.70,
+    distortion: [0.02, -0.03],
+    dot_noise_px: 0.1,
+    light_noise_px: 0.4,
+};
+
+impl Phone {
+    /// What a photo from `yaw` degrees to the side shows of `points`, which lie around the
+    /// screen in meters. The phone aims a little off and stabilization shifts the image.
+    fn photo(&self, yaw: f64, points: &[[f64; 3]], rng: &mut StdRng) -> Photo {
+        let mut wobble = |size: f64| rng.random_range(-size..size);
+        let rotation = Rotation3::from_euler_angles(
+            0.05 + wobble(0.03),
+            yaw.to_radians() + wobble(0.03),
+            wobble(0.05),
+        );
+        let translation = Vector3::new(wobble(0.05), wobble(0.05), 2.3 + wobble(0.1));
+        let focal = self.focal_share * f64::from(PHOTO_PX.0) * (1.0 + wobble(0.004));
+        let center = Vector2::new(2015.5 + wobble(15.0), 1511.5 + wobble(15.0));
+        let middle = Vector3::new(SIZE_M[0] / 2.0, SIZE_M[1] / 2.0, 0.0);
+        let mut pixel = |point: Vector3<f64>, noise: f64| {
+            let p = rotation * (point - middle) + translation;
+            let n = p.xy() / p.z;
+            let r2 = n.norm_squared();
+            let [k1, k2] = self.distortion;
+            let at = focal * (1.0 + k1 * r2 + k2 * r2 * r2) * n + center;
+            Point2::from(at + Vector2::new(wobble(noise), wobble(noise)))
+        };
+
+        let pattern = Pattern::with_code(SIZE_M[0] / SIZE_M[1]);
+        let correspondences: Vec<Correspondence> = pattern
+            .dots()
+            .iter()
+            .enumerate()
+            .filter(|(_, dot)| !dot.covered)
+            .map(|(index, dot)| {
+                let on_glass = Vector3::new(dot.u * SIZE_M[0], dot.v * SIZE_M[1], 0.0);
+                let at = pixel(on_glass, self.dot_noise_px);
+                Correspondence {
+                    index,
+                    pattern: Point2::new(dot.u, dot.v),
+                    pixel: at,
+                    centroid: at,
+                    raw: at,
+                }
+            })
+            .collect();
+        let from: Vec<_> = correspondences.iter().map(|c| c.pattern).collect();
+        let to: Vec<_> = correspondences.iter().map(|c| c.pixel).collect();
+        let homography = fit_homography(&from, &to).unwrap();
+        let back = homography.try_inverse().unwrap();
+        let lights = points
+            .iter()
+            .map(|&point| {
+                let center = pixel(Vector3::from(point), self.light_noise_px);
+                let uv = crate::plane::apply_homography(&back, center).unwrap();
+                MarkerLight {
+                    center,
+                    on_screen: Point2::new(uv.x * SIZE_M[0] / SIZE_M[1], uv.y),
+                    diameter_px: 16.0,
+                }
+            })
+            .collect();
+        Photo {
+            screen: Detection {
+                quality: DetectionQuality {
+                    matched: correspondences.len(),
+                    expected: pattern.shown_dots(),
+                    rms_px: 0.0,
+                    spacing_px: 0.0,
+                    blobs: 0,
+                },
+                correspondences,
+                homography,
+                quad_px: [Point2::origin(); 4],
+            },
+            lights,
+            size_px: PHOTO_PX,
+        }
+    }
+
+    fn photos(&self, yaws: &[f64], points: &[[f64; 3]], seed: u64) -> Vec<Photo> {
+        let mut rng = StdRng::seed_from_u64(seed);
+        yaws.iter()
+            .map(|&yaw| self.photo(yaw, points, &mut rng))
+            .collect()
+    }
+}
+
+/// Mean distance in meters between the fitted markers and the true ones.
+fn marker_error(fit: &PhoneFit) -> f64 {
+    let nearest = |m: &Point3<f64>| {
+        let distance = |t: &[f64; 3]| (m - Point3::from(*t)).norm();
+        MARKERS.iter().map(distance).fold(f64::INFINITY, f64::min)
+    };
+    fit.markers_m.iter().map(nearest).sum::<f64>() / 6.0
+}
+
+#[test]
+fn perfect_photos_give_the_markers_exactly() {
+    let phone = Phone {
+        dot_noise_px: 1e-9,
+        light_noise_px: 1e-9,
+        ..PHONE
+    };
+    let fit = solve(SIZE_M, &phone.photos(&[-35.0, 0.0, 35.0], &MARKERS, 1)).unwrap();
+    // The expected ranges pull the lens and the markers very slightly toward the nominal ones.
+    assert!(marker_error(&fit) < 5e-5, "{fit:#?}");
+    assert!(fit.rms_px < 0.01, "{fit:#?}");
+}
+
+#[test]
+fn three_noisy_photos_place_the_markers_within_a_millimeter() {
+    let mut worst: f64 = 0.0;
+    for seed in 0..10 {
+        let photos = PHONE.photos(&[-35.0, 0.0, 35.0], &MARKERS, seed);
+        let fit = solve(SIZE_M, &photos).unwrap();
+        worst = worst.max(marker_error(&fit));
+        assert!((60.0..80.0).contains(&fit.spread_deg), "{fit:#?}");
+    }
+    assert!(worst < 1e-3, "{worst} m");
+}
+
+#[test]
+fn the_calibration_maps_the_screen_and_keeps_the_markers_depth() {
+    let photos = PHONE.photos(&[-35.0, 0.0, 35.0], &MARKERS, 3);
+    let fit = solve(SIZE_M, &photos).unwrap();
+    let calibration = fit.calibration();
+    calibration.validate().unwrap();
+    let corner = calibration.homography * Vector3::new(1.44, 0.81, 1.0);
+    assert!((corner - Vector3::new(1.0, 1.0, 1.0)).norm() < 1e-6);
+    for (saved, fitted) in calibration.object_points.iter().zip(&fit.markers_m) {
+        assert_eq!(*saved, fitted.cast());
+    }
+    assert!(fit.markers_m.iter().any(|m| m.z > 0.005));
+    assert!(fit.markers_m.iter().any(|m| m.z < -0.005));
+    // The tracker's order: the row's ends are markers 1 and 2, with marker 3 between them.
+    let [_, left, right, middle, ..] = fit.markers_m;
+    assert!(left.x < middle.x && middle.x < right.x, "{fit:#?}");
+}
+
+#[test]
+fn a_light_behind_the_screen_is_not_a_marker() {
+    // A lamp 40 cm behind the screen, seen past its edge.
+    let mut points = MARKERS.to_vec();
+    points.push([1.62, 0.4, 0.4]);
+    let fit = solve(SIZE_M, &PHONE.photos(&[-35.0, 0.0, 35.0], &points, 5)).unwrap();
+    assert!(marker_error(&fit) < 1e-3, "{fit:#?}");
+}
+
+#[test]
+fn refuses_photos_that_cannot_work() {
+    let photos = PHONE.photos(&[-35.0, 0.0, 35.0], &MARKERS, 6);
+    let markers = |found| Err(PhoneError::Markers { found });
+    assert_eq!(solve(SIZE_M, &[]), markers(0));
+    assert_eq!(solve([0.0, 0.81], &photos), Err(PhoneError::Size));
+    assert_eq!(solve([f64::NAN, 0.81], &photos), Err(PhoneError::Size));
+
+    let hidden = PHONE.photos(&[-35.0, 35.0], &MARKERS[..5], 6);
+    assert_eq!(solve(SIZE_M, &hidden), markers(5));
+
+    for yaws in [&[0.0][..], &[-4.0, 0.0, 4.0]] {
+        let close = PHONE.photos(yaws, &MARKERS, 6);
+        assert!(
+            matches!(solve(SIZE_M, &close), Err(PhoneError::TooClose { .. })),
+            "{yaws:?}"
+        );
+    }
+}
+
+#[test]
+fn notices_a_marker_that_moved_between_photos() {
+    let mut photos = PHONE.photos(&[-35.0, 0.0], &MARKERS, 7);
+    let mut moved = MARKERS;
+    moved[0][1] -= 0.03;
+    photos.extend(PHONE.photos(&[35.0], &moved, 8));
+    assert!(matches!(
+        solve(SIZE_M, &photos),
+        Err(PhoneError::Inconsistent { .. })
+    ));
+}

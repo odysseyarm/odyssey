@@ -1,6 +1,7 @@
-//! Finds the tracker markers in a phone photo of the screen.
+//! Calibrates a screen from a few phone photos of it.
 //!
-//! The phone first finds the screen from its dots ([`crate::pattern::detect`]). The markers
+//! [`read_photo`] finds the screen and the markers in one photo, and [`solve()`] puts photos
+//! from different places together. It first finds the screen from its dots ([`crate::pattern::detect`]). The markers
 //! sit around the edge, so only a band around the screen is searched. In a phone photo each
 //! marker's light is a small round spot, white in the middle with a violet rim, on the
 //! marker's dark housing. The spot gives the position. The rim and the housing only confirm
@@ -10,8 +11,12 @@ use image::{Rgb, RgbImage};
 use nalgebra::{Matrix3, Point2, Vector2};
 
 use crate::camera::Intrinsics;
-use crate::pattern::{find_blobs, pixel_luma};
+use crate::pattern::{DetectFailure, Detection, Pattern, detect, find_blobs, pixel_luma};
 use crate::plane::apply_homography;
+
+mod solve;
+
+pub use solve::{PhoneError, PhoneFit, solve};
 
 /// How far beyond the screen's edge a light may be, in screen heights.
 const BAND_H: f64 = 0.25;
@@ -52,6 +57,32 @@ pub struct MarkerLight {
     pub on_screen: Point2<f64>,
     /// Diameter in the photo, in pixels.
     pub diameter_px: f64,
+}
+
+/// What one photo shows.
+#[derive(Debug, Clone)]
+pub struct Photo {
+    pub screen: Detection,
+    /// The marker lights, clockwise from the top left. May hold too few or too many.
+    pub lights: Vec<MarkerLight>,
+    /// Width and height in pixels.
+    pub size_px: (u32, u32),
+}
+
+/// Finds the screen showing `pattern` and the marker lights around it in `image`.
+///
+/// # Errors
+///
+/// Returns why the screen was not found.
+pub fn read_photo(pattern: &Pattern, image: &RgbImage) -> Result<Photo, DetectFailure> {
+    let intrinsics = nominal_intrinsics(image.width(), image.height());
+    let screen = detect(pattern, image, &intrinsics)?;
+    let lights = find_lights(image, &intrinsics, &screen.homography, pattern.aspect());
+    Ok(Photo {
+        screen,
+        lights,
+        size_px: image.dimensions(),
+    })
 }
 
 /// Intrinsics for a photo from a phone whose lens is not known yet.

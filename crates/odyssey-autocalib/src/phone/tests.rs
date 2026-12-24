@@ -1,9 +1,9 @@
 use std::f64::consts::TAU;
 
-use nalgebra::{Rotation3, Vector3};
+use nalgebra::{Point3, Rotation3, Vector3};
 
 use super::*;
-use crate::pattern::{Detection, FrameRect, Pattern, detect};
+use crate::pattern::FrameRect;
 use crate::plane::{fit_homography, project_pinhole};
 
 const WIDTH: u32 = 1000;
@@ -325,6 +325,28 @@ fn a_hidden_marker_leaves_the_others() {
     let view = view(0.0);
     let (_, lights) = find(&scene, &view);
     assert_lights(&lights, &scene.markers, &view);
+}
+
+#[test]
+fn three_photos_give_the_markers_positions() {
+    let scene = Scene::new();
+    let photos: Vec<Photo> = [-0.5, 0.0, 0.5]
+        .into_iter()
+        .map(|yaw| read_photo(&scene.pattern, &scene.photo(&view(yaw))).unwrap())
+        .collect();
+    let height = 0.81;
+    let fit = solve([height * ASPECT, height], &photos).unwrap();
+    // The first four in the tracker's order are the left end below the top row, then the top
+    // row's ends and its middle.
+    for (marker, [(x, y), _]) in fit
+        .markers_m
+        .iter()
+        .zip([5, 0, 2, 1].map(|i| TOP_AND_BOTTOM[i]))
+    {
+        let truth = Point3::new(x * height, y * height, 0.0);
+        let error = (marker - truth).norm();
+        assert!(error < 0.002, "{marker:?} is {error} m off");
+    }
 }
 
 #[test]
