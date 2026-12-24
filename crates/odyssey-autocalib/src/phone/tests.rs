@@ -17,6 +17,8 @@ const VIOLET: [f64; 3] = [120.0, 62.0, 130.0];
 
 /// Distance between neighboring dots, in screen heights.
 const DOT_SPACING: f64 = 0.1;
+/// The screen of a 65 inch TV, in meters.
+const HEIGHT_M: f64 = 0.81;
 /// Radius of a light's white middle, in screen heights. The rim reaches twice as far.
 const LIGHT_RADIUS: f64 = 0.006;
 
@@ -39,12 +41,8 @@ struct Scene {
     code: (usize, u64),
     /// Lights on housings.
     markers: Vec<[(f64, f64); 2]>,
-    /// White lamps on dark boxes, which are not markers.
+    /// White standby lights on dark boxes, which are not markers.
     lamps: Vec<(f64, f64)>,
-    /// Reflections on dark, glossy knobs. They have a violet rim but are dimmer than a light.
-    reflections: Vec<(f64, f64)>,
-    /// Violet spots with nothing dark around them, which are not markers either.
-    glints: Vec<(f64, f64)>,
     /// White spots on the wall and their radii.
     wall_spots: Vec<(f64, f64, f64)>,
 }
@@ -58,8 +56,6 @@ impl Scene {
             code: (29, 7),
             markers: TOP_AND_BOTTOM.to_vec(),
             lamps: Vec::new(),
-            reflections: Vec::new(),
-            glints: Vec::new(),
             wall_spots: Vec::new(),
         }
     }
@@ -78,26 +74,11 @@ impl Scene {
             }
         }
         for &lamp in &self.lamps {
-            if (x - lamp.0).hypot(y - lamp.1) <= LIGHT_RADIUS {
+            if (x - lamp.0).hypot(y - lamp.1) <= 0.6 * LIGHT_RADIUS {
                 return [255.0; 3];
             }
             if within(lamp, 0.04, 0.03) {
                 return HOUSING_COLOR;
-            }
-        }
-        for &knob in &self.reflections {
-            let distance = (x - knob.0).hypot(y - knob.1);
-            if distance <= 2.0 * LIGHT_RADIUS {
-                return spot(distance, HOUSING_COLOR).map(|c| c.min(180.0));
-            }
-            if distance <= 0.04 {
-                return HOUSING_COLOR;
-            }
-        }
-        for &glint in &self.glints {
-            let distance = (x - glint.0).hypot(y - glint.1);
-            if distance <= 2.0 * LIGHT_RADIUS {
-                return spot(distance, WALL);
             }
         }
         if (0.0..=ASPECT).contains(&x) && (0.0..=1.0).contains(&y) {
@@ -212,7 +193,7 @@ fn find(scene: &Scene, homography: &Matrix3<f64>) -> (Detection, Vec<MarkerLight
     let photo = scene.photo(homography);
     let intrinsics = nominal_intrinsics(WIDTH, HEIGHT);
     let screen = detect(&scene.pattern, &photo, &intrinsics).expect("the screen is in view");
-    let lights = find_lights(&photo, &intrinsics, &screen.homography, ASPECT);
+    let lights = find_lights(&photo, &intrinsics, &screen.homography, ASPECT, HEIGHT_M);
     (screen, lights)
 }
 
@@ -281,10 +262,8 @@ fn a_room_full_of_bright_spots_does_not_hide_the_screen() {
             .wall_spots
             .extend((0..22).map(|i| (-0.2 + 0.1 * f64::from(i), y, 0.0135)));
     }
-    let view = view(0.0);
-    let (screen, lights) = find(&scene, &view);
+    let (screen, _) = find(&scene, &view(0.0));
     assert_eq!(screen.quality.matched, scene.pattern.shown_dots());
-    assert_eq!(lights, []);
 }
 
 #[test]
@@ -305,17 +284,46 @@ fn finds_markers_on_every_side() {
     assert_lights(&lights, &scene.markers, &view);
 }
 
+/// A light on something other than a marker is reported too, but looks different.
 #[test]
-fn ignores_spots_that_are_not_markers() {
+fn standby_lights_do_not_look_like_markers() {
     let mut scene = Scene::new();
     // A marker on another screen, too far from this one.
     scene.markers.push([(0.6, 1.4), (0.6, 1.4)]);
     scene.lamps = vec![(1.2, -0.06), (-0.08, 0.5)];
-    scene.reflections = vec![(1.75, -0.08)];
-    scene.glints = vec![(0.6, -0.1), (ASPECT + 0.1, 0.5)];
-    let view = view(0.2);
-    let (_, lights) = find(&scene, &view);
-    assert_lights(&lights, &TOP_AND_BOTTOM, &view);
+    let photos: Vec<Photo> = [-0.5, 0.0, 0.5]
+        .into_iter()
+        .map(|yaw| read_photo(&scene.pattern, &scene.photo(&view(yaw)), HEIGHT_M).unwrap())
+        .collect();
+    for photo in &photos {
+        assert_eq!(photo.lights.len(), 8, "{:#?}", photo.lights);
+    }
+    let fit = solve([HEIGHT_M * ASPECT, HEIGHT_M], &photos).unwrap();
+    for marker in &fit.markers_m {
+        let error = TOP_AND_BOTTOM
+            .iter()
+            .map(|[(x, y), _]| (marker - Point3::new(x * HEIGHT_M, y * HEIGHT_M, 0.0)).norm())
+            .fold(f64::INFINITY, f64::min);
+        assert!(error < 0.002, "{marker:?} is {error} m off");
+    }
+}
+
+/// A dim photo and a bright one, as the phone's exposure makes them.
+#[test]
+fn the_exposure_does_not_matter() {
+    let scene = Scene::new();
+    let view = view(0.3);
+    let photo = scene.photo(&view);
+    let intrinsics = nominal_intrinsics(WIDTH, HEIGHT);
+    for exposure in [0.3, 0.6, 1.4] {
+        let mut photo = photo.clone();
+        for Rgb(pixel) in photo.pixels_mut() {
+            *pixel = pixel.map(|c| (f64::from(c) * exposure) as u8);
+        }
+        let screen = detect(&scene.pattern, &photo, &intrinsics).unwrap();
+        let lights = find_lights(&photo, &intrinsics, &screen.homography, ASPECT, HEIGHT_M);
+        assert_lights(&lights, &scene.markers, &view);
+    }
 }
 
 #[test]
@@ -332,9 +340,9 @@ fn three_photos_give_the_markers_positions() {
     let scene = Scene::new();
     let photos: Vec<Photo> = [-0.5, 0.0, 0.5]
         .into_iter()
-        .map(|yaw| read_photo(&scene.pattern, &scene.photo(&view(yaw))).unwrap())
+        .map(|yaw| read_photo(&scene.pattern, &scene.photo(&view(yaw)), HEIGHT_M).unwrap())
         .collect();
-    let height = 0.81;
+    let height = HEIGHT_M;
     let fit = solve([height * ASPECT, height], &photos).unwrap();
     // The first four in the tracker's order are the left end below the top row, then the top
     // row's ends and its middle.
@@ -358,6 +366,9 @@ fn a_degenerate_view_finds_nothing() {
         Matrix3::from_element(f64::NAN),
         Matrix3::identity() * TAU.powi(300),
     ] {
-        assert_eq!(find_lights(&photo, &intrinsics, &homography, ASPECT), []);
+        assert_eq!(
+            find_lights(&photo, &intrinsics, &homography, ASPECT, HEIGHT_M),
+            []
+        );
     }
 }

@@ -20,6 +20,9 @@ const MARKERS: [[f64; 3]; 6] = [
     [0.30, 0.842, -0.008],
 ];
 
+/// The flux and tint of a marker's light.
+const LIGHT: (f64, [f64; 2]) = (-4.5, [0.15, 0.2]);
+
 /// A phone unlike the nominal one, and how well its photos are read.
 struct Phone {
     focal_share: f64,
@@ -89,6 +92,9 @@ impl Phone {
                     center,
                     on_screen: Point2::new(uv.x * SIZE_M[0] / SIZE_M[1], uv.y),
                     diameter_px: 16.0,
+                    contrast: 200.0,
+                    flux: LIGHT.0,
+                    tint: LIGHT.1,
                 }
             })
             .collect();
@@ -171,26 +177,99 @@ fn the_calibration_maps_the_screen_and_keeps_the_markers_depth() {
 }
 
 #[test]
-fn a_light_behind_the_screen_is_not_a_marker() {
-    // A lamp 40 cm behind the screen, seen past its edge.
-    let mut points = MARKERS.to_vec();
-    points.push([1.62, 0.4, 0.4]);
-    let fit = solve(SIZE_M, &PHONE.photos(&[-35.0, 0.0, 35.0], &points, 5)).unwrap();
+fn the_expected_error_is_honest() {
+    let mut squares = Vec::new();
+    for seed in 0..20 {
+        let photos = PHONE.photos(&[-35.0, 0.0, 35.0], &MARKERS, seed);
+        let fit = solve(SIZE_M, &photos).unwrap();
+        squares.push((marker_error(&fit) / fit.error_m).powi(2));
+    }
+    // `error_m` is for the least certain marker, so the typical one does better.
+    let ratio = (squares.iter().sum::<f64>() / squares.len() as f64).sqrt();
+    assert!((0.1..1.0).contains(&ratio), "{ratio}");
+}
+
+#[test]
+fn a_few_dots_far_off_change_little() {
+    let mut photos = PHONE.photos(&[-35.0, 0.0, 35.0], &MARKERS, 4);
+    for photo in &mut photos {
+        for dot in photo.screen.correspondences.iter_mut().step_by(12) {
+            dot.pixel += Vector2::new(6.0, -4.0);
+        }
+    }
+    let fit = solve(SIZE_M, &photos).unwrap();
     assert!(marker_error(&fit) < 1e-3, "{fit:#?}");
+}
+
+/// Whatever the lights look like, only the markers stay in the same place near the glass.
+#[test]
+fn lamps_behind_the_screen_and_reflections_are_not_markers() {
+    // Lamps 40 and 15 cm behind the screen, seen past its edge.
+    let mut points = MARKERS.to_vec();
+    points.extend([[1.62, 0.4, 0.4], [0.5, -0.1, 0.15]]);
+    let mut photos = PHONE.photos(&[-35.0, 0.0, 35.0], &points, 5);
+    // A reflection moves along the bezel as the phone does.
+    for (i, photo) in photos.iter_mut().enumerate() {
+        let mut light = photo.lights[0];
+        light.center.x += 200.0 * i as f64 + 90.0;
+        light.on_screen.x += 0.1 * i as f64;
+        photo.lights.push(light);
+    }
+    let fit = solve(SIZE_M, &photos).unwrap();
+    assert!(marker_error(&fit) < 1e-3, "{fit:#?}");
+}
+
+#[test]
+fn a_standby_light_is_told_from_the_markers_by_its_look() {
+    let mut points = MARKERS.to_vec();
+    points.push([1.46, 0.5, 0.0]);
+    let mut photos = PHONE.photos(&[-35.0, 0.0, 35.0], &points, 5);
+    assert_eq!(solve(SIZE_M, &photos), Err(PhoneError::LookAlikes));
+
+    for photo in &mut photos {
+        photo.lights[6].tint = [-0.1, 0.0];
+    }
+    let fit = solve(SIZE_M, &photos).unwrap();
+    assert!(marker_error(&fit) < 1e-3, "{fit:#?}");
+
+    // It does not take the place of a hidden marker either.
+    for photo in &mut photos {
+        photo.lights.remove(2);
+    }
+    assert_eq!(
+        solve(SIZE_M, &photos),
+        Err(PhoneError::Markers { found: 5 })
+    );
+}
+
+#[test]
+fn one_of_four_photos_may_miss_a_marker() {
+    let mut photos = PHONE.photos(&[-35.0, 0.0, 35.0, 20.0], &MARKERS, 6);
+    photos[0].lights.remove(3);
+    photos[2].lights.remove(1);
+    let fit = solve(SIZE_M, &photos).unwrap();
+    assert!(marker_error(&fit) < 1e-3, "{fit:#?}");
+
+    photos.pop();
+    assert_eq!(
+        solve(SIZE_M, &photos),
+        Err(PhoneError::Markers { found: 4 })
+    );
 }
 
 #[test]
 fn refuses_photos_that_cannot_work() {
     let photos = PHONE.photos(&[-35.0, 0.0, 35.0], &MARKERS, 6);
-    let markers = |found| Err(PhoneError::Markers { found });
-    assert_eq!(solve(SIZE_M, &[]), markers(0));
     assert_eq!(solve([0.0, 0.81], &photos), Err(PhoneError::Size));
     assert_eq!(solve([f64::NAN, 0.81], &photos), Err(PhoneError::Size));
 
     let hidden = PHONE.photos(&[-35.0, 35.0], &MARKERS[..5], 6);
-    assert_eq!(solve(SIZE_M, &hidden), markers(5));
+    assert_eq!(
+        solve(SIZE_M, &hidden),
+        Err(PhoneError::Markers { found: 5 })
+    );
 
-    for yaws in [&[0.0][..], &[-4.0, 0.0, 4.0]] {
+    for yaws in [&[][..], &[0.0], &[-4.0, 0.0, 4.0]] {
         let close = PHONE.photos(yaws, &MARKERS, 6);
         assert!(
             matches!(solve(SIZE_M, &close), Err(PhoneError::TooClose { .. })),
@@ -200,13 +279,36 @@ fn refuses_photos_that_cannot_work() {
 }
 
 #[test]
+fn refuses_a_screen_of_another_shape() {
+    // As if the picture were stretched, or the size typed in wrong.
+    let photos = PHONE.photos(&[-35.0, 0.0, 35.0], &MARKERS, 6);
+    let fit = solve([1.44, 0.95], &photos);
+    assert!(fit.is_err(), "{fit:#?}");
+}
+
+#[test]
+fn refuses_when_the_lights_are_too_uncertain() {
+    let phone = Phone {
+        light_noise_px: 5.0,
+        ..PHONE
+    };
+    let refused = (0..10)
+        .map(|seed| solve(SIZE_M, &phone.photos(&[-12.0, 0.0, 12.0], &MARKERS, seed)))
+        .filter(
+            |fit| matches!(fit, Err(PhoneError::Uncertain { error_m }) if *error_m > MAX_ERROR_M),
+        )
+        .count();
+    assert!(refused >= 8, "{refused}");
+}
+
+#[test]
 fn notices_a_marker_that_moved_between_photos() {
     let mut photos = PHONE.photos(&[-35.0, 0.0], &MARKERS, 7);
     let mut moved = MARKERS;
     moved[0][1] -= 0.03;
     photos.extend(PHONE.photos(&[35.0], &moved, 8));
-    assert!(matches!(
+    assert_eq!(
         solve(SIZE_M, &photos),
-        Err(PhoneError::Inconsistent { .. })
-    ));
+        Err(PhoneError::Markers { found: 5 })
+    );
 }

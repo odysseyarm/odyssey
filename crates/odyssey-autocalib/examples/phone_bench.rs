@@ -1,0 +1,819 @@
+//! Measures phone calibration on simulated photos of random rooms, screens and phones.
+//!
+//! ```text
+//! cargo run --release -p odyssey-autocalib --example phone_bench -- [set] [count]
+//! ```
+//!
+//! `set` is `tune` or `judge`. The two never share a room, so limits chosen with one can be
+//! checked on the other. A number instead runs that one room. Each room gets three photos, from
+//! the left, the middle and the right. With `PHONE_BENCH_SAVE` set to a folder, the photos are
+//! saved there.
+//!
+//! Light is simulated in linear units, where white on the screen is 1, and then goes through
+//! what a phone does to it: blur, exposure, clipping, noise, sharpening and JPEG compression.
+//! A marker's light is a point many times brighter than the screen, so its white middle and
+//! violet rim come out of clipping as they do in a real photo.
+
+#![expect(
+    clippy::print_stdout,
+    reason = "a command-line benchmark whose output is its report"
+)]
+
+use std::f64::consts::TAU;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use image::{Rgb, RgbImage};
+use nalgebra::{Point2, Point3, Rotation3, Vector2, Vector3};
+use odyssey_autocalib::pattern::Pattern;
+use odyssey_autocalib::phone::{PhoneError, Photo, read_photo, solve};
+use rand::rngs::StdRng;
+use rand::{Rng as _, SeedableRng as _};
+
+type Color = Vector3<f64>;
+
+/// A marker's housing in meters.
+const HOUSING: [f64; 2] = [0.060, 0.044];
+/// A light this far from its true pixel, as a share of the longer side, was not found.
+const FOUND_WITHIN: f64 = 0.0015;
+/// A calibration with a marker farther off than this, in meters, is wrong.
+const WRONG_M: f64 = 0.004;
+
+struct Marker {
+    light: Point3<f64>,
+    housing: Point2<f64>,
+    half: [f64; 2],
+    /// Its brightness relative to the others.
+    gain: f64,
+}
+
+/// A small light that is not a marker.
+struct Decoy {
+    at: Point3<f64>,
+    color: Color,
+    /// Radius of a dark box around it, zero for none.
+    box_radius: f64,
+}
+
+struct Patch {
+    center: Point2<f64>,
+    half: [f64; 2],
+    color: Color,
+    speckle: f64,
+}
+
+struct Room {
+    size: [f64; 2],
+    pattern: Pattern,
+    code: (usize, u64),
+    markers: Vec<Marker>,
+    /// Radiance times area of a marker's light, as the phone's sensor sees it.
+    light: Color,
+    housing: Color,
+    bezel: (f64, Color),
+    black: f64,
+    wall: Color,
+    wall_z: f64,
+    patches: Vec<Patch>,
+    lamps: Vec<(Point2<f64>, f64, Color)>,
+    decoys: Vec<Decoy>,
+    seed: u64,
+}
+
+struct Phone {
+    size: (u32, u32),
+    focal: f64,
+    distortion: [f64; 2],
+    blur: f64,
+    glow: f64,
+    stops: f64,
+    noise: f64,
+    sharpen: f64,
+    quality: f64,
+}
+
+struct Shot {
+    photo: RgbImage,
+    lights: Vec<Point2<f64>>,
+}
+
+fn log_range(rng: &mut StdRng, low: f64, high: f64) -> f64 {
+    rng.random_range(low.ln()..high.ln()).exp()
+}
+
+fn gray(rng: &mut StdRng, level: f64) -> Color {
+    Color::from_fn(|_, _| level * rng.random_range(0.8..1.2))
+}
+
+/// A number between 0 and 1 that looks random but is always the same for the same cell.
+fn cell(seed: u64, x: f64, y: f64) -> f64 {
+    let mut hash = seed
+        ^ (x as i64 as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        ^ (y as i64 as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F);
+    for _ in 0..2 {
+        hash = (hash ^ (hash >> 31)).wrapping_mul(0xD6E8_FEB8_6659_FD93);
+    }
+    ((hash ^ (hash >> 32)) & 0xFFFF_FFFF) as f64 / 4_294_967_296.0
+}
+
+impl Room {
+    fn new(rng: &mut StdRng) -> Self {
+        let aspect =
+            [16.0 / 9.0, 16.0 / 9.0, 16.0 / 9.0, 16.0 / 10.0, 21.0 / 9.0][rng.random_range(0..5)];
+        let diagonal = log_range(rng, 24.0, 100.0) * 0.0254;
+        let height = diagonal / f64::hypot(aspect, 1.0);
+        let size = [height * aspect, height];
+        let bezel = rng.random_range(0.004..0.025);
+        let bezel_level = [0.02, 0.03, 0.3][rng.random_range(0..3)];
+        // Rooms from nearly dark to a sunny living room.
+        let ambient = log_range(rng, 0.004, 0.8);
+        let wall = gray(rng, 1.0) * ambient * rng.random_range(0.15..0.9);
+
+        let mut markers = Vec::new();
+        let sides = rng.random_bool(0.3);
+        let places: [(usize, f64); 6] = if sides {
+            [(0, 0.2), (0, 0.55), (0, 0.85), (1, 0.3), (2, 0.6), (3, 0.5)]
+        } else {
+            [(0, 0.2), (0, 0.5), (0, 0.8), (2, 0.2), (2, 0.5), (2, 0.8)]
+        };
+        for (side, along) in places {
+            let along = along + rng.random_range(-0.05..0.05);
+            let turned = rng.random_bool(0.5);
+            let half = if turned {
+                [HOUSING[1] / 2.0, HOUSING[0] / 2.0]
+            } else {
+                [HOUSING[0] / 2.0, HOUSING[1] / 2.0]
+            };
+            let gap = bezel + rng.random_range(-0.003..0.01);
+            let housing = match side {
+                0 => Point2::new(along * size[0], -gap - half[1]),
+                1 => Point2::new(size[0] + gap + half[0], along * size[1]),
+                2 => Point2::new(along * size[0], size[1] + gap + half[1]),
+                _ => Point2::new(-gap - half[0], along * size[1]),
+            };
+            let offset = [0.55, 0.45].map(|o| o * if rng.random_bool(0.5) { 1.0 } else { -1.0 });
+            markers.push(Marker {
+                light: Point3::new(
+                    housing.x + offset[0] * half[0],
+                    housing.y + offset[1] * half[1],
+                    rng.random_range(-0.012..0.008),
+                ),
+                housing,
+                half,
+                gain: rng.random_range(0.75..1.33),
+            });
+        }
+        // How strongly the phone's filter lets near infrared through differs a lot. What does
+        // get through looks violet, pink or almost white.
+        let strength = log_range(rng, 1.5, 150.0);
+        let light = Color::new(
+            rng.random_range(0.75..1.1),
+            rng.random_range(0.15..0.85),
+            rng.random_range(0.9..1.15),
+        ) * strength
+            * std::f64::consts::PI
+            * 0.002_f64.powi(2);
+
+        let around = |rng: &mut StdRng, reach: f64| {
+            Point2::new(
+                rng.random_range(-reach * size[0]..(1.0 + reach) * size[0]),
+                rng.random_range(-reach * size[1] * 1.5..(1.0 + reach * 1.5) * size[1]),
+            )
+        };
+        let patches = (0..rng.random_range(0..14))
+            .map(|_| Patch {
+                center: around(rng, 0.6),
+                half: [log_range(rng, 0.02, 0.4), log_range(rng, 0.02, 0.4)],
+                color: {
+                    let level = ambient * log_range(rng, 0.02, 0.9);
+                    Color::from_fn(|_, _| level * rng.random_range(0.4..1.6))
+                },
+                speckle: if rng.random_bool(0.3) {
+                    rng.random_range(0.003..0.02)
+                } else {
+                    0.0
+                },
+            })
+            .collect();
+        let lamps = (0..rng.random_range(0..3))
+            .map(|_| {
+                let color = gray(rng, 1.0).component_mul(&Color::new(1.0, 0.85, 0.65))
+                    * log_range(rng, 1.0, 20.0);
+                (around(rng, 0.7), log_range(rng, 0.01, 0.08), color)
+            })
+            .collect();
+        let decoys = (0..rng.random_range(0..5))
+            .map(|_| {
+                let hue = [
+                    Color::new(1.0, 1.0, 1.0),
+                    Color::new(1.0, 0.1, 0.05),
+                    Color::new(0.1, 0.3, 1.0),
+                    Color::new(0.1, 1.0, 0.2),
+                    Color::new(1.0, 0.7, 0.3),
+                ][rng.random_range(0..5)];
+                // Standby lights and reflections beside the screen, some on the bezel.
+                let at = around(rng, 0.12);
+                let on_plane = rng.random_bool(0.3);
+                Decoy {
+                    at: Point3::new(
+                        at.x,
+                        at.y,
+                        if on_plane {
+                            0.0
+                        } else {
+                            rng.random_range(-0.2..0.4)
+                        },
+                    ),
+                    color: hue
+                        * log_range(rng, 0.3, 40.0)
+                        * std::f64::consts::PI
+                        * 0.002_f64.powi(2),
+                    box_radius: if rng.random_bool(0.5) {
+                        rng.random_range(0.01..0.04)
+                    } else {
+                        0.0
+                    },
+                }
+            })
+            .collect();
+        Self {
+            size,
+            pattern: Pattern::with_code(aspect),
+            code: ([25, 29, 33, 37][rng.random_range(0..4)], rng.random()),
+            markers,
+            light,
+            housing: gray(rng, 1.0) * ambient * rng.random_range(0.02..0.09),
+            bezel: (bezel, gray(rng, 1.0) * ambient * bezel_level),
+            black: rng.random_range(0.0002..0.002) + 0.02 * ambient,
+            wall,
+            wall_z: rng.random_range(0.03..0.8),
+            patches,
+            lamps,
+            decoys,
+            seed: rng.random(),
+        }
+    }
+
+    /// Radiance along the ray from `origin` in `direction`, without the marker lights.
+    fn radiance(&self, origin: Point3<f64>, direction: Vector3<f64>) -> Color {
+        let at = |z: f64| {
+            let p = origin + direction * ((z - origin.z) / direction.z);
+            Point2::new(p.x, p.y)
+        };
+        let inside = |p: Point2<f64>, c: Point2<f64>, half: [f64; 2]| {
+            (p.x - c.x).abs() <= half[0] && (p.y - c.y).abs() <= half[1]
+        };
+        for marker in &self.markers {
+            if inside(at(marker.light.z), marker.housing, marker.half) {
+                return self.housing;
+            }
+        }
+        for decoy in self.decoys.iter().filter(|d| d.box_radius > 0.0) {
+            if (at(decoy.at.z) - decoy.at.xy()).norm() <= decoy.box_radius {
+                return self.housing;
+            }
+        }
+        let p = at(0.0);
+        let [w, h] = self.size;
+        if (0.0..=w).contains(&p.x) && (0.0..=h).contains(&p.y) {
+            let lit = self.lit(p.x / h, p.y / h);
+            return Color::repeat(self.black + if lit { 1.0 } else { 0.0 });
+        }
+        let edge = self.bezel.0;
+        if (-edge..=w + edge).contains(&p.x) && (-edge..=h + edge).contains(&p.y) {
+            return self.bezel.1;
+        }
+        let p = at(self.wall_z);
+        for (center, radius, color) in &self.lamps {
+            if (p - center).norm() <= *radius {
+                return *color;
+            }
+        }
+        for patch in &self.patches {
+            if inside(p, patch.center, patch.half) {
+                if patch.speckle > 0.0 {
+                    let speckle = cell(
+                        self.seed,
+                        (p.x / patch.speckle).floor(),
+                        (p.y / patch.speckle).floor(),
+                    );
+                    return patch.color * (0.1 + 3.0 * speckle.powi(6));
+                }
+                return patch.color;
+            }
+        }
+        let grain = cell(self.seed, (p.x / 0.004).floor(), (p.y / 0.004).floor());
+        self.wall * (0.9 + 0.2 * grain)
+    }
+
+    /// Whether the screen is white at `(x, y)`, in screen heights.
+    fn lit(&self, x: f64, y: f64) -> bool {
+        let pattern = &self.pattern;
+        let code = pattern.code_rect().expect("the pattern has a code");
+        let (u, v) = ((x - code.x) / code.width, (y - code.y) / code.height);
+        if (0.0..=1.0).contains(&u) && (0.0..=1.0).contains(&v) {
+            let count = self.code.0 as f64;
+            let (c, r) = (
+                (u * (count + 8.0) - 4.0).floor(),
+                (v * (count + 8.0) - 4.0).floor(),
+            );
+            let last = count - 1.0;
+            if c < 0.0 || r < 0.0 || c > last || r > last {
+                return true;
+            }
+            for (fc, fr) in [(3.0, 3.0), (last - 3.0, 3.0), (3.0, last - 3.0)] {
+                let ring = (c - fc).abs().max((r - fr).abs());
+                if ring <= 4.0 {
+                    return ring > 1.0 && !(3.0..4.0).contains(&ring);
+                }
+            }
+            return cell(self.code.1, c, r) < 0.5;
+        }
+        let (cols, rows) = pattern.grid();
+        let first = pattern.dots()[0];
+        let aspect = pattern.aspect();
+        let nearest = |distance: f64, count: usize| {
+            ((distance / 0.1).round().max(0.0) as usize).min(count - 1)
+        };
+        let dot =
+            pattern.dots()[nearest(y - first.v, rows) * cols + nearest(x - first.u * aspect, cols)];
+        if !dot.covered && (x - dot.u * aspect).hypot(y - dot.v) <= dot.radius_h {
+            return true;
+        }
+        let border = 0.02;
+        if x > border && y > border && x < aspect - border && y < 1.0 - border {
+            return false;
+        }
+        pattern
+            .frame_rects()
+            .iter()
+            .any(|r| (r.x..=r.x + r.width).contains(&x) && (r.y..=r.y + r.height).contains(&y))
+    }
+}
+
+impl Phone {
+    fn new(rng: &mut StdRng) -> Self {
+        let long = [1600, 2016, 2400][rng.random_range(0..3)];
+        let short = long * 3 / 4;
+        let size = if rng.random_bool(0.75) {
+            (long, short)
+        } else {
+            (short, long)
+        };
+        let scale = f64::from(long) / 2016.0;
+        Self {
+            size,
+            focal: rng.random_range(0.64..0.84) * f64::from(long),
+            distortion: [rng.random_range(-0.03..0.03), rng.random_range(-0.03..0.03)],
+            blur: rng.random_range(0.45..1.6) * scale,
+            glow: log_range(rng, 0.002, 0.04),
+            stops: rng.random_range(-1.2..1.0),
+            noise: log_range(rng, 0.002, 0.02),
+            sharpen: rng.random_range(0.0..0.8),
+            quality: rng.random_range(60.0..96.0),
+        }
+    }
+
+    fn shoot(&self, room: &Room, yaw: f64, rng: &mut StdRng) -> Shot {
+        let (width, height) = self.size;
+        let (w, h) = (width as usize, height as usize);
+        let middle = Point3::new(room.size[0] / 2.0, room.size[1] / 2.0, 0.0);
+        let mut wobble = |size: f64| rng.random_range(-size..size);
+        let turn = Rotation3::from_euler_angles(wobble(0.2), yaw, 0.0);
+        // Far enough back for the screen and its markers to fit the photo.
+        let fill = 0.72 + wobble(0.12);
+        let distance = self.focal
+            * ((room.size[0] * yaw.cos() + 0.2) / f64::from(width))
+                .max((room.size[1] + 0.2) / f64::from(height))
+            / fill
+            + room.size[0] / 2.0 * yaw.sin().abs();
+        let roll = Rotation3::from_euler_angles(wobble(0.03), wobble(0.03), wobble(0.09));
+        let rotation = roll * turn;
+        let translation = Vector3::new(0.0, 0.0, distance);
+        let center = Vector2::new(f64::from(width) / 2.0, f64::from(height) / 2.0)
+            + Vector2::new(wobble(0.008), wobble(0.008)) * f64::from(width);
+        let back = rotation.inverse();
+        let camera = middle - back * translation;
+        let [k1, k2] = self.distortion;
+
+        let mut light = vec![Color::zeros(); w * h];
+        for y in 0..h {
+            for x in 0..w {
+                let mut sum = Color::zeros();
+                for (dx, dy) in [(0.25, 0.1), (-0.1, 0.25), (-0.25, -0.1), (0.1, -0.25)] {
+                    let d = (Vector2::new(x as f64 + dx, y as f64 + dy) - center) / self.focal;
+                    let mut n = d;
+                    for _ in 0..3 {
+                        let r2 = n.norm_squared();
+                        n = d / (1.0 + k1 * r2 + k2 * r2 * r2);
+                    }
+                    sum += room.radiance(camera, back * n.push(1.0));
+                }
+                light[y * w + x] = sum / 4.0;
+            }
+        }
+
+        let project = |p: Point3<f64>| {
+            let p = rotation * (p - middle) + translation;
+            let n = p.xy() / p.z;
+            let r2 = n.norm_squared();
+            let pixel = n * (1.0 + k1 * r2 + k2 * r2 * r2) * self.focal + center;
+            (Point2::from(pixel), (self.focal / p.z).powi(2))
+        };
+        // Lights are smaller than a pixel, so they are added as points and blurred with the rest.
+        let mut add = |p: Point3<f64>, power: Color| {
+            let (pixel, area) = project(p);
+            let (x, y) = (pixel.x.floor(), pixel.y.floor());
+            let (fx, fy) = (pixel.x - x, pixel.y - y);
+            for (dx, dy, share) in [
+                (0.0, 0.0, (1.0 - fx) * (1.0 - fy)),
+                (1.0, 0.0, fx * (1.0 - fy)),
+                (0.0, 1.0, (1.0 - fx) * fy),
+                (1.0, 1.0, fx * fy),
+            ] {
+                let (x, y) = (x + dx, y + dy);
+                if x >= 0.0 && y >= 0.0 && x < w as f64 && y < h as f64 {
+                    light[y as usize * w + x as usize] += power * area * share;
+                }
+            }
+            pixel
+        };
+        for decoy in &room.decoys {
+            add(decoy.at, decoy.color);
+        }
+        let lights = room
+            .markers
+            .iter()
+            .map(|m| add(m.light, room.light * m.gain))
+            .collect();
+        Shot {
+            photo: self.develop(&light, w, h, rng),
+            lights,
+        }
+    }
+
+    /// What the phone makes of the light on its sensor.
+    fn develop(&self, light: &[Color], w: usize, h: usize, rng: &mut StdRng) -> RgbImage {
+        let sharp = blurred(light, w, h, self.blur);
+        let glow = blurred(light, w, h, 14.0 * w.max(h) as f64 / 2016.0);
+        let mut image: Vec<Color> = sharp
+            .iter()
+            .zip(&glow)
+            .map(|(s, g)| s * (1.0 - self.glow) + g * self.glow)
+            .collect();
+        // Auto exposure, off by a random amount. The screen's white never ends up below middle
+        // gray, because people don't take such photos.
+        let mean = image
+            .iter()
+            .map(|c| c.map(|v| v.min(1.5)).mean())
+            .sum::<f64>()
+            / image.len() as f64;
+        let exposure = (0.2 / mean * self.stops.exp2()).clamp(0.45, 40.0);
+        for c in &mut image {
+            *c = c.map(|v| {
+                let v = v * exposure;
+                let spread = self.noise * (0.1 + v.min(1.0)).sqrt();
+                let noise =
+                    spread * (0..4).map(|_| rng.random_range(-1.0..1.0)).sum::<f64>() * 0.866;
+                (v + noise).clamp(0.0, 1.0).powf(1.0 / 2.2)
+            });
+        }
+        if self.sharpen > 0.0 {
+            let soft = blurred(&image, w, h, 1.2);
+            for (c, s) in image.iter_mut().zip(&soft) {
+                *c = (*c * (1.0 + self.sharpen) - s * self.sharpen).map(|v| v.clamp(0.0, 1.0));
+            }
+        }
+        compress(&mut image, w, h, self.quality);
+        RgbImage::from_fn(w as u32, h as u32, |x, y| {
+            let c = image[y as usize * w + x as usize];
+            Rgb([c.x, c.y, c.z].map(|v| (v * 255.0).round().clamp(0.0, 255.0) as u8))
+        })
+    }
+}
+
+/// Three box blurs each way, close to a Gaussian of `sigma` pixels.
+fn blurred(image: &[Color], w: usize, h: usize, sigma: f64) -> Vec<Color> {
+    let mut out = image.to_vec();
+    if sigma < 3.0 {
+        let reach = (3.0 * sigma).ceil() as i64;
+        let kernel: Vec<f64> = (-reach..=reach)
+            .map(|i| (-0.5 * (i as f64 / sigma).powi(2)).exp())
+            .collect();
+        let total: f64 = kernel.iter().sum();
+        for vertical in [false, true] {
+            let from = out.clone();
+            for y in 0..h {
+                for x in 0..w {
+                    let mut sum = Color::zeros();
+                    for (i, k) in kernel.iter().enumerate() {
+                        let shift = i as i64 - reach;
+                        let (sx, sy) = if vertical {
+                            (x, (y as i64 + shift).clamp(0, h as i64 - 1) as usize)
+                        } else {
+                            ((x as i64 + shift).clamp(0, w as i64 - 1) as usize, y)
+                        };
+                        sum += from[sy * w + sx] * (k / total);
+                    }
+                    out[y * w + x] = sum;
+                }
+            }
+        }
+        return out;
+    }
+    let half = sigma.round() as usize;
+    for _ in 0..3 {
+        for vertical in [false, true] {
+            let (lines, length) = if vertical { (w, h) } else { (h, w) };
+            let index = |line: usize, i: usize| if vertical { i * w + line } else { line * w + i };
+            for line in 0..lines {
+                let mut sums = vec![Color::zeros(); length + 1];
+                for i in 0..length {
+                    sums[i + 1] = sums[i] + out[index(line, i)];
+                }
+                for i in 0..length {
+                    let (a, b) = (i.saturating_sub(half), (i + half + 1).min(length));
+                    out[index(line, i)] = (sums[b] - sums[a]) / (b - a) as f64;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The loss of JPEG compression: rounded 8 by 8 cosine blocks, with color at half resolution.
+fn compress(image: &mut [Color], w: usize, h: usize, quality: f64) {
+    let scale = (if quality < 50.0 {
+        50.0 / quality
+    } else {
+        2.0 - quality / 50.0
+    })
+    .max(0.02);
+    let to_ycc = |c: &Color| {
+        let y = 0.299 * c.x + 0.587 * c.y + 0.114 * c.z;
+        [y, 0.564 * (c.z - y), 0.713 * (c.x - y)]
+    };
+    let mut planes: [Vec<f64>; 3] =
+        std::array::from_fn(|i| image.iter().map(|c| to_ycc(c)[i]).collect());
+    for plane in planes.iter_mut().skip(1) {
+        for y in (0..h).step_by(2) {
+            for x in (0..w).step_by(2) {
+                let cells = [(x, y), (x + 1, y), (x, y + 1), (x + 1, y + 1)]
+                    .map(|(x, y)| y.min(h - 1) * w + x.min(w - 1));
+                let mean = cells.iter().map(|&i| plane[i]).sum::<f64>() / 4.0;
+                for i in cells {
+                    plane[i] = mean;
+                }
+            }
+        }
+    }
+    let basis: [[f64; 8]; 8] = std::array::from_fn(|k| {
+        std::array::from_fn(|n| {
+            let norm = if k == 0 { 0.125_f64.sqrt() } else { 0.5 };
+            norm * (TAU / 32.0 * (2 * n + 1) as f64 * k as f64).cos()
+        })
+    });
+    for (p, plane) in planes.iter_mut().enumerate() {
+        // Color covers twice the area per coefficient.
+        let (stretch, base) = if p == 0 { (1, 14.0) } else { (2, 18.0) };
+        for by in (0..h.saturating_sub(8 * stretch - 1)).step_by(8 * stretch) {
+            for bx in (0..w.saturating_sub(8 * stretch - 1)).step_by(8 * stretch) {
+                let at = |i: usize, j: usize| (by + j * stretch) * w + bx + i * stretch;
+                let mut block = [[0.0; 8]; 8];
+                for (v, row) in block.iter_mut().enumerate() {
+                    for (u, c) in row.iter_mut().enumerate() {
+                        for j in 0..8 {
+                            for i in 0..8 {
+                                *c += basis[u][i] * basis[v][j] * plane[at(i, j)];
+                            }
+                        }
+                        let step = scale * (base + 11.0 * (u + v) as f64) / 255.0;
+                        *c = (*c / step).round() * step;
+                    }
+                }
+                for j in 0..8 {
+                    for i in 0..8 {
+                        let mut value = 0.0;
+                        for (v, row) in block.iter().enumerate() {
+                            for (u, c) in row.iter().enumerate() {
+                                value += basis[u][i] * basis[v][j] * c;
+                            }
+                        }
+                        for dy in 0..stretch {
+                            for dx in 0..stretch {
+                                plane[at(i, j) + dy * w + dx] = value;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for (i, c) in image.iter_mut().enumerate() {
+        let [y, cb, cr] = [planes[0][i], planes[1][i], planes[2][i]];
+        let (red, blue) = (y + cr / 0.713, y + cb / 0.564);
+        *c = Color::new(red, (y - 0.299 * red - 0.114 * blue) / 0.587, blue)
+            .map(|v| v.clamp(0.0, 1.0));
+    }
+}
+
+#[derive(Default)]
+struct Tally {
+    photos: usize,
+    screens: usize,
+    dots: Vec<f64>,
+    lights: usize,
+    lights_found: usize,
+    extra: usize,
+    light_errors: Vec<f64>,
+    solved: usize,
+    wrong: usize,
+    marker_errors: Vec<f64>,
+    /// The worst marker's error in units of what the solver expected.
+    against_expected: Vec<f64>,
+    refused: Vec<String>,
+    notes: Vec<String>,
+}
+
+fn run_room(seed: u64, tally: &mut Tally) {
+    let mut rng = StdRng::seed_from_u64(seed);
+    let room = Room::new(&mut rng);
+    let phone = Phone::new(&mut rng);
+    let side = rng.random_range(0.35..0.75);
+    let mut photos: Vec<Photo> = Vec::new();
+    for (shot_number, yaw) in [-side, 0.0, side].into_iter().enumerate() {
+        let yaw = yaw + rng.random_range(-0.08..0.08);
+        let shot = phone.shoot(&room, yaw, &mut rng);
+        tally.photos += 1;
+        if let Ok(folder) = std::env::var("PHONE_BENCH_SAVE") {
+            let (w, h) = shot.photo.dimensions();
+            let mut ppm = format!("P6 {w} {h} 255\n").into_bytes();
+            ppm.extend_from_slice(shot.photo.as_raw());
+            std::fs::write(format!("{folder}/{seed}_{shot_number}.ppm"), ppm).expect("save");
+        }
+        let photo = match read_photo(&room.pattern, &shot.photo, room.size[1]) {
+            Ok(photo) => photo,
+            Err(why) => {
+                tally
+                    .notes
+                    .push(format!("{seed} yaw {yaw:.2}: no screen, {why}"));
+                continue;
+            }
+        };
+        let near = FOUND_WITHIN * f64::from(phone.size.0.max(phone.size.1));
+        tally.screens += 1;
+        tally.dots.push(photo.screen.quality.completeness());
+        let mut found = 0;
+        for truth in &shot.lights {
+            let miss = photo
+                .lights
+                .iter()
+                .map(|l| (l.center - truth).norm())
+                .fold(f64::INFINITY, f64::min);
+            if miss <= near {
+                found += 1;
+                tally.light_errors.push(miss);
+            }
+        }
+        tally.lights += 6;
+        tally.lights_found += found;
+        tally.extra += photo.lights.len() - found.min(photo.lights.len());
+        if found < 6 || photo.lights.len() > 6 {
+            tally.notes.push(format!(
+                "{seed} yaw {yaw:.2}: {found} of 6 lights, {} in all",
+                photo.lights.len()
+            ));
+        }
+        photos.push(photo);
+    }
+    if photos.len() < 3 {
+        tally.refused.push("no screen".into());
+        return;
+    }
+    match solve(room.size, &photos) {
+        Ok(fit) => {
+            let error = |m: &Point3<f64>| {
+                room.markers
+                    .iter()
+                    .map(|t| (t.light - m).norm())
+                    .fold(f64::INFINITY, f64::min)
+            };
+            let errors: Vec<f64> = fit.markers_m.iter().map(error).collect();
+            let worst = errors.iter().copied().fold(0.0, f64::max);
+            tally.solved += 1;
+            tally.against_expected.push(worst / fit.error_m);
+            tally.marker_errors.push(errors.iter().sum::<f64>() / 6.0);
+            if worst > WRONG_M {
+                tally.wrong += 1;
+                tally.notes.push(format!(
+                    "{seed}: WRONG, a marker is {:.1} mm off, {:.0} inch, rms {:.2}, expected {:.1} mm",
+                    worst * 1e3,
+                    room.size[0].hypot(room.size[1]) / 0.0254,
+                    fit.rms_px,
+                    fit.error_m * 1e3
+                ));
+            }
+        }
+        Err(why) => {
+            tally.notes.push(format!("{seed}: refused, {why}"));
+            tally.refused.push(match why {
+                PhoneError::Markers { .. } => "markers".into(),
+                other => other.to_string(),
+            });
+        }
+    }
+}
+
+fn percentile(values: &mut [f64], share: f64) -> f64 {
+    if values.is_empty() {
+        return f64::NAN;
+    }
+    values.sort_by(f64::total_cmp);
+    values[((values.len() - 1) as f64 * share).round() as usize]
+}
+
+fn main() {
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    let set = arguments.first().map_or("tune", String::as_str);
+    let first = match set {
+        "tune" => 0,
+        "judge" => 1_000_000,
+        one => one.parse().expect("tune, judge or a room's number"),
+    };
+    let count: u64 = arguments.get(1).map_or(40, |n| n.parse().expect("a count"));
+    let next = AtomicU64::new(first);
+    let threads = std::thread::available_parallelism().map_or(1, usize::from);
+    let tallies: Vec<Tally> = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..threads)
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut tally = Tally::default();
+                    loop {
+                        let seed = next.fetch_add(1, Ordering::Relaxed);
+                        if seed >= first + count {
+                            return tally;
+                        }
+                        run_room(seed, &mut tally);
+                    }
+                })
+            })
+            .collect();
+        workers
+            .into_iter()
+            .map(|w| w.join().expect("a worker failed"))
+            .collect()
+    });
+    let mut all = Tally::default();
+    for t in tallies {
+        all.photos += t.photos;
+        all.screens += t.screens;
+        all.dots.extend(t.dots);
+        all.lights += t.lights;
+        all.lights_found += t.lights_found;
+        all.extra += t.extra;
+        all.light_errors.extend(t.light_errors);
+        all.solved += t.solved;
+        all.wrong += t.wrong;
+        all.marker_errors.extend(t.marker_errors);
+        all.against_expected.extend(t.against_expected);
+        all.refused.extend(t.refused);
+        all.notes.extend(t.notes);
+    }
+    all.notes.sort();
+    for note in &all.notes {
+        println!("{note}");
+    }
+    println!(
+        "screens found      {} of {} photos",
+        all.screens, all.photos
+    );
+    println!(
+        "fewest dots seen   {:.0} %",
+        100.0 * percentile(&mut all.dots, 0.0)
+    );
+    println!(
+        "lights found       {} of {}, {} extra",
+        all.lights_found, all.lights, all.extra
+    );
+    println!(
+        "light error        {:.2} px median, {:.2} px at 95 %",
+        percentile(&mut all.light_errors, 0.5),
+        percentile(&mut all.light_errors, 0.95)
+    );
+    println!(
+        "calibrations       {} of {count}, {} wrong, {} refused",
+        all.solved,
+        all.wrong,
+        all.refused.len()
+    );
+    println!(
+        "marker error       {:.2} mm median, {:.2} mm at 95 %",
+        1e3 * percentile(&mut all.marker_errors, 0.5),
+        1e3 * percentile(&mut all.marker_errors, 0.95)
+    );
+    println!(
+        "worst / expected   {:.2} median, {:.2} at 95 %, {:.2} at most",
+        percentile(&mut all.against_expected, 0.5),
+        percentile(&mut all.against_expected, 0.95),
+        percentile(&mut all.against_expected, 1.0)
+    );
+}
