@@ -314,7 +314,7 @@ Buttons for ticked items go under the list, so ticking one doesn't move the othe
 ### Undo and confirm
 
 When someone selects a button, do what it says right away. Then say what changed and
-offer **Undo** next to it: "Switched 3 trackers to From group." Undo puts everything
+offer **Undo** next to it: "Switched 3 trackers to Auto." Undo puts everything
 back as it was. People learn to dismiss a question they see every time, so it doesn't
 protect them. Undo does, and it doesn't slow down everyone else.
 

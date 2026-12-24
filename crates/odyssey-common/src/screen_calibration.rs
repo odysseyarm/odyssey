@@ -242,6 +242,19 @@ impl<F: Float + FromPrimitive + Scalar + RealField> ScreenCalibration<F> {
         }
         Some(corners)
     }
+
+    /// Width and height of the display in meters, or `None` when it has no [`Self::bounds`]. Opposite
+    /// edges are averaged.
+    ///
+    /// Since: Unreleased.
+    pub fn picture_size(&self) -> Option<(F, F)> {
+        let [top_left, top_right, bottom_left, bottom_right] = self.bounds()?;
+        let half = <F as FromPrimitive>::from_f32(0.5)?;
+        Some((
+            ((top_right - top_left).norm() + (bottom_right - bottom_left).norm()) * half,
+            ((bottom_left - top_left).norm() + (bottom_right - top_right).norm()) * half,
+        ))
+    }
 }
 
 /// Invalid persisted screen calibration data.

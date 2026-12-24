@@ -17,6 +17,8 @@ use crate::components::ui::{self, AlertKind, Button, ButtonKind, button};
 use crate::theme::{Palette, RADIUS};
 use crate::views::calibrate::automatic::screens::{history_summary, screen_label};
 use crate::views::device_label::{FEW_TRACKERS, format_address, other_trackers, transport_name};
+use crate::views::look_alikes::{LOOK_ALIKE_REASON, numbered, warning_mark};
+use crate::views::moves::move_card;
 use crate::workspace::{Alignment, Unlinked, Workspace};
 
 /// Shows about five trackers, and part of the next one.
@@ -101,6 +103,23 @@ fn status_and_action(status: Div, action: Button) -> Div {
 impl HomeView {
     pub(super) fn screen_actions(&self, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
         let column = |card: Div| card.flex_basis(px(380.0)).flex_grow(1.0).min_w_0();
+        let screen = self
+            .selection
+            .read(cx)
+            .selected_display()
+            .and_then(|key| self.workspace.read(cx).calibrations.get(&key).copied());
+        let move_card = screen.and_then(|screen| {
+            let here = format!("this display ({})", screen_label(screen));
+            move_card(
+                "3. Move your tracker",
+                &self.screen_groups,
+                screen,
+                &here,
+                p,
+                cx,
+            )
+        });
+        let aim_step = if move_card.is_some() { 4 } else { 3 };
         div()
             .flex()
             .flex_wrap()
@@ -113,10 +132,36 @@ impl HomeView {
                     .flex_col()
                     .gap_4()
                     .child(self.tracker_card(p, cx))
-                    .children(self.group_card(p, cx))
-                    .child(self.zero_card(p, cx)),
+                    .children(move_card)
+                    .child(self.zero_card(aim_step, p, cx)),
             )
             .into_any_element()
+    }
+
+    /// The warning when trackers can't tell the selected display's `screen` from another one.
+    fn look_alike_note(&self, screen: u8, p: &Palette, cx: &Context<Self>) -> Option<Div> {
+        let other = numbered(self.screen_groups.read(cx).looks_like(screen)?);
+        Some(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .text_sm()
+                .text_color(p.warning_ink)
+                .child(warning_mark("setup-look-alike", LOOK_ALIKE_REASON, p))
+                .child(format!("Looks the same as {other} to your trackers."))
+                .child(
+                    button(
+                        "setup-look-alike-fix",
+                        "See how to fix it",
+                        ButtonKind::Secondary,
+                        p,
+                    )
+                    .small()
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(HomeEvent::Screens))),
+                ),
+        )
     }
 
     fn display_card(&self, p: &Palette, cx: &mut Context<Self>) -> Div {
@@ -172,6 +217,7 @@ impl HomeView {
                         crate::views::calibrate::automatic::open(None, cx);
                     }),
                 ))
+                .children(screen.and_then(|screen| self.look_alike_note(*screen, p, cx)))
                 .children(self.screen_links(p, cx)),
         };
         card = card
@@ -601,9 +647,11 @@ impl HomeView {
     ) -> AnyElement {
         let hub_connected = self.hub.read(cx).client.is_some();
         let tracker_status = TrackerStatus::of(device, hub_connected);
-        let badge = self
-            .screen_groups
-            .read(cx)
+        let groups = self.screen_groups.read(cx);
+        let place = groups
+            .place_of(uuid)
+            .map(|place| ui::badge(p, place.to_owned()));
+        let custom_exposure = groups
             .exposure_override(uuid)
             .and_then(|mode| override_badge(p, mode));
         let label = label.unwrap_or_else(|| format!("Tracker ({})", format_address(uuid)));
@@ -673,7 +721,8 @@ impl HomeView {
                     .text_sm()
                     .text_color(p.fg)
                     .child(label)
-                    .children(badge),
+                    .children(place)
+                    .children(custom_exposure),
             )
             .child(
                 status(tracker_status.color(p), state)
@@ -687,7 +736,7 @@ impl HomeView {
         row.into_any_element()
     }
 
-    fn zero_card(&self, p: &Palette, cx: &mut Context<Self>) -> Div {
+    fn zero_card(&self, step: u8, p: &Palette, cx: &mut Context<Self>) -> Div {
         let display = self.selection.read(cx).selected_display();
         let workspace = self.workspace.read(cx);
         let hub = self.hub.read(cx);
@@ -711,14 +760,7 @@ impl HomeView {
         };
         let mut card = ui::card(p)
             .gap_3()
-            .child(ui::card_title(
-                p,
-                if self.offers_groups(cx) {
-                    "4. Check your aim"
-                } else {
-                    "3. Check your aim"
-                },
-            ))
+            .child(ui::card_title(p, format!("{step}. Check your aim")))
             .child(status_and_action(
                 status(color, zero),
                 button(

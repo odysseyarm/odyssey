@@ -12,6 +12,7 @@ mod device_tasks;
 mod dongle_list;
 pub mod firmware;
 mod local_socket_stream;
+mod look_alikes;
 mod message;
 mod message_forwarder;
 mod migration;

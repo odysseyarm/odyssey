@@ -2,7 +2,6 @@
 //!
 //! It shares the display and tracker selection with the other pages through the workspace.
 
-mod group_switch;
 mod offline_notice;
 mod screen_actions;
 

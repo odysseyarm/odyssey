@@ -7,6 +7,8 @@ mod device_label;
 mod devices;
 pub(crate) mod games;
 mod home;
+pub(crate) mod look_alikes;
+pub(crate) mod moves;
 pub(crate) mod screens;
 mod settings;
 pub(crate) mod zero;

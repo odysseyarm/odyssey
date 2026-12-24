@@ -1,6 +1,6 @@
 //! What Setup has been asked, and the answers derived from it.
 
-use gpui::{App, Context, Task};
+use gpui::{Context, Task};
 use odyssey_autocalib::camera::CameraInfo;
 use odyssey_common::MarkerPower;
 use odyssey_hub_common::config::MonitorKey;
@@ -131,18 +131,13 @@ impl Wizard {
         ))
     }
 
-    pub(crate) fn can_continue(&self, cx: &App) -> bool {
+    pub(crate) fn can_continue(&self) -> bool {
         self.setup_ready
             && self.selected.is_some()
             && self.camera().is_some()
             && self.entered().is_ok()
             // The display's size decides the plan, so wait until it is read.
             && self.finding.is_some()
-            && self
-                .group_choice
-                .read(cx)
-                .problem(self.screen_id(), self.marker_power(), cx)
-                .is_none()
     }
 
     pub(super) fn refresh_corrections(cx: &mut Context<Self>) {

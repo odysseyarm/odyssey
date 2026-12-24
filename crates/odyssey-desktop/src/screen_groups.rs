@@ -1,18 +1,21 @@
 //! The hub's screen groups as the pages see them, and the changes a page can ask for.
 //!
-//! The groups themselves arrive without a tracker. Which group is in use, its exposure and gain,
-//! and which screens the camera has seen belong to a tracker. Changes are for the selected one.
+//! A group is the screens that a tracker can aim at without being moved. The groups and their
+//! exposure arrive without a tracker. Which group a tracker is in, and which screens its camera has
+//! seen, come from that tracker.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
 
 use futures::StreamExt as _;
 use gpui::{Context, Entity, EventEmitter, Subscription, Task};
 use odyssey_common::MarkerPower;
 use odyssey_hub_client::client::{Client, DeviceClient, RpcError};
-use odyssey_hub_server_interface::place_screen_request::To;
+use odyssey_hub_common::config::screens_label;
 use odyssey_hub_server_interface::{
-    self as wire, ExposureMode, ScreenGroup, ScreenGroupListReply, ScreenGroupsReply,
-    TrackingExposurePreset,
+    self as wire, CalibratedScreen, ExposureMode, LookAlike, ScreenGroup, ScreenGroupChangeReply,
+    ScreenGroupListReply, ScreenGroupsReply, TrackingExposurePreset,
 };
 use tokio::sync::mpsc;
 
@@ -27,45 +30,47 @@ fn from_wire(power: wire::MarkerPower) -> MarkerPower {
     }
 }
 
-fn to_wire(power: MarkerPower) -> wire::MarkerPower {
-    match power {
-        MarkerPower::Low => wire::MarkerPower::Low,
-        MarkerPower::High => wire::MarkerPower::High,
-    }
-}
-
 /// The marker power every screen in `group` uses.
 pub(crate) fn power_of(group: &ScreenGroup) -> MarkerPower {
     from_wire(group.power())
-}
-
-/// The groups with this marker power.
-pub(crate) fn fitting(
-    groups: &[ScreenGroup],
-    power: MarkerPower,
-) -> impl Iterator<Item = &ScreenGroup> + Clone {
-    groups.iter().filter(move |group| power_of(group) == power)
 }
 
 pub(crate) fn has_screen(group: &ScreenGroup, screen: u8) -> bool {
     group.screen_ids.contains(&u32::from(screen))
 }
 
-/// The group a calibration of `screen` with `power` markers starts on. One that has the screen
-/// comes first, then the one the tracker follows (`active`), then the first with that marker power.
-pub(crate) fn group_for(
-    groups: &[ScreenGroup],
-    active: Option<u32>,
-    screen: u8,
-    power: MarkerPower,
-) -> Option<&ScreenGroup> {
-    let mut fits = fitting(groups, power);
-    let in_use = fits.clone().find(|group| Some(group.id) == active);
-    in_use
-        .filter(|group| has_screen(group, screen))
-        .or_else(|| fits.clone().find(|group| has_screen(group, screen)))
-        .or(in_use)
-        .or_else(|| fits.next())
+/// The ids of a group's screens.
+pub(crate) fn screens_of(group: &ScreenGroup) -> Vec<u8> {
+    group
+        .screen_ids
+        .iter()
+        .filter_map(|id| u8::try_from(*id).ok())
+        .collect()
+}
+
+/// How long the hub may take to notice a calibration that was just saved.
+const PLACE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The group of a screen that was just calibrated, once the hub has it.
+pub(crate) async fn new_place(client: &Client, screen: u8) -> Option<u32> {
+    let mut lists = client.subscribe_screen_group_list().await.ok()?;
+    let found = async {
+        while let Some(Ok(list)) = lists.next().await {
+            if let Some(group) = list.groups.iter().find(|group| has_screen(group, screen)) {
+                return Some(group.id);
+            }
+        }
+        None
+    };
+    tokio::time::timeout(PLACE_TIMEOUT, found)
+        .await
+        .ok()
+        .flatten()
+}
+
+/// The name someone gave the group. Until then it is called by the numbers of its screens.
+pub(crate) fn given_name(group: &ScreenGroup) -> Option<&str> {
+    (group.name != screens_label(&screens_of(group))).then_some(&group.name)
 }
 
 /// A change the page asked for has been made.
@@ -76,19 +81,14 @@ impl EventEmitter<Changed> for ScreenGroups {}
 pub(crate) struct ScreenGroups {
     hub: Entity<Hub>,
     workspace: Entity<Workspace>,
-    list: Option<ScreenGroupListReply>,
-    list_stream: Option<Task<()>>,
+    list: Option<Arc<ScreenGroupListReply>>,
     /// The selected tracker, while it is connected.
     tracker: Option<[u8; 6]>,
     /// Every connected tracker's view of the groups.
     views: BTreeMap<[u8; 6], TrackerView>,
     error: Option<String>,
     pending: bool,
-    shared: Option<Shared>,
-    removed: Option<Removed>,
-    placed: Option<Placed>,
-    /// The same while the hub makes the change.
-    placing: Option<Placed>,
+    done: Option<Done>,
     _subscriptions: [Subscription; 2],
 }
 
@@ -99,124 +99,24 @@ struct TrackerView {
     _stream: Task<()>,
 }
 
-/// A group that was just removed, until the next change.
-#[derive(Clone)]
-pub(crate) struct Removed {
-    id: u32,
-    /// Where it was in the list.
-    pub(crate) index: usize,
-    pub(crate) name: String,
-    /// The screens that are in no other group.
-    pub(crate) left_out: Vec<u8>,
-    /// Whether a connected tracker used it.
-    pub(crate) followed: bool,
-}
-
-/// An exposure that just went to every tracker, until the next change.
-pub(crate) struct Shared {
+/// The last change made here, until the next one. It says what happened and can be undone.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Done {
+    pub(crate) what: Did,
+    /// The group it shows with. It can be gone.
     pub(crate) group: u32,
-    pub(crate) preset: TrackingExposurePreset,
-    reply: wire::ShareGroupExposureReply,
+    /// Why a connected tracker couldn't follow the change.
+    pub(crate) problem: Option<String>,
+    /// The hub's number for the change, to undo it.
+    change: u64,
 }
 
-impl Shared {
-    /// What happened, in the words of the message that offers to undo it.
-    pub(crate) fn summary(&self) -> String {
-        let trackers = |count| format!("{count} tracker{}", if count == 1 { "" } else { "s" });
-        let mut text = format!(
-            "Every tracker now uses {} µs · Gain {} for this group.",
-            self.preset.exposure_us, self.preset.gain
-        );
-        let (switched, offline) = (self.reply.switched, self.reply.switched_offline);
-        if switched > 0 {
-            text = format!("{text} Switched {} to From group", trackers(switched));
-            text = match offline {
-                0 => format!("{text}."),
-                _ if offline == switched && switched == 1 => {
-                    format!("{text}. It isn't connected, so it changes when it connects.")
-                }
-                _ if offline == switched => {
-                    format!("{text}. They aren't connected, so they change when they connect.")
-                }
-                1 => format!("{text}. 1 of them will change when it connects."),
-                _ => format!("{text}. {offline} of them will change when they connect."),
-            };
-        }
-        text
-    }
-
-    /// Which connected trackers didn't change, and why.
-    pub(crate) fn problem(&self) -> Option<&str> {
-        self.reply.problem.as_deref()
-    }
-}
-
-/// A screen that was just put in another group, until the next change.
-#[derive(Clone, Copy)]
-pub(crate) struct Placed {
-    pub(crate) screen: u8,
-    /// `None` when it was in no group.
-    pub(crate) from: Option<u32>,
-    pub(crate) to: u32,
-}
-
-/// A calibrated screen's way to a group. Its places in other groups stay.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Placement {
-    pub(crate) screen: u8,
-    pub(crate) power: MarkerPower,
-    pub(crate) from: Option<u32>,
-    pub(crate) to: Option<To>,
-}
-
-impl Placement {
-    /// Returns the group the screen is in now.
-    pub(crate) async fn send(self, client: &Client) -> Result<Option<u32>, RpcError> {
-        client
-            .place_screen(self.screen, to_wire(self.power), self.from, self.to)
-            .await
-    }
-}
-
-/// A screen that a calibration put in another group, to undo it.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Regrouped {
-    /// The groups that had it before, whatever their marker power.
-    pub(crate) before: Vec<u32>,
-    pub(crate) to: u32,
-    /// The calibration added `to`.
-    pub(crate) added: bool,
-}
-
-impl Regrouped {
-    /// Puts the screen back in its groups. `power` is the marker power it has again.
-    pub(crate) async fn undo(
-        self,
-        screen: u8,
-        power: MarkerPower,
-        client: &Client,
-    ) -> Result<(), RpcError> {
-        for placement in self.placements(screen, power) {
-            placement.send(client).await?;
-        }
-        if self.added {
-            client.remove_screen_group(self.to).await?;
-        }
-        Ok(())
-    }
-
-    fn placements(&self, screen: u8, power: MarkerPower) -> Vec<Placement> {
-        let place = |from, to: Option<u32>| Placement {
-            screen,
-            power,
-            from,
-            to: to.map(To::Group),
-        };
-        let mut before = self.before.iter().copied();
-        let mut placements = vec![place(Some(self.to), before.next())];
-        placements.extend(before.map(|group| place(None, Some(group))));
-        placements
-    }
+pub(crate) enum Did {
+    /// These connected trackers came to the group.
+    Moved(Vec<[u8; 6]>),
+    /// Odyssey decides again where the screens of the group with this name go.
+    Automatic { name: String, screens: Vec<u8> },
 }
 
 /// Stops the stream's reader when the page that follows it goes away.
@@ -268,15 +168,11 @@ impl ScreenGroups {
             hub,
             workspace,
             list: None,
-            list_stream: None,
             tracker: None,
             views: BTreeMap::new(),
             error: None,
             pending: false,
-            shared: None,
-            removed: None,
-            placed: None,
-            placing: None,
+            done: None,
             _subscriptions: subscriptions,
         };
         this.sync(cx);
@@ -302,9 +198,34 @@ impl ScreenGroups {
         )
     }
 
+    /// A calibrated screen with its markers, to draw it.
+    pub(crate) fn screen(&self, id: u32) -> Option<&CalibratedScreen> {
+        let screens = &self.list.as_ref()?.screens;
+        screens.iter().find(|screen| screen.id == id)
+    }
+
+    /// The screens that need a marker moved before a tracker can use all of them.
+    pub(crate) fn look_alikes(&self) -> &[LookAlike] {
+        self.list.as_ref().map_or(&[], |list| &list.look_alikes)
+    }
+
+    /// The first screen that this one looks like, whichever of the two has to change.
+    pub(crate) fn looks_like(&self, screen: u8) -> Option<u32> {
+        let screen = u32::from(screen);
+        self.look_alikes().iter().find_map(|found| {
+            let mut pair = [(found.screen, found.like), (found.like, found.screen)].into_iter();
+            pair.find(|(one, _)| *one == screen).map(|(_, other)| other)
+        })
+    }
+
     /// The selected tracker's view of the groups, while it is connected.
     pub(crate) fn tracker(&self) -> Option<&ScreenGroupsReply> {
         self.view(self.tracker?)
+    }
+
+    /// The tracker chosen in Setup, while it is connected.
+    pub(crate) fn selected(&self) -> Option<[u8; 6]> {
+        self.tracker
     }
 
     /// A connected tracker's view of the groups, once the hub has sent it.
@@ -324,6 +245,43 @@ impl ScreenGroups {
         self.views.get(&uuid).is_some_and(|view| view.failed)
     }
 
+    /// The group that new trackers start in.
+    fn start(&self) -> Option<u32> {
+        self.list.as_ref()?.start_group
+    }
+
+    pub(crate) fn group(&self, id: u32) -> Option<&ScreenGroup> {
+        self.groups().iter().find(|group| group.id == id)
+    }
+
+    /// The first group that has this screen.
+    pub(crate) fn group_with(&self, screen: u8) -> Option<&ScreenGroup> {
+        self.groups().iter().find(|group| has_screen(group, screen))
+    }
+
+    /// The connected trackers in `group`.
+    pub(crate) fn trackers_in(&self, group: u32) -> impl Iterator<Item = [u8; 6]> {
+        self.views()
+            .filter(move |(_, reply)| reply.active_group == Some(group))
+            .map(|(uuid, _)| uuid)
+    }
+
+    /// Whether moving every tracker to `group` would move none. Without a connected tracker, that is
+    /// the group where they start.
+    pub(crate) fn everyone_in(&self, group: u32) -> bool {
+        let mut views = self.views().peekable();
+        if views.peek().is_none() {
+            return self.start() == Some(group);
+        }
+        views.all(|(_, reply)| reply.active_group == Some(group))
+    }
+
+    /// The name of the group a tracker is in, when there is more than one to be in.
+    pub(crate) fn place_of(&self, uuid: [u8; 6]) -> Option<&str> {
+        let group = self.group(self.view(uuid)?.active_group?)?;
+        (self.groups().len() > 1).then_some(&group.name)
+    }
+
     /// Where a tracker takes its exposure from, when that isn't its group. Works for every tracker,
     /// not only the selected one.
     pub(crate) fn exposure_override(&self, uuid: [u8; 6]) -> Option<ExposureMode> {
@@ -339,7 +297,7 @@ impl ScreenGroups {
         self.pending
     }
 
-    /// Why the last change failed, or why the group in use could not be applied.
+    /// Why the last change failed, or why the selected tracker can't use its group.
     pub(crate) fn error(&self) -> Option<&str> {
         self.error.as_deref().or_else(|| {
             self.tracker()
@@ -363,12 +321,8 @@ impl ScreenGroups {
     }
 
     fn sync(&mut self, cx: &mut Context<Self>) {
-        if self.list_stream.is_none()
-            && let Some(client) = self.hub.read(cx).client()
-        {
-            self.follow_list(client, cx);
-        }
         let hub = self.hub.read(cx);
+        self.list.clone_from(&hub.screens);
         let connected: Vec<([u8; 6], DeviceClient)> =
             hub.client.as_ref().map_or_else(Vec::new, |client| {
                 hub.devices
@@ -391,28 +345,8 @@ impl ScreenGroups {
         if tracker != self.tracker {
             self.tracker = tracker;
             self.error = None;
-            self.pending = false;
-            self.shared = None;
         }
         cx.notify();
-    }
-
-    fn follow_list(&mut self, client: Client, cx: &mut Context<Self>) {
-        self.list_stream = Some(cx.spawn(async move |this, cx| {
-            let (_reader, mut receive) =
-                follow(async move { client.subscribe_screen_group_list().await });
-            while let Some(list) = receive.recv().await {
-                let update = this.update(cx, |this, cx| {
-                    this.list = Some(list);
-                    cx.notify();
-                });
-                if update.is_err() {
-                    return;
-                }
-            }
-            // The hub's next change of any kind means it is back.
-            let _ = this.update(cx, |this, _| this.list_stream = None);
-        }));
     }
 
     fn follow_tracker(uuid: [u8; 6], device: DeviceClient, cx: &mut Context<Self>) -> Task<()> {
@@ -446,21 +380,11 @@ impl ScreenGroups {
         self.sync(cx);
     }
 
-    /// Makes one change at a time. The answer is dropped if another tracker was selected since.
+    /// Makes one change at a time. The last one can be undone, so what an earlier one did is
+    /// forgotten.
     fn change(
         &mut self,
-        change: impl Future<Output = Result<(), RpcError>> + Send + 'static,
-        cx: &mut Context<Self>,
-    ) {
-        self.change_with(change, |_, ()| {}, cx);
-    }
-
-    /// Like [`Self::change`], and hands `done_with` what the hub answered. Undo is for the last change,
-    /// so what an earlier one could undo is gone by then.
-    fn change_with<T: Send + 'static>(
-        &mut self,
-        change: impl Future<Output = Result<T, RpcError>> + Send + 'static,
-        done_with: impl FnOnce(&mut Self, T) + 'static,
+        change: impl Future<Output = Result<Option<Done>, RpcError>> + Send + 'static,
         cx: &mut Context<Self>,
     ) {
         if self.pending {
@@ -469,22 +393,14 @@ impl ScreenGroups {
         self.pending = true;
         self.error = None;
         cx.notify();
-        let tracker = self.tracker;
         let done = runtime::spawn(change);
         cx.spawn(async move |this, cx| {
             let result = done.await;
             let _ = this.update(cx, |this, cx| {
-                this.placing = None;
-                if this.tracker != tracker {
-                    return;
-                }
                 this.pending = false;
                 match result {
-                    Ok(Ok(answer)) => {
-                        this.shared = None;
-                        this.removed = None;
-                        this.placed = None;
-                        done_with(this, answer);
+                    Ok(Ok(done)) => {
+                        this.done = done;
                         cx.emit(Changed);
                     }
                     Ok(Err(error)) => this.error = Some(error.to_string()),
@@ -499,193 +415,170 @@ impl ScreenGroups {
         .detach();
     }
 
-    /// Switches the tracker to `group`. Selecting the group in use again checks its screens again.
-    pub(crate) fn activate(
-        &mut self,
-        group: u32,
-        preset: Option<TrackingExposurePreset>,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some((_, device)) = self.device(cx) {
+    /// What the last change did, while it can be undone from here.
+    pub(crate) fn done(&self) -> Option<&Done> {
+        self.done.as_ref()
+    }
+
+    /// The group that the last change shows with, if it is still there. A group that is gone shows
+    /// with its first screen.
+    pub(crate) fn done_at(&self) -> Option<u32> {
+        let done = self.done.as_ref()?;
+        let group = match &done.what {
+            Did::Automatic { screens, .. } => self.group_with(*screens.first()?),
+            Did::Moved(_) => self.group(done.group),
+        };
+        group.map(|group| group.id)
+    }
+
+    pub(crate) fn undo(&mut self, cx: &mut Context<Self>) {
+        if let Some((client, done)) = self.hub.read(cx).client().zip(self.done.as_ref()) {
+            let change = done.change;
             self.change(
-                async move { device.activate_screen_group(group, preset).await },
+                async move { client.undo_screen_group_change(change).await.map(|()| None) },
                 cx,
             );
         }
     }
 
-    /// Gives every tracker `preset` for `group` and has each take its exposure from its group.
-    pub(crate) fn share_exposure(
+    /// Moves every tracker to `group`, connected or not.
+    pub(crate) fn move_all(&mut self, group: u32, cx: &mut Context<Self>) {
+        let moved = self
+            .views()
+            .filter(|(_, reply)| reply.active_group != Some(group))
+            .map(|(uuid, _)| uuid)
+            .collect();
+        if let Some(client) = self.hub.read(cx).client() {
+            self.change(
+                async move {
+                    let reply = client.move_all_trackers(group).await?;
+                    Ok(Some(Done::new(Did::Moved(moved), reply)))
+                },
+                cx,
+            );
+        }
+    }
+
+    /// Moves the selected tracker to `group`. The others stay.
+    pub(crate) fn move_selected(&mut self, group: u32, cx: &mut Context<Self>) {
+        if let Some(tracker) = self.tracker {
+            self.move_trackers(vec![tracker], group, cx);
+        }
+    }
+
+    /// Moves these trackers to `group`. The others stay.
+    pub(crate) fn move_trackers(
+        &mut self,
+        trackers: Vec<[u8; 6]>,
+        group: u32,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(client) = self.hub.read(cx).client() {
+            self.change(
+                async move {
+                    let reply = client.move_trackers(&trackers, group).await?;
+                    Ok(Some(Done::new(Did::Moved(trackers), reply)))
+                },
+                cx,
+            );
+        }
+    }
+
+    /// The connected trackers that can't aim at `screen` where they are.
+    pub(crate) fn elsewhere(&self, screen: u8) -> Vec<[u8; 6]> {
+        self.views()
+            .filter(|(_, reply)| {
+                let group = reply.active_group.and_then(|id| self.group(id));
+                !group.is_some_and(|group| has_screen(group, screen))
+            })
+            .map(|(uuid, _)| uuid)
+            .collect()
+    }
+
+    /// Has these trackers take their exposure from their group again.
+    pub(crate) fn share_exposure(&mut self, trackers: &[[u8; 6]], cx: &mut Context<Self>) {
+        let hub = self.hub.read(cx);
+        let Some(client) = hub.client() else {
+            return;
+        };
+        let devices: Vec<DeviceClient> = hub
+            .devices
+            .iter()
+            .filter(|device| trackers.contains(&device.uuid))
+            .map(|device| client.device(device.clone()))
+            .collect();
+        let done = self.done.clone();
+        self.change(
+            async move {
+                for device in devices {
+                    device.set_exposure_mode(ExposureMode::Group).await?;
+                }
+                // The move can still be undone.
+                Ok(done)
+            },
+            cx,
+        );
+    }
+
+    /// Checks the screens of the selected tracker again.
+    pub(crate) fn check_screens(&mut self, cx: &mut Context<Self>) {
+        if let Some((_, device)) = self.device(cx) {
+            let done = self.done.clone();
+            self.change(
+                async move { device.check_screens().await.map(|()| done) },
+                cx,
+            );
+        }
+    }
+
+    /// Sets the exposure of every tracker that takes it from `group`.
+    pub(crate) fn set_exposure(
         &mut self,
         group: u32,
         preset: TrackingExposurePreset,
         cx: &mut Context<Self>,
     ) {
         if let Some(client) = self.hub.read(cx).client() {
-            let sent = preset.clone();
-            self.change_with(
-                async move { client.share_group_exposure(group, sent).await },
-                move |this, reply| {
-                    this.shared = Some(Shared {
-                        group,
-                        preset,
-                        reply,
-                    });
-                },
-                cx,
-            );
-        }
-    }
-
-    /// The exposure that just went to every tracker, while it can be undone from here.
-    pub(crate) fn shared(&self) -> Option<&Shared> {
-        self.shared.as_ref()
-    }
-
-    /// Gives every tracker back what the last shared exposure replaced.
-    pub(crate) fn undo_share(&mut self, cx: &mut Context<Self>) {
-        let undo = self
-            .shared
-            .as_ref()
-            .and_then(|shared| shared.reply.undo.clone());
-        if let Some((client, undo)) = self.hub.read(cx).client().zip(undo) {
-            self.change(
-                async move { client.undo_share_group_exposure(undo).await },
-                cx,
-            );
-        }
-    }
-
-    /// Adds a group when `id` is `None`, and otherwise changes that one.
-    pub(crate) fn save(
-        &mut self,
-        id: Option<u32>,
-        name: String,
-        power: MarkerPower,
-        screens: Vec<u8>,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(client) = self.hub.read(cx).client() {
             self.change(
                 async move {
                     client
-                        .save_screen_group(id, name, to_wire(power), &screens)
+                        .set_group_exposure(group, preset)
                         .await
-                        .map(|_id| ())
+                        .map(|()| None)
                 },
                 cx,
             );
         }
     }
 
-    /// Moves a calibrated screen from one group to another, or from none.
-    pub(crate) fn place(&mut self, placed: Placed, cx: &mut Context<Self>) {
-        if self.pending {
-            return;
-        }
-        self.placing = Some(placed);
-        self.send_placement(
-            placed.screen,
-            placed.from,
-            Some(placed.to),
-            move |this| this.placed = Some(placed),
-            cx,
-        );
-    }
-
-    /// The screen that is on its way to another group.
-    pub(crate) fn placing(&self) -> Option<Placed> {
-        self.placing
-    }
-
-    /// The screen that was just put in another group, while it can be undone from here.
-    pub(crate) fn placed(&self) -> Option<Placed> {
-        self.placed
-    }
-
-    /// Puts the screen that was just moved back where it was.
-    pub(crate) fn undo_place(&mut self, cx: &mut Context<Self>) {
-        if let Some(Placed { screen, from, to }) = self.placed {
-            self.send_placement(screen, Some(to), from, |_| {}, cx);
-        }
-    }
-
-    fn send_placement(
-        &mut self,
-        screen: u8,
-        from: Option<u32>,
-        to: Option<u32>,
-        done: impl FnOnce(&mut Self) + 'static,
-        cx: &mut Context<Self>,
-    ) {
-        let power = self
-            .screens()
-            .and_then(|screens| screens.into_iter().find(|(id, _)| *id == screen));
-        if let Some((client, (_, power))) = self.hub.read(cx).client().zip(power) {
-            let placement = Placement {
-                screen,
-                power,
-                from,
-                to: to.map(To::Group),
-            };
-            self.change_with(
-                async move { placement.send(&client).await },
-                |this, _group| done(this),
-                cx,
-            );
-        } else {
-            self.placing = None;
-        }
-    }
-
-    pub(crate) fn remove(&mut self, id: u32, cx: &mut Context<Self>) {
-        let groups = self.groups();
-        let Some((index, group)) = groups.iter().enumerate().find(|(_, group)| group.id == id)
-        else {
+    /// Lets Odyssey decide again where the screens of a group go that someone made.
+    pub(crate) fn make_automatic(&mut self, id: u32, cx: &mut Context<Self>) {
+        let Some(group) = self.group(id) else {
             return;
         };
-        let elsewhere = |screen: &u32| {
-            groups
-                .iter()
-                .any(|other| other.id != id && other.screen_ids.contains(screen))
-        };
-        let removed = Removed {
-            id,
-            index,
+        let what = Did::Automatic {
             name: group.name.clone(),
-            left_out: group
-                .screen_ids
-                .iter()
-                .filter(|screen| !elsewhere(screen))
-                .filter_map(|screen| u8::try_from(*screen).ok())
-                .collect(),
-            followed: self
-                .views()
-                .any(|(_, reply)| reply.active_group == Some(id)),
+            screens: screens_of(group),
         };
         if let Some(client) = self.hub.read(cx).client() {
-            self.change_with(
-                async move { client.remove_screen_group(id).await },
-                |this, ()| this.removed = Some(removed),
+            self.change(
+                async move {
+                    let reply = client.remove_screen_group(id).await?;
+                    Ok(Some(Done::new(what, reply)))
+                },
                 cx,
             );
         }
     }
+}
 
-    /// The group that was just removed, while it can be put back from here.
-    pub(crate) fn removed(&self) -> Option<&Removed> {
-        self.removed.as_ref()
-    }
-
-    /// Puts the removed group back, with the trackers that used it.
-    pub(crate) fn undo_remove(&mut self, cx: &mut Context<Self>) {
-        if let Some((client, id)) = self
-            .hub
-            .read(cx)
-            .client()
-            .zip(self.removed.as_ref().map(|removed| removed.id))
-        {
-            self.change(async move { client.undo_remove_screen_group(id).await }, cx);
+impl Done {
+    fn new(what: Did, reply: ScreenGroupChangeReply) -> Self {
+        Self {
+            what,
+            group: reply.group,
+            problem: reply.problem,
+            change: reply.change,
         }
     }
 }
@@ -695,94 +588,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_undo_message_counts_the_trackers_that_switched() {
-        let summary = |switched, switched_offline| {
-            Shared {
-                group: 1,
-                preset: TrackingExposurePreset {
-                    exposure_us: 800,
-                    gain: 4,
-                },
-                reply: wire::ShareGroupExposureReply {
-                    switched,
-                    switched_offline,
-                    ..wire::ShareGroupExposureReply::default()
-                },
-            }
-            .summary()
-        };
-        let every = "Every tracker now uses 800 µs · Gain 4 for this group.";
-        assert_eq!(summary(0, 0), every);
-        for (switched, offline, text) in [
-            (1, 0, "Switched 1 tracker to From group."),
-            (3, 0, "Switched 3 trackers to From group."),
-            (
-                1,
-                1,
-                "Switched 1 tracker to From group. It isn't connected, so it changes when it connects.",
-            ),
-            (
-                2,
-                2,
-                "Switched 2 trackers to From group. They aren't connected, so they change when they connect.",
-            ),
-            (
-                3,
-                1,
-                "Switched 3 trackers to From group. 1 of them will change when it connects.",
-            ),
-            (
-                3,
-                2,
-                "Switched 3 trackers to From group. 2 of them will change when they connect.",
-            ),
-        ] {
-            assert_eq!(summary(switched, offline), format!("{every} {text}"));
-        }
-    }
-
-    #[test]
-    fn undoing_a_calibration_puts_the_screen_in_all_its_groups_again() {
-        let moves = |before: &[u32]| {
-            Regrouped {
-                before: before.to_vec(),
-                to: 9,
-                added: false,
-            }
-            .placements(1, MarkerPower::Low)
-            .into_iter()
-            .map(|placement| (placement.from, placement.to))
-            .collect::<Vec<_>>()
-        };
-        let to = |id| Some(To::Group(id));
-        assert_eq!(moves(&[]), [(Some(9), None)], "it was unused");
-        assert_eq!(moves(&[3, 4]), [(Some(9), to(3)), (None, to(4))]);
-    }
-
-    #[test]
-    fn a_calibration_starts_on_the_group_that_has_the_screen_then_the_one_in_use() {
-        let group = |id, power: MarkerPower, screen_ids: &[u32]| ScreenGroup {
-            id,
-            power: to_wire(power).into(),
+    fn a_group_is_called_by_its_screens_until_someone_names_it() {
+        let group = |name: &str, screen_ids: &[u32]| ScreenGroup {
+            name: name.into(),
             screen_ids: screen_ids.to_vec(),
             ..ScreenGroup::default()
         };
-        let mut groups = vec![
-            group(1, MarkerPower::Low, &[0]),
-            group(3, MarkerPower::Low, &[1, 2]),
-            group(4, MarkerPower::Low, &[1]),
-            group(5, MarkerPower::High, &[3]),
-        ];
-        let id = |groups: &[ScreenGroup], active, screen, power| {
-            group_for(groups, active, screen, power).map(|group| group.id)
-        };
-        let (low, high) = (MarkerPower::Low, MarkerPower::High);
-        assert_eq!(id(&groups, Some(4), 1, low), Some(4));
-        assert_eq!(id(&groups, Some(4), 2, low), Some(3));
-        assert_eq!(id(&groups, Some(4), 7, low), Some(4), "a new screen");
-        assert_eq!(id(&groups, None, 7, low), Some(1), "no tracker");
-        assert_eq!(id(&groups, Some(4), 1, high), Some(5), "other markers");
-        groups.pop();
-        assert_eq!(id(&groups, Some(4), 3, high), None);
+        assert_eq!(given_name(&group("Screen 2", &[1])), None);
+        assert_eq!(given_name(&group("Screens 1 and 3", &[0, 2])), None);
+        assert_eq!(given_name(&group("TV", &[0])), Some("TV"));
     }
 }

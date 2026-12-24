@@ -49,9 +49,8 @@ use super::screens::SCREEN_COUNT;
 use super::settings::SizeField;
 use super::worker::{Failure, Finished, MarkerFrame, PreviewFrame, SavedAttempt, Worker};
 use crate::components::screen_picker::{MonitorInfo, MonitorSelection};
-use crate::screen_groups::Regrouped;
+use crate::screen_groups::ScreenGroups;
 use crate::ui_state::UiStateWriter;
-use crate::views::calibrate::group_choice::GroupChoice;
 
 /// How long the screen must read "ready" before Next lights up, so a hint that
 /// flickers at the edge of acceptable never enables a measurement.
@@ -81,18 +80,6 @@ pub(crate) struct SavedInfo {
     pub replaced: Option<saving::Replaced>,
     /// The screen the display was linked to before the save.
     remembered_before: Option<u8>,
-    /// The screen's new group, or why it couldn't go there. `None` when it didn't change.
-    pub group: Option<Result<String, String>>,
-    /// What to undo about its groups.
-    pub regrouped: Option<Regrouped>,
-}
-
-/// A save that was just undone.
-#[derive(Clone, PartialEq, Debug)]
-pub(crate) struct Undone {
-    pub screen_id: u8,
-    /// Why the screen didn't go back to its groups.
-    pub group_error: Option<String>,
 }
 
 pub(crate) struct Wizard {
@@ -132,8 +119,8 @@ pub(crate) struct Wizard {
     /// The tech's answer to "How are the markers powered?"; until then Setup
     /// keeps the screen's own or suggests one from the kind.
     power_choice: Option<odyssey_common::MarkerPower>,
-    /// The screen group the calibration goes to.
-    pub group_choice: Entity<GroupChoice>,
+    /// Where trackers are, to offer moving them to the calibrated screen.
+    pub screen_groups: Entity<ScreenGroups>,
     /// What the display's own information says about its size. `None` while
     /// it is being read.
     pub finding: Option<Finding>,
@@ -167,8 +154,8 @@ pub(crate) struct Wizard {
     pub finished: Option<Rc<Finished>>,
     pub failure: Option<Failure>,
     pub saved_to: Option<SavedInfo>,
-    /// The screen whose earlier calibration was just put back.
-    pub undone: Option<Undone>,
+    /// The screen whose save was just undone.
+    pub undone: Option<u8>,
     pub saving: bool,
     pub save_error: Option<String>,
     /// The diagnostic bundle: whether one is being written, and how the last save went.

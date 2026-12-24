@@ -1,16 +1,20 @@
 //! The Games page: the games made for Odyssey trackers, and adding one from a zip file.
 
 use gpui::{
-    AnyElement, App, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, Styled as _, TestSupportExt as _, Window, div,
+    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, SharedString, Styled as _, TestSupportExt as _,
+    Window, div,
 };
 
 use crate::components::ui::{
     AlertKind, Button, ButtonKind, alert, button, card, card_title, page, progress_bar,
 };
 use crate::games::{Action, Catalog, FileStep, Games, Installed, Job, Listed, Pending, Reason};
+use crate::hub::HubHandle;
+use crate::screen_groups::ScreenGroups;
 use crate::theme::{Palette, palette};
 use crate::views::calibrate::automatic::screens::screen_label;
+use crate::views::moves::{done_notice, names};
 use crate::workspace::WorkspaceHandle;
 
 /// The address shown to a computer that can't download games.
@@ -21,6 +25,19 @@ pub(crate) struct OpenSetup;
 
 pub(crate) struct GamesView {
     games: Entity<Games>,
+    groups: Entity<ScreenGroups>,
+    /// What the last Play did about trackers on another screen.
+    trackers: Trackers,
+}
+
+/// Trackers that can't aim at a game's screen where they are.
+enum Trackers {
+    /// Nothing to say.
+    Fine,
+    /// This game waits for an answer whether to move them.
+    Ask(String),
+    /// They were moved for this game.
+    Moved(String),
 }
 
 impl EventEmitter<OpenSetup> for GamesView {}
@@ -32,7 +49,132 @@ impl GamesView {
         games.update(cx, Games::load_list);
         let workspace = cx.global::<WorkspaceHandle>().0.clone();
         cx.observe(&workspace, |_, _, cx| cx.notify()).detach();
-        Self { games }
+        let hub = cx.global::<HubHandle>().0.clone();
+        let groups = cx.new(|cx| ScreenGroups::new(hub, workspace, cx));
+        cx.observe(&groups, |_, _, cx| cx.notify()).detach();
+        Self {
+            games,
+            groups,
+            trackers: Trackers::Fine,
+        }
+    }
+
+    /// The screen that `id` plays on, and the connected trackers that can't aim at it.
+    fn elsewhere(&self, id: &str, cx: &App) -> Option<(u8, Vec<[u8; 6]>)> {
+        let workspace = cx.global::<WorkspaceHandle>().0.read(cx);
+        let games = self.games.read(cx);
+        let screen = games.screen_for(id, &workspace.saved_calibration_ids)?;
+        let groups = self.groups.read(cx);
+        groups.group_with(screen)?;
+        let trackers = groups.elsewhere(screen);
+        (!trackers.is_empty()).then_some((screen, trackers))
+    }
+
+    /// Starts a game. A tracker that can't aim at its screen comes along. With several trackers
+    /// connected, someone else may be using them, so the page asks first.
+    fn play(&mut self, id: &str, cx: &mut Context<'_, Self>) {
+        self.trackers = Trackers::Fine;
+        if self.elsewhere(id, cx).is_none() {
+            self.start(id, cx);
+        } else if self.groups.read(cx).views().count() > 1 {
+            self.trackers = Trackers::Ask(id.to_owned());
+        } else {
+            self.move_and_play(id, cx);
+        }
+        cx.notify();
+    }
+
+    fn move_and_play(&mut self, id: &str, cx: &mut Context<'_, Self>) {
+        self.trackers = Trackers::Moved(id.to_owned());
+        if let Some((screen, trackers)) = self.elsewhere(id, cx) {
+            self.groups.update(cx, |groups, cx| {
+                if let Some(group) = groups.group_with(screen).map(|group| group.id) {
+                    groups.move_trackers(trackers, group, cx);
+                }
+            });
+        }
+        self.start(id, cx);
+    }
+
+    fn start(&self, id: &str, cx: &mut Context<'_, Self>) {
+        self.games.update(cx, |games, cx| games.play(id, cx));
+    }
+
+    /// The question about trackers on another screen, or what moving them did.
+    fn trackers_step(&self, id: &str, p: &Palette, cx: &Context<'_, Self>) -> Option<AnyElement> {
+        match &self.trackers {
+            Trackers::Ask(asking) if asking == id => {
+                let (screen, trackers) = self.elsewhere(id, cx)?;
+                Some(Self::question(id, screen, &trackers, p, cx))
+            }
+            Trackers::Moved(moved) if moved == id => {
+                let groups = self.groups.read(cx);
+                if groups.pending() {
+                    return None;
+                }
+                match groups.error() {
+                    Some(error) => {
+                        Some(alert(AlertKind::Danger, p, error.to_owned()).into_any_element())
+                    }
+                    None => done_notice(&self.groups, p, cx).map(IntoElement::into_any_element),
+                }
+            }
+            _ => None,
+        }
+    }
+
+    fn question(
+        id: &str,
+        screen: u8,
+        trackers: &[[u8; 6]],
+        p: &Palette,
+        cx: &Context<'_, Self>,
+    ) -> AnyElement {
+        let (verb, them) = if trackers.len() == 1 {
+            ("is", "it")
+        } else {
+            ("are", "them")
+        };
+        let (with, without) = (id.to_owned(), id.to_owned());
+        let answers = div().flex().flex_wrap().gap_3();
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .text_sm()
+            .child(div().child(format!(
+                "{} {verb} on another screen and can't aim at {}.",
+                names(trackers, cx),
+                screen_label(screen)
+            )))
+            .child(
+                answers
+                    .child(
+                        button(
+                            key("move-play", id),
+                            format!("Move {them} and play"),
+                            ButtonKind::Primary,
+                            p,
+                        )
+                        .small()
+                        .on_click(cx.listener(move |this, _, _, cx| this.move_and_play(&with, cx))),
+                    )
+                    .child(
+                        button(
+                            key("just-play", id),
+                            "Play without moving",
+                            ButtonKind::Secondary,
+                            p,
+                        )
+                        .small()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.trackers = Trackers::Fine;
+                            this.start(&without, cx);
+                            cx.notify();
+                        })),
+                    ),
+            )
+            .into_any_element()
     }
 
     fn on_click(
@@ -268,7 +410,9 @@ impl GamesView {
                         .children(self.screen_choice(games, id, p, cx))
                         .children(Self::missing_display(games, id, p, cx));
                 }
-                row = row.child(self.actions(games, id, listed, installed, p));
+                row = row
+                    .child(self.actions(games, id, listed, installed, p, cx))
+                    .children(self.trackers_step(id, p, cx));
             }
         }
         if let Some((action, failure)) = failed {
@@ -303,6 +447,7 @@ impl GamesView {
         listed: Option<&Listed>,
         installed: Option<&Installed>,
         p: &Palette,
+        cx: &Context<Self>,
     ) -> gpui::Div {
         let failed = games.failures.get(id).map(|(action, _)| *action);
         let install = |action: Action, label: &'static str, kind: ButtonKind| {
@@ -326,10 +471,10 @@ impl GamesView {
             return buttons;
         };
         let game = id.to_owned();
-        buttons = buttons.child(self.on_click(
-            button(key("play", id), "Play", ButtonKind::Primary, p),
-            move |games, cx| games.play(&game, cx),
-        ));
+        buttons = buttons.child(
+            button(key("play", id), "Play", ButtonKind::Primary, p)
+                .on_click(cx.listener(move |this, _, _, cx| this.play(&game, cx))),
+        );
         if downloadable.is_some_and(|game| newer(game, installed)) {
             buttons = buttons.child(install(Action::Update, "Update", ButtonKind::Secondary));
         }

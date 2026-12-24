@@ -19,6 +19,7 @@ use crate::components::firmware_update::{
     dongle_discovery_error, update_note, updating_device_row,
 };
 use crate::components::scroll::scroll_area;
+use crate::components::sensor_settings::override_label;
 use crate::components::ui::{self, ButtonKind, button};
 use crate::theme::{Palette, RADIUS, RADIUS_SM};
 
@@ -31,8 +32,8 @@ const LIST_CHROME: f32 = 380.;
 const LIST_MIN: f32 = 240.;
 const BULK_HEIGHT: f32 = 140.;
 const NOTICE_HEIGHT: f32 = 44.;
-const GROUP_WIDTH: f32 = 100.;
-const EXPOSURE_WIDTH: f32 = 96.;
+const SCREEN_WIDTH: f32 = 100.;
+const EXPOSURE_WIDTH: f32 = 116.;
 const BATTERY_WIDTH: f32 = 60.;
 const TRANSPORT_WIDTH: f32 = 76.;
 
@@ -209,7 +210,7 @@ impl DevicesView {
                         .text_color(p.fg_muted)
                         .child(match self.filter {
                             Filter::Group(_) if search.is_empty() => {
-                                "No connected tracker follows this group."
+                                "No connected tracker is on this screen."
                             }
                             _ => "No device matches. Clear the search or select All.",
                         }),
@@ -231,7 +232,7 @@ impl DevicesView {
             .children(self.bulk_actions(&ids, p, cx))
     }
 
-    /// Buttons for the devices of one group and for the ones with a problem.
+    /// Buttons for the devices on one screen and for the ones with a problem.
     fn filters(&self, entries: &[Entry], p: &Palette, cx: &mut Context<'_, Self>) -> Option<Div> {
         let count = |filter: Filter| entries.iter().filter(|entry| filter.keeps(entry)).count();
         let mut choices = vec![(Filter::All, "All".to_owned())];
@@ -308,7 +309,9 @@ impl DevicesView {
             })
             .child(div().size_2())
             .child(div().flex_1().child("Name"))
-            .child(column("Group", GROUP_WIDTH))
+            .when(self.several_places(cx), |row| {
+                row.child(column("Screen", SCREEN_WIDTH))
+            })
             .when(!compact, |row| {
                 row.child(column("Exposure", EXPOSURE_WIDTH))
                     .child(column("Battery", BATTERY_WIDTH))
@@ -332,8 +335,8 @@ impl DevicesView {
         let warned = entry.problem.is_some();
         let mark = entry.problem.or(entry.note).or_else(|| {
             // The narrow list has no exposure column.
-            let mode = own_exposure.filter(|_| compact)?;
-            Some(exposure_name(mode).to_owned())
+            let exposure = own_exposure.filter(|_| compact)?;
+            Some(override_label(exposure)?.to_owned())
         });
         let column = |width: f32| div().w(px(width)).flex_none().truncate();
         let label = SharedString::from(entry.name);
@@ -394,11 +397,13 @@ impl DevicesView {
                             .child(mark)
                     })),
             )
-            .child(
-                column(GROUP_WIDTH)
-                    .text_color(p.fg_muted)
-                    .child(entry.group_name),
-            )
+            .when(self.several_places(cx), |row| {
+                row.child(
+                    column(SCREEN_WIDTH)
+                        .text_color(p.fg_muted)
+                        .child(entry.group_name),
+                )
+            })
             .when(!compact, |row| {
                 row.child(
                     column(EXPOSURE_WIDTH)
@@ -467,7 +472,9 @@ impl DevicesView {
                     .child(name),
             )
         };
-        let groups = self.group_buttons("ticked", None, None, p, cx);
+        let places = self
+            .several_places(cx)
+            .then(|| self.screen_buttons("ticked", None, p, cx));
         let exposures =
             [ExposureMode::Group, ExposureMode::Fixed, ExposureMode::Auto].map(|mode| {
                 button(
@@ -511,23 +518,26 @@ impl DevicesView {
                                 })),
                         ),
                 )
-                .when(!groups.is_empty(), |bar| {
-                    bar.child(line("Move to").children(groups))
-                })
+                .children(places.map(|places| line("Screen").children(places)))
                 .child(line("Exposure").children(exposures)),
         )
     }
 
-    /// A button for each group that has a screen. `one` is the tracker to move, or the ticked ones.
-    fn group_buttons(
+    /// Whether there is more than one screen or group to be on.
+    fn several_places(&self, cx: &Context<'_, Self>) -> bool {
+        self.groups.read(cx).groups().len() > 1
+    }
+
+    /// A button for each screen or group a tracker can be on. `one` is the tracker to move, with
+    /// the one it is on now, or `None` for the ticked trackers.
+    fn screen_buttons(
         &self,
         id: &'static str,
-        one: Option<[u8; 6]>,
-        current: Option<u32>,
+        one: Option<([u8; 6], Option<u32>)>,
         p: &Palette,
         cx: &mut Context<'_, Self>,
     ) -> Vec<ui::Button> {
-        let groups: Vec<(u32, String)> = self
+        let places: Vec<(u32, String)> = self
             .groups
             .read(cx)
             .groups()
@@ -535,13 +545,13 @@ impl DevicesView {
             .filter(|group| !group.screen_ids.is_empty())
             .map(|group| (group.id, group.name.clone()))
             .collect();
-        groups
+        places
             .into_iter()
             .map(|(group, name)| {
                 button(
                     (id, group as usize),
                     name,
-                    if current == Some(group) {
+                    if one.is_some_and(|(_, now)| now == Some(group)) {
                         ButtonKind::Selected
                     } else {
                         ButtonKind::Secondary
@@ -551,14 +561,15 @@ impl DevicesView {
                 .small()
                 .disabled(self.changing)
                 .on_click(cx.listener(move |this, _, _, cx| {
+                    let one = one.map(|(uuid, _)| uuid);
                     let uuids = one.map_or_else(|| this.ticked.clone(), |uuid| [uuid].into());
-                    this.change(Change::Group(group), uuids, one, cx);
+                    this.change(Change::Move(group), uuids, one, cx);
                 }))
             })
             .collect()
     }
 
-    /// The open device: its name, firmware and battery, the group it follows, and its settings.
+    /// The open device: its name, firmware and battery, the screen it is on, and its settings.
     fn open_settings(&self, p: &Palette, cx: &mut Context<'_, Self>) -> Option<Div> {
         let uuid = self.open?;
         let row = self.rows.get(&uuid)?.clone();
@@ -567,11 +578,10 @@ impl DevicesView {
         let reply = self.groups.read(cx).view(uuid);
         let error = reply.and_then(|reply| reply.apply_error.clone());
         let known = reply.is_some();
-        let active = reply.and_then(|reply| reply.active_group);
-        let groups = self.group_buttons("follow-group", Some(uuid), active, p, cx);
-        // With one group, already in use, there is nothing to choose.
-        let offers_groups = known
-            && (groups.len() > 1 || (active.is_none() && !groups.is_empty()) || error.is_some());
+        let now = reply.and_then(|reply| reply.active_group);
+        let places = self.screen_buttons("tracker-screen", Some((uuid, now)), p, cx);
+        // With one screen, there is nothing to choose.
+        let offers_screens = known && (places.len() > 1 || error.is_some());
         Some(
             ui::card(p)
                 .gap_3()
@@ -591,14 +601,14 @@ impl DevicesView {
                                 })),
                         ),
                 )
-                .when(offers_groups, |card| {
+                .when(offers_screens, |card| {
                     card.child(
                         div()
                             .flex()
                             .flex_col()
                             .gap_2()
-                            .child(div().text_sm().child("Screen group"))
-                            .child(div().flex().flex_wrap().gap_1().children(groups))
+                            .child(div().text_sm().child("Screen"))
+                            .child(div().flex().flex_wrap().gap_1().children(places))
                             .children(
                                 error.map(|error| ui::alert(ui::AlertKind::Warning, p, error)),
                             )

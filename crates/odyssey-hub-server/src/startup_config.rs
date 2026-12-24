@@ -13,6 +13,7 @@ use odyssey_hub_common::config::{
 use tokio::sync::{Mutex, RwLock};
 use tokio_util::sync::CancellationToken;
 
+use crate::look_alikes::calibrated_screens;
 use crate::screen_group_store::ScreenGroupStore;
 use crate::screen_watch::{Calibrations, ScreenCalibrationWatcher};
 
@@ -59,8 +60,23 @@ impl StartupConfig {
 
         if let Some(watcher) = screen_watcher {
             // Best effort: the watcher cannot fail, and the caller's cancel stops it.
-            tokio::spawn(watcher.run(Arc::clone(&screen_calibrations), screen_watch_cancel));
+            tokio::spawn(watcher.run(
+                Arc::clone(&screen_calibrations),
+                screen_watch_cancel.clone(),
+            ));
         }
+        // Desktop reads the same file and reports a corrupted one.
+        let screen_groups =
+            ScreenGroupStore::saved(ui_state_async().await.into_value().screen_groups);
+        // Before any tracker connects, so none starts on a group that is about to change.
+        screen_groups
+            .keep_up(&calibrated_screens(&screen_calibrations.load()))
+            .await;
+        tokio::spawn(
+            screen_groups
+                .clone()
+                .keep_up_with(Arc::clone(&screen_calibrations), screen_watch_cancel),
+        );
 
         let device_offsets = take_value(
             device_offsets_async().await,
@@ -83,10 +99,7 @@ impl StartupConfig {
 
         Self {
             screen_calibrations,
-            // Desktop reads the same file and reports a corrupted one.
-            screen_groups: ScreenGroupStore::saved(
-                ui_state_async().await.into_value().screen_groups,
-            ),
+            screen_groups,
             device_offsets: Arc::new(Mutex::new(device_offsets)),
             device_shot_delays: Arc::new(RwLock::new(device_shot_delays)),
             accessory_info,

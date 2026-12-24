@@ -1,16 +1,16 @@
-//! Changes to the group or exposure of one or more trackers. Each applies right away and can be
+//! Changes to the screen or exposure of one or more trackers. Each applies right away and can be
 //! undone from the message that says what changed.
 
 use futures::StreamExt as _;
 use gpui::{Context, Div, IntoElement as _, ParentElement as _, Styled as _, div, px};
-use odyssey_hub_client::client::DeviceClient;
+use odyssey_hub_client::client::Client;
 use odyssey_hub_server_interface::ExposureMode;
 
 use super::DevicesView;
-use super::entry::exposure_name;
 use crate::components::ui::{self, AlertKind, ButtonKind, button};
 use crate::runtime;
 use crate::theme::Palette;
+use crate::views::moves::keeps_custom;
 use crate::views::{device_label_in, name_some};
 
 /// How many trackers change at once.
@@ -18,19 +18,9 @@ const AT_ONCE: usize = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Change {
-    /// Follow this group. The tracker keeps where it takes its exposure from.
-    Group(u32),
+    /// Puts them on this screen or group. Each keeps where it takes its exposure from.
+    Move(u32),
     Exposure(ExposureMode),
-}
-
-impl Change {
-    async fn apply(self, device: &DeviceClient) -> Result<(), String> {
-        match self {
-            Self::Group(id) => device.activate_screen_group(id, None).await,
-            Self::Exposure(mode) => device.set_exposure_mode(mode).await,
-        }
-        .map_err(|error| error.to_string())
-    }
 }
 
 /// What the last change did, until the next one.
@@ -39,31 +29,48 @@ pub(super) struct Notice {
     pub(super) from: Option<[u8; 6]>,
     text: String,
     problem: Option<String>,
-    undo: Vec<([u8; 6], Change)>,
+    undo: Option<Undo>,
+}
+
+enum Undo {
+    /// The hub's number for a move.
+    Move(u64),
+    /// Where each tracker took its exposure from.
+    Exposure(Vec<([u8; 6], ExposureMode)>),
 }
 
 fn trackers(count: usize) -> String {
     format!("{count} tracker{}", if count == 1 { "" } else { "s" })
 }
 
-fn summary(change: Change, group: Option<&str>, changed: usize) -> String {
+fn summary(change: Change, place: Option<&str>, changed: usize) -> String {
+    if changed == 0 {
+        return "Nothing changed.".to_owned();
+    }
     let who = trackers(changed);
     match change {
-        Change::Group(_) => {
-            let group = group.unwrap_or("the group");
-            if changed == 0 {
-                format!("No tracker had to move. They already follow {group}.")
-            } else {
-                format!("Moved {who} to {group}.")
-            }
-        }
-        Change::Exposure(mode) => {
-            let mode = exposure_name(mode);
-            if changed == 0 {
-                format!("Nothing had to change. They already use {mode}.")
-            } else {
-                format!("Switched {who} to {mode}.")
-            }
+        Change::Move(_) => format!("Moved {who} to {}.", place.unwrap_or("that screen")),
+        Change::Exposure(mode) => format!("Switched {who} to {} exposure.", exposure_word(mode)),
+    }
+}
+
+const fn exposure_word(mode: ExposureMode) -> &'static str {
+    match mode {
+        ExposureMode::Group => "shared",
+        ExposureMode::Fixed => "custom",
+        ExposureMode::Auto => "auto",
+    }
+}
+
+const UNKNOWN_ERROR: &str = "Something went wrong. Try again.";
+
+impl Notice {
+    const fn failed(from: Option<[u8; 6]>, error: String) -> Self {
+        Self {
+            from,
+            text: String::new(),
+            problem: Some(error),
+            undo: None,
         }
     }
 }
@@ -77,45 +84,88 @@ impl DevicesView {
         from: Option<[u8; 6]>,
         cx: &mut Context<'_, Self>,
     ) {
-        let groups = self.groups.read(cx);
-        let mut steps = Vec::new();
-        let mut undo = Vec::new();
-        for uuid in uuids {
-            let Some(reply) = groups.view(uuid) else {
-                continue;
-            };
-            let before = match change {
-                // Choosing the group again is how to retry one that failed to apply.
-                Change::Group(id)
-                    if reply.active_group == Some(id) && reply.apply_error.is_none() =>
-                {
-                    continue;
-                }
-                Change::Group(_) => reply.active_group.map(Change::Group),
-                Change::Exposure(mode) if reply.exposure_mode == mode as i32 => continue,
-                Change::Exposure(_) => ExposureMode::try_from(reply.exposure_mode)
-                    .ok()
-                    .map(Change::Exposure),
-            };
-            steps.push((uuid, change));
-            undo.extend(before.map(|before| (uuid, before)));
+        match change {
+            Change::Move(group) => self.move_to(group, uuids, from, cx),
+            Change::Exposure(mode) => self.change_exposure(mode, uuids, from, cx),
         }
-        let group = match change {
-            Change::Group(id) => groups
-                .groups()
-                .iter()
-                .find(|group| group.id == id)
-                .map(|group| group.name.clone()),
-            Change::Exposure(_) => None,
+    }
+
+    fn move_to(
+        &mut self,
+        group: u32,
+        uuids: impl IntoIterator<Item = [u8; 6]>,
+        from: Option<[u8; 6]>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let groups = self.groups.read(cx);
+        let moved: Vec<[u8; 6]> = uuids
+            .into_iter()
+            .filter(|uuid| {
+                // Choosing the same one again is how to retry an exposure that failed to apply.
+                groups.view(*uuid).is_some_and(|reply| {
+                    reply.active_group != Some(group) || reply.apply_error.is_some()
+                })
+            })
+            .collect();
+        let place = groups.group(group).map(|group| group.name.clone());
+        let custom: Vec<[u8; 6]> = moved
+            .iter()
+            .copied()
+            .filter(|uuid| groups.exposure_override(*uuid) == Some(ExposureMode::Fixed))
+            .collect();
+        let mut text = summary(Change::Move(group), place.as_deref(), moved.len());
+        if !custom.is_empty() {
+            let names = self.names(custom.iter().copied(), cx);
+            text = format!("{text} {}", keeps_custom(custom.len(), &names));
+        }
+        if moved.is_empty() {
+            self.notice = Some(Notice {
+                from,
+                text,
+                problem: None,
+                undo: None,
+            });
+            cx.notify();
+            return;
+        }
+        let Some(client) = self.start_change(cx) else {
+            return;
         };
-        self.run(steps, cx, move |failed, asked| Notice {
-            from,
-            text: summary(change, group.as_deref(), asked - failed.len()),
-            problem: None,
-            undo: undo
+        let call = async move { client.move_trackers(&moved, group).await };
+        Self::finish_change(call, cx, move |_, result, _| match result {
+            Ok(reply) => Notice {
+                from,
+                text,
+                problem: reply.problem,
+                undo: Some(Undo::Move(reply.change)),
+            },
+            Err(error) => Notice::failed(from, error),
+        });
+    }
+
+    fn change_exposure(
+        &mut self,
+        mode: ExposureMode,
+        uuids: impl IntoIterator<Item = [u8; 6]>,
+        from: Option<[u8; 6]>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let groups = self.groups.read(cx);
+        let before: Vec<([u8; 6], Option<ExposureMode>)> = uuids
+            .into_iter()
+            .filter_map(|uuid| Some((uuid, groups.view(uuid)?)))
+            .filter(|(_, reply)| reply.exposure_mode != mode as i32)
+            .map(|(uuid, reply)| (uuid, ExposureMode::try_from(reply.exposure_mode).ok()))
+            .collect();
+        let steps = before.iter().map(|(uuid, _)| (*uuid, mode)).collect();
+        self.set_exposures(steps, from, cx, move |failed, asked| {
+            let undo = before
                 .into_iter()
                 .filter(|(uuid, _)| !failed.contains(uuid))
-                .collect(),
+                .filter_map(|(uuid, before)| Some((uuid, before?)))
+                .collect::<Vec<_>>();
+            let text = summary(Change::Exposure(mode), None, asked - failed.len());
+            (text, (!undo.is_empty()).then_some(Undo::Exposure(undo)))
         });
     }
 
@@ -124,65 +174,130 @@ impl DevicesView {
             return;
         };
         let from = notice.from;
-        self.run(notice.undo, cx, move |failed, asked| Notice {
-            from,
-            text: format!("Put {} back.", trackers(asked - failed.len())),
-            problem: None,
-            undo: Vec::new(),
+        match notice.undo {
+            None => {}
+            Some(Undo::Exposure(before)) => {
+                self.set_exposures(before, from, cx, |failed, asked| {
+                    let back = trackers(asked - failed.len());
+                    (format!("Put {back} back."), None)
+                });
+            }
+            Some(Undo::Move(change)) => {
+                let Some(client) = self.start_change(cx) else {
+                    return;
+                };
+                let call = async move { client.undo_screen_group_change(change).await };
+                Self::finish_change(call, cx, move |_, result, _| match result {
+                    Ok(()) => Notice {
+                        from,
+                        text: "Undid the move.".to_owned(),
+                        problem: None,
+                        undo: None,
+                    },
+                    Err(error) => Notice::failed(from, error),
+                });
+            }
+        }
+    }
+
+    /// Sets where each tracker takes its exposure from. `said` makes the message and its Undo from
+    /// the trackers that failed and how many there were.
+    fn set_exposures(
+        &mut self,
+        steps: Vec<([u8; 6], ExposureMode)>,
+        from: Option<[u8; 6]>,
+        cx: &mut Context<'_, Self>,
+        said: impl FnOnce(&[[u8; 6]], usize) -> (String, Option<Undo>) + 'static,
+    ) {
+        let Some(client) = self.start_change(cx) else {
+            return;
+        };
+        let hub = self.hub.read(cx);
+        let calls: Vec<_> = steps
+            .into_iter()
+            .filter_map(|(uuid, mode)| {
+                let device = hub.devices.iter().find(|device| device.uuid == uuid)?;
+                Some((uuid, mode, client.device(device.clone())))
+            })
+            .collect();
+        let asked = calls.len();
+        let call = async move {
+            let failures =
+                futures::stream::iter(calls)
+                    .map(|(uuid, mode, device)| async move {
+                        (uuid, device.set_exposure_mode(mode).await)
+                    })
+                    .buffer_unordered(AT_ONCE)
+                    .filter_map(
+                        |(uuid, result)| async move { Some((uuid, result.err()?.to_string())) },
+                    )
+                    .collect::<Vec<_>>()
+                    .await;
+            Ok::<_, std::convert::Infallible>(failures)
+        };
+        Self::finish_change(call, cx, move |this, result, cx| match result {
+            Ok(failures) => {
+                let failed: Vec<[u8; 6]> = failures.iter().map(|(uuid, _)| *uuid).collect();
+                let (text, undo) = said(&failed, asked);
+                Notice {
+                    from,
+                    text,
+                    problem: this.failure_text(&failures, cx),
+                    undo,
+                }
+            }
+            Err(error) => Notice::failed(from, error),
         });
     }
 
-    /// Sends `steps` and then shows what `notice` makes of the trackers that failed.
-    fn run(
-        &mut self,
-        steps: Vec<([u8; 6], Change)>,
-        cx: &mut Context<'_, Self>,
-        notice: impl FnOnce(&[[u8; 6]], usize) -> Notice + 'static,
-    ) {
+    /// The hub's client, unless another change is still running.
+    fn start_change(&mut self, cx: &mut Context<'_, Self>) -> Option<Client> {
         if self.changing {
-            return;
+            return None;
         }
-        let hub = self.hub.read(cx);
-        let Some(client) = hub.client() else {
-            return;
-        };
-        let calls: Vec<_> = steps
-            .into_iter()
-            .filter_map(|(uuid, change)| {
-                let device = hub.devices.iter().find(|device| device.uuid == uuid)?;
-                Some((uuid, change, client.device(device.clone())))
-            })
-            .collect();
-        let uuids: Vec<[u8; 6]> = calls.iter().map(|(uuid, ..)| *uuid).collect();
+        let client = self.hub.read(cx).client()?;
         self.changing = true;
         self.notice = None;
         cx.notify();
-        let done = runtime::spawn(async move {
-            futures::stream::iter(calls)
-                .map(|(uuid, change, device)| async move { (uuid, change.apply(&device).await) })
-                .buffer_unordered(AT_ONCE)
-                .filter_map(|(uuid, result)| async move { Some((uuid, result.err()?)) })
-                .collect::<Vec<_>>()
-                .await
-        });
+        Some(client)
+    }
+
+    /// Runs what [`Self::start_change`] began, and shows what `notice` makes of the answer.
+    fn finish_change<T: Send + 'static, E: std::fmt::Display + Send + 'static>(
+        call: impl Future<Output = Result<T, E>> + Send + 'static,
+        cx: &Context<'_, Self>,
+        notice: impl FnOnce(&Self, Result<T, String>, &Context<'_, Self>) -> Notice + 'static,
+    ) {
+        let done = runtime::spawn(call);
         cx.spawn(async move |this, cx| {
-            let failures = done.await.unwrap_or_else(|error| {
-                tracing::error!("Changing the trackers failed: {error}");
-                uuids
-                    .iter()
-                    .map(|uuid| (*uuid, "Something went wrong. Try again.".to_owned()))
-                    .collect()
-            });
+            let result = match done.await {
+                Ok(result) => result.map_err(|error| error.to_string()),
+                Err(error) => {
+                    tracing::error!("Changing the trackers failed: {error}");
+                    Err(UNKNOWN_ERROR.to_owned())
+                }
+            };
             let _ = this.update(cx, |this, cx| {
                 this.changing = false;
-                let failed: Vec<[u8; 6]> = failures.iter().map(|(uuid, _)| *uuid).collect();
-                let mut notice = notice(&failed, uuids.len());
-                notice.problem = this.failure_text(&failures, cx);
-                this.notice = Some(notice);
+                this.notice = Some(notice(this, result, cx));
+                for row in this.rows.values() {
+                    row.read(cx).reread_exposure(cx);
+                }
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    fn names(&self, uuids: impl IntoIterator<Item = [u8; 6]>, cx: &Context<'_, Self>) -> String {
+        let devices = &self.hub.read(cx).devices;
+        let names: Vec<String> = uuids
+            .into_iter()
+            .filter_map(|uuid| devices.iter().find(|device| device.uuid == uuid))
+            .map(|device| device_label_in(device, devices))
+            .collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        name_some(&names)
     }
 
     /// Names the trackers that didn't change, with the reasons once each.
@@ -194,21 +309,11 @@ impl DevicesView {
         if failures.is_empty() {
             return None;
         }
-        let devices = &self.hub.read(cx).devices;
-        let names: Vec<String> = failures
-            .iter()
-            .filter_map(|(uuid, _)| devices.iter().find(|device| device.uuid == *uuid))
-            .map(|device| device_label_in(device, devices))
-            .collect();
-        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let names = self.names(failures.iter().map(|(uuid, _)| *uuid), cx);
         let mut reasons: Vec<&str> = failures.iter().map(|(_, reason)| reason.as_str()).collect();
         reasons.sort_unstable();
         reasons.dedup();
-        Some(format!(
-            "{} didn't change. {}",
-            name_some(&names),
-            reasons.join(" ")
-        ))
+        Some(format!("{names} didn't change. {}", reasons.join(" ")))
     }
 
     /// The last change that came from `from`, with its Undo.
@@ -238,7 +343,7 @@ impl DevicesView {
                         .gap_3()
                         .text_sm()
                         .child(div().min_w_0().child(notice.text.clone()))
-                        .children((!notice.undo.is_empty()).then(|| {
+                        .children(notice.undo.is_some().then(|| {
                             button("undo-tracker-change", "Undo", ButtonKind::Secondary, p)
                                 .small()
                                 .disabled(self.changing)
@@ -258,16 +363,16 @@ mod tests {
     #[test]
     fn the_message_says_how_many_trackers_changed() {
         assert_eq!(
-            summary(Change::Group(2), Some("Bay 2"), 12),
+            summary(Change::Move(2), Some("Bay 2"), 12),
             "Moved 12 trackers to Bay 2."
         );
         assert_eq!(
             summary(Change::Exposure(ExposureMode::Auto), None, 1),
-            "Switched 1 tracker to Auto."
+            "Switched 1 tracker to auto exposure."
         );
         assert_eq!(
-            summary(Change::Group(2), Some("Bay 2"), 0),
-            "No tracker had to move. They already follow Bay 2."
+            summary(Change::Move(2), Some("Bay 2"), 0),
+            "Nothing changed."
         );
     }
 }

@@ -43,18 +43,21 @@ the tracker would accept.
 
 ## Placement for several screens
 
-Give each screen in a [screen group](../../docs/development/desktop.md#screen-groups) a different
-arrangement of its six markers. A tracker that follows a group uses the measured marker positions to
-find out which screen it sees.
+Give each screen that one tracker aims at a different arrangement of its six markers. The tracker
+uses the measured marker positions to find out which screen it sees. Odyssey compares the
+[screens that could go together](../../docs/development/desktop.md#screen-groups) and keeps two that
+look alike apart.
 
 Change the proportions of the arrangement, such as the position of the middle marker in the row or
 the height of a lower marker. The same arrangement at a larger size is not different enough, because
 it looks the same to the tracker from farther away. Each arrangement must still follow the rules in
-[The order is the contract](#the-order-is-the-contract). The smallest difference that works has not
-been measured.
+[The order is the contract](#the-order-is-the-contract). Moving
+one marker along its edge by a quarter of the picture's width is nearly always enough, and 15% is
+often too little. This comes from synthetic views. When two screens look alike, the Screens page
+says which marker to move and how far.
 
-Screens in separate groups can use the same arrangement, because a tracker follows one group at a
-time.
+Screens with different marker power or exposure can use the same arrangement, because a tracker
+looks for only one of them at a time.
 
 ## What was tested
 

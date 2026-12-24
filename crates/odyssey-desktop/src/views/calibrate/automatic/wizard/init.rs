@@ -14,6 +14,7 @@ use crate::cli::CalibrateArgs;
 use crate::components::screen_picker::MonitorInfo;
 use crate::hub::HubHandle;
 use crate::runtime;
+use crate::screen_groups::ScreenGroups;
 use crate::ui_state::UiStateWriter;
 use crate::views::calibrate::automatic::hand_measure::{HandMeasure, HandMeasureEvent};
 use crate::views::calibrate::automatic::kind::Finding;
@@ -25,7 +26,6 @@ use crate::views::calibrate::automatic::settings::SizeField;
 use crate::views::calibrate::automatic::worker::{
     Backend, DEMO_DIAGONAL_IN, Event, Worker, demo_scene,
 };
-use crate::views::calibrate::group_choice::GroupChoice;
 use crate::workspace::WorkspaceHandle;
 
 impl Wizard {
@@ -67,12 +67,13 @@ impl Wizard {
             this.on_measure_event(event, cx);
         })
         .detach();
-        let group_choice = cx.new(|cx| GroupChoice::new(window, cx));
-        cx.observe(&group_choice, |_, _, cx| cx.notify()).detach();
         cx.observe(&monitors, |this, _, cx| this.sync_selection(cx))
             .detach();
         // Auto-start waits for the hub to connect, which follows server start.
         let hub = cx.global::<HubHandle>().0.clone();
+        let workspace = cx.global::<WorkspaceHandle>().0.clone();
+        let screen_groups = cx.new(|cx| ScreenGroups::new(hub.clone(), workspace, cx));
+        cx.observe(&screen_groups, |_, _, cx| cx.notify()).detach();
         cx.observe(&hub, |this, _, cx| {
             this.maybe_auto_start(cx);
             this.sync_marker_light(cx);
@@ -121,7 +122,7 @@ impl Wizard {
             size_field: SizeField::Diagonal,
             kind_choice: args.kind,
             power_choice: None,
-            group_choice,
+            screen_groups,
             finding: None,
             manual_size: args.diagonal_in.is_some(),
             reference: None,

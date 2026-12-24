@@ -139,7 +139,7 @@ impl Wizard {
         if matches!(self.cameras, CameraList::Searching) {
             return;
         }
-        if self.camera().is_some() && self.can_continue(cx) {
+        if self.camera().is_some() && self.can_continue() {
             self.auto_start = false;
             self.begin_position(cx);
         } else if matches!(&self.cameras, CameraList::Found(list) if !list.is_empty())

@@ -25,7 +25,6 @@ use self::firmware_state::FirmwareManifestModel;
 use self::pairing::PairingControls;
 use crate::components::firmware_update::FirmwareUpdateManager;
 use crate::components::page::page;
-use crate::components::sensor_settings::OpenScreens;
 use crate::hub::{Hub, HubHandle};
 use crate::screen_groups::ScreenGroups;
 use crate::theme;
@@ -53,8 +52,6 @@ pub(crate) enum DevicesLink {
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum DevicesEvent {
     Accessories,
-    /// Screens, which holds the exposure of each screen group.
-    Screens,
     /// The USB diagnostics in Settings, for a device that doesn't show up here.
     UsbDiagnostics,
 }
@@ -185,12 +182,6 @@ impl DevicesView {
                 cx.new(|cx| ConnectedDeviceRow::new(device, hub, manifest, manager, window, cx));
             // The pairing steps show the row's pairing too.
             cx.observe(&row, |_, _, cx| cx.notify()).detach();
-            cx.subscribe(&row, move |_, _, _: &OpenScreens, cx| {
-                let workspace = cx.global::<WorkspaceHandle>().0.clone();
-                workspace.update(cx, |workspace, cx| workspace.select_device(uuid, cx));
-                cx.emit(DevicesEvent::Screens);
-            })
-            .detach();
             self.rows.insert(uuid, row.clone());
             if reopen == Some(uuid) {
                 row.update(cx, ConnectedDeviceRow::open);

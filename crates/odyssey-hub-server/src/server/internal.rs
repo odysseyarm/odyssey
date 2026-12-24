@@ -8,20 +8,19 @@ use std::sync::Arc;
 
 use nalgebra::{Isometry3, Matrix3, Point2, Point3, Translation3, UnitQuaternion, Vector3};
 use odyssey_hub_common as common;
-use odyssey_hub_common::config::ScreenPlace;
 use odyssey_hub_server_interface::internal_server::Internal;
 use odyssey_hub_server_interface::{
-    ActivateScreenGroupRequest, AimCalibrationRequest, AimFrame, AutoExposureReply, Bond,
-    CancelDonglePairingRequest, CancelPairingRequest, ClearBondRequest, ClearDongleBondsRequest,
-    Device, DongleListReply, EmptyReply, EmptyRequest, ExchangeOtaReply, ExchangeOtaRequest,
-    ExposureState, GroupExposureUndo, ListBondsReply, ListBondsRequest, MarkerOtaReply,
-    MarkerOtaRequest, MarkerView, PairSystemBluetoothReply, PairSystemBluetoothRequest,
-    PlaceScreenReply, PlaceScreenRequest, ReadConfigReply, ReadConfigRequest, RemoveBondRequest,
-    RemoveScreenGroupRequest, SaveScreenGroupReply, SaveScreenGroupRequest, ScreenGroupListReply,
-    ScreenGroupsReply, SetAutoExposureRequest, SetCalibrationExposureRequest, SetDeviceNameRequest,
-    SetTransportModeRequest, ShareGroupExposureReply, SightOffsetReply, StartDonglePairingRequest,
-    StartPairingRequest, SubscribeDongleListRequest, SystemPairingResult, TrackerExposureUndo,
-    TransportModeReply, Vector2, WriteConfigRequest, ZeroRequest, place_screen_request,
+    AimCalibrationRequest, AimFrame, AutoExposureReply, Bond, CancelDonglePairingRequest,
+    CancelPairingRequest, ClearBondRequest, ClearDongleBondsRequest, Device, DongleListReply,
+    EmptyReply, EmptyRequest, ExchangeOtaReply, ExchangeOtaRequest, ExposureState, ListBondsReply,
+    ListBondsRequest, MarkerOtaReply, MarkerOtaRequest, MarkerView, MoveAllTrackersRequest,
+    MoveTrackersRequest, PairSystemBluetoothReply, PairSystemBluetoothRequest, ReadConfigReply,
+    ReadConfigRequest, RemoveBondRequest, RemoveScreenGroupRequest, ScreenGroupChangeReply,
+    ScreenGroupListReply, ScreenGroupsReply, SetAutoExposureRequest, SetCalibrationExposureRequest,
+    SetDeviceNameRequest, SetGroupExposureRequest, SetTrackerExposureRequest,
+    SetTransportModeRequest, SightOffsetReply, StartDonglePairingRequest, StartPairingRequest,
+    SubscribeDongleListRequest, SystemPairingResult, TransportModeReply,
+    UndoScreenGroupChangeRequest, Vector2, WriteConfigRequest, ZeroRequest,
 };
 use tokio::sync::mpsc;
 use tokio_stream::StreamExt as _;
@@ -39,18 +38,10 @@ use super::rpc_error::RpcError;
 use super::service::{ok_empty, request_byte, tracking_event_from_proto};
 use crate::accessories::ResetMarkerModeError;
 use crate::device_tasks::{
-    DeviceTaskMessage, DongleTaskMessage, GroupChoice, SystemPairingOutcome, check_exposure,
+    DeviceTaskMessage, DongleTaskMessage, SystemPairingOutcome, check_exposure,
 };
-use crate::screen_group_store::{screen_powers, wire_list, wire_mode};
-
-fn marker_power(wire: i32) -> Result<odyssey_common::MarkerPower, RpcError> {
-    use odyssey_hub_server_interface::MarkerPower;
-    match MarkerPower::try_from(wire) {
-        Ok(MarkerPower::Low) => Ok(odyssey_common::MarkerPower::Low),
-        Ok(MarkerPower::High) => Ok(odyssey_common::MarkerPower::High),
-        Err(_) => Err(RpcError::InvalidField("marker power")),
-    }
-}
+use crate::look_alikes::calibrated_screens;
+use crate::screen_group_store::wire_list;
 
 fn exposure_preset(
     wire: &odyssey_hub_server_interface::TrackingExposurePreset,
@@ -59,53 +50,6 @@ fn exposure_preset(
         exposure_us: u16::try_from(wire.exposure_us)
             .map_err(|_error| RpcError::InvalidField("exposure"))?,
         gain: u8::try_from(wire.gain).map_err(|_error| RpcError::InvalidField("gain"))?,
-    })
-}
-
-fn wire_preset(
-    preset: common::config::ScreenExposurePreset,
-) -> odyssey_hub_server_interface::TrackingExposurePreset {
-    odyssey_hub_server_interface::TrackingExposurePreset {
-        exposure_us: preset.exposure_us.into(),
-        gain: preset.gain.into(),
-    }
-}
-
-fn wire_undo(before: &common::config::SharedExposure) -> GroupExposureUndo {
-    GroupExposureUndo {
-        group: before.group,
-        preset: before.exposure.map(wire_preset),
-        trackers: before
-            .trackers
-            .iter()
-            .map(|tracker| TrackerExposureUndo {
-                uuid: tracker.uuid.to_vec(),
-                mode: wire_mode(tracker.mode).into(),
-                preset: tracker.preset.map(wire_preset),
-            })
-            .collect(),
-    }
-}
-
-fn shared_exposure(undo: &GroupExposureUndo) -> Result<common::config::SharedExposure, RpcError> {
-    Ok(common::config::SharedExposure {
-        group: undo.group,
-        exposure: undo.preset.as_ref().map(exposure_preset).transpose()?,
-        trackers: undo
-            .trackers
-            .iter()
-            .map(|tracker| {
-                Ok(common::config::ReplacedExposure {
-                    uuid: tracker
-                        .uuid
-                        .as_slice()
-                        .try_into()
-                        .map_err(|_error| RpcError::InvalidField("tracker"))?,
-                    mode: exposure_mode(tracker.mode)?,
-                    preset: tracker.preset.as_ref().map(exposure_preset).transpose()?,
-                })
-            })
-            .collect::<Result<_, RpcError>>()?,
     })
 }
 
@@ -119,49 +63,54 @@ fn exposure_mode(wire: i32) -> Result<common::config::ExposureMode, RpcError> {
     }
 }
 
-fn count<T>(items: impl Iterator<Item = T>) -> u32 {
-    u32::try_from(items.count()).unwrap_or(u32::MAX)
-}
-
-/// Which connected trackers didn't change, and why.
-fn problem(failures: &[([u8; 6], String)]) -> Option<String> {
-    let reasons: Vec<&str> = failures.iter().map(|(_, reason)| reason.as_str()).collect();
-    (!reasons.is_empty())
-        .then(|| format!("Not every connected tracker changed. {}", reasons.join(" ")))
-}
-
 impl HubServer {
-    /// Has each connected tracker take its exposure from where `mode` says. Returns the ones that
-    /// didn't, with their name and why.
-    async fn take_exposures(
-        &self,
-        devices: &[common::device::Device],
-        mode: impl Fn([u8; 6]) -> common::config::ExposureMode,
-    ) -> Vec<([u8; 6], String)> {
-        let changes = devices.iter().map(|device| {
-            let mode = mode(device.uuid);
-            async move {
-                let task = self.device_task("take_exposures", device.uuid)?;
-                task.request(|reply| DeviceTaskMessage::SetExposureMode { mode, reply })
-                    .await
-            }
+    /// Brings every connected tracker in line with its group. A tracker that can't follow right
+    /// now doesn't stop the others.
+    async fn follow_groups(&self) -> Result<(), RpcError> {
+        let devices = self.device_list.snapshot();
+        let changes = devices.iter().map(|device| async move {
+            let task = self.device_task("follow_groups", device.uuid)?;
+            task.request(|reply| DeviceTaskMessage::FollowScreenGroup { reply })
+                .await
         });
-        futures::future::join_all(changes)
+        let reasons: Vec<String> = futures::future::join_all(changes)
             .await
             .into_iter()
-            .zip(devices)
+            .zip(&devices)
             .filter_map(|(changed, device)| {
                 let error: RpcError = changed.err()?;
-                Some((device.uuid, format!("{}: {error}", device.name())))
+                Some(format!("{}: {error}", device.name()))
             })
-            .collect()
+            .collect();
+        if reasons.is_empty() {
+            return Ok(());
+        }
+        Err(RpcError::TaskFailed(format!(
+            "Not every connected tracker changed. {}",
+            reasons.join(" ")
+        )))
+    }
+
+    /// Has the connected trackers follow a change to the groups that is already made and saved.
+    async fn changed_groups(
+        &self,
+        group: u32,
+        change: u64,
+    ) -> Result<ScreenGroupChangeReply, RpcError> {
+        self.save_screen_groups().await?;
+        let problem = self.follow_groups().await.err();
+        Ok(ScreenGroupChangeReply {
+            group,
+            change,
+            problem: problem.map(|error| error.to_string()),
+        })
     }
 
     async fn save_screen_groups(&self) -> Result<(), RpcError> {
         self.screen_groups.save().await.map_err(|error| {
             tracing::warn!(%error, "Could not save the screen groups");
             RpcError::TaskFailed(
-                "The groups changed, but Odyssey couldn't save them for next time. Make the change again to retry.".into(),
+                "The change is made, but Odyssey couldn't save it for next time. Make it again to retry.".into(),
             )
         })
     }
@@ -261,23 +210,50 @@ impl Internal for HubServer {
         Ok(Response::new(Box::pin(WatchStream::new(groups).map(Ok))))
     }
 
-    async fn activate_screen_group(
+    async fn move_all_trackers(
         &self,
-        request: tonic::Request<ActivateScreenGroupRequest>,
-    ) -> Result<Response<EmptyReply>, Status> {
+        request: tonic::Request<MoveAllTrackersRequest>,
+    ) -> Result<Response<ScreenGroupChangeReply>, Status> {
+        let group = request.into_inner().group;
+        let screens = calibrated_screens(&self.screen_calibrations.load());
+        let ((), change) = self
+            .screen_groups
+            .change(|groups| groups.move_all(group, &screens))
+            .map_err(|error| Status::failed_precondition(error.to_string()))?;
+        Ok(Response::new(self.changed_groups(group, change).await?))
+    }
+
+    async fn move_trackers(
+        &self,
+        request: tonic::Request<MoveTrackersRequest>,
+    ) -> Result<Response<ScreenGroupChangeReply>, Status> {
         let request = request.into_inner();
-        let choice = match request.group {
-            Some(id) => GroupChoice::Id(id),
-            None => GroupChoice::Power(marker_power(request.power)?),
-        };
-        let preset = request.preset.as_ref().map(exposure_preset).transpose()?;
-        let task = self.device_task("activate_screen_group", requested_uuid(request.device)?)?;
-        task.request(|reply| DeviceTaskMessage::ActivateScreenGroup {
-            choice,
-            preset,
-            reply,
-        })
-        .await?;
+        let trackers = request
+            .trackers
+            .iter()
+            .map(|uuid| uuid_from_bytes(uuid))
+            .collect::<Result<Vec<_>, _>>()?;
+        if trackers.is_empty() {
+            return Err(RpcError::InvalidField("trackers").into());
+        }
+        let screens = calibrated_screens(&self.screen_calibrations.load());
+        let ((), change) = self
+            .screen_groups
+            .change(|groups| groups.move_trackers(&trackers, request.group, &screens))
+            .map_err(|error| Status::failed_precondition(error.to_string()))?;
+        Ok(Response::new(
+            self.changed_groups(request.group, change).await?,
+        ))
+    }
+
+    async fn check_screens(
+        &self,
+        request: tonic::Request<Device>,
+    ) -> Result<Response<EmptyReply>, Status> {
+        let task =
+            self.device_task("check_screens", requested_uuid(Some(request.into_inner()))?)?;
+        task.request(|reply| DeviceTaskMessage::FollowScreenGroup { reply })
+            .await?;
         Ok(ok_empty())
     }
 
@@ -292,7 +268,13 @@ impl Internal for HubServer {
         tokio::spawn(async move {
             let mut sent = None;
             loop {
-                let list = wire_list(&groups.borrow_and_update(), &calibrations.load());
+                let (current, screens) = (
+                    Arc::clone(&groups.borrow_and_update()),
+                    calibrations.load_full(),
+                );
+                // Finding out which marker to move takes a while.
+                let list = tokio::task::spawn_blocking(move || wire_list(&current, &screens));
+                let Ok(list) = list.await else { break };
                 if sent.as_ref() != Some(&list) {
                     if tx.send(Ok(list.clone())).await.is_err() {
                         break;
@@ -311,81 +293,28 @@ impl Internal for HubServer {
         Ok(Response::new(ReceiverStream::new(rx)))
     }
 
-    async fn save_screen_group(
-        &self,
-        request: tonic::Request<SaveScreenGroupRequest>,
-    ) -> Result<Response<SaveScreenGroupReply>, Status> {
-        let request = request.into_inner();
-        let power = marker_power(request.power)?;
-        let chosen = request
-            .screen_ids
-            .iter()
-            .map(|id| u8::try_from(*id).map_err(|_error| RpcError::InvalidField("screen id")))
-            .collect::<Result<Vec<_>, _>>()?;
-        let screens = screen_powers(&self.screen_calibrations.load());
-        let id = self
-            .screen_groups
-            .edit(|groups| groups.save_group(request.id, &request.name, power, &chosen, &screens))
-            .map_err(|error| Status::failed_precondition(error.to_string()))?;
-        self.save_screen_groups().await?;
-        Ok(Response::new(SaveScreenGroupReply { id }))
-    }
-
-    async fn place_screen(
-        &self,
-        request: tonic::Request<PlaceScreenRequest>,
-    ) -> Result<Response<PlaceScreenReply>, Status> {
-        let request = request.into_inner();
-        let power = marker_power(request.power)?;
-        let screen = request_byte(
-            request.screen_id,
-            odyssey_common::MAX_SCREEN_ID,
-            "screen_id",
-        )?;
-        let mut screens = screen_powers(&self.screen_calibrations.load());
-        if !screens.contains(&(screen, power))
-            && let Ok(dir) = odyssey_hub_common::config::screens_dir()
-        {
-            // Desktop writes an automatic calibration to disk itself, and this can come before the
-            // watcher sees it.
-            crate::screen_watch::reload(&dir, &self.screen_calibrations).await;
-            screens = screen_powers(&self.screen_calibrations.load());
-        }
-        let to = request.to.as_ref().map(|to| match to {
-            place_screen_request::To::Group(id) => ScreenPlace::Group(*id),
-            place_screen_request::To::NewGroup(name) => ScreenPlace::New(name),
-        });
-        let group = self
-            .screen_groups
-            .edit(|groups| groups.place_screen(screen, request.from, to, &screens))
-            .map_err(|error| Status::failed_precondition(error.to_string()))?;
-        self.save_screen_groups().await?;
-        Ok(Response::new(PlaceScreenReply { group }))
-    }
-
     async fn remove_screen_group(
         &self,
         request: tonic::Request<RemoveScreenGroupRequest>,
-    ) -> Result<Response<EmptyReply>, Status> {
+    ) -> Result<Response<ScreenGroupChangeReply>, Status> {
         let id = request.into_inner().id;
-        let screens = screen_powers(&self.screen_calibrations.load());
-        self.screen_groups
-            .remove(id, &screens)
+        let screens = calibrated_screens(&self.screen_calibrations.load());
+        let ((), change) = self
+            .screen_groups
+            .change(|groups| groups.remove_group(id, &screens))
             .map_err(|error| Status::failed_precondition(error.to_string()))?;
-        self.save_screen_groups().await?;
-        Ok(ok_empty())
+        Ok(Response::new(self.changed_groups(id, change).await?))
     }
 
-    async fn undo_remove_screen_group(
+    async fn undo_screen_group_change(
         &self,
-        request: tonic::Request<RemoveScreenGroupRequest>,
+        request: tonic::Request<UndoScreenGroupChangeRequest>,
     ) -> Result<Response<EmptyReply>, Status> {
-        let id = request.into_inner().id;
-        let screens = screen_powers(&self.screen_calibrations.load());
         self.screen_groups
-            .undo_remove(id, &screens)
+            .undo(request.into_inner().change)
             .map_err(|error| Status::failed_precondition(error.to_string()))?;
         self.save_screen_groups().await?;
+        self.follow_groups().await?;
         Ok(ok_empty())
     }
 
@@ -411,80 +340,32 @@ impl Internal for HubServer {
         Ok(ok_empty())
     }
 
-    async fn share_group_exposure(
+    async fn set_tracker_exposure(
         &self,
-        request: tonic::Request<odyssey_hub_server_interface::ShareGroupExposureRequest>,
-    ) -> Result<Response<ShareGroupExposureReply>, Status> {
+        request: tonic::Request<SetTrackerExposureRequest>,
+    ) -> Result<Response<EmptyReply>, Status> {
+        let request = request.into_inner();
+        let preset = exposure_preset(&request.preset.ok_or(RpcError::InvalidField("exposure"))?)?;
+        let task = self.device_task("set_tracker_exposure", requested_uuid(request.device)?)?;
+        task.request(|reply| DeviceTaskMessage::SetOwnExposure { preset, reply })
+            .await?;
+        Ok(ok_empty())
+    }
+
+    async fn set_group_exposure(
+        &self,
+        request: tonic::Request<SetGroupExposureRequest>,
+    ) -> Result<Response<EmptyReply>, Status> {
         let request = request.into_inner();
         let preset = exposure_preset(&request.preset.ok_or(RpcError::InvalidField("exposure"))?)?;
         check_exposure(preset).map_err(Status::invalid_argument)?;
-        let screens = screen_powers(&self.screen_calibrations.load());
-        let connected = self.device_list.snapshot();
-        let is_connected = |uuid| connected.iter().any(|device| device.uuid == uuid);
-        // A connected tracker's task changes its own choice below, once the tracker took it.
-        let before = self
-            .screen_groups
-            .edit(|groups| {
-                groups.share_exposure(request.group, preset, &screens, |uuid| !is_connected(uuid))
-            })
-            .map_err(|error| Status::failed_precondition(error.to_string()))?;
-        self.save_screen_groups().await?;
-        let failures = self
-            .take_exposures(&connected, |_uuid| common::config::ExposureMode::Group)
-            .await;
-        let switched = || {
-            before
-                .trackers
-                .iter()
-                .filter(|tracker| tracker.mode != common::config::ExposureMode::Group)
-                .filter(|tracker| failures.iter().all(|(uuid, _)| *uuid != tracker.uuid))
-        };
-        Ok(Response::new(ShareGroupExposureReply {
-            switched: count(switched()),
-            switched_offline: count(switched().filter(|tracker| !is_connected(tracker.uuid))),
-            problem: problem(&failures),
-            undo: Some(wire_undo(&before)),
-        }))
-    }
-
-    async fn undo_share_group_exposure(
-        &self,
-        request: tonic::Request<GroupExposureUndo>,
-    ) -> Result<Response<EmptyReply>, Status> {
-        let before = shared_exposure(&request.into_inner())?;
-        let screens = screen_powers(&self.screen_calibrations.load());
-        let connected = self.device_list.snapshot();
+        let screens = calibrated_screens(&self.screen_calibrations.load());
         self.screen_groups
-            .edit(|groups| {
-                groups.unshare_exposure(&before, &screens, |uuid| {
-                    !connected.iter().any(|device| device.uuid == uuid)
-                })
-            })
+            .edit(|groups| groups.set_exposure(request.group, preset, &screens))
             .map_err(|error| Status::failed_precondition(error.to_string()))?;
         self.save_screen_groups().await?;
-        // A tracker whose choice changed since keeps it, so only the ones on their group's follow.
-        let groups = self.screen_groups.current();
-        let followers: Vec<_> = connected
-            .into_iter()
-            .filter(|device| {
-                groups
-                    .tracker(device.uuid)
-                    .is_none_or(|tracker| tracker.exposure == common::config::ExposureMode::Group)
-            })
-            .collect();
-        let failures = self
-            .take_exposures(&followers, |uuid| {
-                before
-                    .trackers
-                    .iter()
-                    .find(|tracker| tracker.uuid == uuid)
-                    .map_or(common::config::ExposureMode::Group, |tracker| tracker.mode)
-            })
-            .await;
-        match problem(&failures) {
-            Some(problem) => Err(Status::failed_precondition(problem)),
-            None => Ok(ok_empty()),
-        }
+        self.follow_groups().await?;
+        Ok(ok_empty())
     }
 
     async fn hold_calibration_exposure(
