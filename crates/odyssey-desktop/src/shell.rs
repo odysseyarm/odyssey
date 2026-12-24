@@ -321,19 +321,30 @@ fn apply_appearance(window: &mut Window, cx: &mut App) {
 impl Render for Shell {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = &theme::palette(cx);
+        let hub = cx.global::<HubHandle>().0.read(cx);
+        let look_alikes = hub
+            .screens
+            .as_ref()
+            .is_some_and(|screens| !screens.look_alikes.is_empty());
         let links = Page::ALL.into_iter().fold(
             div().flex().flex_col().gap_1().text_sm(),
             |links, (label, page)| {
                 let active = self.page == page;
+                let attention = page == Page::Screens && look_alikes;
                 links.child(
                     div()
                         .id(label)
                         .test_support()
                         .role(gpui::Role::Button)
-                        .aria_label(label)
+                        .aria_label(if attention {
+                            format!("{label}, needs attention")
+                        } else {
+                            label.to_owned()
+                        })
                         .aria_selected(active)
                         .flex()
                         .items_center()
+                        .justify_between()
                         .px_3()
                         .py_2()
                         .rounded(px(RADIUS))
@@ -354,7 +365,14 @@ impl Render for Shell {
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.navigate(page, window, cx);
                         }))
-                        .child(label),
+                        .child(label)
+                        .when(attention, |link| {
+                            link.child(views::look_alikes::warning_mark(
+                                "screens-attention",
+                                "Two screens look the same to your trackers. Open Screens to see which marker to move.",
+                                palette,
+                            ))
+                        }),
                 )
             },
         );

@@ -1,10 +1,11 @@
 //! The hub's screen groups as the pages see them, and the changes a page can ask for.
 //!
-//! A group is one screen, or several that are played on together. The groups and their exposure
-//! arrive without a tracker. Which group a tracker is in, and which screens its camera has seen,
-//! come from that tracker.
+//! A group is the screens that a tracker can aim at without being moved. The groups and their
+//! exposure arrive without a tracker. Which group a tracker is in, and which screens its camera has
+//! seen, come from that tracker.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 use futures::StreamExt as _;
@@ -13,8 +14,8 @@ use odyssey_common::MarkerPower;
 use odyssey_hub_client::client::{Client, DeviceClient, RpcError};
 use odyssey_hub_common::config::screens_label;
 use odyssey_hub_server_interface::{
-    self as wire, ExposureMode, ScreenGroup, ScreenGroupChangeReply, ScreenGroupListReply,
-    ScreenGroupsReply, TrackingExposurePreset,
+    self as wire, CalibratedScreen, ExposureMode, LookAlike, ScreenGroup, ScreenGroupChangeReply,
+    ScreenGroupListReply, ScreenGroupsReply, TrackingExposurePreset,
 };
 use tokio::sync::mpsc;
 
@@ -80,8 +81,7 @@ impl EventEmitter<Changed> for ScreenGroups {}
 pub(crate) struct ScreenGroups {
     hub: Entity<Hub>,
     workspace: Entity<Workspace>,
-    list: Option<ScreenGroupListReply>,
-    list_stream: Option<Task<()>>,
+    list: Option<Arc<ScreenGroupListReply>>,
     /// The selected tracker, while it is connected.
     tracker: Option<[u8; 6]>,
     /// Every connected tracker's view of the groups.
@@ -115,16 +115,8 @@ pub(crate) struct Done {
 pub(crate) enum Did {
     /// These connected trackers came to the group.
     Moved(Vec<[u8; 6]>),
-    /// The group has screens it didn't have, and there are several now.
-    Grouped,
-    /// The group has another name or fewer screens.
-    Saved,
-    /// The group with this name and these screens is gone.
-    Removed {
-        name: String,
-        screens: Vec<u8>,
-        had_trackers: bool,
-    },
+    /// Odyssey decides again where the screens of the group with this name go.
+    Automatic { name: String, screens: Vec<u8> },
 }
 
 /// Stops the stream's reader when the page that follows it goes away.
@@ -176,7 +168,6 @@ impl ScreenGroups {
             hub,
             workspace,
             list: None,
-            list_stream: None,
             tracker: None,
             views: BTreeMap::new(),
             error: None,
@@ -205,6 +196,26 @@ impl ScreenGroups {
                 })
                 .collect(),
         )
+    }
+
+    /// A calibrated screen with its markers, to draw it.
+    pub(crate) fn screen(&self, id: u32) -> Option<&CalibratedScreen> {
+        let screens = &self.list.as_ref()?.screens;
+        screens.iter().find(|screen| screen.id == id)
+    }
+
+    /// The screens that need a marker moved before a tracker can use all of them.
+    pub(crate) fn look_alikes(&self) -> &[LookAlike] {
+        self.list.as_ref().map_or(&[], |list| &list.look_alikes)
+    }
+
+    /// The first screen that this one looks like, whichever of the two has to change.
+    pub(crate) fn looks_like(&self, screen: u8) -> Option<u32> {
+        let screen = u32::from(screen);
+        self.look_alikes().iter().find_map(|found| {
+            let mut pair = [(found.screen, found.like), (found.like, found.screen)].into_iter();
+            pair.find(|(one, _)| *one == screen).map(|(_, other)| other)
+        })
     }
 
     /// The selected tracker's view of the groups, while it is connected.
@@ -310,12 +321,8 @@ impl ScreenGroups {
     }
 
     fn sync(&mut self, cx: &mut Context<Self>) {
-        if self.list_stream.is_none()
-            && let Some(client) = self.hub.read(cx).client()
-        {
-            self.follow_list(client, cx);
-        }
         let hub = self.hub.read(cx);
+        self.list.clone_from(&hub.screens);
         let connected: Vec<([u8; 6], DeviceClient)> =
             hub.client.as_ref().map_or_else(Vec::new, |client| {
                 hub.devices
@@ -340,24 +347,6 @@ impl ScreenGroups {
             self.error = None;
         }
         cx.notify();
-    }
-
-    fn follow_list(&mut self, client: Client, cx: &mut Context<Self>) {
-        self.list_stream = Some(cx.spawn(async move |this, cx| {
-            let (_reader, mut receive) =
-                follow(async move { client.subscribe_screen_group_list().await });
-            while let Some(list) = receive.recv().await {
-                let update = this.update(cx, |this, cx| {
-                    this.list = Some(list);
-                    cx.notify();
-                });
-                if update.is_err() {
-                    return;
-                }
-            }
-            // The hub's next change of any kind means it is back.
-            let _ = this.update(cx, |this, _| this.list_stream = None);
-        }));
     }
 
     fn follow_tracker(uuid: [u8; 6], device: DeviceClient, cx: &mut Context<Self>) -> Task<()> {
@@ -389,22 +378,6 @@ impl ScreenGroups {
     pub(crate) fn retry(&mut self, cx: &mut Context<Self>) {
         self.views.retain(|_, view| !view.failed);
         self.sync(cx);
-    }
-
-    /// Puts the screens of two groups together. A group that has several already takes the others in.
-    pub(crate) fn join(&mut self, first: u32, second: u32, cx: &mut Context<Self>) {
-        let Some((first, second)) = self.group(first).zip(self.group(second)) else {
-            return;
-        };
-        let (id, name) = [first, second]
-            .into_iter()
-            .find(|group| group.screen_ids.len() > 1)
-            .map_or((None, String::new()), |group| {
-                (Some(group.id), given_name(group).unwrap_or_default().into())
-            });
-        let mut screens = screens_of(first);
-        screens.extend(screens_of(second));
-        self.save(id, name, screens, cx);
     }
 
     /// Makes one change at a time. The last one can be undone, so what an earlier one did is
@@ -452,8 +425,8 @@ impl ScreenGroups {
     pub(crate) fn done_at(&self) -> Option<u32> {
         let done = self.done.as_ref()?;
         let group = match &done.what {
-            Did::Removed { screens, .. } => self.group_with(*screens.first()?),
-            _ => self.group(done.group),
+            Did::Automatic { screens, .. } => self.group_with(*screens.first()?),
+            Did::Moved(_) => self.group(done.group),
         };
         group.map(|group| group.id)
     }
@@ -488,15 +461,38 @@ impl ScreenGroups {
 
     /// Moves the selected tracker to `group`. The others stay.
     pub(crate) fn move_selected(&mut self, group: u32, cx: &mut Context<Self>) {
-        if let Some((client, tracker)) = self.hub.read(cx).client().zip(self.tracker) {
+        if let Some(tracker) = self.tracker {
+            self.move_trackers(vec![tracker], group, cx);
+        }
+    }
+
+    /// Moves these trackers to `group`. The others stay.
+    pub(crate) fn move_trackers(
+        &mut self,
+        trackers: Vec<[u8; 6]>,
+        group: u32,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(client) = self.hub.read(cx).client() {
             self.change(
                 async move {
-                    let reply = client.move_trackers(&[tracker], group).await?;
-                    Ok(Some(Done::new(Did::Moved(vec![tracker]), reply)))
+                    let reply = client.move_trackers(&trackers, group).await?;
+                    Ok(Some(Done::new(Did::Moved(trackers), reply)))
                 },
                 cx,
             );
         }
+    }
+
+    /// The connected trackers that can't aim at `screen` where they are.
+    pub(crate) fn elsewhere(&self, screen: u8) -> Vec<[u8; 6]> {
+        self.views()
+            .filter(|(_, reply)| {
+                let group = reply.active_group.and_then(|id| self.group(id));
+                !group.is_some_and(|group| has_screen(group, screen))
+            })
+            .map(|(uuid, _)| uuid)
+            .collect()
     }
 
     /// Has these trackers take their exposure from their group again.
@@ -555,45 +551,14 @@ impl ScreenGroups {
         }
     }
 
-    /// Puts `screens` together in a new group when `id` is `None`, and otherwise changes that one.
-    pub(crate) fn save(
-        &mut self,
-        id: Option<u32>,
-        name: String,
-        screens: Vec<u8>,
-        cx: &mut Context<Self>,
-    ) {
-        let before = id.and_then(|id| self.group(id)).map(screens_of);
-        let joined = screens.iter().any(|screen| {
-            before
-                .as_ref()
-                .is_none_or(|before| !before.contains(screen))
-        });
-        let what = if joined && screens.len() > 1 {
-            Did::Grouped
-        } else {
-            Did::Saved
-        };
-        if let Some(client) = self.hub.read(cx).client() {
-            self.change(
-                async move {
-                    let reply = client.save_screen_group(id, name, &screens).await?;
-                    Ok(Some(Done::new(what, reply)))
-                },
-                cx,
-            );
-        }
-    }
-
-    /// Takes a group apart. Its screens are on their own again.
-    pub(crate) fn remove(&mut self, id: u32, cx: &mut Context<Self>) {
+    /// Lets Odyssey decide again where the screens of a group go that someone made.
+    pub(crate) fn make_automatic(&mut self, id: u32, cx: &mut Context<Self>) {
         let Some(group) = self.group(id) else {
             return;
         };
-        let what = Did::Removed {
+        let what = Did::Automatic {
             name: group.name.clone(),
             screens: screens_of(group),
-            had_trackers: self.trackers_in(id).next().is_some(),
         };
         if let Some(client) = self.hub.read(cx).client() {
             self.change(

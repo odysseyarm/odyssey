@@ -348,33 +348,6 @@ impl Client {
         Ok(stream.map(|reply| reply.map_err(Into::into)))
     }
 
-    /// Puts calibrated screens together in a new group when `id` is `None`, and otherwise renames
-    /// that group and replaces its screens. An empty name shows the screens' numbers. A screen that
-    /// joins leaves its other groups and brings their trackers when it was the last one there.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the hub refuses the name or a screen, or can't save the groups.
-    ///
-    /// Since: Unreleased.
-    pub async fn save_screen_group(
-        &self,
-        id: Option<u32>,
-        name: String,
-        screens: &[u8],
-    ) -> Result<proto::ScreenGroupChangeReply, RpcError> {
-        let reply = self
-            .internal
-            .clone()
-            .save_screen_group(proto::SaveScreenGroupRequest {
-                id,
-                name,
-                screen_ids: screens.iter().copied().map(u32::from).collect(),
-            })
-            .await?;
-        Ok(reply.into_inner())
-    }
-
     /// Moves every tracker to `group`, connected or not. New trackers start there too.
     ///
     /// # Errors
@@ -443,12 +416,12 @@ impl Client {
         Ok(reply.into_inner())
     }
 
-    /// Takes a screen group apart. Its screens keep their calibration and get their own groups, and
-    /// its trackers go to the first one.
+    /// Lets the hub decide again where the screens of a group go that someone made. Its trackers
+    /// stay on its first screen.
     ///
     /// # Errors
     ///
-    /// Returns an error if the group doesn't exist, or the hub can't save the groups.
+    /// Returns an error if nobody made the group, it is gone, or the hub can't save the groups.
     ///
     /// Since: Unreleased.
     pub async fn remove_screen_group(

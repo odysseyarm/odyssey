@@ -18,7 +18,7 @@ use crate::hexkeymap::HexKeyMapN;
 mod screen_groups;
 
 pub use screen_groups::{
-    Arrangement, SCREEN_GROUP_NAME_MAX, ScreenGroup, ScreenGroupError, ScreenGroups, ScreenPower,
+    Arrangement, CalibratedScreens, ScreenGroup, ScreenGroupError, ScreenGroups, ScreenPower,
     TrackerGroups, screens_label,
 };
 
@@ -919,10 +919,10 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("odyssey-ui-state-rt-{}", std::process::id()));
         let path = dir.join("nested").join("ui_state.json");
         let mut screen_groups = ScreenGroups::default();
-        let screens = [(0, odyssey_common::MarkerPower::High)];
-        let group = screen_groups
-            .save_group(None, "Bay 1", &[0], &screens)
-            .unwrap();
+        let screens =
+            CalibratedScreens::new(vec![(0, odyssey_common::MarkerPower::High)], Vec::new());
+        screen_groups.keep_up(&screens);
+        let group = screen_groups.start().unwrap();
         screen_groups
             .set_exposure(
                 group,
@@ -930,7 +930,7 @@ mod tests {
                     exposure_us: 200,
                     gain: 4,
                 },
-                &[],
+                &screens,
             )
             .unwrap();
         let mut tracker = TrackerGroups::new([7; 6]);
@@ -1010,7 +1010,7 @@ mod tests {
         let group = state.screen_groups.start();
         let exposure = state
             .screen_groups
-            .resolved(&[])
+            .resolved(&CalibratedScreens::default())
             .iter()
             .find(|saved| Some(saved.id) == group)
             .and_then(|saved| saved.exposure);

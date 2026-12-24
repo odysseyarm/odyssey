@@ -15,13 +15,12 @@ use odyssey_hub_server_interface::{
     EmptyReply, EmptyRequest, ExchangeOtaReply, ExchangeOtaRequest, ExposureState, ListBondsReply,
     ListBondsRequest, MarkerOtaReply, MarkerOtaRequest, MarkerView, MoveAllTrackersRequest,
     MoveTrackersRequest, PairSystemBluetoothReply, PairSystemBluetoothRequest, ReadConfigReply,
-    ReadConfigRequest, RemoveBondRequest, RemoveScreenGroupRequest, SaveScreenGroupRequest,
-    ScreenGroupChangeReply, ScreenGroupListReply, ScreenGroupsReply, SetAutoExposureRequest,
-    SetCalibrationExposureRequest, SetDeviceNameRequest, SetGroupExposureRequest,
-    SetTrackerExposureRequest, SetTransportModeRequest, SightOffsetReply,
-    StartDonglePairingRequest, StartPairingRequest, SubscribeDongleListRequest,
-    SystemPairingResult, TransportModeReply, UndoScreenGroupChangeRequest, Vector2,
-    WriteConfigRequest, ZeroRequest,
+    ReadConfigRequest, RemoveBondRequest, RemoveScreenGroupRequest, ScreenGroupChangeReply,
+    ScreenGroupListReply, ScreenGroupsReply, SetAutoExposureRequest, SetCalibrationExposureRequest,
+    SetDeviceNameRequest, SetGroupExposureRequest, SetTrackerExposureRequest,
+    SetTransportModeRequest, SightOffsetReply, StartDonglePairingRequest, StartPairingRequest,
+    SubscribeDongleListRequest, SystemPairingResult, TransportModeReply,
+    UndoScreenGroupChangeRequest, Vector2, WriteConfigRequest, ZeroRequest,
 };
 use tokio::sync::mpsc;
 use tokio_stream::StreamExt as _;
@@ -41,7 +40,8 @@ use crate::accessories::ResetMarkerModeError;
 use crate::device_tasks::{
     DeviceTaskMessage, DongleTaskMessage, SystemPairingOutcome, check_exposure,
 };
-use crate::screen_group_store::{screen_powers, wire_list};
+use crate::look_alikes::calibrated_screens;
+use crate::screen_group_store::wire_list;
 
 fn exposure_preset(
     wire: &odyssey_hub_server_interface::TrackingExposurePreset,
@@ -215,7 +215,7 @@ impl Internal for HubServer {
         request: tonic::Request<MoveAllTrackersRequest>,
     ) -> Result<Response<ScreenGroupChangeReply>, Status> {
         let group = request.into_inner().group;
-        let screens = screen_powers(&self.screen_calibrations.load());
+        let screens = calibrated_screens(&self.screen_calibrations.load());
         let ((), change) = self
             .screen_groups
             .change(|groups| groups.move_all(group, &screens))
@@ -236,7 +236,7 @@ impl Internal for HubServer {
         if trackers.is_empty() {
             return Err(RpcError::InvalidField("trackers").into());
         }
-        let screens = screen_powers(&self.screen_calibrations.load());
+        let screens = calibrated_screens(&self.screen_calibrations.load());
         let ((), change) = self
             .screen_groups
             .change(|groups| groups.move_trackers(&trackers, request.group, &screens))
@@ -268,7 +268,13 @@ impl Internal for HubServer {
         tokio::spawn(async move {
             let mut sent = None;
             loop {
-                let list = wire_list(&groups.borrow_and_update(), &calibrations.load());
+                let (current, screens) = (
+                    Arc::clone(&groups.borrow_and_update()),
+                    calibrations.load_full(),
+                );
+                // Finding out which marker to move takes a while.
+                let list = tokio::task::spawn_blocking(move || wire_list(&current, &screens));
+                let Ok(list) = list.await else { break };
                 if sent.as_ref() != Some(&list) {
                     if tx.send(Ok(list.clone())).await.is_err() {
                         break;
@@ -287,30 +293,12 @@ impl Internal for HubServer {
         Ok(Response::new(ReceiverStream::new(rx)))
     }
 
-    async fn save_screen_group(
-        &self,
-        request: tonic::Request<SaveScreenGroupRequest>,
-    ) -> Result<Response<ScreenGroupChangeReply>, Status> {
-        let request = request.into_inner();
-        let chosen = request
-            .screen_ids
-            .iter()
-            .map(|id| u8::try_from(*id).map_err(|_error| RpcError::InvalidField("screen id")))
-            .collect::<Result<Vec<_>, _>>()?;
-        let screens = screen_powers(&self.screen_calibrations.load());
-        let (group, change) = self
-            .screen_groups
-            .change(|groups| groups.save_group(request.id, &request.name, &chosen, &screens))
-            .map_err(|error| Status::failed_precondition(error.to_string()))?;
-        Ok(Response::new(self.changed_groups(group, change).await?))
-    }
-
     async fn remove_screen_group(
         &self,
         request: tonic::Request<RemoveScreenGroupRequest>,
     ) -> Result<Response<ScreenGroupChangeReply>, Status> {
         let id = request.into_inner().id;
-        let screens = screen_powers(&self.screen_calibrations.load());
+        let screens = calibrated_screens(&self.screen_calibrations.load());
         let ((), change) = self
             .screen_groups
             .change(|groups| groups.remove_group(id, &screens))
@@ -371,7 +359,7 @@ impl Internal for HubServer {
         let request = request.into_inner();
         let preset = exposure_preset(&request.preset.ok_or(RpcError::InvalidField("exposure"))?)?;
         check_exposure(preset).map_err(Status::invalid_argument)?;
-        let screens = screen_powers(&self.screen_calibrations.load());
+        let screens = calibrated_screens(&self.screen_calibrations.load());
         self.screen_groups
             .edit(|groups| groups.set_exposure(request.group, preset, &screens))
             .map_err(|error| Status::failed_precondition(error.to_string()))?;

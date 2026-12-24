@@ -1,5 +1,5 @@
-//! The UI's connection to the hub server: the device, dongle and accessory lists, battery states,
-//! and impact and pairing events.
+//! The UI's connection to the hub server: the device, dongle, accessory and screen lists, battery
+//! states, and impact and pairing events.
 //!
 //! A tokio follower dials the server once it listens, subscribes to every stream, and forwards
 //! changes to the [`Hub`] entity, dialling again whenever a session ends. Impact and pairing
@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use std::convert::Infallible;
 use std::fmt;
 use std::pin::pin;
+use std::sync::Arc;
 use std::time::Duration;
 
 use backon::{ConstantBuilder, Retryable as _};
@@ -21,6 +22,7 @@ use odyssey_hub_common::accessory::{
 };
 use odyssey_hub_common::device::Device;
 use odyssey_hub_common::events as oe;
+use odyssey_hub_server_interface::ScreenGroupListReply;
 use tokio::sync::{broadcast, mpsc, watch};
 
 use crate::runtime;
@@ -43,6 +45,8 @@ pub(crate) struct Hub {
     /// Configured accessories with their names and types.
     pub accessories: AccessoryMap,
     pub accessory_radio_error: Option<String>,
+    /// The calibrated screens and which go together. `None` until the hub has said.
+    pub screens: Option<Arc<ScreenGroupListReply>>,
     /// Most recent battery state (percent, charging) per device UUID.
     pub battery_states: HashMap<[u8; 6], (u8, bool)>,
     impact_events: broadcast::Sender<(Device, oe::ImpactEvent)>,
@@ -63,6 +67,7 @@ enum StreamKind {
     DongleList,
     AccessoryRadios,
     AccessoryMap,
+    Screens,
     Events,
 }
 
@@ -73,6 +78,7 @@ impl fmt::Display for StreamKind {
             Self::DongleList => "dongle list",
             Self::AccessoryRadios => "accessory radios",
             Self::AccessoryMap => "accessory map",
+            Self::Screens => "screen list",
             Self::Events => "event",
         })
     }
@@ -85,6 +91,7 @@ enum HubUpdate {
     Dongles(Result<Vec<DongleInfo>, RpcError>),
     Accessories(Result<AccessoryMap, RpcError>),
     AccessoryRadios(Result<Vec<AccessoryRadioInfo>, RpcError>),
+    Screens(Result<ScreenGroupListReply, RpcError>),
     Event(Result<Box<oe::Event>, RpcError>),
     /// A stream ran dry. `Merge` keeps polling the others after one ends, so
     /// the end has to be an item of its own for the session to notice it.
@@ -117,6 +124,7 @@ enum Change {
     Dongles(Vec<DongleInfo>),
     Accessories(AccessoryMap),
     AccessoryRadios(Vec<AccessoryRadioInfo>),
+    Screens(ScreenGroupListReply),
     /// The only device event that changes model state. The rest go over the
     /// broadcast channels so the UI is not woken at IMU rate.
     Battery {
@@ -144,6 +152,7 @@ fn merged_updates(
     dongles: impl Stream<Item = Result<Vec<DongleInfo>, RpcError>>,
     radios: impl Stream<Item = Result<Vec<AccessoryRadioInfo>, RpcError>>,
     accessories: impl Stream<Item = Result<AccessoryMap, RpcError>>,
+    screens: impl Stream<Item = Result<ScreenGroupListReply, RpcError>>,
     events: impl Stream<Item = Result<oe::Event, RpcError>>,
 ) -> impl Stream<Item = HubUpdate> {
     (
@@ -159,6 +168,7 @@ fn merged_updates(
             StreamKind::AccessoryMap,
             HubUpdate::Accessories,
         ),
+        tagged(screens, StreamKind::Screens, HubUpdate::Screens),
         tagged(events, StreamKind::Events, |event| {
             HubUpdate::Event(event.map(Box::new))
         }),
@@ -191,6 +201,10 @@ async fn connect() -> eros::Result<(Client, Subscriptions<impl Stream<Item = Hub
         client.subscribe_accessory_map().await,
         "Failed to subscribe to accessory map",
     )?;
+    let screens = eros::Context::context(
+        client.subscribe_screen_group_list().await,
+        "Failed to subscribe to the screen list",
+    )?;
     let events = eros::Context::context(
         client.subscribe_events_passive().await,
         "Failed to subscribe to events",
@@ -200,7 +214,7 @@ async fn connect() -> eros::Result<(Client, Subscriptions<impl Stream<Item = Hub
         client,
         Subscriptions {
             initial_devices,
-            updates: merged_updates(devices, dongles, radios, accessories, events),
+            updates: merged_updates(devices, dongles, radios, accessories, screens, events),
         },
     ))
 }
@@ -296,6 +310,9 @@ impl Follower {
                 HubUpdate::Accessories(Ok(map)) => {
                     let _ = self.changes.send(Change::Accessories(map));
                 }
+                HubUpdate::Screens(Ok(list)) => {
+                    let _ = self.changes.send(Change::Screens(list));
+                }
                 HubUpdate::Event(Ok(event)) => self.handle_event(&event),
                 HubUpdate::Devices(Err(error)) => {
                     return SessionEnd::StreamFailed(StreamKind::DeviceList, error);
@@ -308,6 +325,9 @@ impl Follower {
                 }
                 HubUpdate::Accessories(Err(error)) => {
                     return SessionEnd::StreamFailed(StreamKind::AccessoryMap, error);
+                }
+                HubUpdate::Screens(Err(error)) => {
+                    return SessionEnd::StreamFailed(StreamKind::Screens, error);
                 }
                 HubUpdate::Event(Err(error)) => {
                     return SessionEnd::StreamFailed(StreamKind::Events, error);
@@ -393,6 +413,7 @@ impl Hub {
             accessory_radios: Vec::new(),
             accessories: AccessoryMap::new(),
             accessory_radio_error: None,
+            screens: None,
             battery_states: HashMap::new(),
             impact_events,
             pairing_events,
@@ -415,6 +436,7 @@ impl Hub {
                 self.accessory_radio_error = None;
             }
             Change::Accessories(map) => self.accessories = map,
+            Change::Screens(list) => self.screens = Some(Arc::new(list)),
             Change::Battery {
                 uuid,
                 percent,
@@ -465,12 +487,14 @@ mod tests {
         let dongles = stream::pending::<Result<Vec<DongleInfo>, RpcError>>();
         let radios = stream::pending::<Result<Vec<AccessoryRadioInfo>, RpcError>>();
         let accessories = stream::pending::<Result<AccessoryMap, RpcError>>();
+        let screens = stream::pending::<Result<ScreenGroupListReply, RpcError>>();
         let events = stream::pending::<Result<oe::Event, RpcError>>();
 
-        let updates: Vec<HubUpdate> = merged_updates(devices, dongles, radios, accessories, events)
-            .take(2)
-            .collect()
-            .await;
+        let updates: Vec<HubUpdate> =
+            merged_updates(devices, dongles, radios, accessories, screens, events)
+                .take(2)
+                .collect()
+                .await;
 
         assert!(matches!(
             updates.as_slice(),

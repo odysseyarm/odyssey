@@ -17,6 +17,8 @@ use odyssey_hub_common::config::{
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
+use crate::look_alikes::calibrated_screens;
+
 pub(crate) static CALIBRATION_WRITE_LOCK: Mutex<()> = Mutex::const_new(());
 
 const SLOTS: usize = odyssey_common::MAX_SCREEN_ID as usize + 1;
@@ -126,7 +128,11 @@ impl ScreenCalibrationWatcher {
 async fn load_into(dir: &Path, target: &ArcSwap<Calibrations>) -> (Vec<u8>, bool) {
     let loaded = screen_calibrations_from_dir_async(dir).await;
     let (merged, kept_previous) = merge(&target.load(), &loaded);
-    target.store(Arc::new(merged));
+    let merged = Arc::new(merged);
+    // Comparing the screens takes a while the first time. Do it here, so no tracker waits for it.
+    let screens = Arc::clone(&merged);
+    let _ = tokio::task::spawn_blocking(move || calibrated_screens(&screens)).await;
+    target.store(merged);
     (kept_previous, !loaded.corrupted_screens.is_empty())
 }
 

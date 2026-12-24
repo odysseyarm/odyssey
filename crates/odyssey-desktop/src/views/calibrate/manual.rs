@@ -23,7 +23,7 @@ use odyssey_autocalib::session::KnownSize;
 use odyssey_common::MarkerPower;
 use odyssey_hub_common::config::{self, MonitorKey};
 use odyssey_hub_common::device::Device;
-use odyssey_hub_server_interface::TrackingExposurePreset;
+use odyssey_hub_server_interface::{ScreenGroup, TrackingExposurePreset};
 use tokio::sync::{mpsc, watch};
 use tokio_util::task::AbortOnDropHandle;
 
@@ -792,10 +792,15 @@ impl ManualView {
         let (exposure_us, gain) = brightness::LADDER[self.used_brightness?];
         let groups = self.screen_groups.read(cx);
         groups.screens()?;
-        // With other markers, the screen starts over like a new one.
+        // With other markers, the screen starts over like a new one. A new one shares its exposure
+        // with the screens that have the same markers.
+        let same_markers = |group: &&ScreenGroup| {
+            power_of(group) == self.marker_power() && !group.screen_ids.is_empty()
+        };
         let place = groups
             .group_with(self.screen_id)
-            .filter(|group| power_of(group) == self.marker_power());
+            .filter(same_markers)
+            .or_else(|| groups.groups().iter().find(same_markers));
         let now = place
             .and_then(|group| group.preset.as_ref())
             .map(|preset| (preset.exposure_us, preset.gain));
@@ -838,8 +843,8 @@ impl ManualView {
         });
     }
 
-    /// What saving does with the changed brightness. A new screen gets it. On one that is in use, it
-    /// would change every tracker there, so that is up to the person.
+    /// What saving does with the changed brightness. The first screen with its markers gets it. Later
+    /// it would change every tracker on the screens that share it, so that is up to the person.
     fn shared_exposure_choice(&self, shared: &SharedExposure, cx: &Context<Self>) -> Div {
         let used = format!("You used {} µs, gain {}.", shared.exposure_us, shared.gain);
         let block = div().flex().flex_col().gap_2();

@@ -8,6 +8,7 @@ use crate::theme::Palette;
 use crate::views::calibrate::automatic::screens::screen_label;
 use crate::views::calibrate::automatic::ui::{act, details, fact, step_page};
 use crate::views::calibrate::automatic::wizard::Wizard;
+use crate::views::look_alikes::look_alike_card;
 use crate::views::moves::move_card;
 
 pub(in crate::views::calibrate::automatic) fn saved_step(
@@ -49,7 +50,19 @@ pub(in crate::views::calibrate::automatic) fn saved_step(
         .into_any_element()
     });
     let screen = screen_label(saved.screen_id);
-    // The tracker is still where it was. This shows once the hub has the new calibration.
+    let groups = state.screen_groups.read(cx);
+    // These show once the hub has the new calibration.
+    let look_alike = groups
+        .look_alikes()
+        .iter()
+        .find(|found| [found.screen, found.like].contains(&u32::from(saved.screen_id)))
+        .and_then(|found| look_alike_card(groups, found, None, p))
+        .map(IntoElement::into_any_element);
+    let together = groups
+        .group_with(saved.screen_id)
+        .filter(|group| group.screen_ids.len() > 1)
+        .map(|group| format!(" A tracker can use {} at once.", group.name));
+    // The tracker is still where it was.
     let elsewhere = move_card(
         "Move your tracker",
         &state.screen_groups,
@@ -62,7 +75,7 @@ pub(in crate::views::calibrate::automatic) fn saved_step(
     step_page(
         p,
         "Calibration saved",
-        Some(format!("{screen} is ready to use.").into()),
+        Some(format!("{screen} is ready to use.{}", together.unwrap_or_default()).into()),
         std::iter::once(
             alert(
                 AlertKind::Success,
@@ -92,6 +105,7 @@ pub(in crate::views::calibrate::automatic) fn saved_step(
         )
         .chain(undo)
         .chain(undo_error)
+        .chain(look_alike)
         .chain(elsewhere)
         .chain([
             card(p)

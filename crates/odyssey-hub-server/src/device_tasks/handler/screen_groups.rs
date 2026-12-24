@@ -15,8 +15,9 @@ use tokio::sync::watch;
 use super::{CALL_TIMEOUT, DeviceHandler, call_with_timeout};
 use crate::device_tasks::context::ScreenCalibrationList;
 use crate::device_tasks::tracking::{DeviceTracker, ScreenScope};
+use crate::look_alikes::calibrated_screens;
 use crate::screen_group_store::{
-    ScreenGroupStore, screen_powers, usable_group, wire_group, wire_mode, wire_power,
+    ScreenGroupStore, usable_group, wire_group, wire_mode, wire_power,
 };
 
 pub(super) struct ScreenGroups {
@@ -25,11 +26,24 @@ pub(super) struct ScreenGroups {
     screens: Arc<ScreenCalibrationList>,
     /// `shared` as it applies to `screens`.
     groups: Vec<ScreenGroup>,
+    /// The group the tracker is in. It can be gone or without a screen.
+    group: Option<u32>,
     applied: Option<(u32, ScreenExposurePreset)>,
     mode: ExposureMode,
     supported: bool,
     error: Option<String>,
     reply: watch::Sender<ScreenGroupsReply>,
+}
+
+/// The groups as they apply to `screens`, and the one that a tracker is in.
+fn placed(
+    uuid: [u8; 6],
+    shared: &SharedGroups,
+    screens: &ScreenCalibrationList,
+) -> (Vec<ScreenGroup>, Option<u32>) {
+    let screens = calibrated_screens(screens);
+    let settled = shared.settled(&screens);
+    (settled.resolved(&screens), settled.group_of(uuid))
 }
 
 impl ScreenGroups {
@@ -38,9 +52,11 @@ impl ScreenGroups {
         shared: Arc<SharedGroups>,
         screens: Arc<ScreenCalibrationList>,
     ) -> Self {
+        let (groups, group) = placed(uuid, &shared, &screens);
         Self {
             uuid,
-            groups: shared.resolved(&screen_powers(&screens)),
+            groups,
+            group,
             shared,
             screens,
             applied: None,
@@ -58,7 +74,7 @@ impl ScreenGroups {
     /// The group the tracker is in, or the first with a screen when that one has none left. `None`
     /// when no group has a screen.
     fn active(&self) -> Option<&ScreenGroup> {
-        usable_group(&self.groups, self.shared.group_of(self.uuid))
+        usable_group(&self.groups, self.group)
     }
 
     pub(super) async fn restore(
@@ -219,7 +235,7 @@ impl ScreenGroups {
         let before = self.active().map(|group| group.id);
         self.shared = shared;
         self.screens = screens;
-        self.groups = self.shared.resolved(&screen_powers(&self.screens));
+        (self.groups, self.group) = placed(self.uuid, &self.shared, &self.screens);
         let checked = self.reply.borrow().detected_screens.clone();
         self.publish();
         // A renamed group is still checked. A new calibration or another group isn't.
@@ -598,33 +614,21 @@ mod tests {
 
     #[test]
     fn a_tracker_follows_only_the_screens_it_is_on() {
-        let screen = |id| {
-            let screen = ScreenCalibration {
-                rotation: nalgebra::UnitQuaternion::identity(),
-                homography: nalgebra::Matrix3::identity(),
-                object_points: [nalgebra::Point3::origin(); odyssey_common::MARKER_PATTERN_LEN],
-                marker_power: MarkerPower::Low,
-                surface: None,
-            };
-            (id, screen)
+        let screen = |marker_power| ScreenCalibration {
+            rotation: nalgebra::UnitQuaternion::identity(),
+            homography: nalgebra::Matrix3::identity(),
+            object_points: [nalgebra::Point3::origin(); odyssey_common::MARKER_PATTERN_LEN],
+            marker_power,
+            surface: None,
         };
-        let scope = |shared: &SharedGroups, ids: &[u8]| {
-            let screens: ScreenCalibrationList = ids.iter().copied().map(screen).collect();
-            ScreenGroups::new([0; 6], Arc::new(shared.clone()), Arc::new(screens)).scope()
+        let scope = |powers: &[MarkerPower]| {
+            let screens = (0..).zip(powers.iter().copied().map(screen)).collect();
+            ScreenGroups::new([0; 6], Arc::default(), Arc::new(screens)).scope()
         };
-        let mut shared = SharedGroups::default();
-        assert_eq!(scope(&shared, &[]), ScreenScope::Inactive);
-        assert_eq!(
-            scope(&shared, &[0, 1]),
-            ScreenScope::Screens([0].into_iter().collect())
-        );
-        let powers = [(0, MarkerPower::Low), (1, MarkerPower::Low)];
-        shared
-            .save_group(None, "", &[0, 1], &powers)
-            .expect("they have the same markers");
-        assert_eq!(
-            scope(&shared, &[0, 1]),
-            ScreenScope::Screens([0, 1].into_iter().collect())
-        );
+        let on = |ids: &[u8]| ScreenScope::Screens(ids.iter().copied().collect());
+        assert_eq!(scope(&[]), ScreenScope::Inactive);
+        assert_eq!(scope(&[MarkerPower::Low, MarkerPower::High]), on(&[0]));
+        // These have the same markers in the same places.
+        assert_eq!(scope(&[MarkerPower::Low, MarkerPower::Low]), on(&[0]));
     }
 }

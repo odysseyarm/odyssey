@@ -47,24 +47,25 @@ A dongle or Bluetooth connection shows one line with what it carries, plus anyth
 
 ## Screen groups
 
-A tracker is on one screen, or on one group of screens, and stays there until someone moves it. Nothing follows anything else: there is no group that everyone uses, and calibrating or grouping another screen doesn't move a tracker that is somewhere else. A new tracker starts where every tracker was last put together.
+A tracker can aim at several screens without being moved. Odyssey works out which ones go together, so nobody has to put them in a group: screens go together when they have the same marker power and the same exposure, and a tracker can tell them apart. A tracker stays on its screens until someone moves it, and it goes along when its screen joins others. A new tracker starts where every tracker was last put together.
 
-In the code, both are a `ScreenGroup`. Every calibrated screen gets a group of its own, and the user interface calls that one a screen. It says "group" only for several screens that someone put together. A group has one marker power, and one exposure and gain that its trackers share. A tracker looks only for the screens in its group, so aiming at another screen in the group doesn't change its camera settings, and a screen outside it isn't tracked. A group without a name is called by its screens, such as "Screens 2 and 3".
+In the code, screens that go together are a `ScreenGroup`. The user interface doesn't use that word. It names a group by its screens, such as "Screens 2 and 3". A group has one marker power, and one exposure and gain that its trackers share. A tracker looks only for the screens in its group, so aiming at another one of them doesn't change its camera settings, and a screen outside it isn't tracked.
 
-Arrange the markers differently on each screen in a group, so that the tracker can tell the screens apart. [Placement for several screens](../../crates/odyssey-autocalib/MARKERS.md#placement-for-several-screens) has the rules.
+A tracker knows a screen only by where its six markers are. Two screens with the same arrangement never go together, and neither do two that a tracker could take for each other from some place in front of them. `crates/odyssey-hub-server/src/look_alikes.rs` compares them with the tracker's own matcher. The app then says which marker to move and how far. That warning is on **Screens**, on **Setup** and at the end of an automatic calibration, and a symbol beside **Screens** in the sidebar stays until it is fixed. [Placement for several screens](../../crates/odyssey-autocalib/MARKERS.md#placement-for-several-screens) has the rules.
 
 When calibrating a screen, select the power your markers use: **Low power** with two wires connected, or **High power** with the third wire connected too. Use these names everywhere, and leave the wiring to the question mark beside the choice. Desk and TV setups start with low power selected; projectors start with high power selected. These are suggestions, not wiring detection.
 
 The hub keeps screens and calibrations consistent (`ScreenGroups` in `crates/odyssey-hub-common/src/config/screen_groups.rs`):
 
-- A new screen gets its own group, with the exposure of the first group that has the same marker power.
-- A screen that joins a group leaves its other groups. A group that is empty then goes away, and its trackers come along.
-- A screen that leaves a group gets its own again, with the group's exposure. Taking a group apart moves its trackers to its first screen.
-- Recalibrating a screen with another marker power takes it out of a group with others. A screen that is alone keeps its group and its trackers, and takes the exposure of its new marker power.
+- A new screen starts with the exposure of the first group that has the same marker power, so it joins that group unless it looks like one of its screens.
+- Groups join as soon as nothing keeps them apart, such as when a marker was moved or the exposures became the same. The trackers of both are then on the joined group.
+- A screen that no longer fits leaves its group, and keeps the exposure. Of two screens that look alike, the first one stays.
+- A screen that gets another marker power takes the exposure of that power. When it is the only one in its group, its trackers stay with it.
+- Groups that someone made in an earlier version stay as they are, except that a screen that looks like another one in the group is left out. **Switch to automatic** lets Odyssey place their screens.
 
-The **Screens** page has a card for each screen or group, side by side when the window is wide. A card counts the connected trackers on it, and how many of those have a custom exposure. **Show on Devices** opens **Devices** with only those trackers, or the tracker's settings when there is only one. The card doesn't list them, because there can be dozens. **Move all trackers here** also moves trackers that aren't connected, and shows only when a connected tracker is somewhere else. **Group screens** shows when two cards have the same marker power, and **Separate** takes a group apart. Earlier versions could make a group without a screen, or several with the same one. Those keep working, and **Remove** deletes them.
+The **Screens** page has a card for each group, side by side when the window is wide. A card counts the connected trackers on it, and how many of those have a custom exposure. **Show on Devices** opens **Devices** with only those trackers, or the tracker's settings when there is only one. The card doesn't list them, because there can be dozens. **Move all trackers here** also moves trackers that aren't connected, and shows only when a connected tracker is somewhere else. When only the exposure keeps a card from joining an earlier one, it says so and offers **Use the same exposure**. Earlier versions could make a group without a screen, or several with the same one. Those keep working, and **Remove** deletes an empty one.
 
-`views/moves.rs` has what Setup, Screens and the end of an automatic calibration share: the offer to move the chosen tracker to a screen, the question whether you play on both at the same time, and the message that says what changed, with **Undo**. Calibration itself doesn't ask about groups.
+`views/moves.rs` has what Setup, Screens and the end of an automatic calibration share: the offer to move the chosen tracker to a screen, and the message that says what changed, with **Undo**. **Games** uses it too: **Play** moves the connected tracker when it can't aim at the game's screen. With several trackers connected, it asks first, because someone else may be using them.
 
 In a tracker's settings on **Devices**, **Exposure mode** picks what sets its exposure and gain. **Shared** uses the values of the screen it is on and is the default. **Custom** gives the tracker a pair of its own, which it keeps when it moves, and **Auto**, which is experimental, lets the tracker adjust them. The choice applies and is saved at once. The fields always show the values in use, and they are read-only for **Auto**. Their save button names who gets them: every tracker on the screen, or this one. **Save tracker settings** leaves them out. **Setup** marks every tracker that has a custom exposure or uses auto exposure with a badge, because someone has to know it is different. After a move, the message names the trackers that keep a custom exposure and offers **Use shared exposure**. Older firmware offers only what it supports.
 
@@ -72,11 +73,11 @@ A tracker holds one exposure and gain at a time, so applying the shared pair rep
 
 **Edit exposure** sets the shared exposure and gain without a tracker, and applying it turns off auto exposure. Trackers that aren't connected get it when they connect. To check a screen, select **Check**, and from where you play, aim at it until it shows **Markers detected**. The steps show only after you select it. This confirms the tracker saw all six calibration markers there; repeat the check when the lighting or your position changes.
 
-When a manual calibration needed another brightness, a new screen gets it for all of its trackers. On a screen that is in use already, the result page asks first.
+When a manual calibration needed another brightness, the first screen with that marker power gets it. After that, the result page asks first, because the screens that share the exposure would change too.
 
 Applying a shared exposure requires firmware that supports fixed exposure presets. Other trackers can move too, but keep one exposure, so use the same marker power on every screen you want to track with them.
 
-The hub saves all of this in its UI state as `named_screen_groups`. Two kinds of older files are converted once: `screen_groups`, which had one group per marker power, and a `named_screen_groups` without `separate`, from when screens with the same marker power shared a group without asking. Screens that shared one stay together (`ScreenGroups::keep_up`).
+The hub saves all of this in its UI state as `named_screen_groups`. Two kinds of older files are converted once: `screen_groups`, which had one group per marker power, and a `named_screen_groups` without `separate`, from when screens with the same marker power shared a group without asking. Screens that shared one stay together, unless they look alike (`ScreenGroups::keep_up`).
 
 ## Undo
 

@@ -13,7 +13,8 @@ use odyssey_hub_common::config::{
 use tokio::sync::{Mutex, RwLock};
 use tokio_util::sync::CancellationToken;
 
-use crate::screen_group_store::{ScreenGroupStore, screen_powers};
+use crate::look_alikes::calibrated_screens;
+use crate::screen_group_store::ScreenGroupStore;
 use crate::screen_watch::{Calibrations, ScreenCalibrationWatcher};
 
 /// What the hub reads from the user's config files at startup.
@@ -69,7 +70,7 @@ impl StartupConfig {
             ScreenGroupStore::saved(ui_state_async().await.into_value().screen_groups);
         // Before any tracker connects, so none starts on a group that is about to change.
         screen_groups
-            .keep_up(&screen_powers(&screen_calibrations.load()))
+            .keep_up(&calibrated_screens(&screen_calibrations.load()))
             .await;
         tokio::spawn(
             screen_groups

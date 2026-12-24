@@ -1,5 +1,5 @@
-//! Where trackers are, as Setup, Screens and the end of a calibration show it: the offer to move them
-//! to a screen, and what the last change did, with its Undo.
+//! Where trackers are, as Setup, Screens, Games and the end of a calibration show it: the offer to
+//! move them to a screen, and what the last change did, with its Undo.
 
 use gpui::{App, Div, Entity, ParentElement as _, SharedString, Styled as _, div};
 use odyssey_hub_server_interface::ExposureMode;
@@ -7,11 +7,11 @@ use odyssey_hub_server_interface::ExposureMode;
 use super::device_label::{device_label_in, name_some};
 use crate::components::ui::{self, AlertKind, ButtonKind, button};
 use crate::hub::HubHandle;
-use crate::screen_groups::{Did, Done, ScreenGroups, has_screen, power_of};
+use crate::screen_groups::{Did, Done, ScreenGroups, has_screen};
 use crate::theme::Palette;
 
 /// The names of these trackers, as far as they are connected.
-fn names(trackers: &[[u8; 6]], cx: &App) -> String {
+pub(super) fn names(trackers: &[[u8; 6]], cx: &App) -> String {
     let devices = &cx.global::<HubHandle>().0.read(cx).devices;
     let names: Vec<String> = devices
         .iter()
@@ -27,26 +27,12 @@ fn said(what: &Did, place: &str, movers: &str) -> String {
     match what {
         Did::Moved(_) if movers.is_empty() => format!("Your trackers are on {place} now."),
         Did::Moved(_) => format!("Moved {movers} to {place}."),
-        Did::Grouped => format!(
-            "A tracker on {place} can now aim at every screen in the group. Arrange the markers differently on each screen, so that the tracker can tell them apart."
-        ),
-        Did::Saved => format!("Saved {place}."),
-        Did::Removed {
-            name,
-            screens,
-            had_trackers,
-        } => {
-            let verb = if screens.len() > 1 {
-                "Separated"
-            } else {
-                "Removed"
-            };
-            if *had_trackers {
-                format!("{verb} {name}. Its trackers are on {place} now.")
-            } else {
-                format!("{verb} {name}.")
-            }
+        Did::Automatic { screens, .. } if screens.is_empty() => {
+            "Removed the empty group.".to_owned()
         }
+        Did::Automatic { name, .. } => format!(
+            "Odyssey now decides which screens go with those of {name}. Its trackers are on {place}."
+        ),
     }
 }
 
@@ -83,7 +69,7 @@ pub(crate) fn done_notice(model: &Entity<ScreenGroups>, p: &Palette, cx: &App) -
         .map_or("another screen", |group| &group.name);
     let movers = match &done.what {
         Did::Moved(moved) => names(moved, cx),
-        _ => String::new(),
+        Did::Automatic { .. } => String::new(),
     };
     let line = |text: String| {
         div()
@@ -216,32 +202,7 @@ pub(crate) fn move_card(
             ScreenGroups::move_selected,
         ))
     });
-    // One exposure has to fit every screen of a group, so other markers can't join.
-    let join = (power_of(current) == power_of(target)).then(|| {
-        let (model, from, to) = (model.clone(), current.id, target.id);
-        div()
-            .flex()
-            .flex_col()
-            .items_start()
-            .gap_2()
-            .border_t_1()
-            .border_color(p.line)
-            .pt_3()
-            .text_sm()
-            .text_color(p.fg_muted)
-            .child(
-                "Do you play on both at the same time? Group them, and a tracker can aim at both.",
-            )
-            .child(
-                button("move-group", "Group them", ButtonKind::Secondary, p)
-                    .small()
-                    .disabled(pending)
-                    .on_click(move |_, _, cx| {
-                        model.update(cx, |groups, cx| groups.join(from, to, cx));
-                    }),
-            )
-    });
-    Some(card.children(join))
+    Some(card)
 }
 
 #[cfg(test)]
@@ -251,10 +212,9 @@ mod tests {
 
     #[test]
     fn a_change_says_what_it_did_and_where_the_trackers_are() {
-        let removed = |screens: &[u8], had_trackers| Did::Removed {
+        let automatic = |screens: &[u8]| Did::Automatic {
             name: "Bay".into(),
             screens: screens.to_vec(),
-            had_trackers,
         };
         for (what, movers, text) in [
             (
@@ -263,14 +223,12 @@ mod tests {
                 "Your trackers are on Screen 2 now.",
             ),
             (Did::Moved(vec![[1; 6]]), "Red", "Moved Red to Screen 2."),
-            (Did::Saved, "", "Saved Screen 2."),
             (
-                removed(&[1, 2], true),
+                automatic(&[1]),
                 "",
-                "Separated Bay. Its trackers are on Screen 2 now.",
+                "Odyssey now decides which screens go with those of Bay. Its trackers are on Screen 2.",
             ),
-            (removed(&[1, 2], false), "", "Separated Bay."),
-            (removed(&[], false), "", "Removed Bay."),
+            (automatic(&[]), "", "Removed the empty group."),
         ] {
             assert_eq!(said(&what, "Screen 2", movers), text);
         }

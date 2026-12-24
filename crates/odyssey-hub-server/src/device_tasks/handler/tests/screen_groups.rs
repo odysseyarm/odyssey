@@ -1,8 +1,11 @@
-//! Switching between named screen groups, and what happens to a tracker when its group changes.
+//! Moving a tracker between screens, and what happens to it when its group changes.
+
+use std::sync::Arc;
 
 use odyssey_common::{MarkerPower, ScreenCalibration};
 use odyssey_hub_common::config::{
-    ExposureMode, ScreenExposurePreset, ScreenGroupError, ScreenGroups, ScreenPower, TrackerGroups,
+    CalibratedScreens, ExposureMode, ScreenExposurePreset, ScreenGroupError, ScreenGroups,
+    TrackerGroups,
 };
 use odyssey_hub_server_interface::{self as wire, ScreenGroupsReply};
 use tokio::sync::watch;
@@ -11,9 +14,9 @@ use super::{
     ALL_CAPABILITIES, DeviceTaskMessage, FakeLink, FakeUnit, Harness, IDENTITY, Request,
     ScreenGroupStore, WAIT, device, hello, oneshot, start_handler_with_screens,
 };
-use crate::screen_group_store::screen_powers;
+use crate::look_alikes::calibrated_screens;
 
-/// Each screen starts with a group of its own.
+/// The screens in these tests look alike, so each has a group of its own.
 const FIRST: u32 = 0x1_0000;
 const HIGH_POWER: u32 = FIRST + 2;
 
@@ -137,18 +140,11 @@ impl Room {
             .await
     }
 
-    fn add_group(&self, name: &str, screens: &[u8]) -> u32 {
-        let calibrated = screen_powers(&self.harness.context.screen_calibrations.load());
-        self.store
-            .edit(|groups| groups.save_group(None, name, screens, &calibrated))
-            .expect("the group is valid")
-    }
-
     fn edit(
         &self,
-        edit: impl FnOnce(&mut ScreenGroups, &[ScreenPower]) -> Result<(), ScreenGroupError>,
+        edit: impl FnOnce(&mut ScreenGroups, &CalibratedScreens) -> Result<(), ScreenGroupError>,
     ) {
-        let calibrated = screen_powers(&self.harness.context.screen_calibrations.load());
+        let calibrated = calibrated_screens(&self.harness.context.screen_calibrations.load());
         self.store
             .edit(|groups| edit(groups, &calibrated))
             .expect("the group exists");
@@ -202,7 +198,7 @@ async fn two_screens_with_the_same_markers_keep_their_own_exposure() {
     assert_eq!(names, ["Screen 1", "Screen 2", "Screen 3"]);
 }
 
-/// The tracker goes with its screen into a group, and stays on the first one when it is taken apart.
+/// The tracker goes with its screen when that joins another one, and can then aim at both.
 #[tokio::test]
 async fn a_tracker_goes_with_its_screen() {
     let mut room = Room::open(true).await;
@@ -213,17 +209,20 @@ async fn a_tracker_goes_with_its_screen() {
     room.follow().await.unwrap();
     room.exposures();
 
-    let both = room.add_group("Both", &[0, 1]);
-    let reply = room.sees(|reply| reply.active_group == Some(both)).await;
-    assert_eq!(reply.apply_error, None);
-    room.harness.barrier().await;
-    assert_eq!(room.exposures(), [(20, 2)], "its first screen's");
+    // Its markers are elsewhere now, but the exposures still keep the screens apart.
+    let mut screens = room.harness.context.screen_calibrations.load().to_vec();
+    screens[1].1.object_points[0].x = 1.0;
+    let screens = Arc::new(screens.into_iter().collect());
+    room.harness.context.screen_calibrations.store(screens);
+    room.follow().await.unwrap();
+    assert_eq!(room.exposures(), []);
 
-    room.edit(|groups, screens| groups.remove_group(both, screens));
+    room.set_exposure(second, BRIGHT);
     let reply = room.sees(|reply| reply.active_group == Some(FIRST)).await;
-    assert!(reply.groups.iter().all(|group| group.id != both));
+    assert_eq!(reply.apply_error, None);
+    assert_eq!(reply.groups[0].screen_ids, [0, 1]);
     room.harness.barrier().await;
-    assert_eq!(room.exposures(), [], "it has that exposure already");
+    assert_eq!(room.exposures(), [(20, 2)]);
 }
 
 /// A tracker that never saved a group still shows and keeps the choice.

@@ -52,11 +52,8 @@ service Internal {
   rpc CheckScreens(Device) returns (EmptyReply) {}
   // Every screen group and calibrated screen, whether or not a tracker is connected.
   rpc SubscribeScreenGroupList(EmptyRequest) returns (stream ScreenGroupListReply) {}
-  // Puts screens together in a new group, or renames one and replaces its screens. A screen that
-  // joins leaves its other groups and brings their trackers when it was the last one there. A
-  // screen that leaves gets a group of its own.
-  rpc SaveScreenGroup(SaveScreenGroupRequest) returns (ScreenGroupChangeReply) {}
-  // Takes a group apart. Its screens get their own groups, and its trackers go to the first one.
+  // Lets the hub decide again where the screens of a group go that someone made. Its trackers stay
+  // on its first screen.
   rpc RemoveScreenGroup(RemoveScreenGroupRequest) returns (ScreenGroupChangeReply) {}
   // Undoes the last of these changes, if it is this one and no screen or tracker moved since.
   rpc UndoScreenGroupChange(UndoScreenGroupChangeRequest) returns (EmptyReply) {}
@@ -200,7 +197,8 @@ message SetExposureModeRequest {
   ExposureMode mode = 2;
 }
 
-// One screen, or several that are played on together.
+// The screens that a tracker can aim at without being moved. The hub puts screens together that
+// share marker power and exposure, unless they look alike.
 message ScreenGroup {
   MarkerPower power = 1;
   repeated uint32 screen_ids = 2;
@@ -208,6 +206,7 @@ message ScreenGroup {
   TrackingExposurePreset preset = 3;
   uint32 id = 4;
   string name = 5; // The screens' numbers when nobody named it.
+  bool automatic = 6; // False when someone made it in an earlier version.
 }
 
 message ScreenGroupListReply {
@@ -216,6 +215,8 @@ message ScreenGroupListReply {
   repeated ExposureOverride exposure_overrides = 3;
   // Where new trackers start. Unset when no screen is calibrated.
   optional uint32 start_group = 4;
+  // Screens to change so that a tracker can use all of those that should go together.
+  repeated LookAlike look_alikes = 5;
 }
 
 // A tracker that doesn't take its exposure from its group, connected or not.
@@ -227,13 +228,26 @@ message ExposureOverride {
 message CalibratedScreen {
   uint32 id = 1;
   MarkerPower power = 2;
+  // Where the markers are, in 0..1 of the picture's width and height, origin at the top left.
+  // Markers beside the picture are outside of that. Empty when the calibration can't say.
+  repeated Vector2 markers = 3;
+  float width_m = 4; // Of the picture.
+  float height_m = 5;
 }
 
-message SaveScreenGroupRequest {
-  optional uint32 id = 1; // Unset adds a group.
-  string name = 2; // Empty shows the screens' numbers.
-  reserved 3;
-  repeated uint32 screen_ids = 4; // All with the same marker power.
+// A screen whose markers a tracker can mistake for those of another one.
+message LookAlike {
+  uint32 screen = 1;
+  uint32 like = 2; // The first screen it looks like.
+  // Unset when no single marker makes the difference.
+  optional MarkerMove move = 3;
+}
+
+// A marker to move so that a screen stops looking like others. It has to be calibrated again then.
+message MarkerMove {
+  uint32 marker = 1; // Its index in CalibratedScreen.markers.
+  Vector2 to = 2; // In the same coordinates.
+  float distance_m = 3;
 }
 
 message ScreenGroupChangeReply {

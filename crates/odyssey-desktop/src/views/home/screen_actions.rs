@@ -17,6 +17,7 @@ use crate::components::ui::{self, AlertKind, Button, ButtonKind, button};
 use crate::theme::{Palette, RADIUS};
 use crate::views::calibrate::automatic::screens::{history_summary, screen_label};
 use crate::views::device_label::{FEW_TRACKERS, format_address, other_trackers, transport_name};
+use crate::views::look_alikes::{LOOK_ALIKE_REASON, numbered, warning_mark};
 use crate::views::moves::move_card;
 use crate::workspace::{Alignment, Unlinked, Workspace};
 
@@ -137,6 +138,32 @@ impl HomeView {
             .into_any_element()
     }
 
+    /// The warning when trackers can't tell the selected display's `screen` from another one.
+    fn look_alike_note(&self, screen: u8, p: &Palette, cx: &Context<Self>) -> Option<Div> {
+        let other = numbered(self.screen_groups.read(cx).looks_like(screen)?);
+        Some(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .text_sm()
+                .text_color(p.warning_ink)
+                .child(warning_mark("setup-look-alike", LOOK_ALIKE_REASON, p))
+                .child(format!("Looks the same as {other} to your trackers."))
+                .child(
+                    button(
+                        "setup-look-alike-fix",
+                        "See how to fix it",
+                        ButtonKind::Secondary,
+                        p,
+                    )
+                    .small()
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(HomeEvent::Screens))),
+                ),
+        )
+    }
+
     fn display_card(&self, p: &Palette, cx: &mut Context<Self>) -> Div {
         let selected = self.selection.read(cx).selected_display();
         let workspace = self.workspace.read(cx);
@@ -190,6 +217,7 @@ impl HomeView {
                         crate::views::calibrate::automatic::open(None, cx);
                     }),
                 ))
+                .children(screen.and_then(|screen| self.look_alike_note(*screen, p, cx)))
                 .children(self.screen_links(p, cx)),
         };
         card = card

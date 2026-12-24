@@ -1,9 +1,8 @@
-//! The Screens page: every calibrated screen, alone or grouped, with the trackers on it, the exposure
-//! they share, and the calibrations it had before.
+//! The Screens page: every calibrated screen, with those that a tracker can use at once on one card,
+//! the trackers there, the exposure they share, and the calibrations each screen had before.
 
 mod exposure;
 mod group_card;
-mod group_editor;
 mod history;
 mod trackers;
 
@@ -16,8 +15,6 @@ use gpui::{
     IntoElement, ParentElement as _, Render, ScrollAnchor, ScrollHandle, Stateful,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
 };
-use group_editor::{GroupEditor, groupable};
-use odyssey_common::MarkerPower;
 use odyssey_hub_common::accessory::AccessoryType;
 
 use crate::components::page::page;
@@ -26,6 +23,7 @@ use crate::hub::{Hub, HubHandle};
 use crate::screen_groups::{Changed, ScreenGroups, screens_of};
 use crate::theme::{Palette, palette};
 use crate::views::calibrate::automatic::screens::screen_label;
+use crate::views::look_alikes::{look_alike_card, numbered, select_display, warning_mark};
 use crate::views::moves::done_notice;
 use crate::workspace::{Workspace, WorkspaceHandle};
 
@@ -46,7 +44,6 @@ pub(crate) struct ScreensView {
     hub: Entity<Hub>,
     workspace: Entity<Workspace>,
     groups: Entity<ScreenGroups>,
-    editor: Option<GroupEditor>,
     /// The group whose screens are being checked, from the button until the page closes. The camera
     /// confirms screens all the time, but the person only needs the steps while they try it.
     checking: Option<u32>,
@@ -75,7 +72,7 @@ impl ScreensView {
             cx.observe(&workspace, |_, _, cx| cx.notify()),
             cx.observe(&groups, |_, _, cx| cx.notify()),
             cx.subscribe(&groups, |this, _, _: &Changed, cx| {
-                this.close_forms();
+                this.close_form();
                 cx.notify();
             }),
         ];
@@ -88,7 +85,6 @@ impl ScreensView {
             hub,
             workspace,
             groups,
-            editor: None,
             checking: None,
             editing_exposure: None,
             current: CurrentExposure::default(),
@@ -103,19 +99,17 @@ impl ScreensView {
         }
     }
 
-    /// One form is open at a time, so its error and its buttons can't be taken for another's.
-    fn close_forms(&mut self) {
-        self.editor = None;
+    fn close_form(&mut self) {
         self.editing_exposure = None;
         self.save_tried = false;
     }
 
     fn form_open(&self) -> bool {
-        self.editor.is_some() || self.editing_exposure.is_some()
+        self.editing_exposure.is_some()
     }
 
     fn cancel(&mut self, cx: &mut Context<Self>) {
-        self.close_forms();
+        self.close_form();
         self.groups.update(cx, ScreenGroups::clear_error);
         cx.notify();
     }
@@ -134,7 +128,14 @@ impl ScreensView {
             Some((index, _)) => Some(format!("Display {}", index + 1)),
             None => titled.then(|| "No connected display".to_owned()),
         };
-        let name = (!titled).then(|| screen_label(id));
+        let name = (!titled).then(|| {
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(screen_label(id))
+                .children(self.look_alike_mark(id, p, cx))
+        });
         div().flex_1().min_w_0().children(name).child(
             div()
                 .flex()
@@ -145,6 +146,36 @@ impl ScreensView {
                 .children(display.map(|display| div().child(display)))
                 .children(details),
         )
+    }
+
+    /// The warning on a screen that a tracker can't tell from another one.
+    fn look_alike_mark(&self, id: u8, p: &Palette, cx: &Context<Self>) -> Option<AnyElement> {
+        let other = self.groups.read(cx).looks_like(id)?;
+        let tip = format!(
+            "Looks the same as {} to your trackers. A tracker can't use both until you move a marker.",
+            numbered(other)
+        );
+        Some(warning_mark(("looks-like", usize::from(id)), tip, p))
+    }
+
+    /// One warning for each screen that needs a marker moved.
+    fn look_alike_cards(&self, p: &Palette, cx: &mut Context<Self>) -> Vec<Div> {
+        let found = self.groups.read(cx).look_alikes().to_vec();
+        let cards = found.iter().filter_map(|found| {
+            let screen = found.screen;
+            let again = button(
+                ("look-alike-calibrate", screen as usize),
+                format!("Calibrate {} again", numbered(screen)),
+                ButtonKind::Primary,
+                p,
+            )
+            .on_click(cx.listener(move |_, _, _, cx| {
+                select_display(screen, cx);
+                cx.emit(ScreensEvent::Setup);
+            }));
+            look_alike_card(self.groups.read(cx), found, Some(again), p)
+        });
+        cards.collect()
     }
 
     /// The marker boards that light a screen, by name.
@@ -239,7 +270,9 @@ impl Render for ScreensView {
             }
             Some(screens) => {
                 children.extend(self.tracker_warnings(p, cx));
-                children.push(self.groups_section(&screens, p, cx).into_any_element());
+                let warnings = self.look_alike_cards(p, cx);
+                children.extend(warnings.into_iter().map(IntoElement::into_any_element));
+                children.push(self.groups_section(p, cx).into_any_element());
                 if !screens.is_empty() && self.linked.take().is_some() {
                     // The row's place is known once this frame is drawn.
                     self.linked_row.scroll_to(window, cx);
@@ -253,7 +286,7 @@ impl Render for ScreensView {
             p,
             "Screens",
             Some(
-                "Your calibrated screens, and which trackers are on each. A tracker aims only at the screen it is on, and stays there until you move it."
+                "Your calibrated screens, and which trackers are on each card. A tracker can aim at every screen on its card, and stays there until you move it."
                     .into(),
             ),
             children,
@@ -264,18 +297,9 @@ impl Render for ScreensView {
 }
 
 impl ScreensView {
-    fn groups_section(
-        &self,
-        screens: &[(u8, MarkerPower)],
-        p: &Palette,
-        cx: &mut Context<Self>,
-    ) -> Div {
+    fn groups_section(&self, p: &Palette, cx: &mut Context<Self>) -> Div {
         let groups = self.groups.read(cx).groups().to_vec();
         let reply = self.groups.read(cx).tracker().cloned();
-        let adding = self
-            .editor
-            .as_ref()
-            .filter(|editor| editor.group().is_none());
         // An error belongs to the form that caused it, when one is open. A tracker that aims at no
         // screen has its reason at the top of the page.
         let at_top = reply
@@ -312,38 +336,13 @@ impl ScreensView {
                     .min_w_0()
             })
             .collect();
-        let group_screens = (!groupable(screens, &groups).is_empty()).then(|| {
-            button(
-                "screen-group-add",
-                "Group screens",
-                ButtonKind::Secondary,
-                p,
-            )
-            .small()
-            .disabled(self.form_open() || self.groups.read(cx).pending())
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.edit_group(None, window, cx);
-            }))
-        });
-        let chosen = self.chosen_tracker(p, cx);
-        let header = (chosen.is_some() || group_screens.is_some()).then(|| {
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .justify_between()
-                .gap_2()
-                .child(div().min_w_0().children(chosen))
-                .children(group_screens)
-        });
         div()
             .flex()
             .flex_col()
             .gap_3()
-            .children(header)
+            .children(self.chosen_tracker(p, cx))
             .children(error.map(|error| ui::alert(AlertKind::Danger, p, error)))
             .children(done.map(|done| ui::card(p).child(done)))
-            .children(adding.map(|editor| self.group_form(editor, p, cx)))
             .child(
                 div()
                     .flex()
