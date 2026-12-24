@@ -5,40 +5,49 @@ toward the player.
 """
 
 import random
+from collections.abc import Callable, Sequence
 from math import cos, pi, sin, tau
 from pathlib import Path
+from typing import Any
 
 import bmesh
 import bpy
-import flesh
 import numpy as np
-import surfaces
 from mathutils import Euler, Matrix, Quaternion, Vector
+
+import flesh
+import surfaces
+from kinds import Faces, Point, Pose, Weights
 
 RATE = 24
 
 
-def srgb(color):
-    return tuple(
-        c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in color
-    )
-
-
-def place(at=(0, 0, 0), turn=(0, 0, 0), scale=(1, 1, 1)):
+def place(
+    at: Point = (0, 0, 0), turn: Point = (0, 0, 0), scale: Point = (1, 1, 1)
+) -> Matrix:
     return Matrix.LocRotScale(Vector(at), Euler(turn), Vector(scale))
 
 
 class Shape:
     """One mesh, built from pieces. Each piece has a material and a tint."""
 
-    def __init__(self, seed=0):
+    def __init__(self, seed: int = 0) -> None:
         self.mesh = bmesh.new()
         self.uv = self.mesh.loops.layers.uv.new("UVMap")
         self.color = self.mesh.loops.layers.float_color.new("Color")
-        self.skins = []
+        self.skins: list[str] = []
+        self.beveled = self.chipped = False
         self.random = random.Random(seed)
 
-    def finish(self, faces, skin, tint, smooth, uv=None, along=2):
+    def finish(
+        self,
+        faces: Faces,
+        skin: str,
+        tint: Point,
+        smooth: bool,
+        uv: Any = None,
+        along: int = 2,
+    ) -> None:
         """Dresses new faces. Without `uv`, the texture is projected from the nearest axis.
 
         The grain of wood follows the axis `along`.
@@ -47,7 +56,7 @@ class Shape:
             self.skins.append(skin)
         tile = surfaces.TILE.get(skin, 1)
         offset = (self.random.random(), self.random.random())
-        color = (*srgb(tint), 1)
+        color = (*surfaces.srgb(tint), 1)
         for face in faces:
             face.material_index = self.skins.index(skin)
             face.smooth = smooth
@@ -69,24 +78,27 @@ class Shape:
 
     def block(
         self,
-        skin,
-        size,
-        at=(0, 0, 0),
-        turn=(0, 0, 0),
-        tint=(1, 1, 1),
-        bevel=0.015,
-        wear=0,
-        along=2,
-    ):
+        skin: str,
+        size: Point,
+        at: Point = (0, 0, 0),
+        turn: Point = (0, 0, 0),
+        tint: Point = (1, 1, 1),
+        bevel: float = 0.015,
+        wear: float = 0,
+        along: int = 2,
+    ) -> Faces:
         """A box with cut edges, given its center and full size. `wear` moves its corners."""
         before = set(self.mesh.faces)
         made = bmesh.ops.create_cube(self.mesh, size=1)
         corners = made["verts"]
-        for vert in corners:
+        # After an earlier bevel, the order of new corners differs between runs.
+        for vert in sorted(corners, key=lambda v: v.co[:]):
             vert.co = Vector(c * s for c, s in zip(vert.co, size))
             vert.co += Vector(self.random.uniform(-wear, wear) for _ in range(3))
         if bevel:
-            edges = {edge for vert in corners for edge in vert.link_edges}
+            self.beveled = True
+            # A set would order them by memory address, and the build would differ each time.
+            edges = dict.fromkeys(edge for vert in corners for edge in vert.link_edges)
             bmesh.ops.bevel(
                 self.mesh,
                 geom=list(edges),
@@ -102,14 +114,15 @@ class Shape:
         self.move(faces, place(at, turn))
         return faces
 
-    def chip(self, before, size):
+    def chip(self, before: set[bmesh.types.BMFace], size: Point) -> None:
         """Breaks a corner or an edge off the newest block."""
+        self.chipped = True
         way = Vector(self.random.choice((-1, 1)) for _ in range(3))
         corner = Vector(w * s / 2 for w, s in zip(way, size))
         lean = Vector(w * self.random.uniform(0.15, 1) for w in way).normalized()
         deep = min(size) * self.random.uniform(0.12, 0.34)
         faces = [face for face in self.mesh.faces if face not in before]
-        parts = {part for face in faces for part in (*face.verts, *face.edges)}
+        parts = dict.fromkeys(p for face in faces for p in (*face.verts, *face.edges))
         cut = bmesh.ops.bisect_plane(
             self.mesh,
             geom=[*parts, *faces],
@@ -127,14 +140,22 @@ class Shape:
                 faces=[face for face in self.mesh.faces if face not in before],
             )
 
-    def move(self, faces, matrix):
+    def move(self, faces: Faces, matrix: Matrix) -> None:
         verts = {vert for face in faces for vert in face.verts}
         bmesh.ops.transform(self.mesh, matrix=matrix, verts=list(verts))
 
-    def rings(self, skin, rings, tint=(1, 1, 1), caps=True, smooth=True, around=1):
+    def rings(
+        self,
+        skin: str,
+        rings: Sequence[Sequence[Point]],
+        tint: Point = (1, 1, 1),
+        caps: bool = True,
+        smooth: bool = True,
+        around: float = 1,
+    ) -> Faces:
         """Joins rings of points, listed counterclockwise as seen from the last ring."""
         made = [[self.mesh.verts.new(point) for point in ring] for ring in rings]
-        uv, faces, along = {}, [], 0
+        uv, faces, along = {}, [], 0.0
         count = len(made[0])
         for index, ring in enumerate(made):
             if index:
@@ -159,22 +180,30 @@ class Shape:
         self.finish(faces, skin, tint, smooth, uv)
         return faces
 
-    def tube(self, skin, points, radii, sides=10, tint=(1, 1, 1), caps=True, flat=1):
+    def tube(
+        self,
+        skin: str,
+        points: Sequence[Point],
+        radii: float | Sequence[float | Point],
+        sides: int = 10,
+        tint: Point = (1, 1, 1),
+    ) -> Faces:
         """A round body along `points`. A radius is a number or (across, up)."""
-        points = [Vector(p) for p in points]
+        spots = [Vector(p) for p in points]
+        sizes = [radii] * len(spots) if isinstance(radii, (int, float)) else radii
         rings = []
         side = None
-        for index, point in enumerate(points):
-            ahead = points[min(index + 1, len(points) - 1)] - points[max(index - 1, 0)]
+        for index, point in enumerate(spots):
+            ahead = spots[min(index + 1, len(spots) - 1)] - spots[max(index - 1, 0)]
             ahead.normalize()
             if side is None:
                 guide = Vector((0, 0, 1)) if abs(ahead.z) < 0.9 else Vector((0, 1, 0))
                 side = ahead.cross(guide)
             side = (side - ahead * side.dot(ahead)).normalized()
             up = side.cross(ahead)
-            radius = radii[index] if isinstance(radii, (list, tuple)) else radii
+            radius = sizes[index]
             wide, tall = (
-                radius if isinstance(radius, (list, tuple)) else (radius, radius * flat)
+                (radius, radius) if isinstance(radius, (int, float)) else radius
             )
             rings.append(
                 [
@@ -184,21 +213,19 @@ class Shape:
                     for step in range(sides)
                 ]
             )
-        widest = max(
-            r[0] if isinstance(r, (list, tuple)) else r for r in _listed(radii)
-        )
-        return self.rings(skin, rings, tint, caps, around=pi * widest)
+        widest = max(r if isinstance(r, (int, float)) else r[0] for r in sizes)
+        return self.rings(skin, rings, tint, around=pi * widest)
 
     def lathe(
         self,
-        skin,
-        profile,
-        sides=16,
-        at=(0, 0, 0),
-        turn=(0, 0, 0),
-        tint=(1, 1, 1),
-        caps=True,
-    ):
+        skin: str,
+        profile: Sequence[tuple[float, float]],
+        sides: int = 16,
+        at: Point = (0, 0, 0),
+        turn: Point = (0, 0, 0),
+        tint: Point = (1, 1, 1),
+        caps: bool = True,
+    ) -> Faces:
         """A turned shape. `profile` lists (radius, height) from the bottom up."""
         rings = [
             [
@@ -213,8 +240,14 @@ class Shape:
         return faces
 
     def ball(
-        self, skin, radius, at=(0, 0, 0), tint=(1, 1, 1), turn=(0, 0, 0), sides=12
-    ):
+        self,
+        skin: str,
+        radius: float | Point,
+        at: Point = (0, 0, 0),
+        tint: Point = (1, 1, 1),
+        turn: Point = (0, 0, 0),
+        sides: int = 12,
+    ) -> Faces:
         """A ball, or an egg when `radius` is given for each axis."""
         size = radius if isinstance(radius, (list, tuple)) else (radius,) * 3
         steps = max(sides // 2, 4)
@@ -224,7 +257,13 @@ class Shape:
         self.move(faces, place(at, turn, size))
         return faces
 
-    def cloth(self, skin, grid, tint=(1, 1, 1), thick=0.002):
+    def cloth(
+        self,
+        skin: str,
+        grid: Sequence[Sequence[Point]],
+        tint: Point = (1, 1, 1),
+        thick: float = 0.002,
+    ) -> None:
         """A thin sheet through rows of points. It has two sides, so that it is never see-through."""
         for sign in (1, -1):
             rows = [[self.mesh.verts.new(point) for point in row] for row in grid]
@@ -251,10 +290,42 @@ class Shape:
                 vert.co += move
             self.finish(faces, skin, tint, True, uv)
 
-    def object(self, name, sharp=0.9):
-        """The finished object. Edges that turn more than `sharp` radians stay crisp."""
+    def _reorder(self) -> None:
+        """Copies the mesh in an order that depends only on where its corners are.
+
+        `bevel` orders its faces differently on each run, and `bisect_plane` also changes the
+        corner that a face starts at. That corner decides how a face splits into triangles, so
+        it is left alone where no chip was cut.
+        """
+        made = bmesh.new()
+        uv = made.loops.layers.uv.new("UVMap")
+        color = made.loops.layers.float_color.new("Color")
+        old = sorted(self.mesh.verts, key=lambda v: v.co[:])
+        rank = {vert: index for index, vert in enumerate(old)}
+        verts = [made.verts.new(vert.co) for vert in old]
+        faces = []
+        for face in self.mesh.faces:
+            loops = list(face.loops)
+            if self.chipped:
+                first = min(range(len(loops)), key=lambda i: rank[loops[i].vert])
+                loops = loops[first:] + loops[:first]
+            faces.append(([rank[loop.vert] for loop in loops], loops, face))
+        for ranks, loops, face in sorted(faces, key=lambda item: item[0]):
+            copy = made.faces.new([verts[index] for index in ranks])
+            copy.material_index, copy.smooth = face.material_index, face.smooth
+            for new, loop in zip(copy.loops, loops):
+                new[uv].uv = loop[self.uv].uv
+                new[color] = loop[self.color]
+        made.normal_update()
+        self.mesh.free()
+        self.mesh, self.uv, self.color = made, uv, color
+
+    def object(self, name: str) -> bpy.types.Object:
+        """The finished object. Edges that turn more than 0.9 radians stay crisp."""
+        if self.beveled:
+            self._reorder()
         for edge in self.mesh.edges:
-            if len(edge.link_faces) == 2 and edge.calc_face_angle(0) > sharp:
+            if len(edge.link_faces) == 2 and edge.calc_face_angle(0) > 0.9:
                 edge.smooth = False
         mesh = bpy.data.meshes.new(name)
         self.mesh.to_mesh(mesh)
@@ -270,10 +341,6 @@ class Shape:
         return thing
 
 
-def _listed(value):
-    return value if isinstance(value, (list, tuple)) else [value]
-
-
 class Rig:
     """The joints of a creature, what hangs on them, its clips, and its hurtboxes.
 
@@ -281,28 +348,43 @@ class Rig:
     turns everything that hangs on it.
     """
 
-    def __init__(self, name):
+    def __init__(self, name: str) -> None:
         self.name = name
-        self.rest = {}
-        self.parents = {}
-        self.clips = []
-        self.clays = []
-        self.details = []
-        self.boxes = []
+        self.rest: dict[str, Matrix] = {}
+        self.parents: dict[str, str | None] = {}
+        self.clips: list[tuple[str, list[Pose]]] = []
+        self.clays: list[flesh.Clay] = []
+        self.details: list[bpy.types.Object] = []
+        self.boxes: list[tuple[str, Matrix, dict[str, Any]]] = []
 
-    def joint(self, name, parent=None, at=(0, 0, 0), turn=(0, 0, 0), local=False):
+    def joint(
+        self,
+        name: str,
+        parent: str | None = None,
+        at: Point = (0, 0, 0),
+        turn: Point = (0, 0, 0),
+        local: bool = False,
+    ) -> str:
         """Adds a joint. With `local`, its place is measured from its parent."""
         at = place(at, turn)
         self.rest[name] = self.rest[parent] @ at if local and parent else at
         self.parents[name] = parent
         return name
 
-    def clay(self, voxel, frame=None, **options):
+    def clay(
+        self, voxel: float, frame: str | None = None, **options: Any
+    ) -> flesh.Clay:
         made = flesh.Clay(voxel, self.rest[frame] if frame else None, **options)
         self.clays.append(made)
         return made
 
-    def detail(self, joint, shape, frame=None, weigh=None):
+    def detail(
+        self,
+        joint: str,
+        shape: Shape,
+        frame: str | None = None,
+        weigh: Callable[[Vector], Weights] | None = None,
+    ) -> None:
         """A piece with its own material, such as an eye or a claw. It follows its joint.
 
         `weigh` gives the share of each joint at a point, for a piece that bends.
@@ -318,13 +400,21 @@ class Rig:
                 group.add([vert.index], share, "REPLACE")
         self.details.append(thing)
 
-    def hurt(self, joint, points, radius, part=None, frame=None):
+    def hurt(
+        self,
+        joint: str,
+        points: Sequence[Point],
+        radius: float | Point,
+        part: str | None = None,
+        frame: str | None = None,
+    ) -> None:
         """An invisible capsule that shots hit. `radius` gives one size, or one for each axis."""
         spots = [Vector(p) for p in points]
         middle = sum(spots, Vector()) / len(spots)
         line = spots[-1] - spots[0]
         turn = line.to_track_quat("Z", "Y") if line.length else Quaternion()
-        size, half = (1, 1, 1), line.length / 2
+        size: Point = (1, 1, 1)
+        half = line.length / 2
         if isinstance(radius, (list, tuple)):
             size, radius, half = radius, 1.0, 0.0
         facts = {"shape": "capsule", "radius": radius, "half": half}
@@ -332,20 +422,34 @@ class Rig:
             joint, Matrix.LocRotScale(middle, turn, Vector(size)), part, facts, frame
         )
 
-    def hurt_box(self, joint, size, at, part=None, turn=(0, 0, 0), frame=None):
+    def hurt_box(
+        self,
+        joint: str,
+        size: Point,
+        at: Point,
+        part: str | None = None,
+        frame: str | None = None,
+    ) -> None:
         half = tuple(s / 2 for s in size)
-        self._box(joint, place(at, turn, half), part, {"shape": "box"}, frame)
+        self._box(joint, place(at, scale=half), part, {"shape": "box"}, frame)
 
-    def _box(self, joint, at, part, facts, frame):
+    def _box(
+        self,
+        joint: str,
+        at: Matrix,
+        part: str | None,
+        facts: dict[str, Any],
+        frame: str | None,
+    ) -> None:
         at = self.rest[frame] @ at if frame else at
         self.boxes.append((joint, at, {"hurtbox": part or joint} | facts))
 
-    def clip(self, name, seconds, pose):
+    def clip(self, name: str, seconds: float, pose: Callable[[float], Pose]) -> None:
         """Records `pose(t)`, for t from 0 to 1. It gives (move, turn, scale) for each joint."""
         frames = max(round(seconds * RATE), 1)
         self.clips.append((name, [pose(frame / frames) for frame in range(frames + 1)]))
 
-    def finish(self, triangles, size=1024):
+    def finish(self, triangles: int, size: int = 1024) -> None:
         """Builds the skeleton, the skin, the hurtboxes and the clips."""
         scene = bpy.context.scene
         frame = bpy.data.objects.new("armature", bpy.data.armatures.new("armature"))
@@ -379,13 +483,12 @@ class Rig:
             bpy.context.view_layer.update()
             node.matrix_world = at
         self._animate(frame)
-        return frame
 
-    def _bind(self, frame, thing):
+    def _bind(self, frame: bpy.types.Object, thing: bpy.types.Object) -> None:
         thing.parent = frame
         thing.modifiers.new("armature", "ARMATURE").object = frame
 
-    def _skin(self, frame, triangles, size):
+    def _skin(self, frame: bpy.types.Object, triangles: int, size: int) -> None:
         thing, joints, hair = flesh.sculpt(self.name, self.clays, triangles, size)
         for joint, (verts, weights) in joints.items():
             group = thing.vertex_groups.new(name=joint)
@@ -409,14 +512,14 @@ class Rig:
                     group.add([vert], float(weights[vert, column]), "REPLACE")
             self._bind(frame, lock)
 
-    def _animate(self, frame):
+    def _animate(self, frame: bpy.types.Object) -> None:
         # Every clip keys every joint that any clip moves, so that no pose leaks into the next.
         moved = {
             joint: None for _, poses in self.clips for pose in poses for joint in pose
         }
         data = frame.animation_data_create()
 
-        def stand(joint, pose):
+        def stand(joint: str, pose: Pose) -> bpy.types.PoseBone:
             shift, spin, scale = (*pose.get(joint, ()), *(None,) * 3)[:3]
             bone, parent = frame.pose.bones[joint], self.parents[joint]
             rest = self.rest[joint].to_3x3()
@@ -445,7 +548,7 @@ class Rig:
             stand(joint, self.clips[0][1][0])
 
 
-def start(name):
+def start(name: str) -> bpy.types.Scene:
     """Opens an empty file whose only scene is `name`."""
     bpy.ops.wm.read_factory_settings(use_empty=True)
     bpy.context.scene.name = name
@@ -453,14 +556,14 @@ def start(name):
     return bpy.context.scene
 
 
-def scene(name):
+def scene(name: str) -> bpy.types.Scene:
     """Opens a new scene in the same file. Each one is a separate piece of a kit."""
     made = bpy.data.scenes.new(name)
     bpy.context.window.scene = made
     return made
 
 
-def triangles():
+def triangles() -> int:
     count = 0
     for thing in bpy.data.objects:
         if thing.type == "MESH":
@@ -469,7 +572,7 @@ def triangles():
     return count
 
 
-def export(path: Path):
+def export(path: Path) -> None:
     bpy.ops.export_scene.gltf(
         filepath=str(path),
         export_format="GLB",

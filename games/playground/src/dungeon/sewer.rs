@@ -7,10 +7,10 @@ use bevy::math::Affine2;
 use bevy::prelude::*;
 use bevy::world_serialization::WorldInstanceReady;
 
-use super::group::Dice;
 use super::rooms::{aim_at_doors, hinge, kindle};
 use super::run::{Kind, Path, Run, Theme};
 use super::{Pieces, props};
+use crate::dice::Dice;
 use crate::settings::Settings;
 
 /// Distance of the far wall from the glass.
@@ -18,7 +18,7 @@ pub(super) const BACK: f32 = 13.0;
 /// The surface of the water, below the walkways.
 pub(super) const WATER: f32 = -0.22;
 /// Half the width of the water.
-pub(super) const CHANNEL: f32 = 1.15;
+const CHANNEL: f32 = 1.15;
 /// The middle of each outlet in the far wall, when there are two.
 pub(super) const OUTLET: f32 = 1.2;
 
@@ -143,6 +143,11 @@ fn inward(angle: f32) -> Vec2 {
 pub(super) fn roll(angle: f32) -> f32 {
     let up = inward(angle);
     f32::atan2(-up.x, up.y)
+}
+
+/// Whether a shot that ends here meets the water.
+pub(super) fn wets(at: Vec3) -> bool {
+    at.y < WATER + 0.05 && at.x.abs() < CHANNEL
 }
 
 /// A sheet of water that flows toward the player.

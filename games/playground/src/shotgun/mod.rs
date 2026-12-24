@@ -3,12 +3,14 @@
 
 mod clays;
 mod diagram;
+mod roster;
 mod rules;
 mod stand;
 
 use bevy::camera::visibility::RenderLayers;
 use bevy::prelude::*;
 pub(crate) use clays::{CLAYS, Clays};
+pub(crate) use roster::Roster;
 pub(crate) use rules::{Load, Phase, Round, STAGES};
 
 use self::rules::{Event, Pattern, TARGET};
@@ -76,7 +78,10 @@ fn enter(
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut images: ResMut<Assets<Image>>,
     mut lights: Query<(&Lit, Option<&mut DirectionalLight>, Option<&mut SpotLight>)>,
+    mut shots: ResMut<Messages<Shot>>,
 ) {
+    // The shot that chose the game in the menu.
+    shots.clear();
     // The ray tracer knows only the lagoon.
     frame.wipe = 0.0;
     scene::enter_room(&mut commands.entity(*camera), LAYER);
@@ -234,20 +239,19 @@ fn play(
             format!("+{}", pattern.on_target),
             color,
         ));
-        let flight = || scene::Flight {
+        let flight = scene::Flight {
             from: shot.from.map(|from| from * eye.unit),
             eye: from,
             color,
             range: Some((eye.unit, LAYER)),
         };
-        for path in pattern
-            .paths
-            .iter()
-            .step_by(pattern.paths.len().div_ceil(TRACERS))
-        {
-            let tracer = beyond_glass(path);
-            scene::spawn_tracer(&mut commands, &kit, &mut materials, flight(), &tracer);
-        }
+        let kept = pattern.paths.len().div_ceil(TRACERS);
+        let tracers: Vec<_> = pattern.paths.iter().step_by(kept).collect();
+        let tracers: Vec<_> = tracers
+            .into_iter()
+            .filter_map(|p| beyond_glass(p))
+            .collect();
+        scene::spawn_tracers(&mut commands, &kit, &mut materials, flight, &tracers);
 
         for (entity, hole, mark) in &drawn {
             let owner = hole.map(|hole| hole.0).or(mark.map(|mark| mark.0));
@@ -263,7 +267,7 @@ fn play(
             };
             (color, round.load)
         });
-        if let Some((number, center)) = round.number(shot.shooter).zip(pattern.center()) {
+        if let Some((number, center)) = round.roster.number(shot.shooter).zip(pattern.center()) {
             commands.spawn((
                 Mark(shot.shooter, center),
                 DespawnOnExit(Screen::Shotgun),
@@ -288,12 +292,14 @@ fn play(
     }
 }
 
-/// The part of a pellet's path from where it passes the glass, as a tracer needs it.
-fn beyond_glass(path: &[Vec3]) -> Vec<Vec3> {
-    let (from, next) = (path[0], path[1]);
+/// The part of a pellet's path from where it passes the glass, as a tracer needs it. `None` if the
+/// pellet met the ground before that, or right behind it.
+fn beyond_glass(path: &[Vec3]) -> Option<Vec<Vec3>> {
+    let (from, next) = (path[0], *path.get(1)?);
     let glass = from.lerp(next, from.z / (from.z - next.z));
     let rest = path[1..].iter().copied().filter(|at| at.z < -0.1);
-    std::iter::once(glass).chain(rest).collect()
+    let tracer: Vec<_> = std::iter::once(glass).chain(rest).collect();
+    (tracer.len() > 1).then_some(tracer)
 }
 
 fn spawn_holes(
@@ -366,4 +372,32 @@ fn on_screen(eye: &Eye, window: &Window, at: Vec3) -> (Val, Val) {
     let aspect = window.width() / window.height().max(1.0);
     let screen = screen_point(glass / eye.unit, aspect);
     (percent(screen.x * 100.0), percent(screen.y * 100.0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::clays::{Flight, View};
+    use super::*;
+
+    #[test]
+    fn a_shot_into_the_ground_at_the_glass_has_no_tracer() {
+        // A projector screen, and a player who lowers the gun.
+        let view = View {
+            eye: Vec3::new(0.0, 0.06, 2.6),
+            half: Vec2::new(2.0, 1.125),
+        };
+        let one = Shooter::Mouse;
+        for down in [0.5, 0.9, 1.1, 1.4, 2.0, 6.0] {
+            let dir = Vec3::new(0.0, -down * view.half.y, 0.0) - view.eye;
+            let mut round = Round::new(Load::Birdshot, 1);
+            round.advance(2.0, &[one]);
+            let pattern = round.shoot(one, view.eye, dir).expect("open");
+            let mut clays = Clays::thrown(Flight::Rabbit, &view, 0.5, 1);
+            let fired = clays.shoot(one, view.eye, dir, 0.0).expect("in the air");
+            for path in pattern.paths.iter().chain(&fired.paths) {
+                let tracer = beyond_glass(path);
+                assert!(tracer.is_none_or(|tracer| tracer.len() > 1), "{down}");
+            }
+        }
+    }
 }

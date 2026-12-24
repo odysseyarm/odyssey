@@ -30,6 +30,8 @@ use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured, save_to_dis
 use bevy::window::PresentMode;
 use bevy::world_serialization::WorldInstanceReady;
 
+#[path = "../../src/beam.rs"]
+mod beam;
 #[expect(dead_code, reason = "the viewer has no doors or prizes to shoot")]
 #[path = "../../src/dungeon/hurtbox.rs"]
 mod hurtbox;
@@ -52,10 +54,8 @@ use rules::DESIGN_EYE;
 use sounds::{Bank, EARS, SOUNDS};
 use window::{WindowProjection, glass_point};
 
-/// These match the night range, so that the models look here as they do in the game.
+/// These match the dungeon, so that the models look here as they do in the game.
 const FLOOR: f32 = -1.35;
-const LIGHT_AT: Vec3 = Vec3::new(0.1, -0.15, -0.2);
-const LUMENS: f32 = 480_000.0;
 const LANTERN: f32 = 20_000.0;
 const NIGHT: f32 = 8.0;
 const DAY: f32 = 700.0;
@@ -260,18 +260,7 @@ fn setup(mut commands: Commands, assets: Res<AssetServer>, options: Res<Options>
         SpatialListener::new(EARS),
     ));
     for index in 0..options.crowd.map_or(1, |crowd| crowd.lights) {
-        commands.spawn((
-            Beam(index),
-            SpotLight {
-                color: Color::srgb(0.95, 0.97, 1.0),
-                range: 90.0,
-                inner_angle: 0.07,
-                outer_angle: 0.21,
-                shadow_maps_enabled: true,
-                ..default()
-            },
-            Transform::default(),
-        ));
+        commands.spawn((Beam(index), beam::beam(DESIGN_EYE, Vec3::NEG_Z, 1.0)));
     }
 }
 
@@ -636,8 +625,7 @@ fn view(
 
     let solid = |entity: Entity| !skinned.contains(entity);
     let settings = MeshRayCastSettings::default().with_filter(&solid);
-    let from = eye + LIGHT_AT;
-    for (Beam(index), mut beam, mut light) in &mut beams {
+    for (Beam(index), mut at, mut light) in &mut beams {
         let aim = if options.crowd.is_some() {
             let (seconds, index) = (time.elapsed_secs(), *index as f32);
             let across = (seconds * 0.7 + index * 1.9).sin() * 0.35;
@@ -669,8 +657,7 @@ fn view(
         {
             info!("hit {name} at {distance:.2} m");
         }
-        *beam = Transform::from_translation(from).looking_at(end, Vec3::Y);
-        light.intensity = LUMENS * (from.distance(end) / 3.0).max(1.0);
+        (*at, *light) = beam::beam(eye, end, 1.0);
     }
 }
 

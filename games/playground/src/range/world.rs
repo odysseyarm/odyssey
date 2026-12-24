@@ -159,10 +159,10 @@ impl Builder<'_, '_, '_> {
         self.materials.add(material)
     }
 
-    fn photographed(&mut self, color: &[u8], normal: &[u8], tint: Color) -> StandardMaterial {
+    fn photographed(&mut self, [color, normal]: [Image; 2], tint: Color) -> StandardMaterial {
         StandardMaterial {
-            base_color_texture: Some(self.images.add(paint::photograph(color, true))),
-            normal_map_texture: Some(self.images.add(paint::photograph(normal, false))),
+            base_color_texture: Some(self.images.add(color)),
+            normal_map_texture: Some(self.images.add(normal)),
             ..matte(tint)
         }
     }
@@ -292,9 +292,13 @@ fn ground(x: f32, z: f32, field: bool) -> f32 {
     let berms = if field { 0.0 } else { back.max(side) };
     let (near, far) = if field { (170.0, 320.0) } else { (38.0, 190.0) };
     let hills = smooth(near, far, x.hypot(z)) * (15.0 + 13.0 * rolling(x, z));
-    let rough = if field { x.abs() } else { x.abs().max(away) };
-    let bumps = 0.02 * (x * 2.1).sin() * (z * 1.7).cos()
-        + 0.3 * smooth(17.0, 30.0, rough) * rolling(x * 9.0, z * 9.0);
+    // Higher bumps in the field would hide the clays that roll on it.
+    let rough = if field {
+        0.0
+    } else {
+        0.3 * smooth(17.0, 30.0, x.abs().max(away)) * rolling(x * 9.0, z * 9.0)
+    };
+    let bumps = 0.02 * (x * 2.1).sin() * (z * 1.7).cos() + rough;
     FLOOR + berms + hills + bumps
 }
 
@@ -441,7 +445,68 @@ pub(crate) fn build(
 /// The outdoor range, or without a `sheet` for its paper, the open field.
 fn outdoor(b: &mut Builder, sheet: Option<&Skin>, look: &mut Look) {
     let field = sheet.is_none();
-    let (sky, sun) = paint::sky(SUN_HEADING);
+    // Fine cells near the player, coarse ones in the distance.
+    let spread = |v: f32| v * 34.0 + v.powi(3) * 330.0;
+    // The worn lane in front of the player, and the face of the berm that catches bullets.
+    let worn = |spot: Vec2| {
+        let ragged = 1.1 * rolling(spot.x * 11.0, spot.y * 11.0);
+        let lane = 1.0 - smooth(3.2, 5.0, spot.x.abs() + ragged);
+        let away = -spot.y;
+        let face = smooth(24.6, 26.4, away + ragged) * (1.0 - smooth(29.6, 31.2, away + ragged));
+        let face = face * (1.0 - smooth(13.0, 16.5, spot.x.abs() + ragged));
+        let face = if field { 0.0 } else { face };
+        [1.0, 1.0, 1.0, lane.max(face).min(1.0)]
+    };
+    // One after another, these would hold up the game for half a second.
+    let ((sky, sun), grass, dirt, meadow, patch) = std::thread::scope(|scope| {
+        let meadow = scope.spawn(|| {
+            terrain(
+                field,
+                300,
+                |_| 0.0,
+                |grid| Vec2::new(spread(grid.x), spread(grid.y)),
+                |spot| {
+                    let shade = 0.86 + 0.16 * rolling(spot.x * 2.3, spot.y * 2.3);
+                    [shade, shade, shade * 0.94, 1.0]
+                },
+            )
+        });
+        let patch = scope.spawn(|| {
+            terrain(
+                field,
+                150,
+                // The coarse field cuts the corners of the berm, so the patch needs more room there.
+                |spot| {
+                    let berm = if field {
+                        0.0
+                    } else {
+                        smooth(23.5, 27.0, -spot.y)
+                    };
+                    0.012 + 0.3 * berm
+                },
+                |grid| Vec2::new(grid.x * 17.5, -13.5 + grid.y * 18.5),
+                worn,
+            )
+        });
+        let read = |jpeg: &'static [u8], color| scope.spawn(move || paint::photograph(jpeg, color));
+        let grass = [
+            read(include_bytes!("../../assets/grass.jpg"), true),
+            read(include_bytes!("../../assets/grass_normal.jpg"), false),
+        ];
+        let dirt = [
+            read(include_bytes!("../../assets/dirt.jpg"), true),
+            read(include_bytes!("../../assets/dirt_normal.jpg"), false),
+        ];
+        let done = |photo: std::thread::ScopedJoinHandle<Image>| {
+            photo
+                .join()
+                .expect("the photographs are built into the game")
+        };
+        let sky = paint::sky(SUN_HEADING);
+        let [meadow, patch] =
+            [meadow, patch].map(|mesh| mesh.join().expect("the ground is plain math"));
+        (sky, grass.map(done), dirt.map(done), meadow, patch)
+    });
     look.sky = Some(b.images.add(sky));
     b.commands.spawn((
         Built,
@@ -463,61 +528,16 @@ fn outdoor(b: &mut Builder, sheet: Option<&Skin>, look: &mut Look) {
         Transform::from_translation(sun).looking_at(Vec3::ZERO, Vec3::Y),
     ));
 
-    let grass = b.photographed(
-        include_bytes!("../../assets/grass.jpg"),
-        include_bytes!("../../assets/grass_normal.jpg"),
-        Color::srgb(0.86, 0.95, 0.72),
-    );
+    let grass = b.photographed(grass, Color::srgb(0.86, 0.95, 0.72));
     let grass = b.skin(grass);
-    // Fine cells near the player, coarse ones in the distance.
-    let spread = |v: f32| v * 34.0 + v.powi(3) * 330.0;
-    let meadow = terrain(
-        field,
-        300,
-        |_| 0.0,
-        |grid| Vec2::new(spread(grid.x), spread(grid.y)),
-        |spot| {
-            let shade = 0.86 + 0.16 * rolling(spot.x * 2.3, spot.y * 2.3);
-            [shade, shade, shade * 0.94, 1.0]
-        },
-    );
     let meadow = b.meshes.add(meadow);
     b.part(meadow, &grass, Transform::default());
 
-    let dirt = b.photographed(
-        include_bytes!("../../assets/dirt.jpg"),
-        include_bytes!("../../assets/dirt_normal.jpg"),
-        Color::srgb(1.0, 0.93, 0.82),
-    );
+    let dirt = b.photographed(dirt, Color::srgb(1.0, 0.93, 0.82));
     let dirt = b.skin(StandardMaterial {
         alpha_mode: AlphaMode::Blend,
         ..dirt
     });
-    // The worn lane in front of the player, and the face of the berm that catches bullets.
-    let worn = |spot: Vec2| {
-        let ragged = 1.1 * rolling(spot.x * 11.0, spot.y * 11.0);
-        let lane = 1.0 - smooth(3.2, 5.0, spot.x.abs() + ragged);
-        let away = -spot.y;
-        let face = smooth(24.6, 26.4, away + ragged) * (1.0 - smooth(29.6, 31.2, away + ragged));
-        let face = face * (1.0 - smooth(13.0, 16.5, spot.x.abs() + ragged));
-        let face = if field { 0.0 } else { face };
-        [1.0, 1.0, 1.0, lane.max(face).min(1.0)]
-    };
-    let patch = terrain(
-        field,
-        150,
-        // The coarse field cuts the corners of the berm, so the patch needs more room there.
-        |spot| {
-            let berm = if field {
-                0.0
-            } else {
-                smooth(23.5, 27.0, -spot.y)
-            };
-            0.012 + 0.3 * berm
-        },
-        |grid| Vec2::new(grid.x * 17.5, -13.5 + grid.y * 18.5),
-        worn,
-    );
     let patch = b.meshes.add(patch);
     b.part(patch, &dirt, Transform::default())
         .insert(NotShadowCaster);

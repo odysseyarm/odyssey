@@ -12,7 +12,7 @@ use crate::plates::Sight;
 use crate::range::Range;
 use crate::rules::{DESIGN_EYE, Mode, Round};
 use crate::settings::Settings;
-use crate::window::{Eye, WIDTH, within_lagoon};
+use crate::window::{Eye, WIDTH, within_lagoon, within_room};
 use crate::{Arguments, shotgun, theme};
 
 /// A tracker that has sent no aim for this long is not aimed at the screen.
@@ -117,7 +117,7 @@ pub(crate) struct Shot {
 }
 
 /// Longest delay between a shot and its report that is believed, in seconds.
-const LATEST: f32 = 0.3;
+pub(crate) const LATEST: f32 = 0.3;
 
 /// Seconds between two times of a device clock, which counts microseconds and wraps.
 fn seconds_since(fired: u32, now: u32) -> f32 {
@@ -311,7 +311,8 @@ impl Hub {
         let mut ago = 0.0;
         if let Some(tracker) = self.trackers.iter_mut().find(|t| t.uuid == uuid) {
             tracker.shots += 1;
-            let latest = tracker.latest;
+            // Some reports carry no time.
+            let latest = tracker.latest.filter(|now| now.timestamp != 0);
             ago = latest.map_or(0.0, |now| seconds_since(aimed.timestamp, now.timestamp));
         }
         Some(Shot {
@@ -632,6 +633,7 @@ fn move_eye(
     screen: Res<State<Screen>>,
     round: Option<Res<Round>>,
     range: Res<Range>,
+    window: Single<&Window>,
     mut eye: ResMut<Eye>,
 ) {
     let held = |key| f32::from(u8::from(keys.pressed(key)));
@@ -642,14 +644,27 @@ fn move_eye(
             ((Some(shotgun::EYE), 0.0), RANGE_UNIT)
         }
         shown @ (Screen::Range | Screen::Shotgun) => {
-            let true_size = shown == Screen::Shotgun || range.true_size;
+            let mut settings = settings.clone();
+            let mut true_size = range.true_size;
+            if shown == Screen::Shotgun {
+                // A target far away would leave a small screen when the player is not in front of
+                // its middle.
+                (true_size, settings.window_effect) = (true, 0);
+            }
             let glass = hub.glass.filter(|_| true_size);
             let unit = glass.map_or(RANGE_UNIT, |glass| glass.size.x / WIDTH);
             (hub.range_eye(&settings, true_size, lean), unit)
         }
         Screen::Playing if steady => ((Some(DESIGN_EYE), 0.0), 1.0),
-        _ => {
-            let eye = hub.eye(&settings, lean).map(within_lagoon);
+        shown => {
+            let aspect = window.width() / window.height().max(1.0);
+            let eye = hub.eye(&settings, lean).map(|eye| {
+                if shown == Screen::Dungeon {
+                    within_room(eye, aspect.max(0.1))
+                } else {
+                    within_lagoon(eye)
+                }
+            });
             ((eye, hub.slack(&settings)), 1.0)
         }
     };

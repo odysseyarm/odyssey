@@ -6,6 +6,7 @@ Run it in Blender 5.1 from `games/playground`:
 """
 
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
@@ -19,7 +20,7 @@ OUTPUT = Path(__file__).parent.parent / "assets"
 CREATURES = creatures.ALL | {"jailer": boss.jailer}
 
 
-def kit(name, pieces):
+def kit(name: str, pieces: dict[str, Callable[[], None]]) -> None:
     for index, (piece, build) in enumerate(pieces.items()):
         scene = shapes.scene(piece) if index else shapes.start(piece)
         build()
@@ -29,13 +30,13 @@ def kit(name, pieces):
     shapes.export(OUTPUT / f"{name}.glb")
 
 
-def creature(name):
+def creature(name: str) -> None:
     shapes.start(name)
     CREATURES[name]()
     shapes.export(OUTPUT / f"{name}.glb")
 
 
-def main():
+def main() -> None:
     wanted = sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else []
     kits = {"sewer": rooms.SEWER, "dungeon": rooms.DUNGEON}
     for name in wanted or [*kits, *CREATURES]:

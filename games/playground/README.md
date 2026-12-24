@@ -17,7 +17,7 @@ to pick a game:
   its hearts, and starts with five. The jailer waits in the last room. Break the three
   locks on its cage, and then shoot its head. The rooms are different in every run.
 - **Sewer** is a run through five dark tunnels, with the same prizes, hearts, and rings as
-  Dungeon. Rats come out of the pipes, roaches crawl on the walls, and worms rise where rings
+  Dungeon. Rats come out of the pipes, roaches crawl on the arch, and worms rise where rings
   spread on the water. Shoot a grate to choose the next tunnel. The giant worm waits in the
   last one.
 - **Shotgun** shows how shot spreads and drops. Choose buckshot, birdshot, or a slug, and
@@ -139,8 +139,8 @@ behavior the game follows.
 
 ## Build the models
 
-The scripts in `models/` build the models of the dungeon and the sewer. [Game assets](../../docs/design/game-assets.md) explains how to
-build, view, and load them.
+The scripts in `models/` build the models of the dungeon and the sewer.
+[Game assets](../../docs/design/game-assets.md) explains how to build, view, and load them.
 
 ## Release the game
 

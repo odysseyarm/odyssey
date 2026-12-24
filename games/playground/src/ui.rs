@@ -17,7 +17,7 @@ use crate::players::{Hub, Mouse, Shooter, Shot, Target, aims};
 use crate::range::{Command, Hits, Place, Range, Targets, Zeroing};
 use crate::rules::{Mode, ROUND_SECONDS, Round, STEADY_SHOTS, Score};
 use crate::settings::{Setting, Settings};
-use crate::shotgun::{self, CLAYS, Clays, Load, STAGES};
+use crate::shotgun::{self, CLAYS, Clays, Load, Roster, STAGES};
 use crate::theme::{self, Fonts};
 use crate::trace::Supported;
 use crate::window::screen_point;
@@ -130,13 +130,7 @@ pub(crate) fn tag(text: &str) -> impl Bundle {
             ..default()
         },
         children![(
-            backed(
-                Node {
-                    padding: UiRect::axes(vh(2.0), vh(1.2)),
-                    ..default()
-                },
-                theme::BACKING,
-            ),
+            label(Node::default()),
             children![(
                 Text::new(text),
                 TextFont {
@@ -427,11 +421,11 @@ impl Builder<'_> {
                 },
                 action,
                 Node {
-                    min_height: vh(28.0),
-                    padding: vh(3.0).all(),
+                    min_height: vh(26.0),
+                    padding: vh(2.2).all(),
                     border: vh(0.3).all(),
                     border_radius: BorderRadius::all(vh(1.6)),
-                    ..column(1.5)
+                    ..column(1.0)
                 },
                 BackgroundColor(theme::MENU),
                 BorderColor::from(theme::LINE_STRONG),
@@ -506,9 +500,12 @@ fn rebuild(
         let game = Played::Run(run.site, run.outcome());
         (run.group().scores.clone(), game)
     } else if let Some(shooting) = &shooting {
-        (shooting.scores.clone(), Played::Shotgun(shooting.load))
+        (
+            shooting.roster.scores.clone(),
+            Played::Shotgun(shooting.load),
+        )
     } else if let Some(clays) = &clays {
-        (clays.scores.clone(), Played::Clays)
+        (clays.roster.scores.clone(), Played::Clays)
     } else {
         let mode = round.as_ref().map_or(Mode::Skim, |round| round.mode);
         let scores = round.as_ref().map(|round| round.scores.clone());
@@ -674,7 +671,7 @@ fn games(root: &mut ChildSpawnerCommands, ui: &mut Builder) {
     root.spawn(panel(Node {
         width: percent(100),
         justify_content: JustifyContent::SpaceBetween,
-        ..column(3.0)
+        ..column(2.0)
     }))
     .with_children(|page| {
         page.spawn(ui.text("Choose a game", theme::TITLE, theme::FG_STRONG, true));
@@ -682,7 +679,7 @@ fn games(root: &mut ChildSpawnerCommands, ui: &mut Builder) {
             display: Display::Grid,
             grid_template_columns: RepeatedGridTrack::flex(3, 1.0),
             column_gap: vh(3.0),
-            row_gap: vh(3.0),
+            row_gap: vh(2.0),
             flex_grow: 1.0,
             align_content: AlignContent::Start,
             ..default()
@@ -701,7 +698,7 @@ fn games(root: &mut ChildSpawnerCommands, ui: &mut Builder) {
                 Action::Explore(Site::Dungeon),
                 [
                     "Dungeon",
-                    "Clear dark rooms with your gun light, choose prizes, and beat the jailer together.",
+                    "Clear dark rooms with your gun light, and beat the jailer together.",
                     &format!("{} rooms", ROOMS + 1),
                 ],
             );
@@ -710,7 +707,7 @@ fn games(root: &mut ChildSpawnerCommands, ui: &mut Builder) {
                 Action::Explore(Site::Sewer),
                 [
                     "Sewer",
-                    "Light up dark tunnels, shoot rats, roaches, and worms, and beat the giant worm together.",
+                    "Clear dark tunnels of rats, roaches, and worms, and beat the giant worm.",
                     &format!("{} tunnels", ROOMS + 1),
                 ],
             );
@@ -744,15 +741,20 @@ fn loads(root: &mut ChildSpawnerCommands, ui: &mut Builder) {
     root.spawn(panel(Node {
         width: percent(100),
         justify_content: JustifyContent::SpaceBetween,
-        ..column(3.0)
+        ..column(2.0)
     }))
     .with_children(|page| {
-        page.spawn(ui.text("Choose paper or clays", theme::TITLE, theme::FG_STRONG, true));
+        page.spawn(ui.text(
+            "Choose paper or clays",
+            theme::TITLE,
+            theme::FG_STRONG,
+            true,
+        ));
         page.spawn(Node {
             display: Display::Grid,
             grid_template_columns: RepeatedGridTrack::flex(3, 1.0),
             column_gap: vh(3.0),
-            row_gap: vh(3.0),
+            row_gap: vh(2.0),
             flex_grow: 1.0,
             align_content: AlignContent::Start,
             ..default()
@@ -771,7 +773,7 @@ fn loads(root: &mut ChildSpawnerCommands, ui: &mut Builder) {
                 Action::Clays,
                 [
                     "Clays",
-                    "Break flying clays with birdshot. Aim ahead of them, because shot takes time to arrive.",
+                    "Break flying clays. Shot takes time to arrive, so aim ahead.",
                     &format!("{CLAYS} clays"),
                 ],
             );
@@ -789,29 +791,7 @@ fn shotgun_hud(
     players: &[Shooter],
     shared: &str,
 ) {
-    root.spawn(Node {
-        align_self: AlignSelf::FlexStart,
-        flex_wrap: FlexWrap::Wrap,
-        max_width: percent(32),
-        row_gap: vh(1.0),
-        ..row(1.0)
-    })
-    .with_children(|list| {
-        for shooter in players {
-            list.spawn(label(column(0.2))).with_children(|chip| {
-                let color = hub.color(*shooter);
-                chip.spawn(ui.text(hub.name(*shooter), theme::CAPTION, color, true));
-                chip.spawn((
-                    ui.text("0", theme::BODY * 1.5, theme::FG_STRONG, true),
-                    Live::Score(*shooter),
-                ));
-                chip.spawn((
-                    ui.text("", theme::CAPTION, theme::FG, false),
-                    Live::Shells(*shooter),
-                ));
-            });
-        }
-    });
+    scores(root, ui, hub, players, percent(32), true);
     root.spawn(Node {
         position_type: PositionType::Absolute,
         left: percent(0),
@@ -1109,13 +1089,15 @@ fn option(
     });
 }
 
-/// The score of every player. They continue in the next row at `width`.
+/// The score of every player, and the shells they have left. They continue in the next row at
+/// `width`.
 fn scores(
     root: &mut ChildSpawnerCommands,
     ui: &Builder,
     hub: &Hub,
     players: &[Shooter],
     width: Val,
+    shells: bool,
 ) {
     root.spawn(Node {
         align_self: AlignSelf::FlexStart,
@@ -1126,24 +1108,33 @@ fn scores(
     })
     .with_children(|list| {
         for shooter in players {
-            list.spawn(label(column(0.2))).with_children(|chip| {
-                chip.spawn(ui.text(
-                    hub.name(*shooter),
-                    theme::CAPTION,
-                    hub.color(*shooter),
-                    true,
-                ));
-                chip.spawn((
-                    ui.text("0", theme::BODY * 1.5, theme::FG_STRONG, true),
-                    Live::Score(*shooter),
-                ));
-            });
+            // Small, because several rows of them must not reach the drawings below.
+            let chip = Node {
+                padding: UiRect::axes(vh(1.8), vh(1.0)),
+                border_radius: BorderRadius::all(vh(1.6)),
+                ..column(0.2)
+            };
+            list.spawn((chip, BackgroundColor(theme::BACKING)))
+                .with_children(|chip| {
+                    let color = hub.color(*shooter);
+                    chip.spawn(ui.text(hub.name(*shooter), theme::CAPTION, color, true));
+                    chip.spawn((
+                        ui.text("0", theme::BODY * 1.5, theme::FG_STRONG, true),
+                        Live::Score(*shooter),
+                    ));
+                    if shells {
+                        chip.spawn((
+                            ui.text("", theme::CAPTION, theme::FG, false),
+                            Live::Shells(*shooter),
+                        ));
+                    }
+                });
         }
     });
 }
 
 fn hud(root: &mut ChildSpawnerCommands, ui: &Builder, hub: &Hub, players: &[Shooter]) {
-    scores(root, ui, hub, players, Val::Auto);
+    scores(root, ui, hub, players, Val::Auto, false);
     root.spawn(label(Node {
         align_self: AlignSelf::FlexStart,
         ..default()
@@ -1158,7 +1149,7 @@ fn hud(root: &mut ChildSpawnerCommands, ui: &Builder, hub: &Hub, players: &[Shoo
 /// What to do is written at the top, because creatures attack from the floor. The jailer's head is
 /// near the top, so it moves to the bottom there.
 fn dungeon(root: &mut ChildSpawnerCommands, ui: &Builder, hub: &Hub, layout: &Layout) {
-    const BAR: f32 = 50.0;
+    const BAR: f32 = 44.0;
     let (top, bottom) = if layout.boss {
         (Val::Auto, vh(4.0))
     } else {
@@ -1177,15 +1168,19 @@ fn dungeon(root: &mut ChildSpawnerCommands, ui: &Builder, hub: &Hub, layout: &La
         BackgroundColor(Color::BLACK),
     ));
     // The goal is written beside them.
-    scores(root, ui, hub, &layout.players, percent(24));
-    root.spawn(label(Node {
+    scores(root, ui, hub, &layout.players, percent(24), false);
+    // Small enough to stay beside the goal on a 4:3 screen.
+    let hearts = Node {
         align_self: AlignSelf::FlexStart,
+        padding: UiRect::axes(vh(1.8), vh(1.0)),
+        border_radius: BorderRadius::all(vh(1.6)),
         ..default()
-    }))
-    .with_child((
-        ui.text("", theme::TITLE, theme::DANGER_INK, true),
-        Live::Hearts,
-    ));
+    };
+    root.spawn((hearts, BackgroundColor(theme::BACKING)))
+        .with_child((
+            ui.text("", theme::BODY * 1.9, theme::DANGER_INK, true),
+            Live::Hearts,
+        ));
     root.spawn(Node {
         position_type: PositionType::Absolute,
         left: percent(0),
@@ -1675,10 +1670,6 @@ fn count(number: u32, thing: &str) -> String {
     format!("{number} {thing}{}", if number == 1 { "" } else { "s" })
 }
 
-fn shells_left(left: u8) -> String {
-    format!("{} left", count(u32::from(left), "shell"))
-}
-
 fn points(scores: &[Score], shooter: Shooter) -> String {
     let score = scores.iter().find(|score| score.shooter == shooter);
     score.map_or(0, |score| score.points).to_string()
@@ -1694,6 +1685,11 @@ fn refresh(
     hits: Res<Hits>,
     mut texts: Query<(&Live, &mut Text)>,
 ) {
+    let roster: Option<&Roster> = match (&shooting, &clays) {
+        (Some(shooting), _) => Some(&shooting.roster),
+        (None, Some(clays)) => Some(&clays.roster),
+        (None, None) => None,
+    };
     for (live, mut text) in &mut texts {
         let value = match *live {
             Live::Tracker(shooter) => hub
@@ -1721,16 +1717,6 @@ fn refresh(
             Live::Yards if clays.is_some() => {
                 clays.as_ref().map(|clays| clays.flight().name().to_owned())
             }
-            Live::Shells(shooter) if clays.is_some() => {
-                clays.as_ref().map(|clays| shells_left(clays.left(shooter)))
-            }
-            Live::Number(shooter) if clays.is_some() => clays
-                .as_ref()
-                .and_then(|clays| clays.number(shooter))
-                .map(|number| number.to_string()),
-            Live::Score(shooter) if clays.is_some() => {
-                clays.as_ref().map(|clays| points(&clays.scores, shooter))
-            }
             Live::Stage => shooting.as_ref().map(|shooting| {
                 let target = shooting.stage + 1;
                 format!("{}, target {target} of {STAGES}", shooting.load.name())
@@ -1738,21 +1724,21 @@ fn refresh(
             Live::Yards => shooting
                 .as_ref()
                 .map(|shooting| format!("{} yd", shooting.yards())),
-            Live::Shells(shooter) => shooting
-                .as_ref()
-                .map(|shooting| shells_left(shooting.left(shooter))),
+            Live::Shells(shooter) => roster.map(|roster| {
+                let left = roster.left(shooter);
+                format!("{} left", count(u32::from(left), "shell"))
+            }),
             Live::Closing if shooting.is_some() => shooting.as_ref().map(|shooting| {
                 shooting.closing().map_or_else(String::new, |left| {
                     format!("Nobody is shooting. Moving on in {:.0}", left.ceil())
                 })
             }),
-            Live::Number(shooter) if shooting.is_some() => shooting
-                .as_ref()
-                .and_then(|shooting| shooting.number(shooter))
+            Live::Number(shooter) if roster.is_some() => roster
+                .and_then(|roster| roster.number(shooter))
                 .map(|number| number.to_string()),
-            Live::Score(shooter) if shooting.is_some() => shooting
-                .as_ref()
-                .map(|shooting| points(&shooting.scores, shooter)),
+            Live::Score(shooter) if roster.is_some() => {
+                roster.map(|roster| points(&roster.scores, shooter))
+            }
             Live::Room => run.as_ref().map(|run| run.place()),
             Live::Goal => run.as_ref().map(|run| run.goal()),
             Live::Hearts => run.as_ref().map(|run| {

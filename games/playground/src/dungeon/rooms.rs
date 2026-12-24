@@ -10,9 +10,10 @@ use bevy::world_serialization::WorldInstanceReady;
 
 use super::hurtbox::Hurtbox;
 use super::run::{Aimed, COLUMN, Event, Kind, Run, Site, Stage, Theme};
-use super::sounds::{self, Bank};
+use super::sounds::Bank;
 use super::{
-    BACK, Body, FLOOR, LAYER, Models, Pieces, Place, Pose, Target, assemble, furnish, props, sewer,
+    BACK, Body, FLOOR, LAYER, Models, Pieces, Place, Pose, Target, assemble, furnish, placed,
+    props, sewer,
 };
 use crate::game::Screen;
 use crate::players::Hub;
@@ -397,7 +398,11 @@ pub(super) fn respond(
             }
             Event::Clang(_) => (Some("shield_hit"), end),
             // `effects` answers a shot at the water.
-            Event::Missed if run.site == Site::Sewer && end.y < FLOOR - 0.15 => (None, end),
+            Event::Missed if run.site == Site::Sewer && sewer::wets(end - floor) => (None, end),
+            Event::Threatened(id) => {
+                let creature = &run.creatures[id];
+                (Some(creature.kind.call()), creature.at() + floor)
+            }
             Event::Missed => (Some("stone_hit"), end),
             Event::Hurt(id) => (Some("flesh_hit"), run.creatures[id].at() + floor),
             Event::Cleared if run.site == Site::Sewer => (Some("worm_sink"), end),
@@ -409,7 +414,7 @@ pub(super) fn respond(
             _ => (None, end),
         };
         if let Some(sound) = sound {
-            commands.spawn(sounds::placed(bank.get(sound), at, 1.0, volume));
+            commands.spawn(placed(bank.get(sound), at, 1.0, volume));
         }
         match *event {
             Event::Killed(id) => {
@@ -568,11 +573,15 @@ pub(super) fn swing(run: Res<Run>, mut leaves: Query<(&Leaf, &mut Transform)>) {
 pub(super) fn raise(
     run: Res<Run>,
     time: Res<Time>,
+    settings: Res<Settings>,
     mut pedestals: Query<(&Pedestal, &mut Transform)>,
     mut offers: Query<&mut Transform, (With<Offer>, Without<Pedestal>)>,
 ) {
     for (Pedestal(base), mut at) in &mut pedestals {
         at.translation.y = base - BURIED * (1.0 - run.risen());
+    }
+    if settings.reduced_motion {
+        return;
     }
     for mut at in &mut offers {
         at.rotation = Quat::from_rotation_y((time.elapsed_secs() * FRAC_PI_2).sin() * 0.6);

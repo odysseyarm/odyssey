@@ -7,9 +7,10 @@ use std::f32::consts::PI;
 use bevy::math::{Vec3, Vec3Swizzles};
 use bevy::prelude::Resource;
 
-use super::group::{Dice, Group};
+use super::group::Group;
 use super::rules::Fight;
 use super::{FLOOR, sewer};
+use crate::dice::Dice;
 use crate::players::Shooter;
 use crate::rules::{DESIGN_EYE, Score};
 use crate::window::WIDTH;
@@ -43,6 +44,8 @@ const DIVE: f32 = 0.8;
 pub(crate) const RIPPLE: f32 = 1.0;
 /// Meters that a worm is below the surface when nothing of it shows.
 const DEPTH: f32 = 1.9;
+/// Seconds after which a prize or a door is chosen for a group that has walked away.
+const IDLE: f32 = 30.0;
 /// Seconds to look at the end of a run.
 const PAUSE: f32 = 2.5;
 /// Points for a barrel, a crate, or a pot.
@@ -193,8 +196,8 @@ impl Kind {
     const fn near(self) -> f32 {
         match self {
             Self::Bat => 3.6,
-            // Closer to the glass, the walls are outside the screen.
-            Self::Roach => 5.2,
+            // Closer to the glass, the walls are outside the screen for a player who leans.
+            Self::Roach => 6.0,
             // It attacks from where it rises.
             Self::Worm | Self::Giant => f32::INFINITY,
             _ => 4.4,
@@ -232,6 +235,20 @@ impl Kind {
     /// Rises from the water, and dives to change its place.
     pub(crate) const fn swims(self) -> bool {
         matches!(self, Self::Worm | Self::Giant)
+    }
+
+    /// The sound with which it warns of an attack.
+    pub(crate) const fn call(self) -> &'static str {
+        match self {
+            Self::Spider => "spider_hiss",
+            Self::Bat => "bat_chirp",
+            Self::Slime | Self::Slimelet => "slime_hop",
+            Self::Skeleton => "bones_step",
+            Self::Mimic | Self::Chest => "mimic_wake",
+            Self::Rat => "rat_squeak",
+            Self::Roach => "roach_steps",
+            Self::Worm | Self::Giant => "worm_attack",
+        }
     }
 
     /// Runs or flies with a clip that is shorter than its attack.
@@ -402,6 +419,15 @@ impl Creature {
             _ => return None,
         };
         Some((1.0 - passed / WARNING).clamp(0.0, 1.0))
+    }
+
+    /// A shot from `ago` seconds before now can still stop its attack.
+    fn stoppable(&self, ago: f32) -> bool {
+        match self.act {
+            Act::Threatening => true,
+            Act::Striking => self.since - ago < self.kind.attack().hit,
+            _ => false,
+        }
     }
 
     /// Meters that it is ahead of its place during a leap.
@@ -680,6 +706,8 @@ pub(crate) enum Event {
     Rippled(usize),
     /// A worm went through the surface, up or down.
     Splashed(usize),
+    /// It is about to attack.
+    Threatened(usize),
     /// An attack arrived, and the group lost a heart.
     Hurt(usize),
     Cleared,
@@ -818,9 +846,16 @@ impl Run {
         }
         match self.stage {
             Stage::Fighting if self.threats().next().is_some() => {
-                "Shoot inside the ring to stop the attack"
+                "Shoot the ring to stop the attack"
             }
-            Stage::Fighting if self.theme == Theme::Lair => "Beat the giant worm",
+            Stage::Fighting
+                if self
+                    .creatures
+                    .iter()
+                    .any(|c| c.kind == Kind::Giant && c.alive()) =>
+            {
+                "Beat the giant worm"
+            }
             Stage::Fighting | Stage::Jailer => "Shoot every creature",
             Stage::Prizes => "Shoot the prize you want",
             Stage::Doors if self.site == Site::Sewer => "Shoot a grate to go on",
@@ -1010,7 +1045,7 @@ impl Run {
                 self.stir(seconds, players, &mut events);
                 let calm =
                     |c: &Creature| c.kind == Kind::Chest || c.act == Act::Dying && c.since > 1.0;
-                if self.group.hearts == 0 {
+                if self.group.fallen() {
                     self.begin(Stage::Lost);
                     events.push(Event::Lost);
                 } else if self.creatures.iter().all(calm) && self.room == ROOMS {
@@ -1025,6 +1060,15 @@ impl Run {
                     self.begin(Stage::Prizes);
                     events.push(Event::Cleared);
                 }
+            }
+            Stage::Prizes if self.since >= IDLE => {
+                self.take(None, self.prizes[0]);
+                self.begin(Stage::Doors);
+                events.push(Event::Took(0));
+            }
+            Stage::Doors if self.since >= IDLE => {
+                self.begin(Stage::Leaving(0));
+                events.push(Event::Chose(0));
             }
             Stage::Leaving(door) if self.since >= OPEN + GLIDE => {
                 self.room += 1;
@@ -1127,9 +1171,11 @@ impl Run {
             }
         }
         if self.rest <= 0.0 && self.threats().count() < players.clamp(1, THREATS) {
-            let ready = self.creatures.iter_mut().filter(|c| c.act == Act::Ready);
-            if let Some(next) = ready.max_by(|a, b| a.since.total_cmp(&b.since)) {
+            let creatures = self.creatures.iter_mut().enumerate();
+            let ready = creatures.filter(|(_, c)| c.act == Act::Ready);
+            if let Some((id, next)) = ready.max_by(|a, b| a.1.since.total_cmp(&b.1.since)) {
                 next.begin(Act::Threatening);
+                events.push(Event::Threatened(id));
                 next.guard = match next.kind {
                     Kind::Giant => players.max(1) as u32 + 1,
                     _ => 1,
@@ -1168,8 +1214,9 @@ impl Run {
             })
     }
 
-    pub(crate) fn shoot(&mut self, by: Shooter, aimed: Option<Aimed>) -> Vec<Event> {
-        if self.clock < GRACE || self.group.hearts == 0 {
+    /// `aimed` is what the shot met. It was fired `ago` seconds before now.
+    pub(crate) fn shoot(&mut self, by: Shooter, aimed: Option<Aimed>, ago: f32) -> Vec<Event> {
+        if self.clock < GRACE || self.group.fallen() {
             return Vec::new();
         }
         if let Some(Aimed::Creature { id, .. }) = aimed
@@ -1192,9 +1239,9 @@ impl Run {
             }];
         }
         match (self.stage, aimed) {
-            (Stage::Fighting, aimed) => self.hit(by, aimed),
+            (Stage::Fighting, aimed) => self.hit(by, aimed, ago),
             (Stage::Prizes, Some(Aimed::Prize(index))) if self.offers() => {
-                self.take(by, self.prizes[index]);
+                self.take(Some(by), self.prizes[index]);
                 self.begin(Stage::Doors);
                 vec![Event::Took(index)]
             }
@@ -1207,7 +1254,7 @@ impl Run {
         }
     }
 
-    fn hit(&mut self, by: Shooter, aimed: Option<Aimed>) -> Vec<Event> {
+    fn hit(&mut self, by: Shooter, aimed: Option<Aimed>, ago: f32) -> Vec<Event> {
         let target = match aimed {
             Some(Aimed::Creature { id, shield })
                 if self.creatures[id].alive() && !self.creatures[id].hidden() =>
@@ -1215,7 +1262,10 @@ impl Run {
                 (id, shield)
             }
             _ => {
-                self.group.count(by, 0);
+                // The last creature can fall just before another player's shot at it.
+                if self.creatures.iter().any(Creature::alive) {
+                    self.group.count(by, 0);
+                }
                 return vec![Event::Missed];
             }
         };
@@ -1229,7 +1279,7 @@ impl Run {
             self.group.count(by, 0);
             return vec![Event::Clang(id)];
         }
-        let threatened = creature.warning().is_some();
+        let threatened = creature.stoppable(ago);
         creature.hits = creature.hits.saturating_sub(self.group.power);
         let killed = creature.hits == 0;
         let points = 25 + if killed { 50 } else { 0 } + if threatened { 25 } else { 0 };
@@ -1239,6 +1289,9 @@ impl Run {
         if stopped {
             events.push(Event::Stopped { by });
             self.rest = pause;
+            if creature.struck {
+                self.group.spare();
+            }
         }
         if killed {
             creature.begin(Act::Dying);
@@ -1271,7 +1324,7 @@ impl Run {
         events
     }
 
-    fn take(&mut self, by: Shooter, prize: Prize) {
+    fn take(&mut self, by: Option<Shooter>, prize: Prize) {
         let group = &mut self.group;
         match prize {
             Prize::Heart => {
@@ -1283,7 +1336,9 @@ impl Run {
             Prize::Scroll => group.power += 1,
             Prize::Fungus => group.light += 1,
             Prize::Coin => {
-                Score::of(&mut group.scores, by);
+                if let Some(by) = by {
+                    Score::of(&mut group.scores, by);
+                }
                 for score in &mut group.scores {
                     score.points += COIN;
                 }
@@ -1310,6 +1365,8 @@ mod tests {
 
     use super::super::sounds::tests::clips;
     use super::*;
+    use crate::players::LATEST;
+    use crate::window::within_room;
 
     const ONE: Shooter = Shooter::Tracker([1; 6]);
     const FRAME: f32 = 1.0 / 60.0;
@@ -1333,7 +1390,7 @@ mod tests {
             let mut events = run.advance(FRAME, players);
             if run.clock >= next {
                 next += pace;
-                events.extend(run.shoot(ONE, aim(&run)));
+                events.extend(run.shoot(ONE, aim(&run), 0.0));
             }
             check(&run);
             for event in events {
@@ -1388,20 +1445,20 @@ mod tests {
         let (run, log) = play(Site::Dungeon, 7, 1, 0.9, careful, |_| {});
         assert_eq!((run.stage, run.room), (Stage::Jailer, ROOMS));
         expect![[r#"
-              0.0 Treasury [Chest, Mimic, Mimic]
-              9.3 Cleared
-             11.0 Scroll of [Scroll, Coin, Heart]
-             15.1 Cellar [Slime, Bat, Slime, Slime]
-             24.6 Cleared
-             26.3 Coin of [Coin, Key, Scroll]
-             30.4 Crypt [Skeleton, Skeleton, Skeleton, Spider, Spider]
-             38.1 Cleared
-             39.8 Coin of [Coin, Heart, Key]
-             43.9 Nest [Spider, Spider, Bat, Spider, Spider, Bat, Bat, Bat, Spider, Bat, Bat, Spider]
-             57.0 Cleared
-             58.7 Coin of [Coin, Scroll, Heart]
-             62.8 Entered
-            5 of 5 hearts, 3350 points
+              0.0 Cellar [Slime, Slime, Bat, Bat]
+             11.1 Cleared
+             12.8 Scroll of [Scroll, Coin, Heart]
+             16.9 Nest [Bat, Spider, Bat, Bat, Bat, Spider, Spider, Bat, Bat]
+             25.5 Cleared
+             27.2 Heart of [Heart, Scroll, Key]
+             31.3 Cellar [Slime, Bat, Slime, Slime, Slime]
+             43.5 Cleared
+             45.2 Coin of [Coin, Scroll, Key]
+             49.3 Nest [Bat, Bat, Spider, Bat, Bat, Spider, Spider, Spider, Spider, Spider, Bat, Spider]
+             60.6 Cleared
+             62.3 Scroll of [Scroll, Key, Heart]
+             66.4 Entered
+            6 of 6 hearts, 3500 points
         "#]].assert_eq(&log);
     }
 
@@ -1410,13 +1467,13 @@ mod tests {
         let (run, log) = play(Site::Dungeon, 3, 1, f32::INFINITY, |_| None, |_| {});
         assert_eq!((run.stage, run.room), (Stage::Over, 0));
         expect![[r#"
-              0.0 Treasury [Skeleton, Mimic, Chest, Chest]
-              6.9 Skeleton hurts
-             10.8 Skeleton hurts
-             14.6 Mimic hurts
-             18.4 Skeleton hurts
-             22.3 Mimic hurts
-             22.3 Lost
+              0.0 Crypt [Skeleton, Skeleton]
+             11.1 Skeleton hurts
+             14.9 Skeleton hurts
+             18.8 Skeleton hurts
+             22.6 Skeleton hurts
+             26.4 Skeleton hurts
+             26.7 Lost
             0 of 5 hearts, 0 points
         "#]]
         .assert_eq(&log);
@@ -1495,9 +1552,13 @@ mod tests {
                     assert!(!prizes[..index].contains(prize), "seed {seed}: {prizes:?}");
                 }
                 run.advance(RISE, 1);
-                run.shoot(ONE, Some(Aimed::Prize(run.dice.clone().roll(3) as usize)));
+                run.shoot(
+                    ONE,
+                    Some(Aimed::Prize(run.dice.clone().roll(3) as usize)),
+                    0.0,
+                );
                 run.advance(SINK, 1);
-                run.shoot(ONE, Some(Aimed::Door(0)));
+                run.shoot(ONE, Some(Aimed::Door(0)), 0.0);
                 run.advance(OPEN + GLIDE, 1);
             }
             assert_eq!(run.room, ROOMS);
@@ -1514,38 +1575,40 @@ mod tests {
         let (run, log) = play(Site::Sewer, 7, 1, 0.9, careful, |_| {});
         assert!(run.won());
         expect![[r#"
-              0.0 Warren [Roach, Rat, Rat, Rat, Rat, Rat, Rat, Roach]
+              0.0 Swarm [Worm, Roach, Roach, Roach, Roach, Roach]
               9.3 Cleared
-             11.0 Fungus of [Fungus, Scroll, Coin]
-             15.1 Swarm [Roach, Roach, Roach, Worm, Roach, Worm, Roach, Roach]
-             30.9 Cleared
-             32.6 Fungus of [Fungus, Scroll, Heart]
-             36.7 Warren [Roach, Roach, Roach, Rat, Roach, Rat, Rat, Rat, Rat, Roach, Rat, Rat]
-             51.6 Cleared
-             53.3 Heart of [Heart, Coin, Scroll]
-             57.4 Swarm [Worm, Roach, Worm, Roach, Roach, Roach, Roach, Worm, Roach, Roach, Worm, Roach]
-             81.3 Cleared
-             83.0 Scroll of [Scroll, Coin, Heart]
-             87.1 Lair [Rat, Rat, Rat, Rat, Rat, Rat, Giant, Rat, Roach]
-             95.5 Giant hurts
-            104.5 Giant hurts
-            108.3 Won
-            4 of 6 hearts, 4725 points
-        "#]].assert_eq(&log);
+             11.0 Fungus of [Fungus, Coin, Heart]
+             15.1 Warren [Rat, Rat, Rat, Roach, Roach, Roach, Roach, Rat, Rat, Rat, Rat, Rat]
+             26.4 Cleared
+             28.1 Fungus of [Fungus, Scroll, Coin]
+             32.2 Swarm [Roach, Roach, Roach, Roach, Roach, Worm, Worm, Worm, Roach, Worm]
+             58.8 Cleared
+             60.5 Heart of [Heart, Coin, Scroll]
+             64.6 Pool [Worm, Roach, Worm, Roach, Worm, Roach, Rat, Worm, Rat, Rat, Roach, Roach]
+             87.6 Cleared
+             89.3 Coin of [Coin, Scroll, Heart]
+             93.4 Lair [Roach, Rat, Giant, Roach, Rat, Rat, Rat, Rat, Roach]
+            101.8 Giant hurts
+            110.8 Giant hurts
+            119.8 Giant hurts
+            128.1 Won
+            3 of 6 hearts, 5550 points
+        "#]]
+        .assert_eq(&log);
     }
 
     #[test]
     fn a_stopped_worm_rises_at_another_place() {
         let mut run = facing(Kind::Worm);
         let before = run.creatures[0].at();
-        run.shoot(ONE, BODY);
+        run.shoot(ONE, BODY, 0.0);
         assert_eq!(run.creatures[0].act, Act::Diving);
         run.advance(SUNK, 1);
         assert!(run.creatures[0].hidden());
-        assert_eq!(run.shoot(ONE, BODY), [Event::Missed]);
+        assert_eq!(run.shoot(ONE, BODY, 0.0), [Event::Missed]);
         assert_eq!(run.advance(DIVE - SUNK, 1), [Event::Rippled(0)]);
         let pool = run.creatures[0].pool();
-        assert_eq!(run.shoot(ONE, BODY), [Event::Missed]);
+        assert_eq!(run.shoot(ONE, BODY, 0.0), [Event::Missed]);
         assert_eq!(run.advance(RIPPLE, 1), [Event::Splashed(0)]);
         assert_eq!(run.creatures[0].act, Act::Waking);
         assert_eq!(Some(run.creatures[0].at()), pool);
@@ -1556,8 +1619,14 @@ mod tests {
     fn the_giant_worm_takes_more_than_one_hit_to_stop() {
         let mut run = facing(Kind::Giant);
         (run.creatures[0].hits, run.creatures[0].guard) = (9, 2);
-        assert!(!run.shoot(ONE, BODY).contains(&Event::Stopped { by: ONE }));
-        assert!(run.shoot(ONE, BODY).contains(&Event::Stopped { by: ONE }));
+        assert!(
+            !run.shoot(ONE, BODY, 0.0)
+                .contains(&Event::Stopped { by: ONE })
+        );
+        assert!(
+            run.shoot(ONE, BODY, 0.0)
+                .contains(&Event::Stopped { by: ONE })
+        );
     }
 
     #[test]
@@ -1613,9 +1682,95 @@ mod tests {
                 hurt |= run.advance(FRAME, 1).contains(&Event::Hurt(0));
             }
             assert_eq!(hurt, late);
-            let events = run.shoot(ONE, BODY);
+            let events = run.shoot(ONE, BODY, 0.0);
             assert_eq!(events.contains(&Event::Stopped { by: ONE }), !late);
             assert_eq!(run.creatures[0].act == Act::Reeling, !late);
+        }
+    }
+
+    #[test]
+    fn a_shot_that_is_reported_late_still_stops_the_attack() {
+        for (ago, stops) in [(0.2, true), (0.05, false)] {
+            let mut run = facing(Kind::Skeleton);
+            run.group.hearts = 1;
+            run.advance(WARNING - Kind::Skeleton.attack().hit, 1);
+            let events = run.advance(Kind::Skeleton.attack().hit + 0.1, 1);
+            assert_eq!(events, [Event::Hurt(0)]);
+            assert_eq!(run.stage, Stage::Fighting, "a report can still arrive");
+            let events = run.shoot(ONE, BODY, ago);
+            assert_eq!(events.contains(&Event::Stopped { by: ONE }), stops);
+            assert_eq!(run.group.hearts, u32::from(stops));
+            run.advance(LATEST, 1);
+            assert_eq!(run.stage == Stage::Lost, !stops);
+        }
+    }
+
+    #[test]
+    fn a_run_goes_on_and_ends_when_everyone_leaves_after_a_room() {
+        for site in [Site::Dungeon, Site::Sewer] {
+            let mut run = Run::new(site, 1, 1);
+            run.creatures.clear();
+            while run.stage != Stage::Over {
+                run.advance(FRAME, 1);
+                assert!(run.clock < 150.0, "{:?} never ends", run.stage);
+            }
+            assert_eq!((run.room, run.won()), (1, false));
+        }
+    }
+
+    /// Whether a point is inside the screen. `at` is above the floor.
+    fn seen(eye: Vec3, aspect: f32, at: Vec3) -> bool {
+        let line = at + Vec3::Y * FLOOR - eye;
+        let glass = eye + line * (eye.z / -line.z);
+        glass.x.abs() < WIDTH / 2.0 && glass.y.abs() < WIDTH / 2.0 / aspect
+    }
+
+    #[test]
+    fn everything_to_shoot_is_on_the_screen_for_every_player_and_window() {
+        let mut targets = vec![("the head of the jailer", Vec3::new(0.0, 2.3, -6.4))];
+        targets.push(("the raised key", Vec3::new(-0.9, 2.7, -6.4)));
+        for side in [-1.0, 1.0] {
+            targets.push(("a door", Vec3::new(side * 3.4, 1.5, -12.0)));
+            targets.push(("a prize", Vec3::new(side * 1.5, 1.1, -5.0)));
+            for kind in [Kind::Spider, Kind::Slimelet, Kind::Skeleton, Kind::Mimic] {
+                let mut creature = Creature::new(kind, Path::Lane(side * LANES[6]), kind.near());
+                creature.begin(Act::Ready);
+                let at = creature.at() + Vec3::Y * creature.middle();
+                targets.push(("a creature on the floor", at));
+            }
+        }
+        for (path, _) in sewer::cracks([sewer::Piece::Straight; 2]) {
+            let mut roach = Creature::new(Kind::Roach, path, Kind::Roach.near());
+            roach.begin(Act::Ready);
+            targets.push(("a roach", roach.at()));
+        }
+        for (path, away) in sewer::beds([sewer::Piece::Pipes; 2]) {
+            let mut rat = Creature::new(Kind::Rat, path, away);
+            (rat.away, rat.out) = (Kind::Rat.near(), 1.0);
+            rat.begin(Act::Ready);
+            targets.push(("a rat", rat.at() + Vec3::Y * rat.middle()));
+        }
+        for aspect in [
+            9.0 / 16.0,
+            4.0 / 3.0,
+            16.0 / 10.0,
+            16.0 / 9.0,
+            21.0 / 9.0,
+            32.0 / 9.0,
+        ] {
+            for x in [-3.0, 0.0, 3.0] {
+                for y in [-2.0, 0.0, 2.0] {
+                    for z in [0.2, 1.2, 2.0, 6.0] {
+                        let eye = within_room(Vec3::new(x, y, z), aspect);
+                        for (what, at) in &targets {
+                            assert!(
+                                seen(eye, aspect, *at),
+                                "{what} at {at} from {eye}, {aspect}"
+                            );
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -1626,7 +1781,7 @@ mod tests {
             id: 0,
             shield: true,
         });
-        assert_eq!(run.shoot(ONE, shield), [Event::Clang(0)]);
+        assert_eq!(run.shoot(ONE, shield, 0.0), [Event::Clang(0)]);
         assert_eq!(run.creatures[0].act, Act::Threatening);
         assert_eq!(run.creatures[0].hits, Kind::Skeleton.hits());
     }
@@ -1634,13 +1789,13 @@ mod tests {
     #[test]
     fn a_slime_splits_and_the_room_is_clear_only_after_both_halves() {
         let mut run = facing(Kind::Slime);
-        run.shoot(ONE, BODY);
-        run.shoot(ONE, BODY);
+        run.shoot(ONE, BODY, 0.0);
+        run.shoot(ONE, BODY, 0.0);
         assert_eq!(run.creatures.len(), 3);
         for id in [1, 2] {
-            assert_eq!(run.advance(2.0, 1), []);
+            run.advance(2.0, 1);
             assert_eq!(run.stage, Stage::Fighting);
-            run.shoot(ONE, Some(Aimed::Creature { id, shield: false }));
+            run.shoot(ONE, Some(Aimed::Creature { id, shield: false }), 0.0);
         }
         assert_eq!(run.advance(1.1, 1), [Event::Cleared]);
     }
@@ -1654,37 +1809,37 @@ mod tests {
             by: ONE,
             points: 200,
         };
-        assert_eq!(run.shoot(ONE, BODY), [opened]);
-        assert_eq!(run.shoot(ONE, BODY), [Event::Missed]);
+        assert_eq!(run.shoot(ONE, BODY, 0.0), [opened]);
+        assert_eq!(run.shoot(ONE, BODY, 0.0), [Event::Missed]);
     }
 
     #[test]
     fn a_barrel_breaks_once_and_keeps_the_streak() {
         let mut run = facing(Kind::Slime);
-        run.shoot(ONE, BODY);
+        run.shoot(ONE, BODY, 0.0);
         let prop = Some(Aimed::Prop(2));
         let broke = Event::Broke {
             by: ONE,
             prop: 2,
             points: SCRAP,
         };
-        assert_eq!(run.shoot(ONE, prop), [broke]);
+        assert_eq!(run.shoot(ONE, prop, 0.0), [broke]);
         assert_eq!(run.group.scores[0].streak, 2);
-        assert_eq!(run.shoot(ONE, prop), [Event::Missed]);
+        assert_eq!(run.shoot(ONE, prop, 0.0), [Event::Missed]);
         run.fill(run.theme, 1);
-        assert_eq!(run.shoot(ONE, prop), [broke]);
+        assert_eq!(run.shoot(ONE, prop, 0.0), [broke]);
     }
 
     #[test]
     fn a_shot_before_the_prizes_are_up_takes_nothing() {
         let mut run = facing(Kind::Bat);
-        run.shoot(ONE, BODY);
+        run.shoot(ONE, BODY, 0.0);
         run.advance(1.1, 1);
         assert_eq!(run.stage, Stage::Prizes);
-        assert_eq!(run.shoot(ONE, Some(Aimed::Prize(0))), [Event::Missed]);
+        assert_eq!(run.shoot(ONE, Some(Aimed::Prize(0)), 0.0), [Event::Missed]);
         run.advance(RISE, 1);
-        assert_eq!(run.shoot(ONE, Some(Aimed::Prize(0))), [Event::Took(0)]);
-        assert_eq!(run.shoot(ONE, Some(Aimed::Door(0))), [Event::Missed]);
+        assert_eq!(run.shoot(ONE, Some(Aimed::Prize(0)), 0.0), [Event::Took(0)]);
+        assert_eq!(run.shoot(ONE, Some(Aimed::Door(0)), 0.0), [Event::Missed]);
         assert_eq!(run.group.scores[0].shots, 1);
     }
 
@@ -1694,7 +1849,7 @@ mod tests {
         run.group.hearts = 2;
         run.doors = vec![None];
         for prize in [Prize::Heart, Prize::Key, Prize::Scroll] {
-            run.take(ONE, prize);
+            run.take(Some(ONE), prize);
         }
         run.begin(Stage::Leaving(0));
         assert_eq!(run.advance(OPEN + GLIDE, 1), [Event::Entered]);

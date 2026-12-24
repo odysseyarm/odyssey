@@ -438,7 +438,7 @@ fn shoot(
         let solid = |entity: Entity| solids.get(entity).is_ok_and(|(plate, ..)| standing(plate));
         let (glass, end, hit) = look_at(&mut rays, &eye, shot.aim, aspect, &solid);
         let color = hub.color(shot.shooter);
-        scene::spawn_tracer(
+        scene::spawn_tracers(
             &mut commands,
             &kit,
             &mut materials,
@@ -448,7 +448,7 @@ fn shoot(
                 color,
                 range: Some((eye.unit, LAYER)),
             },
-            &scene::straight(glass, end),
+            &[scene::straight(glass, end)],
         );
         sounds.write(Sound::Shot);
         let Some((entity, hit)) = hit else { continue };

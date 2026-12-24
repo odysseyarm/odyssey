@@ -1,28 +1,31 @@
 """The boss of the dungeon. It faces the player, which is -Y here."""
 
+from collections.abc import Sequence
 from math import acos, cos, pi, sin, tau
 
 import numpy as np
+from mathutils import Euler, Matrix, Vector
+
 from creatures import SIDES, drop, ease, swing
 from flesh import Clay
-from mathutils import Euler, Matrix, Vector
+from kinds import Array, Point, Pose, Weights
 from shapes import Rig, Shape, place
 
 IRON = (0.92, 0.89, 0.86)
 HIDDEN = (0.001, 0.001, 0.001)
 
 
-def around(clay, center, along, count):
+def around(clay: Clay, center: Point, along: Point, count: int) -> tuple[Array, Array]:
     """Points on a loop around a body, at equal distances, and the way out of the body at each."""
-    center, along = Vector(center), Vector(along).normalized()
+    middle, ahead = Vector(center), Vector(along).normalized()
     ways = [
-        along * cos(tau * s / 96) + Vector((0, sin(tau * s / 96), 0)) for s in range(97)
+        ahead * cos(tau * s / 96) + Vector((0, sin(tau * s / 96), 0)) for s in range(97)
     ]
     ways = np.array(ways, np.float32)
     far = np.full(len(ways), 1.3, np.float32)
     for _ in range(60):
-        far -= clay.field(np.array(center, np.float32) + ways * far[:, None]) * 0.8
-    spots = np.array(center) + ways * far[:, None]
+        far -= clay.field(np.array(middle, np.float32) + ways * far[:, None]) * 0.8
+    spots = np.array(middle) + ways * far[:, None]
     walked = np.concatenate(
         [[0], np.cumsum(np.linalg.norm(np.diff(spots, axis=0), axis=1))]
     )
@@ -31,7 +34,7 @@ def around(clay, center, along, count):
     return spots, clay.normals(spots.astype(np.float32))
 
 
-def chain(shape, spots, outs, tint):
+def chain(shape: Shape, spots: Array, outs: Array, tint: Point) -> None:
     """Links along a closed loop. Every other link stands on its edge."""
     for index in range(len(spots) - 1):
         first, last = Vector(spots[index]), Vector(spots[index + 1])
@@ -51,7 +54,7 @@ def chain(shape, spots, outs, tint):
         shape.tube("iron", ring, 0.0115, 6, tint)
 
 
-def padlock(shape):
+def padlock(shape: Shape) -> None:
     """A brass lock, 0.2 m tall, that hangs from its shackle. The keyhole faces -Y."""
     shape.tube(
         "steel",
@@ -76,7 +79,7 @@ def padlock(shape):
     shape.block("dark", (0.011, 0.008, 0.034), (0, -0.042, -0.056), bevel=0.002)
 
 
-def giant_key(shape):
+def giant_key(shape: Shape) -> None:
     """A key, 1.5 m long, that is held under its bow. Its bit is the head of a mace."""
     shape.tube(
         "iron",
@@ -118,7 +121,7 @@ def giant_key(shape):
             )
 
 
-def lantern(shape, glow):
+def lantern(shape: Shape, glow: Shape) -> None:
     """An iron lantern, 0.5 m tall, that hangs from the origin."""
     bail = [
         (0.13 * sin(a), 0, -0.13 + 0.13 * cos(a))
@@ -165,10 +168,11 @@ def lantern(shape, glow):
     )
 
 
-def jailer():
+def jailer() -> None:
     """An ogre, 2.6 m tall, whose head is locked in a cage. It fights with a giant key.
 
-    No clip moves `lock_0` to `lock_2`, `cage` and `glow`, so the game can hide them.
+    Every clip holds every joint. The game frees `lock_0` to `lock_2`, `cage` and `glow` from
+    the clips before it moves them.
     """
     rig = Rig("jailer")
     hide, dark, pale = (0.60, 0.63, 0.47), (0.41, 0.43, 0.34), (0.78, 0.74, 0.58)
@@ -477,8 +481,7 @@ def jailer():
         bits.ball("dark", (0.009, 0.006, 0.008), (side * 0.021, -0.578, 2.293), sides=8)
         bits.tube(
             "bone",
-            [(side * x, -0.515, 2.236) for x in (0.02,)]
-            + [(side * 0.021, -0.522, 2.205)],
+            [(side * 0.02, -0.515, 2.236), (side * 0.021, -0.522, 2.205)],
             [0.0125, 0.007],
             7,
             nail,
@@ -514,7 +517,7 @@ def jailer():
         piece for piece in clay.pieces if piece.joint in ("hips", "belly", "chest")
     ]
 
-    def follow(point):
+    def follow(point: Vector) -> Weights:
         names, shares = torso.weights(np.array([point], np.float32))
         return {name: float(s) for name, s in zip(names, shares[0]) if s > 0}
 
@@ -556,7 +559,7 @@ def jailer():
         rows.append(ring)
     skirt.cloth("cloth", rows[::-1], leather, 0.008)
 
-    def hang(point):
+    def hang(point: Vector) -> Weights:
         down = min(max((0.95 - point.z) / 0.4, 0), 1) * 0.75
         left = ease(0.5 + point.x / 0.3)
         return {
@@ -726,14 +729,14 @@ def jailer():
     rig.hurt("head", [(0, -0.33, 2.31)], (0.19, 0.205, 0.205), "head")
     rig.hurt("jaw", [(0, -0.4, 2.18)], (0.15, 0.15, 0.075), "head")
 
-    def chain_of(pose, joints):
+    def chain_of(pose: Pose, joints: Sequence[str]) -> Matrix:
         turned = Matrix.Identity(3)
         for joint in joints:
             spin = (*pose.get(joint, ()), None, None)[1]
             turned = turned @ Euler(spin or (0, 0, 0)).to_matrix()
         return turned
 
-    def hold(pose, angle, tilt=0.0):
+    def hold(pose: Pose, angle: float, tilt: float = 0.0) -> Pose:
         """Points the key, whatever the arm does. At 0 it points down, and at -pi / 2 forward."""
         arm = chain_of(pose, ("hips", "belly", "chest", "arm_right", "forearm_right"))
         grip = arm @ Euler((-0.7, 0, 0)).to_matrix()
@@ -741,11 +744,11 @@ def jailer():
         pose["key"] = (None, tuple((grip.inverted() @ aim).to_euler()))
         return pose
 
-    def placed(pose, joint, point):
+    def placed(pose: Pose, joint: str, point: Point) -> Vector:
         """Where a point of the model goes when `joint` carries it."""
         line = [joint]
-        while rig.parents[line[-1]]:
-            line.append(rig.parents[line[-1]])
+        while parent := rig.parents[line[-1]]:
+            line.append(parent)
         whole = Matrix.Identity(4)
         for name in reversed(line):
             move, spin, scale = (*pose.get(name, ()), None, None, None)[:3]
@@ -756,7 +759,7 @@ def jailer():
         return whole @ Vector(point)
 
     # Round parts that can touch the floor: joint, center, and radius.
-    ground = [
+    ground: list[tuple[str, Point, float]] = [
         ("belly", (0, -0.05, 1.27), 0.41),
         ("chest", (0, 0.04, 1.84), 0.33),
         ("hips", (0, 0.06, 0.98), 0.25),
@@ -768,7 +771,7 @@ def jailer():
             (f"shin_{name}", (side * 0.3, -0.06, 0.53), 0.14),
         ]
 
-    def settle(pose, sway=0.0, flat=True):
+    def settle(pose: Pose, sway: float = 0.0, flat: bool = True) -> Pose:
         """Puts the body on the floor, and lets the lantern hang down.
 
         With `flat`, the pose gives the pitch of each foot against the floor. The eyes are open
@@ -791,7 +794,7 @@ def jailer():
         pose.setdefault("keys", (None, (sway * 0.8, sway, 0)))
         return pose
 
-    def sleep(t):
+    def sleep(t: float) -> Pose:
         """Stands bent over, and snores. It breathes in until 0.45, and out until 0.9."""
         full = ease(t / 0.45) * (1 - ease((t - 0.5) / 0.4))
         pose = settle(
@@ -814,7 +817,7 @@ def jailer():
         )
         return hold(pose, -0.98)
 
-    def idle(t):
+    def idle(t: float) -> Pose:
         breath = swing(t)
         pose = settle(
             {
@@ -838,9 +841,9 @@ def jailer():
         )
         return hold(pose, -0.88 + 0.03 * breath)
 
-    def between(a, b, share):
+    def between(a: Pose, b: Pose, share: float) -> Pose:
         """A pose on the way from `a` to `b`."""
-        mixed = {}
+        mixed: Pose = {}
         for joint in {**a, **b}:
             first = (*a.get(joint, ()), None, None, None)[:3]
             last = (*b.get(joint, ()), None, None, None)[:3]
@@ -853,7 +856,7 @@ def jailer():
             )
         return mixed
 
-    def wake(t):
+    def wake(t: float) -> Pose:
         """Opens its eyes, straightens up, and roars at the player."""
         up = ease((t - 0.12) / 0.3)
         roar = ease((t - 0.42) / 0.12) * (1 - ease((t - 0.84) / 0.16))
@@ -870,15 +873,19 @@ def jailer():
         }
         for joint, more in extra.items():
             move, spin, scale = pose[joint]
-            pose[joint] = (move, tuple(a + b for a, b in zip(spin, more)), scale)
+            pose[joint] = (
+                move,
+                tuple(a + b for a, b in zip(spin or (0, 0, 0), more)),
+                scale,
+            )
         pose["lids"] = (None, None, (1, 1, 1) if t < 0.1 else HIDDEN)
         return hold(
             settle(pose, 0.25 * roar * swing(t, 0, 3)), -0.98 + 0.1 * up + 0.35 * roar
         )
 
-    def walk(t):
+    def walk(t: float) -> Pose:
         """The left foot lands at 0.25 of the clip, and the right one at 0.75."""
-        pose = {
+        pose: Pose = {
             "hips": (
                 (0.05 * swing(t), 0, 0),
                 (0.05, 0.05 * swing(t), 0.1 * swing(t, 0.25)),
@@ -901,14 +908,14 @@ def jailer():
             pose[f"foot_{name}"] = (None, (0.35 * lift, 0, 0))
         return hold(settle(pose, 0.16 * swing(t, 0.1, 2)), -1.02 - 0.1 * swing(t, 0.25))
 
-    def slam(t):
+    def slam(t: float) -> Pose:
         """Holds the key up for a second, and brings it down on the floor at 0.8."""
         lift, hit = ease(t / 0.35), ease((t - 0.72) / 0.08)
         back = 1 - ease((t - 0.88) / 0.12)
         up = lift * (1 - hit)
         shake = 0.03 * up * swing(t, 0, 16)
         rest = idle(0)
-        pose = {
+        pose: Pose = {
             "hips": (
                 (0, (0.08 * up - 0.22 * hit) * back, 0),
                 None,
@@ -951,13 +958,13 @@ def jailer():
             -max(1.35 * up, 1.5 * min(4 * hit * (1 - hit), 1)),
         )
 
-    def sweep(t):
+    def sweep(t: float) -> Pose:
         """Turns away with the key behind its back, and swings it across at 0.78."""
         wind, cut = ease(t / 0.4), ease((t - 0.7) / 0.16)
         back = 1 - ease((t - 0.88) / 0.12)
         turn = (-0.5 * wind + 1.15 * cut) * back
         crouch = 0.25 * wind * back
-        pose = {
+        pose: Pose = {
             "hips": (None, (0, 0, 0.3 * turn)),
             "belly": (None, (0.06 * wind * back, 0, 0.35 * turn)),
             "chest": (None, (0.1 * wind * back, 0, 0.75 * turn)),
@@ -976,11 +983,11 @@ def jailer():
             pose[f"shin_{name}"] = (None, (crouch * 1.7, 0, 0))
         return settle(pose, 0.3 * cut * back * swing(t, 0, 4))
 
-    def stagger(t):
+    def stagger(t: float) -> Pose:
         """Reels back when a lock breaks or the lantern goes out."""
         hit = ease(t / 0.14) * (1 - ease((t - 0.45) / 0.55))
         shake = hit * swing(t, 0, 4)
-        pose = {
+        pose: Pose = {
             "hips": ((0.05 * shake, 0.2 * hit, 0), (-0.1 * hit, 0, 0.1 * hit)),
             "belly": (None, (-0.2 * hit, 0.05 * shake, 0)),
             "chest": (None, (-0.24 * hit, 0.05 * shake, 0.3 * hit)),
@@ -997,12 +1004,12 @@ def jailer():
         }
         return hold(settle(pose, 0.5 * shake), -0.88 + 0.55 * hit)
 
-    def die(t):
+    def die(t: float) -> Pose:
         """Falls to its knees at 0.35, and onto its belly at 0.75."""
         knees, fall = drop(t, 0.08, 0.35), drop(t, 0.45, 0.75)
         bounce = 0.05 * sin(pi * min(max((t - 0.75) / 0.12, 0), 1))
         sway = (1 - fall) * knees * 0.06 * swing(t, 0, 5)
-        pose = {
+        pose: Pose = {
             "hips": (
                 (0, 0.1 * knees + 0.35 * fall, 0),
                 (0.12 * knees + 1.28 * fall, sway, 0),
@@ -1026,7 +1033,8 @@ def jailer():
             pose[f"foot_{name}"] = (None, (0.75 * knees + 0.3 * fall, 0, 0))
         swinging = 0.3 * knees * (1 - fall) * swing(t, 0, 4)
         pose = settle(pose, swinging - 1.5 * fall, flat=False)
-        (x, y, z), spin = pose["hips"]
+        move, spin = pose["hips"]
+        x, y, z = move or (0, 0, 0)
         pose["hips"] = ((x, y, z + bounce), spin)
         hand = placed(pose, "forearm_right", grips["right"][0]).z
         lying = -acos(min(max((hand - 0.06) / 1.1, 0), 1))
@@ -1041,10 +1049,9 @@ def jailer():
     rig.clip("stagger", 1.3, stagger)
     rig.clip("die", 2.4, die)
     rig.finish(24000, 2048)
-    return rig
 
 
-def _near(spots, outs, up):
+def _near(spots: Array, outs: Array, up: float) -> tuple[Array, Array]:
     """The place on the front of a loop that is `up` meters high."""
     front = [i for i, p in enumerate(spots) if p[1] < 0]
     best = min(front, key=lambda i: abs(spots[i][2] - up))

@@ -1,27 +1,35 @@
-"""The creatures of both games. They face the player, which is -Y here."""
+"""All creatures except the jailer. They face the player, which is -Y here."""
 
+from collections.abc import Callable
 from math import cos, pi, sin, tau
 
+from mathutils import Vector
+
+from flesh import Clay
+from kinds import Point, Pose, Weights
 from shapes import Rig, Shape, place
+
+# The joints of a leg, its side, and which pair it is in.
+type Leg = tuple[str, str, int, int]
 
 SIDES = (("left", 1), ("right", -1))
 
 
-def ease(t):
+def ease(t: float) -> float:
     t = min(max(t, 0), 1)
     return t * t * (3 - 2 * t)
 
 
-def swing(t, phase=0, times=1):
+def swing(t: float, phase: float = 0, times: float = 1) -> float:
     return sin(tau * (t * times + phase))
 
 
-def drop(t, start=0.0, end=1.0):
+def drop(t: float, start: float = 0.0, end: float = 1.0) -> float:
     """Falls from 0 to 1 between two moments, and speeds up on the way."""
     return min(max((t - start) / (end - start), 0), 1) ** 2
 
 
-def rat():
+def rat() -> None:
     """0.6 m from nose to rump, and nearly as much again of tail."""
     rig = Rig("rat")
     fur, dark, pale = (0.74, 0.55, 0.38), (0.55, 0.39, 0.27), (0.90, 0.80, 0.68)
@@ -187,7 +195,8 @@ def rat():
                 )
             rig.detail(paw, claw)
 
-    joints, spots = [], [(0, 0.2, 0.1)]
+    joints: list[str] = []
+    spots: list[Point] = [(0, 0.2, 0.1)]
     for index in range(9):
         far = index / 8
         spots.append(
@@ -279,13 +288,13 @@ def rat():
             "leg",
         )
 
-    def wag(t, wide, times=1):
+    def wag(t: float, wide: float) -> Pose:
         return {
-            joint: (None, (0, 0, wide * swing(t, -i * 0.11, times)))
+            joint: (None, (0, 0, wide * swing(t, -i * 0.11)))
             for i, joint in enumerate(joints)
         }
 
-    def run(t):
+    def run(t: float) -> Pose:
         """A bound: the back opens while the fore paws reach, and closes under the hind paws."""
         pose = wag(t, 0.13)
         bend = swing(t)
@@ -314,7 +323,7 @@ def rat():
             )
         return pose
 
-    def idle(t):
+    def idle(t: float) -> Pose:
         """Lifts its nose, sniffs, and looks from side to side."""
         pose = wag(t, 0.07)
         look, up = swing(t, 0.3), ease(swing(t, 0) * 1.6)
@@ -335,11 +344,11 @@ def rat():
             pose[f"leg_fore_{name}"] = (None, (0.09 * up, 0, 0))
         return pose
 
-    def die(t):
+    def die(t: float) -> Pose:
         """Rolls onto its side and goes limp."""
         over, limp = ease(t / 0.5), ease((t - 0.35) / 0.65)
         kick = (1 - limp) * over * swing(t, 0, 5)
-        pose = {joint: (None, (-0.12 * limp, 0, 0)) for joint in joints}
+        pose: Pose = {joint: (None, (-0.12 * limp, 0, 0)) for joint in joints}
         hop = 0.13 * sin(pi * min(t / 0.5, 1))
         pose["body"] = ((-0.04 * over, 0, hop - 0.045 * over), (0, 1.5 * over, 0))
         pose["chest"] = (None, (0.14 * limp, 0, 0.1 * limp))
@@ -356,10 +365,15 @@ def rat():
     rig.clip("run", 0.42, run)
     rig.clip("die", 0.9, die)
     rig.finish(6500)
-    return rig
 
 
-def legs(rig, count, spread, height, knee):
+def legs(
+    rig: Rig,
+    count: int,
+    spread: Callable[[int], tuple[float, float]],
+    height: tuple[float, float],
+    knee: Callable[[int], Point],
+) -> list[Leg]:
     """Pairs of legs with knees. Each one points along +X of its own joint."""
     made = []
     for index in range(count):
@@ -373,9 +387,9 @@ def legs(rig, count, spread, height, knee):
     return made
 
 
-def gait(made, t, lift, sweep):
+def gait(made: list[Leg], t: float, lift: float, sweep: float) -> Pose:
     """Alternating tripods. A leg in the air swings forward, and one on the ground swings back."""
-    pose = {}
+    pose: Pose = {}
     for leg, shin, side, index in made:
         phase = 0.5 * ((index + (side > 0)) % 2)
         up = max(swing(t, phase), 0)
@@ -384,7 +398,7 @@ def gait(made, t, lift, sweep):
     return pose
 
 
-def roach():
+def roach() -> None:
     """A cockroach, 0.5 m long, so that it is large enough to hit from across the room."""
     rig = Rig("roach")
     shell, dark, pale = (0.50, 0.23, 0.10), (0.21, 0.10, 0.06), (0.80, 0.56, 0.30)
@@ -582,7 +596,7 @@ def roach():
     rig.hurt("body", [(0, -0.12, 0.092)], (0.104, 0.078, 0.036))
     rig.hurt("head", [(0, -0.198, 0.05)], (0.05, 0.036, 0.055))
 
-    def feel(t, times=1):
+    def feel(t: float, times: float = 1) -> Pose:
         return {
             f"feeler_{n}": (
                 None,
@@ -591,7 +605,7 @@ def roach():
             for n, s in SIDES
         }
 
-    def run(t):
+    def run(t: float) -> Pose:
         pose = gait(made, t, 0.4, 0.42) | feel(t)
         pose["body"] = (
             (0, 0, 0.004 * swing(t, 0, 2)),
@@ -599,18 +613,18 @@ def roach():
         )
         return pose
 
-    def idle(t):
+    def idle(t: float) -> Pose:
         pose = feel(t, 2) | {
             "head": (None, (0.06 * swing(t, 0, 3), 0, 0.18 * swing(t)))
         }
         pose["leg_0_left"] = (None, (0, -0.3 * max(swing(t), 0), 0))
         return pose
 
-    def die(t):
+    def die(t: float) -> Pose:
         """Lands on its back and pulls its legs in."""
         flip, curl = ease(t / 0.45), ease((t - 0.25) / 0.6)
         hop = 0.2 * sin(pi * min(t / 0.45, 1))
-        pose = {"body": ((0, 0.05 * flip, hop + 0.042 * flip), (0, pi * flip, 0))}
+        pose: Pose = {"body": ((0, 0.05 * flip, hop + 0.042 * flip), (0, pi * flip, 0))}
         for leg, shin, side, index in made:
             twitch = (1 - t) * flip * 0.3 * swing(t, index * 0.21 + (side > 0) * 0.4, 6)
             pose[leg] = (None, (0, -0.35 * curl + twitch, 0))
@@ -624,16 +638,15 @@ def roach():
     rig.clip("run", 0.25, run)
     rig.clip("die", 1.0, die)
     rig.finish(8500)
-    return rig
 
 
-def worm():
+def worm() -> None:
     """A worm that rises out of the water, 1.4 m tall. Its origin is on the surface."""
     rig = Rig("worm")
     skin, back, belly = (0.72, 0.40, 0.36), (0.40, 0.23, 0.24), (0.86, 0.62, 0.52)
     lip, throat = (0.80, 0.42, 0.36), (0.48, 0.09, 0.10)
     count, long, foot = 8, 0.17, -0.12
-    names = []
+    names: list[str] = []
     for index in range(count):
         names.append(
             rig.joint(
@@ -748,15 +761,15 @@ def worm():
         rig.hurt(name, [(0, 0, z), (0, 0, z + long)], 0.2 - 0.0095 * index, "body")
     rig.hurt("head", [(0, 0, 0.12)], (0.222, 0.222, 0.15), "head", "head")
 
-    def sway(t, amount=1.0, curl=0.0):
-        pose = {}
+    def sway(t: float, amount: float = 1.0, curl: float = 0.0) -> Pose:
+        pose: Pose = {}
         for index, name in enumerate(names):
             arch = (-0.17 if index < 4 else 0.15) * amount
             nod = arch + 0.07 * amount * swing(t, -index * 0.09) + curl
             pose[name] = (None, (nod, 0.1 * amount * swing(t, 0.25 - index * 0.07), 0))
         return pose
 
-    def gape(t, times):
+    def gape(t: float, times: float) -> Pose:
         wide = 1 + 0.07 * swing(t, 0, times)
         return {
             "head": (None, None, (wide, wide, 2 - wide)),
@@ -764,13 +777,13 @@ def worm():
             "teeth_1": (None, (0, 0, -0.3 * swing(t, 0, times))),
         }
 
-    def rise(t):
+    def rise(t: float) -> Pose:
         up = 1 - (1 - min(t / 0.8, 1)) ** 3
         pose = sway(0, up, 0.16 * sin(pi * up) * (1 - up * 0.5)) | gape(0, 1)
         pose["segment_0"] = ((0, 0, -1.9 * (1 - up)), pose["segment_0"][1])
         return pose
 
-    def attack(t):
+    def attack(t: float) -> Pose:
         back = ease(t / 0.4) * (1 - ease((t - 0.45) / 0.15))
         strike = ease((t - 0.42) / 0.16) * (1 - ease((t - 0.7) / 0.3))
         pose = sway(0, 1, -0.11 * back + 0.17 * strike) | gape(0, 1)
@@ -778,12 +791,12 @@ def worm():
         pose["head"] = (None, (-0.5 * strike, 0, 0), (wide, wide, 1))
         return pose
 
-    def die(t):
+    def die(t: float) -> Pose:
         """Thrashes, goes limp, and sinks."""
         fall, thrash = drop(t, 0.15, 0.75), (1 - ease(t / 0.6)) * 0.35
         pose = sway(0, 1 - fall)
         for index, name in enumerate(names):
-            x, y, z = pose[name][1]
+            x, y, z = pose[name][1] or (0, 0, 0)
             pose[name] = (
                 None,
                 (x + thrash * swing(t, -index * 0.15, 3), y + 0.2 * fall, z),
@@ -796,10 +809,9 @@ def worm():
     rig.clip("attack", 1.0, attack)
     rig.clip("die", 1.3, die)
     rig.finish(9000)
-    return rig
 
 
-def spider():
+def spider() -> None:
     """A wolf spider with a leg span of 0.9 m."""
     rig = Rig("spider")
     fur, dark, pale = (0.42, 0.33, 0.25), (0.20, 0.15, 0.12), (0.76, 0.66, 0.50)
@@ -955,25 +967,25 @@ def spider():
     rig.hurt("body", [(0, -0.12, 0.2)], (0.062, 0.06, 0.066), "head")
     rig.hurt("belly", [(0, 0.26, 0.232)], (0.134, 0.178, 0.116))
 
-    def walk(t):
+    def walk(t: float) -> Pose:
         pose = gait(made, t, 0.4, 0.28)
         pose["body"] = ((0, 0, 0.012 * swing(t, 0, 2)), (0, 0.03 * swing(t), 0))
         pose["belly"] = (None, (0.05 * swing(t, 0.3, 2), 0, 0.04 * swing(t)))
         return pose
 
-    def idle(t):
-        pose = {"belly": (None, (0.06 * swing(t, 0.2), 0, 0))}
+    def idle(t: float) -> Pose:
+        pose: Pose = {"belly": (None, (0.06 * swing(t, 0.2), 0, 0))}
         for name, side in SIDES:
             up = max(swing(t, 0.4 * (side > 0)), 0)
             pose[f"leg_0_{name}"] = (None, (0, -0.4 * up, 0))
             pose[f"shin_0_{name}"] = (None, (0, -0.35 * up * swing(t, 0, 4), 0))
         return pose
 
-    def attack(t):
+    def attack(t: float) -> Pose:
         """Rears up, and then lunges at the player."""
         rear = ease(t / 0.35) * (1 - ease((t - 0.5) / 0.15))
         lunge = ease((t - 0.5) / 0.12) * (1 - ease((t - 0.7) / 0.3))
-        pose = {
+        pose: Pose = {
             "body": (
                 (0, -0.35 * lunge + 0.06 * rear, 0.1 * rear),
                 (-0.6 * rear + 0.1 * lunge, 0, 0),
@@ -986,11 +998,11 @@ def spider():
             pose[f"leg_3_{name}"] = (None, (0, 0.35 * rear, 0))
         return pose
 
-    def die(t):
+    def die(t: float) -> Pose:
         """Falls on its back and closes its legs, as spiders do."""
         flip, curl = ease(t / 0.45), ease((t - 0.3) / 0.6)
         hop = 0.3 * sin(pi * min(t / 0.45, 1))
-        pose = {"body": ((0, 0.1 * flip, hop - 0.075 * flip), (0, pi * flip, 0))}
+        pose: Pose = {"body": ((0, 0.1 * flip, hop - 0.075 * flip), (0, pi * flip, 0))}
         for leg, shin, _, index in made:
             twitch = 0.12 * (1 - t) * swing(t, index * 0.3, 7)
             pose[leg] = (None, (0, -0.25 * curl + twitch, 0))
@@ -1002,10 +1014,9 @@ def spider():
     rig.clip("attack", 0.9, attack)
     rig.clip("die", 1.1, die)
     rig.finish(9000)
-    return rig
 
 
-def bat():
+def bat() -> None:
     """A bat with a wingspan of 1.1 m. Its origin is at the middle of its body."""
     rig = Rig("bat")
     fur, dark, pale = (0.44, 0.31, 0.23), (0.24, 0.17, 0.14), (0.68, 0.52, 0.38)
@@ -1167,7 +1178,7 @@ def bat():
         )
         rig.detail(f"wingtip_{name}", fingers)
 
-        def bent(at, name=name):
+        def bent(at: Vector, name: str = name) -> Weights:
             """Shares of the joints at a point of the membrane, so that it folds softly."""
             out = abs(at[0])
             inner, outer = ease((out - 0.03) / 0.07), ease((out - 0.24) / 0.1)
@@ -1177,11 +1188,11 @@ def bat():
                 f"wingtip_{name}": inner * outer,
             }
 
-        def between(a, b, u):
+        def between(a: Point, b: Point, u: float) -> Point:
             return tuple(p + (q - p) * u for p, q in zip(a, b))
 
         skin = Shape(9)
-        grids = []
+        grids: list[list[list[Point]]] = []
         for first, second in zip(tips, tips[1:]):
             grids.append(
                 [
@@ -1199,14 +1210,14 @@ def bat():
                     for v in (s / 8 for s in range(9))
                 ]
             )
-        inner = []
+        inner: list[list[Point]] = []
         for row in range(9):
             v = row / 8
             near, far = (
                 between((side * 0.045, -0.03, 0.026), (side * 0.045, 0.14, -0.045), v),
                 between(wrist, tips[2], v),
             )
-            line = []
+            line: list[Point] = []
             for step in range(13):
                 u = step / 12
                 x, y, z = between(near, far, u)
@@ -1233,10 +1244,10 @@ def bat():
     rig.hurt("head", [(0, -0.115, 0.055), (0, -0.165, 0.045)], 0.054)
     rig.hurt("head", [(0, -0.115, 0.125)], (0.075, 0.025, 0.055))
 
-    def flap(t):
+    def flap(t: float) -> Pose:
         """The wrist trails behind, and the wing folds a little on its way up."""
         beat, late = swing(t), swing(t, -0.17)
-        pose = {
+        pose: Pose = {
             "body": ((0, 0, -0.05 * swing(t, 0.02)), (0.08 * swing(t, 0.2), 0, 0)),
             "head": (None, (-0.08 * swing(t, 0.2), 0, 0)),
         }
@@ -1252,10 +1263,10 @@ def bat():
             pose[f"ear_{name}"] = (None, (0.12 * late, 0, 0))
         return pose
 
-    def die(t):
+    def die(t: float) -> Pose:
         """Folds its wings and tumbles. The game lets it fall."""
         fold = ease(t / 0.4)
-        pose = {
+        pose: Pose = {
             "body": (None, (1.2 * fold, 0, 0.5 * fold)),
             "head": (None, (0.5 * fold, 0, 0)),
         }
@@ -1270,110 +1281,103 @@ def bat():
     rig.clip("fly", 0.34, flap)
     rig.clip("die", 0.7, die)
     rig.finish(6000)
-    return rig
 
 
-def cranium(clay, joint, tint, s=1.0, soft=0.02):
+def cranium(clay: Clay, joint: str, tint: Point) -> None:
     """A human skull without its jaw. Its origin is where it sits on the neck."""
-
-    def scaled(*values):
-        return tuple(v * s for v in values)
-
     hollow = (0.10, 0.075, 0.06)
     clay.ball(
         joint,
-        scaled(0.077, 0.096, 0.082),
-        scaled(0, 0.022, 0.126),
+        (0.077, 0.096, 0.082),
+        (0, 0.022, 0.126),
         tint,
         "bone",
-        soft=soft * s,
+        soft=0.02,
     )
     clay.ball(
         joint,
-        scaled(0.066, 0.056, 0.06),
-        scaled(0, -0.04, 0.136),
+        (0.066, 0.056, 0.06),
+        (0, -0.04, 0.136),
         tint,
         "bone",
-        soft=0.04 * s,
+        soft=0.04,
     )
     clay.tube(
         joint,
         [
-            scaled(-0.052, -0.082, 0.114),
-            scaled(0, -0.1, 0.119),
-            scaled(0.052, -0.082, 0.114),
+            (-0.052, -0.082, 0.114),
+            (0, -0.1, 0.119),
+            (0.052, -0.082, 0.114),
         ],
-        scaled(0.012, 0.0125, 0.012),
+        (0.012, 0.0125, 0.012),
         tint,
         "bone",
-        soft=0.014 * s,
+        soft=0.014,
     )
     clay.ball(
         joint,
-        scaled(0.038, 0.036, 0.036),
-        scaled(0, -0.07, 0.046),
+        (0.038, 0.036, 0.036),
+        (0, -0.07, 0.046),
         tint,
         "bone",
-        soft=0.02 * s,
+        soft=0.02,
     )
     clay.tube(
         joint,
-        [scaled(0, -0.1, 0.112), scaled(0, -0.113, 0.084)],
-        scaled(0.0095, 0.007),
+        [(0, -0.1, 0.112), (0, -0.113, 0.084)],
+        (0.0095, 0.007),
         tint,
         "bone",
-        soft=0.01 * s,
+        soft=0.01,
     )
     for side in (1, -1):
         cheek = [
-            scaled(side * 0.068, -0.005, 0.082),
-            scaled(side * 0.066, -0.055, 0.076),
-            scaled(side * 0.036, -0.09, 0.064),
+            (side * 0.068, -0.005, 0.082),
+            (side * 0.066, -0.055, 0.076),
+            (side * 0.036, -0.09, 0.064),
         ]
-        clay.tube(
-            joint, cheek, scaled(0.0095, 0.0125, 0.013), tint, "bone", soft=0.012 * s
-        )
+        clay.tube(joint, cheek, (0.0095, 0.0125, 0.013), tint, "bone", soft=0.012)
         clay.ball(
             joint,
-            scaled(0.018, 0.034, 0.034),
-            scaled(side * 0.083, -0.042, 0.115),
+            (0.018, 0.034, 0.034),
+            (side * 0.083, -0.042, 0.115),
             tint,
             "bone",
-            soft=0.02 * s,
+            soft=0.02,
             cut=True,
         )
         clay.ball(
             joint,
-            scaled(0.0225, 0.036, 0.0195),
-            scaled(side * 0.0335, -0.102, 0.092),
+            (0.0225, 0.036, 0.0195),
+            (side * 0.0335, -0.102, 0.092),
             hollow,
             "bone",
             (0, side * 0.25, side * 0.2),
-            0.007 * s,
+            0.007,
             True,
         )
         clay.ball(
             joint,
-            scaled(0.0075, 0.02, 0.0135),
-            scaled(side * 0.0058, -0.112, 0.064),
+            (0.0075, 0.02, 0.0135),
+            (side * 0.0058, -0.112, 0.064),
             hollow,
             "bone",
             (0, side * -0.25, 0),
-            0.004 * s,
+            0.004,
             True,
         )
     clay.ball(
         joint,
-        scaled(0.03, 0.045, 0.02),
-        scaled(0, -0.02, 0.028),
+        (0.03, 0.045, 0.02),
+        (0, -0.02, 0.028),
         hollow,
         "bone",
-        soft=0.012 * s,
+        soft=0.012,
         cut=True,
     )
 
 
-def slime():
+def slime() -> None:
     """A slime, 0.8 m wide. It has eaten a guard before."""
     rig = Rig("slime")
     gel, deep, light = (0.40, 0.56, 0.20), (0.17, 0.29, 0.10), (0.66, 0.78, 0.34)
@@ -1497,11 +1501,11 @@ def slime():
     rig.hurt("crown", [(0.015, 0.0, 0.25)], (0.255, 0.25, 0.225), "body")
     rig.hurt("face", [(-0.088, -0.196, 0.282), (0.092, -0.196, 0.275)], 0.055, "eyes")
 
-    def squash(amount):
+    def squash(amount: float) -> Point:
         wide = 1 - amount * 0.45
         return (wide, wide, 1 + amount)
 
-    def idle(t):
+    def idle(t: float) -> Pose:
         return {
             "body": (None, None, squash(0.06 * swing(t))),
             "crown": (
@@ -1513,10 +1517,10 @@ def slime():
             "meal": (None, (0.12 * swing(t, 0.1), 0.08 * swing(t), 0)),
         }
 
-    def hop(t):
+    def hop(t: float) -> Pose:
         """Crouches, leaps, and wobbles after it lands. The top follows late."""
 
-        def at(t):
+        def at(t: float) -> Point:
             air = sin(pi * min(max((t - 0.25) / 0.45, 0), 1))
             land = sin(pi * min(max((t - 0.7) / 0.3, 0), 1))
             return air, 0.25 * air - 0.35 * sin(
@@ -1532,7 +1536,7 @@ def slime():
             "meal": (None, (0.4 * late, 0, 0)),
         }
 
-    def die(t):
+    def die(t: float) -> Pose:
         """Melts into a puddle."""
         flat = ease(t / 0.75)
         wide = 1 + 0.6 * flat
@@ -1551,19 +1555,32 @@ def slime():
     rig.clip("hop", 0.9, hop)
     rig.clip("die", 0.8, die)
     rig.finish(7000)
-    return rig
 
 
-def skeleton():
+def skeleton() -> None:
     """A guard, 1.8 m tall with his helmet, that falls apart when he is beaten."""
     rig = Rig("skeleton")
     old, brown = (0.80, 0.73, 0.58), (0.58, 0.49, 0.36)
 
-    def part(name, parent, at, turn=(0, 0, 0), voxel=0.0055, share=1.0):
+    def part(
+        name: str,
+        parent: str | None,
+        at: Point,
+        turn: Point = (0, 0, 0),
+        voxel: float = 0.0055,
+        share: float = 1.0,
+    ) -> Clay:
         rig.joint(name, parent, at, turn, local=True)
         return rig.clay(voxel, name, share=share, spread=0.008)
 
-    def long_bone(clay, joint, start, end, thick, knuckle=1.0):
+    def long_bone(
+        clay: Clay,
+        joint: str,
+        start: Point,
+        end: Point,
+        thick: float,
+        knuckle: float = 1.0,
+    ) -> None:
         """A shaft that widens toward both ends, with two knuckles at the lower one."""
         points = [
             tuple(a + (b - a) * s for a, b in zip(start, end))
@@ -2099,7 +2116,7 @@ def skeleton():
     rig.hurt("arm_right", [(-0.02, 0, 0.0)], (0.11, 0.095, 0.085), "arm", "arm_right")
     rig.hurt("hips", [(0, 0, 0.03)], (0.155, 0.12, 0.125), None, "hips")
 
-    def idle(t):
+    def idle(t: float) -> Pose:
         breath = swing(t)
         return {
             "hips": ((0, 0, 0.006 * breath), None),
@@ -2110,8 +2127,8 @@ def skeleton():
             "arm_left": (None, (-0.25 + 0.05 * breath, 0, 0)),
         }
 
-    def walk(t):
-        pose = {
+    def walk(t: float) -> Pose:
+        pose: Pose = {
             "hips": (
                 (0, 0, 0.022 * swing(t, 0.1, 2) - 0.01),
                 (0.03, 0, 0.09 * swing(t)),
@@ -2130,7 +2147,7 @@ def skeleton():
             pose[f"shin_{name}"] = (None, (0.55 * max(swing(t, phase + 0.75), 0), 0, 0))
         return pose
 
-    def attack(t):
+    def attack(t: float) -> Pose:
         """Raises the sword long enough to be seen, and then cuts down."""
         lift, cut = ease(t / 0.42), ease((t - 0.5) / 0.14)
         back = 1 - ease((t - 0.72) / 0.28)
@@ -2152,11 +2169,11 @@ def skeleton():
             "jaw": (None, (0.45 * lift * back, 0, 0)),
         }
 
-    def die(t):
+    def die(t: float) -> Pose:
         """Every bone leaves its joint and falls with its own turn."""
         fall, late = drop(t, 0.05, 0.6), drop(t, 0.15, 0.72)
         hop = 0.05 * sin(pi * min(max((t - 0.72) / 0.2, 0), 1))
-        pose = {
+        pose: Pose = {
             "hips": ((0, 0, -0.84 * fall), (0.25 * t, 0.3 * t, 0)),
             "chest": (
                 (0.05 * t, 0.1 * t, -0.05 * t),
@@ -2191,10 +2208,9 @@ def skeleton():
     rig.clip("attack", 1.1, attack)
     rig.clip("die", 1.0, die)
     rig.finish(15000)
-    return rig
 
 
-def chest():
+def chest() -> None:
     """A treasure chest, 0.9 m wide. The clips `wake` and `bite` make it a mimic."""
     rig = Rig("chest")
     wood, iron = (0.85, 0.74, 0.62), (0.95, 0.92, 0.88)
@@ -2307,7 +2323,7 @@ def chest():
     rig.joint("teeth_high", "lid", (0, 0, 0), local=True)
     rig.detail("teeth_high", upper, "teeth_high")
     flesh, gum = (0.66, 0.20, 0.22), (0.48, 0.14, 0.17)
-    joints = []
+    joints: list[str] = []
     for index in range(5):
         joints.append(
             rig.joint(
@@ -2403,18 +2419,18 @@ def chest():
 
     hidden = (0.001, 0.001, 0.001)
 
-    def treasure():
+    def treasure() -> Pose:
         return {
             "teeth_low": (None, None, hidden),
             "teeth_high": (None, None, hidden),
             "tongue_0": (None, None, hidden),
         }
 
-    def opened(t):
+    def opened(t: float) -> Pose:
         up = ease(t / 0.8) + 0.06 * sin(pi * min(max((t - 0.75) / 0.25, 0), 1))
         return treasure() | {"lid": (None, (-1.75 * up, 0, 0))}
 
-    def lick(t, out):
+    def lick(t: float, out: float) -> Pose:
         return {
             f"tongue_{i}": (
                 (0, 0, 0),
@@ -2427,7 +2443,7 @@ def chest():
             for i in range(5)
         }
 
-    def wake(t):
+    def wake(t: float) -> Pose:
         up = ease(t / 0.7)
         grown = (max(up, 0.001),) * 3
         pose = lick(0, up)
@@ -2443,7 +2459,7 @@ def chest():
             "teeth_high": (None, None, grown),
         }
 
-    def bite(t):
+    def bite(t: float) -> Pose:
         wide = ease(t / 0.4) * (1 - ease((t - 0.5) / 0.1))
         hop = sin(pi * min(max((t - 0.3) / 0.35, 0), 1))
         shut = ease((t - 0.5) / 0.1) * (1 - ease((t - 0.75) / 0.25))
@@ -2456,7 +2472,7 @@ def chest():
             "box": ((0, -0.3 * hop, 0.22 * hop), (0.25 * wide - 0.15 * shut, 0, 0))
         }
 
-    def die(t):
+    def die(t: float) -> Pose:
         slam = drop(t, 0.35, 0.6)
         pose = lick(t, 1)
         pose["lid"] = (None, (-0.75 - 0.9 * ease(t / 0.3) + 1.45 * slam, 0, 0))
@@ -2471,7 +2487,6 @@ def chest():
     rig.clip("bite", 0.9, bite)
     rig.clip("die", 0.9, die)
     rig.finish(4500)
-    return rig
 
 
 ALL = {

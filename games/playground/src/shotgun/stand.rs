@@ -122,7 +122,8 @@ fn play(
     mut sounds: MessageWriter<Sound>,
     mut next: ResMut<NextState<Screen>>,
 ) {
-    let aspect = window.width() / window.height().max(1.0);
+    // A minimized window can have no width, and its clays would never land.
+    let aspect = (window.width() / window.height().max(1.0)).max(0.1);
     let from = eye.in_scene();
     let view = View {
         eye: from,
@@ -148,9 +149,9 @@ fn play(
                 for (entity, disc) in &discs {
                     if disc.0 == index {
                         commands.entity(entity).despawn();
-                        burst(&mut commands, &clay_kit, &round, index);
                     }
                 }
+                burst(&mut commands, &clay_kit, &round, index);
             }
             Event::Finished => {
                 sounds.write(Sound::Finish);
@@ -169,7 +170,7 @@ fn play(
         let dir = glass_point(shot.aim, aspect) * eye.unit - from;
         let Some(fired) = round.shoot(shot.shooter, from, dir, shot.ago) else {
             sounds.write(Sound::Tick);
-            let spent = round.phase == Phase::Flying && round.left(shot.shooter) == 0;
+            let spent = round.phase == Phase::Flying && round.roster.left(shot.shooter) == 0;
             let why = if spent {
                 "No shells left"
             } else {
@@ -179,16 +180,14 @@ fn play(
             continue;
         };
         sounds.write(Sound::Shot);
-        for path in &fired.paths {
-            let flight = scene::Flight {
-                from: shot.from.map(|from| from * eye.unit),
-                eye: from,
-                color,
-                range: Some((eye.unit, LAYER)),
-            };
-            let tracer = beyond_glass(path);
-            scene::spawn_tracer(&mut commands, &kit, &mut materials, flight, &tracer);
-        }
+        let flight = scene::Flight {
+            from: shot.from.map(|from| from * eye.unit),
+            eye: from,
+            color,
+            range: Some((eye.unit, LAYER)),
+        };
+        let tracers: Vec<_> = fired.paths.iter().filter_map(|p| beyond_glass(p)).collect();
+        scene::spawn_tracers(&mut commands, &kit, &mut materials, flight, &tracers);
         let verdict = fired.lead.as_ref().map(super::clays::Lead::verdict);
         let verdict = verdict.unwrap_or_else(|| "Missed".into());
         commands.spawn(Popup::note(shot.aim, verdict, color));

@@ -4,6 +4,8 @@
 use bevy::math::{Vec2, Vec3};
 use bevy::prelude::Resource;
 
+use super::roster::Roster;
+use crate::dice::Dice;
 use crate::players::Shooter;
 use crate::range::{FLOOR, INCH, YARD};
 use crate::rules::Score;
@@ -13,7 +15,7 @@ const GRAVITY: f32 = 9.806_65;
 const AIR: f32 = 1.225;
 const SOUND: f32 = 340.3;
 /// Seconds per integration step.
-const STEP: f32 = 5e-4;
+pub(super) const STEP: f32 = 2e-3;
 /// Seconds after which a pellet counts as fallen short.
 const LONGEST: f32 = 3.0;
 /// Meters between the recorded points of a path.
@@ -55,13 +57,11 @@ const DRAG: [(f32, f32); 29] = [
 /// Radius of the printed circle, the 30 inch circle that patterns are counted in.
 pub(crate) const TARGET: f32 = 15.0 * INCH;
 pub(crate) const STAGES: usize = 4;
-/// Shells each player fires at each distance.
-pub(crate) const SHELLS: u8 = 2;
 /// Seconds before a target takes shots.
 const READY: f32 = 1.5;
 /// Seconds the last patterns stay before the next target.
 const HOLD: f32 = 5.0;
-/// Seconds without a shot after which a started target is over, and the part of them shown.
+/// Seconds without a shot after which a target is over, and the part of them shown.
 const IDLE: f32 = 20.0;
 const WARNING: f32 = 8.0;
 
@@ -143,11 +143,11 @@ impl Shell {
     }
 
     /// The direction of one pellet from a bore that points along `dir`.
-    pub(super) fn scatter(&self, dir: Vec3, random: &mut Random) -> Vec3 {
+    pub(super) fn scatter(&self, dir: Vec3, dice: &mut Dice) -> Vec3 {
         let (right, up) = across(dir);
         // A normal deviation on two axes.
-        let off = self.spread * (-2.0 * (1.0 - random.unit()).ln()).sqrt();
-        let turn = Vec2::from_angle(random.unit() * std::f32::consts::TAU) * off;
+        let off = self.spread * (-2.0 * (1.0 - dice.unit()).ln()).sqrt();
+        let turn = Vec2::from_angle(dice.unit() * std::f32::consts::TAU) * off;
         dir + right * turn.x + up * turn.y
     }
 }
@@ -156,30 +156,6 @@ impl Shell {
 pub(super) fn across(dir: Vec3) -> (Vec3, Vec3) {
     let right = dir.cross(Vec3::Y).normalize();
     (right, right.cross(dir))
-}
-
-#[derive(Debug, Clone)]
-pub(super) struct Random(u32);
-
-impl Random {
-    pub(super) const fn new(seed: u32) -> Self {
-        Self(seed.wrapping_mul(0x9e37_79b9) | 1)
-    }
-
-    /// A number from 0 up to 1.
-    pub(super) fn unit(&mut self) -> f32 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 17;
-        self.0 ^= self.0 << 5;
-        (self.0 >> 8) as f32 / 16_777_216.0
-    }
-
-    pub(super) fn shuffle<T>(&mut self, items: &mut [T]) {
-        for last in (1..items.len()).rev() {
-            let other = (self.unit() * (last + 1) as f32) as usize;
-            items.swap(last, other);
-        }
-    }
 }
 
 impl Load {
@@ -236,17 +212,14 @@ fn drag_coefficient(mach: f32) -> f32 {
     }
 }
 
-/// Position and velocity of a pellet `seconds` later, by the midpoint method.
-pub(super) fn step(pull: f32, at: Vec3, velocity: Vec3, seconds: f32) -> (Vec3, Vec3) {
+/// Position and velocity of a pellet one [`STEP`] later, by the midpoint method.
+pub(super) fn step(pull: f32, at: Vec3, velocity: Vec3) -> (Vec3, Vec3) {
     let accelerate = |velocity: Vec3| {
         let speed = velocity.length();
         Vec3::NEG_Y * GRAVITY - velocity * (pull * drag_coefficient(speed / SOUND) * speed)
     };
-    let middle = velocity + accelerate(velocity) * (seconds / 2.0);
-    (
-        at + middle * seconds,
-        velocity + accelerate(middle) * seconds,
-    )
+    let middle = velocity + accelerate(velocity) * (STEP / 2.0);
+    (at + middle * STEP, velocity + accelerate(middle) * STEP)
 }
 
 /// Flies one pellet from `from` along `dir` until it is `downrange` meters away. `form` scales the drag of
@@ -266,7 +239,7 @@ pub(crate) fn fly(
     let mut time = 0.0;
     path.push(from);
     loop {
-        let (next, faster) = step(pull, at, velocity, STEP);
+        let (next, faster) = step(pull, at, velocity);
         time += STEP;
         // The part of the step before the board or the ground.
         let board = (at.z - end) / (at.z - next.z);
@@ -347,40 +320,35 @@ pub(crate) enum Event {
 #[derive(Resource, Debug, Clone)]
 pub(crate) struct Round {
     pub(crate) load: Load,
-    pub(crate) scores: Vec<Score>,
+    pub(crate) roster: Roster,
     /// Yards of the target in each stage.
     stages: [u8; STAGES],
     pub(crate) stage: usize,
     pub(crate) phase: Phase,
     clock: f32,
+    /// When the target opened, or the last shot at it.
     last_shot: f32,
-    /// Shells fired at this target.
-    fired: Vec<(Shooter, u8)>,
-    /// Everyone who has been present, in the order they joined.
-    players: Vec<Shooter>,
-    random: Random,
+    dice: Dice,
 }
 
 impl Round {
     pub(crate) fn new(load: Load, seed: u32) -> Self {
         let mut round = Self {
             load,
-            scores: Vec::new(),
+            roster: Roster::default(),
             stages: [0; STAGES],
             stage: 0,
             phase: Phase::Ready(READY),
             clock: 0.0,
             last_shot: 0.0,
-            fired: Vec::new(),
-            players: Vec::new(),
-            random: Random::new(seed),
+            dice: Dice::new(seed),
         };
         round.stages = load
             .shell()
             .bands
-            .map(|(near, far)| near + (round.random.unit() * f32::from(far - near + 1)) as u8);
+            .map(|(near, far)| near + (round.dice.unit() * f32::from(far - near + 1)) as u8);
         // In any order, so that each distance has to be judged.
-        round.random.shuffle(&mut round.stages);
+        round.dice.shuffle(&mut round.stages);
         round
     }
 
@@ -393,38 +361,25 @@ impl Round {
         f32::from(self.yards()) * YARD
     }
 
-    pub(crate) fn left(&self, shooter: Shooter) -> u8 {
-        let fired = self.fired.iter().find(|(player, _)| *player == shooter);
-        SHELLS - fired.map_or(0, |(_, fired)| *fired)
-    }
-
-    /// The number a player has on their marks, if there are several players.
-    pub(crate) fn number(&self, shooter: Shooter) -> Option<usize> {
-        let index = self.players.iter().position(|player| *player == shooter)?;
-        (self.players.len() > 1).then_some(index + 1)
-    }
-
     /// Seconds until the target is over because nobody shoots, once that is close.
     pub(crate) fn closing(&self) -> Option<f32> {
         let left = self.last_shot + IDLE - self.clock;
-        (self.phase == Phase::Open && !self.fired.is_empty() && left <= WARNING)
-            .then_some(left.max(0.0))
+        (self.phase == Phase::Open && left <= WARNING).then_some(left.max(0.0))
     }
 
     /// Moves the clock. `present` is everyone who can shoot now.
     pub(crate) fn advance(&mut self, seconds: f32, present: &[Shooter]) -> Option<Event> {
         self.clock += seconds;
-        for player in present {
-            if !self.players.contains(player) {
-                self.players.push(*player);
-            }
-        }
+        self.roster.join(present);
         match self.phase {
-            Phase::Ready(at) if self.clock >= at => self.phase = Phase::Open,
+            Phase::Ready(at) if self.clock >= at => {
+                self.phase = Phase::Open;
+                self.last_shot = self.clock;
+            }
             Phase::Open => {
-                let spent =
-                    !present.is_empty() && present.iter().all(|player| self.left(*player) == 0);
-                let idle = !self.fired.is_empty() && self.clock >= self.last_shot + IDLE;
+                let spent = !present.is_empty()
+                    && present.iter().all(|player| self.roster.left(*player) == 0);
+                let idle = self.clock >= self.last_shot + IDLE;
                 if spent || idle {
                     self.phase = Phase::Shown(self.clock + HOLD);
                 }
@@ -435,7 +390,7 @@ impl Round {
                     return Some(Event::Finished);
                 }
                 self.stage += 1;
-                self.fired.clear();
+                self.roster.reload();
                 self.phase = Phase::Ready(self.clock + READY);
                 return Some(Event::Next);
             }
@@ -447,13 +402,10 @@ impl Round {
     /// Fires a shell from `from` along `dir`. Nothing happens while the target takes no shots or
     /// once the player's shells are spent.
     pub(crate) fn shoot(&mut self, by: Shooter, from: Vec3, dir: Vec3) -> Option<Pattern> {
-        if self.phase != Phase::Open || self.left(by) == 0 || dir.z >= 0.0 {
+        if self.phase != Phase::Open || self.roster.left(by) == 0 || dir.z >= 0.0 {
             return None;
         }
-        match self.fired.iter_mut().find(|(player, _)| *player == by) {
-            Some((_, fired)) => *fired += 1,
-            None => self.fired.push((by, 1)),
-        }
+        self.roster.fire(by);
         self.last_shot = self.clock;
 
         let shell = self.load.shell();
@@ -478,7 +430,7 @@ impl Round {
         };
         for _ in 0..shell.pellets {
             let mut path = Vec::new();
-            let dir = shell.scatter(dir, &mut self.random);
+            let dir = shell.scatter(dir, &mut self.dice);
             let arrival = fly(shell, shell.form, from, dir, downrange, &mut path);
             pattern.paths.push(path);
             if !arrival.reached {
@@ -498,7 +450,7 @@ impl Round {
             .max_by(f32::total_cmp)
             .map(|square| square.sqrt() / INCH);
 
-        let score = Score::of(&mut self.scores, by);
+        let score = Score::of(&mut self.roster.scores, by);
         score.shots += 1;
         score.hits += u32::from(pattern.on_target > 0);
         score.points += pattern.on_target;
@@ -590,6 +542,15 @@ mod tests {
     }
 
     #[test]
+    fn a_round_ends_when_everyone_leaves() {
+        let mut round = Round::new(Load::Buckshot, 7);
+        for _ in 0..300 {
+            round.advance(0.5, &[]);
+        }
+        assert_eq!(round.phase, Phase::Over);
+    }
+
+    #[test]
     fn a_round_is_recorded() {
         let mut round = Round::new(Load::Buckshot, 7);
         let mut log = String::new();
@@ -606,20 +567,20 @@ mod tests {
                 );
             }
             if round.advance(0.5, &[ONE]) == Some(Event::Finished) {
-                let score = round.scores[0];
+                let score = round.roster.scores[0];
                 let _ = writeln!(log, "{} pellets from {} shells", score.points, score.shots);
             }
         }
         expect![[r#"
-              1.5 31 yd: 5 on target, 51 in wide, 1.1 in drop
-              2.0 31 yd: 5 on target, 43 in wide, 1.1 in drop
+              1.5 72 yd: 1 on target, 119 in wide, 7.5 in drop
+              2.0 72 yd: 1 on target, 94 in wide, 7.5 in drop
               9.0 52 yd: 1 on target, 70 in wide, 3.5 in drop
               9.5 52 yd: 4 on target, 58 in wide, 3.5 in drop
-             16.5 20 yd: 7 on target, 34 in wide, 0.4 in drop
-             17.0 20 yd: 8 on target, 29 in wide, 0.4 in drop
-             24.0 72 yd: 2 on target, 94 in wide, 7.5 in drop
-             24.5 72 yd: 1 on target, 80 in wide, 7.5 in drop
-            33 pellets from 8 shells
+             16.5 31 yd: 5 on target, 53 in wide, 1.1 in drop
+             17.0 31 yd: 6 on target, 45 in wide, 1.1 in drop
+             24.0 20 yd: 8 on target, 26 in wide, 0.4 in drop
+             24.5 20 yd: 8 on target, 29 in wide, 0.4 in drop
+            34 pellets from 8 shells
         "#]]
         .assert_eq(&log);
     }

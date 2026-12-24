@@ -4,7 +4,9 @@
 use bevy::math::{Vec2, Vec3};
 use bevy::prelude::Resource;
 
-use super::rules::{Load, PATH_STEP, Random, SHELLS, across, step};
+use super::roster::Roster;
+use super::rules::{Load, PATH_STEP, STEP, across, step};
+use crate::dice::Dice;
 use crate::players::Shooter;
 use crate::range::FLOOR;
 use crate::rules::Score;
@@ -34,9 +36,6 @@ const PAUSE: f32 = 0.5;
 pub(crate) const CALL: f32 = 2.0;
 const GAP: f32 = 0.6;
 const HOLD: f32 = 2.5;
-/// Seconds per step of a pellet. Longer than for paper, because every pellet is checked against
-/// moving clays within one frame.
-const STEP: f32 = 2e-3;
 /// Seconds after which a pellet no longer counts.
 const LONGEST: f32 = 0.6;
 /// Meters the shot flies on behind the farthest clay.
@@ -121,8 +120,8 @@ pub(crate) struct Clay {
 
 impl Clay {
     /// `side` is -1 to swap left and right.
-    fn new(flight: Flight, side: f32, view: &View, random: &mut Random) -> Self {
-        let mut vary = |by: f32| 1.0 + (random.unit() * 2.0 - 1.0) * by;
+    fn new(flight: Flight, side: f32, view: &View, dice: &mut Dice) -> Self {
+        let mut vary = |by: f32| 1.0 + (dice.unit() * 2.0 - 1.0) * by;
         let ([from, to], top) = flight.course();
         let near = vary(0.08);
         let [start, end] = [from, to].map(|(x, away)| {
@@ -311,7 +310,7 @@ pub(crate) enum Event {
 
 #[derive(Resource, Debug, Clone)]
 pub(crate) struct Clays {
-    pub(crate) scores: Vec<Score>,
+    pub(crate) roster: Roster,
     stands: [Flight; Flight::ALL.len()],
     /// How many times clays were thrown before.
     throw: usize,
@@ -319,28 +318,22 @@ pub(crate) struct Clays {
     pub(crate) clock: f32,
     /// The clays of this throw.
     pub(crate) targets: Vec<Clay>,
-    /// Shells fired at this throw.
-    fired: Vec<(Shooter, u8)>,
-    /// Everyone who has been present, in the order they joined.
-    players: Vec<Shooter>,
-    random: Random,
+    dice: Dice,
 }
 
 impl Clays {
     pub(crate) fn new(seed: u32) -> Self {
-        let mut random = Random::new(seed);
+        let mut dice = Dice::new(seed);
         let mut stands = Flight::ALL;
-        random.shuffle(&mut stands);
+        dice.shuffle(&mut stands);
         Self {
-            scores: Vec::new(),
+            roster: Roster::default(),
             stands,
             throw: 0,
             phase: Phase::Pause(PAUSE),
             clock: 0.0,
             targets: Vec::new(),
-            fired: Vec::new(),
-            players: Vec::new(),
-            random,
+            dice,
         }
     }
 
@@ -359,31 +352,16 @@ impl Clays {
         format!("Stand {stand} of {}, {thrown}", self.stands.len())
     }
 
-    pub(crate) fn left(&self, shooter: Shooter) -> u8 {
-        let fired = self.fired.iter().find(|(player, _)| *player == shooter);
-        SHELLS - fired.map_or(0, |(_, fired)| *fired)
-    }
-
-    /// The number a player has on their crosshair, if there are several players.
-    pub(crate) fn number(&self, shooter: Shooter) -> Option<usize> {
-        let index = self.players.iter().position(|player| *player == shooter)?;
-        (self.players.len() > 1).then_some(index + 1)
-    }
-
     /// Moves the clock. `present` is everyone who can shoot now.
     pub(crate) fn advance(&mut self, seconds: f32, view: &View, present: &[Shooter]) -> Vec<Event> {
         let before = self.clock;
         self.clock += seconds;
-        for player in present {
-            if !self.players.contains(player) {
-                self.players.push(*player);
-            }
-        }
+        self.roster.join(present);
         let mut events = Vec::new();
         match self.phase {
             Phase::Pause(until) if self.clock >= until => {
                 let flight = self.flight();
-                let side = if self.random.unit() < 0.5 { -1.0 } else { 1.0 };
+                let side = if self.dice.unit() < 0.5 { -1.0 } else { 1.0 };
                 let sides = if self.throw.is_multiple_of(2) {
                     &[side][..]
                 } else {
@@ -391,13 +369,13 @@ impl Clays {
                 };
                 self.targets = sides
                     .iter()
-                    .map(|side| Clay::new(flight, *side, view, &mut self.random))
+                    .map(|side| Clay::new(flight, *side, view, &mut self.dice))
                     .collect();
                 let at = self.clock + CALL;
                 for (index, clay) in self.targets.iter_mut().enumerate() {
                     clay.thrown = at + GAP * index as f32;
                 }
-                self.fired.clear();
+                self.roster.reload();
                 self.phase = Phase::Called(at);
                 events.push(Event::Called);
             }
@@ -412,7 +390,8 @@ impl Clays {
             }
             _ => {}
         }
-        if self.phase == Phase::Flying {
+        // A shot that was fired in time can break a clay just after the last one has landed.
+        if matches!(self.phase, Phase::Flying | Phase::Shown(_)) {
             for (index, clay) in self.targets.iter_mut().enumerate() {
                 if clay.thrown > before && clay.thrown <= self.clock {
                     events.push(Event::Thrown(index));
@@ -422,7 +401,8 @@ impl Clays {
                     events.push(Event::Broke(index));
                 }
             }
-            if self.targets.iter().all(|clay| clay.gone(self.clock)) {
+            let gone = self.targets.iter().all(|clay| clay.gone(self.clock));
+            if gone && self.phase == Phase::Flying {
                 self.phase = Phase::Shown(self.clock + HOLD);
             }
         }
@@ -436,13 +416,10 @@ impl Clays {
         let flying: Vec<usize> = (0..self.targets.len())
             .filter(|index| self.targets[*index].at(clock).is_some())
             .collect();
-        if flying.is_empty() || self.left(by) == 0 || dir.z >= 0.0 {
+        if flying.is_empty() || self.roster.left(by) == 0 || dir.z >= 0.0 {
             return None;
         }
-        match self.fired.iter_mut().find(|(player, _)| *player == by) {
-            Some((_, fired)) => *fired += 1,
-            None => self.fired.push((by, 1)),
-        }
+        self.roster.fire(by);
 
         let shell = Load::Birdshot.shell();
         let dir = dir.normalize();
@@ -456,7 +433,7 @@ impl Clays {
                 paths.push(Vec::new());
             }
             let path = paths.last_mut().filter(|_| keep);
-            let own = shell.scatter(dir, &mut self.random);
+            let own = shell.scatter(dir, &mut self.dice);
             let passes = track(&clays, clock, from, own, dir, path);
             for (list, pass) in pellets.iter_mut().zip(passes) {
                 list.extend(pass);
@@ -485,7 +462,7 @@ impl Clays {
             a_missed.cmp(&b_missed).then(a.total_cmp(&b))
         });
 
-        let score = Score::of(&mut self.scores, by);
+        let score = Score::of(&mut self.roster.scores, by);
         score.shots += 1;
         let mut broke = 0;
         for (index, passed) in flying.into_iter().zip(&pellets) {
@@ -536,7 +513,7 @@ fn track(
         path.push(from);
     }
     while seconds < LONGEST && at.distance_squared(from) < end {
-        let (next, faster) = step(pull, at, velocity, STEP);
+        let (next, faster) = step(pull, at, velocity);
         for (index, clay) in clays.iter().enumerate() {
             let a = at - clay.place(fired + seconds);
             let b = next - clay.place(fired + seconds + STEP);
@@ -574,6 +551,20 @@ fn track(
 }
 
 #[cfg(test)]
+impl Clays {
+    /// A round with one clay in the air, `seconds` after the throw.
+    pub(super) fn thrown(flight: Flight, view: &View, seconds: f32, seed: u32) -> Self {
+        let mut round = Self::new(seed);
+        round.stands = [flight; 5];
+        while round.phase != Phase::Flying {
+            round.advance(0.01, view, &[Shooter::Mouse]);
+        }
+        round.advance(seconds, view, &[Shooter::Mouse]);
+        round
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use std::fmt::Write as _;
 
@@ -588,15 +579,8 @@ mod tests {
         half: Vec2::new(0.6, 0.3375),
     };
 
-    /// A round with one clay in the air, `seconds` after the throw.
     fn thrown(flight: Flight, seconds: f32, seed: u32) -> Clays {
-        let mut round = Clays::new(seed);
-        round.stands = [flight; 5];
-        while round.phase != Phase::Flying {
-            round.advance(0.01, &VIEW, &[ONE]);
-        }
-        round.advance(seconds, &VIEW, &[ONE]);
-        round
+        Clays::thrown(flight, &VIEW, seconds, seed)
     }
 
     fn at_clay(round: &Clays, index: usize) -> Vec3 {
@@ -689,7 +673,7 @@ mod tests {
         for view in [VIEW, near, wide] {
             for flight in Flight::ALL {
                 for seed in 0..20 {
-                    let clay = Clay::new(flight, 1.0, &view, &mut Random::new(seed));
+                    let clay = Clay::new(flight, 1.0, &view, &mut Dice::new(seed));
                     let shown = (0..400_u16).map(|i| f32::from(i) * 0.01).filter(|t| {
                         clay.at(*t).is_some_and(|at| {
                             let glass =
@@ -716,7 +700,12 @@ mod tests {
             assert!(shot.lead.is_some_and(|lead| lead.pellets > 0));
         }
         assert_eq!(
-            round.scores.iter().map(|s| s.points).collect::<Vec<_>>(),
+            round
+                .roster
+                .scores
+                .iter()
+                .map(|s| s.points)
+                .collect::<Vec<_>>(),
             [1, 1]
         );
         assert_eq!(round.advance(0.3, &VIEW, &[ONE, TWO]), [Event::Broke(0)]);
@@ -724,6 +713,19 @@ mod tests {
             round.shoot(ONE, VIEW.eye, dir, 0.0).is_none(),
             "it is broken"
         );
+    }
+
+    #[test]
+    fn a_clay_breaks_even_if_the_shot_arrives_after_it_has_landed() {
+        let mut round = thrown(Flight::Rabbit, 0.5, 3);
+        let left = round.targets[0].thrown + round.targets[0].lasts - round.clock;
+        round.advance(left - 0.01, &VIEW, &[ONE]);
+        let dir = led(&round);
+        let shot = round.shoot(ONE, VIEW.eye, dir, 0.0).expect("in the air");
+        assert!(shot.lead.is_some_and(|lead| lead.pellets > 0));
+        assert_eq!(round.advance(0.02, &VIEW, &[ONE]), []);
+        assert!(matches!(round.phase, Phase::Shown(_)));
+        assert_eq!(round.advance(0.3, &VIEW, &[ONE]), [Event::Broke(0)]);
     }
 
     #[test]
@@ -780,51 +782,51 @@ mod tests {
                 );
             }
         }
-        let score = round.scores[0];
+        let score = round.roster.scores[0];
         let _ = writeln!(
             log,
             "{} of {CLAYS} clays with {} shells",
             score.points, score.shots
         );
         expect![[r#"
-              0.5 Stand 1 of 5, one clay: Incoming
-              3.4   32 m, lead 1.9 of 1.9 ft: Broken, 7 pellets
+              0.5 Stand 1 of 5, one clay: Going away
+              3.4   34 m, lead 2.1 of 2.1 ft: Broken, 6 pellets
               3.5 clay 0 broke
-              6.6 Stand 1 of 5, a pair: Incoming
-              9.4   34 m, lead 2.0 of 2.0 ft: Broken, 5 pellets
+              6.6 Stand 1 of 5, a pair: Going away
+              9.4   33 m, lead 2.1 of 2.1 ft: Broken, 5 pellets
               9.5 clay 0 broke
-              9.8   34 m, lead -0.1 of 2.0 ft: 2.1 ft behind, 0 pellets
-             14.0 Stand 2 of 5, one clay: Straight up
+              9.8   29 m, lead 0.0 of 2.0 ft: 2.0 ft behind, 0 pellets
+             13.9 Stand 2 of 5, one clay: Straight up
              16.8   31 m, lead 0.5 of 0.5 ft: Broken, 7 pellets
-             17.0 clay 0 broke
+             16.9 clay 0 broke
              20.0 Stand 2 of 5, a pair: Straight up
              22.9   31 m, lead 0.6 of 0.6 ft: Broken, 9 pellets
-             23.1 clay 0 broke
+             23.0 clay 0 broke
              23.3   32 m, lead -0.1 of 0.5 ft: Broken, 3 pellets
-             23.5 clay 1 broke
-             26.6 Stand 3 of 5, one clay: Going away
-             29.5   33 m, lead 2.0 of 2.0 ft: Broken, 10 pellets
+             23.4 clay 1 broke
+             26.5 Stand 3 of 5, one clay: Incoming
+             29.4   31 m, lead 1.8 of 1.8 ft: Broken, 10 pellets
              29.6 clay 0 broke
-             32.7 Stand 3 of 5, a pair: Going away
-             35.6   25 m, lead 2.0 of 2.0 ft: Broken, 11 pellets
-             35.7 clay 1 broke
-             36.0   42 m, lead 3.4 of 3.4 ft: Broken, 7 pellets
-             36.2 clay 0 broke
-             39.3 Stand 4 of 5, one clay: Crosser
-             42.2   35 m, lead 3.3 of 3.3 ft: Broken, 9 pellets
-             42.4 clay 0 broke
-             45.5 Stand 4 of 5, a pair: Crosser
-             48.4   38 m, lead 4.1 of 4.1 ft: Broken, 8 pellets
-             48.6 clay 0 broke
-             48.8   34 m, lead 0.0 of 3.1 ft: 3.1 ft behind, 0 pellets
-             52.9 Stand 5 of 5, one clay: Rabbit
-             55.8   34 m, lead 3.3 of 3.3 ft: Broken, 8 pellets
-             56.0 clay 0 broke
-             59.1 Stand 5 of 5, a pair: Rabbit
-             62.0   33 m, lead 3.0 of 3.0 ft: Broken, 16 pellets
-             62.1 clay 0 broke
-             62.1 clay 1 broke
-            13 of 15 clays with 14 shells
+             32.7 Stand 3 of 5, a pair: Incoming
+             35.6   35 m, lead 2.2 of 2.2 ft: Broken, 5 pellets
+             35.7 clay 0 broke
+             36.0   34 m, lead -0.1 of 1.8 ft: Broken, 1 pellets
+             36.1 clay 1 broke
+             39.2 Stand 4 of 5, one clay: Rabbit
+             42.1   31 m, lead 2.8 of 2.8 ft: Broken, 5 pellets
+             42.3 clay 0 broke
+             45.4 Stand 4 of 5, a pair: Rabbit
+             48.3   34 m, lead 3.3 of 3.3 ft: Broken, 11 pellets
+             48.4 clay 0 broke
+             48.7   33 m, lead 0.0 of 3.1 ft: 3.1 ft behind, 0 pellets
+             52.6 Stand 5 of 5, one clay: Crosser
+             55.5   35 m, lead 3.0 of 3.0 ft: Broken, 6 pellets
+             55.7 clay 0 broke
+             58.8 Stand 5 of 5, a pair: Crosser
+             61.7   37 m, lead 3.7 of 3.7 ft: Broken, 5 pellets
+             61.9 clay 0 broke
+             62.1   35 m, lead 0.0 of 3.1 ft: 3.1 ft behind, 0 pellets
+            12 of 15 clays with 15 shells
         "#]]
         .assert_eq(&log);
     }

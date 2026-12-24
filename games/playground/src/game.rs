@@ -241,7 +241,7 @@ fn play(
         let glass = glass_point(shot.aim, aspect);
         let (path, results) = round.shoot(shot.shooter, eye.position, glass);
         sounds.write(Sound::Shot);
-        scene::spawn_tracer(
+        scene::spawn_tracers(
             &mut commands,
             &kit,
             &mut materials,
@@ -251,7 +251,7 @@ fn play(
                 color,
                 range: None,
             },
-            &scene::above_water(&path),
+            &[scene::above_water(&path)],
         );
         for splash in &path.splashes {
             frame.splash(*splash, 0.5);

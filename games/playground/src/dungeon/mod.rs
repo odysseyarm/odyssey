@@ -10,21 +10,25 @@ mod run;
 mod sewer;
 mod sounds;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use bevy::animation::{AnimatedBy, AnimationTargetId};
+use bevy::asset::RenderAssetUsages;
 use bevy::asset::io::embedded::EmbeddedAssetRegistry;
 use bevy::audio::Volume;
 use bevy::camera::visibility::RenderLayers;
 use bevy::ecs::system::{EntityCommands, SystemParam};
 use bevy::gltf::{Gltf, GltfExtras};
 use bevy::image::ImageAddressMode;
+use bevy::math::Affine3A;
 use bevy::mesh::skinning::SkinnedMesh;
 use bevy::picking::mesh_picking::ray_cast::MeshRayCast;
 use bevy::prelude::*;
+use bevy::tasks::ComputeTaskPool;
+use bevy::ui::UiSystems;
 use bevy::world_serialization::WorldInstanceReady;
 use hurtbox::Hurtbox;
 use rooms::{Lives, Passed};
@@ -36,7 +40,7 @@ use sounds::{Bank, EARS};
 use crate::flashlight::{self, Flashlights};
 use crate::game::Screen;
 use crate::mips;
-use crate::players::{Hub, Mouse, Shooter, Shot, playing_aims};
+use crate::players::{Hub, LATEST, Mouse, Shooter, Shot, playing_aims};
 use crate::range::look_at;
 use crate::scene::{self, Kit};
 use crate::settings::Settings;
@@ -121,6 +125,20 @@ struct Wall;
 /// Everything in the room with this number.
 #[derive(Component)]
 struct Place(usize);
+
+/// Where the hurtbox of a creature was in the last moments, because the report of a shot arrives
+/// late. The newest place is the last.
+#[derive(Component, Default)]
+struct Trail(VecDeque<(f32, Affine3A)>);
+
+impl Trail {
+    fn at(&self, ago: f32) -> Option<&Affine3A> {
+        let (now, _) = self.0.back()?;
+        let mut places = self.0.iter().rev();
+        let place = places.find(|(then, _)| now - then >= ago);
+        place.or(self.0.front()).map(|(_, at)| at)
+    }
+}
 
 /// What a hurtbox belongs to.
 #[derive(Component, Debug, Clone, Copy, PartialEq)]
@@ -289,8 +307,10 @@ impl Plugin for DungeonPlugin {
             )
             .add_systems(
                 PostUpdate,
-                (show, rooms::place_tags)
+                (remember, show, rooms::place_tags)
                     .after(TransformSystems::Propagate)
+                    // `ui` can have made the nodes again in this frame.
+                    .after(UiSystems::Prepare)
                     .run_if(in_state(Screen::Dungeon)),
             );
     }
@@ -467,11 +487,23 @@ fn sharpen(
             path.is_some_and(|path| path.path().starts_with("dungeon"))
         })
         .collect();
-    for id in ids {
-        if let Some(mut image) = images.get_mut(id) {
-            let small = std::mem::take(&mut *image);
-            *image = mips::with_mips(small);
-            image.sampler = mips::sampler(ImageAddressMode::Repeat);
+    let mut taken: Vec<_> = ids
+        .into_iter()
+        .filter_map(|id| Some((id, std::mem::take(&mut *images.get_mut(id)?))))
+        .collect();
+    ComputeTaskPool::get().scope(|tasks| {
+        for (_, image) in &mut taken {
+            tasks.spawn(async move {
+                *image = mips::with_mips(std::mem::take(image));
+                image.sampler = mips::sampler(ImageAddressMode::Repeat);
+                // Without this, a copy of about 400 MB stays in memory beside the one on the GPU.
+                image.asset_usage = RenderAssetUsages::RENDER_WORLD;
+            });
+        }
+    });
+    for (id, image) in taken {
+        if let Some(mut place) = images.get_mut(id) {
+            *place = image;
         }
     }
     // A material keeps the texture it was prepared with until the material itself changes. Going
@@ -556,7 +588,9 @@ fn assemble(
                 },
             ));
         }
-        commands.entity(part).insert((hurtbox, target));
+        commands
+            .entity(part)
+            .insert((hurtbox, target, Trail::default()));
     }
 }
 
@@ -567,12 +601,22 @@ struct Sight<'w, 's> {
     eye: Res<'w, Eye>,
     window: Single<'w, 's, &'static Window>,
     walls: Query<'w, 's, (), With<Wall>>,
-    hurtboxes: Query<'w, 's, (&'static Hurtbox, &'static GlobalTransform, &'static Target)>,
+    hurtboxes: Query<
+        'w,
+        's,
+        (
+            &'static Hurtbox,
+            &'static GlobalTransform,
+            &'static Target,
+            Option<&'static Trail>,
+        ),
+    >,
 }
 
 impl Sight<'_, '_> {
-    /// The points on the glass and at the end of the line, and what is there.
-    fn along(&mut self, aim: Vec2) -> (Vec3, Vec3, Option<Target>) {
+    /// The points on the glass and at the end of the line, and what was there `ago` seconds before
+    /// now.
+    fn along(&mut self, aim: Vec2, ago: f32) -> (Vec3, Vec3, Option<Target>) {
         let aspect = self.window.width() / self.window.height().max(1.0);
         let walls = &self.walls;
         let solid = |entity: Entity| walls.contains(entity);
@@ -583,8 +627,9 @@ impl Sight<'_, '_> {
         let hit = self
             .hurtboxes
             .iter()
-            .filter_map(|(hurtbox, at, target)| {
-                let far = hurtbox.enters(&at.affine(), from, line)?;
+            .filter_map(|(hurtbox, at, target, trail)| {
+                let then = trail.and_then(|trail| trail.at(ago)).copied();
+                let far = hurtbox.enters(&then.unwrap_or(at.affine()), from, line)?;
                 (far < 1.0).then_some((far, *target))
             })
             .min_by(|a, b| a.0.total_cmp(&b.0));
@@ -640,8 +685,8 @@ fn play(
         if shot.shooter == Shooter::Mouse && !hub.mouse_plays(&settings) {
             continue;
         }
-        let (glass, end, target) = sight.along(shot.aim);
-        scene::spawn_tracer(
+        let (glass, end, target) = sight.along(shot.aim, shot.ago);
+        scene::spawn_tracers(
             &mut commands,
             &kit,
             &mut materials,
@@ -651,7 +696,7 @@ fn play(
                 color: hub.color(shot.shooter),
                 range: Some((sight.eye.unit, LAYER)),
             },
-            &scene::straight(glass, end),
+            &[scene::straight(glass, end)],
         );
         sounds.write(Sound::Shot);
         let at = Some((shot.aim, end));
@@ -660,7 +705,7 @@ fn play(
                 Some(Target::Jailer(part)) => Some(part),
                 _ => None,
             };
-            for event in fight.shoot(shot.shooter, part) {
+            for event in fight.shoot(shot.shooter, part, shot.ago) {
                 happened.write(Happened { event, shot: at });
             }
         } else {
@@ -668,11 +713,30 @@ fn play(
                 Some(Target::Room(aimed)) => Some(aimed),
                 _ => None,
             };
-            for event in run.shoot(shot.shooter, aimed) {
+            for event in run.shoot(shot.shooter, aimed, shot.ago) {
                 passed.write(Passed { event, shot: at });
             }
         }
     }
+}
+
+fn remember(time: Res<Time>, mut trails: Query<(&GlobalTransform, &mut Trail)>) {
+    let now = time.elapsed_secs();
+    for (at, mut trail) in &mut trails {
+        trail.0.push_back((now, at.affine()));
+        // One place from before that time stays, for a shot between two frames.
+        while trail.0.get(1).is_some_and(|(then, _)| now - then > LATEST) {
+            trail.0.pop_front();
+        }
+    }
+}
+
+/// A sound at a place in the room, which ends when the players leave.
+fn placed(source: Handle<AudioSource>, at: Vec3, seconds: f32, volume: f32) -> impl Bundle {
+    (
+        DespawnOnExit(Screen::Dungeon),
+        sounds::placed(source, at, seconds, volume),
+    )
 }
 
 fn react(
@@ -704,7 +768,7 @@ fn react(
             _ => None,
         };
         if let Some(sound) = sound {
-            commands.spawn(sounds::placed(bank.get(sound), at, 1.0, volume));
+            commands.spawn(placed(bank.get(sound), at, 1.0, volume));
         }
         // The joint leaves the skeleton. A clip would pull it back, because every clip holds every
         // joint.
@@ -853,7 +917,7 @@ fn speak(
         let (from, now) = (body.heard, playing.seek_time());
         body.heard = now;
         for sound in sounds::cues(body.model, pose.clip, from, now) {
-            commands.spawn(sounds::placed(
+            commands.spawn(placed(
                 bank.get(sound),
                 at.translation() + Vec3::Y,
                 time.elapsed_secs(),
@@ -895,7 +959,7 @@ fn shine(
 ) {
     let ends = playing_aims(&hub, &mouse, &settings)
         .into_iter()
-        .map(|(shooter, aim)| (shooter, sight.along(aim).1))
+        .map(|(shooter, aim)| (shooter, sight.along(aim, 0.0).1))
         .collect();
     let eye = sight.eye.in_scene();
     flashlight::shine(
@@ -947,7 +1011,9 @@ fn show(
     for (mark, mut node, mut visibility) in marks {
         let threat = threats.get(mark.0);
         if let Some((at, _)) = threat {
+            // An attacker beside the screen still shows on which side it is.
             let at = screen_point(on_glass(&eye, *at), aspect);
+            let at = at.clamp(Vec2::splat(0.05), Vec2::splat(0.95));
             (node.left, node.top) = (percent(at.x * 100.0), percent(at.y * 100.0));
         }
         visibility.set_if_neq(if threat.is_some() {

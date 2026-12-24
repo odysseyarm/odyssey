@@ -3,6 +3,8 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod beam;
+mod dice;
 mod dungeon;
 mod flashlight;
 mod game;

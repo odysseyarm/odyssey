@@ -6,11 +6,11 @@ use bevy::camera::visibility::RenderLayers;
 use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
 
-use super::group::Dice;
 use super::rooms::Passed;
 use super::run::{Act, Event, RIPPLE, Run};
-use super::sounds::{self, Bank};
-use super::{LAYER, Place, sewer};
+use super::sounds::Bank;
+use super::{LAYER, Place, placed, sewer};
+use crate::dice::Dice;
 use crate::settings::Settings;
 
 const GRAVITY: f32 = 9.8;
@@ -98,12 +98,7 @@ pub(super) fn splash(
             Event::Killed(id) => worm(id).map(|(at, size)| (at, size, true, None)),
             Event::Missed => shot.and_then(|(_, end)| {
                 let at = end - room.translation;
-                (at.y < sewer::WATER + 0.05 && at.x.abs() < sewer::CHANNEL).then_some((
-                    at.with_y(sewer::WATER),
-                    0.4,
-                    true,
-                    Some("water_hit"),
-                ))
+                sewer::wets(at).then_some((at.with_y(sewer::WATER), 0.4, true, Some("water_hit")))
             }),
             _ => None,
         };
@@ -112,7 +107,7 @@ pub(super) fn splash(
         };
         if let Some(sound) = sound {
             let at = at + room.translation;
-            commands.spawn(sounds::placed(bank.get(sound), at, now, volume));
+            commands.spawn(placed(bank.get(sound), at, now, volume));
         }
         let ring = |delay: f32, life: f32, radius: [f32; 2], strength: f32| Ring {
             age: -delay,
@@ -150,8 +145,7 @@ pub(super) fn splash(
             continue;
         }
         let mut dice = Dice::new((now * 1000.0) as u32);
-        let mut between =
-            |low: f32, high: f32| low + (high - low) * dice.roll(1000) as f32 / 1000.0;
+        let mut between = |low: f32, high: f32| low + (high - low) * dice.unit();
         let (count, out, up) = if breaks {
             (28, [0.4, 1.7], [1.8, 4.2])
         } else {

@@ -116,7 +116,7 @@ const fn repeating(name: &'static str, make: fn() -> Vec<f32>) -> Sound {
     }
 }
 
-pub(crate) const SOUNDS: [Sound; 48] = [
+pub(crate) const SOUNDS: [Sound; 46] = [
     once("rat_squeak", rat_squeak),
     once("rat_steps", rat_steps),
     once("roach_steps", roach_steps),
@@ -153,10 +153,8 @@ pub(crate) const SOUNDS: [Sound; 48] = [
     once("pot_break", pot_break),
     once("door_open", door_open),
     once("gate_rise", gate_rise),
-    once("spikes_out", spikes_out),
     once("brazier_light", brazier_light),
     once("prize", prize),
-    once("drip", drip),
     once("ripple", ripple),
     once("water_hit", water_hit),
     repeating("sewer_air", sewer_air),
@@ -989,16 +987,6 @@ fn gate_rise() -> Vec<f32> {
     m.room(0.5, 0.9).finish(0.75)
 }
 
-fn spikes_out() -> Vec<f32> {
-    let mut m = Mix::new(0.8, 37);
-    m.thud(0.0, 0.7, 80.0, 0.12);
-    m.rush(0.0, 0.14, 0.8, 0.3, 0.7, |t| mix(1500.0, 5200.0, t));
-    for hz in [2150.0, 2480.0, 3020.0, 3390.0] {
-        m.strike(0.08, 0.35, &[(hz, 0.5, 1.0), (hz * 1.71, 0.3, 0.5)]);
-    }
-    m.room(0.4, 0.6).finish(0.8)
-}
-
 fn brazier_light() -> Vec<f32> {
     let mut m = Mix::new(1.5, 38);
     m.rush(0.0, 0.7, 1.0, 0.9, 0.18, |t| 190.0 + 520.0 * (t * PI).sin());
@@ -1022,14 +1010,6 @@ fn prize() -> Vec<f32> {
         );
     }
     m.room(0.4, 0.8).finish(0.5)
-}
-
-fn drip() -> Vec<f32> {
-    let mut m = Mix::new(0.2, 40);
-    m.click(0.0, 0.25, 3000.0, 0.004);
-    m.bubble(0.012, 1.0, 1050.0);
-    m.bubble(0.05, 0.35, 1720.0);
-    m.room(0.9, 1.3).finish(0.4)
 }
 
 /// Bubbles that come faster, before a worm rises.

@@ -1,9 +1,12 @@
 """Tileable textures and the materials that use them. Lengths are in meters."""
 
 from functools import cache
+from typing import Any
 
 import bpy
 import numpy as np
+
+from kinds import Array, Point
 
 # Size in meters that one repeat of each texture covers.
 TILE = {
@@ -12,13 +15,24 @@ TILE = {
     "slab": 1.2,
     "wood": 1.0,
     "iron": 1.0,
-    "fur": 0.25,
     "water": 2.0,
     "web": 0.3,
 }
 
 
-def noise(size, seed, slope=1.6, low=1, stretch=(1, 1)):
+def srgb(color: Point) -> tuple[float, ...]:
+    return tuple(
+        c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in color
+    )
+
+
+def noise(
+    size: int,
+    seed: int,
+    slope: float = 1.6,
+    low: float = 1,
+    stretch: tuple[float, float] = (1, 1),
+) -> Array:
     """Fractal noise from 0 to 1 that repeats at the edges. `low` is the fewest waves per side."""
     white = np.random.default_rng(seed).standard_normal((size, size))
     fy = np.fft.fftfreq(size, 1 / size)[:, None] * stretch[1]
@@ -29,12 +43,14 @@ def noise(size, seed, slope=1.6, low=1, stretch=(1, 1)):
     return np.clip(0.5 + wave / wave.std() * 0.2, 0, 1)
 
 
-def smooth(low, high, value):
+def smooth(low: float, high: float, value: Array) -> Array:
     t = np.clip((value - low) / (high - low), 0, 1)
     return t * t * (3 - 2 * t)
 
 
-def masonry(size, tile, rows, columns, seed, ragged):
+def masonry(
+    size: int, tile: float, rows: int, columns: int, seed: int, ragged: float
+) -> tuple[Array, Array]:
     """Distance in meters from the nearest joint, and a random tone for each stone."""
     random = np.random.default_rng(seed)
     v, u = np.mgrid[0:size, 0:size] / size
@@ -59,12 +75,12 @@ def masonry(size, tile, rows, columns, seed, ragged):
     return distance, tone
 
 
-def blend(first, second, amount):
+def blend(first: Any, second: Any, amount: Any) -> Array:
     amount = np.asarray(amount)[..., None]
     return np.asarray(first) * (1 - amount) + np.asarray(second) * amount
 
 
-def paint(name):
+def paint(name: str) -> tuple[Array, Array, Array, Array]:
     """Color (sRGB), height in meters, roughness, and metalness of a surface."""
     if name == "brick":
         size = 1024
@@ -165,11 +181,6 @@ def paint(name):
         color = color * (0.78 + 0.44 * grain[..., None])
         height = rust * 0.0008 + grain * 0.0012 * (0.3 + rust) + dent * 0.003
         return color, height, 0.42 + 0.45 * rust, 0.92 * (1 - rust)
-    if name == "fur":
-        size = 512
-        hair, clump = noise(size, 54, 0.9, 10, (1, 9)), noise(size, 55, 1.6, 3, (1, 3))
-        color = blend((0.62, 0.62, 0.62), (1, 1, 1), 0.6 * hair + 0.4 * clump)
-        return color, hair * 0.0012 + clump * 0.002, 0.62 + 0.25 * hair, 0 * hair
     if name == "water":
         size = 512
         wave = noise(size, 64, 2.6, 3)
@@ -189,7 +200,7 @@ def paint(name):
     raise KeyError(name)
 
 
-def image(name, pixels, data=False):
+def image(name: str, pixels: Array, data: bool = False) -> bpy.types.Image:
     size = pixels.shape[0]
     picture = bpy.data.images.new(name, size, size, is_data=data)
     rgba = np.ones((size, size, 4), np.float32)
@@ -200,59 +211,40 @@ def image(name, pixels, data=False):
 
 
 @cache
-def painted(name):
+def painted(name: str) -> tuple[Array, ...]:
     return paint(name)
 
 
-def textured(name, tint=(1, 1, 1), label=None):
-    """A material with the textures of `name`. Vertex colors multiply it in the game."""
+def textured(name: str) -> bpy.types.Material:
+    """A material with the textures of `name`."""
     color, height, rough, metal = painted(name)
     texel = TILE[name] / height.shape[0]
     slope_u = (np.roll(height, -1, 1) - np.roll(height, 1, 1)) / (2 * texel)
     slope_v = (np.roll(height, -1, 0) - np.roll(height, 1, 0)) / (2 * texel)
     normal = np.stack([-slope_u, -slope_v, np.ones_like(height)], -1)
     normal /= np.linalg.norm(normal, axis=-1, keepdims=True)
-    packed = np.stack([np.ones_like(rough), rough, metal], -1)
-
-    material = bpy.data.materials.new(label or name)
-    nodes, links = material.node_tree.nodes, material.node_tree.links
-    shader = nodes["Principled BSDF"]
-
-    def sample(suffix, pixels, data):
-        key = f"{name}_{suffix}"
-        node = nodes.new("ShaderNodeTexImage")
-        node.image = bpy.data.images.get(key) or image(key, pixels, data)
-        return node.outputs["Color"]
-
-    links.new(
-        sample("color", color * np.asarray(tint), False), shader.inputs["Base Color"]
-    )
-    split = nodes.new("ShaderNodeSeparateColor")
-    links.new(sample("surface", packed, True), split.inputs[0])
-    links.new(split.outputs["Green"], shader.inputs["Roughness"])
-    links.new(split.outputs["Blue"], shader.inputs["Metallic"])
-    bump = nodes.new("ShaderNodeNormalMap")
-    links.new(sample("normal", normal * 0.5 + 0.5, True), bump.inputs["Color"])
-    links.new(bump.outputs["Normal"], shader.inputs["Normal"])
-    return material
+    return painted_on(name, color, rough, metal, normal)
 
 
-def painted_on(name, color, rough, normal):
-    """A material whose textures belong to one model."""
+def painted_on(
+    name: str, color: Array, rough: Array, metal: Array, normal: Array
+) -> bpy.types.Material:
+    """A material with these textures. Vertex colors multiply the color in the game."""
     material = bpy.data.materials.new(name)
     material.use_backface_culling = True
     nodes, links = material.node_tree.nodes, material.node_tree.links
     shader = nodes["Principled BSDF"]
 
-    def sample(suffix, pixels, data):
+    def sample(suffix: str, pixels: Array, data: bool) -> bpy.types.NodeSocket:
+        key = f"{name}_{suffix}"
         node = nodes.new("ShaderNodeTexImage")
-        node.image = image(f"{name}_{suffix}", pixels, data)
+        node.image = bpy.data.images.get(key) or image(key, pixels, data)
         return node.outputs["Color"]
 
     links.new(sample("color", color, False), shader.inputs["Base Color"])
     split = nodes.new("ShaderNodeSeparateColor")
-    packed = np.stack([np.ones_like(rough), rough, np.zeros_like(rough)], -1)
-    links.new(sample("surface", packed[::2, ::2], True), split.inputs[0])
+    packed = np.stack([np.ones_like(rough), rough, metal], -1)
+    links.new(sample("surface", packed, True), split.inputs[0])
     links.new(split.outputs["Green"], shader.inputs["Roughness"])
     links.new(split.outputs["Blue"], shader.inputs["Metallic"])
     bump = nodes.new("ShaderNodeNormalMap")
@@ -279,7 +271,7 @@ FLAT = {
 GLOWING = {"ember": ((1.0, 0.42, 0.12), 5000), "fungus": ((0.35, 1.0, 0.75), 700)}
 
 
-def flat(name):
+def flat(name: str) -> bpy.types.Material:
     if name in GLOWING:
         color, strength = GLOWING[name]
         base, rough, metal = color, 0.6, 0
@@ -287,20 +279,16 @@ def flat(name):
         (base, rough, metal), color, strength = FLAT[name], None, 0
     material = bpy.data.materials.new(name)
     shader = material.node_tree.nodes["Principled BSDF"]
-
-    def linear(value):
-        return value / 12.92 if value <= 0.04045 else ((value + 0.055) / 1.055) ** 2.4
-
-    shader.inputs["Base Color"].default_value = (*map(linear, base), 1)
+    shader.inputs["Base Color"].default_value = (*srgb(base), 1)
     shader.inputs["Roughness"].default_value = rough
     shader.inputs["Metallic"].default_value = metal
     if color:
-        shader.inputs["Emission Color"].default_value = (*map(linear, color), 1)
+        shader.inputs["Emission Color"].default_value = (*srgb(color), 1)
         shader.inputs["Emission Strength"].default_value = strength
     return material
 
 
-def material(name):
+def material(name: str) -> bpy.types.Material:
     """The material called `name` in the open file, created on first use."""
     found = bpy.data.materials.get(name)
     if found:

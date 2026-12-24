@@ -4,19 +4,23 @@ A `Clay` is a distance field. Its pieces melt into each other, and the surface i
 field. Weights, colors and fine detail all come from the same pieces.
 """
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from math import tau
+from typing import Any
 
 import bpy
 import numpy as np
-import surfaces
 from mathutils import Euler, Matrix, Vector
+
+import surfaces
+from kinds import Array, Point
 
 NOISE = np.random.default_rng(7).random((64, 64, 64)).astype(np.float32)
 AXES = np.eye(3, dtype=np.float32)
 
 
-def grain(points, size):
+def grain(points: Array, size: float) -> Array:
     """Smooth random values from 0 to 1 that change over a distance of `size`."""
     at = points / size
     low = np.floor(at).astype(np.int32)
@@ -26,7 +30,7 @@ def grain(points, size):
     high = (low + 1) & 63
     x, y, z = part.T
 
-    def row(j, k):
+    def row(j: Array, k: Array) -> Array:
         first = NOISE[low[:, 0], j, k]
         return first + (NOISE[high[:, 0], j, k] - first) * x
 
@@ -35,18 +39,20 @@ def grain(points, size):
     return near * (1 - z) + far * z
 
 
-def strands(points, flow, size, long):
+def strands(points: Array, flow: Array, size: float, long: float) -> Array:
     """Noise that is drawn out along `flow`, as hair is."""
     steps = np.linspace(-1, 1, 7)
     total = sum(grain(points + flow * (long * step), size) for step in steps)
     return np.clip((total / len(steps) - 0.5) * 2.6 + 0.5, 0, 1)
 
 
-def ridge(value, sharp=2):
+def ridge(value: Array, sharp: float = 2) -> Array:
     return 1 - np.abs(2 * value - 1) ** (1 / sharp)
 
 
-def texture(kind, points, flow, along):
+def texture(
+    kind: str, points: Array, flow: Array, along: Array
+) -> tuple[Array, Array, Array]:
     """Height in meters, brightness, and roughness of a kind of surface."""
     fine = grain(points, 0.004)
     broad = grain(points, 0.045)
@@ -103,17 +109,17 @@ def texture(kind, points, flow, along):
 class Piece:
     joint: str
     kind: str
-    tint: tuple
+    tint: Point
     soft: float
     cut: bool
     flow: np.ndarray
-    ends: tuple
-    radii: tuple
+    ends: tuple[Array, Array]
+    radii: Sequence[float]
     turn: np.ndarray | None = None
     start: float = 0.0
-    ripple: tuple = (0.0, 1)
+    ripple: tuple[float, int] = (0.0, 1)
 
-    def reach(self):
+    def reach(self) -> tuple[Array, Array]:
         """The corners of a box around the piece."""
         if self.turn is not None:
             wide = np.sqrt(((self.turn * np.asarray(self.radii)) ** 2).sum(1))
@@ -121,7 +127,7 @@ class Piece:
         wide = max(self.radii) + self.ripple[0]
         return np.minimum(*self.ends) - wide, np.maximum(*self.ends) + wide
 
-    def distance(self, points):
+    def distance(self, points: Array) -> Array:
         first = points - self.ends[0]
         if self.turn is not None:
             local = first @ self.turn
@@ -135,13 +141,13 @@ class Piece:
         swell = self.ripple[0] * (1 - np.cos(tau * self.ripple[1] * t)) / 2
         return away - swell - (self.radii[0] + (self.radii[1] - self.radii[0]) * t)
 
-    def along(self, points):
+    def along(self, points: Array) -> Array:
         line = self.ends[1] - self.ends[0]
         t = np.clip((points - self.ends[0]) @ line / max(line @ line, 1e-12), 0, 1)
         return self.start + t * np.linalg.norm(line)
 
 
-def join(field, distance, piece):
+def join(field: Array, distance: Array, piece: Piece) -> Array:
     """Adds a piece to the field, or cuts it away, with a rounded seam."""
     soft = piece.soft
     if piece.cut:
@@ -154,45 +160,52 @@ def join(field, distance, piece):
 class Clay:
     """Soft pieces that make one closed surface. `frame` is where their points are measured from."""
 
-    def __init__(self, voxel, frame=None, share=1.0, bend=0.018, spread=0.01, tufts=0):
+    def __init__(
+        self,
+        voxel: float,
+        frame: Matrix | None = None,
+        share: float = 1.0,
+        bend: float = 0.018,
+        spread: float = 0.01,
+        tufts: int = 0,
+    ) -> None:
         self.voxel, self.share, self.bend, self.spread = voxel, share, bend, spread
         self.frame = frame or Matrix.Identity(4)
         self.tufts = tufts
-        self.pieces = []
+        self.pieces: list[Piece] = []
 
     def tube(
         self,
-        joint,
-        points,
-        radii,
-        tint,
-        kind="fur",
-        soft=0.02,
-        cut=False,
-        ripple=(0.0, 1),
-    ):
+        joint: str | Sequence[str],
+        points: Sequence[Point],
+        radii: float | Sequence[float],
+        tint: Point | Sequence[Point],
+        kind: str = "fur",
+        soft: float = 0.02,
+        ripple: tuple[float, int] = (0.0, 1),
+    ) -> None:
         """A round body along `points`. `joint` is one name, or one for each stretch.
 
         `ripple` gives the height of the rings around each stretch, and their number.
         """
         spots = [np.array(self.frame @ Vector(p), np.float32) for p in points]
-        radii = radii if isinstance(radii, (list, tuple)) else [radii] * len(points)
+        sizes = [radii] * len(points) if isinstance(radii, (int, float)) else radii
         start = 0.0
         for index, ends in enumerate(zip(spots, spots[1:])):
             long = float(np.linalg.norm(ends[1] - ends[0]))
             flow = (ends[1] - ends[0]) / max(long, 1e-6)
             name = joint if isinstance(joint, str) else joint[index]
-            shades = tint if isinstance(tint, list) else [tint] * len(points)
+            shades: Any = tint if isinstance(tint, list) else [tint] * len(points)
             self.pieces.append(
                 Piece(
                     name,
                     kind,
                     shades[index],
                     soft,
-                    cut,
+                    False,
                     flow,
                     ends,
-                    radii[index : index + 2],
+                    sizes[index : index + 2],
                     start=start,
                     ripple=ripple,
                 )
@@ -201,31 +214,30 @@ class Clay:
 
     def ball(
         self,
-        joint,
-        radius,
-        at,
-        tint,
-        kind="fur",
-        turn=(0, 0, 0),
-        soft=0.02,
-        cut=False,
-        flow=(0, 1, 0),
-    ):
-        radii = radius if isinstance(radius, (list, tuple)) else (radius,) * 3
+        joint: str,
+        radius: float | Point,
+        at: Point,
+        tint: Point,
+        kind: str = "fur",
+        turn: Point = (0, 0, 0),
+        soft: float = 0.02,
+        cut: bool = False,
+    ) -> None:
+        radii = (radius,) * 3 if isinstance(radius, (int, float)) else radius
         spin = np.array(self.frame.to_3x3() @ Euler(turn).to_matrix(), np.float32)
         spot = np.array(self.frame @ Vector(at), np.float32)
-        toward = np.array(self.frame.to_3x3() @ Vector(flow).normalized(), np.float32)
+        toward = np.array(self.frame.to_3x3() @ Vector((0, 1, 0)), np.float32)
         self.pieces.append(
             Piece(joint, kind, tint, soft, cut, toward, (spot, spot), radii, spin)
         )
 
-    def field(self, points):
+    def field(self, points: Array) -> Array:
         total = np.full(points.shape[:-1], 10, np.float32)
         for piece in self.pieces:
             total = join(total, piece.distance(points), piece)
         return total
 
-    def normals(self, points):
+    def normals(self, points: Array) -> Array:
         step = self.voxel * 0.5
         slope = np.stack(
             [
@@ -236,13 +248,13 @@ class Clay:
         )
         return slope / np.maximum(np.linalg.norm(slope, axis=-1, keepdims=True), 1e-9)
 
-    def settle(self, points):
+    def settle(self, points: Array) -> Array:
         """Moves points that are near the surface onto it."""
         for _ in range(2):
             points = points - self.normals(points) * self.field(points)[:, None]
         return points
 
-    def surface(self):
+    def surface(self) -> tuple[Array, Array]:
         """Corners and quads where the field changes its sign."""
         solid = [piece.reach() for piece in self.pieces if not piece.cut]
         low = np.min([a for a, _ in solid], 0) - 3 * self.voxel
@@ -262,7 +274,7 @@ class Clay:
         inside = field < 0
         corners = [np.array([i, j, k]) for i in (0, 1) for j in (0, 1) for k in (0, 1)]
 
-        def shifted(values, by):
+        def shifted(values: Array, by: Sequence[int]) -> Array:
             return values[tuple(slice(o, n - 1 + o) for o, n in zip(by, size))]
 
         count = sum(shifted(inside, corner).astype(np.int8) for corner in corners)
@@ -295,7 +307,7 @@ class Clay:
             quads.append(np.where(leaving[:, None], ring, ring[:, ::-1]))
         return verts.astype(np.float32), np.concatenate(quads)
 
-    def shares(self, points, width):
+    def shares(self, points: Array, width: float) -> Array:
         """How much each piece has to say about each point."""
         near = []
         for piece in self.pieces:
@@ -309,7 +321,7 @@ class Clay:
         near = np.stack(near, 1)
         return near / np.maximum(near.sum(1, keepdims=True), 1e-20)
 
-    def weights(self, points):
+    def weights(self, points: Array) -> tuple[list[str], Array]:
         """The share of each joint, for at most four joints."""
         names = list(
             dict.fromkeys(piece.joint for piece in self.pieces if not piece.cut)
@@ -324,7 +336,7 @@ class Clay:
         total[total < 0.03] = 0
         return names, total / np.maximum(total.sum(1, keepdims=True), 1e-9)
 
-    def paint(self, points, normals):
+    def paint(self, points: Array, normals: Array) -> tuple[Array, Array, Array]:
         """Color, height, and roughness."""
         share = self.shares(points, self.spread)
         flow = share @ np.stack([piece.flow for piece in self.pieces])
@@ -352,9 +364,9 @@ class Clay:
         return color * light[:, None], height, rough
 
 
-def spread_out(maps, known, times=8):
+def spread_out(maps: Array, known: Array) -> Array:
     """Copies colors past the edges of the islands, so that no seam shows."""
-    for _ in range(times):
+    for _ in range(8):
         total, count = np.zeros_like(maps), np.zeros(known.shape, np.float32)
         for axis in (0, 1):
             for by in (1, -1):
@@ -367,7 +379,7 @@ def spread_out(maps, known, times=8):
     return maps
 
 
-def slope(height, spots, known, axis):
+def slope(height: Array, spots: Array, known: Array, axis: int) -> Array:
     """Change of height per meter along one axis of the texture."""
     step = np.linalg.norm(np.roll(spots, -1, axis) - spots, axis=-1)
     usual = np.median(step[known & np.roll(known, -1, axis)])
@@ -379,7 +391,9 @@ def slope(height, spots, known, axis):
     return (ahead + behind) / np.maximum(good.astype(int) + had, 1)
 
 
-def sculpt(name, clays, triangles, size=1024):
+def sculpt(
+    name: str, clays: Sequence[Clay], triangles: int, size: int = 1024
+) -> tuple[bpy.types.Object, dict[str, tuple[Array, Array]], list[Any]]:
     """Turns clays into one object with its own textures. Returns it, and its weights per joint."""
     parts = []
     for clay in clays:
@@ -388,7 +402,8 @@ def sculpt(name, clays, triangles, size=1024):
         mesh.from_pydata(clay.settle(verts).tolist(), [], quads.tolist())
         parts.append((clay, mesh))
     whole = sum(len(mesh.polygons) * 2 * clay.share for clay, mesh in parts)
-    corners, faces, group, normals, joints = [], [], [], [], {}
+    corners, faces, group, normals = [], [], [], []
+    joints: dict[str, list[tuple[Array, Array]]] = {}
     offset = 0
     for number, (clay, mesh) in enumerate(parts):
         thing = bpy.data.objects.new("rough", mesh)
@@ -468,11 +483,12 @@ def sculpt(name, clays, triangles, size=1024):
     maps = spread_out(np.concatenate([maps, bump], -1), known)
     maps[..., 5:][maps[..., 7] == 0] = (0, 0, 1)
 
+    rough = maps[::2, ::2, 4]
     mesh.materials.append(
-        surfaces.painted_on(name, maps[..., :3], maps[..., 4], maps[..., 5:])
+        surfaces.painted_on(name, maps[..., :3], rough, 0 * rough, maps[..., 5:])
     )
     mesh.normals_split_custom_set_from_vertices(normals.tolist())
-    joints = {
+    shares = {
         joint: tuple(map(np.concatenate, zip(*found)))
         for joint, found in joints.items()
     }
@@ -481,10 +497,12 @@ def sculpt(name, clays, triangles, size=1024):
         for n, clay in enumerate(clays)
         if clay.tufts
     ]
-    return thing, joints, hair
+    return thing, shares, hair
 
 
-def tufted(clay, corners, faces, normals, uv):
+def tufted(
+    clay: Clay, corners: Array, faces: Array, normals: Array, uv: Array
+) -> tuple[Any, ...]:
     """Short locks that stand out from the fur and break up its outline."""
     random = np.random.default_rng(len(corners))
     a, b, c = (corners[faces[:, i]] for i in range(3))
@@ -523,6 +541,6 @@ def tufted(clay, corners, faces, normals, uv):
     )
 
 
-def prop(name, clay, triangles, size=512):
+def prop(name: str, clay: Clay, triangles: int, size: int = 512) -> bpy.types.Object:
     """A sculpted object for a kit. It has no joints."""
     return sculpt(name, [clay], triangles, size)[0]

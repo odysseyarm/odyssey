@@ -353,8 +353,8 @@ surface, the standard sentences, and their sources.
 ## Games
 
 [Games](./games.md) has the rules for sizes at a distance, input, players,
-ParaLXR, and the connection screen. [Game assets](./game-assets.md) covers models
-and textures. The rules below apply to every game.
+ParaLXR, and the connection screen. [Game assets](./game-assets.md) covers models,
+textures, clips, and sounds. The rules below apply to every game.
 
 Unity projects use UI Toolkit. Put the roles in one USS file and reference the
 variables from every stylesheet:

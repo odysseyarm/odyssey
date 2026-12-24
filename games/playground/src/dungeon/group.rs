@@ -1,6 +1,6 @@
 //! What the players carry from room to room, up to the last one.
 
-use crate::players::Shooter;
+use crate::players::{LATEST, Shooter};
 use crate::rules::Score;
 
 const HEARTS: u32 = 5;
@@ -52,6 +52,17 @@ impl Group {
         self.wound = 1.0;
     }
 
+    /// Gives back a heart, after a report shows that a shot stopped the attack in time.
+    pub(super) fn spare(&mut self) {
+        self.hearts = (self.hearts + 1).min(self.most);
+        self.wound = 0.0;
+    }
+
+    /// The last heart is gone, and no shot from before that can still be reported.
+    pub(super) fn fallen(&self) -> bool {
+        self.hearts == 0 && self.wound <= 1.0 - LATEST / WOUND
+    }
+
     /// Counts a shot. One without points is a miss.
     pub(super) fn count(&mut self, by: Shooter, points: u32) {
         let score = Score::of(&mut self.scores, by);
@@ -63,29 +74,6 @@ impl Group {
             score.best_streak = score.best_streak.max(score.streak);
         } else {
             score.streak = 0;
-        }
-    }
-}
-
-/// Xorshift: a run must replay the same way from the same seed.
-#[derive(Debug, Clone)]
-pub(super) struct Dice(u32);
-
-impl Dice {
-    pub(super) const fn new(seed: u32) -> Self {
-        Self(seed | 1)
-    }
-
-    pub(super) const fn roll(&mut self, sides: u32) -> u32 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 17;
-        self.0 ^= self.0 << 5;
-        self.0 % sides
-    }
-
-    pub(super) fn shuffle<T>(&mut self, items: &mut [T]) {
-        for last in (1..items.len()).rev() {
-            items.swap(last, self.roll(last as u32 + 1) as usize);
         }
     }
 }

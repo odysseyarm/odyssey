@@ -31,6 +31,7 @@ impl Hurtbox {
             solid: Solid::Box,
         }
     }
+
     /// Reads the extras of a glTF node. Returns `None` for a node that is not a hurtbox.
     pub(crate) fn read(extras: &str) -> Option<Self> {
         serde_json::from_str(extras).ok()

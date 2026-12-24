@@ -5,14 +5,17 @@ Pieces of the dungeon fill cells of 4 m by 4 m. Walls, doorways and doors stand 
 cell, face the player, and have their origin in the middle of that edge. All stand on height 0.
 """
 
-from math import atan2, cos, hypot, pi, sin, tau
+from collections.abc import Callable, Sequence
+from math import atan2, cos, hypot, pi, sin, sqrt, tau
 
 import bmesh
 import bpy
+from mathutils import Vector
+
 import shapes
 from creatures import cranium
 from flesh import Clay, prop
-from mathutils import Vector
+from kinds import Faces, Point
 from shapes import Shape
 
 LENGTH = 4.0
@@ -26,7 +29,7 @@ CELL = 4.0
 WALL = 3.2
 
 
-def empty(name, at, turn=(0, 0, 0)):
+def empty(name: str, at: Point, turn: Point = (0, 0, 0)) -> bpy.types.Object:
     """A named place that the game can look up, for example where a creature appears."""
     node = bpy.data.objects.new(name, None)
     bpy.context.scene.collection.objects.link(node)
@@ -34,7 +37,7 @@ def empty(name, at, turn=(0, 0, 0)):
     return node
 
 
-def shade(shape, tint, spread=0.12):
+def shade(shape: Shape, tint: Point, spread: float = 0.12) -> Point:
     """The tint, a little lighter or darker, so that stones next to each other differ."""
     light = 1 + shape.random.uniform(-spread, spread)
     return tuple(min(c * light, 1) for c in tint)
@@ -43,7 +46,7 @@ def shade(shape, tint, spread=0.12):
 # Sewer
 
 
-def profile(steps):
+def profile(steps: int) -> list[tuple[float, float]]:
     """The inside of the tunnel from the left walkway over the arch to the right one."""
     points = [(-HALF, SPRING * s / 7) for s in range(7)]
     points += [
@@ -54,16 +57,31 @@ def profile(steps):
     return points
 
 
-def vault(shape, inside, length=LENGTH, steps=30, tint=(1, 1, 1)):
-    """The brick shell, left open where `inside(side, y, z)` is true."""
-    outline = profile(steps)
-    rows = round(length / 0.2)
+def lengths(outline: Sequence[tuple[float, float]]) -> list[float]:
+    """The distance along the outline to each of its points."""
     along = [0.0]
     for a, b in zip(outline, outline[1:]):
         along.append(along[-1] + hypot(b[0] - a[0], b[1] - a[1]))
+    return along
+
+
+def face_toward(faces: Faces, target: Callable[[Vector], Vector]) -> None:
+    """Flips the faces that look away from `target(center)`."""
+    for face in faces:
+        face.normal_update()
+        at = face.calc_center_median()
+        if face.normal.dot(target(at) - at) < 0:
+            face.normal_flip()
+
+
+def vault(shape: Shape, inside: Callable[[float, float, float], bool]) -> None:
+    """The brick shell, left open where `inside(side, y, z)` is true."""
+    outline = profile(30)
+    rows = round(LENGTH / 0.2)
+    along = lengths(outline)
     verts, uv = [], {}
     for row in range(rows + 1):
-        y = length * row / rows
+        y = LENGTH * row / rows
         line = []
         for step, (x, z) in enumerate(outline):
             # The dents repeat every 4 m, so that pieces meet without a gap.
@@ -83,17 +101,14 @@ def vault(shape, inside, length=LENGTH, steps=30, tint=(1, 1, 1)):
             if inside(1 if middle.x > 0 else -1, middle.y, middle.z):
                 continue
             faces.append(shape.mesh.faces.new(corners))
-    shape.finish(faces, "brick", tint, True, uv)
-    middle = Vector((0, length / 2, SPRING))
-    for face in faces:
-        face.normal_update()
-        if face.normal.dot(middle - face.calc_center_median()) < 0:
-            face.normal_flip()
+    shape.finish(faces, "brick", (1, 1, 1), True, uv)
+    middle = Vector((0, LENGTH / 2, SPRING))
+    face_toward(faces, lambda _: middle)
 
 
-def ring(shape, y, deep=0.34, out=0.13):
+def ring(shape: Shape, y: float) -> None:
     """A stone rib. It breaks the beam, and hides the joint between two pieces."""
-    count = 17
+    count, deep, out = 17, 0.34, 0.13
     for index in range(count):
         a = pi * (index + 0.5) / count
         at = (-(HALF - out / 2) * cos(a), y, SPRING + (RISE - out / 2) * sin(a))
@@ -129,13 +144,13 @@ def ring(shape, y, deep=0.34, out=0.13):
             )
 
 
-def floor(shape, length=LENGTH):
+def floor(shape: Shape) -> None:
     """Two walkways with stone edges, and the channel between them."""
     for side in (-1, 1):
-        count = round(length / 0.8)
+        count = round(LENGTH / 0.8)
         for index in range(count):
-            y = (index + 0.5) * length / count
-            size = (0.36, length / count - 0.02, 0.3)
+            y = (index + 0.5) * LENGTH / count
+            size = (0.36, LENGTH / count - 0.02, 0.3)
             at = (
                 side * (CHANNEL + 0.17),
                 y,
@@ -151,7 +166,7 @@ def floor(shape, length=LENGTH):
                 0.01,
             )
             wide = HALF - CHANNEL - 0.33
-            size = (wide + 0.08, length / count - 0.015, 0.2)
+            size = (wide + 0.08, LENGTH / count - 0.015, 0.2)
             at = (
                 side * (CHANNEL + 0.36 + wide / 2),
                 y,
@@ -168,8 +183,8 @@ def floor(shape, length=LENGTH):
             )
         bank = [
             (side * CHANNEL, 0, BED),
-            (side * CHANNEL, length, BED),
-            (side * CHANNEL, length, -0.2),
+            (side * CHANNEL, LENGTH, BED),
+            (side * CHANNEL, LENGTH, -0.2),
             (side * CHANNEL, 0, -0.2),
         ]
         sheet(shape, "brick", bank if side < 0 else bank[::-1], (0.6, 0.62, 0.55))
@@ -179,21 +194,23 @@ def floor(shape, length=LENGTH):
         [
             (-CHANNEL, 0, BED),
             (CHANNEL, 0, BED),
-            (CHANNEL, length, BED),
-            (-CHANNEL, length, BED),
+            (CHANNEL, LENGTH, BED),
+            (-CHANNEL, LENGTH, BED),
         ],
         (0.35, 0.36, 0.28),
     )
 
 
-def sheet(shape, skin, corners, tint=(1, 1, 1)):
+def sheet(
+    shape: Shape, skin: str, corners: Sequence[Point], tint: Point = (1, 1, 1)
+) -> bmesh.types.BMFace:
     face = shape.mesh.faces.new([shape.mesh.verts.new(corner) for corner in corners])
     shape.finish([face], skin, tint, False)
     return face
 
 
-def water(length=LENGTH):
-    """A sheet of its own, so that the game can move its texture and hide it for ray tracing."""
+def water() -> None:
+    """A sheet of its own, so that the game can move its texture."""
     shape = Shape(9)
     sheet(
         shape,
@@ -201,14 +218,14 @@ def water(length=LENGTH):
         [
             (-CHANNEL, 0, WATER),
             (CHANNEL, 0, WATER),
-            (CHANNEL, length, WATER),
-            (-CHANNEL, length, WATER),
+            (CHANNEL, LENGTH, WATER),
+            (-CHANNEL, LENGTH, WATER),
         ],
     )
     shape.object("water")
 
 
-def sewer_straight():
+def sewer_straight() -> None:
     shape = Shape(11)
     vault(shape, lambda *_: False)
     ring(shape, 0.0)
@@ -220,12 +237,12 @@ def sewer_straight():
 PIPES = ((-1, 1.3), (-1, 2.9), (1, 2.1))
 
 
-def sewer_pipes():
+def sewer_pipes() -> None:
     """Rats and bugs leave through three open pipes. Each `spawn` empty points out of its pipe."""
     shape = Shape(12)
     high = 0.66
 
-    def open_pipe(side, y, z):
+    def open_pipe(side: float, y: float, z: float) -> bool:
         return any(side == s and hypot(y - at, z - high) < 0.44 for s, at in PIPES)
 
     vault(shape, open_pipe)
@@ -291,7 +308,7 @@ def sewer_pipes():
     water()
 
 
-def sewer_passage():
+def sewer_passage() -> None:
     """A side passage on the right. A player leans left to look into it.
 
     It slants away from the player. When the piece starts 5 m behind the glass, they see 1.1 m of
@@ -300,12 +317,12 @@ def sewer_passage():
     shape = Shape(13)
     middle, half, top, slant = 2.2, 1.1, 0.8, 1.8
 
-    def beside(z):
+    def beside(z: float) -> float:
         """The middle of a stone that is nearly flush with the wall."""
         up = max(z - SPRING, 0) / RISE
-        return HALF * (1 - up * up) ** 0.5 + 0.13
+        return HALF * sqrt(1 - up * up) + 0.13
 
-    def arch(side, y, z, grow=0.0):
+    def arch(side: float, y: float, z: float, grow: float = 0.0) -> bool:
         across = abs(y - middle)
         if side < 0 or across > half + grow:
             return False
@@ -356,9 +373,7 @@ def sewer_passage():
         for r in range(7)
     ]
     made = [[shape.mesh.verts.new(point) for point in row] for row in rows]
-    along = [0.0]
-    for a, b in zip(outline, outline[1:]):
-        along.append(along[-1] + hypot(b[0] - a[0], b[1] - a[1]))
+    along = lengths(outline)
     long = hypot(deep, slant * deep)
     uv = {
         vert: (long * r / 6 / 1.6, along[s] / 1.6)
@@ -371,12 +386,9 @@ def sewer_passage():
         for s in range(len(outline) - 1)
     ]
     shape.finish(faces, "brick", (0.85, 0.85, 0.85), True, uv)
-    for face in faces:
-        face.normal_update()
-        at = face.calc_center_median()
-        inside = Vector((at.x, middle + slant * (at.x - HALF), top * 0.8)) - at
-        if face.normal.dot(inside) < 0:
-            face.normal_flip()
+    face_toward(
+        faces, lambda at: Vector((at.x, middle + slant * (at.x - HALF), top * 0.8))
+    )
     near, far = middle - half, middle + half
     ground = [
         (HALF, near, 0),
@@ -396,7 +408,7 @@ def sewer_passage():
     water()
 
 
-def outlets(shape, places, radius, high):
+def outlets(shape: Shape, places: Sequence[float], radius: float, high: float) -> None:
     """The wall that closes the tunnel, with a round outlet at each of `places`.
 
     A grate closes every outlet. Its hinge is on the side of the nearer wall, or on the left.
@@ -459,7 +471,7 @@ def outlets(shape, places, radius, high):
         bars.location = (middle + side * radius, 0.05, high)
 
 
-def grate(radius, side):
+def grate(radius: float, side: float) -> bpy.types.Object:
     """Bars for a round outlet. The origin is on the hinge, at the side `side` of the outlet."""
     shape = Shape(20)
     middle = -side * radius
@@ -480,54 +492,33 @@ def grate(radius, side):
     return shape.object("grate")
 
 
-def sewer_end():
+def sewer_end() -> None:
     """A wall with a barred outlet. It closes the tunnel, and stands at the far edge of a piece."""
     shape = Shape(14)
-    high = 0.72
-    outlets(shape, [0], 0.95, high)
+    outlets(shape, [0], 0.95, 0.72)
     shape.object("wall")
     sill = Shape(15)
     sheet(
         sill,
         "water",
-        [
-            (-0.62, -0.02, high - 0.72),
-            (0.62, -0.02, high - 0.72),
-            (0.62, 3.5, high - 0.72),
-            (-0.62, 3.5, high - 0.72),
-        ],
+        [(-0.62, -0.1, 0), (0.62, -0.1, 0), (0.62, 3.5, 0), (-0.62, 3.5, 0)],
     )
     sheet(
         sill,
         "water",
-        [
-            (-0.6, -0.16, WATER),
-            (0.6, -0.16, WATER),
-            (0.62, -0.1, high - 0.72),
-            (-0.62, -0.1, high - 0.72),
-        ],
-    )
-    sheet(
-        sill,
-        "water",
-        [
-            (-0.62, -0.1, high - 0.72),
-            (0.62, -0.1, high - 0.72),
-            (0.62, 0.0, high - 0.72),
-            (-0.62, 0.0, high - 0.72),
-        ],
+        [(-0.6, -0.16, WATER), (0.6, -0.16, WATER), (0.62, -0.1, 0), (-0.62, -0.1, 0)],
     )
     sill.object("water")
 
 
-def sewer_fork():
+def sewer_fork() -> None:
     """A wall with two barred outlets, for a choice between two ways."""
     shape = Shape(18)
     outlets(shape, [-1.2, 1.2], 0.85, 0.92)
     shape.object("wall")
 
 
-def pipe_run():
+def pipe_run() -> None:
     """Two pipes for the wall of the tunnel. The origin is on the wall."""
     shape = Shape(16)
     for z, radius, tint in (
@@ -580,7 +571,7 @@ def pipe_run():
     handle.location, handle.rotation_euler = (0.38, 1.5, 0), (0, pi / 2, 0)
 
 
-def ladder():
+def ladder() -> None:
     """Rungs up to a round cover. The origin is on the wall, at the height of the walkway."""
     shape = Shape(18)
     for y in (-0.2, 0.2):
@@ -594,8 +585,8 @@ def ladder():
     shape.object("ladder")
 
 
-def nest():
-    """An egg sac on the wall. Bugs come from it until a player breaks it."""
+def nest() -> None:
+    """An egg sac on the wall. It is decoration."""
     egg, web, vein = (0.80, 0.70, 0.48), (0.62, 0.56, 0.44), (0.52, 0.26, 0.20)
     clay = Clay(0.013, spread=0.03)
     for index in range(17):
@@ -623,8 +614,8 @@ def nest():
     prop("nest", clay, 3200)
 
 
-def fungus():
-    """Mushrooms that glow. They mark the way without a lamp, and die when they are shot."""
+def fungus() -> None:
+    """Mushrooms that glow. They light the tunnel when it is clear. One is also a prize."""
     cap, stem = (0.30, 0.52, 0.48), (0.74, 0.76, 0.64)
     clay = Clay(0.0062, spread=0.008)
     glow = Shape(20)
@@ -702,7 +693,7 @@ def fungus():
     glow.object("glow")
 
 
-def rubble():
+def rubble() -> None:
     """Bricks and stones that fell from the arch."""
     shape = Shape(21)
     for index in range(26):
@@ -723,15 +714,15 @@ def rubble():
         shape.block("slab", size, at, turn, shade(shape, tint, 0.2), 0.016, 0.012)
     for index in range(30):
         a, far = index * 2.4 + 1, 0.25 + 0.4 * (index / 30)
-        size = shape.random.uniform(0.018, 0.05)
+        wide = shape.random.uniform(0.018, 0.05)
         shape.block(
             "slab",
-            (size, size * 0.8, size * 0.6),
-            (cos(a) * far, sin(a) * far, size * 0.25),
+            (wide, wide * 0.8, wide * 0.6),
+            (cos(a) * far, sin(a) * far, wide * 0.25),
             (index, index * 2, index * 3),
             shade(shape, (0.70, 0.47, 0.36), 0.25),
             0.005,
-            size * 0.12,
+            wide * 0.12,
         )
     shape.object("rubble")
 
@@ -739,7 +730,7 @@ def rubble():
 # Things that both games use
 
 
-def barrel():
+def barrel() -> None:
     shape = Shape(22)
     staves = 14
     for index in range(staves):
@@ -779,7 +770,7 @@ def barrel():
     shape.object("barrel")
 
 
-def crate():
+def crate() -> None:
     shape = Shape(23)
     for index in range(4):
         z = 0.09 + index * 0.155
@@ -846,8 +837,8 @@ def crate():
     shape.object("crate")
 
 
-def splinters():
-    """What is left of a barrel, crate or door. The game throws each piece away from the shot."""
+def splinters() -> None:
+    """What is left of a barrel or a crate. The game throws each piece away from the shot."""
     for index in range(8):
         shape = Shape(24 + index)
         long = 0.18 + 0.05 * (index % 4)
@@ -870,7 +861,7 @@ def splinters():
 # Dungeon
 
 
-def dungeon_floor():
+def dungeon_floor() -> None:
     shape = Shape(31)
     rows = 5
     for row in range(rows):
@@ -899,7 +890,7 @@ def dungeon_floor():
     shape.object("floor")
 
 
-def dungeon_ceiling():
+def dungeon_ceiling() -> None:
     """The ceiling lies on height 0 and is placed on top of the walls."""
     shape = Shape(32)
     sheet(
@@ -922,7 +913,14 @@ def dungeon_ceiling():
     shape.object("ceiling")
 
 
-def masonry(shape, x_low, x_high, z_low, z_high, deep=0.4):
+def masonry(
+    shape: Shape,
+    x_low: float,
+    x_high: float,
+    z_low: float,
+    z_high: float,
+    deep: float = 0.4,
+) -> None:
     """A wall between two edges, with stones that stand out from it."""
     size = (x_high - x_low, deep, z_high - z_low)
     faces = shape.block(
@@ -961,7 +959,7 @@ def masonry(shape, x_low, x_high, z_low, z_high, deep=0.4):
             )
 
 
-def base(shape, x_low, x_high):
+def base(shape: Shape, x_low: float, x_high: float) -> None:
     """A low course of larger stones along the foot of the wall."""
     count = max(round((x_high - x_low) / 0.8), 1)
     for index in range(count):
@@ -978,14 +976,14 @@ def base(shape, x_low, x_high):
         )
 
 
-def dungeon_wall():
+def dungeon_wall() -> None:
     shape = Shape(33)
     masonry(shape, -2, 2, 0, WALL)
     base(shape, -2, 2)
     shape.object("wall")
 
 
-def dungeon_niche():
+def dungeon_niche() -> None:
     """A wall with an alcove. Its near edge hides one side of it until the player leans."""
     shape = Shape(34)
     half, low, high, deep = 0.65, 0.75, 2.1, 0.75
@@ -1038,7 +1036,7 @@ DOOR = 0.95
 DOOR_TOP = 1.45
 
 
-def dungeon_doorway():
+def dungeon_doorway() -> None:
     """An arch, 1.9 m wide and 2.4 m high, that leads to the next room."""
     shape = Shape(35)
     masonry(shape, -2, -DOOR - 0.02, 0, WALL)
@@ -1061,14 +1059,18 @@ def dungeon_doorway():
                 loop[shape.uv].uv = (loop.vert.co.x / 2.4, loop.vert.co.z / 2.4)
     stones = 11
     for index in range(stones):
-        a = pi * (index + 0.5) / stones
-        at = (-cos(a) * (DOOR + 0.1), 0.2, DOOR_TOP + sin(a) * (DOOR + 0.1))
+        lean = pi * (index + 0.5) / stones
+        at = (
+            -cos(lean) * (DOOR + 0.1),
+            0.2,
+            DOOR_TOP + sin(lean) * (DOOR + 0.1),
+        )
         key = 0.07 if index == stones // 2 else 0
         shape.block(
             "slab",
             (0.295, 0.6 + key, 0.3 + key),
             at,
-            (0, a - pi / 2, 0),
+            (0, lean - pi / 2, 0),
             shade(shape, (0.8, 0.74, 0.65)),
             0.028,
             0.008,
@@ -1091,7 +1093,7 @@ def dungeon_doorway():
     shape.object("wall")
 
 
-def dungeon_door():
+def dungeon_door() -> None:
     """Two leaves for the doorway. Turn `leaf_left` and `leaf_right` about their upright axis."""
     for name, side in (("left", -1), ("right", 1)):
         shape = Shape(36 + side)
@@ -1136,7 +1138,7 @@ def dungeon_door():
         leaf.location = (side * DOOR, 0.2, 0)
 
 
-def dungeon_gate():
+def dungeon_gate() -> None:
     """A portcullis for the doorway. Move `gate` up to open it."""
     shape = Shape(38)
     for index in range(7):
@@ -1180,7 +1182,7 @@ def dungeon_gate():
     gate.location = (0, 0.2, 0)
 
 
-def dungeon_column():
+def dungeon_column() -> None:
     shape = Shape(39)
     shape.block(
         "slab",
@@ -1213,7 +1215,7 @@ def dungeon_column():
     shape.object("column")
 
 
-def dungeon_stairs():
+def dungeon_stairs() -> None:
     """Stairs down to the next floor, through a hole in the wall side of a cell."""
     shape = Shape(40)
     steps = 9
@@ -1243,7 +1245,7 @@ def dungeon_stairs():
     shape.object("stairs")
 
 
-def dungeon_spikes():
+def dungeon_spikes() -> None:
     """A trap for a cell. Move `spikes` between 0, which is out, and 0.6 m below, which is in."""
     shape = Shape(41)
     for index in range(16):
@@ -1273,8 +1275,8 @@ def dungeon_spikes():
     plate.object("plate")
 
 
-def brazier():
-    """An unlit fire bowl. The game shows `coals` when a shot lights it."""
+def brazier() -> None:
+    """An unlit fire bowl. The game shows `coals` when the room is clear."""
     shape = Shape(43)
     for index in range(3):
         a = tau * index / 3 + pi / 2
@@ -1322,7 +1324,7 @@ def brazier():
     empty("flame", (0, 0, 1.05))
 
 
-def pot():
+def pot() -> None:
     shape = Shape(45)
     outline = [
         (0.1, 0.0),
@@ -1354,13 +1356,14 @@ def pot():
     shape.object("pot")
 
 
-def shards():
+def shards() -> None:
     """What is left of a pot. The game throws each piece away from the shot."""
     for index in range(7):
         shape = Shape(46 + index)
         a, high = tau * index / 7, 0.08 + 0.13 * (index % 3)
         corners = 5
-        inner, outer = [], []
+        inner: list[bmesh.types.BMVert] = []
+        outer: list[bmesh.types.BMVert] = []
         for corner in range(corners):
             b = tau * corner / corners
             far = 0.065 + 0.03 * ((corner * 3 + index) % 4) / 3
@@ -1377,7 +1380,7 @@ def shards():
         )
 
 
-def pedestal():
+def pedestal() -> None:
     """Holds one of the prizes that the player picks from between rooms."""
     shape = Shape(53)
     shape.block(
@@ -1408,7 +1411,7 @@ def pedestal():
     empty("prize", (0, 0, 0.925))
 
 
-def sarcophagus():
+def sarcophagus() -> None:
     """A tomb. Slide `lid` to the side to let a skeleton out."""
     shape = Shape(54)
     for side in (-1, 1):
@@ -1463,7 +1466,7 @@ def sarcophagus():
     cover.location = (0, 0, 0.78)
 
 
-def banner():
+def banner() -> None:
     """Hangs on a wall. The origin is at the middle of its rod."""
     shape = Shape(56)
     shape.tube("wood", [(-0.5, -0.1, 0), (0.5, -0.1, 0)], 0.022, 8, (0.7, 0.6, 0.5))
@@ -1481,7 +1484,8 @@ def banner():
             wave = 0.035 * sin(column * 1.5 + row * 0.35) * (0.3 + 0.7 * row / rows)
             line.append(shape.mesh.verts.new((x, -0.12 + wave, point)))
         grid.append(line)
-    cloth, trim = [], []
+    cloth: Faces = []
+    trim: Faces = []
     for row in range(rows):
         for column in range(columns):
             a, b = grid[row], grid[row + 1]
@@ -1495,7 +1499,7 @@ def banner():
     shape.object("banner")
 
 
-def bones():
+def bones() -> None:
     old, brown = (0.80, 0.73, 0.58), (0.56, 0.47, 0.34)
     clay = Clay(0.0065, spread=0.008)
     for index in range(11):
@@ -1535,7 +1539,7 @@ def bones():
     prop("bones", clay, 6500, 1024)
 
 
-def heart():
+def heart() -> None:
     """Restores health."""
     red = (0.78, 0.10, 0.12)
     clay = Clay(0.0075, spread=0.02)
@@ -1560,7 +1564,7 @@ def heart():
     prop("heart", clay, 1400)
 
 
-def potion():
+def potion() -> None:
     shape = Shape(59)
     shape.lathe(
         "glass",
@@ -1584,7 +1588,7 @@ def potion():
     shape.object("potion")
 
 
-def key():
+def key() -> None:
     shape = Shape(60)
     hoop = [
         (0.075 * cos(tau * s / 20), 0, 0.33 + 0.075 * sin(tau * s / 20))
@@ -1598,7 +1602,7 @@ def key():
     shape.object("key")
 
 
-def coin():
+def coin() -> None:
     shape = Shape(61)
     shape.lathe(
         "gold",
@@ -1611,7 +1615,7 @@ def coin():
     shape.object("coin")
 
 
-def scroll():
+def scroll() -> None:
     """An upgrade for the rest of the run."""
     shape = Shape(62)
     shape.block(

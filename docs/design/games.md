@@ -107,7 +107,8 @@ moves the ATS, so a player leans with the ATS to look around an object.
 - Offer a strength setting that goes down to off.
 - Hold the view still in a precision game too, so that the target does not drift.
 - Limit how far the view travels, so that the player never sees the edge of the
-  scene.
+  scene, and never loses a target or an attacker behind the edge of the screen. Check
+  the limit for a narrow and a wide window.
 - Move the view only while the aimpoint is on the screen or within half a screen of
   its edge. Tracking can continue for seconds after a player lowers the gun, and the
   point behind a lowered gun is not their eye. Hold the view still until they aim
@@ -215,20 +216,22 @@ A dark scene shows off the gun light: the place a player aims at is the place th
   screen turn fully black. It looks like a fault.
 - Warn before anything attacks from the dark. Show eyes, a shadow, or a ripple, and play a sound.
   The player needs time to turn the beam. Start with 1.5 seconds.
-- Let the player see where a threat comes from without sound too. Put a mark at the edge of the
-  screen on that side.
+- Let the player see where a threat comes from without sound too. Keep its mark on the screen, at
+  the edge on that side when the threat is outside.
 - Light menus and scores on their own. They never depend on a beam.
 - Do not flash the whole screen. Between two shots, a muzzle flash lights only what is near.
 - When several people play, let their beams overlap. Two beams on one target are a reason to
   play together.
 
-## Moving through a place
+## Movement through a place
 
 - Hold the scene still while the player shoots. The screen is a pane of glass, and a scene that
   moves behind it works against ParaLXR.
 - Between fights, move the scene straight toward the player. Do not turn it or tilt it. With
   reduced motion, fade to the next place.
 - Let the player choose a way by shooting a door or a sign. Give each way the size of a button.
+- Choose for the group after 30 seconds without a shot (starting value), so that a run that
+  everyone has left does not wait forever.
 - A run ends within 10 minutes (starting value), because the player stands and holds a gun.
 - Build random rooms from a seed, as in [Tests](#tests), so that a run can be repeated.
 

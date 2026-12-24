@@ -3,7 +3,7 @@
 This page covers the models, textures, clips, and sounds that the Bevy games use. It extends
 [Games](./games.md), which has the rules for play, players, ParaLXR, and light.
 
-Two games in the Playground share the assets below.
+Two games in the Playground share these assets.
 
 - **Sewer** is a run through dark tunnels. Rats, cockroaches, and worms come out of pipes, side
   passages, and the water. The gun light is almost the only light. [Sewer tunnels](#sewer-tunnels)
@@ -34,9 +34,9 @@ Values marked "starting value" have not been tested with players at a real scree
 - Model in meters at the real size of the scene. Small animals are larger than real ones: the rat
   is 0.6 m long without its tail, and the cockroach is 0.5 m long without its feelers.
 - Put creatures that walk on the floor at least 3.4 m behind the glass. On a 16:9 screen, the floor
-  is below the edge of the screen until there. This follows from the design eye, 2 m in front of a
-  screen that is 1.6 m wide, and a floor 1.35 m below its center. Closer creatures need a ledge,
-  a wall, or the air.
+  is below the edge of the screen until there. This is computed from the design eye, which is 2 m in
+  front of a screen that is 1.6 m wide and 0.08 m above its center, and from a floor 1.35 m below the
+  center. Closer creatures need a ledge, a wall, or the air.
 - Face creatures toward the player, which is +Z in the game.
 
 ## Models for ParaLXR
@@ -72,10 +72,13 @@ before it was animated, so a shot at a moving head would miss.
   distance from its center to the middle of each cap. A `box` reaches from -1 to 1 on every axis.
   The scale of the node flattens both, for wings and shields.
 - Keep hurtboxes close to the body, and a little larger on legs and tails, which are hard to hit.
-  Seen from the player, they cover at least nine tenths of each body. Whiskers, feelers, and the part
-  of the worm under water have none.
+  Aim to cover at least nine tenths of each body, seen from the player (starting value). Whiskers,
+  feelers, and the part of the worm under water have none.
 - Names of parts stay the same when a model changes.
-- Walls, doors, and furniture have no hurtboxes. Test shots against their meshes.
+- The kits have no hurtboxes. The game adds a box for each door, each prize, and each thing that
+  breaks. It tests all other shots at a room against the meshes.
+- A shot from a tracker arrives late, up to 0.3 seconds after the trigger broke. The game tests it
+  against the places that the hurtboxes had at that moment.
 
 `src/dungeon/hurtbox.rs` reads the extras and tests a shot against them.
 
@@ -84,18 +87,18 @@ before it was animated, so a shot at a moving head would miss.
 | File | Size | Clips | Use |
 |---|---|---|---|
 | `rat.glb` | 0.6 m long | `idle`, `run`, `die` | Runs along the walkways and leaves the pipes |
-| `roach.glb` | 0.5 m long | `idle`, `run`, `die` | Runs on floors, walls, and the arch, in groups |
+| `roach.glb` | 0.5 m long | `idle`, `run`, `die` | Crawls on the arch of the tunnel, in groups |
 | `worm.glb` | 1.3 m tall | `idle`, `rise`, `attack`, `die` | Rises from the water. Its origin is on the surface |
-| `spider.glb` | 0.9 m wide | `idle`, `walk`, `attack`, `die` | Both games. Sits on walls and ceilings |
-| `bat.glb` | 1.1 m wide | `fly`, `die` | Both games. Its origin is in its body |
-| `slime.glb` | 0.8 m wide | `idle`, `hop`, `die` | Slow target. Two smaller ones can replace it |
+| `spider.glb` | 0.9 m wide | `idle`, `walk`, `attack`, `die` | Dungeon. Hangs from the ceiling, and drops to the floor when it wakes |
+| `bat.glb` | 1.1 m wide | `fly`, `die` | Dungeon. Its origin is in its body |
+| `slime.glb` | 0.8 m wide | `idle`, `hop`, `die` | Slow target. It splits into two smaller ones |
 | `skeleton.glb` | 1.7 m tall | `idle`, `walk`, `attack`, `die` | Guard. Its `shield` can stop shots |
 | `jailer.glb` | 2.6 m tall | See [Jailer](#jailer) | Boss of the last room of the dungeon |
-| `chest.glb` | 0.9 m wide | `open`, `wake`, `bite`, `die` | Treasure, or a mimic. It is closed when no clip plays |
+| `chest.glb` | 0.9 m wide | `closed`, `open`, `wake`, `bite`, `die` | Treasure, or a mimic |
 
 Clips move a creature in place, and the game moves it through the room. All clips except `rise`,
-`attack`, `die`, `open`, `wake`, `bite`, `slam`, `sweep`, and `stagger` repeat. Every clip sets
-every part that moves, so the game can start any clip after any other.
+`attack`, `die`, `closed`, `open`, `wake`, `bite`, `slam`, `sweep`, and `stagger` repeat. Every clip
+sets every part that moves, so the game can start any clip after any other.
 
 ### Jailer
 
@@ -116,7 +119,8 @@ not been tested with players. The group brings its hearts and prizes from the ro
    where it is.
 
 Locks and the head take as many times more hits as there are players when the fight starts. An
-attack takes one more hit than there are players.
+attack takes one more hit than there are players at that moment, so the group can still stop it
+after someone leaves.
 
 | Clip | Length | Contents |
 |---|---|---|
@@ -155,9 +159,11 @@ walkways.
 | `fungus`, `rubble`, `barrel`, `crate` | Go on the walkways |
 | `splinters` | Eight pieces of a broken barrel or crate |
 
-The `water` of each piece is a sheet of its own, so that the game can move its texture. The grates
-`grate_0` and `grate_1` turn on a hinge. Open them toward the player, because the pipes behind them
-are round.
+The game does not use the `ladder` yet.
+
+The `water` of the tunnel pieces and of `end` is a sheet of its own, so that the game can move its
+texture. The grates `grate_0` and `grate_1` turn on a hinge. Open them toward the player, because
+the pipes behind them are round.
 
 ## Sewer tunnels
 
@@ -212,6 +218,8 @@ edge of a cell, and face the room.
 | `shards`, `splinters` | Pieces of broken pots, and of barrels and crates |
 | `heart`, `potion`, `key`, `coin`, `scroll` | Prizes. `prize` in `niche` and `pedestal` is the place for one |
 
+The game does not use the `stairs` and the `spikes` yet.
+
 Hide the `coals` of a brazier until the room is clear. `flame` is the place for its light. The lit
 braziers show the prizes and the doors to every player. They stand behind the prizes, so the game
 adds a light near the glass that has no visible source.
@@ -226,10 +234,18 @@ starting values that have not been tested with players.
 2. Creatures walk on lanes that lead to the eye, so each one keeps its place on the screen. The
    furniture stands beside the lanes. Creatures wait behind each other, and attack in turns.
 3. A ring closes around an attacker for 1.6 seconds. Any hit stops the attack. Otherwise the group
-   loses a heart. One creature attacks at a time, or two when two or more people play.
+   loses a heart. One creature attacks at a time, or two when two or more people play. Each kind
+   makes its own sound when its ring appears. The ring stays at the edge of the screen when the
+   attacker is outside it.
 4. When the last creature falls, the braziers light up and three pedestals rise. The first shot at a
    prize takes it for the whole group, and the others sink.
 5. Two doors show what lives behind them. The fourth room has only the gate to the jailer.
+6. After 30 seconds without a choice, the game takes the first prize or the first door. A run that
+   everyone has left then ends by itself.
+
+`within_room` in `src/window.rs` limits how far the view moves in a dark room, so that every
+attacker, every door, and the jailer stay on the screen. A test checks this for windows from 9:16 to
+32:9 and for every place where a player can stand.
 
 | Room | Creatures |
 |---|---|
@@ -268,15 +284,16 @@ edge. In the room of the jailer, it is written at the bottom.
 
 ## Names in a file
 
-Names of objects in a kit start with the scene, for example `pipes.spawn_0` or `door.leaf_left`.
-Creatures have no such start. Bevy adds the material to the name of a mesh, so a hit on the wall of
-the dungeon reports `wall.stone`. Compare the part before the last period.
+Nodes in a kit start with the scene, for example `pipes.spawn_0` or `door.leaf_left`. Creatures have
+no such start. Meshes have none either, and Blender numbers the names that repeat. Bevy names a hit
+after the mesh and the material, for example `wall.001.stone` for the wall around a niche. Use the
+name of the parent node to identify a piece.
 
 ## Sounds
 
-`src/dungeon/sounds.rs` computes 48 sounds on another thread when the Playground starts, as `src/sound.rs`
-does for the other games. No sound comes from a file or another source. To listen to them, write them
-to a folder as WAV files:
+`src/dungeon/sounds.rs` computes 46 sounds on another thread when the Playground starts.
+`src/sound.rs` computes the sounds of the other games while the app starts. No sound comes from a
+file or another source. To listen to them, write them to a folder as WAV files:
 
 ```sh
 nix develop ../..#games --command cargo run --example models -- sounds target/sounds
@@ -288,7 +305,7 @@ nix develop ../..#games --command cargo run --example models -- sounds target/so
 | Dungeon creatures | `spider_steps`, `spider_hiss`, `bat_chirp`, `bat_flap`, `slime_hop`, `slime_burst`, `bones_step`, `bones_fall`, `sword_swing`, `chest_open`, `mimic_wake`, `mimic_bite` |
 | Jailer | `jailer_snore`, `jailer_roar`, `jailer_step`, `jailer_swing`, `jailer_slam`, `jailer_hurt`, `jailer_groan`, `jailer_fall`, `lock_break`, `lantern_out` |
 | Shots | `stone_hit`, `flesh_hit`, `shield_hit`, `wood_break`, `pot_break` |
-| Rooms | `door_open`, `gate_rise`, `spikes_out`, `brazier_light`, `prize`, `drip` |
+| Rooms | `door_open`, `gate_rise`, `brazier_light`, `prize` |
 | Water | `ripple`, `water_hit` |
 | Background, repeats | `sewer_air`, `dungeon_air` |
 | Music, repeats | `music_dungeon`, `music_dungeon_drums`, `music_sewer`, `music_sewer_drums` |
@@ -304,9 +321,9 @@ nix develop ../..#games --command cargo run --example models -- sounds target/so
 
 Bevy 0.20 makes a sound louder in the wrong ear when its distance times the `SpatialScale` is less
 than 1. The game uses a scale of 0.3 and ears that are 12 m apart, so that everything behind the
-glass is far enough away. The correct side is then about 3 dB louder. That tells a player left from
-right, but not the exact place, so keep the mark at the edge of the screen that
-[Dark scenes](./games.md#dark-scenes) asks for.
+glass is far enough away. The correct side is then about 3 dB louder, computed for a creature at the
+side of a room. That tells a player left from right, but not the exact place, so keep the ring on the
+screen, as [Dark scenes](./games.md#dark-scenes) asks.
 
 ## Music
 
@@ -334,7 +351,12 @@ To build only some of them, add their names after `--`, for example `-- rat sewe
 
 `creatures.py`, `boss.py`, and `rooms.py` hold the models. `flesh.py` sculpts bodies and paints
 them, `shapes.py` builds hard parts and skeletons, and `surfaces.py` paints the textures that
-repeat. Building everything takes about two minutes.
+repeat. `kinds.py` names the types that they share. Building everything takes about two minutes on
+the computer in [Frame time](#frame-time).
+
+Two builds of the same scripts make the same bytes, so a changed `.glb` always comes from a changed
+script or another version of Blender. Blender returns some lists in a random order. `shapes.py` sorts
+them before it moves a corner at random.
 
 To see them in a gun light, run the viewer. Its header lists the keys and the scenes, such as
 `boss`. It plays the sounds of each clip.
@@ -350,11 +372,12 @@ The scripts make the textures too, so none of them come from another source.
 - Turn on the Bevy features `bevy_gltf`, `gltf_animation`, and `reflect_auto_register`. Without the
   last one, spawning a scene panics, because the game turns off the default features.
 - Build the smaller copies of each texture after loading, with `src/mips.rs`. glTF files do not
-  hold them, and stone sparkles in the distance without them.
+  hold them, and stone sparkles in the distance without them. Then keep the textures only on the
+  GPU. A second copy in main memory takes about 580 MB, measured on Linux.
 - The files use `StandardMaterial` only. The ray tracer of the lagoon does not draw them.
 - Colors of vertices tint shared textures. Keep them when you replace a material.
 
-The two kits have about 64,000 triangles, the jailer has 51,000, and the other creatures have
+The two kits have about 68,000 triangles, the jailer has 51,000, and the other creatures have
 between 8,000 and 21,000 each. All files together are 28 MB.
 
 ## Frame time
@@ -388,6 +411,9 @@ To measure again, give the viewer the number of creatures and lights:
 nix develop ../..#games --command cargo run --release --example models -- crowd 48 8
 ```
 
+The viewer opens a window of 1600 by 900. Resize it to the screen in the table. The log names the size
+that it measured.
+
 ## Missing assets
 
-- Fire and dust. These are effects in the game, not models.
+- Fire and dust. A lit brazier shows glowing coals and a light, but no flames.
