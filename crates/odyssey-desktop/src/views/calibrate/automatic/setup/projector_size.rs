@@ -4,6 +4,7 @@ use gpui::{App, Div, Entity, FontWeight, ParentElement as _, Styled as _, div};
 
 use super::size_box::SizeBox;
 use crate::theme::Palette;
+use crate::views::calibrate::automatic::method::Method;
 use crate::views::calibrate::automatic::settings::SizeField;
 use crate::views::calibrate::automatic::ui::{act_boxed, segmented};
 use crate::views::calibrate::automatic::wizard::Wizard;
@@ -15,6 +16,16 @@ pub(super) fn projector_size(
     cx: &App,
 ) -> Div {
     let field = wizard.read(cx).field();
+    let (title, hint) = match wizard.read(cx).method() {
+        Method::Phone => (
+            "Enter the picture's size, or measure it below.",
+            "Photos can't show how big the picture is, so a wrong size makes your aim off.",
+        ),
+        Method::DepthCamera => (
+            "The camera will measure the picture.",
+            "If you know the picture's size, enter it for a more accurate result.",
+        ),
+    };
     let options = [
         (SizeField::Diagonal, "Diagonal"),
         (SizeField::Width, "Width"),
@@ -43,14 +54,9 @@ pub(super) fn projector_size(
                 .text_lg()
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(p.fg_strong)
-                .child("The camera will measure the picture."),
+                .child(title),
         )
-        .child(
-            div()
-                .text_base()
-                .text_color(p.fg_muted)
-                .child("If you know the picture's size, enter it for a more accurate result."),
-        )
+        .child(div().text_base().text_color(p.fg_muted).child(hint))
         .child(segmented(p, "projector-field", options, 16.0))
         .child(size_box.clone())
 }

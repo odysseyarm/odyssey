@@ -37,6 +37,7 @@ use std::sync::mpsc::{self, Sender};
 
 pub(crate) use backend::{Backend, DEMO_DIAGONAL_IN, ListError, OpenRequest, demo_scene};
 pub(crate) use command::{Command, Mode};
+pub(crate) use encode::{PREVIEW_MAX_WIDTH, encode_rgb};
 use engine::Engine;
 pub(crate) use event::{Event, SavedAttempt, SessionEvent};
 pub(crate) use failure::{Failure, FailureKind};

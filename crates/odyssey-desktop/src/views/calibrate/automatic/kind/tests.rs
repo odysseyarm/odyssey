@@ -8,6 +8,7 @@ use odyssey_autocalib::session::KnownSize;
 
 use super::finding::FindingKind;
 use super::*;
+use crate::views::calibrate::automatic::method::Method;
 use crate::views::calibrate::automatic::settings::Entered;
 
 fn lookup(info: Option<EdidInfo>, note: Option<LookupNote>) -> DisplayLookup {
@@ -56,7 +57,9 @@ fn a_reliable_edid_becomes_a_declared_panel_size() {
             height_m: 0.68
         })
     );
-    assert!(f.advice().is_none());
+    for method in [Method::Phone, Method::DepthCamera] {
+        assert!(f.advice(method).is_none());
+    }
 }
 
 #[test]
@@ -80,7 +83,9 @@ fn a_suspect_edid_is_not_an_anchor() {
         ));
         assert!(matches!(f.kind, FindingKind::Doubtful { .. }), "{reason:?}");
         assert_eq!(f.known_size(), None);
-        assert!(f.advice().is_some());
+        for method in [Method::Phone, Method::DepthCamera] {
+            assert!(f.advice(method).is_some());
+        }
     }
 }
 
@@ -114,7 +119,7 @@ fn a_missing_edid_names_the_lookup_note() {
     ] {
         let f = Finding::from_lookup(&lookup(None, Some(note.clone())));
         assert_eq!(f.kind, FindingKind::Missing(note));
-        assert!(f.advice().is_some() && f.projector_aside().is_none());
+        assert!(f.advice(Method::Phone).is_some() && f.projector_aside().is_none());
     }
     assert!(matches!(
         Finding::from_lookup(&lookup(None, None)).kind,

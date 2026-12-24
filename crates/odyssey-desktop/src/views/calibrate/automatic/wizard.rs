@@ -9,9 +9,11 @@
 //! Setup ─▶ Position ─▶ Measuring ─▶ Markers ─▶ MeasuringMarkers ─▶ Review ─▶ Saved
 //!    ▲         ▲            │            │             │              │
 //!    └─────────┴──── Problem (any camera or measurement failure) ◀────┘
+//!
+//! Setup ─▶ Phone ─▶ Review ─▶ Saved
 //! ```
 //!
-//! Position and Markers stream previews; the measuring stages capture bursts.
+//! With a depth camera, Position and Markers stream previews; the measuring stages capture bursts.
 //! Leaving the flow closes the session. A measurement failure may retain an
 //! idle camera for retry, but no countdown task may advance the failed flow.
 //!
@@ -25,6 +27,7 @@ mod init;
 mod markers;
 mod navigation;
 mod pattern;
+mod phone;
 mod saving;
 mod session;
 mod setup_answers;
@@ -38,11 +41,13 @@ use odyssey_autocalib::camera::CameraInfo;
 use odyssey_autocalib::orbbec::RuntimeStatus;
 use odyssey_autocalib::session::{Correction, Step};
 use odyssey_hub_common::config::UiState;
+pub(crate) use phone::{Phone, PhoneResult};
 pub(crate) use stage::Stage;
 use tokio::sync::mpsc::UnboundedSender;
 
 use super::hand_measure::HandMeasure;
 use super::kind::{DisplayKind, Finding};
+use super::method::{Method, Network};
 use super::pattern_window::{PatternDisplay, PatternEvent};
 use super::reference::Reference;
 use super::screens::SCREEN_COUNT;
@@ -106,6 +111,14 @@ pub(crate) struct Wizard {
     pub corrections: Vec<Vec<Correction>>,
     ui_state: UiState,
     ui_state_writer: UiStateWriter,
+    /// The answer to "How do you want to calibrate?". Until then [`Wizard::method`] picks one.
+    method_choice: Option<Method>,
+    /// The private networks this computer is on, for the phone's page.
+    pub networks: Vec<Network>,
+    network_choice: Option<std::net::Ipv4Addr>,
+    /// The phone's page while it is served, from [`Stage::Phone`] until the review is left.
+    pub phone: Option<Phone>,
+    pub phone_result: Option<Rc<PhoneResult>>,
     pub cameras: CameraList,
     pub camera_choice: Option<String>,
     /// The size field's text. Blank means "use what the display says, or

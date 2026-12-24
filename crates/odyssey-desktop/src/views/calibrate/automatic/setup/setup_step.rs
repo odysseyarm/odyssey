@@ -2,19 +2,21 @@
 
 use chrono::Local;
 use gpui::{
-    AnyElement, AppContext as _, Context, Entity, FocusHandle, IntoElement, ParentElement as _,
-    Render, Styled as _, Subscription, Window, div,
+    AnyElement, AppContext as _, Context, Entity, FocusHandle, FontWeight, IntoElement,
+    ParentElement as _, Render, Styled as _, Subscription, Window, div,
 };
 
 use super::camera_picker::camera_picker;
 use super::kind_chooser::kind_chooser;
+use super::method_chooser::{method_chooser, network_choice};
 use super::size_box::SizeBox;
 use super::size_section::size_section;
 use crate::components::marker_power::marker_power_choice;
 use crate::components::screen_picker::ScreenPicker;
-use crate::components::ui::{ButtonKind, button, card};
+use crate::components::ui::{AlertKind, ButtonKind, alert, button, card};
 use crate::theme::{Palette, palette};
 use crate::views::calibrate::automatic::kind::DisplayKind;
+use crate::views::calibrate::automatic::method::Method;
 use crate::views::calibrate::automatic::reference_helper::ReferenceHelper;
 use crate::views::calibrate::automatic::scale_board_info::ScaleBoardInfo;
 use crate::views::calibrate::automatic::screens::{date_label, screen_label};
@@ -41,6 +43,7 @@ pub(in crate::views::calibrate::automatic) struct SetupStep {
     sdk_note: Entity<SdkVersionNote>,
     sdk_row: Entity<DownloadedSdkRow>,
     sdk_download: Entity<DownloadSdk>,
+    method_focus: [FocusHandle; 2],
     kind_focus: [FocusHandle; 2],
     opens: Opens,
     _subscriptions: Vec<Subscription>,
@@ -55,13 +58,14 @@ impl SetupStep {
         let monitors = wizard.read(cx).monitors.clone();
         Self {
             screen_picker: cx
-                .new(|cx| ScreenPicker::new(monitors, |p| heading(p, "3. Which display?"), cx)),
+                .new(|cx| ScreenPicker::new(monitors, |p| heading(p, "4. Which display?"), cx)),
             size_box: cx.new(|cx| SizeBox::new(wizard.clone(), window, cx)),
             helper: cx.new(|cx| ReferenceHelper::new(wizard.clone(), cx)),
             scale_board: cx.new(ScaleBoardInfo::new),
             sdk_note: cx.new(|cx| SdkVersionNote::new(wizard.clone(), cx)),
             sdk_row: cx.new(|cx| DownloadedSdkRow::new(wizard.clone(), cx)),
             sdk_download: cx.new(|cx| DownloadSdk::new(wizard.clone(), cx)),
+            method_focus: [cx.focus_handle(), cx.focus_handle()],
             kind_focus: [cx.focus_handle(), cx.focus_handle()],
             opens: Opens {
                 camera: cx.new(|_| false),
@@ -101,7 +105,33 @@ fn replace_note(state: &Wizard) -> Option<String> {
     } else {
         format!("{label} already has a calibration.")
     };
-    state.saved[id].then(|| format!("{note} Odyssey asks before replacing it."))
+    state.saved[id].then(|| format!("{note} Saving replaces it, and you can undo that."))
+}
+
+/// Asks whether to go on, because the calibration that is there may be a technician's.
+fn already_calibrated(p: &Palette, wizard: &Entity<Wizard>, state: &Wizard) -> AnyElement {
+    let screen = screen_label(state.screen_id());
+    alert(
+        AlertKind::Warning,
+        p,
+        div()
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap_2()
+            .text_base()
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(format!("{screen} is already calibrated")),
+            )
+            .child("If a technician calibrated it, keep it. Recalibrate only if you're having trouble aiming, or if the screen or a marker has moved.")
+            .child(
+                button("keep-calibration", "Keep calibration", ButtonKind::Secondary, p)
+                    .on_click(act(wizard, |_, cx| Wizard::exit(cx))),
+            ),
+    )
+    .into_any_element()
 }
 
 impl Render for SetupStep {
@@ -111,9 +141,15 @@ impl Render for SetupStep {
         let state = wizard.read(cx);
         let can_continue = state.can_continue();
 
-        let size_title = match state.kind() {
-            DisplayKind::Flat => "5. How big is the screen?",
-            DisplayKind::Projector => "5. How big is the picture? (optional)",
+        let method = state.method();
+
+        let size_title = match (method, state.kind()) {
+            (Method::Phone, DisplayKind::Flat) => "5. How big is the screen?",
+            (Method::Phone, DisplayKind::Projector) => "5. How big is the picture?",
+            (Method::DepthCamera, DisplayKind::Flat) => "6. How big is the screen?",
+            (Method::DepthCamera, DisplayKind::Projector) => {
+                "6. How big is the picture? (optional)"
+            }
         };
 
         let mut content: Vec<AnyElement> = state
@@ -121,13 +157,22 @@ impl Render for SetupStep {
             .iter()
             .map(|note| amber_alert(p, note.clone()))
             .collect();
+        if state.replaces() {
+            content.push(already_calibrated(p, &wizard, state));
+        }
         content.push(
-            Self::section(p, "1. What are you calibrating?", true)
+            Self::section(p, "1. How do you want to calibrate?", true)
+                .child(method_chooser(p, &wizard, &self.method_focus, cx))
+                .children((method == Method::Phone).then(|| network_choice(p, &wizard, cx)))
+                .into_any_element(),
+        );
+        content.push(
+            Self::section(p, "2. What are you calibrating?", true)
                 .child(kind_chooser(p, &wizard, &self.kind_focus, cx))
                 .into_any_element(),
         );
         content.push(
-            Self::section(p, "2. How are the markers powered?", true)
+            Self::section(p, "3. How are the markers powered?", true)
                 .child(marker_power_choice(p, state.marker_power(), {
                     let wizard = wizard.clone();
                     move |power, cx| wizard.update(cx, |w, cx| w.set_marker_power(power, cx))
@@ -155,19 +200,21 @@ impl Render for SetupStep {
                 ))
                 .into_any_element(),
         );
-        content.push(
-            Self::section(p, "4. Which camera?", false)
-                .child(camera_picker(
-                    p,
-                    &wizard,
-                    &self.sdk_download,
-                    &self.opens.camera,
-                    cx,
-                ))
-                .child(self.sdk_note.clone())
-                .child(self.sdk_row.clone())
-                .into_any_element(),
-        );
+        if method == Method::DepthCamera {
+            content.push(
+                Self::section(p, "5. Which camera?", false)
+                    .child(camera_picker(
+                        p,
+                        &wizard,
+                        &self.sdk_download,
+                        &self.opens.camera,
+                        cx,
+                    ))
+                    .child(self.sdk_note.clone())
+                    .child(self.sdk_row.clone())
+                    .into_any_element(),
+            );
+        }
         content.push(
             Self::section(p, size_title, false)
                 .child(size_section(
@@ -178,19 +225,21 @@ impl Render for SetupStep {
                     cx,
                 ))
                 .child(self.helper.clone())
-                .child(plain_details(
-                    "scale-board",
-                    p,
-                    "Scale board (optional)",
-                    vec![
-                        div()
-                            .child("The scale board doesn't change your calibration.")
-                            .into_any_element(),
-                        self.scale_board.clone().into_any_element(),
-                    ],
-                    &self.opens.scale_board,
-                    cx,
-                ))
+                .children((method == Method::DepthCamera).then(|| {
+                    plain_details(
+                        "scale-board",
+                        p,
+                        "Scale board (optional)",
+                        vec![
+                            div()
+                                .child("The scale board doesn't change your calibration.")
+                                .into_any_element(),
+                            self.scale_board.clone().into_any_element(),
+                        ],
+                        &self.opens.scale_board,
+                        cx,
+                    )
+                }))
                 .into_any_element(),
         );
 
@@ -203,7 +252,10 @@ impl Render for SetupStep {
                 div().into_any_element(),
                 button("continue", "Next", ButtonKind::Primary, p)
                     .disabled(!can_continue)
-                    .on_click(act(&wizard, Wizard::begin_position))
+                    .on_click(act(&wizard, move |w, cx| match method {
+                        Method::Phone => w.begin_phone(cx),
+                        Method::DepthCamera => w.begin_position(cx),
+                    }))
                     .into_any_element(),
             ],
         )

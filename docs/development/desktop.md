@@ -37,6 +37,18 @@ The sidebar has one page for each thing people come to do:
 
 Calibration and Zero tracker open from Setup and have no sidebar entry. Manual calibration asks its questions in the same order as automatic calibration, with the same words and pickers. Zero tracker keeps zeroing, saving, undoing and removing together. The sight offset and shot delay are set once for a mount, so they come last. Put a new feature on the page for the thing it changes, and have other pages link to it instead of repeating its controls.
 
+## Calibrating with a phone
+
+Automatic calibration takes its pictures with a phone or with a depth camera, and Setup asks which first. **Phone** is chosen unless a depth camera is plugged in. Three photos replace the steps for positioning and measuring, and the review and saving are the same.
+
+- `odyssey-phone-capture` serves the page that the QR code opens. It listens only while the photos are taken or reviewed, on one address of a private network, and answers only requests that have the random key from the code.
+- `odyssey_autocalib::phone` finds the dots and the marker lights in each photo and turns three photos into a calibration. It returns an error instead of a doubtful one.
+- Photos can't show how big the picture is, so Setup has to know its size: from the display, typed in, or measured by hand. If a TV crops the picture, the page says so.
+- When another light looks like a marker, the page asks the person to choose the six markers. They can also correct a finished result that way.
+- The hub lights the markers while the photos are taken and until the calibration is saved.
+
+A phone opens its camera app for each photo, because browsers allow a live camera only on a page with a trusted certificate. To try the page without Desktop, run `cargo run --release -p odyssey-phone-capture --example phone_page`. To measure the accuracy on simulated photos, run `cargo run --release -p odyssey-autocalib --example phone_bench`.
+
 ## The list of trackers
 
 **Devices** has to work with dozens of trackers, so a tracker takes one line: its name, screen, exposure, battery and connection. The screen shows only when there is more than one to be on. Trackers with a problem come first and say what it is. The rest are in order of name, so a line stays in place when a tracker reconnects. With more than five trackers there is a search, and a button for each screen or group and for the trackers with a problem.

@@ -11,6 +11,7 @@ use super::size_box::SizeBox;
 use crate::components::wizard::{Icon, icon};
 use crate::theme::Palette;
 use crate::views::calibrate::automatic::kind::Finding;
+use crate::views::calibrate::automatic::method::Method;
 use crate::views::calibrate::automatic::ui::{
     act, info_note, link_button, plain_details, working_row,
 };
@@ -55,7 +56,8 @@ pub(super) fn flat_size(
             }),
         )));
     }
-    if found && !field_open && !by_hand {
+    let can_measure = state.method() == Method::DepthCamera;
+    if found && !field_open && !by_hand && can_measure {
         col = col.child(prefer_camera_toggle(p, wizard, cx));
     }
     if field_open {
@@ -91,7 +93,7 @@ fn finding_summary(p: &Palette, state: &Wizard, finding: &Finding) -> Div {
     let found = finding.is_found();
     let typed = !state.size_text.trim().is_empty();
     let by_hand = state.reference().is_some();
-    let prefer_camera = state.prefer_camera_size();
+    let prefer_camera = state.prefer_camera_size() && state.method() == Method::DepthCamera;
     let (glyph, ink) = if found {
         (Icon::Check, p.success_ink)
     } else {
@@ -113,7 +115,7 @@ fn finding_summary(p: &Palette, state: &Wizard, finding: &Finding) -> Div {
             .text_color(p.fg_strong)
             .child(headline),
     );
-    if let Some(advice) = finding.advice() {
+    if let Some(advice) = finding.advice(state.method()) {
         text = text.child(
             div()
                 .text_base()

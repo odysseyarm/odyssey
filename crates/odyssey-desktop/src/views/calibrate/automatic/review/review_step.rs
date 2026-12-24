@@ -88,8 +88,62 @@ fn selected_monitor_name(wizard: &Wizard, cx: &App) -> String {
         )
 }
 
-fn stat_card(p: &Palette) -> Div {
-    card(p).p_4()
+/// The picture's size and where it came from.
+pub(super) fn size_card(
+    p: &Palette,
+    size_m: [f64; 2],
+    diagonal_in: f64,
+    source: &'static str,
+) -> Div {
+    card(p)
+        .p_4()
+        .child(div().text_sm().text_color(p.fg_muted).child("Screen size"))
+        .child(
+            div()
+                .text_2xl()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(p.fg_strong)
+                .child(format!("{diagonal_in:.1} inches")),
+        )
+        .child(div().text_sm().text_color(p.fg_muted).child(format!(
+            "{:.0} × {:.0} cm",
+            size_m[0] * 100.0,
+            size_m[1] * 100.0
+        )))
+        .child(
+            div()
+                .mt_1()
+                .text_sm()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(p.fg)
+                .child(source),
+        )
+}
+
+/// The screen and the display the calibration is for.
+pub(super) fn saved_as_card(p: &Palette, state: &Wizard, cx: &App) -> Div {
+    card(p)
+        .p_4()
+        .child(
+            div()
+                .text_sm()
+                .text_color(p.fg_muted)
+                .child("Will be saved as"),
+        )
+        .child(
+            div()
+                .text_2xl()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(p.fg_strong)
+                .child(screen_label(state.screen_id())),
+        )
+        .child(
+            div()
+                .truncate()
+                .text_sm()
+                .text_color(p.fg_muted)
+                .child(selected_monitor_name(state, cx)),
+        )
 }
 
 pub(in crate::views::calibrate::automatic) fn review_step(
@@ -113,7 +167,6 @@ pub(in crate::views::calibrate::automatic) fn review_step(
     let poor = quality.verdict == Verdict::Poor;
     let screen = screen_label(state.screen_id());
     let saving = state.saving;
-    let monitor = selected_monitor_name(state, cx);
     let camera_sized_and_cropped = outcome.size_source == SizeSource::Measured
         && matches!(outcome.edges, EdgeCheck::Cropped { .. });
 
@@ -156,53 +209,8 @@ pub(in crate::views::calibrate::automatic) fn review_step(
             .grid()
             .grid_cols(2)
             .gap_3()
-            .child(
-                stat_card(p)
-                    .child(div().text_sm().text_color(p.fg_muted).child("Screen size"))
-                    .child(
-                        div()
-                            .text_2xl()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.fg_strong)
-                            .child(format!("{:.1} inches", outcome.diagonal_in)),
-                    )
-                    .child(div().text_sm().text_color(p.fg_muted).child(format!(
-                        "{:.0} × {:.0} cm",
-                        outcome.size_m[0] * 100.0,
-                        outcome.size_m[1] * 100.0
-                    )))
-                    .child(
-                        div()
-                            .mt_1()
-                            .text_sm()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(p.fg)
-                            .child(source),
-                    ),
-            )
-            .child(
-                stat_card(p)
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(p.fg_muted)
-                            .child("Will be saved as"),
-                    )
-                    .child(
-                        div()
-                            .text_2xl()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.fg_strong)
-                            .child(screen.clone()),
-                    )
-                    .child(
-                        div()
-                            .truncate()
-                            .text_sm()
-                            .text_color(p.fg_muted)
-                            .child(monitor),
-                    ),
-            )
+            .child(size_card(p, outcome.size_m, outcome.diagonal_in, source))
+            .child(saved_as_card(p, state, cx))
             .into_any_element(),
     );
 

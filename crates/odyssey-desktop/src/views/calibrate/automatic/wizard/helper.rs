@@ -40,7 +40,7 @@ impl Wizard {
     pub(crate) fn open_helper(&mut self, method: Method, cx: &mut Context<Self>) {
         let Some(monitor) = self.selected.clone() else {
             self.measure.update(cx, |measure, cx| {
-                measure.fail("First, choose a display in step 2.", cx);
+                measure.fail("First, choose a display in Setup.", cx);
             });
             return;
         };

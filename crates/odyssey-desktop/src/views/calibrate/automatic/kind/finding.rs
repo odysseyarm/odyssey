@@ -7,6 +7,8 @@ use odyssey_autocalib::display::{
 };
 use odyssey_autocalib::session::KnownSize;
 
+use crate::views::calibrate::automatic::method::Method;
+
 /// The physical size an EDID reported.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct PanelSize {
@@ -150,11 +152,14 @@ impl Finding {
         }
     }
 
-    /// What to do about it, when the size is not known.
-    pub(crate) fn advice(&self) -> Option<&'static str> {
-        match self.kind {
-            FindingKind::Found(_) => None,
-            _ => Some(
+    /// What to do about it, when the size is not known. Only a depth camera can measure it.
+    pub(crate) fn advice(&self, method: Method) -> Option<&'static str> {
+        match (&self.kind, method) {
+            (FindingKind::Found(_), _) => None,
+            (_, Method::Phone) => {
+                Some("Enter the size printed on the box or the sticker, or measure the screen.")
+            }
+            (_, Method::DepthCamera) => Some(
                 "For a more accurate result, enter the size printed on the box or the sticker. Leave it blank to have the camera measure it.",
             ),
         }

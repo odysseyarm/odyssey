@@ -30,6 +30,7 @@ tracing = { workspace = true }
 gpui = { package = "gpui-kit", version = "1.0" }
 gpui-goo = { git = "https://github.com/a6b6f64a/gpui-goo", optional = true, features = ["gpui"] }
 odyssey-autocalib = { workspace = true }
+odyssey-phone-capture = { workspace = true }
 odyssey-common = { path = "../odyssey-common" }
 odyssey-hub-client = { workspace = true }
 odyssey-hub-common = { workspace = true }

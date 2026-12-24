@@ -3,7 +3,7 @@
 use gpui::{App, Context};
 use odyssey_autocalib::pattern::Pattern;
 
-use super::Wizard;
+use super::{Stage, Wizard};
 use crate::views::calibrate::automatic::hand_measure::WRONG_MONITOR_ADVICE;
 use crate::views::calibrate::automatic::pattern_window::{
     self, PatternEvent, PatternLoss, PatternMode,
@@ -31,7 +31,11 @@ impl Wizard {
         let Some(opened) = pattern_window::open(
             monitor.id,
             (monitor.key.width, monitor.key.height),
-            Pattern::new(aspect),
+            if matches!(mode, PatternMode::Phone { .. }) {
+                Pattern::with_code(aspect)
+            } else {
+                Pattern::new(aspect)
+            },
             mode,
             self.pattern_loss.clone(),
             cx,
@@ -76,6 +80,15 @@ impl Wizard {
             return;
         };
         if self.pattern.is_none() {
+            return;
+        }
+        if self.stage == Stage::Review {
+            // The photos are taken. Taking them again shows the pattern again.
+            self.pattern = None;
+            return;
+        }
+        if self.stage == Stage::Phone && self.phone_result.is_some() {
+            self.leave_photos(cx);
             return;
         }
         tracing::info!("pattern window lost ({loss:?}); stopping the calibration");

@@ -10042,6 +10042,7 @@ dependencies = [
  "odyssey-hub-common",
  "odyssey-hub-server",
  "odyssey-hub-server-interface",
+ "odyssey-phone-capture",
  "odyssey-protocol",
  "odyssey-sim",
  "odyssey-version",

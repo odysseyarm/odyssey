@@ -9,6 +9,7 @@ use super::init::read_corrections;
 use super::{CAMERA_POLL_INTERVAL, CameraList, Wizard};
 use crate::runtime;
 use crate::views::calibrate::automatic::kind::{self, DisplayKind, SizePlan};
+use crate::views::calibrate::automatic::method::Method;
 use crate::views::calibrate::automatic::screens::{
     SCREEN_COUNT, default_power, default_screen, high_power_screens, read_saved_screens,
 };
@@ -126,7 +127,8 @@ impl Wizard {
             self.finding.as_ref(),
             entered,
             aspect,
-            self.prefer_camera_size(),
+            // Only a depth camera can measure the size.
+            self.prefer_camera_size() && self.method() == Method::DepthCamera,
             self.reference_size(),
         ))
     }
@@ -134,10 +136,15 @@ impl Wizard {
     pub(crate) fn can_continue(&self) -> bool {
         self.setup_ready
             && self.selected.is_some()
-            && self.camera().is_some()
             && self.entered().is_ok()
             // The display's size decides the plan, so wait until it is read.
             && self.finding.is_some()
+            && match self.method() {
+                Method::Phone => {
+                    self.network().is_some() && matches!(self.picture_size(), Ok(Some(_)))
+                }
+                Method::DepthCamera => self.camera().is_some(),
+            }
     }
 
     pub(super) fn refresh_corrections(cx: &mut Context<Self>) {
@@ -179,12 +186,16 @@ impl Wizard {
         }
     }
 
-    /// Looks for cameras while Setup is on screen. [`Wizard::set_stage`] drops
+    /// Looks for cameras and networks while Setup is on screen. [`Wizard::set_stage`] drops
     /// the returned task when Setup is left, which is what stops the polling.
     pub(super) fn poll_cameras(cx: &mut Context<Self>) -> Task<()> {
         cx.spawn(async move |this, cx| {
             loop {
-                if this.update(cx, Self::request_camera_list).is_err() {
+                let asked = this.update(cx, |this, cx| {
+                    Self::refresh_networks(cx);
+                    this.request_camera_list(cx);
+                });
+                if asked.is_err() {
                     break;
                 }
                 cx.background_executor().timer(CAMERA_POLL_INTERVAL).await;

@@ -7,6 +7,7 @@ This file records user-visible changes in each release. The format follows [Keep
 
 ### Changed
 
+- Automatic calibration first asks whether to use a phone or a depth camera. The phone is chosen unless a depth camera is plugged in.
 - Messages, such as warnings and errors, show as text with an icon instead of in a tinted box, so they no longer look like something to select. The **Experimental** labels lost their border for the same reason.
 - The sidebar has a new **Screens** page for calibrated screens, the trackers on them and their exposure. Setup is for choosing a display and tracker and checking your aim. Calibration history moved from Setup to Screens, and Setup still has a **Calibration history** button.
 - Pairing a tracker is part of Devices instead of a page of its own. **Pair tracker** opens the steps at the top of the page, with the buttons for each step beside it. The steps no longer tell you to press a button on the tracker, because its button only turns it on and off. The computers and dongles a tracker is paired with are in its **Advanced settings**.
@@ -42,6 +43,8 @@ This file records user-visible changes in each release. The format follows [Keep
 
 ### Added
 
+- Automatic calibration works with a phone: scan the code on the screen, then take three photos, from the left, the middle and the right. The phone needs no app and no internet, only the same network as the computer. Each photo is checked right away, and the page says what to change if it can't be used. If another light looks like a marker, you choose the six markers on the phone.
+- When you calibrate a screen that already has a calibration, Setup says when to keep it.
 - The sidebar has a new **Games** page for games made for Odyssey trackers. It lists each game, and you can install, update, play, and remove it there. With more than one calibrated screen, you choose which screen each game plays on, and on Windows and Wayland the game opens on that screen's display. On a computer without internet access, **Add from file** installs a game from a zip file you downloaded elsewhere, and Odyssey asks you to confirm a file it can't verify. The full Windows installer adds games from zip files only.
 - A calibration stays with its monitor. On Windows and in a Wayland session, Odyssey recognizes the monitor when you plug it into another port, move it in your system's display settings, or change its resolution, as long as the picture keeps its shape. When it can't tell, Setup asks whether the selected display is one you calibrated before, instead of saying that it isn't calibrated, and the Games page says when a game's screen has no display. On Setup, you can also have the selected display use a screen you already calibrated, without calibrating again, and select **Undo** to put it back.
 - Odyssey sends apps the position and direction of each tracker's zeroed sight line, so games can draw a gun or a tracer where you really aim. Apps need an SDK that reads `aim_pose`.

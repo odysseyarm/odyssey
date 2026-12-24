@@ -220,42 +220,37 @@ impl HomeView {
                 .children(screen.and_then(|screen| self.look_alike_note(*screen, p, cx)))
                 .children(self.screen_links(p, cx)),
         };
-        card = card
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .items_start()
-                    .gap_2()
-                    .child(
-                        div()
-                            .w_full()
-                            .text_sm()
-                            .text_color(p.fg_muted)
-                            .child("Automatic requires a special depth camera, usually operated by a technician. Manual uses your tracker."),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                button(
-                                    "calibrate-screen",
-                                    "Calibrate manually",
-                                    ButtonKind::Ghost,
-                                    p,
-                                )
-                                .small()
-                                .disabled(selected.is_none() || tracking_unavailable)
-                                .on_click(|_, _, cx| {
-                                    crate::shell::show_manual_calibration(cx);
-                                }),
+        card = card.child(
+            div()
+                .flex()
+                .flex_col()
+                .items_start()
+                .gap_2()
+                .child(div().w_full().text_sm().text_color(p.fg_muted).child(
+                    "Automatic uses your phone or a depth camera. Manual uses your tracker.",
+                ))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            button(
+                                "calibrate-screen",
+                                "Calibrate manually",
+                                ButtonKind::Ghost,
+                                p,
                             )
-                            .child(ui::warning_badge(p, "Experimental, low accuracy")),
-                    ),
-            );
+                            .small()
+                            .disabled(selected.is_none() || tracking_unavailable)
+                            .on_click(|_, _, cx| {
+                                crate::shell::show_manual_calibration(cx);
+                            }),
+                        )
+                        .child(ui::warning_badge(p, "Experimental, low accuracy")),
+                ),
+        );
         if tracking_unavailable {
             card = card.child(
                 div()

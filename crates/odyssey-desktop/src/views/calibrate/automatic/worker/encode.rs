@@ -9,12 +9,12 @@ use image::{Frame, GrayImage, RgbImage, RgbaImage};
 
 /// Widest picture sent to the UI while previewing. The preview is painted at
 /// roughly this size, and smaller frames upload faster at ~15 frames a second.
-pub(super) const PREVIEW_MAX_WIDTH: u32 = 800;
+pub(crate) const PREVIEW_MAX_WIDTH: u32 = 800;
 
 /// Downscales `image` to at most `max_width` and converts it for GPUI.
 /// Returns the image with the *original* dimensions, the coordinate system of
 /// the overlays.
-pub(super) fn encode_rgb(image: &RgbImage, max_width: u32) -> (Arc<RenderImage>, u32, u32) {
+pub(crate) fn encode_rgb(image: &RgbImage, max_width: u32) -> (Arc<RenderImage>, u32, u32) {
     let (w, h) = image.dimensions();
     let resized;
     let shown = if w > max_width && max_width > 0 {
