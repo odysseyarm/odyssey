@@ -6,7 +6,7 @@ use gpui::component::checkbox::Checkbox;
 use gpui::component::input::Input;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, Context, Div, FontWeight, InteractiveElement as _, IntoElement as _,
+    AnyElement, Context, DisplayId, Div, FontWeight, InteractiveElement as _, IntoElement as _,
     ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _, Styled as _,
     TestSupportExt as _, Window, div, px,
 };
@@ -22,6 +22,7 @@ use crate::components::scroll::scroll_area;
 use crate::components::sensor_settings::override_label;
 use crate::components::ui::{self, ButtonKind, button};
 use crate::theme::{Palette, RADIUS, RADIUS_SM};
+use crate::workspace::WorkspaceHandle;
 
 /// Below this window width the settings go above the list instead of beside it.
 const NARROW: f32 = 960.;
@@ -32,7 +33,7 @@ const LIST_CHROME: f32 = 380.;
 const LIST_MIN: f32 = 240.;
 const BULK_HEIGHT: f32 = 140.;
 const NOTICE_HEIGHT: f32 = 44.;
-const SCREEN_WIDTH: f32 = 100.;
+const SCREEN_WIDTH: f32 = 124.;
 const EXPOSURE_WIDTH: f32 = 116.;
 const BATTERY_WIDTH: f32 = 60.;
 const TRANSPORT_WIDTH: f32 = 76.;
@@ -168,7 +169,7 @@ impl DevicesView {
         let empty = shown.is_empty();
         let mut around = LIST_CHROME;
         if !self.ticked.is_empty() {
-            around += BULK_HEIGHT;
+            around += BULK_HEIGHT + self.bulk_ticks_height(cx);
         }
         if self
             .notice
@@ -401,7 +402,7 @@ impl DevicesView {
                 row.child(
                     column(SCREEN_WIDTH)
                         .text_color(p.fg_muted)
-                        .child(entry.group_name),
+                        .child(entry.place),
                 )
             })
             .when(!compact, |row| {
@@ -472,9 +473,12 @@ impl DevicesView {
                     .child(name),
             )
         };
-        let places = self
-            .several_places(cx)
-            .then(|| self.screen_buttons("ticked", None, p, cx));
+        let places = if self.several_places(cx) {
+            self.screen_buttons("ticked", None, p, cx)
+        } else {
+            Vec::new()
+        };
+        let choice = self.screen_choice(None, places, p, cx);
         let exposures =
             [ExposureMode::Group, ExposureMode::Fixed, ExposureMode::Auto].map(|mode| {
                 button(
@@ -518,7 +522,11 @@ impl DevicesView {
                                 })),
                         ),
                 )
-                .children(places.map(|places| line("Screen").children(places)))
+                .children(choice.map(|choice| {
+                    line("Screens")
+                        .items_start()
+                        .child(choice.flex_1().min_w_0())
+                }))
                 .child(line("Exposure").children(exposures)),
         )
     }
@@ -573,15 +581,45 @@ impl DevicesView {
     fn open_settings(&self, p: &Palette, cx: &mut Context<'_, Self>) -> Option<Div> {
         let uuid = self.open?;
         let row = self.rows.get(&uuid)?.clone();
-        let (summary, settings) =
-            row.update(cx, |row, cx| (row.summary(p, cx), row.settings(p, cx)));
-        let reply = self.groups.read(cx).view(uuid);
+        let zero = self.zero_button(uuid, p, cx);
+        // The result of a change shows with the buttons that made it.
+        let chose = self.notice.as_ref().is_some_and(|notice| notice.chose);
+        let notice = self.change_notice(Some(uuid), p, cx);
+        let (chosen_notice, notice) = if chose {
+            (notice, None)
+        } else {
+            (None, notice)
+        };
+        let choice = self
+            .screen_choice(Some(uuid), Vec::new(), p, cx)
+            .map(|choice| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(div().text_sm().child("Screens this tracker uses"))
+                    .child(choice)
+                    .children(chosen_notice)
+            });
+        let (summary, settings) = row.update(cx, |row, cx| {
+            (row.summary(p, cx), row.settings(zero, choice, p, cx))
+        });
+        let now = self
+            .groups
+            .read(cx)
+            .view(uuid)
+            .and_then(|reply| reply.active_group);
+        let places = self.screen_buttons("tracker-screen", Some((uuid, now)), p, cx);
+        let groups = self.groups.read(cx);
+        let reply = groups.view(uuid);
         let error = reply.and_then(|reply| reply.apply_error.clone());
         let known = reply.is_some();
-        let now = reply.and_then(|reply| reply.active_group);
-        let places = self.screen_buttons("tracker-screen", Some((uuid, now)), p, cx);
         // With one screen, there is nothing to choose.
         let offers_screens = known && (places.len() > 1 || error.is_some());
+        let only = groups
+            .place(uuid)
+            .filter(|_| !groups.chosen(uuid).is_empty())
+            .map(|place| format!("Uses only {}, chosen in Advanced settings.", place.name));
         Some(
             ui::card(p)
                 .gap_3()
@@ -612,11 +650,48 @@ impl DevicesView {
                             .children(
                                 error.map(|error| ui::alert(ui::AlertKind::Warning, p, error)),
                             )
-                            .children(self.change_notice(Some(uuid), p, cx)),
+                            .children(
+                                only.map(|only| div().text_xs().text_color(p.fg_muted).child(only)),
+                            )
+                            .children(notice),
                     )
                 })
                 .children(settings),
         )
+    }
+
+    /// Opens Zero tracker for one tracker, on a display that it can aim at: the chosen one if
+    /// possible.
+    fn zero_button(&self, uuid: [u8; 6], p: &Palette, cx: &mut Context<'_, Self>) -> ui::Button {
+        let workspace = cx.global::<WorkspaceHandle>().0.clone();
+        let places = workspace.read(cx);
+        let groups = self.groups.read(cx);
+        let aims_at: Vec<DisplayId> = groups
+            .place(uuid)
+            .into_iter()
+            .flat_map(|group| &group.screen_ids)
+            .filter_map(|id| places.display_of_screen(u8::try_from(*id).ok()?, cx))
+            .map(|(_, display)| display.id)
+            .collect();
+        let chosen = places.monitors.read(cx).selected_display();
+        let display = chosen
+            .filter(|chosen| aims_at.contains(chosen))
+            .or_else(|| aims_at.first().copied())
+            .or(chosen);
+        button(
+            "tracker-zero",
+            "Change in Zero tracker",
+            ButtonKind::Secondary,
+            p,
+        )
+        .small()
+        .disabled(display.is_none())
+        .on_click(move |_, _, cx| {
+            if let Some(display) = display {
+                workspace.update(cx, |workspace, cx| workspace.select_device(uuid, cx));
+                crate::views::zero::open(display, cx);
+            }
+        })
     }
 
     fn pair_tracker_button(

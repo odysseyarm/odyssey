@@ -43,6 +43,8 @@ Calibration and Zero tracker open from Setup and have no sidebar entry. Manual c
 
 Selecting a line opens that tracker's settings beside the list, or above it in a narrow window. A tracker that is the only one opens by itself. Ticking lines shows buttons under the list that move all of them to a screen or change their exposure. Those changes apply right away and leave a message with **Undo**, which puts each tracker back to what it had. A tracker that already has the chosen screen or exposure is left alone, unless its exposure failed to apply. `views/devices/entry.rs` decides what a line says and the order, and `views/devices/changes.rs` makes the changes.
 
+A tracker's settings start with what people change: its screen, its exposure, and its sight offset and shot delay. The last two only show there, and **Change in Zero tracker** opens the window that sets them, because a new sight offset needs a new zero. Everything else is in **Advanced settings**, which is closed each time the settings open: camera and shot detection, the camera preview, how the tracker connects, and what it is paired with. There is no separate simple mode, so nothing is hidden without a place to find it. Put a new setting in **Advanced settings** unless most people need it, and if it can make one tracker act differently from the others, also show that on its line. `views/devices/device_row.rs` puts the settings in order.
+
 A dongle or Bluetooth connection shows one line with what it carries, plus anything to act on. **Details** has its trackers, firmware version, pairing buttons and limits.
 
 ## Screen groups
@@ -62,6 +64,8 @@ The hub keeps screens and calibrations consistent (`ScreenGroups` in `crates/ody
 - A screen that no longer fits leaves its group, and keeps the exposure. Of two screens that look alike, the first one stays.
 - A screen that gets another marker power takes the exposure of that power. When it is the only one in its group, its trackers stay with it.
 - Groups that someone made in an earlier version stay as they are, except that a screen that looks like another one in the group is left out. **Switch to automatic** lets Odyssey place their screens.
+
+Someone can also choose the screens of one tracker, in its **Advanced settings** on **Devices**, or of several at once by ticking them in the list. **Automatic** is the default and means every screen of the group. **Choose** keeps a tracker to the ticked screens, for example when two people play side by side. A screen that doesn't go with the ticked ones is greyed out and says why. The choice is saved with the tracker (`TrackerGroups::screens`) and changes no group, so other trackers don't lose a screen to it. Moving the tracker ends it. While every known tracker has its own screens, two that look alike get no warning.
 
 The **Screens** page has a card for each group, side by side when the window is wide. A card counts the connected trackers on it, and how many of those have a custom exposure. **Show on Devices** opens **Devices** with only those trackers, or the tracker's settings when there is only one. The card doesn't list them, because there can be dozens. **Move all trackers here** also moves trackers that aren't connected, and shows only when a connected tracker is somewhere else. When only the exposure keeps a card from joining an earlier one, it says so and offers **Use the same exposure**. Earlier versions could make a group without a screen, or several with the same one. Those keep working, and **Remove** deletes an empty one.
 

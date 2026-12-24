@@ -236,7 +236,10 @@ pub(crate) fn wire_list(
         groups: resolved.iter().map(wire_group).collect(),
         screens: calibrations
             .iter()
-            .map(|(id, calibration)| wire_screen(*id, calibration))
+            .map(|(id, calibration)| wire::CalibratedScreen {
+                looks_like: screens.like(*id).map(u32::from).collect(),
+                ..wire_screen(*id, calibration)
+            })
             .collect(),
         exposure_overrides: groups
             .exposure_overrides()
@@ -267,6 +270,7 @@ fn wire_screen(id: u8, calibration: &ScreenCalibration<f32>) -> wire::Calibrated
         },
         width_m,
         height_m,
+        looks_like: Vec::new(),
     }
 }
 

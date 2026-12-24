@@ -11,16 +11,17 @@ use odyssey_hub_common as common;
 use odyssey_hub_server_interface::internal_server::Internal;
 use odyssey_hub_server_interface::{
     AimCalibrationRequest, AimFrame, AutoExposureReply, Bond, CancelDonglePairingRequest,
-    CancelPairingRequest, ClearBondRequest, ClearDongleBondsRequest, Device, DongleListReply,
-    EmptyReply, EmptyRequest, ExchangeOtaReply, ExchangeOtaRequest, ExposureState, ListBondsReply,
-    ListBondsRequest, MarkerOtaReply, MarkerOtaRequest, MarkerView, MoveAllTrackersRequest,
-    MoveTrackersRequest, PairSystemBluetoothReply, PairSystemBluetoothRequest, ReadConfigReply,
-    ReadConfigRequest, RemoveBondRequest, RemoveScreenGroupRequest, ScreenGroupChangeReply,
-    ScreenGroupListReply, ScreenGroupsReply, SetAutoExposureRequest, SetCalibrationExposureRequest,
-    SetDeviceNameRequest, SetGroupExposureRequest, SetTrackerExposureRequest,
-    SetTransportModeRequest, SightOffsetReply, StartDonglePairingRequest, StartPairingRequest,
-    SubscribeDongleListRequest, SystemPairingResult, TransportModeReply,
-    UndoScreenGroupChangeRequest, Vector2, WriteConfigRequest, ZeroRequest,
+    CancelPairingRequest, ChooseScreensRequest, ClearBondRequest, ClearDongleBondsRequest, Device,
+    DongleListReply, EmptyReply, EmptyRequest, ExchangeOtaReply, ExchangeOtaRequest, ExposureState,
+    ListBondsReply, ListBondsRequest, MarkerOtaReply, MarkerOtaRequest, MarkerView,
+    MoveAllTrackersRequest, MoveTrackersRequest, PairSystemBluetoothReply,
+    PairSystemBluetoothRequest, ReadConfigReply, ReadConfigRequest, RemoveBondRequest,
+    RemoveScreenGroupRequest, ScreenGroupChangeReply, ScreenGroupListReply, ScreenGroupsReply,
+    SetAutoExposureRequest, SetCalibrationExposureRequest, SetDeviceNameRequest,
+    SetGroupExposureRequest, SetTrackerExposureRequest, SetTransportModeRequest, SightOffsetReply,
+    StartDonglePairingRequest, StartPairingRequest, SubscribeDongleListRequest,
+    SystemPairingResult, TransportModeReply, UndoScreenGroupChangeRequest, Vector2,
+    WriteConfigRequest, ZeroRequest,
 };
 use tokio::sync::mpsc;
 use tokio_stream::StreamExt as _;
@@ -244,6 +245,39 @@ impl Internal for HubServer {
         Ok(Response::new(
             self.changed_groups(request.group, change).await?,
         ))
+    }
+
+    async fn choose_screens(
+        &self,
+        request: tonic::Request<ChooseScreensRequest>,
+    ) -> Result<Response<ScreenGroupChangeReply>, Status> {
+        let request = request.into_inner();
+        let trackers = request
+            .trackers
+            .iter()
+            .map(|uuid| uuid_from_bytes(uuid))
+            .collect::<Result<Vec<_>, _>>()?;
+        let Some(first) = trackers.first() else {
+            return Err(RpcError::InvalidField("trackers").into());
+        };
+        let chosen = request
+            .screen_ids
+            .iter()
+            .map(|id| {
+                u8::try_from(*id)
+                    .ok()
+                    .ok_or(RpcError::InvalidField("screen_ids"))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let screens = calibrated_screens(&self.screen_calibrations.load());
+        let (group, change) = self
+            .screen_groups
+            .change(|groups| {
+                groups.choose_screens(&trackers, &chosen, &screens)?;
+                Ok(groups.group_of(*first).unwrap_or_default())
+            })
+            .map_err(|error| Status::failed_precondition(error.to_string()))?;
+        Ok(Response::new(self.changed_groups(group, change).await?))
     }
 
     async fn check_screens(

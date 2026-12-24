@@ -6,7 +6,9 @@ mod connections;
 mod device_row;
 mod entry;
 mod firmware_state;
+mod mount;
 mod pairing;
+mod screen_choice;
 mod tracker_list;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -23,6 +25,7 @@ use self::device_row::ConnectedDeviceRow;
 use self::entry::Filter;
 use self::firmware_state::FirmwareManifestModel;
 use self::pairing::PairingControls;
+use self::screen_choice::Draft;
 use crate::components::firmware_update::FirmwareUpdateManager;
 use crate::components::page::page;
 use crate::hub::{Hub, HubHandle};
@@ -42,7 +45,7 @@ const MONO_FONT: &str = if cfg!(windows) {
 pub(crate) enum DevicesLink {
     /// The pairing steps.
     Pairing,
-    /// One tracker's camera and shot detection settings.
+    /// One tracker's settings.
     Tracker([u8; 6]),
     /// The trackers that follow one screen group.
     Group(u32),
@@ -72,6 +75,8 @@ pub(crate) struct DevicesView {
     /// Trackers are changing their group or exposure.
     changing: bool,
     notice: Option<Notice>,
+    /// Screens someone is choosing for a tracker.
+    draft: Option<Draft>,
     /// The settings of every connected device, kept across renders so their text fields and panels
     /// keep their state.
     rows: HashMap<[u8; 6], Entity<ConnectedDeviceRow>>,
@@ -97,7 +102,7 @@ impl DevicesView {
         let workspace = cx.global::<WorkspaceHandle>().0.clone();
         let groups = cx.new(|cx| ScreenGroups::new(hub.clone(), workspace, cx));
         let search = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("Search by name, group, exposure or address")
+            InputState::new(window, cx).placeholder("Search by name, screen, exposure or address")
         });
         let subscriptions = vec![
             cx.observe(&groups, |_, _, cx| cx.notify()),
@@ -120,6 +125,7 @@ impl DevicesView {
             ticked: BTreeSet::new(),
             changing: false,
             notice: None,
+            draft: None,
             rows: HashMap::new(),
             dongle_pairing: HashMap::new(),
             pairing: link == Some(DevicesLink::Pairing),
@@ -129,10 +135,9 @@ impl DevicesView {
         };
         this.sync(window, cx);
         if let Some(DevicesLink::Tracker(uuid)) = link
-            && let Some(row) = this.rows.get(&uuid).cloned()
+            && this.open != Some(uuid)
         {
             this.show_device(uuid, cx);
-            row.update(cx, ConnectedDeviceRow::open_camera_settings);
         }
         this
     }
@@ -150,6 +155,7 @@ impl DevicesView {
     fn show_device(&mut self, uuid: [u8; 6], cx: &mut Context<'_, Self>) {
         if let Some(row) = self.rows.get(&uuid) {
             self.open = Some(uuid);
+            self.draft = None;
             row.update(cx, ConnectedDeviceRow::open);
         }
         cx.notify();

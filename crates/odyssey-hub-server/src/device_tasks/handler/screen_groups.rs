@@ -35,7 +35,8 @@ pub(super) struct ScreenGroups {
     reply: watch::Sender<ScreenGroupsReply>,
 }
 
-/// The groups as they apply to `screens`, and the one that a tracker is in.
+/// The groups as they apply to `screens`, and the one that a tracker is in. When someone chose its
+/// screens, those are one more group.
 fn placed(
     uuid: [u8; 6],
     shared: &SharedGroups,
@@ -43,7 +44,11 @@ fn placed(
 ) -> (Vec<ScreenGroup>, Option<u32>) {
     let screens = calibrated_screens(screens);
     let settled = shared.settled(&screens);
-    (settled.resolved(&screens), settled.group_of(uuid))
+    let mut groups = settled.resolved(&screens);
+    let chosen = settled.chosen(uuid, &screens);
+    let group = chosen.as_ref().map(|chosen| chosen.id);
+    groups.extend(chosen);
+    (groups, group.or(settled.group_of(uuid)))
 }
 
 impl ScreenGroups {
@@ -219,6 +224,13 @@ impl ScreenGroups {
             presets_supported: self.supported,
             detected_screens: Vec::new(),
             apply_error: self.error.clone(),
+            chosen_screens: self
+                .saved()
+                .into_iter()
+                .flat_map(|saved| &saved.screens)
+                .copied()
+                .map(u32::from)
+                .collect(),
         });
     }
 

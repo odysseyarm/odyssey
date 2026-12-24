@@ -5,6 +5,7 @@
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::component::select::{Select, SelectEvent, SelectState};
 use gpui::component::{IndexPath, Sizable as _};
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, SharedString,
     Styled as _, Subscription, Window, div, px,
@@ -16,6 +17,8 @@ use crate::theme::{Palette, RADIUS_SM};
 
 /// Width of the label column, so the fields of one panel line up.
 const LABEL_WIDTH: f32 = 176.0;
+/// A field with less room than this goes under its label.
+const FIELD_WIDTH: f32 = 240.0;
 
 pub(super) type OptionSelect = Entity<SelectState<Vec<SharedString>>>;
 
@@ -33,7 +36,6 @@ pub(super) fn bind_text(
         move |this, input, event: &InputEvent, _, cx| {
             if matches!(event, InputEvent::Change) {
                 *slot(&mut this.form) = input.read(cx).value().to_string();
-                this.form.edited = true;
                 cx.notify();
             }
         },
@@ -61,7 +63,6 @@ pub(super) fn bind_select(
             };
             if let Some(index) = choices.iter().position(|option| option == chosen) {
                 *slot(&mut this.form) = index.to_string();
-                this.form.edited = true;
                 cx.notify();
             }
         },
@@ -98,19 +99,23 @@ pub(super) fn push_select(select: &OptionSelect, value: &str, window: &mut Windo
 pub(super) fn row(label: &str, field: impl IntoElement, palette: &Palette) -> impl IntoElement {
     div()
         .flex()
+        .flex_wrap()
         .items_start()
-        .gap_3()
+        .gap_x_3()
+        .gap_y_1()
         .child(
             div()
                 .w(px(LABEL_WIDTH))
                 .flex_shrink_0()
-                .pt_1p5()
+                // Without a label, nothing but the column is needed.
+                .when(!label.is_empty(), |column| {
+                    column.pt_1p5().child(label.to_owned())
+                })
                 .text_sm()
                 .whitespace_nowrap()
-                .text_color(palette.fg_muted)
-                .child(label.to_owned()),
+                .text_color(palette.fg_muted),
         )
-        .child(div().flex_1().min_w_0().child(field))
+        .child(div().flex_1().min_w(px(FIELD_WIDTH)).child(field))
 }
 
 /// Marks a widget with a red outline while it has an issue.

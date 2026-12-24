@@ -25,7 +25,15 @@ impl ScreensView {
         cx: &mut Context<Self>,
     ) -> Div {
         let id = group.id;
-        let here = reply.filter(|reply| reply.active_group == Some(id));
+        // The screens that the selected tracker uses here. Someone can have chosen only some.
+        let used: Vec<u32> = {
+            let groups = self.groups.read(cx);
+            let place = groups.selected().and_then(|uuid| groups.place(uuid));
+            let mut used = place.map_or_else(Vec::new, |place| place.screen_ids.clone());
+            used.retain(|screen| group.screen_ids.contains(screen));
+            used
+        };
+        let here = reply.filter(|_| !used.is_empty());
         let preset = group
             .preset
             .as_ref()
@@ -71,7 +79,7 @@ impl ScreensView {
             );
         }
         for screen in screens_of(group) {
-            let status = confirms.then(|| {
+            let status = (confirms && used.contains(&u32::from(screen))).then(|| {
                 if detected(&u32::from(screen)) {
                     div().text_color(p.success_ink).child("Markers detected")
                 } else {
@@ -86,7 +94,7 @@ impl ScreensView {
             });
         }
         card = card.children(self.apart_from(group, p, cx));
-        let all_detected = !group.screen_ids.is_empty() && group.screen_ids.iter().all(detected);
+        let all_detected = !used.is_empty() && used.iter().all(detected);
         if confirms && self.checking == Some(id) {
             card = card.child(div().text_sm().text_color(p.fg_muted).child(if all_detected {
                 "The tracker saw all six markers on every screen. Check again if you change where you play or the room lighting."

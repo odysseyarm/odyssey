@@ -125,12 +125,12 @@ impl PajPanel {
         push_text(&self.resolution_y, &state.resolution_y, window, cx);
     }
 
-    /// `advanced` wraps the thresholds, and is told whether one is wrong.
+    /// `detection` wraps the thresholds, and is told whether one is wrong.
     pub(super) fn render(
         &self,
         state: &PajState,
         show_issues: bool,
-        advanced: impl FnOnce(bool, Vec<AnyElement>) -> AnyElement,
+        detection: impl FnOnce(bool, Vec<AnyElement>) -> AnyElement,
         palette: &Palette,
     ) -> impl IntoElement {
         let issues = paj_validate(state).err().unwrap_or_default();
@@ -214,7 +214,7 @@ impl PajPanel {
                         issue(PAJ_RESOLUTION_Y),
                         palette,
                     ))
-                    .child(advanced(threshold_issue, thresholds)),
+                    .child(detection(threshold_issue, thresholds)),
             )
     }
 }
