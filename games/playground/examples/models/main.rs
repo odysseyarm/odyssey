@@ -206,7 +206,7 @@ fn fill_bank(
     } else {
         "dungeon"
     };
-    let bank = Bank::new(&mut sources);
+    let bank = Bank::new(Bank::compute(), &mut sources);
     commands.spawn((AudioPlayer::new(bank.air(place)), PlaybackSettings::LOOP));
     commands.insert_resource(bank);
 }

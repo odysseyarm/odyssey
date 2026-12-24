@@ -12,7 +12,7 @@ use super::hurtbox::Hurtbox;
 use super::run::{Aimed, COLUMN, Event, Kind, Run, Site, Stage, Theme};
 use super::sounds::{self, Bank};
 use super::{
-    BACK, Body, FLOOR, LAYER, Models, Pieces, Place, Pose, Target, assemble, furnish, sewer,
+    BACK, Body, FLOOR, LAYER, Models, Pieces, Place, Pose, Target, assemble, furnish, props, sewer,
 };
 use crate::game::Screen;
 use crate::players::Hub;
@@ -211,30 +211,43 @@ pub(super) fn fill(pieces: &mut Pieces, place: Entity, run: &Run) {
             .put(place, "brazier", Vec3::new(x, 0.0, -11.4), 0.0)
             .observe(kindle);
     }
-    let furniture: &[(&str, Vec3, f32)] = match run.theme {
-        Theme::Nest => &[
+    props::arrange(pieces, place, run);
+}
+
+/// Loose things in a room: the piece, its place, and its turn in quarters.
+pub(super) fn furniture(run: &Run) -> Vec<(&'static str, Vec3, f32)> {
+    // The things at the far wall stand beside the only door, or between the two. The others show
+    // when a player leans.
+    let wall = |x: f32| {
+        let aside = if run.doors.len() == 1 { -3.9 } else { 0.0 };
+        Vec3::new(x + aside, 0.0, -11.55)
+    };
+    match run.theme {
+        Theme::Nest => vec![
             ("bones", Vec3::new(-3.9, 0.0, -7.4), 0.3),
             ("bones", Vec3::new(4.0, 0.0, -8.0), 1.4),
         ],
-        Theme::Cellar => &[
+        Theme::Cellar => vec![
+            ("barrel", wall(-0.38), 0.0),
+            ("crate", wall(0.4), 0.05),
             ("barrel", Vec3::new(-3.9, 0.0, -7.2), 0.0),
             ("barrel", Vec3::new(-4.4, 0.0, -7.9), 0.7),
             ("crate", Vec3::new(4.0, 0.0, -7.5), 0.2),
             ("crate", Vec3::new(4.5, 0.0, -8.2), 0.5),
         ],
-        Theme::Crypt => &[
+        Theme::Crypt => vec![
             ("sarcophagus", Vec3::new(-4.4, 0.0, -7.6), 0.1),
             ("sarcophagus", Vec3::new(4.4, 0.0, -7.6), -0.1),
         ],
-        Theme::Treasury => &[
+        Theme::Treasury => vec![
+            ("pot", wall(-0.62), 0.0),
+            ("crate", wall(0.0), 0.0),
+            ("pot", wall(0.6), 0.4),
             ("pot", Vec3::new(-3.9, 0.0, -7.4), 0.0),
             ("pot", Vec3::new(3.9, 0.0, -7.2), 0.6),
             ("crate", Vec3::new(4.5, 0.0, -7.9), 0.3),
         ],
-        Theme::Warren | Theme::Swarm | Theme::Pool | Theme::Lair => &[],
-    };
-    for (name, at, quarters) in furniture {
-        pieces.put(place, name, *at, *quarters);
+        Theme::Warren | Theme::Swarm | Theme::Pool | Theme::Lair => Vec::new(),
     }
 }
 
@@ -383,11 +396,13 @@ pub(super) fn respond(
                 (Some(sound), end)
             }
             Event::Clang(_) => (Some("shield_hit"), end),
-            Event::Missed if run.site == Site::Sewer && end.y < FLOOR - 0.15 => (Some("drip"), end),
+            // `effects` answers a shot at the water.
+            Event::Missed if run.site == Site::Sewer && end.y < FLOOR - 0.15 => (None, end),
             Event::Missed => (Some("stone_hit"), end),
             Event::Hurt(id) => (Some("flesh_hit"), run.creatures[id].at() + floor),
             Event::Cleared if run.site == Site::Sewer => (Some("worm_sink"), end),
             Event::Cleared => (Some("brazier_light"), end),
+            Event::Broke { prop, .. } => (props::sound(&run, prop), end),
             Event::Took(_) | Event::Opened { .. } => (Some("prize"), end),
             Event::Chose(door) if run.doors[door].is_none() => (Some("gate_rise"), end),
             Event::Chose(_) => (Some("door_open"), end),
@@ -465,7 +480,9 @@ pub(super) fn respond(
             _ => {}
         }
         let note = match *event {
-            Event::Hit { points, .. } | Event::Opened { points, .. } => format!("+{points}"),
+            Event::Hit { points, .. }
+            | Event::Opened { points, .. }
+            | Event::Broke { points, .. } => format!("+{points}"),
             Event::Clang(_) => "Shield".into(),
             Event::Stopped { .. } => "Stopped!".into(),
             Event::Took(index) => run.prizes[index].sign().into(),
@@ -474,9 +491,10 @@ pub(super) fn respond(
         // A second note about the same shot goes below the first.
         let below = f32::from(u8::from(matches!(event, Event::Stopped { .. }))) * 0.05;
         let color = match *event {
-            Event::Hit { by, .. } | Event::Opened { by, .. } | Event::Stopped { by } => {
-                hub.color(by)
-            }
+            Event::Hit { by, .. }
+            | Event::Opened { by, .. }
+            | Event::Broke { by, .. }
+            | Event::Stopped { by } => hub.color(by),
             _ => Color::WHITE,
         };
         commands.spawn(Popup::note(aim + Vec2::Y * below, note, color));

@@ -36,13 +36,17 @@ const SINK: f32 = 0.7;
 const OPEN: f32 = 0.8;
 const GLIDE: f32 = 2.4;
 const FADE: f32 = 0.5;
-/// Seconds in which a worm sinks, and after which it rises elsewhere.
+/// Seconds in which a worm sinks, after which it moves elsewhere, and in which the water there
+/// ripples before it rises.
 const SUNK: f32 = 0.7;
-const DIVE: f32 = 1.5;
+const DIVE: f32 = 0.8;
+pub(crate) const RIPPLE: f32 = 1.0;
 /// Meters that a worm is below the surface when nothing of it shows.
 const DEPTH: f32 = 1.9;
 /// Seconds to look at the end of a run.
 const PAUSE: f32 = 2.5;
+/// Points for a barrel, a crate, or a pot.
+const SCRAP: u32 = 10;
 /// Creatures in a room, not counting the slimes that a slime splits into.
 const CROWD: usize = 12;
 /// Worms in a tunnel. A worm that dives needs a free place to rise.
@@ -250,6 +254,8 @@ impl Kind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Act {
     Dormant,
+    /// A worm that stirs the water above it.
+    Rippling,
     Waking,
     Coming,
     /// Waits for its turn to attack.
@@ -347,7 +353,7 @@ impl Creature {
     /// It is under water, where no shot and no beam reaches it.
     pub(crate) fn hidden(&self) -> bool {
         let sunk = self.act == Act::Diving && self.since >= SUNK;
-        self.kind.swims() && (self.act == Act::Dormant || sunk)
+        self.kind.swims() && (matches!(self.act, Act::Dormant | Act::Rippling) || sunk)
     }
 
     fn waking(&self) -> f32 {
@@ -363,6 +369,14 @@ impl Creature {
         match self.path {
             Path::Ledge { x, .. } => Vec3::new(x, 0.0, -self.away),
             _ => Vec3::ZERO,
+        }
+    }
+
+    /// The place on the water where it rises and sinks.
+    pub(crate) fn pool(&self) -> Option<Vec3> {
+        match self.path {
+            Path::Water(x) => Some(Vec3::new(x, sewer::WATER, -self.away)),
+            _ => None,
         }
     }
 
@@ -465,7 +479,7 @@ impl Creature {
             Path::Arch(angle) => self.toward_eye(sewer::on_arch(angle, self.away)),
             Path::Water(x) => {
                 let sunk = match self.act {
-                    Act::Dormant => 1.0,
+                    Act::Dormant | Act::Rippling => 1.0,
                     Act::Diving => ease(self.since / SUNK),
                     _ => 0.0,
                 };
@@ -627,9 +641,14 @@ pub(crate) enum Stage {
 /// What a shot met, if it was not the room.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Aimed {
-    Creature { id: usize, shield: bool },
+    Creature {
+        id: usize,
+        shield: bool,
+    },
     Prize(usize),
     Door(usize),
+    /// A barrel, a crate, or a pot, by its place in the furniture of the room.
+    Prop(usize),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -652,6 +671,15 @@ pub(crate) enum Event {
         by: Shooter,
         points: u32,
     },
+    Broke {
+        by: Shooter,
+        prop: usize,
+        points: u32,
+    },
+    /// The water stirs above a worm that is about to rise.
+    Rippled(usize),
+    /// A worm went through the surface, up or down.
+    Splashed(usize),
     /// An attack arrived, and the group lost a heart.
     Hurt(usize),
     Cleared,
@@ -680,6 +708,8 @@ pub(crate) struct Run {
     /// The pieces of the sewer that are different in every tunnel.
     pub(super) tunnel: [sewer::Piece; 2],
     pub(crate) creatures: Vec<Creature>,
+    /// The props that were shot.
+    broken: Vec<usize>,
     pub(crate) prizes: Vec<Prize>,
     /// The rooms behind the doors. The jailer has no theme.
     pub(crate) doors: Vec<Option<Theme>>,
@@ -705,6 +735,7 @@ impl Run {
             columns: 0.0,
             tunnel: [sewer::Piece::Straight; 2],
             creatures: Vec::new(),
+            broken: Vec::new(),
             prizes: Vec::new(),
             doors: Vec::new(),
             group: Group::default(),
@@ -761,6 +792,14 @@ impl Run {
             let middle = creature.at() + Vec3::Y * creature.middle();
             Some((middle, creature.warning()?))
         })
+    }
+
+    /// Something is awake that attacks the players.
+    pub(crate) fn tense(&self) -> bool {
+        match &self.fight {
+            Some(fight) => fight.fierce(),
+            None => self.stage == Stage::Fighting && self.creatures.iter().any(Creature::awake),
+        }
     }
 
     pub(crate) fn place(&self) -> String {
@@ -839,6 +878,7 @@ impl Run {
     fn fill(&mut self, theme: Theme, players: usize) {
         self.theme = theme;
         self.creatures.clear();
+        self.broken.clear();
         self.prizes.clear();
         let left = match self.site {
             Site::Dungeon => self.fill_room(players),
@@ -1028,6 +1068,7 @@ impl Run {
             let blocked = self.blocked(id);
             if self.creatures[id].act == Act::Diving && self.creatures[id].since >= DIVE {
                 self.surface(id);
+                events.push(Event::Rippled(id));
             }
             let creature = &mut self.creatures[id];
             let waits = matches!(creature.kind, Kind::Rat | Kind::Roach) && blocked;
@@ -1040,7 +1081,15 @@ impl Run {
             }
             let (kind, attack) = (creature.kind, creature.kind.attack());
             match creature.act {
+                Act::Dormant if self.since >= creature.wakes && kind.swims() => {
+                    creature.begin(Act::Rippling);
+                    events.push(Event::Rippled(id));
+                }
                 Act::Dormant if self.since >= creature.wakes => creature.begin(Act::Waking),
+                Act::Rippling if creature.since >= RIPPLE => {
+                    creature.begin(Act::Waking);
+                    events.push(Event::Splashed(id));
+                }
                 Act::Waking if creature.since >= creature.waking() => creature.begin(Act::Coming),
                 Act::Coming if creature.away <= kind.near() => creature.begin(Act::Ready),
                 Act::Coming if !blocked => {
@@ -1063,11 +1112,12 @@ impl Run {
                     }
                 }
                 Act::Striking if creature.since >= attack.seconds => {
-                    creature.begin(if kind.swims() {
-                        Act::Diving
+                    if kind.swims() {
+                        creature.begin(Act::Diving);
+                        events.push(Event::Splashed(id));
                     } else {
-                        Act::Coming
-                    });
+                        creature.begin(Act::Coming);
+                    }
                 }
                 Act::Reeling if creature.since < RECOIL => {
                     creature.away = (creature.away + RECOIL_SPEED * seconds).min(creature.home);
@@ -1099,7 +1149,7 @@ impl Run {
         let (path, away) = free[self.dice.roll(free.len() as u32) as usize];
         let worm = &mut self.creatures[id];
         (worm.path, worm.away, worm.home) = (path, away, away);
-        worm.begin(Act::Waking);
+        worm.begin(Act::Rippling);
     }
 
     /// Seconds between two attacks.
@@ -1129,6 +1179,17 @@ impl Run {
             chest.begin(Act::Opened);
             self.group.count(by, 200);
             return vec![Event::Opened { by, points: 200 }];
+        }
+        if let Some(Aimed::Prop(prop)) = aimed
+            && !self.broken.contains(&prop)
+        {
+            self.broken.push(prop);
+            self.group.count(by, SCRAP);
+            return vec![Event::Broke {
+                by,
+                prop,
+                points: SCRAP,
+            }];
         }
         match (self.stage, aimed) {
             (Stage::Fighting, aimed) => self.hit(by, aimed),
@@ -1199,11 +1260,12 @@ impl Run {
                 }
             }
         } else if stopped {
-            creature.begin(if creature.kind.swims() {
-                Act::Diving
+            if creature.kind.swims() {
+                creature.begin(Act::Diving);
+                events.push(Event::Splashed(id));
             } else {
-                Act::Reeling
-            });
+                creature.begin(Act::Reeling);
+            }
         }
         self.group.count(by, points);
         events
@@ -1456,17 +1518,19 @@ mod tests {
               9.3 Cleared
              11.0 Fungus of [Fungus, Scroll, Coin]
              15.1 Swarm [Roach, Roach, Roach, Worm, Roach, Worm, Roach, Roach]
-             27.3 Cleared
-             29.0 Fungus of [Fungus, Scroll, Heart]
-             33.1 Warren [Roach, Roach, Roach, Rat, Roach, Rat, Rat, Rat, Rat, Roach, Rat, Rat]
-             48.0 Cleared
-             49.7 Heart of [Heart, Coin, Scroll]
-             53.8 Swarm [Worm, Roach, Worm, Roach, Roach, Roach, Roach, Worm, Roach, Roach, Worm, Roach]
-             74.1 Cleared
-             75.8 Scroll of [Scroll, Coin, Heart]
-             79.9 Lair [Rat, Rat, Rat, Rat, Rat, Rat, Giant, Rat, Roach]
-             98.4 Won
-            6 of 6 hearts, 4875 points
+             30.9 Cleared
+             32.6 Fungus of [Fungus, Scroll, Heart]
+             36.7 Warren [Roach, Roach, Roach, Rat, Roach, Rat, Rat, Rat, Rat, Roach, Rat, Rat]
+             51.6 Cleared
+             53.3 Heart of [Heart, Coin, Scroll]
+             57.4 Swarm [Worm, Roach, Worm, Roach, Roach, Roach, Roach, Worm, Roach, Roach, Worm, Roach]
+             81.3 Cleared
+             83.0 Scroll of [Scroll, Coin, Heart]
+             87.1 Lair [Rat, Rat, Rat, Rat, Rat, Rat, Giant, Rat, Roach]
+             95.5 Giant hurts
+            104.5 Giant hurts
+            108.3 Won
+            4 of 6 hearts, 4725 points
         "#]].assert_eq(&log);
     }
 
@@ -1479,8 +1543,12 @@ mod tests {
         run.advance(SUNK, 1);
         assert!(run.creatures[0].hidden());
         assert_eq!(run.shoot(ONE, BODY), [Event::Missed]);
-        run.advance(DIVE - SUNK, 1);
+        assert_eq!(run.advance(DIVE - SUNK, 1), [Event::Rippled(0)]);
+        let pool = run.creatures[0].pool();
+        assert_eq!(run.shoot(ONE, BODY), [Event::Missed]);
+        assert_eq!(run.advance(RIPPLE, 1), [Event::Splashed(0)]);
         assert_eq!(run.creatures[0].act, Act::Waking);
+        assert_eq!(Some(run.creatures[0].at()), pool);
         assert!(run.creatures[0].at().distance(before) > 1.0);
     }
 
@@ -1591,6 +1659,23 @@ mod tests {
     }
 
     #[test]
+    fn a_barrel_breaks_once_and_keeps_the_streak() {
+        let mut run = facing(Kind::Slime);
+        run.shoot(ONE, BODY);
+        let prop = Some(Aimed::Prop(2));
+        let broke = Event::Broke {
+            by: ONE,
+            prop: 2,
+            points: SCRAP,
+        };
+        assert_eq!(run.shoot(ONE, prop), [broke]);
+        assert_eq!(run.group.scores[0].streak, 2);
+        assert_eq!(run.shoot(ONE, prop), [Event::Missed]);
+        run.fill(run.theme, 1);
+        assert_eq!(run.shoot(ONE, prop), [broke]);
+    }
+
+    #[test]
     fn a_shot_before_the_prizes_are_up_takes_nothing() {
         let mut run = facing(Kind::Bat);
         run.shoot(ONE, BODY);
@@ -1648,6 +1733,7 @@ mod tests {
             }
             for act in [
                 Act::Dormant,
+                Act::Rippling,
                 Act::Waking,
                 Act::Coming,
                 Act::Ready,

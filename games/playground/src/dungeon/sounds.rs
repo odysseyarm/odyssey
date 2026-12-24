@@ -3,6 +3,10 @@
 //! Every sound is mono, so that the game can place it in the room. Struck things are sums of
 //! dying tones, water is made of bubbles, and voices are pulses that ring in a throat.
 
+// The viewer of the models includes this file from another folder.
+#[path = "music.rs"]
+mod music;
+
 use std::f32::consts::{PI, TAU};
 
 use bevy::audio::{SpatialScale, Volume};
@@ -25,11 +29,14 @@ const GAIN: f32 = 8.0;
 pub(crate) struct Bank(Vec<Handle<AudioSource>>);
 
 impl Bank {
-    pub(crate) fn new(sources: &mut Assets<AudioSource>) -> Self {
-        let made = SOUNDS
-            .iter()
-            .map(|sound| sources.add(wav::encode((sound.make)().into_iter())));
-        Self(made.collect())
+    /// Computes every sound. This takes a while, so do it on another thread.
+    pub(crate) fn compute() -> Vec<AudioSource> {
+        let made = SOUNDS.iter().map(|sound| (sound.make)().into_iter());
+        made.map(wav::encode).collect()
+    }
+
+    pub(crate) fn new(made: Vec<AudioSource>, sources: &mut Assets<AudioSource>) -> Self {
+        Self(made.into_iter().map(|sound| sources.add(sound)).collect())
     }
 
     fn find(&self, wanted: impl Fn(&Sound) -> bool) -> Handle<AudioSource> {
@@ -109,7 +116,7 @@ const fn repeating(name: &'static str, make: fn() -> Vec<f32>) -> Sound {
     }
 }
 
-pub(crate) const SOUNDS: [Sound; 42] = [
+pub(crate) const SOUNDS: [Sound; 48] = [
     once("rat_squeak", rat_squeak),
     once("rat_steps", rat_steps),
     once("roach_steps", roach_steps),
@@ -150,8 +157,14 @@ pub(crate) const SOUNDS: [Sound; 42] = [
     once("brazier_light", brazier_light),
     once("prize", prize),
     once("drip", drip),
+    once("ripple", ripple),
+    once("water_hit", water_hit),
     repeating("sewer_air", sewer_air),
     repeating("dungeon_air", dungeon_air),
+    repeating("music_dungeon", music::dungeon),
+    repeating("music_dungeon_drums", music::dungeon_drums),
+    repeating("music_sewer", music::sewer),
+    repeating("music_sewer_drums", music::sewer_drums),
 ];
 
 /// A sound that a clip makes: the creature, the clip, the time in seconds, and the sound.
@@ -472,6 +485,16 @@ impl Mix {
             let t = index as f32 / fold as f32;
             self.samples[index] =
                 self.samples[index] * t.sqrt() + self.samples[rest + index] * (1.0 - t).sqrt();
+        }
+        self.samples.truncate(rest);
+        self
+    }
+
+    /// Lets the last `seconds` continue at the start, so that notes ring across the seam.
+    fn looped(mut self, seconds: f32) -> Self {
+        let rest = self.samples.len() - (seconds * RATE) as usize;
+        for index in rest..self.samples.len() {
+            self.samples[index - rest] += self.samples[index];
         }
         self.samples.truncate(rest);
         self
@@ -1009,6 +1032,23 @@ fn drip() -> Vec<f32> {
     m.room(0.9, 1.3).finish(0.4)
 }
 
+/// Bubbles that come faster, before a worm rises.
+fn ripple() -> Vec<f32> {
+    let mut m = Mix::new(1.05, 43);
+    m.bubbles(10, 0.0, 0.5, 0.6, 300.0, 700.0);
+    m.bubbles(34, 0.35, 0.95, 1.0, 260.0, 1100.0);
+    m.rush(0.1, 0.9, 0.35, 0.6, 0.8, |t| mix(160.0, 340.0, t));
+    m.room(0.6, 0.8).finish(0.7)
+}
+
+fn water_hit() -> Vec<f32> {
+    let mut m = Mix::new(0.6, 44);
+    m.click(0.0, 0.8, 2600.0, 0.02);
+    m.rush(0.0, 0.32, 1.0, 1.1, 0.06, |t| mix(2600.0, 900.0, t));
+    m.bubbles(14, 0.03, 0.5, 0.6, 420.0, 1700.0);
+    m.room(0.6, 0.8).finish(0.6)
+}
+
 fn sewer_air() -> Vec<f32> {
     let mut m = Mix::new(9.0, 41);
     let (mut deep, mut stream) = (Band::default(), Band::default());
@@ -1044,6 +1084,7 @@ pub(crate) mod tests {
             assert!((0.25..=0.99).contains(&peak), "{name} peaks at {peak}");
             let last = samples[samples.len() - 1];
             if sound.repeats {
+                assert!(samples.len() >= 8 * wav::RATE as usize, "{name}");
                 let step = (last - samples[0]).abs();
                 assert!(step < 0.05, "{name} jumps by {step} when it repeats");
             } else {

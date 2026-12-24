@@ -7,16 +7,18 @@ use bevy::math::Affine2;
 use bevy::prelude::*;
 use bevy::world_serialization::WorldInstanceReady;
 
-use super::Pieces;
 use super::group::Dice;
 use super::rooms::{aim_at_doors, hinge, kindle};
 use super::run::{Kind, Path, Run, Theme};
+use super::{Pieces, props};
 use crate::settings::Settings;
 
 /// Distance of the far wall from the glass.
 pub(super) const BACK: f32 = 13.0;
 /// The surface of the water, below the walkways.
 pub(super) const WATER: f32 = -0.22;
+/// Half the width of the water.
+pub(super) const CHANNEL: f32 = 1.15;
 /// The middle of each outlet in the far wall, when there are two.
 pub(super) const OUTLET: f32 = 1.2;
 
@@ -147,6 +149,23 @@ pub(super) fn roll(angle: f32) -> f32 {
 #[derive(Component)]
 pub(super) struct Stream;
 
+/// Loose things on the walkways: the piece, its place, and its turn in quarters.
+pub(super) fn furniture(run: &Run) -> Vec<(&'static str, Vec3, f32)> {
+    const PLAIN: [(&str, Vec3, f32); 4] = [
+        ("pipe_run", Vec3::new(-2.4, 0.5, 0.0), 0.0),
+        ("crate", Vec3::new(2.02, 0.0, -1.4), 0.1),
+        ("barrel", Vec3::new(2.03, 0.0, -2.3), 0.0),
+        ("rubble", Vec3::new(-2.25, 0.0, -2.2), 0.0),
+    ];
+    let pieces = run.tunnel.into_iter().zip(STARTS);
+    let plain = pieces.filter(|(piece, _)| *piece == Piece::Straight);
+    plain
+        .flat_map(|(_, start)| {
+            PLAIN.map(|(name, at, quarters)| (name, at - Vec3::Z * start, quarters))
+        })
+        .collect()
+}
+
 pub(super) fn fill(pieces: &mut Pieces, place: Entity, run: &Run) {
     const HALF_TURN: f32 = 2.0;
     let [near, far] = run.tunnel;
@@ -166,19 +185,7 @@ pub(super) fn fill(pieces: &mut Pieces, place: Entity, run: &Run) {
         let at = Vec3::new(x, 0.0, -away);
         pieces.put(place, "fungus", at, x).observe(kindle);
     }
-    let furniture: &[(&str, Vec3, f32)] = &[
-        ("pipe_run", Vec3::new(-2.4, 0.5, 0.0), 0.0),
-        ("crate", Vec3::new(2.02, 0.0, -1.4), 0.1),
-        ("barrel", Vec3::new(2.03, 0.0, -2.3), 0.0),
-        ("rubble", Vec3::new(-2.25, 0.0, -2.2), 0.0),
-    ];
-    for (piece, start) in run.tunnel.into_iter().zip(STARTS) {
-        for (name, at, quarters) in furniture {
-            if piece == straight {
-                pieces.put(place, name, *at - Vec3::Z * start, *quarters);
-            }
-        }
-    }
+    props::arrange(pieces, place, run);
     if matches!(run.theme, Theme::Swarm | Theme::Lair) {
         pieces.put(place, "nest", Vec3::new(-1.95, 2.0, -12.0), 0.0);
         pieces.put(place, "nest", Vec3::new(1.95, 2.0, -12.0), HALF_TURN);

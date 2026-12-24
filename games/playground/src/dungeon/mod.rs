@@ -1,7 +1,9 @@
 //! The dungeon and the sewer: dark rooms in a random order, and a strong enemy in the last one.
 
+mod effects;
 mod group;
 mod hurtbox;
+mod props;
 mod rooms;
 mod rules;
 mod run;
@@ -10,6 +12,7 @@ mod sounds;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use bevy::animation::{AnimatedBy, AnimationTargetId};
@@ -197,6 +200,10 @@ struct Loose {
     velocity: Vec3,
     spin: Vec3,
     radius: f32,
+    /// The height of the floor in the space of its parent.
+    floor: f32,
+    /// It is long, and does not stay on its end.
+    tips: bool,
 }
 
 /// Something that the rules decided, and where on the screen and in the room.
@@ -230,6 +237,17 @@ pub(crate) struct Shade;
 #[derive(Component)]
 pub(crate) struct Wound;
 
+/// The sounds, until the first game takes them.
+#[derive(Resource)]
+struct Computed(Option<JoinHandle<Vec<AudioSource>>>);
+
+/// A layer of the music, and how loud it is now.
+#[derive(Component)]
+struct Music {
+    drums: bool,
+    level: f32,
+}
+
 pub(crate) struct DungeonPlugin;
 
 impl Plugin for DungeonPlugin {
@@ -239,7 +257,11 @@ impl Plugin for DungeonPlugin {
             let path = format!("dungeon/{name}.glb");
             files.insert_asset(PathBuf::new(), Path::new(&path), bytes);
         }
-        app.add_message::<Happened>()
+        // The players choose a game first, and the sounds are ready by then.
+        let sounds = thread::spawn(Bank::compute);
+        app.insert_resource(Computed(Some(sounds)))
+            .init_resource::<effects::Shapes>()
+            .add_message::<Happened>()
             .add_message::<Passed>()
             .add_systems(OnEnter(Screen::Dungeon), enter)
             .add_systems(OnExit(Screen::Dungeon), leave)
@@ -248,7 +270,7 @@ impl Plugin for DungeonPlugin {
                 (
                     build,
                     play,
-                    (react, rooms::respond),
+                    (react, rooms::respond, props::smash, effects::splash),
                     (
                         pose,
                         rooms::follow,
@@ -260,7 +282,7 @@ impl Plugin for DungeonPlugin {
                     speak,
                     fall,
                     shine,
-                    sewer::flow,
+                    (sewer::flow, effects::drift, score),
                 )
                     .chain()
                     .run_if(in_state(Screen::Dungeon)),
@@ -280,6 +302,7 @@ fn enter(
     assets: Res<AssetServer>,
     models: Option<Res<Models>>,
     bank: Option<Res<Bank>>,
+    mut computed: ResMut<Computed>,
     run: Res<Run>,
     settings: Res<Settings>,
     mut sources: ResMut<Assets<AudioSource>>,
@@ -301,19 +324,51 @@ fn enter(
         let load = |(name, _)| (name, assets.load(format!("embedded://dungeon/{name}.glb")));
         commands.insert_resource(Models(FILES.into_iter().map(load).collect()));
     }
-    let mut air = |bank: &Bank| {
+    let mut start = |bank: &Bank| {
+        let site = run.site.name();
         commands.spawn((
             DespawnOnExit(Screen::Dungeon),
-            AudioPlayer::new(bank.air(run.site.name())),
+            AudioPlayer::new(bank.air(site)),
             PlaybackSettings::LOOP.with_volume(Volume::Linear(settings.volume as f32 / 100.0)),
         ));
+        for (name, drums) in [
+            (format!("music_{site}"), false),
+            (format!("music_{site}_drums"), true),
+        ] {
+            commands.spawn((
+                DespawnOnExit(Screen::Dungeon),
+                Music { drums, level: 0.0 },
+                AudioPlayer::new(bank.get(&name)),
+                PlaybackSettings::LOOP.with_volume(Volume::SILENT),
+            ));
+        }
     };
     if let Some(bank) = bank {
-        air(&bank);
-    } else {
-        let bank = Bank::new(&mut sources);
-        air(&bank);
+        start(&bank);
+    } else if let Some(sounds) = computed.0.take() {
+        let sounds = sounds.join().expect("the sounds do not depend on input");
+        let bank = Bank::new(sounds, &mut sources);
+        start(&bank);
         commands.insert_resource(bank);
+    }
+}
+
+/// Lets the drums join while something attacks.
+fn score(
+    time: Res<Time>,
+    run: Res<Run>,
+    settings: Res<Settings>,
+    mut layers: Query<(&mut Music, &mut AudioSink)>,
+) {
+    /// Levels change by this much in a second.
+    const SPEED: f32 = 0.7;
+    let loud = settings.volume as f32 * settings.music as f32 / 10_000.0;
+    let tense = run.tense();
+    for (mut music, mut sink) in &mut layers {
+        let goal = if tense || !music.drums { 1.0 } else { 0.0 };
+        let step = SPEED * time.delta_secs();
+        music.level += (goal - music.level).clamp(-step, step);
+        sink.set_volume(Volume::Linear(music.level * loud));
     }
 }
 
@@ -672,6 +727,8 @@ fn react(
                     velocity: Vec3::new(*index as f32 * 0.8 - 0.8, 1.2, 1.6),
                     spin: Vec3::new(5.0, 2.0, 3.0),
                     radius: 0.05,
+                    floor: FLOOR,
+                    tips: false,
                 };
                 dropped = release(&format!("lock_{index}")).zip(Some(loose));
             }
@@ -680,6 +737,8 @@ fn react(
                     velocity: Vec3::new(0.9, 1.8, 1.4),
                     spin: Vec3::new(3.0, 0.5, -2.5),
                     radius: 0.22,
+                    floor: FLOOR,
+                    tips: false,
                 };
                 dropped = release("cage").zip(Some(loose));
             }
@@ -810,11 +869,17 @@ fn fall(time: Res<Time>, mut parts: Query<(&mut Loose, &mut Transform)>) {
         loose.velocity.y -= 9.8 * seconds;
         at.translation += loose.velocity * seconds;
         at.rotate(Quat::from_scaled_axis(loose.spin * seconds));
-        let rest = FLOOR + loose.radius;
+        let rest = loose.floor + loose.radius;
         if at.translation.y < rest {
             at.translation.y = rest;
             loose.velocity *= Vec3::new(0.6, -0.35, 0.6);
             loose.spin *= 0.5;
+            if loose.tips {
+                let end = at.rotation * Vec3::Y;
+                let flat = end.with_y(0.0).normalize_or(Vec3::X);
+                let turn = Quat::from_rotation_arc(end, flat);
+                at.rotation = Quat::IDENTITY.slerp(turn, (8.0 * seconds).min(1.0)) * at.rotation;
+            }
         }
     }
 }

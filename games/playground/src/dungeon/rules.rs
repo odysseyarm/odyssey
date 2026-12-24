@@ -183,6 +183,11 @@ impl Fight {
         self.act == Act::Dying
     }
 
+    /// It is awake and can attack.
+    pub(crate) const fn fierce(&self) -> bool {
+        !matches!(self.act, Act::Asleep | Act::Dying | Act::Roaring)
+    }
+
     fn over(&self) -> bool {
         matches!(self.act, Act::Dying | Act::Roaring)
     }

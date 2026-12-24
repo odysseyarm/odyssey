@@ -169,6 +169,8 @@ starting values that have not been tested with players.
 - Creatures follow the tunnel and not the lanes of the dungeon. Rats keep to the walkways,
   roaches crawl on the arch, and worms rise in the channel.
 - When a tunnel is clear, the fungus lights it up. The prizes float up on three barrels.
+- Rings spread on the water for a second before a worm rises, and they are visible without a beam.
+  With reduced motion, one ring stands still instead, and there are no drops.
 - Two grates in the far wall lead on. The fourth tunnel has only the one to the giant worm.
 
 | Tunnel | Creatures |
@@ -184,7 +186,7 @@ A tunnel holds at most four worms. Roaches replace the creatures that find no pl
 |---|---|---|
 | Rat | 1 | Sleeps on a walkway, in a pipe, or in a side passage. Leaps at the players |
 | Roach | 1 | Waits on the bricks. Leaps off the wall |
-| Worm | 3 | Hides under water. After an attack, or a hit that stops one, it dives and rises elsewhere |
+| Worm | 3 | Hides under water. After an attack, or a hit that stops one, it dives, and rises elsewhere after rings on the water |
 | Giant worm | 24 for one player, and 12 more for each further player | The same. An attack takes one more hit to stop than there are players |
 
 The game draws rats at 1.6 times the size of their model, and roaches and the giant worm at 1.8 times.
@@ -258,6 +260,9 @@ more. Every further player adds half of that. A room holds at most 12 creatures.
 its creatures take more hits instead. The time between two attacks falls from 2.2 seconds in the
 first room to 1.15 seconds in the fourth.
 
+Barrels, crates, and pots break, in the sewer too. Each one gives 10 points and counts as a hit, so
+it does not end a streak. `src/dungeon/props.rs` holds their sizes.
+
 The goal is written at the top of the screen, because low creatures attack in front of the bottom
 edge. In the room of the jailer, it is written at the bottom.
 
@@ -269,8 +274,8 @@ the dungeon reports `wall.stone`. Compare the part before the last period.
 
 ## Sounds
 
-`src/dungeon/sounds.rs` computes 42 sounds when a player first opens the dungeon, as `src/sound.rs`
-does for the Playground. No sound comes from a file or another source. To listen to them, write them
+`src/dungeon/sounds.rs` computes 48 sounds on another thread when the Playground starts, as `src/sound.rs`
+does for the other games. No sound comes from a file or another source. To listen to them, write them
 to a folder as WAV files:
 
 ```sh
@@ -284,7 +289,9 @@ nix develop ../..#games --command cargo run --example models -- sounds target/so
 | Jailer | `jailer_snore`, `jailer_roar`, `jailer_step`, `jailer_swing`, `jailer_slam`, `jailer_hurt`, `jailer_groan`, `jailer_fall`, `lock_break`, `lantern_out` |
 | Shots | `stone_hit`, `flesh_hit`, `shield_hit`, `wood_break`, `pot_break` |
 | Rooms | `door_open`, `gate_rise`, `spikes_out`, `brazier_light`, `prize`, `drip` |
+| Water | `ripple`, `water_hit` |
 | Background, repeats | `sewer_air`, `dungeon_air` |
+| Music, repeats | `music_dungeon`, `music_dungeon_drums`, `music_sewer`, `music_sewer_drums` |
 
 - `CUES` lists the moment in a clip at which each sound starts. A test checks that every moment lies
   inside its clip. Change the cue when you change the timing of a clip.
@@ -300,6 +307,17 @@ than 1. The game uses a scale of 0.3 and ears that are 12 m apart, so that every
 glass is far enough away. The correct side is then about 3 dB louder. That tells a player left from
 right, but not the exact place, so keep the mark at the edge of the screen that
 [Dark scenes](./games.md#dark-scenes) asks for.
+
+## Music
+
+`src/dungeon/music.rs` holds the notes. Each game has a calm layer, which always plays, and drums,
+which join while something is awake that attacks. Both layers have 32 beats and start together, so
+they stay in time. The dungeon is in D minor at 76 beats per minute, and the sewer is in E minor at
+104.
+
+- Keep the two layers of a game equally long.
+- Keep the music quieter than the creatures, because players listen for them. The **Music** setting
+  is a share of the volume, and starts at 50% (starting value).
 
 ## Build the models
 
@@ -358,8 +376,11 @@ higher of two runs.
 
 A frame at 60 Hz has 16.7 ms. Every light draws the creatures in its beam once more for its shadows,
 so lights cost more than creatures. Some of the 48 creatures stand behind columns or outside the
-screen. The sewer, the jailer, slower graphics cards, and the game's own rules have not been
-measured.
+screen. Slower graphics cards have not been measured.
+
+Whole runs through the dungeon and the sewer at 4K, with one gun light and both last enemies, held 60
+frames a second on the same computer after the first second. The render passes took 3.3 ms per frame
+in the median, and 3.6 ms at most.
 
 To measure again, give the viewer the number of creatures and lights:
 
@@ -369,5 +390,4 @@ nix develop ../..#games --command cargo run --release --example models -- crowd 
 
 ## Missing assets
 
-- Music.
-- Fire, dust, and splashes. These are effects in the game, not models.
+- Fire and dust. These are effects in the game, not models.
