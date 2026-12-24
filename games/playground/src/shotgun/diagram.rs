@@ -1,10 +1,11 @@
-//! The two drawings of the last shell: the pattern as the target saw it, and the flight from the
-//! side.
+//! The drawings of the last shell: the pattern as the target saw it, the flight from the side, and
+//! the lead on a clay.
 
 use bevy::asset::RenderAssetUsages;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 
+use super::clays::{DISC, Lead};
 use super::rules::{Load, Pattern, TARGET};
 use crate::game::Screen;
 use crate::range::{FLOOR, YARD};
@@ -191,6 +192,130 @@ fn side(pattern: &Pattern, color: Color) -> (Image, f32, bool) {
     (canvas.image(), exaggeration, grounded)
 }
 
+fn text(fonts: &Fonts, value: String, size: f32, ink: Color) -> impl Bundle + use<> {
+    (
+        Text::new(value),
+        TextFont {
+            font: fonts.bold.clone().into(),
+            font_size: FontSize::Vh(size),
+            ..default()
+        },
+        TextColor(ink),
+    )
+}
+
+fn corner(left: Val, right: Val) -> impl Bundle {
+    (
+        Panel,
+        DespawnOnExit(Screen::Shotgun),
+        Node {
+            position_type: PositionType::Absolute,
+            left,
+            right,
+            bottom: vh(2.0),
+            flex_direction: FlexDirection::Column,
+            row_gap: vh(0.4),
+            padding: vh(1.2).all(),
+            border_radius: BorderRadius::all(vh(1.6)),
+            ..default()
+        },
+        BackgroundColor(theme::BACKING),
+    )
+}
+
+fn drawing(image: Handle<Image>, width: f32, height: f32) -> impl Bundle {
+    (
+        ImageNode::new(image),
+        Node {
+            width: vh(width),
+            height: vh(height),
+            ..default()
+        },
+    )
+}
+
+/// The clay in the middle as the shot arrived, the way it came since the trigger broke, and where
+/// the pellets passed.
+fn lead_face(lead: &Lead, color: Color) -> Image {
+    let shot = lead.middle.abs().max_element() + TARGET;
+    let reach = shot.max(lead.moved.abs().max_element() + 0.15);
+    let mut canvas = Canvas::new([FACE, FACE]);
+    let scale = FACE as f32 / 2.0 / reach.min(4.0);
+    let place = |at: Vec2| Vec2::splat(FACE as f32 / 2.0) + Vec2::new(at.x, -at.y) * scale;
+    for pellet in &lead.passed {
+        canvas.line(place(*pellet), place(*pellet), 2.0, color);
+    }
+    let (fired, met) = (place(-lead.moved), place(Vec2::ZERO));
+    canvas.line(fired, met, 1.5, theme::WARNING_INK);
+    canvas.ring(fired, 7.0, 1.5, theme::WARNING_INK);
+    canvas.line(met, met, (DISC * scale).max(6.0), theme::FG_STRONG);
+    let middle = place(lead.middle);
+    for arm in [Vec2::X, Vec2::Y] {
+        canvas.line(
+            middle - arm * 13.0,
+            middle + arm * 13.0,
+            1.5,
+            theme::FG_STRONG,
+        );
+    }
+    canvas.image()
+}
+
+/// Shows how far the shot led the clay.
+pub(super) fn show_lead(
+    commands: &mut Commands,
+    images: &mut Assets<Image>,
+    fonts: &Fonts,
+    lead: &Lead,
+    name: String,
+    color: Color,
+) {
+    let face = images.add(lead_face(lead, color));
+    let (needed, given) = lead.feet();
+    let away = lead.distance / YARD;
+    let result = match lead.pellets {
+        0 => lead.verdict(),
+        1 => "Broken by 1 pellet".into(),
+        pellets => format!("Broken by {pellets} pellets"),
+    };
+    commands
+        .spawn(corner(vh(2.0), Val::Auto))
+        .with_children(|panel| {
+            // Beside the drawing, because a taller panel would cover a trap.
+            let row = Node {
+                column_gap: vh(1.6),
+                ..default()
+            };
+            panel.spawn(row).with_children(|row| {
+                row.spawn(drawing(face, FACE_VH, FACE_VH));
+                row.spawn(Node {
+                    flex_direction: FlexDirection::Column,
+                    row_gap: vh(0.6),
+                    ..default()
+                })
+                .with_children(|lines| {
+                    lines.spawn(text(fonts, name, theme::CAPTION, color));
+                    lines.spawn(text(fonts, result, theme::BODY, theme::FG_STRONG));
+                    for line in [
+                        format!("Needed a lead of {needed:.1} ft"),
+                        format!("Your lead was {given:.1} ft"),
+                        format!("{away:.0} yd away, {:.2} s of flight", lead.seconds),
+                    ] {
+                        lines.spawn(text(fonts, line, theme::CAPTION, theme::FG_STRONG));
+                    }
+                    let small = theme::CAPTION * 0.85;
+                    for key in [
+                        "White dot: the clay",
+                        "Yellow: its path since you fired",
+                        "White cross: your shot",
+                    ] {
+                        lines.spawn(text(fonts, key.into(), small, theme::FG_MUTED));
+                    }
+                });
+            });
+        });
+}
+
 /// Replaces the drawings with those of `pattern`.
 pub(super) fn show(
     commands: &mut Commands,
@@ -201,46 +326,7 @@ pub(super) fn show(
     name: String,
     color: Color,
 ) {
-    let text = |value: String, size: f32, ink: Color| {
-        (
-            Text::new(value),
-            TextFont {
-                font: fonts.bold.clone().into(),
-                font_size: FontSize::Vh(size),
-                ..default()
-            },
-            TextColor(ink),
-        )
-    };
-    let corner = |left: Val, right: Val| {
-        (
-            Panel,
-            DespawnOnExit(Screen::Shotgun),
-            Node {
-                position_type: PositionType::Absolute,
-                left,
-                right,
-                bottom: vh(2.0),
-                flex_direction: FlexDirection::Column,
-                row_gap: vh(0.4),
-                padding: vh(1.2).all(),
-                border_radius: BorderRadius::all(vh(1.6)),
-                ..default()
-            },
-            BackgroundColor(theme::BACKING),
-        )
-    };
-    let drawing = |image: Handle<Image>, width: f32, height: f32| {
-        (
-            ImageNode::new(image),
-            Node {
-                width: vh(width),
-                height: vh(height),
-                ..default()
-            },
-        )
-    };
-
+    let text = |value, size, ink| text(fonts, value, size, ink);
     let arrived = pattern.holes.len();
     let on = pattern.on_target;
     let count = if load == Load::Slug {

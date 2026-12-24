@@ -17,7 +17,7 @@ const STEP: f32 = 5e-4;
 /// Seconds after which a pellet counts as fallen short.
 const LONGEST: f32 = 3.0;
 /// Meters between the recorded points of a path.
-const PATH_STEP: f32 = 1.5;
+pub(super) const PATH_STEP: f32 = 1.5;
 /// Drag coefficient of a smooth sphere against Mach number, the GS table:
 /// <https://github.com/o-murphy/py-ballisticcalc/blob/master/py_ballisticcalc/drag_tables.py>
 const DRAG: [(f32, f32); 29] = [
@@ -131,6 +131,57 @@ const SLUG: Shell = Shell {
     bands: [(25, 35), (50, 65), (85, 100), (130, 150)],
 };
 
+impl Shell {
+    /// Drag per kilogram, before the drag coefficient. `form` scales the drag of a sphere.
+    pub(super) fn pull(&self, form: f32) -> f32 {
+        let area = std::f32::consts::FRAC_PI_4 * self.diameter * self.diameter;
+        0.5 * AIR * area * form / self.mass
+    }
+
+    pub(super) fn launch(&self, dir: Vec3) -> Vec3 {
+        dir.normalize() * self.speed
+    }
+
+    /// The direction of one pellet from a bore that points along `dir`.
+    pub(super) fn scatter(&self, dir: Vec3, random: &mut Random) -> Vec3 {
+        let (right, up) = across(dir);
+        // A normal deviation on two axes.
+        let off = self.spread * (-2.0 * (1.0 - random.unit()).ln()).sqrt();
+        let turn = Vec2::from_angle(random.unit() * std::f32::consts::TAU) * off;
+        dir + right * turn.x + up * turn.y
+    }
+}
+
+/// The directions to the right and up, seen along `dir`.
+pub(super) fn across(dir: Vec3) -> (Vec3, Vec3) {
+    let right = dir.cross(Vec3::Y).normalize();
+    (right, right.cross(dir))
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct Random(u32);
+
+impl Random {
+    pub(super) const fn new(seed: u32) -> Self {
+        Self(seed.wrapping_mul(0x9e37_79b9) | 1)
+    }
+
+    /// A number from 0 up to 1.
+    pub(super) fn unit(&mut self) -> f32 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 17;
+        self.0 ^= self.0 << 5;
+        (self.0 >> 8) as f32 / 16_777_216.0
+    }
+
+    pub(super) fn shuffle<T>(&mut self, items: &mut [T]) {
+        for last in (1..items.len()).rev() {
+            let other = (self.unit() * (last + 1) as f32) as usize;
+            items.swap(last, other);
+        }
+    }
+}
+
 impl Load {
     pub(crate) const ALL: [Self; 3] = [Self::Buckshot, Self::Birdshot, Self::Slug];
 
@@ -185,8 +236,21 @@ fn drag_coefficient(mach: f32) -> f32 {
     }
 }
 
-/// Flies one pellet from `from` along `dir` until it is `downrange` meters away, by the midpoint
-/// method. `form` scales the drag of a sphere, and 0 is a vacuum. Appends its path to `path`.
+/// Position and velocity of a pellet `seconds` later, by the midpoint method.
+pub(super) fn step(pull: f32, at: Vec3, velocity: Vec3, seconds: f32) -> (Vec3, Vec3) {
+    let accelerate = |velocity: Vec3| {
+        let speed = velocity.length();
+        Vec3::NEG_Y * GRAVITY - velocity * (pull * drag_coefficient(speed / SOUND) * speed)
+    };
+    let middle = velocity + accelerate(velocity) * (seconds / 2.0);
+    (
+        at + middle * seconds,
+        velocity + accelerate(middle) * seconds,
+    )
+}
+
+/// Flies one pellet from `from` along `dir` until it is `downrange` meters away. `form` scales the drag of
+/// a sphere, and 0 is a vacuum. Appends its path to `path`.
 pub(crate) fn fly(
     shell: &Shell,
     form: f32,
@@ -195,21 +259,14 @@ pub(crate) fn fly(
     downrange: f32,
     path: &mut Vec<Vec3>,
 ) -> Arrival {
-    let area = std::f32::consts::FRAC_PI_4 * shell.diameter * shell.diameter;
-    let pull = 0.5 * AIR * area * form / shell.mass;
-    let accelerate = |velocity: Vec3| {
-        let speed = velocity.length();
-        Vec3::NEG_Y * GRAVITY - velocity * (pull * drag_coefficient(speed / SOUND) * speed)
-    };
+    let pull = shell.pull(form);
     let end = from.z - downrange;
-    let (mut at, mut velocity) = (from, dir.normalize() * shell.speed);
+    let (mut at, mut velocity) = (from, shell.launch(dir));
     let mut recorded = from.z;
     let mut time = 0.0;
     path.push(from);
     loop {
-        let middle = velocity + accelerate(velocity) * (STEP / 2.0);
-        let next = at + middle * STEP;
-        let faster = velocity + accelerate(middle) * STEP;
+        let (next, faster) = step(pull, at, velocity, STEP);
         time += STEP;
         // The part of the step before the board or the ground.
         let board = (at.z - end) / (at.z - next.z);
@@ -301,7 +358,7 @@ pub(crate) struct Round {
     fired: Vec<(Shooter, u8)>,
     /// Everyone who has been present, in the order they joined.
     players: Vec<Shooter>,
-    random: u32,
+    random: Random,
 }
 
 impl Round {
@@ -316,26 +373,15 @@ impl Round {
             last_shot: 0.0,
             fired: Vec::new(),
             players: Vec::new(),
-            random: seed.wrapping_mul(0x9e37_79b9) | 1,
+            random: Random::new(seed),
         };
         round.stages = load
             .shell()
             .bands
-            .map(|(near, far)| near + (round.random() * f32::from(far - near + 1)) as u8);
+            .map(|(near, far)| near + (round.random.unit() * f32::from(far - near + 1)) as u8);
         // In any order, so that each distance has to be judged.
-        for last in (1..STAGES).rev() {
-            let other = (round.random() * (last + 1) as f32) as usize;
-            round.stages.swap(last, other);
-        }
+        round.random.shuffle(&mut round.stages);
         round
-    }
-
-    /// A number from 0 up to 1.
-    fn random(&mut self) -> f32 {
-        self.random ^= self.random << 13;
-        self.random ^= self.random >> 17;
-        self.random ^= self.random << 5;
-        (self.random >> 8) as f32 / 16_777_216.0
     }
 
     pub(crate) fn yards(&self) -> u8 {
@@ -416,8 +462,6 @@ impl Round {
         let aim = (from + dir * (downrange / -dir.z)).truncate();
         let mut path = Vec::new();
         let straight = fly(shell, shell.form, from, dir, downrange, &mut path);
-        let right = dir.cross(Vec3::Y).normalize();
-        let up = right.cross(dir);
         let mut pattern = Pattern {
             by,
             yards: self.yards(),
@@ -433,11 +477,8 @@ impl Round {
             short: 0,
         };
         for _ in 0..shell.pellets {
-            // A normal deviation on two axes.
-            let off = shell.spread * (-2.0 * (1.0 - self.random()).ln()).sqrt();
-            let turn = Vec2::from_angle(self.random() * std::f32::consts::TAU) * off;
             let mut path = Vec::new();
-            let dir = dir + right * turn.x + up * turn.y;
+            let dir = shell.scatter(dir, &mut self.random);
             let arrival = fly(shell, shell.form, from, dir, downrange, &mut path);
             pattern.paths.push(path);
             if !arrival.reached {

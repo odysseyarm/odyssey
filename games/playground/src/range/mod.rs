@@ -160,6 +160,7 @@ fn keys(
             shooter,
             aim,
             from: None,
+            ago: 0.0,
         });
     }
 }

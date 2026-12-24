@@ -23,7 +23,11 @@ to pick a game:
 - **Shotgun** shows how shot spreads and drops. Choose buckshot, birdshot, or a slug, and
   shoot two shells at each of four targets at different distances. Every pellet flies on its
   own, with gravity and air drag. After each shot you see the holes, the pattern width, the
-  drop, and the flight from the side. Pellets inside the 30-inch circle score.
+  drop, and the flight from the side. Pellets inside the 30-inch circle score. Choose
+  **Clays** instead to shoot at 15 flying clays from five stands. Each stand throws one clay
+  and then a pair, and a ring closes around a trap before it throws. Shot needs time to
+  arrive, so aim ahead of a clay. After each shot you see the lead it needed and the lead you
+  gave it.
 - **Range** is an indoor and an outdoor range for practice. It has no score to beat and no
   time limit. See [Shoot on the range](#shoot-on-the-range).
 

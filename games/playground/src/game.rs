@@ -8,7 +8,7 @@ use crate::players::{Hub, Shooter, Shot, Target, View};
 use crate::rules::{Event, Mode, Round, Rules};
 use crate::scene::{self, Kit, TargetBody};
 use crate::settings::{Setting, Settings};
-use crate::shotgun::{self, Load};
+use crate::shotgun::{self, Clays, Load};
 use crate::sound::Sound;
 use crate::trace::{Frame, Supported};
 use crate::ui::{self, Focus, Popup, Press};
@@ -42,6 +42,7 @@ pub(crate) enum Action {
     Play(Mode),
     Explore(Site),
     Shotgun(Load),
+    Clays,
     Step(Setting, bool),
     /// Handled in `range`.
     Range(range::Command),
@@ -133,26 +134,30 @@ fn act(
                 let seed = time.elapsed().subsec_nanos();
                 let mut round = Round::new(seed, rules(&hub, &settings, *supported));
                 round.mode = mode;
+                clear_games(&mut commands);
                 commands.insert_resource(round);
-                commands.remove_resource::<Run>();
-                commands.remove_resource::<shotgun::Round>();
                 next.set(Screen::Playing);
             }
             Action::Shotgun(load) => {
                 focus.0 = None;
                 let seed = time.elapsed().subsec_nanos();
+                clear_games(&mut commands);
                 commands.insert_resource(shotgun::Round::new(load, seed));
-                commands.remove_resource::<Round>();
-                commands.remove_resource::<Run>();
+                next.set(Screen::Shotgun);
+            }
+            Action::Clays => {
+                focus.0 = None;
+                let seed = time.elapsed().subsec_nanos();
+                clear_games(&mut commands);
+                commands.insert_resource(Clays::new(seed));
                 next.set(Screen::Shotgun);
             }
             Action::Explore(site) => {
                 focus.0 = None;
                 let players = hub.present(&settings).len();
                 let seed = time.elapsed().subsec_nanos();
+                clear_games(&mut commands);
                 commands.insert_resource(Run::new(site, seed, players));
-                commands.remove_resource::<Round>();
-                commands.remove_resource::<shotgun::Round>();
                 next.set(Screen::Dungeon);
             }
             Action::Step(setting, up) => {
@@ -176,6 +181,14 @@ fn act(
             }
         }
     }
+}
+
+/// Removes the last game, whose results would show instead of the next one's.
+fn clear_games(commands: &mut Commands) {
+    commands.remove_resource::<Round>();
+    commands.remove_resource::<Run>();
+    commands.remove_resource::<shotgun::Round>();
+    commands.remove_resource::<Clays>();
 }
 
 fn rules(hub: &Hub, settings: &Settings, supported: Supported) -> Rules {

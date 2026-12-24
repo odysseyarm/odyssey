@@ -19,10 +19,14 @@ pub(crate) enum Sound {
     Tick,
     Start,
     Finish,
+    /// A trap throws a clay.
+    Throw,
+    /// A clay breaks.
+    Break,
 }
 
 #[derive(Resource)]
-struct Bank([Handle<AudioSource>; 8]);
+struct Bank([Handle<AudioSource>; 10]);
 
 pub(crate) struct SoundPlugin;
 
@@ -64,6 +68,15 @@ fn setup(mut commands: Commands, mut sources: ResMut<Assets<AudioSource>>) {
                     let at = t - 0.14 * i as f32;
                     sum + if at > 0.0 { bell(at, *hz) * 0.3 } else { 0.0 }
                 })
+        }),
+        wav(0.35, |t, n| {
+            let arm = (t * (180.0 + 500.0 * t) * TAU).sin() * (-14.0 * t).exp() * 0.5;
+            arm + n * (-45.0 * t).exp() * 0.4
+        }),
+        wav(0.4, |t, n| {
+            let crack = n * (-30.0 * t).exp() * 0.7;
+            let pieces = (t * 2_900.0 * TAU).sin() * (t * 41.0 * TAU).sin().abs();
+            crack + pieces * (-13.0 * t).exp() * 0.25
         }),
     ]
     .map(|source| sources.add(source));

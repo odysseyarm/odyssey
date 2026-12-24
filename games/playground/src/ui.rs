@@ -17,7 +17,7 @@ use crate::players::{Hub, Mouse, Shooter, Shot, Target, aims};
 use crate::range::{Command, Hits, Place, Range, Targets, Zeroing};
 use crate::rules::{Mode, ROUND_SECONDS, Round, STEADY_SHOTS, Score};
 use crate::settings::{Setting, Settings};
-use crate::shotgun::{self, Load, STAGES};
+use crate::shotgun::{self, CLAYS, Clays, Load, STAGES};
 use crate::theme::{self, Fonts};
 use crate::trace::Supported;
 use crate::window::screen_point;
@@ -55,9 +55,9 @@ enum Live {
     Aiming(Shooter),
     /// The hits of a player in a range.
     Hits(Shooter),
-    /// The load and target of a shotgun round.
+    /// The load and target of a shotgun round, or the stand of a clays round.
     Stage,
-    /// Distance of the shotgun target.
+    /// Distance of the shotgun target, or how the clays fly.
     Yards,
     Shells(Shooter),
     /// The number of the room in the dungeon.
@@ -493,7 +493,7 @@ fn rebuild(
     hub: Res<Hub>,
     round: Option<Res<Round>>,
     run: Option<Res<Run>>,
-    shooting: Option<Res<shotgun::Round>>,
+    (shooting, clays): (Option<Res<shotgun::Round>>, Option<Res<Clays>>),
     fonts: Res<Fonts>,
     supported: Res<Supported>,
     range: Res<Range>,
@@ -502,11 +502,17 @@ fn rebuild(
     roots: Query<Entity, With<Root>>,
     mut built: Local<Option<Layout>>,
 ) {
-    let scores = match (&round, &run, &shooting) {
-        (_, Some(run), _) => run.group().scores.clone(),
-        (Some(round), None, _) => round.scores.clone(),
-        (None, None, Some(shooting)) => shooting.scores.clone(),
-        (None, None, None) => Vec::new(),
+    let (scores, game) = if let Some(run) = &run {
+        let game = Played::Run(run.site, run.outcome());
+        (run.group().scores.clone(), game)
+    } else if let Some(shooting) = &shooting {
+        (shooting.scores.clone(), Played::Shotgun(shooting.load))
+    } else if let Some(clays) = &clays {
+        (clays.scores.clone(), Played::Clays)
+    } else {
+        let mode = round.as_ref().map_or(Mode::Skim, |round| round.mode);
+        let scores = round.as_ref().map(|round| round.scores.clone());
+        (scores.unwrap_or_default(), Played::Round(mode))
     };
     let steady = round
         .as_ref()
@@ -562,17 +568,16 @@ fn rebuild(
             Screen::Playing => hud(root, &ui, &hub, &layout.players),
             Screen::Range => range_controls(root, &mut ui, &hub, &layout),
             Screen::Loads => loads(root, &mut ui),
-            Screen::Shotgun => shotgun_hud(root, &ui, &hub, &layout.players),
-            Screen::Dungeon => dungeon(root, &ui, &hub, &layout),
-            Screen::Results => {
-                let game = match (&round, &run, &shooting) {
-                    (_, Some(run), _) => Played::Run(run.site, run.outcome()),
-                    (Some(round), None, _) => Played::Round(round.mode),
-                    (None, None, Some(shooting)) => Played::Shotgun(shooting.load),
-                    (None, None, None) => Played::Round(Mode::Skim),
+            Screen::Shotgun => {
+                let shared = if clays.is_some() {
+                    "Everyone shoots at the same clays"
+                } else {
+                    "Everyone shares this target"
                 };
-                results(root, &mut ui, &hub, &scores, game);
+                shotgun_hud(root, &ui, &hub, &layout.players, shared);
             }
+            Screen::Dungeon => dungeon(root, &ui, &hub, &layout),
+            Screen::Results => results(root, &mut ui, &hub, &scores, game),
             Screen::Quit => quit(root, &mut ui),
             Screen::Choose => choose(root, &mut ui, &hub),
         });
@@ -723,8 +728,8 @@ fn games(root: &mut ChildSpawnerCommands, ui: &mut Builder) {
                 Action::Open(Screen::Loads),
                 [
                     "Shotgun",
-                    "Learn how shot spreads and drops. Put the most pellets on far targets.",
-                    &format!("{STAGES} targets"),
+                    "Learn how shot spreads and drops on paper, or lead flying clays.",
+                    &format!("{STAGES} targets or {CLAYS} clays"),
                 ],
             );
         });
@@ -734,7 +739,7 @@ fn games(root: &mut ChildSpawnerCommands, ui: &mut Builder) {
     });
 }
 
-/// The shells of the shotgun game, each a card.
+/// The shells for the paper targets, and the clays, each a card.
 fn loads(root: &mut ChildSpawnerCommands, ui: &mut Builder) {
     root.spawn(panel(Node {
         width: percent(100),
@@ -742,11 +747,12 @@ fn loads(root: &mut ChildSpawnerCommands, ui: &mut Builder) {
         ..column(3.0)
     }))
     .with_children(|page| {
-        page.spawn(ui.text("Choose your shells", theme::TITLE, theme::FG_STRONG, true));
+        page.spawn(ui.text("Choose paper or clays", theme::TITLE, theme::FG_STRONG, true));
         page.spawn(Node {
             display: Display::Grid,
             grid_template_columns: RepeatedGridTrack::flex(3, 1.0),
             column_gap: vh(3.0),
+            row_gap: vh(3.0),
             flex_grow: 1.0,
             align_content: AlignContent::Start,
             ..default()
@@ -760,6 +766,15 @@ fn loads(root: &mut ChildSpawnerCommands, ui: &mut Builder) {
                     [load.name(), load.summary(), &format!("{near} to {far} yd")],
                 );
             }
+            ui.card(
+                grid,
+                Action::Clays,
+                [
+                    "Clays",
+                    "Break flying clays with birdshot. Aim ahead of them, because shot takes time to arrive.",
+                    &format!("{CLAYS} clays"),
+                ],
+            );
         });
         page.spawn(row(2.0)).with_children(|bar| {
             ui.button(bar, "Choose a game", Action::Open(Screen::Games), false);
@@ -767,7 +782,13 @@ fn loads(root: &mut ChildSpawnerCommands, ui: &mut Builder) {
     });
 }
 
-fn shotgun_hud(root: &mut ChildSpawnerCommands, ui: &Builder, hub: &Hub, players: &[Shooter]) {
+fn shotgun_hud(
+    root: &mut ChildSpawnerCommands,
+    ui: &Builder,
+    hub: &Hub,
+    players: &[Shooter],
+    shared: &str,
+) {
     root.spawn(Node {
         align_self: AlignSelf::FlexStart,
         flex_wrap: FlexWrap::Wrap,
@@ -818,8 +839,7 @@ fn shotgun_hud(root: &mut ChildSpawnerCommands, ui: &Builder, hub: &Hub, players
                     Live::Yards,
                 ));
                 if players.len() > 1 {
-                    let note = "Everyone shares this target";
-                    card.spawn(ui.text(note, theme::CAPTION, theme::FG, false));
+                    card.spawn(ui.text(shared, theme::CAPTION, theme::FG, false));
                 }
                 card.spawn((
                     ui.text("", theme::CAPTION, theme::WARNING_INK, true),
@@ -1405,6 +1425,7 @@ enum Played {
     /// With the way it ended.
     Run(Site, String),
     Shotgun(Load),
+    Clays,
 }
 
 fn results(
@@ -1426,6 +1447,7 @@ fn results(
             Played::Round(mode) => (format!("{} results", mode.name()), Action::Play(*mode)),
             Played::Run(site, outcome) => (outcome.clone(), Action::Explore(*site)),
             Played::Shotgun(load) => (format!("{} results", load.name()), Action::Shotgun(*load)),
+            Played::Clays => ("Clays results".into(), Action::Clays),
         };
         page.spawn(ui.text(heading, theme::TITLE, theme::FG_STRONG, true));
         if ranked.is_empty() {
@@ -1452,7 +1474,12 @@ fn results(
                     cell(count(score.shots, "shell"), 18.0, theme::FG, false);
                     return;
                 }
-                cell(score.points.to_string(), 14.0, theme::FG_STRONG, true);
+                if game == Played::Clays {
+                    let broken = format!("{} of {CLAYS} clays", score.points);
+                    cell(broken, 26.0, theme::FG_STRONG, true);
+                } else {
+                    cell(score.points.to_string(), 14.0, theme::FG_STRONG, true);
+                }
                 if game == Played::Round(Mode::Steady) {
                     let average = score.points as f32 / score.shots.max(1) as f32;
                     cell(format!("{average:.1} a shot"), 24.0, theme::FG, false);
@@ -1648,11 +1675,21 @@ fn count(number: u32, thing: &str) -> String {
     format!("{number} {thing}{}", if number == 1 { "" } else { "s" })
 }
 
+fn shells_left(left: u8) -> String {
+    format!("{} left", count(u32::from(left), "shell"))
+}
+
+fn points(scores: &[Score], shooter: Shooter) -> String {
+    let score = scores.iter().find(|score| score.shooter == shooter);
+    score.map_or(0, |score| score.points).to_string()
+}
+
 fn refresh(
     hub: Res<Hub>,
     round: Option<Res<Round>>,
     run: Option<Res<Run>>,
     shooting: Option<Res<shotgun::Round>>,
+    clays: Option<Res<Clays>>,
     zeroing: Res<Zeroing>,
     hits: Res<Hits>,
     mut texts: Query<(&Live, &mut Text)>,
@@ -1680,6 +1717,20 @@ fn refresh(
                     }
                 }),
             Live::Hits(shooter) => Some(hits.text(shooter)),
+            Live::Stage if clays.is_some() => clays.as_ref().map(|clays| clays.place()),
+            Live::Yards if clays.is_some() => {
+                clays.as_ref().map(|clays| clays.flight().name().to_owned())
+            }
+            Live::Shells(shooter) if clays.is_some() => {
+                clays.as_ref().map(|clays| shells_left(clays.left(shooter)))
+            }
+            Live::Number(shooter) if clays.is_some() => clays
+                .as_ref()
+                .and_then(|clays| clays.number(shooter))
+                .map(|number| number.to_string()),
+            Live::Score(shooter) if clays.is_some() => {
+                clays.as_ref().map(|clays| points(&clays.scores, shooter))
+            }
             Live::Stage => shooting.as_ref().map(|shooting| {
                 let target = shooting.stage + 1;
                 format!("{}, target {target} of {STAGES}", shooting.load.name())
@@ -1687,10 +1738,9 @@ fn refresh(
             Live::Yards => shooting
                 .as_ref()
                 .map(|shooting| format!("{} yd", shooting.yards())),
-            Live::Shells(shooter) => shooting.as_ref().map(|shooting| {
-                let left = shooting.left(shooter);
-                format!("{} left", count(u32::from(left), "shell"))
-            }),
+            Live::Shells(shooter) => shooting
+                .as_ref()
+                .map(|shooting| shells_left(shooting.left(shooter))),
             Live::Closing if shooting.is_some() => shooting.as_ref().map(|shooting| {
                 shooting.closing().map_or_else(String::new, |left| {
                     format!("Nobody is shooting. Moving on in {:.0}", left.ceil())
@@ -1700,11 +1750,9 @@ fn refresh(
                 .as_ref()
                 .and_then(|shooting| shooting.number(shooter))
                 .map(|number| number.to_string()),
-            Live::Score(shooter) if shooting.is_some() => shooting.as_ref().map(|shooting| {
-                let mut scores = shooting.scores.iter();
-                let score = scores.find(|score| score.shooter == shooter);
-                score.map_or(0, |score| score.points).to_string()
-            }),
+            Live::Score(shooter) if shooting.is_some() => shooting
+                .as_ref()
+                .map(|shooting| points(&shooting.scores, shooter)),
             Live::Room => run.as_ref().map(|run| run.place()),
             Live::Goal => run.as_ref().map(|run| run.goal()),
             Live::Hearts => run.as_ref().map(|run| {
@@ -1716,11 +1764,9 @@ fn refresh(
                 let rows: Vec<String> = hearts.chunks(5).map(|row| row.iter().collect()).collect();
                 rows.join("\n")
             }),
-            Live::Score(shooter) if run.is_some() => run.as_ref().map(|run| {
-                let mut scores = run.group().scores.iter();
-                let score = scores.find(|score| score.shooter == shooter);
-                score.map_or(0, |score| score.points).to_string()
-            }),
+            Live::Score(shooter) if run.is_some() => {
+                run.as_ref().map(|run| points(&run.group().scores, shooter))
+            }
             Live::Aiming(shooter) => hub
                 .trackers
                 .iter()

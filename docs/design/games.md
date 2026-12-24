@@ -124,6 +124,18 @@ moves the ATS, so a player leans with the ATS to look around an object.
   has time to aim at the center again.
 - Let the player hide every control, and keep one small button that brings them back.
 
+## Moving targets
+
+- When a real target would move while the shot is on its way, simulate that time, so that the
+  player has to lead the target. After a miss, show the lead that the shot needed and the lead
+  that the player gave.
+- Score a shot at the place where the target was when the trigger broke. The report of a shot
+  arrives later, and the target has moved since.
+- Show where a target will come from for 2 seconds (starting value) before it moves.
+- Keep a target in view for at least 0.9 seconds (starting value) on every screen size. Lay
+  out its path from the edges of the screen, not in meters.
+- Draw a short trail behind a small, fast target, so that the player sees its direction.
+
 ## Screens
 
 A computer can have several calibrated screens, and each screen can run its own game. A

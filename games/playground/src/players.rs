@@ -112,6 +112,18 @@ pub(crate) struct Shot {
     pub(crate) aim: Vec2,
     /// Start of its tracer in world units, if the gun's position is known.
     pub(crate) from: Option<Vec3>,
+    /// Seconds from the trigger break until the report of it. A moving target has moved since.
+    pub(crate) ago: f32,
+}
+
+/// Longest delay between a shot and its report that is believed, in seconds.
+const LATEST: f32 = 0.3;
+
+/// Seconds between two times of a device clock, which counts microseconds and wraps.
+fn seconds_since(fired: u32, now: u32) -> f32 {
+    // The nearest tracking to a shot can be newer than the shot.
+    let micros = now.wrapping_sub(fired).cast_signed().max(0);
+    (micros as f32 / 1e6).min(LATEST)
 }
 
 #[derive(Debug, Clone)]
@@ -296,13 +308,17 @@ impl Hub {
         if !self.on_screen(aimed) {
             return None;
         }
+        let mut ago = 0.0;
         if let Some(tracker) = self.trackers.iter_mut().find(|t| t.uuid == uuid) {
             tracker.shots += 1;
+            let latest = tracker.latest;
+            ago = latest.map_or(0.0, |now| seconds_since(aimed.timestamp, now.timestamp));
         }
         Some(Shot {
             shooter: Shooter::Tracker(uuid),
             aim: Vec2::new(aimed.aimpoint.x, aimed.aimpoint.y),
             from: self.glass.map(|glass| glass.tracer_start(aimed)),
+            ago,
         })
     }
 
@@ -603,6 +619,7 @@ fn read_mouse(
             shooter: Shooter::Mouse,
             aim,
             from: None,
+            ago: 0.0,
         });
     }
 }
@@ -772,6 +789,19 @@ mod tests {
         hub.track([2; 6], ours);
         assert!(hub.trackers[1].aim().is_some());
         assert_eq!(hub.present(&settings).len(), 2);
+    }
+
+    #[test]
+    fn the_age_of_a_shot_survives_a_clock_that_wraps() {
+        for (fired, now, want) in [
+            (100_000, 130_000, 0.03),
+            (u32::MAX - 9_999, 10_000, 0.02),
+            (130_000, 100_000, 0.0),
+            (0, 5_000_000, LATEST),
+        ] {
+            let ago = seconds_since(fired, now);
+            assert!((ago - want).abs() < 1e-4, "{fired} {now}: {ago}");
+        }
     }
 
     #[test]

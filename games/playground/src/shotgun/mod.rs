@@ -1,11 +1,14 @@
 //! A shotgun game on an open field. Every pellet flies on its own to a paper target at a real
-//! distance, and the screen shows where they arrived.
+//! distance or to a flying clay, and the screen shows where they arrived.
 
+mod clays;
 mod diagram;
 mod rules;
+mod stand;
 
 use bevy::camera::visibility::RenderLayers;
 use bevy::prelude::*;
+pub(crate) use clays::{CLAYS, Clays};
 pub(crate) use rules::{Load, Phase, Round, STAGES};
 
 use self::rules::{Event, Pattern, TARGET};
@@ -49,13 +52,17 @@ pub(crate) struct ShotgunPlugin;
 
 impl Plugin for ShotgunPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(OnEnter(Screen::Shotgun), enter)
+        app.add_plugins(stand::StandPlugin)
+            .add_systems(
+                OnEnter(Screen::Shotgun),
+                (enter, build_board.run_if(resource_exists::<Round>)),
+            )
             .add_systems(OnExit(Screen::Shotgun), leave)
             .add_systems(
                 Update,
                 (play, stand_board, place_marks)
                     .chain()
-                    .run_if(in_state(Screen::Shotgun)),
+                    .run_if(in_state(Screen::Shotgun).and_then(resource_exists::<Round>)),
             );
     }
 }
@@ -90,7 +97,13 @@ fn enter(
         &mut materials,
         &mut lights,
     );
+}
 
+fn build_board(
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
     let matte = |color: Color| StandardMaterial {
         base_color: color,
         perceptual_roughness: 0.9,
@@ -340,12 +353,17 @@ fn place_marks(
     board: Single<&Transform, With<Board>>,
     mut marks: Query<(&Mark, &mut Node)>,
 ) {
-    let aspect = window.width() / window.height().max(1.0);
-    let from = eye.in_scene();
     for (Mark(_, at), mut node) in &mut marks {
         let at = at.extend(board.translation.z);
-        let glass = from + (at - from) * (from.z / (from.z - at.z));
-        let screen = screen_point(glass / eye.unit, aspect);
-        (node.left, node.top) = (percent(screen.x * 100.0), percent(screen.y * 100.0));
+        (node.left, node.top) = on_screen(&eye, &window, at);
     }
+}
+
+/// Where a point in the scene shows, from the left and top of the screen.
+fn on_screen(eye: &Eye, window: &Window, at: Vec3) -> (Val, Val) {
+    let from = eye.in_scene();
+    let glass = from + (at - from) * (from.z / (from.z - at.z));
+    let aspect = window.width() / window.height().max(1.0);
+    let screen = screen_point(glass / eye.unit, aspect);
+    (percent(screen.x * 100.0), percent(screen.y * 100.0))
 }
