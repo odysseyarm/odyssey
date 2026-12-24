@@ -135,7 +135,7 @@ let
     (removeAttrs lintArgs [ "src" ])
     // {
       dummySrc = crane.mkDummySrc {
-        inherit (lintArgs) src;
+        src = common.workspaceSource common.hostCrates;
         extraDummyScript = ''
           rm -rf "$out/crates/odyssey-common/src"
           cp -r ${commonSource} "$out/crates/odyssey-common/src"
@@ -167,12 +167,12 @@ let
       '';
     };
   depsOnly =
-    args: extraScript: command:
+    crates: args: extraScript: command:
     crane.buildDepsOnly (
       (removeAttrs args [ "src" ])
       // {
         dummySrc = crane.mkDummySrc {
-          inherit (args) src;
+          src = common.workspaceSource crates;
           extraDummyScript = ''
             rm -rf "$out/crates/odyssey-common/src"
             cp -r ${commonSource} "$out/crates/odyssey-common/src"
@@ -194,17 +194,19 @@ let
     workspace = "crates/xtask";
     pname = "odyssey-xtask-check";
   };
-  xtask-deps = depsOnly xtaskArgs ''cp ${xtaskLock} "$out/crates/xtask/Cargo.lock"'' ''
-    cargo check --release --locked --offline --all-targets
-    cargo test --release --locked --offline --no-run
-  '';
+  xtask-deps =
+    depsOnly [ "crates/xtask" ] xtaskArgs ''cp ${xtaskLock} "$out/crates/xtask/Cargo.lock"''
+      ''
+        cargo check --release --locked --offline --all-targets
+        cargo test --release --locked --offline --no-run
+      '';
   protocolArgs = craneArgs {
     workspace = ".";
     pname = "odyssey-postcard-compatibility";
   };
   protocolFeatures = "-p odyssey-protocol -p odyssey-protocol-macros --features odyssey-protocol/schema,odyssey-protocol/minicbor";
   protocolNoStd = "-p odyssey-protocol --no-default-features --features schema,serde-no-std,device,minicbor";
-  protocol-deps = depsOnly protocolArgs "" ''
+  protocol-deps = depsOnly common.hostCrates protocolArgs "" ''
     cargo test --release --locked --offline ${protocolFeatures} --lib --tests --no-run
     cargo test --release --locked --offline ${protocolNoStd} --lib --tests --no-run
     cargo check --release --locked --offline ${protocolFeatures} --all-targets

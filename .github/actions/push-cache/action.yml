@@ -43,6 +43,7 @@ runs:
         PUBLIC_BUILDS: ${{ inputs.public-builds }}
         PRIVATE_BUILDS: ${{ inputs.private-builds }}
         CACHE_ACTION_PATH: ${{ github.action_path }}
+        BUILT_BEFORE: ${{ runner.temp }}/built-before-job
         AWS_ACCESS_KEY_ID: ${{ inputs.access-key-id }}
         AWS_SECRET_ACCESS_KEY: ${{ inputs.secret-access-key }}
         PRIVATE_SIGNING_KEY: ${{ inputs.private-signing-key }}

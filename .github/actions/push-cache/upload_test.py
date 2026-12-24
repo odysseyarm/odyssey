@@ -22,6 +22,7 @@ def check() -> None:
         action.mkdir()
         script = action / "upload.sh"
         script.write_text((SCRIPTS / "upload.sh").read_text())
+        (action / "built-here.sh").write_text((SCRIPTS / "built-here.sh").read_text())
         (action / "paths.sh").write_text(
             'if [ "${TEST_PRIVATE:-}" = 1 ]; then\n'
             '  printf "/nix/store/private\\n" >"$PRIVATE_SELECTION"\n'
@@ -37,7 +38,8 @@ def check() -> None:
         log = root / "calls"
         nix = bindir / "nix"
         nix.write_text(
-            '#!/bin/sh\npayload=$(cat); printf "%s|%s|%s|%s\\n" "$*" "${AWS_ACCESS_KEY_ID:-}" "${AWS_PROFILE:-}" "$payload" >>"$CALL_LOG"\n'
+            '#!/bin/sh\nif [ "$1" = path-info ]; then exec cat "$STORE_INFO"; fi\n'
+            'payload=$(cat); printf "%s|%s|%s|%s\\n" "$*" "${AWS_ACCESS_KEY_ID:-}" "${AWS_PROFILE:-}" "$payload" >>"$CALL_LOG"\n'
         )
         nix.chmod(0o755)
         base = {"PATH": f"{bindir}:{os.environ['PATH']}", "CALL_LOG": str(log)}
@@ -55,6 +57,39 @@ def check() -> None:
         assert "s3://odyssey-cache?" not in calls
         assert "|private-id|" in calls
         assert "copy --no-recursive" in calls and ".#tracking" in calls
+        log.unlink()
+        # A job that built nothing uploads nothing privately, but still publishes.
+        store_info = root / "store-info"
+        store_info.write_text(
+            '{"/nix/store/setup": {"ultimate": true},'
+            ' "/nix/store/copied": {"ultimate": false}}'
+        )
+        built_before = root / "built-before-job"
+        built_before.write_text("/nix/store/setup\n")
+        job = {"STORE_INFO": str(store_info), "BUILT_BEFORE": str(built_before)}
+        unchanged = run(script, base | private | job)
+        assert unchanged.returncode == 0, unchanged.stderr
+        assert not log.exists(), "a job that built nothing must not upload"
+        published = run(
+            script,
+            base
+            | private
+            | job
+            | {
+                "TEST_PRIVATE": "",
+                "TEST_PUBLIC": "1",
+                "PUBLIC_BUILDS": ".#host",
+                "NIX_SIGNING_KEY": "public-key",
+            },
+        )
+        assert published.returncode == 0, published.stderr
+        calls = log.read_text()
+        assert "s3://odyssey-cache?" in calls and "odyssey-cache-private?" not in calls
+        log.unlink()
+        built_before.write_text("")
+        changed = run(script, base | private | job)
+        assert changed.returncode == 0, changed.stderr
+        assert "s3://odyssey-cache-private?" in log.read_text()
         log.unlink()
         key_file = root / "private-key"
         key_file.write_text("private-key")
