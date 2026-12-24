@@ -11,7 +11,7 @@ use crate::phone::{MarkerLight, Photo};
 
 /// How different from the markers a light may be to count as a hidden one, in the units of
 /// [`MAX_DIFFERENCE`]. One real marker comes to about 1.
-const MAX_STRANGENESS: f64 = 4.0;
+const MAX_STRANGENESS: f64 = 2.5;
 /// Lights closer together than this can't both be markers, in meters. A housing is about 6 cm long.
 const MIN_APART_M: f64 = 0.04;
 /// Without six markers to compare a light with, this many lights must look like it.
@@ -94,7 +94,9 @@ pub(super) fn hidden_in(
 ) -> Option<usize> {
     let cameras: Vec<Camera> = (0..photos.len()).map(|i| fit.camera(i, unknowns)).collect();
     let used = |photo: usize, light: usize| points.iter().any(|p| p.lights[photo] == Some(light));
-    // How different a point is from the markers. Without `six`, from the points it is closest to.
+    // How different a point is from the markers. One of the six may be the light that took a
+    // marker's place, so the one it differs most from is left out. Without `six`, how different it
+    // is from the points it is closest to.
     let strangeness = |point: &MeetingPoint| {
         let mut all: Vec<f64> = match six {
             Some(six) => six
@@ -108,7 +110,7 @@ pub(super) fn hidden_in(
         };
         all.sort_by(f64::total_cmp);
         let compared = if six.is_some() {
-            MARKER_PATTERN_LEN
+            MARKER_PATTERN_LEN - 1
         } else {
             FEWEST_TO_COMPARE
         };
