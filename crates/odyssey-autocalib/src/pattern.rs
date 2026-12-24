@@ -23,7 +23,7 @@ mod grid;
 use bias::{Debiased, remove_center_bias};
 pub use bias::{center_bias, corrected_centers};
 use blobs::{Blob, dot_window_half, recenter};
-pub(crate) use blobs::{components, find_blobs, pixel_luma};
+pub(crate) use blobs::{components, find_blobs};
 pub use edges::{EdgeCheck, SideSet, check_edges};
 use grid::{Matcher, PointIndex, find_seed, refine};
 
