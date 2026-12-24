@@ -1,52 +1,70 @@
 //! The earlier calibrations of a screen, with the way back to each.
 
 use chrono::{DateTime, Local};
-use gpui::{Context, Div, ElementId, FontWeight, ParentElement as _, Styled as _, div, px};
+use gpui::{
+    Context, Div, ElementId, FontWeight, InteractiveElement as _, ParentElement as _, Stateful,
+    StatefulInteractiveElement as _, Styled as _, div, px,
+};
 use odyssey_autocalib::session::Correction;
 
-use super::ScreensView;
+use super::{Part, ScreensView};
 use crate::components::ui::{ButtonKind, button};
 use crate::theme::Palette;
 use crate::views::calibrate::automatic::screens::{
-    correction_diagram, correction_note, history_summary,
+    correction_diagram, correction_note, screen_label,
 };
 use crate::workspace::Workspace;
 
 impl ScreensView {
-    pub(super) fn history_button(&self, id: u8, p: &Palette, cx: &Context<Self>) -> Div {
+    /// The earlier calibrations of a screen while they are open, and what restoring one did.
+    pub(super) fn past(&self, id: u8, p: &Palette, cx: &Context<Self>) -> Option<Stateful<Div>> {
         let open = self.open_histories.contains(&id);
-        let history = self.workspace.read(cx).corrections.get(&id);
-        div()
+        let notice = self.restore_notice(id, p, cx);
+        if !open && notice.is_none() {
+            return None;
+        }
+        let title = div()
             .flex()
             .flex_wrap()
             .items_center()
             .gap_2()
-            .text_sm()
-            .text_color(p.fg_muted)
-            .children(
-                history
-                    .filter(|history| !history.is_empty())
-                    .map(|history| history_summary(history)),
-            )
             .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(screen_label(id)),
+            )
+            .children(open.then(|| {
                 button(
                     ("calibration-history", usize::from(id)),
-                    if open { "Hide history" } else { "History" },
+                    "Hide history",
                     ButtonKind::Ghost,
                     p,
                 )
                 .small()
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    if !this.open_histories.remove(&id) {
-                        this.open_histories.insert(id);
-                    }
+                    this.open_histories.remove(&id);
                     cx.notify();
-                })),
-            )
+                }))
+            }));
+        Some(
+            div()
+                .id(("calibrated-screen", usize::from(id)))
+                .anchor_scroll(self.anchor(Part::History(id)))
+                .flex()
+                .flex_col()
+                .gap_2()
+                .border_t_1()
+                .border_color(p.line)
+                .pt_3()
+                .text_sm()
+                .child(title)
+                .children(notice)
+                .children(open.then(|| self.history(id, p, cx))),
+        )
     }
 
     /// Says which earlier calibration was put back, and offers to undo it.
-    pub(super) fn restore_notice(&self, id: u8, p: &Palette, cx: &Context<Self>) -> Option<Div> {
+    fn restore_notice(&self, id: u8, p: &Palette, cx: &Context<Self>) -> Option<Div> {
         let workspace = self.workspace.read(cx);
         let restored = workspace
             .restored
@@ -70,18 +88,13 @@ impl ScreensView {
         )
     }
 
-    pub(super) fn history(&self, id: u8, p: &Palette, cx: &Context<Self>) -> Option<Div> {
-        if !self.open_histories.contains(&id) {
-            return None;
+    fn history(&self, id: u8, p: &Palette, cx: &Context<Self>) -> Div {
+        match self.workspace.read(cx).corrections.get(&id) {
+            Some(history) if !history.is_empty() => self.correction_details(history, p, cx),
+            _ => div().text_sm().text_color(p.fg_muted).child(
+                "Odyssey keeps earlier versions here when you recalibrate this screen or it moves a marker automatically. This screen has none now.",
+            ),
         }
-        Some(
-            match self.workspace.read(cx).corrections.get(&id) {
-                Some(history) if !history.is_empty() => self.correction_details(history, p, cx),
-                _ => div().text_sm().text_color(p.fg_muted).child(
-                    "Odyssey keeps earlier versions here when you recalibrate this screen or it moves a marker automatically. This screen has none now.",
-                ),
-            },
-        )
     }
 
     /// The newest automatic correction in words and a picture, and the versions it replaced.

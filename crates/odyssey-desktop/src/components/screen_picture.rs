@@ -1,8 +1,9 @@
-//! A small drawing of a calibrated screen with its six markers, and an arrow for a marker to move.
+//! A small drawing of a calibrated screen with its six markers. They light up while a tracker sees
+//! them, or an arrow shows which one to move.
 
 use gpui::{
-    AnyElement, App, Bounds, Div, FontWeight, IntoElement as _, ParentElement as _, PathBuilder,
-    Pixels, Point, Rgba, SharedString, Styled as _, Window, canvas, div, point, px, relative,
+    AnyElement, App, Bounds, Div, FontWeight, IntoElement, ParentElement as _, PathBuilder, Pixels,
+    Point, Rgba, Styled as _, Window, canvas, div, point, px, relative,
 };
 use odyssey_hub_server_interface::{CalibratedScreen, MarkerMove, Vector2};
 
@@ -11,6 +12,8 @@ use crate::theme::{Palette, RADIUS_SM};
 /// Room around the picture for markers beside it, in multiples of its width.
 const MARGIN: f32 = 0.08;
 const MARKER: f32 = 10.0;
+/// The glow of a marker that a tracker sees.
+const GLOW: f32 = 18.0;
 /// The ring around the marker to move, and the one where it goes.
 const RING: f32 = 20.0;
 const ARROW_WIDTH: f32 = 3.0;
@@ -63,17 +66,27 @@ fn aspect(screen: &CalibratedScreen) -> f32 {
     }
 }
 
-/// `screen` with `name` in the middle. With `fix`, an arrow shows where that marker goes, and
-/// `distance` how far.
+/// What the markers in the drawing show.
+pub(crate) enum Markers<'a> {
+    /// Only where they are.
+    Plain,
+    /// Whether a tracker sees them right now.
+    Seen(bool),
+    /// An arrow from one of them to where it goes, and how far that is.
+    Move(&'a MarkerMove, String),
+}
+
+/// `screen` with `name` in the middle.
 pub(crate) fn screen_picture(
     screen: &CalibratedScreen,
-    name: impl Into<SharedString>,
-    fix: Option<(&MarkerMove, String)>,
+    name: impl IntoElement,
+    show: &Markers<'_>,
     p: &Palette,
 ) -> Div {
     let aspect = aspect(screen);
     let vertical = vertical_margin(aspect);
     let from_edge = |margin: f32| relative(margin / (1.0 + 2.0 * margin));
+    let seen = matches!(show, Markers::Seen(true));
     let picture = div()
         .absolute()
         .left(from_edge(MARGIN))
@@ -82,34 +95,49 @@ pub(crate) fn screen_picture(
         .bottom(from_edge(vertical))
         .rounded(px(RADIUS_SM))
         .border_2()
-        .border_color(p.art_outline)
-        .bg(p.surface_alt)
+        .border_color(if seen { p.accent } else { p.art_outline })
+        .bg(if seen { p.accent_soft } else { p.surface_alt })
         .flex()
         .items_center()
         .justify_center()
         .text_sm()
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(p.fg_strong)
-        .child(name.into());
-    let marked = fix.as_ref().map(|(fix, _)| fix.marker as usize);
-    let markers = screen.markers.iter().enumerate().map(|(index, marker)| {
-        let color = if marked.is_none_or(|marked| marked == index) {
-            p.accent
-        } else {
-            p.fg_faint
-        };
-        centered(place(marker, aspect), MARKER).bg(color)
-    });
-    let arrow = fix.and_then(|(fix, distance)| {
-        let from = place(screen.markers.get(fix.marker as usize)?, aspect);
-        let to = place(fix.to.as_ref()?, aspect);
-        Some(arrow(from, to, distance, p))
-    });
+        .child(name);
+    let color = |index: usize| match show {
+        Markers::Plain | Markers::Seen(true) => p.accent,
+        Markers::Move(fix, _) if fix.marker as usize == index => p.accent,
+        Markers::Seen(false) | Markers::Move(..) => p.fg_faint,
+    };
+    let places = || {
+        let markers = screen.markers.iter();
+        markers.map(|marker| place(marker, aspect))
+    };
+    let glow = Rgba {
+        a: 0.35,
+        ..p.accent
+    };
+    let glows = seen
+        .then(|| places().map(move |at| centered(at, GLOW).bg(glow)))
+        .into_iter()
+        .flatten();
+    let markers = places()
+        .enumerate()
+        .map(|(index, at)| centered(at, MARKER).bg(color(index)));
+    let arrow = match show {
+        Markers::Move(fix, distance) => screen
+            .markers
+            .get(fix.marker as usize)
+            .zip(fix.to.as_ref())
+            .map(|(from, to)| arrow(place(from, aspect), place(to, aspect), distance.clone(), p)),
+        Markers::Plain | Markers::Seen(_) => None,
+    };
     div()
         .relative()
         .w_full()
         .aspect_ratio(aspect * (1.0 + 2.0 * MARGIN) / (1.0 + 2.0 * vertical))
         .child(picture)
+        .children(glows)
         .children(markers)
         .children(arrow.into_iter().flatten())
 }

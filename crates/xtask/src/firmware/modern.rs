@@ -132,46 +132,8 @@ pub(crate) fn assemble_lite1(args: &AssembleLite1Args) -> eros::Result<()> {
         .with_context(|| format!("could not write {}", args.trace.display()))?;
     Ok(())
 }
-pub(super) fn assemble_release_lite1(
-    entry: &serde_json::Value,
-    build_dir: &Path,
-    stage2: &[u8],
-    net_core: &[u8],
-) -> eros::Result<()> {
-    let app_a = fs::read(build_dir.join("app-a.bin")).context("missing build/app-a.bin")?;
-    let app_b = fs::read(build_dir.join("app-b.bin")).context("missing build/app-b.bin")?;
-    let stage2_version = entry["files"]["stage2-bootloader"]["version"]
-        .as_str()
-        .context("missing stage2 version")?
-        .parse::<semver::Version>()
-        .context("invalid stage2 version")?;
-    if stage2_version < semver::Version::new(0, 0, 6) {
-        eros::bail!("integrity-header Lite1 images require stage2 0.0.6 or newer");
-    }
-    let images = [
-        (
-            "stage2-bootloader",
-            stage2,
-            Component::Lite1SecureBootloader,
-        ),
-        ("app-a", &*app_a, Component::Lite1SecureApp),
-        ("app-b", &*app_b, Component::Lite1SecureApp),
-        ("net-core", net_core, Component::Lite1SecureNetCore),
-    ];
-    for (key, image, _) in images {
-        let digest = super::FileDigest::of(image);
-        let file = &entry["files"][key];
-        if file["sha256"].as_str() != Some(digest.sha256.as_str())
-            || file["size"].as_u64() != Some(digest.size)
-        {
-            eros::bail!("{key} bytes differ from manifest SHA-256 or size");
-        }
-    }
-    assemble_lite1_containers(build_dir, "release", images)
-}
-
 /// Writes `build/merged.hex` from this checkout's build, wrapping each `.bin` in
-/// an unsigned integrity-header container like a release does.
+/// an unsigned integrity-header container.
 pub(super) fn assemble_local_lite1(build_dir: &Path) -> eros::Result<()> {
     let read = |name: &str| {
         fs::read(build_dir.join(name)).with_context(|| format!("could not read build/{name}"))
@@ -184,7 +146,6 @@ pub(super) fn assemble_local_lite1(build_dir: &Path) -> eros::Result<()> {
     );
     assemble_lite1_containers(
         build_dir,
-        "local",
         [
             (
                 "stage2-bootloader",
@@ -198,11 +159,10 @@ pub(super) fn assemble_local_lite1(build_dir: &Path) -> eros::Result<()> {
     )
 }
 
-/// Writes `<prefix>-<key>.dfu` containers for the four Lite1 images and merges them
+/// Writes `local-<key>.dfu` containers for the four Lite1 images and merges them
 /// with stage1 and the net-core bootloader into `merged.hex`.
 fn assemble_lite1_containers(
     build_dir: &Path,
-    prefix: &str,
     images: [(&str, &[u8], Component); 4],
 ) -> eros::Result<()> {
     for (key, image, component) in images {
@@ -214,10 +174,10 @@ fn assemble_lite1_containers(
         let mut container = Vec::with_capacity(DFU_HEADER_LEN + image.len());
         container.extend_from_slice(&header);
         container.extend_from_slice(image);
-        fs::write(build_dir.join(format!("{prefix}-{key}.dfu")), container)
+        fs::write(build_dir.join(format!("local-{key}.dfu")), container)
             .context("could not write unsigned image container")?;
     }
-    let dfu = |key: &str| build_dir.join(format!("{prefix}-{key}.dfu"));
+    let dfu = |key: &str| build_dir.join(format!("local-{key}.dfu"));
     assemble_lite1(&AssembleLite1Args {
         stage1: build_dir.join("stage1-bootloader.hex"),
         stage1_netboot_hash: build_dir.join("stage1-netcore-bootloader.sha256"),
@@ -229,68 +189,6 @@ fn assemble_lite1_containers(
         output: build_dir.join("merged.hex"),
         trace: build_dir.join("merged.trace"),
     })
-}
-
-/// Writes `build/merged.hex` for legacy ATS Lite from the published stage2 and net core.
-///
-/// Stage1 and the net-core bootloader come from the local build. Every other image is
-/// placed raw at its region origin, as the legacy bootloader keeps payloads without the
-/// DFU header; each is checked against the manifest entry's SHA-256 and size first.
-pub(super) fn assemble_release_legacy(
-    entry: &serde_json::Value,
-    build_dir: &Path,
-    stage2: &[u8],
-    net_core: &[u8],
-) -> eros::Result<()> {
-    let memory_path = crate::cmd::root().join("firmware/memory/memory-atslite.kdl");
-    let memory_text = fs::read_to_string(&memory_path)
-        .with_context(|| format!("could not read {}", memory_path.display()))?;
-    let spec = memory_text
-        .parse::<memory_spec::MemorySpec>()
-        .map_err(|error| eros::error!("invalid legacy memory layout: {error}"))?;
-    let regions = spec.regions();
-    let flash = regions
-        .get("flash")
-        .context("memory map lacks flash regions")?;
-    let net_flash = regions
-        .get("netcore_flash")
-        .context("memory map lacks netcore_flash regions")?;
-    let app_a = fs::read(build_dir.join("app-a.bin")).context("missing build/app-a.bin")?;
-    let app_b = fs::read(build_dir.join("app-b.bin")).context("missing build/app-b.bin")?;
-    let mut bytes = BTreeMap::new();
-    for (name, slot) in [
-        ("stage1-bootloader.hex", region(flash, "stage1_bootloader")?),
-        (
-            "netcore-bootloader.hex",
-            region(net_flash, "netcore_bootloader")?,
-        ),
-    ] {
-        let hex = fs::read_to_string(build_dir.join(name))
-            .with_context(|| format!("missing build/{name}"))?;
-        insert_hex(&mut bytes, slot, &hex)?;
-    }
-    for (key, image, slot) in [
-        (
-            "stage2-bootloader",
-            stage2,
-            region(flash, "stage2_bootloader")?,
-        ),
-        ("app-a", &app_a, region(flash, "app_bank_a")?),
-        ("app-b", &app_b, region(flash, "app_bank_b")?),
-        ("net-core", net_core, region(net_flash, "netcore_primary")?),
-    ] {
-        let digest = super::FileDigest::of(image);
-        let file = &entry["files"][key];
-        if file["sha256"].as_str() != Some(digest.sha256.as_str())
-            || file["size"].as_u64() != Some(digest.size)
-        {
-            eros::bail!("{key} bytes differ from manifest SHA-256 or size");
-        }
-        insert_raw(&mut bytes, slot, image)?;
-    }
-    fs::write(build_dir.join("merged.hex"), write_hex(&bytes))
-        .context("could not write build/merged.hex")?;
-    Ok(())
 }
 
 pub(super) fn region<'a>(
