@@ -8,7 +8,7 @@ use gpui::{
 };
 use odyssey_hub_server_interface::{CalibratedScreen, LookAlike, MarkerMove};
 
-use crate::components::screen_picture::{direction, screen_picture};
+use crate::components::screen_picture::{Markers, direction, screen_picture};
 use crate::components::ui::{self, Button};
 use crate::components::wizard::{Icon, icon};
 use crate::screen_groups::ScreenGroups;
@@ -101,11 +101,18 @@ pub(crate) fn look_alike_card(
                     .flex()
                     .flex_wrap()
                     .gap_4()
-                    .child(picture(screen_picture(like, numbered(like.id), None, p)))
+                    .child(picture(screen_picture(
+                        like,
+                        numbered(like.id),
+                        &Markers::Plain,
+                        p,
+                    )))
                     .child(picture(screen_picture(
                         screen,
                         numbered(screen.id),
-                        fix.map(|fix| (fix, distance(fix.distance_m))),
+                        &fix.map_or(Markers::Plain, |fix| {
+                            Markers::Move(fix, distance(fix.distance_m))
+                        }),
                         p,
                     ))),
             )

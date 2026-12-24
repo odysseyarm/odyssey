@@ -1,19 +1,58 @@
-//! One card of the page: the screens that a tracker can use at once, with how many trackers are on
-//! them and what you can change.
+//! One card of the page: pictures of the screens that a tracker can use at once, the trackers that
+//! aim at them, and a menu with what you can change.
 
+use gpui::component::button::{Button, ButtonVariants as _};
+use gpui::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, Context, Div, FontWeight, IntoElement as _, ParentElement as _, Styled as _, div,
+    Anchor, Context, Div, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
+    StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 use odyssey_hub_server_interface::{ExposureMode, ScreenGroup, ScreenGroupsReply};
 
-use super::ScreensView;
 use super::exposure::describe;
+use super::trackers::{HEIGHT, Tracker, tracker_row};
+use super::{Part, ScreensView};
 use crate::components::marker_power;
+use crate::components::screen_picture::{Markers, screen_picture};
 use crate::components::ui::{self, ButtonKind, button};
+use crate::components::wizard::{Icon, icon};
 use crate::screen_groups::{ScreenGroups, given_name, power_of, screens_of};
 use crate::theme::Palette;
+use crate::views::calibrate::automatic::screens::screen_label;
 use crate::views::moves::done_notice;
+
+const GAP: f32 = 24.0;
+/// Pictures side by side before they wrap.
+const ACROSS: usize = 3;
+/// A form needs this much room.
+const FORM_WIDTH: f32 = 520.0;
+
+/// How wide each of a card's `screens` pictures is. Two cards with two screens each fit side by side.
+fn picture_width(screens: usize, cards: usize) -> f32 {
+    match (screens, cards) {
+        (0 | 1, _) => 360.0,
+        (2, 0 | 1) => 300.0,
+        (2, _) => 190.0,
+        _ => 240.0,
+    }
+}
+
+/// The trackers whose last screen is `screen`.
+fn under(trackers: &[Tracker], screen: u8) -> Vec<Tracker> {
+    let there = |tracker: &&Tracker| tracker.screen == Some(u32::from(screen));
+    trackers.iter().filter(there).cloned().collect()
+}
+
+/// What the menu of a card does.
+#[derive(Clone, Copy)]
+enum Action {
+    /// Starts from the exposure and gain the group has.
+    EditExposure(Option<(u32, u32)>),
+    Check,
+    History(u8),
+    Automatic,
+}
 
 impl ScreensView {
     /// `reply` adds what the selected tracker has seen of the group.
@@ -43,154 +82,271 @@ impl ScreensView {
             && here.is_some_and(|reply| {
                 reply.presets_supported && reply.exposure_mode == ExposureMode::Group as i32
             });
+        let checking = confirms && self.checking == Some(id);
         let detected =
             |screen: &u32| reply.is_some_and(|reply| reply.detected_screens.contains(screen));
-        let power = marker_power::name(power_of(group));
-        let summary = match preset {
-            Some((exposure_us, gain)) => format!("{power} · {}", describe(exposure_us, gain)),
-            None => format!("{power} · No shared exposure yet"),
+
+        let screens = screens_of(group);
+        let trackers = self.trackers_on(group, cx);
+        let across = screens.len().clamp(1, ACROSS);
+        let width = picture_width(screens.len(), self.groups.read(cx).groups().len());
+        let pictures = width.mul_add(across as f32, GAP * (across - 1) as f32);
+        let room = if self.editing_exposure == Some(id) {
+            pictures.max(FORM_WIDTH)
+        } else {
+            pictures
         };
-        // A screen that has the card to itself is named by its title.
-        let titled = match screens_of(group)[..] {
-            [screen] if given_name(group).is_none() => Some(screen),
-            _ => None,
-        };
-        let mark = titled.and_then(|screen| self.look_alike_mark(screen, p, cx));
-        let mut card = ui::card(p)
-            .gap_3()
-            .child(
+        // The pictures in the drawing name the screens. A name that someone gave says more.
+        let title = given_name(group)
+            .or(screens.is_empty().then_some(&*group.name))
+            .map(|name| {
                 div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(p.fg_strong)
-                    .child(group.name.clone())
-                    .children(mark),
-            )
-            .child(self.tracker_count(id, p, cx))
-            .child(div().text_sm().text_color(p.fg_muted).child(summary));
-        if group.screen_ids.is_empty() {
-            card = card.child(
-                div()
-                    .text_sm()
-                    .text_color(p.fg_muted)
-                    .child("No screens. Trackers can't aim here."),
-            );
-        }
-        for screen in screens_of(group) {
-            let status = (confirms && used.contains(&u32::from(screen))).then(|| {
-                if detected(&u32::from(screen)) {
-                    div().text_color(p.success_ink).child("Markers detected")
-                } else {
-                    div().text_color(p.fg_muted).child("Not checked")
-                }
+                    .child(name.to_owned())
             });
-            card = card.child(match self.home_group(screen, cx) {
-                Some(home) if home != id => self.listed_elsewhere(screen, home, status, p, cx),
-                _ => self
-                    .screen_row(screen, titled.is_some(), status, p, cx)
-                    .into_any_element(),
-            });
-        }
-        card = card.children(self.apart_from(group, p, cx));
-        let all_detected = !used.is_empty() && used.iter().all(detected);
-        if confirms && self.checking == Some(id) {
+        // Trackers that aimed at none of these screens yet belong to all of them.
+        let waiting: Vec<Tracker> = trackers
+            .iter()
+            .filter(|tracker| tracker.screen.is_none())
+            .cloned()
+            .collect();
+        // Kept free under each screen, so the card stays as high as it is when a tracker turns to
+        // another one. Until they all have a screen, the ones without have a row of their own.
+        let free = if trackers.is_empty() || !waiting.is_empty() {
+            0.0
+        } else {
+            HEIGHT
+        };
+        let drawn: Vec<Div> = screens
+            .iter()
+            .map(|screen| {
+                let status = (checking && used.contains(&u32::from(*screen))).then(|| {
+                    if detected(&u32::from(*screen)) {
+                        div().text_color(p.success_ink).child("Markers detected")
+                    } else {
+                        div().child("Not checked")
+                    }
+                });
+                self.screen(group, *screen, &trackers, status, p, cx)
+                    .w(px(width))
+                    .child(tracker_row(id, &under(&trackers, *screen), p, cx).min_h(px(free)))
+            })
+            .collect();
+        let mut card = ui::card(p)
+            .gap_4()
+            // The padding and border of a card.
+            .flex_basis(px(room + 42.0))
+            .flex_grow(1.)
+            .min_w_0()
+            .when(screens.len() < 2, |card| card.max_w(px(620.)))
+            .children(title);
+        if checking {
+            let all_detected = !used.is_empty() && used.iter().all(detected);
             card = card.child(div().text_sm().text_color(p.fg_muted).child(if all_detected {
                 "The tracker saw all six markers on every screen. Check again if you change where you play or the room lighting."
             } else {
                 "From where you play, aim at the center of each screen. Keep all six markers in view until it says Markers detected. If a screen stays unchecked, check the wiring, keep sunlight away from the markers, or adjust exposure."
             }));
         }
+        card = if screens.is_empty() {
+            card.child(
+                div()
+                    .text_sm()
+                    .text_color(p.fg_muted)
+                    .child("No screens. Trackers can't aim here."),
+            )
+        } else {
+            card.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_start()
+                    .justify_center()
+                    .gap(px(GAP))
+                    .children(drawn),
+            )
+        };
+        card = card
+            .children((!waiting.is_empty()).then(|| tracker_row(id, &waiting, p, cx)))
+            .children(self.apart_from(group, p, cx));
+        for screen in &screens {
+            if self.home_group(*screen, cx) == Some(id) {
+                card = card.children(self.past(*screen, p, cx));
+            }
+        }
         if self.editing_exposure == Some(id) {
-            return card.child(self.exposure_form(id, p, cx));
+            return card.child(
+                div()
+                    .id(("exposure-form", id as usize))
+                    .anchor_scroll(self.anchor(Part::Exposure(id)))
+                    .child(self.exposure_form(id, p, cx)),
+            );
         }
         let groups = self.groups.read(cx);
         let done = (groups.done_at() == Some(id))
             .then(|| done_notice(&self.groups, p, cx))
             .flatten()
             .map(|done| div().border_t_1().border_color(p.line).pt_3().child(done));
-        card.child(self.actions(group, confirms, preset, p, cx))
+        let menu = self.menu(group, confirms, preset, p, cx);
+        card.children(self.move_here(group, p, cx))
             .children(done)
+            .relative()
+            .child(div().absolute().top_2().right_2().child(menu))
     }
 
-    fn actions(
+    /// A picture of a screen, and which display and marker board it has.
+    fn screen(
+        &self,
+        group: &ScreenGroup,
+        screen: u8,
+        trackers: &[Tracker],
+        status: Option<Div>,
+        p: &Palette,
+        cx: &Context<Self>,
+    ) -> Div {
+        let groups = self.groups.read(cx);
+        let id = u32::from(screen);
+        let seen = under(trackers, screen).iter().any(|tracker| tracker.aiming);
+        let name = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(screen_label(screen))
+            .children(self.look_alike_mark(screen, p, cx));
+        let picture = groups
+            .screen(id)
+            .map(|screen| screen_picture(screen, name, &Markers::Seen(seen), p));
+        let display = self.workspace.read(cx).display_of_screen(screen, cx);
+        let display = display.map(|(index, _)| format!("Display {}", index + 1));
+        let home = self.home_group(screen, cx).filter(|home| *home != group.id);
+        let also = home
+            .and_then(|home| groups.group(home))
+            .map(|home| format!("Also in {}", home.name));
+        div()
+            .max_w_full()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .children(picture)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .text_center()
+                    .text_xs()
+                    .text_color(p.fg_muted)
+                    .children(display)
+                    .children(self.marker_boards(screen, cx))
+                    .children(also)
+                    .children(status),
+            )
+    }
+
+    fn act(&mut self, group: u32, action: Action, window: &mut Window, cx: &mut Context<Self>) {
+        match action {
+            Action::EditExposure(preset) => {
+                self.edit_exposure(group, preset, window, cx);
+                self.opened = Some(Part::Exposure(group));
+            }
+            Action::Check => {
+                self.checking = Some(group);
+                self.groups.update(cx, ScreenGroups::check_screens);
+            }
+            Action::History(screen) => {
+                self.open_histories.insert(screen);
+                self.opened = Some(Part::History(screen));
+            }
+            Action::Automatic => {
+                self.groups
+                    .update(cx, |groups, cx| groups.make_automatic(group, cx));
+            }
+        }
+        cx.notify();
+    }
+
+    fn move_here(&self, group: &ScreenGroup, p: &Palette, cx: &Context<Self>) -> Option<Div> {
+        let id = group.id;
+        let groups = self.groups.read(cx);
+        if group.screen_ids.is_empty() || groups.everyone_in(id) {
+            return None;
+        }
+        let move_all = button(
+            ("screens-move-all", id as usize),
+            "Move all trackers here",
+            ButtonKind::Secondary,
+            p,
+        )
+        .small()
+        .disabled(groups.pending() || self.form_open())
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.groups.update(cx, |groups, cx| groups.move_all(id, cx));
+        }));
+        Some(div().flex().child(move_all))
+    }
+
+    /// What people rarely change, with the markers' power and the exposure at the top.
+    fn menu(
         &self,
         group: &ScreenGroup,
         confirms: bool,
         preset: Option<(u32, u32)>,
         p: &Palette,
-        cx: &mut Context<Self>,
-    ) -> Div {
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
         let id = group.id;
-        let groups = self.groups.read(cx);
-        let busy = groups.pending() || self.form_open();
+        let busy = self.groups.read(cx).pending() || self.form_open();
         let has_screens = !group.screen_ids.is_empty();
-        let move_here = has_screens && !groups.everyone_in(id);
-        let checked = self.checking == Some(id)
-            || groups.tracker().is_some_and(|reply| {
-                group
-                    .screen_ids
-                    .iter()
-                    .any(|screen| reply.detected_screens.contains(screen))
-            });
-        let action = |name: &'static str, label: &'static str, kind: ButtonKind| {
-            button((name, id as usize), label, kind, p)
-                .small()
-                .disabled(busy)
-        };
-        div()
-            .flex()
-            .flex_wrap()
-            .gap_2()
-            .when(move_here, |actions| {
-                actions.child(
-                    action(
-                        "screens-move-all",
-                        "Move all trackers here",
-                        ButtonKind::Secondary,
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.groups.update(cx, |groups, cx| groups.move_all(id, cx));
-                    })),
-                )
-            })
-            .when(confirms, |actions| {
-                actions.child(
-                    action(
-                        "screen-group-check",
-                        if checked { "Check again" } else { "Check" },
-                        ButtonKind::Secondary,
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.checking = Some(id);
-                        this.groups.update(cx, ScreenGroups::check_screens);
-                    })),
-                )
-            })
-            .when(has_screens, |actions| {
-                actions.child(
-                    action("screen-group-exposure", "Edit exposure", ButtonKind::Ghost).on_click(
-                        cx.listener(move |this, _, window, cx| {
-                            this.edit_exposure(id, preset, window, cx);
-                        }),
-                    ),
-                )
-            })
-            .when(!group.automatic, |actions| {
-                let label = if has_screens {
-                    "Switch to automatic"
+        let screens = screens_of(group);
+        let mut items: Vec<(String, Action)> = Vec::new();
+        if has_screens {
+            items.push(("Edit exposure".to_owned(), Action::EditExposure(preset)));
+        }
+        if confirms {
+            items.push(("Check the markers".to_owned(), Action::Check));
+        }
+        for screen in &screens {
+            let corrections = self.workspace.read(cx).corrections.get(screen);
+            if corrections.is_some_and(|corrections| !corrections.is_empty())
+                && self.home_group(*screen, cx) == Some(id)
+            {
+                let label = if screens.len() == 1 {
+                    "History".to_owned()
                 } else {
-                    "Remove"
+                    format!("History of {}", screen_label(*screen))
                 };
-                actions.child(
-                    action("screen-group-automatic", label, ButtonKind::Ghost).on_click(
-                        cx.listener(move |this, _, _, cx| {
-                            this.groups
-                                .update(cx, |groups, cx| groups.make_automatic(id, cx));
+                items.push((label, Action::History(*screen)));
+            }
+        }
+        if !group.automatic {
+            let label = if has_screens {
+                "Switch to automatic"
+            } else {
+                "Remove"
+            };
+            items.push((label.to_owned(), Action::Automatic));
+        }
+        let power = marker_power::name(power_of(group));
+        let summary = match preset {
+            Some((exposure_us, gain)) => format!("{power} · {}", describe(exposure_us, gain)),
+            None => format!("{power} · No shared exposure yet"),
+        };
+        let view = cx.entity();
+        Button::new(("screen-menu", id as usize))
+            .ghost()
+            .accessibility_label(format!("More for {}", group.name))
+            .child(icon(Icon::More, 20.0, p.fg_muted))
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, _| {
+                let menu = menu.label(summary.clone()).separator();
+                items.iter().fold(menu, |menu, (label, action)| {
+                    let action = *action;
+                    menu.item(PopupMenuItem::new(label.clone()).disabled(busy).on_click(
+                        window.listener_for(&view, move |this, _, window, cx| {
+                            this.act(id, action, window, cx);
                         }),
-                    ),
-                )
+                    ))
+                })
             })
     }
 
@@ -236,23 +392,6 @@ impl ScreensView {
                 .child(text)
                 .children(same),
         )
-    }
-
-    /// A screen another group already shows in full.
-    fn listed_elsewhere(
-        &self,
-        screen: u8,
-        home: u32,
-        status: Option<Div>,
-        p: &Palette,
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        let home = self.groups.read(cx).group(home);
-        let shown_in = home.map(|home| div().child(format!("Also in {}", home.name)));
-        div()
-            .text_sm()
-            .child(self.screen_title(screen, false, status.into_iter().chain(shown_in), p, cx))
-            .into_any_element()
     }
 }
 

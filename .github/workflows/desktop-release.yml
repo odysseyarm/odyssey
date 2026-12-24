@@ -28,6 +28,7 @@ on:
       - THIRD_PARTY_NOTICES.txt
       - LICENSE
       - .github/workflows/desktop-release.yml
+      - .github/workflows/desktop-deps.yml
       - .github/scripts/windows-*.ps1
       - .github/actions/setup-nix/**
       - .github/actions/push-cache/**
@@ -41,9 +42,11 @@ on:
 permissions:
   contents: read
 
-# Serialize publication so an older build cannot replace a newer Nightly.
+# A new commit on master replaces a Nightly that is still building. Once publishing starts it
+# runs to its end (see github-release), and the new run waits for it. Other runs only queue.
 concurrency:
   group: desktop-release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' }}
 
 jobs:
   check-version:
@@ -121,8 +124,11 @@ jobs:
           private-signing-key: ${{ secrets.PRIVATE_CACHE_SIGNING_KEY }}
           private-access-key-id: ${{ secrets.PRIVATE_CACHE_ACCESS_KEY_ID }}
           private-secret-access-key: ${{ secrets.PRIVATE_CACHE_SECRET_ACCESS_KEY }}
-      - name: Build Nightly SWD images
-        if: needs.check-version.outputs.release_type == 'nightly'
+      # The website's manufacturing page makes each unit's file from this ZIP, so Stable needs it too.
+      # Keep the ZIP name and the names inside it in step with src/lib/unit-file.ts there.
+      # The symbols ZIP holds the ELF of every image in this release. Decoding logs and crash
+      # addresses from a unit needs the ELF its firmware came from.
+      - name: Build SWD images and symbols
         run: |
           set -euo pipefail
           mkdir swd
@@ -130,19 +136,51 @@ jobs:
             out=$(nix build --impure -L --no-link --print-out-paths ".#firmware-$board-images")
             test -s "$out/merged.hex"
             cp "$out/merged.hex" "swd/$board-merged.hex"
+            mkdir -p "symbols/$board"
+            cp "$out"/*.elf "symbols/$board/"
+          done
+          mkdir symbols/dongle
+          for crate in dongle-fw dongle-bootloader; do
+            out=$(nix build --impure -L --no-link --print-out-paths ".#firmware-$crate")
+            cp "$out/firmware/$crate/target/thumbv7em-none-eabihf/release/$crate" "symbols/dongle/$crate.elf"
           done
           zip -j "Odyssey-$VERSION-swd.zip" swd/*.hex
           unzip -t "Odyssey-$VERSION-swd.zip"
+          (cd symbols && zip -r "../Odyssey-$VERSION-symbols.zip" .)
+          unzip -t "Odyssey-$VERSION-symbols.zip"
       - uses: actions/upload-artifact@v6
-        if: needs.check-version.outputs.release_type == 'nightly'
         with:
           name: odyssey-desktop-swd
-          path: Odyssey-${{ env.VERSION }}-swd.zip
+          path: |
+            Odyssey-${{ env.VERSION }}-swd.zip
+            Odyssey-${{ env.VERSION }}-symbols.zip
           if-no-files-found: error
+
+  # Compiling the dependencies does not need the firmware pack, so it does not wait for it.
+  windows-deps:
+    name: Windows dependencies
+    uses: ./.github/workflows/desktop-deps.yml
+    with:
+      layers: .#desktop-windows-deps .#xtask-windows-deps .#cargo-packager-windows
+    secrets: inherit
+
+  appimage-deps:
+    name: AppImage dependencies
+    uses: ./.github/workflows/desktop-deps.yml
+    with:
+      layers: .#desktop-appimage-deps
+    secrets: inherit
+
+  nixos-deps:
+    name: NixOS dependencies
+    uses: ./.github/workflows/desktop-deps.yml
+    with:
+      layers: .#desktop-nixos-deps
+    secrets: inherit
 
   windows-build:
     name: Cross-build Windows executables
-    needs: [check-version, firmware-pack]
+    needs: [check-version, firmware-pack, windows-deps]
     runs-on: ubuntu-latest
     env:
       VERSION: ${{ needs.check-version.outputs.version }}
@@ -155,18 +193,6 @@ jobs:
       - uses: ./.github/actions/setup-nix
         with:
           signing-key: ${{ secrets.NIX_SIGNING_KEY }}
-          private-signing-key: ${{ secrets.PRIVATE_CACHE_SIGNING_KEY }}
-          private-access-key-id: ${{ secrets.PRIVATE_CACHE_ACCESS_KEY_ID }}
-          private-secret-access-key: ${{ secrets.PRIVATE_CACHE_SECRET_ACCESS_KEY }}
-      - name: Build Windows dependency layers and cargo-packager
-        id: layers
-        run: bash .github/actions/push-cache/build-layers.sh .#desktop-windows-deps .#xtask-windows-deps .#cargo-packager-windows
-      - name: Cache new Windows dependency layers and cargo-packager privately
-        if: steps.layers.outputs.built != ''
-        continue-on-error: true
-        uses: ./.github/actions/push-cache
-        with:
-          private-builds: ${{ steps.layers.outputs.built }}
           private-signing-key: ${{ secrets.PRIVATE_CACHE_SIGNING_KEY }}
           private-access-key-id: ${{ secrets.PRIVATE_CACHE_ACCESS_KEY_ID }}
           private-secret-access-key: ${{ secrets.PRIVATE_CACHE_SECRET_ACCESS_KEY }}
@@ -349,7 +375,7 @@ jobs:
 
   appimage:
     name: Bundle AppImage
-    needs: [check-version, firmware-pack]
+    needs: [check-version, firmware-pack, appimage-deps]
     runs-on: ubuntu-latest
     env:
       VERSION: ${{ needs.check-version.outputs.version }}
@@ -362,18 +388,6 @@ jobs:
       - uses: ./.github/actions/setup-nix
         with:
           signing-key: ${{ secrets.NIX_SIGNING_KEY }}
-          private-signing-key: ${{ secrets.PRIVATE_CACHE_SIGNING_KEY }}
-          private-access-key-id: ${{ secrets.PRIVATE_CACHE_ACCESS_KEY_ID }}
-          private-secret-access-key: ${{ secrets.PRIVATE_CACHE_SECRET_ACCESS_KEY }}
-      - name: Build AppImage dependency layer
-        id: layers
-        run: bash .github/actions/push-cache/build-layers.sh .#desktop-appimage-deps
-      - name: Cache new AppImage dependency layer privately
-        if: steps.layers.outputs.built != ''
-        continue-on-error: true
-        uses: ./.github/actions/push-cache
-        with:
-          private-builds: ${{ steps.layers.outputs.built }}
           private-signing-key: ${{ secrets.PRIVATE_CACHE_SIGNING_KEY }}
           private-access-key-id: ${{ secrets.PRIVATE_CACHE_ACCESS_KEY_ID }}
           private-secret-access-key: ${{ secrets.PRIVATE_CACHE_SECRET_ACCESS_KEY }}
@@ -402,7 +416,7 @@ jobs:
 
   nixos-prebuilt:
     name: Build and cache NixOS desktop
-    needs: [check-version, firmware-pack]
+    needs: [check-version, firmware-pack, nixos-deps]
     runs-on: ubuntu-latest
     env:
       VERSION: ${{ needs.check-version.outputs.version }}
@@ -416,18 +430,6 @@ jobs:
       - uses: ./.github/actions/setup-nix
         with:
           signing-key: ${{ secrets.NIX_SIGNING_KEY }}
-          private-signing-key: ${{ secrets.PRIVATE_CACHE_SIGNING_KEY }}
-          private-access-key-id: ${{ secrets.PRIVATE_CACHE_ACCESS_KEY_ID }}
-          private-secret-access-key: ${{ secrets.PRIVATE_CACHE_SECRET_ACCESS_KEY }}
-      - name: Build NixOS dependency layer
-        id: layers
-        run: bash .github/actions/push-cache/build-layers.sh .#desktop-nixos-deps
-      - name: Cache new NixOS dependency layer privately
-        if: steps.layers.outputs.built != ''
-        continue-on-error: true
-        uses: ./.github/actions/push-cache
-        with:
-          private-builds: ${{ steps.layers.outputs.built }}
           private-signing-key: ${{ secrets.PRIVATE_CACHE_SIGNING_KEY }}
           private-access-key-id: ${{ secrets.PRIVATE_CACHE_ACCESS_KEY_ID }}
           private-secret-access-key: ${{ secrets.PRIVATE_CACHE_SECRET_ACCESS_KEY }}
@@ -457,7 +459,12 @@ jobs:
     runs-on: ubuntu-latest
     needs: [check-version, firmware-pack, bundle, windows-ui-smoke, appimage, nixos-prebuilt]
     # Only master may replace the rolling Nightly release; other branches build and test without publishing.
-    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish_release && github.ref == 'refs/heads/master')
+    # always() keeps a cancelled run publishing once it has started, so a Nightly is never half replaced.
+    if: >-
+      always() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') &&
+      !contains(needs.*.result, 'skipped') &&
+      (github.event_name == 'push' ||
+       (github.event_name == 'workflow_dispatch' && inputs.publish_release && github.ref == 'refs/heads/master'))
     permissions:
       contents: write
     env:
@@ -466,6 +473,10 @@ jobs:
       RELEASE_TAG: ${{ needs.check-version.outputs.release_tag }}
     steps:
       - uses: actions/checkout@v5
+        # The release notes compare changelogs with the last Stable tag.
+        with:
+          fetch-depth: 0
+          filter: blob:none
       - uses: actions/download-artifact@v6
         with:
           name: odyssey-desktop-msi
@@ -476,7 +487,6 @@ jobs:
         with:
           name: odyssey-desktop-nixos-store-path
       - uses: actions/download-artifact@v6
-        if: env.RELEASE_TYPE == 'nightly'
         with:
           name: odyssey-desktop-swd
       - name: Prepare release notes
@@ -486,13 +496,13 @@ jobs:
           NOTES: Windows installers, a Linux AppImage, and a NixOS prebuilt package.
         run: |
           if [ "$RELEASE_TYPE" = nightly ]; then
-            python3 .github/scripts/release-notes.py crates/odyssey-desktop/CHANGELOG.md Unreleased > changelog-notes.md
+            python3 .github/scripts/desktop-release-notes.py "$VERSION" --nightly > changelog-notes.md
             printf 'Nightly build %s includes %s\n\n' "$VERSION" "$NOTES" > release-notes.md
-            printf '%s\n\n' 'The SWD ZIP holds full images for ATS Lite1, legacy ATS Lite, and the marker control board. Flash only the one for your board. It replaces the bootloader and can wipe settings and bonds, so units that are already provisioned should update through Desktop instead.' >> release-notes.md
           else
-            python3 .github/scripts/release-notes.py crates/odyssey-desktop/CHANGELOG.md "$VERSION" > changelog-notes.md
+            python3 .github/scripts/desktop-release-notes.py "$VERSION" > changelog-notes.md
             printf 'Odyssey %s includes %s\n\n' "$VERSION" "$NOTES" > release-notes.md
           fi
+          printf '%s\n\n' 'The SWD ZIP holds full images for ATS Lite1, legacy ATS Lite, and the marker control board. Flash only the one for your board. It replaces the bootloader and can wipe settings and bonds, so units that are already provisioned should update through Desktop instead. The symbols ZIP is for developers.' >> release-notes.md
           cat >> release-notes.md <<'WINDOWS'
           ### Windows installers
 
@@ -513,9 +523,10 @@ jobs:
             "Odyssey-$VERSION-win-x64-full.msi"
             "Odyssey-$VERSION-x86_64.AppImage"
             "odyssey-desktop-nixos-store-path.txt"
+            "Odyssey-$VERSION-swd.zip"
+            "Odyssey-$VERSION-symbols.zip"
           )
           if [ "$RELEASE_TYPE" = nightly ]; then
-            assets+=("Odyssey-$VERSION-swd.zip")
             # A new release gets a fresh publish date, and creating the tag avoids the refusal to
             # move it past a workflow change. The draft holds the uploads, so the tag URL is
             # missing only between the delete and the publish.
@@ -548,6 +559,7 @@ jobs:
     name: Publish Desktop update manifest
     runs-on: ubuntu-latest
     needs: [check-version, github-release]
+    if: always() && needs.github-release.result == 'success'
     steps:
       - name: Publish the channel pointer to R2
         env:
@@ -570,6 +582,7 @@ jobs:
     name: Publish Nix channels
     runs-on: ubuntu-latest
     needs: [check-version, github-release]
+    if: always() && needs.github-release.result == 'success'
     # Stable tags and master builds queue separately, so both can reach this job at once;
     # one shared group makes each publish clone odyssey-nix only after the previous one pushed.
     concurrency:

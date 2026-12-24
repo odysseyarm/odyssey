@@ -131,16 +131,17 @@ let
     path = ../crates/odyssey-common/src;
     name = "odyssey-common-source";
   };
+  copyCommonSource = ''
+    rm -rf "$out/crates/odyssey-common/src"
+    cp -r ${commonSource} "$out/crates/odyssey-common/src"
+    chmod -R u+w "$out/crates/odyssey-common/src"
+  '';
   host-lint-deps = crane.buildDepsOnly (
     (removeAttrs lintArgs [ "src" ])
     // {
       dummySrc = crane.mkDummySrc {
-        inherit (lintArgs) src;
-        extraDummyScript = ''
-          rm -rf "$out/crates/odyssey-common/src"
-          cp -r ${commonSource} "$out/crates/odyssey-common/src"
-          chmod -R u+w "$out/crates/odyssey-common/src"
-        '';
+        src = common.workspaceSource common.hostCrates;
+        extraDummyScript = copyCommonSource;
       };
       doCheck = false;
       buildPhaseCargoCommand = "cargo check --release ${lintFlags}";
@@ -167,18 +168,13 @@ let
       '';
     };
   depsOnly =
-    args: extraScript: command:
+    crates: args: extraDummyScript: command:
     crane.buildDepsOnly (
       (removeAttrs args [ "src" ])
       // {
         dummySrc = crane.mkDummySrc {
-          inherit (args) src;
-          extraDummyScript = ''
-            rm -rf "$out/crates/odyssey-common/src"
-            cp -r ${commonSource} "$out/crates/odyssey-common/src"
-            chmod -R u+w "$out/crates/odyssey-common/src"
-            ${extraScript}
-          '';
+          inherit extraDummyScript;
+          src = common.workspaceSource crates;
         };
         doCheck = false;
         buildPhaseCargoCommand = command;
@@ -194,17 +190,19 @@ let
     workspace = "crates/xtask";
     pname = "odyssey-xtask-check";
   };
-  xtask-deps = depsOnly xtaskArgs ''cp ${xtaskLock} "$out/crates/xtask/Cargo.lock"'' ''
-    cargo check --release --locked --offline --all-targets
-    cargo test --release --locked --offline --no-run
-  '';
+  xtask-deps =
+    depsOnly [ "crates/xtask" ] xtaskArgs ''cp ${xtaskLock} "$out/crates/xtask/Cargo.lock"''
+      ''
+        cargo check --release --locked --offline --all-targets
+        cargo test --release --locked --offline --no-run
+      '';
   protocolArgs = craneArgs {
     workspace = ".";
     pname = "odyssey-postcard-compatibility";
   };
   protocolFeatures = "-p odyssey-protocol -p odyssey-protocol-macros --features odyssey-protocol/schema,odyssey-protocol/minicbor";
   protocolNoStd = "-p odyssey-protocol --no-default-features --features schema,serde-no-std,device,minicbor";
-  protocol-deps = depsOnly protocolArgs "" ''
+  protocol-deps = depsOnly common.hostCrates protocolArgs copyCommonSource ''
     cargo test --release --locked --offline ${protocolFeatures} --lib --tests --no-run
     cargo test --release --locked --offline ${protocolNoStd} --lib --tests --no-run
     cargo check --release --locked --offline ${protocolFeatures} --all-targets

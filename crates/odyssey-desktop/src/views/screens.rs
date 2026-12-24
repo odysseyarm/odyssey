@@ -1,6 +1,8 @@
-//! The Screens page: every calibrated screen, with those that a tracker can use at once on one card,
-//! the trackers there, the exposure they share, and the calibrations each screen had before.
+//! The Screens page: a picture of every calibrated screen, with the trackers under the one they aim
+//! at. Those that a tracker can use at once are on one card. Its menu has the exposure they share and
+//! the calibrations each screen had before.
 
+mod aim;
 mod exposure;
 mod group_card;
 mod history;
@@ -8,21 +10,21 @@ mod trackers;
 
 use std::collections::HashSet;
 
+use aim::Sights;
 use exposure::CurrentExposure;
 use gpui::component::input::InputState;
 use gpui::{
-    AnyElement, AppContext as _, Context, Div, Entity, EventEmitter, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, ScrollAnchor, ScrollHandle, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
+    AnyElement, AppContext as _, Context, Div, Entity, EventEmitter, IntoElement,
+    ParentElement as _, Render, ScrollAnchor, ScrollHandle, Styled as _, Subscription, Task,
+    Window, div,
 };
 use odyssey_hub_common::accessory::AccessoryType;
 
 use crate::components::page::page;
 use crate::components::ui::{self, AlertKind, ButtonKind, button};
 use crate::hub::{Hub, HubHandle};
-use crate::screen_groups::{Changed, ScreenGroups, screens_of};
+use crate::screen_groups::{Changed, ScreenGroups};
 use crate::theme::{Palette, palette};
-use crate::views::calibrate::automatic::screens::screen_label;
 use crate::views::look_alikes::{look_alike_card, numbered, select_display, warning_mark};
 use crate::views::moves::done_notice;
 use crate::workspace::{Workspace, WorkspaceHandle};
@@ -40,10 +42,21 @@ pub(crate) enum ScreensEvent {
 
 impl EventEmitter<ScreensEvent> for ScreensView {}
 
+/// A part of a card that opens below its pictures, where it can be off the page.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Part {
+    /// The earlier calibrations of a screen.
+    History(u8),
+    /// The exposure form of a group.
+    Exposure(u32),
+}
+
 pub(crate) struct ScreensView {
     hub: Entity<Hub>,
     workspace: Entity<Workspace>,
     groups: Entity<ScreenGroups>,
+    /// Which screen each tracker is aiming at.
+    sights: Sights,
     /// The group whose screens are being checked, from the button until the page closes. The camera
     /// confirms screens all the time, but the person only needs the steps while they try it.
     checking: Option<u32>,
@@ -55,10 +68,12 @@ pub(crate) struct ScreensView {
     exposure: Entity<InputState>,
     gain: Entity<InputState>,
     open_histories: HashSet<u8>,
-    /// The screen another page linked to. The page scrolls to it once it is listed.
-    linked: Option<u8>,
-    linked_row: ScrollAnchor,
+    /// What was just opened, here or by a link from another page. The page scrolls to it once it is
+    /// there.
+    opened: Option<Part>,
+    opened_at: ScrollAnchor,
     scroll: ScrollHandle,
+    _aim: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -85,6 +100,7 @@ impl ScreensView {
             hub,
             workspace,
             groups,
+            sights: Sights::new(),
             checking: None,
             editing_exposure: None,
             current: CurrentExposure::default(),
@@ -92,9 +108,10 @@ impl ScreensView {
             exposure: cx.new(|cx| InputState::new(window, cx)),
             gain: cx.new(|cx| InputState::new(window, cx)),
             open_histories: linked.into_iter().collect(),
-            linked,
-            linked_row: ScrollAnchor::for_handle(scroll.clone()),
+            opened: linked.map(Part::History),
+            opened_at: ScrollAnchor::for_handle(scroll.clone()),
             scroll,
+            _aim: aim::follow_aim(cx),
             _subscriptions: subscriptions,
         }
     }
@@ -112,40 +129,6 @@ impl ScreensView {
         self.close_form();
         self.groups.update(cx, ScreenGroups::clear_error);
         cx.notify();
-    }
-
-    /// A screen's name over its display and `details`. They wrap in their own column, so the row's
-    /// buttons stay beside the name. `titled` leaves out a name that the card has already.
-    fn screen_title(
-        &self,
-        id: u8,
-        titled: bool,
-        details: impl IntoIterator<Item = Div>,
-        p: &Palette,
-        cx: &Context<Self>,
-    ) -> Div {
-        let display = match self.workspace.read(cx).display_of_screen(id, cx) {
-            Some((index, _)) => Some(format!("Display {}", index + 1)),
-            None => titled.then(|| "No connected display".to_owned()),
-        };
-        let name = (!titled).then(|| {
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(screen_label(id))
-                .children(self.look_alike_mark(id, p, cx))
-        });
-        div().flex_1().min_w_0().children(name).child(
-            div()
-                .flex()
-                .flex_wrap()
-                .gap_x_2()
-                .text_xs()
-                .text_color(p.fg_muted)
-                .children(display.map(|display| div().child(display)))
-                .children(details),
-        )
     }
 
     /// The warning on a screen that a tracker can't tell from another one.
@@ -193,42 +176,14 @@ impl ScreensView {
         (!names.is_empty()).then(|| format!("Marker board: {}", names.join(", ")))
     }
 
+    /// Marks `part` as the place to scroll to when it was just opened.
+    fn anchor(&self, part: Part) -> Option<ScrollAnchor> {
+        (self.opened == Some(part)).then(|| self.opened_at.clone())
+    }
+
     /// The first group a screen is in, which shows its calibration history.
     fn home_group(&self, id: u8, cx: &Context<Self>) -> Option<u32> {
         self.groups.read(cx).group_with(id).map(|group| group.id)
-    }
-
-    /// A screen with its display, its marker board, `status` and its earlier calibrations.
-    fn screen_row(
-        &self,
-        id: u8,
-        titled: bool,
-        status: Option<Div>,
-        p: &Palette,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        div()
-            .id(("calibrated-screen", usize::from(id)))
-            .anchor_scroll((self.linked == Some(id)).then(|| self.linked_row.clone()))
-            .flex()
-            .flex_col()
-            .gap_2()
-            .text_sm()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        self.screen_title(id, titled, status, p, cx).children(
-                            self.marker_boards(id, cx)
-                                .map(|boards| div().text_color(p.fg_muted).child(boards)),
-                        ),
-                    )
-                    .child(self.history_button(id, p, cx).flex_none()),
-            )
-            .children(self.restore_notice(id, p, cx))
-            .children(self.history(id, p, cx))
     }
 }
 
@@ -273,9 +228,9 @@ impl Render for ScreensView {
                 let warnings = self.look_alike_cards(p, cx);
                 children.extend(warnings.into_iter().map(IntoElement::into_any_element));
                 children.push(self.groups_section(p, cx).into_any_element());
-                if !screens.is_empty() && self.linked.take().is_some() {
-                    // The row's place is known once this frame is drawn.
-                    self.linked_row.scroll_to(window, cx);
+                if !screens.is_empty() && self.opened.take().is_some() {
+                    // Its place is known once this frame is drawn.
+                    self.opened_at.scroll_to(window, cx);
                     cx.on_next_frame(window, |_, _, cx| cx.notify());
                 }
             }
@@ -285,10 +240,7 @@ impl Render for ScreensView {
             1240.0,
             p,
             "Screens",
-            Some(
-                "Your calibrated screens, and which trackers are on each card. A tracker can aim at every screen on its card, and stays there until you move it."
-                    .into(),
-            ),
+            Some("Aim a tracker at a screen and it lights up here.".into()),
             children,
         )
         .track_scroll(&self.scroll)
@@ -322,25 +274,13 @@ impl ScreensView {
             .flatten();
         let cards: Vec<Div> = groups
             .iter()
-            .map(|group| {
-                // Forms and calibration pictures need more room than a card at rest.
-                let wide = self.editing_exposure == Some(group.id)
-                    || screens_of(group).into_iter().any(|id| {
-                        self.open_histories.contains(&id)
-                            && self.home_group(id, cx) == Some(group.id)
-                    });
-                self.group_card(group, reply.as_ref(), p, cx)
-                    .flex_basis(px(if wide { 560. } else { 340. }))
-                    .flex_grow(1.)
-                    .max_w(px(620.))
-                    .min_w_0()
-            })
+            .map(|group| self.group_card(group, reply.as_ref(), p, cx))
             .collect();
         div()
             .flex()
             .flex_col()
             .gap_3()
-            .children(self.chosen_tracker(p, cx))
+            .children(self.checking.and_then(|_| self.chosen_tracker(p, cx)))
             .children(error.map(|error| ui::alert(AlertKind::Danger, p, error)))
             .children(done.map(|done| ui::card(p).child(done)))
             .child(

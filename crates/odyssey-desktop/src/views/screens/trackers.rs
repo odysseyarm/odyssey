@@ -1,63 +1,191 @@
-//! What Screens says about trackers: how many are on each screen, and which ones need attention.
-//! Devices has the trackers themselves.
+//! The trackers on Screens: each one under the screen it aims at, and which ones need attention.
+//! Devices has their settings.
 
 use std::collections::BTreeSet;
 
-use gpui::{AnyElement, Context, Div, IntoElement as _, ParentElement as _, Styled as _, div};
-use odyssey_hub_server_interface::ExposureMode;
+use gpui::{
+    AnyElement, Context, Div, ElementId, FontWeight, InteractiveElement as _, IntoElement as _,
+    ParentElement as _, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div, px,
+};
+use odyssey_hub_server_interface::{ExposureMode, ScreenGroup};
 
 use super::{ScreensEvent, ScreensView};
 use crate::components::ui::{self, AlertKind, ButtonKind, button};
 use crate::screen_groups::ScreenGroups;
-use crate::theme::Palette;
+use crate::theme::{ART, Palette, RADIUS, RADIUS_SM};
+use crate::views::device_label::format_address;
 use crate::views::name_some;
 
-fn count_label(trackers: usize, custom_exposure: usize) -> String {
-    let count = match trackers {
-        0 => return "No connected trackers".to_owned(),
-        1 => "1 tracker".to_owned(),
-        _ => format!("{trackers} trackers"),
-    };
-    match (trackers, custom_exposure) {
-        (_, 0) => count,
-        (1, _) => format!("{count}, with a custom exposure"),
-        _ => format!("{count}, {custom_exposure} with a custom exposure"),
+/// How many trackers a screen has room for. With more, the last place counts the rest.
+const ROOM: usize = 8;
+const WIDTH: f32 = 112.0;
+/// A tracker with a name of two lines. The room is kept free, so a card stays as high as it is when a
+/// tracker turns to another screen.
+pub(super) const HEIGHT: f32 = 80.0;
+
+/// A tracker as a card shows it.
+#[derive(Clone)]
+pub(super) struct Tracker {
+    pub(super) uuid: [u8; 6],
+    name: String,
+    /// The last of the card's screens that it aimed at.
+    pub(super) screen: Option<u32>,
+    /// Whether it aims at that screen right now.
+    pub(super) aiming: bool,
+    custom_exposure: bool,
+}
+
+/// The trackers there is room for, in their order. The ones that are aiming come before the others,
+/// so the one in your hand is always there.
+fn shown(aiming: &[bool]) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..aiming.len()).collect();
+    if aiming.len() > ROOM {
+        order.sort_by_key(|index| !aiming[*index]);
+        order.truncate(ROOM - 1);
+        order.sort_unstable();
     }
+    order
+}
+
+/// The tracker's body with its lens, which lights up while it aims at a screen.
+fn drawing(aiming: bool, p: &Palette) -> Div {
+    let lens = div()
+        .size(px(18.))
+        .rounded_full()
+        .bg(ART.recess)
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+            div()
+                .size(px(11.))
+                .rounded_full()
+                .bg(if aiming { p.accent } else { ART.glass }),
+        );
+    let body = div()
+        .w(px(40.))
+        .h(px(24.))
+        .rounded(px(RADIUS_SM))
+        .bg(ART.tracker)
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(lens);
+    div()
+        .flex()
+        .flex_col()
+        .items_center()
+        .child(body)
+        .child(div().w(px(20.)).h(px(6.)).rounded_b(px(3.)).bg(ART.screw))
+}
+
+/// These trackers side by side. Selecting one opens its settings on Devices.
+pub(super) fn tracker_row(
+    group: u32,
+    trackers: &[Tracker],
+    p: &Palette,
+    cx: &Context<ScreensView>,
+) -> Div {
+    let aiming: Vec<bool> = trackers.iter().map(|tracker| tracker.aiming).collect();
+    let shown = shown(&aiming);
+    let hidden = trackers.len() - shown.len();
+    let place = |id: ElementId, label: String| {
+        let hover = p.surface_hover;
+        div()
+            .id(id)
+            .test_support()
+            .role(gpui::Role::Button)
+            .aria_label(label)
+            .w(px(WIDTH))
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap_1()
+            .rounded(px(RADIUS))
+            .p_1()
+            .text_xs()
+            .text_center()
+            .cursor_pointer()
+            .tab_index(0)
+            .hover(move |style| style.bg(hover))
+            .focus_visible(move |style| style.bg(hover))
+    };
+    let trackers = shown.into_iter().map(|index| {
+        let tracker = &trackers[index];
+        let (uuid, name) = (tracker.uuid, tracker.name.clone());
+        let label = if tracker.aiming {
+            format!("{name}, aiming here")
+        } else {
+            name.clone()
+        };
+        let id = format!("screen-tracker-{group}-{}", format_address(uuid));
+        place(ElementId::Name(id.into()), label)
+            .child(drawing(tracker.aiming, p))
+            .child(
+                div()
+                    .w_full()
+                    .line_clamp(2)
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(p.fg)
+                    .child(name),
+            )
+            .children(
+                tracker
+                    .custom_exposure
+                    .then(|| div().text_color(p.info_ink).child("Custom exposure")),
+            )
+            .on_click(cx.listener(move |_, _, _, cx| cx.emit(ScreensEvent::Tracker(uuid))))
+    });
+    let more = (hidden > 0).then(|| {
+        place(
+            ElementId::from(("screen-more-trackers", group as usize)),
+            format!("{hidden} more trackers on Devices"),
+        )
+        .h(px(HEIGHT))
+        .justify_center()
+        .border_1()
+        .border_color(p.line_strong)
+        .text_sm()
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(format!("+{hidden}"))
+        .on_click(cx.listener(move |_, _, _, cx| {
+            cx.emit(ScreensEvent::Devices(Some(group)));
+        }))
+    });
+    div()
+        .flex()
+        .flex_wrap()
+        .justify_center()
+        .children(trackers)
+        .children(more)
 }
 
 impl ScreensView {
-    /// How many connected trackers are in `group`, and the way to them on Devices.
-    pub(super) fn tracker_count(&self, group: u32, p: &Palette, cx: &mut Context<Self>) -> Div {
+    /// The connected trackers on `group`, in order of name.
+    pub(super) fn trackers_on(&self, group: &ScreenGroup, cx: &Context<Self>) -> Vec<Tracker> {
         let groups = self.groups.read(cx);
-        let here: Vec<[u8; 6]> = groups.trackers_in(group).collect();
-        let custom = here
-            .iter()
-            .filter(|uuid| groups.exposure_override(**uuid) == Some(ExposureMode::Fixed))
-            .count();
-        // One tracker's settings are the whole answer. More of them need the list.
-        let event = match here[..] {
-            [] => None,
-            [uuid] => Some(ScreensEvent::Tracker(uuid)),
-            _ => Some(ScreensEvent::Devices(Some(group))),
-        };
-        div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_2()
-            .text_sm()
-            .text_color(if here.is_empty() { p.fg_muted } else { p.fg })
-            .child(count_label(here.len(), custom))
-            .children(event.map(|event| {
-                button(
-                    ("screen-group-trackers", group as usize),
-                    "Show on Devices",
-                    ButtonKind::Ghost,
-                    p,
-                )
-                .small()
-                .on_click(cx.listener(move |_, _, _, cx| cx.emit(event)))
-            }))
+        let devices = &self.hub.read(cx).devices;
+        let mut trackers: Vec<Tracker> = groups
+            .trackers_in(group.id)
+            .filter_map(|uuid| {
+                let device = devices.iter().find(|device| device.uuid == uuid)?;
+                let sight = self.sights.get(&uuid);
+                let sight = sight.filter(|sight| group.screen_ids.contains(&sight.screen));
+                Some(Tracker {
+                    uuid,
+                    name: crate::views::device_label_in(device, devices),
+                    // With one screen there is no other place to be.
+                    screen: match group.screen_ids[..] {
+                        [only] => Some(only),
+                        _ => sight.map(|sight| sight.screen),
+                    },
+                    aiming: sight.is_some_and(|sight| sight.now),
+                    custom_exposure: groups.exposure_override(uuid) == Some(ExposureMode::Fixed),
+                })
+            })
+            .collect();
+        trackers.sort_by_cached_key(|tracker| (tracker.name.to_lowercase(), tracker.uuid));
+        trackers
     }
 
     /// Trackers that aim at no screen, whose screen couldn't be read, or that keep one exposure.
@@ -199,18 +327,15 @@ impl ScreensView {
 
 #[cfg(test)]
 mod tests {
-    use super::count_label;
+    use super::{ROOM, shown};
 
     #[test]
-    fn a_screen_counts_its_trackers_and_the_ones_with_a_custom_exposure() {
-        for (trackers, custom, label) in [
-            (0, 0, "No connected trackers"),
-            (1, 0, "1 tracker"),
-            (1, 1, "1 tracker, with a custom exposure"),
-            (12, 0, "12 trackers"),
-            (12, 2, "12 trackers, 2 with a custom exposure"),
-        ] {
-            assert_eq!(count_label(trackers, custom), label);
-        }
+    fn a_tracker_that_is_aiming_is_always_shown() {
+        let mut aiming = vec![false; ROOM];
+        assert_eq!(shown(&aiming), (0..ROOM).collect::<Vec<_>>());
+
+        // The last place counts the ones that are left out.
+        aiming.extend([false, true]);
+        assert_eq!(shown(&aiming), [0, 1, 2, 3, 4, 5, ROOM + 1]);
     }
 }
