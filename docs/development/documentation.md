@@ -31,7 +31,7 @@ it and swap only the nouns. These are the ones the developer pages here use most
 | Entering a bootloader by hand | "Hold down the power button while you plug the board into USB." | [MicroPython](https://micropython.org/download/RPI_PICO/), [Adafruit](https://github.com/adafruit/Adafruit_nRF52_Bootloader/blob/master/README.md) |
 | A timed button hold | "Press and hold the power button for 10 seconds, until the LED flashes white four times." | [Apple](https://support.apple.com/118576) |
 | Troubleshooting opener | "When you work with the dongle, you might encounter the following issues." | [GitLab](https://gitlab.com/gitlab-org/gitlab/-/blob/master/doc/development/documentation/topic_types/troubleshooting.md) |
-| A release that must stay | "Do not delete a published bootloader release. Factory images are assembled from it." | Odyssey's own |
+| A release that must stay | "Do not delete the firmware releases published before Desktop 0.7.6. Desktop 0.7.5 and older download their firmware from them." | Odyssey's own |
 
 ## Rust API documentation
 

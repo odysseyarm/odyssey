@@ -47,8 +47,7 @@ pub(crate) const EVERY_BOOTLOADER: semver::Version = semver::Version::new(0, 0, 
 
 pub(super) struct Board {
     pub(super) name: &'static str,
-    /// Relative to the repository root. `build/`, `dist-bootloader/` and
-    /// `dist-netcore/` are created inside it.
+    /// Relative to the repository root. `build/` is created inside it.
     pub(super) dir: &'static str,
     pub(super) chip: &'static str,
     pub(super) app: Crate,
@@ -78,8 +77,6 @@ pub(super) struct DualCore {
     pub(super) net_core: Crate,
     /// The manifest device key, which also prefixes every release tag.
     pub(super) device: &'static str,
-    /// The product name in release titles and notes.
-    pub(super) product: &'static str,
 }
 
 /// How `flash` and its variants write the built images.
@@ -176,7 +173,6 @@ pub(super) const LITE1: Board = Board {
         netcore_bootloader: LITE1_NETCORE_BOOTLOADER,
         net_core: LITE1_NET_CORE,
         device: "atslite1",
-        product: "ATS Lite 1",
     }),
     flash: Flash::MergedErasingPages,
     clean: &[
@@ -239,7 +235,6 @@ pub(super) const LEGACY_ATSLITE: Board = Board {
             CONFIGURED_RELEASE,
         ),
         device: "legacy-atslite1",
-        product: "Legacy ATS Lite",
     }),
     flash: Flash::MergedErasingPages,
     clean: &[&LEGACY_ATSLITE_APP, &LEGACY_ATSLITE_BOOTLOADER],

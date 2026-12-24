@@ -5,16 +5,15 @@
 //! its lock file or in its memory map differs between its newest tag and HEAD.
 //! That errs toward bumping: a comment-only edit in a shared crate counts.
 //!
-//! Odyssey Desktop installs the firmware built from its own commit, so a
-//! firmware release reaches users only through a Desktop release.
+//! Odyssey Desktop installs the firmware built from its own commit, so firmware
+//! gets a version, a changelog and a tag but no GitHub release of its own. The
+//! Desktop release carries its images and lists its changes.
 
 use std::collections::BTreeSet;
-use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::LazyLock;
-use std::time::{Duration, Instant};
 
 use camino::Utf8Path;
 use eros::Context as _;
@@ -22,12 +21,8 @@ use pure_release::{Fact, Layout, Refusal, Regressed, State};
 use serde_json::Value;
 
 use crate::cmd;
-use crate::firmware::{self, Task};
 
 const DESKTOP: &str = "odyssey-desktop";
-const RELEASE_POLL: Duration = Duration::from_secs(20);
-/// The slowest workflow a later step waits on is a firmware Nix build from a cold cache.
-const RELEASE_TIMEOUT: Duration = Duration::from_mins(45);
 
 #[derive(clap::Subcommand)]
 pub(crate) enum Cmd {
@@ -41,9 +36,8 @@ pub(crate) enum Cmd {
     /// raised only by name: releasing one reflashes every unit's bootloader.
     /// Cargo versions are raised by cargo-release. Review minor or major changes separately.
     Bump { components: Vec<String> },
-    /// Publish each component whose source is ahead of its tag: net cores and
-    /// bootloaders first, then the firmware that carries them, then Desktop
-    /// and the SDKs.
+    /// Tag each component whose source is ahead of its tag: firmware first, then
+    /// Desktop and the SDKs, whose workflows build and publish them.
     ///
     /// Needs a clean tree on a commit merged into master.
     Publish {
@@ -69,31 +63,12 @@ pub(crate) fn run(command: Cmd) -> eros::Result<()> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum AtsLite {
-    Lite1,
-    Legacy,
-}
-
-impl AtsLite {
-    fn cmd(self, task: Task) -> firmware::Cmd {
-        match self {
-            Self::Lite1 => firmware::Cmd::Lite1(task),
-            Self::Legacy => firmware::Cmd::LegacyAtslite(task),
-        }
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Role {
     /// Pushing the tag is the release: a workflow builds and publishes.
     Workflow,
-    /// A workflow publishes the packages.
-    Dongle,
-    Marker,
-    /// Built and published here, with its factory image.
-    App(AtsLite),
-    /// A bootloader or net-core `SemVer` release delivered as
-    /// `file` of its carrier application.
+    /// Firmware that Desktop carries. The tag only marks its commit.
+    Firmware,
+    /// A bootloader or net core delivered as `file` of its carrier application.
     Part {
         app: &'static str,
         file: &'static str,
@@ -158,7 +133,7 @@ const COMPONENTS: [Component; COMPONENT_COUNT] = [
             LITE1_MEMORY,
         )
     },
-    component("atslite1", "firmware/lite1", Role::App(AtsLite::Lite1)),
+    component("atslite1", "firmware/lite1", Role::Firmware),
     part(
         "legacy-atslite1-netcore",
         "firmware/legacy-atslite-net-core",
@@ -176,18 +151,14 @@ const COMPONENTS: [Component; COMPONENT_COUNT] = [
             LEGACY_MEMORY,
         )
     },
-    component(
-        "legacy-atslite1",
-        "firmware/legacy-atslite",
-        Role::App(AtsLite::Legacy),
-    ),
-    component("dongle", "firmware/dongle-fw", Role::Dongle),
+    component("legacy-atslite1", "firmware/legacy-atslite", Role::Firmware),
+    component("dongle", "firmware/dongle-fw", Role::Firmware),
     Component {
         extra: &["firmware/memory/memory-marker-control-board.kdl"],
         ..component(
             "marker-control-board",
             "firmware/marker-control-board",
-            Role::Marker,
+            Role::Firmware,
         )
     },
     component(DESKTOP, "crates/odyssey-desktop", Role::Workflow),
@@ -465,7 +436,7 @@ static INSIDE: LazyLock<Vec<Vec<usize>>> = LazyLock::new(|| {
         .iter()
         .map(|component| match component.role {
             Role::Part { app, .. } => vec![position(app)],
-            Role::App(_) | Role::Dongle | Role::Marker => vec![position(DESKTOP)],
+            Role::Firmware => vec![position(DESKTOP)],
             Role::Workflow => Vec::new(),
         })
         .collect()
@@ -555,8 +526,9 @@ fn print(plan: &Plan) {
 
 fn bump(names: &[String]) -> eros::Result<()> {
     let plan = plan()?;
-    let raise_these = match Plan::named(names)? {
-        Some(named) => plan.rules.bump_only(&named),
+    let named = Plan::named(names)?;
+    let raise_these = match &named {
+        Some(named) => plan.rules.bump_only(named),
         None => plan.rules.bump(),
     };
     let targets: Vec<&Row> = raise_these
@@ -564,11 +536,22 @@ fn bump(names: &[String]) -> eros::Result<()> {
         .iter()
         .map(|&index| &plan.rows[index])
         .collect();
-    if targets.is_empty() {
+    // Raised earlier, but the changelog still lists its changes as pending.
+    let mut undated = Vec::new();
+    for (index, row) in plan.rows.iter().enumerate() {
+        if row.state == State::Ready
+            && named.as_ref().is_none_or(|named| named.contains(&index))
+            && !raise_these.as_slice().contains(&index)
+            && !has_section(row)?
+        {
+            undated.push(row);
+        }
+    }
+    if targets.is_empty() && undated.is_empty() {
         println!("Nothing to bump");
         return Ok(());
     }
-    for row in &targets {
+    for row in targets.iter().chain(&undated) {
         if changelog(row.component.dir, "Unreleased")?.is_empty() {
             eros::bail!(
                 "{}/CHANGELOG.md has no Unreleased entries: describe this release before bumping",
@@ -579,12 +562,22 @@ fn bump(names: &[String]) -> eros::Result<()> {
     cmd::output(cmd::at(".", "cargo").args(["release", "--version"]))
         .context("cargo-release is required; enter the default Nix development shell")?;
     for row in targets {
-        let next = raise(row)?;
+        cargo_release(row, &["version", "patch"])?;
+        cargo_release(row, &["replace"])?;
+        let next = source_version(row.component)?;
         println!(
             "{}: {} -> {}",
             row.component.name,
             dotted(&row.source),
             dotted(&next)
+        );
+    }
+    for row in undated {
+        cargo_release(row, &["replace"])?;
+        println!(
+            "{}: dated the changelog section for {}",
+            row.component.name,
+            dotted(&row.source)
         );
     }
     println!(
@@ -593,23 +586,35 @@ fn bump(names: &[String]) -> eros::Result<()> {
     Ok(())
 }
 
-fn raise(row: &Row) -> eros::Result<Vec<u64>> {
+/// Whether the changelog has a dated section for the version in the source.
+fn has_section(row: &Row) -> eros::Result<bool> {
+    let path = cmd::root().join(row.component.dir).join("CHANGELOG.md");
+    let text =
+        fs::read_to_string(&path).with_context(|| format!("could not read {}", path.display()))?;
+    Ok(dates(&text, &dotted(&row.source)))
+}
+
+fn dates(changelog: &str, version: &str) -> bool {
+    changelog
+        .lines()
+        .filter_map(|line| line.strip_prefix("## "))
+        .any(|heading| heading.split(" - ").next().map(str::trim) == Some(version))
+}
+
+/// Runs one cargo-release step. `version` raises Cargo.toml; `replace` dates the pending
+/// changelog section with the version now in it.
+fn cargo_release(row: &Row, step: &[&str]) -> eros::Result<()> {
     let dir = cmd::root().join(row.component.dir);
-    // `version` raises Cargo.toml; `replace` dates the pending changelog section with it.
-    for step in [&["version", "patch"][..], &["replace"]] {
-        cmd::run(
-            cmd::at(".", "cargo")
-                .arg("release")
-                .args(step)
-                .arg("--manifest-path")
-                .arg(dir.join("Cargo.toml"))
-                .args(["--package", &row.closure.package, "--config"])
-                .arg(cmd::root().join("release.toml"))
-                .args(["--isolated", "--execute", "--no-confirm"]),
-        )?;
-    }
-    Ok(parse_version(&cmd::package_version(row.component.dir)?)
-        .context("cargo-release produced an unsupported package version")?)
+    cmd::run(
+        cmd::at(".", "cargo")
+            .arg("release")
+            .args(step)
+            .arg("--manifest-path")
+            .arg(dir.join("Cargo.toml"))
+            .args(["--package", &row.closure.package, "--config"])
+            .arg(cmd::root().join("release.toml"))
+            .args(["--isolated", "--execute", "--no-confirm"]),
+    )
 }
 
 fn publish(names: &[String], dry_run: bool) -> eros::Result<()> {
@@ -649,14 +654,21 @@ fn publish(names: &[String], dry_run: bool) -> eros::Result<()> {
             );
         }
     }
-    // Every part is tagged before any is waited on, so their workflows overlap.
+    // Checked for every component first, so a missing section can't stop publishing halfway.
     for row in &targets {
-        if matches!(row.component.role, Role::Part { .. }) && !dry_run {
-            push_tag(&tag_of(row), &head)?;
-        }
+        changelog(row.component.dir, &dotted(&row.source))?;
     }
     for row in &targets {
-        release(row, &targets, &head, dry_run)?;
+        let tag = tag_of(row);
+        if dry_run {
+            println!("would tag {tag} at {head}");
+            continue;
+        }
+        push_tag(&tag, &head)?;
+        match row.component.role {
+            Role::Workflow => println!("Tagged {tag}; its workflow builds and publishes it."),
+            Role::Firmware | Role::Part { .. } => println!("Tagged {tag}"),
+        }
     }
     Ok(())
 }
@@ -665,93 +677,14 @@ fn tag_of(row: &Row) -> String {
     format!("{}-v{}", row.component.name, dotted(&row.source))
 }
 
-fn release(row: &Row, parts: &[&Row], head: &str, dry_run: bool) -> eros::Result<()> {
-    let version = dotted(&row.source);
-    let tag = tag_of(row);
-    if dry_run {
-        changelog(row.component.dir, &version)?;
-        println!("would publish {tag} from {head}");
-        return Ok(());
-    }
-    match row.component.role {
-        Role::Workflow => {
-            push_tag(&tag, head)?;
-            println!("Pushed {tag}; its workflow builds and publishes it.");
-        }
-        Role::Part { .. } => wait_for_release(&tag)?,
-        Role::Dongle | Role::Marker => {
-            push_tag(&tag, head)?;
-            wait_for_release(&tag)?;
-        }
-        Role::App(board) => publish_app(row, parts, board, &tag, &version, head)?,
-    }
-    Ok(())
-}
-
-/// The changelog section a release publishes as its notes. Workflows use the same script.
-pub(crate) fn changelog(dir: &str, version: &str) -> eros::Result<String> {
+/// One version's changelog section. Fails if a released version has none. Workflows use the same script.
+fn changelog(dir: &str, version: &str) -> eros::Result<String> {
     cmd::output(
         cmd::at(".", "python3")
             .arg(cmd::root().join(".github/scripts/release-notes.py"))
             .arg(cmd::root().join(dir).join("CHANGELOG.md"))
             .arg(version),
     )
-}
-
-fn publish_app(
-    row: &Row,
-    parts: &[&Row],
-    board: AtsLite,
-    tag: &str,
-    version: &str,
-    head: &str,
-) -> eros::Result<()> {
-    let device = row.component.name;
-    firmware::run(board.cmd(Task::Build))?;
-    // Stage1 and the network bootloader are not published separately, so the
-    // factory image takes them from the local build. It is assembled from the
-    // published stage2 and net core, so a hex left by the local build must not ship.
-    let build = cmd::root().join(row.component.dir).join("build");
-    for stale in ["merged.hex", "merged.trace"] {
-        let path = build.join(stale);
-        if path.is_file() {
-            fs::remove_file(&path)
-                .with_context(|| format!("could not remove {}", path.display()))?;
-        }
-    }
-    firmware::run(board.cmd(Task::AssembleRelease))?;
-    if !build.join("merged.hex").is_file() {
-        eros::bail!("assemble-release did not write build/merged.hex from the published parts");
-    }
-    let title = format!("{device} v{version}");
-    let mut notes = changelog(row.component.dir, version)?;
-    for part in parts {
-        if matches!(part.component.role, Role::Part { app, .. } if app == device) {
-            let part_version = dotted(&part.source);
-            let section = changelog(part.component.dir, &part_version)?;
-            write!(
-                notes,
-                "\n\n### {} {part_version}\n\n{section}",
-                part.component.name
-            )?;
-        }
-    }
-    let mut assets = vec!["build/app-a.bin", "build/app-b.bin", "build/merged.hex"];
-    if matches!(board, AtsLite::Lite1) {
-        assets.push("build/merged.trace");
-    }
-    cmd::run(
-        cmd::at(row.component.dir, "gh")
-            .args([
-                "release", "create", tag, "--draft", "--target", head, "--title", &title,
-                "--notes", &notes,
-            ])
-            .args(&assets)
-            .arg(cmd::root().join("THIRD_PARTY_NOTICES.txt")),
-    )?;
-    cmd::run(cmd::at(".", "gh").args(["release", "edit", tag, "--draft=false"]))?;
-    println!("Published {tag}");
-    Ok(())
 }
 
 /// Creates the tag on GitHub, which starts the workflow watching for it.
@@ -767,46 +700,6 @@ fn push_tag(tag: &str, commit: &str) -> eros::Result<()> {
         "-f",
         &format!("sha={commit}"),
     ]))
-}
-
-/// Blocks until the tag's workflow has published its release, or has failed.
-fn wait_for_release(tag: &str) -> eros::Result<()> {
-    const FAILED_RUNS: &str = r#".[] | select(.status == "completed" and .conclusion != "success" and .conclusion != "skipped") | .url"#;
-    eprintln!("Waiting for the {tag} workflow to publish");
-    let started = Instant::now();
-    while started.elapsed() < RELEASE_TIMEOUT {
-        std::thread::sleep(RELEASE_POLL);
-        let draft = quiet(
-            "gh",
-            &[
-                "release", "view", tag, "--json", "isDraft", "--jq", ".isDraft",
-            ],
-        );
-        if draft.as_deref() == Some("false") {
-            println!("Published {tag}");
-            return Ok(());
-        }
-        let failed = quiet(
-            "gh",
-            &[
-                "run",
-                "list",
-                "--branch",
-                tag,
-                "--json",
-                "status,conclusion,url",
-                "--jq",
-                FAILED_RUNS,
-            ],
-        );
-        if let Some(run) = failed.filter(|run| !run.is_empty()) {
-            eros::bail!("the workflow for {tag} failed: {run}");
-        }
-    }
-    eros::bail!(
-        "no {tag} release after {} minutes",
-        RELEASE_TIMEOUT.as_secs() / 60
-    )
 }
 
 #[cfg(test)]
@@ -931,12 +824,21 @@ mod tests {
     }
 
     #[test]
+    fn a_pending_section_does_not_date_a_version() {
+        let pending = "# Changelog\n\n## Unreleased - ReleaseDate\n\n- 0.7.6 is next\n";
+        assert!(!dates(pending, "0.7.6"));
+        let dated = "## Unreleased - ReleaseDate\n\n## 0.7.6 - 2027-01-02\n\n- change\n";
+        assert!(dates(dated, "0.7.6"));
+        assert!(!dates(dated, "0.7"));
+    }
+
+    #[test]
     fn the_component_table_is_one_the_proofs_cover() {
         layout().expect("every part is listed before a non-manual application");
     }
 
     #[test]
-    fn a_firmware_release_needs_a_desktop_release_to_reach_users() {
+    fn raised_firmware_needs_a_desktop_release_to_reach_users() {
         let desktop = Plan::index(DESKTOP).unwrap();
         for firmware in [
             "atslite1",

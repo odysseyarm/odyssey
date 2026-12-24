@@ -95,8 +95,6 @@ let
         && builtins.elem name [
           "build"
           "dist"
-          "dist-bootloader"
-          "dist-netcore"
           "target-bank-a"
           "target-bank-b"
         ]
