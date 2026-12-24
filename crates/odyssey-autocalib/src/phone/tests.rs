@@ -45,6 +45,7 @@ struct Scene {
     lamps: Vec<(f64, f64)>,
     /// White spots on the wall and their radii.
     wall_spots: Vec<(f64, f64, f64)>,
+    wall: [f64; 3],
 }
 
 impl Scene {
@@ -57,6 +58,7 @@ impl Scene {
             markers: TOP_AND_BOTTOM.to_vec(),
             lamps: Vec::new(),
             wall_spots: Vec::new(),
+            wall: WALL,
         }
     }
 
@@ -92,7 +94,7 @@ impl Scene {
         if self.wall_spots.iter().any(on_spot) {
             return [250.0; 3];
         }
-        WALL
+        self.wall
     }
 
     /// Whether the screen is white at `(x, y)`.
@@ -264,6 +266,45 @@ fn a_room_full_of_bright_spots_does_not_hide_the_screen() {
     }
     let (screen, _) = find(&scene, &view(0.0));
     assert_eq!(screen.quality.matched, scene.pattern.shown_dots());
+}
+
+/// Specks closer to the corner dots than the next dots are.
+#[test]
+fn specks_around_the_corner_dots_do_not_hide_the_screen() {
+    let mut scene = Scene::new();
+    scene.markers.clear();
+    let spots = [
+        (-0.03, 0.0),
+        (0.0, -0.03),
+        (-0.03, 0.06),
+        (0.06, -0.03),
+        (-0.03, -0.03),
+    ];
+    for (x, y) in [(0.0, 0.0), (ASPECT, 0.0), (0.0, 1.0)] {
+        let outward = |v: f64, middle: f64| if v > middle { -1.0 } else { 1.0 };
+        let (sx, sy) = (outward(x, ASPECT / 2.0), outward(y, 0.5));
+        let around = spots.map(|(dx, dy)| (x + sx * dx, y + sy * dy, 0.006));
+        scene.wall_spots.extend(around);
+    }
+    let (screen, _) = find(&scene, &view(0.0));
+    assert_eq!(screen.quality.matched, scene.pattern.shown_dots());
+}
+
+/// A light at the very edge of a dark housing, on a wall brighter than half the light.
+#[test]
+fn finds_markers_on_a_bright_wall() {
+    let markers = TOP_AND_BOTTOM.map(|[(x, y), _]| {
+        let side = if x < ASPECT / 2.0 { 1.0 } else { -1.0 };
+        [(x, y), (x + side * 0.035, y)]
+    });
+    let scene = Scene {
+        markers: markers.to_vec(),
+        wall: [205.0, 200.0, 190.0],
+        ..Scene::new()
+    };
+    let view = view(0.2);
+    let (_, lights) = find(&scene, &view);
+    assert_lights(&lights, &scene.markers, &view);
 }
 
 #[test]

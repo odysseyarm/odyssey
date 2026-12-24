@@ -30,6 +30,14 @@ const SCALES: [usize; 6] = [1, 2, 3, 4, 6, 9];
 const MIN_CONTRAST: f64 = 10.0;
 /// The same in units of how much the surroundings vary, so a busy background asks for more.
 const MIN_CONTRAST_TO_NOISE: f64 = 6.0;
+/// Where the surroundings vary more than that, the spot must rise at least this share of its
+/// contrast above their bright parts. A light at the edge of a dark housing on a bright wall
+/// does, and a speck in a pattern does not.
+const MIN_RISE_SHARE: f64 = 0.25;
+/// The same in 8-bit levels, above what the noise of a bright wall reaches.
+const MIN_RISE: f64 = 20.0;
+/// The bright parts of the surroundings are what this share of them stays below.
+const BRIGHT_PART: f64 = 0.9;
 /// The least the surroundings are taken to vary, in 8-bit levels.
 const MIN_NOISE: f64 = 1.0;
 /// The widest a light may be: its own size in meters, and what blur adds in pixels.
@@ -107,7 +115,11 @@ pub fn find_lights(
     let mut lights: Vec<MarkerLight> = spots(&gray, |pixel| on_screen(pixel).is_some())
         .into_iter()
         .filter_map(|spot| {
-            let shape = Shape::measure(image, &gray, spot)?;
+            let shape = Shape::measure(image, &gray, spot, |pixel| {
+                let uv = undistort_pixel(intrinsics, pixel)
+                    .and_then(|pixel| apply_homography(&to_pattern, pixel));
+                uv.is_some_and(|uv| (0.0..=1.0).contains(&uv.x) && (0.0..=1.0).contains(&uv.y))
+            })?;
             let place = on_screen(shape.center)?;
             let px_per_m =
                 screen_height_px(homography, Point2::new(place.x / aspect, place.y))? / height_m;
@@ -117,7 +129,7 @@ pub fn find_lights(
                 on_screen: place,
                 diameter_px: shape.diameter,
                 contrast: shape.contrast,
-                flux: (shape.sum / (px_per_m * px_per_m)).ln(),
+                flux: (shape.flux / (px_per_m * px_per_m)).ln(),
                 tint: shape.tint,
             })
         })
@@ -276,15 +288,22 @@ struct Shape {
     center: Point2<f64>,
     diameter: f64,
     contrast: f64,
-    /// Sum over its pixels of what it adds to the surroundings.
-    sum: f64,
+    /// Its brightness times its area, which come out the same whether the light sits on a dark
+    /// housing or partly on a bright wall.
+    flux: f64,
     tint: [f64; 2],
 }
 
 impl Shape {
     /// Measures `spot` against the pixels around it, or `None` if it is not a small round
-    /// light.
-    fn measure(image: &RgbImage, gray: &Gray, spot: Spot) -> Option<Self> {
+    /// light. `in_picture` tells which pixels show the picture, whose bright border says nothing
+    /// about a light beside it.
+    fn measure(
+        image: &RgbImage,
+        gray: &Gray,
+        spot: Spot,
+        in_picture: impl Fn(Point2<f64>) -> bool,
+    ) -> Option<Self> {
         let inner = 2 * spot.half + 1;
         let outer = 2 * inner + 1;
         let window = |half: usize| {
@@ -297,9 +316,20 @@ impl Shape {
         };
 
         // The surroundings: a ring outside the light.
-        let ring: Vec<(usize, usize)> = window(outer)
+        let whole_ring: Vec<(usize, usize)> = window(outer)
             .filter(|&p| (inner as f64..=outer as f64).contains(&offset(p).norm()))
             .collect();
+        let beside: Vec<(usize, usize)> = whole_ring
+            .iter()
+            .copied()
+            .filter(|&(x, y)| !in_picture(Point2::new(x as f64, y as f64)))
+            .collect();
+        // A marker in front of the glass can be all in front of the picture.
+        let ring = if 4 * beside.len() < whole_ring.len() {
+            whole_ring
+        } else {
+            beside
+        };
         let mut levels: Vec<f64> = ring.iter().map(|&(x, y)| gray.at(x, y)).collect();
         let background = median(&mut levels)?;
         let mut spreads: Vec<f64> = levels.iter().map(|l| (l - background).abs()).collect();
@@ -309,14 +339,22 @@ impl Shape {
             .map(|(x, y)| gray.at(x, y))
             .fold(0.0, f64::max);
         let contrast = peak - background;
-        if contrast < MIN_CONTRAST || contrast < MIN_CONTRAST_TO_NOISE * noise {
+        let brightest = ((levels.len() - 1) as f64 * BRIGHT_PART) as usize;
+        let bright = *levels.select_nth_unstable_by(brightest, f64::total_cmp).1;
+        let is_busy = contrast < MIN_CONTRAST_TO_NOISE * noise
+            && peak - bright < (MIN_RISE_SHARE * contrast).max(MIN_RISE);
+        if contrast < MIN_CONTRAST || is_busy {
             return None;
         }
 
-        let above_half = lone_area(gray, spot, background + 0.5 * contrast, inner)?;
+        // A bright wall may be brighter than half the light.
+        let level = (background + 0.5 * contrast).max(f64::midpoint(bright, peak));
+        let above_half = lone_area(gray, spot, level, inner)?;
 
-        // The light itself: what rises clearly above the surroundings.
-        let floor = background + (0.1 * contrast).max(2.0 * noise);
+        // The light itself: what rises clearly above the surroundings, bright parts included.
+        let floor = (background + (0.1 * contrast).max(2.0 * noise))
+            .max(bright + 0.1 * (peak - bright))
+            .min(level);
         let disc: Vec<(usize, usize)> = window(inner)
             .filter(|&p| offset(p).norm() <= inner as f64 + 0.5)
             .collect();
@@ -355,18 +393,21 @@ impl Shape {
         let [red, green, blue] = around;
         let around = [red, green, blue].map(|mut levels| median(&mut levels).unwrap_or(0.0));
         let mut color = [0.0; 3];
-        for &(x, y) in &disc {
+        for &(x, y) in disc.iter().filter(|&&(x, y)| gray.at(x, y) > bright) {
             let Rgb(pixel) = image.get_pixel(x as u32, y as u32);
             for ((sum, &level), around) in color.iter_mut().zip(pixel).zip(around) {
                 *sum += f64::from(level) - around;
             }
         }
-        let all = 3.0 * sum;
+        let all: f64 = color.iter().sum();
+        if all <= 0.0 {
+            return None;
+        }
         Some(Self {
             center: Point2::new(spot.x as f64, spot.y as f64) + shift,
             diameter: 2.0 * (above_half / std::f64::consts::PI).sqrt(),
             contrast,
-            sum,
+            flux: sum / (peak - floor) * peak,
             tint: [color[0] - color[1], color[2] - color[1]].map(|c| c / all),
         })
     }
