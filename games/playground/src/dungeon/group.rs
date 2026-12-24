@@ -1,4 +1,4 @@
-//! What the players carry from room to room, up to the jailer.
+//! What the players carry from room to room, up to the last one.
 
 use crate::players::Shooter;
 use crate::rules::Score;
@@ -16,6 +16,8 @@ pub(crate) struct Group {
     pub(super) power: u32,
     /// Locks of the jailer that open by themselves.
     pub(super) keys: u32,
+    /// Prizes that widened the gun lights.
+    pub(super) light: u32,
     /// Fades from 1 to 0 after the group lost a heart.
     pub(crate) wound: f32,
     pub(crate) scores: Vec<Score>,
@@ -28,6 +30,7 @@ impl Default for Group {
             most: HEARTS,
             power: 1,
             keys: 0,
+            light: 0,
             wound: 0.0,
             scores: Vec::new(),
         }
@@ -35,6 +38,11 @@ impl Default for Group {
 }
 
 impl Group {
+    /// The width of the gun lights, as a multiple of the normal one.
+    pub(super) const fn beam(&self) -> f32 {
+        1.0 + 0.3 * self.light as f32
+    }
+
     pub(super) fn heal(&mut self, seconds: f32) {
         self.wound = (self.wound - seconds / WOUND).max(0.0);
     }

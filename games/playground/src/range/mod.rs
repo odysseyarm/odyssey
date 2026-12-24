@@ -535,5 +535,13 @@ fn shine(
         })
         .collect();
     let eye = eye.in_scene();
-    flashlight::shine(&mut commands, &mut lights, eye, ends, LAYER, Screen::Range);
+    flashlight::shine(
+        &mut commands,
+        &mut lights,
+        eye,
+        ends,
+        1.0,
+        LAYER,
+        Screen::Range,
+    );
 }

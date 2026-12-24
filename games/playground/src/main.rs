@@ -1,5 +1,5 @@
 //! Odyssey Playground: small games in a ray-traced lagoon behind the glass of the player's
-//! screen, a dungeon, and a shooting range.
+//! screen, a dungeon, a sewer, and a shooting range.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 

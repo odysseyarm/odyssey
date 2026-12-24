@@ -16,6 +16,9 @@ to pick a game:
   room. When a ring closes around an attacker, shoot it to stop the attack. The group shares
   its hearts, and starts with five. The jailer waits in the last room. Break the three
   locks on its cage, and then shoot its head. The rooms are different in every run.
+- **Sewer** is a run through five dark tunnels, with the same prizes, hearts, and rings as
+  Dungeon. Rats come out of the pipes, roaches crawl on the walls, and worms rise from the
+  water. Shoot a grate to choose the next tunnel. The giant worm waits in the last one.
 - **Range** is an indoor and an outdoor range for practice. It has no score to beat and no
   time limit. See [Shoot on the range](#shoot-on-the-range).
 
@@ -127,8 +130,7 @@ behavior the game follows.
 
 ## Build the models
 
-The scripts in `models/` build the models of the dungeon, and of a sewer game that is not in
-the app yet. [Game assets](../../docs/design/game-assets.md) explains how to
+The scripts in `models/` build the models of the dungeon and the sewer. [Game assets](../../docs/design/game-assets.md) explains how to
 build, view, and load them.
 
 ## Release the game

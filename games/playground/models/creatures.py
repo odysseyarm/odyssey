@@ -24,8 +24,8 @@ def drop(t, start=0.0, end=1.0):
 def rat():
     """0.6 m from nose to rump, and nearly as much again of tail."""
     rig = Rig("rat")
-    fur, dark, pale = (0.47, 0.37, 0.29), (0.30, 0.24, 0.20), (0.74, 0.66, 0.57)
-    pink = (0.88, 0.58, 0.53)
+    fur, dark, pale = (0.74, 0.55, 0.38), (0.55, 0.39, 0.27), (0.90, 0.80, 0.68)
+    pink = (0.94, 0.60, 0.55)
     rig.joint("body", None, (0, 0.13, 0.15))
     rig.joint("chest", "body", (0, 0.0, 0.16))
     rig.joint("head", "chest", (0, -0.18, 0.175))

@@ -3,7 +3,7 @@
 use bevy::prelude::*;
 use bevy::window::{Monitor, MonitorSelection, OnMonitor, WindowMode};
 
-use crate::dungeon::Run;
+use crate::dungeon::{Run, Site};
 use crate::players::{Hub, Shooter, Shot, Target, View};
 use crate::rules::{Event, Mode, Round, Rules};
 use crate::scene::{self, Kit, TargetBody};
@@ -23,6 +23,7 @@ pub(crate) enum Screen {
     Settings,
     Playing,
     Range,
+    /// A run through the dungeon or the sewer.
     Dungeon,
     Results,
     /// Asks before quitting, because a stray shot can hit the button.
@@ -35,7 +36,7 @@ pub(crate) enum Screen {
 pub(crate) enum Action {
     Open(Screen),
     Play(Mode),
-    Explore,
+    Explore(Site),
     Step(Setting, bool),
     /// Handled in `range`.
     Range(range::Command),
@@ -129,10 +130,11 @@ fn act(
                 commands.remove_resource::<Run>();
                 next.set(Screen::Playing);
             }
-            Action::Explore => {
+            Action::Explore(site) => {
                 focus.0 = None;
                 let players = hub.present(&settings).len();
-                commands.insert_resource(Run::new(time.elapsed().subsec_nanos(), players));
+                let seed = time.elapsed().subsec_nanos();
+                commands.insert_resource(Run::new(site, seed, players));
                 commands.remove_resource::<Round>();
                 next.set(Screen::Dungeon);
             }

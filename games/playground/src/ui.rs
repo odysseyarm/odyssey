@@ -7,7 +7,9 @@ use bevy::prelude::*;
 use bevy::ui::UiGlobalTransform;
 use odyssey_hub_common::device::DeviceGate;
 
-use crate::dungeon::{ROOMS, Run, Shade, Strength, THREATS, ThreatMark, ThreatRing, Trough, Wound};
+use crate::dungeon::{
+    ROOMS, Run, Shade, Site, Strength, THREATS, ThreatMark, ThreatRing, Trough, Wound,
+};
 use crate::game::{Action, Screen};
 use crate::hub::SCREENS;
 use crate::plates::{LABEL_GAP, LABEL_WIDTH, Plate};
@@ -260,8 +262,8 @@ struct Layout {
     range: Range,
     zeroing: bool,
     standing: bool,
-    /// The jailer is in the room.
-    jailer: bool,
+    /// The last enemy is in the room.
+    boss: bool,
     winners: Vec<Shooter>,
     closing: bool,
     aspect: f32,
@@ -504,7 +506,7 @@ fn rebuild(
         range: range.clone(),
         zeroing: zeroing.0.is_some(),
         standing: hub.standing().is_some(),
-        jailer: run.as_ref().is_some_and(|run| run.fight.is_some()),
+        boss: run.as_ref().is_some_and(|run| run.room == ROOMS),
         winners: steady.map_or_else(Vec::new, |round| round.winners()),
         closing: steady.is_some_and(|round| round.closing().is_some()),
         aspect: window.width() / window.height().max(1.0),
@@ -552,10 +554,7 @@ fn rebuild(
             Screen::Dungeon => dungeon(root, &ui, &hub, &layout),
             Screen::Results => {
                 let game = match (&round, &run) {
-                    (_, Some(run)) => Played::Dungeon {
-                        won: run.won(),
-                        room: run.room,
-                    },
+                    (_, Some(run)) => Played::Run(run.site, run.outcome()),
                     (Some(round), None) => Played::Round(round.mode),
                     (None, None) => Played::Round(Mode::Skim),
                 };
@@ -681,11 +680,20 @@ fn games(root: &mut ChildSpawnerCommands, ui: &mut Builder) {
             }
             ui.card(
                 grid,
-                Action::Explore,
+                Action::Explore(Site::Dungeon),
                 [
                     "Dungeon",
                     "Clear dark rooms with your gun light, choose prizes, and beat the jailer together.",
                     &format!("{} rooms", ROOMS + 1),
+                ],
+            );
+            ui.card(
+                grid,
+                Action::Explore(Site::Sewer),
+                [
+                    "Sewer",
+                    "Light up dark tunnels, shoot rats, roaches, and worms, and beat the giant worm together.",
+                    &format!("{} tunnels", ROOMS + 1),
                 ],
             );
             ui.card(
@@ -1007,7 +1015,7 @@ fn hud(root: &mut ChildSpawnerCommands, ui: &Builder, hub: &Hub, players: &[Shoo
 /// near the top, so it moves to the bottom there.
 fn dungeon(root: &mut ChildSpawnerCommands, ui: &Builder, hub: &Hub, layout: &Layout) {
     const BAR: f32 = 50.0;
-    let (top, bottom) = if layout.jailer {
+    let (top, bottom) = if layout.boss {
         (Val::Auto, vh(4.0))
     } else {
         (vh(2.5), Val::Auto)
@@ -1266,14 +1274,11 @@ fn quit(root: &mut ChildSpawnerCommands, ui: &mut Builder) {
 }
 
 /// The game that the results belong to.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 enum Played {
     Round(Mode),
-    /// `room` is the last one, counted from 0.
-    Dungeon {
-        won: bool,
-        room: usize,
-    },
+    /// With the way it ended.
+    Run(Site, String),
 }
 
 fn results(
@@ -1291,14 +1296,9 @@ fn results(
         ..column(2.0)
     }))
     .with_children(|page| {
-        let (heading, again) = match game {
-            Played::Round(mode) => (format!("{} results", mode.name()), Action::Play(mode)),
-            Played::Dungeon { won: true, .. } => ("The jailer is beaten".into(), Action::Explore),
-            Played::Dungeon { room: ROOMS, .. } => ("The jailer wins".into(), Action::Explore),
-            Played::Dungeon { room, .. } => (
-                format!("You reached room {} of {}", room + 1, ROOMS + 1),
-                Action::Explore,
-            ),
+        let (heading, again) = match &game {
+            Played::Round(mode) => (format!("{} results", mode.name()), Action::Play(*mode)),
+            Played::Run(site, outcome) => (outcome.clone(), Action::Explore(*site)),
         };
         page.spawn(ui.text(heading, theme::TITLE, theme::FG_STRONG, true));
         if ranked.is_empty() {

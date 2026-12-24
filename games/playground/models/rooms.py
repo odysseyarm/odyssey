@@ -396,18 +396,22 @@ def sewer_passage():
     water()
 
 
-def sewer_end():
-    """A wall with a barred outlet. It closes the tunnel, and stands at the far edge of a piece."""
-    shape = Shape(14)
-    radius, high = 0.95, 0.72
-    outline = [(x, z) for x, z in profile(24)]
-    outline = [(-HALF, BED), *outline, (HALF, BED)]
-    rim = [
-        (cos(tau * s / 28) * radius, high + sin(tau * s / 28) * radius)
-        for s in range(28)
-    ]
+def outlets(shape, places, radius, high):
+    """The wall that closes the tunnel, with a round outlet at each of `places`.
+
+    A grate closes every outlet. Its hinge is on the side of the nearer wall, or on the left.
+    """
+    outline = [(-HALF, BED), *profile(24), (HALF, BED)]
+    loops = [outline]
+    for middle in places:
+        loops.append(
+            [
+                (middle + cos(tau * s / 28) * radius, high + sin(tau * s / 28) * radius)
+                for s in range(28)
+            ]
+        )
     edges = []
-    for loop in (outline, rim):
+    for loop in loops:
         verts = [shape.mesh.verts.new((x, 0, z)) for x, z in loop]
         edges += [
             shape.mesh.edges.new((a, b)) for a, b in zip(verts, verts[1:] + verts[:1])
@@ -421,47 +425,66 @@ def sewer_end():
         if face.normal.y > 0:
             face.normal_flip()
     shape.finish(faces, "brick", (0.9, 0.9, 0.9), False)
-    for index in range(20):
-        a = tau * (index + 0.5) / 20
-        at = (cos(a) * (radius + 0.13), -0.03, high + sin(a) * (radius + 0.13))
-        shape.block(
-            "slab",
-            (0.32, 0.3, 0.27),
-            at,
-            (0, pi / 2 - a, 0),
-            shade(shape, (0.78, 0.72, 0.63)),
-            0.025,
-            0.008,
+    for number, middle in enumerate(places):
+        for index in range(20):
+            a = tau * (index + 0.5) / 20
+            at = (
+                middle + cos(a) * (radius + 0.13),
+                -0.03,
+                high + sin(a) * (radius + 0.13),
+            )
+            shape.block(
+                "slab",
+                (0.32 * radius / 0.95, 0.3, 0.27),
+                at,
+                (0, pi / 2 - a, 0),
+                shade(shape, (0.78, 0.72, 0.63)),
+                0.025,
+                0.008,
+            )
+        shape.lathe(
+            "brick",
+            [(radius, 3.6), (radius, 2.4), (radius, 1.2), (radius, 0)],
+            28,
+            (middle, 3.6, high),
+            (pi / 2, 0, 0),
+            (0.8, 0.8, 0.8),
+            False,
         )
-    shape.lathe(
-        "brick",
-        [(radius, 3.6), (radius, 2.4), (radius, 1.2), (radius, 0)],
-        28,
-        (0, 3.6, high),
-        (pi / 2, 0, 0),
-        (0.8, 0.8, 0.8),
-        False,
-    )
-    shape.block("dark", (radius * 2.2, 0.1, radius * 2.2), (0, 3.6, high), bevel=0)
+        dark = (radius * 2.2, 0.1, radius * 2.2)
+        shape.block("dark", dark, (middle, 3.6, high), bevel=0)
+        side = 1 if middle > 0 else -1
+        bars = grate(radius, side)
+        bars.name = f"grate_{number}"
+        bars.location = (middle + side * radius, 0.05, high)
+
+
+def grate(radius, side):
+    """Bars for a round outlet. The origin is on the hinge, at the side `side` of the outlet."""
+    shape = Shape(20)
+    middle = -side * radius
     for index in range(7):
-        x = (index - 3) * 0.26
+        x = (index - 3) * 0.26 * radius / 0.95
         tall = (radius**2 - x * x) ** 0.5
         bend = 0.1 if index == 4 else 0
         points = [
-            (x, 0.05, high - tall - 0.05),
-            (x + bend, 0.03, high),
-            (x, 0.05, high + tall + 0.05),
+            (middle + x, 0, -tall),
+            (middle + x + bend, -0.02, 0),
+            (middle + x, 0, tall),
         ]
         shape.tube("iron", points, 0.032, 8, (0.85, 0.8, 0.75))
     for z in (-0.4, 0.4):
         wide = (radius**2 - z * z) ** 0.5
-        shape.tube(
-            "iron",
-            [(-wide, 0.05, high + z), (wide, 0.05, high + z)],
-            0.027,
-            8,
-            (0.85, 0.8, 0.75),
-        )
+        points = [(middle - wide, 0, z), (middle + wide, 0, z)]
+        shape.tube("iron", points, 0.027, 8, (0.85, 0.8, 0.75))
+    return shape.object("grate")
+
+
+def sewer_end():
+    """A wall with a barred outlet. It closes the tunnel, and stands at the far edge of a piece."""
+    shape = Shape(14)
+    high = 0.72
+    outlets(shape, [0], 0.95, high)
     shape.object("wall")
     sill = Shape(15)
     sheet(
@@ -495,6 +518,13 @@ def sewer_end():
         ],
     )
     sill.object("water")
+
+
+def sewer_fork():
+    """A wall with two barred outlets, for a choice between two ways."""
+    shape = Shape(18)
+    outlets(shape, [-1.2, 1.2], 0.85, 0.92)
+    shape.object("wall")
 
 
 def pipe_run():
@@ -1607,6 +1637,7 @@ SEWER = {
     "pipes": sewer_pipes,
     "passage": sewer_passage,
     "end": sewer_end,
+    "fork": sewer_fork,
     "pipe_run": pipe_run,
     "ladder": ladder,
     "nest": nest,

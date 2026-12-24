@@ -3,10 +3,11 @@
 This page covers the models, textures, clips, and sounds that the Bevy games use. It extends
 [Games](./games.md), which has the rules for play, players, ParaLXR, and light.
 
-Two games share the assets below. The sewer is not built yet. The dungeon is in the Playground.
+Two games in the Playground share the assets below.
 
-- **Sewer** is a shooter in a dark tunnel. Rats, cockroaches, and worms come out of pipes, side
-  passages, and the water. The gun light is almost the only light.
+- **Sewer** is a run through dark tunnels. Rats, cockroaches, and worms come out of pipes, side
+  passages, and the water. The gun light is almost the only light. [Sewer tunnels](#sewer-tunnels)
+  has the rules.
 - **Dungeon** is a roguelike. The game builds rooms from a kit, and they differ in every run. The
   players clear a room, pick one of the prizes on the pedestals, and shoot a door to choose the
   next room. [Dungeon rooms](#dungeon-rooms) has the rules, and the [jailer](#jailer) is in the
@@ -149,11 +150,48 @@ walkways.
 | `pipes` | Tunnel with three open pipes. `spawn_0` to `spawn_2` are places inside them |
 | `passage` | Tunnel with a side passage on the right. `spawn_0` is hidden until the player leans left |
 | `end` | Wall with a barred outlet. It stands at the far edge of the last piece |
+| `fork` | The same with two outlets, for a choice between two ways |
 | `pipe_run`, `ladder`, `nest` | Go on a wall. The `valve` of the pipes turns |
 | `fungus`, `rubble`, `barrel`, `crate` | Go on the walkways |
 | `splinters` | Eight pieces of a broken barrel or crate |
 
-The `water` of each piece is a sheet of its own, so that the game can move its texture.
+The `water` of each piece is a sheet of its own, so that the game can move its texture. The grates
+`grate_0` and `grate_1` turn on a hinge. Open them toward the player, because the pipes behind them
+are round.
+
+## Sewer tunnels
+
+A run has four tunnels and then the giant worm. The sewer follows the rules of the
+[dungeon rooms](#dungeon-rooms), and `src/dungeon/run.rs` holds both. This section lists the
+differences. `src/dungeon/sewer.rs` holds the places of the pieces and the creatures. All numbers are
+starting values that have not been tested with players.
+
+- Creatures follow the tunnel and not the lanes of the dungeon. Rats keep to the walkways,
+  roaches crawl on the arch, and worms rise in the channel.
+- When a tunnel is clear, the fungus lights it up. The prizes float up on three barrels.
+- Two grates in the far wall lead on. The fourth tunnel has only the one to the giant worm.
+
+| Tunnel | Creatures |
+|---|---|
+| Rats and roaches | Two thirds rats, one third roaches |
+| Roaches and worms | Two thirds roaches, one third worms |
+| Worms and rats | Two thirds worms, one third rats |
+| The giant worm | The giant worm with rats and roaches |
+
+A tunnel holds at most four worms. Roaches replace the creatures that find no place.
+
+| Creature | Hits | Behavior |
+|---|---|---|
+| Rat | 1 | Sleeps on a walkway, in a pipe, or in a side passage. Leaps at the players |
+| Roach | 1 | Waits on the bricks. Leaps off the wall |
+| Worm | 3 | Hides under water. After an attack, or a hit that stops one, it dives and rises elsewhere |
+| Giant worm | 24 for one player, and 12 more for each further player | The same. An attack takes one more hit to stop than there are players |
+
+The game draws rats at 1.6 times the size of their model, and roaches and the giant worm at 1.8 times.
+Smaller ones are hard to see across the tunnel.
+
+The prizes are those of the dungeon without the `key`. The sewer also offers `fungus`, which makes
+every gun light 30% wider, up to two times.
 
 ## Dungeon kit
 

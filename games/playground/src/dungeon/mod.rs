@@ -1,10 +1,11 @@
-//! The dungeon: dark rooms in a random order, and the jailer in the last one.
+//! The dungeon and the sewer: dark rooms in a random order, and a strong enemy in the last one.
 
 mod group;
 mod hurtbox;
 mod rooms;
 mod rules;
 mod run;
+mod sewer;
 mod sounds;
 
 use std::collections::HashMap;
@@ -26,7 +27,7 @@ use hurtbox::Hurtbox;
 use rooms::{Lives, Passed};
 use rules::{Event, Part};
 use run::Aimed;
-pub(crate) use run::{ROOMS, Run, THREATS};
+pub(crate) use run::{ROOMS, Run, Site, THREATS};
 use sounds::{Bank, EARS};
 
 use crate::flashlight::{self, Flashlights};
@@ -47,9 +48,9 @@ const FLOOR: f32 = -1.35;
 /// About a third of the brightness of the indoor range at night.
 const NIGHT: f32 = 8.0;
 const LANTERN: f32 = 20_000.0;
-/// Distance of the far wall from the glass.
+/// Distance of the far wall of a room from the glass.
 const BACK: f32 = 12.0;
-static FILES: [(&str, &[u8]); 7] = [
+static FILES: [(&str, &[u8]); 11] = [
     ("dungeon", include_bytes!("../../assets/dungeon.glb")),
     ("jailer", include_bytes!("../../assets/jailer.glb")),
     ("spider", include_bytes!("../../assets/spider.glb")),
@@ -57,6 +58,10 @@ static FILES: [(&str, &[u8]); 7] = [
     ("slime", include_bytes!("../../assets/slime.glb")),
     ("skeleton", include_bytes!("../../assets/skeleton.glb")),
     ("chest", include_bytes!("../../assets/chest.glb")),
+    ("sewer", include_bytes!("../../assets/sewer.glb")),
+    ("rat", include_bytes!("../../assets/rat.glb")),
+    ("roach", include_bytes!("../../assets/roach.glb")),
+    ("worm", include_bytes!("../../assets/worm.glb")),
 ];
 /// Seconds in which one clip replaces another.
 const BLEND: Duration = Duration::from_millis(150);
@@ -93,6 +98,16 @@ impl Models {
     fn get(&self, name: &str) -> &Handle<Gltf> {
         let model = self.0.iter().find(|(other, _)| *other == name);
         &model.expect("`FILES` lists every model").1
+    }
+
+    /// The kit of the site, and then the other one, because the sites share prizes.
+    fn kits<'a>(&self, site: Site, gltfs: &'a Assets<Gltf>) -> Option<[&'a Gltf; 2]> {
+        let other = match site {
+            Site::Dungeon => Site::Sewer,
+            Site::Sewer => Site::Dungeon,
+        };
+        let kit = |site: Site| gltfs.get(self.get(site.name()));
+        Some([kit(site)?, kit(other)?])
     }
 }
 
@@ -151,18 +166,24 @@ struct Pose {
     repeats: bool,
 }
 
-/// Puts pieces of the kit into a room.
+/// Puts pieces of the kits into a room.
 struct Pieces<'a, 'w, 's> {
     commands: &'a mut Commands<'w, 's>,
-    kit: &'a Gltf,
+    /// The first one that has a piece gives it.
+    kits: [&'a Gltf; 2],
 }
 
 impl Pieces<'_, '_, '_> {
     fn put(&mut self, parent: Entity, name: &str, at: Vec3, quarters: f32) -> EntityCommands<'_> {
         let turn = Quat::from_rotation_y(quarters * std::f32::consts::FRAC_PI_2);
+        let mut scenes = self
+            .kits
+            .iter()
+            .filter_map(|kit| kit.named_scenes.get(name));
+        let scene = scenes.next().expect("one of the kits has the piece");
         let mut piece = self.commands.spawn((
             ChildOf(parent),
-            WorldAssetRoot(self.kit.named_scenes[name].clone()),
+            WorldAssetRoot(scene.clone()),
             Transform::from_translation(at).with_rotation(turn),
         ));
         piece.observe(furnish);
@@ -239,6 +260,7 @@ impl Plugin for DungeonPlugin {
                     speak,
                     fall,
                     shine,
+                    sewer::flow,
                 )
                     .chain()
                     .run_if(in_state(Screen::Dungeon)),
@@ -258,6 +280,7 @@ fn enter(
     assets: Res<AssetServer>,
     models: Option<Res<Models>>,
     bank: Option<Res<Bank>>,
+    run: Res<Run>,
     settings: Res<Settings>,
     mut sources: ResMut<Assets<AudioSource>>,
     mut frame: ResMut<Frame>,
@@ -281,7 +304,7 @@ fn enter(
     let mut air = |bank: &Bank| {
         commands.spawn((
             DespawnOnExit(Screen::Dungeon),
-            AudioPlayer::new(bank.air("dungeon")),
+            AudioPlayer::new(bank.air(run.site.name())),
             PlaybackSettings::LOOP.with_volume(Volume::Linear(settings.volume as f32 / 100.0)),
         ));
     };
@@ -322,9 +345,9 @@ fn build(
     if built || !models.0.iter().all(loaded) {
         return;
     }
-    let (Some(jailer), Some(kit)) = (
+    let (Some(jailer), Some(kits)) = (
         gltfs.get(models.get("jailer")),
-        gltfs.get(models.get("dungeon")),
+        models.kits(run.site, &gltfs),
     ) else {
         return;
     };
@@ -344,8 +367,12 @@ fn build(
     let place = place.id();
     let mut pieces = Pieces {
         commands: &mut commands,
-        kit,
+        kits,
     };
+    if run.site == Site::Sewer {
+        sewer::fill(&mut pieces, place, &run);
+        return;
+    }
     for x in [-4.0, 0.0, 4.0] {
         for z in [2.0, -2.0, -6.0, -10.0] {
             pieces.put(place, "floor", Vec3::new(x, 0.0, z), 0.0);
@@ -538,6 +565,9 @@ fn play(
     let players = hub.present(&settings).len();
     let events = run.advance(time.delta_secs(), players);
     let entered = events.contains(&run::Event::Entered);
+    if events.contains(&run::Event::Won) {
+        sounds.write(Sound::Finish);
+    }
     for event in events {
         passed.write(Passed { event, shot: None });
     }
@@ -794,6 +824,7 @@ fn shine(
     hub: Res<Hub>,
     mouse: Res<Mouse>,
     settings: Res<Settings>,
+    run: Res<Run>,
     mut sight: Sight,
     mut lights: Flashlights,
 ) {
@@ -807,6 +838,7 @@ fn shine(
         &mut lights,
         eye,
         ends,
+        run.group().beam(),
         LAYER,
         Screen::Dungeon,
     );
