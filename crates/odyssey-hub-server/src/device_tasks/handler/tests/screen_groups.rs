@@ -225,6 +225,40 @@ async fn a_tracker_goes_with_its_screen() {
     assert_eq!(room.exposures(), [(20, 2)]);
 }
 
+/// A tracker with screens that someone chose follows only those, with the exposure of their group.
+#[tokio::test]
+async fn a_tracker_uses_only_the_screens_someone_chose() {
+    let mut room = Room::open(true).await;
+    let mut screens = room.harness.context.screen_calibrations.load().to_vec();
+    screens[1].1.object_points[0].x = 1.0;
+    let screens = Arc::new(screens.into_iter().collect());
+    room.harness.context.screen_calibrations.store(screens);
+    room.set_exposure(FIRST, BRIGHT);
+    room.set_exposure(HIGH_POWER, DARK);
+    room.follow().await.unwrap();
+    assert_eq!(room.exposures(), [(20, 2)]);
+
+    for (chosen, uses, sent) in [
+        (&[1][..], &[1][..], &[][..]),
+        (&[2], &[2], &[(60, 5)]),
+        // It stays near the screens it had.
+        (&[], &[2], &[]),
+        (&[0, 1], &[0, 1], &[(20, 2)]),
+    ] {
+        room.edit(|groups, screens| groups.choose_screens(&[super::UUID], chosen, screens));
+        room.follow().await.unwrap();
+        let chosen: Vec<u32> = chosen.iter().copied().map(u32::from).collect();
+        let reply = room.sees(|reply| reply.chosen_screens == chosen).await;
+        let group = reply
+            .groups
+            .iter()
+            .find(|group| Some(group.id) == reply.active_group)
+            .expect("the tracker has screens");
+        assert_eq!(group.screen_ids, uses);
+        assert_eq!(room.exposures(), sent);
+    }
+}
+
 /// A tracker that never saved a group still shows and keeps the choice.
 #[tokio::test]
 async fn a_new_tracker_keeps_where_its_exposure_comes_from() {

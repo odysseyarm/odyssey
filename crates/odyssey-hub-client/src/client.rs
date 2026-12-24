@@ -416,6 +416,32 @@ impl Client {
         Ok(reply.into_inner())
     }
 
+    /// Has some trackers use only `screens`, connected or not. With no screens, they use every
+    /// screen of their group again.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `trackers` is empty, a screen isn't calibrated, a tracker can't use the
+    /// screens together, or the hub can't save the groups. The reply says when a connected tracker
+    /// didn't follow.
+    ///
+    /// Since: Unreleased.
+    pub async fn choose_screens(
+        &self,
+        trackers: &[[u8; 6]],
+        screens: &[u8],
+    ) -> Result<proto::ScreenGroupChangeReply, RpcError> {
+        let reply = self
+            .internal
+            .clone()
+            .choose_screens(proto::ChooseScreensRequest {
+                trackers: trackers.iter().map(|uuid| uuid.to_vec()).collect(),
+                screen_ids: screens.iter().copied().map(u32::from).collect(),
+            })
+            .await?;
+        Ok(reply.into_inner())
+    }
+
     /// Lets the hub decide again where the screens of a group go that someone made. Its trackers
     /// stay on its first screen.
     ///

@@ -48,6 +48,23 @@ pub(crate) fn screens_of(group: &ScreenGroup) -> Vec<u8> {
         .collect()
 }
 
+/// The screens a tracker uses: a group, or the ones someone chose for it.
+fn place(reply: &ScreenGroupsReply) -> Option<&ScreenGroup> {
+    let id = reply.active_group?;
+    reply.groups.iter().find(|group| group.id == id)
+}
+
+/// Whether a tracker is on `group`. One with screens that someone chose is on every group that has
+/// one of them.
+fn is_on(reply: &ScreenGroupsReply, group: &ScreenGroup) -> bool {
+    reply.active_group == Some(group.id)
+        || !reply.chosen_screens.is_empty()
+            && place(reply).is_some_and(|place| {
+                let mut screens = place.screen_ids.iter();
+                screens.any(|screen| group.screen_ids.contains(screen))
+            })
+}
+
 /// How long the hub may take to notice a calibration that was just saved.
 const PLACE_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -261,9 +278,45 @@ impl ScreenGroups {
 
     /// The connected trackers in `group`.
     pub(crate) fn trackers_in(&self, group: u32) -> impl Iterator<Item = [u8; 6]> {
+        let group = self.group(group);
         self.views()
-            .filter(move |(_, reply)| reply.active_group == Some(group))
+            .filter(move |(_, reply)| group.is_some_and(|group| is_on(reply, group)))
             .map(|(uuid, _)| uuid)
+    }
+
+    /// The groups a tracker is on.
+    pub(crate) fn groups_of(&self, uuid: [u8; 6]) -> Vec<u32> {
+        let Some(reply) = self.view(uuid) else {
+            return Vec::new();
+        };
+        let groups = self.groups().iter();
+        groups
+            .filter(|group| is_on(reply, group))
+            .map(|group| group.id)
+            .collect()
+    }
+
+    /// The screens a connected tracker uses: its group, or the ones someone chose for it.
+    pub(crate) fn place(&self, uuid: [u8; 6]) -> Option<&ScreenGroup> {
+        place(self.view(uuid)?)
+    }
+
+    /// The screens someone chose for a connected tracker. Empty when it uses all of its group's.
+    pub(crate) fn chosen(&self, uuid: [u8; 6]) -> Vec<u8> {
+        let screens = self.view(uuid).map(|reply| &*reply.chosen_screens);
+        screens
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|id| u8::try_from(*id).ok())
+            .collect()
+    }
+
+    /// Why a tracker can't use `screen` together with the `picked` ones.
+    pub(crate) fn refusal(&self, screen: u8, picked: &[u8]) -> Option<String> {
+        let list = self.list.as_ref()?;
+        picked
+            .iter()
+            .find_map(|other| refusal(list, screen, *other))
     }
 
     /// Whether moving every tracker to `group` would move none. Without a connected tracker, that is
@@ -273,13 +326,18 @@ impl ScreenGroups {
         if views.peek().is_none() {
             return self.start() == Some(group);
         }
-        views.all(|(_, reply)| reply.active_group == Some(group))
+        let Some(group) = self.group(group) else {
+            return false;
+        };
+        views.all(|(_, reply)| is_on(reply, group))
     }
 
-    /// The name of the group a tracker is in, when there is more than one to be in.
+    /// The name of the screens a tracker uses, when it could be on others.
     pub(crate) fn place_of(&self, uuid: [u8; 6]) -> Option<&str> {
-        let group = self.group(self.view(uuid)?.active_group?)?;
-        (self.groups().len() > 1).then_some(&group.name)
+        let several = self.groups().len() > 1 || !self.chosen(uuid).is_empty();
+        self.place(uuid)
+            .filter(|_| several)
+            .map(|place| &*place.name)
     }
 
     /// Where a tracker takes its exposure from, when that isn't its group. Works for every tracker,
@@ -487,10 +545,7 @@ impl ScreenGroups {
     /// The connected trackers that can't aim at `screen` where they are.
     pub(crate) fn elsewhere(&self, screen: u8) -> Vec<[u8; 6]> {
         self.views()
-            .filter(|(_, reply)| {
-                let group = reply.active_group.and_then(|id| self.group(id));
-                !group.is_some_and(|group| has_screen(group, screen))
-            })
+            .filter(|(_, reply)| !place(reply).is_some_and(|place| has_screen(place, screen)))
             .map(|(uuid, _)| uuid)
             .collect()
     }
@@ -572,6 +627,35 @@ impl ScreenGroups {
     }
 }
 
+/// Why a tracker can't use these two screens together.
+fn refusal(list: &ScreenGroupListReply, screen: u8, other: u8) -> Option<String> {
+    let find = |id: u8| {
+        list.screens
+            .iter()
+            .find(|screen| screen.id == u32::from(id))
+    };
+    let (ours, theirs) = (find(screen)?, find(other)?);
+    let number = u32::from(other) + 1;
+    if ours.power != theirs.power {
+        let kind = match ours.power() {
+            wire::MarkerPower::Low => "Low",
+            wire::MarkerPower::High => "High",
+        };
+        return Some(format!("{kind}-power markers, unlike Screen {number}"));
+    }
+    if ours.looks_like.contains(&theirs.id) {
+        return Some(format!("Looks the same as Screen {number}"));
+    }
+    let preset = |id: u8| {
+        let mut groups = list.groups.iter();
+        groups.find(|group| has_screen(group, id))?.preset.as_ref()
+    };
+    preset(screen)
+        .zip(preset(other))
+        .is_some_and(|(ours, theirs)| ours != theirs)
+        .then(|| format!("Another exposure than Screen {number}"))
+}
+
 impl Done {
     fn new(what: Did, reply: ScreenGroupChangeReply) -> Self {
         Self {
@@ -586,6 +670,68 @@ impl Done {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tracker_with_its_own_screens_is_on_every_group_that_has_one() {
+        let group = |id, screen_ids: &[u32]| ScreenGroup {
+            id,
+            screen_ids: screen_ids.to_vec(),
+            ..ScreenGroup::default()
+        };
+        let mut reply = ScreenGroupsReply {
+            active_group: Some(1),
+            groups: vec![group(1, &[0, 1]), group(2, &[2]), group(3, &[4])],
+            ..ScreenGroupsReply::default()
+        };
+        let on = |reply: &ScreenGroupsReply| {
+            let groups = [group(1, &[0, 1]), group(2, &[2]), group(3, &[4])];
+            groups.map(|group| is_on(reply, &group))
+        };
+        assert_eq!(on(&reply), [true, false, false]);
+        reply.chosen_screens = vec![1, 2];
+        reply.groups.push(group(99, &[1, 2]));
+        reply.active_group = Some(99);
+        assert_eq!(on(&reply), [true, true, false]);
+        reply.active_group = None;
+        assert_eq!(on(&reply), [false; 3]);
+    }
+
+    #[test]
+    fn a_screen_that_does_not_go_with_another_says_why() {
+        let screen = |id, power: wire::MarkerPower, looks_like: &[u32]| CalibratedScreen {
+            id,
+            power: power.into(),
+            looks_like: looks_like.to_vec(),
+            ..CalibratedScreen::default()
+        };
+        let group = |screen_ids: &[u32], exposure_us| ScreenGroup {
+            screen_ids: screen_ids.to_vec(),
+            preset: Some(TrackingExposurePreset {
+                exposure_us,
+                gain: 1,
+            }),
+            ..ScreenGroup::default()
+        };
+        let list = ScreenGroupListReply {
+            screens: vec![
+                screen(0, wire::MarkerPower::Low, &[2]),
+                screen(1, wire::MarkerPower::High, &[]),
+                screen(2, wire::MarkerPower::Low, &[0]),
+                screen(3, wire::MarkerPower::Low, &[]),
+                screen(4, wire::MarkerPower::Low, &[]),
+            ],
+            groups: vec![group(&[0, 4], 200), group(&[1], 200), group(&[3], 900)],
+            ..ScreenGroupListReply::default()
+        };
+        let why = |screen| refusal(&list, screen, 0);
+        assert_eq!(
+            why(1).as_deref(),
+            Some("High-power markers, unlike Screen 1")
+        );
+        assert_eq!(why(2).as_deref(), Some("Looks the same as Screen 1"));
+        assert_eq!(why(3).as_deref(), Some("Another exposure than Screen 1"));
+        assert_eq!(why(4), None);
+    }
 
     #[test]
     fn a_group_is_called_by_its_screens_until_someone_names_it() {

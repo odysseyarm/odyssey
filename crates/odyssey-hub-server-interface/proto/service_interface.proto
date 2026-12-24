@@ -48,6 +48,9 @@ service Internal {
   rpc MoveAllTrackers(MoveAllTrackersRequest) returns (ScreenGroupChangeReply) {}
   // Moves some trackers to a group, connected or not. The others stay.
   rpc MoveTrackers(MoveTrackersRequest) returns (ScreenGroupChangeReply) {}
+  // Has some trackers use only these screens, connected or not. With no screens, they use every
+  // screen of their group again. Moving a tracker does that too.
+  rpc ChooseScreens(ChooseScreensRequest) returns (ScreenGroupChangeReply) {}
   // Forgets which screens the tracker has seen, and retries its group's exposure if that failed.
   rpc CheckScreens(Device) returns (EmptyReply) {}
   // Every screen group and calibrated screen, whether or not a tracker is connected.
@@ -183,6 +186,9 @@ message ScreenGroupsReply {
   optional string apply_error = 5;
   ExposureMode exposure_mode = 6;
   optional uint32 active_group = 7; // The group it is in. Unset when no screen is calibrated.
+  // The screens someone chose for it. They are then an active group that no other list has.
+  // Empty when it uses every screen of its group.
+  repeated uint32 chosen_screens = 8;
 }
 
 // Where a tracker takes its exposure and gain from. Every mode keeps the active group.
@@ -233,6 +239,7 @@ message CalibratedScreen {
   repeated Vector2 markers = 3;
   float width_m = 4; // Of the picture.
   float height_m = 5;
+  repeated uint32 looks_like = 6; // Screens that a tracker can mistake it for.
 }
 
 // A screen whose markers a tracker can mistake for those of another one.
@@ -301,6 +308,11 @@ message MoveAllTrackersRequest {
 message MoveTrackersRequest {
   repeated bytes trackers = 1; // Uuids. At least one.
   uint32 group = 2;
+}
+
+message ChooseScreensRequest {
+  repeated bytes trackers = 1; // Uuids. At least one.
+  repeated uint32 screen_ids = 2;
 }
 
 message SetGroupExposureRequest {

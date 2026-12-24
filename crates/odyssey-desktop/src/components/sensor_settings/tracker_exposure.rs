@@ -119,6 +119,11 @@ impl ExposureSource {
             .filter(|_| self.mode == ExposureMode::Group)
     }
 
+    /// The group whose exposure the tracker would share, if nobody has set one yet.
+    pub(super) fn unset_group(&self) -> Option<&SourceGroup> {
+        self.shared_with().filter(|group| group.preset.is_none())
+    }
+
     /// The exposure and gain to show.
     pub(super) fn values(&self) -> ExposureGain {
         self.shared_with()

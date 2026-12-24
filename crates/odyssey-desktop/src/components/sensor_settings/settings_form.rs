@@ -86,8 +86,6 @@ pub(super) struct SettingsForm {
     pub(super) exposure_us: String,
     pub(super) gain: String,
     shown_exposure: Option<ExposureGain>,
-    /// Something was typed since the last load or write.
-    pub(super) edited: bool,
     pub(super) status: OpStatus,
     pub(super) loading: bool,
     pub(super) hydrated: bool,
@@ -201,7 +199,6 @@ impl SettingsForm {
             }
             Some(SensorFamily::Pag) => self.pag = pag_load_defaults(),
         }
-        self.edited = true;
         self.hydrated = true;
         self.status = OpStatus::Done(
             "Defaults filled in. To use them, select Try without saving or Save tracker settings."
@@ -262,7 +259,6 @@ impl SettingsForm {
             Some(Ok(SensorFields::Pag(state))) => {
                 self.pag_loaded = pag_validate(&state).ok();
                 self.pag = state;
-                self.forget_exposure();
             }
             // A failed reload must not leave an apparently valid stale sensor
             // snapshot available for the next save.
@@ -283,7 +279,6 @@ impl SettingsForm {
         self.status = outcome
             .failure
             .unwrap_or(OpStatus::Done("Current settings loaded".into()));
-        self.edited = false;
         self.loading = false;
     }
 
@@ -334,11 +329,8 @@ impl SettingsForm {
     }
 
     pub(super) fn finish_write(&mut self, status: OpStatus, written: Option<PagValues>) {
-        if matches!(status, OpStatus::Done(_)) {
-            self.edited = false;
-            if written.is_some() {
-                self.pag_loaded = written;
-            }
+        if matches!(status, OpStatus::Done(_)) && written.is_some() {
+            self.pag_loaded = written;
         }
         self.status = status;
         self.loading = false;

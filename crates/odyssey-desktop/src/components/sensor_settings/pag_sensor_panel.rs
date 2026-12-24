@@ -42,14 +42,12 @@ impl PagPanel {
         push_text(&self.area_max, &state.area_upper, window, cx);
     }
 
-    /// `exposure` goes under the frame rate. `advanced` wraps the thresholds, and is told whether
-    /// one is wrong.
+    /// `detection` wraps the thresholds, and is told whether one is wrong.
     pub(super) fn render(
         &self,
         state: &PagState,
         show_issues: bool,
-        exposure: impl IntoElement,
-        advanced: impl FnOnce(bool, Vec<AnyElement>) -> AnyElement,
+        detection: impl FnOnce(bool, Vec<AnyElement>) -> AnyElement,
         palette: &Palette,
     ) -> impl IntoElement {
         let issues = pag_validate(state).err().unwrap_or_default();
@@ -90,8 +88,7 @@ impl PagPanel {
                         issue(PAG_FPS),
                         palette,
                     ))
-                    .child(exposure)
-                    .child(advanced(threshold_issue, thresholds)),
+                    .child(detection(threshold_issue, thresholds)),
             )
     }
 }

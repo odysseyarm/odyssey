@@ -132,10 +132,8 @@ pub(crate) fn move_card(
     let groups = model.read(cx);
     let tracker = groups.selected()?;
     let target = groups.group_with(screen)?;
-    let current = groups
-        .tracker()?
-        .active_group
-        .and_then(|id| groups.group(id));
+    groups.tracker()?;
+    let current = groups.place(tracker);
     let there = current.is_some_and(|group| has_screen(group, screen));
     let done = there.then(|| done_notice(model, p, cx)).flatten();
     let error = groups.error();
