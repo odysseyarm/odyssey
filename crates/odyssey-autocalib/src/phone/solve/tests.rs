@@ -250,6 +250,13 @@ fn a_light_like_a_marker_does_not_take_the_place_of_a_hidden_one() {
     points.push([1.46, 0.5, 0.0]);
     for hidden_in in 0..3 {
         let mut photos = PHONE.photos(&[-35.0, 0.0, 35.0], &points, 5);
+        // Markers are not all the same, and the other light differs from them more.
+        for photo in &mut photos {
+            for (light, brighter) in photo.lights.iter_mut().zip([-0.5, 0.5].repeat(3)) {
+                light.flux += brighter * FLUX_SD;
+            }
+            photo.lights[6].flux += 4.5 * FLUX_SD;
+        }
         photos[hidden_in].lights.remove(2);
         // Something else near the hidden marker must not make it look found.
         let mut speck = photos[hidden_in].lights[1];
