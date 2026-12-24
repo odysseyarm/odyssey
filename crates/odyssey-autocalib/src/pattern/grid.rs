@@ -312,12 +312,13 @@ fn has_corner_dots(blob: &Blob, near: &[(f64, Vector2<f64>, f64)]) -> bool {
     })
 }
 
-/// Blobs whose area clearly exceeds that of their nearest neighbors. Comparing
-/// against neighbors instead of the global median keeps perspective, which
-/// shrinks far dots, from promoting near dots to anchors.
+/// Blobs with smaller dots beside them, as at a corner of the grid, and blobs whose area clearly
+/// exceeds that of their nearest neighbors. Comparing against neighbors instead of the global
+/// median keeps perspective, which shrinks far dots, from promoting near dots to anchors.
 ///
-/// Those with dots beside them come first, so a room full of bright spots does not push the
-/// real anchors out of the list.
+/// Those with dots beside them come first, whatever else is near: specks on a noisy wall are
+/// often closer than the next dots. Among them the big ones come first, because specks also have
+/// smaller specks beside them.
 fn anchor_candidates(blobs: &[Blob]) -> Vec<usize> {
     let mut scored = Vec::new();
     for (i, b) in blobs.iter().enumerate() {
@@ -341,8 +342,10 @@ fn anchor_candidates(blobs: &[Blob]) -> Vec<usize> {
             .collect();
         areas.sort_by(f64::total_cmp);
         let ratio = b.area / areas[areas.len() / 2];
-        if ANCHOR_AREA_RATIO.contains(&ratio) {
-            scored.push((has_corner_dots(b, &near), ratio, i));
+        if has_corner_dots(b, &near) {
+            scored.push((true, b.area, i));
+        } else if ANCHOR_AREA_RATIO.contains(&ratio) {
+            scored.push((false, ratio, i));
         }
     }
     scored.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.total_cmp(&a.1)));
